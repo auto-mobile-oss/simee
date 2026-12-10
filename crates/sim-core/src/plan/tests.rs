@@ -142,7 +142,7 @@ fn observe_waits_with_a_default_timeout() {
 #[test]
 fn text_buttons_links_and_gestures() {
     let m = mapped(
-        "  - tool: inputText\n    text: hi\n    imeAction: go\n  - tool: pressButton\n    button: volume_up\n  - tool: homeScreen\n  - tool: openLink\n    url: 'a://b'\n  - tool: rotate\n    orientation: landscape\n  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: x\n  - tool: scroll\n    direction: down\n  - tool: pinchOn\n    direction: in\n    scale: 0.3\n    duration: 400\n  - tool: auditAccessibility\n    auditType: contrast\n    wcagLevel: AA\n",
+        "  - tool: inputText\n    text: hi\n    imeAction: go\n  - tool: pressButton\n    button: volume_up\n  - tool: homeScreen\n  - tool: openLink\n    url: 'a://b'\n  - tool: rotate\n    platform: ios\n    orientation: landscape\n  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: x\n  - tool: scroll\n    direction: down\n  - tool: pinchOn\n    direction: in\n    scale: 0.3\n    duration: 400\n  - tool: auditAccessibility\n    auditType: contrast\n    wcagLevel: AA\n",
     );
     let methods: Vec<Vec<&str>> = m.iter().map(|s| s.calls.iter().map(|c| c.method).collect()).collect();
     assert_eq!(
@@ -249,8 +249,119 @@ fn unsupported_in_corpus() -> Vec<String> {
         "ios-corpus-accessibility-tap-targets-audit.yaml: auditAccessibility",
         "ios-corpus-dual-device-critical-section.yaml: criticalSection",
         "res-yaml-anchors-test.yaml: criticalSection",
+        // These name no platform, so rotate can't choose Android's or iOS's call.
+        "slides-auto-mobile-restart-slide.yaml: rotate",
+        "slides-bluesky-announcement.yaml: rotate",
+        "slides-bluesky-ready-to-go.yaml: rotate",
         "slides-bug-repro.yaml: highlight",
     ]
     .map(String::from)
     .to_vec()
+}
+
+fn map_err(yaml: &str) -> PlanError {
+    Plan::parse(yaml).unwrap().map().unwrap_err()
+}
+
+fn args(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+    v.as_object().unwrap().clone()
+}
+
+#[test]
+fn rotate_on_android_sets_user_rotation_and_locks_it() {
+    let p = |platform: &str, step: &str| Plan::parse(&format!("name: t\nplatform: {platform}\nsteps:\n  - tool: rotate\n{step}")).unwrap();
+    let m = p("android", "    orientation: landscape\n").map().unwrap();
+    assert_eq!((m[0].calls[0].method, &m[0].calls[0].args), ("rotate", &args(json!({"user_rotation": 1, "lock": true}))));
+    let m = p("android", "    orientation: portrait\n    lockOrientation: false\n").map().unwrap();
+    assert_eq!(m[0].calls[0].args, args(json!({"user_rotation": 0, "lock": false})));
+    // A device's platform wins over the plan's.
+    let m = Plan::parse(
+        "name: t\nplatform: ios\ndevices:\n  - label: A\n    platform: android\nsteps:\n  - tool: rotate\n    device: A\n    orientation: portrait\n",
+    )
+    .unwrap()
+    .map()
+    .unwrap();
+    assert_eq!(m[0].calls[0].args, args(json!({"user_rotation": 0, "lock": true})));
+    // iOS keeps `orientation`.
+    let m = p("ios", "    orientation: landscape\n").map().unwrap();
+    assert_eq!(m[0].calls[0].args, args(json!({"orientation": "landscape"})));
+    // With no platform the call shape can't be chosen.
+    let e = map_err("name: t\nsteps:\n  - tool: rotate\n    orientation: landscape\n");
+    assert_eq!(e.kind, ErrorKind::Unsupported { tool: "rotate".into() }, "{e}");
+    assert!(e.message.contains("platform"), "{e}");
+}
+
+#[test]
+fn tap_with_a_duration_and_no_action_is_a_long_press() {
+    let m = mapped("  - tool: tapOn\n    text: X\n    duration: 1500\n  - tool: tapOn\n    text: X\n    duration: 0\n");
+    assert_eq!(m[0].calls.len(), 1);
+    assert_eq!(m[0].calls[0].args["hold_ms"], 1500);
+    assert!(!m[1].calls[0].args.contains_key("hold_ms"));
+    let e = map_err("name: t\nsteps:\n  - tool: tapOn\n    text: X\n    action: tap\n    duration: 1500\n");
+    assert!(e.kind == ErrorKind::Invalid && e.message.contains("duration"), "{e}");
+}
+
+#[test]
+fn swipe_gesture_type_decides_the_direction() {
+    let m = mapped(
+        "  - tool: swipeOn\n    direction: up\n    gestureType: scrollTowardsDirection\n  - tool: swipeOn\n    direction: up\n    gestureType: swipeFingerTowardsDirection\n  - tool: swipeOn\n    direction: up\n",
+    );
+    // Content scrolls up: the `scroll` method, whose direction is the content's.
+    assert_eq!(m[0].calls[0].method, "scroll");
+    assert!(matches!(&m[0].calls[0].resolve, Some(Resolve::Gesture { direction, .. }) if direction == "up"));
+    assert!(m[0].ignored.is_empty(), "{:?}", m[0].ignored);
+    assert_eq!((m[1].calls[0].method, m[2].calls[0].method), ("swipe", "swipe"));
+    let e = map_err("name: t\nsteps:\n  - tool: swipeOn\n    direction: up\n    gestureType: fling\n");
+    assert!(e.kind == ErrorKind::Invalid && e.message.contains("gestureType"), "{e}");
+}
+
+#[test]
+fn input_text_replaces_except_on_ios() {
+    let typed = |platform: &str| {
+        let m = Plan::parse(&format!("name: t\n{platform}steps:\n  - tool: inputText\n    text: hi\n")).unwrap().map().unwrap();
+        m[0].calls[0].args.clone()
+    };
+    assert_eq!(typed("platform: android\n"), args(json!({"text": "hi", "clear": true})));
+    assert_eq!(typed(""), args(json!({"text": "hi", "clear": true})));
+    assert_eq!(typed("platform: ios\n"), args(json!({"text": "hi"})));
+    // The plan's own `clearText` wins.
+    let m = mapped("  - tool: inputText\n    text: hi\n    clearText: false\n");
+    assert_eq!(m[0].calls[0].args, args(json!({"text": "hi", "clear": false})));
+}
+
+#[test]
+fn send_keys_and_legacy_aliases_map() {
+    let m = Plan::parse(
+        "name: t\nplatform: android\nsteps:\n  - tool: sendKeys\n    selector:\n      text: Search\n    commands:\n      - action: clear\n      - action: type\n        text: cats\n      - action: key\n        key: search\n  - tool: sendKeys\n    commands:\n      - action: type\n        text: a\n        operation: replace\n      - action: type\n        text: b\n  - tool: tapOnText\n    text: Go\n  - tool: openLink\n    link: 'a://b'\n  - tool: pressButton\n    button: recent\n  - command: observe\n",
+    )
+    .unwrap()
+    .map()
+    .unwrap();
+    let methods: Vec<Vec<&str>> = m.iter().map(|s| s.calls.iter().map(|c| c.method).collect()).collect();
+    assert_eq!(methods, [vec!["tap", "type", "key"], vec!["type", "type"], vec!["tap"], vec!["open_url"], vec!["button"], vec!["observe"]]);
+    assert!(matches!(&m[0].calls[0].resolve, Some(Resolve::Element { selector }) if selector["text"] == "Search"));
+    assert_eq!(m[0].calls[1].args, args(json!({"text": "cats", "clear": true})));
+    assert_eq!(m[0].calls[2].args["usage"], 0x28);
+    assert_eq!(m[1].calls[0].args, args(json!({"text": "a", "clear": true})));
+    assert_eq!(m[1].calls[1].args, args(json!({"text": "b"})));
+    assert_eq!(m[3].calls[0].args["url"], "a://b");
+    assert_eq!(m[4].calls[0].args["button"], "recents");
+    let e = map_err("name: t\nsteps:\n  - tool: sendKeys\n    commands:\n      - action: clear\n");
+    assert!(matches!(e.kind, ErrorKind::Unsupported { .. }) && e.message.contains("clear"), "{e}");
+}
+
+#[test]
+fn a_placeholder_max_swipes_is_refused_not_defaulted() {
+    let e = map_err("name: t\nsteps:\n  - tool: swipeOn\n    direction: up\n    maxSwipes: ${n}\n");
+    assert!(e.kind == ErrorKind::Invalid && e.message.contains("maxSwipes"), "{e}");
+}
+
+#[test]
+fn container_aliases_scope_a_gesture() {
+    let m = mapped(
+        "  - tool: swipeOn\n    direction: up\n    containerElementId: list\n  - tool: swipeOn\n    direction: up\n    containerText: Feed\n",
+    );
+    assert!(matches!(&m[0].calls[0].resolve, Some(Resolve::Gesture { container: Some(c), .. }) if c["elementId"] == "list"));
+    assert!(matches!(&m[1].calls[0].resolve, Some(Resolve::Gesture { container: Some(c), .. }) if c["text"] == "Feed"));
+    assert!(m[0].ignored.is_empty() && m[1].ignored.is_empty());
 }

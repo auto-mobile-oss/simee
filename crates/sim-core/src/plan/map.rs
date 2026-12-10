@@ -20,7 +20,8 @@ pub enum Resolve {
     Wait { selector: Map<String, Value>, timeout_ms: u64 },
     /// A swipe or scroll in `direction` across the screen, or across the element `container`
     /// finds; with `look_for`, repeated until that selector shows (at most `max_swipes` times).
-    /// Fills the method's coordinates.
+    /// Fills the method's coordinates. For `swipe`, `direction` is the way the finger moves; for
+    /// `scroll`, the way the content scrolls (AutoMobile's `scrollTowardsDirection`).
     Gesture { direction: String, container: Option<Map<String, Value>>, look_for: Option<Map<String, Value>>, max_swipes: u32 },
 }
 
@@ -58,6 +59,15 @@ fn object(v: Value) -> Map<String, Value> {
     }
 }
 
+/// The platform a step runs on: its own `platform`, else its device's, else the plan's.
+fn platform(plan: &Plan, step: &Step) -> Option<PlanPlatform> {
+    step.params
+        .get("platform")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .or_else(|| step.device.as_ref().and_then(|d| plan.devices.iter().find(|x| &x.label == d)).and_then(|d| d.platform))
+        .or(plan.platform)
+}
+
 /// A step's parameters, consumed as the mapping reads them.
 struct Params<'a> {
     step: &'a Step,
@@ -68,6 +78,8 @@ impl<'a> Params<'a> {
     fn new(step: &'a Step) -> Self {
         let mut left = step.params.clone();
         left.remove("device");
+        // A step's `platform` picks the call shape ([`platform`]); it is no tool parameter.
+        left.remove("platform");
         Params { step, left }
     }
 
@@ -185,9 +197,10 @@ pub(super) fn map_step(plan: &Plan, index: usize, step: &Step) -> Result<MappedS
             let id = p.need_text(&["appId", "bundleId", "packageName"])?;
             vec![call("terminate", object(json!({"bundle_id": id})))]
         }
-        "tapOn" => tap(&mut p)?,
+        "tapOn" | "tapOnText" => tap(&mut p)?,
         "observe" => observe(&mut p)?,
-        "inputText" => input_text(&mut p)?,
+        "inputText" => input_text(plan, &mut p)?,
+        "sendKeys" => send_keys(&mut p)?,
         "pressButton" => press_button(&mut p)?,
         "imeAction" => {
             let action = p.need_text(&["action", "imeAction"])?;
@@ -195,23 +208,23 @@ pub(super) fn map_step(plan: &Plan, index: usize, step: &Step) -> Result<MappedS
         }
         "homeScreen" => vec![call("button", object(json!({"button": "home"})))],
         "openLink" => {
-            let url = p.need_text(&["url"])?;
+            let url = p.need_text(&["url", "link"])?;
             vec![call("open_url", object(json!({"url": url})))]
         }
-        "rotate" => {
-            let mut args = Map::new();
-            if let Some(o) = p.text(&["orientation"])? {
-                if !["portrait", "landscape", "portrait-upside-down", "landscape-left", "landscape-right"].contains(&o.as_str())
-                    && !o.starts_with("${")
-                {
-                    return Err(p.bad(format!("`orientation` is portrait or landscape, not `{o}`")));
-                }
-                args.insert("orientation".into(), o.into());
-            }
-            vec![call("rotate", args)]
-        }
+        "rotate" => rotate(plan, &mut p)?,
         "scroll" => gesture("scroll", &mut p)?,
-        "swipeOn" | "swipeOnScreen" => gesture("swipe", &mut p)?,
+        "swipeOn" | "swipeOnScreen" => {
+            // AutoMobile's swipeOn moves the finger toward `direction`, unless the plan asks for
+            // the content to scroll that way.
+            let method = match p.text(&["gestureType"])?.as_deref() {
+                None | Some("swipeFingerTowardsDirection") => "swipe",
+                Some("scrollTowardsDirection") => "scroll",
+                Some(other) => {
+                    return Err(p.bad(format!("`gestureType` is swipeFingerTowardsDirection or scrollTowardsDirection, not `{other}`")));
+                }
+            };
+            gesture(method, &mut p)?
+        }
         "pinchOn" => pinch(&mut p)?,
         "auditAccessibility" => audit(&mut p)?,
         tool => {
@@ -245,11 +258,57 @@ fn launch(plan: &Plan, p: &mut Params) -> Result<Vec<Call>, PlanError> {
     Ok(calls)
 }
 
+fn rotate(plan: &Plan, p: &mut Params) -> Result<Vec<Call>, PlanError> {
+    let mut args = Map::new();
+    let Some(o) = p.text(&["orientation"])? else {
+        // A plain turn: Android turns 90° clockwise, iOS to its next orientation.
+        return Ok(vec![call("rotate", args)]);
+    };
+    let known = ["portrait", "landscape", "portrait-upside-down", "landscape-left", "landscape-right"];
+    if !known.contains(&o.as_str()) && !o.starts_with("${") {
+        return Err(p.bad(format!("`orientation` is portrait or landscape, not `{o}`")));
+    }
+    match platform(plan, p.step) {
+        // Android's rotate takes no `orientation`: it sets the user rotation and, as AutoMobile
+        // does unless `lockOrientation: false`, turns auto-rotate off so the sensor keeps it.
+        Some(PlanPlatform::Android) => {
+            let side = match o.as_str() {
+                "portrait" => 0,
+                "landscape" | "landscape-left" => 1,
+                "portrait-upside-down" => 2,
+                "landscape-right" => 3,
+                _ => return Err(p.bad("on Android `orientation` is written out, not a placeholder")),
+            };
+            let lock = p.flag(&["lockOrientation"])?.unwrap_or(true);
+            args.insert("user_rotation".into(), side.into());
+            args.insert("lock".into(), lock.into());
+        }
+        Some(_) => {
+            args.insert("orientation".into(), o.into());
+        }
+        None => {
+            return Err(unsupported(
+                p.step.at,
+                "rotate",
+                "rotate with `orientation` needs the plan's or the step's device `platform`: Android sets `user_rotation`, iOS `orientation`",
+            ));
+        }
+    }
+    Ok(vec![call("rotate", args)])
+}
+
 fn tap(p: &mut Params) -> Result<Vec<Call>, PlanError> {
-    let action = p.text(&["action"])?.unwrap_or_else(|| "tap".to_string());
     let x = p.number(&["x"])?;
     let y = p.number(&["y"])?;
     let duration = p.number(&["duration"])?;
+    let held = duration.as_ref().and_then(Value::as_f64).is_some_and(|d| d > 0.0);
+    // AutoMobile: a positive duration without an action is a long press; with `tap`, an error.
+    let action = match p.text(&["action"])? {
+        None if held => "longPress".to_string(),
+        None => "tap".to_string(),
+        Some(a) if a == "tap" && held => return Err(p.bad("a positive `duration` needs `action: longPress`, not `tap`")),
+        Some(a) => a,
+    };
     let selector = p.selector()?;
     let mut args = Map::new();
     let mut resolve = None;
@@ -300,9 +359,14 @@ fn observe(p: &mut Params) -> Result<Vec<Call>, PlanError> {
     Ok(vec![Call { method: "observe", args: Map::new(), resolve: wait }])
 }
 
-fn input_text(p: &mut Params) -> Result<Vec<Call>, PlanError> {
-    let text = p.need_text(&["text"])?;
-    let clear = p.flag(&["clearText", "clear"])?;
+/// AutoMobile's import replaces a field's text on every platform but iOS, where it inserts.
+fn replaces(plan: &Plan, step: &Step) -> bool {
+    platform(plan, step) != Some(PlanPlatform::Ios)
+}
+
+fn input_text(plan: &Plan, p: &mut Params) -> Result<Vec<Call>, PlanError> {
+    let text = p.need_text(&["text", "value"])?;
+    let clear = p.flag(&["clearText", "clear"])?.or_else(|| replaces(plan, p.step).then_some(true));
     let ime = p.text(&["imeAction"])?;
     let mut args = object(json!({"text": text}));
     if let Some(c) = clear {
@@ -313,6 +377,54 @@ fn input_text(p: &mut Params) -> Result<Vec<Call>, PlanError> {
         && let Some(k) = ime_key(p, &action)?
     {
         calls.push(k);
+    }
+    Ok(calls)
+}
+
+/// AutoMobile's `sendKeys`: focus the `selector`'s field, then its `commands` in order. A `clear`
+/// empties the field before the `type` after it; a `type` inserts, or with `operation: replace`
+/// empties the field first.
+fn send_keys(p: &mut Params) -> Result<Vec<Call>, PlanError> {
+    let selector = p.selector()?;
+    let Some(Value::Array(commands)) = p.take(&["commands"]) else {
+        return Err(p.bad("needs a `commands` list"));
+    };
+    let mut calls = Vec::new();
+    if !selector.is_empty() {
+        calls.push(Call { method: "tap", args: Map::new(), resolve: Some(Resolve::Element { selector }) });
+    }
+    let mut clear = false;
+    for c in &commands {
+        let field = |k: &str| c.get(k).and_then(Value::as_str);
+        match field("action") {
+            Some("clear") => clear = true,
+            Some("type") => {
+                let text = field("text").filter(|t| !t.is_empty()).ok_or_else(|| p.bad("a `type` command needs `text`"))?;
+                let replace = match field("operation") {
+                    Some("replace") => true,
+                    Some("insert") | None => false,
+                    Some(other) => return Err(p.bad(format!("`operation` is insert or replace, not `{other}`"))),
+                };
+                let mut args = object(json!({"text": text}));
+                if clear || replace {
+                    args.insert("clear".into(), true.into());
+                }
+                calls.push(call("type", args));
+                clear = false;
+            }
+            Some("key") => {
+                let key = field("key").ok_or_else(|| p.bad("a `key` command needs `key`"))?;
+                calls.extend(ime_key(p, key)?);
+            }
+            _ => return Err(p.bad("a command's `action` is type, key or clear")),
+        }
+    }
+    if clear {
+        return Err(unsupported(
+            p.step.at,
+            "sendKeys",
+            "sendKeys `clear` with no `type` after it is not supported: simee clears a field as it types",
+        ));
     }
     Ok(calls)
 }
@@ -338,6 +450,7 @@ fn press_button(p: &mut Params) -> Result<Vec<Call>, PlanError> {
     let b = p.need_text(&["button"])?;
     let button = match b.as_str() {
         "home" | "back" | "menu" | "recents" => b.as_str(),
+        "recent" => "recents",
         "volume_up" | "volume-up" => "volume-up",
         "volume_down" | "volume-down" => "volume-down",
         "power" | "lock" => "lock",
@@ -357,11 +470,18 @@ fn gesture(method: &'static str, p: &mut Params) -> Result<Vec<Call>, PlanError>
     if !DIRECTIONS.contains(&direction.as_str()) && !direction.starts_with("${") {
         return Err(p.bad(format!("`direction` is up, down, left or right, not `{direction}`")));
     }
-    let container = p.selector_field("container")?;
+    let mut container = p.selector_field("container")?;
+    // AutoMobile's older flat container keys.
+    for (key, field) in [("containerElementId", "elementId"), ("containerText", "text")] {
+        if let Some(v) = p.text(&[key])? {
+            container.get_or_insert_with(Map::new).entry(field).or_insert(v.into());
+        }
+    }
     let look_for = p.selector_field("lookFor")?;
     let max_swipes = match p.number(&["maxSwipes", "maxScrolls"])? {
         Some(Value::Number(n)) => n.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| p.bad("`maxSwipes` is a count"))?,
-        _ => 10,
+        Some(_) => return Err(p.bad("`maxSwipes` is a count written out, not a placeholder")),
+        None => 10,
     };
     Ok(vec![Call { method, args: Map::new(), resolve: Some(Resolve::Gesture { direction, container, look_for, max_swipes }) }])
 }

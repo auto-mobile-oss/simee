@@ -173,7 +173,8 @@ struct Raw {
 }
 
 /// The keys every step may carry; the rest are the tool's own parameters.
-const STEP_KEYS: &[&str] = &["tool", "params", "device", "label", "optional", "description", "expect", "expectations", "geometry"];
+const STEP_KEYS: &[&str] =
+    &["tool", "command", "params", "device", "label", "optional", "description", "expect", "expectations", "geometry"];
 
 impl Plan {
     /// Parse and validate a plan file.
@@ -295,7 +296,8 @@ fn parse_devices(list: &Spanned<Vec<Spanned<Value>>>) -> Result<Vec<PlanDevice>,
 fn parse_step(node: &Node, devices: &[PlanDevice]) -> Result<Step, PlanError> {
     let at = Pos::of(node);
     let m = &node.value;
-    let tool = match m.get("tool") {
+    // `command` is AutoMobile's older name for `tool`.
+    let tool = match m.get("tool").or_else(|| m.get("command")) {
         Some(Value::String(t)) if !t.is_empty() => t.clone(),
         Some(_) => return Err(invalid(at, "`tool` is a non-empty string")),
         None => return Err(invalid(at, "a step needs a `tool`")),
