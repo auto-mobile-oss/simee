@@ -284,7 +284,7 @@ fn requires_names_known_modules_and_unique_permissions() {
 fn root_blocks_run_in_automobile_order_around_secure_storage() {
     // Channels come before secure storage, which comes before the location block.
     let location = json!({"accuracy": "approximate", "minIntervalMs": 5000, "minDistanceM": 25});
-    let storage = json!({"version": 1, "keys": ["token"], "secure": ["token"]});
+    let storage = json!({"version": 1, "keys": ["state:token"], "secure": ["state:token"]});
     let spec = with(with(base(json!({"platform": ["haptics"]}), text()), "location", location), "storage", storage);
     let spec = with(spec, "state", json!({"token": ""}));
     assert_eq!(refused(&spec), err("storage.secure", "storage.secure requires secureStorage in requires.platform"));

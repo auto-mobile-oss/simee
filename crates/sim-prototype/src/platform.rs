@@ -444,7 +444,7 @@ fn event_error(in_handler: bool, in_timer: bool, path: &str) -> Failure {
     })
 }
 
-/// The per-module call rules (`channelUseError`): the realtime channels, commerce catalog,
+/// The per-module call rules (`channelUseError`): the realtime channels, the root `auth` block, commerce catalog,
 /// notification channels, media players, camera previews and webView nodes a call names.
 fn module_call_error(use_: &CallUse<'_>, declared: &Declared<'_>) -> Failure {
     let path = &use_.path;
@@ -453,6 +453,9 @@ fn module_call_error(use_: &CallUse<'_>, declared: &Declared<'_>) -> Failure {
     // AutoMobile's order: realtime, auth, commerce, notifications, media, camera, webView.
     if let Some(error) = crate::realtime::call_error(&use_.action, path, declared.root) {
         return Some(error);
+    }
+    if call.starts_with("auth.") && !declared.root.get("auth").is_some_and(Value::is_object) {
+        return Some(fail(format!("{path}.call"), format!("{call} requires a root auth block")));
     }
     if call.starts_with("commerce.") {
         let Some(commerce) = declared.root.get("commerce").and_then(Value::as_object) else {
@@ -522,7 +525,7 @@ fn call_error(use_: &CallUse<'_>, declared: &Declared<'_>) -> Failure {
         return cross;
     }
     let into = action.get("into").and_then(Value::as_str)?;
-    into_error(into).map(|message| fail(format!("{path}.into"), message))
+    into_error(into, "platform").map(|message| fail(format!("{path}.into"), message))
 }
 
 fn arguments_error(call: &str, args: &Map<String, Value>, path: &str, def: &CallDef) -> Failure {
@@ -565,18 +568,18 @@ fn argument_value_error(call: &str, name: &str, value: &Value, at: &str, rule: &
 }
 
 /// `platform` and `request` share this rule: a `/data` object member, never an array element.
-fn into_error(into: &str) -> Option<String> {
-    if into == "/platform" || into.starts_with("/platform/") {
+pub(crate) fn into_error(into: &str, action: &str) -> Option<String> {
+    if action == "platform" && (into == "/platform" || into.starts_with("/platform/")) {
         return Some("/platform is read-only: write a platform call result into /data".into());
     }
     let bound = into.split('/').map(|segment| if segment == "{index}" { "0" } else { segment }).collect::<Vec<_>>().join("/");
     let pointer = bound.strip_prefix("/data").filter(|p| bound.starts_with("/data/") && is_data_pointer(p));
     let Some(pointer) = pointer else {
-        return Some("platform into is /data/<RFC 6901 pointer> and addresses a member of data".into());
+        return Some(format!("{action} into is /data/<RFC 6901 pointer> and addresses a member of data"));
     };
     let last = &pointer[pointer.rfind('/').map_or(0, |i| i + 1)..];
     let element = last == "-" || (!last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()));
-    element.then(|| "platform into must name an object member, not an array element, so into__meta can be written beside it".into())
+    element.then(|| format!("{action} into must name an object member, not an array element, so into__meta can be written beside it"))
 }
 
 fn gesture_error(use_: &CallUse<'_>) -> Failure {
@@ -910,11 +913,11 @@ mod tests {
 
     #[test]
     fn into_names_a_data_object_member() {
-        assert_eq!(into_error("/data/result"), None);
-        assert_eq!(into_error("/data/rows/{index}/x"), None);
-        assert!(into_error("/data/rows/{index}").is_some_and(|m| m.contains("array element")));
-        assert!(into_error("/state/x").is_some_and(|m| m.contains("RFC 6901")));
-        assert!(into_error("/data").is_some_and(|m| m.contains("RFC 6901")));
+        assert_eq!(into_error("/data/result", "platform"), None);
+        assert_eq!(into_error("/data/rows/{index}/x", "platform"), None);
+        assert!(into_error("/data/rows/{index}", "platform").is_some_and(|m| m.contains("array element")));
+        assert!(into_error("/state/x", "platform").is_some_and(|m| m.contains("RFC 6901")));
+        assert!(into_error("/data", "platform").is_some_and(|m| m.contains("RFC 6901")));
     }
 
     #[test]
