@@ -358,7 +358,7 @@ pub fn backdrop() -> rune::WindowBackdrop {
 
 /// The window options Mica needs: transparent, on Windows.
 pub fn options(options: Option<rune::WindowOptions>) -> Option<rune::WindowOptions> {
-    if cfg!(windows) { Some(rune::WindowOptions { transparent: true, ..options.unwrap_or_default() }) } else { options }
+    if cfg!(windows) { Some(options.unwrap_or_default().transparent(true)) } else { options }
 }
 
 /// The main window's Mica: the backdrop and the transparent window it needs.

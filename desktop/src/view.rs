@@ -538,7 +538,7 @@ pub fn resources_entry(s: &State, t: Theme) -> El {
         s,
         t,
     )
-    .on_press_tx(|s: &mut State, tx: &mut Tx| crate::panes::sliding(s, tx, |s| crate::resources::toggle(s, crate::panes::Cause::Button)))
+    .on_press(|s: &mut State, tx: &mut Tx| crate::panes::sliding(s, tx, |s| crate::resources::toggle(s, crate::panes::Cause::Button)))
 }
 
 /// The bottom group's API status ([`sidebar_bottom`]).
@@ -580,7 +580,7 @@ pub fn settings_entry(s: &State, t: Theme) -> El {
         s,
         t,
     )
-    .on_press_tx(crate::settings_window::open)
+    .on_press(crate::settings_window::open)
 }
 
 /// The entries of the pages of what isn't about one device (#1348, #1349, #1372): Tooling (the
@@ -700,7 +700,7 @@ pub fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Optio
         .focus_selected(selected)
         .w_full()
         .radius(radius::SM)
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::list::activate(s, &udid, tx.mods().alt))
+        .on_press(move |s: &mut State, tx: &mut Tx| crate::list::activate(s, &udid, tx.mods().alt))
         .on_secondary_press(move |s: &mut State, press, tx: &mut Tx| crate::device_menu::row_menu(s, &menu_udid, press, tx))
         // Dragged onto the stage, into a pane or toward its edge ([`crate::split_view`], #1458).
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
@@ -1262,7 +1262,7 @@ pub const LOG_TAIL: usize = 4;
 pub fn android_tools(s: &State, head: El, t: Theme) -> El {
     let logs = crate::sidebar::PaneId::Logs;
     let log_bar = row().w_full().gap(8.0).center_y().child(text("LOG").font(type_::SECTION).color(t.text_secondary).grow(1.0)).child(
-        toggle_button("log-open", logs.icon(), &logs.help(), false, None, t).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        toggle_button("log-open", logs.icon(), &logs.help(), false, None, t).on_press(move |s: &mut State, tx: &mut Tx| {
             crate::panes::sliding(s, tx, |s| crate::sidebar::select(s, logs, crate::panes::Cause::Button))
         }),
     );

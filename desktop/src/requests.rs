@@ -1667,7 +1667,7 @@ fn body_view<S: Streams>(
                 .radius(radius::SM)
                 .fill(t.control_off)
                 .hover(t.hover)
-                .on_press_tx(move |_: &mut S, tx: &mut Tx| tx.copy(copied.to_string()))
+                .on_press(move |_: &mut S, tx: &mut Tx| tx.copy(copied.to_string()))
                 .child(icon(&icons::COPY, 14.0).color(t.text));
             let mut c = c.child(row().w_full().gap(8.0).child(copy));
             if cut {

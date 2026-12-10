@@ -607,7 +607,7 @@ fn card(p: &Placed, e: &Entry, t: Theme) -> El {
         // It moves on the window's clock: every frame lands where `placed` puts it.
         .instant_changes()
         .child(el().w_full().h_full().pixels_fit(&e.thumb, SurfaceFit::Fill))
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| act(s, id, Act::Open, tx))
+        .on_press(move |s: &mut State, tx: &mut Tx| act(s, id, Act::Open, tx))
         .on_secondary_press(move |s: &mut State, press, tx: &mut Tx| menu(s, id, press, tx))
         .on_hover_change(move |s: &mut State, inside, tx: &mut Tx| s.previews.hover(id, inside, tx.clock()))
         .on_wheel(move |s: &mut State, w: WheelEvent, tx: &mut Tx| s.previews.swipe(id, &w, tx.clock()))

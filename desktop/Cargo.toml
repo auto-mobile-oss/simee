@@ -41,10 +41,10 @@ base64 = { version = "0.23", default-features = false, features = ["std"] }
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
 # The 3D view's own pipeline (`src/scene/`) draws with Rune's wgpu through `rune::wgpu`, so no
 # wgpu entry of its own.
-rune = { git = "https://github.com/anomalyco/rune", rev = "433601b54410a83040d3e2187c36c1203734a63c" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
 # The split canvas's nested two-pane splits and their dividers (`SplitPane`, `src/split_view.rs`, #851).
 # Same rev as `rune`; no default features: the desktop draws no highlighted code through the kit.
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "433601b54410a83040d3e2187c36c1203734a63c", default-features = false }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee", default-features = false }
 
 # HTTPS inspection (#182) behind the Network section's Inspect HTTPS: sim-api's `inspect`, which
 # builds aws-lc's C. On for every desktop target, Linux (#714) and Windows (#2009) included: the
@@ -97,15 +97,15 @@ openh264 = ["sim-encode/openh264"]
 # Rune doesn't propagate its patches; apps must repeat them at the same rev. Bump all of these
 # together with `rune` and `rune-kit` above.
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "433601b54410a83040d3e2187c36c1203734a63c" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "433601b54410a83040d3e2187c36c1203734a63c" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "433601b54410a83040d3e2187c36c1203734a63c" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "433601b54410a83040d3e2187c36c1203734a63c" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "433601b54410a83040d3e2187c36c1203734a63c" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "433601b54410a83040d3e2187c36c1203734a63c" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "433601b54410a83040d3e2187c36c1203734a63c" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "433601b54410a83040d3e2187c36c1203734a63c" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "433601b54410a83040d3e2187c36c1203734a63c" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
 
 # `deny`, not `forbid`: only `src/surface.rs` (the zero-copy IOSurface bridge) opts back in.
 [lints.rust]

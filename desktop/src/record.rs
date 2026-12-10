@@ -662,11 +662,11 @@ pub fn quit_sheet(s: &State, t: rune::tok::Theme) -> Option<El> {
         let accent = crate::host_look::dialog_accent(rune::tok::accent(0, s.dark));
         vec![
             crate::palette::sheet_button("quit-save-cancel", "Cancel", t.control_off, t.text)
-                .on_press_tx(|s: &mut State, tx: &mut Tx| answer_quit(s, QuitChoice::Cancel, tx)),
+                .on_press(|s: &mut State, tx: &mut Tx| answer_quit(s, QuitChoice::Cancel, tx)),
             crate::palette::sheet_button("quit-save-quit", &crate::host_terms::quit_without_saving(), t.control_off, t.text)
-                .on_press_tx(|s: &mut State, tx: &mut Tx| answer_quit(s, QuitChoice::Quit, tx)),
+                .on_press(|s: &mut State, tx: &mut Tx| answer_quit(s, QuitChoice::Quit, tx)),
             crate::palette::sheet_button("quit-save-yes", &crate::host_terms::save_and_quit(), accent, Color::WHITE)
-                .on_press_tx(|s: &mut State, tx: &mut Tx| answer_quit(s, QuitChoice::Save, tx)),
+                .on_press(|s: &mut State, tx: &mut Tx| answer_quit(s, QuitChoice::Save, tx)),
         ]
     };
     let dismiss: fn(&mut State) = |s| {
@@ -851,7 +851,7 @@ fn overlay_at<S: Queue>(v: &View, room: Option<f32>, bottom: f32) -> El {
             .radius(BUTTON / 2.0)
             .hover(white.alpha(0.16))
             .disabled(v.busy)
-            .on_press_tx(|s: &mut S, tx: &mut Tx| s.queue(Action::Record(press_op(tx.mods()))))
+            .on_press(|s: &mut S, tx: &mut Tx| s.queue(Action::Record(press_op(tx.mods()))))
             .child(icon(glyph, 20.0).color(if v.busy { red.alpha(0.5) } else { red })),
     );
     if let Some(take) = &v.recording {
