@@ -1422,6 +1422,10 @@ the runtime):
   ([KVM API 4.138](https://docs.kernel.org/virt/kvm/api.html)).
 - **Freeze** keeps the vCPUs held. Nothing runs, so no timer fires, and device interrupts wait
   in the GIC. On resume the counter continues from the value it had when the last vCPU left.
+  Host-side feeds that tick on their own wait too: the stock sensor feed sent a batch every
+  `set-delay` into a pipe the frozen guest couldn't read (about 0.3 CPU-s per 120 s, 60–75 % of
+  a parked device's host CPU, and a backlog delivered stale at the resume, #2717), so it waits
+  for the resume (`GuestClock::wait_thawed`).
 - **Step** advances in sub-steps, stopping at each vCPU's armed vtimer deadline in the window.
   At each stop the guest runs until every released vCPU is idle again with its timer re-armed
   past that time (at most 20 ms), so timers fire in order, each at its own time. Deadlines closer
