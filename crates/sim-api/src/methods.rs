@@ -31,7 +31,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          memory and PSI), swap, free disk on the data volume, thermal state (macOS: the system thermal state; Linux: thermal zones, \
          frequency caps, throttle events), power (source, battery, Low Power Mode or platform profile), 1/5/15-minute averages from a \
          1 s ring (with time spent in each thermal state), the load trend, and an admit/hold/backoff verdict with every reason; `hogs` lists host processes outside the devices that spin \
-         (30% of a core for 30 s) or respawn (4+ a minute), known daemons with a `hint` (bluetoothd, WirelessRadioManagerd, mds/mdworker), \
+         (30% of a core for 30 s) or respawn (4+ a minute), known daemons with a `hint` for the host's OS (bluetoothd on Linux and macOS; WirelessRadioManagerd and mds/mdworker on macOS), \
          and a known one holds the verdict as `host_daemon:<name>` (Linux; `hogs_unavailable` says why not on macOS yet)",
     ),
     (
@@ -1079,8 +1079,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("open_url", "device, url; iOS: set?", "Open a URL (Android: `am start -a VIEW`)"),
     (
         "install",
-        "device, path | existing; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?",
-        "Install an .app (Android: .apk or .aab; `paths` adds splits)",
+        "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?",
+        "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed: skip an identical build \
+         ({skipped: true, reason}); reset_data: clear the app's data too",
     ),
     ("uninstall", "device, bundle_id; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (
@@ -2477,9 +2478,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "shake",
-        "device, duration_ms?(1000), intensity?(30)",
-        "Shake the device: the accelerometer swings intensity m/s² each way along the device's x axis every 50 ms for \
-         duration_ms (at most 60000), over one console session, then goes back to what it read before, even when a swing fails",
+        "device; Android: duration_ms?(1000), intensity?(30); iOS: backend?(auto|native|stock), set?",
+        "Shake the device. Android: the accelerometer swings intensity m/s² each way along the device's x axis every 50 ms for \
+         duration_ms (at most 60000), over one console session, then goes back to what it read before, even when a swing fails. \
+         iOS: UIKit's shake motion event (`motionEnded` with `.motionShake`, SwiftUI's shake handlers), one event with no \
+         duration_ms or intensity (refused): native posts the `com.apple.UIKit.SimulatorShake` Darwin notification through \
+         CoreSimulator, stock runs `simctl spawn <udid> notifyutil -p` of it; returns {backend_used}",
     ),
     (
         "motion_trace",
@@ -2897,6 +2901,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "ui_updates",
     // Key chords in the focused field: Android's Ctrl, Shift and Alt forms, iOS's Cmd, Option and Shift (#2435).
     "select",
+    // Android swings the accelerometer; iOS posts UIKit's shake notification (#2486).
+    "shake",
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
@@ -2943,7 +2949,6 @@ const ANDROID_ONLY: &[&str] = &[
     "phone_call",
     "sms",
     "sensor",
-    "shake",
     "motion_trace",
     "memory",
     "xr",

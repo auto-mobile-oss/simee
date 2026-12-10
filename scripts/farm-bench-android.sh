@@ -26,7 +26,8 @@
 # start together, so the concurrent-boot load is not what is measured.
 #
 # Settled: the guest says sys.boot_completed=1, and the emu process then used under SETTLE_CPU %
-# of one host core over SETTLE_S seconds (host-side: no adb load on a busy guest). That is where
+# of one host core over the trailing SETTLE_S seconds, checked at every poll (`settle_at`; each
+# device's trace is cpu-<avd>.tsv in the run directory) (host-side: no adb load on a busy guest). That is where
 # a farm can hand the device to a test without it fighting its own boot work.
 #
 # Memory is reported two ways because per-process RSS counts Hypervisor.framework-mapped guest
@@ -109,6 +110,16 @@ idle_wakeups() {
     blk && $1 ~ /^[0-9]+$/ { v = $2; gsub(/[^0-9]/, "", v); w[blk, $1] = v; seen[$1] = 1 }
     END { for (p in seen) if ((1, p) in w && (2, p) in w) printf "%s %.1f\n", p, (w[2, p] - w[1, p]) / s }'
 }
+# When a device settled: the first sample of its trace (from boot complete, "t cpu_seconds" per
+# line) at which the emu process used under $3 % of a core since the latest sample at least $2 s
+# older; nothing when none did. A trailing window checked at every sample, not tumbling windows
+# restarted after each busy one: those put settle on boot + a multiple of $2 s, so a guest tail a
+# fraction of a second longer cost a whole window (#2718: 18 s or 24 s, round to round).
+settle_at() {
+  awk -v s="$2" -v lim="$3" '{ t[NR] = $1; c[NR] = $2
+      while (j < NR && t[j + 1] <= $1 - s) j++
+      if (j && $1 > t[j] && 100 * ($2 - c[j]) / ($1 - t[j]) < lim) { print $1; exit } }' "$1"
+}
 # Sum of vCPU runs (= exits) and of PL011 accesses in an EMU_EXIT_PROFILE snapshot.
 exits() { awk '$1=="C" {c+=$3} $1=="R" && $2=="pl011" {p+=$4+$5} END {printf "%d %d\n", c, p}' "$1" 2>/dev/null; }
 
@@ -177,7 +188,7 @@ fi
 t_make=$(awk -v a="$(now)" -v b="$t_make0" 'BEGIN {printf "%.2f", a-b}')
 
 sys0=$(sys_mb); free0=$(free_mb); load0=$(load1)
-pids=(); ports=(); launched_at=(); deadline=(); booted_at=(); settled_at=(); state=(); last_cpu=(); last_t=()
+pids=(); ports=(); launched_at=(); deadline=(); booted_at=(); settled_at=(); state=()
 started=0
 t0=$(now)
 launch() {
@@ -214,16 +225,13 @@ while :; do
     if [ "${state[i]}" = booting ]; then
       if grep -q '^emu: boot completed' "$run/emu-${names[i]}.log" 2>/dev/null &&
         [ "$("$adb" -s "emulator-${ports[i]}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
-        state[i]=booted; booted_at[i]=$t; last_cpu[i]=$(cpu_s "$pid"); last_t[i]=$t
+        state[i]=booted; booted_at[i]=$t
+        echo "$t $(cpu_s "$pid")" > "$run/cpu-${names[i]}.tsv"
       fi
-    elif awk -v a="$t" -v b="${last_t[i]}" -v s="$settle_s" 'BEGIN {exit !(a-b>=s)}'; then
-      c=$(cpu_s "$pid")
-      pct=$(awk -v c="$c" -v p="${last_cpu[i]}" -v a="$t" -v b="${last_t[i]}" 'BEGIN {printf "%.0f", 100*(c-p)/(a-b)}')
-      if [ "$pct" -lt "$settle_cpu" ]; then
-        state[i]=settled; settled_at[i]=$t; active=$((active - 1))
-      else
-        last_cpu[i]=$c; last_t[i]=$t
-      fi
+    else
+      echo "$t $(cpu_s "$pid")" >> "$run/cpu-${names[i]}.tsv"
+      at=$(settle_at "$run/cpu-${names[i]}.tsv" "$settle_s" "$settle_cpu")
+      if [ -n "$at" ]; then state[i]=settled; settled_at[i]=$at; active=$((active - 1)); fi
     fi
   done
   # Admission: at most K devices booting or settling at once.

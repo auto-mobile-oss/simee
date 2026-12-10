@@ -411,7 +411,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `request_press_button` (iOS RequestType.swift:29) | Press a hardware button (home, volume, power, action, camera) | `button` | partial: `button` lists no `camera` for iPhone; other buttons verified in the method table only | unverified |
 | `request_press_home` (iOS RequestType.swift:30) | Home button | `button` (button `home`) | covered | - |
 | `request_press_back` (iOS RequestType.swift:31) | Back navigation on iOS | `button` | partial: `button` `back` is Android only; what the runner does for iOS back is not checked here | unverified |
-| `request_shake` (iOS RequestType.swift:32) | Shake gesture on iOS | `shake` (Android only: accelerometer) | gap | #2486 |
+| `request_shake` (iOS RequestType.swift:32) | Shake gesture on iOS | `shake` (iOS: UIKit's shake notification, native or stock) | covered | - |
 | `request_recent_apps` (iOS RequestType.swift:33) | Open the iOS app switcher | `button` (`recents` listed for Android) | partial: no iOS app switcher method | unverified |
 | `request_action` (Android WebSocketRequest.kt:311; iOS RequestType.swift:36) | Accessibility action on a node (click, long click, scroll, focus, custom, ...) | `act` (Android actions; iOS click, increment, scroll, custom, long press) | covered |  |
 | `request_activate_accessibility_link` (Android WebSocketRequest.kt:340; iOS RequestType.swift:37) | Activate a link inside an accessibility element | `act` (`activate_link {text?, occurrence?}` on iOS) | partial: iOS only | #2429 |

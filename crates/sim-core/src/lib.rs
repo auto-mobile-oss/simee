@@ -112,6 +112,7 @@ pub mod indigo;
 pub mod initramfs;
 pub mod input;
 pub mod inspector;
+pub mod install_identity;
 pub mod intent;
 pub mod ios_display;
 pub mod ios_memory;

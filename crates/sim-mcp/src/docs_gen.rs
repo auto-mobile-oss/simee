@@ -61,8 +61,22 @@ fn blocks() -> Vec<(&'static str, &'static str, String)> {
     vec![("docs/api.md", "methods", methods_table()), ("docs/mcp.md", "toolsets", toolsets()), ("docs/mcp.md", "tasks", tasks())]
 }
 
+/// The checkout to check or bless: `SIMEE_REPO_ROOT` (`cargo xtask docs` sets it to the checkout it
+/// runs in), else the path this test was built at, which a moved worktree or a shared target
+/// directory can leave pointing at a different checkout (#3083).
+fn root_from(env: Option<std::ffi::OsString>) -> PathBuf {
+    env.filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+}
+
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    root_from(std::env::var_os("SIMEE_REPO_ROOT"))
+}
+
+#[test]
+fn the_checkout_comes_from_the_environment_before_the_build_path() {
+    assert_eq!(root_from(Some("/work/tree".into())), PathBuf::from("/work/tree"));
+    assert!(root_from(Some("".into())).ends_with("../.."));
+    assert!(root_from(None).ends_with("../.."));
 }
 
 /// The blocks regenerated into the docs, or the names of the ones that are stale. With
