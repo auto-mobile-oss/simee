@@ -4,10 +4,12 @@
 //! `prototypePermissionRules.ts` and `prototypeRequest.ts`'s `into` rule. The strict policy's
 //! share asset check (`shareAssetsError`) is here too, since it reruns the share rules.
 //!
-//! The call uses of AutoMobile's platform check are ported here and its root blocks in
-//! `platform_blocks.rs`; handlers, `{platform}` reads, `{event}` bindings and per-module call
-//! rules are not yet. Component definitions are not scanned: the
-//! checks see the spec as AutoMobile sees it after expansion, where `components` is gone.
+//! Every use of AutoMobile's platform check is ported here (`prototypePlatformUses` and
+//! `useError`: handlers, calls, `{platform}` reads with their comparisons, `{event}` bindings,
+//! then the commerce, camera and webView call rules of `channelUseError`, and the reserved emit
+//! names), its root blocks in `platform_blocks.rs`. The realtime, auth, notifications and media
+//! call rules are not yet. Component definitions are not scanned: the checks see the spec as
+//! AutoMobile sees it after expansion, where `components` is gone.
 
 use crate::contract::{Rule, contract};
 use crate::json::{cmp_utf16, key_path, stringify};
@@ -75,6 +77,16 @@ fn lookup(call: &str) -> Option<(&'static str, &'static CallDef)> {
     Some((name.as_str(), calls.get(op)?))
 }
 
+/// One platform construct found in the spec at its path (AutoMobile's `PrototypePlatformUse`
+/// kinds the checks judge): a `platform.on` handler, a call, a `{platform}` read or an `{event}`
+/// binding.
+pub(crate) enum Use<'a> {
+    Handler { event: &'a str },
+    Call(CallUse<'a>),
+    Read { pointer: Cow<'a, str>, condition: Option<&'a Map<String, Value>> },
+    Event { in_handler: bool, in_timer: bool },
+}
+
 /// One platform call found in the spec, at its path, with its gesture provenance.
 pub(crate) struct CallUse<'a> {
     pub path: String,
@@ -84,6 +96,7 @@ pub(crate) struct CallUse<'a> {
 
 #[derive(Clone, Copy)]
 struct Scan {
+    in_handler: bool,
     in_timer: bool,
     in_node: bool,
     user_gesture: bool,
@@ -106,13 +119,46 @@ fn member_scan(object: &Map<String, Value>, key: &str, scan: Scan) -> Scan {
     let timer = kind == Some("startTimer");
     let deferred = timer || (key.starts_with("on") && !gesture && key != "onSuccess" && key != "onError");
     Scan {
+        in_handler: scan.in_handler,
         in_timer: scan.in_timer || timer,
         in_node: !deferred && (node || scan.in_node),
         user_gesture: if node { gesture } else { !deferred && ((gesture && scan.in_node) || scan.user_gesture) },
     }
 }
 
-fn scan_value<'a>(value: &'a Value, path: &str, scan: Scan, uses: &mut Vec<CallUse<'a>>) {
+/// The uses an object is itself (`ownUses`): a call, or, for a non-typed object, a `{platform}`
+/// read and an `{event}` binding.
+fn own_uses<'a>(object: &'a Map<String, Value>, path: &str, scan: Scan, uses: &mut Vec<(String, Use<'a>)>) {
+    let kind = object.get("type");
+    let call = |action, uses: &mut Vec<(String, Use<'a>)>| {
+        uses.push((path.to_owned(), Use::Call(CallUse { path: path.to_owned(), action, user_gesture: scan.user_gesture })));
+    };
+    if kind.and_then(Value::as_str) == Some("pasteButton") {
+        let mut action = Map::new();
+        action.insert("type".into(), "platform".into());
+        action.insert("call".into(), "clipboard.paste".into());
+        if let Some(into) = object.get("into") {
+            action.insert("into".into(), into.clone());
+        }
+        call(Cow::Owned(action), uses);
+    }
+    if kind.and_then(Value::as_str) == Some("platform") && object.get("call").is_some_and(Value::is_string) {
+        call(Cow::Borrowed(object), uses);
+    }
+    if kind.is_some() {
+        return;
+    }
+    if let Some(pointer) = object.get("platform").and_then(Value::as_str) {
+        uses.push((format!("{path}.platform"), Use::Read { pointer: Cow::Borrowed(pointer), condition: Some(object) }));
+    }
+    if object.get("event").is_some_and(Value::is_string) {
+        uses.push((format!("{path}.event"), Use::Event { in_handler: scan.in_handler, in_timer: scan.in_timer }));
+    }
+}
+
+/// Deep scan of nodes and actions. Emit payloads, literal repeat items and `{value}` literals are
+/// data. Recursion follows the spec's nesting, which the contract walk has bounded already.
+fn scan_value<'a>(value: &'a Value, path: &str, scan: Scan, uses: &mut Vec<(String, Use<'a>)>) {
     if let Value::Array(items) = value {
         for (index, child) in items.iter().enumerate() {
             scan_value(child, &format!("{path}[{index}]"), scan, uses);
@@ -121,21 +167,9 @@ fn scan_value<'a>(value: &'a Value, path: &str, scan: Scan, uses: &mut Vec<CallU
     }
     // A `{value}` binding's literal is opaque data.
     let Some(object) = value.as_object().filter(|o| !(o.len() == 1 && o.contains_key("value"))) else { return };
-    let kind = object.get("type").and_then(Value::as_str);
-    if kind == Some("pasteButton") {
-        let mut action = Map::new();
-        action.insert("type".into(), "platform".into());
-        action.insert("call".into(), "clipboard.paste".into());
-        if let Some(into) = object.get("into") {
-            action.insert("into".into(), into.clone());
-        }
-        uses.push(CallUse { path: path.to_owned(), action: Cow::Owned(action), user_gesture: scan.user_gesture });
-    }
-    if kind == Some("platform") && object.get("call").is_some_and(Value::is_string) {
-        uses.push(CallUse { path: path.to_owned(), action: Cow::Borrowed(object), user_gesture: scan.user_gesture });
-    }
+    own_uses(object, path, scan, uses);
     // A component use is replaced by its expansion before AutoMobile scans.
-    if kind == Some("use") {
+    if object.get("type").and_then(Value::as_str) == Some("use") {
         return;
     }
     for key in sorted_keys(object) {
@@ -151,34 +185,24 @@ fn scan_value<'a>(value: &'a Value, path: &str, scan: Scan, uses: &mut Vec<CallU
     }
 }
 
-/// Every platform call in scan order: `platform.on` handlers, channel handlers, `links` actions,
-/// then the node tree.
-pub(crate) fn call_uses(spec: &Value) -> Vec<CallUse<'_>> {
+/// Every platform use in AutoMobile's scan order (`prototypePlatformUses`): `platform.on`
+/// handlers, channel handlers, `links` actions, the node tree, then `{platform:/...}`
+/// placeholders in text fields. Each comes with the path its error is reported at.
+pub(crate) fn platform_uses(spec: &Value) -> Vec<(String, Use<'_>)> {
     let mut uses = Vec::new();
     let Some(root) = spec.as_object() else { return uses };
-    let none = Scan { in_timer: false, in_node: false, user_gesture: false };
+    let none = Scan { in_handler: false, in_timer: false, in_node: false, user_gesture: false };
     if let Some(handlers) = root.get("platform").and_then(|p| p.get("on")).and_then(Value::as_object) {
         for event in sorted_keys(handlers) {
-            let user_initiated = event_user_initiated(event);
+            let user_gesture = event_user_initiated(event);
             let at = format!("platform.on[{}]", stringify(&Value::String(event.clone())));
-            scan_value(&handlers[event.as_str()], &at, Scan { user_gesture: user_initiated, ..none }, &mut uses);
+            uses.push((at.clone(), Use::Handler { event }));
+            scan_value(&handlers[event.as_str()], &at, Scan { in_handler: true, user_gesture, ..none }, &mut uses);
         }
     }
-    if let Some(channels) = root.get("channels").and_then(Value::as_object) {
-        for id in sorted_keys(channels) {
-            let channel = channels[id.as_str()].as_object();
-            let at = key_path("channels", id);
-            for key in ["onOpen", "onClose", "onError"] {
-                if let Some(handler) = channel.and_then(|c| c.get(key)) {
-                    scan_value(handler, &format!("{at}.{key}"), none, &mut uses);
-                }
-            }
-            let routes = channel.and_then(|c| c.get("routes")).and_then(Value::as_array);
-            for (index, route) in routes.into_iter().flatten().enumerate() {
-                if let Some(actions) = route.get("actions") {
-                    scan_value(actions, &format!("{at}.routes[{index}].actions"), none, &mut uses);
-                }
-            }
+    for (handler, path) in crate::fields::channel_handlers(spec) {
+        if let Some(handler) = handler {
+            scan_value(handler, &path, Scan { in_handler: true, ..none }, &mut uses);
         }
     }
     for (index, entry) in root.get("links").and_then(Value::as_array).into_iter().flatten().enumerate() {
@@ -189,24 +213,60 @@ pub(crate) fn call_uses(spec: &Value) -> Vec<CallUse<'_>> {
     if let Some(node) = root.get("root") {
         scan_value(node, "root", none, &mut uses);
     }
+    // `{platform:/pointer}` placeholders in text fields, outside `{data:...}` spans.
+    for (node, path) in crate::semantic::walk_nodes(spec) {
+        crate::fields::node_fields(node, &path, false, &mut |value, at, kind| {
+            let Some(text) = value.as_str().filter(|_| kind == "text") else { return };
+            let consumed = crate::gates::placeholder_spans(text, "data:");
+            for (pointer, start, _) in crate::gates::placeholder_spans(text, "platform:") {
+                if !consumed.iter().any(|(_, s, e)| *s <= start && start < *e) {
+                    uses.push((at.to_owned(), Use::Read { pointer: Cow::Owned(pointer), condition: None }));
+                }
+            }
+        });
+    }
     uses
 }
 
-fn event_user_initiated(event: &str) -> bool {
-    let Some((module, name)) = event.split_once('.') else { return false };
-    let events = contract().raw.get("platformModules").and_then(|m| m.get(module)).and_then(|m| m.get("events"));
-    events.and_then(|e| e.get(name)).and_then(|e| e.get("userInitiated")).and_then(Value::as_bool) == Some(true)
+/// Every platform call in scan order.
+pub(crate) fn call_uses(spec: &Value) -> Vec<CallUse<'_>> {
+    platform_uses(spec)
+        .into_iter()
+        .filter_map(|(_, use_)| match use_ {
+            Use::Call(call) => Some(call),
+            _ => None,
+        })
+        .collect()
 }
 
-/// What the spec declares that calls are checked against.
-struct Declared {
+fn event_user_initiated(event: &str) -> bool {
+    event_module(event).is_some_and(|(_, def)| def.get("userInitiated").and_then(Value::as_bool) == Some(true))
+}
+
+fn module_def(name: &str) -> Option<&'static Map<String, Value>> {
+    contract().raw.get("platformModules").and_then(|m| m.get(name)).and_then(Value::as_object)
+}
+
+/// The module and definition of a `<module>.<event>` handler name, when both exist.
+fn event_module(event: &str) -> Option<(&str, &'static Map<String, Value>)> {
+    let (module, name) = event.split_once('.').filter(|(m, n)| !m.is_empty() && !n.is_empty())?;
+    let def = module_def(module)?.get("events")?.get(name)?.as_object()?;
+    Some((module, def))
+}
+
+/// What the spec declares that platform uses are checked against (`platformContext`).
+struct Declared<'a> {
     platform: BTreeSet<String>,
     permissions: BTreeSet<String>,
     background: BTreeSet<String>,
+    root: &'a Value,
+    players: BTreeSet<&'a str>,
+    previews: BTreeSet<&'a str>,
+    web_views: BTreeSet<&'a str>,
 }
 
-impl Declared {
-    fn of(spec: &Value) -> Self {
+impl<'a> Declared<'a> {
+    fn of(spec: &'a Value) -> Self {
         let requires = spec.get("requires").filter(|r| r.is_object());
         let field = |name: &str| strings(requires.and_then(|r| r.get(name))).into_iter().collect();
         let permissions = requires
@@ -216,18 +276,208 @@ impl Declared {
             .flatten()
             .filter_map(|p| p.get("name").and_then(Value::as_str).map(str::to_owned))
             .collect();
-        Declared { platform: field("platform"), permissions, background: field("background") }
+        let nodes = crate::semantic::walk_nodes(spec);
+        let ids = |kind: &str| -> BTreeSet<&'a str> {
+            nodes
+                .iter()
+                .filter(|(node, _)| node.get("type").and_then(Value::as_str) == Some(kind))
+                .filter_map(|(node, _)| node.get("id").and_then(Value::as_str))
+                .collect()
+        };
+        // `prototypeMediaPlayers`: the root players, then each videoPlayer with an inline source.
+        let mut players: BTreeSet<&str> = spec
+            .get("media")
+            .and_then(|m| m.get("players"))
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .map(|(k, _)| k.as_str())
+            .collect();
+        players.extend(
+            nodes
+                .iter()
+                .filter(|(node, _)| node.get("type").and_then(Value::as_str) == Some("videoPlayer") && node.contains_key("source"))
+                .filter_map(|(node, _)| node.get("id").and_then(Value::as_str)),
+        );
+        Declared {
+            platform: field("platform"),
+            permissions,
+            background: field("background"),
+            root: spec,
+            players,
+            previews: ids("cameraPreview"),
+            web_views: ids("webView"),
+        }
     }
 }
 
-/// The first platform call error (AutoMobile's `callError`, then `callGestureError`), in scan
-/// order.
-pub(crate) fn call_errors(spec: &Value) -> Failure {
+/// The first platform vocabulary error after the root blocks (`prototypePlatformError`): each use
+/// in scan order (`useError`, then a call's per-module rules). The per-action rules (reserved
+/// emit names) run after it, with the secure storage rules (`emit_name_error`).
+pub(crate) fn platform_errors(spec: &Value) -> Failure {
     let declared = Declared::of(spec);
-    call_uses(spec).iter().find_map(|use_| call_error(use_, &declared).or_else(|| gesture_error(use_)))
+    platform_uses(spec).iter().find_map(|(path, use_)| match use_ {
+        Use::Handler { event } => handler_error(event, path, &declared),
+        Use::Call(call) => call_error(call, &declared).or_else(|| gesture_error(call)).or_else(|| module_call_error(call, &declared)),
+        Use::Read { pointer, condition } => read_error(pointer, path, &declared).or_else(|| comparison_error(pointer, *condition, path)),
+        Use::Event { in_handler, in_timer } => event_error(*in_handler, *in_timer, path),
+    })
 }
 
-fn call_error(use_: &CallUse<'_>, declared: &Declared) -> Failure {
+fn not_declared(path: &str, module: &str) -> Failure {
+    Some(fail(path, format!("Platform module {module} is not declared in requires.platform")))
+}
+
+/// A `platform.on` handler names a known event of a declared module; a sensor event needs its
+/// sensor in the `sensors` block.
+fn handler_error(event: &str, path: &str, declared: &Declared<'_>) -> Failure {
+    let Some((module, _)) = event_module(event) else {
+        return Some(fail(path, "Unknown platform event"));
+    };
+    if !declared.platform.contains(module) {
+        return not_declared(path, module);
+    }
+    if module == "sensors" { sensor_use_error(&event["sensors.".len()..], path, declared.root) } else { None }
+}
+
+/// The sensor behind each `/platform/sensors` key and event (`SENSOR_OF`).
+fn sensor_of(member: &str) -> Option<&'static str> {
+    Some(match member {
+        "pitchDeg" | "rollDeg" | "headingDeg" => "orientation",
+        "steps" => "steps",
+        "proximityNear" => "proximity",
+        "lightLux" => "light",
+        "shake" => "shake",
+        _ => return None,
+    })
+}
+
+/// `prototypeSensorUseError`: the device listens only to the sensors the block declares.
+fn sensor_use_error(member: &str, path: &str, root: &Value) -> Failure {
+    let sensor = sensor_of(member)?;
+    let declared = root.get("sensors").and_then(Value::as_object).is_some_and(|s| s.contains_key(sensor));
+    (!declared).then(|| fail(path, format!("Sensor {sensor} is not declared in the sensors block")))
+}
+
+/// `/platform` pointer tokens, unescaped.
+fn pointer_tokens(pointer: &str) -> Vec<String> {
+    pointer.get(1..).unwrap_or_default().split('/').map(|t| t.replace("~1", "/").replace("~0", "~")).collect()
+}
+
+/// The state key a pointer reads when it is exactly `/<module>/<key>` (`prototypePlatformPointerKey`).
+fn pointer_key(tokens: &[String]) -> Option<&str> {
+    match tokens {
+        [_, key] if !key.is_empty() => Some(key),
+        _ => None,
+    }
+}
+
+/// `readError`: a known, declared module and one of its state keys.
+fn read_error(pointer: &str, path: &str, declared: &Declared<'_>) -> Failure {
+    let tokens = pointer_tokens(pointer);
+    let name = tokens.first().map_or("", String::as_str);
+    let Some(module) = module_def(name) else {
+        return Some(fail(path, format!("Unknown platform module {name}")));
+    };
+    if !declared.platform.contains(name) {
+        return not_declared(path, name);
+    }
+    if !state_known(name, module, &tokens, declared) {
+        return Some(fail(path, format!("Unknown platform state {pointer}")));
+    }
+    match pointer_key(&tokens) {
+        Some(key) if name == "sensors" => sensor_use_error(key, path, declared.root),
+        _ => None,
+    }
+}
+
+/// `stateKnown`: realtime keys sit under a declared channel, media keys under a declared player,
+/// notification channel keys under a declared channel; a module without a state table reads
+/// anything.
+fn state_known(name: &str, module: &Map<String, Value>, tokens: &[String], declared: &Declared<'_>) -> bool {
+    let state = module.get("state").and_then(Value::as_object);
+    let has = |key: &str| state.is_some_and(|s| s.contains_key(key));
+    match name {
+        "media" => tokens.len() == 4 && tokens[1] == "players" && declared.players.contains(tokens[2].as_str()) && has(&tokens[3]),
+        "notifications" if tokens.get(1).is_some_and(|t| t == "channels") => {
+            let channels = declared.root.get("notifications").and_then(|n| n.get("channels")).and_then(Value::as_array);
+            tokens.len() == 4
+                && channels.into_iter().flatten().any(|c| c.get("id").and_then(Value::as_str) == Some(tokens[2].as_str()))
+                && tokens[3] == "blocked"
+        }
+        "notifications" => tokens.len() == 2 && has(&tokens[1]) && tokens[1] != "blocked",
+        "realtime" => {
+            let channels = declared.root.get("channels").and_then(Value::as_object);
+            tokens.len() == 3 && channels.is_some_and(|c| c.contains_key(&tokens[1])) && (state.is_none() || has(&tokens[2]))
+        }
+        _ => state.is_none() || pointer_key(tokens).is_some_and(has),
+    }
+}
+
+/// `comparisonError`: a portable `equals`/`notEquals` against a key whose value differs by
+/// platform accepts the union of every platform's rule.
+fn comparison_error(pointer: &str, condition: Option<&Map<String, Value>>, path: &str) -> Failure {
+    let condition = condition?;
+    let tokens = pointer_tokens(pointer);
+    let module = module_def(tokens.first()?)?;
+    let entry = module.get("state")?.get(pointer_key(&tokens).unwrap_or_default())?;
+    let by_platform = entry.get("valueByPlatform")?.as_object()?;
+    let rule = Rule {
+        kind: "choice".into(),
+        options: std::iter::once(entry.get("value")).flatten().chain(by_platform.values()).map(Rule::parse).collect(),
+        ..Rule::default()
+    };
+    let base = path.strip_suffix(".platform").unwrap_or(path);
+    ["equals", "notEquals"].iter().find_map(|op| check_value(condition.get(*op)?, &rule, &format!("{base}.{op}")))
+}
+
+/// `{event}` is bound only inside a `platform.on` handler, and never in a timer it starts.
+fn event_error(in_handler: bool, in_timer: bool, path: &str) -> Failure {
+    if !in_handler {
+        return Some(fail(path, "{event} is only available inside a platform.on handler"));
+    }
+    in_timer.then(|| {
+        fail(
+            path,
+            "{event} is unavailable in startTimer actions: copy the needed event fields into data or state before starting the timer",
+        )
+    })
+}
+
+/// The per-module call rules (`channelUseError`): the commerce catalog, camera previews and
+/// webView nodes a literal argument names.
+fn module_call_error(use_: &CallUse<'_>, declared: &Declared<'_>) -> Failure {
+    let path = &use_.path;
+    let call = use_.action.get("call").and_then(Value::as_str).unwrap_or_default();
+    let literal = |name: &str| use_.action.get("args")?.get(name)?.as_object()?.get("value")?.as_str();
+    if call.starts_with("commerce.") {
+        let Some(commerce) = declared.root.get("commerce").and_then(Value::as_object) else {
+            return Some(fail(format!("{path}.call"), format!("{call} requires a root commerce block")));
+        };
+        let products = commerce.get("products").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let id = literal("productId")?;
+        return (!products.iter().any(|p| p.get("id").and_then(Value::as_str) == Some(id)))
+            .then(|| fail(format!("{path}.args.productId.value"), "Unknown product"));
+    }
+    if matches!(call, "camera.takePhoto" | "camera.startRecording" | "camera.stopRecording") {
+        let preview = literal("preview")?;
+        return (!declared.previews.contains(preview)).then(|| fail(format!("{path}.args.preview.value"), "Unknown camera preview"));
+    }
+    if matches!(call, "webview.back" | "webview.reload") {
+        let node = literal("node")?;
+        return (!declared.web_views.contains(node)).then(|| fail(format!("{path}.args.node.value"), "Unknown webView"));
+    }
+    None
+}
+
+/// A reserved emit name (`emitNameError`): `prototype_request` keeps its own message.
+pub(crate) fn emit_name_error(action: &Map<String, Value>, path: &str) -> Failure {
+    let name = action.get("name").and_then(Value::as_str).filter(|_| action.get("type").and_then(Value::as_str) == Some("emit"))?;
+    (name != "prototype_request" && name.starts_with("prototype_"))
+        .then(|| fail(format!("{path}.name"), "Emit names starting with prototype_ are reserved for runtime events"))
+}
+
+fn call_error(use_: &CallUse<'_>, declared: &Declared<'_>) -> Failure {
     let path = &use_.path;
     let action = use_.action.as_ref();
     let name = action.get("call").and_then(Value::as_str).unwrap_or_default();

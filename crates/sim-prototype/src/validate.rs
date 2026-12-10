@@ -781,15 +781,15 @@ fn validate_decoded(spec: &Value, options: &ValidationOptions, limits: &Limits) 
     exclude_accessory_references(&mut ctx);
     // The route and shared element checks run first, then the layout checks. The platform checks
     // run after the layout checks and before the node references: the root
-    // blocks (secure storage among them), then each platform call, then the secure storage
-    // action rules.
+    // blocks (secure storage among them), then each platform use (handlers, calls, reads and
+    // `{event}` bindings), then per action the reserved emit names and the secure storage rules.
     let repeats = crate::repeat::RepeatData::new(spec, limits.count("MAX_PROTOTYPE_LIST_ITEMS"));
     let semantic = crate::routes::routes_error(spec, &ctx)
         .or_else(|| crate::shared_element::shared_element_error(spec, &ctx))
         .or_else(|| crate::semantic::layout_errors(spec, &ctx, &repeats))
         .or_else(|| crate::platform_blocks::root_block_errors(spec))
-        .or_else(|| crate::platform::call_errors(spec))
-        .or_else(|| crate::policy::secure_storage_action_errors(spec, &ctx))
+        .or_else(|| crate::platform::platform_errors(spec))
+        .or_else(|| crate::policy::secure_storage_action_errors(spec, &ctx, crate::platform::emit_name_error))
         .or_else(|| crate::semantic::reference_errors(&ctx))
         .or_else(|| crate::state_types::state_type_errors(spec, &ctx, &repeats));
     if let Some(error) = semantic {
