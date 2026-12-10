@@ -55,6 +55,7 @@ mod android_wake_unlock;
 mod app_bundle;
 mod app_info;
 mod app_state;
+mod audio_wait;
 mod awake;
 pub mod backend;
 mod camera;
