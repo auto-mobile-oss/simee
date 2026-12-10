@@ -25,6 +25,10 @@ loopback *	0.25
 *crates compiled*	-
 # ui-observe.sh: counts whose target is 0 (an idle device pushes nothing, every input is seen).
 *per minute*	-
+# ui-observe.sh, ios-observe.sh: the size of a tree and of its reply are counts of the screen, not timings.
+*tree windows*	-
+*tree nodes*	-
+*reply, bytes*	-
 *with no diff*	-
 *gpu samples*	-
 *quality at the end*	-
