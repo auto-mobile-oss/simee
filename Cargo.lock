@@ -4636,6 +4636,11 @@ dependencies = [
 [[package]]
 name = "xtask"
 version = "0.4.0"
+dependencies = [
+ "rustix",
+ "signal-hook",
+ "simee-winpipe",
+]
 
 [[package]]
 name = "yasna"

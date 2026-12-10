@@ -231,6 +231,11 @@ on this target (#770).
 Windows job runs, and what a Windows contributor runs before pushing. A test keeps its step names
 equal to the script's.
 
+Each step has a time budget (`xtask/src/bound.rs`): 45 min for `tests` and the desktop's steps, 30 min
+for clippy and rustdoc, 15 min for the rest. A step past its budget is killed with everything it
+started (a process group on unix, a Job Object on Windows), the log says which step hung and for how
+long, and the run fails. Ctrl-C (SIGINT or SIGTERM) on unix kills the running steps' groups and exits 130 or 143. `SIMEE_CHECK_STEP_TIMEOUT=<seconds>` replaces every budget.
+
 | Part | On Windows | Where it goes next |
 | --- | --- | --- |
 | `sim-core`, `sim-bundle`, `sim-debug`, `sim-camera`, `sim-mcp`, `emu-ext4`, `emu-fdt` | build and test | |

@@ -6,5 +6,6 @@
 
 
 
+- `bound.rs` (the per-step time budget: defaults per step, the `SIMEE_CHECK_STEP_TIMEOUT` override in seconds, and `run_bounded`, which kills a step past its budget with its process tree: a process group on unix, a Job Object on Windows) and `stop_on_signals`, which passes SIGINT/SIGTERM on to the running steps' groups
 - `desktop_app.rs` (`cargo xtask desktop-app [--open]`: the release desktop built in its own target directory on every host, as a Windows folder with exe and README, a bare exe on Linux, `scripts/desktop-app.sh` on macOS; the per-host plan is pure data)
 - `lanes.rs` (how `cargo xtask check` spends the CPUs: the cargo steps in order beside a few threads of light steps, and the CI scopes (`scripts/ci-scope.py changes`) that skip clippy, rustdoc and the tests a change cannot reach)
