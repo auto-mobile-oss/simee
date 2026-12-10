@@ -426,6 +426,24 @@ The guards, from the research:
 - `devices` shows each simulator's `parked` and `parked_since`; `devices_usage` shows a parked
   device near 0 % of a core.
 
+**Neither park nor a memory warning returns memory on a host without memory pressure** (#1102).
+SIGSTOP leaves a process's pages where they are; macOS compresses or swaps a stopped process's
+pages only when it needs the memory, and a host with most of its memory free never does. A
+simulated memory warning (`simee memory-warning`) reaches every process, but iOS's stock apps and
+daemons hold little cache to drop. So park's case is CPU, and the memory warning stays a manual
+tool (for an app under test that handles it); simee runs neither as an idle-memory policy. Two
+smoke runs, an iPhone 17 on iOS 27.2 with stock apps open (`devices_usage`'s `footprint_bytes`;
+loaded hosts, so not in [benchmarks.md](benchmarks.md)):
+
+| Step | 2026-12-04 (93 % of memory free) | 2026-12-09 (77 % free, 5 apps open), 3 runs |
+| --- | --- | --- |
+| `memory-warning`, 20 s later | 2867 → 2860 MB idle; 3513 → 3669 MB with 4 apps open | -12, +26, -72 MB of 2.9-3.3 GB; +59, +279, -83 MB 60 s later (apps and daemons starting and settling) |
+| `park`, 60-95 s parked | 2045 → 2045 MB (a clone) | 3198 → 3199, 3218 → 3218, 3223 → 3224 MB |
+| `unpark` | `cont_ms` 3.8-6.5, `ready_ms` about 2.0 s | `cont_ms` 7.4, 7.4, 8.2; `ready_ms` 6.6, 2.1, 2.1 s (the first while the host's load was near 600) |
+
+Under host memory pressure a parked device's pages are the first the compressor can take, since
+nothing touches them; that hasn't been measured.
+
 Android devices on simee's emu park too (#2717): `simee park` freezes the guest's clock, so the
 guest runs nothing, and `simee unpark` resumes it, waits for adb's shell and steps the guest's
 wall clock forward by the time it was frozen. While parked, `adb shell` hangs although `adb

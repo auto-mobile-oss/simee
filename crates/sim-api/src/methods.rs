@@ -329,7 +329,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "park",
         "device, force?(false); iOS: set?",
         "Park a booted, settled spare. iOS: SIGSTOP every process under its launchd_sim (never launchd_sim), pass after pass until none \
-         is new, recorded by pid and start time in simee's state, so it costs the host about nothing. Refused for a device that \
+         is new, recorded by pid and start time in simee's state, so it costs the host about no CPU (no memory: macOS compresses \
+         stopped processes only under memory pressure). Refused for a device that \
          isn't booted, or doesn't settle within 30 s, unless force, and (busy) while a call on it runs in this process. While \
          parked, a `simee serve` or `simee mcp` stops new processes every 5 s (elsewhere `note` says nothing does); a method that \
          needs the device running unparks it first, info, screen and screenshot answer from the host with parked: true (processes answers as usual), \

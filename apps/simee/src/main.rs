@@ -387,8 +387,8 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Park a booted, settled spare so it costs the host about nothing until `unpark` or a device
-    /// command that needs it running. iOS: SIGSTOP its processes, never its launchd_sim (`info`,
+    /// Park a booted, settled spare so it costs the host about no CPU until `unpark` or a device
+    /// command that needs it running (it frees no memory unless the host is under memory pressure). iOS: SIGSTOP its processes, never its launchd_sim (`info`,
     /// `processes` and screenshots leave it parked). Android (simee's emu): freeze the guest's
     /// clock (`info` and thumbnails leave it parked). Worth it for a spare that idles more than
     /// about 5 minutes; tools outside simee hang on it while parked.
