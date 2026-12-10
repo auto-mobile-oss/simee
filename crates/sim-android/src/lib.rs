@@ -404,7 +404,11 @@ impl Android {
 
     /// [`Android::running`] for the AVDs `avds` ([`Android::listed`]).
     fn running_among(&self, avds: &[(String, Option<PathBuf>)]) -> Vec<Running> {
-        let advertised = self.advertised();
+        self.running_among_advertised(avds, self.advertised())
+    }
+
+    /// [`Android::running_among`] given the advertisements already read.
+    fn running_among_advertised(&self, avds: &[(String, Option<PathBuf>)], advertised: Vec<Running>) -> Vec<Running> {
         let stock = self.stock.instances(avds.iter().filter_map(|(n, d)| Some((n.as_str(), d.as_deref()?))), &advertised);
         let mut all: Vec<Running> = advertised.into_iter().filter(|r| r.simee).collect();
         all.extend(stock);
@@ -510,15 +514,48 @@ impl Android {
     /// except that `booted` is decided by what is running alone: it loads only the running ones
     /// and one named like it, not every config.
     pub fn candidates(&self, query: &str) -> (Vec<Device>, bool) {
-        let avds = self.listed();
-        let running = self.running_among(&avds);
         let only_running = query.eq_ignore_ascii_case("booted");
+        let advertised = if only_running { self.advertised() } else { Vec::new() };
+        if advertised.iter().any(|r| r.simee) {
+            return self.booted_among_advertised(query, advertised);
+        }
+        let avds = self.listed();
+        let running = if only_running { self.running_among_advertised(&avds, advertised) } else { self.running_among(&avds) };
         let devices = avds
             .iter()
             .filter(|(name, _)| !only_running || name.eq_ignore_ascii_case(query) || running.iter().any(|r| r.avd_name == *name))
             .map(|(name, dir)| self.describe_in(name, dir.as_deref(), &running))
             .collect();
         (devices, !avds.is_empty())
+    }
+
+    /// [`Android::candidates`] for `booted` when a simee `emu` is advertising: the AVDs the
+    /// advertisements name (and one named like the query) are all that are looked at, so the call
+    /// costs the same however many AVDs the home holds. A stock emulator that advertises nothing
+    /// (before 37.x, or with no gRPC) is not scanned for here: it is found by name, by `list`, or
+    /// when no simee device runs.
+    fn booted_among_advertised(&self, query: &str, advertised: Vec<Running>) -> (Vec<Device>, bool) {
+        let mut names: Vec<&str> = advertised.iter().map(|r| r.avd_name.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        let avds: Vec<(String, Option<PathBuf>)> = names
+            .into_iter()
+            .map(|n| (n.to_owned(), self.env.content_dir(n).ok()))
+            .filter(|(n, d)| d.is_some() || self.env.avd_home.join(format!("{n}.ini")).exists())
+            .collect();
+        let stock = self.stock.instances(avds.iter().filter_map(|(n, d)| Some((n.as_str(), d.as_deref()?))), &advertised);
+        let mut running: Vec<Running> = advertised.into_iter().filter(|r| r.simee).collect();
+        running.extend(stock);
+        let mut devices: Vec<Device> = avds
+            .iter()
+            .filter(|(name, _)| running.iter().any(|r| r.avd_name == *name))
+            .map(|(name, dir)| self.describe_in(name, dir.as_deref(), &running))
+            .collect();
+        // An AVD named like the query ("booted") is a candidate too, as on the full path.
+        if !devices.iter().any(|d| d.info.udid == query) && self.env.avd_home.join(format!("{query}.ini")).exists() {
+            devices.push(self.describe(query, &running));
+        }
+        (devices, true)
     }
 
     fn describe(&self, name: &str, running: &[Running]) -> Device {
@@ -5636,5 +5673,137 @@ mod relaunch_tests {
         assert_eq!(sim_core::relaunch::carried_flags(&stock), ["-cores", "6"]);
         assert_eq!(android.instance_command_line(&running(43)), None, "gone, and never advertised");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A synthetic AVD home of `avds` AVDs (pointer `.ini` and an empty directory each) and `ads`
+    /// simee advertisements naming the first AVDs, each held by a live `sleep` child.
+    #[cfg(unix)]
+    fn synthetic_home(tag: &str, avds: usize, ads: usize) -> (PathBuf, Android, Vec<std::process::Child>) {
+        let root = std::env::temp_dir().join(format!("sa-booted-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, dir) = (root.join("avd"), root.join("running"));
+        std::fs::create_dir_all(&dir).expect("running dir");
+        for n in 0..avds {
+            let d = home.join(format!("avd{n}.avd"));
+            std::fs::create_dir_all(&d).expect("avd dir");
+            std::fs::write(home.join(format!("avd{n}.ini")), format!("path={}\n", d.display())).expect("pointer");
+        }
+        let kids: Vec<_> = (0..ads).map(|_| Command::new("sleep").arg("600").spawn().expect("sleep")).collect();
+        for (n, kid) in kids.iter().enumerate() {
+            let ad = format!("port.serial={}\navd.name=avd{n}\nemulator=simee\n", 5554 + 2 * n);
+            std::fs::write(dir.join(format!("pid_{}.ini", kid.id())), ad).expect("ad");
+        }
+        let mut android = Android::with_host(Env { sdk_root: None, avd_home: home }, std::sync::Arc::new(ArgsHost("")));
+        android.running_dir = Some(dir);
+        (root, android, kids)
+    }
+
+    #[cfg(unix)]
+    fn stop(root: &Path, mut kids: Vec<std::process::Child>) {
+        for k in &mut kids {
+            let _ = k.kill();
+            let _ = k.wait();
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `cargo test -p simee-android --release booted_candidates_bench -- --ignored --nocapture`
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "a bench: prints the median time of Android::candidates(\"booted\")"]
+    fn booted_candidates_bench() {
+        for avds in [10, 50, 200] {
+            for ads in [0, 1, 8] {
+                let (root, android, kids) = synthetic_home(&format!("b{avds}-{ads}"), avds, ads);
+                let mut times: Vec<_> = (0..51)
+                    .map(|_| {
+                        let t = std::time::Instant::now();
+                        let (devices, any) = android.candidates("booted");
+                        assert!(any);
+                        assert_eq!(devices.len(), ads);
+                        t.elapsed()
+                    })
+                    .collect();
+                times.sort();
+                println!("booted_candidates avds={avds} ads={ads} median={:?} min={:?}", times[25], times[0]);
+                stop(&root, kids);
+            }
+        }
+    }
+
+    /// Counts how often the host is asked about a process.
+    struct CountingHost(std::sync::atomic::AtomicUsize, &'static str);
+
+    impl listing::Host for CountingHost {
+        fn start(&self, _: i32) -> Option<u64> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            None
+        }
+        fn args(&self, pid: i32) -> Option<String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            (pid == 42).then(|| self.1.to_owned())
+        }
+        fn listening(&self, _: i32) -> Vec<u16> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            vec![5560, 5561]
+        }
+        fn pids(&self) -> Vec<i32> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            vec![42]
+        }
+    }
+
+    #[cfg(unix)]
+    fn booted_names(android: &Android) -> (Vec<String>, bool) {
+        let (devices, any) = android.candidates("booted");
+        (devices.into_iter().map(|d| d.info.udid).collect(), any)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn booted_candidates_over_none_one_simee_one_stock_stale_and_several() {
+        // None: no AVD at all (the caller falls to iOS), then AVDs with nothing running.
+        let (root, android, kids) = synthetic_home("matrix-none", 0, 0);
+        assert_eq!(booted_names(&android), (vec![], false));
+        stop(&root, kids);
+        let (root, android, kids) = synthetic_home("matrix-idle", 3, 0);
+        assert_eq!(booted_names(&android), (vec![], true));
+        // One stock emulator, found by its AVD's PID lock (no advertisement).
+        std::fs::write(root.join("avd/avd1.avd/hardware-qemu.ini.lock"), "42").expect("lock");
+        let mut stock = Android::with_host(
+            Env { sdk_root: None, avd_home: android.env.avd_home.clone() },
+            std::sync::Arc::new(CountingHost(0.into(), "qemu-system-aarch64 -avd avd1 -ports 5560,5561")),
+        );
+        stock.running_dir = android.running_dir.clone();
+        assert_eq!(booted_names(&stock), (vec!["avd1".to_owned()], true));
+        stop(&root, kids);
+        // One simee, then several (ambiguous for `booted`, so both are candidates).
+        for ads in [1, 2] {
+            let (root, android, kids) = synthetic_home(&format!("matrix-{ads}"), 5, ads);
+            let want: Vec<String> = (0..ads).map(|n| format!("avd{n}")).collect();
+            assert_eq!(booted_names(&android), (want, true));
+            stop(&root, kids);
+        }
+        // A stale advertisement (its process is gone) is no device.
+        let (root, android, mut kids) = synthetic_home("matrix-stale", 3, 1);
+        let _ = kids[0].kill();
+        let _ = kids[0].wait();
+        assert_eq!(booted_names(&android), (vec![], true));
+        stop(&root, kids);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn booted_with_a_simee_device_running_reads_no_other_avd() {
+        let (root, android, kids) = synthetic_home("matrix-lazy", 20, 1);
+        for n in 1..20 {
+            std::fs::write(root.join(format!("avd/avd{n}.avd/hardware-qemu.ini.lock")), "42").expect("lock");
+        }
+        let host = std::sync::Arc::new(CountingHost(0.into(), "qemu-system-aarch64 -avd avd3"));
+        let mut counted = Android::with_host(Env { sdk_root: None, avd_home: android.env.avd_home.clone() }, host.clone());
+        counted.running_dir = android.running_dir.clone();
+        assert_eq!(booted_names(&counted), (vec!["avd0".to_owned()], true));
+        assert_eq!(host.0.load(std::sync::atomic::Ordering::Relaxed), 0, "no process was looked at");
+        stop(&root, kids);
     }
 }

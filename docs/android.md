@@ -1450,6 +1450,8 @@ guest's wall clock back to the host's.
 
 ## Performance notes
 
+**Resolving `device: "booted"`.** The default device query reads the discovery directory first. When a simee `emu` advertises there, only the AVDs the advertisements name are loaded and checked, so the call costs the same at 10, 50 or 200 AVDs (Linux VM, synthetic home of ini files on tmpfs, median of 51: about 20 to 55 µs with one advertisement at every size, against 130 µs, 0.6 ms and 2.4 ms before). With no simee advertisement it still scans every AVD's lock for a stock emulator, so it is linear then (about 12 µs per AVD there, more on a host that must list processes). The trade: a stock emulator that advertises nothing (before 37.x, or without gRPC) is not found by `booted` while a simee device runs; name it, or `list`. The bench is `cargo test -p simee-android --release booted_candidates_bench -- --ignored --nocapture`.
+
 What has mattered so far, measured with `sample` and the `-verbose` exit counters:
 
 - **The GLES encoder's slow API 35 boot is SurfaceFlinger priming its shader cache on host Metal
