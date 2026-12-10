@@ -17,12 +17,14 @@ use serde::Serialize;
 
 pub mod admission;
 pub mod farm;
+pub mod hogs;
 pub mod parse;
 pub mod ring;
 pub mod sysfs;
 pub mod usage;
 pub mod verdict;
 
+pub use hogs::Hog;
 pub use ring::{Average, Point, Ring, ThermalTime, Trend};
 pub use verdict::{Decision, Finding, MemReading, PowerReading, Reading, Thresholds, Verdict, decide};
 
@@ -440,6 +442,13 @@ pub struct Report {
     pub verdict: Decision,
     /// Every reason the verdict is not a plain admit (the same list as `verdict.reasons`).
     pub reasons: Vec<String>,
+    /// Host processes outside the devices that spin or respawn, worst first. A known daemon's
+    /// hog also holds the verdict (`host_daemon:<name>`). Judged over the last 30 s of 1 s
+    /// samples, so a cold sampler reports none yet.
+    pub hogs: Vec<Hog>,
+    /// Why `hogs` is always empty here (set where the host's processes can't be read).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hogs_unavailable: Option<&'static str>,
     /// Set while the ring covers less than 15 minutes: the 15 minute average (and under 5 minutes
     /// the 5 minute one too) is partial, since the sampler runs only while read and a cold one has
     /// no history. The verdict is the newest sample's, with the kernel's own 1-minute load
@@ -451,6 +460,11 @@ pub struct Report {
 
 /// Builds a report from a snapshot and the ring behind it.
 pub fn report(snapshot: Snapshot, ring: &Ring, thresholds: Thresholds) -> Report {
+    report_with(snapshot, ring, thresholds, &[])
+}
+
+/// [`report`] with the hogs the sampler found.
+pub fn report_with(snapshot: Snapshot, ring: &Ring, thresholds: Thresholds, hogs: &[Hog]) -> Report {
     let throttled = ring.throttle_events(60).is_some_and(|n| n > 0);
     let reading = snapshot.reading(throttled);
     let mut verdict = decide(&reading, &thresholds);
@@ -463,6 +477,7 @@ pub fn report(snapshot: Snapshot, ring: &Ring, thresholds: Thresholds) -> Report
         }
         verdict.reason = verdict.reasons[0].clone();
     }
+    verdict::apply_hogs(&mut verdict, hogs);
     let span = ring.span_s();
     let partial = if span < 300.0 { "the 5 and 15 minute averages are partial" } else { "the 15 minute average is partial" };
     let history_note = (span < 900.0 && ring.len() < ring::CAPACITY)
@@ -474,6 +489,8 @@ pub fn report(snapshot: Snapshot, ring: &Ring, thresholds: Thresholds) -> Report
         thermal_state: reading.thermal,
         thresholds,
         reasons: verdict.reasons.clone(),
+        hogs: hogs.to_vec(),
+        hogs_unavailable: (!hogs::AVAILABLE).then_some(hogs::UNAVAILABLE),
         verdict,
         snapshot,
     }
@@ -506,6 +523,7 @@ struct State {
     ring: Ring,
     latest: Option<Snapshot>,
     usage: usage::Tracker,
+    hogs: hogs::Tracker,
     stopped: bool,
     /// Not sampling: nobody read within `linger`, or nobody has yet.
     parked: bool,
@@ -521,6 +539,7 @@ impl State {
             ring: Ring::default(),
             latest: None,
             usage: usage::Tracker::new(std::thread::available_parallelism().map_or(1, |n| n.get())),
+            hogs: hogs::Tracker::new(),
             stopped: false,
             parked: true,
             began: Duration::ZERO,
@@ -549,6 +568,12 @@ impl State {
         true
     }
 
+    fn observe_hogs(&mut self, t: Option<hogs::Table>) {
+        if let Some(t) = t {
+            self.hogs.update(&t);
+        }
+    }
+
     fn record(&mut self, now: Duration, s: Snapshot, o: Option<usage::Observation>) {
         self.ring.push(point(now.saturating_sub(self.began).as_secs_f64(), &s));
         self.latest = Some(s);
@@ -563,6 +588,7 @@ impl State {
     fn restart(&mut self, now: Duration, first: Snapshot, o: Option<usage::Observation>) {
         self.ring = Ring::default();
         self.usage = usage::Tracker::new(first.cpus);
+        self.hogs = hogs::Tracker::new();
         self.began = now;
         self.parked = false;
         self.record(now, first, o);
@@ -598,7 +624,7 @@ impl Shared {
         if !self.state.lock().unwrap_or_else(|e| e.into_inner()).parked {
             return;
         }
-        let (s, o) = (src.sample(), src.observe());
+        let (s, o, h) = (src.sample(), src.observe(), src.procs());
         // Throttling shows only as a rise in the kernel's counter, and one sample has no rise:
         // without a second one, a throttled host would be told to admit on its first check.
         let second = s.thermal.throttle_count.is_some().then(|| {
@@ -607,6 +633,7 @@ impl Shared {
         });
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.restart(now, s, o);
+        st.observe_hogs(h);
         if let Some((at, s)) = second {
             st.record(at, s, None);
         }
@@ -622,15 +649,16 @@ impl Shared {
         if !self.state.lock().unwrap_or_else(|e| e.into_inner()).due(now) {
             return;
         }
-        let (s, o) = {
+        let (s, o, h) = {
             let mut src = self.source.lock().unwrap_or_else(|e| e.into_inner());
-            (src.sample(), src.observe())
+            (src.sample(), src.observe(), src.procs())
         };
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.parked || st.stopped {
             return;
         }
         st.record(now, s, o);
+        st.observe_hogs(h);
         drop(st);
         self.tick.notify_all();
     }
@@ -678,11 +706,15 @@ trait Source: Send {
     fn sample(&mut self) -> Snapshot;
     /// One pass over the host's processes (`None` where they can't be read).
     fn observe(&mut self) -> Option<usage::Observation>;
+    /// One pass over the host's processes for [`hogs`] (`None` where they can't be read).
+    fn procs(&mut self) -> Option<hogs::Table> {
+        None
+    }
 }
 
 /// The live host: sysctls or procfs, and libproc.
 #[derive(Default)]
-struct Live(usage::Reader);
+struct Live(usage::Reader, hogs::Reader);
 
 impl Source for Live {
     fn sample(&mut self) -> Snapshot {
@@ -690,6 +722,9 @@ impl Source for Live {
     }
     fn observe(&mut self) -> Option<usage::Observation> {
         self.0.observe()
+    }
+    fn procs(&mut self) -> Option<hogs::Table> {
+        self.1.read()
     }
 }
 
@@ -751,8 +786,8 @@ impl Sampler {
         self.shared.read();
         let st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         match st.latest.clone() {
-            Some(s) => report(s, &st.ring, thresholds),
-            None => report(sample(), &st.ring, thresholds),
+            Some(s) => report_with(s, &st.ring, thresholds, st.hogs.hogs()),
+            None => report_with(sample(), &st.ring, thresholds, &[]),
         }
     }
 
@@ -1043,6 +1078,53 @@ mod tests {
         let st = sh.state.lock().expect("state");
         assert_eq!((st.ring.len(), st.ring.span_s()), (1, 0.0));
         assert_eq!(st.usage.samples(), 0, "the observation source gave none here, so the tracker restarted empty");
+    }
+
+    /// A source whose host has one daemon spinning at 80% of a core.
+    struct Spinner(FakeClock);
+
+    impl Source for Spinner {
+        fn sample(&mut self) -> Snapshot {
+            let mut s = snap(Some(ThermalState::Nominal));
+            if let Some(m) = s.memory.as_mut() {
+                (m.total_bytes, m.available_bytes, m.free_percent) = (128 << 30, Some(64 << 30), Some(50.0));
+            }
+            s.load = Some(Load { one: 0.1, five: 0.1, fifteen: 0.1 });
+            s
+        }
+        fn observe(&mut self) -> Option<usage::Observation> {
+            None
+        }
+        fn procs(&mut self) -> Option<hogs::Table> {
+            let t = self.0.now().as_secs();
+            let row = |pid, name: &str, cpu: u64| hogs::Row {
+                proc: usage::Proc { pid, ppid: 1, name: name.into(), ..usage::Proc::default() },
+                start: 1,
+                cpu_ns: cpu,
+            };
+            Some(hogs::Table::new(t * 1_000_000_000, t, vec![row(10, "bluetoothd", t * 800_000_000), row(11, "idle", 0)]))
+        }
+    }
+
+    #[test]
+    fn the_sampler_reports_a_spinning_daemon_from_its_ring_and_holds() {
+        let clock = FakeClock::default();
+        let linger = Duration::from_secs(3600);
+        let s = Sampler { shared: Shared::new(linger, Spinner(clock.clone()), clock.clone()), interval: SECOND, handle: None };
+        assert!(s.report(Thresholds::default()).hogs.is_empty(), "a cold sampler has no history to judge by");
+        for _ in 0..35 {
+            clock.advance(SECOND);
+            s.shared.read();
+            s.shared.step();
+        }
+        let r = s.report(Thresholds::default());
+        let [h] = r.hogs.as_slice() else { panic!("{:?}", r.hogs) };
+        assert_eq!(h.process, "bluetoothd");
+        assert_eq!(r.hogs_unavailable.is_some(), !hogs::AVAILABLE);
+        assert_eq!(r.verdict.verdict, Verdict::Hold);
+        assert!(r.verdict.reason.starts_with("host_daemon:bluetoothd"), "{}", r.verdict.reason);
+        // Reading it again takes no sample of its own: it is the ring's.
+        assert_eq!(s.report(Thresholds::default()).hogs, r.hogs);
     }
 
     #[test]

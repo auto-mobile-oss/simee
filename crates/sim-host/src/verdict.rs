@@ -9,6 +9,7 @@
 
 use serde::Serialize;
 
+use crate::hogs::Hog;
 use crate::{Level, Psi, PsiResource, ThermalState};
 
 /// The admission decision.
@@ -175,6 +176,23 @@ pub fn decide(r: &Reading, t: &Thresholds) -> Decision {
     Decision { verdict, reason: reasons[0].clone(), reasons, load_limit: limit }
 }
 
+/// Folds the known offenders among `hogs` into a decision: each is a hold reason named
+/// `host_daemon:<name>` (an admit becomes a hold; a hold or backoff keeps its verdict and
+/// reason and lists them after its own). A hog with no hint, a build or a user's own process, is
+/// reported by `host` but never holds: the load check already weighs it.
+pub fn apply_hogs(d: &mut Decision, hogs: &[Hog]) {
+    let held: Vec<String> = hogs.iter().filter(|h| h.hint.is_some()).map(|h| format!("host_daemon:{}: {}", h.process, h.why())).collect();
+    if held.is_empty() {
+        return;
+    }
+    if d.verdict == Verdict::Admit {
+        d.verdict = Verdict::Hold;
+        d.reasons.clear();
+    }
+    d.reasons.extend(held);
+    d.reason = d.reasons[0].clone();
+}
+
 // Linux pressure: PSI stalls (spectra internal/memstate/linux.go's PSI rules).
 const PSI_SOME_WARN_PCT: f64 = 10.0;
 const PSI_FULL_WARN_PCT: f64 = 1.0;
@@ -270,6 +288,7 @@ pub fn macos_level(raw: u32) -> Option<Level> {
 mod tests {
     use super::*;
     use crate::PsiLine;
+    use crate::hogs;
 
     const GB: u64 = 1 << 30;
 
@@ -416,5 +435,32 @@ mod tests {
     fn macos_levels() {
         assert_eq!([1, 2, 4].map(macos_level), [Some(Level::Normal), Some(Level::Warning), Some(Level::Critical)]);
         assert_eq!((macos_level(0), macos_level(3)), (None, None));
+    }
+
+    fn hog(process: &str, hint: Option<&'static str>) -> Hog {
+        Hog { process: process.into(), pid: 9, cpu_pct: 80.0, respawns_per_min: 0.0, since: 1, hint }
+    }
+
+    #[test]
+    fn a_known_daemon_hog_holds_an_admit_and_names_itself() {
+        let mut got = d(Some(0.1), 4, mem(Some(64), Level::Normal));
+        assert_eq!(got.verdict, Verdict::Admit);
+        apply_hogs(&mut got, &[hog("bluetoothd", hogs::hint_for("bluetoothd")), hog("cargo", None)]);
+        assert_eq!(got.verdict, Verdict::Hold);
+        assert_eq!(got.reasons.len(), 1, "an unknown hog adds no reason: {:?}", got.reasons);
+        assert!(got.reason.starts_with("host_daemon:bluetoothd: "), "{}", got.reason);
+    }
+
+    #[test]
+    fn an_unknown_hog_never_holds_and_a_backoff_stays_one() {
+        let mut got = d(Some(0.1), 4, mem(Some(64), Level::Normal));
+        apply_hogs(&mut got, &[hog("cargo", None)]);
+        assert_eq!((got.verdict, got.reasons.len()), (Verdict::Admit, 1));
+        let mut back = d(Some(0.1), 4, mem(Some(1), Level::Normal));
+        let first = back.reason.clone();
+        apply_hogs(&mut back, &[hog("mds", hogs::hint_for("mds"))]);
+        assert_eq!(back.verdict, Verdict::Backoff);
+        assert_eq!(back.reason, first);
+        assert!(back.reasons.last().is_some_and(|r| r.starts_with("host_daemon:mds: ")));
     }
 }
