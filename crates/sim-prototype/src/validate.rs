@@ -796,6 +796,7 @@ fn validate_decoded(spec: &Value, options: &ValidationOptions, limits: &Limits) 
         .or_else(|| crate::platform_blocks::root_block_errors(spec))
         .or_else(|| crate::platform::platform_errors(spec))
         .or_else(|| crate::policy::secure_storage_action_errors(spec, &ctx, crate::platform::emit_name_error))
+        .or_else(|| crate::timers::timer_errors(&ctx.actions, limits.count("MAX_PROTOTYPE_TIMERS")))
         .or_else(|| crate::semantic::behavior_errors(spec, &ctx))
         .or_else(|| crate::semantic::reference_errors(spec, &ctx))
         .or_else(|| crate::state_types::state_type_errors(spec, &ctx, &repeats));

@@ -62,7 +62,7 @@ fn type_of(value: Option<&Value>) -> &'static str {
 }
 
 /// Set membership with JavaScript's SameValueZero: primitives by value, objects never equal.
-fn same_value(a: Option<&Value>, b: Option<&Value>) -> bool {
+pub(crate) fn same_value(a: Option<&Value>, b: Option<&Value>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(Value::Number(x)), Some(Value::Number(y))) => x.as_f64() == y.as_f64(),
@@ -72,7 +72,7 @@ fn same_value(a: Option<&Value>, b: Option<&Value>) -> bool {
 }
 
 /// The first index whose `id` repeats an earlier one.
-fn duplicate_id(items: &[Value]) -> Option<usize> {
+pub(crate) fn duplicate_id(items: &[Value]) -> Option<usize> {
     let ids: Vec<Option<&Value>> = items.iter().map(|item| record(Some(item)).and_then(|i| i.get("id"))).collect();
     (0..ids.len()).find(|&i| ids[..i].iter().any(|seen| same_value(*seen, ids[i])))
 }

@@ -6,6 +6,7 @@
 
 pub mod budget;
 pub mod capability;
+mod chat_scroll;
 mod check_pattern;
 pub mod conflict;
 pub mod contract;
@@ -15,6 +16,8 @@ mod fields;
 mod gates;
 pub mod json;
 mod links;
+mod media;
+mod notify;
 mod object_rules;
 pub mod patch;
 mod platform;
@@ -22,6 +25,7 @@ mod platform_blocks;
 mod platform_gates;
 pub mod pointer;
 mod policy;
+mod realtime;
 mod repeat;
 pub mod revisions;
 mod routes;
@@ -30,6 +34,7 @@ mod shared_element;
 mod state_types;
 mod strings;
 mod template;
+mod timers;
 pub mod validate;
 mod widgets;
 

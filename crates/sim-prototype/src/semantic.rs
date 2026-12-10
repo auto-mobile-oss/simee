@@ -34,10 +34,13 @@ pub(crate) fn behavior_errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
         .or_else(|| crate::links::linkify_error(spec))
 }
 
-/// The node reference checks (tooltip anchors, pagers, stacks): AutoMobile runs these after its
-/// behavior checks and before the state type checks (`state_types.rs`).
+/// The node reference checks (tooltip anchors, chat scroll ids, pagers, stacks): AutoMobile runs
+/// these after its behavior checks and before the state type checks (`state_types.rs`).
 pub(crate) fn reference_errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
-    crate::widgets::tooltip_error(&ctx.nodes, spec.get("data")).or_else(|| pager_errors(ctx)).or_else(|| stack_errors(ctx))
+    crate::widgets::tooltip_error(&ctx.nodes, spec.get("data"))
+        .or_else(|| crate::chat_scroll::chat_scroll_errors(&ctx.nodes, &ctx.actions))
+        .or_else(|| pager_errors(ctx))
+        .or_else(|| stack_errors(ctx))
 }
 
 fn is_type(node: &Map<String, Value>, name: &str) -> bool {
