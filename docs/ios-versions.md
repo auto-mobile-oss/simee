@@ -348,6 +348,14 @@ again after `repair-input` (legacy); on 26.5 both transports gave the same resul
 Not measured: watchOS and tvOS input under the flag (refused but for buttons, above), and running
 with Device Hub open.
 
+The Siri button the legacy way (source `0x40_0002`, #3081): with Xcode 27.2's SimulatorKit it
+crashes the device's `backboardd` on iOS 18.6, 26.5 and 27.2 (a new pid and a SIGSEGV or SIGBUS
+report in `IOHIDEventCreateVendorDefinedEvent` at each press; SpringBoard restarts with it). Home,
+lock, Apple Pay and Action the same way leave it running on 27.2. So `button siri` on an iPhone or
+iPad is refused (`Unsupported`, naming the runtime) while the flag is clear, and goes through
+`dtuhidd` (consumer usage `0xcf`) while it is set (`sim_core::hid::apple_legacy_refusal`). Apple
+TV's Siri is the remote's own button and is unaffected; an Apple Watch's is unmeasured.
+
 ## iPhone Duo
 
 The iPhone Duo (`iPhone19,4`) is iOS's foldable: simee lists it as `form_factor: foldable`,
