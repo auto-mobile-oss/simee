@@ -1775,7 +1775,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and what the source can't see (limits). iOS, SwiftUI view body evaluations: source trace (default; the app's \
          own AttributeGraph trace, launched with ui_trace; relaunch true terminates an app that wasn't and launches it again \
          with the tracer, resetting its state, and the result says relaunched; skips or causes true traces at level 3, about \
-         2.7 times the bytes, and fills skips and causes as classes; file and line are each app view's var body line from the \
+         2.7 times the bytes, and fills skips and causes as classes (a dynamic property: @State, @StateObject or \
+         @ObservedObject, which the trace can't tell apart; @self, a parent-passed input; observation) and cause, each \
+         update's class counted (parent, dynamic_property, observation, initial, unknown, or classes joined by +); file and line are each app view's var body line from the \
          build's dSYM: dsym, else one beside the app or that Spotlight indexed for its UUID, else null and why in limits) or instruments (xctrace's SwiftUI template, the default device \
          set; fills causes). Android, Compose: source inspector (default; simee's agent in the app's \
          runtime counts every restartable composable's updates and skips, a debuggable app; mapping is a minified app's R8 \
