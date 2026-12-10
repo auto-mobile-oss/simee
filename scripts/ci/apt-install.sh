@@ -13,6 +13,10 @@
 # 2. An attempt that runs out of time removes the mirror apt tries first from the mirror list (only
 #    while another remains) and tries again; apt resumes its partial files. An attempt that fails
 #    on its own (a stale index naming versions the mirror dropped) runs `apt-get update` first.
+#    An attempt that can't even locate the package, where the update then fetched nothing from the
+#    Ubuntu archive, finds the runner without a working Ubuntu source (#3041): the update and a
+#    retry on the same list can't help, so it adds the archive for the release's codename
+#    (`main universe`, its `-updates` and `-security`) and updates again.
 # 3. The install itself runs with `--no-download`, so it never waits on a mirror.
 #
 # The install is also made cheaper on a throwaway runner (#2631): dpkg skips its fsyncs
@@ -22,7 +26,8 @@
 #
 # APT_INSTALL_TIMEOUTS is each attempt's limit in seconds, one word per attempt (default
 # "90 180 180": the first is the usual mirror, which takes 1-20 s when it is well). The tests set
-# APT_MIRRORS (the mirror list), APT_GET (the apt-get command) and SUDO (empty for no sudo).
+# APT_MIRRORS (the mirror list), APT_GET (the apt-get command), SUDO (empty for no sudo),
+# APT_SOURCES_DIR (where the fallback source goes) and APT_CODENAME (the release).
 set -euo pipefail
 
 if [[ $# -eq 0 ]]; then
@@ -36,6 +41,7 @@ read -ra sudo <<<"${SUDO-sudo}"
 read -ra apt_get <<<"${APT_GET:-apt-get}"
 apt=("${sudo[@]}" env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive "${apt_get[@]}" -y --no-install-recommends
   -o Dpkg::Use-Pty=0 -o Dpkg::Options::=--force-unsafe-io)
+sources_dir=${APT_SOURCES_DIR:-/etc/apt/sources.list.d}
 mandb_flag=${APT_MANDB_AUTO_UPDATE:-/var/lib/man-db/auto-update}
 
 # The mirror apt tries first: the lowest `priority:` in the list, or the first line without one.
@@ -66,6 +72,29 @@ drop_first_mirror() {
   rm -f "$kept"
 }
 
+codename() {
+  if [[ -n ${APT_CODENAME:-} ]]; then
+    echo "$APT_CODENAME"
+  else
+    (. /etc/os-release && echo "${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}")
+  fi
+}
+
+# Adds the Ubuntu archive for this release as a source of its own. False when it is already there
+# (a second try can't help) or the release is unknown.
+add_ubuntu_source() {
+  local name file
+  name=$(codename)
+  file="$sources_dir/simee-ubuntu.sources"
+  [[ -n $name && ! -e $file ]] || return 1
+  "${sudo[@]}" mkdir -p "$sources_dir"
+  printf 'Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: %s %s-updates\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n\nTypes: deb\nURIs: http://security.ubuntu.com/ubuntu\nSuites: %s-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+    "$name" "$name" "$name" | "${sudo[@]}" tee "$file" >/dev/null
+}
+
+dl_log=$(mktemp "${TMPDIR:-/tmp}/apt-install.XXXXXX")
+trap 'rm -f "$dl_log"' EXIT
+
 attempt=0
 for limit in "${timeouts[@]}"; do
   attempt=$((attempt + 1))
@@ -73,7 +102,10 @@ for limit in "${timeouts[@]}"; do
   echo "apt-install: attempt $attempt: downloading $* from ${mirror:-the configured sources} (limit ${limit}s)"
   start=$SECONDS
   status=0
-  timeout --kill-after=10 "$limit" "${apt[@]}" install --download-only "$@" || status=$?
+  set +o pipefail
+  timeout --kill-after=10 "$limit" "${apt[@]}" install --download-only "$@" 2>&1 | tee "$dl_log"
+  status=${PIPESTATUS[0]}
+  set -o pipefail
   if [[ $status -eq 0 ]]; then
     echo "apt-install: downloaded in $((SECONDS - start))s"
     if [[ -e $mandb_flag ]]; then "${sudo[@]}" rm -f "$mandb_flag" || true; fi
@@ -92,7 +124,12 @@ for limit in "${timeouts[@]}"; do
     fi
   else
     echo "apt-install: the download failed (status $status); updating the package index and trying again"
-    timeout --kill-after=10 "$limit" "${sudo[@]}" "${apt_get[@]}" update || true
+    update_out=$(timeout --kill-after=10 "$limit" "${sudo[@]}" "${apt_get[@]}" update 2>&1) || true
+    echo "$update_out"
+    if grep -q 'Unable to locate package' "$dl_log" && ! grep -q 'ubuntu\.com/ubuntu\|apt-mirrors' <<<"$update_out" && add_ubuntu_source; then
+      echo "::warning::apt-install: the update fetched nothing from the Ubuntu archive; added it for $(codename) and updating again"
+      timeout --kill-after=10 "$limit" "${sudo[@]}" "${apt_get[@]}" update || true
+    fi
   fi
 done
 
