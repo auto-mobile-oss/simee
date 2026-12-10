@@ -144,7 +144,7 @@ fn write(path: &Path, archive: &Plist) -> Result<(), String> {
 /// Holds an exclusive lock on a file beside `swc.db` until dropped: a change reads, edits and
 /// rewrites the whole database, so two at once (threads, connections or processes) must not
 /// interleave. The kernel drops it with the file.
-struct Locked(std::fs::File);
+struct Locked(#[allow(dead_code, reason = "held for its lock, released on drop")] std::fs::File);
 
 fn lock(path: &Path) -> Result<Locked, String> {
     let lock = path.with_extension("db.simee-lock");
@@ -280,8 +280,11 @@ mod tests {
             for i in 0..8 {
                 let (data, declared) = (&data, &declared);
                 scope.spawn(move || {
-                    let action = if i % 2 == 0 { "set" } else { "reset" };
-                    let c = call(json!({"bundle_id": "dev.simee.research.links", "action": action, "domains": "example.test", "state": "verified"}));
+                    let c = if i % 2 == 0 {
+                        call(json!({"bundle_id": "dev.simee.research.links", "action": "set", "domains": "example.test", "state": "verified"}))
+                    } else {
+                        call(json!({"bundle_id": "dev.simee.research.links", "action": "reset"}))
+                    };
                     links(data, &c, declared, &mut || Ok(None)).expect("change");
                 });
             }

@@ -661,7 +661,7 @@ pub fn input_schema(method: &str) -> Option<Value> {
         properties.insert(param.name.clone(), prop);
     }
     // An iOS-only `bundle_id` (`open_url`'s, for `route: app`) has no Android alias to name.
-    let ios_only = properties["bundle_id"]["description"].as_str().is_some_and(|d| d.contains("iOS only"));
+    let ios_only = properties.get("bundle_id").and_then(|b| b["description"].as_str()).is_some_and(|d| d.contains("iOS only"));
     if properties.contains_key("bundle_id")
         && !ios_only
         && crate::methods::platforms(method).contains(&sim_core::platform::Platform::Android)

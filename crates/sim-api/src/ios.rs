@@ -2225,12 +2225,7 @@ fn open_url(s: &mut Session, p: &Value) -> Result<Value, String> {
     // Only `route: app` knows which app to wait for; `auto` answers at once, as it always did.
     let wait_for = if route == "app" { bundle } else { None };
     let deadline = Instant::now() + OPEN_URL_SETTLE;
-    let app = settle_foreground(
-        wait_for,
-        &mut || read(s),
-        &mut || sleep(Duration::from_millis(250)),
-        &mut || Instant::now() >= deadline,
-    );
+    let app = settle_foreground(wait_for, &mut || read(s), &mut || sleep(Duration::from_millis(250)), &mut || Instant::now() >= deadline);
     let mut out = json!({"url": url, "route": route, "app": app});
     if !links.is_null() {
         out["links"] = links;

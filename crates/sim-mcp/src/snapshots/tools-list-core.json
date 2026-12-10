@@ -1163,18 +1163,14 @@
         "readOnlyHint": false,
         "title": "open_url"
       },
-      "description": "Open a URL (Android: `am start -a VIEW`; iOS: route app is a universal link to bundle_id). Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, url; iOS: route?(auto|app), bundle_id?, set?. Toolsets: core, apps.",
+      "description": "Open a URL (Android: `am start -a VIEW`). Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, url; iOS: route?(auto|app), bundle_id?, set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "bundle_id": {
-            "description": "iOS only; Android: or `package`",
             "type": "string"
           },
           "device": {
             "description": "UDID, name or `booted`",
-            "type": "string"
-          },
-          "package": {
             "type": "string"
           },
           "platform": {
