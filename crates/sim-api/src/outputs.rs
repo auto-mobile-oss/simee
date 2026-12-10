@@ -1092,7 +1092,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "highlight",
         r#"{device: string, count: number, shapes: [{type: "rect"|"circle"|"hand_drawn_circle"|"label", bounds: {x: number, y: number, width: number,
             height: number, source_width?: number, source_height?: number}, color?: string, stroke_width?: number, seed?: number, text?: string}],
-            ttl_ms: number, expires_in_ms: number, backend_used: "native"|"stock"}"#,
+            ttl_ms: number, expires_in_ms: number, backend_used: "native"}"#,
     ),
     ("network_env", "{*: string}"),
     ("console", "[string]"),

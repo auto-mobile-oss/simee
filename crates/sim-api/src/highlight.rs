@@ -10,6 +10,8 @@
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -81,7 +83,13 @@ impl Store {
             Ok(bytes) => {
                 let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
                 let shapes = serde_json::from_value(v["shapes"].clone()).map_err(|e| format!("{}: {e}", path.display()))?;
-                Ok(Active { shapes, expires_at_ms: v["expires_at_ms"].as_u64().unwrap_or(0) }.live(now_ms))
+                let kept = Active { shapes, expires_at_ms: v["expires_at_ms"].as_u64().unwrap_or(0) };
+                let live = kept.clone().live(now_ms);
+                // An ended highlight's file goes at the first read that finds it ended.
+                if live.shapes.is_empty() && !kept.shapes.is_empty() {
+                    let _ = std::fs::remove_file(&path);
+                }
+                Ok(live)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Active::default()),
             Err(e) => Err(format!("{}: {e}", path.display())),
@@ -98,7 +106,8 @@ impl Store {
             };
         }
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
-        let tmp = self.dir.join(format!(".{device}.{}.tmp", std::process::id()));
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        let tmp = self.dir.join(format!(".{device}.{}.{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
         let json = serde_json::to_vec_pretty(&json!({"shapes": active.shapes, "expires_at_ms": active.expires_at_ms}))
             .map_err(|e| e.to_string())?;
         let mut f = OpenOptions::new()
@@ -184,7 +193,11 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
     Ok(Options { clear: opt_bool(p, "clear")?.unwrap_or(false), append: opt_bool(p, "append")?.unwrap_or(false), ttl_ms: ttl_ms(p)? })
 }
 
+/// Held across a call's read and write, so two appends to a device in this process don't lose one.
+static CALLS: Mutex<()> = Mutex::new(());
+
 fn act(store: &Store, device: &str, p: &Value, now_ms: u64) -> Result<Value, String> {
+    let _turn = CALLS.lock().unwrap_or_else(|e| e.into_inner());
     let Options { clear, append, ttl_ms: ttl } = options(p)?;
     let new: Option<Vec<Shape>> = match p.get("shapes").filter(|v| !v.is_null()) {
         Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| format!("shapes: {e}"))?),
@@ -277,6 +290,24 @@ mod tests {
     }
 
     #[test]
+    fn an_ended_highlights_file_goes_at_the_next_read_and_appends_dont_lose_shapes() {
+        let st = temp("gc");
+        go(&st, json!({"shapes": [rect(1)], "ttl_ms": 10}), 0).expect("set");
+        assert!(st.dir.join("A1.json").exists());
+        assert_eq!(go(&st, json!({}), 10).expect("read")["count"], 0);
+        assert!(!st.dir.join("A1.json").exists(), "removed by the read");
+        let st = std::sync::Arc::new(st);
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let st = st.clone();
+                std::thread::spawn(move || go(&st, json!({"shapes": [rect(i)], "append": true}), 0).expect("append"))
+            })
+            .collect();
+        threads.into_iter().for_each(|t| drop(t.join()));
+        assert_eq!(go(&st, json!({}), 0).expect("read")["count"], 8);
+    }
+
+    #[test]
     fn a_bad_request_is_refused_and_changes_nothing() {
         let st = temp("bad");
         go(&st, json!({"shapes": [rect(1)]}), 0).expect("set");
@@ -329,9 +360,9 @@ mod tests {
         st.write("A1", &Active { shapes: shapes.clone(), expires_at_ms: 100 }).expect("write");
         assert_eq!(st.read("A1", 99).expect("live").shapes, shapes);
         assert_eq!(st.read("A2", 99).expect("other device").shapes, []);
-        assert_eq!(st.read("A1", 100).expect("expired"), Active::default());
         #[cfg(unix)]
         assert_eq!(std::fs::metadata(dir.join("A1.json")).expect("meta").permissions().mode() & 0o777, 0o600);
+        assert_eq!(st.read("A1", 100).expect("expired"), Active::default());
         assert!(st.read("../x", 0).is_err() && st.write("a b", &Active::default()).is_err());
     }
 }
