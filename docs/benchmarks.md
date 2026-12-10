@@ -71,7 +71,6 @@ recoverable from what was recorded, or they need something the repository doesn'
 | [iOS memory tools](#ios-memory-tools) | `mem_vmmap` 0.60 s … `mem_leaks` 2.30 s | | M3 Max, 2026-11-27 | `ios-api.py --suite mem` |
 | [Desktop: Metal against wgpu](#desktop-runes-native-metal-backend-against-wgpu) | | | M3 Max, 2026-11-27 | no script (below) |
 | [MCP server](#mcp-server) | 1 crate | `rmcp`: 75 crates, 41 s build | Linux VM, 2026-11-26 | `scripts/bench/mcp-build.sh` |
-| [MCP `tools/list`](#mcp-toolslist) | all 275 tools 10.9 ms, core 0.51 ms | simee before: 22.3, 1.09 ms | Linux VM (cloud), 2026-12-10 | `cargo test --release -p simee-mcp --lib tools_list_overhead -- --ignored --nocapture` |
 | [MCP idle subscription](#mcp-idle-subscription) | 1 wake-up a second, 0 ms CPU in 10 s | simee before: 98.5 wake-ups a second, 40 ms | 4-vCPU Xeon VM, 2026-11-27 | `cargo test --release -p simee-mcp idle_subscription -- --ignored --nocapture` |
 | [Build times](#build-times-local) | 74–77 CPU s | simee before: 131–136 | Apple silicon, 2026-11-26 | `scripts/bench/build-times.sh` |
 
@@ -1346,6 +1345,8 @@ dependencies). `Cargo.lock` has 140 packages in all. Reproduce: `scripts/bench/m
 [mcp.md](mcp.md#why-the-protocol-layer-is-hand-written).
 
 ### MCP tools/list
+
+**Not publishable:** this run didn't pass the quiet-host gate, so it isn't in the summary table above; a gated run replaces it.
 
 What one `tools/list` costs through the server (`Server::handle_line`, parse to the reply's line
 written), against the real method table and the `sim-api` backend. Linux VM (cloud), 4 vCPUs
