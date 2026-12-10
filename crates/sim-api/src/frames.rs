@@ -11,7 +11,8 @@
 //! foreground app or `bundle_id`, kept for [`STATS_TTL`] so readers polling faster share one
 //! shell. On iOS it is [`signposts`] (#676): Core Animation's `Commit` signposts from one
 //! in-device `log stream`, started by the first call for a device and stopped after
-//! [`signposts::IDLE`] without one; Instruments' hitches don't run on a simulator.
+//! [`signposts::IDLE`] without one; Instruments' hitches don't run on a simulator. `ui_updates`
+//! reads that stream while it runs ([`signposts::join`], #2747) instead of starting a second one.
 //!
 //! **Series** (#664): [`install_series_sink`] is the seam the time-series store plugs into, and
 //! [`record_series`] writes one pass of every booted device's last window to it; a store's
@@ -565,7 +566,7 @@ pub mod signposts {
     use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Read};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Arc, Mutex, OnceLock, mpsc};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use serde_json::{Value, json};
@@ -597,12 +598,17 @@ pub mod signposts {
         epoch: Instant,
         stopped: AtomicBool,
         stop: Box<dyn Fn() + Send + Sync>,
+        /// Consumers that joined this stream (#2747), by id: each gets every line from now on.
+        joined: Mutex<Vec<(u64, mpsc::Sender<String>)>>,
+        next_join: AtomicU64,
     }
 
     impl Ctl {
         /// Marks the stream dead and stops it, once.
         fn stop(&self) {
             self.alive.store(false, Ordering::Relaxed);
+            // Their readers end with the stream.
+            lock(&self.joined).clear();
             if !self.stopped.swap(true, Ordering::AcqRel) {
                 (self.stop)();
             }
@@ -638,13 +644,19 @@ pub mod signposts {
         let mut line = String::new();
         loop {
             line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                // Only a signpost line is worth the lock.
-                Ok(_) if line.contains("signpostEvent") => {
-                    lock(&tap).push_line(&line);
+            if matches!(reader.read_line(&mut line), Ok(0) | Err(_)) {
+                break;
+            }
+            // Every line to the consumers that joined (#2747); a gone one is dropped.
+            {
+                let mut joined = lock(&ctl.joined);
+                if !joined.is_empty() {
+                    joined.retain(|(_, tx)| tx.send(line.clone()).is_ok());
                 }
-                Ok(_) => {}
+            }
+            // Only a signpost line is worth the lock.
+            if line.contains("signpostEvent") {
+                lock(&tap).push_line(&line);
             }
         }
         ctl.stop();
@@ -656,7 +668,8 @@ pub mod signposts {
         let tick = (idle / 4).clamp(Duration::from_millis(10), Duration::from_secs(5));
         while ctl.alive.load(Ordering::Relaxed) {
             std::thread::sleep(tick);
-            if ctl.idle_for() >= idle {
+            // A consumer that joined is reading it: not idle.
+            if ctl.idle_for() >= idle && lock(&ctl.joined).is_empty() {
                 ctl.stop();
             }
         }
@@ -700,6 +713,8 @@ pub mod signposts {
                     epoch: Instant::now(),
                     stopped: AtomicBool::new(false),
                     stop: stream.stop,
+                    joined: Mutex::default(),
+                    next_join: AtomicU64::new(0),
                 });
                 let (t, c) = (tap.clone(), ctl.clone());
                 let reader = stream.reader;
@@ -726,6 +741,62 @@ pub mod signposts {
             )
         })?;
         Ok(json(udid, pid, window_s, started.elapsed(), &h))
+    }
+
+    /// Joins the device's running signpost stream (#2747), if one runs: another reader of the
+    /// same in-device `log`, so a second consumer doesn't start a second `log stream`.
+    /// The joiner's reader starts with a line of its own, as `log` starts with its banner, and
+    /// ends when its `stop` runs or the device's stream ends; it holds the stream past [`IDLE`].
+    /// `None` when no stream runs for `udid`: the caller starts its own, narrower one.
+    pub fn join(udid: &str) -> Option<Stream> {
+        let ctl = {
+            let w = lock(watches());
+            let watch = w.get(udid).filter(|w| w.ctl.alive.load(Ordering::Relaxed))?;
+            watch.ctl.clone()
+        };
+        let (tx, rx) = mpsc::channel();
+        let id = ctl.next_join.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut joined = lock(&ctl.joined);
+            // Stopped between the look and now: nothing to join.
+            if !ctl.alive.load(Ordering::Relaxed) {
+                return None;
+            }
+            joined.push((id, tx));
+        }
+        ctl.touch();
+        let stop = move || {
+            lock(&ctl.joined).retain(|(i, _)| *i != id);
+        };
+        Some(Stream { reader: Box::new(Joined { lines: rx, pending: JOINED_BANNER.as_bytes().to_vec(), at: 0 }), stop: Box::new(stop) })
+    }
+
+    /// The first line a joiner reads: not a signpost.
+    const JOINED_BANNER: &str = "Joined the device's running `log stream --signpost`\n";
+
+    /// A joiner's end of the device's stream: the lines the pump sends it, as bytes.
+    struct Joined {
+        lines: mpsc::Receiver<String>,
+        pending: Vec<u8>,
+        at: usize,
+    }
+
+    impl Read for Joined {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            while self.at == self.pending.len() {
+                match self.lines.recv() {
+                    Ok(line) => {
+                        self.pending = line.into_bytes();
+                        self.at = 0;
+                    }
+                    Err(_) => return Ok(0),
+                }
+            }
+            let n = buf.len().min(self.pending.len() - self.at);
+            buf[..n].copy_from_slice(&self.pending[self.at..self.at + n]);
+            self.at += n;
+            Ok(n)
+        }
     }
 
     /// Stops every device's stream (the shutdown of `simee serve` and `simee mcp`).
@@ -921,6 +992,83 @@ pub mod signposts {
             assert!(!stopped.load(Ordering::SeqCst), "a stream in use runs");
             stop_where(|u| u == "udid-f");
             assert!(wait_for(&stopped), "stop_all's path called the stream's stop");
+        }
+
+        /// Everything `reader` gives until it ends, or what it had when `within` ran out.
+        fn read_all(mut reader: Box<dyn Read + Send>, within: Duration) -> String {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let _ = reader.read_to_string(&mut text);
+                let _ = tx.send(text);
+            });
+            rx.recv_timeout(within).unwrap_or_else(|_| "<still open>".into())
+        }
+
+        #[test]
+        fn nothing_to_join_without_a_running_stream() {
+            assert!(join("udid-g").is_none(), "no stream runs for udid-g");
+        }
+
+        #[test]
+        fn a_second_consumer_joins_the_running_stream_instead_of_starting_one() {
+            // The shared stream: a device `log` that is fed lines until it is stopped.
+            let (feed, lines) = std::sync::mpsc::channel::<String>();
+            struct Fed(std::sync::mpsc::Receiver<String>, Vec<u8>);
+            impl Read for Fed {
+                fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                    while self.1.is_empty() {
+                        match self.0.recv() {
+                            Ok(l) => self.1 = l.into_bytes(),
+                            Err(_) => return Ok(0),
+                        }
+                    }
+                    let n = buf.len().min(self.1.len());
+                    buf[..n].copy_from_slice(&self.1[..n]);
+                    self.1.drain(..n);
+                    Ok(n)
+                }
+            }
+            let stopped = Arc::new(AtomicBool::new(false));
+            let flag = stopped.clone();
+            let opened = std::sync::atomic::AtomicUsize::new(0);
+            let _ = frame_stats_with("udid-h", 1, "dev.x", 1.0, 60.0, IDLE, Duration::from_millis(10), || {
+                opened.fetch_add(1, Ordering::SeqCst);
+                Ok(Stream { reader: Box::new(Fed(lines, Vec::new())), stop: Box::new(move || flag.store(true, Ordering::SeqCst)) })
+            });
+            let joined = join("udid-h").expect("udid-h's stream runs");
+            feed.send("{\"signpostEvent\":\"event\",\"machTimestamp\":7}\n".into()).expect("feed");
+            // The joiner stops: its reader ends, and the device's stream runs on for frame_stats.
+            let reader = joined.reader;
+            let after = std::thread::spawn(move || read_all(reader, Duration::from_secs(5)));
+            std::thread::sleep(Duration::from_millis(100));
+            (joined.stop)();
+            let text = after.join().expect("reader");
+            assert!(text.lines().next().is_some_and(|l| !l.contains("machTimestamp")), "a first line that isn't a signpost: {text}");
+            assert!(text.contains("\"machTimestamp\":7"), "the joiner saw the shared line: {text}");
+            assert!(!stopped.load(Ordering::SeqCst), "the shared stream runs on");
+            assert_eq!(opened.load(Ordering::SeqCst), 1, "one in-device `log` for both consumers");
+            stop_where(|u| u == "udid-h");
+            assert!(wait_for(&stopped), "stop_all still stops it");
+        }
+
+        #[test]
+        fn a_joined_stream_is_kept_past_idle_and_ends_with_the_shared_one() {
+            let stopped = Arc::new(AtomicBool::new(false));
+            let flag = stopped.clone();
+            let idle = Duration::from_millis(100);
+            let _ = frame_stats_with("udid-i", 1, "dev.x", 1.0, 60.0, idle, Duration::from_millis(10), move || {
+                Ok(held_noting(String::new(), flag))
+            });
+            let joined = join("udid-i").expect("udid-i's stream runs");
+            std::thread::sleep(idle * 4);
+            assert!(!stopped.load(Ordering::SeqCst), "a stream with a reader attached isn't idle");
+            stop_where(|u| u == "udid-i");
+            assert!(wait_for(&stopped), "stopped");
+            let text = read_all(joined.reader, Duration::from_secs(5));
+            assert_ne!(text, "<still open>", "the joiner's reader ends with the shared stream");
+            // Its own stop, after the end, does nothing.
+            (joined.stop)();
         }
 
         #[test]

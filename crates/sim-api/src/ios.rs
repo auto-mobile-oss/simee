@@ -708,6 +708,11 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
                 slept_ns: sim_hostclock::continuous_offset_ns(),
             };
             let open = || {
+                // A running `frame_stats` stream carries these commits too (its predicate is wider):
+                // read it rather than start a second in-device `log` (#2747).
+                if let Some(shared) = crate::frames::signposts::join(&device.info().udid) {
+                    return Ok(ui_trace::LogStream { reader: shared.reader, stop: shared.stop });
+                }
                 let (stream_pid, reader) = device.exec_stream("log", &sim_core::signpost::log_args(log_pid), &[]).map_err(err)?;
                 // As frame_stats stops its stream: a signal, while the output is still open (#139).
                 let stop = move || {
