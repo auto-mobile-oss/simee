@@ -21,6 +21,7 @@ pub(crate) fn layout_errors(spec: &Value, ctx: &Ctx<'_>, repeats: &RepeatData<'_
         .or_else(|| crate::derive::derived_errors(spec, ctx, &repeats.derived))
         .or_else(|| pager_state_key_errors(ctx))
         .or_else(|| crate::repeat::repeat_errors(spec, repeats))
+        .or_else(|| crate::policy::storage_errors(spec))
 }
 
 /// The behavior checks AutoMobile runs after its host vocabulary (platform) checks and before the

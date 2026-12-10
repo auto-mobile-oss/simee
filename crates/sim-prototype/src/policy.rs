@@ -64,6 +64,55 @@ pub(crate) fn secure_storage_errors(spec: &Value) -> Failure {
     None
 }
 
+/// The `storage` block's cross references (`prototypeStorageError`, the last layout check): every
+/// `state:` key is declared, every `data:` pointer is a member of `/data` and none overlaps
+/// another, every `stack:` names a stack, and the values the spec supplies fit the byte limit.
+pub(crate) fn storage_errors(spec: &Value) -> Failure {
+    let storage = record(spec.get("storage"))?;
+    let keys = storage.get("keys").and_then(Value::as_array).filter(|_| storage.get("version").is_some_and(Value::is_number))?;
+    let mut claimed: Vec<(&str, usize)> = Vec::new();
+    let mut bytes = 0usize;
+    for (index, key) in keys.iter().enumerate() {
+        let key = key.as_str().unwrap_or_default();
+        match storage_key_cost(key, spec, &mut claimed, index) {
+            Ok(cost) => bytes += cost,
+            Err(message) => return Some(fail(format!("storage.keys[{index}]"), message)),
+        }
+    }
+    (bytes > crate::contract::contract().limits.count("MAX_PROTOTYPE_STORAGE_BYTES"))
+        .then(|| fail("storage.keys", "Storage byte limit exceeded"))
+}
+
+fn storage_entry_bytes(key: &str, value: &Value) -> usize {
+    key.len() + crate::json::js_stringify(value).len()
+}
+
+/// What one listed key costs against the byte limit, or why it is refused.
+fn storage_key_cost<'a>(key: &'a str, spec: &Value, claimed: &mut Vec<(&'a str, usize)>, index: usize) -> Result<usize, String> {
+    if let Some(stack) = key.strip_prefix("stack:") {
+        let declared = crate::semantic::walk_nodes(spec)
+            .iter()
+            .any(|(node, _)| is_type(node, "stack") && node.get("id").and_then(Value::as_str) == Some(stack));
+        return if declared { Ok(0) } else { Err("Unknown storage stack".into()) };
+    }
+    if let Some(name) = key.strip_prefix("state:").filter(|name| crate::template::state_key(name)) {
+        return match record(spec.get("state")).and_then(|state| state.get(name)) {
+            Some(value) => Ok(storage_entry_bytes(key, value)),
+            None => Err(format!("Storage key {key} is not declared in state")),
+        };
+    }
+    let pointer = key.strip_prefix("data:").filter(|pointer| pointer.starts_with('/') && crate::pointer::is_data_pointer(pointer));
+    let Some(pointer) = pointer else {
+        return Err("Storage keys are state:<key> or data:<pointer under /data, such as /cart>".into());
+    };
+    let overlaps = |other: &str| pointer == other || pointer.starts_with(&format!("{other}/")) || other.starts_with(&format!("{pointer}/"));
+    if let Some((_, first)) = claimed.iter().find(|(other, _)| overlaps(other)) {
+        return Err(format!("Storage key {key} overlaps storage.keys[{first}]; list a data pointer once, or list its parent only"));
+    }
+    claimed.push((pointer, index));
+    Ok(spec.get("data").and_then(|data| crate::pointer::resolve_pointer(data, pointer)).map_or(0, |value| storage_entry_bytes(key, value)))
+}
+
 /// Where a secure key may be bound (`prototypeSecureStorageActionError`): AutoMobile checks each
 /// action after every platform use, right after that action's own platform rule `first` (the
 /// reserved emit names).
@@ -744,7 +793,7 @@ mod tests {
 
     #[test]
     fn a_secure_key_cannot_be_written_to_data() {
-        let write = |value: Value| json!([{"type": "setData", "path": "/saved", "value": value}]);
+        let write = |value: Value| json!([{"type": "setData", "path": "/data/saved", "value": value}]);
         let message = "Secure storage key state:token cannot be written to data";
         let at = "root.children[1].onTap[0].value";
         assert_eq!(check(write(json!({"state": "token"}))), Some((at.into(), message.into())));
