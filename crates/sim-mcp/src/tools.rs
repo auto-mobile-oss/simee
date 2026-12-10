@@ -28,6 +28,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "mem_alloc_sites",
     // Samples for `seconds` (up to 600), then reads kallsyms over adb and symbolizes (#186).
     "profile_vm",
+    // Each tap takes about 0.4 s (a still screen, the touch, its frame, the lift): 20 samples are ~8 s, 500 minutes (#2521).
+    "touch_latency",
     "boot",
     "boot_many",
     // `memory_pressure` waits up to 120 s for the holder to fill its memory (#2514).
