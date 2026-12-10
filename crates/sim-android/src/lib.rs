@@ -83,6 +83,12 @@ use sim_core::stream::Input;
 use sim_core::textedit::{self, ClearOutcome, Extent, TypeMode};
 use sim_core::xr::XrCommand;
 
+/// From this many AVDs on, `booted` with a simee device running looks at the AVDs the
+/// advertisements and the host's qemu processes name ([`Android::booted_among_advertised`]):
+/// below it, reading every AVD's lock (about 12 µs each) is cheaper than the process pass
+/// (about 1.3 ms for 115 processes; Linux VM, `booted_candidates_bench`).
+const BOOTED_ADVERTISED_MIN_AVDS: usize = 100;
+
 /// The Android backend over one SDK and AVD home.
 #[derive(Clone, Debug)]
 pub struct Android {
@@ -516,7 +522,7 @@ impl Android {
     pub fn candidates(&self, query: &str) -> (Vec<Device>, bool) {
         let only_running = query.eq_ignore_ascii_case("booted");
         let advertised = if only_running { self.advertised() } else { Vec::new() };
-        if advertised.iter().any(|r| r.simee) {
+        if advertised.iter().any(|r| r.simee) && self.env.list_avds().len() > BOOTED_ADVERTISED_MIN_AVDS {
             return self.booted_among_advertised(query, advertised);
         }
         let avds = self.listed();
@@ -530,22 +536,23 @@ impl Android {
     }
 
     /// [`Android::candidates`] for `booted` when a simee `emu` is advertising: the AVDs the
-    /// advertisements name (and one named like the query) are all that are looked at, so the call
-    /// costs the same however many AVDs the home holds. A stock emulator that advertises nothing
-    /// (before 37.x, or with no gRPC) is not scanned for here: it is found by name, by `list`, or
-    /// when no simee device runs.
+    /// advertisements name, the AVDs the host's qemu processes run (one pass over the process
+    /// table, which finds a stock emulator that advertises nothing) and one named like the query
+    /// are all that are looked at, so the call costs the same however many AVDs the home holds.
     fn booted_among_advertised(&self, query: &str, advertised: Vec<Running>) -> (Vec<Device>, bool) {
-        let mut names: Vec<&str> = advertised.iter().map(|r| r.avd_name.as_str()).collect();
+        let mut names: Vec<String> = advertised.iter().map(|r| r.avd_name.clone()).collect();
+        names.extend(self.stock.qemu_avds());
         names.sort_unstable();
         names.dedup();
         let avds: Vec<(String, Option<PathBuf>)> = names
             .into_iter()
-            .map(|n| (n.to_owned(), self.env.content_dir(n).ok()))
+            .map(|n| {
+                let dir = self.env.content_dir(&n).ok();
+                (n, dir)
+            })
             .filter(|(n, d)| d.is_some() || self.env.avd_home.join(format!("{n}.ini")).exists())
             .collect();
-        let stock = self.stock.instances(avds.iter().filter_map(|(n, d)| Some((n.as_str(), d.as_deref()?))), &advertised);
-        let mut running: Vec<Running> = advertised.into_iter().filter(|r| r.simee).collect();
-        running.extend(stock);
+        let running = self.running_among_advertised(&avds, advertised);
         let mut devices: Vec<Device> = avds
             .iter()
             .filter(|(name, _)| running.iter().any(|r| r.avd_name == *name))
@@ -5714,7 +5721,9 @@ mod relaunch_tests {
     fn booted_candidates_bench() {
         for avds in [10, 50, 200] {
             for ads in [0, 1, 8] {
-                let (root, android, kids) = synthetic_home(&format!("b{avds}-{ads}"), avds, ads);
+                let (root, mut android, kids) = synthetic_home(&format!("b{avds}-{ads}"), avds, ads);
+                // The real host: its process table is part of what the call costs.
+                android.stock = std::sync::Arc::new(listing::StockCache::new(std::sync::Arc::new(host::Native)));
                 let mut times: Vec<_> = (0..51)
                     .map(|_| {
                         let t = std::time::Instant::now();
@@ -5798,16 +5807,32 @@ mod relaunch_tests {
     #[cfg(unix)]
     #[test]
     fn booted_with_a_simee_device_running_reads_no_other_avd() {
-        let (root, android, kids) = synthetic_home("matrix-lazy", 20, 1);
+        let (root, android, kids) = synthetic_home("matrix-lazy", 120, 1);
         let pid = std::process::id() as i32;
         for n in 1..20 {
             std::fs::write(root.join(format!("avd/avd{n}.avd/hardware-qemu.ini.lock")), pid.to_string()).expect("lock");
         }
-        let host = std::sync::Arc::new(CountingHost(0.into(), pid, "qemu-system-aarch64 -avd avd3"));
+        let host = std::sync::Arc::new(CountingHost(0.into(), pid, "/usr/bin/sleep 600"));
         let mut counted = Android::with_host(Env { sdk_root: None, avd_home: android.env.avd_home.clone() }, host.clone());
         counted.running_dir = android.running_dir.clone();
         assert_eq!(booted_names(&counted), (vec!["avd0".to_owned()], true));
-        assert_eq!(host.0.load(std::sync::atomic::Ordering::Relaxed), 0, "no process was looked at");
+        let asked = host.0.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(asked < 6, "one pass over the process table, not one probe per AVD: {asked}");
+        stop(&root, kids);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn booted_with_a_simee_device_and_a_stock_one_that_advertises_nothing_is_ambiguous() {
+        let (root, android, kids) = synthetic_home("matrix-mixed", 120, 1);
+        let pid = std::process::id() as i32;
+        std::fs::write(root.join("avd/avd7.avd/hardware-qemu.ini.lock"), pid.to_string()).expect("lock");
+        let mut mixed = Android::with_host(
+            Env { sdk_root: None, avd_home: android.env.avd_home.clone() },
+            std::sync::Arc::new(CountingHost(0.into(), pid, "qemu-system-aarch64 -avd avd7 -ports 5560,5561")),
+        );
+        mixed.running_dir = android.running_dir.clone();
+        assert_eq!(booted_names(&mixed), (vec!["avd0".to_owned(), "avd7".to_owned()], true));
         stop(&root, kids);
     }
 }
