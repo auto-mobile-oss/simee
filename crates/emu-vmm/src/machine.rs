@@ -866,7 +866,10 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         let on_last_ref = None;
         registry.register("refcount", Box::new(devices::goldfish_pipe::RefCount { on_last_ref }));
         registry.register("QemuMiscPipe", Box::new(pipe::misc::MiscService { on_event: cfg.on_guest_event.clone() }));
-        registry.register("qemud:sensors", Box::new(pipe::sensors::SensorService { sensors: cfg.sensors.clone() }));
+        registry.register(
+            "qemud:sensors",
+            Box::new(pipe::sensors::SensorService { sensors: cfg.sensors.clone(), clock: Some(cfg.clock.clone()) }),
+        );
         registry.register("clipboard", Box::new(pipe::clipboard::ClipboardService { clipboard: cfg.clipboard.clone() }));
         registry
             .register("qemud:fingerprintlisten", Box::new(pipe::fingerprint::FingerprintService { fingerprint: cfg.fingerprint.clone() }));

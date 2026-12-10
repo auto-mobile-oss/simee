@@ -141,6 +141,47 @@ pub(crate) fn ms(since: Instant) -> f64 {
     crate::settle::round(since.elapsed().as_secs_f64() * 1000.0)
 }
 
+/// `boot_many`'s `park_spare` (iOS and Android): how many of the devices, counted from the end of
+/// the list, to park once they settle (at most all of them).
+pub(crate) fn park_spare(p: &Value, devices: usize) -> Result<usize, String> {
+    match p.get("park_spare") {
+        None | Some(Value::Null) => Ok(0),
+        Some(v) => match v.as_u64() {
+            Some(n) if n as usize <= devices => Ok(n as usize),
+            Some(n) => Err(format!("park_spare is {n}, more than the {devices} devices given")),
+            None => Err(format!("park_spare must be a whole number of devices, not {v}")),
+        },
+    }
+}
+
+/// Parks (with `park`) the last `n` of `results`' devices that booted and settled, putting each
+/// park's result (`parked`) or why it failed (`park_error`) in its entry; returns how many parked.
+///
+/// A spare parks as soon as it settles, deliberately, not after the post-boot deferred burst
+/// (about 10 minutes after boot): `boot_many` returns with its spares at about 0 CPU, and the
+/// burst lands in the first lease's unpark, whose readiness wait absorbs it (docs/farm.md
+/// "Parking spares" says so, and how to park later instead).
+pub(crate) fn park_spares(results: &mut [Value], n: usize, mut park: impl FnMut(&str) -> Result<Value, String>) -> usize {
+    let first = results.len().saturating_sub(n);
+    let mut parked = 0;
+    for r in &mut results[first..] {
+        if r["settled"] != json!(true) {
+            let why = if r.get("error").is_some() { "didn't boot, so not parked" } else { "not settled, so not parked" };
+            r["park_error"] = json!(why);
+            continue;
+        }
+        let Some(udid) = r["device"].as_str().map(str::to_owned) else { continue };
+        match park(&udid) {
+            Ok(done) => {
+                r["parked"] = done;
+                parked += 1;
+            }
+            Err(e) => r["park_error"] = json!(e),
+        }
+    }
+    parked
+}
+
 /// Stops the tree of the booted device `udid`, recording it in its ledger (a ledger of an earlier
 /// boot is replaced). A park that fails after stopping anything continues what it stopped
 /// (`sim_core::park::park`) and leaves no ledger that names nothing.
@@ -582,6 +623,39 @@ mod tests {
     use super::*;
     use sim_core::park::{Row, Signal, SignalError, Start};
     use std::collections::HashSet;
+
+    #[test]
+    fn park_spare_counts_from_the_end_and_never_past_the_list() {
+        assert_eq!(park_spare(&json!({}), 3), Ok(0));
+        assert_eq!(park_spare(&json!({"park_spare": 2}), 3), Ok(2));
+        assert_eq!(park_spare(&json!({"park_spare": 3}), 3), Ok(3));
+        assert!(park_spare(&json!({"park_spare": 4}), 3).expect_err("too many").contains("more than the 3 devices"));
+        assert!(park_spare(&json!({"park_spare": "two"}), 3).is_err());
+        let mut results = vec![
+            json!({"device": "A", "settled": true}),
+            json!({"device": "B", "error": "boot failed"}),
+            json!({"device": "C", "settled": false}),
+        ];
+        // Neither of the last two can park: one didn't boot, one didn't settle (nothing signaled).
+        let mut asked = Vec::new();
+        assert_eq!(
+            park_spares(&mut results, 2, |u| {
+                asked.push(u.to_owned());
+                Ok(json!({}))
+            }),
+            0
+        );
+        assert!(asked.is_empty());
+        assert_eq!(results[1]["park_error"], "didn't boot, so not parked");
+        assert_eq!(results[2]["park_error"], "not settled, so not parked");
+        assert!(results[0].get("park_error").is_none() && results[0].get("parked").is_none(), "the first isn't a spare");
+        // Settled spares park, each with its result or its refusal (a call in flight on it).
+        let mut results = vec![json!({"device": "A", "settled": true}), json!({"device": "B", "settled": true})];
+        let parked =
+            park_spares(&mut results, 2, |u| if u == "A" { Ok(json!({"stopped": 3})) } else { Err("busy: `launch` running on it".into()) });
+        assert_eq!(parked, 1);
+        assert_eq!((&results[0]["parked"]["stopped"], &results[1]["park_error"]), (&json!(3), &json!("busy: `launch` running on it")));
+    }
 
     const UDID: &str = "8D3A5C4E-1B2F-4C6D-9E8F-0A1B2C3D4E5F";
     const ROOT: i32 = 100;
