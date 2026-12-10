@@ -17,7 +17,7 @@
 //!
 //! What is supported is what Android's images are: 4–64 KiB blocks, compact and extended inodes,
 //! shared and inline extended attributes, uncompressed (`FLAT_PLAIN`, `FLAT_INLINE`)
-//! directories. LZ4-compressed files are read ([`zdata`], #2719); chunked files can be listed but not read. Features that change
+//! directories. LZ4-compressed files are read (`zdata`, #2719); chunked files can be listed but not read. Features that change
 //! how inodes or block addresses are laid out (48-bit addresses, or any this doesn't know) are
 //! refused.
 
@@ -194,7 +194,7 @@ impl<'a> Editor<'a> {
     }
 
     /// The contents of the regular file `path` (absolute): uncompressed, or LZ4-compressed
-    /// ([`zdata`]).
+    /// (`zdata`).
     pub fn read(&self, path: &str) -> io::Result<Vec<u8>> {
         let ino = self.lookup(path)?;
         if ino.mode & S_IFMT != S_IFREG {

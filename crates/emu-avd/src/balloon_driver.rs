@@ -88,7 +88,7 @@ fn read(file: &File, off: u64, len: u64, path: &str) -> std::io::Result<Vec<u8>>
 }
 
 /// The balloon's driver in the image at `sysdir` (`system.img`, `vendor.img`): the first place in
-/// [`PLACES`] that has [`MODULE`], with what it needs from the same directory. An error lists
+/// `PLACES` that has [`MODULE`], with what it needs from the same directory. An error lists
 /// where it looked.
 pub fn find(sysdir: &Path) -> Result<Driver> {
     let mut tried = Vec::new();
