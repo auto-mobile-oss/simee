@@ -225,12 +225,10 @@ fn read_ms(ms: f64) -> u64 {
 /// A node with its `key` (unique in the window, `keys` holding those taken) and without the native
 /// fields the wire doesn't send.
 fn node(n: &A11yNode, keys: &mut HashSet<String>) -> Value {
-    let mut native = n.native.clone();
-    let base = match native.remove("key") {
-        Some(Value::String(k)) => k,
+    let base = match n.native.get("key") {
+        Some(Value::String(k)) => k.clone(),
         _ => format!("p{}", n.id),
     };
-    native.remove("ax_id");
     let mut key = base.clone();
     let mut again = 0;
     while !keys.insert(key.clone()) {
@@ -255,7 +253,12 @@ fn node(n: &A11yNode, keys: &mut HashSet<String>) -> Value {
     out.insert("heading".into(), json!(n.heading));
     out.insert("actions".into(), json!(n.actions));
     out.insert("order".into(), json!(n.order));
-    out.insert("native".into(), Value::Object(native.into_iter().collect()));
+    out.insert(
+        "native".into(),
+        Value::Object(
+            n.native.iter().filter(|(k, _)| !matches!(k.as_str(), "key" | "ax_id")).map(|(k, v)| (k.clone(), v.clone())).collect(),
+        ),
+    );
     out.insert("children".into(), Value::Array(children));
     Value::Object(out)
 }
