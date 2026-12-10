@@ -3910,13 +3910,11 @@ mod tests {
         let (mut s, root, adb, _emulator) = session("profile");
         let restore = "com.google.android.apps.restore";
         let partner = "com.google.android.partnersetup";
-        // The fake guest has no Google app either.
-        let google = "com.google.android.googlequicksearchbox";
         let applied = run(&mut s, "profile", json!({"name": "slim"})).expect("applied");
-        assert_eq!(applied, json!({"name": "slim", "disabled": 2, "already": 0, "failed": [partner], "not_loaded": [restore, google]}));
+        assert_eq!(applied, json!({"name": "slim", "disabled": 2, "already": 0, "failed": [partner], "not_loaded": [restore]}));
         // Again: the two that are off are left alone, the refused one is asked again.
         let again = run(&mut s, "profile", json!({"name": "slim"})).expect("again");
-        assert_eq!(again, json!({"name": "slim", "disabled": 2, "already": 2, "failed": [partner], "not_loaded": [restore, google]}));
+        assert_eq!(again, json!({"name": "slim", "disabled": 2, "already": 2, "failed": [partner], "not_loaded": [restore]}));
         let calls = adb.calls();
         let flush = sim_android::profile::FLUSH;
         assert_eq!(

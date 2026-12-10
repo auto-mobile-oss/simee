@@ -53,10 +53,10 @@ every later AVD of that image from a clone of it (#226).
   category) is the resumed activity and the guest's CPUs are under 25% busy in two samples 5 s
   apart, for at most 10 minutes; a guest that doesn't settle in that time, or an adb that never
   answers, fails the build (no golden is kept from an unsettled guest). With adb it then reboots
-  the guest once (`adb shell reboot`), waits for the second `emu: boot completed` (at most 5
-  minutes) and settles it the same way: the second boot of a user data does one-time work of its
-  own, which every clone used to repeat (#2720: 9 CPU-s and 2.5 s of each API 36 clone's post-boot
-  tail; [android.md](android.md#post-boot-tail-of-a-golden-clone-2720)). It costs the build about
+  the guest once (`adb shell reboot`), waits for the second `emu: boot completed` (at most 30
+  minutes, as the first boot) and settles it the same way: the second boot of a user data does one-time work of its
+  own, which every clone used to repeat (#2720, smoke: on API 35 clones the tail's guest CPU fell from 19.9 to 16.9
+  CPU-s, lower in 3 of 3 pairs; on API 36 the change was within noise; [android.md](android.md#post-boot-tail-of-a-golden-clone-2720)). It costs the build about
   30 s, once per image. Without adb in the SDK
   the guest gets a fixed 120 s. It is then stopped: with adb, `adb shell reboot -p` (the guest
   syncs, unmounts user data and powers off, emu exits when it does; if it hasn't within 2 minutes
@@ -201,7 +201,7 @@ exists, and the API's stricter rule there cost 26 s a build and saved clones not
 `profile {name: "slim"}` turns off, for user 0 (`pm disable-user`, kept in
 `package-restrictions.xml`, so across reboots and into clones and exports), Google packages that
 run their own scheduled work and that nothing AutoMobile or an app under test reaches: Device
-Health Services, Digital Wellbeing, the Data Restore Tool, Google Partner Setup and the Google app
+Health Services, Digital Wellbeing, the Data Restore Tool and Google Partner Setup
 (`crates/sim-android/src/profile.rs` says why each, and what is kept). One an image doesn't have
 is reported in `not_loaded` (API 36 `google_apis` has no Device Health Services). It saves CPU
 and memory pressure, not settle time: on API 36 clones the four first entries saved about

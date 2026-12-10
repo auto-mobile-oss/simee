@@ -2457,13 +2457,15 @@ Each top job, and what was done:
   once per image (API 36: 74 s against 42 s; API 35: 102 s against 81 s). Settling the golden
   harder instead (the API's 10% of a core, not 25% of the guest) cost 26 s and changed nothing
   (29.1 s, 27.9 CPU-s on 3 clones) and isn't kept.
-- **`profile slim` (one entry added).** On the third boot of API 36 clones (n=3 each, so the same
+- **`profile slim` (unchanged).** On the third boot of API 36 clones (n=3 each, so the same
   boot count): no profile 26.2 s and 24.1 CPU-s; `slim` as it was 26.7 s and 23.2; `slim` plus the
   Google app, Settings' search, Safety Center and Android Auto 26.1 s and 21.4, with `kswapd0`
   from 2.41 to 1.00 CPU-s. Slim shortens no tail: the processes that set its length are kept on
   purpose (Messages for the console's `sms send`, the launcher, the framework). It saves CPU and
-  memory pressure, so the Google app (three processes, about 1.3 CPU-s a boot, and the launcher
-  keeps working without it: home screen and Settings checked on the clone) is now in it. Settings'
+  memory pressure. The Google app (three processes, about 1.3 CPU-s a boot; the home screen and
+  Settings still worked without it on the clone) stays out of slim anyway: it holds the assistant
+  role, the launcher's search bar and the web and voice search intents an app under test may fire,
+  and slim disables nothing such an app reaches. Settings'
   search stays (a test of Settings may use it); Safety Center (0.12 CPU-s) and Android Auto (0.02)
   save too little to add.
 - **Left alone.** `system_server`, Play services, SurfaceFlinger, the launcher, Messages, the

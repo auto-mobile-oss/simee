@@ -535,7 +535,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          except the jobs another applied profile holds or that were disabled before, returned as `kept`; a shut-down device's \
          `create` preset is undone in its overrides file; Android: at once); returns how many changed, those that failed and \
          those that weren't loaded (Android: not on this image). \
-         Android's slim: Device Health Services, Digital Wellbeing, Data Restore Tool, Google Partner Setup and the Google app (saves CPU after a boot, not settle time). \
+         Android's slim: Device Health Services, Digital Wellbeing, Data Restore Tool, Google Partner Setup (saves CPU after a boot, not settle time). \
          iOS's automobile: what AutoMobile turns off in every simulator it creates (PosterBoard, chronod, liveactivitiesd)",
     ),
     (

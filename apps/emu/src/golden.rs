@@ -32,7 +32,9 @@ const IDLE_BELOW: f64 = 0.25;
 /// How often a build that hasn't booted yet says it is still going.
 const PROGRESS_EVERY: Duration = Duration::from_secs(30);
 /// How long the golden's second boot (the reboot after it settled) may take to `boot completed`.
-const REBOOT_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// The same as the first boot's: a software-mode warm boot alone is close to 3 minutes on a quiet
+/// host, and this one also carries the one-time work the reboot exists for.
+const REBOOT_LIMIT: Duration = BOOT_LIMIT;
 /// How long the guest gets to power itself off (`reboot -p`) before the console stops emu instead.
 const POWEROFF_LIMIT: Duration = Duration::from_secs(120);
 /// How long emu may take to exit after the console's `kill`.
