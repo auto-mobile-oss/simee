@@ -87,14 +87,19 @@ pub fn rotation_unknown(avd: &Avd) -> bool {
 /// The guest's logcat filter for `goldfish-logcat` (`logcat -f /dev/hvc1 ${ro.boot.logcat}`):
 /// the user's ([`user_logcat_filter`]), plus, on a device whose display turns, the lines that
 /// report its rotation ([`sim_core::rotation::ROTATION_TAGS`], a few per rotation or app start)
-/// for emu to read. Anything else stays unformatted in the guest unless the user asked for it.
+/// and, on a foldable, its window transitions ([`sim_core::rotation::TRANSITION_TAGS`]) for emu
+/// to read. Anything else stays unformatted in the guest unless the user asked for it.
 fn logcat_filter(avd: &Avd, opts: &Opts) -> String {
     let user = user_logcat_filter(opts);
     if !follows_rotation(avd) {
         return user.to_owned();
     }
     let parsed = sim_core::logcat::Filter::parse(user);
-    let guest = sim_core::logcat::with_tags(&parsed, &sim_core::rotation::ROTATION_TAGS);
+    let mut guest = sim_core::logcat::with_tags(&parsed, &sim_core::rotation::ROTATION_TAGS);
+    // A foldable's view waits for the guest's display-change transition to end (#3056).
+    if sim_core::fold::Hinge::from_config(|k| avd.get(k).map(str::to_owned)).is_some() {
+        guest = sim_core::logcat::with_tags(&guest, &sim_core::rotation::TRANSITION_TAGS);
+    }
     if guest == parsed { user.to_owned() } else { guest.spec() }
 }
 
@@ -787,15 +792,22 @@ pub fn logcat_sink(
 }
 
 /// Reads the guest's logcat stream a line at a time: a line that reports the display's rotation
-/// ([`sim_core::rotation::guest_rotation`]) turns `display`'s frames and touches to match. Cheap
+/// ([`sim_core::rotation::guest_layout`]) turns `display`'s frames and touches to match, and
+/// the size it reports lets a fold's view wait for the guest ([`FrameStore::request_view`]). Cheap
 /// enough to run inline: a line is copied once and its tag compared.
+///
+/// [`FrameStore::request_view`]: emu_vmm::display::FrameStore::request_view
 fn rotation_watch(display: std::sync::Arc<emu_vmm::display::FrameStore>) -> emu_vmm::virtio::console::Tap {
+    display.follow_guest();
     let mut lines = Lines::default();
     Box::new(move |buf| {
         lines
             .feed(buf, |line| {
-                if let Some(r) = sim_core::rotation::guest_rotation(&String::from_utf8_lossy(line)) {
-                    display.set_rotation(r);
+                let line = String::from_utf8_lossy(line);
+                if let Some(layout) = sim_core::rotation::guest_layout(&line) {
+                    display.guest_layout(layout);
+                } else if let Some(transition) = sim_core::rotation::guest_transition(&line) {
+                    display.guest_transition(transition);
                 }
                 Ok(())
             })
@@ -2728,6 +2740,17 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert_eq!(
             BootPlan::new(&phone, &mine, None).bootconfig.get("androidboot.logcat"),
             Some("MyApp:D WindowManager:I ActivityTaskManager:I *:S")
+        );
+        // A foldable also tells emu when its window transitions end (#3056): WindowManager's
+        // verbose lines, which a phone's filter leaves out.
+        let fold = NewAvd {
+            extra: sim_core::fold::pixel_fold().config(),
+            ..NewAvd::for_image("fold", "system-images/android-36/google_apis/arm64-v8a")
+        };
+        s.env.create_avd(&fold).expect("create");
+        assert_eq!(
+            BootPlan::new(&s.env.load("fold").expect("load"), &mine, None).bootconfig.get("androidboot.logcat"),
+            Some("MyApp:D ActivityTaskManager:I WindowManager:V *:S")
         );
         // Without a display to turn or output to write, there's no stream to keep.
         assert!(logcat_sink(&Opts::default(), None).expect("sink").is_none());

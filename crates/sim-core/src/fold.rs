@@ -447,6 +447,168 @@ pub fn devices() -> Vec<FoldableDevice> {
     vec![pixel_fold(), dual_screen()]
 }
 
+/// A region of the scanout readers are shown (x, y, width, height); None is all of it.
+pub type View = Option<(u32, u32, u32, u32)>;
+
+/// What readers of a foldable's scanout are shown: the region and how it turns upright.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shown {
+    pub view: View,
+    pub rotation: Rotation,
+}
+
+/// How long after the guest reports laying out at a view's size its frames are held for its
+/// display-change transition to finish ([`ViewFollow::transition_finished`]); a guest that logs
+/// no transitions (before API 34) shows the view after this. Measured on API 36 under load: the
+/// transition finished 210-220 ms after the guest's new configuration.
+pub const SETTLE_NS: u64 = 1_000_000_000;
+
+/// What a frame the guest presents does while a view waits ([`ViewFollow::presented`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameStep {
+    /// Counted as usual: readers get it.
+    Count,
+    /// Kept, not counted: readers keep the frame before it (the guest is mid-transition).
+    Hold,
+    /// Shown as given, from this frame on, which is counted.
+    Show(Shown),
+}
+
+/// Keeps what readers see of a folding display in step with the guest (#3056). The guest lays
+/// out for a fold only once `wm size` reaches it over adb, and then plays its own display-change
+/// transition, whose frames still show the old layout (a screenshot of it, unscaled, at the new
+/// size) for about 200 ms. Cropping at the request showed the middle of the still-unfolded
+/// layout (measured on a Pixel Fold and a dual-screen, API 36), and unfolding showed the folded
+/// layout as a strip on the whole panel. So a requested view ([`ViewFollow::request`]) waits:
+/// the guest's frames keep the old view until it reports laying out at the view's size
+/// ([`ViewFollow::guest`]); then its frames are held ([`FrameStep::Hold`]) until the `CHANGE`
+/// transition it then sends ([`ViewFollow::transition_sent`]) finishes
+/// ([`ViewFollow::transition_finished`], at most [`SETTLE_NS`]; an app's transition finishing
+/// meanwhile, such as the one a Pixel Fold's hinge starts, doesn't count), and the view is shown
+/// with the turn it reported last, from the next frame or at once. No frame shows the new region
+/// with the old layout or the old turn. A guest that never reports its size (no log to follow)
+/// gets the view at the request's deadline ([`ViewFollow::tick`]).
+#[derive(Clone, Debug, Default)]
+pub struct ViewFollow {
+    shown: Shown,
+    /// The size the guest last reported laying out at, unturned (its natural orientation).
+    guest: Option<(u32, u32)>,
+    pending: Option<Pending>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Pending {
+    view: View,
+    /// The guest's size, unturned, that the view is for.
+    size: (u32, u32),
+    /// The guest's latest turn while the view waits: it goes out with the view.
+    rotation: Rotation,
+    /// When the guest reported laying out at `size` plus [`SETTLE_NS`]: its frames are held
+    /// until its transition finishes or this passes.
+    settling_until: Option<u64>,
+    /// The `CHANGE` transition the guest sent once settling: the one whose end shows the view.
+    change: Option<u32>,
+    deadline_ns: u64,
+}
+
+impl ViewFollow {
+    pub fn shown(&self) -> Shown {
+        self.shown
+    }
+
+    /// Whether a view is waiting for the guest.
+    pub fn waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Readers are to see `view` once the guest lays out at `size` (unturned) and its transition
+    /// is over, or from `deadline_ns` whatever it reports. The new [`Shown`] when that is now: the
+    /// guest is already at `size` (folded again before the view moved; no transition comes), or
+    /// the deadline is gone (`now_ns`).
+    pub fn request(&mut self, view: View, size: (u32, u32), now_ns: u64, deadline_ns: u64) -> Option<Shown> {
+        let rotation = self.pending.map_or(self.shown.rotation, |p| p.rotation);
+        self.pending = Some(Pending { view, size, rotation, settling_until: None, change: None, deadline_ns });
+        if self.guest == Some(size) { self.settle() } else { self.tick(now_ns) }
+    }
+
+    /// Shows `view` now, whatever the guest lays out at (a device the guest isn't followed on).
+    pub fn force(&mut self, view: View) -> Option<Shown> {
+        self.pending = None;
+        self.show(Shown { view, ..self.shown })
+    }
+
+    /// The guest reported (at `now_ns`) its display's turn and, when it said, the size it lays
+    /// out at as turned (`mMaxBounds`). With no view waiting, the new [`Shown`] when the turn
+    /// changed; with one, nothing: the turn is kept for the view, and the guest's size at the
+    /// view's starts its transition.
+    pub fn guest(&mut self, rotation: Rotation, bounds: Option<(u32, u32)>, now_ns: u64) -> Option<Shown> {
+        if let Some(b) = bounds {
+            self.guest = Some(rotation.turned(b));
+        }
+        match &mut self.pending {
+            Some(p) => {
+                p.rotation = rotation;
+                if self.guest == Some(p.size) && p.settling_until.is_none() {
+                    p.settling_until = Some(now_ns.saturating_add(SETTLE_NS));
+                }
+                None
+            }
+            None => self.show(Shown { rotation, ..self.shown }),
+        }
+    }
+
+    /// The guest sent window transition `id` (`change`: a display change, not an app's): the
+    /// first display change after it laid out at a waiting view's size is the one to wait for.
+    pub fn transition_sent(&mut self, id: u32, change: bool) {
+        if let Some(p) = &mut self.pending
+            && change
+            && p.settling_until.is_some()
+            && p.change.is_none()
+        {
+            p.change = Some(id);
+        }
+    }
+
+    /// The guest finished window transition `id`: when it is the display change a view waits
+    /// for, the view is shown now.
+    pub fn transition_finished(&mut self, id: u32) -> Option<Shown> {
+        match self.pending {
+            Some(Pending { change: Some(c), .. }) if c == id => self.settle(),
+            _ => None,
+        }
+    }
+
+    /// What the guest's new frame (at `now_ns`) does while a view waits.
+    pub fn presented(&mut self, now_ns: u64) -> FrameStep {
+        let Some(p) = self.pending else { return FrameStep::Count };
+        if now_ns >= p.deadline_ns || p.settling_until.is_some_and(|t| now_ns >= t) {
+            return self.settle().map_or(FrameStep::Count, FrameStep::Show);
+        }
+        if p.settling_until.is_some() { FrameStep::Hold } else { FrameStep::Count }
+    }
+
+    /// A waiting view past its deadline, or its settling time (`now_ns`), is shown with the
+    /// guest's latest turn, frame or no frame.
+    pub fn tick(&mut self, now_ns: u64) -> Option<Shown> {
+        match self.pending {
+            Some(p) if now_ns >= p.deadline_ns || p.settling_until.is_some_and(|t| now_ns >= t) => self.settle(),
+            _ => None,
+        }
+    }
+
+    fn settle(&mut self) -> Option<Shown> {
+        let p = self.pending.take()?;
+        self.show(Shown { view: p.view, rotation: p.rotation })
+    }
+
+    fn show(&mut self, next: Shown) -> Option<Shown> {
+        (next != self.shown).then(|| {
+            self.shown = next;
+            next
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -638,5 +800,98 @@ mod tests {
         assert_eq!(device("duo").map(|d| d.id), Some("surface_duo"));
         assert_eq!(device("pixel-fold").map(|d| d.lcd), Some((2208, 1840, 420)));
         assert_eq!(device("pixel_9"), None);
+    }
+
+    const FOLDED: View = Some((629, 0, 949, 1840));
+
+    #[test]
+    fn a_fold_waits_for_the_guests_layout_and_its_transition() {
+        let mut f = ViewFollow::default();
+        // The guest's first report: unfolded, natural orientation.
+        assert_eq!(f.guest(Rotation::Deg0, Some((2208, 1840)), 0), None, "nothing changed");
+        assert_eq!(f.request(FOLDED, (1080, 2092), 0, 3_000_000_000), None, "the guest is still unfolded");
+        assert_eq!(f.presented(10), FrameStep::Count, "its frames are still the unfolded layout, in the old view");
+        assert_eq!(f.shown(), Shown::default(), "readers keep the whole panel");
+        // The hinge alone re-lays out the guest at full size first (a Pixel Fold image).
+        assert_eq!(f.guest(Rotation::Deg0, Some((2208, 1840)), 20), None);
+        assert_eq!(f.presented(30), FrameStep::Count);
+        // Laid out folded: its transition's frames (the old layout, cut) are held...
+        assert_eq!(f.guest(Rotation::Deg0, Some((1080, 2092)), 40), None);
+        assert_eq!(f.presented(50), FrameStep::Hold);
+        assert_eq!(f.presented(60), FrameStep::Hold);
+        assert_eq!(f.shown(), Shown::default());
+        // ...an app's transition ending meanwhile (the hinge's, sent before) is not its own...
+        f.transition_sent(14, false);
+        assert_eq!(f.transition_finished(13), None);
+        assert_eq!(f.transition_finished(14), None);
+        assert_eq!(f.presented(55), FrameStep::Hold);
+        // ...until its display change finishes: the view at once, and the frames after it counted.
+        f.transition_sent(15, true);
+        assert_eq!(f.transition_finished(15), Some(Shown { view: FOLDED, rotation: Rotation::Deg0 }));
+        assert!(!f.waiting());
+        assert_eq!(f.presented(70), FrameStep::Count);
+        f.transition_sent(16, true);
+        assert_eq!(f.transition_finished(16), None, "no view waits");
+        // Unfolding: the folded view stays until the guest is back at the panel's size.
+        assert_eq!(f.request(None, (2208, 1840), 80, 3_000_000_080), None);
+        assert_eq!(f.presented(90), FrameStep::Count);
+        f.transition_sent(17, true);
+        assert_eq!(f.transition_finished(17), None, "a display change before the guest's new size is not its own");
+        assert_eq!(f.shown().view, FOLDED, "not the folded layout as a strip on the whole panel");
+        f.guest(Rotation::Deg0, Some((2208, 1840)), 100);
+        assert_eq!(f.presented(110), FrameStep::Hold);
+        f.transition_sent(18, true);
+        assert_eq!(f.transition_finished(18), Some(Shown::default()));
+    }
+
+    #[test]
+    fn a_turn_the_fold_brings_goes_out_with_its_view() {
+        let mut f = ViewFollow::default();
+        f.guest(Rotation::Deg0, Some((2784, 1800)), 0);
+        f.request(FOLDED, (1350, 1800), 0, 3_000_000_000);
+        // The guest's rotation line comes before its new configuration: kept, not shown with
+        // the whole panel.
+        assert_eq!(f.guest(Rotation::Deg90, None, 10), None);
+        assert_eq!(f.presented(20), FrameStep::Count);
+        assert_eq!(f.shown(), Shown::default());
+        // Its configuration reports the folded size turned: both with the transition's end.
+        assert_eq!(f.guest(Rotation::Deg90, Some((1800, 1350)), 30), None);
+        f.transition_sent(3, true);
+        assert_eq!(f.transition_finished(3), Some(Shown { view: FOLDED, rotation: Rotation::Deg90 }));
+        // Turned again while folded: a turn alone goes out at once.
+        assert_eq!(f.guest(Rotation::Deg0, Some((1350, 1800)), 40), Some(Shown { view: FOLDED, rotation: Rotation::Deg0 }));
+    }
+
+    #[test]
+    fn a_guest_that_never_says_gets_the_view_at_a_deadline() {
+        let mut f = ViewFollow::default();
+        // No size reported: the request's deadline, with the next frame or a tick.
+        assert_eq!(f.request(FOLDED, (1080, 2092), 0, 3_000), None);
+        assert_eq!((f.tick(2_999), f.presented(2_999)), (None, FrameStep::Count));
+        assert_eq!(f.tick(3_000), Some(Shown { view: FOLDED, rotation: Rotation::Deg0 }));
+        assert_eq!(f.tick(9_000), None, "once");
+        f.request(None, (2208, 1840), 10_000, 13_000);
+        assert_eq!(f.presented(13_001), FrameStep::Show(Shown::default()));
+        // A size reported but no transition (before API 34): held for SETTLE_NS at most.
+        f.request(FOLDED, (1080, 2092), 20_000, 20_000 + 3 * SETTLE_NS);
+        f.guest(Rotation::Deg0, Some((1080, 2092)), 20_000);
+        assert_eq!(f.presented(20_000 + SETTLE_NS - 1), FrameStep::Hold);
+        assert_eq!(f.presented(20_000 + SETTLE_NS), FrameStep::Show(Shown { view: FOLDED, rotation: Rotation::Deg0 }));
+        // A deadline already gone (no guest to follow) shows it at once.
+        assert_eq!(f.request(None, (2208, 1840), 30_000, 30_000), Some(Shown::default()));
+        // A guest already at the size (folded again before it moved): at once, no transition.
+        assert_eq!(f.request(FOLDED, (1080, 2092), 40_000, 43_000), Some(Shown { view: FOLDED, rotation: Rotation::Deg0 }));
+        f.request(None, (2208, 1840), 50_000, 53_000);
+        assert_eq!(f.force(FOLDED), None, "still the folded view");
+        assert!(!f.waiting());
+    }
+
+    #[test]
+    fn without_a_waiting_view_turns_go_out_as_reported() {
+        let mut f = ViewFollow::default();
+        assert_eq!(f.guest(Rotation::Deg270, None, 0), Some(Shown { view: None, rotation: Rotation::Deg270 }));
+        assert_eq!(f.guest(Rotation::Deg270, Some((1840, 2208)), 0), None, "the same turn");
+        f.transition_sent(1, true);
+        assert_eq!((f.presented(5), f.transition_finished(1)), (FrameStep::Count, None));
     }
 }

@@ -2567,6 +2567,37 @@ Each top job, and what was done:
 Reproduce: the per-process sampler and its run scripts are not in the repository; the probe is
 `sim_android::settle::PROBE`, and `settle {settle_trace: true}` gives the same window from the API.
 
+### Fold and unfold frames (#3056)
+
+Measured 2026-12-10 on Apple silicon (a loaded host, 1-minute load about 50 on 16 cores; debug
+`emu`), API 36 `google_apis` Pixel Fold and dual-screen AVDs, Settings in front: a `display.sock`
+client (`hello 300`, `rotates`) logged every record with its arrival time, beside the guest's
+`wm size` and `dumpsys window` rotation (polled over adb) and its WindowManager and
+ActivityTaskManager log.
+
+- **Before.** The view moved at the console's `fold`, while the guest's display size changed
+  only when its `wm size` arrived over adb (about 100 ms later here, its configuration logged with
+  it) and its display-change transition played after that (another 210-220 ms, logged as
+  WindowManager's `Finish Transition`). Folding with Settings in front, the first folded frame was
+  the middle of Settings' unfolded layout (with the lock screen in front: a black frame, or the
+  guest's redrawn one). Unfolding, the first unfolded frame was the folded layout as a strip in
+  the middle of the whole panel (both unfolds checked), then the guest's own crossfade.
+- **After.** The view waits for the guest (`sim_core::fold::ViewFollow`): its frames keep the
+  old view until its configuration reports the new size (`mMaxBounds`), its frames are then held
+  (readers keep the last old-layout frame) until the display-change transition it sends next
+  finishes, and the view goes out with the turn the guest reported last. Over 3 folds and 3
+  unfolds on the Pixel Fold and 2 of each on the dual-screen (one folded rotated, one unfolded
+  rotated), every first frame at the new size was the guest's new layout, no strip or cropped
+  frame was sent, and each turn record came with the first frame it applies to. From the console command to
+  that first frame: 390-440 ms folding and 370-390 ms unfolding on the Pixel Fold, 350 and
+  295-330 ms on the dual-screen. Unfolded rotation is unchanged: each `rotate` ended in one turn,
+  0.5 s after the command, with no extra turns.
+- **Limits.** A guest that logs no transitions (before API 34) is held up to 1 s after its new
+  configuration; one whose log emu doesn't follow (API 29, 30) gets the view at once, as before,
+  and one whose size never arrives gets it after 3 s. Folded, the Pixel Fold image didn't rotate
+  at all on 4 `rotate`s (the dual-screen did); folded rotation against the stock emulator is
+  still open in #3056.
+
 ## Whole-system profiler (in progress, #186)
 
 emu can sample its vCPUs from outside the guest: PC, exception level and a frame-pointer stack
