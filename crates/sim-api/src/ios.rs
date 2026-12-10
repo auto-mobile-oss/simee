@@ -653,7 +653,8 @@ type LaunchEnv = Vec<(String, String)>;
 /// The launch a relaunch makes from the running app's `KERN_PROCARGS2`: its arguments after
 /// argv\[0\], the libraries it had inserted followed by `tracer`, and the shaper's profile path
 /// (`SIMEE_NETSHAPE`, which `launch {shaped: true}` sets beside the shaper's library), so a shaped
-/// app stays shaped. The rest of its environment is the launch's own (launchd's and the device's),
+/// app stays shaped, and the in-app shim's settings (`crate::app_shim::carried_env`), so an app with
+/// a mic source keeps it. The rest of its environment is the launch's own (launchd's and the device's),
 /// so it isn't carried.
 fn relaunch_launch(running: &sim_debug::process::ProcArgs, tracer: &std::path::Path) -> Result<(Vec<String>, LaunchEnv), String> {
     let args = running.argv.iter().skip(1).cloned().collect();
@@ -667,6 +668,7 @@ fn relaunch_launch(running: &sim_debug::process::ProcArgs, tracer: &std::path::P
     if let Some(profile) = running.var(sim_netshape::PROFILE_ENV) {
         env.push((sim_netshape::PROFILE_ENV.to_owned(), profile.to_owned()));
     }
+    env.extend(crate::app_shim::carried_env(|k| running.var(k)));
     insert_library(&mut env, tracer)?;
     Ok((args, env))
 }
@@ -7196,6 +7198,23 @@ mod tests {
         let (args, env) = relaunch_launch(&sim_debug::process::ProcArgs::default(), Path::new("/cache/uitrace-00.dylib")).expect("launch");
         assert!(args.is_empty());
         assert_eq!(env, [("DYLD_INSERT_LIBRARIES".to_owned(), "/cache/uitrace-00.dylib".to_owned())]);
+    }
+
+    /// A relaunch of an app launched with a mic source carries the shim's variables, as `launch` set them.
+    #[test]
+    fn a_relaunch_keeps_the_shim_settings() {
+        let running = sim_debug::process::ProcArgs {
+            exec_path: "/data/App.app/App".into(),
+            argv: vec!["/data/App.app/App".into()],
+            env: vec![
+                "DYLD_INSERT_LIBRARIES=/cache/app_shim-1.dylib".into(),
+                "SIMEE_APP_SHIM_MIC_DIR=/data/mic".into(),
+                "SIMEE_APP_SHIM_BUNDLE=com.example.a".into(),
+            ],
+        };
+        let (_, env) = relaunch_launch(&running, Path::new("/cache/uitrace-00.dylib")).expect("launch");
+        assert!(env.contains(&("SIMEE_APP_SHIM_MIC_DIR".to_owned(), "/data/mic".to_owned())));
+        assert!(env.contains(&("SIMEE_APP_SHIM_BUNDLE".to_owned(), "com.example.a".to_owned())));
     }
 
     /// `ui_updates` against a booted device: launches `SIMEE_UI_UPDATES_APP` (a SwiftUI app

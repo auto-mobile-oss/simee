@@ -210,6 +210,27 @@ static void simee_mic_fill(const struct simee_mic_source *s, const struct simee_
     }
 }
 
+// The scratch a proc's input copy lives in: SIMEE_MIC_BUFFERS buffers of SIMEE_MIC_BUFFER_FLOATS
+// samples each (32 KiB). A cycle whose input has more buffers, or a buffer larger than that, is
+// passed through untouched (the app hears the device's own input for that cycle) rather than cut
+// short: a shorter buffer than the device's frame count is wrong data, a pass-through is only the
+// host's microphone.
+#define SIMEE_MIC_BUFFERS 4
+#define SIMEE_MIC_BUFFER_FLOATS 8192
+
+// Whether `n` input buffers of `sizes` bytes each fit the scratch.
+static bool simee_mic_fits(uint32_t n, const uint32_t *sizes) {
+    if (n == 0 || n > SIMEE_MIC_BUFFERS) {
+        return false;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        if (sizes[i] > SIMEE_MIC_BUFFER_FLOATS * sizeof(float)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 #ifndef SIMEE_APP_SHIM_CORE_ONLY
 
 // ---- the injected half (Apple only) ----
@@ -253,8 +274,6 @@ static _Atomic(const struct simee_mic_source *) g_mic;
 // One wrapped IOProc: the app's (its audio stack's) proc, and the input the wrapper hands it in
 // place of the device's. The wrapper is registered with the slot as its client data.
 #define SIMEE_MIC_PROCS 8
-#define SIMEE_MIC_BUFFERS 4
-#define SIMEE_MIC_BUFFER_FLOATS 8192
 struct simee_mic_proc {
     _Atomic bool used;
     simee_io_proc proc;
@@ -294,7 +313,13 @@ static OSStatus simee_mic_io(AudioObjectID device, const AudioTimeStamp *now, co
                              AudioBufferList *out, const AudioTimeStamp *out_time, void *client) {
     struct simee_mic_proc *p = client;
     const struct simee_mic_source *s = atomic_load_explicit(&g_mic, memory_order_acquire);
-    if (s == NULL || in == NULL || in->mNumberBuffers == 0 || in->mNumberBuffers > SIMEE_MIC_BUFFERS) {
+    uint32_t sizes[SIMEE_MIC_BUFFERS];
+    if (s != NULL && in != NULL && in->mNumberBuffers > 0 && in->mNumberBuffers <= SIMEE_MIC_BUFFERS) {
+        for (UInt32 i = 0; i < in->mNumberBuffers; i++) {
+            sizes[i] = in->mBuffers[i].mDataByteSize;
+        }
+    }
+    if (s == NULL || in == NULL || !simee_mic_fits(in->mNumberBuffers, sizes)) {
         return p->proc(device, now, in, in_time, out, out_time, p->client);
     }
     struct simee_mic_format f = {atomic_load_explicit(&p->rate, memory_order_relaxed), 1, 32, true, true};
@@ -303,7 +328,7 @@ static OSStatus simee_mic_io(AudioObjectID device, const AudioTimeStamp *now, co
     for (UInt32 i = 0; i < in->mNumberBuffers; i++) {
         const AudioBuffer *b = &in->mBuffers[i];
         uint32_t channels = b->mNumberChannels ? b->mNumberChannels : 1;
-        uint32_t bytes = b->mDataByteSize < sizeof(p->scratch[i]) ? b->mDataByteSize : (uint32_t)sizeof(p->scratch[i]);
+        uint32_t bytes = b->mDataByteSize;
         p->input.mBuffers[i] = (AudioBuffer){channels, bytes, p->scratch[i]};
         uint32_t n = bytes / (4 * channels);
         f.channels = channels;

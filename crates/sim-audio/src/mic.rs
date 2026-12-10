@@ -232,7 +232,13 @@ pub fn set(dir: &Path, scope: Scope<'_>, source: &Source) -> Result<(), String> 
 pub fn launch_env(dir: &Path, bundle: &str) -> Option<Vec<(String, String)>> {
     let app = Scope::App(bundle).stem().ok().map(|s| dir.join(format!("{s}.mic")));
     let applies = dir.join("device.mic").is_file() || app.is_some_and(|a| a.is_file());
-    applies.then(|| vec![(DIR_ENV.into(), dir.display().to_string()), (BUNDLE_ENV.into(), bundle.into())])
+    applies.then(|| shim_env(&dir.display().to_string(), bundle))
+}
+
+/// The shim's two variables for the source directory `dir` and the app `bundle`: what a launch adds
+/// ([`launch_env`]) and a relaunch carries over from the running app.
+pub fn shim_env(dir: &str, bundle: &str) -> Vec<(String, String)> {
+    vec![(DIR_ENV.into(), dir.into()), (BUNDLE_ENV.into(), bundle.into())]
 }
 
 #[cfg(test)]
@@ -251,10 +257,9 @@ mod tests {
         assert_eq!(Source::parse("tone", Some(660.0), Some(0.25), None), Ok(Source::Tone { hz: 660.0, gain: 0.25 }));
         assert_eq!(Source::parse("silence", None, None, None), Ok(Source::Silence));
         assert_eq!(Source::parse("off", None, None, None), Ok(Source::Off));
-        assert_eq!(
-            Source::parse("file", None, None, Some("/tmp/a.wav")),
-            Ok(Source::File { path: PathBuf::from("/tmp/a.wav"), gain: 1.0 })
-        );
+        // A platform-absolute path: `/tmp/a.wav` has no drive prefix, so it isn't absolute on Windows.
+        let wav = std::env::temp_dir().join("a.wav");
+        assert_eq!(Source::parse("file", None, None, wav.to_str()), Ok(Source::File { path: wav.clone(), gain: 1.0 }));
         assert!(Source::parse("tone", Some(0.0), None, None).expect_err("refused").contains("hz must be"));
         assert!(Source::parse("tone", Some(30_000.0), None, None).expect_err("refused").contains("hz must be"));
         assert!(Source::parse("tone", None, Some(1.5), None).expect_err("refused").contains("gain must be"));
@@ -336,6 +341,7 @@ mod tests {
         let env = launch_env(&mic, "com.example.a").expect("applies");
         assert!(env.contains(&(DIR_ENV.to_owned(), mic.display().to_string())));
         assert!(env.contains(&(BUNDLE_ENV.to_owned(), "com.example.a".to_owned())));
+        assert_eq!(env, shim_env(&mic.display().to_string(), "com.example.a"));
         assert_eq!(launch_env(&mic, "com.example.b"), None);
         set(&mic, Scope::Device, &Source::Silence).expect("set");
         assert!(launch_env(&mic, "com.example.b").is_some());

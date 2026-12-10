@@ -146,6 +146,17 @@ static void file(void) {
     CHECK(out[2] == 0.0f, "no samples");
 }
 
+static void scratch_fit(void) {
+    const uint32_t full[2] = {SIMEE_MIC_BUFFER_FLOATS * 4, 100};
+    CHECK(simee_mic_fits(1, full), "a full scratch buffer fits");
+    CHECK(simee_mic_fits(2, full), "two buffers fit");
+    const uint32_t big[2] = {100, SIMEE_MIC_BUFFER_FLOATS * 4 + 4};
+    CHECK(!simee_mic_fits(2, big), "an oversized buffer is passed through, not cut short");
+    CHECK(simee_mic_fits(1, big), "only the buffers present count");
+    CHECK(!simee_mic_fits(0, full), "no buffers");
+    CHECK(!simee_mic_fits(SIMEE_MIC_BUFFERS + 1, full), "too many buffers");
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && strcmp(argv[1], "parse") == 0) {
         FILE *fp = fopen(argv[2], "rb");
@@ -168,6 +179,7 @@ int main(int argc, char **argv) {
     tone();
     silence_and_bounds();
     file();
+    scratch_fit();
     if (failures == 0) {
         printf("ok\n");
     }

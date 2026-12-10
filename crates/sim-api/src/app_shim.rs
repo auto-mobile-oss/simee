@@ -32,6 +32,16 @@ pub(crate) fn launch_env(data_dir: &Path, bundle: &str) -> Vec<(String, String)>
     sim_audio::mic::launch_env(&sim_audio::mic::dir(data_dir), bundle).unwrap_or_default()
 }
 
+/// The shim's settings a running app carries (`var` reads its environment): the same variables
+/// `launch` set, so a relaunch keeps every module the launch switched on. Empty for an app that
+/// was launched without the shim.
+pub(crate) fn carried_env<'a>(var: impl Fn(&str) -> Option<&'a str>) -> Vec<(String, String)> {
+    match (var(sim_audio::mic::DIR_ENV), var(sim_audio::mic::BUNDLE_ENV)) {
+        (Some(dir), Some(bundle)) => sim_audio::mic::shim_env(dir, bundle),
+        _ => Vec::new(),
+    }
+}
+
 /// `p`'s number `key`, if given (null is not given).
 fn opt_number(p: &Value, key: &str) -> Result<Option<f64>, String> {
     match p.get(key) {
@@ -72,6 +82,15 @@ pub(crate) fn set_mic(data_dir: &Path, bundle: Option<&str>, source: &Source) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn carried_env_is_the_launch_env_of_a_running_app() {
+        let vars = [("SIMEE_APP_SHIM_MIC_DIR", "/d"), ("SIMEE_APP_SHIM_BUNDLE", "com.x"), ("HOME", "/h")];
+        let find = |k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+        assert_eq!(carried_env(find), sim_audio::mic::shim_env("/d", "com.x"));
+        assert!(carried_env(|k| if k == "SIMEE_APP_SHIM_BUNDLE" { Some("com.x") } else { None }).is_empty());
+        assert!(carried_env(|_| None).is_empty());
+    }
 
     #[test]
     fn mic_source_sets_a_device_or_app_source_and_answers_it() {
