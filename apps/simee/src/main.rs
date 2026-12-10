@@ -1775,6 +1775,10 @@ enum GoldenCmd {
         /// Build a new one even when the recorded one is valid.
         #[arg(long)]
         rebuild: bool,
+        /// The golden's recipe: its one boot runs with this launchd profile (`slim`), so clones
+        /// inherit what that first boot leaves. A golden built with another profile is rebuilt.
+        #[arg(long)]
+        profile: Option<String>,
         /// Seconds the boot may take to settle (default 600).
         #[arg(long)]
         settle_timeout: Option<u64>,
@@ -3502,10 +3506,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
 /// `simee golden ensure|list`.
 fn golden(command: GoldenCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     match command {
-        GoldenCmd::Ensure { device_type, runtime, name, rebuild, settle_timeout, json } => {
+        GoldenCmd::Ensure { device_type, runtime, name, rebuild, profile, settle_timeout, json } => {
             let mut params = json!({"device_type": device_type, "runtime": runtime, "rebuild": rebuild});
             if let Some(n) = name {
                 params["name"] = json!(n);
+            }
+            if let Some(p) = profile {
+                params["profile"] = json!(p);
             }
             if let Some(t) = settle_timeout {
                 params["settle_timeout_s"] = json!(t);
@@ -6170,6 +6177,10 @@ mod tests {
         assert!(matches!(
             parse(&["golden", "ensure", "iPhone 17", "iOS 27.2", "--rebuild"]),
             Ok(Cmd::Golden { command: GoldenCmd::Ensure { rebuild: true, .. } })
+        ));
+        assert!(matches!(
+            parse(&["golden", "ensure", "iPhone 17", "iOS 27.2", "--profile", "slim"]),
+            Ok(Cmd::Golden { command: GoldenCmd::Ensure { profile: Some(ref p), rebuild: false, .. } }) if p == "slim"
         ));
         assert!(matches!(parse(&["boot-many", "a"]), Ok(Cmd::BootMany { park_spare: None, .. })), "none parked unless asked");
         assert!(matches!(parse(&["park", "a"]), Ok(Cmd::Park { force: false, .. })));

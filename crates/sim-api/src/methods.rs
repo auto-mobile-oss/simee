@@ -544,14 +544,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "golden_ensure",
-        "device_type, runtime, name?, rebuild?(false), timeout_s?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), \
-         settle_timeout_s?, set?",
+        "device_type, runtime, name?, rebuild?(false), profile?(slim|automobile), timeout_s?, settle_cpu_pct?, settle_window_s?, \
+         settle_foreground?(true), settle_timeout_s?, set?",
         "The golden of a device type on a runtime in the device set (#1100): the device farm clones are made from (`boot_many \
          {clone_from, count}`). Returns the recorded one while it is valid (`built: false`); otherwise creates it, boots it once \
          until it settles, shuts it down and records it in `<state dir>/ios-goldens.json` with the runtime's identifier and build, \
          the Xcode, the date and its UDID (`built: true`, `build_s`, the boot's timings). A golden whose runtime build changed, or \
-         whose device is gone, is stale: deleted and rebuilt (`replaced` says why); rebuild forces that. One build at a time per \
-         host; a boot that doesn't settle deletes the device and fails. `devices` labels goldens, `tooling_inventory` lists them \
+         whose device is gone, is stale: deleted and rebuilt (`replaced` says why); rebuild forces that. profile is the golden's \
+         recipe (#2736): its one boot runs with that launchd profile, so it stores what that profile's first boot leaves (slim on \
+         iOS 27.2: no MobileAsset downloads or wallpaper poster and widget state; the wallpaper is black and widgets are blank), and \
+         every clone inherits that data, not the profile's disables (boot clones with `profile` too). A golden built with another \
+         profile than the one asked for (none when absent) is rebuilt with it. One build at a time per host; a boot that doesn't settle deletes the device and fails. `devices` labels goldens, `tooling_inventory` lists them \
          as `ios_golden`, `tooling_cleanup` never offers them and `boot_many` never boots one",
     ),
     (
@@ -7781,6 +7784,7 @@ pub(crate) mod tests {
             xcode: None,
             created_unix: 7,
             set: None,
+            profile: None,
         };
         let mut v = json!({"udid": "U-1"});
         put_golden(&mut v, Some(&g));
