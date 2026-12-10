@@ -83,8 +83,9 @@ pub struct Renderer {
     pub source: Option<String>,
     /// Why none can be chosen.
     pub problem: Option<String>,
-    /// An SDK `emulator/lib64` that is there beside the renderer in use.
-    pub shadowed_by: Option<String>,
+    /// The SDK's own `emulator/lib64` is the renderer in use although simee's renderer is
+    /// installed: `(the SDK's lib64, simee's lib64)`.
+    pub sdk_over_simee: Option<(String, String)>,
 }
 
 /// The `emu` binary: the one configured and the one a launch runs (they differ when a launch
@@ -198,8 +199,8 @@ fn features(facts: &Facts) -> Vec<Finding> {
             if s.on {
                 return row("host", id, Level::Ok, finding, None);
             }
-            // A Mac-only feature on another OS is a fact about the host, not a fault.
-            if os != HostOs::MacOs && s.platform == "ios" {
+            // Off a Mac only Android can fail: the rest are Macs' own (iOS, its audio, the 4 KiB granule).
+            if os != HostOs::MacOs && id != "android" {
                 return row("host", id, Level::Info, finding, None);
             }
             row("host", id, Level::Fail, finding, feature_fix(id, os, facts))
@@ -301,13 +302,13 @@ fn android(facts: &Facts, out: &mut Vec<Finding>) {
         (None, Some(source)) => out.push(row("android", "renderer", Level::Ok, format!("renderer: {source}"), None)),
         (None, None) => {}
     }
-    if let Some(shadow) = &a.renderer.shadowed_by {
+    if let Some((sdk, simee)) = &a.renderer.sdk_over_simee {
         out.push(row(
             "android",
-            "renderer_shadow",
+            "renderer_sdk",
             Level::Warn,
-            format!("{shadow} sits beside simee's renderer; it is the one used unless SIMEE_RENDERER or `emu -renderer` names another"),
-            command("emu -provision-renderer   # or set SIMEE_RENDERER to the lib64 to use"),
+            format!("the SDK's renderer {sdk} is used although simee's renderer is installed at {simee}"),
+            command(format!("emu -renderer {simee}   # or set SIMEE_RENDERER={simee}")),
         ));
     }
 

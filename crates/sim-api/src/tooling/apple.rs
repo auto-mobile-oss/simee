@@ -68,6 +68,8 @@ mod mac {
     use sim_apple_tooling::xcode_host;
     use sim_core::support::{xcode_app, xcode_version};
 
+    use crate::bounded::passes;
+
     /// How long a simctl call may take: CoreSimulator answers in well under a second when healthy.
     const SIMCTL: Duration = Duration::from_secs(30);
     /// How long one listing behind an unavailable runtime's fix may take: it is a hint.
@@ -311,24 +313,6 @@ mod mac {
             run(cmd, VERSION, name).ok().and_then(|o| parse(&o))
         });
         setup::Tool { path, version }
-    }
-
-    /// Whether `cmd` exits 0 within `limit`; `None` when it couldn't be asked.
-    fn passes(mut cmd: Command, limit: Duration) -> Option<bool> {
-        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        let mut child = cmd.spawn().ok()?;
-        let deadline = Instant::now() + limit;
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return Some(status.success()),
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-            }
-        }
     }
 
     /// What explains an unavailable runtime (#2379): the disk images (`simctl runtime list -j`)

@@ -58,6 +58,7 @@ mod app_state;
 pub mod backend;
 mod camera;
 // Only the iOS backend injects it; the injection is tested on every host.
+mod bounded;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod camera_device;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

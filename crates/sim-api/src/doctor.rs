@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use sim_core::doctor::{self as core, Facts};
 use sim_core::support::{self, Host, HostOs, Kvm, Version};
 
+use crate::bounded;
+
 /// The developer directory and who chose it (`sim_apple_tooling::xcode_host`: `DEVELOPER_DIR`, the selection
 /// link, `xcode-select -p`, else the newest installed Xcode with SimulatorKit), with the reason and
 /// what was tried.
@@ -53,8 +55,9 @@ fn entitled(emu: &Path) -> Option<bool> {
     if !cfg!(target_os = "macos") {
         return None;
     }
-    let out = Command::new("/usr/bin/codesign").args(["-d", "--entitlements", "-", "--xml"]).arg(emu).output().ok()?;
-    Some(has_hypervisor_entitlement(&String::from_utf8_lossy(&out.stdout)))
+    let mut cmd = Command::new("/usr/bin/codesign");
+    cmd.args(["-d", "--entitlements", "-", "--xml"]).arg(emu);
+    Some(has_hypervisor_entitlement(&bounded::stdout(cmd, bounded::PROBE)?))
 }
 
 /// Whether an entitlements plist (as `codesign -d --entitlements - --xml` prints it) grants
@@ -84,9 +87,9 @@ fn whpx() -> Option<bool> {
 
 /// The first line `adb version` prints, as its version (`1.0.41`).
 fn adb_tool(path: &Path) -> core::Tool {
-    let out = Command::new(path).arg("version").output().ok().filter(|o| o.status.success());
-    let version = out.and_then(|o| {
-        let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    let mut cmd = Command::new(path);
+    cmd.arg("version");
+    let version = bounded::stdout(cmd, bounded::PROBE).and_then(|text| {
         let line = text.lines().find(|l| l.contains("version"))?;
         Some(line.rsplit(' ').next().unwrap_or(line).trim().to_owned())
     });
@@ -120,16 +123,19 @@ fn images(sdk: &Path) -> Vec<core::Image> {
     out
 }
 
-/// The renderer an emulator would use for `sdk`, and an SDK `lib64` it passes over.
+/// The renderer an emulator would use for `sdk`, and whether it is the SDK's own `emulator/lib64`
+/// chosen over a renderer simee has installed.
 fn renderer(sdk: &Path) -> core::Renderer {
     use emu_sdk::renderer::{self, Source};
     let over = std::env::var_os(renderer::OVERRIDE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let sdk_lib64 = sdk.join("emulator").join("lib64");
     match renderer::choose(sdk, over.as_deref()) {
         Ok(Some(c)) => core::Renderer {
             source: Some(format!("{} ({})", c.lib64.display(), c.reason)),
             problem: None,
-            shadowed_by: (c.source != Source::SdkPackage && sdk_lib64.is_dir()).then(|| format!("the SDK's {}", sdk_lib64.display())),
+            sdk_over_simee: (c.source == Source::SdkPackage)
+                .then(|| renderer::installed(sdk).into_iter().next())
+                .flatten()
+                .map(|i| (c.lib64.display().to_string(), i.lib64().display().to_string())),
         },
         Ok(None) => core::Renderer {
             problem: Some("the SDK has no emulator/lib64 and simee's renderer isn't installed".to_owned()),
@@ -145,8 +151,9 @@ fn busy(port: u16) -> bool {
 
 /// Whether `xcodebuild` (of the Xcode at `dir`) passes `args`; `None` when it can't be run.
 fn xcodebuild_passes(dir: &str, args: &[&str]) -> Option<bool> {
-    let tool = Path::new(dir).join("usr/bin/xcodebuild");
-    Some(Command::new(tool).env("DEVELOPER_DIR", dir).args(args).output().ok()?.status.success())
+    let mut cmd = Command::new(Path::new(dir).join("usr/bin/xcodebuild"));
+    cmd.env("DEVELOPER_DIR", dir).args(args);
+    bounded::passes(cmd, bounded::PROBE)
 }
 
 fn android_facts(emu_entitled: Option<bool>) -> (core::Android, Option<PathBuf>) {
@@ -321,5 +328,41 @@ mod tests {
             assert!(r["hypervisor"]["kvm"].is_object(), "{r:#}");
             assert!(findings.iter().all(|f| !f["finding"].as_str().unwrap_or("").contains("needs macOS") || f["id"] != "android"), "{r:#}");
         }
+    }
+
+    /// A fake SDK, optionally with the SDK's own renderer and one of simee's installed.
+    fn sdk(name: &str, sdk_lib64: bool, simee: bool) -> sim_core::scratch::Scratch {
+        use emu_sdk::renderer::{BACKEND, MARKER, Marker};
+        let dir = sim_core::scratch::Scratch::new(name);
+        if sdk_lib64 {
+            std::fs::create_dir_all(dir.join("emulator/lib64")).expect("mkdir");
+            std::fs::write(dir.join("emulator/lib64").join(BACKEND), b"x").expect("backend");
+        }
+        if simee {
+            let marker = Marker { revision: "36.1.1".parse().expect("rev"), sha1: "a".into(), url: "u".into() };
+            let at = emu_sdk::renderer::dir(&dir, marker.revision);
+            std::fs::create_dir_all(at.join("lib64")).expect("mkdir");
+            std::fs::write(at.join("lib64").join(BACKEND), b"x").expect("backend");
+            std::fs::write(at.join(MARKER), marker.to_string()).expect("marker");
+        }
+        dir
+    }
+
+    /// The SDK's renderer winning over an installed simee one is the case to flag; the SDK's alone
+    /// and simee's alone are fine, and neither is a problem.
+    #[test]
+    fn the_renderer_flags_the_sdks_winning_over_simees() {
+        if std::env::var_os(emu_sdk::renderer::OVERRIDE_ENV).is_some() {
+            return;
+        }
+        let both = renderer(&sdk("simee-doctor-both", true, true));
+        let (sdk_lib, simee_lib) = both.sdk_over_simee.expect("the SDK's wins over an installed simee one");
+        assert!(sdk_lib.ends_with("emulator/lib64") && simee_lib.contains("simee/renderer/36.1.1"), "{sdk_lib} {simee_lib}");
+        assert!(both.source.is_some() && both.problem.is_none());
+        let sdk_only = renderer(&sdk("simee-doctor-sdk", true, false));
+        assert!(sdk_only.source.is_some() && sdk_only.sdk_over_simee.is_none());
+        let simee_only = renderer(&sdk("simee-doctor-simee", false, true));
+        assert!(simee_only.source.as_deref().is_some_and(|s| s.contains("simee")) && simee_only.sdk_over_simee.is_none());
+        assert!(renderer(&sdk("simee-doctor-none", false, false)).problem.is_some());
     }
 }

@@ -55,8 +55,11 @@ fn every_warning_and_failure_has_a_fix() {
     let mut broken_android = Android::default();
     broken_android.sdk_warnings.push("ANDROID_HOME is /nope, which isn't a directory".into());
     broken_android.adb = Some(Tool { path: "adb".into(), version: None });
-    broken_android.renderer =
-        Renderer { problem: Some("none".into()), shadowed_by: Some("the SDK's emulator/lib64".into()), ..Renderer::default() };
+    broken_android.renderer = Renderer {
+        problem: Some("none".into()),
+        sdk_over_simee: Some(("/sdk/emulator/lib64".into(), "/sdk/simee/renderer/2/lib64".into())),
+        ..Renderer::default()
+    };
     let mut hosts = vec![
         mac(),
         linux(kvm(true, true), "x86_64", "x86_64"),
@@ -170,4 +173,47 @@ fn disk_ports_and_the_emu_binary() {
     assert!(find(&all, "emu").finding.contains("/t/release/emulator/emu (staged from /t/release/emu)"));
     m.android.emu = None;
     assert_eq!(find(&findings(&m), "emu").status, Level::Fail);
+}
+
+/// A healthy host of each OS has nothing failing: the Mac-only features are facts, not faults.
+#[test]
+fn a_healthy_linux_or_windows_host_has_no_failure() {
+    let linux = findings(&linux(kvm(true, true), "x86_64", "x86_64"));
+    let mut w = linux_facts_for_windows();
+    w.host.whpx = Some(true);
+    let windows = findings(&w);
+    for (name, all) in [("linux", &linux), ("windows", &windows)] {
+        assert!(all.iter().all(|f| f.status != Level::Fail), "{name}: {all:#?}");
+        assert_eq!(find(all, "granule_4k").status, Level::Info, "{name}");
+    }
+}
+
+fn linux_facts_for_windows() -> Facts {
+    let mut w = linux(None, "x86_64", "x86_64");
+    w.host = Host { os: Some(HostOs::Windows), whpx: Some(true), ..Host::default() };
+    w.android.images.clear();
+    w.android.images.push(Image { id: "system-images;android-36;google_apis;x86_64".into(), abi: "x86_64".into() });
+    w
+}
+
+/// The SDK's renderer winning over an installed simee one is flagged, with the fix; the other
+/// ways round (simee's chosen, the SDK's the only one) are fine.
+#[test]
+fn the_sdk_renderer_chosen_over_simees_is_a_warning() {
+    let mut f = linux(kvm(true, true), "x86_64", "x86_64");
+    f.android.renderer = Renderer {
+        source: Some("/sdk/emulator/lib64 (the SDK's package)".into()),
+        sdk_over_simee: Some(("/sdk/emulator/lib64".into(), "/sdk/simee/renderer/2/lib64".into())),
+        ..Renderer::default()
+    };
+    let all = findings(&f);
+    let w = find(&all, "renderer_sdk");
+    assert_eq!(w.status, Level::Warn);
+    assert!(
+        w.finding.contains("/sdk/emulator/lib64") && w.finding.contains("simee's renderer is installed at /sdk/simee/renderer/2/lib64"),
+        "{w:?}"
+    );
+    assert!(matches!(&w.fix, Some(Fix::Command { command }) if command.starts_with("emu -renderer /sdk/simee/renderer/2/lib64")), "{w:?}");
+    f.android.renderer = Renderer { source: Some("simee's".into()), ..Renderer::default() };
+    assert!(!findings(&f).iter().any(|f| f.id == "renderer_sdk"), "simee's renderer in use, or the SDK's alone: no warning");
 }
