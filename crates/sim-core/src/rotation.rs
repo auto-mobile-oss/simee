@@ -261,6 +261,57 @@ pub fn guest_rotation(line: &str) -> Option<Rotation> {
     }
 }
 
+/// What a logcat line says of the default display's layout: its turn ([`guest_rotation`]) and,
+/// from a configuration change, the size the guest lays out at as turned (`mMaxBounds`, the
+/// display's own bounds: a folded Pixel Fold's `wm size 1080x2092` turned a quarter is 2092x1080).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuestLayout {
+    pub rotation: Rotation,
+    pub bounds: Option<(u32, u32)>,
+}
+
+/// [`guest_rotation`] with the display's size when the line gives it (#3056).
+pub fn guest_layout(line: &str) -> Option<GuestLayout> {
+    let rotation = guest_rotation(line)?;
+    let bounds = line.split_once(" mMaxBounds=Rect(0, 0 - ").and_then(|(_, rest)| {
+        let (w, rest) = rest.split_once(", ")?;
+        let h = rest.split_once(')')?.0;
+        Some((w.parse().ok()?, h.parse().ok()?))
+    });
+    Some(GuestLayout { rotation, bounds })
+}
+
+/// The logcat tag and priority of the guest's window transitions ([`guest_transition`]):
+/// WindowManager's verbose protolog, a few lines per transition. Followed on foldables only.
+pub const TRANSITION_TAGS: [(&str, char); 1] = [("WindowManager", 'V')];
+
+/// A window transition the guest's log reports ([`guest_transition`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuestTransition {
+    /// `Sent Transition (#14) ... type = CHANGE ...`: transition `id` is ready to play; `change`
+    /// when it is a `CHANGE` (a display's size or turn), not an app's.
+    Sent { id: u32, change: bool },
+    /// `Finish Transition (#14): ...`: transition `id` is over; the frames after it show the new
+    /// layout.
+    Finished { id: u32 },
+}
+
+/// The window transition logcat `line` reports, if any (WindowManager's protolog, API 34 and
+/// later, at [`TRANSITION_TAGS`]).
+pub fn guest_transition(line: &str) -> Option<GuestTransition> {
+    let (_, tag, message) = crate::logcat::parse_line(line)?;
+    if tag != "WindowManager" {
+        return None;
+    }
+    let id = |rest: &str| rest.strip_prefix("(#")?.split(')').next()?.parse::<u32>().ok();
+    if let Some(rest) = message.strip_prefix("Sent Transition ") {
+        let id = id(rest)?;
+        return Some(GuestTransition::Sent { id, change: rest.contains(" type = CHANGE,") });
+    }
+    let rest = message.strip_prefix("Finish Transition ")?;
+    Some(GuestTransition::Finished { id: id(rest)? })
+}
+
 /// The turn `field` gives as `ROTATION_<degrees>` in `config`, if it's there.
 fn surface_rotation(config: &str, field: &str) -> Option<Rotation> {
     let at = config.find(field)? + field.len();
@@ -577,6 +628,33 @@ mod tests {
     }
 
     /// The lines the guest logs when it rotates, as API 36, 34 and 31 images log them (captured
+    #[test]
+    fn window_transitions_are_read_from_the_log() {
+        // A Pixel Fold folding (API 36, 2026-12-10), as logcat's threadtime gives it.
+        let sent = "12-10 12:53:12.588   653   674 V WindowManager: Sent Transition (#15) createdAt=12-10 12:53:12.507 via request=TransitionRequestInfo { type = CHANGE, triggerTask = null, pipChange = null, remoteTransition = null, displayChange = null }";
+        assert_eq!(guest_transition(sent), Some(GuestTransition::Sent { id: 15, change: true }));
+        let app = sent.replace("type = CHANGE", "type = TO_FRONT").replace("#15", "#14");
+        assert_eq!(guest_transition(&app), Some(GuestTransition::Sent { id: 14, change: false }));
+        let done = "12-10 12:53:12.718   653   674 V WindowManager: Finish Transition (#15): created at 12-10 12:53:12.507 collect-started=0.01ms request-sent=0.018ms started=8.471ms";
+        assert_eq!(guest_transition(done), Some(GuestTransition::Finished { id: 15 }));
+        assert_eq!(guest_transition(&done.replace("WindowManager:", "MyApp:")), None, "only WindowManager's");
+        assert_eq!(guest_transition(&done.replace("(#15)", "(#x)")), None);
+        assert_eq!(guest_layout(done), None, "says nothing of the turn");
+    }
+
+    #[test]
+    fn the_guests_layout_size_comes_with_its_configuration() {
+        // A Pixel Fold folded (API 36, measured 2026-12-10): `wm size 1080x2092` reported.
+        let folded = "12-10 12:33:45.113   659  2180 I ActivityTaskManager: Config changes=20000d80 {1.0 310mcc260mnc [en_US] ldltr sw411dp w411dp h797dp 420dpi nrml long port finger qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 1080, 2092) mAppBounds=Rect(0, 0 - 1080, 2092) mMaxBounds=Rect(0, 0 - 1080, 2092) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mActivityType=undefined mAlwaysOnTop=undefined mRotation=ROTATION_0} s.6 fontWeightAdjustment=0}";
+        assert_eq!(guest_layout(folded), Some(GuestLayout { rotation: Rotation::Deg0, bounds: Some((1080, 2092)) }));
+        let api34 = "11-26 10:07:09.487   540  1888 I ActivityTaskManager: Config changes=20000580 {1.0 310mcc260mnc [en_US] ldltr sw360dp w640dp h312dp 320dpi nrml long land finger qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 1280, 720) mAppBounds=Rect(0, 0 - 1280, 672) mMaxBounds=Rect(0, 0 - 1280, 720) mDisplayRotation=ROTATION_270 mWindowingMode=fullscreen mActivityType=undefined mAlwaysOnTop=undefined mRotation=ROTATION_270} s.6 fontWeightAdjustment=0}";
+        assert_eq!(guest_layout(api34), Some(GuestLayout { rotation: Rotation::Deg90, bounds: Some((1280, 720)) }));
+        // WindowManager's rotation line has no size; a line with no turn is nothing.
+        let wm = "11-26 09:58:57.210   642   680 I WindowManager: Display id=0 rotation changed to 3 from 0, lastOrientation=-1";
+        assert_eq!(guest_layout(wm), Some(GuestLayout { rotation: Rotation::Deg90, bounds: None }));
+        assert_eq!(guest_layout("11-26 09:58:57.210   642   680 I ActivityTaskManager: Config changes=4 {1.0 ... }"), None);
+    }
+
     /// under simee, 2026-11-26), and lines that must not count.
     #[test]
     fn the_guests_rotation_is_read_from_its_log() {

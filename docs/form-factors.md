@@ -200,7 +200,11 @@ app's `screenWidthDp` becomes the outer screen's, `adb exec-out screencap` is 10
 readers of the scanout see only where the guest draws it: the display socket and `screenshot`
 stream 949×1840 for the Pixel Fold (the 1080×2092 screen at the inner screen's height) and
 1350×1800 for the dual-screen, and the desktop's view takes that shape. Touches on those frames
-(the display socket's, the desktop's) land on the folded screen. The API's `screen`, `tap`,
+(the display socket's, the desktop's) land on the folded screen. Readers see the new region
+only once the guest has laid out for it: the old region until its configuration reports the new
+size, the last old-layout frame while its display-change transition plays, then the new region
+with the guest's turn, so no frame shows the old layout cut to the new region (#3056; measured in
+docs/android.md "Fold and unfold frames"). The API's `screen`, `tap`,
 `swipe` and `touch` are in the guest's layout instead (1080×2092, uiautomator's bounds): simee
 scales their points onto the frames, so a tap at an element's bounds hits it; a screenshot stays
 the 949×1840 frame. Unfolding resets the size, and so does stopping emu folded (`kill`, `adb emu

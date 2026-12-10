@@ -7,7 +7,8 @@
 //! Stock gives a Pixel Fold its outer screen as a second display; simee's board has one, so a
 //! folded device's display is forced to the folded screen's size (`wm size`), and readers of the
 //! scanout (the display socket, screenshots) see only where the guest then draws it
-//! ([`FrameStore::set_view`]; touches on it land there too). Those frames are that region at the
+//! ([`FrameStore::request_view`]: once the guest reports laying out at that size, from its next
+//! frame; touches on it land there too). Those frames are that region at the
 //! scanout's scale (a Pixel Fold's 949x1840), not the 1080x2092 the guest lays out for: the API
 //! maps its points (`tap`, uiautomator's bounds) from the one to the other.
 //!
@@ -170,7 +171,7 @@ impl Foldable {
         let now = self.hinge.posture_at(angle);
         let folds = self.hinge.folded_at(angle) != folded;
         if folds {
-            self.apply_view_at(angle);
+            self.request_view_at(angle);
         }
         if now != posture || folds {
             self.send(self.guest_commands(angle, folds));
@@ -242,16 +243,30 @@ impl Foldable {
         }
     }
 
-    fn apply_view(&self) {
-        self.apply_view_at(self.angle());
+    /// Where readers' view of the scanout is at `angle`: the folded screen's region, or all of it.
+    fn view_at(&self, angle: f32) -> Option<emu_vmm::display::View> {
+        let r = self.hinge.visible(angle, self.screen);
+        self.hinge.folded_at(angle).then_some((r.x, r.y, r.width, r.height))
     }
 
-    fn apply_view_at(&self, angle: f32) {
+    /// At once: before the guest runs, nothing to wait for.
+    fn apply_view(&self) {
         if let Some(display) = &self.display {
-            let folded = self.hinge.folded_at(angle);
-            let r = self.hinge.visible(angle, self.screen);
-            display.set_view(folded.then_some((r.x, r.y, r.width, r.height)));
+            display.set_view(self.view_at(self.angle()));
         }
+    }
+
+    /// Once the guest lays out for `angle`'s size (#3056): readers keep the old view until it has
+    /// drawn the new layout, rather than see the old layout cropped to the new view.
+    fn request_view_at(&self, angle: f32) {
+        let Some(display) = &self.display else { return };
+        display.request_view(self.view_at(angle), self.hinge.logical_size(angle, self.screen));
+        // A screen that draws nothing after the deadline still gets the view.
+        let display = display.clone();
+        let _ = std::thread::Builder::new().name("fold-view".into()).spawn(move || {
+            std::thread::sleep(emu_vmm::display::VIEW_WAIT);
+            display.tick_view();
+        });
     }
 
     fn send(&self, commands: Vec<String>) {
