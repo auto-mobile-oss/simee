@@ -124,6 +124,14 @@ pub(crate) trait BootHook: Sync {
     fn launching(&self, i: usize) -> Result<(), String>;
     /// Device `i` finished, booted or not: its entry in `boot_many`'s `devices`.
     fn finished(&self, i: usize, device: &serde_json::Value);
+    /// A step of the backend's work after its boot window (Android's settling and parking of
+    /// spares), told to the caller as `phase` with `message`.
+    fn step(&self, _phase: &str, _message: String) {}
+    /// Whether the caller canceled: work after the boot window checks it before each step it
+    /// would still take (a spare isn't parked for a call that was canceled).
+    fn canceled(&self) -> bool {
+        false
+    }
 }
 
 /// The hook of a backend `boot_many` called directly: every device starts, nothing is told.

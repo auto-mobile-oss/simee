@@ -3554,7 +3554,24 @@ fn observe_running(s: &mut Session) {
     ) else {
         return;
     };
-    let mut est = sim_host::admission::estimator().lock().unwrap_or_else(|e| e.into_inner());
+    let parked = parked_ids(&ios, || android.listed_devices());
+    observe_rows(&mut sim_host::admission::estimator().lock().unwrap_or_else(|e| e.into_inner()), &rows, &parked);
+}
+
+/// The running devices that are parked (iOS by UDID, Android by AVD), upper-cased: none is read
+/// unless some device has a park record.
+fn parked_ids(ios: &[DeviceInfo], avds: impl FnOnce() -> Vec<sim_android::Device>) -> std::collections::HashSet<String> {
+    if !crate::park::any_parked() {
+        return Default::default();
+    }
+    let udids: Vec<String> = ios.iter().map(|d| d.udid.clone()).collect();
+    let states = crate::ios::parked_states(&udids).into_iter().chain(crate::android_park::parked_states(&avds()));
+    states.filter(|(_, (parked, _))| *parked).map(|(id, _)| id.to_uppercase()).collect()
+}
+
+/// Feeds `devices_usage` rows to the estimate. A parked device (`parked`, upper-cased ids) is
+/// left out: it runs nothing, and its near-zero CPU isn't what an idle device costs (#2717).
+fn observe_rows(est: &mut sim_host::admission::Estimator, rows: &Value, parked: &std::collections::HashSet<String>) {
     for row in rows["devices"].as_array().into_iter().flatten() {
         let platform = row["platform"].as_str().and_then(Platform::parse);
         let form_factor = row["form_factor"].as_str().and_then(FormFactor::parse);
@@ -3562,6 +3579,9 @@ fn observe_running(s: &mut Session) {
             let footprint = row["footprint_bytes"].as_u64().unwrap_or(0);
             // The rows don't say which launchd profile a device runs: the nearer seed by footprint does.
             let profile = Profile::guess(platform, form_factor, footprint);
+            if row["id"].as_str().is_some_and(|id| parked.contains(&id.to_uppercase())) {
+                continue;
+            }
             est.observe(platform, form_factor, profile, row["cpu_pct"]["1m"].as_f64(), footprint);
         }
     }
@@ -4261,6 +4281,8 @@ struct WindowState {
     ours: Vec<bool>,
     done: Vec<Option<Value>>,
     stop: Option<String>,
+    /// Steps of the backend's work after its window ([`BootHook::step`]), not yet told.
+    steps: Vec<(String, String)>,
 }
 
 impl WindowState {
@@ -4278,6 +4300,14 @@ impl<B: Booter> Window<B> {
 
     fn counts(&self) -> (u64, u64) {
         self.state().counts()
+    }
+
+    /// Tells the caller the steps the backend reported since the last call.
+    fn tell_steps(&self, tally: &Tally) {
+        let steps = std::mem::take(&mut self.state().steps);
+        for (phase, message) in steps {
+            tally.step(&phase, message);
+        }
     }
 }
 
@@ -4320,6 +4350,17 @@ impl<B: Booter> BootHook for Window<B> {
             self.fleet.shut_down(self.platform, std::slice::from_ref(id));
         }
     }
+
+    fn step(&self, phase: &str, message: String) {
+        let mut st = self.state();
+        if st.stop.is_none() {
+            st.steps.push((phase.to_owned(), message));
+        }
+    }
+
+    fn canceled(&self) -> bool {
+        self.state().stop.is_some()
+    }
 }
 
 /// `boot_many` of `targets` (one platform; `p`'s options): one backend `boot_many` of them all,
@@ -4344,7 +4385,13 @@ fn boot_window(
         fleet: fleet.clone(),
         platform,
         ids: ids.clone(),
-        state: std::sync::Mutex::new(WindowState { started: vec![false; n], ours: vec![false; n], done: vec![None; n], stop: None }),
+        state: std::sync::Mutex::new(WindowState {
+            started: vec![false; n],
+            ours: vec![false; n],
+            done: vec![None; n],
+            stop: None,
+            steps: Vec::new(),
+        }),
     });
     let mut q = p.clone();
     q["devices"] = ids.into_iter().map(Value::String).collect();
@@ -4371,6 +4418,7 @@ fn boot_window(
             if heard(tally, &window) {
                 tally.step("booted", format!("{} of {} done{}", tally.done, tally.total, tally.failed()));
             }
+            window.tell_steps(tally);
         },
     )?;
     if let Some(r) = got {
@@ -4378,6 +4426,7 @@ fn boot_window(
         if heard(tally, &window) {
             tally.step("booted", format!("{} of {} done{}", tally.done, tally.total, tally.failed()));
         }
+        window.tell_steps(tally);
         return Ok(r);
     }
     // One snapshot decides what is shut down, what `devices` says and what the last step counts.
@@ -6062,6 +6111,9 @@ pub(crate) mod tests {
         assert!(err.starts_with("`boot` takes `settle` for iOS devices only"), "{err}");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "profile": "slim"})).expect_err("iOS-only parameter");
         assert!(err.starts_with("`boot` takes `profile` for iOS devices only"), "{err}");
+        // `park_spare` is boot_many's: a single boot that took it would leave the device running (#2717 review).
+        let err = call(&mut s, "boot", &json!({"device": "pixel", "park_spare": 1})).expect_err("a boot_many parameter");
+        assert!(err.starts_with("`boot` takes `park_spare` in `boot_many` only"), "{err}");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "audio": "yes"})).expect_err("not a boolean");
         assert!(err.starts_with("`audio` must be true or false"), "{err}");
         let boot = METHODS.iter().find(|m| m.0 == "boot").expect("boot");
@@ -6945,6 +6997,11 @@ pub(crate) mod tests {
         goes_live: Option<(&'static str, &'static str)>,
         /// Boots that have returned (held ones once released).
         returned: std::sync::atomic::AtomicUsize,
+        /// Work after the window, as Android's settling of spares: this long, telling a step
+        /// first and checking for a cancel all along.
+        after_ms: u64,
+        /// The work after the window saw the call canceled, so took no further step.
+        after_canceled: std::sync::atomic::AtomicBool,
     }
 
     impl FakeFleet {
@@ -7020,6 +7077,18 @@ pub(crate) mod tests {
                     });
                 }
             });
+            if self.after_ms > 0 {
+                hook.step("settling", format!("settling {} spares", ids.len()));
+                let until = std::time::Instant::now() + Duration::from_millis(self.after_ms);
+                while std::time::Instant::now() < until && !hook.canceled() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if hook.canceled() {
+                    self.after_canceled.store(true, std::sync::atomic::Ordering::SeqCst);
+                } else {
+                    hook.step("parking", "parking them".into());
+                }
+            }
             let devices = results.into_inner().expect("results");
             let failed = devices.iter().filter(|d| d.get("error").is_some()).count();
             Ok(json!({"concurrency": k, "all_s": t0.elapsed().as_secs_f64(), "devices": devices, "failed": failed, "unsettled": 0}))
@@ -7131,6 +7200,59 @@ pub(crate) mod tests {
         let err =
             with_call_hooks(hooks, || boot_window(&refused, &json!({}), &targets(4, &[]), 2, &mut Tally { done: 0, failed: 0, total: 4 }));
         assert_eq!(err.expect_err("refused"), "`boot_many` takes `settle` for iOS devices only");
+    }
+
+    #[test]
+    fn a_parked_device_is_left_out_of_the_idle_estimate() {
+        // #2717 review: a parked emu runs at about 0.1 % of a core; learned as the idle cost of
+        // its kind, admission would take an idle phone for nearly free.
+        let row = |id: &str, cpu: f64| {
+            json!({"id": id, "platform": "android", "form_factor": "phone", "cpu_pct": {"1m": cpu},
+            "footprint_bytes": 2_800_000_000u64})
+        };
+        let rows =
+            json!({"devices": [row("spare-1", 0.1), row("busy-1", 6.0), row("spare-2", 0.1), row("busy-2", 5.0), row("busy-3", 7.0)]});
+        let parked: std::collections::HashSet<String> = ["SPARE-1", "SPARE-2"].into_iter().map(String::from).collect();
+        let mut est = sim_host::admission::Estimator::default();
+        observe_rows(&mut est, &rows, &parked);
+        let mut want = sim_host::admission::Estimator::default();
+        observe_rows(&mut want, &json!({"devices": [row("busy-1", 6.0), row("busy-2", 5.0), row("busy-3", 7.0)]}), &Default::default());
+        assert_eq!(est, want, "only the running devices count");
+        let cost = est.cost(Platform::Android, FormFactor::Phone, Profile::Default);
+        assert!(cost.idle_cpu_pct > 5.0, "{cost:?}");
+    }
+
+    #[test]
+    fn a_boot_many_tells_its_work_after_the_window_and_a_cancel_reaches_it() {
+        // #2717 review: Android's settling and parking of spares ran after every device was done,
+        // telling the caller nothing for up to minutes, and parked them after a cancel.
+        let fleet = std::sync::Arc::new(FakeFleet { ms: vec![10, 10], after_ms: 300, ..Default::default() });
+        let heard = std::sync::Arc::default();
+        let mut tally = Tally { done: 0, failed: 0, total: 2 };
+        let (hooks, _) = watching(&heard, |_| false);
+        let r = with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(2, &[]), 2, &mut tally)).expect("booted");
+        assert_eq!(r.get("canceled"), None, "{r}");
+        let steps: Vec<(String, String)> = heard.lock().expect("heard").iter().map(|p| (p.phase.clone(), p.message.clone())).collect();
+        let at = |phase: &str| steps.iter().position(|s| s.0 == phase).unwrap_or_else(|| panic!("no {phase} step: {steps:?}"));
+        assert!(at("booted") < at("settling") && at("settling") < at("parking"), "{steps:?}");
+        assert_eq!(steps[at("settling")].1, "settling 2 spares");
+        assert!(!fleet.after_canceled.load(std::sync::atomic::Ordering::SeqCst));
+        // Canceled while it settles: the call returns at once and the backend sees the cancel.
+        let fleet = std::sync::Arc::new(FakeFleet { ms: vec![10, 10], after_ms: 5_000, ..Default::default() });
+        let heard = std::sync::Arc::default();
+        let (hooks, canceled_at) = watching(&heard, |p| p.phase == "settling");
+        let r =
+            with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(2, &[]), 2, &mut Tally { done: 0, failed: 0, total: 2 }))
+                .expect("canceled");
+        let took = canceled_at.lock().expect("at").expect("canceled").elapsed();
+        assert!(took < Duration::from_secs(1), "stopped {took:?} after the cancel");
+        assert_eq!(r["canceled"], true, "{r}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !fleet.after_canceled.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(fleet.after_canceled.load(std::sync::atomic::Ordering::SeqCst), "the backend's work after the window saw the cancel");
+        assert!(heard.lock().expect("heard").iter().all(|p| p.phase != "parking"), "no step after the cancel");
     }
 
     #[test]
