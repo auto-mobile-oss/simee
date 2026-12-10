@@ -11,6 +11,121 @@ use std::ffi::OsString;
 
 use crate::{Cli, Cmd};
 
+/// Every argument clap defines for the commands [`parse`] handles, one line each as the test's
+/// `describe` prints it (id, names, aliases, `env`, defaults, `num_args`, action, position): the
+/// top level's (`""`, the global arguments included), then each fast-pathed subcommand's own.
+/// `parse` fills these fields itself, so a change to one of them (an `env`, a default, an alias,
+/// a new flag or positional) is a change it would silently ignore. A test compares this list
+/// with `Cli::command()` and fails until `parse` handles the change and the line here is updated,
+/// or the command is dropped from the fast path.
+#[cfg(test)]
+pub(crate) const DECLARED: &[(&str, &[&str])] = &[
+    (
+        "",
+        &[
+            "in_process long=in-process default=false num_args=0 action=SetTrue",
+            "autostart long=autostart default=false num_args=0 action=SetTrue",
+            "verbose long=verbose default=false num_args=0 action=SetTrue global=true",
+            "set long=set num_args=1 action=Set global=true",
+            "owner long=owner env=SIMEE_LEASE_OWNER num_args=1 action=Set global=true",
+            "help long=help short=h num_args=0 action=Help",
+            "version long=version short=V num_args=0 action=Version",
+        ],
+    ),
+    (
+        "screenshot",
+        &[
+            "device num_args=1 action=Set index=1",
+            "path num_args=1 action=Set index=2",
+            "display long=display default=main num_args=1 action=Set",
+            "scale long=scale num_args=1 action=Set",
+            "max_size long=max-size num_args=1 action=Set",
+            "format long=format num_args=1 action=Set",
+            "quality long=quality num_args=1 action=Set",
+            "simulate long=simulate num_args=1 action=Set",
+            "severity long=severity num_args=1 action=Set",
+            "backend long=backend num_args=1 action=Set",
+            "help long=help short=h num_args=0 action=Help",
+        ],
+    ),
+    (
+        "tap",
+        &[
+            "device num_args=1 action=Set index=1",
+            "x num_args=1 action=Set index=2",
+            "y num_args=1 action=Set index=3",
+            "hold long=hold num_args=1 action=Set",
+            "display long=display default=main num_args=1 action=Set",
+            "help long=help short=h num_args=0 action=Help",
+        ],
+    ),
+    (
+        "swipe",
+        &[
+            "device num_args=1 action=Set index=1",
+            "x1 num_args=1 action=Set index=2",
+            "y1 num_args=1 action=Set index=3",
+            "x2 num_args=1 action=Set index=4",
+            "y2 num_args=1 action=Set index=5",
+            "duration long=duration default=300 num_args=1 action=Set",
+            "settle long=settle default=false num_args=0 action=SetTrue",
+            "display long=display default=main num_args=1 action=Set",
+            "edge long=edge num_args=1 action=Set",
+            "help long=help short=h num_args=0 action=Help",
+        ],
+    ),
+    (
+        "button",
+        &[
+            "device num_args=1 action=Set index=1",
+            "button num_args=1 action=Set index=2",
+            "hold long=hold num_args=1 action=Set",
+            "help long=help short=h num_args=0 action=Help",
+        ],
+    ),
+    (
+        "type",
+        &["device num_args=1 action=Set index=1", "text num_args=1 action=Set index=2", "help long=help short=h num_args=0 action=Help"],
+    ),
+    (
+        "key",
+        &[
+            "device num_args=1 action=Set index=1",
+            "key num_args=1 action=Set index=2",
+            "keycode long=keycode default=false num_args=0 action=SetTrue",
+            "modifiers long=modifier num_args=1 action=Append",
+            "long_press long=long-press default=false num_args=0 action=SetTrue",
+            "hold long=hold num_args=1 action=Set",
+            "backend long=backend num_args=1 action=Set",
+            "help long=help short=h num_args=0 action=Help",
+        ],
+    ),
+    (
+        "open-url",
+        &["device num_args=1 action=Set index=1", "url num_args=1 action=Set index=2", "help long=help short=h num_args=0 action=Help"],
+    ),
+    (
+        "launch",
+        &[
+            "device num_args=1 action=Set index=1",
+            "bundle_id num_args=1 action=Set index=2",
+            "ui_trace long=ui-trace default=false num_args=0 action=SetTrue",
+            "malloc_stack_logging long=malloc-stack-logging default=false num_args=0 action=SetTrue",
+            "activity long=activity num_args=1 action=Set",
+            "wait_foreground long=wait-foreground default=false num_args=0 action=SetTrue",
+            "help long=help short=h num_args=0 action=Help",
+        ],
+    ),
+    (
+        "terminate",
+        &[
+            "device num_args=1 action=Set index=1",
+            "bundle_id num_args=1 action=Set index=2",
+            "help long=help short=h num_args=0 action=Help",
+        ],
+    ),
+];
+
 /// The [`Cli`] clap would parse from `args` (the program first), when they are one of the forms
 /// above; `owner_env` is `SIMEE_LEASE_OWNER`, which clap reads for `--owner`.
 pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cli> {
@@ -176,5 +291,112 @@ mod tests {
         let mut args = os(&["type", "pixel"]);
         args.push(OsString::from_vec(vec![0xff]));
         assert!(parse(&args, None).is_none());
+    }
+
+    /// One argument's definition: its id, then every field the fast path depends on that isn't
+    /// empty (names, aliases, `env`, defaults, `num_args`, action, position).
+    fn describe(a: &clap::Arg) -> String {
+        let mut out = a.get_id().to_string();
+        let mut field = |name: &str, value: String| out.push_str(&format!(" {name}={value}"));
+        if let Some(l) = a.get_long() {
+            field("long", l.to_owned());
+        }
+        if let Some(c) = a.get_short() {
+            field("short", c.to_string());
+        }
+        if let Some(v) = a.get_all_aliases().filter(|v| !v.is_empty()) {
+            field("aliases", v.join(","));
+        }
+        if let Some(v) = a.get_all_short_aliases().filter(|v| !v.is_empty()) {
+            field("short_aliases", v.iter().collect());
+        }
+        if let Some(e) = a.get_env() {
+            field("env", e.to_string_lossy().into_owned());
+        }
+        let defaults: Vec<_> = a.get_default_values().iter().map(|v| v.to_string_lossy().into_owned()).collect();
+        if !defaults.is_empty() {
+            field("default", defaults.join(","));
+        }
+        field("num_args", a.get_num_args().map_or_else(|| "unset".to_owned(), |n| n.to_string()));
+        field("action", format!("{:?}", a.get_action()));
+        if let Some(i) = a.get_index() {
+            field("index", i.to_string());
+        }
+        if a.is_global_set() {
+            field("global", "true".to_owned());
+        }
+        out
+    }
+
+    /// The arguments clap defines on `cmd`, as [`describe`] prints them. A subcommand's copies of
+    /// the global arguments are left out: the top level's entry covers them.
+    fn arguments(cmd: &clap::Command, top: bool) -> Vec<String> {
+        cmd.get_arguments().filter(|a| top || !a.is_global_set()).map(describe).collect()
+    }
+
+    #[test]
+    fn clap_defines_the_fast_paths_arguments_as_declared() {
+        use clap::CommandFactory as _;
+        let mut root = Cli::command();
+        // Building propagates the global arguments and adds `--help`, as parsing does.
+        root.build();
+        let mut problems = Vec::new();
+        let mut actual_all = String::new();
+        for (name, declared) in DECLARED {
+            let label = if name.is_empty() { "simee (top level)".to_owned() } else { format!("simee {name}") };
+            let cmd = if name.is_empty() {
+                &root
+            } else {
+                match root.find_subcommand(name) {
+                    Some(c) => c,
+                    None => {
+                        problems.push(format!("`{name}`: no such subcommand in clap"));
+                        continue;
+                    }
+                }
+            };
+            let actual = arguments(cmd, name.is_empty());
+            actual_all.push_str(&format!("    (\"{name}\", &[\n"));
+            for a in &actual {
+                actual_all.push_str(&format!("        {a:?},\n"));
+            }
+            actual_all.push_str("    ]),\n");
+            for a in &actual {
+                if !declared.contains(&a.as_str()) {
+                    problems.push(format!("{label}: clap has an argument the fast path doesn't declare: {a}"));
+                }
+            }
+            for d in *declared {
+                if !actual.iter().any(|a| a == d) {
+                    problems.push(format!("{label}: the fast path declares an argument clap doesn't have: {d}"));
+                }
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "clap's definition of a fast-pathed command changed, and fast_args::parse fills every \
+             field itself, so it would silently ignore the change (an `env`, a default, an alias, a \
+             new argument). Update fast_args::parse to handle it and fast_args::DECLARED to match, or \
+             drop the command from the fast path.\n{}\n\nclap's definition now:\n{actual_all}",
+            problems.join("\n")
+        );
+    }
+
+    /// Every subcommand `parse` handles has an entry in [`DECLARED`], so the test above covers it.
+    #[test]
+    fn every_fast_pathed_command_is_declared() {
+        use clap::CommandFactory as _;
+        for sub in Cli::command().get_subcommands() {
+            let name = sub.get_name();
+            for n in 0..=8 {
+                let args: Vec<&str> = std::iter::once(name).chain(std::iter::repeat_n("1", n)).collect();
+                if parse(&os(&args), None).is_some() {
+                    assert!(
+                        DECLARED.iter().any(|(d, _)| *d == name),
+                        "fast_args::parse handles `{name}`; add its arguments to fast_args::DECLARED"
+                    );
+                }
+            }
+        }
     }
 }
