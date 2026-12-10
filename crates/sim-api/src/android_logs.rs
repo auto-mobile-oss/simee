@@ -367,8 +367,8 @@ enum AppKeep {
     Guest,
     /// The lines one of these processes logged.
     Pids(Vec<i32>),
-    /// The `-v uid` lines whose uid column is `uid`, or `name` (logcat prints a name of at most
-    /// five characters, such as `shell`, in place of the number).
+    /// The `-v uid` lines whose uid column is `uid`: its number, bionic's name for it
+    /// ([`android_uid_name`]), or `name`, the guest's own (`id -un`), when it has one.
     UidColumn { uid: u32, name: Option<String> },
 }
 
@@ -393,25 +393,109 @@ fn app_filter(sh: &impl Shell, app: &str, args: &mut Vec<String>) -> Result<AppK
     if api >= LOGCAT_UID_API {
         return Ok(AppKeep::Guest);
     }
-    // An app's own uid (10000 and up) is named `u0_a..`, longer than logcat prints: a number.
-    let name = if uid < 10_000 { sh.uid_name(uid).filter(|n| n.len() <= 5) } else { None };
+    // An app's own uid (10000 and up) is named `u0_a..` by bionic, known here: the guest is asked
+    // only for a system uid's name, which a vendor's passwd may give.
+    let name = if uid < 10_000 { sh.uid_name(uid) } else { None };
     Ok(AppKeep::UidColumn { uid, name })
 }
 
+/// Android's per-user uid range (`AID_USER_OFFSET`).
+const AID_USER_OFFSET: u32 = 100_000;
+
+/// The first app id (`AID_APP_START`) and the first isolated one (`AID_ISOLATED_START`).
+const AID_APP_START: u32 = 10_000;
+const AID_ISOLATED_START: u32 = 99_000;
+
+/// The system uids (AOSP 11's `android_filesystem_config.h`) whose names are short enough (five
+/// characters) for logcat's uid column; a longer name (`system`) is printed as its number.
+const SHORT_AIDS: &[(u32, &str)] = &[
+    (0, "root"),
+    (2, "bin"),
+    (1001, "radio"),
+    (1004, "input"),
+    (1005, "audio"),
+    (1007, "log"),
+    (1009, "mount"),
+    (1010, "wifi"),
+    (1011, "adb"),
+    (1013, "media"),
+    (1014, "dhcp"),
+    (1016, "vpn"),
+    (1018, "usb"),
+    (1019, "drm"),
+    (1020, "mdnsr"),
+    (1021, "gps"),
+    (1024, "mtp"),
+    (1027, "nfc"),
+    (1029, "clat"),
+    (1036, "logd"),
+    (1038, "dbus"),
+    (1050, "nvram"),
+    (1051, "dns"),
+    (1060, "ese"),
+    (1064, "hsm"),
+    (1069, "lmkd"),
+    (1070, "llkd"),
+    (1074, "gsid"),
+    (2000, "shell"),
+    (2001, "cache"),
+    (2002, "diag"),
+    (3003, "inet"),
+    (3011, "uhid"),
+    (9998, "misc"),
+];
+
+/// Bionic's `getpwuid` name for `uid` (`grp_pwd.cpp`): a system uid's own name in user 0
+/// (`shell`), `u<user>_<name>` in another user, `u<user>_a<n>` for an app and `u<user>_i<n>` for
+/// an isolated process; `None` for a system uid with no short name known here.
+pub(crate) fn android_uid_name(uid: u32) -> Option<String> {
+    let (user, app) = (uid / AID_USER_OFFSET, uid % AID_USER_OFFSET);
+    if app >= AID_ISOLATED_START {
+        return Some(format!("u{user}_i{}", app - AID_ISOLATED_START));
+    }
+    if app >= AID_APP_START {
+        return Some(format!("u{user}_a{}", app - AID_APP_START));
+    }
+    let name = SHORT_AIDS.iter().find(|(id, _)| *id == app).map(|(_, n)| *n)?;
+    Some(if user == 0 { name.to_owned() } else { format!("u{user}_{name}") })
+}
+
+/// One whitespace-delimited token of `s` and the rest after it, leading spaces skipped.
+fn token(s: &str) -> Option<(&str, &str)> {
+    let s = s.trim_start();
+    let end = s.find(char::is_whitespace).unwrap_or(s.len());
+    (end > 0).then(|| (&s[..end], &s[end..]))
+}
+
 /// A `-v threadtime -v uid` line as the `threadtime` line it would have been, when its uid column
-/// (`<uid>:` or `<name>:` right after the time, padded to five) is `uid` or `name`; else `None`,
-/// as for logcat's `--------- beginning of` banners.
+/// is `uid` (its number, [`android_uid_name`], or `name`); else `None`, as for logcat's
+/// `--------- beginning of` banners and lines logged with no uid.
+///
+/// AOSP 11's `android_log_formatLogLine` prints the column right after the time as `%5s:` (a
+/// name of at most five characters) or `%5d:`, and for threadtime turns its colon into a space:
+/// `12-10 01:23:45.678 shell  4321  4321 W Tag: msg`, `.. 10050 12345 12345 W ..`. A colon kept
+/// (`shell:12345`, the other formats' form) is read too.
 pub(crate) fn uid_column_line(line: &str, uid: u32, name: Option<&str>) -> Option<String> {
     let date = line.find(' ')?;
     let start = date + 1 + line[date + 1..].find(' ')? + 1;
-    let field = &line[start..];
-    let colon = field.find(':')?;
-    let who = field[..colon].trim_start();
-    if who.is_empty() || who.contains(char::is_whitespace) {
+    let (time, rest) = (&line[..start], &line[start..]);
+    let (first, after) = token(rest)?;
+    let (who, rest) = match first.find(':') {
+        Some(colon) => (&first[..colon], &rest[rest.find(':')? + 1..]),
+        None => (first, after),
+    };
+    let (pid, after_pid) = token(rest)?;
+    let (tid, after_tid) = token(after_pid)?;
+    let (priority, _) = token(after_tid)?;
+    let numbers = pid.parse::<i32>().is_ok() && tid.parse::<i32>().is_ok();
+    if who.is_empty() || !numbers || priority.chars().count() != 1 {
         return None;
     }
-    let ours = who.parse::<u32>().is_ok_and(|n| n == uid) || name.is_some_and(|n| n == who);
-    ours.then(|| format!("{}{}", &line[..start], &field[colon + 1..]))
+    let ours = match who.parse::<u32>() {
+        Ok(n) => n == uid,
+        Err(_) => name == Some(who) || android_uid_name(uid).as_deref() == Some(who),
+    };
+    ours.then(|| format!("{time}{pid:>5}{after_pid}"))
 }
 
 /// `lines` with an app's uid column filtered and dropped ([`AppKeep::UidColumn`]), else as they

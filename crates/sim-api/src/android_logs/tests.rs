@@ -741,7 +741,8 @@ fn an_apps_logcat_arguments_follow_the_api_level() {
     }
 }
 
-/// `-v uid`'s column (a number, or a name of at most five characters) right after the time.
+/// `-v uid`'s column (a number, or a name of at most five characters) right after the time, the
+/// colon kept (the other formats' form).
 #[test]
 fn a_uid_column_line_is_the_apps_threadtime_line_or_none() {
     let line = "12-09 09:00:00.001 10050:   10    11 I App     : mine";
@@ -750,7 +751,8 @@ fn a_uid_column_line_is_the_apps_threadtime_line_or_none() {
     // A five-digit pid right after the colon, and a name in place of the number.
     let named = "12-09 09:00:00.001 shell:12345 12345 W Tag     : a: b";
     assert_eq!(uid_column_line(named, 2000, Some("shell")).as_deref(), Some("12-09 09:00:00.001 12345 12345 W Tag     : a: b"));
-    assert_eq!(uid_column_line(named, 2000, None), None, "a name with none to match");
+    assert_eq!(uid_column_line(named, 2000, None).as_deref(), Some("12-09 09:00:00.001 12345 12345 W Tag     : a: b"), "bionic's name");
+    assert_eq!(uid_column_line(named, 1000, None), None, "another uid's name");
     assert_eq!(uid_column_line(" root:    1     1 I init    : x", 0, Some("root")), None, "no time");
     assert_eq!(uid_column_line("--------- beginning of main", 0, None), None);
     assert_eq!(uid_column_line("12-09 09:00:00.001          10    11 I App     : no uid", 10_050, None), None);
@@ -806,4 +808,93 @@ fn api_30_keeps_an_apps_lines_by_the_uid_column() {
     let got = run_stock(&sh, &q, None).expect("stock");
     assert_eq!(got["lines"], json!(["12-09 09:00:00.001  4321  4321 I Sh      : from shell"]));
     assert!(sh.0.ran.borrow().iter().any(|c| c == "id -un 2000"), "{:?}", sh.0.ran.borrow());
+}
+
+/// API 30's `logcat -v threadtime -v uid` lines (AOSP 11 logprint.cpp, `FORMAT_THREADTIME`): the
+/// uid as `%5s:` or `%5d:` after the time, its colon turned into a space, then `%5d %5d` pid and
+/// tid. #2971: uid 2000's lines print `shell` and none were kept.
+#[test]
+fn api_30_threadtime_uid_columns_match_by_number_or_name() {
+    let tt = |pid: &str| format!("12-10 01:23:45.678 {pid}  4321 W SimeeE2e: msg");
+    // uid 2000 as bionic names it, with no name from the guest (toybox `id -un 2000` has none).
+    let shell = "12-10 01:23:45.678 shell  4321  4321 W SimeeE2e: msg";
+    assert_eq!(uid_column_line(shell, 2000, None), Some(tt(" 4321")));
+    assert_eq!(uid_column_line(shell, 2000, Some("shell")), Some(tt(" 4321")));
+    assert_eq!(uid_column_line(shell, 10_050, None), None, "an app's uid");
+    // A five-digit pid leaves one space; a short name is padded to five.
+    let wide = "12-10 01:23:45.678 shell 12345 12345 W SimeeE2e: msg";
+    assert_eq!(uid_column_line(wide, 2000, None).as_deref(), Some("12-10 01:23:45.678 12345 12345 W SimeeE2e: msg"));
+    let root = "12-10 01:23:45.678  root     1     1 I init    : x";
+    assert_eq!(uid_column_line(root, 0, None).as_deref(), Some("12-10 01:23:45.678     1     1 I init    : x"));
+    // A name longer than five (`system`, `u0_a123`) is printed as its number.
+    let system = "12-10 01:23:45.678  1000   612   640 I ActivityManager: Start proc";
+    assert_eq!(uid_column_line(system, 1000, None).as_deref(), Some("12-10 01:23:45.678   612   640 I ActivityManager: Start proc"));
+    assert_eq!(uid_column_line(system, 2000, None), None);
+    let app = "12-10 01:23:45.678 10123  4321  4322 D App     : mine";
+    assert_eq!(uid_column_line(app, 10_123, None).as_deref(), Some("12-10 01:23:45.678  4321  4322 D App     : mine"));
+    assert_eq!(uid_column_line(app, 10_124, None), None);
+    // Another user's app: seven digits run into the pid's padding.
+    let other_user = "12-10 01:23:45.678 1010123  4321  4322 D App     : theirs";
+    assert_eq!(uid_column_line(other_user, 1_010_123, None).as_deref(), Some("12-10 01:23:45.678  4321  4322 D App     : theirs"));
+    // A name, whichever printed: an app's `u0_a123`, a short one (`u0_a5`), wider padding.
+    let named_app = "12-10 01:23:45.678 u0_a123  4321  4322 D App     : mine";
+    assert!(uid_column_line(named_app, 10_123, None).is_some());
+    assert!(uid_column_line("12-10 01:23:45.678 u0_a5  4321  4322 D App     : x", 10_005, None).is_some());
+    assert!(uid_column_line("12-10 01:23:45.678  shell  4321  4321 W SimeeE2e: msg", 2000, None).is_some());
+    assert_eq!(uid_column_line("12-10 01:23:45.678  shell  4321  4321 W SimeeE2e: msg", 2000, None), Some(tt(" 4321")));
+    // No uid (logd's `uid < 0`: six spaces), a plain threadtime line, a banner.
+    assert_eq!(uid_column_line("12-10 01:23:45.678        4321  4321 W SimeeE2e: msg", 4321, None), None);
+    assert_eq!(uid_column_line("12-10 01:23:45.678  4321  4321 W SimeeE2e: msg", 4321, None), None);
+    assert_eq!(uid_column_line("--------- beginning of main", 2000, None), None);
+}
+
+/// Bionic's `getpwuid` names, which logcat prints when five characters or fewer.
+#[test]
+fn android_uid_names_follow_bionic() {
+    assert_eq!(android_uid_name(0).as_deref(), Some("root"));
+    assert_eq!(android_uid_name(2000).as_deref(), Some("shell"));
+    assert_eq!(android_uid_name(1000), None, "`system` is longer than logcat prints");
+    assert_eq!(android_uid_name(10_123).as_deref(), Some("u0_a123"));
+    assert_eq!(android_uid_name(1_010_123).as_deref(), Some("u10_a123"));
+    assert_eq!(android_uid_name(99_005).as_deref(), Some("u0_i5"));
+    assert_eq!(android_uid_name(102_000).as_deref(), Some("u1_shell"));
+}
+
+/// #2971's device read: API 30 `-v uid` lines of `com.android.shell`, with no name from the guest,
+/// kept as the threadtime lines the native path returns.
+#[test]
+fn api_30_keeps_shells_lines_without_the_guests_name() {
+    struct Api30Shell(String);
+    impl Shell for Api30Shell {
+        fn run(&self, _: &str, _: &[String]) -> Result<String, String> {
+            Ok(self.0.clone())
+        }
+        fn api_level(&self) -> Result<u32, String> {
+            Ok(30)
+        }
+        fn app_uid(&self, _: &str) -> Result<u32, String> {
+            Ok(2000)
+        }
+        fn app_pids(&self, _: &str) -> Result<Vec<i32>, String> {
+            Ok(Vec::new())
+        }
+        fn uid_name(&self, _: u32) -> Option<String> {
+            None
+        }
+    }
+    let sh = Api30Shell(
+        [
+            "--------- beginning of main",
+            "12-10 01:23:45.678 shell  4321  4321 W SimeeE2e: marker one",
+            "12-10 01:23:45.679  1000   612   640 I ActivityManager: not shell's",
+            "12-10 01:23:45.680 shell  4321  4321 W SimeeE2e: marker two",
+        ]
+        .join("\n"),
+    );
+    let q = query(&json!({"bundle_id": "com.android.shell", "buffer": "main", "since": 1_765_270_799_000_i64})).expect("query");
+    let got = run_stock(&sh, &q, None).expect("stock");
+    assert_eq!(
+        got["lines"],
+        json!(["12-10 01:23:45.678  4321  4321 W SimeeE2e: marker one", "12-10 01:23:45.680  4321  4321 W SimeeE2e: marker two"])
+    );
 }
