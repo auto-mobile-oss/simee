@@ -1647,6 +1647,7 @@ mod tests {
             "intent" => json!({"kind": "service", "component": "com.example.app/.Sync"}),
             "app_links" => json!({"bundle_id": "com.example.app", "action": "get"}),
             "jobs" | "alarms" => json!({}),
+            "highlight" => json!({}),
             "install" => json!({"existing": "com.example.app"}),
             "app_state" | "background_app" | "crash_app" => json!({"bundle_id": "com.example.app"}),
             "wait_for_app_state" => json!({"bundle_id": "com.example.app", "state": "running", "timeout_ms": 0}),

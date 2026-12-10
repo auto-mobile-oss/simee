@@ -161,6 +161,12 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // accessibility helper's actions, a long press through HID). Stock: none; simctl has no
     // accessibility actions.
     ("act", Platform::Ios, Support::All, Support::Missing),
+    // `highlight` (#2525): shapes drawn over a device's frames on the host, kept in simee's state
+    // directory. Native: simee's host drawing (`sim_core::highlight`) in the desktop, screenshots,
+    // recordings and streams, no device call. Stock: none; `adb` and `simctl` can't draw over a
+    // device's frames, so `backend: stock` answers `unsupported`.
+    ("highlight", Platform::Android, Support::All, Support::Missing),
+    ("highlight", Platform::Ios, Support::All, Support::Missing),
     // `type` and `select` on iOS (#2435). Native: key reports through simee's HID (`type`'s
     // `clear` is Cmd+A and Backspace). Stock: none; simctl sends no key input. Android's have one
     // path (the console's keys and adb's paste) and refuse `backend`.
@@ -349,8 +355,11 @@ mod tests {
             // `keyboard.rs` serves its methods through one call per platform, given the method's name.
             let keyboard =
                 crate::keyboard::is_method(m) && include_str!("keyboard.rs").contains("crate::backend::run(\n                method,");
+            // `highlight` is host drawing, the same on both platforms: one call in its own module.
+            let highlight =
+                crate::highlight::is_method(m) && include_str!("highlight.rs").contains("crate::backend::run(\n        \"highlight\",");
             assert!(
-                source.contains(&arm) || call || keyboard,
+                source.contains(&arm) || call || keyboard || highlight,
                 "{m} declares two backends on {} but its arm doesn't call backend::run",
                 platform.as_str()
             );

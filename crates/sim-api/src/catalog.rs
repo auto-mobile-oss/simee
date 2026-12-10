@@ -217,6 +217,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "fold"
         | "environment"
         | "device_finish"
+        | "highlight"
         | "carplay"
         | "profile"
         | "privacy"
@@ -325,6 +326,13 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // With no ceiling given, `farm_ceiling` only reads it.
     if method == "farm_ceiling" && params.get("ceiling").is_none_or(serde_json::Value::is_null) {
+        return Some(Effect::Read);
+    }
+    // With no shapes and no `clear`, `highlight` only reads what shows.
+    if method == "highlight"
+        && params.get("shapes").is_none_or(serde_json::Value::is_null)
+        && params.get("clear").and_then(serde_json::Value::as_bool) != Some(true)
+    {
         return Some(Effect::Read);
     }
     // A lease's status changes nothing: only it reads.
@@ -528,7 +536,7 @@ pub fn group(method: &str) -> Option<Group> {
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs"
         | "ui_updates" | "a11y_tree" | "a11y_element" | "method_trace" | "observe" | "watch" | "observe_stop" | "profile_vm"
-        | "hit_test" | "foreground" => Observe,
+        | "hit_test" | "foreground" | "highlight" => Observe,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
         | "repair_input" => Input,

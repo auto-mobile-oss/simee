@@ -390,6 +390,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "cadence" | "motion_time" => Num,
         "hold" => Str,
         "paused" => Bool,
+        // highlight (#2525): the shapes, how long they stay, whether they add to or replace what shows.
+        "shapes" if method == "highlight" => Objects,
+        "ttl_ms" if method == "highlight" => Int,
+        "append" if method == "highlight" => Bool,
         // device_finish (#1471)
         "finish" | "body" => Str,
         "polarized" => Bool,
@@ -1029,6 +1033,7 @@ mod tests {
             #[cfg(target_os = "macos")]
             (Platform::Ios, "logs") => text(crate::ios::log_options(p)),
             (_, "wait_idle") => text(crate::idle::options(p)),
+            (_, "highlight") => text(crate::highlight::options(p)),
             (_, "wake_and_unlock") => text(crate::android_wake_unlock::plan(platform, p).map(|plan| plan.timeout)),
             (_, "app_state" | "wait_for_app_state" | "background_app" | "crash_app") => {
                 let mut p = p.clone();
