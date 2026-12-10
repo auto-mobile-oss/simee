@@ -37,6 +37,9 @@ pub struct LaunchctlHelper {
     answers: mpsc::Receiver<std::io::Result<Vec<u8>>>,
     /// Why the helper can't be asked anything more.
     broken: Option<String>,
+    /// Whether the break was a request that went unanswered in time (the helper may be wedged),
+    /// not an exit.
+    timed_out: bool,
 }
 
 impl LaunchctlHelper {
@@ -71,7 +74,7 @@ impl LaunchctlHelper {
                 }
             })
             .map_err(|e| Error::Invalid(format!("thread: {e}")))?;
-        let mut helper = LaunchctlHelper { pid, stdin: Some(input), answers, broken: None };
+        let mut helper = LaunchctlHelper { pid, stdin: Some(input), answers, broken: None, timed_out: false };
         let hello = helper.answer(ready_within).map_err(|why| {
             helper.kill();
             Error::Service { op: "launchctl helper", message: why }
@@ -87,6 +90,11 @@ impl LaunchctlHelper {
                 Err(Error::Service { op: "launchctl helper", message: format!("the helper started with {other:?}, not its hello") })
             }
         }
+    }
+
+    /// Whether the helper broke because a request went unanswered in time, not because it exited.
+    pub fn timed_out(&self) -> bool {
+        self.timed_out
     }
 
     /// The helper's pid (`None` for a stand-in).
@@ -145,7 +153,10 @@ impl LaunchctlHelper {
             Ok(Ok(body)) => wire::parse_answer(&body),
             Ok(Err(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => Err("the helper exited".into()),
             Ok(Err(e)) => Err(format!("reading the helper: {e}")),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(format!("the helper didn't answer in {} ms", within.as_millis())),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.timed_out = true;
+                Err(format!("the helper didn't answer in {} ms", within.as_millis()))
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => Err("the helper exited".into()),
         }
     }
@@ -276,6 +287,7 @@ mod tests {
         assert!(e.to_string().contains("didn't answer"), "{e}");
         assert!(started.elapsed() < Duration::from_secs(4), "bounded by the call's limit and END_WITHIN");
         assert!(!helper.alive());
+        assert!(helper.timed_out(), "a timeout is told from an exit");
         drop((in_r, out_w));
     }
 

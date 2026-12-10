@@ -291,8 +291,9 @@ const WITHHELD: &[(&str, &str, &str)] = &[
         "path",
         "Wait until the screen is still: no frame has changed it for quiet_ms, at most timeout_ms (fails if it kept changing). \
          Follows the display's frame callback and surface seed, reading no pixels while nothing is presented; where the seed \
-         ticks on a still screen (iOS 26.5, 10 times a second) a content hash decides. Returns waited_ms and frames (seed \
-         changes seen), and with screenshot the still screen as a PNG image in the result",
+         ticks on a still screen (iOS 26.5, 10 times a second) a content hash decides. Within 500 ms of an input simee sent \
+         the device it first waits for that input's first frame (after_input=false skips it). Returns waited_ms and frames \
+         (seed changes seen), first_frame_ms after an input, and with screenshot the still screen as a PNG image in the result",
     ),
     (
         "thumbnail",

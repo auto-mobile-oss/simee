@@ -391,3 +391,92 @@ fn mismatch_leaves_masked_pixels_out_and_is_zero_with_nothing_compared() {
     let none = PixelDiff { width: 0, height: 0, compared: 0, differing: 0, antialiased: 0, regions: Vec::new() };
     assert_eq!(none.mismatch(), 0.0);
 }
+
+fn delta_e_opts() -> Options {
+    Options { metric: Metric::DeltaE, ..Options::default() }
+}
+
+#[test]
+fn delta_e_scores_identical_images_one() {
+    let a = striped(40, 40);
+    let d = diff(&a, &a.clone(), &delta_e_opts()).unwrap();
+    assert!(d.is_empty());
+    assert_eq!(d.score(), 1.0);
+    assert_eq!((d.compared, d.differing), (1600, 0));
+}
+
+#[test]
+fn delta_e_catches_a_pure_hue_change_that_pixel_misses() {
+    // A gray panel turned a warm gray of the same brightness: under the YIQ threshold, a clear
+    // difference in CIELAB.
+    let a = solid(30, 30, [120, 120, 120, 255]);
+    let b = solid(30, 30, [150, 105, 120, 255]);
+    let pixel = diff(&a, &b, &Options::default()).unwrap();
+    assert!(pixel.is_empty(), "{pixel:?}");
+    assert_eq!(pixel.score(), 1.0);
+    let de = diff(&a, &b, &delta_e_opts()).unwrap();
+    assert_eq!(de.differing, 900);
+    assert_eq!(de.score(), 0.0);
+    assert_eq!(de.content().count(), 1);
+}
+
+#[test]
+fn delta_e_forgives_a_difference_under_one_just_noticeable_step() {
+    let a = solid(20, 20, [100, 100, 100, 255]);
+    let b = solid(20, 20, [101, 100, 100, 255]);
+    assert!(diff(&a, &b, &delta_e_opts()).unwrap().is_empty());
+    let strict = Options { delta_e: 0.0, ..delta_e_opts() };
+    assert!(!diff(&a, &b, &strict).unwrap().is_empty());
+}
+
+#[test]
+fn delta_e_keeps_anti_aliased_font_shifts_as_noise() {
+    // The edge of the anti-aliasing test: a glyph's gray step drawn a shade lighter on some rows.
+    let (w, h) = (24u32, 24u32);
+    let mut a = solid(w, h, WHITE);
+    let mut b = solid(w, h, WHITE);
+    for y in 0..h {
+        fill(&mut a, 0, y, 8 + y / 3, 1, BLACK);
+        fill(&mut b, 0, y, 8 + y / 3, 1, BLACK);
+        fill(&mut a, 8 + y / 3, y, 1, 1, [128, 128, 128, 255]);
+        if y % 3 == 0 {
+            fill(&mut b, 8 + y / 3, y, 1, 1, [150, 150, 150, 255]);
+        }
+    }
+    let d = diff(&a, &b, &delta_e_opts()).unwrap();
+    assert!(d.antialiased > 0, "{d:?}");
+    assert_eq!(d.differing, 0);
+    assert_eq!(d.score(), 1.0);
+    assert!(d.is_empty());
+}
+
+#[test]
+fn delta_e_uses_masks_like_the_pixel_metric() {
+    let a = solid(30, 30, [120, 120, 120, 255]);
+    let b = solid(30, 30, [150, 105, 120, 255]);
+    let masks = vec![Bounds { x: 0, y: 0, width: 30, height: 30 }];
+    let d = diff(&a, &b, &Options { masks, ..delta_e_opts() }).unwrap();
+    assert_eq!((d.compared, d.differing), (0, 0));
+}
+
+#[test]
+fn the_ssim_metric_judges_a_region_by_structure_alone() {
+    // A flat tint over the whole of a surface: a large mean shift, no structure change.
+    let a = solid(30, 30, [120, 120, 120, 255]);
+    let b = solid(30, 30, [150, 105, 120, 255]);
+    let pixel = Options { threshold: 0.0, ..Options::default() };
+    assert_eq!(diff(&a, &b, &pixel).unwrap().content().count(), 1);
+    let ssim = Options { metric: Metric::Ssim, ..pixel };
+    let d = diff(&a, &b, &ssim).unwrap();
+    assert_eq!(d.regions.len(), 1);
+    assert_eq!(d.content().count(), 0, "{d:?}");
+}
+
+#[test]
+fn the_metric_names_parse_from_json() {
+    for (name, want) in [("pixel", Metric::Pixel), ("ssim", Metric::Ssim), ("delta_e", Metric::DeltaE)] {
+        assert_eq!(serde_json::from_str::<Metric>(&format!("\"{name}\"")).unwrap(), want);
+    }
+    assert!(serde_json::from_str::<Metric>("\"lab\"").is_err());
+    assert_eq!(Metric::default(), Metric::Pixel);
+}

@@ -1,6 +1,7 @@
 //! An opt-in trace of API calls (#2738): with `SIMEE_CALL_TRACE` naming a file, every call
 //! appends one JSON line: the method, the device asked for, the call's time in ms and whether it
-//! succeeded, plus `wait_idle`'s own `waited_ms` and `frames`. So a harness that drives simee can
+//! succeeded, plus `wait_idle`'s own `waited_ms`, `frames` and `first_frame_ms` (when it waited for an
+//! input's first frame; null when none came). So a harness that drives simee can
 //! be measured from outside it (how much of each step is the idle wait, how many waits time out).
 //! No parameter, result or error text is written: only the names and numbers above.
 
@@ -26,7 +27,7 @@ pub(crate) fn line(method: &str, p: &Value, took: Duration, result: &Result<Valu
     if method == "wait_idle"
         && let Ok(r) = result
     {
-        for key in ["waited_ms", "frames"] {
+        for key in ["waited_ms", "frames", "first_frame_ms"] {
             if let Some(v) = r.get(key) {
                 l[key] = v.clone();
             }
@@ -57,6 +58,13 @@ mod tests {
         let ok: Result<Value, String> = Ok(json!({"waited_ms": 337, "frames": 4, "png": "AAAA"}));
         let l = line("wait_idle", &json!({"device": "q38", "quiet_ms": 300}), Duration::from_micros(352_400), &ok);
         assert_eq!(l, json!({"method": "wait_idle", "device": "q38", "ms": 352.4, "ok": true, "waited_ms": 337, "frames": 4}));
+        // After an input: its first frame, or null when none came within the cap.
+        for first in [json!(120), Value::Null] {
+            let ok: Result<Value, String> = Ok(json!({"waited_ms": 420, "frames": 2, "first_frame_ms": first}));
+            let l = line("wait_idle", &json!({"device": "q38"}), Duration::from_millis(425), &ok);
+            assert_eq!(l["first_frame_ms"], first, "{l}");
+            assert!(l.get("first_frame_ms").is_some(), "{l}");
+        }
     }
 
     #[test]

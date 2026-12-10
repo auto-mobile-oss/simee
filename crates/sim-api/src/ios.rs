@@ -1047,7 +1047,8 @@ impl Session {
     }
 
     /// The UDID the `device` parameter names: as given when it is one (no lookup), else resolved.
-    fn udid(&mut self, p: &Value) -> Result<String, String> {
+    /// The key `wait_idle` reads an input's stamp by (#2738).
+    pub(crate) fn udid(&mut self, p: &Value) -> Result<String, String> {
         let q = str_param(p, "device").unwrap_or("booted");
         if sim_core::device::is_udid(q) {
             return Ok(q.to_ascii_uppercase());
@@ -2177,6 +2178,8 @@ fn wait_idle(s: &mut Session, p: &Value) -> Result<Value, String> {
     if device.state() != DeviceState::Booted {
         return Err(format!("{} isn't booted", device.info().name));
     }
+    // The input simee last sent this device, whose first frame the wait waits for (#2738).
+    let input = crate::idle::input_at(p, &s.udid(p)?)?;
     let still = sim_coresim::autoreleasepool(|| {
         let (screens, external);
         let display = match which {
@@ -2189,9 +2192,9 @@ fn wait_idle(s: &mut Session, p: &Value) -> Result<Value, String> {
                 screens.pick(which)?.0
             }
         };
-        sim_core::idle::wait_idle(&mut Watched::new(display, &device), quiet, timeout, sim_core::idle::HASH_EVERY)
+        sim_core::idle::wait_idle_after(&mut Watched::new(display, &device), quiet, timeout, sim_core::idle::HASH_EVERY, input)
     })?;
-    let mut result = json!({"waited_ms": still.waited.as_millis() as u64, "frames": still.frames});
+    let mut result = crate::idle::answer(&still);
     if with_shot && let Value::Object(shot) = screenshot(s, p)? {
         result.as_object_mut().expect("an object").extend(shot);
     }
@@ -2750,12 +2753,13 @@ fn input(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let extra = input_allowance(method, p);
     let (method, params) = (method.to_owned(), p.clone());
     let repair = opt_bool(p, "repair")?.unwrap_or(false);
-    let result = INPUT.run_within(&udid.clone(), extra, move |input| {
-        input.on_set(set, open);
-        input.repair = repair;
-        sim_coresim::autoreleasepool(|| input_method(input, &udid, &method, &params))
-    })?;
-    result.map_err(|e| as_typed(e, p))
+    INPUT
+        .run_within(&udid.clone(), extra, move |input| {
+            input.on_set(set, open);
+            input.repair = repair;
+            sim_coresim::autoreleasepool(|| input_method(input, &udid, &method, &params))
+        })?
+        .map_err(|e| as_typed(e, p))
 }
 
 /// Presses `keys` on the device's input worker, [`KEY_GAP`] apart: `act`'s text edits' chords

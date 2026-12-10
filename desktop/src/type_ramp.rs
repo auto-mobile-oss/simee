@@ -6,8 +6,14 @@
 //!   mono, Cascadia Mono then Consolas. No Segoe font is bundled: Microsoft doesn't license them for
 //!   redistribution.
 //! - **Scenes:** a test or `tooling` build registers Selawik (SIL OFL 1.1, bundled in
-//!   `assets/fonts/selawik/` with its license) as the sans slot, so scene text has Segoe UI's widths
-//!   on every host. The shipped build never carries it.
+//!   `assets/fonts/selawik/` with its license) as the sans slot under the Windows look, so scene
+//!   text has Segoe UI's widths on every host.
+//! - **Takes (#3006):** a take is a headless `--scene-script` run ([`is_take`], read from the
+//!   process args, so a `--scene-script` capture to frames, a PNG or a video all count). A take
+//!   pins sans to Selawik and mono to Cascadia Mono (SIL OFL 1.1, `assets/fonts/cascadia-mono/`
+//!   with its license), whatever the look and whatever the host, so a reel's text is the same
+//!   bytes everywhere. Both fonts are in every build, since a shipped binary can record a take;
+//!   the normal window never registers them outside the Windows look in a test or `tooling` build.
 //! - **Ramp:** the Fluent size for each of `rune::tok::type_`'s roles, as functions with the same
 //!   names, so a call site moves from `type_::LABEL` to `type_ramp::label()` and nothing else. The
 //!   Settings window has moved; the rest of the desktop still reads `type_` and moves file by file
@@ -37,8 +43,14 @@ fn look_named(name: Option<&str>) -> bool {
 }
 
 /// Selawik's Regular and Semibold, the scene stand-in for Segoe UI.
+static SELAWIK_REGULAR: &[u8] = include_bytes!("../assets/fonts/selawik/selawk.ttf");
+/// Selawik Semibold.
+static SELAWIK_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/selawik/selawksb.ttf");
 #[cfg(any(test, feature = "tooling"))]
-static SELAWIK: &[&[u8]] = &[include_bytes!("../assets/fonts/selawik/selawk.ttf"), include_bytes!("../assets/fonts/selawik/selawksb.ttf")];
+static SELAWIK: &[&[u8]] = &[SELAWIK_REGULAR, SELAWIK_SEMIBOLD];
+
+/// Cascadia Mono Regular, the take's mono slot.
+static CASCADIA_MONO: &[u8] = include_bytes!("../assets/fonts/cascadia-mono/CascadiaMono-Regular.ttf");
 
 /// What the sans slot is named under the Windows look on a real Windows machine.
 const SEGOE: &str = "Segoe UI Variable, Segoe UI";
@@ -54,13 +66,43 @@ fn windows_fonts() -> (&'static [&'static [u8]], &'static str, &'static str) {
     (&[], SEGOE, SYSTEM_MONO)
 }
 
-/// Gives `spec` the fonts of the look the app starts in and installs that look's icons. The macOS
-/// look changes nothing.
+/// Selawik and Cascadia Mono's files, and the families they name: what a take draws with.
+const TAKE_FONTS: [&[u8]; 3] = [SELAWIK_REGULAR, SELAWIK_SEMIBOLD, CASCADIA_MONO];
+
+/// The fonts and families a take draws with, whatever the look.
+fn take_fonts() -> (&'static [&'static [u8]], &'static str, &'static str) {
+    (&TAKE_FONTS, "Selawik", "Cascadia Mono")
+}
+
+/// Whether `argv` (the process's args after the program name) is a take: a headless
+/// `--scene-script` run (`--scene-script FILE` or `--scene-script=FILE`).
+pub fn take_in(argv: &[String]) -> bool {
+    argv.iter().any(|a| a == crate::scene::script::FLAG || a.strip_prefix(crate::scene::script::FLAG).is_some_and(|r| r.starts_with('=')))
+}
+
+/// Whether this process is a take.
+pub fn is_take() -> bool {
+    static TAKE: OnceLock<bool> = OnceLock::new();
+    *TAKE.get_or_init(|| take_in(&std::env::args().skip(1).collect::<Vec<_>>()))
+}
+
+/// The fonts `look` and `take` give the app: none for the macOS look outside a take.
+fn fonts_for(windows: bool, take: bool) -> Option<(&'static [&'static [u8]], &'static str, &'static str)> {
+    if take {
+        Some(take_fonts())
+    } else if windows {
+        Some(windows_fonts())
+    } else {
+        None
+    }
+}
+
+/// Gives `spec` the fonts of the look the app starts in (a take's, whatever the look) and installs
+/// that look's icons. The macOS look outside a take changes nothing.
 pub fn apply<S: 'static>(spec: &mut AppSpec<S>) {
     let windows = windows_look();
     icons::install(windows);
-    if windows {
-        let (fonts, sans, mono) = windows_fonts();
+    if let Some((fonts, sans, mono)) = fonts_for(windows, is_take()) {
         spec.fonts = fonts;
         spec.families = (sans, mono);
     }
@@ -139,6 +181,36 @@ mod tests {
         assert!(fonts.iter().all(|f| f.len() > 10_000 && f[..4] == [0, 1, 0, 0]), "not TrueType");
         assert_eq!((sans, mono), ("Selawik", "ui-monospace"));
         assert!(SEGOE.starts_with("Segoe UI Variable"));
+    }
+
+    fn argv(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_scene_script_run_is_a_take() {
+        assert!(take_in(&argv(&["--scene", "demo", "--scene-script", "t.json", "--video", "o.mp4"])));
+        assert!(take_in(&argv(&["--scene-script=t.json", "--snap", "o.png"])));
+        assert!(!take_in(&argv(&["--scene", "demo", "--snap", "o.png"])));
+        assert!(!take_in(&argv(&["--scene-scripts"])));
+        assert!(!take_in(&[]));
+    }
+
+    #[test]
+    fn a_take_names_selawik_and_cascadia_mono_under_both_looks() {
+        for windows in [true, false] {
+            let (fonts, sans, mono) = fonts_for(windows, true).expect("a take always has fonts");
+            assert_eq!((sans, mono), ("Selawik", "Cascadia Mono"), "windows look: {windows}");
+            assert_eq!(fonts.len(), 3);
+            assert!(fonts.iter().all(|f| f.len() > 10_000 && f[..4] == [0, 1, 0, 0]), "not TrueType");
+        }
+    }
+
+    #[test]
+    fn the_window_outside_a_take_is_unchanged() {
+        assert!(fonts_for(false, false).is_none());
+        let (_, sans, mono) = fonts_for(true, false).expect("windows look");
+        assert_eq!((sans, mono), ("Selawik", "ui-monospace"));
     }
 
     #[test]

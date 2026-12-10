@@ -17,8 +17,19 @@ the paths are unchanged. The file `<name>.svg` is upstream's `ic_fluent_<name>_2
 Microsoft Corporation, with Reserved Font Name Selawik, under the SIL Open Font License 1.1:
 [assets/fonts/selawik/LICENSE.txt](fonts/selawik/LICENSE.txt). The files are unmodified. The OFL
 allows bundling and redistribution with software, provided the license travels with the fonts and
-they aren't sold on their own. They are compiled in only for tests and `tooling` builds, as the
-stand-in for Segoe UI in scenes (`src/type_ramp.rs`); the shipped app doesn't carry them.
+they aren't sold on their own. They are compiled in for every build: a reel take (a
+`--scene-script` run) draws sans in Selawik on any host, and tests and `tooling` builds use it as
+the stand-in for Segoe UI under the Windows look (`src/type_ramp.rs`).
+
+## Cascadia Mono
+
+`assets/fonts/cascadia-mono/CascadiaMono-Regular.ttf` is from the
+[Cascadia Code v2407.24 release](https://github.com/microsoft/cascadia-code/releases/tag/v2407.24)
+(`ttf/static/`), Copyright (c) 2019 - Present Microsoft Corporation, with Reserved Font Name
+Cascadia Code, under the SIL Open Font License 1.1:
+[assets/fonts/cascadia-mono/LICENSE.txt](fonts/cascadia-mono/LICENSE.txt). The file is unmodified.
+It is compiled in for every build as the mono font of a reel take (`src/type_ramp.rs`); the same
+OFL terms apply as for Selawik.
 
 ## Not bundled
 
