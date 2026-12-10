@@ -5,7 +5,7 @@
 #   scripts/bench/ios-farm.sh [--n N] [--k K] [--profiles "default slim"] [--device-type TYPE]
 #                             [--runtime ID] [--simee BIN] [--prefix P] [--own-goldens]
 #                             [--late S] [--interval-ms MS] [--stock-labels FILE]
-#                             [--rounds N] [--quick] [--out DIR]
+#                             [--load T [--load-clones C]] [--rounds N] [--quick] [--out DIR]
 #
 # Arms (--profiles, in order, reversed on even rounds):
 #   default         clones of the plain golden, no profile.
@@ -16,6 +16,14 @@
 #                   launchctl` (AutoMobile's post-boot path; scripts/bench/ios-cpu-plus.labels says
 #                   where its labels come from).
 # #3085's comparison: --profiles "stock-cpu-plus slim-golden slim default" --late 300.
+#
+# Busy host (#3086): --load T skips the quiet gate on purpose and runs T CPU burners (lib.sh);
+# --load-clones C adds C clones of the plain golden (the slim one when no arm uses the plain),
+# booted one at a time and settled (`simee boot --settle`) before the first arm and kept booted to
+# the end. The host record's `load` says {"burn_threads": T, "clones": C}, with memory pressure,
+# compressor and swap at the start (once the load is up) and the end. The result is a busy-host
+# reading: summarize.py check refuses it for docs/benchmarks.md. #3086's smoke:
+#   --profiles "slim-golden stock-cpu-plus" --n 2 --k 2 --load 4 --load-clones 2 --own-goldens
 #
 # A golden is the device type's on the runtime (`simee golden ensure`). The plain one is the recorded
 # golden (kept for the next run) unless --own-goldens; the slim golden, and with --own-goldens both,
@@ -50,6 +58,7 @@ own_goldens=0
 late=0
 interval_ms=1000
 stock_labels="$(dirname "$0")/ios-cpu-plus.labels"
+load_clones=0
 while [ $# -gt 0 ]; do
   case $1 in
     --n)
@@ -96,6 +105,10 @@ while [ $# -gt 0 ]; do
       stock_labels=$2
       shift 2
       ;;
+    --load-clones)
+      load_clones=$2
+      shift 2
+      ;;
     *)
       bench_opt "$@"
       shift "$BENCH_SHIFT"
@@ -127,6 +140,10 @@ arm_order() {
 }
 read -r -a profile_list <<<"$profiles"
 for p in "${profile_list[@]}"; do arm_spec "$p" >/dev/null || bench_die "unknown arm '$p' (default, slim, slim-golden, stock-cpu-plus)"; done
+case $load_clones in '' | *[!0-9]*) bench_die "--load-clones $load_clones: a count, 0 or more" ;; *) ;; esac
+[ "$load_clones" -gt 0 ] && [ -z "$BENCH_LOAD_BURN" ] && bench_die "--load-clones needs --load T (a busy-host run; T may be 0)"
+# The load starts once the goldens are built and the load clones settled (below), not at bench_start.
+BENCH_LOAD_DEFER=1
 case " $profiles " in *" stock-cpu-plus "*) [ -r "$stock_labels" ] || bench_die "no labels file $stock_labels" ;; *) ;; esac
 ios_env
 runtime=${runtime:-$(ios_runtime)}
@@ -188,6 +205,17 @@ for p in "${profile_list[@]}"; do
     fi
   fi
 done
+# --load: C settled clones in the background, then the burners; the host is recorded under it.
+if [ -n "$BENCH_LOAD_BURN" ]; then
+  load_template=${template_plain:-$template_slim}
+  for ((i = 1; i <= load_clones; i++)); do
+    u=$("$BENCH_SIMEE" clone "$load_template" "${farm_prefix}load-$i" 2>&1 | tail -1)
+    case $u in *-*-*-*-*) ;; *) bench_die "simee clone $load_template ${farm_prefix}load-$i failed: $u" ;; esac
+    bench_log "load clone $i of $load_clones: $u"
+    "$BENCH_SIMEE" boot "$u" --settle --timeout 600 >&2 || bench_die "load clone $u didn't boot and settle"
+  done
+  bench_load_start "clones=$load_clones"
+fi
 field() { printf ' %s\n' "$2" | sed -n "s/.* $1=\([^ ]*\).*/\1/p"; }
 # sample_field ARM METRIC FIELD LINE: the field's value as a sample, when the line has a number for it.
 sample_field() {
@@ -235,4 +263,4 @@ arms=$(
   IFS=,
   echo "${profile_list[*]}"
 )
-bench_finish "$arms" "$n clones of a booted-once $type ($runtime) golden per arm, simee boot-many -j $k; footprint per device is \`footprint\` (dirty, shared pages once) 60 s after settling; peak, at settle, +30 s and +${late} s are phys_footprint summed per device, sampled every $interval_ms ms by simee memory-watch; stock-cpu-plus disables $(grep -cvE '^[[:space:]]*(#|$)' "$stock_labels" 2>/dev/null || echo 0) labels from $(basename "$stock_labels") after boot; scripts/farm-bench-ios.sh MODE=clone BOOT=many."
+bench_finish "$arms" "$n clones of a booted-once $type ($runtime) golden per arm, simee boot-many -j $k; footprint per device is \`footprint\` (dirty, shared pages once) 60 s after settling; peak, at settle, +30 s and +${late} s are phys_footprint summed per device, sampled every $interval_ms ms by simee memory-watch; stock-cpu-plus disables $(grep -cvE '^[[:space:]]*(#|$)' "$stock_labels" 2>/dev/null || echo 0) labels from $(basename "$stock_labels") after boot; scripts/farm-bench-ios.sh MODE=clone BOOT=many.${BENCH_LOAD:+ Busy host on purpose (--load): $BENCH_LOAD, the clones booted and settled before the first arm.}"
