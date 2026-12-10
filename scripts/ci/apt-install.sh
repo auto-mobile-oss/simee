@@ -12,7 +12,9 @@
 # 1. The packages are downloaded (`--download-only`) under a time limit per attempt.
 # 2. An attempt that runs out of time removes the mirror apt tries first from the mirror list (only
 #    while another remains) and tries again; apt resumes its partial files. An attempt that fails
-#    on its own (a stale index naming versions the mirror dropped) runs `apt-get update` first.
+#    on its own (a stale index naming versions the mirror dropped) runs `apt-get update` first. If
+#    the next attempt fails on its own too, the mirror isn't serving the packages (on one runner
+#    the first mirror had neither nasm nor mold), so it is removed as well.
 # 3. The install itself runs with `--no-download`, so it never waits on a mirror.
 #
 # The install is also made cheaper on a throwaway runner (#2631): dpkg skips its fsyncs
@@ -67,6 +69,7 @@ drop_first_mirror() {
 }
 
 attempt=0
+updated=0
 for limit in "${timeouts[@]}"; do
   attempt=$((attempt + 1))
   mirror=$(first_mirror)
@@ -91,8 +94,15 @@ for limit in "${timeouts[@]}"; do
       echo "::warning::apt-install: the download was still running after ${limit}s and there is no other mirror; trying again"
     fi
   else
+    # Failing again after an update: the mirror isn't serving the packages, so it goes as a slow
+    # one does, while another remains.
+    if [[ $updated -eq 1 && -n $mirror && $(mirror_count) -gt 1 ]]; then
+      echo "::warning::apt-install: $mirror still failed after an update; trying again without it"
+      drop_first_mirror "$mirror"
+    fi
     echo "apt-install: the download failed (status $status); updating the package index and trying again"
     timeout --kill-after=10 "$limit" "${sudo[@]}" "${apt_get[@]}" update || true
+    updated=1
   fi
 done
 

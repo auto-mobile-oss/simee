@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Tests for scripts/ci/apt-install.sh with a stub apt-get and a mirror list of its own, no root or
 # network needed: a mirror that is still downloading at the limit is dropped and the next one
-# used, a stale index is updated and retried on the same mirror, the install itself never
-# downloads, and a download that never finishes fails with an error annotation. Also checks that
-# CI's workflows install packages through it.
+# used, a stale index is updated and retried on the same mirror, a mirror that still fails after
+# an update is dropped too, the install itself never downloads, and a download that never finishes
+# fails with an error annotation. Also checks that CI's workflows install packages through it.
 #
 #   bash scripts/ci/test-apt-install.sh
 set -uo pipefail
@@ -29,7 +29,8 @@ check() { # description, condition result
 is() { if "$@"; then echo ok; else echo no; fi; }
 
 # The stub logs each call and downloads as STUB says: `fast` at once, `slow-azure` never while the
-# Azure mirror is listed, `stale` only after an `update`, `slow` never.
+# Azure mirror is listed, `stale` only after an `update`, `missing-first` never while the Azure
+# mirror is listed first (its index lacks the packages, update or not), `slow` never.
 stub="$work/apt-get"
 cat >"$stub" <<'EOF'
 #!/usr/bin/env bash
@@ -42,6 +43,7 @@ case " $* " in
       fast) ;;
       slow-azure) if grep -q azure "$APT_MIRRORS"; then exec sleep 30; fi ;;
       stale) [ -e "$WORK/updated" ] || exit 100 ;;
+      missing-first) case "$(head -n 1 "$APT_MIRRORS")" in http://azure*) exit 100 ;; esac ;;
       slow) exec sleep 30 ;;
     esac
     ;;
@@ -82,6 +84,14 @@ check "it installs after the fallback" "$(is grep -qx installed "$LOG")"
 run stale nasm
 check "a stale index is updated and the download retried" "$(is test "$status" -eq 0 -a -e "$WORK/updated")"
 check "a failed download keeps its mirror" "$(is grep -q azure "$APT_MIRRORS")"
+
+run missing-first nasm mold
+check "a first failure keeps its mirror, as a stale index may only need the update" "$(is grep -q 'attempt 2: downloading nasm mold from http://azure.archive.ubuntu.com/ubuntu/' <<<"$out")"
+check "a mirror that still fails after an update is removed" "$(is test -z "$(grep azure "$APT_MIRRORS")")"
+check "the other mirrors stay, in order" "$(is test "$(awk '{print $1}' "$APT_MIRRORS" | tr '\n' ' ')" = "https://archive.ubuntu.com/ubuntu/ https://security.ubuntu.com/ubuntu/ ")"
+check "the removal is a warning annotation" "$(is grep -q '^::warning::apt-install: http://azure.archive.ubuntu.com/ubuntu/ still failed after an update' <<<"$out")"
+check "the third attempt names the next mirror" "$(is grep -q 'attempt 3: downloading nasm mold from https://archive.ubuntu.com/ubuntu/' <<<"$out")"
+check "it installs from the next mirror" "$(is test "$status" -eq 0 -a -n "$(grep -x installed "$LOG")")"
 
 run slow nasm
 check "a download that never finishes fails" "$(is test "$status" -eq 1)"
