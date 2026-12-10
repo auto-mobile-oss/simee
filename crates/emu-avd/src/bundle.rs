@@ -262,7 +262,7 @@ impl Env {
         }
         let lock_path = disks_dir.join("instance.lock");
         let lock = std::fs::File::create(&lock_path).map_err(|e| Error::Io(lock_path.clone(), e))?;
-        if lock.try_lock().is_err() {
+        if !crate::try_lock_settled(&lock) {
             return Err(Error::Config(format!("{name} is running; stop it before exporting it")));
         }
         let identity = self.image_identity(&avd.sysdir)?;

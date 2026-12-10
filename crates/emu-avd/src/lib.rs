@@ -446,6 +446,27 @@ pub fn emu_ports() -> std::result::Result<std::ops::RangeInclusive<u16>, String>
 /// What emu says (in its exit error) when `-port N`'s claim is held by another instance.
 pub const PORT_TAKEN: &str = "is taken by another simee instance";
 
+/// Takes `lock`, waiting out a phantom holder for a moment. A child another thread of this process
+/// forked and hasn't yet `exec`ed holds a copy of every open descriptor, and the lock lives with
+/// the open file: it looks taken for the few milliseconds until that `exec`, though its owner
+/// has closed it. A real holder (a running emulator) keeps it, so this is bounded.
+pub(crate) fn try_lock_settled(lock: &std::fs::File) -> bool {
+    try_lock_within(lock, std::time::Duration::from_secs(2))
+}
+
+fn try_lock_within(lock: &std::fs::File, wait: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if lock.try_lock().is_ok() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// Lock files the stock emulator keeps in an AVD directory while it runs it: `multiinstance.lock`
 /// (a file lock) and `hardware-qemu.ini.lock` (holds its PID). Also simee's own.
 fn held_lock(dir: &Path) -> Option<PathBuf> {
@@ -1092,7 +1113,7 @@ impl Env {
         // Held while copying, so the golden can't start (or is refused if it's running).
         let lock_path = src_disks.join("instance.lock");
         let lock = std::fs::File::create(&lock_path).map_err(|e| io(&lock_path, e))?;
-        if lock.try_lock().is_err() {
+        if !try_lock_settled(&lock) {
             return Err(Error::Config(format!("{golden} is running; stop it before cloning it")));
         }
         let sysdir = src.get("image.sysdir.1").unwrap_or_default().to_owned();
@@ -1574,6 +1595,24 @@ mod tests {
     fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<PathBuf> {
         let pairs: Vec<(String, PathBuf)> = pairs.iter().map(|(k, v)| ((*k).to_owned(), PathBuf::from(v))).collect();
         move |k: &str| pairs.iter().find(|(name, _)| name == k).map(|(_, v)| v.clone())
+    }
+
+    #[test]
+    fn a_lock_a_forked_child_copy_still_holds_is_taken_once_it_is_gone() {
+        let path = std::env::temp_dir().join(format!("emu-avd-settle-{}.lock", std::process::id()));
+        let phantom = std::fs::File::create(&path).expect("create");
+        phantom.lock().expect("hold");
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(phantom);
+        });
+        let ours = std::fs::File::create(&path).expect("open");
+        assert!(try_lock_within(&ours, std::time::Duration::from_secs(10)), "taken after the phantom's end");
+        releaser.join().expect("join");
+        // A holder that never lets go is still refused, once the wait is over.
+        let other = std::fs::File::create(&path).expect("open");
+        assert!(!try_lock_within(&other, std::time::Duration::from_millis(50)));
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]

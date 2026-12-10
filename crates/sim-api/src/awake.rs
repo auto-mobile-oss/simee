@@ -223,12 +223,18 @@ pub(crate) fn settle(s: &mut Session) -> Vec<Value> {
     settle_where(s, |key| !tests_own(key))
 }
 
-/// Whether a test of this module settles `key` itself: another test's `settle`, on another
-/// thread, leaves it alone.
+/// Whether a test of this module settles `key` itself: another test's `settle` (or the
+/// maintainer's), on another thread, leaves it alone. `awake-test-` keys are settled by their
+/// test through [`settle_where`]; a key in [`OWNED`] is settled by `settle` on its owner's thread.
 #[cfg(test)]
 fn tests_own(key: &str) -> bool {
     key.starts_with("awake-test-")
+        || OWNED.lock().unwrap_or_else(|e| e.into_inner()).get(key).is_some_and(|t| *t != std::thread::current().id())
 }
+
+/// The device keys whose settling a test keeps to its own thread, and that thread.
+#[cfg(test)]
+static OWNED: Mutex<BTreeMap<String, std::thread::ThreadId>> = Mutex::new(BTreeMap::new());
 
 #[cfg(not(test))]
 fn tests_own(_: &str) -> bool {
@@ -399,6 +405,9 @@ mod tests {
         let backend = android.clone();
         let mut s = Session::with_android(android);
         let key = crate::lease::device_key(&mut s, &json!({"device": "awake-relet", "platform": "android"})).expect("key");
+        // Another test's `settle`, or the maintainer's with a session that doesn't know this
+        // device, would end a's lease first and drop its prior.
+        OWNED.lock().expect("owned").insert(key.clone(), std::thread::current().id());
         let mut run = |method: &str, p: Value| {
             let mut p = p;
             p["device"] = json!("awake-relet");
