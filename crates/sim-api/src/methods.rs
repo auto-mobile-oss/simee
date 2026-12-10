@@ -1833,7 +1833,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "watch",
-        "device, cursor?, wait_ms?, stop?; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
+        "device, cursor?, wait_ms?, stop?, kinds?(toast|snackbar|live_region|announcement|notification); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "The device's UI as a feed, a long poll like prefs_watch: without a cursor it starts (or joins) the device's feed in \
          this process and answers {cursor, frames: [an observe frame]}; with the cursor, the diff frames since (docs/observe.md \
          \"Diffs\"), oldest first, each based on the one before, waiting up to wait_ms (at most 60000) for one, and the next \
@@ -1841,8 +1841,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          feed ended, with error saying why when the reader failed, or nobody read it for 5 minutes, answered to its cursor \
          from then on; a call without a cursor starts anew; stop: true with a cursor ends it now and answers stopped: true \
          and ended: true, or stopped: false with a note when the cursor's feed had already ended or isn't one this process \
-         runs). iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; \
-         automation as observe's. Errors as observe's",
+         runs). Every answer also carries events: the transient UI after the cursor that frames miss (docs/observe.md \
+         \"UI events\"; Android: toasts, snackbars and other live regions, announcements, notifications, each with kind, \
+         text, package, device_uptime_ms and captured_ns), oldest first, of kinds (all when left out), each appearance once; \
+         events_dropped: true when the cursor is behind the 256 the feed keeps. iOS reads through the helper observe keeps, \
+         after an accessibility notification or simee's own input, and sends no events yet; automation as observe's. Errors \
+         as observe's",
     ),
     (
         "observe_stop",

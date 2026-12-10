@@ -201,6 +201,7 @@ pub mod thumbnail;
 pub mod tooling_cleanup;
 pub mod tooling_policy;
 pub mod touch_latency;
+pub mod ui_events;
 pub mod vendor_fix;
 pub mod vision;
 pub mod wake_unlock;

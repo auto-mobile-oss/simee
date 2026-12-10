@@ -33,8 +33,9 @@ method table (#2121).
   `SIMEE_STATE_DIR`), the call reads as it is. `assert` does the same but fails with
   `busy` (or the runtime's error) there instead, and is a set; `off` (`report` is its older name)
   never sets it. Android has no automation mode: it refuses `assert` and ignores the rest.
-- `watch {device, cursor?, wait_ms?, stop?, automation?}`: a long poll on a cursor, the way
-  `prefs_watch` works (see [Watching](#watching)). simee keeps the reader's stream; `watch` answers the frames after `cursor` at
+- `watch {device, cursor?, wait_ms?, stop?, kinds?, automation?}`: a long poll on a cursor, the way
+  `prefs_watch` works (see [Watching](#watching)), with the transient UI after the cursor beside the
+  frames (see [UI events](#ui-events)). simee keeps the reader's stream; `watch` answers the frames after `cursor` at
   once if there are any, otherwise it waits up to `wait_ms` for the next one. simee never pushes to a
   client that didn't ask.
 - `observe_stop {device}`: stops the device's reader and gives back what it holds (on Android, the
@@ -583,8 +584,8 @@ Applying a diff to its base gives exactly the target frame.
 
 ## Watching
 
-`watch {device, cursor?, wait_ms?, stop?, automation?}` mirrors `prefs_watch`'s answer, `{cursor, frames, reset?,
-ended?, error?}`. The feed lives in the process that serves the call (`simee serve`, `simee mcp`, or
+`watch {device, cursor?, wait_ms?, stop?, kinds?, automation?}` mirrors `prefs_watch`'s answer, `{cursor, frames,
+events, events_dropped?, reset?, ended?, error?}` ([UI events](#ui-events) are `events`). The feed lives in the process that serves the call (`simee serve`, `simee mcp`, or
 one CLI command), one per device, shared by every caller:
 
 - Without a cursor, it starts the device's feed (or joins it) and answers `{cursor, frames: [one
@@ -635,6 +636,49 @@ the feed, waits for its thread to let go of the helper, then stops the helper.
 
 A cursor is opaque: a client passes it back and never reads it. A client tells the two kinds of frame
 apart by `frame`.
+
+## UI events
+
+Some UI is gone before the next read, or never on screen: a toast, a snackbar, an accessibility
+announcement ("Copied", "Message sent"). Android's toasts aren't in the accessibility tree at all, and
+an announcement leaves nothing behind. `watch` answers them as `events` beside its frames (#3048):
+the device's reader sends each as it happens, and the feed keeps it with a cursor position, so a
+caller that polls after the toast went still reads it.
+
+- Every answer carries `events: [...]`, the events after the cursor, oldest first. A call without a
+  cursor (a start or a join) answers none: what came before it isn't its. `kinds?` names the kinds
+  to answer (all when left out); it filters events, not frames.
+- An event takes a cursor position as a diff does, so it wakes a caller waiting with `wait_ms`, but it
+  changes no frame and isn't a diff: diffs keep following each other across it. Events outlive a
+  `reset: true`: a caller reset to a whole frame still gets the events it hadn't read.
+- The feed keeps the last 256 events; a caller behind the ones it dropped gets the rest and
+  `events_dropped: true`. Its repeats are dropped first: an event with the kind, text and package of
+  one kept less than 1 s before it (device time) is the same appearance (a live region raises one
+  event per change of its views). Two toasts of the same text more than a second apart are two.
+- An event: `{kind, text?, package?, class?, device_uptime_ms?, captured_ns}`. `text` is what it said,
+  its pieces trimmed and joined with a space (at most 2000 characters); `device_uptime_ms` is when it
+  happened on the device's clock (the clock of a frame's `device_uptime_ms`), `captured_ns` when simee
+  received it (a frame's `captured_ns` clock). `sim_core::ui_events` is the normalization.
+
+| `kind` | Android source |
+|---|---|
+| `toast` | `TYPE_NOTIFICATION_STATE_CHANGED` whose class is `android.widget.Toast`, or that carries no `Notification`. Since API 30 SystemUI draws text toasts and raises the event with the posting app's package. |
+| `notification` | `TYPE_NOTIFICATION_STATE_CHANGED` carrying a `Notification` (a status bar notification posted). |
+| `announcement` | `TYPE_ANNOUNCEMENT` (`View.announceForAccessibility`). |
+| `snackbar` | A live region that appeared or changed what it says, holding a view whose resource id ends in `snackbar_text` (Material's `Snackbar`), or whose class is a snackbar's. |
+| `live_region` | Any other live region (`accessibilityLiveRegion`, Compose's `liveRegion`) that appeared or changed what it says: what TalkBack speaks without focus. A live region that empties says nothing and isn't sent. |
+
+On Android the UiAutomation server sends events only while someone watches: a notification-state or
+announcement event goes out from its accessibility thread at once; a content change is read on the
+server's events thread (the newest change of each source waits there), which looks for a live region
+at or up to 4 levels above its source, or, for a subtree change, among the first 64 nodes under it,
+and takes the region's text from its first 32 nodes. Checked on an API 36 emulator (#3048): a test
+app's `Toast.makeText`, `announceForAccessibility` and a polite live region holding `snackbar_text`
+each came once, with its text and package.
+
+iOS sends no events yet: its accessibility helper's pid-0 observer doesn't register the announcement
+notification. `simee watch --events` prints events as JSON lines with `"frame": "event"`
+(`--kind` picks kinds).
 
 ## Debounce
 
@@ -1028,7 +1072,9 @@ reader's own replies are internal.
   request is at most 1 MiB.
 - Answers: v1 observe and diff frames, told apart by `frame`, and the reader's own replies, told
   apart by `t`: `pong {up}`, `unwatched`, `released`, `acted {accepted, offered?}` (to `act` and
-  `global`), and `error {code, msg}` with `code` `busy` (another UiAutomation client holds the
+  `global`), `event {type, package?, class?, text, description?, uptime_ms, notification, ids?}` (to
+  watchers, as transient UI happens, [UI events](#ui-events); `type` is `notification_state_changed`,
+  `announcement` or `live_region`), and `error {code, msg}` with `code` `busy` (another UiAutomation client holds the
   connection), `extract`, `timeout` (the watch thread didn't take a `watch`), `stale` (to `act`:
   the window or key is gone) or `bad_request`.
 - The server fills every envelope field but the two only the host knows: the client stamps `device`

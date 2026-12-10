@@ -1,6 +1,8 @@
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 
+use sim_core::ui_events::{Kind, UiEvent};
+
 use super::*;
 use crate::methods;
 
@@ -23,6 +25,8 @@ enum Step {
     Diff(Value, Value),
     /// A whole frame that replaced what the stream held.
     Reset(Value),
+    /// A transient UI event (#3048).
+    Event(UiEvent),
     Fail(String),
 }
 
@@ -118,6 +122,7 @@ impl Stream for FakeStream {
                 self.frame = Frame::new(&f)?;
                 Ok(Some(Change::Reset))
             }
+            Ok(Step::Event(e)) => Ok(Some(Change::Event(Box::new(e)))),
             Ok(Step::Fail(e)) => Err(e),
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err("extract: the fake went away".into()),
@@ -590,6 +595,90 @@ fn a_cursor_gives_the_diffs_after_it_and_joining_gives_the_frame_now() {
     assert_eq!(watch(&mut fake, &dev, json!({"cursor": cursor(&joined)}))["frames"], json!([]));
 }
 
+fn ui_event(kind: Kind, text: &str, uptime_ms: u64) -> UiEvent {
+    UiEvent {
+        kind,
+        text: Some(text.into()),
+        package: Some("com.example".into()),
+        class: None,
+        device_uptime_ms: Some(uptime_ms),
+        captured_ns: uptime_ms * 1_000_000,
+    }
+}
+
+/// Polls with `at` until `n` events have come (or 5 s pass).
+fn next_events(fake: &mut Fake, device: &str, at: &str, n: usize) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let answer = watch(fake, device, json!({"cursor": at, "wait_ms": 200}));
+        if answer["events"].as_array().is_some_and(|e| e.len() >= n) || Instant::now() > deadline {
+            return answer;
+        }
+    }
+}
+
+#[test]
+fn ui_events_come_beside_the_frames_once_each_and_filtered_by_kind() {
+    let mut fake = Fake::default();
+    let dev = device("events");
+    let first = watch(&mut fake, &dev, json!({}));
+    assert_eq!(first["events"], json!([]), "a join answers no events from before it: {first}");
+    let c0 = cursor(&first);
+
+    // A toast wakes a waiting caller; it changes no frame.
+    fake.send(Step::Event(ui_event(Kind::Toast, "Saved", 1000)));
+    let got = next_events(&mut fake, &dev, &c0, 1);
+    assert_eq!(got["frames"], json!([]));
+    assert_eq!(
+        got["events"],
+        json!([{"kind": "toast", "text": "Saved", "package": "com.example", "device_uptime_ms": 1000,
+        "captured_ns": 1_000_000_000_u64}])
+    );
+    let c1 = cursor(&got);
+    assert_ne!(c1, c0);
+
+    // The same snackbar twice in one appearance is one event; a diff and an announcement follow.
+    fake.send(Step::Event(ui_event(Kind::Snackbar, "Archived", 2000)));
+    fake.send(Step::Event(ui_event(Kind::Snackbar, "Archived", 2040)));
+    fake.send(Step::Diff(diff(2), frame(2, "second")));
+    fake.send(Step::Event(ui_event(Kind::Announcement, "Copied", 2100)));
+    let after = next_events(&mut fake, &dev, &c1, 2);
+    let kinds =
+        |a: &Value| a["events"].as_array().expect("events").iter().map(|e| e["kind"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>();
+    assert_eq!(kinds(&after), ["snackbar", "announcement"], "{after}");
+    assert_eq!(after["frames"], json!([diff(2)]), "diffs keep following across events");
+
+    // From the first cursor: every event since, oldest first; `kinds` picks.
+    assert_eq!(kinds(&watch(&mut fake, &dev, json!({"cursor": c0}))), ["toast", "snackbar", "announcement"]);
+    let only = watch(&mut fake, &dev, json!({"cursor": c0, "kinds": ["announcement", "toast"]}));
+    assert_eq!(kinds(&only), ["toast", "announcement"]);
+    assert_eq!(only["frames"], json!([diff(2)]), "kinds filters events, not frames");
+    let err = call(&mut fake, Platform::Android, &dev, "watch", &json!({"cursor": c0, "kinds": ["popup"]})).expect_err("unknown kind");
+    assert!(err.contains("`kinds`"), "{err}");
+}
+
+#[test]
+fn events_outlive_a_reset_and_a_caller_behind_the_kept_ones_is_told() {
+    let mut fake = Fake::default();
+    let feed = Feed::start(fake.watch("x", Automation::Off).expect("stream"), FEED_BYTES, FEED_IDLE).expect("feed");
+    let c0 = feed.poll(None, Duration::ZERO, &Kind::ALL)["cursor"].as_str().expect("cursor").to_owned();
+    feed.state().event(ui_event(Kind::Toast, "one", 10));
+    feed.state().reset(Frame::new(&frame(9, "whole")).expect("frame"));
+    let a = feed.poll(Some(&c0), Duration::ZERO, &Kind::ALL);
+    assert_eq!(a["reset"], true, "{a}");
+    assert_eq!(a["events"][0]["text"], "one", "the event before the reset is still the caller's: {a}");
+    assert!(a.get("events_dropped").is_none());
+    let c1 = a["cursor"].as_str().expect("cursor").to_owned();
+    for i in 0..=MAX_EVENTS as u64 {
+        feed.state().event(ui_event(Kind::LiveRegion, &format!("n{i}"), 5000 + i * 2000));
+    }
+    let behind = feed.poll(Some(&c1), Duration::ZERO, &Kind::ALL);
+    assert_eq!(behind["events_dropped"], true, "the first went: {behind}");
+    assert_eq!(behind["events"].as_array().map(Vec::len), Some(MAX_EVENTS));
+    assert!(behind.get("reset").is_none(), "dropped events reset no frame: {behind}");
+    feed.end(None);
+}
+
 #[test]
 fn a_cursor_the_feed_no_longer_holds_is_reset_with_the_whole_frame() {
     let mut fake = Fake::default();
@@ -622,7 +711,7 @@ fn diffs_dropped_past_the_feeds_bytes_reset_a_caller_behind_them() {
     let stream = fake.watch("x", Automation::Off).expect("a stream");
     let one = serde_json::to_vec(&diff(2)).expect("bytes").len();
     let feed = Feed::start(stream, one * 2, FEED_IDLE).expect("feed");
-    let c0 = feed.poll(None, Duration::ZERO)["cursor"].as_str().expect("cursor").to_owned();
+    let c0 = feed.poll(None, Duration::ZERO, &Kind::ALL)["cursor"].as_str().expect("cursor").to_owned();
     for seq in 2..=4 {
         fake.send(Step::Diff(diff(seq), frame(seq, "n")));
     }
@@ -630,11 +719,11 @@ fn diffs_dropped_past_the_feeds_bytes_reset_a_caller_behind_them() {
     while feed.state().head < 3 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
-    let a = feed.poll(Some(&c0), Duration::ZERO);
+    let a = feed.poll(Some(&c0), Duration::ZERO, &Kind::ALL);
     assert_eq!(a["reset"], true, "diff 2 went: {a}");
     assert_eq!(a["frames"][0]["seq"], 4);
     let at_one = format!("{}:1", feed.id);
-    assert_eq!(feed.poll(Some(&at_one), Duration::ZERO)["frames"], json!([diff(3), diff(4)]));
+    assert_eq!(feed.poll(Some(&at_one), Duration::ZERO, &Kind::ALL)["frames"], json!([diff(3), diff(4)]));
     feed.end(None);
 }
 
@@ -981,14 +1070,14 @@ fn feed_push_poll_bench() {
     let mut times = Vec::new();
     for _ in 0..200 {
         let feed = Feed::start(fake.watch("x", Automation::Off).expect("stream"), usize::MAX, FEED_IDLE).expect("feed");
-        let cursor = feed.poll(None, Duration::ZERO)["cursor"].as_str().expect("cursor").to_owned();
+        let cursor = feed.poll(None, Duration::ZERO, &Kind::ALL)["cursor"].as_str().expect("cursor").to_owned();
         let at = Instant::now();
         for d in &diffs {
             // What the feed's thread does for each change: copy the stream's frame, then push.
             let copy = held.clone();
             feed.state().push(d.clone(), copy);
         }
-        let got = feed.poll(Some(&cursor), Duration::ZERO);
+        let got = feed.poll(Some(&cursor), Duration::ZERO, &Kind::ALL);
         times.push(at.elapsed().as_secs_f64() * 1000.0);
         assert_eq!(got["frames"].as_array().map(Vec::len), Some(200));
         feed.end(None);

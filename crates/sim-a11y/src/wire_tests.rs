@@ -180,6 +180,13 @@ fn errors_and_small_answers_parse() {
 }
 
 #[test]
+fn a_ui_event_arrives_whole() {
+    let event = br#"{"t":"event","type":"announcement","package":"com.example","text":["Copied"],"uptime_ms":7}"#;
+    let Ok(Message::Event(v)) = Message::parse(event) else { panic!("an event") };
+    assert_eq!((v["type"].as_str(), v["uptime_ms"].as_u64()), (Some("announcement"), Some(7)));
+}
+
+#[test]
 fn frames_are_told_apart_by_frame_and_carry_the_wire_version() {
     assert!(matches!(Message::parse(SPEC_OBSERVE.as_bytes()), Ok(Message::Observe(_))));
     assert!(matches!(Message::parse(SPEC_DIFF.as_bytes()), Ok(Message::Diff(_))));

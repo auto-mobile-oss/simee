@@ -50,6 +50,15 @@ pub struct WatchArgs {
     /// serve`, at `simee observe-stop` or the server's end.
     #[arg(long, value_parser = ["assert", "off", "report"])]
     pub automation: Option<String>,
+    /// Also print the transient UI events after each poll's frames (toasts, snackbars and other
+    /// live regions, announcements, notifications; docs/observe.md "UI events"), one JSON line
+    /// each with `"frame": "event"`. `--count` counts frames only.
+    #[arg(long)]
+    pub events: bool,
+    /// With `--events`: only these kinds (repeatable): toast, snackbar, live_region, announcement,
+    /// notification.
+    #[arg(long = "kind", requires = "events")]
+    pub kinds: Vec<String>,
 }
 
 /// `simee observe-stop`'s arguments.
@@ -188,8 +197,21 @@ pub fn watch(a: WatchArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dyn Wr
                 }
             }
         }
+        if a.events {
+            for event in answer["events"].as_array().into_iter().flatten() {
+                let mut line = json!({"frame": "event"});
+                if let (Some(line), Some(fields)) = (line.as_object_mut(), event.as_object()) {
+                    line.extend(fields.clone());
+                }
+                writeln!(out, "{}", serde_json::to_string(&line)?)?;
+            }
+            out.flush()?;
+        }
         let Some(cursor) = answer["cursor"].as_str() else { bail!("`watch` answered no cursor: {answer}") };
         params = json!({"device": a.device, "cursor": cursor, "wait_ms": a.wait_ms});
+        if !a.kinds.is_empty() {
+            params["kinds"] = json!(a.kinds);
+        }
     }
 }
 
@@ -381,6 +403,26 @@ mod tests {
         assert_eq!(params[1], &json!({"device": "pixel", "cursor": "9:0", "wait_ms": 500}));
         let cursors: Vec<&str> = params.iter().filter_map(|p| p["cursor"].as_str()).collect();
         assert_eq!(cursors, ["9:0", "9:0", "9:2", "9:3"]);
+    }
+
+    #[test]
+    fn events_print_as_lines_only_when_asked() {
+        let answers = || {
+            vec![
+                Ok(json!({"cursor": "9:0", "frames": [whole(1)], "events": []})),
+                Ok(json!({"cursor": "9:1", "frames": [], "events": [{"kind": "toast", "text": "Saved", "captured_ns": 5}]})),
+                Ok(json!({"cursor": "9:1", "frames": [], "events": [], "ended": true})),
+            ]
+        };
+        let mut s = Script::new(answers());
+        let (out, _) = s.run(&["watch", "pixel", "--events", "--kind", "toast"]).expect("watch");
+        let lines: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).expect("a JSON line")).collect();
+        assert_eq!(lines, [whole(1), json!({"frame": "event", "kind": "toast", "text": "Saved", "captured_ns": 5})]);
+        assert_eq!(s.calls[1].1["kinds"], json!(["toast"]), "polls ask for the kinds");
+        let mut s = Script::new(answers());
+        let (out, _) = s.run(&["watch", "pixel"]).expect("watch");
+        assert_eq!(out.lines().count(), 1, "frames only without --events: {out}");
+        assert!(Script::new(vec![]).run(&["watch", "--kind", "toast"]).is_err(), "--kind needs --events");
     }
 
     #[test]
