@@ -142,13 +142,16 @@ impl Drain {
 
 /// The process groups of the steps running now, and whether the run is being stopped by a signal.
 /// The groups are their own, so the terminal's Ctrl-C never reaches them: [`stop_on_signals`] does.
+#[cfg(unix)]
 struct Live {
     groups: Vec<u32>,
     stopping: bool,
 }
 
+#[cfg(unix)]
 static LIVE: Mutex<Live> = Mutex::new(Live { groups: Vec::new(), stopping: false });
 
+#[cfg(unix)]
 fn live() -> std::sync::MutexGuard<'static, Live> {
     LIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }

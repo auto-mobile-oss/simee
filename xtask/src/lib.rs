@@ -105,10 +105,10 @@ pub fn run(args: &[String]) -> Result<(), Failure> {
     if args.first().map(String::as_str) == Some("desktop-app") {
         return desktop_app::run(&repo_root(), std::env::consts::OS, &args[1..]);
     }
-    if let [task, pid_file] = args {
-        if task == "bound-probe" {
-            return bound::probe(pid_file).map_err(|e| Failure::Usage(e.to_string()));
-        }
+    if let [task, pid_file] = args
+        && task == "bound-probe"
+    {
+        return bound::probe(pid_file).map_err(|e| Failure::Usage(e.to_string()));
     }
     if args == ["docs"] {
         return regenerate_docs(&repo_root());
