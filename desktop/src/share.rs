@@ -58,6 +58,8 @@ pub const STOP_KEY: &str = "share-stop";
 pub const DISMISS_KEY: &str = "share-dismiss";
 /// The stack over the stage holding the picker and the plate, and what is in the picker.
 pub const OVERLAY_KEY: &str = "share-overlay";
+/// The column inside the overlay that stacks the picker over the plate.
+pub const STACK_KEY: &str = "share-overlay-stack";
 pub const QUALITY_KEY: &str = "share-quality";
 pub const PICKER_KEY: &str = "share-quality-presets";
 pub const QUALITY_CLOSE_KEY: &str = "share-quality-close";
@@ -743,7 +745,7 @@ pub fn main_overlay(s: &State, room: Option<f32>) -> Option<El> {
     let phase = s.share.phase(&udid);
     let q = &s.share.quality;
     // The picker over the plate, the plate over the record bar.
-    let mut stack = col().key(OVERLAY_KEY).w_full().gap(6.0);
+    let mut stack = col().key(STACK_KEY).w_full().gap(6.0);
     let mut any = false;
     if q.open {
         stack = stack.child(picker(q, &phase));
@@ -1437,6 +1439,13 @@ mod tests {
         assert!(picker.rect[1] + picker.rect[3] <= plate.rect[1] + 0.5, "the picker is over the plate");
         let stage = info(&rt, "stage-area").expect("the stage");
         assert!(picker.rect[0] >= stage.rect[0] && picker.rect[0] + picker.rect[2] <= stage.rect[0] + stage.rect[2] + 0.5);
+    }
+
+    #[test]
+    fn the_overlay_and_the_stack_inside_it_have_keys_of_their_own() {
+        let rt = window("share-quality");
+        let (outer, inner) = (info(&rt, OVERLAY_KEY).expect("the overlay"), info(&rt, STACK_KEY).expect("the stack"));
+        assert!(inner.rect[0] >= outer.rect[0] - 0.5 && inner.rect[0] + inner.rect[2] <= outer.rect[0] + outer.rect[2] + 0.5);
     }
 
     #[test]

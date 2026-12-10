@@ -772,7 +772,9 @@ Can't share with the API's reason). While the stream is live it also shows the W
 plays, with Copy and Stop. A second press stops it (`stream_stop`). While a stream runs, the desktop
 renews its lease with `stream_status` every 10 s, and a stream that ended by itself (a peer gone,
 a lapsed lease) shows as failed with the reason. Streams keep running while the stage shows
-another device, and they end with the app. Where the host can't encode (an iOS device on Linux,
+another device, and they end with the app. Share quality (Tools pane and palette) opens a picker
+of Low, Standard, High and Custom frame rate, size and bitrate. A choice applies to the next stream
+only, never one already running, and it is not saved: it lasts for the window's session and starts at Standard. Where the host can't encode (an iOS device on Linux,
 or a Linux build without `openh264`), the start fails and the plate says why. A popped-out device
 doesn't share from its own window yet. The control's states (idle, starting, live, stopping,
 failed) are `share::Machine`, tested on its own and through the worker against a fake API. The
