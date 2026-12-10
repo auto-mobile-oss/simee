@@ -642,7 +642,7 @@ static LISTS: OnceLock<Mutex<Lists>> = OnceLock::new();
 const LISTS_KEPT: usize = 64;
 
 /// The tools `toolsets` serves, for this client: the method table in its order, then the view.
-/// Built once per toolsets, era and output-schema flag (#3016); [`build`] is the same uncached.
+/// Built once per toolsets, era and output-schema flag (#3016); `build` is the same uncached.
 pub fn list(toolsets: &Toolsets, ctx: &Ctx) -> Vec<Value> {
     let key = (toolsets.clone(), ctx.era, ctx.output_schemas());
     let lists = LISTS.get_or_init(Mutex::default);
