@@ -280,14 +280,11 @@ conflict. Don't put tables, headings or text that depends on order here.
   emulator (`simctl` has no tap).
 - Host Spotlight indexing of simulator data: `mdfind` lists 13,858 items under one booted-once
   device's directory (6,562 files), so the host's `mds_stores` indexes what devices write (#2737).
-  What a farm saves with its device set under a `.noindex` directory (docs/farm.md, "A farm device
-  set outside Spotlight"): the same `boot-many --clone-from` of 8 clones in the default set and in
-  `~/Library/Developer/simee-farm.noindex`, 3 rounds per arm, `ps -o cputime` deltas of `mds`,
-  `mds_stores` and `mdworker*` over the boot and 120 s after, and the settle times, on a host with
-  Spotlight indexing on (a CI Mac runner). Not measurable on the farm Mac: `mdutil -s` reports
-  indexing disabled on `/` and `/System/Volumes/Data` (2026-12-10), so both arms are the same; a
-  smoke run of 3 clones there showed `mds` at 5.1 s CPU (baseline) and no `mdworker` or
-  `mdbulkimport` activity.
+  What a farm saves with its device set under a `.noindex` directory is not measurable on a host
+  with Spotlight indexing off (the owner's Mac: `mdutil -s` reports indexing disabled on `/` and
+  `/System/Volumes/Data`, 2026-12-10), because both arms of the A/B are the same. The recipe in
+  docs/farm.md, "A farm device set outside Spotlight" (#3064), is how to measure it on a host with
+  indexing on.
 - Host CPU of an MCP client subscribed to a booted device's `screen`, `logs` and `processes`
   resources, on iOS and Android, at the default pace and at `SIMEE_MCP_SCREEN_FPS=10`, against the
   same device read by polling `screenshot` from the client.
