@@ -279,6 +279,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Photos and videos into the library (#163): each call adds copies (Android names them
         // apart, never replacing a file), so a repeat adds more.
         "add_media" => Act,
+        // Documents into shared storage or On My iPhone (#3047): like add_media, a repeat adds
+        // more copies under new names and replaces nothing.
+        "add_files" => Act,
         // Reads; with a target, sizes the balloon and reads back what it holds.
         "memory" => Set,
         // A call rings and an SMS is stored each time; a shake swings the accelerometer and puts it back.
@@ -618,6 +621,7 @@ pub fn group(method: &str) -> Option<Group> {
         "clipboard_get" | "clipboard_set" => Input,
         "locale" => Settings,
         "add_media" => Settings,
+        "add_files" => Files,
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
         | "mem_vmmap" | "mem_history" | "mem_meminfo" | "mem_alloc_sites" | "hang_watch" | "memory" | "crash_reports" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "push_file" | "pull_file" | "defaults_read"

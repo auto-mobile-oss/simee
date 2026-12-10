@@ -1556,6 +1556,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          case, as /sdcard is; HEIC from API 28, AVIF 31",
     ),
     (
+        "add_files",
+        "device, paths, location?(downloads|documents), backend?(auto|native|stock); iOS: set?",
+        "Add documents (paths: absolute host paths; PDF, text (.txt, .md, .csv, .json, .xml, .html), RTF, Office (.docx, \
+         .xlsx, .pptx, .doc, .xls, .ppt), OpenDocument, EPUB and archives (.zip, .gz, .tar, .7z)) where the system file picker \
+         and Files app list them; each file's name and first bytes must agree (a CSV or other text format is any text), and \
+         every file is checked before the device is touched. Returns {added: [{path, format, mime, name, device_path, uri, \
+         ...}], location, directory, ...}. Android: `add_media`'s pipeline into /sdcard/Download (downloads, the default) or \
+         /sdcard/Documents: a push under a safe name that replaces nothing already there (ignoring case), the media scan, \
+         then the media store read until it lists each file by its exact path (uri, indexed), so DocumentsUI \
+         (ACTION_OPEN_DOCUMENT) lists it; stock scans and reads with adb's `content`, native through simee's guest agent's \
+         provider calls (API 30+). iOS: a copy into the Files app's On My iPhone (downloads: its Downloads folder; \
+         documents: its top), the local File Provider's storage found by its app group \
+         (group.com.apple.FileProvider.LocalStorage), under the host file's name or a numbered one, never replacing a file, \
+         then listed back (listed); simctl has no command for the Files app, so iOS has no stock path",
+    ),
+    (
         "increase_contrast",
         "device, on; iOS: set?",
         "Increase Contrast (Android: high-contrast text, `high_text_contrast_enabled`, and from API 34 the color contrast, \
@@ -2860,6 +2876,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "locale",
     // Photos and videos into the device's library (#163).
     "add_media",
+    // Documents where the system file picker and Files app see them (#3047).
+    "add_files",
     "hardware_keyboard",
     "memory_warning",
     "screen",
