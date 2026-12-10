@@ -6,6 +6,7 @@
 
 use std::io::Read;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The environment variable that replaces every step's budget, in whole seconds.
@@ -13,14 +14,14 @@ pub const OVERRIDE_VAR: &str = "SIMEE_CHECK_STEP_TIMEOUT";
 
 /// How long a step may run: the tests (and the desktop's) take the longest on a hosted Windows
 /// runner (about 29 min for the desktop's alone on 2026-12-05), the cargo linters next, the light
-/// steps the least. `override_secs` is [`OVERRIDE_VAR`]'s value, if set.
+/// steps the least. The `release` steps are a cold release build (30 min, a guess: not measured). `override_secs` is [`OVERRIDE_VAR`]'s value, if set.
 pub fn budget(label: &str, override_secs: Option<&str>) -> Duration {
     if let Some(d) = override_secs.and_then(parse_override) {
         return d;
     }
     let minutes = if label == "tests" || label.starts_with("desktop") {
         45
-    } else if label.contains("clippy") || label.contains("rustdoc") {
+    } else if label.contains("clippy") || label.contains("rustdoc") || label.starts_with("release") {
         30
     } else {
         15
@@ -32,6 +33,13 @@ pub fn budget(label: &str, override_secs: Option<&str>) -> Duration {
 /// leaves the default budget.
 pub fn parse_override(value: &str) -> Option<Duration> {
     value.trim().parse::<u64>().ok().filter(|s| *s > 0).map(Duration::from_secs)
+}
+
+/// The warning for an [`OVERRIDE_VAR`] value that can't be used (it is then ignored).
+pub fn override_warning(value: &str) -> Option<String> {
+    parse_override(value).is_none().then(|| {
+        format!("xtask: warning: {OVERRIDE_VAR}={value:?} is not a whole number of seconds above 0; using each step's default budget")
+    })
 }
 
 /// How a bounded run ended.
@@ -51,7 +59,7 @@ pub fn run_bounded(command: &mut Command, budget: Duration, stream: bool) -> std
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
     }
     let (mut child, group) = spawn_grouped(command)?;
-    let readers = (!stream).then(|| (drain(child.stdout.take()), drain(child.stderr.take())));
+    let readers = (!stream).then(|| (Drain::start(child.stdout.take()), Drain::start(child.stderr.take())));
     let deadline = Instant::now() + budget;
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -64,14 +72,28 @@ pub fn run_bounded(command: &mut Command, budget: Duration, stream: bool) -> std
     };
     if status.is_none() {
         group.kill(&child);
+        group.release();
         let _ = child.wait();
+    } else {
+        group.release();
     }
     // The pipes close once the group is gone. A descendant that outlives the step (a daemon a test
     // started, holding the inherited pipe) would keep a plain `output()` blocked forever, the
     // likeliest cause of #2921's hang, so the readers get a short grace and are then abandoned.
     let output = readers.map(|(out, err)| {
         let grace = Instant::now() + if status.is_some() { LEAK_GRACE } else { Duration::ZERO };
-        (collect(out, grace), collect(err, grace))
+        let (stdout, out_cut) = out.collect(grace);
+        let (mut stderr, err_cut) = err.collect(grace);
+        if out_cut || err_cut {
+            stderr.extend_from_slice(
+                format!(
+                    "\nxtask: output cut off: a process the step started still holds its pipe open {} s after the step ended\n",
+                    LEAK_GRACE.as_secs()
+                )
+                .as_bytes(),
+            );
+        }
+        (stdout, stderr)
     });
     Ok(match status {
         Some(status) => Ended::Exited { status, output: output.map(|(stdout, stderr)| Output { status, stdout, stderr }) },
@@ -82,44 +104,109 @@ pub fn run_bounded(command: &mut Command, budget: Duration, stream: bool) -> std
 /// How long a step's output may stay open after the step itself exited.
 const LEAK_GRACE: Duration = Duration::from_secs(10);
 
-/// What `reader` read, or what it has when `grace` passes (the reader thread is then left behind).
-fn collect(reader: std::thread::JoinHandle<Vec<u8>>, grace: Instant) -> Vec<u8> {
-    while !reader.is_finished() && Instant::now() < grace {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    if reader.is_finished() { reader.join().unwrap_or_default() } else { Vec::new() }
+/// A pipe read on a thread of its own into a buffer shared with it, so what was read survives a
+/// reader that never sees the end of the pipe.
+struct Drain {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    thread: std::thread::JoinHandle<()>,
 }
 
-fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut bytes);
+impl Drain {
+    fn start(pipe: Option<impl Read + Send + 'static>) -> Drain {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let shared = Arc::clone(&bytes);
+        let thread = std::thread::spawn(move || {
+            let Some(mut pipe) = pipe else { return };
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = pipe.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend_from_slice(&chunk[..n]);
+            }
+        });
+        Drain { bytes, thread }
+    }
+
+    /// What was read, and whether the pipe was still open when `grace` passed (the reader thread
+    /// is then left behind).
+    fn collect(self, grace: Instant) -> (Vec<u8>, bool) {
+        while !self.thread.is_finished() && Instant::now() < grace {
+            std::thread::sleep(Duration::from_millis(10));
         }
-        bytes
-    })
+        let cut = !self.thread.is_finished();
+        let bytes = std::mem::take(&mut *self.bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        (bytes, cut)
+    }
+}
+
+/// The process groups of the steps running now, and whether the run is being stopped by a signal.
+/// The groups are their own, so the terminal's Ctrl-C never reaches them: [`stop_on_signals`] does.
+struct Live {
+    groups: Vec<u32>,
+    stopping: bool,
+}
+
+static LIVE: Mutex<Live> = Mutex::new(Live { groups: Vec::new(), stopping: false });
+
+fn live() -> std::sync::MutexGuard<'static, Live> {
+    LIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// SIGKILLs the process group `pid` leads.
+#[cfg(unix)]
+fn kill_group(pid: u32) {
+    if let Some(pid) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) {
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+}
+
+/// On SIGINT or SIGTERM: kills every running step's process group (so cargo, rustc and the tests
+/// stop and let go of the build lock, as they do when they share xtask's group), refuses to start
+/// another, and exits with `128 + signal`. Call it once, before the first step. Nothing to do on
+/// Windows: a Ctrl+C reaches the steps in the console, and a Job Object kills what is left in it
+/// when xtask exits.
+pub fn stop_on_signals() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use signal_hook::consts::{SIGINT, SIGTERM};
+        let mut signals = signal_hook::iterator::Signals::new([SIGINT, SIGTERM])?;
+        std::thread::Builder::new().name("xtask-signals".into()).spawn(move || {
+            if let Some(sig) = signals.forever().next() {
+                let mut live = live();
+                live.stopping = true;
+                for pid in live.groups.drain(..) {
+                    kill_group(pid);
+                }
+                drop(live);
+                eprintln!("xtask: signal {sig}: stopped the running steps");
+                std::process::exit(128 + sig);
+            }
+        })?;
+    }
+    Ok(())
 }
 
 /// What kills a child's whole tree: its unix process group, or its Windows Job Object.
 struct Group {
+    #[cfg(unix)]
+    id: u32,
     #[cfg(windows)]
     job: sim_winpipe::Job,
 }
 
 impl Group {
-    fn kill(&self, child: &Child) {
+    fn kill(&self, _child: &Child) {
         #[cfg(unix)]
-        {
-            let pid = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw);
-            if let Some(pid) = pid {
-                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-            }
-        }
+        kill_group(self.id);
         #[cfg(windows)]
-        {
-            let _ = child;
-            let _ = self.job.terminate();
-        }
+        let _ = self.job.terminate();
+    }
+
+    /// The step ended: its group is no longer one a signal should kill.
+    fn release(&self) {
+        #[cfg(unix)]
+        live().groups.retain(|g| *g != self.id);
     }
 }
 
@@ -127,13 +214,32 @@ fn spawn_grouped(command: &mut Command) -> std::io::Result<(Child, Group)> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
-        Ok((command.process_group(0).spawn()?, Group {}))
+        // Spawned and registered under one lock, so a signal can't land between the two.
+        let mut live = live();
+        if live.stopping {
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "stopped by a signal"));
+        }
+        let child = command.process_group(0).spawn()?;
+        let id = child.id();
+        live.groups.push(id);
+        Ok((child, Group { id }))
     }
     #[cfg(windows)]
     {
         let (child, job) = sim_winpipe::Job::spawn(command)?;
         Ok((child, Group { job }))
     }
+}
+
+/// What `cargo xtask bound-probe <pid-file>` runs (the signal test's step, not a user task): a
+/// shell that starts a grandchild, writes its pid to `pid_file`, and waits on it, under the
+/// signal handler and a long budget.
+pub fn probe(pid_file: &str) -> std::io::Result<()> {
+    stop_on_signals()?;
+    let script = format!("sleep 300 & echo $! > '{pid_file}'; wait");
+    let ended = run_bounded(Command::new("sh").args(["-c", &script]), Duration::from_secs(300), false)?;
+    println!("{ended:?}");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -146,6 +252,7 @@ mod tests {
         assert_eq!(budget("desktop tests", None), Duration::from_secs(45 * 60));
         assert_eq!(budget("clippy", None), Duration::from_secs(30 * 60));
         assert_eq!(budget("fmt", None), Duration::from_secs(15 * 60));
+        assert_eq!(budget("release imports", None), Duration::from_secs(30 * 60));
         assert_eq!(budget("tests", Some("90")), Duration::from_secs(90));
     }
 
@@ -165,14 +272,44 @@ mod tests {
         c
     }
 
+    /// Whether process `pid` is gone: no such process, or a zombie nobody reaped yet.
+    #[cfg(unix)]
+    fn gone(pid: i32) -> bool {
+        let out = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().expect("ps");
+        let stat = String::from_utf8_lossy(&out.stdout);
+        stat.trim().is_empty() || stat.trim().starts_with('Z')
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_step_that_sleeps_past_its_budget_is_killed_with_its_children() {
-        // The shell's child shares its stdout: the run returning at all shows the tree died.
+        let dir = std::env::temp_dir().join(format!("xtask-bound-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let pid_file = dir.join("grandchild.pid");
+        let script = format!("sleep 60 & echo $! > '{}'; wait", pid_file.display());
         let start = Instant::now();
-        let ended = run_bounded(&mut sh("sleep 60 & sleep 60"), Duration::from_millis(200), false).expect("spawn");
+        let ended = run_bounded(&mut sh(&script), Duration::from_millis(500), false).expect("spawn");
         assert!(matches!(ended, Ended::TimedOut), "{ended:?}");
         assert!(start.elapsed() < Duration::from_secs(20));
+        let pid: i32 = std::fs::read_to_string(&pid_file).expect("pid file").trim().parse().expect("pid");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(gone(pid), "the grandchild {pid} outlived its step");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_read_before_a_leaked_pipe_closes_is_kept_with_a_note() {
+        let ended = run_bounded(&mut sh("sleep 60 & echo kept"), Duration::from_secs(60), false).expect("spawn");
+        let Ended::Exited { output: Some(o), .. } = ended else { panic!("{ended:?}") };
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "kept");
+        assert!(String::from_utf8_lossy(&o.stderr).contains("output cut off"));
+    }
+
+    #[test]
+    fn a_bad_override_is_warned_about_and_a_good_one_is_not() {
+        assert!(override_warning("soon").expect("warns").contains(OVERRIDE_VAR));
+        assert_eq!(override_warning("90"), None);
     }
 
     #[cfg(unix)]

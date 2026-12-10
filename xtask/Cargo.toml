@@ -18,6 +18,7 @@ workspace = true
 # a Windows Job Object (`src/bound.rs`).
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process"] }
+signal-hook.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 sim-winpipe.workspace = true
