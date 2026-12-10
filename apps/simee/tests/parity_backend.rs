@@ -494,7 +494,8 @@ fn wake_and_unlock_unlocks_a_simulator() {
 /// a Compose field gives accessibility no `inputType`, so native's is null there. Gboard must show
 /// its full keyboard: after a key from a keyboard device (`simee type` and `adb shell input`
 /// inject them) it shows a toolbar with no action key exposed, and native's `return_key` is null
-/// until Gboard's state is cleared (`pm clear com.google.android.inputmethod.latin`).
+/// until Gboard's state is cleared (`pm clear com.google.android.inputmethod.latin`); the test
+/// does that itself first, so it doesn't depend on test order.
 #[test]
 #[ignore = "needs a booted Google APIs AVD (API 30+) in SIMEE_E2E_AVD"]
 fn keyboard_native_and_stock_agree_on_android() {
@@ -503,9 +504,17 @@ fn keyboard_native_and_stock_agree_on_android() {
     };
     let mut session = sim_api::Session::default();
     let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p);
+    // Self-contained: earlier tests (`simee type`, `adb shell input`) leave Gboard in its
+    // hardware-keyboard state, where native's `return_key` is null. Clear it, then enable and
+    // select it again (a clear can drop the default method, and Messaging then shows no keyboard).
+    const GBOARD: &str = "com.google.android.inputmethod.latin";
+    let ime = format!("{GBOARD}/com.android.inputmethod.latin.LatinIME");
+    for argv in [vec!["pm", "clear", GBOARD], vec!["ime", "enable", ime.as_str()], vec!["ime", "set", ime.as_str()]] {
+        call("exec", json!({"device": avd, "program": argv[0], "args": &argv[1..]})).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+    }
     call("terminate", json!({"device": avd, "bundle_id": "com.google.android.apps.messaging"})).ok();
     call("intent", json!({"device": avd, "action": "android.intent.action.SENDTO", "data": "smsto:"})).expect("compose");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !call("keyboard", json!({"device": avd, "backend": "stock"})).expect("read")["shown"].as_bool().unwrap_or(false) {
         assert!(std::time::Instant::now() < deadline, "Messaging showed no keyboard");
         std::thread::sleep(std::time::Duration::from_millis(250));

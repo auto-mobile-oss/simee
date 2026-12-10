@@ -2992,8 +2992,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 out,
                 "{} start of {bundle_id}: median {} ms, p90 {} ms over {} runs",
                 r["kind"].as_str().unwrap_or(&kind),
-                number(&r["median_ms"]),
-                number(&r["p90_ms"]),
+                tenths(&r["median_ms"]),
+                tenths(&r["p90_ms"]),
                 r["runs"]
             )?
         }
@@ -4089,6 +4089,11 @@ fn number(v: &Value) -> f64 {
     v.as_f64().unwrap_or_default()
 }
 
+/// A millisecond value rounded to 0.1 for a printed line (the JSON keeps the raw float).
+fn tenths(v: &Value) -> String {
+    format!("{:.1}", number(v))
+}
+
 /// `list` without `--json`: devices grouped under their runtime, as `simctl list` prints them, each
 /// labeled with its sub-platform and form factor.
 fn list_text(listed: &Value) -> serde_json::Result<String> {
@@ -4642,6 +4647,13 @@ fn runtime_text(r: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn startup_times_print_to_a_tenth_of_a_millisecond() {
+        assert_eq!(super::tenths(&serde_json::json!(602.0769580000001)), "602.1");
+        assert_eq!(super::tenths(&serde_json::json!(586.84775)), "586.8");
+        assert_eq!(super::tenths(&serde_json::json!(23)), "23.0");
+    }
+
     /// Every backticked `{prog} …` command inside a string literal of the workspace's Rust sources
     /// (comments skipped), with the file it came from.
     fn backticked_commands(prog: &str) -> Vec<(String, String)> {
