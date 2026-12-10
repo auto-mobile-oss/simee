@@ -62,6 +62,9 @@ permissions:
   contents: read
 
 env:
+  # Provisioning downloads Android SDK packages under the Android SDK License
+  # (https://developer.android.com/studio/terms); this unattended workflow accepts it (#3029).
+  SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
