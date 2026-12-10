@@ -1192,7 +1192,26 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `https://` per applinks domain); native finds the bundle container on the host (not a system app's), stock asks \
          `simctl get_app_container` (a booted device)",
     ),
-    ("appearance", "device, mode; iOS: set?", "Light or dark UI"),
+    (
+        "appearance",
+        "device, mode(light|dark|auto) | follow_host; iOS: set?",
+        "Light or dark UI (Android also auto), or the host's with follow_host (macOS), followed while leased. A lease's end \
+         puts back the mode it replaced",
+    ),
+    // Keep the screen on, put back when the lease ends (#2463).
+    (
+        "screen_awake",
+        "device, on?, backend?(auto|native|stock); iOS: set?",
+        "Keep the screen on (on: true), put back what that replaced (on: false), or read (no on). Android: `svc power stayon \
+         true` (stay_on_while_plugged_in every plug, 15 on API 36; 7 by the setting itself where svc changes nothing) and the longest screen-off \
+         timeout, each read back; on: false puts back the stay-on and timeout it replaced, or runs `svc power stayon false` \
+         when nothing was recorded. Returns {on, stay_on_while_plugged_in, screen_timeout_ms, commands}, with prior \
+         {stay_on_while_plugged_in, screen_timeout_ms} for on: true and restored (the settings put back) for on: false. \
+         Under a `device_lease` the priors are put back when the lease ends (release, force, its connection closing or its \
+         ttl); `device_lease`'s release and force list them in restored. backend: stock is adb's shell; native (the guest \
+         channel's settings call) isn't built yet, so auto runs stock. iOS: a simulator never locks itself, so nothing \
+         changes: {on: true, changed: false, prior: null, note}",
+    ),
     ("location", "device, latitude, longitude; iOS: set?", "Simulated location"),
     (
         "location_route",
@@ -1207,16 +1226,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "privacy",
-        "device, action(grant|revoke), service, bundle_id; iOS: set?",
-        "Privacy permission. iOS: service is one of simee's names (all, calendar, contacts, contacts-limited, \
+        "device, action(grant|revoke|deny|reset|read), service?, bundle_id; iOS: set?",
+        "Privacy permission (#2470): grant, revoke, deny (denied with no prompt), reset (not determined: the next request \
+         prompts) or read (changes nothing; service defaults to all, the whole app); service is required for the rest. Every \
+         action reads back and returns states: {name: {state: granted|denied|limited|not_determined, ...}}; a change that \
+         doesn't read as it should is an error. iOS: grant, revoke and deny through CoreSimulator (deny is revoke: TCC's \
+         denied), reset through its reset call; read from the device's TCC.db access rows (auth_value) and locationd's \
+         clients.plist for location (authorization), in process, keyed by simee's names (a TCC row it has no name for by \
+         its identifier); service is one of simee's names (all, calendar, contacts, contacts-limited, \
          location, location-always, photos, photos-add, media-library, microphone, camera, motion, reminders, siri, speech, \
          bluetooth, focus; each a TCC service but location and location-always, which map to CoreLocation's \
          `__CoreLocationWhenInUse` and `__CoreLocationAlways` as simctl's do) or a `kTCCService…` identifier; an unknown name \
          errors with that list. Android: service is camera, \
          microphone, location, location-always, contacts, calendar, photos, notifications (API 33+), all, or a permission's full name (android.permission.CAMERA); the permissions it maps to that \
          the app requests are changed with `pm grant|revoke`, or, for an app that targets an API before 23, with their app-ops \
-         (`appops set ... allow|ignore`); returns {bundle_id, service, granted, target_sdk, permissions: {name: granted}, \
-         app_ops: {op: mode}, commands} as read back (docs/api.md \"Android settings\")",
+         (`appops set ... allow|ignore|default`); deny adds `pm set-permission-flags <pkg> <perm> user-set user-fixed` and reset \
+         `pm clear-permission-flags` with the same flags after `pm revoke`; read and a whole-app reset cover every runtime \
+         permission in `dumpsys package`; returns {bundle_id, service, action, granted, target_sdk, permissions: {name: granted}, \
+         states: {name: {state, granted, flags}}, app_ops: {op: mode}, commands} as read back (docs/api.md \"Android settings\")",
     ),
     (
         "push",
@@ -1766,6 +1793,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and answers with their paths, the kernel, user and idle shares, the hottest leaf \
          functions (top), the rounds missed and the time sampling held each vCPU out of the guest (overhead). Past 5% of the \
          vCPUs' time the rate halves (slowed). simee's emu on Apple silicon only",
+    ),
+    (
+        "touch_latency",
+        "device, gesture?(tap|swipe), samples?(20), x?, y?",
+        "Touch-to-pixel latency (#2521): sends the gesture `samples` times and times each input (a tap's touch down, or each \
+         move of a swipe, 10 moves 60 px right and down per swipe) from the moment simee hands it to the device to the first \
+         display frame that changes the 64x64 region around the touch, as a frame client of emu's display socket sees it. \
+         Turns on the pointer location overlay (system/pointer_location, whose crosshairs mark every touch) for the run and \
+         puts the setting back afterwards, also when the run fails. Answers median, p90, p99 and max in ms over the inputs that \
+         changed a frame, and `missed`, those that changed none within 3 s. One warm-up gesture first is not counted. \
+         Gestures start at x, y (device pixels; default (700, 1500) scaled to the screen); a tap or swipe there acts on \
+         whatever is under it, so start on a still screen (a launcher's empty workspace; swipe on a list). samples is 1 to \
+         500; each tap takes about 0.4 s. simee's emu only. Not on iOS: nothing draws every touch into the framebuffer",
     ),
     (
         "containers",
@@ -2733,6 +2773,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "accessibility_reset",
     // Over adb on Android (#159).
     "appearance",
+    "screen_awake",
     "privacy",
     "content_size",
     // The clipboard's text: emu's clipboard pipe on Android, simctl's pasteboard on iOS (#162).
@@ -2923,6 +2964,8 @@ const ANDROID_ONLY: &[&str] = &[
     "method_trace",
     // The whole system sampled from the hypervisor (#186).
     "profile_vm",
+    // Touch to first changed frame, by the pointer location overlay (#2521).
+    "touch_latency",
     "console",
     "battery",
     "cellular",
@@ -4640,6 +4683,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::thumbnail::is_method(m) => crate::thumbnail::call(s, p),
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
         m if crate::lease::is_method(m) => crate::lease::call(s, p),
+        // Records what it replaces under a lease, put back when the lease ends (#2463).
+        m if crate::awake::is_method(m) => crate::awake::call(s, m, p),
         m if crate::highlight::is_method(m) => crate::highlight::call(s, p),
         m if crate::scene::is_method(m) => {
             let device = scene_device(s, p)?;
@@ -4926,7 +4971,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                         .chain(crate::android_state::UNSUPPORTED_WHY)
                         .find(|(name, _)| *name == m)
                         .map(|(_, why)| *why),
-                    Platform::Ios => None,
+                    Platform::Ios => (m == "touch_latency").then_some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
                 };
                 let why = why.map(|w| format!(": {w}")).unwrap_or_default();
                 return Err(format!("`{m}` isn't available on {} devices (it works on {}){why}", platform.label(), on.join(", ")));
@@ -7633,6 +7678,8 @@ pub(crate) mod tests {
             "motion_trace" => vec![("duration_ms", json!(1))],
             // `usage | android_keycode`: a HID usage Android has a key for (Return), not the dummy 1.
             "key" => vec![("usage", json!(0x28))],
+            // `service` is required by every action but `read`, whose default is the whole app.
+            "privacy" => vec![("action", json!("read"))],
             // `path | existing`: a package the fake's `pm install-existing` knows, not the dummy path (no file).
             "install" => vec![("existing", json!("com.example.app"))],
             // Its native path is the guest agent, which the shared fake adb can't run, and it
@@ -7642,6 +7689,8 @@ pub(crate) mod tests {
             "content" => vec![("uri", json!("content://settings/system"))],
             // Its default needs a captured baseline; dropping none is a call that works.
             "reset" => vec![("action", json!("forget"))],
+            // `mode | follow_host`: none is required alone, and the host's appearance is macOS's only.
+            "appearance" => vec![("mode", json!("dark"))],
             _ => Vec::new(),
         }
     }
@@ -7731,6 +7780,10 @@ pub(crate) mod tests {
     /// Methods the Android dispatcher serves that this test must not run, and why.
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
         ("erase", "refuses a running device, and reads no parameters"),
+        (
+            "touch_latency",
+            "every parameter is optional and it touches the screen for seconds, timed on display frames the fake emulator never sends: touch_latency.rs runs it on a fake display",
+        ),
         (
             "observe",
             "takes only `device` and starts the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",

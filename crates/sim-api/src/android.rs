@@ -1186,6 +1186,38 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (req, adb)| crate::android_system::system(&adb, &req),
             ),
         ),
+        // Keep the screen on (#2463): the same two backends, native missing. What it replaces is
+        // recorded under the device's lease (`awake.rs`), and on: false puts it back.
+        "screen_awake" => {
+            let plan = crate::awake::android_plan(udid, crate::params::opt_bool(p, "on")?);
+            let result = crate::backend::run(
+                "screen_awake",
+                sim_core::platform::Platform::Android,
+                p,
+                &mut (),
+                |_| None,
+                (
+                    |_: &mut ()| -> Result<(), String> { Err("no native screen_awake path yet".into()) },
+                    |_: &mut (), ()| -> Result<Value, String> { Err("no native screen_awake path yet".into()) },
+                ),
+                (
+                    |_: &mut ()| {
+                        let adb = d.adb(&android)?;
+                        adb.binary()?;
+                        Ok(adb)
+                    },
+                    |_: &mut (), adb| {
+                        let (value, priors) = crate::android_system::screen_awake(&adb, &plan)?;
+                        crate::awake::recorded(udid, &priors);
+                        Ok(value)
+                    },
+                ),
+            );
+            if result.is_err() {
+                crate::awake::put_back(udid, &plan);
+            }
+            result
+        }
         "clock" => crate::backend::run(
             "clock",
             sim_core::platform::Platform::Android,
@@ -1583,6 +1615,15 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "ui_updates" => crate::android_ui_updates::call(&android, &d, p),
         "method_trace" => crate::android_method_trace::call(&android, &d, p),
         "profile_vm" => crate::android_vm_profile::call(&android, &d, p),
+        // Touch to first changed frame (#2521): the overlay on for the run, frames off emu's display socket.
+        "touch_latency" => {
+            let o = crate::touch_latency::Options::parse(p)?;
+            let mut rig = crate::touch_latency::android::Rig::start(&d)?;
+            let adb = d.adb(&android)?;
+            crate::touch_latency::with_pointer_location(&crate::touch_latency::android::Setting(&adb), || {
+                crate::touch_latency::measure(&mut rig, &o)
+            })
+        }
         "profile" => profile(&android, &d, p),
         "location" => {
             let (lat, lon) = (crate::params::need_f64(p, "latitude")?, crate::params::need_f64(p, "longitude")?);
@@ -1861,7 +1902,7 @@ mod tests {
         match method {
             "screenshot" => json!({}),
             "settings" => json!({"action": "list", "namespace": "system"}),
-            "system" | "clock" => json!({}),
+            "system" | "clock" | "screen_awake" => json!({}),
             "ime" => json!({"action": "current"}),
             "content" => json!({"action": "query", "uri": "content://settings/system"}),
             "key" => json!({"android_keycode": "CTRL+C"}),
@@ -3806,6 +3847,15 @@ mod tests {
         let e = run(&mut s, "swipe", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "backend": "native"})).expect_err("no display socket");
         assert!(e.contains("needs simee's emu"), "{e}");
         assert_eq!(run(&mut s, "button", json!({"button": "back"})).expect("console")["backend_used"], "native");
+
+        // touch_latency (#2521) reads frames off emu's display socket: refused under the stock
+        // emulator, and a bad parameter before that, each before the overlay's setting is touched.
+        let before = adb.calls().len();
+        let e = run(&mut s, "touch_latency", json!({"samples": 0})).expect_err("samples");
+        assert!(e.contains("1 to 500"), "{e}");
+        let e = run(&mut s, "touch_latency", json!({"gesture": "swipe"})).expect_err("no display socket");
+        assert!(e.contains("needs simee's emu"), "{e}");
+        assert!(!adb.calls()[before..].iter().any(|c| c.contains("settings")), "{:?}", adb.calls());
     }
 
     /// A TV has no touch screen: `tap` and `swipe` refuse it with no `backend` too (`auto` must not

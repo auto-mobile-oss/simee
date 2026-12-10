@@ -36,7 +36,8 @@ cases = [
     (".github/workflows/cache-prune.yml", set()),
     (".github/workflows/ci.yml", set(cs.JOBS)),
     ("Cargo.lock", {"lint", "mac", "emu", "streaming", "kvm", "arm64", "linux", "desktop_mac", "streaming_mac"}),
-    ("desktop/src/main.rs", {"desktop", "desktop_mac"}),
+    ("desktop/src/main.rs", {"desktop", "desktop_mac"}),  # no `linux`: the gate skips clippy and the tests for it
+    ("website/src/main.rs", set()),  # nor `lint` or `linux`: a separate workspace
     ("desktop/Cargo.lock", {"desktop", "desktop_mac"}),
     ("desktop/.config/nextest.toml", {"desktop", "desktop_mac"}),
     (".config/nextest.toml", {"lint", "mac", "streaming", "streaming_mac", "linux"}),
@@ -256,6 +257,21 @@ for n in ("simee-mcp", "simee-recording", "simee-body", "simee-bundle"):
     f, w = cs.mac_filter(cs.workspace(), [n])
     expect("mac-filter: %s alone selects all its tests: %s" % (n, f), f == "package(=%s)" % n)
 expect("mac-filter: the tool's own output parses", real == cs.mac_filter(cs.workspace(), sorted(["simee-api", "simee-body", "simee-coresim", "simee-emu-hvf", "simee-audio", "simee-emu-gfxstream"]))[0])
+
+# The Rust scanner's comment stripper (it read every file a character at a time, most of the scope
+# pass's time): comments blank to spaces with their newlines kept, strings and raw strings stay,
+# `'a` lifetimes and char literals don't open a string, and an identifier ending in r isn't a raw string.
+src = 'let a = "x // y"; // c\nlet b = r#"p /* q */"#; /* m /* n */ o */ x\nfor"z";\nlet c = \'"\'; let d: &\'a str; // e'
+want = 'let a = "x // y";     \nlet b = r#"p /* q */"#;                   x\nfor"z";\nlet c = \'"\'; let d: &\'a str;     '
+expect("strip_comments: %r" % cs.strip_comments(src), cs.strip_comments(src) == want)
+expect("strip_comments keeps every offset", len(cs.strip_comments(src)) == len(src))
+expect("strip_comments: an open comment runs to the end", cs.strip_comments("a /* b\nc") == "a     \n ")
+
+# `--base <rev>` unpacks a tree with symlinks (the crates' LICENSE links): some Python releases'
+# tar `data` filter refuse them and the run scoped everything.
+with tempfile.TemporaryDirectory() as dest:
+    tree = cs.extract("HEAD", dest)
+    expect("extract: the tree at HEAD unpacks", os.path.isfile(os.path.join(tree, "Cargo.toml")))
 
 for f in fails:
     print("test-ci-scope: FAIL: " + f, file=sys.stderr)

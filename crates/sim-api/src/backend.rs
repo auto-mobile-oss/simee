@@ -29,6 +29,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // set-time` and `date`.
     ("system", Platform::Android, Support::Missing, Support::All),
     ("clock", Platform::Android, Support::Missing, Support::All),
+    // `screen_awake` (#2463). Native: the guest channel's settings call (not built yet). Stock:
+    // adb's `svc power stayon` and `settings`. iOS has one path (nothing changes) and refuses `backend`.
+    ("screen_awake", Platform::Android, Support::Missing, Support::All),
     // `content` (#2476, #2775). Native: simee's guest agent (the settings agent, an app_process
     // server) calling the provider's IContentProvider as shell, from API 30, the agent's floor.
     // Stock: `adb shell content query|insert|update|delete|call`.

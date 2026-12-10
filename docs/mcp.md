@@ -354,6 +354,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `device_view`
 - `settings`
   - `appearance`
+  - `screen_awake`
   - `location`
   - `location_route`
   - `status_bar`
@@ -525,6 +526,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `perf_check`
   - `perf_baseline`
   - `perf_baselines`
+  - `touch_latency`
 - `record`
   - `record_start`
   - `record_stop`
@@ -565,10 +567,12 @@ The `core` `tools/list` is in every agent's context on every turn, so its size i
 bytes, in `crates/sim-mcp/tests/evals/baseline.json`, and `cargo test -p simee-mcp --test evals`
 fails on either rule:
 
-- a hard ceiling, `core_budget_bytes` (32,400 bytes, about 8,100 tokens: the list was 29,762 bytes
+- a hard ceiling, `core_budget_bytes` (32,700 bytes, about 8,175 tokens: the list was 29,762 bytes
   when it was set at 32,000, so a few tools fit and a dozen don't; raised by 200 for `boot`'s
-  `balloon` and `balloon_mib`, #2719, when the list stood 10 bytes under it, and by 200 for
-  `install`'s `if_changed` and `reset_data`, #3051, when it stood 57 bytes under it);
+  `balloon` and `balloon_mib`, #2719, when the list stood 10 bytes under it, by 200 for
+  `install`'s `if_changed` and `reset_data`, #3051, when it stood 57 bytes under it, and by 300 for
+  `appearance`'s `follow_host`, #2463, which with #3051's growth brings the list to about 32,638
+  bytes, 62 under it);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 
@@ -630,7 +634,7 @@ reverse):
 | `push`, `notify`, `biometric` | Android, iOS (Android: an FCM message to the app's Firebase receiver, sent as root; an `am broadcast`; the fingerprint sensor through the console's `finger touch`. `reset_keychain` has no Android counterpart; see [android-notify-biometric.md](research/android-notify-biometric.md)) |
 | `dynamic_island`, `backlight`, `keyboard_language`, `keyboard_layout`, `ca_debug`, `ca_debug_state`, `reset_keychain`, `defaults_read`, `defaults_write`, `network_env`, `audio_route`, `watch_gesture`, `remote_swipe`, `pointer`, `vision`, `carplay` | iOS |
 | `wait_idle` | Android, iOS (a still screen: no frame for `quiet_ms`. iOS follows the display's frame callback. Android reads a frame count on a short poll, by `backend`: native is emu's count of the frames the guest posts, every window, over its console (simee's emu only); stock is the app's own `dumpsys gfxinfo` count for `bundle_id` or the app in front, one adb shell a read, so another process's animation isn't seen; auto prefers native and says `fallback_reason` when it falls back; within 500 ms of an input simee sent, it first waits for that input's first frame (`after_input=false` skips it, `first_frame_ms` says when it came); a task) |
-| `appearance`, `privacy`, `content_size` | Android, iOS (Android over adb, each reading back what it set: `cmd uimode night` (`mode` light or dark, and `auto` on Android); `pm grant|revoke` of the permissions an iOS service maps to, or for an app that targets an API before 23 their app-ops; `settings put system font_scale`, with `size: "reset"` on Android only; see [api.md](api.md#android-settings)) |
+| `appearance`, `privacy`, `content_size` | Android, iOS (Android over adb, each reading back what it set: `cmd uimode night` (`mode` light or dark, and `auto` on Android); `pm grant|revoke` of the permissions an iOS service maps to, `deny` and `reset` with their user flags, and `read`, or for an app that targets an API before 23 their app-ops; `settings put system font_scale`, with `size: "reset"` on Android only; see [api.md](api.md#android-settings)) |
 | `accessibility`, `accessibility_reset` | Android, iOS (the display and text accommodations by one set of field names, each change read back; every field answers `supported`, `needs_relaunch` and `rendered_in_captures`: on Android `settings put` over adb, where invert, color filter and extra dim are applied by the system but not drawn in the emulator's captures; on iOS only `invert` (`InvertColorsEnabled`), the rest unavailable with a reason; see [api.md](api.md#accessibility)) |
 | `display_density` | Android (`wm density` and `wm size`: override, read, or `reset: true` to put both back; iOS has none: a simulator's screen is its device type's) |
 | `settings` | Android (get, put, delete and list keys of the settings provider's system, secure and global tables, for the default user or `user` (an id or `current`), through `adb shell settings`; put and delete read the key back; get and list are read-only; `backend: native`, the guest channel's provider call, isn't built yet, so `auto` runs stock; iOS has none) |
@@ -860,6 +864,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `type`
 - `mem_alloc_sites`
 - `profile_vm`
+- `touch_latency`
 - `boot`
 - `boot_many`
 - `fault`

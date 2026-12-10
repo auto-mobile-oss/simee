@@ -101,6 +101,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Samples the vCPUs from the hypervisor: nothing changes in the guest but kptr_restrict,
         // lowered for one kallsyms read and put back; the profile's files go in the AVD's state dir.
         "profile_vm" => Read,
+        // Sends touches, and turns the pointer location overlay on for the run and back after (#2521).
+        "touch_latency" => Act,
         // A stream sends the screen to a URL (and, with input, takes a viewer's touches); status
         // only renews a lease; stop ends it.
         "stream_start" => Danger,
@@ -253,6 +255,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "push_file" | "pull_file" => Destroy,
         // Device-wide state (#2446): each setting is read back, and setting it again changes nothing more.
         "system" | "clock" => Set,
+        // Keep the screen on (#2463): each setting is read back, and repeating it changes nothing more.
+        "screen_awake" => Set,
         // A provider's rows (#2476): a query reads; the rest change a provider's data or run its code.
         "content" => Act,
         // Input methods (#2438): each change is read back, and repeating it changes nothing more.
@@ -343,6 +347,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "device_lease" && params.get("action").and_then(serde_json::Value::as_str).is_none_or(|a| a == "status") {
         return Some(Effect::Read);
     }
+    // `privacy {action: read}` only reads the app's permission states.
+    if method == "privacy" && params.get("action").and_then(serde_json::Value::as_str) == Some("read") {
+        return Some(Effect::Read);
+    }
     // With nothing to change, the tooling policy and pins only read.
     if method == "tooling_policy" && !crate::tooling::policy_sets(params) {
         return Some(Effect::Read);
@@ -400,6 +408,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     // `system` and `clock` only read when no field or time is given (#2446).
     let given = |k: &str| params.get(k).is_some_and(|v| !v.is_null());
     if method == "system" && !["dnd", "animation_scale", "brightness", "screen_timeout_ms"].iter().any(|k| given(k)) {
+        return Some(Effect::Read);
+    }
+    // `screen_awake` without `on` reads (#2463).
+    if method == "screen_awake" && !given("on") {
         return Some(Effect::Read);
     }
     if method == "clock" && !given("time_s") && !given("offset_s") {
@@ -592,6 +604,7 @@ pub fn group(method: &str) -> Option<Group> {
         "fault" | "fault_state" | "app_compat" | "app_ops" | "notification_policy" => Settings,
         "display_density" => Settings,
         "settings" | "system" | "clock" | "ime" => Settings,
+        "screen_awake" => Settings,
         "content" => Settings,
         "connectivity" => Settings,
         "jobs" | "alarms" => Debug,
@@ -634,6 +647,7 @@ pub fn group(method: &str) -> Option<Group> {
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,
         m if crate::perf::is_method(m) => Perf,
+        "touch_latency" => Perf,
         m if crate::record::is_method(m) => Record,
         _ => return None,
     })
@@ -675,6 +689,8 @@ mod tests {
     #[test]
     fn tooling_policy_and_pin_read_until_they_set() {
         use serde_json::json;
+        assert_eq!(call_effect("privacy", &json!({"action": "read", "bundle_id": "a.b"})), Some(Effect::Read));
+        assert_eq!(call_effect("privacy", &json!({"action": "deny", "service": "camera"})), Some(Effect::Set));
         assert_eq!(call_effect("tooling_policy", &json!({})), Some(Effect::Read));
         assert_eq!(call_effect("tooling_policy", &json!({"download": null})), Some(Effect::Read));
         assert_eq!(call_effect("tooling_policy", &json!({"apply": "never"})), Some(Effect::Set));

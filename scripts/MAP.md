@@ -59,3 +59,4 @@
 - `winget-manifest.sh`: a release's winget manifests (version, installer, defaultLocale) for the Windows CLI zip as a portable package, from the version and the zip's sha256 and URL, in winget-pkgs' layout (docs/release-packages.md "winget", #2013)
 - `x86-boot-stage.sh` (the boot stages an x86 console log reached and the furthest, for `windows-x86-boot.yml`'s summary) (#2250)
 - `worktree-init.sh`: seeds a new git worktree's target dirs by APFS clone from a donor checkout (#1771)
+- `test-lint.sh`: `lint.sh` against a fixture repository, each installed linter passing a clean tree and failing one seeded defect

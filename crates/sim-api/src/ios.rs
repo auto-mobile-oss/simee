@@ -10,7 +10,7 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 use sim_core::boot_watch::{self, Budget, Seen, Stage};
 use sim_core::debug;
-use sim_core::device::{DeviceState, privacy_service, unknown_privacy_service};
+use sim_core::device::DeviceState;
 use sim_core::device_stuck::BootStart;
 use sim_core::duo;
 use sim_core::form_factor::FormFactor;
@@ -44,6 +44,7 @@ mod app_state;
 mod golden;
 mod park;
 mod paste;
+mod privacy;
 mod ready;
 mod shake;
 mod text;
@@ -3027,6 +3028,15 @@ fn retries_helper(lasts: bool, since: Duration) -> bool {
 /// answer), a device whose helper couldn't be had, and a read it didn't answer run the device's own
 /// `defaults`, given what is left of `within` when there is a limit. A write or delete it was sent
 /// and didn't answer fails instead: it could still land after the stock tool's.
+/// The simulator's appearance now, `light` or `dark`, read through cfprefsd in the device (fresh,
+/// unlike the plist on disk); the style never set is light.
+pub(crate) fn appearance_now(s: &mut Session, p: &Value) -> Result<&'static str, String> {
+    use sim_core::awake::{IOS_STYLE_DOMAIN, IOS_STYLE_KEY, ios_style};
+    let args = ["read".to_owned(), IOS_STYLE_DOMAIN.to_owned(), IOS_STYLE_KEY.to_owned()];
+    let (out, _) = run_defaults(s.set()?.as_deref(), &s.device(p)?, &args, None)?;
+    Ok(ios_style(&out))
+}
+
 fn run_defaults(set: Option<&str>, d: &Device, args: &[String], within: Option<Duration>) -> Result<(String, String), String> {
     use crate::observe_ios::DefaultsFailure;
     use sim_core::a11y::ios_ax::{self, Defaults, Fallback};
@@ -5658,17 +5668,14 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             };
             ok(s.device(p)?.set_appearance(mode))
         }
-        "location" => ok(s.device(p)?.set_location(need_f64(p, "latitude")?, need_f64(p, "longitude")?)),
-        "privacy" => {
-            let granted = match need_str(p, "action")? {
-                "grant" => true,
-                "revoke" => false,
-                other => return Err(format!("unknown action `{other}`")),
-            };
-            let name = need_str(p, "service")?;
-            let service = privacy_service(name).ok_or_else(|| unknown_privacy_service(name))?;
-            ok(s.device(p)?.set_privacy(&service, need_str(p, "bundle_id")?, granted))
+        // A simulator never locks itself (`sim_core::awake`): nothing to change, nothing to put back.
+        "screen_awake" => {
+            s.device(p)?;
+            Ok(json!({"on": true, "changed": false, "prior": null, "backend_used": "native",
+                "note": "a simulator never locks itself: SpringBoard's idle timer doesn't run on one, so it stays awake already"}))
         }
+        "location" => ok(s.device(p)?.set_location(need_f64(p, "latitude")?, need_f64(p, "longitude")?)),
+        "privacy" => privacy::call(&s.device(p)?, p),
         "push" => {
             let payload = p.get("payload").ok_or("missing parameter `payload`")?;
             ok(s.device(p)?.push(need_str(p, "bundle_id")?, &payload.to_string()))
