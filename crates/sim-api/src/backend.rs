@@ -158,6 +158,14 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // answers `unsupported`.
     ("observe", Platform::Android, Support::All, Support::Missing),
     ("observe", Platform::Ios, Support::All, Support::Missing),
+    // `a11y_tree` and `a11y_element` on iOS (#2746). Native: observe's in-device accessibility
+    // helper (the device's kept one, or one started for the call), the front app's windows and
+    // SpringBoard's alerts over it (`sim_core::foreground::ios_front_tree`). Stock: the host's
+    // accessibility translator (AccessibilityPlatformTranslation, what idb reads; about 1 to 3 s
+    // the first time in a process). Measured side by side in `docs/ios-versions.md`. Android has
+    // one path (`uiautomator dump`) and refuses `backend`.
+    ("a11y_tree", Platform::Ios, Support::All, Support::All),
+    ("a11y_element", Platform::Ios, Support::All, Support::All),
     // `act` on iOS: its text edits (#2434; native: a tap, key chords and typing through simee's HID,
     // read back through observe's accessibility helper) and its node actions (#2429; native: the
     // accessibility helper's actions, a long press through HID). Stock: none; simctl has no
@@ -364,11 +372,16 @@ mod tests {
             // `keyboard.rs` serves its methods through one call per platform, given the method's name.
             let keyboard =
                 crate::keyboard::is_method(m) && include_str!("keyboard.rs").contains("crate::backend::run(\n                method,");
+            // iOS's `a11y_tree` and `a11y_element` run through one call, given the method's name.
+            let a11y = matches!(*m, "a11y_tree" | "a11y_element")
+                && *platform == Platform::Ios
+                && include_str!("ios.rs")
+                    .contains("crate::backend::run(\n            method,\n            sim_core::platform::Platform::Ios,");
             // `highlight` is host drawing, the same on both platforms: one call in its own module.
             let highlight =
                 crate::highlight::is_method(m) && include_str!("highlight.rs").contains("crate::backend::run(\n        \"highlight\",");
             assert!(
-                source.contains(&arm) || call || keyboard || highlight,
+                source.contains(&arm) || call || keyboard || highlight || a11y,
                 "{m} declares two backends on {} but its arm doesn't call backend::run",
                 platform.as_str()
             );
@@ -432,5 +445,36 @@ mod tests {
         let ok = || (|_: &mut ()| Ok(()), |_: &mut (), ()| Ok(Value::Null));
         let undeclared = run("scroll", Platform::Android, &json!({"backend": "stock"}), &mut (), |_| None, ok(), ok());
         assert!(undeclared.expect_err("no stock").contains("no stock path"));
+    }
+
+    /// iOS's accessibility tree (#2746): native is observe's in-device helper, stock the host's
+    /// accessibility translator; `auto` reads through the helper and falls back to the translator
+    /// (a read, so a failed act may fall back too). Android has one path and refuses `backend`.
+    #[test]
+    fn ios_a11y_reads_through_the_helper_with_the_translator_behind_backend() {
+        for m in ["a11y_tree", "a11y_element"] {
+            let d = declared(m, Platform::Ios).unwrap_or_else(|| panic!("{m} has two paths on iOS"));
+            assert_eq!((d.native, d.stock, d.mutating), (Support::All, Support::All, false), "{m}");
+            assert_eq!(declared(m, Platform::Android), None, "{m}: uiautomator is Android's one path");
+            assert_eq!(help(m), Some(json!({"ios": {"native": "all", "stock": "all"}})), "{m}");
+            let e = refuse_on_bypass(m, &json!({"backend": "stock"}), "on Android").expect_err("one path on Android");
+            assert!(e.contains("on Android"), "{e}");
+        }
+        let read = |p: &Value| {
+            run(
+                "a11y_tree",
+                Platform::Ios,
+                p,
+                &mut (),
+                |_| None,
+                (|_: &mut ()| Ok(()), |_: &mut (), ()| Err::<Value, _>("helper didn't start".to_owned())),
+                (|_: &mut ()| Ok(()), |_: &mut (), ()| Ok(json!({"source": "ax"}))),
+            )
+        };
+        assert_eq!(
+            read(&json!({})),
+            Ok(json!({"source": "ax", "backend_used": "stock", "fallback_reason": "native failed: helper didn't start"}))
+        );
+        assert_eq!(read(&json!({"backend": "native"})), Err("helper didn't start".into()));
     }
 }
