@@ -1084,6 +1084,7 @@ impl Backend for Counting {
                 let found = names.iter().find(|(u, n)| u == q || n == q || q == "booted").ok_or_else(|| format!("no device `{q}`"))?;
                 Ok(json!({"device": {"udid": found.0, "name": found.1, "state": "Booted"}}))
             }
+            "erase" => Err("erase failed".into()),
             "rename" => {
                 names[0].1 = params["name"].as_str().unwrap_or("").to_owned();
                 Ok(json!({}))
@@ -1167,4 +1168,68 @@ fn a_resolution_expires_and_booted_is_never_cached() {
         guarded.call("tap", &json!({})).expect("booted");
     }
     assert_eq!(backend.count("info"), before + 2, "`booted` is resolved every time");
+}
+
+/// Every tool that changes what a device is forgets what the policy kept, before it runs.
+#[test]
+fn every_lifecycle_tool_forgets_the_kept_resolutions() {
+    for tool in LIFECYCLE {
+        let (safety, backend, guarded) = limited(r#""phone""#);
+        guarded.call("tap", &json!({"device": "phone"})).expect("tap");
+        guarded.call("tap", &json!({"device": "phone"})).expect("tap");
+        assert_eq!(backend.count("info"), 1, "{tool}: kept");
+        let _ = safety.check(&*backend, "other", tool, &json!({"device": "phone"}));
+        safety.done("other", tool, &Prepared::default(), &json!({}), &json!({}));
+        let before = backend.count("info");
+        guarded.call("tap", &json!({"device": "phone"})).expect("tap");
+        assert_eq!(backend.count("info"), before + 1, "{tool}: forgotten");
+    }
+    for tool in ["golden_ensure", "link", "unlink"] {
+        assert!(LIFECYCLE.contains(&tool), "{tool}");
+    }
+}
+
+/// A client with no policy that fails a lifecycle call may still have changed a device.
+#[test]
+fn an_unrestricted_clients_failed_lifecycle_call_forgets_too() {
+    let policy = Policy::parse(r#"{"clients": {"agent": {"devices": ["phone"]}}}"#).expect("policy");
+    let safety = Arc::new(Safety::new(policy, None));
+    let backend = Arc::new(Counting::new());
+    let guarded = safety.guard(backend.clone(), "agent");
+    guarded.call("tap", &json!({"device": "phone"})).expect("tap");
+    guarded.call("tap", &json!({"device": "phone"})).expect("tap");
+    assert_eq!(backend.count("info"), 1);
+    let free = safety.guard(backend.clone(), "free");
+    assert!(free.call("erase", &json!({"device": "phone"})).is_err(), "the fake fails it");
+    guarded.call("tap", &json!({"device": "phone"})).expect("tap");
+    assert_eq!(backend.count("info"), 2, "looked up again after the failed erase");
+}
+
+/// `emulator-<port>` is whichever AVD runs on that port: looked up every time, like `booted`.
+#[test]
+fn an_emulator_serial_is_never_cached() {
+    let (_, backend, guarded) = limited(r#""phone""#);
+    let before = backend.count("info");
+    for query in ["emulator-5554", "EMULATOR-5554"] {
+        for _ in 0..2 {
+            let _ = guarded.call("tap", &json!({"device": query}));
+        }
+    }
+    assert_eq!(backend.count("info") - before, 4);
+}
+
+/// The cache never holds more than its cap.
+#[test]
+fn the_cache_has_a_cap() {
+    let (safety, backend, _) = limited(r#""*""#);
+    {
+        let mut names = backend.names.lock().expect("lock");
+        names.clear();
+        names.extend((0..RESOLUTION_CAP + 10).map(|i| (format!("U-{i}"), format!("d{i}"))));
+    }
+    let guarded = safety.guard(backend.clone(), "agent");
+    for i in 0..RESOLUTION_CAP + 10 {
+        guarded.call("tap", &json!({"device": format!("d{i}")})).expect("tap");
+    }
+    assert!(safety.resolutions().entries.len() <= RESOLUTION_CAP);
 }

@@ -167,8 +167,26 @@ const RESOLUTION_TTL: Duration = Duration::from_secs(1);
 
 /// Tools that create, remove, rename or reset a device, or change what a query names: each forgets
 /// every resolution before it runs (`check`, the guard), and after it ends (`done`, the guard).
-const LIFECYCLE: &[&str] =
-    &["boot", "boot_many", "shutdown", "delete", "rename", "clone", "create", "import", "erase", "reclaim", "tooling_cleanup"];
+const LIFECYCLE: &[&str] = &[
+    "boot",
+    "boot_many",
+    "shutdown",
+    "delete",
+    "rename",
+    "clone",
+    "create",
+    "import",
+    "erase",
+    "reclaim",
+    "tooling_cleanup",
+    // Deletes and rebuilds a device under the same name; a link changes what a device is tied to.
+    "golden_ensure",
+    "link",
+    "unlink",
+];
+
+/// The most resolutions kept: past it the expired go, and if none had, all do.
+const RESOLUTION_CAP: usize = 256;
 
 /// What a resolution is for: the query, the device set and the platform, as the call wrote them.
 type ResolutionKey = (String, Option<String>, Option<String>);
@@ -255,7 +273,9 @@ impl Safety {
     pub fn guard(self: &Arc<Safety>, backend: Arc<dyn Backend>, client: &str) -> Arc<dyn Backend> {
         let policy = self.policy_for(client);
         if !policy.read_only && policy.devices.is_none() {
-            return backend;
+            // No policy to apply, but its lifecycle calls change what a limited client's kept
+            // resolutions say, whether they end well or not.
+            return Arc::new(Forgetting { inner: backend, safety: self.clone() });
         }
         Arc::new(Guard { inner: backend, safety: self.clone(), client: client.to_owned(), policy })
     }
@@ -290,7 +310,9 @@ impl Safety {
         set: Option<&Value>,
         platform: Option<&Value>,
     ) -> Result<Resolved, String> {
-        if query.eq_ignore_ascii_case("booted") {
+        // `booted` is whichever device runs now and `emulator-<port>` whichever AVD runs on that
+        // port: any process starts or stops them.
+        if query.eq_ignore_ascii_case("booted") || query.get(..9).is_some_and(|p| p.eq_ignore_ascii_case("emulator-")) {
             return resolve_in(backend, query, set, platform);
         }
         let key = (query.to_owned(), set.map(Value::to_string), platform.map(Value::to_string));
@@ -306,8 +328,11 @@ impl Safety {
         let device = resolve_in(backend, query, set, platform)?;
         let mut cache = self.resolutions();
         if cache.generation == generation {
-            if cache.entries.len() >= 256 {
+            if cache.entries.len() >= RESOLUTION_CAP {
                 cache.entries.retain(|_, (at, _)| at.elapsed() < RESOLUTION_TTL);
+                if cache.entries.len() >= RESOLUTION_CAP {
+                    cache.entries.clear();
+                }
             }
             cache.entries.insert(key, (Instant::now(), device.clone()));
         }
@@ -1291,6 +1316,33 @@ fn device_refusal(policy: &ClientPolicy, tool: &str, query: &str, device: Option
 
 fn unresolved_refusal(tool: &str, why: &str) -> String {
     format!("{REFUSED}`{tool}` can't be checked against this client's device policy: {why}")
+}
+
+/// A client without a policy: its calls run as they are, and a lifecycle call, however it ends,
+/// forgets what the policy kept of devices.
+struct Forgetting {
+    inner: Arc<dyn Backend>,
+    safety: Arc<Safety>,
+}
+
+impl Backend for Forgetting {
+    fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+        if !LIFECYCLE.contains(&method) {
+            return self.inner.call(method, params);
+        }
+        self.safety.forget_resolutions();
+        let ran = self.inner.call(method, params);
+        self.safety.forget_resolutions();
+        ran
+    }
+
+    fn permits(&self, method: &str, params: &Value) -> Result<(), String> {
+        self.inner.permits(method, params)
+    }
+
+    fn video(&self, device: &str) -> Result<Box<dyn crate::backend::Video>, String> {
+        self.inner.video(device)
+    }
 }
 
 /// The backend the policy shows a client: it refuses what the client may not do and leaves out

@@ -146,8 +146,8 @@ How `devices` is applied:
   the method does, through `info`, and checks the device it is. A UDID, a name and `booted`
   can't be used to name a device around the list. A name that doesn't resolve is refused, since it
   can't be checked. A resolution is kept for at most one second so a limited client's next call doesn't
-  look the device up again; a tool that creates, renames, deletes or resets devices through this server
-  drops every kept one before and after it runs, `booted` is never kept, and a page of a cursor is judged
+  look the device up again; a tool that creates, renames, deletes, resets or links devices through this server
+  (including `golden_ensure`, `link` and `unlink`, and a failed one) drops every kept one before and after it runs, `booted` and `emulator-<port>` are never kept, and a page of a cursor is judged
   from a fresh lookup. A rename made outside this server can go unseen for that second.
 - A call names a device in more places than `device`. `camera_link`'s `source` and `boot`'s
   `camera_back` and `camera_front` can be `device:<name or UDID>[:x,y,w,h]`, which shows another
