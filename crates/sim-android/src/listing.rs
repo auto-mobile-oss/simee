@@ -105,6 +105,31 @@ impl StockCache {
         self.host.args(pid)
     }
 
+    /// The AVDs the host's qemu processes run (`-avd <name>`), found with one pass over the process
+    /// table whatever the number of AVDs: a stock emulator that advertises nothing is among them.
+    /// Every process's command line is read (a launcher that execs into a qemu keeps its PID and
+    /// start time, so a non-qemu is never remembered), and a qemu's is remembered by start time.
+    pub fn qemu_avds(&self) -> Vec<String> {
+        let mut known = self.lock();
+        let mut names = Vec::new();
+        for pid in self.host.pids() {
+            let start = self.host.start(pid);
+            let remembered = start.and_then(|st| known.by_pid.get(&pid).filter(|s| s.start == st)).map(|s| s.args.clone());
+            let Some(args) = remembered.or_else(|| self.host.args(pid)) else { continue };
+            if !args.contains("qemu") {
+                continue;
+            }
+            if let Some(start) = start {
+                known.by_pid.entry(pid).or_insert(Seen { start, args: args.clone(), listening: None });
+            }
+            let words: Vec<&str> = args.split_whitespace().collect();
+            names.extend(words.windows(2).filter(|w| w[0] == "-avd").map(|w| w[1].to_owned()));
+        }
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
     fn lock(&self) -> MutexGuard<'_, Known> {
         self.known.lock().unwrap_or_else(|e| e.into_inner())
     }
