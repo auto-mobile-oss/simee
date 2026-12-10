@@ -433,6 +433,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "orphaned" | "broken" => Bool,
         // reclaim's trim (#2751)
         "trim" if method == "reclaim" => Bool,
+        // reclaim's dedupe (#2750)
+        "dedupe" if method == "reclaim" => Bool,
         "created_by" => Str,
         // tooling_setup_plan and tooling_setup (#1357)
         "xcode" => Str,
