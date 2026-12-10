@@ -90,7 +90,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ops" => Objects,
         // db_* (#185); their `limit` is mem_*'s, below.
         "sql" => Str,
-        // db_query's live view: a token an earlier read answered.
+        // db_query's live view: a token an earlier read answered; install's (#3051) a switch.
+        "if_changed" if method == "install" => Bool,
         "if_changed" => Str,
         "params" if method.starts_with("db_") => Obj,
         "snapshot" | "stop_app" => Bool,
@@ -244,6 +245,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "categories" | "domains" => Strings,
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
         "user" if method == "install" => Str,
+        "reset_data" if method == "install" => Bool,
         "flags" | "user" => Doc,
         "modifiers" => Strings,
         "long_press" => Bool,
