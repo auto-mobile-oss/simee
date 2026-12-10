@@ -1222,6 +1222,8 @@ dumpsys_meminfo() {
   for pid; do :; done
   case "$*" in
     *--unreachable*)
+      # `unreachable.timeout` beside the script: the scan ran past the activity manager's 30 s (#2972).
+      if [ -e "$d/unreachable.timeout" ]; then echo 'Got IoException!'; return 0; fi
       case "$pid" in
         4321) printf '%s\n' ' Unreachable memory' '  512 bytes in 2 unreachable allocations' "  ABI: 'arm64'" '' '  320 bytes unreachable at 71d37787d0' '   first 20 bytes of contents:' '   71d37787d0: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ................' '' '  192 bytes unreachable at 71b37b2f50' '';;
         4400) printf '%s\n' 'Failed to get unreachable memory' 'If you are trying to get unreachable memory from a system app';;
@@ -1727,6 +1729,8 @@ shell)
     "getprop ro.debuggable") if [ -e "$d/noroot" ]; then echo 0; else echo 1; fi;;
     "getprop ro.build.type") if [ -e "$d/noroot" ]; then echo user; else echo userdebug; fi;;
     "dumpsys -t "*" meminfo "*) set -- $2; shift 2; dumpsys_meminfo "$@";;
+    # What a timed-out scan or native dump left on the guest, stopped (#2972): nothing is left here.
+    "pkill -f 'meminfo --unreachable "*|"pkill -f 'dumpheap -n "*) ;;
     "am dumpheap "*)
       set -- $2; shift 2
       [ "$1" = -g ] && shift

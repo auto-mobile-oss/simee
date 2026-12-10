@@ -334,7 +334,12 @@ Source: `dumpsys -t 40 meminfo --unreachable <pkg>` (the client timeout just abo
 wait, so simee reports AMS's `IoException` rather than its own timeout). **No `timeout_s`
 parameter on Android**: it can't extend the scan, and a value above 30 would promise what AMS
 refuses. The method says in `help` that the scan stops after 30 s, and fails with that cause when
-the report has `Got IoException!` or no summary line. It also fails, with `Failed to get
+the report has `Got IoException!` or no summary line. On API 34 and older a scan that times out
+leaves an app launched with malloc_debug wedged (#2972: its next `am dumpheap -n` hangs for 40 to
+240 s; API 35 showed none): there the error says so and names the fix (relaunch the app), simee
+stops the waiting `dumpsys` and the app's libmemunreachable forks, and it remembers the pid in
+`<avd>/simee/mem-wedged`, so `mem_alloc_sites` and `mem_leaks` on it fail at once until the app runs
+under a new pid (`sim_android::mem_wedge`). It also fails, with `Failed to get
 unreachable memory`, for an app that is neither debuggable nor profileable from shell (**inferred**
 from the zygote source, above; confirm on a device): the method says so and names the manifest
 flags that would allow it, rather than reporting zero leaks. No root is needed; `raw` is available. Answer matching `{...@mem, leak_count,

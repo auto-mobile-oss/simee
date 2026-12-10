@@ -18,6 +18,9 @@
 //!   `backtrace` heap dump (`am dumpheap -n`; the app launched with `malloc_stack_logging`), folded by
 //!   stack with its frames decoded to library and file offset. Android's answer to the question
 //!   `mem_history` asks of one address, which it can't answer: see [`UNSUPPORTED_WHY`].
+//! - On API 34 and older a `mem_leaks` scan that times out wedges an app launched with malloc_debug
+//!   (#2972): the error says so, the pid is remembered (`sim_android::mem_wedge`) and `mem_leaks` and
+//!   `mem_alloc_sites` on it fail at once until the app runs under a new pid.
 //! - `mem_history` stays iOS-only: see [`UNSUPPORTED_WHY`].
 //!
 //! Parameters one platform doesn't read are accepted, not refused, so a client sends the same call
@@ -28,7 +31,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use sim_android::mem::Target;
+use sim_android::mem::{Scan, Target};
+use sim_android::mem_wedge::{self, WedgeLog};
 use sim_android::{Android, Device};
 use sim_core::perf::record::{Manifest, Records};
 use sim_core::perf::store::{Store, wall_ms};
@@ -319,7 +323,23 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
         }
         "mem_leaks" => {
             let t = target(android, d, p)?;
-            let text = d.adb(android)?.unreachable(t.pid)?;
+            refuse_wedged(d, "mem_leaks", &t)?;
+            let adb = d.adb(android)?;
+            let text = match adb.unreachable(t.pid)? {
+                Scan::Report(text) => text,
+                Scan::TimedOut { said, by_host } if wedges(android, d) => {
+                    // API 34: the app is wedged now; stop what the scan left and remember the pid.
+                    adb.stop_scan(&t);
+                    // Best effort: a log that can't be written must not hide the wedge from the caller.
+                    if let Some(dir) = d.state_dir() {
+                        let _ = WedgeLog::at(&dir).record(&t);
+                    }
+                    let said = if by_host { said } else { "the activity manager's 30 s ran out: Got IoException!".into() };
+                    return Err(mem_wedge::timed_out(&t, &said));
+                }
+                Scan::TimedOut { said, by_host: true } => return Err(said),
+                Scan::TimedOut { said, by_host: false } => said,
+            };
             let report = unreachable::parse(&text).map_err(|e| format!("mem_leaks on pid {}: {e}", t.pid))?;
             let mut m = leaks(&t, &report);
             if opts.timeout_ignored {
@@ -333,13 +353,39 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
         }
         "mem_alloc_sites" => {
             let t = target(android, d, p)?;
-            let text = d.adb(android)?.native_heap(t.pid, opts.timeout)?;
+            refuse_wedged(d, "mem_alloc_sites", &t)?;
+            let adb = d.adb(android)?;
+            let text = match adb.native_heap(t.pid, opts.timeout) {
+                Err(e) if sim_android::mem::timed_out(&e) && wedges(android, d) => {
+                    adb.stop_native_dump(t.pid);
+                    return Err(format!(
+                        "{e}. On API {} an app whose native heap dump doesn't finish is usually wedged (a leak scan that timed out \
+                         does that); stopped the dump; relaunch the app and call again",
+                        mem_wedge::LAST_WEDGING_API
+                    ));
+                }
+                ran => ran?,
+            };
             let dump = native_heap::parse(&text).map_err(|e| format!("mem_alloc_sites on pid {}: {e}{}", t.pid, NO_STACKS_HINT))?;
             let mut m = alloc_sites(&t, &dump, opts.limit);
             keep(&mut m, d, &t, &opts, "am dumpheap -n", &text)?;
             Ok(finish(m, opts.raw.then_some(text)))
         }
         _ => heap(android, d, p, &opts, &store()?),
+    }
+}
+
+/// Whether `d`'s image is one where a timed-out leak scan wedges the app (#2972): API 34 and older.
+fn wedges(android: &Android, d: &Device) -> bool {
+    mem_wedge::wedges(d.api_level(android))
+}
+
+/// `method`'s error, at once, when an earlier scan of `t` timed out and left it wedged; a record of
+/// the app under an older pid is dropped on the way (it was relaunched).
+fn refuse_wedged(d: &Device, method: &str, t: &Target) -> Result<(), String> {
+    match d.state_dir().and_then(|dir| WedgeLog::at(&dir).check(t)) {
+        Some(_) => Err(mem_wedge::refused(method, t)),
+        None => Ok(()),
     }
 }
 

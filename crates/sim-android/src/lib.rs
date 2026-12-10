@@ -34,6 +34,7 @@ pub mod listing;
 pub mod logcat;
 pub mod malloc_debug;
 pub mod mem;
+pub mod mem_wedge;
 pub mod method_trace;
 pub mod net;
 pub mod notify;

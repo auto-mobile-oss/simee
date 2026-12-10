@@ -32,6 +32,33 @@ pub struct Dumped {
     pub said: String,
 }
 
+/// What `dumpsys meminfo --unreachable` gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Scan {
+    /// The report as printed (or a refusal `sim_trace::androidmem::unreachable::parse` explains).
+    Report(String),
+    /// The scan ran out of time: the activity manager's `Got IoException!` (`by_host: false`, `said`
+    /// is the output) or simee's own deadline on the adb call (`by_host: true`, `said` is its error).
+    TimedOut { said: String, by_host: bool },
+}
+
+/// Whether `error`, from an adb call, is its deadline running out (`apps::output_within` and the
+/// native client both say `timed out after`).
+pub fn timed_out(error: &str) -> bool {
+    error.contains("timed out after")
+}
+
+/// The guest line behind [`Adb::stop_scan`]: `pkill` of the waiting `dumpsys`, then a `kill -9` as
+/// root of each child of the app named as the app (libmemunreachable's forks).
+fn stop_scan_command(t: &Target) -> String {
+    let pid = t.pid;
+    let name = crate::apps::shell_quote(&t.process);
+    format!(
+        "pkill -f 'meminfo --unreachable {pid}$'; for c in $(ps -A -o PID,PPID,NAME | while read p pp n; do \
+         [ \"$pp\" = {pid} ] && [ \"$n\" = {name} ] && echo $p; done); do su 0 kill -9 $c; done; true"
+    )
+}
+
 /// The longest wait for the `--unreachable` scan, in seconds: just over the 30 s the activity
 /// manager gives the app (`ActivityManagerService.dumpApplicationMemoryUsage`), so its own
 /// `Got IoException!` is what comes back, not a timeout of simee's.
@@ -110,14 +137,37 @@ impl Adb {
     }
 
     /// `dumpsys -t 40 meminfo --unreachable <pid>`: libmemunreachable's scan of the app, as printed.
-    /// The app is paused while its threads are stopped for it.
-    pub fn unreachable(&self, pid: i32) -> Result<String, String> {
+    /// The app is paused while its threads are stopped for it. A scan past the activity manager's
+    /// 30 s (`Got IoException!`) or past simee's own wait is [`Scan::TimedOut`].
+    pub fn unreachable(&self, pid: i32) -> Result<Scan, String> {
         let command = format!("dumpsys -t {UNREACHABLE_WAIT_S} meminfo --unreachable {pid}");
-        let (ok, text) = self.run(&["shell", &command], Duration::from_secs(UNREACHABLE_WAIT_S + 20))?;
+        let (ok, text) = match self.run(&["shell", &command], Duration::from_secs(UNREACHABLE_WAIT_S + 20)) {
+            Err(e) if timed_out(&e) => return Ok(Scan::TimedOut { said: e, by_host: true }),
+            ran => ran?,
+        };
+        if text.contains("Got IoException!") {
+            return Ok(Scan::TimedOut { said: text, by_host: false });
+        }
         if !ok && !text.contains("Unreachable memory") && !text.contains("Failed to get") && !text.contains("IoException") {
             return Err(failure(&format!("dumpsys meminfo --unreachable {pid}"), &text));
         }
-        Ok(text)
+        Ok(Scan::Report(text))
+    }
+
+    /// After a scan of `t` timed out: stops what it left running on the guest, best effort. The
+    /// `dumpsys` that waits for it (the shell's own, when simee's deadline cut the adb call) and
+    /// libmemunreachable's helpers, which the app forks under its own name to ptrace its threads
+    /// (killed as root, `su 0`, since they run as the app's uid; a tracer's death lets its tracees
+    /// run on). Answers the shell's output.
+    pub fn stop_scan(&self, t: &Target) -> String {
+        self.run(&["shell", &stop_scan_command(t)], self.deadlines.query).map_or_else(|e| e, |(_, said)| said)
+    }
+
+    /// After `am dumpheap -n <pid>` ran past its deadline: stops the guest's `am` (`cmd activity
+    /// dumpheap`) simee started, best effort, so no dump is left waiting on the app.
+    pub fn stop_native_dump(&self, pid: i32) -> String {
+        let command = format!("pkill -f 'dumpheap -n {pid} /data/local/tmp/simee-{pid}-'; true");
+        self.run(&["shell", &command], self.deadlines.query).map_or_else(|e| e, |(_, said)| said)
     }
 
     /// `am dumpheap -n <pid> <file>`: malloc_debug's native heap dump (`backtrace`, so an app launched
@@ -418,9 +468,29 @@ mod tests {
     fn unreachable_returns_the_scan_or_its_refusal_as_printed() {
         let rig = AdbRig::new("unreachable");
         let adb = quick(&rig);
-        assert!(adb.unreachable(4321).is_ok_and(|t| t.contains("Unreachable memory") && t.contains("bytes unreachable at")));
-        assert!(adb.unreachable(4400).is_ok_and(|t| t.contains("Failed to get unreachable memory")));
+        let report = |s: Scan| match s {
+            Scan::Report(text) => text,
+            other => panic!("{other:?}"),
+        };
+        assert!(adb.unreachable(4321).map(report).is_ok_and(|t| t.contains("Unreachable memory") && t.contains("bytes unreachable at")));
+        assert!(adb.unreachable(4400).map(report).is_ok_and(|t| t.contains("Failed to get unreachable memory")));
         assert!(rig.fake.calls().iter().any(|c| c == "shell dumpsys -t 40 meminfo --unreachable 4321"));
+    }
+
+    #[test]
+    fn a_scan_past_the_activity_managers_30_s_is_a_timeout_and_what_it_left_is_stopped() {
+        let rig = AdbRig::new("unreachable-timeout");
+        let adb = quick(&rig);
+        rig.fake.put("unreachable.timeout", b"");
+        let scan = adb.unreachable(4321).expect("scan");
+        assert!(matches!(&scan, Scan::TimedOut { said, by_host: false } if said.contains("Got IoException!")), "{scan:?}");
+        let t = adb.mem_target(Some("com.example.app"), None).expect("target");
+        adb.stop_scan(&t);
+        let stop = rig.fake.calls().into_iter().find(|c| c.starts_with("shell pkill -f 'meminfo --unreachable 4321$'")).expect("stop");
+        assert!(stop.contains("[ \"$pp\" = 4321 ] && [ \"$n\" = 'com.example.app' ]") && stop.contains("su 0 kill -9 $c"), "{stop}");
+        adb.stop_native_dump(4321);
+        assert!(rig.fake.calls().iter().any(|c| c == "shell pkill -f 'dumpheap -n 4321 /data/local/tmp/simee-4321-'; true"));
+        assert!(timed_out("`adb -s x shell dumpsys` timed out after 60s; stopped it") && !timed_out("timed out waiting for adbd"));
     }
 
     /// The smallest whole dump: ART's header (ids of 4) and the HEAP DUMP END record.
