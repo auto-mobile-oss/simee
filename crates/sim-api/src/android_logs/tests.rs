@@ -648,6 +648,10 @@ impl Shell for FakeShell {
     fn app_pids(&self, _: &str) -> Result<Vec<i32>, String> {
         Ok(vec![10])
     }
+    fn uid_name(&self, uid: u32) -> Option<String> {
+        self.ran.borrow_mut().push(format!("id -un {uid}"));
+        (uid == 2000).then(|| "shell".to_owned())
+    }
 }
 
 /// The same log read both ways: the agent's entries and stock logcat's lines of them give one
@@ -715,4 +719,91 @@ fn the_stock_window_and_an_old_apps_pids() {
     assert_eq!(got["lines"], json!(["12-09 09:00:00.001    10    11 I App     : mine"]));
     let ran = shell.ran.borrow()[0].clone();
     assert!(ran.contains(" sh 120 -b main -b system -b crash *:I"), "{ran}");
+}
+
+/// The command a stock read of an app's lines builds, per API level: `--uid` from API 31, whose
+/// logcat has it; API 30's answers `Unknown option '--uid=..'`, so there `-v uid` labels each line
+/// and the uid column is filtered here; before, nothing (the app's pids are filtered here).
+#[test]
+fn an_apps_logcat_arguments_follow_the_api_level() {
+    assert_eq!(app_logcat_args(36, 10_050), ["--uid=10050"]);
+    assert_eq!(app_logcat_args(31, 10_050), ["--uid=10050"]);
+    assert_eq!(app_logcat_args(30, 10_050), ["-v", "uid"]);
+    assert!(app_logcat_args(29, 10_050).is_empty());
+    for (api, tail) in [(31, "-b main --uid=10050 *:I"), (30, "-b main -v uid *:I")] {
+        let shell = FakeShell { out: String::new(), api, ran: Default::default() };
+        let q = query(&json!({"bundle_id": "com.example.app", "buffer": "main", "since": 1_765_270_799_000_i64})).expect("query");
+        run_stock(&shell, &q, None).expect("stock");
+        let ran = shell.ran.borrow().last().cloned().expect("ran");
+        assert!(ran.ends_with(tail), "API {api}: {ran}");
+        // An app's own uid is printed as a number: no name is asked for.
+        assert!(!shell.ran.borrow().iter().any(|c| c.starts_with("id ")), "API {api}: {:?}", shell.ran.borrow());
+    }
+}
+
+/// `-v uid`'s column (a number, or a name of at most five characters) right after the time.
+#[test]
+fn a_uid_column_line_is_the_apps_threadtime_line_or_none() {
+    let line = "12-09 09:00:00.001 10050:   10    11 I App     : mine";
+    assert_eq!(uid_column_line(line, 10_050, None).as_deref(), Some("12-09 09:00:00.001    10    11 I App     : mine"));
+    assert_eq!(uid_column_line(line, 10_051, None), None, "another app's");
+    // A five-digit pid right after the colon, and a name in place of the number.
+    let named = "12-09 09:00:00.001 shell:12345 12345 W Tag     : a: b";
+    assert_eq!(uid_column_line(named, 2000, Some("shell")).as_deref(), Some("12-09 09:00:00.001 12345 12345 W Tag     : a: b"));
+    assert_eq!(uid_column_line(named, 2000, None), None, "a name with none to match");
+    assert_eq!(uid_column_line(" root:    1     1 I init    : x", 0, Some("root")), None, "no time");
+    assert_eq!(uid_column_line("--------- beginning of main", 0, None), None);
+    assert_eq!(uid_column_line("12-09 09:00:00.001          10    11 I App     : no uid", 10_050, None), None);
+}
+
+/// API 30 reads an app's lines (#2957's device check: `--uid` is unknown there) by the uid column,
+/// printed as the threadtime lines the native path gives, and shell's by its name.
+#[test]
+fn api_30_keeps_an_apps_lines_by_the_uid_column() {
+    let agent = FakeAgent {
+        reply: json!({"ok": true, "uid": 10_050, "entries": [
+            [1_765_270_800, 1_000_000, 0, 10, 11, 10_050, "I", "App", "mine"],
+            [1_765_270_800, 2_000_000, 0, 20, 20, 1_000, "I", "App", "not"],
+        ]}),
+        asked: Default::default(),
+    };
+    let shell = FakeShell {
+        out: [
+            "--------- beginning of main",
+            "12-09 09:00:00.001 10050:   10    11 I App     : mine",
+            "12-09 09:00:00.002  1000:   20    20 I App     : not",
+        ]
+        .join("\n"),
+        api: 30,
+        ran: Default::default(),
+    };
+    let q = query(&json!({"bundle_id": "com.example.app", "buffer": "main", "since": 1_765_270_799_000_i64})).expect("query");
+    let stock = run_stock(&shell, &q, None).expect("stock");
+    assert_eq!(stock, run_native(&agent, &q, None).expect("native"));
+    assert_eq!(stock["lines"], json!(["12-09 09:00:00.001    10    11 I App     : mine"]));
+    let mut shell = shell;
+    shell.out = "12-09 09:00:00.001 shell: 4321  4321 I Sh      : from shell\n12-09 09:00:00.002  root:    1     1 I init    : x\n".into();
+    struct ShellUid(FakeShell);
+    impl Shell for ShellUid {
+        fn run(&self, program: &str, args: &[String]) -> Result<String, String> {
+            self.0.run(program, args)
+        }
+        fn api_level(&self) -> Result<u32, String> {
+            self.0.api_level()
+        }
+        fn app_uid(&self, _: &str) -> Result<u32, String> {
+            Ok(2000)
+        }
+        fn app_pids(&self, p: &str) -> Result<Vec<i32>, String> {
+            self.0.app_pids(p)
+        }
+        fn uid_name(&self, uid: u32) -> Option<String> {
+            self.0.uid_name(uid)
+        }
+    }
+    let sh = ShellUid(shell);
+    let q = query(&json!({"bundle_id": "com.android.shell", "buffer": "main", "since": 1_765_270_799_000_i64})).expect("query");
+    let got = run_stock(&sh, &q, None).expect("stock");
+    assert_eq!(got["lines"], json!(["12-09 09:00:00.001  4321  4321 I Sh      : from shell"]));
+    assert!(sh.0.ran.borrow().iter().any(|c| c == "id -un 2000"), "{:?}", sh.0.ran.borrow());
 }

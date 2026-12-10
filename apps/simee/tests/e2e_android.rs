@@ -535,10 +535,21 @@ fn logs_buffers_since_and_clear_by_either_backend() {
     let lines = |v: &serde_json::Value| -> Vec<String> {
         v["lines"].as_array().expect("lines").iter().map(|l| l.as_str().expect("a line").to_owned()).collect()
     };
+    let android = sim_android::Android::from_env();
+    let api = android.device(&avd).ok().and_then(|d| d.api_level(&android)).expect("the AVD's API level");
     for backend in ["native", "stock"] {
         let since = now_ms() - 2_000;
         let marker = format!("simee-2477-{}-{backend}", std::process::id());
         let mut s2 = sim_api::Session::default();
+        // Before API 31 logd keeps the entries of the last several seconds through a clear (both
+        // paths, and plain `adb logcat -c`, seen on API 30): there the check is an older marker,
+        // logged well before the clear, being gone.
+        let old = format!("simee-2477-{}-{backend}-old", std::process::id());
+        if api < 31 {
+            let args = serde_json::json!(["-t", "SimeeE2e2477", "-p", "w", &old]);
+            sim_api::call_method(&mut s2, "exec", &serde_json::json!({"device": avd, "program": "log", "args": args})).expect("log");
+            std::thread::sleep(std::time::Duration::from_secs(15));
+        }
         let logged = sim_api::call_method(
             &mut s2,
             "exec",
@@ -560,7 +571,11 @@ fn logs_buffers_since_and_clear_by_either_backend() {
         assert_eq!((cleared["cleared"].as_bool(), cleared["backend_used"].as_str()), (Some(true), Some(backend)), "{cleared}");
         let after = call(serde_json::json!({"device": avd, "backend": "stock", "buffer": "main", "since": since, "tag": "SimeeE2e2477"}))
             .expect("after");
-        assert!(!lines(&after).iter().any(|l| l.ends_with(&marker)), "{backend}'s clear emptied main: {after}");
+        if api < 31 {
+            assert!(!lines(&after).iter().any(|l| l.ends_with(&old)), "{backend}'s clear emptied main's older entries: {after}");
+        } else {
+            assert!(!lines(&after).iter().any(|l| l.ends_with(&marker)), "{backend}'s clear emptied main: {after}");
+        }
     }
     let auto = call(serde_json::json!({"device": avd, "buffer": "crash"})).expect("auto");
     assert_eq!(auto["backend_used"], "native", "auto prefers native from API 30: {auto}");
