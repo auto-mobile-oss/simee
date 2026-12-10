@@ -173,20 +173,30 @@ fn connectivity_sets_and_reads_back_by_either_backend() {
         serde_json::from_str(&ok(&a)).expect("json")
     };
     let before = run(&[]);
+    // Puts the radios back even when an assertion below fails, so a failure leaves no airplane
+    // mode on for the tests after this one. Airplane mode first off, then the radios it took down.
+    struct Restore<'a>(&'a str, &'a serde_json::Value);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            for radio in ["airplane", "wifi", "data", "bluetooth", "nfc", "location"] {
+                if let Some(was) = self.1[radio].as_bool() {
+                    let flag = format!("--{radio}");
+                    let value = if was { "true" } else { "false" };
+                    sim(&["connectivity", self.0, flag.as_str(), value]);
+                }
+            }
+        }
+    }
+    let _restore = Restore(avd.as_str(), &before);
     for backend in ["native", "stock"] {
         let on = run(&["--airplane", "true", "--backend", backend]);
         assert_eq!((on["airplane"].clone(), on["backend_used"].clone()), (true.into(), backend.into()), "{on}");
         let state = sim_api::call_method(&mut sim_api::Session::default(), "network_state", &serde_json::json!({"device": avd}))
             .expect("network_state");
-        assert_eq!(state["offline"], true, "airplane mode reads as offline: {state}");
+        // `network_state` answers the shape `profile` (outputs.rs); airplane mode is its `offline`.
+        assert_eq!(state["profile"]["offline"], true, "airplane mode reads as offline: {state}");
         let off = run(&["--airplane", "false", "--wifi", "true", "--backend", backend]);
         assert_eq!((off["airplane"].clone(), off["wifi"].clone()), (false.into(), true.into()), "{off}");
-    }
-    for radio in ["wifi", "data", "bluetooth", "nfc", "airplane", "location"] {
-        if let Some(was) = before[radio].as_bool() {
-            let flag = format!("--{radio}");
-            run(&[flag.as_str(), if was { "true" } else { "false" }]);
-        }
     }
 }
 
