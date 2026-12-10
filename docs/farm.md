@@ -168,7 +168,8 @@ useful once its first boot finished. One build runs at a time on a host.
 leaves. Its clones inherit that data, not the profile's disables (those are kept on the host by
 UDID), so boot them with `profile` too. A golden built with another profile than the one asked for
 (none when `profile` is absent) is rebuilt. The cost is cosmetic: the wallpaper is black and the
-home-screen widgets are blank, because the poster and widget services never stored their state.
+home-screen widgets are blank, because the poster and widget services never stored their state
+(keeping PosterBoard on costs 253-410 MB a device, [The `slim` profile](#the-slim-profile)).
 A smoke run on iOS 27.2 (iPhone 17, 2026-12-09, host not quiet, 3 clones of each golden booted
 with `profile: "slim"`, medians): the golden's data was 0.50 GB against 1.79 GB (MobileAsset
 0.10 GB against 1.17 GB) and it built in 43 s against 96 s; each clone settled in 19.9 s against
@@ -194,7 +195,7 @@ and whether each can still be cloned. Delete a golden's device to drop it; the n
 
 `boot --profile slim` (or `simee profile <device> slim` on a booted one) disables (in the
 device's own launchd database) and stops 86 daemons no AutoMobile tool and no simee method needs: PosterBoard and the
-~15 poster extensions it keeps alive (~30-45 MB footprint each), widgets (chronod), Siri and
+16-17 poster extensions it keeps alive (233-345 MB together, below), widgets (chronod), Siri and
 suggestions, photo and media analysis, Health, Home, fitness, the Store, iCloud sync, Mail, News,
 Weather, Wallet, Game Center, Screen Time, watch and Find My companions, experiments and ML hosts,
 App Intents (linkd), account sync, Focus status, Memoji, Apple Intelligence's model catalog, Spotlight's
@@ -212,6 +213,24 @@ and `KEPT` in `crates/sim-trace/src/launchd_profiles.rs` ([ios.md](ios.md#launch
 | processes | 253-297 | 217-244 | 113-153 |
 | footprint (dirty memory, shared once) | 2.6-2.8 GB | 2.0-2.2 GB | 1.07-1.2 GB |
 | CPU of 8 devices together, 60 s after settle | 869 % | 25 % | 7 % |
+
+A slim device's home and lock screens have a black wallpaper, because PosterBoard is off: nothing
+else in the runtime draws one. Keeping it on was measured and rejected (#2736; smoke numbers,
+iPhone 17 Pro, n=3, docs/benchmarks-pending.md). A golden built with PosterBoard on stores the
+runtime's default (dynamic) poster, and its clones, booted with every other slim job off, cost:
+
+| slim clone, settled | iOS 27.2 | iOS 26.5 |
+| --- | --- | --- |
+| PosterBoard off (today) | 666-669 MB, settle 19.4-20.4 s | 919-925 MB, settle 15.8-16.8 s |
+| PosterBoard on, default poster | 921-922 MB, settle 43.6-44.6 s | 1,329-1,331 MB, settle 27.0-28.0 s |
+| PosterBoard and its poster extensions | 233-235 MB, 17 processes | 345 MB, 16 processes |
+| cost of the wallpaper | +253 MB, +24 s of settle | +410 MB, +11 s of settle |
+
+The cost is PosterBoard's gallery of poster extensions, which stay alive whatever poster is
+chosen: a static photo poster (simee's own gradient image, set through Photos' Use as Wallpaper)
+cost the same on iOS 27.2 (909-965 MB, PosterBoard and extensions 237 MB, settle 42.9-46.5 s) and
+still rendered black on slim. That is too much farm density for a wallpaper, so `slim` keeps
+PosterBoard off.
 
 Where the disables live: `launchd_sim` keeps its `launchctl disable`/`enable` overrides on the
 host, in `/private/var/tmp/com.apple.CoreSimulator.SimDevice.<UDID>/disabled.plist` (an XML
