@@ -847,15 +847,13 @@ mod tests {
     /// started together overlap; `lld_body` runs before the linker writes its output.
     #[cfg(unix)]
     fn fake_tools(root: &Path, lld_body: &str) -> Toolchain {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(root).expect("tools dir");
         let script = |name: &str, body: &str| {
             let path = root.join(name);
             let text = format!(
-                "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done\nsleep 0.2\nprintf partial > \"$out\"\n{body}\nprintf done > \"$out\"\n"
+                "while [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done\nsleep 0.2\nprintf partial > \"$out\"\n{body}\nprintf done > \"$out\"\n"
             );
-            std::fs::write(&path, text).expect("script");
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            crate::testing::write_script(&path, &text);
             path
         };
         Toolchain { clang: script("clang", ""), lld: script("lld", lld_body) }

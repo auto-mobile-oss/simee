@@ -8,5 +8,6 @@
 - `guest_time.rs` (the guest clock's model, #187: guest time as a function of host time under freeze, step and rate, the offset each transition programs, never backwards; step sub-steps over vtimer deadlines; rates, durations, the `clock` status line)
 - `lib.rs` (the module list; `simee-core` re-exports each module under its old path)
 - `memory.rs` (an Android device's memory as emu sees it, #776: the emu process's resident memory, the balloon's size and target and the guest's statistics, and the console's `memory` line)
+- `script.rs` (unix, tests and the `testing` feature: `write_script`, the one way a test writes a fake `/bin/sh` executable; `sim_core::script` re-exports it)
 - `segment.rs` (`net-segment`, #539: planning one L2 segment between linked Android devices: the link subnet, a NIC's MAC and addresses per member)
 - `vhal.rs` (the vehicle HAL's `EmulatorMessage` codec, property names and values)

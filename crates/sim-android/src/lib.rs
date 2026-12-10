@@ -4404,12 +4404,9 @@ esac
 
     /// A fake `adb` that counts its runs in `<root>/adb-runs` and answers `1`.
     fn fake_adb(f: &Fixture) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let dir = f.root.join("sdk/platform-tools");
         std::fs::create_dir_all(&dir).expect("platform-tools");
-        let adb = dir.join("adb");
-        std::fs::write(&adb, format!("#!/bin/sh\necho run >> {}/adb-runs\necho 1\n", f.root.display())).expect("adb");
-        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        crate::testing::write_script(&dir.join("adb"), &format!("echo run >> {}/adb-runs\necho 1\n", f.root.display()));
         f.root.join("adb-runs")
     }
 
@@ -4417,17 +4414,15 @@ esac
     /// (`loaded` also creates `<root>/balloon.loaded`, the fake guest's driver), logging each run
     /// to `<root>/adb-log`.
     fn balloon_adb(f: &Fixture, mode: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = f.root.join("sdk/platform-tools");
         std::fs::create_dir_all(&dir).expect("platform-tools");
         let root = f.root.display();
         std::fs::write(f.root.join("balloon-mode"), mode).expect("mode");
         let script = format!(
-            "#!/bin/sh\necho \"$*\" >> {root}/adb-log\ncase \"$*\" in *@balloon:*) m=$(cat {root}/balloon-mode); \
+            "echo \"$*\" >> {root}/adb-log\ncase \"$*\" in *@balloon:*) m=$(cat {root}/balloon-mode); \
              [ \"$m\" = loaded ] && touch {root}/balloon.loaded; echo \"@balloon:$m\";; esac\n"
         );
-        std::fs::write(dir.join("adb"), script).expect("adb");
-        std::fs::set_permissions(dir.join("adb"), std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        crate::testing::write_script(&dir.join("adb"), &script);
     }
 
     #[test]
@@ -4519,17 +4514,15 @@ esac
     /// A fake `adb` whose window list has System UI's ANR dialog for the first `anr_looks` looks
     /// (`<root>/anr-looks` counts them), none after; anything else answers 1 (`sys.boot_completed`).
     fn anr_adb(f: &Fixture, anr_looks: usize) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let dir = f.root.join("sdk/platform-tools");
         std::fs::create_dir_all(&dir).expect("platform-tools");
         let (root, anr) = (f.root.display(), "  Window #3 Window{3f59ea2 u0 Application Not Responding: com.android.systemui}:");
         let script = format!(
-            "#!/bin/sh\ncase \"$*\" in *dumpsys*) echo look >> {root}/anr-looks; \
+            "case \"$*\" in *dumpsys*) echo look >> {root}/anr-looks; \
              if [ $(wc -l < {root}/anr-looks) -le {anr_looks} ]; then echo '{anr}'; fi;; \
              *) echo 1;; esac\n"
         );
-        std::fs::write(dir.join("adb"), script).expect("adb");
-        std::fs::set_permissions(dir.join("adb"), std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        crate::testing::write_script(&dir.join("adb"), &script);
         f.root.join("anr-looks")
     }
 
