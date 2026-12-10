@@ -28,8 +28,11 @@
 //!
 //! A run that dies between the clone and the removal leaves a hidden temporary file
 //! (`.<name>.simee-dedupe-<pid>-<seq>`, [`dd::temp_name`]) holding bytes the device already has.
-//! The plan's walk and each run remove those whose name is exactly that pattern and whose process
-//! is gone; the plan counts them per device (`temps_removed`).
+//! The plan's walk and each run remove those whose name is exactly that pattern, whose process is
+//! gone and whose bytes are the file beside it's; the plan counts them per device
+//! (`temps_removed`) and names the ones it kept (`temps_kept`). When a swap back fails, the
+//! original is renamed to `.<name>.simee-dedupe-original-<pid>-<seq>` ([`kept_name`]), which no
+//! sweep matches, and the device's result names it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -52,6 +55,9 @@ pub(crate) struct Plan {
     pub unreadable: BTreeMap<String, String>,
     /// Per device, the temporary files a dead run left that the walk removed.
     pub swept: BTreeMap<String, usize>,
+    /// Per device, the temporary files a dead run left that the walk kept: their bytes aren't the
+    /// file beside them's, or there is no such file.
+    pub temps_kept: BTreeMap<String, Vec<PathBuf>>,
 }
 
 impl Plan {
@@ -69,6 +75,9 @@ impl Plan {
         let mut v = json!({"runtime": self.runtimes.get(id), "files": s.files, "bytes": s.bytes, "source_of": s.source_of});
         if let Some(n) = self.swept.get(id).filter(|n| **n > 0) {
             v["temps_removed"] = json!(n);
+        }
+        if let Some(kept) = self.temps_kept.get(id).filter(|k| !k.is_empty()) {
+            v["temps_kept"] = json!(kept.iter().map(|p| p.display().to_string()).collect::<Vec<_>>());
         }
         v
     }
@@ -90,7 +99,8 @@ pub(crate) fn plan(items: &[&Item]) -> Plan {
     for item in items {
         match scan(item) {
             Ok((dir, runtime, found, swept)) => {
-                out.swept.insert(item.id.clone(), swept);
+                out.swept.insert(item.id.clone(), swept.removed);
+                out.temps_kept.insert(item.id.clone(), swept.kept);
                 files.extend(found.into_iter().map(|(rel, dev, size, path)| {
                     let device = item.id.clone();
                     (Candidate { device, runtime: runtime.clone(), rel, dev, size, hash: String::new(), meta: String::new() }, path)
@@ -124,9 +134,31 @@ pub(crate) fn plan(items: &[&Item]) -> Plan {
 /// A candidate file found by the walk: `(rel, st_dev, size, path)`.
 type Found = (String, u64, u64, PathBuf);
 
-/// A device's directory, its runtime, its candidate files and how many temporary files of a dead
-/// run the walk removed.
-type Scanned = (PathBuf, String, Vec<Found>, usize);
+/// A device's directory, its runtime, its candidate files and what the walk did with the temporary
+/// files of a dead run.
+type Scanned = (PathBuf, String, Vec<Found>, Swept);
+
+/// The temporary files of a dead run a walk or a sweep met: how many it removed, and the ones it
+/// kept.
+#[derive(Debug, Default)]
+struct Swept {
+    removed: usize,
+    kept: Vec<PathBuf>,
+}
+
+impl Swept {
+    /// Removes the temporary file at `path` (named `name`, lstat `m`) when [`stale_temp`] says a
+    /// dead run left it with the bytes of the file beside it; keeps it otherwise when its run is
+    /// gone. A live run's is left alone and not counted.
+    #[cfg(unix)]
+    fn temp(&mut self, path: &Path, name: &str, m: &std::fs::Metadata) {
+        match stale_temp(path, name, m) {
+            Some(true) => self.removed += usize::from(std::fs::remove_file(path).is_ok()),
+            Some(false) => self.kept.push(path.to_path_buf()),
+            None => {}
+        }
+    }
+}
 
 fn scan(item: &Item) -> Result<Scanned, String> {
     let dir = crate::storage_trim::device_dir(item)?;
@@ -134,19 +166,19 @@ fn scan(item: &Item) -> Result<Scanned, String> {
     let data = dir.join("data");
     crate::storage_trim::require_plain_dir(&dir)?;
     crate::storage_trim::require_plain_dir(&data)?;
-    let (found, swept) = if data.is_dir() { walk(&data)? } else { (Vec::new(), 0) };
+    let (found, swept) = if data.is_dir() { walk(&data)? } else { (Vec::new(), Swept::default()) };
     Ok((dir, runtime, found, swept))
 }
 
 /// The candidate files under `data`: a directory on another volume, a symlink and anything that
 /// isn't a regular file are skipped (never followed), and so is a directory that can't be read.
-/// A dead run's temporary file is removed ([`stale_temp`]) and counted; a live run's is skipped.
+/// A dead run's temporary file is removed or kept ([`Swept::temp`]); a live run's is skipped.
 #[cfg(unix)]
-fn walk(data: &Path) -> Result<(Vec<Found>, usize), String> {
+fn walk(data: &Path) -> Result<(Vec<Found>, Swept), String> {
     use std::os::unix::fs::MetadataExt;
     let root = std::fs::symlink_metadata(data).map_err(|e| format!("{}: {e}", data.display()))?;
     let mut out = Vec::new();
-    let mut swept = 0;
+    let mut swept = Swept::default();
     let mut todo = vec![data.to_path_buf()];
     while let Some(dir) = todo.pop() {
         let Ok(read) = std::fs::read_dir(&dir) else { continue };
@@ -163,7 +195,7 @@ fn walk(data: &Path) -> Result<(Vec<Found>, usize), String> {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
             if dd::temp_pid(name).is_some() {
-                swept += usize::from(stale_temp(name, &m) && std::fs::remove_file(&path).is_ok());
+                swept.temp(&path, name, &m);
                 continue;
             }
             if !m.is_file() || !dd::is_candidate(name, m.len(), m.nlink()) {
@@ -178,37 +210,71 @@ fn walk(data: &Path) -> Result<(Vec<Found>, usize), String> {
 }
 
 #[cfg(not(unix))]
-fn walk(_data: &Path) -> Result<(Vec<Found>, usize), String> {
+fn walk(_data: &Path) -> Result<(Vec<Found>, Swept), String> {
     Err("a dedupe needs copy-on-write clones: macOS only".into())
 }
 
-/// Whether the file `name` (lstat `m`) is a temporary file a run that is gone left: its name is
-/// exactly [`dd::temp_name`]'s, it is a regular file with one link, and no process has its pid.
+/// Whether the file at `path` (named `name`, lstat `m`) is a temporary file a run that is gone
+/// left: its name is exactly [`dd::temp_name`]'s, it is a regular file with one link, and no
+/// process has its pid; `None` when it isn't. Then `Some(true)` when it may be removed: the file
+/// beside it whose name it carries holds the same bytes (what a crash between the swap and the
+/// removal leaves), and `Some(false)` when it must be kept (its bytes differ, or that file is gone).
 #[cfg(unix)]
-fn stale_temp(name: &str, m: &std::fs::Metadata) -> bool {
+fn stale_temp(path: &Path, name: &str, m: &std::fs::Metadata) -> Option<bool> {
     use std::os::unix::fs::MetadataExt;
-    m.is_file() && m.nlink() == 1 && dd::temp_pid(name).is_some_and(|pid| !crate::inspect::alive(pid))
+    if !(m.is_file() && m.nlink() == 1 && dd::temp_pid(name).is_some_and(|pid| !crate::inspect::alive(pid))) {
+        return None;
+    }
+    let same = || -> std::io::Result<bool> {
+        let base = temp_base(name).ok_or_else(|| std::io::Error::other("not a temporary name"))?;
+        let (t, f) = (
+            open_nofollow(path).map_err(std::io::Error::other)?,
+            open_nofollow(&path.with_file_name(base)).map_err(std::io::Error::other)?,
+        );
+        let (tm, fm) = (t.metadata()?, f.metadata()?);
+        Ok(fm.is_file() && fm.dev() == tm.dev() && (fm.ino() == tm.ino() || (fm.len() == tm.len() && same_bytes(&t, &f)?)))
+    };
+    Some(same().unwrap_or(false))
 }
 
-/// Removes the temporary files of a dead run directly in `dir` (not below it); how many.
+/// The name of the file a [`dd::temp_name`] stands beside: `.<name>.simee-dedupe-<pid>-<seq>`
+/// without its dot and tag.
 #[cfg(unix)]
-fn sweep(dir: &Path) -> usize {
-    let Ok(read) = std::fs::read_dir(dir) else { return 0 };
-    let mut n = 0;
+fn temp_base(temp: &str) -> Option<&str> {
+    dd::temp_pid(temp)?;
+    let (base, _) = temp.strip_prefix('.')?.rsplit_once(".simee-dedupe-")?;
+    Some(base)
+}
+
+/// The name the original of `name` is kept under when the swap back fails: hidden, beside it, and
+/// never a [`dd::temp_name`], so no sweep removes it.
+#[cfg(unix)]
+fn kept_name(name: &str, pid: u32, seq: u64) -> String {
+    format!(".{name}.simee-dedupe-original-{pid}-{seq}")
+}
+
+/// Removes the temporary files of a dead run directly in `dir` (not below it) that hold the bytes
+/// of the file beside them.
+#[cfg(unix)]
+fn sweep(dir: &Path) -> Swept {
+    let mut swept = Swept::default();
+    let Ok(read) = std::fs::read_dir(dir) else { return swept };
     for entry in read.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         let path = entry.path();
-        if dd::temp_pid(name).is_some() && std::fs::symlink_metadata(&path).is_ok_and(|m| stale_temp(name, &m)) {
-            n += usize::from(std::fs::remove_file(&path).is_ok());
+        if dd::temp_pid(name).is_some()
+            && let Ok(m) = std::fs::symlink_metadata(&path)
+        {
+            swept.temp(&path, name, &m);
         }
     }
-    n
+    swept
 }
 
 #[cfg(not(unix))]
-fn sweep(_dir: &Path) -> usize {
-    0
+fn sweep(_dir: &Path) -> Swept {
+    Swept::default()
 }
 
 /// Opens `path` for reading without following a symlink at its last component.
@@ -355,13 +421,33 @@ pub(crate) struct Outcome {
     /// When the device or a source was found booting partway: where the run stopped and why (the
     /// files it hadn't reached were kept as they were).
     pub stopped: Option<String>,
+    /// The originals kept under another name because swapping them back failed.
+    pub kept: Vec<PathBuf>,
 }
 
 impl Outcome {
-    /// What the result's `reason` says: why it stopped, then what was left.
+    /// What the result's `reason` says: why it stopped, what was left, then where originals were
+    /// kept.
     pub fn reason(&self) -> Option<String> {
-        let parts: Vec<&str> = self.stopped.iter().chain(&self.left).map(String::as_str).collect();
+        let kept = (!self.kept.is_empty()).then(|| {
+            let paths: Vec<String> = self.kept.iter().map(|p| p.display().to_string()).collect();
+            format!("swapping back failed, the originals are kept at: {}", paths.join(", "))
+        });
+        let parts: Vec<&str> = self.stopped.iter().chain(&self.left).chain(&kept).map(String::as_str).collect();
         (!parts.is_empty()).then(|| parts.join("; "))
+    }
+}
+
+/// Why one file was left as it was, and where its original is when it no longer has its name.
+#[derive(Debug)]
+struct Left {
+    why: String,
+    kept: Option<PathBuf>,
+}
+
+impl From<String> for Left {
+    fn from(why: String) -> Self {
+        Self { why, kept: None }
     }
 }
 
@@ -402,7 +488,10 @@ pub(crate) fn run(item: &Item, plan: &Plan, facts: &dyn Facts, clone: CloneFn) -
                 out.files += 1;
                 out.bytes += r.size;
             }
-            Err(e) => failed.push(e),
+            Err(e) => {
+                out.kept.extend(e.kept);
+                failed.push(e.why);
+            }
         }
     }
     out.left = failed.first().map(|first| {
@@ -468,14 +557,16 @@ fn same_bytes(a: &std::fs::File, b: &std::fs::File) -> std::io::Result<bool> {
 }
 
 /// A temporary name this run made, removed when the replacement is done: the clone, or after the
-/// swap the replaced file.
+/// swap the replaced file. Disarmed (`None`) when it holds an original that must be kept.
 #[cfg(unix)]
-struct Temp<'a>(&'a Path);
+struct Temp<'a>(Option<&'a Path>);
 
 #[cfg(unix)]
 impl Drop for Temp<'_> {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(self.0);
+        if let Some(p) = self.0 {
+            let _ = std::fs::remove_file(p);
+        }
     }
 }
 
@@ -487,40 +578,41 @@ fn at(p: &Path) -> impl Fn(std::io::Error) -> String + '_ {
 
 /// Replaces `dst` with a clone of `src` (see the module's steps).
 #[cfg(unix)]
-fn replace(src: &Path, dst: &Path, r: &Replacement, clone: CloneFn) -> Result<(), String> {
+fn replace(src: &Path, dst: &Path, r: &Replacement, clone: CloneFn) -> Result<(), Left> {
     use std::os::unix::fs::MetadataExt;
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let before = std::fs::symlink_metadata(dst).map_err(at(dst))?;
     if !before.is_file() || before.nlink() != 1 || before.len() != r.size {
-        return Err(format!("{} changed since the plan", dst.display()));
+        return Err(format!("{} changed since the plan", dst.display()).into());
     }
     let s = open_nofollow(src)?;
     let d = open_nofollow(dst)?;
     let sm = s.metadata().map_err(at(src))?;
     let dm = d.metadata().map_err(at(dst))?;
     if !sm.is_file() || sm.len() != r.size || sm.nlink() != 1 {
-        return Err(format!("{} changed since the plan", src.display()));
+        return Err(format!("{} changed since the plan", src.display()).into());
     }
     if (dm.dev(), dm.ino()) != (before.dev(), before.ino()) {
-        return Err(format!("{} changed since the plan", dst.display()));
+        return Err(format!("{} changed since the plan", dst.display()).into());
     }
     if sm.dev() != dm.dev() || sm.ino() == dm.ino() {
-        return Err(format!("{} and {} aren't two files on one volume", src.display(), dst.display()));
+        return Err(format!("{} and {} aren't two files on one volume", src.display(), dst.display()).into());
     }
     if !same_bytes(&s, &d).map_err(at(dst))? {
-        return Err(format!("{} no longer holds the same bytes as {}", dst.display(), src.display()));
+        return Err(format!("{} no longer holds the same bytes as {}", dst.display(), src.display()).into());
     }
     if xattrs(&s).map_err(at(src))? != xattrs(&d).map_err(at(dst))? {
-        return Err(format!("{}'s extended attributes differ from {}'s", dst.display(), src.display()));
+        return Err(format!("{}'s extended attributes differ from {}'s", dst.display(), src.display()).into());
     }
     if flags(&sm) != flags(&dm) {
-        return Err(format!("{}'s file flags differ from {}'s", dst.display(), src.display()));
+        return Err(format!("{}'s file flags differ from {}'s", dst.display(), src.display()).into());
     }
     let name = dst.file_name().ok_or_else(|| format!("{} has no file name", dst.display()))?.to_string_lossy();
-    let tmp = dst.with_file_name(dd::temp_name(&name, std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    let (pid, seq) = (std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
+    let tmp = dst.with_file_name(dd::temp_name(&name, pid, seq));
     clone(&s, &tmp).map_err(at(&tmp))?;
-    let _made = Temp(&tmp);
+    let mut made = Temp(Some(&tmp));
     let t = open_nofollow(&tmp)?;
     let tm = t.metadata().map_err(at(&tmp))?;
     // The replaced file's owner, mode and times; ownership first (it can clear set-id bits).
@@ -534,38 +626,90 @@ fn replace(src: &Path, dst: &Path, r: &Replacement, clone: CloneFn) -> Result<()
     let times = rustix::fs::Timestamps { last_access: ts(dm.atime(), dm.atime_nsec()), last_modification: ts(dm.mtime(), dm.mtime_nsec()) };
     rustix::fs::futimens(&t, &times).map_err(|e| format!("{}: {e}", tmp.display()))?;
     if xattrs(&t).map_err(at(&tmp))? != xattrs(&d).map_err(at(dst))? {
-        return Err(format!("the clone of {} didn't carry its extended attributes", src.display()));
+        return Err(format!("the clone of {} didn't carry its extended attributes", src.display()).into());
     }
     // The shared copy is the one compared (a clone is of its descriptor's inode), and the replaced
     // file must be unchanged since: its inode, size, and modification and change times.
     let stamp = |m: &std::fs::Metadata| (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec());
     if stamp(&s.metadata().map_err(at(src))?) != stamp(&sm) {
-        return Err(format!("{} changed while it was compared", src.display()));
+        return Err(format!("{} changed while it was compared", src.display()).into());
     }
     let now = std::fs::symlink_metadata(dst).map_err(at(dst))?;
     if stamp(&now) != stamp(&dm) {
-        return Err(format!("{} changed while it was compared", dst.display()));
+        return Err(format!("{} changed while it was compared", dst.display()).into());
     }
     // The clone takes the file's name and the file the temporary one, in one step. The file must
     // still be as it was compared (a rename changes only its change time): a write that landed
-    // after the stamp above swaps the two back, so it is never lost. `_made` then removes whichever
-    // is under the temporary name.
+    // after the stamp above swaps the two back, so it is never lost. From here every failure swaps
+    // back; `made` then removes whichever is under the temporary name.
     swap(&tmp, dst).map_err(at(dst))?;
-    let undo = |why: String| match swap(&tmp, dst) {
-        Ok(()) => why,
-        Err(e) => format!("{why}, and swapping it back failed ({e}): the file is at {}", tmp.display()),
-    };
+    let Err(why) = verify(&tmp, dst, &dm, r, src) else { return Ok(()) };
+    match fault(Fault::SwapBack).and_then(|()| swap(&tmp, dst)) {
+        Ok(()) => Err(why.into()),
+        Err(e) => {
+            // The original is under the temporary name: never removed, and moved off the name a
+            // sweep would match.
+            made.0 = None;
+            let kept = dst.with_file_name(kept_name(&name, pid, seq));
+            match std::fs::rename(&tmp, &kept) {
+                Ok(()) => Err(Left {
+                    why: format!("{why}, and swapping it back failed ({e}): the original is at {}", kept.display()),
+                    kept: Some(kept),
+                }),
+                Err(e2) => Err(Left {
+                    why: format!(
+                        "{why}, and swapping it back failed ({e}): the original is at {} (keeping it under another name failed: {e2})",
+                        tmp.display()
+                    ),
+                    kept: Some(tmp.clone()),
+                }),
+            }
+        }
+    }
+}
+
+/// After the swap: the original, now at `tmp`, must still be as it was compared (`dm`), and the
+/// clone at `dst` must read back as the plan's (size, mode, times and hash).
+#[cfg(unix)]
+fn verify(tmp: &Path, dst: &Path, dm: &std::fs::Metadata, r: &Replacement, src: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
     let same = |m: &std::fs::Metadata| (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.mode(), m.uid(), m.gid());
-    match std::fs::symlink_metadata(&tmp) {
-        Ok(m) if same(&m) == same(&dm) => {}
-        Ok(_) => return Err(undo(format!("{} changed while it was replaced", dst.display()))),
-        Err(e) => return Err(undo(format!("{}: {e}", tmp.display()))),
+    let m = std::fs::symlink_metadata(tmp).map_err(at(tmp))?;
+    if same(&m) != same(dm) {
+        return Err(format!("{} changed while it was replaced", dst.display()));
     }
-    let after = std::fs::symlink_metadata(dst).map_err(at(dst))?;
+    let after = fault(Fault::Meta).and_then(|()| std::fs::symlink_metadata(dst)).map_err(at(dst))?;
     let kept = after.len() == r.size && after.mode() == dm.mode() && (after.mtime(), after.mtime_nsec()) == (dm.mtime(), dm.mtime_nsec());
-    if !kept || hash(dst)?.as_deref() != Some(r.hash.as_str()) {
-        return Err(undo(format!("the clone of {} didn't read back as planned", src.display())));
+    if !kept || fault(Fault::Hash).map_err(at(dst)).and_then(|()| hash(dst))?.as_deref() != Some(r.hash.as_str()) {
+        return Err(format!("the clone of {} didn't read back as planned", src.display()));
     }
+    Ok(())
+}
+
+/// A failure a test injects after the swap: reading the clone's metadata, hashing it, or the
+/// swap back.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fault {
+    Meta,
+    Hash,
+    SwapBack,
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    /// The failures [`fault`] injects on this thread.
+    static FAULTS: std::cell::Cell<&'static [Fault]> = const { std::cell::Cell::new(&[]) };
+}
+
+/// `Err` when a test injects `f`; always `Ok` outside tests.
+#[cfg(unix)]
+fn fault(f: Fault) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAULTS.get().contains(&f) {
+        return Err(std::io::Error::other(format!("injected {f:?}")));
+    }
+    let _ = f;
     Ok(())
 }
 
@@ -582,8 +726,8 @@ fn swap(_a: &Path, _b: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn replace(_src: &Path, _dst: &Path, _r: &Replacement, _clone: CloneFn) -> Result<(), String> {
-    Err("a dedupe needs copy-on-write clones: macOS only".into())
+fn replace(_src: &Path, _dst: &Path, _r: &Replacement, _clone: CloneFn) -> Result<(), Left> {
+    Err(Left::from(String::from("a dedupe needs copy-on-write clones: macOS only")))
 }
 
 #[cfg(test)]

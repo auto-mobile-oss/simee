@@ -169,7 +169,7 @@ fn a_run_replaces_each_file_with_a_clone_and_keeps_its_owner_mode_and_times() {
         .expect("times");
     let before = fs::symlink_metadata(&dst).expect("meta");
     let o = run(&items[1], &plan, &shut_down(), clone).expect("run");
-    assert_eq!(o, Outcome { files: 2, bytes: 2 * BIG as u64, left: None, stopped: None });
+    assert_eq!(o, Outcome { files: 2, bytes: 2 * BIG as u64, left: None, stopped: None, kept: Vec::new() });
     let after = fs::symlink_metadata(&dst).expect("meta");
     assert_ne!(after.ino(), before.ino(), "a new file (the clone)");
     assert_eq!(fs::read(&dst).expect("read"), blob(2, BIG));
@@ -333,4 +333,95 @@ fn extended_attributes_must_match_and_are_kept() {
     set(&data(&items[2]).join(rel), b"two");
     let o = run(&items[2], &plan, &shut_down(), clone).expect("run");
     assert!(o.left.expect("left").contains("extended attributes differ"));
+}
+
+/// Runs `f` with `faults` injected after each swap on this thread.
+fn with_faults<T>(faults: &'static [Fault], f: impl FnOnce() -> T) -> T {
+    FAULTS.set(faults);
+    let out = f();
+    FAULTS.set(&[]);
+    out
+}
+
+/// The names in `dir`, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = fs::read_dir(dir).expect("dir").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    out.sort();
+    out
+}
+
+/// Every failure after the swap swaps the two back: the original keeps its name and its inode,
+/// and no temporary file is left (#3013 D1: reading the clone's metadata and hashing it returned
+/// early, so the original under the temporary name was removed and the unverified clone kept).
+#[test]
+fn a_failure_after_the_swap_swaps_the_original_back() {
+    for (fault, tag) in [(Fault::Meta, "fault-meta"), (Fault::Hash, "fault-hash")] {
+        let (_root, items) = world(tag);
+        let plan = plan(&refs(&items));
+        let dst = data(&items[1]).join("var/db/uuidtext/AB/CDEF");
+        let ino = fs::symlink_metadata(&dst).expect("meta").ino();
+        let faults: &'static [Fault] = if fault == Fault::Meta { &[Fault::Meta] } else { &[Fault::Hash] };
+        let o = with_faults(faults, || run(&items[1], &plan, &shut_down(), clone)).expect("run");
+        let left = o.left.as_deref().expect("left");
+        assert!(o.files == 0 && left.starts_with("2 of its 2 files were left as they were"), "{tag}: {left}");
+        assert!(left.contains("injected"), "{tag}: {left}");
+        assert_eq!(fs::symlink_metadata(&dst).expect("meta").ino(), ino, "{tag}: the original is back under its name");
+        assert_eq!(fs::read(&dst).expect("read"), blob(2, BIG), "{tag}");
+        assert_eq!(names(dst.parent().expect("dir")), ["CDEF"], "{tag}: no temporary file left");
+    }
+}
+
+/// When the swap back fails too, the original (under the temporary name) is never removed: it is
+/// renamed to a kept name the stale-temporary sweep never matches, and the device's result names
+/// it (#3013 D2).
+#[test]
+fn a_failed_swap_back_keeps_the_original_under_a_name_no_sweep_removes() {
+    let (_root, items) = world("fault-swap-back");
+    let plan = plan(&refs(&items));
+    let dir = data(&items[1]).join("var/db/uuidtext/AB");
+    let ino = fs::symlink_metadata(dir.join("CDEF")).expect("meta").ino();
+    let o = with_faults(&[Fault::Hash, Fault::SwapBack], || run(&items[1], &plan, &shut_down(), clone)).expect("run");
+    assert_eq!(o.files, 0, "{o:?}");
+    let kept: Vec<String> = names(&dir).into_iter().filter(|n| n != "CDEF").collect();
+    assert_eq!(kept.len(), 1, "the original is kept beside the file: {kept:?}");
+    let kept = dir.join(&kept[0]);
+    assert_eq!(fs::symlink_metadata(&kept).expect("meta").ino(), ino, "it is the original");
+    assert!(dd::temp_pid(&kept.file_name().expect("name").to_string_lossy()).is_none(), "no sweep matches {}", kept.display());
+    let reason = o.reason().expect("reason");
+    assert!(reason.contains(&kept.display().to_string()), "the result names it: {reason}");
+    // Neither the next plan's walk nor its run removes it.
+    let again = plan_any(&items);
+    assert!(kept.exists() && again.swept[B] == 0, "{:?}", again.swept);
+}
+
+fn plan_any(items: &[Item]) -> Plan {
+    plan(&refs(items))
+}
+
+/// A dead run's temporary file is removed only when it holds the same bytes as the file beside it
+/// (what a crash between the swap and the removal leaves); one that differs, or has no file beside
+/// it, is kept and named in the plan (`temps_kept`).
+#[test]
+fn a_stale_temporary_file_that_differs_from_its_file_is_kept() {
+    let (_root, items) = world("temps-differ");
+    let dir = data(&items[1]).join("var/db/uuidtext/AB");
+    let dead = 2_000_000_000;
+    let same = dir.join(dd::temp_name("CDEF", dead, 0));
+    let differs = dir.join(dd::temp_name("CDEF", dead, 1));
+    let orphan = dir.join(dd::temp_name("GONE", dead, 2));
+    write(&same, &blob(2, BIG));
+    write(&differs, &blob(7, BIG));
+    write(&orphan, &blob(2, BIG));
+    let plan = plan(&refs(&items));
+    assert!(!same.exists(), "a copy of the file beside it is removed");
+    assert!(differs.exists() && orphan.exists(), "anything else is kept");
+    assert_eq!(plan.swept[B], 1);
+    let mut kept: Vec<String> =
+        plan.device_json(B)["temps_kept"].as_array().expect("temps_kept").iter().map(|v| v.as_str().expect("path").to_owned()).collect();
+    kept.sort();
+    assert_eq!(kept, [differs.display().to_string(), orphan.display().to_string()]);
+    assert!(plan.device_json(A).get("temps_kept").is_none());
+    // The run's sweep keeps them too.
+    let o = run(&items[1], &plan, &shut_down(), clone).expect("run");
+    assert!(o.files > 0 && differs.exists() && orphan.exists(), "{o:?}");
 }

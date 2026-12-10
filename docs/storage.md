@@ -162,9 +162,12 @@ simulator data has none).
 
 A run that dies between the clone and the removal leaves a hidden temporary file beside the file
 (`.<name>.simee-dedupe-<pid>-<n>`) holding bytes the device already has. The plan's walk and each
-run remove those whose name is exactly that pattern and whose process is gone, and never take one
-for a file to share; the plan counts them per device (`temps_removed`), so a dry run can remove
-them.
+run remove those whose name is exactly that pattern, whose process is gone and whose bytes are the
+file beside it's, and never take one for a file to share; the plan counts them per device
+(`temps_removed`), so a dry run can remove them. One whose bytes differ, or with no file beside it,
+is kept and the plan names it (`temps_kept`). When swapping a file back fails, its original is
+renamed to `.<name>.simee-dedupe-original-<pid>-<n>`, which no sweep matches, and the device's
+result names it.
 
 The plan lists, per device, the files it loses (`files`, `bytes`) and how many of its files others
 share (`source_of`); a device that is only a source frees nothing, and a device with no identical

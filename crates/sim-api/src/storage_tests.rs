@@ -120,10 +120,10 @@ impl Host for Fake {
         let s = plan.summary(&item.id).unwrap_or_default();
         if self.stops.contains(&item.id.as_str()) {
             let stopped = format!("stopped after 1 of its {} files: device {} isn't shut down (its state booting)", s.files, item.id);
-            return Ok(crate::storage_dedupe::Outcome { files: 1, bytes: 1000, left: None, stopped: Some(stopped) });
+            return Ok(crate::storage_dedupe::Outcome { files: 1, bytes: 1000, left: None, stopped: Some(stopped), kept: Vec::new() });
         }
         let left = (item.id == "UDID-2").then(|| "1 of its 2 files was left as it was (first: changed)".to_owned());
-        Ok(crate::storage_dedupe::Outcome { files: s.files, bytes: s.bytes, left, stopped: None })
+        Ok(crate::storage_dedupe::Outcome { files: s.files, bytes: s.bytes, left, stopped: None, kept: Vec::new() })
     }
     fn cleanup(&mut self, platform: Platform, ids: &[String]) -> Result<Vec<Value>, String> {
         self.calls.push(format!("cleanup {} {}", platform.as_str(), ids.join(",")));
