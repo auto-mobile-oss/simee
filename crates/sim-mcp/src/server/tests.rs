@@ -1261,3 +1261,61 @@ fn tools_list_overhead() {
 
 mod drain;
 mod safety;
+
+/// An observe-shaped result of `n` nodes in one window, as the wire's `node` arrays nest them.
+fn observe_of(n: usize) -> Value {
+    let rows: Vec<Value> = (0..n)
+        .map(|i| {
+            json!({"role": "button", "class": "UIButton", "text": format!("Item {i}"), "clickable": "true",
+            "bounds": {"left": 0.0, "top": i as f64, "right": 100.0, "bottom": i as f64 + 20.0}})
+        })
+        .collect();
+    json!({"windows": [{"id": 1, "node": [{"role": "list", "node": rows}]}], "screen": {"width": 390, "height": 844}})
+}
+
+/// A big result is not sent twice (#2730): a current-revision client gets a one-line text and the
+/// whole result as `structuredContent`; an older client keeps the full JSON text; a small result
+/// keeps its text in both.
+#[test]
+fn a_big_result_is_one_line_of_text_for_a_modern_client_and_full_text_for_an_older_one() {
+    let big = observe_of(200);
+    let modern = tools::result("observe", Ok(big.clone()), Era::Modern);
+    let text = modern["content"][0]["text"].as_str().expect("text");
+    assert_eq!(text, "ok: 201 nodes, 1 windows; full result in structuredContent");
+    assert_eq!(modern["structuredContent"], big);
+
+    let legacy = tools::result("observe", Ok(big.clone()), Era::Legacy);
+    assert_eq!(legacy["content"][0]["text"].as_str().expect("text"), big.to_string());
+    assert_eq!(legacy["structuredContent"], big);
+
+    let small = observe_of(3);
+    for era in [Era::Modern, Era::Legacy] {
+        assert_eq!(tools::result("observe", Ok(small.clone()), era)["content"][0]["text"].as_str().expect("text"), small.to_string());
+    }
+    // A list names its length.
+    let list = json!((0..300).map(|i| json!({"udid": format!("device-{i:04}-0000-0000"), "name": "iPhone"})).collect::<Vec<_>>());
+    assert_eq!(tools::result("devices", Ok(list), Era::Modern)["content"][0]["text"], "ok: 300 items; full result in structuredContent");
+}
+
+/// What the duplicate cost, by tree size (#2730): `cargo test -p simee-mcp --lib observe_duplicate -- --ignored --nocapture`.
+#[test]
+#[ignore = "benchmark"]
+fn observe_duplicate_cost() {
+    println!("{:>6} {:>10} {:>10} {:>9} {:>11} {:>11}", "nodes", "text B", "struct B", "tok(old)", "µs(older)", "µs(modern)");
+    for n in [100, 500, 2000] {
+        let value = observe_of(n);
+        let old = tools::result("observe", Ok(value.clone()), Era::Legacy);
+        let new = tools::result("observe", Ok(value.clone()), Era::Modern);
+        let both = |r: &Value| r["content"][0]["text"].as_str().expect("text").len() + r["structuredContent"].to_string().len();
+        let (b_old, b_new) = (both(&old), both(&new));
+        let us_old = per_call_us(|| drop(std::hint::black_box(tools::result("observe", Ok(value.clone()), Era::Legacy))));
+        let us_new = per_call_us(|| drop(std::hint::black_box(tools::result("observe", Ok(value.clone()), Era::Modern))));
+        println!(
+            "{n:>6} {:>10} {:>10} {:>9} {us_old:>11.1} {us_new:>11.1}   bytes {b_old} -> {b_new} (saved {})",
+            old["content"][0]["text"].as_str().expect("t").len(),
+            value.to_string().len(),
+            b_old / 4,
+            b_old - b_new
+        );
+    }
+}
