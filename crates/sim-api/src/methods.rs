@@ -973,20 +973,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "a11y_tree",
-        "device, display?(main), flat?(false), interactive_only?(false), max_nodes?(2000), app?; iOS: set?",
-        "The screen's accessibility tree, read from the host with no agent in the device or the app (#671): each element has id (its path, `0.2.1`), \
+        "device, display?(main), flat?(false), interactive_only?(false), max_nodes?(2000), app?; iOS: set?, backend?(auto|native|stock)",
+        "The screen's accessibility tree (#671; iOS: through observe's in-device helper, or with backend stock Apple's host-side AXPTranslator, #2746; Android: from the host, no agent in the device): each element has id (its path, `0.2.1`), \
          role (application, group, button, text, image, text_field, switch, checkbox, radio, slider, heading, link, list, list_item, tab, scroll_view, web, other), \
          label, value, hint, identifier, bounds {x, y, width, height} in screen pixels (the space tap takes), enabled, focusable, focused, selected, checked, \
          heading, actions, order (reading order from 0) and native (the platform's own fields), with children nested, or with flat a list in reading order \
          where each element has its parent's id instead (`elements`). interactive_only keeps controls and what leads to them. A tree past max_nodes (default 2000) is \
          trimmed deepest first and `truncated` counts what was left out. A field the platform can't give is null: iOS has no focusable flag, Android's dump has \
-         no heading flag; a switch's state is `checked` on both. iOS reads the frontmost app through the host's accessibility translator (about 3 s the first \
-         time in a process, about 10 ms after) and needs the simulator service; Android runs `uiautomator dump --compressed` over adb (about 2 s per call, and a \
+         no heading flag; a switch's state is `checked` on both. iOS reads the frontmost app (its windows, its keyboard and SpringBoard's alerts over it, under \
+         one application node) through observe's in-device helper (native: about 0.5 to 1 s to start the helper, 50 to 100 ms a read after), or with \
+         backend stock through the host's accessibility translator (1 to 3 s the first time on a host after a boot, about 0.1 s in a later process, 50 to 150 ms a read after; source ax); auto falls back to it; Android runs `uiautomator dump --compressed` over adb (about 2 s per call, and a \
          running TalkBack may lose its focus ring) and app narrows it to that package's windows. Answers {source, read_ms, nodes, total, truncated, scale?, tree | elements}",
     ),
     (
         "a11y_element",
-        "device, x, y, display?(main), app?; iOS: set?",
+        "device, x, y, display?(main), app?; iOS: set?, backend?(auto|native|stock)",
         "The deepest accessibility element at a screen pixel (the space tap takes), with its ancestors outermost first (#671): {element, ancestors, center} where \
          element and ancestors are the a11y_tree nodes without children, and center is the pixel at the middle of the element's bounds, which tap activates. \
          element is null when the pixel is outside every element. Reads the whole tree to answer, so it costs what a11y_tree does",

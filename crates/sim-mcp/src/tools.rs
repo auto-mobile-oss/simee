@@ -37,6 +37,9 @@ pub const LONG_RUNNING: &[&str] = &[
     "audio_transcribe",
     // iOS: a cold first call starts observe's helper (seconds, up to observe's ~35 s cold budget) (#2447).
     "foreground",
+    // iOS: by default these read through observe's helper too, so a cold first call starts it (#2746).
+    "a11y_tree",
+    "a11y_element",
     // Wakes, dismisses and waits for the keyguard to clear: about 1 to 5 s, up to timeout_s (20) (#2450).
     "wake_and_unlock",
     // Android's `enroll` drives Settings' enroll flow: a uiautomator read (about 2 s) per step, some 20 steps, up to
