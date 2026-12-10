@@ -4,7 +4,7 @@
 //! A pane's menu has Compare… (the main window's, [`crate::split_view::Host::compare`]): the
 //! pane's device on the left, and on the right another device on the stage, else the reference.
 //! The sheet shows the left screen, the right one and the diff: the left screen dimmed to gray
-//! with `sim_core::diff::pixels`' regions over it, content in red and rendering noise in amber.
+//! with `sim_plan::diff::pixels`' regions over it, content in red and rendering noise in amber.
 //! The score is [`PixelDiff::mismatch`], the share of pixels that differ, with the regions
 //! counted beside it.
 //!
@@ -22,9 +22,9 @@
 
 use rune::tok::{self, Theme, radius, type_};
 use rune::{Color, El, Pixels, SurfaceFit, Tx, col, el, row, text};
-use sim_core::diff::pixels::{self, Class, PixelDiff};
 use sim_core::frame::Frame;
 use sim_core::overlay as geo;
+use sim_plan::diff::pixels::{self, Class, PixelDiff};
 
 use crate::State;
 use crate::split::PaneId;

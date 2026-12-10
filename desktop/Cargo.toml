@@ -19,6 +19,7 @@ path = "src/main.rs"
 emu-proto = { package = "simee-emu-proto", path = "../crates/emu-proto" }
 sim-body = { package = "simee-body", path = "../crates/sim-body" }
 sim-core = { package = "simee-core", path = "../crates/sim-core" }
+sim-plan = { package = "simee-plan", path = "../crates/sim-plan" }
 sim-recording = { package = "simee-recording", path = "../crates/sim-recording" }
 sim-coresim = { package = "simee-coresim", path = "../crates/sim-coresim" }
 sim-debug = { package = "simee-debug", path = "../crates/sim-debug" }
