@@ -101,6 +101,13 @@ fn message_matches(expected: &str, actual: &str) -> bool {
     actual == expected || actual.strip_prefix(expected).is_some_and(|rest| rest.starts_with(':'))
 }
 
+/// The text of an invalid fixture's `spec` member, byte for byte.
+fn authored_spec(name: &str) -> String {
+    let text = std::fs::read_to_string(root().join("prototype-spec/invalid").join(name)).expect("readable fixture");
+    let envelope: std::collections::HashMap<String, Box<serde_json::value::RawValue>> = serde_json::from_str(&text).expect("envelope");
+    envelope["spec"].get().to_owned()
+}
+
 fn invalid_mismatch(name: &str, fixture: &Value) -> Option<String> {
     let options = options(fixture);
     let result = if let Some(b64) = fixture["rawBytesBase64"].as_str() {
@@ -109,7 +116,8 @@ fn invalid_mismatch(name: &str, fixture: &Value) -> Option<String> {
     } else if let Some(raw) = fixture["rawJson"].as_str() {
         validate_spec(raw, &options)
     } else {
-        validate_spec(&fixture["spec"].to_string(), &options)
+        // The spec as authored: a decoded value would iterate its members sorted.
+        validate_spec(&authored_spec(name), &options)
     };
     let expected_path = fixture["expectedPath"].as_str().unwrap_or_default();
     match result {
@@ -165,26 +173,38 @@ fn invalid_specs_are_rejected_as_the_corpus_says() {
     assert!(stale.is_empty(), "now matching; remove from corpus-baseline.txt:\n{}", stale.join("\n"));
 }
 
-/// The gate table names exactly the capabilities the corpus records for every valid spec.
+/// The gate table names exactly the capabilities the corpus records for every valid spec, and the
+/// corpus records one entry (possibly empty) for every valid spec and nothing else.
 #[test]
 fn capability_gates_agree_with_the_corpus() {
     let inventory: Value =
         serde_json::from_str(&std::fs::read_to_string(root().join("prototype-spec/corpus.json")).expect("inventory")).expect("JSON");
+    let valid = fixtures("valid");
+    let recorded_names: BTreeSet<&str> =
+        inventory["validCapabilities"].as_object().expect("validCapabilities").keys().map(String::as_str).collect();
+    let fixture_names: BTreeSet<&str> = valid.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(recorded_names, fixture_names, "validCapabilities and valid/ name different specs");
     let mut mismatched = Vec::new();
-    for (name, spec) in fixtures("valid") {
+    let mut named = 0;
+    for (name, spec) in &valid {
         let spec = if spec.is_object() {
-            spec
+            spec.clone()
         } else {
             serde_json::from_str(spec.as_str().unwrap_or_default().trim_start_matches('\u{feff}')).expect("JSON")
         };
-        let recorded: BTreeSet<String> = inventory["validCapabilities"][&name]
+        let recorded: BTreeSet<String> = inventory["validCapabilities"][name]
             .as_array()
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
-            .unwrap_or_default();
+            .unwrap_or_else(|| panic!("validCapabilities[{name}] is not a list"))
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
         let computed: BTreeSet<String> = simee_prototype::capability::gate_capabilities(&spec, None).into_iter().collect();
+        named += usize::from(!computed.is_empty());
         if computed != recorded {
             mismatched.push(format!("{name}: gates name {computed:?}, the corpus records {recorded:?}"));
         }
     }
     assert!(mismatched.is_empty(), "{} valid specs:\n{}", mismatched.len(), mismatched.join("\n"));
+    // The comparison is not vacuous: most valid specs need at least one capability.
+    assert!(named > valid.len() / 2, "only {named} of {} valid specs name a capability", valid.len());
 }

@@ -2,9 +2,11 @@
 //! tags, string keys, plural objects and forbidden placeholders), and the `{t:}` placeholders in
 //! display text after it (`semantics`, `contentDescription`, known keys, plural counts). Ported
 //! from AutoMobile's `prototypeStrings.ts` (`prototypeStringsTableError`, `prototypeStringsError`).
+//! Members are scanned in authored order when the spec came as text (`order.rs`).
 
 use crate::contract::contract;
 use crate::json::utf16_len;
+use crate::order::KeyOrder;
 use crate::validate::{Failure, fail};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -108,14 +110,14 @@ struct TextField<'a> {
 
 /// `textFields`: a node's display text and `contentDescription` members, nested ones included,
 /// skipping child nodes (walked as their own nodes) and opaque members.
-fn scan_text<'a>(value: &'a Value, path: &str, parent: &str, fields: &mut Vec<TextField<'a>>) {
+fn scan_text<'a>(value: &'a Value, path: &str, parent: &str, order: &KeyOrder, fields: &mut Vec<TextField<'a>>) {
     match value {
         Value::Array(items) => {
             for (i, item) in items.iter().enumerate() {
-                scan_text(item, &format!("{path}[{i}]"), parent, fields);
+                scan_text(item, &format!("{path}[{i}]"), parent, order, fields);
             }
         }
-        Value::Object(object) => scan_members(object, path, parent, fields),
+        Value::Object(object) => scan_members(object, path, parent, order, fields),
         _ => {}
     }
 }
@@ -201,7 +203,7 @@ fn string_field_error(field: &TextField<'_>, tables: Option<&Map<String, Value>>
 
 /// `prototypeStringsError`: empty `semantics` and a `semantics.label` beside
 /// `contentDescription`, then every `{t:}` placeholder in display text against the default table.
-pub(crate) fn strings_error(spec: &Value, nodes: &[crate::validate::Located<'_>]) -> Failure {
+pub(crate) fn strings_error(spec: &Value, nodes: &[crate::validate::Located<'_>], order: &KeyOrder) -> Failure {
     for node in nodes {
         let semantics = node.value.get("semantics").and_then(Value::as_object);
         if semantics.is_some_and(Map::is_empty) {
@@ -214,7 +216,7 @@ pub(crate) fn strings_error(spec: &Value, nodes: &[crate::validate::Located<'_>]
     let tables = spec.get("strings").and_then(Value::as_object);
     for (node, path) in crate::semantic::walk_nodes(spec) {
         let mut fields = Vec::new();
-        scan_members(node, &path, "", &mut fields);
+        scan_members(node, &path, "", order, &mut fields);
         if let Some(error) = fields.iter().filter(|f| f.text.contains("{t:")).find_map(|f| string_field_error(f, tables)) {
             return Some(error);
         }
@@ -222,8 +224,8 @@ pub(crate) fn strings_error(spec: &Value, nodes: &[crate::validate::Located<'_>]
     None
 }
 
-fn scan_members<'a>(object: &'a Map<String, Value>, path: &str, parent: &str, fields: &mut Vec<TextField<'a>>) {
-    for (key, child) in object {
+fn scan_members<'a>(object: &'a Map<String, Value>, path: &str, parent: &str, order: &KeyOrder, fields: &mut Vec<TextField<'a>>) {
+    for (key, child) in members(object, path, order) {
         if OPAQUE.contains(&key.as_str()) || matches!(key.as_str(), "child" | "children" | "screens") {
             continue;
         }
@@ -232,7 +234,15 @@ fn scan_members<'a>(object: &'a Map<String, Value>, path: &str, parent: &str, fi
             Value::String(text) if is_display(key, parent) || key == "contentDescription" => {
                 fields.push(TextField { path: at, text, content_description: key == "contentDescription" });
             }
-            _ => scan_text(child, &at, key, fields),
+            _ => scan_text(child, &at, key, order, fields),
         }
+    }
+}
+
+/// An object's members as authored when the order table knows the object, sorted otherwise.
+fn members<'a>(object: &'a Map<String, Value>, path: &str, order: &KeyOrder) -> Vec<(&'a String, &'a Value)> {
+    match order.get(path) {
+        Some(keys) if keys.len() == object.len() => keys.iter().filter_map(|key| object.get_key_value(key)).collect(),
+        _ => object.iter().collect(),
     }
 }
