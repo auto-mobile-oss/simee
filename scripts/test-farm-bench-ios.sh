@@ -135,6 +135,10 @@ check "and says it is a busy-host reading" yes "$(grep -q 'busy host on purpose 
 python3 -I -c 'import json, sys; r = json.load(open(sys.argv[1])); r["publishable"] = True; r["not_publishable"] = []; json.dump(r, open(sys.argv[1], "w"))' "$work/load.host.json"
 summ check "$work/load.host.json" >/dev/null
 check "a --load record whose publishable flag was set by hand is still refused" 1 $?
+# Only the flag edited: its busy-host reason is still there, and check must still refuse it.
+python3 -I -c 'import json, sys; r = json.load(open(sys.argv[1])); r["publishable"] = True; r["not_publishable"] = ["a busy host on purpose (--load)"]; json.dump(r, open(sys.argv[1], "w"))' "$work/load.host.json"
+summ check "$work/load.host.json" >/dev/null
+check "a --load record with only its publishable flag edited is still refused" 1 $?
 BENCH_GATE_STATUS=passed summ finish --name t --samples "$work/samples" --host-start "$work/h0" --host-end "$work/h0" --out "$work/quiet.json" >/dev/null
 summ check "$work/quiet.json" >/dev/null
 check "the same samples on a quiet, gated run still pass check" 0 $?

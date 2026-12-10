@@ -426,10 +426,11 @@ def check(paths):
                 data = json.load(f)
             rec = data.get('record', data)
             ok, why = rec['publishable'], list(rec['not_publishable'])
-            if rec.get('load') is not None and not any('busy host' in w for w in why):
+            if rec.get('load') is not None:
                 # A --load run is a busy-host reading whatever its other fields say.
                 ok = False
-                why.append('a busy host on purpose (--load): never a docs/benchmarks.md row')
+                if not any('busy host' in w for w in why):
+                    why.append('a busy host on purpose (--load): never a docs/benchmarks.md row')
         except (OSError, ValueError, KeyError) as e:
             ok, why = False, [f'no host record ({e})']
         print(f'{"publishable    " if ok else "NOT publishable"} {path}' + ('' if ok else ': ' + '; '.join(why)))
