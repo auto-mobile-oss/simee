@@ -237,17 +237,36 @@ def mac_only(e):
 
 # --- Rust sources ----------------------------------------------------------------------------
 
+# What `strip_comments` stops at: a comment, a raw string, a string or a char literal. Everything
+# between two of them is copied in one slice, not a character at a time (it was most of the
+# scan's 80 seconds).
+STRIP_STOP = re.compile(r'//|/\*|r#{0,6}"|"|\'')
+CHAR_LITERAL = re.compile(r"'(?:\\.[^']*|[^\\'])'")
+
+
 def strip_comments(src):
     """Blanks comments (keeping newlines, so offsets keep their line numbers); strings stay."""
     out, i, n = [], 0, len(src)
-    while i < n:
-        c = src[i]
-        if src.startswith("//", i):
+    while True:
+        m = STRIP_STOP.search(src, i)
+        if not m:
+            out.append(src[i:])
+            break
+        s = m.start()
+        tok = m.group()
+        if tok[0] == "r" and s and (src[s - 1].isalnum() or src[s - 1] == "_"):
+            # The end of an identifier, not a raw string: plain text.
+            out.append(src[i:s + 1])
+            i = s + 1
+            continue
+        out.append(src[i:s])
+        i = s
+        if tok == "//":
             j = src.find("\n", i)
             j = n if j < 0 else j
             out.append(" " * (j - i))
             i = j
-        elif src.startswith("/*", i):
+        elif tok == "/*":
             depth, j = 1, i + 2
             while j < n and depth:
                 if src.startswith("/*", j):
@@ -258,26 +277,23 @@ def strip_comments(src):
                     j += 1
             out.append(re.sub(r"[^\n]", " ", src[i:j]))
             i = j
-        elif c == "r" and re.match(r'r#*"', src[i:i + 8]) and not (i and (src[i - 1].isalnum() or src[i - 1] == "_")):
-            hashes = re.match(r"r(#*)\"", src[i:]).group(1)
-            end = src.find('"' + hashes, i + 2 + len(hashes))
+        elif tok[0] == "r":
+            hashes = tok[1:-1]
+            end = src.find('"' + hashes, i + len(tok))
             j = n if end < 0 else end + 1 + len(hashes)
             out.append(src[i:j])
             i = j
-        elif c == '"':
+        elif tok == '"':
             j = i + 1
             while j < n and src[j] != '"':
                 j += 2 if src[j] == "\\" else 1
             out.append(src[i:j + 1])
             i = j + 1
-        elif c == "'":
-            m = re.match(r"'(?:\\.[^']*|[^\\'])'", src[i:i + 12])
-            j = i + (m.end() if m else 1)
+        else:
+            m = CHAR_LITERAL.match(src, i, i + 12)
+            j = i + (m.end() - i if m else 1)
             out.append(src[i:j])
             i = j
-        else:
-            out.append(c)
-            i += 1
     return "".join(out)
 
 
@@ -327,12 +343,20 @@ def attributes(text):
     return attrs
 
 
+# The scans by source text, kept across trees: this tree and the --base one differ in a few files,
+# so the second tree's scan is nearly all lookups.
+_scans_by_source = {}
+
+
 def scan_rust(path, text=None):
     """(mod declarations, cfg uses) of one file. A declaration is (name, [cfg exprs], path attr);
     a cfg use is (line, kind, expr) with kind 'file', 'item' or 'expr'."""
     if text is None:
         with open(path, encoding="utf-8", errors="replace") as f:
-            text = strip_comments(f.read())
+            source = f.read()
+        if source not in _scans_by_source:
+            _scans_by_source[source] = scan_rust(path, strip_comments(source))
+        return _scans_by_source[source]
     attrs = attributes(text)
     line = lambda off: text.count("\n", 0, off) + 1
     mods, uses = [], []
@@ -1009,6 +1033,8 @@ def includes(f, env, overrides=None):
     """[(path or None, line)] for what f's include_str!/include_bytes! read on env outside the
     items gated off there; None is a path ci-scope can't read (not a string literal)."""
     text = scan(f)[2]
+    if "include_" not in text:
+        return []  # a plain substring search is far quicker than INCLUDE's leading \b
     spans = None
     out = []
     for m in INCLUDE.finditer(text):
@@ -1203,7 +1229,18 @@ def script_scopes(rust_refs, linux_refs=None):
     Linux), and those a used script names in turn (sign-run.sh's hypervisor.entitlements). A
     name that points at no file in this tree is unresolved."""
     scripts = [f for f in walk_files("scripts") if os.path.isfile(os.path.join(ROOT, f))]
-    named = lambda text, f: re.search(r"(?<![\w.-])%s(?![\w.-])" % re.escape(os.path.basename(f)), text)
+    words = {}
+
+    def named(text, f):
+        """Whether text names f's file name as a whole word (not inside a longer name or path)."""
+        base = os.path.basename(f)
+        if not re.fullmatch(r"[\w.-]+", base):
+            return re.search(r"(?<![\w.-])%s(?![\w.-])" % re.escape(base), text)
+        # The name is one whole run of word characters, dots and dashes in the text: look it up in
+        # the text's runs (made once) rather than scanning the text again for every script.
+        if text not in words:
+            words[text] = set(re.findall(r"[\w.-]+", text))
+        return base in words[text]
     exists = lambda f: os.path.lexists(os.path.join(ROOT, f))
     out, unresolved = {}, []
     for user, jobs in SCRIPT_USERS:
@@ -1516,12 +1553,24 @@ def scopes(paths, trees=None):
     return need
 
 
+def data_filter_but_links(member, dest):
+    """tarfile's `data` filter, except that a symlink it refuses is left out: some Python releases
+    resolve a relative link from the destination, not from its own directory, and refuse the
+    crates' LICENSE links (`../../LICENSE`), which made every `--base` run scope everything."""
+    try:
+        return tarfile.data_filter(member, dest)
+    except tarfile.FilterError:
+        if member.issym():
+            return None
+        raise
+
+
 def extract(rev, dest):
     """The tree at rev, written to dest."""
     data = subprocess.run(["git", "-C", ROOT, "archive", "--format=tar", rev], check=True, stdout=subprocess.PIPE).stdout
     with tarfile.open(fileobj=io.BytesIO(data)) as tf:
         if hasattr(tarfile, "data_filter"):
-            tf.extractall(dest, filter="data")
+            tf.extractall(dest, filter=data_filter_but_links)
         else:
             tf.extractall(dest)
     return dest

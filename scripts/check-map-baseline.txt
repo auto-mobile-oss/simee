@@ -308,7 +308,6 @@ scripts/install-hooks.sh
 scripts/ios-safe-areas.sh
 scripts/ios-step-bench.py
 scripts/kvm-smoke.sh
-scripts/lint.sh
 scripts/live-demo.sh
 scripts/mcp-evals.sh
 scripts/publish.sh

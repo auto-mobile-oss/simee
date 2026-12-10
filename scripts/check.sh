@@ -21,6 +21,10 @@
 # type-checked too when clang is installed. A change that touches only docs
 # runs the linters and nothing else.
 # Changed files are those since the merge base with origin/main, plus uncommitted ones.
+# The linters, the stub tests and the python scope checks run beside the cargo steps (one lane
+# each; the cargo steps share target/ and stay in order), and a plain run (no --quick or --all)
+# skips clippy, rustdoc and the tests, and the Mac cross-lint, when `scripts/ci-scope.py changes`
+# says the change can't reach the CI job they stand for (a website or desktop-only change).
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
@@ -36,9 +40,10 @@ case "${1:-}" in
 esac
 
 base=$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD~1 2>/dev/null || echo HEAD)
+# No renames: a moved file is its old path and its new one, as ci-scope.py (and CI) read it.
 changed=$( (
-  git diff --name-only "$base"...HEAD
-  git diff --name-only HEAD
+  git diff --no-renames --name-only "$base"...HEAD
+  git diff --no-renames --name-only HEAD
   git ls-files --others --exclude-standard
 ) 2>/dev/null | sort -u)
 touches() { [[ $mode == all ]] || command grep -qE "$1" <<<"$changed"; }
@@ -69,10 +74,13 @@ step() {
     fix=$(fix_hint "$name")
     [[ -z $fix ]] || printf '  fix: %s\n' "$fix"
     failed_steps+=("$name")
+    # In a lane (a background subshell) the array is the lane's own: the parent reads this file.
+    [[ -z ${lane_failed:-} ]] || printf '%s\n' "$name" >>"$lane_failed"
   fi
 }
 # The end of the run: the failed steps, if any, else the all-passed line.
 finish() {
+  join_lanes
   if [[ ${#failed_steps[@]} -gt 0 ]]; then
     printf 'check: FAILED: %d step(s): %s\n' "${#failed_steps[@]}" "$(printf '%s, ' "${failed_steps[@]}" | sed 's/, $//')" >&2
     missing_linters
@@ -82,6 +90,65 @@ finish() {
   missing_linters
   exit 0
 }
+
+# Lanes. The cargo steps below run one after another on this shell (they share target/ and its
+# lock); the linters, the scripts' stub tests and the python scope checks are lanes: background
+# subshells that run beside them, each with its own output file, printed whole when it is
+# joined. What CI's own scoping says the change reaches (`scripts/ci-scope.py changes`, as CI's
+# plan job runs it) is worked out in the background too, and the first step that needs it waits.
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/simee-check.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"; kill $(jobs -p) 2>/dev/null' EXIT
+lane_names=()
+lane_pids=()
+lane() { # name function: run the function's steps in the background
+  local name=$1 fn=$2
+  (
+    lane_failed="$tmp/$name.failed"
+    "$fn"
+  ) >"$tmp/$name.out" 2>&1 &
+  lane_names+=("$name")
+  lane_pids+=($!)
+}
+join_lanes() { # print each lane's output in the order the lanes started; take its failed steps
+  local i
+  for i in ${lane_names[@]+"${!lane_names[@]}"}; do
+    wait "${lane_pids[$i]}" 2>/dev/null
+    cat "$tmp/${lane_names[$i]}.out"
+    if [[ -f $tmp/${lane_names[$i]}.failed ]]; then
+      while IFS= read -r name; do failed_steps+=("$name"); done <"$tmp/${lane_names[$i]}.failed"
+    fi
+  done
+  lane_names=()
+  lane_pids=()
+}
+scope_pid=
+if [[ $mode == changed && -n $changed ]] && command -v python3 >/dev/null 2>&1; then
+  (printf '%s\n' "$changed" | python3 scripts/ci-scope.py changes --base "$base" >"$tmp/scope.txt" 2>/dev/null) &
+  scope_pid=$!
+fi
+# Whether a step standing for CI's `linux` or `lint` scope runs: it doesn't when ci-scope says the
+# change can't reach it (CI skips the job too). A run that isn't scoped (--quick, --all, git
+# can't name the changes, ci-scope fails) runs everything.
+scope_open() { # scope label
+  local scope=$1 label=$2
+  if [[ -n $scope_pid ]]; then
+    wait "$scope_pid" 2>/dev/null
+    scope_pid=
+  fi
+  if [[ -f $tmp/scope.txt ]] && command grep -qx "$scope=false" "$tmp/scope.txt"; then
+    printf 'check: %-40sskipped: ci-scope: nothing the change touches reaches CI'"'"'s %s scope (CI skips it too)\n' "$label" "$scope"
+    return 1
+  fi
+  return 0
+}
+# The scope this host's own clippy, rustdoc and tests stand for: CI's linux job on Linux, the macOS
+# lint (`lint` is the superset of what `mac` narrows it to) on a Mac, none elsewhere (Windows has
+# its own job and paths).
+case "$(uname -s)" in
+  Linux) host_scope=linux ;;
+  Darwin) host_scope=lint ;;
+  *) host_scope=none ;;
+esac
 
 # How to install each linter CI runs (its checks job).
 install_hint() {
@@ -93,26 +160,37 @@ install_hint() {
   esac
 }
 
-# Seconds each, and docs need them too: before the docs-only exit. shellcheck needs shfmt to
-# list the scripts. A missing linter is a check CI will run and this push didn't.
+# Docs need the linters too: before the docs-only exit. shellcheck needs shfmt to list the
+# scripts. A missing linter is a check CI will run and this push didn't. They run in one lane
+# (scripts/lint.sh puts shellcheck on every CPU itself).
 skipped=()
+linters=()
 for tool in shellcheck shfmt lychee typos actionlint yamllint; do
   bin=$tool
   [[ $tool == shellcheck ]] && ! command -v shfmt >/dev/null 2>&1 && bin=shfmt
   if command -v "$bin" >/dev/null 2>&1; then
-    step "$tool" scripts/lint.sh "$tool"
+    linters+=("$tool")
   else
     printf 'check: %-40sskipped: %s not installed\n' "$tool" "$bin"
     skipped+=("$bin")
   fi
 done
+# shellcheck disable=SC2329 # run by `lane`, by name
+lint_lane() {
+  local tool
+  for tool in ${linters[@]+"${linters[@]}"}; do
+    step "$tool" scripts/lint.sh "$tool"
+  done
+}
+lane lint lint_lane
 # The scripts' stub tests (about 45 s together) only when a script, a workflow or a hook changed,
 # or git can't say what did: CI runs all but two of them on every pull request
 # (docs/development.md "What a pull request runs").
 stub_tests() {
   [[ $mode != changed || -z $changed ]] || touches '^(scripts/|\.github/|\.githooks/)'
 }
-if stub_tests; then
+# shellcheck disable=SC2329 # run by `lane`, by name
+stub_lane() {
   # The Xcode fallback's shell helper, against fake Xcode trees (it runs on any host).
   step "xcode-env test" bash scripts/test-xcode-env.sh
   # The self-hosted Mac routing and queue watchdog, against a stub gh (needs jq).
@@ -154,6 +232,11 @@ if stub_tests; then
   step "cache-usage test" bash scripts/ci/test-cache-usage.sh
   # ci.yml's path scoping (scripts/ci-scope.py `changes`) on this tree's paths.
   step "ci-scope test" bash scripts/test-ci-scope.sh
+  # The linters against seeded defects, in a fixture repository (each one not installed is a skip line).
+  step "lint test" bash scripts/test-lint.sh
+}
+if stub_tests; then
+  lane stub stub_lane
 else
   printf 'check: %-40sskipped: no script, workflow or hook changed (CI runs them)\n' "script stub tests"
 fi
@@ -163,6 +246,7 @@ missing_linters() {
   for t in "${skipped[@]}"; do printf 'check:   install %s: %s\n' "$t" "$(install_hint "$t")" >&2; done
 }
 if [[ $mode == all && ${#skipped[@]} -gt 0 ]]; then
+  join_lanes
   missing_linters
   echo "check: FAILED: --all needs every linter CI's checks job runs" >&2
   exit 1
@@ -181,6 +265,15 @@ if [[ $(uname -s) == Linux ]]; then
     echo "check: warning: ${missing}missing (apt-get install zip unzip): the tests that install from an archive (emu-sdk's installer and dhu tests, emu's provision tests) will SKIP, and CI runs them" >&2
   fi
 fi
+
+# The python checks (they read the tree, not the build) run in a lane beside the cargo steps.
+# shellcheck disable=SC2329 # run by `lane`, by name
+py_lane() {
+  step "macOS test list" python3 scripts/ci-scope.py check
+  # Every module is named in its crate's MAP.md (AGENTS.md's Map is one line per crate, #1763).
+  step "crate maps" python3 scripts/check-map.py
+}
+lane py py_lane
 
 installed_target() { rustup target list --installed 2>/dev/null | command grep -qx "$1"; }
 # The macOS cross-lint from Linux, which has no Apple SDK (#1523; docs/development.md "Linting
@@ -203,11 +296,12 @@ if [[ $mode != quick ]]; then
     printf 'check: %-40sskipped: rustup target add %s\n' "sim-core (wasm32-unknown-unknown)" wasm32-unknown-unknown
   fi
 fi
-step clippy cargo clippy --all-targets --quiet -- -D warnings
-step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --quiet
-step "macOS test list" python3 scripts/ci-scope.py check
-# Every module is named in its crate's MAP.md (AGENTS.md's Map is one line per crate, #1763).
-step "crate maps" python3 scripts/check-map.py
+if scope_open "$host_scope" clippy; then
+  step clippy cargo clippy --all-targets --quiet -- -D warnings
+fi
+if scope_open "$host_scope" rustdoc; then
+  step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --quiet
+fi
 # `audio_transcribe`'s Whisper engine (candle) is behind sim-api's off-by-default `transcribe`
 # feature, so the clippy above never compiles it (#2952). A heavy first build: run with --all, or
 # when the speech code or the manifests changed.
@@ -240,7 +334,12 @@ if [[ $mode != quick ]]; then
         printf 'check: %-40snote: with --cfg simee_no_apple_sdk: blake3 without its C, sim-rtc without CryptoKit\n' "clippy ($other)"
       fi
       # (`${a[@]+...}`: an empty array under `set -u` in macOS's bash 3.2.)
-      step "clippy ($other)" cargo clippy --target "$other" --no-default-features ${no_sdk[@]+"${no_sdk[@]}"} --all-targets --quiet -- -D warnings
+      # The Mac targets are CI's mac-cross-lint (`lint`); the Linux target from a Mac is its linux job.
+      other_scope=linux
+      [[ $other == *-apple-darwin ]] && other_scope=lint
+      if scope_open "$other_scope" "clippy ($other)"; then
+        step "clippy ($other)" cargo clippy --target "$other" --no-default-features ${no_sdk[@]+"${no_sdk[@]}"} --all-targets --quiet -- -D warnings
+      fi
     else
       printf 'check: %-40sskipped: rustup target add %s\n' "clippy ($other)" "$other"
     fi
@@ -259,10 +358,12 @@ if [[ $mode != quick ]]; then
     fi
   fi
 fi
-if cargo nextest --version >/dev/null 2>&1; then
-  step tests bash scripts/check-tmp-leaks.sh -- cargo nextest run --workspace --no-fail-fast --status-level fail --final-status-level fail --hide-progress-bar
-else
-  step tests bash scripts/check-tmp-leaks.sh -- cargo test --workspace --no-fail-fast --quiet
+if scope_open "$host_scope" tests; then
+  if cargo nextest --version >/dev/null 2>&1; then
+    step tests bash scripts/check-tmp-leaks.sh -- cargo nextest run --workspace --no-fail-fast --status-level fail --final-status-level fail --hide-progress-bar
+  else
+    step tests bash scripts/check-tmp-leaks.sh -- cargo test --workspace --no-fail-fast --quiet
+  fi
 fi
 # A strong import newer than macOS 11.0 stops dyld from loading emu or simee on older macOS.
 if [[ $(uname -s) == Darwin ]]; then

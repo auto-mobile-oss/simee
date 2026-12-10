@@ -34,11 +34,28 @@ for a in "$@"; do
 done
 [[ ${#tools[@]} -gt 0 ]] || tools=("${all[@]}")
 
-# Tracked and new (unignored) files that exist; shfmt keeps the shell ones.
-shell_files() {
-  git ls-files -z --cached --others --exclude-standard | while IFS= read -r -d '' f; do
+# Tracked and new (unignored) files that exist; shfmt keeps the shell ones. Listed once per run:
+# the shellcheck and shfmt runs both read the list, and walking 11k tracked files twice is most of shfmt's
+# time. `load_shell_list` runs in the main shell, since a pipeline's subshell would lose the cache.
+shell_list=
+shell_list_loaded=0
+load_shell_list() {
+  [[ $shell_list_loaded == 1 ]] && return
+  shell_list=$(git ls-files -z --cached --others --exclude-standard | while IFS= read -r -d '' f; do
     [[ -f $f ]] && printf '%s\0' "$f"
-  done | xargs -0 shfmt --apply-ignore -f
+  done | xargs -0 shfmt --apply-ignore -f)
+  shell_list_loaded=1
+}
+shell_files() {
+  printf '%s\n' "$shell_list"
+}
+
+# Each script is checked with its `source`d files followed (.shellcheckrc), about a second of CPU
+# apiece, so the scripts go to one shellcheck per CPU, a few files each.
+run_shellcheck() {
+  local jobs
+  jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+  shell_files | xargs -P "$jobs" -n 4 shellcheck
 }
 
 # The shfmt version CI pins (.github/workflows/ci.yml's `checks` job). A different local one
@@ -91,7 +108,11 @@ for tool in "${tools[@]}"; do
     continue
   fi
   case $tool in
-    shellcheck) shell_files | xargs shellcheck ;;
+    shellcheck | shfmt) load_shell_list ;;
+    *) ;;
+  esac
+  case $tool in
+    shellcheck) run_shellcheck ;;
     shfmt) run_shfmt ;;
     lychee) lychee . ;;
     typos) typos ;;
