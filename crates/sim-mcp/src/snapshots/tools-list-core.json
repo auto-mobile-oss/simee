@@ -1533,14 +1533,24 @@
         "readOnlyHint": false,
         "title": "appearance"
       },
-      "description": "Light or dark UI. Sets a value; repeating it is harmless.\n\nPlatforms: Android, iOS. Parameters: device, mode; iOS: set?. Toolsets: core, settings.",
+      "description": "Light or dark UI (Android also auto), or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. Sets a value; repeating it is harmless.\n\nPlatforms: Android, iOS. Parameters: device, mode(light|dark|auto) | follow_host; iOS: set?. Toolsets: core, settings.",
       "inputSchema": {
         "properties": {
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
           },
+          "follow_host": {
+            "description": "give one of `mode`, `follow_host`",
+            "type": "boolean"
+          },
           "mode": {
+            "description": "give one of `mode`, `follow_host`",
+            "enum": [
+              "light",
+              "dark",
+              "auto"
+            ],
             "type": "string"
           },
           "platform": {
@@ -1555,19 +1565,17 @@
           }
         },
         "required": [
-          "device",
-          "mode"
+          "device"
         ],
         "type": "object"
       },
       "name": "appearance",
       "outputSchema": {
-        "additionalProperties": false,
         "properties": {
-          "unparked": {
+          "following": {
             "type": "boolean"
           },
-          "warning": {
+          "mode": {
             "type": "string"
           }
         },

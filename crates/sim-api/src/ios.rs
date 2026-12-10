@@ -3027,6 +3027,15 @@ fn retries_helper(lasts: bool, since: Duration) -> bool {
 /// answer), a device whose helper couldn't be had, and a read it didn't answer run the device's own
 /// `defaults`, given what is left of `within` when there is a limit. A write or delete it was sent
 /// and didn't answer fails instead: it could still land after the stock tool's.
+/// The simulator's appearance now, `light` or `dark`, read through cfprefsd in the device (fresh,
+/// unlike the plist on disk); the style never set is light.
+pub(crate) fn appearance_now(s: &mut Session, p: &Value) -> Result<&'static str, String> {
+    use sim_core::awake::{IOS_STYLE_DOMAIN, IOS_STYLE_KEY, ios_style};
+    let args = ["read".to_owned(), IOS_STYLE_DOMAIN.to_owned(), IOS_STYLE_KEY.to_owned()];
+    let (out, _) = run_defaults(s.set()?.as_deref(), &s.device(p)?, &args, None)?;
+    Ok(ios_style(&out))
+}
+
 fn run_defaults(set: Option<&str>, d: &Device, args: &[String], within: Option<Duration>) -> Result<(String, String), String> {
     use crate::observe_ios::DefaultsFailure;
     use sim_core::a11y::ios_ax::{self, Defaults, Fallback};
@@ -5657,6 +5666,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 other => return Err(format!("unknown mode `{other}` (light or dark)")),
             };
             ok(s.device(p)?.set_appearance(mode))
+        }
+        // A simulator never locks itself (`sim_core::awake`): nothing to change, nothing to put back.
+        "screen_awake" => {
+            s.device(p)?;
+            Ok(json!({"on": true, "changed": false, "prior": null, "backend_used": "native",
+                "note": "a simulator never locks itself: SpringBoard's idle timer doesn't run on one, so it stays awake already"}))
         }
         "location" => ok(s.device(p)?.set_location(need_f64(p, "latitude")?, need_f64(p, "longitude")?)),
         "privacy" => {

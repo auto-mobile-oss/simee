@@ -255,6 +255,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "push_file" | "pull_file" => Destroy,
         // Device-wide state (#2446): each setting is read back, and setting it again changes nothing more.
         "system" | "clock" => Set,
+        // Keep the screen on (#2463): each setting is read back, and repeating it changes nothing more.
+        "screen_awake" => Set,
         // A provider's rows (#2476): a query reads; the rest change a provider's data or run its code.
         "content" => Act,
         // Input methods (#2438): each change is read back, and repeating it changes nothing more.
@@ -396,6 +398,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     // `system` and `clock` only read when no field or time is given (#2446).
     let given = |k: &str| params.get(k).is_some_and(|v| !v.is_null());
     if method == "system" && !["dnd", "animation_scale", "brightness", "screen_timeout_ms"].iter().any(|k| given(k)) {
+        return Some(Effect::Read);
+    }
+    // `screen_awake` without `on` reads (#2463).
+    if method == "screen_awake" && !given("on") {
         return Some(Effect::Read);
     }
     if method == "clock" && !given("time_s") && !given("offset_s") {
@@ -588,6 +594,7 @@ pub fn group(method: &str) -> Option<Group> {
         "fault" | "fault_state" | "app_compat" | "app_ops" | "notification_policy" => Settings,
         "display_density" => Settings,
         "settings" | "system" | "clock" | "ime" => Settings,
+        "screen_awake" => Settings,
         "content" => Settings,
         "connectivity" => Settings,
         "jobs" | "alarms" => Debug,

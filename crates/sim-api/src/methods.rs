@@ -1173,7 +1173,26 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `https://` per applinks domain); native finds the bundle container on the host (not a system app's), stock asks \
          `simctl get_app_container` (a booted device)",
     ),
-    ("appearance", "device, mode; iOS: set?", "Light or dark UI"),
+    (
+        "appearance",
+        "device, mode(light|dark|auto) | follow_host; iOS: set?",
+        "Light or dark UI (Android also auto), or the host's with follow_host (macOS), followed while leased. A lease's end \
+         puts back the mode it replaced",
+    ),
+    // Keep the screen on, put back when the lease ends (#2463).
+    (
+        "screen_awake",
+        "device, on?, backend?(auto|native|stock); iOS: set?",
+        "Keep the screen on (on: true), put back what that replaced (on: false), or read (no on). Android: `svc power stayon \
+         true` (stay_on_while_plugged_in every plug, 15 on API 36; 7 by the setting itself where svc changes nothing) and the longest screen-off \
+         timeout, each read back; on: false puts back the stay-on and timeout it replaced, or runs `svc power stayon false` \
+         when nothing was recorded. Returns {on, stay_on_while_plugged_in, screen_timeout_ms, commands}, with prior \
+         {stay_on_while_plugged_in, screen_timeout_ms} for on: true and restored (the settings put back) for on: false. \
+         Under a `device_lease` the priors are put back when the lease ends (release, force, its connection closing or its \
+         ttl); `device_lease`'s release and force list them in restored. backend: stock is adb's shell; native (the guest \
+         channel's settings call) isn't built yet, so auto runs stock. iOS: a simulator never locks itself, so nothing \
+         changes: {on: true, changed: false, prior: null, note}",
+    ),
     ("location", "device, latitude, longitude; iOS: set?", "Simulated location"),
     (
         "location_route",
@@ -2725,6 +2744,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "accessibility_reset",
     // Over adb on Android (#159).
     "appearance",
+    "screen_awake",
     "privacy",
     "content_size",
     // The clipboard's text: emu's clipboard pipe on Android, simctl's pasteboard on iOS (#162).
@@ -4634,6 +4654,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::thumbnail::is_method(m) => crate::thumbnail::call(s, p),
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
         m if crate::lease::is_method(m) => crate::lease::call(s, p),
+        // Records what it replaces under a lease, put back when the lease ends (#2463).
+        m if crate::awake::is_method(m) => crate::awake::call(s, m, p),
         m if crate::highlight::is_method(m) => crate::highlight::call(s, p),
         m if crate::scene::is_method(m) => {
             let device = scene_device(s, p)?;
@@ -7634,6 +7656,8 @@ pub(crate) mod tests {
             "intent" | "ime" | "notification_policy" | "app_ops" | "users" => vec![("backend", json!("stock"))],
             // A URI the dummy string isn't.
             "content" => vec![("uri", json!("content://settings/system"))],
+            // `mode | follow_host`: none is required alone, and the host's appearance is macOS's only.
+            "appearance" => vec![("mode", json!("dark"))],
             _ => Vec::new(),
         }
     }
