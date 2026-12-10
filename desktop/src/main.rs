@@ -73,6 +73,7 @@ mod device_menu;
 mod disk_use;
 mod empty_state;
 mod events;
+mod health;
 mod host_look;
 mod host_terms;
 mod hud;
@@ -220,6 +221,8 @@ pub enum Action {
     Overlay(overlays::Command),
     /// A Tooling pane change the confirmation sheet said yes to ([`tooling_pane`], #868).
     Tooling(tooling_pane::Op),
+    /// A Health page fix the confirmation sheet said yes to ([`health`], #2382).
+    Health(health::Op),
     /// A recording opened in the Recordings pane (a double-click or Open, [`recordings`], #1065)
     /// or the palette: its row is selected and it plays on the stage ([`player`], #1054).
     OpenRecording(String),
@@ -391,6 +394,8 @@ pub struct State {
     pub stopping: sim_core::stopping::Stopping,
     /// The Tooling pane: the SDK's inventory, updates and cleanup plan ([`tooling_pane`]).
     pub tooling: tooling_pane::Tooling,
+    /// The Health page: `doctor`'s findings and their fixes ([`health`], #2382).
+    pub health: health::Health,
     /// The Performance pane's last check and its line to the API ([`perf_pane`], #670).
     pub perf: perf_pane::Perf,
     /// The Storyboard pane's script, playhead and file watch ([`storyboard`], #2161).
@@ -927,6 +932,7 @@ fn init() -> State {
         resources: resources::Resources::default(),
         stopping: Default::default(),
         tooling: tooling_pane::Tooling::default(),
+        health: health::Health::default(),
         perf: perf_pane::Perf::default(),
         storyboard: storyboard::State::default(),
         popouts: popout::Popouts::default(),
@@ -1320,6 +1326,7 @@ fn setup(s: &mut State, waker: Waker) {
         s.share.start(w.clone());
         s.resources.connect(w.clone());
         s.tooling.connect(w.clone());
+        s.health.connect(w.clone());
         s.perf.connect(w.clone());
         s.new_device.connect(w.clone());
         s.device_menu.connect(w.clone());
@@ -1733,6 +1740,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             | Action::PopOut(_)
             | Action::PopIn(_) => {}
             Action::Tooling(op) => s.tooling.perform(op),
+            Action::Health(op) => s.health.perform(op),
             Action::OpenRecording(id) => player::open(s, &id),
             // The recordings are the host's: no device is needed to change them.
             Action::Debug(debug::DebugAction::Recordings(op)) => s.debug.recordings_do(op),
@@ -1972,6 +1980,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= resources::poll(s, t, tx);
     changed |= logs::sync_main(s);
     changed |= tooling_pane::poll(s, tx);
+    changed |= health::poll(s, tx);
     changed |= perf_pane::poll(s, t, tx);
     changed |= storyboard::poll(s, t, tx);
     changed |= hud::poll_main(s, t, tx);
@@ -2537,6 +2546,7 @@ scene_sets![
     device_menu::SCENES,
     disk_use::SCENES,
     events::SCENES,
+    health::SCENES,
     host_look::SCENES,
     hud::SCENES,
     layouts::SCENES,
