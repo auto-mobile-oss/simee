@@ -193,11 +193,12 @@ and whether each can still be cloned. Delete a golden's device to drop it; the n
 ### The `slim` profile
 
 `boot --profile slim` (or `simee profile <device> slim` on a booted one) disables (in the
-device's own launchd database) and stops 80 daemons no AutoMobile tool and no simee method needs: PosterBoard and the
+device's own launchd database) and stops 84 daemons no AutoMobile tool and no simee method needs: PosterBoard and the
 ~15 poster extensions it keeps alive (~30-45 MB footprint each), widgets (chronod), Siri and
 suggestions, photo and media analysis, Health, Home, fitness, the Store, iCloud sync, Mail, News,
 Weather, Wallet, Game Center, Screen Time, watch and Find My companions, experiments and ML hosts,
-App Intents (linkd), account sync, Focus status, Memoji and Apple Intelligence's model catalog.
+App Intents (linkd), account sync, Focus status, Memoji, Apple Intelligence's model catalog, Spotlight's
+indexers, accessibility asset downloads (with the speech units they start) and Apple Media Services accounts.
 The list, each job's rationale and safety note, and what was kept on purpose are a table, `SLIM`
 and `KEPT` in `crates/sim-trace/src/launchd_profiles.rs` ([ios.md](ios.md#launchd-job-profiles)).
 
@@ -345,6 +346,72 @@ Kept though heavy, because app flows reach them: donotdisturbd and liveactivitie
 delivery, Live Activities), AuthenticationServicesAgent, callservicesd, calaccessd (EventKit),
 mobileassetd, identityservicesd and diagnosticd. Spotlight, WidgetRenderer and the poster
 extension are started by SpringBoard as apps, not by launchd label, so a profile can't stop them.
+
+#### What a slim clone still holds in memory (#2735)
+
+Memory, not CPU, bounds how many idle devices a host holds (a settled slim clone idles at about 1 %
+of a core), so the jobs left on were ranked by `phys_footprint`. Method: an iPhone 17 Pro on iOS
+27.2, three clones of a booted-once golden, each booted twice with `boot --profile slim --settle`
+(the second boot measured); every process under its `launchd_sim` read with `footprint -j` at
+settle and 10 minutes later, mapped to its label by `launchctl list`. **Smoke numbers**: one host
+shared with other lanes (1-minute load 10-42 during the reads, up to 90 between them), no quiet-host
+gate, so nothing here enters [benchmarks.md](benchmarks.md) (#2735 in
+[benchmarks-pending.md](benchmarks-pending.md)). 2026-12-09.
+
+The 80-job profile: 741-749 MB and 91-92 processes at settle, 752-759 MB and 93-94 after 10 minutes.
+The top 30 after 10 minutes (median of 3, MB):
+
+| # | process (label) | MB | |
+| --- | --- | --- | --- |
+| 1 | SpringBoard | 70.2 | kept |
+| 2 | Spotlight (app) | 24.9 | SpringBoard starts it; not a launchd job |
+| 3 | MercuryPosterExtension | 24.4 | an extension SpringBoard hosts; not a launchd job |
+| 4 | WidgetRenderer_Default (app) | 22.9 | SpringBoard starts it; not a launchd job |
+| 5 | backboardd | 17.4 | kept: input and the display |
+| 6 | callservicesd | 14.8 | kept: CallKit |
+| 7 | sharingd | 13.5 | kept |
+| 8 | InputUI | 13.0 | kept: the keyboard |
+| 9 | locationd | 12.7 | kept: `location` |
+| 10 | AccessibilityUIServer | 11.9 | kept: AutoMobile reads the screen through it |
+| 11 | assetsd | 11.2 | kept: the photos picker |
+| 12 | calaccessd | 10.8 | kept: EventKit |
+| 13 | axassetsd (`com.apple.accessibility.axassetsd`) | 10.5 | **off now**, with the three speech units below |
+| 14 | searchd | 10.5 | **off now** |
+| 15 | donotdisturbd | 9.8 | kept: notification delivery and Focus |
+| 16 | mobileassetd | 9.8 | kept: keyboard and font assets |
+| 17 | liveactivitiesd | 9.2 | kept by `slim` (`SLIM_KEPT`) |
+| 18 | mediaremoted | 9.2 | not tried: Now Playing, which media apps use |
+| 19 | rapportd | 9.2 | tried, kept: see below |
+| 20 | amsaccountsd | 9.2 | **off now** |
+| 21 | identityservicesd | 9.1 | kept |
+| 22 | mobiletimerd | 8.9 | not tried: alarms; it is the other sleepd client that spins |
+| 23 | launchd_sim | 8.8 | the device's launchd |
+| 24 | profiled (`com.apple.managedconfiguration.profiled`) | 8.7 | not tried: ManagedConfiguration, which frameworks query |
+| 25 | geod | 8.5 | not tried: MapKit and geocoding |
+| 26 | iconservicesagent | 8.1 | not tried: home-screen icons |
+| 27 | dasd | 8.0 | not tried: background task scheduling |
+| 28 | biomed | 7.8 | not tried |
+| 29 | usernotificationsd | 7.7 | kept: `push` |
+| 30 | sleepd | 7.7 | kept: without it the device spins |
+
+Next come MauiAUSP (7.6), SiriAUSP (7.4) and MacinTalkAUSP (7.4), speech-synthesis units with no
+label of their own, which stop starting once axassetsd is off.
+
+Nine labels were tried together (searchd, fileindexerd, axassetsd, amsaccountsd, rapportd,
+familycircled, syncdefaultsd, clipserviced, nanoregistryd), each disabled with `launchctl disable` on
+a first boot and the second boot measured: 631-672 MB and 77-83 processes, but 2 of 3 boots never
+finished. SpringBoard drew and the accessibility tree read, but CoreSimulator's boot status never
+became terminal (`simctl bootstatus` waited, `simee boot` timed out after 120 s with
+`boot_finished never came`, and datamigrator stayed running). Split in two, the second five
+(rapportd, familycircled, syncdefaultsd, clipserviced, nanoregistryd) failed the same way on their
+first try. The first four booted, settled and finished 3 of 3 (settled in 20-23 s), at **666-677 MB
+and 81-83 processes at settle** against 741-749 MB and 91-92. That is about 75 MB less per device:
+searchd 10.5 MB, axassetsd 10.4 and its three speech units 22.4, amsaccountsd 9.2, fileindexerd 6.3,
+and fileproviderd (6.3), filecoordinationd (3.7) and SetStoreUpdateService (5.2), which no longer
+start. Those four are in the profile now (84 jobs). On that device `simctl bootstatus -b` returned,
+Settings launched, the accessibility tree read it, a tap opened General, `button home` went home,
+and the Spotlight pill opened and took typed text. Which of the other five holds the boot open is
+not yet narrowed down; they stay on.
 
 `boot --profile slim --settle`, fresh clones of a booted-once template, the 62-job profile against
 the 74-job one, 3 interleaved rounds each (2026-11-27, this host at 1-minute load 8-21), median
