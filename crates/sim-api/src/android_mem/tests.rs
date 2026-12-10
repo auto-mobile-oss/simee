@@ -15,17 +15,23 @@ thread_local! {
 
 /// A session over a running AVD named for `tag` whose adb is the fake.
 fn session(tag: &str) -> (Session, PathBuf, FakeAdb, FakeEmulator) {
+    session_at(tag, 36)
+}
+
+/// [`session`] on an image of API `api`.
+fn session_at(tag: &str, api: u32) -> (Session, PathBuf, FakeAdb, FakeEmulator) {
     let name = format!("phone-{tag}");
     AVD.with(|a| *a.borrow_mut() = name.clone());
     let root = PathBuf::from("/tmp").join(format!("sa-mem-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
+    let image = root.join(format!("sdk/system-images/android-{api}/google_apis/x86_64"));
     std::fs::create_dir_all(&image).expect("image dir");
     std::fs::write(image.join("system.img"), b"s").expect("system.img");
-    std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+    std::fs::write(image.join("source.properties"), format!("AndroidVersion.ApiLevel={api}\nSystemImage.TagId=google_apis\n"))
+        .expect("props");
     let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
     android.running_dir = Some(root.join("running"));
-    android.create(&name, "system-images;android-36;google_apis;x86_64", None).expect("create");
+    android.create(&name, &format!("system-images;android-{api};google_apis;x86_64"), None).expect("create");
     let adb = fake_adb(&android);
     let emulator = fake_emulator(&android, &name);
     (Session::with_android(android), root, adb, emulator)
@@ -312,6 +318,61 @@ fn mem_leaks_lists_unreachable_allocations_in_ios_groups() {
     let r = run(&mut s, "mem_leaks", json!({"pid": 4321, "timeout_s": 300})).expect("timeout_s");
     assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("timeout_s") && w.contains("30 s")), "{r}");
     assert_eq!(r["leak_count"], 2);
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// The wedge log of the session's device.
+fn wedge_log(root: &std::path::Path) -> sim_android::mem_wedge::WedgeLog {
+    let avd = root.join("avd").join(format!("{}.avd", AVD.with(|a| a.borrow().clone())));
+    assert!(avd.is_dir(), "{}", avd.display());
+    sim_android::mem_wedge::WedgeLog::at(&emu_avd::state_dir(&avd))
+}
+
+#[test]
+fn a_timed_out_scan_on_api_34_says_the_app_is_wedged_and_its_pid_fails_fast() {
+    let (mut s, root, adb, _emulator) = session_at("leaks-wedge", 34);
+    adb.put("unreachable.timeout", b"");
+    let e = run(&mut s, "mem_leaks", json!({"bundle_id": "com.example.app"})).expect_err("timed out");
+    assert!(e.starts_with("mem_leaks on pid 4321 (com.example.app): the leak scan timed out"), "{e}");
+    assert!(e.contains("30 s") && e.contains("wedged") && e.contains("relaunch the app"), "{e}");
+    assert!(adb.calls().iter().any(|c| c.starts_with("shell pkill -f 'meminfo --unreachable 4321$'")), "{:?}", adb.calls());
+    assert_eq!(wedge_log(&root).load(), vec![sim_android::mem_wedge::Wedge { pid: 4321, process: "com.example.app".into() }]);
+    // mem_alloc_sites on that pid fails at once: no `am dumpheap -n` is run.
+    adb.put("nativeheap.sample", include_bytes!("../../../sim-trace/testdata/androidmem/native-heap-api35.txt"));
+    let before = adb.calls().len();
+    let e = run(&mut s, "mem_alloc_sites", json!({"pid": 4321})).expect_err("wedged");
+    assert!(e.starts_with("mem_alloc_sites on pid 4321 (com.example.app): an earlier leak scan"), "{e}");
+    assert!(e.contains("wedged") && e.contains("relaunch the app"), "{e}");
+    assert!(!adb.calls()[before..].iter().any(|c| c.contains("dumpheap")), "{:?}", adb.calls());
+    let e = run(&mut s, "mem_leaks", json!({"pid": 4321})).expect_err("wedged");
+    assert!(e.starts_with("mem_leaks on pid 4321 (com.example.app): an earlier leak scan"), "{e}");
+    // Another process of the app isn't refused.
+    assert!(run(&mut s, "mem_alloc_sites", json!({"pid": 4400})).is_err_and(|e| e.contains("isn't debuggable")));
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn the_wedge_record_goes_once_the_app_runs_under_a_new_pid() {
+    let (mut s, root, adb, _emulator) = session_at("leaks-relaunched", 34);
+    // A scan of the app timed out when it was pid 4000; it has since been relaunched as 4321.
+    let old = sim_android::mem::Target { pid: 4000, process: "com.example.app".into(), package: Some("com.example.app".into()) };
+    wedge_log(&root).record(&old).expect("record");
+    adb.put("nativeheap.sample", include_bytes!("../../../sim-trace/testdata/androidmem/native-heap-api35.txt"));
+    let r = run(&mut s, "mem_alloc_sites", json!({"bundle_id": "com.example.app"})).expect("sites");
+    assert_eq!(r["pid"], 4321);
+    assert!(wedge_log(&root).load().is_empty(), "the old pid's record is dropped");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_timed_out_scan_on_api_35_and_later_is_reported_as_before() {
+    let (mut s, root, adb, _emulator) = session_at("leaks-timeout-36", 36);
+    adb.put("unreachable.timeout", b"");
+    let e = run(&mut s, "mem_leaks", json!({"pid": 4321})).expect_err("timed out");
+    assert!(e.starts_with("mem_leaks on pid 4321: the scan didn't finish in the 30 s"), "{e}");
+    assert!(!e.contains("wedged"), "{e}");
+    assert!(!adb.calls().iter().any(|c| c.contains("pkill")), "{:?}", adb.calls());
+    assert!(wedge_log(&root).load().is_empty());
     std::fs::remove_dir_all(root).ok();
 }
 
