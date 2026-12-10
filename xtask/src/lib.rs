@@ -5,6 +5,7 @@
 //! The steps are data ([`plan`]) and the decisions behind them are pure functions of the changed
 //! files, the host and the installed tools, so tests cover them without running cargo.
 
+pub mod bound;
 pub mod desktop_app;
 pub mod lanes;
 
@@ -674,6 +675,18 @@ pub fn slowest_summary(timings: &[(String, Duration)], limit: usize) -> Vec<Stri
     lines
 }
 
+/// The error a step that outran its budget fails with: names the step, the budget and the override.
+fn timed_out(label: &str, budget: Duration) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        format!(
+            "step `{label}` hung: still running after {} s, killed with its process tree ({} sets the budget in seconds)",
+            budget.as_secs(),
+            bound::OVERRIDE_VAR
+        ),
+    )
+}
+
 /// A step that ran: whether it passed, and how long it took.
 struct Finished {
     passed: bool,
@@ -689,13 +702,11 @@ fn run_step(root: &Path, step: &Step) -> Finished {
     let dir = step.dir.map_or_else(|| root.to_path_buf(), |d| root.join(d));
     let mut command = Command::new(&step.program);
     command.args(&step.args).current_dir(&dir);
-    let (status, captured) = if step.stream {
-        (command.status().map(|s| s.success()), None)
-    } else {
-        match command.output() {
-            Ok(o) => (Ok(o.status.success()), Some(o)),
-            Err(e) => (Err(e), None),
-        }
+    let budget = bound::budget(&step.label, std::env::var(bound::OVERRIDE_VAR).ok().as_deref());
+    let (status, captured) = match bound::run_bounded(&mut command, budget, step.stream) {
+        Ok(bound::Ended::Exited { status, output }) => (Ok(status.success()), output),
+        Ok(bound::Ended::TimedOut) => (Err(timed_out(&step.label, budget)), None),
+        Err(e) => (Err(e), None),
     };
     let elapsed = start.elapsed();
     let secs = elapsed.as_secs();
