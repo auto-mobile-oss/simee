@@ -11,6 +11,12 @@
 #   compilers, thermal pressure, battery power; a bounded wait, then a refusal that lists what is
 #   busy, exit status 4). `--no-quiet-gate` skips it, for a smoke run whose numbers aren't
 #   published. docs/research/bench-protocol.md.
+# - `--load T` measures on a busy host on purpose: the gate is skipped, T CPU burners (one `yes`
+#   each, a core apiece) run from the start of the measuring to the end, and the host record carries
+#   the load (`load`: burners and whatever background the script adds, such as ios-farm.sh's
+#   --load-clones) beside memory pressure, compressor and swap at the start and the end. A --load
+#   result is never publishable: summarize.py check refuses it for docs/benchmarks.md; it goes in
+#   docs/benchmarks-pending.md as a busy-host reading.
 # - The host is recorded at the start and the end (model, chip, cores, memory, OS, load average,
 #   thermal state, power source, simee's commit): scripts/bench/summarize.py host; bench_finish
 #   writes it as <name>-<time>.host.json beside the results, with the spread of every measure.
@@ -37,6 +43,12 @@ BENCH_TARGETS=()
 BENCH_CLEANUP=()
 BENCH_SHIFT=1
 BENCH_QUIET_GATE=${BENCH_QUIET_GATE:-1}
+# --load T: the burner count (empty: a quiet-host run). BENCH_LOAD_DEFER=1: the script starts the
+# load itself (bench_load_start) once its own background is up, not bench_start.
+BENCH_LOAD_BURN=""
+BENCH_LOAD_DEFER=${BENCH_LOAD_DEFER:-0}
+# The load as JSON once bench_load_start has run; summarize.py writes it into the host record.
+BENCH_LOAD=""
 # bench_start sets it ("passed", "passed after 12 s", "disabled"); summarize.py reads it.
 BENCH_GATE_STATUS=""
 BENCH_SCRIPT=$0
@@ -78,7 +90,8 @@ bench_help() {
   echo
   echo "Every benchmark waits for a quiet host first (scripts/bench/quiet.sh, docs/research/bench-protocol.md)"
   echo "and refuses, exit status 4, when it stays busy. --no-quiet-gate skips the gate: a smoke run whose"
-  echo "numbers are not published."
+  echo "numbers are not published. --load T skips it on purpose and runs T CPU burners: a busy-host"
+  echo "reading, never publishable in docs/benchmarks.md (docs/benchmarks-pending.md takes it, labeled)."
 }
 
 bench_die() {
@@ -111,6 +124,12 @@ bench_opt() {
       BENCH_SHIFT=2
       ;;
     --no-quiet-gate) BENCH_QUIET_GATE=0 ;;
+    --load)
+      [ $# -ge 2 ] || bench_die "--load needs a burner count (0 for none)"
+      case $2 in '' | *[!0-9]*) bench_die "--load $2: a burner count, 0 or more" ;; *) ;; esac
+      BENCH_LOAD_BURN=$((10#$2))
+      BENCH_SHIFT=2
+      ;;
     *) bench_die "unknown option $1 (--help lists them)" ;;
   esac
 }
@@ -140,6 +159,11 @@ bench_target() { BENCH_TARGETS+=("$@"); }
 # "PID|lstart|command", one per line to quiet.sh), and so are the devices it measures that the user
 # booted (bench_target). BENCH_QUIET_GATE=0 (--no-quiet-gate) skips the gate.
 bench_gate() {
+  if [ -n "$BENCH_LOAD_BURN" ]; then
+    BENCH_GATE_STATUS="disabled (--load: a busy host on purpose)"
+    bench_log "--load: the quiet gate is skipped on purpose; this run's numbers are busy-host readings"
+    return 0
+  fi
   if [ "$BENCH_QUIET_GATE" = 0 ]; then
     BENCH_GATE_STATUS="disabled (--no-quiet-gate)"
     return 0
@@ -164,6 +188,52 @@ bench_start() {
   trap bench_cleanup EXIT
   trap 'exit 130' INT TERM
   bench_log "$BENCH_NAME: rounds=$BENCH_ROUNDS quick=$BENCH_QUICK work=$BENCH_WORK"
+  [ -n "$BENCH_LOAD_BURN" ] && [ "$BENCH_LOAD_DEFER" != 1 ] && bench_load_start ""
+  return 0
+}
+
+# bench_load_json BURN [KEY=N...]: the load as one JSON object: {"burn_threads": BURN, KEY: N...}.
+# Values are whole numbers; anything else is refused (status 1).
+bench_load_json() {
+  local out kv k v
+  case $1 in '' | *[!0-9]*) return 1 ;; *) ;; esac
+  out="{\"burn_threads\": $((10#$1))"
+  shift
+  for kv in "$@"; do
+    k=${kv%%=*}
+    v=${kv#*=}
+    case $k in '' | *[!a-z0-9_]*) return 1 ;; *) ;; esac
+    case $kv in *=*) ;; *) return 1 ;; esac
+    case $v in '' | *[!0-9]*) return 1 ;; *) ;; esac
+    out="$out, \"$k\": $((10#$v))"
+  done
+  printf '%s}\n' "$out"
+}
+
+# bench_load_start [KEY=N...]: (empty arguments are skipped) with --load, starts its burners (tracked; stopped on exit), records
+# the load (BENCH_LOAD, with the script's own background as KEY=N, e.g. clones=2) and takes the
+# host record's start again, so it reads the host under the load the run measures in. Without
+# --load, nothing.
+bench_load_start() {
+  local i
+  [ -n "$BENCH_LOAD_BURN" ] || return 0
+  local pairs=()
+  for i in "$@"; do [ -z "$i" ] || pairs+=("$i"); done
+  BENCH_LOAD=$(bench_load_json "$BENCH_LOAD_BURN" ${pairs[@]+"${pairs[@]}"}) || bench_die "bad load description: $*"
+  export BENCH_LOAD
+  for ((i = 0; i < BENCH_LOAD_BURN; i++)); do
+    # A non-interactive shell starts a background job with SIGINT ignored, and bench_stop_pid's
+    # SIGINT would then wait out its grace on each burner: put SIGINT back first.
+    (
+      trap - INT
+      exec yes >/dev/null
+    ) &
+    bench_track $! yes
+  done
+  # The burners reach the 1-minute load slowly; give them a while before the host is recorded.
+  [ "$BENCH_LOAD_BURN" -gt 0 ] && sleep "${BENCH_LOAD_RAMP:-30}"
+  python3 -I "$BENCH_DIR/summarize.py" host >"$BENCH_WORK/host-start.json"
+  bench_log "busy host on purpose: $BENCH_LOAD, 1-minute load $(load1)"
 }
 
 # bench_sample ARM METRIC VALUE: one measurement of round $BENCH_ROUND.

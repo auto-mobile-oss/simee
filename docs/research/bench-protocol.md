@@ -71,6 +71,14 @@ the same host) and exits 4.
   publishable, so it stays in the workflow's artifact, the history and research notes
   (`docs/research/linux-kvm-bench.md`), never in `docs/benchmarks.md`. The history compares a run only with
   earlier runs on the same CPU model and with at least 3 rounds and a settled runner (`scripts/bench/linux-history.py`; `docs/research/linux-kvm-bench.md` "History and regressions").
+- **`--load T`** measures on a busy host on purpose
+  ([#3086](https://github.com/auto-mobile-oss/simee/issues/3086)): the gate is skipped, T CPU
+  burners (one `yes` each) run while the arms are measured, and a script may add its own background
+  (`ios-farm.sh --load-clones C`: C settled clones of the golden). The record says
+  `quiet_gate: disabled (--load: a busy host on purpose)` and carries the load (`load`) beside the
+  memory state at the start (taken once the load is up) and the end. `summarize.py check` refuses
+  it whatever else the record says: a busy-host reading goes in `docs/benchmarks-pending.md`,
+  labeled, never in `docs/benchmarks.md`.
 - **`run-all.sh --quiet`** is the run whose numbers are published. It looks once before starting
   (a refusal costs no build), refuses `--quick`, `--rounds` under 3 and `--no-quiet-gate`, and
   reports a benchmark whose result is not publishable as `NOISY`, exiting 1.
@@ -90,7 +98,9 @@ Each result `<name>-<time>.json` has a sibling `<name>-<time>.host.json` (the sa
 | `load1_start`, `load1_end`, `load_source` | the 1-minute load at the start and the end, and where it came from |
 | `thermal_start`, `thermal_end`, `thermal_detail` | `nominal`, `pressure`, `unknown` (nothing could be measured) or `unavailable` (no sensors), and what was read |
 | `power_start`, `power_end`, `laptop` | `ac`, `battery`, `ups` or `unknown`; whether an internal battery exists |
-| `quiet_gate` | `passed`, `passed after 45 s`, or `disabled (--no-quiet-gate)` |
+| `quiet_gate` | `passed`, `passed after 45 s`, `disabled (--no-quiet-gate)` or `disabled (--load: a busy host on purpose)` |
+| `load` | `null` on a quiet-host run; with `--load`, `{"burn_threads": T, ...}` plus the script's own background (`"clones": C`) |
+| `memory_start`, `memory_end` | macOS: memory pressure (`normal`, `warn`, `critical`), MB stored in and occupied by the compressor, swapouts, swap used MB |
 | `publishable`, `not_publishable`, `noisy` | the verdict and its reasons |
 
 The load at the end of a run includes the benchmark's own work, so it is recorded, not judged.
@@ -125,7 +135,7 @@ record still says what the gate did.
 
 ## What is publishable
 
-A result is publishable when it passed the gate (not `--no-quiet-gate`), ran three or more rounds
+A result is publishable when it passed the gate (not `--no-quiet-gate` or `--load`), ran three or more rounds
 (not `--quick`), has no noisy measure, and the host was neither under thermal pressure nor on battery
 at the end. `python3 -I scripts/bench/summarize.py check bench/results/*.host.json` prints each
 result's verdict and exits 1 if any is not. A noisy or unpublishable run is kept (its JSON says why)

@@ -10,7 +10,10 @@
 `host` records what a number depends on: the machine's model and chip, the OS and its version,
 the CPU count (logical and physical), memory, the 1-minute load average (from `spectra load
 -json` when spectra is installed, else the kernel's), the thermal state and power source (what
-quiet.sh reads), and simee's commit (with `-dirty` for uncommitted changes), with the time.
+quiet.sh reads), simee's commit (with `-dirty` for uncommitted changes), with the time, and on
+macOS the memory state a busy host is read beside: the pressure level (`memory_pressure`'s, from
+kern.memorystatus_vm_pressure_level), the compressor (`vm_stat`'s pages stored in and occupied by
+it, MB), swap used (vm.swapusage) and swapouts.
 
 `finish` reads the samples a benchmark recorded, one per line, tab-separated:
 `round arm metric value load1`, and writes one JSON file (the host at the start and the end,
@@ -22,7 +25,8 @@ the median. Beside the JSON it writes `<name>-<time>.host.json`: the host record
 version, rounds, commit, machine, load, thermal state and power at the start and the end, the
 quiet gate's outcome) and whether the run is publishable: it passed the gate, ran three or more
 rounds, has no noisy measure, and the host was not under thermal pressure or on battery at the
-end. Only publishable results go into the published tables; `check` says which are.
+end. A run with `--load` (lib.sh: a busy host on purpose, BENCH_LOAD) records the load and is
+never publishable. Only publishable results go into the published tables; `check` says which are.
 
 Benchmarks written in Python load this file with importlib (python3 -I leaves the script's own
 directory off sys.path), so there is one copy of the format.
@@ -86,6 +90,53 @@ def quiet_gate(disabled=False, targets=()):
     return os.environ['BENCH_GATE_STATUS']
 
 
+PRESSURE_LEVELS = {'1': 'normal', '2': 'warn', '4': 'critical'}
+
+
+def parse_memory(level, vm_stat, swapusage):
+    """The memory state from `sysctl -n kern.memorystatus_vm_pressure_level`, `vm_stat` and
+    `sysctl -n vm.swapusage` output: pressure level, compressed and compressor MB, swapouts, swap
+    used MB. A field whose source didn't parse is left out."""
+    m = {}
+    level = (level or '').strip()
+    if level:
+        m['pressure'] = PRESSURE_LEVELS.get(level, level)
+    page, pages = 0, {}
+    for line in (vm_stat or '').splitlines():
+        if 'page size of' in line:
+            try:
+                page = int(line.split('page size of')[1].split()[0])
+            except (IndexError, ValueError):
+                pass
+        key, _, val = line.partition(':')
+        try:
+            pages[key.strip().strip('"')] = int(val.strip().rstrip('.'))
+        except ValueError:
+            pass
+    if page:
+        for key, name in (('Pages stored in compressor', 'compressed_mb'), ('Pages occupied by compressor', 'compressor_mb')):
+            if key in pages:
+                m[name] = round(pages[key] * page / 2**20, 1)
+    if 'Swapouts' in pages:
+        m['swapouts'] = pages['Swapouts']
+    for part in (swapusage or '').split('  '):
+        k, _, v = part.strip().partition(' = ')
+        if k == 'used' and v.endswith('M'):
+            try:
+                m['swap_used_mb'] = round(float(v[:-1]), 1)
+            except ValueError:
+                pass
+    return m
+
+
+def memory():
+    """This host's memory state (parse_memory); empty off macOS."""
+    if sys.platform != 'darwin':
+        return {}
+    return parse_memory(_run('sysctl', '-n', 'kern.memorystatus_vm_pressure_level'), _run('vm_stat'),
+                        _run('sysctl', '-n', 'vm.swapusage'))
+
+
 def _physical_cores():
     cores = set()
     base = '/sys/devices/system/cpu'
@@ -132,6 +183,7 @@ def host():
     h['thermal_detail'] = f.get('thermal_detail', 'quiet.sh could not run')
     h['power'] = f.get('power', 'unknown')
     h['laptop'] = f.get('laptop') == '1'
+    h['memory'] = memory()
     commit = _run('git', '-C', REPO, 'rev-parse', '--short', 'HEAD')
     if commit and _run('git', '-C', REPO, 'status', '--porcelain', '--untracked-files=no'):
         commit += '-dirty'
@@ -216,12 +268,28 @@ def script_version(script):
         return os.path.basename(script)
 
 
-def record(name, host_start, host_end, rounds, args, gate, script, noisy, failed=()):
+def load_spec(text):
+    """The load a --load run measured under (lib.sh's BENCH_LOAD, a JSON object), or None for a
+    quiet-host run. Text that isn't a JSON object still marks the run as loaded."""
+    if not text:
+        return None
+    try:
+        v = json.loads(text)
+    except ValueError:
+        return {'unparsed': text}
+    return v if isinstance(v, dict) else {'unparsed': text}
+
+
+def record(name, host_start, host_end, rounds, args, gate, script, noisy, failed=(), load=None):
     """The host record: the machine, its state around the run, what ran, whether it is publishable.
-    `failed` names the measures that no round gave a number for (every round says why instead)."""
+    `failed` names the measures that no round gave a number for (every round says why instead).
+    `load` is the load a --load run measured under (load_spec): such a run is never publishable."""
     h, e = host_start, host_end
     reasons = [f'no number: {f}' for f in failed]
-    if not gate or gate.startswith('disabled'):
+    if load is not None:
+        reasons.append('a busy host on purpose (--load ' + ', '.join(f'{k} {v}' for k, v in load.items())
+                       + '): a busy-host reading for docs/benchmarks-pending.md, never a docs/benchmarks.md row')
+    if not gate or not gate.startswith('passed'):
         reasons.append(f'the quiet gate did not run ({gate or "not recorded"})')
     if rounds < MIN_ROUNDS or '--quick' in args.split():
         reasons.append(f'{rounds} round{"s" * (rounds != 1)} (publishing needs {MIN_ROUNDS} or more, and --quick is a smoke test)')
@@ -241,7 +309,8 @@ def record(name, host_start, host_end, rounds, args, gate, script, noisy, failed
         'thermal_start': h.get('thermal'), 'thermal_end': e.get('thermal'),
         'thermal_detail': h.get('thermal_detail'),
         'power_start': h.get('power'), 'power_end': e.get('power'), 'laptop': h.get('laptop'),
-        'quiet_gate': gate or 'not recorded',
+        'quiet_gate': gate or 'not recorded', 'load': load,
+        'memory_start': h.get('memory'), 'memory_end': e.get('memory'),
         'publishable': not reasons, 'not_publishable': reasons,
     }
 
@@ -290,7 +359,8 @@ def finish(name, samples, host_start, host_end, out, args='', arms=None, note=''
                 failed.append(f"{m} ({arm}) every round {', '.join(sorted(set(words)))}")
     rounds = max((int(s['round']) for s in samples), default=0)
     rec = record(name, host_start, host_end, rounds, args, os.environ.get('BENCH_GATE_STATUS', ''),
-                 os.environ.get('BENCH_SCRIPT') or sys.argv[0], noisy, failed)
+                 os.environ.get('BENCH_SCRIPT') or sys.argv[0], noisy, failed,
+                 load_spec(os.environ.get('BENCH_LOAD', '')))
     rec['noisy'] = noisy
     result = {'benchmark': name, 'args': args, 'note': note, 'host_start': host_start, 'host_end': host_end,
               'record': rec, 'arms': order_arms, 'medians': medians, 'spread': spread_by_arm, 'samples': samples}
@@ -319,6 +389,12 @@ def finish(name, samples, host_start, host_end, out, args='', arms=None, note=''
     if note:
         lines.append(note)
     lines.append(f"Quiet gate: {rec['quiet_gate']}; thermal {rec['thermal_start']}, power {rec['power_start']}.")
+    if rec['load'] is not None:
+        ms, me = rec['memory_start'] or {}, rec['memory_end'] or {}
+        mem = '; '.join(f'{k} {_fmt(ms[k]) if k in ms else "?"} -> {_fmt(me[k]) if k in me else "?"}'
+                        for k in ('pressure', 'compressor_mb', 'compressed_mb', 'swap_used_mb', 'swapouts')
+                        if k in ms or k in me)
+        lines.append('BUSY HOST ON PURPOSE (--load): ' + json.dumps(rec['load']) + (f'; memory {mem}' if mem else ''))
     if noisy:
         lines.append('NOISY, spread over budget (keep out of the published tables): ' + '; '.join(noisy))
     if rec['not_publishable']:
@@ -349,7 +425,11 @@ def check(paths):
             with open(path) as f:
                 data = json.load(f)
             rec = data.get('record', data)
-            ok, why = rec['publishable'], rec['not_publishable']
+            ok, why = rec['publishable'], list(rec['not_publishable'])
+            if rec.get('load') is not None and not any('busy host' in w for w in why):
+                # A --load run is a busy-host reading whatever its other fields say.
+                ok = False
+                why.append('a busy host on purpose (--load): never a docs/benchmarks.md row')
         except (OSError, ValueError, KeyError) as e:
             ok, why = False, [f'no host record ({e})']
         print(f'{"publishable    " if ok else "NOT publishable"} {path}' + ('' if ok else ': ' + '; '.join(why)))
