@@ -7,8 +7,10 @@
 //! its data cleared, a baseline app that is gone is reported (a reset can't reinstall it), and each
 //! settings row that changed is put back, one added since is deleted. Only the namespaces the
 //! baseline holds are compared. [`Keep`]'s apps (the AutoMobile driver by default, #3097) are left
-//! alone, and so are their settings rows: their entries in a component list such as
-//! `enabled_accessibility_services`, and the rows that go with them.
+//! alone, and so are the settings rows they changed since: their entries added to a component list
+//! such as `enabled_accessibility_services`, a single component row naming one of them now, and the
+//! rows that go with those. A row that named a kept app's component only at the capture goes back
+//! to the baseline's, as every other row does.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -140,8 +142,9 @@ impl Keep {
     }
 }
 
-/// Android settings rows holding a `:`-separated list of components: a kept app's entries stay as
-/// they are now, every other entry goes back to the baseline's.
+/// Android settings rows holding a `:`-separated list of components: a kept app's entries added
+/// since the capture stay, and the rest of the row goes back to the baseline's (a kept app's
+/// entries in it among them, so a driver enabled at the capture is enabled again).
 pub const ANDROID_COMPONENT_LISTS: &[(&str, &str)] = &[
     ("secure", "enabled_accessibility_services"),
     ("secure", "touch_exploration_granted_accessibility_services"),
@@ -150,13 +153,14 @@ pub const ANDROID_COMPONENT_LISTS: &[(&str, &str)] = &[
     ("secure", "enabled_input_methods"),
 ];
 
-/// Android settings rows naming one component: one naming a kept app's, at the capture or now, is
-/// left as it is.
+/// Android settings rows naming one component: one naming a kept app's now is left as it is; one
+/// that named a kept app's only at the capture goes back to the baseline's like any row.
 pub const ANDROID_COMPONENT_ROWS: &[(&str, &str)] = &[("secure", "default_input_method")];
 
 /// Rows that go with a component row (`namespace`, the component row, its peer): a peer is left as
-/// it is while its component row names a kept app's component, at the capture or now (the
-/// accessibility switch with the enabled services, the input method's subtype with the input method).
+/// it is while its component row names a kept app's component the baseline's didn't (the
+/// accessibility switch with the enabled services, the input method's subtype with the input
+/// method); otherwise it goes back to the baseline's with its row.
 pub const ANDROID_COMPONENT_PEERS: &[(&str, &str, &str)] = &[
     ("secure", "enabled_accessibility_services", "accessibility_enabled"),
     ("secure", "default_input_method", "selected_input_method_subtype"),
@@ -171,21 +175,25 @@ fn components(value: Option<&Option<String>>) -> Vec<&str> {
     value.and_then(Option::as_deref).map(|v| v.split(':').filter(|c| !c.is_empty()).collect()).unwrap_or_default()
 }
 
-/// Whether a row names a kept app's component, at the capture (`was`) or now (`is`).
-fn names_kept(keep: &Keep, was: Option<&Option<String>>, is: Option<&Option<String>>) -> bool {
-    components(was).into_iter().chain(components(is)).any(|c| keep.owns(c))
+/// A row's kept apps' components now (`is`) that it didn't hold at the capture (`was`).
+fn kept_since<'a>(keep: &Keep, was: Option<&Option<String>>, is: Option<&'a Option<String>>) -> Vec<&'a str> {
+    let before = components(was);
+    components(is).into_iter().filter(|c| keep.owns(c) && !before.contains(c)).collect()
 }
 
-/// Whether the row `key` is a kept app's own, left as it is: a single component row or a peer.
+/// Whether the row `key` is a kept app's own, left as it is: a single component row naming a kept
+/// app's component now, or a peer of a component row that gained one since the capture. A row that
+/// named a kept app's only at the capture goes back to the baseline's, so it never names an app the
+/// reset uninstalls.
 fn kept_row(keep: &Keep, namespace: &str, key: &str, was: &Rows, is: &Rows) -> bool {
     let single = ANDROID_COMPONENT_ROWS.iter().any(|(n, k)| *n == namespace && *k == key);
-    if single && names_kept(keep, was.get(key), is.get(key)) {
+    if single && components(is.get(key)).into_iter().any(|c| keep.owns(c)) {
         return true;
     }
     ANDROID_COMPONENT_PEERS
         .iter()
         .filter(|(n, _, peer)| *n == namespace && *peer == key)
-        .any(|(_, row, _)| names_kept(keep, was.get(*row), is.get(*row)))
+        .any(|(_, row, _)| !kept_since(keep, was.get(*row), is.get(*row)).is_empty())
 }
 
 /// Whether a row differs between the capture and now (a null row that is now absent doesn't).
@@ -221,25 +229,20 @@ pub fn plan(baseline: &Baseline, now: &State, keep: &Keep) -> Plan {
                 }
                 continue;
             }
-            let target = if is_component_list(namespace, key) {
-                // The baseline's entries but a kept app's, and the kept apps' entries as they are now.
-                let mut list: Vec<&str> = components(was).into_iter().filter(|c| !keep.owns(c)).collect();
-                list.extend(components(is).into_iter().filter(|c| keep.owns(c)));
-                let now_list = components(is);
-                if list.iter().collect::<BTreeSet<_>>() == now_list.iter().collect::<BTreeSet<_>>() {
+            let added = if is_component_list(namespace, key) { kept_since(keep, was, is) } else { Vec::new() };
+            let target = if added.is_empty() {
+                // No kept app's entry since the capture: the baseline's row, whole.
+                was.cloned()
+            } else {
+                // The baseline's entries (a kept app's among them) and the kept apps' entries added since.
+                let mut list = components(was);
+                list.extend(added);
+                if list.iter().collect::<BTreeSet<_>>() == components(is).iter().collect::<BTreeSet<_>>() {
                     // As it is now only because of a kept app's entries.
-                    if differs(was, is) {
-                        plan.kept_rows.push(row());
-                    }
+                    plan.kept_rows.push(row());
                     continue;
                 }
-                match (list.is_empty(), was) {
-                    (true, Some(Some(_))) => Some(Some(String::new())),
-                    (true, _) => None,
-                    (false, _) => Some(Some(list.join(":"))),
-                }
-            } else {
-                was.cloned()
+                Some(Some(list.join(":")))
             };
             match (target, is) {
                 (Some(v), Some(n)) if v == *n => {}
@@ -483,5 +486,93 @@ mod tests {
         let put: Vec<_> = p.put.iter().map(|r| (r.key.as_str(), r.value.as_str())).collect();
         assert_eq!(put, [("enabled_input_methods", "com.latin/.Ime:com.tool/.ToolIme")], "{p:?}");
         assert_eq!(p.kept_rows, ["secure/default_input_method", "secure/selected_input_method_subtype"]);
+    }
+
+    const DRIVER_IME: &str = "dev.jasonpearson.automobile.ctrlproxy/dev.jasonpearson.automobile.ctrlproxy.ime.CtrlProxyIme";
+
+    /// #3107 review: the driver's input method was the default at the capture and a session switched
+    /// to its own: the baseline's goes back, so the default never names the app the reset uninstalls.
+    #[test]
+    fn a_kept_apps_input_method_in_the_baseline_comes_back_from_a_session_ones() {
+        let mut b = baseline();
+        b.apps.insert(DRIVER.into());
+        b.settings.insert(
+            "secure".into(),
+            rows(&[
+                ("default_input_method", Some(DRIVER_IME)),
+                ("enabled_input_methods", Some(DRIVER_IME)),
+                ("selected_input_method_subtype", Some("-1")),
+            ]),
+        );
+        let mut settings = b.settings.clone();
+        let enabled = format!("{DRIVER_IME}:com.session/.Ime");
+        settings.insert(
+            "secure".into(),
+            rows(&[
+                ("default_input_method", Some("com.session/.Ime")),
+                ("enabled_input_methods", Some(&enabled)),
+                ("selected_input_method_subtype", Some("7")),
+            ]),
+        );
+        let now = State { apps: b.apps.iter().cloned().chain(["com.session".to_owned()]).collect(), settings };
+        let p = plan(&b, &now, &keep(&[]));
+        assert_eq!(p.uninstall, ["com.session"]);
+        let put: Vec<_> = p.put.iter().map(|r| (r.key.as_str(), r.value.as_str())).collect();
+        assert_eq!(
+            put,
+            [("default_input_method", DRIVER_IME), ("enabled_input_methods", DRIVER_IME), ("selected_input_method_subtype", "-1")],
+            "{p:?}"
+        );
+        assert!(p.kept_rows.is_empty(), "nothing is held at the session's value: {p:?}");
+        assert!(
+            p.put.iter().all(|r| p.uninstall.iter().all(|a| !r.value.starts_with(&format!("{a}/")))),
+            "no row names an app the reset uninstalls: {p:?}"
+        );
+    }
+
+    /// #3107 review: the driver's service was on at the capture; the session turned accessibility off,
+    /// or dropped the service too: both go back, as before keep (#3097).
+    #[test]
+    fn a_kept_apps_service_in_the_baseline_is_turned_back_on() {
+        let mut b = baseline();
+        b.apps.insert(DRIVER.into());
+        b.settings.insert(
+            "secure".into(),
+            rows(&[("enabled_accessibility_services", Some(DRIVER_SERVICE)), ("accessibility_enabled", Some("1"))]),
+        );
+        let now_with = |services: Option<&str>| {
+            let mut settings = b.settings.clone();
+            settings.insert("secure".into(), rows(&[("enabled_accessibility_services", services), ("accessibility_enabled", Some("0"))]));
+            State { apps: b.apps.clone(), settings }
+        };
+        // The switch off, the service still listed.
+        let p = plan(&b, &now_with(Some(DRIVER_SERVICE)), &keep(&[]));
+        let put: Vec<_> = p.put.iter().map(|r| (r.key.as_str(), r.value.as_str())).collect();
+        assert_eq!(put, [("accessibility_enabled", "1")], "{p:?}");
+        assert!(p.kept_rows.is_empty(), "{p:?}");
+        // The service dropped too: the baseline's list and switch come back.
+        let p = plan(&b, &now_with(Some("")), &keep(&[]));
+        let put: Vec<_> = p.put.iter().map(|r| (r.key.as_str(), r.value.as_str())).collect();
+        assert_eq!(put, [("accessibility_enabled", "1"), ("enabled_accessibility_services", DRIVER_SERVICE)], "{p:?}");
+        assert!(p.kept_rows.is_empty(), "{p:?}");
+    }
+
+    /// #3107 review: a component list that differs with no kept app's entry in it (a new order, a
+    /// trailing `:`, an empty row now gone) is put back like any row, not reported as kept.
+    #[test]
+    fn a_component_list_that_differs_without_a_kept_app_goes_back() {
+        for (was, is) in [(Some("com.a/.A:com.b/.B"), Some("com.b/.B:com.a/.A")), (Some("com.a/.A:"), Some("com.a/.A")), (Some(""), None)] {
+            let mut b = baseline();
+            b.settings.insert("secure".into(), rows(&[("enabled_accessibility_services", was)]));
+            let mut settings = b.settings.clone();
+            settings.insert("secure".into(), rows(&[("enabled_accessibility_services", is)]));
+            let now = State { apps: b.apps.clone(), settings };
+            for k in [keep(&[]), Keep { apps: BTreeSet::new(), driver: false }] {
+                let p = plan(&b, &now, &k);
+                assert!(p.kept_rows.is_empty(), "{was:?} -> {is:?}: {p:?}");
+                let put: Vec<_> = p.put.iter().map(|r| (r.key.as_str(), r.value.as_str())).collect();
+                assert_eq!(put, [("enabled_accessibility_services", was.unwrap_or_default())], "{was:?} -> {is:?}: {p:?}");
+            }
+        }
     }
 }

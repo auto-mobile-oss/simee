@@ -670,9 +670,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          settings row that changed and deletes each added since (Android, through simee's settings agent where it runs, else \
          adb's `settings`). The AutoMobile driver (`sim_core::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the \
          iOS host app and its XCTest runners) is left alone unless keep_driver is false, and keep lists more apps left alone: \
-         never uninstalled or cleared, and on Android their settings rows stay as they are (their entries in \
-         enabled_accessibility_services, enabled_input_methods and the other component lists, and the rows that go with them: \
-         accessibility_enabled, default_input_method, selected_input_method_subtype). A step that fails \
+         never uninstalled or cleared, and on Android the settings rows they changed since the capture stay as they are (their \
+         entries added to enabled_accessibility_services, enabled_input_methods and the other component lists, a \
+         default_input_method naming one now, and the rows that go with those: accessibility_enabled, \
+         selected_input_method_subtype); a row that named one only at the capture goes back to the baseline's. A step that fails \
          doesn't stop the rest: it is listed in failed. Returns clean (no failure and no baseline app gone), uninstalled, \
          cleared, missing (baseline apps gone, which a reset can't reinstall), settings_put, settings_deleted, ignored \
          (system-managed Android rows that changed on their own, left alone and not counted against clean: \
@@ -5288,6 +5289,9 @@ pub(crate) mod tests {
     /// [`android_session`]'s SDK and AVD home under `root`: sessions made over the same `root`
     /// share its files.
     fn android_session_at(root: &std::path::Path) -> Session {
+        // `delete` and `erase` forget the device's saved state (reset baselines, finishes,
+        // highlights): in this process's own state dir, never the user's (#3107).
+        crate::isolate_for_tests();
         let sdk = root.join("sdk");
         for (dir, image_tag) in [
             ("android-36/google_apis/arm64-v8a", "google_apis"),

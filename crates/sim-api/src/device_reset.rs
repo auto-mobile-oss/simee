@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use sim_core::device_baseline::{self as baseline, Baseline, Keep, Plan, Rows, State};
@@ -54,6 +54,7 @@ fn read_state(t: &dyn Target) -> Result<State, String> {
 
 fn load(dir: &Path, device: &str) -> Result<Baseline, String> {
     let path = record_path(dir, device)?;
+    sweep(dir, STALE_TEMP);
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -72,9 +73,37 @@ fn temp_path(dir: &Path, device: &str) -> PathBuf {
     dir.join(format!(".{device}.{}.{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)))
 }
 
+/// How old a temporary record must be before [`sweep`] takes it for a crashed capture's: a capture
+/// renames its own within milliseconds.
+const STALE_TEMP: Duration = Duration::from_secs(5 * 60);
+
+/// Whether `name` is a temporary record's ([`temp_path`]: `.<device>.<pid>.<seq>.tmp`).
+fn is_temp_name(name: &str) -> bool {
+    let Some(stem) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".tmp")) else { return false };
+    let mut parts = stem.rsplitn(3, '.');
+    let numeric = |p: Option<&str>| p.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    numeric(parts.next()) && numeric(parts.next()) && parts.next().is_some_and(|d| !d.is_empty())
+}
+
+/// Removes temporary records older than `age` that a capture left behind when its process died
+/// between writing and renaming: run on each capture and load, one directory listing.
+fn sweep(dir: &Path, age: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_str().is_some_and(is_temp_name) {
+            continue;
+        }
+        let stale = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e >= age));
+        if stale && let Err(e) = std::fs::remove_file(entry.path()) {
+            eprintln!("simee: reset: can't remove the leftover {}: {e}", entry.path().display());
+        }
+    }
+}
+
 /// Writes the record whole (a temporary file renamed over it), so a reader never sees half.
 fn store(dir: &Path, b: &Baseline) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    sweep(dir, STALE_TEMP);
     let path = record_path(dir, &b.device)?;
     let tmp = temp_path(dir, &b.device);
     let text = serde_json::to_string_pretty(b).map_err(|e| e.to_string())?;
@@ -89,18 +118,31 @@ fn store(dir: &Path, b: &Baseline) -> Result<PathBuf, String> {
 /// Drops `device`'s baselines on both platforms: called when the device is deleted or erased, so a
 /// new device of the same id (an AVD made again under its name) or the erased one doesn't inherit a
 /// record of what the old one held. Both platforms' records of that id go (an id names one device).
+///
+/// A record that is there but can't be removed is logged: the delete or erase stands, but a later
+/// `reset` of a device with that id would apply the old record.
 pub(crate) fn forget(device: &str) {
     if let Some(state) = crate::state_dir() {
-        forget_in(&state, device);
+        for failure in forget_in(&state, device) {
+            eprintln!("simee: {failure}");
+        }
     }
 }
 
-fn forget_in(state: &Path, device: &str) {
+/// Removes `device`'s records under `state`, and returns each one that is there but couldn't go.
+fn forget_in(state: &Path, device: &str) -> Vec<String> {
+    let mut failed = Vec::new();
     for platform in ["android", "ios"] {
         if let Ok(path) = record_path(&state.join("baselines").join(platform), device) {
-            let _ = std::fs::remove_file(path);
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    failed.push(format!("can't forget {device}'s reset baseline {}: {e}", path.display()));
+                }
+                _ => {}
+            }
         }
     }
+    failed
 }
 
 pub(crate) fn keep_param(p: &Value) -> Result<Keep, String> {
@@ -506,7 +548,47 @@ mod tests {
         }
         assert!(load(&state.join("baselines/android"), "other").is_ok(), "another device's stays");
         // Nothing recorded, or an id that can't name a record, is nothing to forget.
-        forget_in(&state, "phone");
-        forget_in(&state, "../x");
+        assert!(forget_in(&state, "phone").is_empty());
+        assert!(forget_in(&state, "../x").is_empty());
+        // A record that is there but can't be removed (here a directory in its place) is reported.
+        std::fs::create_dir_all(state.join("baselines/ios/stuck.json")).expect("a directory where the record goes");
+        let failed = forget_in(&state, "stuck");
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0].starts_with("can't forget stuck's reset baseline ") && failed[0].contains("stuck.json"), "{failed:?}");
+    }
+
+    /// #3107 review: a capture whose process died between its write and its rename left a temporary
+    /// record; the next capture or load removes it once it is old enough to be no live capture's.
+    #[test]
+    fn a_crashed_captures_temporary_record_is_swept() {
+        let dir = sim_core::scratch::Scratch::short("reset-sweep");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        let stale = dir.join(".phone.123.0.tmp");
+        let fresh = dir.join(".phone.124.0.tmp");
+        let other = dir.join(".notes.tmp");
+        for f in [&stale, &fresh, &other] {
+            std::fs::write(f, b"{").expect("write");
+        }
+        for f in [&stale, &other] {
+            std::fs::File::options().write(true).open(f).expect("open").set_modified(old).expect("age it");
+        }
+        assert!(load(&dir, "phone").is_err(), "no record yet");
+        assert!(!stale.exists(), "the stale temporary record went with the load");
+        assert!(fresh.exists(), "a recent one may be a live capture's");
+        assert!(other.exists(), "a file not named like a temporary record stays");
+        std::fs::File::options().write(true).open(&fresh).expect("open").set_modified(old).expect("age it");
+        run(&device(), "android", "phone", &dir, &json!({"action": "capture"})).expect("capture");
+        assert!(!fresh.exists(), "and with a capture");
+        for (name, temp) in [
+            (".phone.1.2.tmp", true),
+            (".Pixel_9.API.36.77.0.tmp", true),
+            (".phone.x.2.tmp", false),
+            (".1.2.tmp", false),
+            ("phone.1.2.tmp", false),
+            (".phone.1.2.json", false),
+        ] {
+            assert_eq!(is_temp_name(name), temp, "{name}");
+        }
     }
 }
