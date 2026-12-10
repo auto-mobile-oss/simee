@@ -12,6 +12,9 @@
 //! - with `trim`, a shut-down simulator's regenerable data (logs, caches and, on a slim device,
 //!   rendered wallpapers), the device kept, after checking again that it is shut down
 //!   (`storage_trim`, #2751);
+//! - with `dedupe`, files of shut-down simulators identical to another's of the same runtime
+//!   replaced by APFS clones of one copy, the devices kept, after checking again that they are
+//!   shut down and that each pair still holds the same bytes (`storage_dedupe`, #2750);
 //! - an image, runtime, golden or cache through `tooling_cleanup`'s plan limited to it, so pins,
 //!   the lock file, Xcode's runtime pairings and the tooling policy still hold.
 //!
@@ -135,9 +138,15 @@ pub(crate) fn reclaim_options(p: &Value) -> Result<Options, String> {
         kinds: kinds(p)?,
         platform: opt_platform(p)?,
         trim: opt_bool(p, "trim")?.unwrap_or(false),
+        dedupe: opt_bool(p, "dedupe")?.unwrap_or(false),
     };
+    if rule.trim && rule.dedupe {
+        return Err("`trim` and `dedupe` are two runs: trim first (it removes what a dedupe would share), then dedupe".into());
+    }
     if !rule.names_something() {
-        return Err("nothing selected: name `items` or a rule (`unused_days`, `orphaned`, `broken`, `created_by` or `trim`)".into());
+        return Err(
+            "nothing selected: name `items` or a rule (`unused_days`, `orphaned`, `broken`, `created_by`, `trim` or `dedupe`)".into()
+        );
     }
     Ok(Options {
         rule,
@@ -527,6 +536,11 @@ pub(crate) trait Host {
     fn trim_plan(&mut self, item: &Item) -> Result<crate::storage_trim::Plan, String>;
     /// Removes from the simulator `item` the pieces `planned` names, after checking it again.
     fn trim(&mut self, item: &Item, planned: &[String]) -> Result<u64, String>;
+    /// What a dedupe across the simulators `items` replaces (#2750).
+    fn dedupe_plan(&mut self, items: &[&Item]) -> crate::storage_dedupe::Plan;
+    /// Replaces the files of the simulator `item` that `plan` names with clones, after checking
+    /// it and its sources again: the bytes replaced, and what was left as it was.
+    fn dedupe(&mut self, item: &Item, plan: &crate::storage_dedupe::Plan) -> Result<(u64, Option<String>), String>;
     /// Runs `tooling_cleanup` for `platform` limited to `ids`: one result per id, `{id, status, reason?, freed_bytes?}`.
     fn cleanup(&mut self, platform: Platform, ids: &[String]) -> Result<Vec<Value>, String>;
 }
@@ -575,6 +589,15 @@ impl Host for Live<'_> {
 
     fn trim(&mut self, item: &Item, planned: &[String]) -> Result<u64, String> {
         crate::storage_trim::run(item, planned, &crate::storage_trim::LiveFacts)
+    }
+
+    fn dedupe_plan(&mut self, items: &[&Item]) -> crate::storage_dedupe::Plan {
+        crate::progress::call_progress("reading the devices' files for a dedupe");
+        crate::storage_dedupe::plan(items)
+    }
+
+    fn dedupe(&mut self, item: &Item, plan: &crate::storage_dedupe::Plan) -> Result<(u64, Option<String>), String> {
+        crate::storage_dedupe::run(item, plan, &crate::storage_trim::LiveFacts, crate::storage_dedupe::clone_file)
     }
 
     fn cleanup(&mut self, platform: Platform, ids: &[String]) -> Result<Vec<Value>, String> {
@@ -643,10 +666,35 @@ pub(crate) fn reclaim(items: &[Item], notes: &[String], o: &Options, now_unix: u
             Err(e) => kept.push((i, format!("its data couldn't be read for a trim: {e}"))),
         }
     }
+    // A dedupe (#2750) plans across every selected device at once: a device that can't be read,
+    // or holds no file identical to another's, is kept and says why.
+    let dedupe_idx: Vec<usize> = chosen_idx.iter().copied().filter(|&i| model::action_for(&items[i], &o.rule) == Action::Dedupe).collect();
+    let dedupe = (!dedupe_idx.is_empty()).then(|| host.dedupe_plan(&dedupe_idx.iter().map(|&i| &items[i]).collect::<Vec<_>>()));
+    if let Some(d) = &dedupe {
+        chosen_idx.retain(|&i| {
+            let id = items[i].id.as_str();
+            if !dedupe_idx.contains(&i) {
+                return true;
+            }
+            let why = match (d.unreadable.get(id), d.summary(id)) {
+                (Some(e), _) => format!("its files couldn't be read for a dedupe: {e}"),
+                (None, None) => "no file on it is identical to another shut-down device's of its runtime".into(),
+                (None, Some(_)) => return true,
+            };
+            kept.push((i, why));
+            false
+        });
+    }
     let chosen: Vec<&Item> = chosen_idx.iter().map(|&i| &items[i]).collect();
-    let trim_lines: Vec<String> = trims.iter().flat_map(|(&i, p)| p.token_lines(&items[i].id)).collect();
-    let token = model::token_with(&o.rule, &chosen, &trim_lines);
-    let reclaimable: u64 = chosen_idx.iter().map(|i| trims.get(i).map_or(items[*i].bytes.unwrap_or(0), |p| p.bytes())).sum();
+    let mut extra: Vec<String> = trims.iter().flat_map(|(&i, p)| p.token_lines(&items[i].id)).collect();
+    extra.extend(dedupe.iter().flat_map(crate::storage_dedupe::Plan::token_lines));
+    let token = model::token_with(&o.rule, &chosen, &extra);
+    let bytes_of = |i: usize| match (&dedupe, trims.get(&i)) {
+        (_, Some(p)) => p.bytes(),
+        (Some(d), None) if dedupe_idx.contains(&i) => d.summary(&items[i].id).map_or(0, |s| s.bytes),
+        _ => items[i].bytes.unwrap_or(0),
+    };
+    let reclaimable: u64 = chosen_idx.iter().map(|&i| bytes_of(i)).sum();
     let mut plan = json!({
         "dry_run": o.dry_run,
         "rule": o.rule,
@@ -657,6 +705,9 @@ pub(crate) fn reclaim(items: &[Item], notes: &[String], o: &Options, now_unix: u
             v["action"] = json!(model::action_for(item, &o.rule));
             if let Some(p) = trims.get(i) {
                 v["trim"] = p.to_json();
+            }
+            if let Some(d) = dedupe.as_ref().filter(|_| dedupe_idx.contains(i)) {
+                v["dedupe"] = d.device_json(&item.id);
             }
             v
         }).collect::<Vec<_>>(),
@@ -669,11 +720,15 @@ pub(crate) fn reclaim(items: &[Item], notes: &[String], o: &Options, now_unix: u
         "note": UPPER_BOUND_NOTE,
         "notes": notes,
     });
+    if dedupe.is_some() {
+        plan["dedupe_note"] = json!(crate::storage_dedupe::NOTE);
+    }
     let unknown = model::unknown_names(items, &o.rule);
     if !unknown.is_empty() {
         plan["unknown"] = json!(unknown);
     }
-    let named_only = o.rule.unused_days.is_none() && !o.rule.orphaned && !o.rule.broken && o.rule.created_by.is_none() && !o.rule.trim;
+    let named_only =
+        o.rule.unused_days.is_none() && !o.rule.orphaned && !o.rule.broken && o.rule.created_by.is_none() && !o.rule.trim && !o.rule.dedupe;
     if o.dry_run {
         if !chosen.is_empty() {
             plan["next"] = json!(format!("reclaim with the same rule, dry_run: false and plan_token: {token}"));
@@ -709,11 +764,19 @@ pub(crate) fn reclaim(items: &[Item], notes: &[String], o: &Options, now_unix: u
         return plan;
     }
     let planned: BTreeMap<&str, Vec<String>> = trims.iter().map(|(&i, p)| (items[i].id.as_str(), p.names())).collect();
-    run(&chosen, &o.rule, &planned, host, plan)
+    run(&chosen, &o.rule, &planned, dedupe.as_ref(), host, plan)
 }
 
-/// Carries out a plan: `planned` is what each trimmed device's plan removes.
-fn run(chosen: &[&Item], rule: &Rule, planned: &BTreeMap<&str, Vec<String>>, host: &mut dyn Host, mut plan: Value) -> Value {
+/// Carries out a plan: `planned` is what each trimmed device's plan removes, `dedupe` what a
+/// dedupe replaces.
+fn run(
+    chosen: &[&Item],
+    rule: &Rule,
+    planned: &BTreeMap<&str, Vec<String>>,
+    dedupe: Option<&crate::storage_dedupe::Plan>,
+    host: &mut dyn Host,
+    mut plan: Value,
+) -> Value {
     let mut results: Vec<Value> = Vec::new();
     let mut freed = 0u64;
     let mut record = |item: &Item, status: &str, reason: Option<String>, bytes: Option<u64>, results: &mut Vec<Value>| {
@@ -735,6 +798,14 @@ fn run(chosen: &[&Item], rule: &Rule, planned: &BTreeMap<&str, Vec<String>>, hos
         let names = planned.get(item.id.as_str()).map(Vec::as_slice).unwrap_or_default();
         match host.trim(item, names) {
             Ok(b) => record(item, "trimmed", None, Some(b), &mut results),
+            Err(e) => record(item, "failed", Some(e), None, &mut results),
+        }
+    }
+    for (item, d) in dedupe.into_iter().flat_map(|d| by(Action::Dedupe).map(move |i| (i, d))) {
+        // A device that is only a source loses nothing: its files are the copies the others share.
+        // A file left as it was (it changed since the plan) is said in the reason.
+        match host.dedupe(item, d) {
+            Ok((b, left)) => record(item, "deduped", left, Some(b), &mut results),
             Err(e) => record(item, "failed", Some(e), None, &mut results),
         }
     }
@@ -781,7 +852,7 @@ fn run(chosen: &[&Item], rule: &Rule, planned: &BTreeMap<&str, Vec<String>>, hos
         }
     }
     plan["executed"] = json!(true);
-    plan["done"] = json!(results.iter().filter(|r| r["status"] == "deleted" || r["status"] == "trimmed").count());
+    plan["done"] = json!(results.iter().filter(|r| matches!(r["status"].as_str(), Some("deleted" | "trimmed" | "deduped"))).count());
     plan["freed_bytes"] = json!(freed);
     plan["results"] = json!(results);
     plan

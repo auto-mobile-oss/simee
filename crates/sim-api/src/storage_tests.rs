@@ -52,6 +52,8 @@ struct Fake {
     fail: Vec<String>,
     /// What a trim plan finds on each device (#2751): piece names; none means nothing to trim.
     trims: BTreeMap<String, Vec<&'static str>>,
+    /// What a dedupe plan replaces (#2750): `(device, rel, source device)`, 1000 bytes each.
+    dedupes: Vec<(&'static str, &'static str, &'static str)>,
 }
 
 impl Host for Fake {
@@ -86,6 +88,35 @@ impl Host for Fake {
     fn trim(&mut self, item: &Item, planned: &[String]) -> Result<u64, String> {
         self.calls.push(format!("trim {} {}", item.id, planned.join(",")));
         Ok(100 * planned.len() as u64)
+    }
+    fn dedupe_plan(&mut self, items: &[&Item]) -> crate::storage_dedupe::Plan {
+        let mut plan = crate::storage_dedupe::Plan::default();
+        for i in items {
+            if self.fail.contains(&i.id) {
+                plan.unreadable.insert(i.id.clone(), "its data directory can't be read".into());
+            } else {
+                plan.dirs.insert(i.id.clone(), std::path::PathBuf::from(i.path.as_deref().unwrap_or_default()));
+            }
+        }
+        plan.replacements = self
+            .dedupes
+            .iter()
+            .map(|(device, rel, source)| sim_core::device_dedupe::Replacement {
+                device: (*device).into(),
+                rel: (*rel).into(),
+                source_device: (*source).into(),
+                source_rel: (*rel).into(),
+                size: 1000,
+                hash: "h".into(),
+                meta: String::new(),
+            })
+            .collect();
+        plan
+    }
+    fn dedupe(&mut self, item: &Item, plan: &crate::storage_dedupe::Plan) -> Result<(u64, Option<String>), String> {
+        self.calls.push(format!("dedupe {}", item.id));
+        let left = (item.id == "UDID-2").then(|| "1 of its 2 files was left as it was (first: changed)".to_owned());
+        Ok((plan.summary(&item.id).map_or(0, |s| s.bytes), left))
     }
     fn cleanup(&mut self, platform: Platform, ids: &[String]) -> Result<Vec<Value>, String> {
         self.calls.push(format!("cleanup {} {}", platform.as_str(), ids.join(",")));
@@ -144,6 +175,17 @@ fn trim_is_a_rule_that_selects_alone() {
     assert!(reclaim_options(&json!({"trim": false})).expect_err("no rule").contains("`trim`"), "the refusal names it");
 }
 
+/// `dedupe` (#2750) is a rule of its own too, and never one run with `trim`.
+#[test]
+fn dedupe_is_a_rule_that_selects_alone_and_not_with_trim() {
+    let o = opts(json!({"dedupe": true}));
+    assert!(o.rule.dedupe && !o.rule.trim && o.dry_run);
+    assert!(reclaim_options(&json!({"dedupe": "yes"})).is_err());
+    assert!(reclaim_options(&json!({"dedupe": false})).expect_err("no rule").contains("`dedupe`"), "the refusal names it");
+    let e = reclaim_options(&json!({"dedupe": true, "trim": true})).expect_err("two runs");
+    assert!(e.contains("trim first"), "{e}");
+}
+
 #[test]
 fn options_need_a_rule_default_to_a_dry_run_and_check_types() {
     let o = opts(json!({"unused_days": 14}));
@@ -171,7 +213,7 @@ fn reclaim_refuses_a_key_it_doesnt_know() {
     assert!(reclaim_options(&json!(["broken"])).is_err(), "parameters are an object");
     // Every key the method documents is known, nulls included (the CLI sends them).
     let all = json!({"items": null, "unused_days": 3, "orphaned": null, "broken": true, "created_by": null, "kinds": null,
-        "platform": null, "trim": null, "dry_run": true, "plan_token": null, "confirm": false});
+        "platform": null, "trim": null, "dedupe": null, "dry_run": true, "plan_token": null, "confirm": false});
     assert!(reclaim_options(&all).is_ok());
     // The CLI says its device set on every call (#409): the default set's passes, another can't
     // narrow a reclaim and is refused rather than ignored.
@@ -320,6 +362,52 @@ fn a_trim_plans_each_devices_pieces_and_runs_only_with_its_token() {
     assert_eq!(host.calls, vec!["trim UDID-1 diagnostics,caches,poster_store"]);
     assert_eq!((r["done"].as_u64(), r["freed_bytes"].as_u64()), (Some(1), Some(300)));
     assert_eq!(r["results"][0]["status"], "trimmed");
+}
+
+/// A dedupe (#2750) keeps its devices: the plan sizes each by the files it replaces, a device
+/// that is only a source is selected (it must stay shut down) and frees nothing, one with no
+/// identical file or unreadable files is kept, and the run needs the token.
+#[test]
+fn a_dedupe_plans_across_devices_and_runs_only_with_its_token() {
+    let mut items = world();
+    items.push(item("sim_device", "UDID-2", 900));
+    items.push(item("sim_device", "LONE", 900));
+    items.push(item("sim_device", "BROKEN", 900));
+    let mut host = Fake {
+        dedupes: vec![("UDID-2", "Poster/a", "UDID-1"), ("UDID-2", "MobileAsset/b", "UDID-1")],
+        fail: vec!["BROKEN".into()],
+        ..Fake::default()
+    };
+    let plan = reclaim(&items, &[], &opts(json!({"dedupe": true})), NOW, &mut host);
+    let selected = plan["selected"].as_array().expect("selected");
+    let ids: Vec<(&str, &str)> = selected.iter().map(|s| (s["id"].as_str().unwrap_or(""), s["action"].as_str().unwrap_or(""))).collect();
+    assert_eq!(ids, [("UDID-1", "dedupe"), ("UDID-2", "dedupe")], "{plan}");
+    assert_eq!((selected[0]["dedupe"]["source_of"].as_u64(), selected[0]["dedupe"]["bytes"].as_u64()), (Some(2), Some(0)));
+    assert_eq!((selected[1]["dedupe"]["files"].as_u64(), selected[1]["dedupe"]["bytes"].as_u64()), (Some(2), Some(2000)));
+    assert_eq!(plan["reclaimable_bytes"], 2000, "the files replaced, not the devices' sizes");
+    assert!(plan["dedupe_note"].as_str().expect("note").contains("frees nothing"));
+    let why = |id: &str| plan["kept"].as_array().expect("kept").iter().find(|k| k["id"] == id).map(|k| k["why"].to_string());
+    assert!(why("LONE").expect("LONE").contains("no file on it is identical"), "{plan}");
+    assert!(why("BROKEN").expect("BROKEN").contains("couldn't be read"), "{plan}");
+    assert!(why("KEPT").is_some() && why("WATCH").is_some(), "kept and linked devices stay out");
+    let token = plan["plan_token"].as_str().expect("token").to_owned();
+    let r = reclaim(&items, &[], &opts(json!({"dedupe": true, "dry_run": false, "confirm": true})), NOW, &mut host);
+    assert_eq!(r["executed"], false, "a rule's run takes the token");
+    assert!(host.calls.is_empty(), "{:?}", host.calls);
+    // Another file would be replaced now: replanned, nothing replaced.
+    host.dedupes.push(("UDID-2", "uuidtext/c", "UDID-1"));
+    let run = json!({"dedupe": true, "dry_run": false, "confirm": true, "plan_token": token});
+    let r = reclaim(&items, &[], &opts(run.clone()), NOW, &mut host);
+    assert_eq!(r["status"], "replanned");
+    assert!(host.calls.is_empty(), "{:?}", host.calls);
+    host.dedupes.pop();
+    let r = reclaim(&items, &[], &opts(run), NOW, &mut host);
+    assert_eq!(host.calls, vec!["dedupe UDID-1", "dedupe UDID-2"]);
+    assert_eq!((r["done"].as_u64(), r["freed_bytes"].as_u64()), (Some(2), Some(2000)));
+    assert!(r["results"].as_array().expect("results").iter().all(|x| x["status"] == "deduped"), "{r}");
+    // A file left as it was is said, and the device still counts as deduped.
+    let two = r["results"].as_array().expect("results").iter().find(|x| x["id"] == "UDID-2").expect("UDID-2").clone();
+    assert!(two["reason"].as_str().expect("reason").contains("left as it was"), "{two}");
 }
 
 #[test]

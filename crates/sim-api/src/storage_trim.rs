@@ -91,7 +91,7 @@ impl Facts for LiveFacts {
 }
 
 /// The device directory of `item`, checked to be a simulator's (named for its UDID).
-fn device_dir(item: &Item) -> Result<PathBuf, String> {
+pub(crate) fn device_dir(item: &Item) -> Result<PathBuf, String> {
     let dir = PathBuf::from(item.path.as_deref().ok_or("it has no path")?);
     if dir.file_name().and_then(|n| n.to_str()) != Some(item.id.as_str()) {
         return Err(format!("{} isn't the directory of {}", dir.display(), item.id));
@@ -101,7 +101,7 @@ fn device_dir(item: &Item) -> Result<PathBuf, String> {
 
 /// Checks that the device in `dir` is shut down now: its `device.plist` says so and no
 /// `launchd_sim` runs for it.
-fn check_shut_down(dir: &Path, udid: &str, facts: &dyn Facts) -> Result<(), String> {
+pub(crate) fn check_shut_down(dir: &Path, udid: &str, facts: &dyn Facts) -> Result<(), String> {
     let state = crate::prefs::ios::state(dir);
     if !trim::is_shut_down(state) {
         let what = state.map_or_else(|| "can't be read".to_owned(), |n| sim_core::device::DeviceState::from_raw(n).as_str().to_owned());
@@ -114,7 +114,7 @@ fn check_shut_down(dir: &Path, udid: &str, facts: &dyn Facts) -> Result<(), Stri
 }
 
 /// Refuses `dir` unless lstat says it is a plain directory: a symlink is never followed.
-fn require_plain_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn require_plain_dir(dir: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(dir) {
         Ok(m) if m.is_dir() => Ok(()),
         Ok(_) => Err(format!("{} is a symlink or not a directory: device kept", dir.display())),

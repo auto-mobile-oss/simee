@@ -62,6 +62,7 @@ simee reclaim --orphaned                  # images and runtimes no device uses, 
 simee reclaim --created-by lane           # devices tagged as made by lanes or tests
 simee reclaim lane-1 0D2C...-UDID         # named items
 simee reclaim --trim                      # shut-down simulators lose their logs and caches, and stay
+simee reclaim --dedupe                    # their identical files become clones of one copy, and they stay
 ```
 
 Every rule given must hold, and `--kind` and `--platform` narrow further. A reclaim is a dry run
@@ -118,6 +119,48 @@ assets (`private/var/MobileAsset/AssetsV2/com_apple_MobileAsset_UAF_*`, 1-2 GB a
 come back even on a slim device that has subscribed to them: `assetsubscriptiond`, which slim keeps
 on, downloaded 2.1 GB of them again within 10 minutes of a boot (iOS 27.2, a slim clone of a
 long-used iPhone 17).
+
+## Share identical files between devices
+
+`--dedupe` (`dedupe: true`) keeps the devices a rule selects and replaces each of their files that
+is byte-identical to another selected device's file of the same runtime with an APFS clone of one
+copy (#2750). Devices of one runtime hold the same downloaded model assets, rendered wallpapers and
+log string tables as separate copies; a clone shares the blocks until either side writes. Alone it
+selects every shut-down iOS simulator, it narrows like any rule, the same protections hold as for a
+trim, and it can't be combined with `--trim` (trim first: it removes data a dedupe would share).
+
+What is matched: regular files of 64 KiB or more under each device's `data` directory, by content
+(SHA-256, then byte for byte), never by path: a wallpaper rendered again lands under a new UUID
+path with the same bytes. Only within one runtime and one volume. Within each group of identical
+files, the first by device UDID then path stays and the others become clones of it.
+
+Left alone: hard links (`nlink > 1`), SQLite databases and their journals (by name or by the
+`SQLite format 3` header), symlinks (never followed, and the walk never enters a symlinked
+directory or another volume), a device whose directory or `data` is a symlink, a device whose
+runtime isn't known, and any pair whose extended attributes or file flags differ (`clonefile`
+carries the source's).
+
+Each replacement, after checking again that the device and every device it shares with are shut
+down: both files are opened without following a symlink and must still be the plan's (one link,
+the planned size, one volume) and compare equal byte for byte; the copy is cloned from its open
+descriptor to a temporary name beside the file, which takes the replaced file's owner, mode and
+access and modification times; right before the rename the replaced file must be unchanged since
+the compare (inode, size, modification and change times); the clone is renamed over it in one step
+and read back against the plan's hash. A file that fails any step is left as it was, and the
+device's result says how many and why. Not kept: a replaced file's birth time and inode number,
+and an ACL that differs from the shared copy's (ACLs aren't compared; simulator data has none).
+
+The plan lists, per device, the files it loses (`files`, `bytes`) and how many of its files others
+share (`source_of`); a device that is only a source frees nothing, and a device with no identical
+file is kept. The bytes are the replaced files' sizes, an upper bound of what the disk gains: two
+devices cloned from one golden already share every file neither has written since, and replacing
+one of those with a clone frees nothing. Every replacement is in the plan token.
+
+What it pays for: the shared files are written once, so the sharing lasts on a device that stays
+shut down or runs `slim`. A default-profile device renders its wallpapers again and downloads new
+model assets on its next boot (one boot took a deduped clone's private size back from 96 MB to
+596 MB, iOS 27.2, the issue's experiment), so dedupe right before parking devices, not before
+booting them.
 
 ## On the desktop
 

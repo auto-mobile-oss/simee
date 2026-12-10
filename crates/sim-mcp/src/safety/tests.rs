@@ -515,6 +515,19 @@ fn a_trim_confirmation_says_the_devices_stay() {
     assert!(!m.contains("Devices go with everything") && !m.contains("3.0 GB"), "{m}");
 }
 
+/// A dedupe's confirmation (#2750) says the devices stay, and sizes each by the files it replaces.
+#[test]
+fn a_dedupe_confirmation_says_the_devices_stay() {
+    let run = json!({"dedupe": true, "dry_run": false, "plan_token": "0123456789abcdef"});
+    let plan = json!({"plan_token": "0123456789abcdef", "reclaimable_bytes": 500_000_000u64, "selected": [
+        {"id": "UDID-1", "name": "lane-1", "kind": "device", "bytes": 3_000_000_000u64, "dedupe": {"bytes": 500_000_000u64}}]});
+    let m = reclaim_what(&run, Some(Ok(plan)));
+    for part in ["dedupe 1 item (500.0 MB)", "`lane-1` (UDID-1) (device, 500.0 MB)", "dedupe: true", "Deduped devices stay"] {
+        assert!(m.contains(part), "{part}: {m}");
+    }
+    assert!(!m.contains("Devices go with everything") && !m.contains("3.0 GB"), "{m}");
+}
+
 /// An iOS cleanup names no device, so a client limited to some devices can't run one; an open
 /// client is told what goes (runtimes and caches), not the SDK's text.
 #[test]
