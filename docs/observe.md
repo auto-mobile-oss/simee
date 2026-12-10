@@ -360,7 +360,9 @@ draws, under a remote element), `remote` and `remote_error`. A remote view's con
 sheet's items, drawn by a view service) is read in that process's own space and moved into the
 window's (#2838): its nodes carry `remote_view: true`, and the remote element hosting them
 `remote_offset`, `[dx, dy]` in pixels, the move (`[0, 0]` for web content, which shares its host's
-space).
+space). `act`'s tap fallback presses a placed node on its box, where an element of the remote view
+spanning the view (the service's root, the share sheet's floating `Toolbar`) covers nothing; one
+in another window context that observe couldn't place (no `remote_view`) is refused, nothing sent.
 
 `native.links` (#2431) has Android's shape, `{start, end, text, url}` with `start` and `end` in
 UTF-16 units, over the node's `label` (a text field's or text view's `value`). iOS gives a text's

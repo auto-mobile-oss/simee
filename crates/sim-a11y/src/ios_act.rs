@@ -342,7 +342,8 @@ pub enum Blocked {
     /// Every point tried inside the node's box on the screen has something else on top.
     Covered(Cover),
     /// The node is drawn by another process inside its window (a remote view: the share sheet on
-    /// iOS 27.2), whose boxes the helper reads in that view's own space, not the screen's.
+    /// iOS 27.2), whose boxes the helper read in that view's own space, not the screen's, and
+    /// observe couldn't place in the window's (no `native.remote_view`: the helper gave no frame).
     Remote,
 }
 
@@ -553,14 +554,16 @@ fn ancestors<'a>(n: &'a A11yNode, target: &A11yNode, path: &mut Vec<&'a A11yNode
     false
 }
 
-/// Whether the node at the end of `lineage` (its path from `root`) is in a remote view: a node on
-/// the path in another window context than the window's root (the helper reads a remote view's
-/// boxes in its own space: the share sheet's start at the window's top left though it shows at the
-/// bottom). Web content, read without a context, isn't remote.
+/// Whether the node at the end of `lineage` (its path from `root`) is in a remote view whose boxes
+/// are still in that view's own space: a node on the path in another window context than the
+/// window's root (the helper reads a remote view's boxes in its own space: the share sheet's start
+/// at the window's top left though it shows at the bottom), unless observe placed the node in the
+/// window's space (`native.remote_view`, #2838). Web content, read without a context, isn't remote.
 fn remote(root: &A11yNode, lineage: &[&A11yNode]) -> bool {
     let context = |n: &A11yNode| n.native.get("window_context").and_then(Value::as_u64);
     let Some(own) = context(root) else { return false };
-    lineage.iter().any(|n| context(n).is_some_and(|c| c != own))
+    let placed = lineage.last().is_some_and(|n| n.native.get("remote_view").and_then(Value::as_bool) == Some(true));
+    !placed && lineage.iter().any(|n| context(n).is_some_and(|c| c != own))
 }
 
 /// UIKit's dimming views, behind a sheet or a popover: a touch there dismisses it, so they cover
@@ -643,8 +646,13 @@ fn first_labeled(n: &A11yNode) -> Option<&A11yNode> {
 /// ancestors (nothing else drawing there).
 fn within(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, lineage: &[&A11yNode], x: i32, y: i32) -> Option<Cover> {
     let whole = w.bounds.unwrap_or(screen);
+    // In a remote view placed in the window (#2838), the view is the service's window: an element
+    // of it spanning the view (the service's root and the containers it stacks over it, the share
+    // sheet's floating `Toolbar` on iOS 27.2) draws nothing of its own there either.
+    let view = lineage.iter().rev().find(|n| n.native.contains_key("remote_offset")).and_then(|n| n.bounds);
+    let in_view = |n: &A11yNode| view.is_some_and(|v| n.native.get("remote_view").and_then(Value::as_bool) == Some(true) && spans(n, v));
     let mut path = Vec::new();
-    if !top(&w.root, x, y, &|n| host(n, whole, node), &mut path) {
+    if !top(&w.root, x, y, &|n| host(n, whole, node) || in_view(n), &mut path) {
         return None;
     }
     let target = lineage.last()?;
