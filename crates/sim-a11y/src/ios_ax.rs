@@ -498,8 +498,21 @@ fn place_remote(raw: &mut RawNode, offset: [f64; 2]) {
         }
         _ => offset,
     };
+    // The page's own root is in WebContent's (0, 0) space like any remote root, so it alone moves
+    // by host less own; its elements, already in window space, keep `inner`.
+    let page_root = match (raw.frame, raw.remote_frame) {
+        (Some(host), Some(own)) if web && own.iter().all(|v| v.is_finite()) => {
+            Some([host[0] - own[0] - inner[0], host[1] - own[1] - inner[1]])
+        }
+        _ => None,
+    };
     for c in &mut raw.children {
         place_remote(c, inner);
+        let is_page = c.class.as_deref() == Some(WEB_PAGE_CLASS);
+        if let (true, Some(d), Some(f)) = (is_page, page_root, c.frame.as_mut()) {
+            f[0] += d[0];
+            f[1] += d[1];
+        }
     }
 }
 

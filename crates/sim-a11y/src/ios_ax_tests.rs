@@ -694,6 +694,12 @@ fn web_content_in_a_sheet_stays_where_its_page_puts_it() {
     let sign_in = all(host).into_iter().find(|n| n.label.as_deref() == Some("Sign in") && n.role == Role::Button).expect("Sign in");
     assert_eq!(sign_in.native.get("remote_view"), Some(&json!(true)));
     assert_eq!(sign_in.bounds.map(|b| b.y), Some(825));
+    // The page's own root is in WebContent's (0, 0) space like any remote root: it shows where its
+    // host does, 62 points (186 pixels) down, while its elements keep their window positions.
+    let page =
+        all(host).into_iter().find(|n| n.native.get("class") == Some(&json!("WKAccessibilityWebPageObject"))).expect("the page root");
+    assert_eq!(page.bounds.map(|b| b.y), host.bounds.map(|b| b.y));
+    assert_eq!(page.bounds.map(|b| b.y), Some(186));
 }
 
 #[test]
