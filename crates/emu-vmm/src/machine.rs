@@ -789,7 +789,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     let net: Box<dyn virtio::net::Backend> = if std::env::var("EMU_NET").is_ok_and(|v| v == "link") {
         Box::new(virtio::net::LinkOnly)
     } else {
-        nat(&cfg.network, &cfg.nat_flows, cfg.wifi, "net", "the network is link only")
+        nat(&cfg.network, &cfg.nat_flows, Some(cfg.telephony.data_gate()), cfg.wifi, "net", "the network is link only")
     };
     slots[slots::NET as usize] = Some(Box::new(virtio::net::Net::new(net)));
     // Wi-Fi: the radio, its access point and the AP's own NAT, which gets the Wi-Fi network's
@@ -798,6 +798,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         slots[slots::WIFI as usize] = Some(Box::new(virtio::wifi::Wifi::new(nat(
             &cfg.network,
             &cfg.nat_flows,
+            None,
             true,
             "wifi",
             "wlan0 associates but reaches nothing",
@@ -1167,12 +1168,19 @@ fn hold_then_blank(display: &dyn crate::display::DisplaySink, hold: Option<(&cra
 fn nat(
     network: &Arc<Mutex<sim_core::network::Conditions>>,
     flows: &Arc<Mutex<sim_core::network::NatFlows>>,
+    data_off: Option<Arc<std::sync::atomic::AtomicBool>>,
     wifi: bool,
     what: &str,
     fallback: &str,
 ) -> Box<dyn virtio::net::Backend> {
     let limits = crate::net::Limits::shared(if wifi { 2 } else { 1 });
-    match crate::net::Nat::new(crate::net::Config { network: network.clone(), flows: flows.clone(), limits, ..Default::default() }) {
+    match crate::net::Nat::new(crate::net::Config {
+        network: network.clone(),
+        flows: flows.clone(),
+        limits,
+        data_off,
+        ..Default::default()
+    }) {
         Ok(n) => Box::new(n),
         Err(e) => {
             eprintln!("emu: {what}: no NAT ({e}); {fallback}");

@@ -584,7 +584,12 @@ fn net(cfg: &Config) -> Box<dyn virtio::net::Backend> {
     if std::env::var("EMU_NET").is_ok_and(|v| v == "link") {
         return Box::new(virtio::net::LinkOnly);
     }
-    match crate::net::Nat::new(crate::net::Config { network: cfg.network.clone(), flows: cfg.nat_flows.clone(), ..Default::default() }) {
+    match crate::net::Nat::new(crate::net::Config {
+        network: cfg.network.clone(),
+        flows: cfg.nat_flows.clone(),
+        data_off: Some(cfg.telephony.data_gate()),
+        ..Default::default()
+    }) {
         Ok(n) => Box::new(n),
         Err(e) => {
             eprintln!("emu: net: no NAT ({e}); the network is link only");

@@ -2746,6 +2746,14 @@ mod tests {
         assert!(display.contains("AC: offline\r\n") && display.contains("capacity: 42\r\n"), "{display}");
         assert_eq!(run(&info, "gsm voice roaming"), "OK");
         assert!(run(&info, "gsm status").starts_with("gsm voice state: roaming\r\n"));
+        // `gsm data` shuts the cellular NAT's data gate unless home or roaming, as stock's
+        // `android_net_disable`: the guest's data stops even where the HAL ignores `+CGREG`.
+        let gate = info.telephony.data_gate();
+        assert_eq!(run(&info, "gsm data off"), "OK");
+        assert!(gate.load(std::sync::atomic::Ordering::Relaxed), "data off shuts the gate");
+        assert!(run(&info, "gsm status").ends_with("gsm data state:  unregistered\r\nOK"));
+        assert_eq!(run(&info, "gsm data roaming"), "OK");
+        assert!(!gate.load(std::sync::atomic::Ordering::Relaxed), "roaming carries data");
         assert_eq!(run(&info, "finger touch 0"), "KO: usage: finger touch <fingerid> | finger remove");
         assert_eq!(run(&info, "clipboard set hello there"), "OK");
         assert_eq!(run(&info, "clipboard get"), "hello there\r\nOK");

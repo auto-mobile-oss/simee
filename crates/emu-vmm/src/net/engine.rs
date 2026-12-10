@@ -252,8 +252,10 @@ pub struct Engine {
     epoch: Instant,
     /// Run the next pass at once (the guest drained its queue while this one was blocked).
     again: bool,
-    /// The conditions last applied, and when they were last read.
+    /// The conditions last applied (and whether the data gate was shut), and when they were
+    /// last read.
     applied: Conditions,
+    applied_off: bool,
     checked: Option<Instant>,
     /// The shaping those conditions set; none when they set none, and then nothing here
     /// touches it.
@@ -313,6 +315,7 @@ impl Engine {
             epoch: Instant::now(),
             again: false,
             applied: Conditions::default(),
+            applied_off: false,
             checked: None,
             shaping: None,
         }
@@ -552,11 +555,18 @@ impl Engine {
         }
         self.checked = Some(at);
         let c = *lock(&self.cfg.network);
-        if c == self.applied {
+        let off = self.cfg.data_off.as_ref().is_some_and(|g| g.load(Ordering::Relaxed));
+        if c == self.applied && off == self.applied_off {
             return;
         }
         self.applied = c;
-        self.loss.set(c.upload_loss_pct, c.download_loss_pct);
+        self.applied_off = off;
+        // `gsm data` off: every IP packet is lost, whatever `network loss` says.
+        if off {
+            self.loss.set(100.0, 100.0);
+        } else {
+            self.loss.set(c.upload_loss_pct, c.download_loss_pct);
+        }
         self.shared.shaped.store(shapes(&c), Ordering::Relaxed);
         if shapes(&c) {
             let s = self.shaping.get_or_insert_with(|| Shaping { up: Bucket::new(), down: Downlink::new(), up_due: None });
