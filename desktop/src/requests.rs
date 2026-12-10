@@ -853,6 +853,9 @@ impl Stream {
         if self.selected.is_some_and(|id| !self.rows.iter().any(|r| r.id == id)) {
             self.selected = None;
         }
+        if self.menu.as_ref().is_some_and(|m| !self.rows.iter().any(|r| r.id == m.target)) {
+            self.menu = None;
+        }
     }
 
     /// How many rows each category has.
@@ -1299,7 +1302,7 @@ fn pick<S: Streams>(s: &mut S, id: &'static str, tx: &mut Tx) {
     }
     let Some(r) = st.rows.iter().find(|r| r.id == menu.target).cloned() else { return };
     match id {
-        "copy-url" => tx.copy(r.url()),
+        "copy-url" => tx.copy(capture::redact_url(&r.url())),
         "copy-curl" => tx.copy(curl(&r)),
         "break" => st.breakpoint_rules.create_for_host(&r),
         "mock" => st.mocks.create(Some(&r)),
@@ -3682,7 +3685,7 @@ mod tests {
             assert!(!curl.contains("hunter2") && !curl.contains("s3cret"));
             right_click_row(&mut rt, &format!("request-{id}"));
             t::press(&mut rt, &format!("{MENU}-copy-url"));
-            assert_eq!(copied(), "https://api.example.com/v1/feed?page=2&api_key=hunter2", "the URL as the proxy saw it");
+            assert_eq!(copied(), "https://api.example.com/v1/feed?page=2&api_key=[redacted]", "secret query values redacted, as in curl");
         }
 
         /// Break on this host opens the breakpoint form for the host alone; its Save asks first and
@@ -3709,6 +3712,22 @@ mod tests {
             let [crate::Action::Debug(BreakpointSet(rules))] = rt.state.actions.as_slice() else { panic!("{:?}", rt.state.actions) };
             assert_eq!(rules.len(), 1);
             assert_eq!(rules[0]["match"], serde_json::json!({"host": "api.example.com"}));
+        }
+
+        /// A menu whose row leaves the list (the stream keeps only so many) closes with it.
+        #[test]
+        fn the_menu_closes_when_its_row_is_dropped() {
+            let mut rt = table_only();
+            let id = feed(&rt);
+            right_click_row(&mut rt, &format!("request-{id}"));
+            assert_eq!(menu_target(&rt), Some(id));
+            rt.update(|s, _| {
+                s.debug.requests.rows.retain(|r| r.id != id);
+                s.debug.requests.settle();
+            });
+            settle(&mut rt);
+            assert_eq!(menu_target(&rt), None);
+            assert!(rt.find(MENU).is_none());
         }
 
         /// Mock this request opens the mock form filled from the request, as the detail's Mock does.

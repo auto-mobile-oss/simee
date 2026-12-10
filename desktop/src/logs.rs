@@ -435,7 +435,7 @@ fn menu_items(line: &str, rules: &[Rule]) -> Vec<Item> {
         Item::new("copy-line", "Copy line", 'c', &icons::COPY),
         Item::new("copy-message", "Copy message", 'm', &icons::COPY)
             .unless(f.message.is_empty().then(|| "This line has no message".to_owned())),
-        Item::new("filter", "Filter by this tag/process", 'f', &icons::SEARCH).unless(no_source()),
+        Item::new("filter", "Mark this tag/process", 'f', &icons::SEARCH).unless(no_source()),
         Item::new("highlight", "Highlight like this", 'h', &icons::STAR)
             .unless(no_source().or_else(|| saved.then(|| "A rule already highlights this tag or process".to_owned()))),
     ]
