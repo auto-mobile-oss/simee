@@ -2112,7 +2112,7 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   load in this smoke and may hurt it (vCPUs at 47 above the renderer at 37 is one candidate); it
   needs the quiet-host run in research/frame-path-qos.md section 5 before the default changes.
   For a farm of headless devices, `SIMEE_EMU_QOS=farm` runs every class emu sets one lower
-  (#2721): vCPUs, the main thread (the display server) and the frame path at user-initiated,
+  (#2721): vCPUs, the main thread (it sets up the machine, then waits for the stop) and the frame path at user-initiated,
   device workers and the renderer's threads at utility; housekeeping stays at utility. The role
   stays on, and with it the main thread would run at 47 unless classed, so emu classes it in this
   profile. `-verbose` prints the profile that runs (`emu: thread QoS profile: ...`); a value other

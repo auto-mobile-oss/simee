@@ -306,9 +306,10 @@ fn main() -> ExitCode {
     if switch_on(std::env::var(ROLE_VAR).ok().as_deref()) {
         emu_hvf::host::set_foreground_role();
     }
-    // The main thread runs the display server (frame path). With the role and no class of its
-    // own it runs at 47 with the vCPUs of one watched device; in the farm profile it takes the
-    // frame path's lowered class like every other thread emu classes.
+    // The main thread sets up the machine and then waits for the stop; the display socket and the
+    // console have their own threads. With the role and no class of its own it would run at 47
+    // with the vCPUs; in the farm profile it takes the frame path's lowered class like every
+    // other thread emu classes, so no thread of emu's is left above the vCPUs.
     if farm {
         emu_hvf::host::set_frame_thread();
     }
