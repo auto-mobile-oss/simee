@@ -214,7 +214,7 @@ fn feature_fix(id: &str, os: HostOs, facts: &Facts) -> Option<Fix> {
         (HostOs::Linux, "android") => match host.kvm {
             Some(k) if !k.present => command("sudo modprobe kvm_intel   # or kvm_amd; enable virtualization in the firmware first"),
             Some(_) => command("sudo usermod -aG kvm $USER   # then log out and in again"),
-            None => doc("docs/android.md"),
+            None => doc("docs/android.md#linux-hosts-with-kvm"),
         },
         (HostOs::Windows, "android") => {
             command("Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform   # as administrator, then restart")
@@ -252,7 +252,7 @@ fn android(facts: &Facts, out: &mut Vec<Finding>) {
         )),
     }
     for w in &a.sdk_warnings {
-        out.push(row("android", "sdk_warning", Level::Warn, w.clone(), doc("docs/android.md")));
+        out.push(row("android", "sdk_warning", Level::Warn, w.clone(), doc("docs/android.md#quick-start")));
     }
     if a.avd_home_exists {
         out.push(row("android", "avd_home", Level::Ok, format!("AVD home {}", a.avd_home), None));

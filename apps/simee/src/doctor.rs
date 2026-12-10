@@ -132,7 +132,7 @@ mod tests {
                 {"area": "android", "id": "sdk", "status": "ok", "finding": "SDK", "fix": null},
                 {"area": "android", "id": "images", "status": "fail", "finding": "no image",
                  "fix": {"kind": "method", "method": "tooling_install", "params": {"api": 36}}},
-                {"area": "android", "id": "x", "status": "warn", "finding": "see docs", "fix": {"kind": "doc", "doc": "docs/android.md"}}
+                {"area": "android", "id": "x", "status": "warn", "finding": "see docs", "fix": {"kind": "doc", "doc": "docs/android.md#quick-start"}}
             ],
             "summary": {"ok": 1, "info": 0, "warn": 1, "fail": 2},
         })
@@ -146,7 +146,7 @@ mod tests {
         assert!(t.contains("hypervisor:  KVM present, but this user can't open /dev/kvm; emu: /bin/emu\n"), "{t}");
         assert!(t.contains("findings:    1 ok, 0 info, 1 warn, 2 fail\n"), "{t}");
         assert!(t.contains("  fail host: no KVM access\n       fix: sudo usermod -aG kvm $USER\n"), "{t}");
-        assert!(t.contains("fix: simee call tooling_install '{\"api\":36}'") && t.contains("fix: see docs/android.md"), "{t}");
+        assert!(t.contains("fix: simee call tooling_install '{\"api\":36}'") && t.contains("fix: see docs/android.md#quick-start"), "{t}");
         assert!(!t.contains("SDK\n"), "ok rows are only counted: {t}");
     }
 
