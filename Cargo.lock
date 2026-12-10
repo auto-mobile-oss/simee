@@ -3393,6 +3393,7 @@ dependencies = [
  "simee-apple-tooling",
  "simee-bundle",
  "simee-core",
+ "simee-hostclock",
  "simee-netshape",
  "thiserror 2.0.21",
 ]

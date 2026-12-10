@@ -94,6 +94,7 @@ speedup.
 | `drag_path`⁶ | not run | not run | pass⁶ | not run | not run | pass⁶ | not run |
 | `drag_and_drop` (list reorder)⁶ | not run | not run | pass⁶ | not run | not run | pass⁶ | not run |
 | `act` node actions (accessibility actions, hit-tested presses)⁷ | unsupported⁷ | unsupported⁷ | pass⁷ | not run | not run | pass⁷ | not run |
+| `watch` events: announcements, VoiceOver off⁸ | not run | not run | not run | not run | not run | pass⁸ | not run |
 
 1. In the first minute after boot `push` fails with "Simulator device failed to complete the
    requested operation" while the device's `apsd` is still starting; the same call passes once it
@@ -160,6 +161,12 @@ speedup.
    nothing sent; a row clear of both was pressed at its center; a row whose center was under the
    search field was pressed at a point of it showing above (it opened); a refused `click`
    (-25200) and a refused `focus` were tapped after a read showed them unchanged.
+
+8. `watch`'s `events` on iOS (#3048, docs/observe.md "UI events"): checked on iOS 27.2 (24B8117,
+   iPhone 17, 2026-12-10) with `docs/research/announcements/`, which posts
+   `UIAccessibility.post(notification: .announcement, ...)` every 2 s with VoiceOver off: every
+   announcement made while `simee watch --events` ran arrived with its text and the app's bundle id,
+   a median 3.4 ms after the post. Not run on the other runtimes.
 
 ## Safe areas and the sensor housing (#1511)
 

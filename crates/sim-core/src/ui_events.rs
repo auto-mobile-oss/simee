@@ -3,10 +3,11 @@
 //! ("Message sent", "Copied") can come and go between two reads, or leave nothing on screen at all.
 //!
 //! The device's reader reports them as they happen (Android: simee's UiAutomation server, from its
-//! accessibility events; `crates/sim-android/native/SimeeUi.java`), and `watch` answers them beside
-//! its frames (`docs/observe.md` "UI events"). This module is the pure part: the reader's raw event
-//! turned into a [`UiEvent`] ([`from_android`]), the repeats one appearance makes dropped
-//! ([`Dedupe`]), and `watch`'s `kinds` filter ([`parse_kinds`]).
+//! accessibility events; `crates/sim-android/native/SimeeUi.java`. iOS: the accessibility helper,
+//! from the notifications its observer gets; `crates/sim-coresim/native/axserver.m`), and `watch`
+//! answers them beside its frames (`docs/observe.md` "UI events"). This module is the pure part:
+//! the reader's raw event turned into a [`UiEvent`] ([`from_android`], [`from_ios`]), the repeats
+//! one appearance makes dropped ([`Dedupe`]), and `watch`'s `kinds` filter ([`parse_kinds`]).
 
 use std::collections::VecDeque;
 
@@ -58,14 +59,15 @@ pub struct UiEvent {
     /// most [`MAX_TEXT`] characters. `None` when it had none (a toast of a custom view).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// The app it came from (Android's package; a toast's is the app that posted it).
+    /// The app it came from (Android's package, iOS's bundle id; a toast's is the app that posted
+    /// it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
     /// The class of the view or object that raised it (`android.widget.Toast`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<String>,
-    /// When it happened on the device's clock: Android's `SystemClock.uptimeMillis()`, the clock
-    /// an observe frame's `device_uptime_ms` reads.
+    /// When it happened on the device's clock: Android's `SystemClock.uptimeMillis()`, iOS's mach
+    /// clock (a simulator's is the host's): the clock an observe frame's `device_uptime_ms` reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_uptime_ms: Option<u64>,
     /// When the host received it (`sim_hostclock::mono_ns()`), the clock of a frame's `captured_ns`.
@@ -124,6 +126,28 @@ pub fn from_android(raw: &Value, captured_ns: u64) -> Option<UiEvent> {
         package: s("package"),
         class,
         device_uptime_ms: raw.get("uptime_ms").and_then(Value::as_u64),
+        captured_ns,
+    })
+}
+
+/// The iOS helper's event (`{"t": "event", ...}` from `axserver.m`) as a [`UiEvent`] received at
+/// `captured_ns`; `None` for one that isn't transient UI.
+///
+/// - `announcement`: `UIAccessibility.post(notification: .announcement, argument:)` (the observer's
+///   notification 1008, which comes with VoiceOver off): `text` is what was announced, `bundle` the
+///   posting app's when it is on screen, `ms` the helper's mach clock in ms.
+pub fn from_ios(raw: &Value, captured_ns: u64) -> Option<UiEvent> {
+    let kind = match raw.get("type").and_then(Value::as_str)? {
+        "announcement" => Kind::Announcement,
+        _ => return None,
+    };
+    let text = raw.get("text").and_then(Value::as_str).map(str::to_owned);
+    Some(UiEvent {
+        kind,
+        text: join_text(text.as_slice()),
+        package: raw.get("bundle").and_then(Value::as_str).map(str::trim).filter(|b| !b.is_empty()).map(str::to_owned),
+        class: None,
+        device_uptime_ms: raw.get("ms").and_then(Value::as_f64).filter(|m| m.is_finite() && *m >= 0.0).map(|m| m.round() as u64),
         captured_ns,
     })
 }
@@ -249,6 +273,32 @@ mod tests {
         assert_eq!(from_android(&json!({"text": ["OK"]}), 0), None);
         let custom = from_android(&json!({"type": "notification_state_changed", "text": ["  ", ""]}), 0).expect("a toast");
         assert_eq!((custom.kind, custom.text, custom.package), (Kind::Toast, None, None));
+    }
+
+    #[test]
+    fn an_ios_announcement_carries_its_text_app_and_device_time() {
+        // The helper's frame for UIAccessibility's announcement (1008), VoiceOver off.
+        let raw = json!({"t": "event", "type": "announcement", "text": " Saved\n draft 3 ", "pid": 14791,
+            "bundle": "dev.simee.research.announce", "ms": 29227504.6});
+        let e = from_ios(&raw, 7 * MS).expect("an announcement");
+        assert_eq!(e.kind, Kind::Announcement);
+        assert_eq!(e.text.as_deref(), Some("Saved draft 3"));
+        assert_eq!(e.package.as_deref(), Some("dev.simee.research.announce"));
+        assert_eq!(e.class, None);
+        assert_eq!(e.device_uptime_ms, Some(29227505), "the helper's mach clock, the frames' device_uptime_ms");
+        assert_eq!(e.captured_ns, 7 * MS);
+    }
+
+    #[test]
+    fn ios_events_without_parts_or_of_other_types() {
+        let bare = from_ios(&json!({"type": "announcement"}), 0).expect("an announcement");
+        assert_eq!((bare.text, bare.package, bare.device_uptime_ms), (None, None, None));
+        let odd = from_ios(&json!({"type": "announcement", "text": 3, "bundle": "", "ms": -1.0}), 0).expect("an announcement");
+        assert_eq!((odd.text, odd.package, odd.device_uptime_ms), (None, None, None));
+        assert_eq!(from_ios(&json!({"type": "layout_changed", "text": "x"}), 0), None);
+        assert_eq!(from_ios(&json!({"text": "x"}), 0), None);
+        // Android's types are Android's.
+        assert_eq!(from_ios(&json!({"type": "notification_state_changed", "text": ["x"]}), 0), None);
     }
 
     #[test]

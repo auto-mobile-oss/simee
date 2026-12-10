@@ -11,7 +11,12 @@
 //! differs from the last one yielded. A static screen gets no read at all: there is no idle poll.
 //! The one read without a trigger is a retry after a read in which a process couldn't be read
 //! (`sim_core::a11y::watch::Retry`: backing off, and only for a bounded time).
+//!
+//! Transient UI events (#3048: an accessibility announcement, which leaves nothing on screen) come
+//! on the same stream. They lead to no read: each is kept for [`Watch::take_events`], and a
+//! [`Watch::next`] waiting for a change returns as one arrives.
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -19,6 +24,7 @@ use std::time::{Duration, Instant};
 use sim_core::a11y::ios_ax::Observation;
 use sim_core::a11y::watch::pokes::{self, Event};
 use sim_core::a11y::watch::{Cause, Causes, Debounce, Outcome, Retry, Settle, Settled, Timings, keep_failed, observation_hashes};
+use sim_core::ui_events::{self, UiEvent};
 
 use crate::axserver::{AxServer, Triggers};
 use crate::{Device, Error, Result};
@@ -58,7 +64,13 @@ pub struct Watch {
     current: Observation,
     ended: Option<String>,
     reads: u64,
+    /// The transient UI events not yet taken, oldest first (at most [`MAX_EVENTS`]).
+    events: VecDeque<UiEvent>,
 }
+
+/// The most transient UI events a watch holds for a caller that hasn't taken them; past it the
+/// oldest go.
+pub const MAX_EVENTS: usize = 256;
 
 impl Watch {
     /// Starts the helper (`program`, the built `AXSERVER_SOURCE`) on `device`, opens its trigger
@@ -90,7 +102,19 @@ impl Watch {
         let mut retry = Retry::default();
         retry.after_read(Instant::now(), &current.failed_pids());
         let settle = if automation { Settle::Actions } else { Settle::Quiet };
-        Ok(Self { server, rx, _triggers: triggers, _poked: poked, debounce, retry, settle, current, ended: None, reads: 1 })
+        Ok(Self {
+            server,
+            rx,
+            _triggers: triggers,
+            _poked: poked,
+            debounce,
+            retry,
+            settle,
+            current,
+            ended: None,
+            reads: 1,
+            events: VecDeque::new(),
+        })
     }
 
     /// The helper this watch reads through.
@@ -108,6 +132,14 @@ impl Watch {
         self.reads
     }
 
+    /// The transient UI events that came since the last call, oldest first (#3048).
+    pub fn take_events(&mut self) -> Vec<UiEvent> {
+        while let Ok(event) = self.rx.try_recv() {
+            self.take(event);
+        }
+        self.events.drain(..).collect()
+    }
+
     /// How reads are let settle now: [`Settle::Actions`] while the device's automation mode is on.
     pub fn settle_mode(&self) -> Settle {
         self.settle
@@ -118,8 +150,9 @@ impl Watch {
     /// finish; the triggers it didn't answer wait for the next call). The exception is a read
     /// already due when the call comes: that one runs even when `until` has passed, so
     /// `next(Instant::now())` (a `watch {wait_ms: 0}`) reads a due change instead of always
-    /// answering `None` (#2180). An error ends the watch (the helper or its trigger stream is gone);
-    /// start a new one.
+    /// answering `None` (#2180). A transient UI event ends the wait too: the call answers `None` as
+    /// one is held and no read is due, and [`Watch::take_events`] gives it. An error ends the watch
+    /// (the helper or its trigger stream is gone); start a new one.
     pub fn next(&mut self, until: Instant) -> Result<Option<Change>> {
         let mut read_once = false;
         loop {
@@ -149,6 +182,9 @@ impl Watch {
                 }
                 continue;
             }
+            if !self.events.is_empty() {
+                return Ok(None);
+            }
             let wake = [due, self.retry.due()].into_iter().flatten().fold(until, Instant::min);
             match self.rx.recv_timeout(wake.saturating_duration_since(now)) {
                 Ok(event) => self.take(event),
@@ -161,6 +197,14 @@ impl Watch {
     fn take(&mut self, event: Event) {
         match event {
             Event::Trigger(cause) => self.debounce.trigger(Instant::now(), cause),
+            Event::Ui { raw, captured_ns } => {
+                if let Some(event) = ui_events::from_ios(&raw, captured_ns) {
+                    if self.events.len() == MAX_EVENTS {
+                        self.events.pop_front();
+                    }
+                    self.events.push_back(event);
+                }
+            }
             Event::Ended(why) => self.ended = Some(why),
         }
     }
@@ -219,6 +263,7 @@ mod tests {
 
     use sim_core::a11y::ios_ax::{self, Screen};
     use sim_core::a11y::watch::Cause;
+    use sim_core::ui_events;
 
     use super::*;
 
@@ -366,6 +411,30 @@ mod tests {
         triggers.send(r#"{"t":"trigger","n":1001,"pid":9}"#.into()).expect("send");
         assert!(watch.next(Instant::now() + Duration::from_millis(300)).expect("next").is_none());
         assert_eq!(device.observes.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn an_announcement_is_an_event_at_once_and_no_read() {
+        let (server, device, triggers) = stand_in("axwatch-test-announce");
+        let mut watch = Watch::over(server, fast()).expect("watch");
+        assert!(watch.take_events().is_empty());
+        triggers.send(r#"{"t":"event","type":"announcement","text":"Saved","pid":9,"bundle":"a.b","ms":81234.4}"#.into()).expect("send");
+        // An event leads to no read: the wait ends as it arrives, well before `until`.
+        let asked = Instant::now();
+        assert!(watch.next(asked + Duration::from_secs(5)).expect("next").is_none(), "no change");
+        assert!(asked.elapsed() < Duration::from_secs(2), "the event ended the wait");
+        let events = watch.take_events();
+        assert_eq!(events.len(), 1);
+        let e = &events[0];
+        assert_eq!((e.kind, e.text.as_deref(), e.package.as_deref()), (ui_events::Kind::Announcement, Some("Saved"), Some("a.b")));
+        assert_eq!(e.device_uptime_ms, Some(81234));
+        assert!(e.captured_ns > 0, "stamped as it arrived");
+        assert!(watch.take_events().is_empty(), "taken once");
+        assert_eq!(device.observes.load(Ordering::SeqCst), 1, "only the base read");
+        // A trigger still reads.
+        *device.label.lock().expect("label") = "Two".into();
+        triggers.send(r#"{"t":"trigger","n":1001,"pid":9}"#.into()).expect("send");
+        assert!(watch.next(Instant::now() + Duration::from_secs(5)).expect("next").is_some());
     }
 
     #[test]

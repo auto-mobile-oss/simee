@@ -1949,11 +1949,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          from then on; a call without a cursor starts anew; stop: true with a cursor ends it now and answers stopped: true \
          and ended: true, or stopped: false with a note when the cursor's feed had already ended or isn't one this process \
          runs). Every answer also carries events: the transient UI after the cursor that frames miss (docs/observe.md \
-         \"UI events\"; Android: toasts, snackbars and other live regions, announcements, notifications, each with kind, \
-         text, package, device_uptime_ms and captured_ns), oldest first, of kinds (all when left out), each appearance once; \
-         events_dropped: true when the cursor is behind the 256 the feed keeps. iOS reads through the helper observe keeps, \
-         after an accessibility notification or simee's own input, and sends no events yet; automation as observe's. Errors \
-         as observe's",
+         \"UI events\"; Android: toasts, snackbars and other live regions, announcements, notifications; iOS: \
+         announcements, with VoiceOver off; each with kind, text, package, device_uptime_ms and captured_ns), oldest first, \
+         of kinds (all when left out), each appearance once; events_dropped: true when the cursor is behind the 256 the feed \
+         keeps. iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; \
+         automation as observe's. Errors as observe's",
     ),
     (
         "observe_stop",

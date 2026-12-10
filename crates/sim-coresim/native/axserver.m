@@ -20,6 +20,7 @@
 //                     (Acting, below)
 //   {"op":"watch"} -> {"t":"watching","automation":bool,"enabled_app_accessibility":bool}, then
 //                     {"t":"trigger","n":<notification>,"pid":<pid>,"event":<4002's event>,"ms":<n>}
+//                     and {"t":"event","type":"announcement","text":..,"pid":..,"bundle":..,"ms":<n>}
 //                     frames until the client closes the connection (Watching, below)
 //   {"op":"defaults","argv":[<defaults' arguments>]} -> {"t":"defaults","out":..,"err":..} or
 //                     {"t":"defaults","stock":true,"why":..} (Preferences, below)
@@ -71,6 +72,10 @@
 //     minute after boot;
 //   - a 4002 whose event is RunLoopIsIdle or AnimationsNonActive: an app's answer to the settle
 //     actions, counted for `settle`, never a trigger.
+// The observer also gets UIAccessibility's announcements (1008, NOTE_ANNOUNCEMENT; #3048), with
+// VoiceOver off once ApplicationAccessibility is on: each becomes an event frame with the announced
+// text (the payload's "data"), the posting app's pid and, when it is on screen, its bundle. It
+// changes nothing on screen, so it is never a trigger.
 // A process that created a pid-0 AXObserver turns ApplicationAccessibility and automation mode off
 // when it exits, whoever turned them on (spike S4): a watched device is left with both off.
 //
@@ -588,6 +593,8 @@ static NSDictionary *act(NSDictionary *req) {
 // an app launched. 1025 fires 100+ times in 6 s on an idle screen and is left out.
 static const int NOTES[] = {1000, 1001, 1005, 1017, 1021, 1072, 4002, 5000};
 static const int NOTE_APP_SWITCH = 1021, NOTE_EVENT = 4002;
+// UIAccessibility's announcement (#3048): an event with its text, not a trigger.
+static const int NOTE_ANNOUNCEMENT = 1008;
 // The settle actions: an app answers each with a 4002 once its run loop is idle and once its
 // animations are done, in automation mode only.
 static const int ACTION_RUN_LOOP_IDLE = 0x7fa, ACTION_ANIMATIONS_DONE = 0x7fb;
@@ -774,9 +781,21 @@ static void onNote(AXObserverRef observer, AXUIElementRef el, int n, CFTypeRef i
             gLastVisible = now;
             if (!onScreen) return;
         }
-        NSMutableDictionary *msg = [@{@"t": @"trigger", @"n": @(n), @"ms": @(now_ms())} mutableCopy];
-        if (pid > 0) msg[@"pid"] = @(pid);
-        if (event) msg[@"event"] = event;
+        NSMutableDictionary *msg;
+        if (n == NOTE_ANNOUNCEMENT) {
+            msg = [@{@"t": @"event", @"type": @"announcement", @"ms": @(now_ms())} mutableCopy];
+            NSString *said = text(d ? d[@"data"] : payload);
+            if (said) msg[@"text"] = said;
+            if (pid > 0) {
+                msg[@"pid"] = @(pid);
+                for (NSDictionary *app in visibleApps())
+                    if ([app[@"pid"] isEqual:@(pid)] && app[@"bundle"]) msg[@"bundle"] = app[@"bundle"];
+            }
+        } else {
+            msg = [@{@"t": @"trigger", @"n": @(n), @"ms": @(now_ms())} mutableCopy];
+            if (pid > 0) msg[@"pid"] = @(pid);
+            if (event) msg[@"event"] = event;
+        }
         pthread_mutex_lock(&gWatchersLock);
         for (NSNumber *fd in gWatchers)
             // A client that stopped reading (its send timeout passed) is hung up on: its thread
@@ -807,6 +826,7 @@ static NSString *startObserving(void) {
             }
             AXUIElementRef systemWide = SystemWide();
             for (unsigned i = 0; i < sizeof NOTES / sizeof *NOTES; i++) ObserverAdd(observer, systemWide, NOTES[i], NULL);
+            ObserverAdd(observer, systemWide, NOTE_ANNOUNCEMENT, NULL);
             CFRunLoopAddSource(CFRunLoopGetCurrent(), ObserverSource(observer), kCFRunLoopDefaultMode);
             gLastVisible = visiblePids();
             dispatch_semaphore_signal(ready);

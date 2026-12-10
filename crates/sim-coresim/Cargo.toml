@@ -31,6 +31,8 @@ sim-apple-tooling.workspace = true
 block2.workspace = true
 libc.workspace = true
 sim-bundle.workspace = true
+# When a transient UI event from the accessibility helper arrived (#3048): the frames' clock.
+sim-hostclock.workspace = true
 objc2.workspace = true
 objc2-foundation.workspace = true
 thiserror.workspace = true

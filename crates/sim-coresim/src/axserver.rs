@@ -429,8 +429,9 @@ impl AxServer {
     }
 
     /// Opens the helper's trigger stream on a second connection: each notification that should
-    /// lead to a read arrives on `tx` as [`Event::Trigger`], and [`Event::Ended`] when the stream
-    /// ends. Answers whether the device's automation mode is on. Dropping the [`Triggers`] closes
+    /// lead to a read arrives on `tx` as [`Event::Trigger`], each transient UI event (#3048, an
+    /// announcement) as [`Event::Ui`] stamped with when it arrived, and [`Event::Ended`] when the
+    /// stream ends. Answers whether the device's automation mode is on. Dropping the [`Triggers`] closes
     /// the stream.
     pub fn triggers(&mut self, tx: mpsc::Sender<Event>) -> Result<(Triggers, bool)> {
         let mut stream = UnixStream::connect(&self.socket).map_err(|e| service(format!("connecting to the helper: {e}")))?;
@@ -457,6 +458,11 @@ impl AxServer {
                     match watch::parse_ios_watch(&body) {
                         Ok(IosWatchMessage::Trigger(cause)) => {
                             if tx.send(Event::Trigger(cause)).is_err() {
+                                return;
+                            }
+                        }
+                        Ok(IosWatchMessage::Event(raw)) => {
+                            if tx.send(Event::Ui { raw, captured_ns: sim_hostclock::mono_ns() }).is_err() {
                                 return;
                             }
                         }
@@ -1591,5 +1597,10 @@ mod tests {
         let notes = AXSERVER_SOURCE.split("static const int NOTES[] = {").nth(1).and_then(|s| s.split('}').next()).expect("NOTES");
         let notes: Vec<u32> = notes.split(',').map(|n| n.trim().parse().expect("number")).collect();
         assert_eq!(notes, watch::IOS_NOTIFICATIONS);
+        // An announcement (#3048) is observed too, but as an event with its text, never a trigger.
+        assert!(!watch::IOS_NOTIFICATIONS.contains(&watch::IOS_ANNOUNCEMENT));
+        assert!(AXSERVER_SOURCE.contains(&format!("NOTE_ANNOUNCEMENT = {}", watch::IOS_ANNOUNCEMENT)));
+        assert!(AXSERVER_SOURCE.contains("ObserverAdd(observer, systemWide, NOTE_ANNOUNCEMENT, NULL)"));
+        assert!(AXSERVER_SOURCE.contains(r#"@"t": @"event", @"type": @"announcement""#));
     }
 }

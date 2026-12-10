@@ -29,7 +29,8 @@
 //!   answers none. An event takes a cursor position as a diff does and wakes a waiting caller, but
 //!   changes no frame and outlives a reset; the repeats of one appearance are dropped, and a caller
 //!   behind the last [`MAX_EVENTS`] kept is told (`events_dropped: true`). Android's reader sends
-//!   them; iOS's sends none yet.
+//!   toasts, snackbars, live regions, announcements and notifications; iOS's helper sends
+//!   announcements (`UIAccessibility.post(notification: .announcement)`, with VoiceOver off).
 //!
 //! - **`observe_stop {device}`** (#2173) stops the device's reader and gives back what it holds (on
 //!   Android, the device's one UiAutomation connection; on iOS the helper, which puts back the
