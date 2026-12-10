@@ -18,6 +18,12 @@
 # target/release/emu), OUT (default bench/), BOOT_TIMEOUT (s from each device's own launch, to
 # settled, default 300; boot and settle times are from its launch too), SETTLE_CPU (% of one
 # core, default 60), SETTLE_S (default 5), IDLE_S (default 10), AFTER_S (default 60).
+# EMU_ENV (space-separated NAME=VALUE) is added to every emu's environment (an A/B arm, e.g.
+# SIMEE_EMU_QOS=farm; the environment is otherwise stripped). BOOT_PREFIX (a command and its
+# arguments, e.g. `boot-slot.sh --`) is run as `$BOOT_PREFIX true` before each launch, so a host
+# gate admits the boot and spaces boots apart; the device's clock starts after the gate, and a
+# gate that refuses (boot-slot.sh's exit 75) ends the run. With a prefix the boots no longer
+# start together, so the concurrent-boot load is not what is measured.
 #
 # Settled: the guest says sys.boot_completed=1, and the emu process then used under SETTLE_CPU %
 # of one host core over SETTLE_S seconds (host-side: no adb load on a busy guest). That is where
@@ -60,6 +66,12 @@ settle_cpu=${SETTLE_CPU:-60}
 settle_s=${SETTLE_S:-5}
 idle_s=${IDLE_S:-10}
 after_s=${AFTER_S:-60}
+emu_env=()
+# shellcheck disable=SC2206 # NAME=VALUE words, split on purpose
+[ -z "${EMU_ENV:-}" ] || emu_env=($EMU_ENV)
+boot_prefix=()
+# shellcheck disable=SC2206 # a command and its arguments, split on purpose
+[ -z "${BOOT_PREFIX:-}" ] || boot_prefix=($BOOT_PREFIX)
 
 case "$base_port" in *[!0-9]*) echo "BASE_PORT must be a number" >&2; exit 2 ;; esac
 if [ "$base_port" -lt 5600 ] && [ -z "${ALLOW_LOW_PORTS:-}" ]; then
@@ -102,9 +114,20 @@ exits() { awk '$1=="C" {c+=$3} $1=="R" && $2=="pl011" {p+=$4+$5} END {printf "%d
 
 names=(); made=(); pids=()
 stop_all() {
-  for i in ${!pids[@]+"${!pids[@]}"}; do kill -INT "${pids[i]}" 2>/dev/null; done
-  for i in ${!pids[@]+"${!pids[@]}"}; do
-    for _ in $(seq 1 100); do kill -0 "${pids[i]}" 2>/dev/null || break; sleep 0.1; done
+  local i n
+  # Not `${!pids[@]+...}`: with a value after the + that is indirection (a variable named by the
+  # indices), so on bash 5 these loops never ran and no emu was ever stopped.
+  [ "${#pids[@]}" -gt 0 ] || return 0
+  for i in "${!pids[@]}"; do kill -INT "${pids[i]}" 2>/dev/null; done
+  for i in "${!pids[@]}"; do
+    # emu stops on the first SIGINT, and exits at once on a second (apps/emu/src/on_signal.rs).
+    # On a loaded host the stop can stall (seen at host load over 50: a device still running after
+    # a minute, holding its port and its AVD), so the second one goes out after 30 s. These are
+    # PIDs this run started.
+    for n in 1 2; do
+      for _ in $(seq 1 300); do kill -0 "${pids[i]}" 2>/dev/null || break; sleep 0.1; done
+      kill -0 "${pids[i]}" 2>/dev/null && kill -INT "${pids[i]}" 2>/dev/null
+    done
   done
 }
 # Deletes only the AVDs this run made (names recorded just before each create), never the golden.
@@ -160,8 +183,11 @@ t0=$(now)
 launch() {
   local i=$1 name=${names[$1]} port=$((base_port + 2 * $1))
   shift
+  if [ "${#boot_prefix[@]}" -gt 0 ]; then
+    "${boot_prefix[@]}" true || { rc=$?; echo "the boot gate refused $name (exit $rc)" >&2; exit "$rc"; }
+  fi
   env -i HOME="$HOME" USER="$USER" TMPDIR="$TMPDIR" PATH="/usr/bin:/bin:/usr/sbin:/sbin" ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" \
-    EMU_EXIT_PROFILE="$run/exits-$name.txt" ${EMU_CONSOLE:+EMU_CONSOLE="$EMU_CONSOLE"} \
+    EMU_EXIT_PROFILE="$run/exits-$name.txt" ${EMU_CONSOLE:+EMU_CONSOLE="$EMU_CONSOLE"} ${emu_env[@]+"${emu_env[@]}"} \
     "$emu" -avd "$name" -port "$port" -no-window -no-audio -no-boot-anim -no-snapshot-save "$@" > "$run/emu-$name.log" 2>&1 &
   pids[i]=$!; ports[i]=$port; state[i]=booting; booted_at[i]=""; settled_at[i]=""
   # Each device gets BOOT_TIMEOUT from its own launch: with K < N, later ones start later.
