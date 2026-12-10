@@ -644,7 +644,7 @@ are API methods (`simee tooling ...`, `docs/api.md`); the policy is `tooling_pol
    ANDROID_AVD_HOME=~/.android/avd ANDROID_SDK_ROOT=~/Library/Android/sdk \
      emu -create-avd golden-rebuild-3fa9c1d2 -sysdir system-images/android-36/google_apis/arm64-v8a -require-golden \
      && ANDROID_AVD_HOME=~/.android/avd ANDROID_SDK_ROOT=~/Library/Android/sdk \
-     emu -delete-avd golden-rebuild-3fa9c1d2   # one boot to the launcher builds the golden; the golden stays
+     emu -delete-avd golden-rebuild-3fa9c1d2   # booting to the launcher builds the golden; the golden stays
    ```
 
    The command `apply` prints names the AVD home and SDK it was computed for (goldens live under the
