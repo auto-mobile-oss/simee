@@ -595,7 +595,7 @@ enum Cmd {
         device: String,
         x: f64,
         y: f64,
-        /// Hold time in milliseconds (default: the platform's, Android 60, iOS 10).
+        /// Hold time in milliseconds (default: the platform's, Android 8, iOS 10).
         #[arg(long)]
         hold: Option<u64>,
         /// iOS: `outer` or `inner` for an iPhone Duo's screen (`main` is the one in use), `carplay` for an iPhone's CarPlay screen.
@@ -753,7 +753,7 @@ enum Cmd {
     Button {
         device: String,
         button: String,
-        /// Hold time in milliseconds (default: 10 for home and lock on an iPhone or iPad, else 80).
+        /// Hold time in milliseconds (default: Android 8; iOS 10 for home and lock on an iPhone or iPad, else 80).
         #[arg(long)]
         hold: Option<u64>,
     },
