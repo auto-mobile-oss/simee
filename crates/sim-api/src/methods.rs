@@ -495,8 +495,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "highlight",
         "device?, shapes?, ttl_ms?(5000), append?(false), clear?(false), backend?(auto|native|stock)",
-        "Shapes drawn over a device's frames on the host (#2525), on both platforms: the desktop, screenshots (opt-in), recordings and \
-         streams draw what this keeps; the device, its windows and its observe tree never change, and no device call is made. `shapes` \
+        "Shapes drawn over a device's frames on the host (#2525), on both platforms: screenshots (`screenshot` with `highlights: true`) and Linux \
+         streams draw what this keeps (the desktop, and macOS streams and recordings, are still to come); the device, its windows and its observe tree never change, and no device call is made. `shapes` \
          (at most 32) replaces what the device shows (`append: true` adds to it) and every shape ends `ttl_ms` from now (1 to 3600000, \
          default 5000); `clear: true`, or an empty list, removes them; with neither it reads. A shape is `{type, bounds: {x, y, width, height, \
          source_width?, source_height?}, color?, stroke_width?}` in the frame's pixels (a box given in another image's pixels, with \
@@ -760,14 +760,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "screenshot",
-        "device, path?, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, backend?(auto|native|stock); iOS: set?",
+        "device, path?, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
         "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start. For an agent, a scaled JPEG \
          (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) \
          shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), for a local client that wants pixels, and over a binary reply the bytes follow the line; a resized image adds \
          image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take \
          `screen`'s units, which differ on a folded Android foldable). simulate shows the screen as a viewer with that color vision \
          (Machado et al. 2009, severity 1) or low acuity (blur) sees it, computed on the host, the same on both platforms; severity \
-         0-1 (default 1) scales it (a straight blend from the unchanged screen). The device is untouched. backend: native \
+         0-1 (default 1) scales it (a straight blend from the unchanged screen). highlights: true draws the device's live `highlight` shapes over the image (before it is scaled) and adds `highlights`, how many. The device is untouched. backend: native \
          (console, framebuffer) or stock (adb screencap, simctl io; main display only)",
     ),
     (
@@ -4456,6 +4456,10 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     } else {
         p
     };
+    // Opt-in: the device's highlight shapes drawn over the screenshot (#2525).
+    if method == "screenshot" && crate::highlight::wanted(p)? {
+        return crate::highlight::screenshot(s, p, |s, p| dispatch_method(s, method, p));
+    }
     match method {
         m if crate::camera::is_method(m) => crate::camera::call(s, m, p),
         // Each names its devices (`devices`, `device`) or a link: resolved there.

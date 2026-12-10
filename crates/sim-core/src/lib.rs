@@ -96,6 +96,8 @@ pub mod gym;
 pub mod hang;
 pub mod hid;
 pub mod highlight;
+#[cfg(not(target_family = "wasm"))]
+pub mod highlight_store;
 pub mod hinge_relay;
 pub mod hitches;
 pub mod hostfs;

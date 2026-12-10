@@ -276,7 +276,15 @@ impl Media for HostMedia {
                     None => sim_encode::AndroidSource::connect(dir, 0),
                 }
                 .map_err(text)?;
-                sim_encode::stream::run(&mut source, &mut encoder, pacing, controls, sink).map(drop).map_err(text)
+                // The device's `highlight` shapes, drawn on a copy of each frame while they show (#2525).
+                match sim_core::highlight_store::Watcher::for_device(&target.udid) {
+                    Some(watcher) => {
+                        let mut source =
+                            sim_encode::highlight::HighlightSource::new(source, watcher, sim_encode::AndroidSource::device_size);
+                        sim_encode::stream::run(&mut source, &mut encoder, pacing, controls, sink).map(drop).map_err(text)
+                    }
+                    None => sim_encode::stream::run(&mut source, &mut encoder, pacing, controls, sink).map(drop).map_err(text),
+                }
             }
         }
     }

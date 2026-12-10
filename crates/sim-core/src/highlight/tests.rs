@@ -264,3 +264,24 @@ fn a_shape_crossing_the_canvas_edge_draws_its_visible_part() {
     assert_eq!(pixel(&px, 101, 0), [255, 0, 0, 255], "the label's fill left of its text, clipped at the top");
     assert!((0..W).any(|x| pixel(&px, x, H - 1) != BACKGROUND), "the circle's top arc reaches the bottom rows");
 }
+
+#[test]
+fn drawing_on_a_scaled_device_frame_matches_drawing_the_scaled_shape() {
+    // A 256x192 device shown in a 128x96 frame: device pixels halve, strokes too.
+    let on_device = shape(r#"{"type":"rect","bounds":{"x":40,"y":32,"width":176,"height":120},"stroke_width":10}"#);
+    let direct = shape(r#"{"type":"rect","bounds":{"x":20,"y":16,"width":88,"height":60},"stroke_width":5}"#);
+    let mut a = blank();
+    draw_on_device(
+        &mut Canvas { width: W, height: H, pixels: &mut a, order: Order::Rgba },
+        std::slice::from_ref(&on_device),
+        1.0,
+        (256, 192),
+    )
+    .expect("draws");
+    assert_eq!(a, render(&[direct]));
+    // At the device's own size, and for a shape that names its own source image, nothing changes.
+    let mut b = blank();
+    draw_on_device(&mut Canvas { width: W, height: H, pixels: &mut b, order: Order::Rgba }, std::slice::from_ref(&on_device), 1.0, (W, H))
+        .expect("draws");
+    assert_eq!(b, render(&[on_device]));
+}

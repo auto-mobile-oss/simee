@@ -7,16 +7,11 @@
 //! One path, simee's own host drawing: no stock tool draws over a device's frames, so
 //! `backend: stock` answers `unsupported` and says what is missing.
 
-use std::fs::OpenOptions;
-use std::io::Write as _;
-use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use sim_core::highlight::{self, MAX_SHAPES, Shape};
-use sim_core::hostfs::OpenOptionsExt as _;
+use sim_core::highlight_store::{Active, Store, now_ms};
 use sim_core::platform::Platform;
 
 use crate::methods::Session;
@@ -34,95 +29,6 @@ pub const DEFAULT_TTL_MS: u64 = 5_000;
 /// The longest `ttl_ms`: an hour.
 pub const MAX_TTL_MS: u64 = 3_600_000;
 
-/// The shapes a device shows and when they end, in milliseconds since the Unix epoch (a clock
-/// every process that reads the file shares).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Active {
-    pub shapes: Vec<Shape>,
-    pub expires_at_ms: u64,
-}
-
-impl Active {
-    /// The shapes still showing at `now_ms`: none once they have expired.
-    pub fn live(self, now_ms: u64) -> Active {
-        if self.expires_at_ms > now_ms { self } else { Active::default() }
-    }
-
-    fn expires_in_ms(&self, now_ms: u64) -> u64 {
-        self.expires_at_ms.saturating_sub(now_ms)
-    }
-}
-
-/// Where a device's shapes are kept: `<dir>/<device>.json`, one private file each, read by the
-/// desktop and the capture paths and written by the API.
-#[derive(Clone, Debug)]
-pub struct Store {
-    dir: PathBuf,
-}
-
-impl Store {
-    pub fn at(dir: impl Into<PathBuf>) -> Store {
-        Store { dir: dir.into() }
-    }
-
-    fn file(&self, device: &str) -> Result<PathBuf, String> {
-        let ok = !device.is_empty()
-            && device.len() <= 128
-            && !device.starts_with('.')
-            && device.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
-        if !ok {
-            return Err(format!("`{device}` is not a device id: name an AVD or a simulator's UDID"));
-        }
-        Ok(self.dir.join(format!("{device}.json")))
-    }
-
-    /// The shapes still showing at `now_ms` (none when there is no file or they ended).
-    pub fn read(&self, device: &str, now_ms: u64) -> Result<Active, String> {
-        let path = self.file(device)?;
-        match std::fs::read(&path) {
-            Ok(bytes) => {
-                let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-                let shapes = serde_json::from_value(v["shapes"].clone()).map_err(|e| format!("{}: {e}", path.display()))?;
-                let kept = Active { shapes, expires_at_ms: v["expires_at_ms"].as_u64().unwrap_or(0) };
-                let live = kept.clone().live(now_ms);
-                // An ended highlight's file goes at the first read that finds it ended.
-                if live.shapes.is_empty() && !kept.shapes.is_empty() {
-                    let _ = std::fs::remove_file(&path);
-                }
-                Ok(live)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Active::default()),
-            Err(e) => Err(format!("{}: {e}", path.display())),
-        }
-    }
-
-    /// Writes a private file by renaming a temporary one over it; no shapes removes it.
-    pub fn write(&self, device: &str, active: &Active) -> Result<(), String> {
-        let path = self.file(device)?;
-        if active.shapes.is_empty() {
-            return match std::fs::remove_file(&path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
-                _ => Ok(()),
-            };
-        }
-        std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
-        static WRITES: AtomicU64 = AtomicU64::new(0);
-        let tmp = self.dir.join(format!(".{device}.{}.{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
-        let json = serde_json::to_vec_pretty(&json!({"shapes": active.shapes, "expires_at_ms": active.expires_at_ms}))
-            .map_err(|e| e.to_string())?;
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|e| format!("{}: {e}", tmp.display()))?;
-        f.write_all(&json).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        drop(f);
-        std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
-    }
-}
-
 /// Drops a deleted device's shapes.
 pub(crate) fn forget(device: &str) {
     if let Ok(store) = store() {
@@ -136,8 +42,61 @@ pub(crate) fn store() -> Result<Store, String> {
         .ok_or_else(|| "no state directory: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR".to_owned())
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+/// `screenshot` with `highlights: true` (#2525): the device's live shapes drawn over the full-size
+/// screenshot in device pixels, then the call's `path`, `scale`, `max_size`, `format`, `quality` and
+/// `simulate` applied as for any screenshot. `shoot` takes the screenshot (a call with those
+/// parameters left out, so it returns the full-size PNG inline). With no live shapes the plain
+/// screenshot is returned as it is; either way the result says `highlights` drawn.
+/// Whether a `screenshot` call asked for the highlights.
+pub(crate) fn wanted(p: &Value) -> Result<bool, String> {
+    Ok(opt_bool(p, "highlights")?.unwrap_or(false))
+}
+
+pub(crate) fn screenshot(
+    s: &mut Session,
+    p: &Value,
+    shoot: impl FnOnce(&mut Session, &Value) -> Result<Value, String>,
+) -> Result<Value, String> {
+    let (_, device) = crate::methods::resolve(s, p)?;
+    let store = store()?;
+    shot_with(&store, &device, now_ms(), p, |p| shoot(s, p))
+}
+
+fn shot_with(
+    store: &Store,
+    device: &str,
+    now_ms: u64,
+    p: &Value,
+    shoot: impl FnOnce(&Value) -> Result<Value, String>,
+) -> Result<Value, String> {
+    let shapes = store.read(device, now_ms)?.shapes;
+    let mut out = if shapes.is_empty() {
+        shoot(p)?
+    } else {
+        let mut plain = p.clone();
+        if let Value::Object(o) = &mut plain {
+            for k in ["path", "scale", "max_size", "format", "quality", "simulate", "severity"] {
+                o.remove(k);
+            }
+        }
+        let shape = crate::params::shot_shape(p)?;
+        let mut shot = crate::params::inline_bytes(|| shoot(&plain))?;
+        let png = shot["png"].as_str().ok_or("the screenshot has no PNG to draw on")?;
+        let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, png).map_err(|e| e.to_string())?;
+        let mut frame = sim_core::frame::decode_png(&png)?;
+        let (width, height) = (frame.width, frame.height);
+        let mut canvas = highlight::Canvas { width, height, pixels: &mut frame.rgba, order: highlight::Order::Rgba };
+        highlight::draw(&mut canvas, &shapes, 1.0)?;
+        let drawn = crate::params::shaped_result(&frame, &shape, p)?;
+        // The drawn image replaces the PNG; what the call said about its path stays.
+        if let (Value::Object(shot), Value::Object(drawn)) = (&mut shot, drawn) {
+            shot.remove("png");
+            shot.extend(drawn);
+        }
+        shot
+    };
+    out["highlights"] = json!(shapes.len());
+    Ok(out)
 }
 
 /// What the platform's stock tool lacks (`backend: stock`'s answer).
@@ -286,16 +245,16 @@ mod tests {
         assert_eq!(go(&st, json!({}), 0).expect("read")["count"], 0);
         go(&st, json!({"shapes": [rect(1)]}), 0).expect("again");
         assert_eq!(go(&st, json!({"shapes": []}), 0).expect("empty")["count"], 0, "an empty list clears");
-        assert!(!st.dir.join("A1.json").exists(), "nothing is kept for no shapes");
+        assert!(!st.dir().join("A1.json").exists(), "nothing is kept for no shapes");
     }
 
     #[test]
     fn an_ended_highlights_file_goes_at_the_next_read_and_appends_dont_lose_shapes() {
         let st = temp("gc");
         go(&st, json!({"shapes": [rect(1)], "ttl_ms": 10}), 0).expect("set");
-        assert!(st.dir.join("A1.json").exists());
+        assert!(st.dir().join("A1.json").exists());
         assert_eq!(go(&st, json!({}), 10).expect("read")["count"], 0);
-        assert!(!st.dir.join("A1.json").exists(), "removed by the read");
+        assert!(!st.dir().join("A1.json").exists(), "removed by the read");
         let st = std::sync::Arc::new(st);
         let threads: Vec<_> = (0..8)
             .map(|i| {
@@ -364,5 +323,62 @@ mod tests {
         assert_eq!(std::fs::metadata(dir.join("A1.json")).expect("meta").permissions().mode() & 0o777, 0o600);
         assert_eq!(st.read("A1", 100).expect("expired"), Active::default());
         assert!(st.read("../x", 0).is_err() && st.write("a b", &Active::default()).is_err());
+    }
+
+    /// A 16x12 gray PNG result, as a screenshot answers it.
+    fn gray_shot(p: &Value) -> Result<Value, String> {
+        let frame = sim_core::frame::Frame { width: 16, height: 12, rgba: [30, 30, 30, 255].repeat(16 * 12) };
+        let png = sim_core::frame::encode_png(&frame)?;
+        crate::params::shaped_png_result(16, 12, png, p).map(|mut v| {
+            v["backend_used"] = json!("native");
+            v
+        })
+    }
+
+    fn red_pixels(result: &Value, key: &str) -> usize {
+        let bytes =
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, result[key].as_str().expect("image")).expect("base64");
+        let frame = if key == "png" { sim_core::frame::decode_png(&bytes).expect("png") } else { panic!("only png here") };
+        frame.rgba.chunks(4).filter(|px| px[0] > 150 && px[1] < 90).count()
+    }
+
+    #[test]
+    fn a_screenshot_with_highlights_has_the_live_shapes_drawn_and_without_them_it_is_plain() {
+        let st = temp("shot");
+        let outline = json!({"type": "rect", "bounds": {"x": 2, "y": 2, "width": 12, "height": 8}, "stroke_width": 2, "color": "#ff0000"});
+        go(&st, json!({"shapes": [outline], "ttl_ms": 1000}), 0).expect("set");
+        let drawn = shot_with(&st, "A1", 10, &json!({"highlights": true}), gray_shot).expect("drawn");
+        assert_eq!((drawn["highlights"].as_u64(), drawn["backend_used"].as_str()), (Some(1), Some("native")), "{drawn}");
+        assert!(red_pixels(&drawn, "png") > 20);
+        assert_eq!(wanted(&json!({})), Ok(false), "off unless asked for");
+        assert_eq!(wanted(&json!({"highlights": true})), Ok(true));
+        assert!(wanted(&json!({"highlights": "yes"})).is_err());
+        let ended = shot_with(&st, "A1", 1_000, &json!({"highlights": true}), gray_shot).expect("ended");
+        assert_eq!((red_pixels(&ended, "png"), ended["highlights"].as_u64()), (0, Some(0)), "gone at its ttl");
+        let other = shot_with(&st, "B2", 10, &json!({"highlights": true}), gray_shot).expect("other device");
+        assert_eq!(other["highlights"].as_u64(), Some(0));
+    }
+
+    #[test]
+    fn highlights_are_drawn_before_the_screenshot_is_shaped_and_written() {
+        let st = temp("shape");
+        go(&st, json!({"shapes": [{"type": "rect", "bounds": {"x": 2, "y": 2, "width": 12, "height": 8}, "stroke_width": 2, "color": "#ff0000"}]}), 0)
+            .expect("set");
+        let file = std::env::temp_dir().join(format!("simee-highlight-shot-{}.png", std::process::id()));
+        let p = json!({"highlights": true, "path": file.to_str().expect("utf8"), "scale": 0.5});
+        let out = shot_with(&st, "A1", 0, &p, |q| {
+            assert!(q.get("path").is_none() && q.get("scale").is_none(), "the inner call is the plain full-size one: {q}");
+            gray_shot(q)
+        })
+        .expect("written");
+        assert_eq!((out["path"].as_str(), out["width"].as_u64(), out["image_width"].as_u64()), (file.to_str(), Some(16), Some(8)));
+        let frame = sim_core::frame::decode_png(&std::fs::read(&file).expect("file")).expect("png");
+        let _ = std::fs::remove_file(&file);
+        assert_eq!((frame.width, frame.height), (8, 6));
+        assert!(frame.rgba.chunks(4).any(|px| px[0] > 100 && px[1] < 80), "the outline survived the shrink");
+        assert!(
+            shot_with(&st, "A1", 0, &json!({"highlights": true, "format": "jpeg", "quality": 0}), gray_shot).is_err(),
+            "a bad image shape is refused"
+        );
     }
 }

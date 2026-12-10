@@ -1,0 +1,66 @@
+use super::*;
+use crate::highlight::Order;
+
+fn temp(name: &str) -> Store {
+    let dir = std::env::temp_dir().join(format!("simee-highlight-store-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    Store::at(dir)
+}
+
+fn rect() -> Shape {
+    serde_json::from_value(
+        json!({"type": "rect", "bounds": {"x": 2, "y": 2, "width": 12, "height": 8}, "stroke_width": 2.0, "color": "#ff0000"}),
+    )
+    .expect("shape")
+}
+
+fn canvas(px: &mut Vec<u8>) -> Canvas<'_> {
+    px.clear();
+    px.resize(16 * 12 * 4, 0);
+    Canvas { width: 16, height: 12, pixels: px, order: Order::Rgba }
+}
+
+#[test]
+fn a_watcher_parses_a_file_once_and_follows_changes() {
+    let st = temp("parse");
+    let mut w = Watcher::new(st.clone(), "A1");
+    assert!(w.shapes(0).is_empty(), "no file");
+    st.write("A1", &Active { shapes: vec![rect()], expires_at_ms: 10_000 }).expect("write");
+    assert_eq!(w.shapes(1_000).len(), 1);
+    assert_eq!(w.parses(), 1);
+    for t in [1_001, 1_060, 2_000, 5_000] {
+        assert_eq!(w.shapes(t).len(), 1);
+    }
+    assert_eq!(w.parses(), 1, "an unchanged file is not parsed again");
+    st.write("A1", &Active { shapes: vec![rect(), rect()], expires_at_ms: 10_000 }).expect("rewrite");
+    assert_eq!(w.shapes(6_000).len(), 2, "a rewrite shows at the next look");
+    assert_eq!(w.parses(), 2);
+    st.write("A1", &Active::default()).expect("clear");
+    assert!(w.shapes(7_000).is_empty(), "a removed file clears");
+}
+
+#[test]
+fn a_watcher_honors_the_ttl_without_touching_the_file() {
+    let st = temp("ttl");
+    st.write("A1", &Active { shapes: vec![rect()], expires_at_ms: 2_000 }).expect("write");
+    let mut w = Watcher::new(st.clone(), "A1");
+    assert_eq!(w.shapes(1_999).len(), 1);
+    assert!(w.shapes(2_000).is_empty(), "gone at its end");
+    assert!(st.file("A1").expect("file").exists(), "only the API's read removes it");
+    // A bad device name or a corrupt file draws nothing and never panics.
+    assert!(Watcher::new(st.clone(), "../x").shapes(0).is_empty());
+    std::fs::write(st.file("A1").expect("file"), b"{").expect("corrupt");
+    assert!(Watcher::new(st, "A1").shapes(0).is_empty());
+}
+
+#[test]
+fn draw_blends_live_shapes_over_the_canvas() {
+    let st = temp("draw");
+    st.write("A1", &Active { shapes: vec![rect()], expires_at_ms: 500 }).expect("write");
+    let mut w = Watcher::new(st, "A1");
+    let mut px = Vec::new();
+    assert!(w.draw(&mut canvas(&mut px), 0, None));
+    assert!(px.chunks(4).any(|p| p[0] > 200 && p[3] > 200), "red edge drawn");
+    assert!(!w.draw(&mut canvas(&mut px), 500, None), "ended");
+    assert!(px.iter().all(|&b| b == 0), "nothing drawn after the end");
+}

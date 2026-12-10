@@ -64,6 +64,12 @@ a direction for later.
   draw highlights on the host, over the screenshots and frames simee already reads from the
   framebuffer, which leaves the device's windows and the observe tree unchanged. Prototype windows
   stay in the app.
+  Status (#2525): `highlight` keeps the shapes per device (`<state dir>/highlight/`); `sim_core::highlight`
+  rasterizes them and `highlight_store::Watcher` reads them per frame (one `stat` per 50 ms, a parse
+  only when the file changed, the ttl honored). Drawn today: `screenshot {highlights: true}` (both
+  platforms, before the image is scaled) and streams on Linux (`sim-encode`'s `HighlightSource`, on a
+  copy of each frame, shapes scaled from device pixels). Still to come: the desktop, and macOS
+  streams and recordings, whose pictures are IOSurfaces (a copy into a pool, with the drawing on it).
 - **The device admin** (`AutoMobileDeviceAdminReceiver.kt`). CtrlProxy uses it for one thing: installing
   CA certificates through `DevicePolicyManager.installCaCert` (`CtrlProxy.kt:663-675`). simee's
   `cert_install` writes the system store as root instead, so on simee devices the admin isn't needed
