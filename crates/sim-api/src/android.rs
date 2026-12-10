@@ -547,6 +547,57 @@ pub(crate) fn boot_many_options_in(p: &Value, ports: &std::ops::RangeInclusive<u
     Ok((Duration::from_secs(opt_u64(p, "timeout_s").unwrap_or(300)), first_port(p, ports)?))
 }
 
+/// `boot`'s and `boot_many`'s balloon (#2719): whether emu starts with one ([`sim_android::BALLOON_FLAG`]:
+/// free page reporting from boot, its driver loaded at first stage without root) and what it holds
+/// once the device settles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Balloon {
+    pub on: bool,
+    pub target_mib: Option<u64>,
+}
+
+impl Balloon {
+    /// emu's flags for it.
+    pub(crate) fn flags(&self) -> &'static [&'static str] {
+        if self.on { &[sim_android::BALLOON_FLAG] } else { &[] }
+    }
+}
+
+/// `balloon` (default false) and `balloon_mib` (the MiB the balloon holds once the device settles;
+/// it implies `balloon`). Off by default: the stock board has no balloon. `balloon: false` with a
+/// target is refused, as is a target emu would refuse.
+pub(crate) fn balloon_options(p: &Value) -> Result<Balloon, String> {
+    let on = opt_bool(p, "balloon")?;
+    let target_mib = match p.get("balloon_mib") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let mib = v.as_u64().ok_or("balloon_mib must be a whole number of MiB: what the balloon holds once the device settles")?;
+            emu_proto::memory::target_pages(mib).map_err(|e| format!("balloon_mib: {e}"))?;
+            Some(mib)
+        }
+    };
+    if on == Some(false) && target_mib.is_some() {
+        return Err("balloon_mib inflates the balloon: give balloon true, or leave it out".into());
+    }
+    Ok(Balloon { on: on.unwrap_or(false) || target_mib.is_some(), target_mib })
+}
+
+/// Sizes the balloon of the AVD `udid`, just booted with one, to `mib` once its guest settles
+/// (`settle`'s default rule): inflating a guest still starting its apps would push them into
+/// low-memory kills. The result is `memory`'s report with `target_mib` and `settle_s`, or `error`
+/// saying why the target wasn't set (the device stays booted either way).
+fn balloon_target(android: &Android, udid: &str, mib: u64) -> Value {
+    let sized = || -> Result<Value, String> {
+        let d = android.device(udid)?;
+        let settled = settle(android, &d, &json!({}))?;
+        let mut r = crate::android_controls::memory_json(&d.memory(android, Some(mib))?);
+        r["target_mib"] = json!(mib);
+        r["settle_s"] = settled["settle_s"].clone();
+        Ok(r)
+    };
+    sized().unwrap_or_else(|e| json!({"target_mib": mib, "error": format!("the balloon's target wasn't set: {e}")}))
+}
+
 /// `import`'s `allow_mismatch` (default false: only the exported revision of the system image).
 pub(crate) fn import_allows_mismatch(p: &Value) -> Result<bool, String> {
     Ok(opt_bool(p, "allow_mismatch")?.unwrap_or(false))
@@ -600,6 +651,7 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
     }
     let concurrency = crate::params::concurrency(p)?;
     let (timeout, first) = boot_many_options(p)?;
+    let balloon = balloon_options(p)?;
     let start = std::time::Instant::now();
     let blocked = udids
         .iter()
@@ -611,8 +663,24 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
             d.boot_blocker().map(|why| format!("{} can't boot on this host: {why}", d.info.name))
         })
         .collect();
-    let outcomes = s.backend().boot_many_hooked(udids, concurrency, timeout, first, &Outcomes(hook, blocked))?;
-    let devices: Vec<Value> = outcomes.iter().map(outcome_json).collect();
+    let outcomes = s.backend().boot_many_hooked(udids, concurrency, timeout, first, balloon.flags(), &Outcomes(hook, blocked))?;
+    let mut devices: Vec<Value> = outcomes.iter().map(outcome_json).collect();
+    if let Some(mib) = balloon.target_mib {
+        // Each booted device settles and takes its target on a thread of its own.
+        let android = s.backend().clone();
+        let android = &android;
+        std::thread::scope(|scope| {
+            let sizing: Vec<_> = outcomes
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| o.result.is_ok())
+                .map(|(i, o)| (i, scope.spawn(move || balloon_target(android, &o.avd, mib))))
+                .collect();
+            for (i, h) in sizing {
+                devices[i]["balloon"] = h.join().unwrap_or_else(|_| json!({"target_mib": mib, "error": "the balloon's sizing failed"}));
+            }
+        });
+    }
     let failed = outcomes.iter().filter(|o| o.result.is_err()).count();
     Ok(json!({"concurrency": concurrency, "all_s": (start.elapsed().as_secs_f64() * 10.0).round() / 10.0, "failed": failed,
         "unsettled": 0, "devices": devices}))
@@ -877,18 +945,26 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             reject_ios_boot_params(method, p)?;
             reject_ios_ready(method, p)?;
             let (timeout, audio) = boot_options(p)?;
+            let balloon = balloon_options(p)?;
             // An emulator already running is waited on; only a launch needs a guest this host runs.
             if let Some(why) = d.boot_blocker().filter(|_| d.running.is_none() && s.checks_guest()) {
                 return Err(format!("{} can't boot on this host: {why}", d.info.name));
             }
-            let note = d.boot_asking(&android, timeout, audio, &crate::progress::launching)?;
+            let note = d.boot_asking_with(&android, timeout, audio, balloon.flags(), &crate::progress::launching)?;
             // adbd forgot its reverses when the device stopped: put back the recorded ones (#168).
             // `port_reverse list` shows any that didn't take as inactive.
             for failed in crate::android_net::restore_reverses(&android, &d.info.udid) {
                 eprintln!("simee: {}: a recorded port reverse didn't come back: {failed}", d.info.name);
             }
             // An "isn't responding" dialog the boot waited out (#2403) is said; none is null as before.
-            Ok(note.map_or(Value::Null, |note| json!({"note": note})))
+            let mut r = note.map_or(Value::Null, |note| json!({"note": note}));
+            if let Some(mib) = balloon.target_mib {
+                if r.is_null() {
+                    r = json!({});
+                }
+                r["balloon"] = balloon_target(&android, &d.info.udid, mib);
+            }
+            Ok(r)
         }
         "clone" => {
             if d.running.is_some() {
@@ -1529,6 +1605,27 @@ mod tests {
     use sim_android::testing::{FakeAdb, FakeEmulator, fake_adb, fake_emulator};
 
     use crate::methods::{Session, call};
+
+    /// `balloon` and `balloon_mib` on `boot`/`boot_many` (#2719): off by default, a target
+    /// implies the balloon, and contradictions or bad numbers are refused before anything starts.
+    #[test]
+    fn the_balloon_is_off_by_default_and_a_target_implies_it() {
+        use super::{Balloon, balloon_options};
+        assert_eq!(balloon_options(&json!({})), Ok(Balloon::default()));
+        assert_eq!(balloon_options(&json!({})).expect("off").flags(), &[] as &[&str]);
+        let on = balloon_options(&json!({"balloon": true})).expect("on");
+        assert_eq!((on, on.flags()), (Balloon { on: true, target_mib: None }, &[sim_android::BALLOON_FLAG][..]));
+        assert_eq!(balloon_options(&json!({"balloon_mib": 1024})), Ok(Balloon { on: true, target_mib: Some(1024) }));
+        assert_eq!(balloon_options(&json!({"balloon": true, "balloon_mib": 0})), Ok(Balloon { on: true, target_mib: Some(0) }));
+        assert_eq!(balloon_options(&json!({"balloon": null, "balloon_mib": null})), Ok(Balloon::default()));
+        let e = balloon_options(&json!({"balloon": false, "balloon_mib": 512})).expect_err("contradiction");
+        assert!(e.contains("balloon true"), "{e}");
+        for bad in [json!(-1), json!(1.5), json!("1G")] {
+            assert!(balloon_options(&json!({"balloon_mib": bad})).expect_err("bad").contains("whole number of MiB"));
+        }
+        assert!(balloon_options(&json!({"balloon_mib": u64::MAX})).expect_err("too big").contains("balloon_mib"));
+        assert!(balloon_options(&json!({"balloon": "yes"})).is_err());
+    }
 
     #[test]
     fn boot_many_starts_at_the_first_port_of_the_range_it_is_given() {

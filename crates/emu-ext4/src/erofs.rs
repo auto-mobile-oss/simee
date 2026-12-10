@@ -17,7 +17,7 @@
 //!
 //! What is supported is what Android's images are: 4–64 KiB blocks, compact and extended inodes,
 //! shared and inline extended attributes, uncompressed (`FLAT_PLAIN`, `FLAT_INLINE`)
-//! directories. Compressed and chunked files can be listed but not read. Features that change
+//! directories. LZ4-compressed files are read ([`zdata`], #2719); chunked files can be listed but not read. Features that change
 //! how inodes or block addresses are laid out (48-bit addresses, or any this doesn't know) are
 //! refused.
 
@@ -125,6 +125,8 @@ pub struct Editor<'a> {
     next: u64,
     end: u64,
     staged: BTreeMap<u64, Vec<u8>>,
+    /// The superblock's incompatible features (`LZ4_0PADDING` changes how compressed files read).
+    incompat: u32,
 }
 
 impl<'a> Editor<'a> {
@@ -163,7 +165,7 @@ impl<'a> Editor<'a> {
         }
         let next = free.start.max(blocks * block).div_ceil(block);
         let end = free.end.min(len) / block;
-        Ok(Editor { file, base, len, block, meta, root, xattr_area, next, end, staged: BTreeMap::new() })
+        Ok(Editor { file, base, len, block, meta, root, xattr_area, next, end, staged: BTreeMap::new(), incompat })
     }
 
     /// The writes that make the image hold the edits: (byte offset in the filesystem, whole
@@ -191,7 +193,8 @@ impl<'a> Editor<'a> {
             .collect())
     }
 
-    /// The contents of the regular file `path` (absolute; uncompressed layouts only).
+    /// The contents of the regular file `path` (absolute): uncompressed, or LZ4-compressed
+    /// ([`zdata`]).
     pub fn read(&self, path: &str) -> io::Result<Vec<u8>> {
         let ino = self.lookup(path)?;
         if ino.mode & S_IFMT != S_IFREG {
@@ -436,6 +439,7 @@ impl<'a> Editor<'a> {
                 out.extend(self.read_at(tail_at, size - full)?);
                 Ok(out)
             }
+            zdata::LAYOUT_COMPRESSED_FULL | zdata::LAYOUT_COMPRESSED_COMPACT if !ino.is_dir() => zdata::read(self, ino),
             other => Err(unsupported(format!("EROFS data layout {other} (compressed or chunked)"))),
         }
     }
@@ -683,3 +687,4 @@ pub mod fixture {
 
 #[cfg(test)]
 mod tests;
+mod zdata;

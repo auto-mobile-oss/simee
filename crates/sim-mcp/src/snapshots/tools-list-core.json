@@ -202,7 +202,7 @@
         "readOnlyHint": false,
         "title": "boot"
       },
-      "description": "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras. companions: linked too, phone first. admission refuse fails unless admitted; wait waits. Acts on the device. Can take a while: a tasks-capable client gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
+      "description": "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon gives free memory back, balloon_mib MiB held once settled. companions: linked too, phone first. admission refuse fails unless admitted; wait waits. Acts on the device. Can take a while: a tasks-capable client gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "admission": {
@@ -220,6 +220,12 @@
           "audio": {
             "default": false,
             "type": "boolean"
+          },
+          "balloon": {
+            "type": "boolean"
+          },
+          "balloon_mib": {
+            "type": "integer"
           },
           "camera_back": {
             "type": "string"

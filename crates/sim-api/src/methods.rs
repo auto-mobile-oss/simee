@@ -307,23 +307,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, \
          settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; \
-         Android: audio?(false), camera_back?, camera_front?",
+         Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?",
         "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), \
-         ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras. companions: \
-         linked too, phone first. admission refuse fails unless admitted; wait waits",
+         ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon gives free memory \
+         back, balloon_mib MiB held once settled. companions: linked too, phone first. admission refuse fails unless admitted; wait waits",
     ),
     (
         "boot_many",
         "devices?, concurrency?, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: clone_from?, count?, env?, shaped?, \
          settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), \
-         park_spare?, set?; Android: first_port?(5554)",
+         park_spare?, set?; Android: first_port?(5554), balloon?, balloon_mib?",
         "Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as \
          `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, \
          failed and unsettled counts, and the time until all were done. iOS: clone_from (a golden, see `golden_ensure`) and count instead of \
          devices make count clones of the golden and boot those, each clone made in its boot slot just before its boot, so the first \
          device doesn't wait for every clone (`cloned`: each clone made, its device, name and clone_s; a slot that never started makes \
          none); a boot that fails as a whole deletes them again. A golden named in devices is refused. park_spare parks the last n devices of the list once \
-         they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set). \
+         they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set); balloon(_mib) as boot's. \
          Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; \
          refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again \
          every 5 s, and returns `pacing` (each start and wait); devices not admitted within admission_timeout_s (600) are not \
@@ -331,7 +331,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "park",
-        "device, force?(false); iOS: set?",
+        "device, force?(false); iOS: set?; Android: balloon_mib?",
         "Park a booted, settled spare. iOS: SIGSTOP every process under its launchd_sim (never launchd_sim), pass after pass until none \
          is new, recorded by pid and start time in simee's state, so it costs the host about no CPU (no memory: macOS compresses \
          stopped processes only under memory pressure). Refused for a device that \
@@ -341,7 +341,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and anything outside simee that talks to the device hangs. Pays off after about 5 minutes (docs/farm.md). Returns \
          stopped, procs, passes, gone and stop_ms. Android (simee's emu, Hypervisor.framework): freezes the guest's clock \
          (console `clock freeze`; settled means `settle` within 30 s), recorded in simee's state; info and thumbnail answer \
-         parked, anything else unparks first, and adb's shell hangs while parked. Returns frozen and stop_ms",
+         parked, anything else unparks first, and adb's shell hangs while parked. Returns frozen and stop_ms; balloon_mib inflates \
+         first, unpark lets it go",
     ),
     (
         "unpark",

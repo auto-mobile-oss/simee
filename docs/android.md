@@ -2230,7 +2230,17 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
     `modalias_handling`. It would only search `/vendor` and `/odm` anyway.
   - The stock emulator never gets this far: its board has no balloon, so no image lists the
     module. A device or device tree change can't make the guest load it.
-  So `sim-android`'s `memory` (the API's and MCP's `memory`) loads it. When emu's console says
+  So with `-balloon`, emu loads it at first stage (#2719): it reads `virtio_balloon.ko` from the
+  image's `system_dlkm` (API 35+, an LZ4-compressed EROFS), else `vendor_dlkm`, else the vendor
+  partition's `/lib/modules` (API 33-34), so its vermagic is the image kernel's, and appends an
+  archive after the ramdisk holding it and the ramdisk's `modules.load` and `modules.dep` with it
+  added. Checked 2026-12-09 on API 34, 35 and 36 google_apis and API 36 google_apis_playstore
+  (a user build): `init: Loaded kernel module /lib/modules/virtio_balloon.ko` at 0.1 s,
+  `memory` says `active` with no adb, and boot completed (10.7-24.7 s, a busy host). API 34 and
+  35's vendor `dlkm_loader` also lists the module and loads it again later, harmlessly. The
+  command line also sets `page_reporting.page_reporting_order=2` (0 on a `-16k` kernel), which
+  6.0+ kernels keep when the driver registers (API 33's 5.15 overwrites it).
+  Before that, `sim-android`'s `memory` (the API's and MCP's `memory`) loaded it. When emu's console says
   `waiting` and the guest has booted, it runs `modprobe -d /system_dlkm/lib/modules
   virtio_balloon` over adb as root (`sim_core::memory::LOAD_DRIVER`; adbd's uid 0 or `su 0`), then
   waits up to 3 s for the device to start. A guest with no `su` (google_play images, user builds)
