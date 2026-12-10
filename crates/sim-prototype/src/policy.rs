@@ -65,14 +65,14 @@ pub(crate) fn secure_storage_errors(spec: &Value) -> Failure {
 }
 
 /// Where a secure key may be bound (`prototypeSecureStorageActionError`): AutoMobile checks each
-/// action after every platform use.
-pub(crate) fn secure_storage_action_errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
-    let storage = record(spec.get("storage"))?;
-    let flow = Flow { secure: strings(storage.get("secure")), derive: spec.get("derive") };
-    if flow.secure.is_empty() {
-        return None;
-    }
-    ctx.actions.iter().find_map(|Located { value, path }| flow.action_error(value, path))
+/// action after every platform use, right after that action's own platform rule `first` (the
+/// reserved emit names).
+pub(crate) fn secure_storage_action_errors(spec: &Value, ctx: &Ctx<'_>, first: impl Fn(&Map<String, Value>, &str) -> Failure) -> Failure {
+    let secure = record(spec.get("storage")).map(|storage| strings(storage.get("secure"))).unwrap_or_default();
+    let flow = Flow { secure, derive: spec.get("derive") };
+    ctx.actions.iter().find_map(|Located { value, path }| {
+        first(value, path).or_else(|| (!flow.secure.is_empty()).then(|| flow.action_error(value, path)).flatten())
+    })
 }
 
 fn secure_key_error(entry: &Value, spec: &Value, keys: &[&str]) -> Option<String> {
