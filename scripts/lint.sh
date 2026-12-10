@@ -111,13 +111,16 @@ shellcheck_scope() {
   fi
   names=$(while IFS= read -r f; do basename "$f"; done <<<"$changed" | sort -u)
   shell_files | while IFS= read -r f; do
-    # `source x`, `. x`, or a `# shellcheck source=x` directive that names a changed file.
-    if grep -qxF "$f" <<<"$changed" ||
-      grep -E '(^|[;&|[:space:]])(source|\.)[[:space:]]|shellcheck[[:space:]]+source=' "$f" 2>/dev/null | grep -qFf <(printf '%s\n' "$names"); then
+    # `source x`, `. x`, or a `# shellcheck source=x` directive that names a changed file. The
+    # lines are taken first: grep -q on the end of a pipe can end it early (a pipefail failure).
+    local sourced
+    sourced=$(grep -E '(^|[;&|[:space:]])(source|\.)[[:space:]]|shellcheck[[:space:]]+source=' "$f" 2>/dev/null)
+    if grep -qxF "$f" <<<"$changed" || grep -qFf <(printf '%s\n' "$names") <<<"$sourced"; then
       printf '%s\n' "$f"
     fi
   done
 }
+
 run_shfmt() {
   local pin have files
   pin=$(pinned_shfmt)
