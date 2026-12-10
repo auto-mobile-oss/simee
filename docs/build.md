@@ -399,6 +399,72 @@ comparable with the macOS rows above; `cargo test -p simee-body -p simee-core -j
 times for the one-line-change rows are not yet remeasured for this step: they wait for the quiet-host
 rerun the baseline above asks for.
 
+## Split step: trace and profile formats (#2636)
+
+`perfetto`, `profile`, `compose_trace`, `choreographer`, `art_trace`, `hprof`, `androidmem`,
+`agtrace`, `frames`, `launchd_profiles`, `swift_symbols` and `xctrace` (12,770 lines with their
+tests) moved from `simee-core` to `simee-trace`, below it; `sim-core`'s `lib.rs` re-exports them.
+`hitches` stayed in `sim-core`. `crates/sim-core/src` went from 106,576 to 93,822 lines. Five
+crates depend on `simee-trace`: `simee-core` and four that name it directly (`simee-android`,
+`simee-api`, `simee-emu-vmm`, `simee-emu`).
+
+Status: **not published, not the quiet-host protocol.** Measured 2026-12-10 in a 4-CPU Linux VM
+(a Hive worker: Intel Xeon @ 2.20 GHz, x86_64, rustc 1.99.1, mold linker) with nothing else
+running, so these rows are not comparable with the macOS rows above and never enter
+[benchmarks.md](benchmarks.md). "Before" is `324dcc14`, the commit preceding the extraction (#2700);
+"after" is `3ca2f6ed`, the extraction itself, so no other split step is in the comparison. Each
+tree is its own git worktree and target directory; rounds are sequential. Medians of 3, the rounds
+in brackets, all with the `ci` profile and all CPUs (`-j 4`):
+
+```sh
+export CARGO_TARGET_DIR=<dir per tree>
+rm -rf $CARGO_TARGET_DIR   # before each of 3 clean rounds
+cargo test --workspace --no-run --profile ci --timings   # wall, rusage CPU, cargo-timings.py
+# warm from the third clean round, then 3 times:
+echo "// measure N" >> crates/sim-core/src/perfetto.rs   # after: crates/sim-trace/src/perfetto.rs
+cargo test --workspace --no-run --profile ci             # timed; "compiled" counts `Compiling` lines
+git checkout <the file>
+```
+
+Wall and CPU (user + system) come from the child's `rusage`; the critical path and unit sums from
+`python3 -I scripts/bench/cargo-timings.py <cargo-timing.html>`.
+
+| Measure | Before | After |
+|---|---|---|
+| Clean test build, wall | 175.5 s [165.5-176.4] | 169.1 s [165.2-173.5] |
+| Clean test build, CPU | 595.6 s [592.9-598.6] | 575.9 s [575.3-576.0] |
+| Critical path, sum of unit durations | 124.9 s [124.4-127.1] | 119.8 s [117.0-120.0] |
+| Sum of all unit durations | 633.1 s [630.1-634.8] | 606.9 s [605.1-607.1] |
+| `simee-core` lib | 33.3 s [31.9-33.4] | 27.9 s [27.8-28.0] |
+| `simee-core` lib test | 66.9 s [65.6-68.3] | 54.8 s [54.2-55.3] |
+| `simee-trace` lib / lib test | | 3.4 s [3.35-3.49] / 7.0 s [5.5-7.5] |
+| One-line change in the moved code, wall | 114.4 s [113.9-122.3] | 114.2 s [112.5-116.3] |
+| The same, CPU | 355.5 s [355.1-357.2] | 355.2 s [349.3-363.1] |
+| The same, crates compiled | 20 | 21 |
+
+The one-line change edits `perfetto.rs`, in `sim-core` before and in `sim-trace` after: the same
+code in two places.
+
+The critical path is the same chain in every round, before and after: `aws-lc-sys`'s build script
+run (34-35 s), `aws-lc-sys`, `aws-lc-rs`, `rustls-webpki`, `rustls`, `simee-netshape`, `simee-api`
+lib (26-27 s) and `simee-api` lib test (44-50 s). `simee-core` is on it in none of the six
+rounds, so what the split saves in wall time comes from less CPU work, not a shorter path.
+
+What this says:
+
+- The clean test build gets a few percent cheaper: -3% CPU (20 s), -3.6% wall (6 s, about half
+  the 11 s spread of the before rounds) and -4% critical path. `simee-core`'s own units shrank
+  the most: the lib test unit from 66.9 s to 54.8 s (-18%) and the lib from 33.3 s to 27.9 s,
+  because the 12.8k lines and their tests now compile in `simee-trace` (10 s for both units).
+- An edit in the moved code does not get cheaper. `simee-core` depends on `simee-trace` (its
+  `lib.rs` re-exports the modules), so a `simee-trace` edit recompiles `simee-trace`, `simee-core`
+  and the crates above it: 21 crates against 20, and the same wall and CPU time (114 s, 355 s).
+  The saving for an edit comes only where nothing in `simee-core` depends on the moved code, as with
+  the body step. Dropping the re-exports so callers name `simee-trace` would change that; this
+  step moved no `use` sites and the effect is not measured.
+- An edit in what stays in `sim-core` costs the same as before: `simee-trace` is below it and
+  compiles for neither.
+
 ## Split result: rebuild time before and after (#2641)
 
 Status: **not published, not the quiet-host protocol.** Measured 2026-12-09 in a 4-CPU, 3.8 GiB Linux VM (a Hive worker, x86_64,
@@ -442,9 +508,10 @@ change recompiles them and the 17 crates that already depended on it. `a11y`, `e
 What this says:
 
 - A change inside a module that moved gets cheaper: -35% wall and 10 fewer crates for a body
-  edit. Edits in `sim-trace`, `sim-recording`, `sim-apple-tooling`, `sim-a11y` and `emu-proto` have
-  the same shape (they stop recompiling `sim-core` and its other dependents); only the body edit
-  was timed here.
+  edit. Edits in `sim-recording`, `sim-apple-tooling`, `sim-a11y` and `emu-proto` have the same
+  shape (they stop recompiling `sim-core` and its other dependents); only the body edit was timed
+  here. A `sim-trace` edit does not: `sim-core` depends on it, so it recompiles everything (see
+  "Split step: trace and profile formats (#2636)").
 - A change to what stays in `sim-core` got more expensive: +14% wall and three more crates,
   because the new crates depend on it and are rebuilt with it. The split moved cost from the
   edits to the modules that left toward the ones that stayed. The remaining `sim-core` is 83k lines
