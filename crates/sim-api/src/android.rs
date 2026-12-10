@@ -45,7 +45,7 @@ impl Session {
     }
 
     pub fn backend(&mut self) -> &Android {
-        self.android.get_or_insert_with(Android::from_env)
+        self.android.get_or_insert_with(crate::host_android)
     }
 
     pub fn devices(&mut self) -> Vec<DeviceInfo> {
