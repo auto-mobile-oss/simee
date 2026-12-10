@@ -5,11 +5,14 @@
 //! is that number ([`parse_am_start`]). A run whose `LaunchState` isn't the kind asked for is
 //! rejected ([`Kind::matches`]), not averaged in.
 //!
-//! iOS has no such report. The launch time is the app's *first content*: the time from the launch
-//! call until the screen shows what the app drew. The system's own launch animation presents a
-//! frame about 150 ms in whatever the app does, so the first presented frame says nothing about
-//! the app; [`FirstContent`] reports that transition apart (`os_transition`) and takes the app's
-//! content as the last change before the screen held still for `settle`.
+//! iOS has no such report. The launch time is the time from the launch call to the app's scene
+//! becoming *content ready*: FrontBoard (in SpringBoard) logs `scene content state changed: ready`
+//! for the app's scene once the app has committed its first frame to it, on every kind of start
+//! ([`ready_args`], [`content_ready`]). The screen can't tell that apart: the system's launch
+//! animation changes the screen from about 85 ms to about 580 ms whatever the app does (measured on
+//! iOS 27.2 for a cold and a hot start), so the screen is read only for that animation
+//! ([`FirstContent`]: its first change, `os_transition`, and the last change before the screen held
+//! still for `settle`), and for the time to a still screen on a runtime that logs no content state.
 //!
 //! Both are summarized by [`Summary`] (median and nearest-rank p90).
 
@@ -18,11 +21,16 @@ use std::time::Duration;
 /// Which start is timed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// No process: the app is stopped first.
+    /// No process: the app is stopped first and the start creates it. iOS: the device is not
+    /// rebooted; the app's process is ended (if it runs) and gone before the start, and nothing of
+    /// the app was launched in this call before the first start ([`Kind::launches_first`]).
     Cold,
-    /// The process lives but its activity is gone (Android: after Back).
+    /// Android: the process lives but its activity is gone (after Back). iOS has no such state and
+    /// no cache a simulator can drop for one app, so warm is cold after one untimed launch in this
+    /// call (its files in the host's page cache): only the first start differs, as every later
+    /// start of either kind follows the previous start's launch and terminate.
     Warm,
-    /// The app is in the background and is brought forward (Android: after Home).
+    /// The app is in the background and is brought forward (after Home): no process starts.
     Hot,
 }
 
@@ -48,6 +56,91 @@ impl Kind {
     pub fn matches(self, state: &str) -> bool {
         state.eq_ignore_ascii_case(self.name())
     }
+
+    /// iOS: whether the app's process is stopped before the timed launch (cold and warm).
+    pub fn stops_process(self) -> bool {
+        self != Kind::Hot
+    }
+
+    /// iOS: whether the app is launched once, untimed, before the first timed start (warm and
+    /// hot; cold's first start is the first launch of the app in the call).
+    pub fn launches_first(self) -> bool {
+        self != Kind::Cold
+    }
+
+    /// iOS: whether the timed launch must find the process it left running, as a hot start does:
+    /// a new pid means the system ended the backgrounded app and the start was not hot.
+    pub fn keeps_process(self) -> bool {
+        self == Kind::Hot
+    }
+}
+
+/// What FrontBoard says an app's scene shows, from its `scene content state changed:` lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneContent {
+    /// The scene has nothing (the app went to the background or ended).
+    NotReady,
+    /// The scene is being shown and the app has not committed a frame to it yet.
+    Preparing,
+    /// The app committed its first frame to the scene.
+    Ready,
+}
+
+/// The message FrontBoard logs on a scene content change.
+const CONTENT_STATE: &str = "scene content state changed: ";
+
+/// The `log stream` predicate for FrontBoard's content-state lines of `bundle`'s scenes: a few lines
+/// a launch. `None` for a bundle id with characters a bundle id can't have (it goes into the
+/// predicate's quotes).
+pub fn ready_predicate(bundle: &str) -> Option<String> {
+    let valid = !bundle.is_empty() && bundle.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    valid.then(|| {
+        format!(
+            "subsystem == \"com.apple.FrontBoard\" AND eventMessage CONTAINS \"{CONTENT_STATE}\" AND eventMessage CONTAINS \"sceneID:{bundle}-\""
+        )
+    })
+}
+
+/// The arguments of the in-device `log` that streams [`ready_predicate`]'s lines as JSON lines.
+pub fn ready_args(bundle: &str) -> Option<Vec<String>> {
+    let predicate = ready_predicate(bundle)?;
+    Some(["stream", "--style", "ndjson", "--predicate"].iter().map(|a| (*a).to_owned()).chain([predicate]).collect())
+}
+
+/// One `log stream --style ndjson` line as a content-state change of one of `bundle`'s scenes and its
+/// `machTimestamp` (host continuous-clock ticks). Other lines (the stream's banner, another app's
+/// scene: `sceneID:<bundle>-<name>`, so `a.b` never matches `a.b.c`) are `None`.
+pub fn content_state(line: &str, bundle: &str) -> Option<(SceneContent, u64)> {
+    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    let message = v["eventMessage"].as_str()?;
+    if !message.contains(&format!("sceneID:{bundle}-")) {
+        return None;
+    }
+    let state = match message.split(CONTENT_STATE).nth(1)?.trim() {
+        "notReady" => SceneContent::NotReady,
+        "preparing" => SceneContent::Preparing,
+        "ready" => SceneContent::Ready,
+        _ => return None,
+    };
+    Some((state, v["machTimestamp"].as_u64()?))
+}
+
+/// When `bundle`'s scene became ready after a launch at `launched_s`, in seconds after the launch:
+/// the first `Ready` in `lines` stamped at or after the launch (the clock is `seconds`, ticks to
+/// seconds on the launch's clock). A `Ready` from before the launch is an earlier start's.
+pub fn content_ready<'a>(
+    lines: impl IntoIterator<Item = &'a str>,
+    bundle: &str,
+    launched_s: f64,
+    seconds: impl Fn(u64) -> f64,
+) -> Option<f64> {
+    lines
+        .into_iter()
+        .filter_map(|line| content_state(line, bundle))
+        .filter(|(state, _)| *state == SceneContent::Ready)
+        .map(|(_, ticks)| seconds(ticks) - launched_s)
+        .filter(|after| *after >= 0.0)
+        .reduce(f64::min)
 }
 
 /// What `am start -W` reported for one start.
@@ -246,6 +339,64 @@ mod tests {
         assert!((0..100).all(|i| moving.sample(ms(i * 20), i + 1).is_none()), "changing every sample never holds still");
         assert!(moving.changed());
         assert!(!FirstContent::new(0, SETTLE).changed());
+    }
+
+    /// A FrontBoard line as an iOS 27.2 simulator's `log stream --style ndjson` printed it (fields
+    /// trimmed to the ones read and a few beside them), for `bundle`'s default scene.
+    fn frontboard(bundle: &str, state: &str, ticks: u64) -> String {
+        format!(
+            r#"{{"messageType":"Default","eventType":"logEvent","formatString":"[%{{public}}@] scene content state changed: %{{public}}@","subsystem":"com.apple.FrontBoard","category":"Scene","machTimestamp":{ticks},"timestamp":"2026-12-09 20:07:11.945619-0600","processID":96489,"eventMessage":"[(FBSceneManager):sceneID:{bundle}-default] scene content state changed: {state}"}}"#
+        )
+    }
+
+    #[test]
+    fn frontboard_content_states_are_read_for_the_apps_scenes_only() {
+        let app = "com.apple.Preferences";
+        assert_eq!(content_state(&frontboard(app, "ready", 15974801149990), app), Some((SceneContent::Ready, 15974801149990)));
+        assert_eq!(content_state(&frontboard(app, "preparing", 7), app), Some((SceneContent::Preparing, 7)));
+        assert_eq!(content_state(&frontboard(app, "notReady", 7), app), Some((SceneContent::NotReady, 7)));
+        assert_eq!(content_state(&frontboard("com.apple.Preferences.extension", "ready", 7), app), None, "another bundle");
+        assert_eq!(content_state(&frontboard(app, "sideways", 7), app), None);
+        assert_eq!(content_state("Filtering the log data using \"subsystem == ...\"", app), None, "the banner");
+        let no_stamp = frontboard(app, "ready", 7).replace("\"machTimestamp\":7,", "");
+        assert_eq!(content_state(&no_stamp, app), None);
+    }
+
+    #[test]
+    fn the_ready_mark_is_the_first_one_after_the_launch() {
+        let app = "a.b";
+        // Ticks are milliseconds here; the launch is at 1.000 s.
+        let lines = [
+            frontboard(app, "ready", 900),
+            frontboard(app, "notReady", 950),
+            frontboard(app, "preparing", 1180),
+            frontboard(app, "ready", 1234),
+            frontboard(app, "ready", 1400),
+        ];
+        let seconds = |ticks: u64| ticks as f64 / 1000.0;
+        let ready = content_ready(lines.iter().map(String::as_str), app, 1.0, seconds).expect("ready");
+        assert!((ready - 0.234).abs() < 1e-9, "the earlier start's ready mark is not this one's: {ready}");
+        assert_eq!(content_ready(lines[..3].iter().map(String::as_str), app, 1.0, seconds), None, "not ready yet");
+    }
+
+    #[test]
+    fn the_ready_stream_quotes_only_a_bundle_id() {
+        let args = ready_args("com.example.app-1_x").expect("args");
+        assert_eq!(&args[..4], ["stream", "--style", "ndjson", "--predicate"]);
+        assert!(args[4].contains(r#"eventMessage CONTAINS "sceneID:com.example.app-1_x-""#), "{}", args[4]);
+        for bad in ["", "a\" OR 1", "a b", "a\\b"] {
+            assert_eq!(ready_predicate(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn each_ios_kind_prepares_its_own_start() {
+        // Cold: nothing of the app launched in this call before the first timed start, and the
+        // device is never rebooted: the app's process is ended and the start creates it.
+        assert!(Kind::Cold.stops_process() && !Kind::Cold.launches_first() && !Kind::Cold.keeps_process());
+        // Warm: the same start, after one untimed launch in this call.
+        assert!(Kind::Warm.stops_process() && Kind::Warm.launches_first() && !Kind::Warm.keeps_process());
+        assert!(!Kind::Hot.stops_process() && Kind::Hot.launches_first() && Kind::Hot.keeps_process());
     }
 
     #[test]

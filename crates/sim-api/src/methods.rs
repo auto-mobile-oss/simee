@@ -1128,11 +1128,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `samples_ms` in order, `method` (what was measured) and `kind`. Android: `am start -W`'s `TotalTime`, which equals the logcat \
          `Displayed` time; cold stops the app first (`-S`), warm presses Back first (the process lives, the activity is gone), hot \
          presses Home; a start whose `LaunchState` isn't the kind asked for is left out and named in `discarded` (the call gives up \
-         after twice `runs` starts), `activity` is the one started. iOS: from the `launch` call to the app's first content: the last \
-         change of the main screen before it held still for `settle_ms` (a launch screen held longer than that reads as the content, \
-         so raise it for an app that works that long), with `os_transition_median_ms`, the system's launch animation (the first change \
-         of the screen, about 150 ms whatever the app does), beside it; cold terminates first, warm and hot both front a backgrounded \
-         app (Home first), as iOS has one backgrounded state. Launches, terminates and presses Home on the device; the method is in \
+         after twice `runs` starts), `activity` is the one started. iOS: from the `launch` call to the app's scene becoming content \
+         ready (FrontBoard's `scene content state changed: ready`: the app committed its first frame), with \
+         `os_transition_median_ms` (the system's launch animation, the first change of the screen) and `screen_settled_median_ms` \
+         (the last change of the main screen before it held still for `settle_ms`, the answer on a runtime that logs no content \
+         state) beside it; cold terminates the app if it runs and waits until its process is gone, so the timed launch starts it \
+         (the device is never rebooted); warm does the same after one untimed launch in the call, so the two differ only in the \
+         first start (cold's is the call's first launch of the app, warm's follows the untimed one with the app's files in the \
+         host's page cache; every later start of either follows the previous start's launch and terminate, and a simulator has no \
+         cache of one app to drop); hot starts it once and presses Home before each start (a start that finds a new process \
+         fails). Launches, terminates and presses Home on the device; the method is in \
          [benchmarks.md](benchmarks.md#methods-app-start-timing)",
     ),
     ("apps", "device; iOS: set?; Android: all?", "Installed bundle ids (Android: third-party packages; all adds the system's)"),
