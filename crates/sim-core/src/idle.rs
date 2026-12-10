@@ -14,6 +14,13 @@
 //! foreground app's `Total frames rendered` from `dumpsys gfxinfo`). A counter moves only with a
 //! new frame, as iOS 27.2's seed does, so nothing is hashed: [`COUNTED`] is the hash interval
 //! that goes with it.
+//!
+//! An input simee sent just before the wait (#2738) is answered by the device late: on iOS a tap's
+//! first frame comes 90-125 ms after it and Home's 235-350 ms, so a quiet window that starts at
+//! once can end before the device has drawn anything, and the caller reads the old screen.
+//! [`wait_idle_after`] takes the input's time and also requires a picture change after it, at
+//! most [`FIRST_FRAME_CAP`] after the input ([`first_frame_deadline`]): an input that changes
+//! nothing costs the rest of the cap, never more.
 
 use std::time::{Duration, Instant};
 
@@ -45,12 +52,53 @@ pub struct Still {
     pub frames: u64,
     /// Content hashes taken (the first is the baseline).
     pub hashes: u64,
+    /// Whether the wait waited for an input's first frame, and when that frame came.
+    pub first_frame: FirstFrame,
+}
+
+/// An input's first frame as [`wait_idle_after`] saw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstFrame {
+    /// No input recent enough to wait for (or the caller opted out).
+    NotAwaited,
+    /// The first picture change, this long after the input.
+    After(Duration),
+    /// No picture changed between the input and the cap (or the timeout): the input changed
+    /// nothing on screen, or drew before the wait began.
+    Missed,
+}
+
+/// The longest [`wait_idle_after`] waits, from the input, for the input's first frame: above the
+/// slowest seen (Home on iOS 27.2, 235-350 ms; #2738).
+pub const FIRST_FRAME_CAP: Duration = Duration::from_millis(500);
+
+/// Until when a wait starting `now` must wait for the first frame of an input sent at `input`:
+/// `None` when there was no input, or it is `cap` or more in the past.
+pub fn first_frame_deadline(input: Option<Instant>, now: Instant, cap: Duration) -> Option<Instant> {
+    input.map(|at| at + cap).filter(|deadline| *deadline > now)
 }
 
 /// Waits until the screen has been still for `quiet`, at most `timeout`; fails, saying so, when
 /// it kept changing.
 pub fn wait_idle(probe: &mut impl Probe, quiet: Duration, timeout: Duration, hash_every: Duration) -> Result<Still, String> {
+    wait_idle_after(probe, quiet, timeout, hash_every, None)
+}
+
+/// [`wait_idle`] after an input sent at `input`: while the input is under [`FIRST_FRAME_CAP`] old,
+/// a still screen counts only once the picture has changed since the wait began (the input's
+/// first frame), or the cap (or the timeout) has passed. The quiet window runs meanwhile, so a
+/// first frame that never comes costs the cap, not the cap and a window.
+pub fn wait_idle_after(
+    probe: &mut impl Probe,
+    quiet: Duration,
+    timeout: Duration,
+    hash_every: Duration,
+    input: Option<Instant>,
+) -> Result<Still, String> {
     let start = probe.now();
+    // Waiting for the input's first frame ends at the cap or the timeout, whichever is first.
+    let deadline = first_frame_deadline(input, start, FIRST_FRAME_CAP).map(|d| d.min(start + timeout));
+    let mut first_change: Option<Instant> = None;
     let (mut seed, mut hash) = probe.hash()?;
     // The picture is known from the first read, which may itself have taken a while: the quiet
     // window starts after it, and a later read always comes before the wait can end.
@@ -70,10 +118,18 @@ pub fn wait_idle(probe: &mut impl Probe, quiet: Duration, timeout: Duration, has
             }
             if h != hash {
                 (hash, still_since) = (h, moved_at);
+                first_change.get_or_insert(moved_at);
             }
         }
-        if !dirty && now.duration_since(still_since) >= quiet {
-            return Ok(Still { waited: now.duration_since(start), frames, hashes });
+        // Still waiting for the input's first frame: no change yet and the deadline ahead.
+        let awaiting = deadline.filter(|d| first_change.is_none() && now < *d);
+        if !dirty && awaiting.is_none() && now.duration_since(still_since) >= quiet {
+            let first_frame = match (input, deadline, first_change) {
+                (Some(at), Some(_), Some(changed)) => FirstFrame::After(changed.saturating_duration_since(at)),
+                (_, Some(_), None) => FirstFrame::Missed,
+                _ => FirstFrame::NotAwaited,
+            };
+            return Ok(Still { waited: now.duration_since(start), frames, hashes, first_frame });
         }
         if now.duration_since(start) >= timeout {
             return Err(format!(
@@ -85,7 +141,7 @@ pub fn wait_idle(probe: &mut impl Probe, quiet: Duration, timeout: Duration, has
         }
         // Look again when the next hash is due (the seed moved), else when the quiet period
         // would end, unless a frame comes first.
-        let until = if dirty { hashed_at + hash_every } else { still_since + quiet }.min(start + timeout);
+        let until = if dirty { hashed_at + hash_every } else { (still_since + quiet).max(awaiting.unwrap_or(start)) }.min(start + timeout);
         probe.wait(until.saturating_duration_since(now));
         if let Some(why) = probe.stop() {
             return Err(why);
@@ -289,7 +345,7 @@ mod tests {
     fn a_still_screen_is_idle_after_the_quiet_period_reading_only_the_seed() {
         let mut fake = Fake::new(Vec::new());
         let still = wait(&mut fake).expect("idle");
-        assert_eq!(still, Still { waited: QUIET, frames: 0, hashes: 1 });
+        assert_eq!(still, Still { waited: QUIET, frames: 0, hashes: 1, first_frame: FirstFrame::NotAwaited });
         assert!(fake.seed_reads <= 2, "no polling while nothing is presented: {}", fake.seed_reads);
     }
 
@@ -342,6 +398,85 @@ mod tests {
         let e = wait(&mut fake).expect_err("stopped");
         assert_eq!(e, "canceled");
         assert!(fake.now() - fake.start < ms(200), "stops at the first look after the signal, not at the timeout");
+    }
+
+    /// Waits on `fake` after an input sent `before` the wait began.
+    fn after_input(fake: &mut Fake, quiet: Duration, timeout: Duration, before: Duration) -> Result<Still, String> {
+        let input = fake.start.checked_sub(before).expect("an instant before the start");
+        wait_idle_after(fake, quiet, timeout, HASH_EVERY, Some(input))
+    }
+
+    #[test]
+    fn an_input_whose_first_frame_comes_after_the_quiet_period_is_waited_for() {
+        // Home on iOS 27.2 (#2738): its first frame 350 ms after the press, after a 300 ms window.
+        let mut fake = Fake::new(vec![(ms(350), true)]);
+        let still = after_input(&mut fake, QUIET, TIMEOUT, Duration::ZERO).expect("idle");
+        assert_eq!(still.waited, ms(350) + QUIET, "{still:?}");
+        assert_eq!(still.first_frame, FirstFrame::After(ms(350)));
+        assert_eq!(still.frames, 1);
+    }
+
+    #[test]
+    fn the_first_frame_is_timed_from_the_input_not_the_wait() {
+        let mut fake = Fake::new(vec![(ms(200), true), (ms(220), true)]);
+        let still = after_input(&mut fake, QUIET, TIMEOUT, ms(40)).expect("idle");
+        assert_eq!(still.first_frame, FirstFrame::After(ms(240)), "{still:?}");
+        assert_eq!(still.waited, ms(220) + QUIET);
+    }
+
+    #[test]
+    fn an_input_that_never_draws_costs_the_cap_not_the_cap_and_a_window() {
+        let mut fake = Fake::new(Vec::new());
+        let still = after_input(&mut fake, QUIET, TIMEOUT, Duration::ZERO).expect("idle");
+        assert_eq!(still, Still { waited: FIRST_FRAME_CAP, frames: 0, hashes: 1, first_frame: FirstFrame::Missed });
+        // An input already 400 ms old leaves 100 ms of the cap: the window is the longer.
+        let mut fake = Fake::new(Vec::new());
+        let still = after_input(&mut fake, QUIET, TIMEOUT, ms(400)).expect("idle");
+        assert_eq!((still.waited, still.first_frame), (QUIET, FirstFrame::Missed));
+    }
+
+    #[test]
+    fn an_input_older_than_the_cap_or_none_waits_the_window_alone() {
+        for before in [FIRST_FRAME_CAP, ms(2000)] {
+            let mut fake = Fake::new(Vec::new());
+            let still = after_input(&mut fake, QUIET, TIMEOUT, before).expect("idle");
+            assert_eq!((still.waited, still.first_frame), (QUIET, FirstFrame::NotAwaited), "input {before:?} before");
+        }
+        let now = Instant::now();
+        assert_eq!(first_frame_deadline(None, now, FIRST_FRAME_CAP), None);
+        assert_eq!(first_frame_deadline(Some(now), now, FIRST_FRAME_CAP), Some(now + FIRST_FRAME_CAP));
+        assert_eq!(first_frame_deadline(now.checked_sub(FIRST_FRAME_CAP), now, FIRST_FRAME_CAP), None);
+    }
+
+    #[test]
+    fn a_timeout_shorter_than_the_cap_ends_the_first_frame_wait_on_a_still_screen() {
+        let mut fake = Fake::new(Vec::new());
+        let still = after_input(&mut fake, ms(40), ms(100), Duration::ZERO).expect("still, not 'kept changing'");
+        assert_eq!((still.waited, still.first_frame), (ms(100), FirstFrame::Missed));
+    }
+
+    #[test]
+    fn a_seed_tick_with_no_change_is_not_the_input_s_first_frame() {
+        // iOS 26.5: the seed ticks every 100 ms on a still screen; the input's picture lands at 420 ms.
+        let mut events = Fake::frames(ms(100), ms(10_000), ms(100), false);
+        events.push((ms(420), true));
+        events.sort_by_key(|e| e.0);
+        let mut fake = Fake::new(events);
+        let still = after_input(&mut fake, QUIET, TIMEOUT, Duration::ZERO).expect("idle");
+        assert!(matches!(still.first_frame, FirstFrame::After(t) if t >= ms(420) && t <= ms(420) + HASH_EVERY), "{still:?}");
+        assert!(still.waited >= ms(420) + QUIET, "{still:?}");
+    }
+
+    #[test]
+    fn a_first_frame_already_on_screen_with_more_coming_waits_as_before() {
+        // An animation running when the wait starts: its frames are the change; the window follows
+        // its last frame exactly as without an input.
+        let events = Fake::frames(ms(0), ms(500), FRAME, true);
+        let (mut a, mut b) = (Fake::new(events.clone()), Fake::new(events));
+        let with = after_input(&mut a, QUIET, TIMEOUT, ms(50)).expect("idle");
+        let without = wait(&mut b).expect("idle");
+        assert_eq!(with.waited, without.waited);
+        assert!(matches!(with.first_frame, FirstFrame::After(_)));
     }
 
     /// A counter's timeline recorded off a device: `<ms since the first read> <count>` per line,

@@ -2,10 +2,13 @@
 //! across a matrix of devices, then a diff of what each did. This module is the pure part both the
 //! API and the engines share: [`spec`] parses and validates the matrix, [`report`] is the report
 //! model and the A/A noise floor, [`tree`] matches and diffs two devices' observe frames, and
-//! [`pixels`] diffs their screenshots, naming each changed region by a tree node.
+//! [`pixels`] diffs their screenshots, naming each changed region by a tree node, with [`delta_e`]
+//! as its CIEDE2000 metric, and [`screen`] scores whether two frames show the same screen.
 
+pub mod delta_e;
 pub mod pixels;
 pub mod report;
+pub mod screen;
 pub mod spec;
 pub mod tree;
 

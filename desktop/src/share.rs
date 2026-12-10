@@ -11,6 +11,10 @@
 //! - **The plate** over the stage, while a stream is starting, live, stopping or failed: its state,
 //!   the WHEP URL a viewer plays (`whep_url`, the WHIP URL's `/whip` as `/whep`) with Copy, and
 //!   Stop; a failure's reason with Dismiss.
+//! - **The quality picker** (#2501), opened by the Tools pane's and palette's Share quality: Low,
+//!   Standard, High or Custom for the next start, kept for the window's session. Standard sends
+//!   no quality parameters, so the API's defaults apply; the others send `fps`, `max_size` and
+//!   `bitrate`. While a stream runs it says the choice applies on the next start.
 //!
 //! The stream lives in this process on the API's lease (30 s), which [`Share::poll`] renews with
 //! `stream_status` every [`RENEW`] while it runs; that read is also how an ended stream (the
@@ -26,7 +30,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rune::tok::{radius, type_};
-use rune::{Color, El, Icon, Tx, icon, row, text};
+use rune::{Color, El, Icon, TextEdit, Tx, col, icon, row, text};
 use serde_json::{Value, json};
 use sim_core::frames::Jank;
 
@@ -52,6 +56,17 @@ pub const URL_KEY: &str = "share-url";
 pub const COPY_KEY: &str = "share-copy";
 pub const STOP_KEY: &str = "share-stop";
 pub const DISMISS_KEY: &str = "share-dismiss";
+/// The stack over the stage holding the picker and the plate, and what is in the picker.
+pub const OVERLAY_KEY: &str = "share-overlay";
+pub const QUALITY_KEY: &str = "share-quality";
+pub const PICKER_KEY: &str = "share-quality-presets";
+pub const QUALITY_CLOSE_KEY: &str = "share-quality-close";
+pub const QUALITY_SUMMARY_KEY: &str = "share-quality-summary";
+pub const QUALITY_ERROR_KEY: &str = "share-quality-error";
+pub const QUALITY_NOTE_KEY: &str = "share-quality-note";
+pub const FPS_KEY: &str = "share-quality-fps";
+pub const SIZE_KEY: &str = "share-quality-size";
+pub const KBPS_KEY: &str = "share-quality-kbps";
 /// The Tools pane's section.
 const SECTION: &str = "capture";
 
@@ -62,6 +77,10 @@ pub enum Op {
     Toggle,
     /// Puts the WHEP URL on the clipboard.
     Copy,
+    /// Opens or closes the quality picker.
+    Quality,
+    /// Picks a quality preset for the next start.
+    Pick(Preset),
     /// Lets go of a failure's note.
     Dismiss,
 }
@@ -96,10 +115,131 @@ impl Phase {
     }
 }
 
+/// A quality preset for the next stream (#2501).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Preset {
+    Low,
+    /// The API's own defaults: the call carries no quality parameters.
+    #[default]
+    Standard,
+    High,
+    /// The values typed into the picker's fields.
+    Custom,
+}
+
+impl Preset {
+    pub const ALL: [Preset; 4] = [Preset::Low, Preset::Standard, Preset::High, Preset::Custom];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Preset::Low => "Low",
+            Preset::Standard => "Standard",
+            Preset::High => "High",
+            Preset::Custom => "Custom",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Preset::Low => "share-quality-low",
+            Preset::Standard => "share-quality-standard",
+            Preset::High => "share-quality-high",
+            Preset::Custom => "share-quality-custom-pick",
+        }
+    }
+}
+
+/// The `stream_start` quality parameters a start sends; one left out takes the API's default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Params {
+    pub fps: Option<u32>,
+    /// The longest side in pixels; 0 is full size.
+    pub max_size: Option<u32>,
+    /// Bits per second.
+    pub bitrate: Option<u32>,
+}
+
+/// `stream_start`'s bounds, from the encoder's validation: fps 1 to 240, a longest side of 0 (full
+/// size) or at least 16 pixels, a bitrate of at least 10 kbit/s.
+pub const FPS_RANGE: std::ops::RangeInclusive<u32> = 1..=240;
+pub const MIN_SIZE: u32 = 16;
+pub const MIN_KBPS: u32 = 10;
+/// The most kbit/s that still fits the API's 32-bit bit/s.
+pub const MAX_KBPS: u32 = u32::MAX / 1000;
+
+impl Params {
+    /// The preset's parameters; `None` for Custom, which comes from [`Quality::params`].
+    pub fn preset(p: Preset) -> Option<Params> {
+        match p {
+            Preset::Low => Some(Params { fps: Some(15), max_size: Some(720), bitrate: Some(1_000_000) }),
+            Preset::Standard => Some(Params::default()),
+            Preset::High => Some(Params { fps: Some(60), max_size: Some(0), bitrate: Some(8_000_000) }),
+            Preset::Custom => None,
+        }
+    }
+
+    /// The words under the picker: what a start sends.
+    pub fn summary(&self) -> String {
+        let fps = self.fps.map_or("30 fps".to_owned(), |f| format!("{f} fps"));
+        let size = match self.max_size {
+            None => "1280 px".to_owned(),
+            Some(0) => "full size".to_owned(),
+            Some(m) => format!("{m} px"),
+        };
+        let rate = self.bitrate.map_or(2.5, |b| f64::from(b) / 1e6);
+        format!("{fps} · {size} · {rate} Mbit/s")
+    }
+}
+
+/// The picker's choice, kept for the window's session (never saved).
+pub struct Quality {
+    pub preset: Preset,
+    /// Whether the picker is showing.
+    pub open: bool,
+    pub fps: TextEdit,
+    pub size: TextEdit,
+    pub kbps: TextEdit,
+}
+
+impl Default for Quality {
+    fn default() -> Self {
+        Quality {
+            preset: Preset::Standard,
+            open: false,
+            fps: TextEdit::new("30"),
+            size: TextEdit::new("1280"),
+            kbps: TextEdit::new("2500"),
+        }
+    }
+}
+
+impl Quality {
+    /// What the next start sends, or why the Custom fields can't be sent.
+    pub fn params(&self) -> Result<Params, String> {
+        if let Some(p) = Params::preset(self.preset) {
+            return Ok(p);
+        }
+        let num = |e: &TextEdit, what: &str| e.text.trim().parse::<u32>().map_err(|_| format!("{what} is a whole number"));
+        let fps = num(&self.fps, "Frames per second")?;
+        if !FPS_RANGE.contains(&fps) {
+            return Err(format!("Frames per second is {} to {}", FPS_RANGE.start(), FPS_RANGE.end()));
+        }
+        let size = num(&self.size, "Longest side")?;
+        if size != 0 && size < MIN_SIZE {
+            return Err(format!("Longest side is 0 (full size) or at least {MIN_SIZE} pixels"));
+        }
+        let kbps = num(&self.kbps, "Bitrate")?;
+        if !(MIN_KBPS..=MAX_KBPS).contains(&kbps) {
+            return Err(format!("Bitrate is {MIN_KBPS} to {MAX_KBPS} kbit/s"));
+        }
+        Ok(Params { fps: Some(fps), max_size: Some(size), bitrate: Some(kbps * 1000) })
+    }
+}
+
 /// An API call the control asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Job {
-    Start { whip_url: String },
+    Start { whip_url: String, params: Params },
     Renew { id: String },
     Stop { id: String },
 }
@@ -108,7 +248,15 @@ impl Job {
     /// The method and its parameters, for `device`.
     pub fn call(&self, device: &str) -> (&'static str, Value) {
         match self {
-            Job::Start { whip_url } => ("stream_start", json!({"device": device, "whip_url": whip_url})),
+            Job::Start { whip_url, params } => {
+                let mut p = json!({"device": device, "whip_url": whip_url});
+                for (key, v) in [("fps", params.fps), ("max_size", params.max_size), ("bitrate", params.bitrate)] {
+                    if let Some(v) = v {
+                        p[key] = json!(v);
+                    }
+                }
+                ("stream_start", p)
+            }
             Job::Renew { id } => ("stream_status", json!({"device": device, "stream_id": id})),
             Job::Stop { id } => ("stream_stop", json!({"device": device, "stream_id": id})),
         }
@@ -139,13 +287,13 @@ impl Machine {
         &self.phase
     }
 
-    /// A press: starts a stream to `whip_url` when idle or failed, stops the live one; nothing
-    /// while a call is out.
-    pub fn press(&mut self, whip_url: &str) -> Option<Job> {
+    /// A press: starts a stream to `whip_url` with `params` when idle or failed, stops the live
+    /// one; nothing while a call is out.
+    pub fn press(&mut self, whip_url: &str, params: Params) -> Option<Job> {
         match &self.phase {
             Phase::Idle | Phase::Failed(_) => {
                 self.phase = Phase::Starting;
-                Some(Job::Start { whip_url: whip_url.to_owned() })
+                Some(Job::Start { whip_url: whip_url.to_owned(), params })
             }
             Phase::Live { id, whep } => {
                 let id = id.clone();
@@ -316,6 +464,8 @@ pub struct Share {
     fixed: Option<(String, Phase)>,
     /// What to say on the status line, taken by the window's poll.
     note: Option<String>,
+    /// The quality picker's choice for the next start.
+    pub quality: Quality,
 }
 
 impl Share {
@@ -355,8 +505,21 @@ impl Share {
         if self.fixed.is_some() {
             return;
         }
+        let starts = matches!(self.phase(device), Phase::Idle | Phase::Failed(_));
+        let params = if starts {
+            match self.quality.params() {
+                Ok(p) => p,
+                Err(why) => {
+                    self.quality.open = true;
+                    self.note = Some(format!("Can't share: {why}"));
+                    return;
+                }
+            }
+        } else {
+            Params::default()
+        };
         let m = self.devices.entry(device.to_owned()).or_default();
-        let Some(job) = m.press(whip_url) else { return };
+        let Some(job) = m.press(whip_url, params) else { return };
         if !self.submit(device, job) {
             // No API thread: back where it was, and say so.
             let m = self.devices.entry(device.to_owned()).or_default();
@@ -425,6 +588,12 @@ fn whip_for(s: &State, udid: &str) -> String {
 
 /// A press, key or tool in the main window.
 pub fn apply_main(s: &mut State, op: Op, tx: &mut Tx) {
+    // The picker's choice is the window's, not a device's.
+    match op {
+        Op::Quality => return s.share.quality.open ^= true,
+        Op::Pick(p) => return s.share.quality.preset = p,
+        _ => {}
+    }
     let Some(udid) = stage_device(s) else {
         if op != Op::Dismiss {
             s.status = Some("Can't share: no screen is showing for the selected device".to_owned());
@@ -437,6 +606,7 @@ pub fn apply_main(s: &mut State, op: Op, tx: &mut Tx) {
             s.share.toggle(&udid, &whip);
         }
         Op::Dismiss => s.share.dismiss(&udid),
+        Op::Quality | Op::Pick(_) => {}
         Op::Copy => {
             s.status = Some(match s.share.phase(&udid).whep() {
                 Some(url) => {
@@ -508,15 +678,13 @@ fn plate_bottom(record_bottom: f32) -> f32 {
     record_bottom + 40.0 + 8.0
 }
 
-/// The plate for `phase` (nothing while idle), centered on a stage `room` wide, `bottom` above
-/// its bottom edge. White on a dark translucent plate, as the record bar, on a light or dark window.
-pub fn plate<S: Queue>(phase: &Phase, room: Option<f32>, bottom: f32) -> Option<El> {
+/// The plate for `phase` (nothing while idle), as wide as what holds it. White on a dark
+/// translucent plate, as the record bar, on a light or dark window.
+pub fn plate<S: Queue>(phase: &Phase) -> Option<El> {
     if *phase == Phase::Idle {
         return None;
     }
     let white = Color::WHITE;
-    let width = room.map_or(PLATE_W, |r| (r - 24.0).clamp(160.0, PLATE_W));
-    let left = room.map_or(0.0, |r| ((r - width) / 2.0).floor().max(0.0));
     let tone = crate::hud::jank_color(Some(match phase {
         Phase::Live { .. } => Jank::Smooth,
         Phase::Failed(_) => Jank::Bad,
@@ -538,8 +706,7 @@ pub fn plate<S: Queue>(phase: &Phase, room: Option<f32>, bottom: f32) -> Option<
     };
     let mut bar = row()
         .key(PLATE_KEY)
-        .pin(Some(left), None, None, Some(bottom))
-        .w(width)
+        .w_full()
         .gap(8.0)
         .pl(10.0)
         .pr(4.0)
@@ -573,9 +740,119 @@ pub fn plate<S: Queue>(phase: &Phase, room: Option<f32>, bottom: f32) -> Option<
 /// The main window's plate, over the stage device's screen; `room` is the stage's width.
 pub fn main_overlay(s: &State, room: Option<f32>) -> Option<El> {
     let udid = stage_device(s)?;
+    let phase = s.share.phase(&udid);
+    let q = &s.share.quality;
+    // The picker over the plate, the plate over the record bar.
+    let mut stack = col().key(OVERLAY_KEY).w_full().gap(6.0);
+    let mut any = false;
+    if q.open {
+        stack = stack.child(picker(q, &phase));
+        any = true;
+    }
+    if let Some(p) = plate::<State>(&phase) {
+        stack = stack.child(p);
+        any = true;
+    }
+    if !any {
+        return None;
+    }
     // The record bar's inset, as `record::main_overlay` takes it.
     let record = if s.media { crate::record::INSET } else { crate::record::INSET.max(crate::scene::hud_bottom(s)) };
-    plate::<State>(&s.share.phase(&udid), room, plate_bottom(record))
+    let width = room.map_or(PLATE_W, |r| (r - 24.0).clamp(160.0, PLATE_W));
+    let left = room.map_or(0.0, |r| ((r - width) / 2.0).floor().max(0.0));
+    Some(col().key(OVERLAY_KEY).pin(Some(left), None, None, Some(plate_bottom(record))).w(width).child(stack))
+}
+
+/// What the picker says while a stream runs: a start is what takes the choice.
+pub const NEXT_START: &str = "applies on next start";
+
+/// The quality picker: the presets, what the choice sends, and Custom's fields.
+fn picker(q: &Quality, phase: &Phase) -> El {
+    let white = Color::WHITE;
+    let preset = |p: Preset| {
+        let on = q.preset == p;
+        row()
+            .key(p.key())
+            .role("button")
+            .label(p.name().to_owned())
+            .help(format!("Share quality: {}", p.name()))
+            .grow(1.0)
+            .h(BUTTON)
+            .center()
+            .radius(radius::SM)
+            .fill(if on { white.alpha(0.24) } else { Color::TRANSPARENT })
+            .hover(white.alpha(0.16))
+            .on_press(move |s: &mut State| s.queue(Action::Share(Op::Pick(p))))
+            .child(text(p.name()).font(type_::LABEL).color(if on { white } else { white.alpha(0.75) }))
+    };
+    let mut presets = row().key(PICKER_KEY).w_full().gap(4.0);
+    for p in Preset::ALL {
+        presets = presets.child(preset(p));
+    }
+    let close = row()
+        .key(QUALITY_CLOSE_KEY)
+        .role("button")
+        .label("Close the quality picker".to_owned())
+        .size(BUTTON, BUTTON)
+        .center()
+        .radius(radius::SM)
+        .hover(white.alpha(0.16))
+        .on_press(|s: &mut State| s.queue(Action::Share(Op::Quality)))
+        .child(icon(&icons::CLOSE, 15.0).color(white));
+    let mut c = col()
+        .key(QUALITY_KEY)
+        .w_full()
+        .gap(6.0)
+        .px(6.0)
+        .py(6.0)
+        .radius(radius::LG)
+        .fill(Color::BLACK.alpha(0.55))
+        .child(row().w_full().gap(4.0).center_y().child(presets.grow(1.0).min_w(0.0)).child(close));
+    let said = match q.params() {
+        Ok(p) => (p.summary(), false),
+        Err(why) => (why, true),
+    };
+    let line = row().w_full().gap(8.0).px(4.0).child(
+        text(said.0)
+            .key(if said.1 { QUALITY_ERROR_KEY } else { QUALITY_SUMMARY_KEY })
+            .font(type_::LABEL)
+            .color(if said.1 { crate::hud::jank_color(Some(Jank::Bad)) } else { white })
+            .grow(1.0)
+            .min_w(0.0)
+            .truncate(),
+    );
+    let line = if matches!(phase, Phase::Idle | Phase::Failed(_)) {
+        line
+    } else {
+        line.child(text(NEXT_START).key(QUALITY_NOTE_KEY).font(type_::LABEL).color(white.alpha(0.75)))
+    };
+    c = c.child(line);
+    if q.preset == Preset::Custom {
+        let field = |key: &'static str, label: &'static str, edit: &TextEdit, get: fn(&mut State) -> &mut TextEdit| {
+            let input = rune::text_input(edit, type_::MONO_CAPTION)
+                .key(key)
+                .label(label.to_owned())
+                .color(white)
+                .w_full()
+                .single_line()
+                .on_edit(get);
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(text(label).font(type_::LABEL).color(white.alpha(0.75)))
+                .child(col().w_full().px(6.0).py(3.0).radius(radius::SM).fill(white.alpha(0.12)).child(input))
+        };
+        c = c.child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(field(FPS_KEY, "Frames/s (1-240)", &q.fps, |s| &mut s.share.quality.fps))
+                .child(field(SIZE_KEY, "Longest side px (0: full)", &q.size, |s| &mut s.share.quality.size))
+                .child(field(KBPS_KEY, "Kbit/s", &q.kbps, |s| &mut s.share.quality.kbps)),
+        );
+    }
+    c
 }
 
 // ----- the palette and the Tools pane ------------------------------------------------------------
@@ -602,6 +879,7 @@ pub fn tools(ctx: &Context) -> Vec<Tool> {
             &icons::EXPORT,
             Op::Toggle,
         ),
+        tool("quality", "Share quality", "Pick the stream's frame rate, size and bitrate for the next share", &icons::EXPORT, Op::Quality),
         tool("copy", "Copy share URL", "Copy the WHEP URL a viewer plays the shared screen at", &icons::COPY, Op::Copy),
     ]
 }
@@ -655,6 +933,22 @@ pub static SCENES: &[crate::Scene] = &[
         crate::demo(s);
         scene_state(s, failed());
     }),
+    ("share-quality", |s| {
+        crate::demo(s);
+        s.share.quality.open = true;
+        s.share.quality.preset = Preset::High;
+        scene_state(s, live());
+    }),
+    ("share-quality-custom", |s| {
+        crate::demo(s);
+        s.share.quality = Quality {
+            preset: Preset::Custom,
+            open: true,
+            fps: TextEdit::new("24"),
+            size: TextEdit::new("900"),
+            kbps: TextEdit::new("3000"),
+        };
+    }),
 ];
 
 #[cfg(test)]
@@ -679,16 +973,19 @@ mod tests {
     #[test]
     fn a_press_starts_then_live_then_a_press_stops() {
         let mut m = Machine::default();
-        assert_eq!(m.press("http://127.0.0.1:8889/a/whip"), Some(Job::Start { whip_url: "http://127.0.0.1:8889/a/whip".into() }));
+        assert_eq!(
+            m.press("http://127.0.0.1:8889/a/whip", Params::default()),
+            Some(Job::Start { whip_url: "http://127.0.0.1:8889/a/whip".into(), params: Params::default() })
+        );
         assert_eq!(*m.phase(), Phase::Starting);
-        assert_eq!(m.press("x"), None, "a second press while starting asks nothing");
+        assert_eq!(m.press("x", Params::default()), None, "a second press while starting asks nothing");
         let note = m.answer(started("s1", Some("http://127.0.0.1:8889/a/whep")), 0.0);
         assert_eq!(note.as_deref(), Some("Sharing: watch at http://127.0.0.1:8889/a/whep"));
         assert_eq!(*m.phase(), Phase::Live { id: "s1".into(), whep: Some("http://127.0.0.1:8889/a/whep".into()) });
         assert_eq!(m.phase().whep(), Some("http://127.0.0.1:8889/a/whep"));
-        assert_eq!(m.press("x"), Some(Job::Stop { id: "s1".into() }));
+        assert_eq!(m.press("x", Params::default()), Some(Job::Stop { id: "s1".into() }));
         assert!(m.phase().busy() && m.phase().whep().is_some(), "the URL stays while stopping");
-        assert_eq!(m.press("x"), None, "a second press while stopping asks nothing");
+        assert_eq!(m.press("x", Params::default()), None, "a second press while stopping asks nothing");
         assert_eq!(m.answer(Answer::Stopped(Ok(json!({"deleted": true}))), 1.0).as_deref(), Some("Stopped sharing"));
         assert_eq!(*m.phase(), Phase::Idle);
     }
@@ -696,11 +993,15 @@ mod tests {
     #[test]
     fn a_start_that_fails_says_why_and_a_press_tries_again() {
         let mut m = Machine::default();
-        m.press("u");
+        m.press("u", Params::default());
         let note = m.answer(Answer::Started(Err("no H.264 encoder here; build with --features openh264\nmore".into())), 0.0);
         assert_eq!(note.as_deref(), Some("Can't share: no H.264 encoder here; build with --features openh264"));
         assert_eq!(*m.phase(), Phase::Failed("no H.264 encoder here; build with --features openh264".into()));
-        assert_eq!(m.press("u"), Some(Job::Start { whip_url: "u".into() }), "failed is pressable");
+        assert_eq!(
+            m.press("u", Params::default()),
+            Some(Job::Start { whip_url: "u".into(), params: Params::default() }),
+            "failed is pressable"
+        );
         m.answer(Answer::Started(Err("refused".into())), 0.0);
         m.dismiss();
         assert_eq!(*m.phase(), Phase::Idle);
@@ -710,7 +1011,7 @@ mod tests {
     fn a_live_stream_renews_its_lease_every_period_one_at_a_time() {
         let mut m = Machine::default();
         assert_eq!(m.due(100.0), None, "idle renews nothing");
-        m.press("u");
+        m.press("u", Params::default());
         m.answer(started("s1", None), 0.0);
         assert_eq!(m.due(1.0), None, "just started");
         assert_eq!(m.wake_in(1.0), Some(RENEW.as_secs_f64() - 1.0));
@@ -725,7 +1026,7 @@ mod tests {
     #[test]
     fn a_stream_that_ended_by_itself_is_a_failure_with_its_reason() {
         let mut m = Machine::default();
-        m.press("u");
+        m.press("u", Params::default());
         m.answer(started("s1", Some("w")), 0.0);
         m.due(10.0);
         let note = m.answer(Answer::Status(Ok(json!({"state": "ended", "reason": "the device shut down"}))), 10.0);
@@ -734,7 +1035,7 @@ mod tests {
         assert_eq!(m.due(30.0), None, "nothing to renew");
         // A lapsed lease: the API no longer knows it.
         let mut m = Machine::default();
-        m.press("u");
+        m.press("u", Params::default());
         m.answer(started("s1", Some("w")), 0.0);
         m.due(10.0);
         m.answer(Answer::Status(Err("no stream `s1` (it was stopped, or its lease lapsed)".into())), 10.0);
@@ -744,10 +1045,10 @@ mod tests {
     #[test]
     fn a_renewal_landing_while_stopping_changes_nothing_and_a_failed_stop_still_ends() {
         let mut m = Machine::default();
-        m.press("u");
+        m.press("u", Params::default());
         m.answer(started("s1", Some("w")), 0.0);
         m.due(10.0);
-        m.press("u");
+        m.press("u", Params::default());
         assert_eq!(m.answer(Answer::Status(Ok(json!({"state": "ended", "reason": "stopped"}))), 10.0), None);
         assert!(matches!(m.phase(), Phase::Stopping { .. }));
         let note = m.answer(Answer::Stopped(Err("no stream `s1`".into())), 10.0);
@@ -761,7 +1062,7 @@ mod tests {
     #[test]
     fn a_start_without_a_whep_url_says_so() {
         let mut m = Machine::default();
-        m.press("http://127.0.0.1:8889/live");
+        m.press("http://127.0.0.1:8889/live", Params::default());
         let note = m.answer(started("s1", None), 0.0);
         assert!(note.is_some_and(|n| n.contains("no /whip path")));
         assert_eq!(m.phase().whep(), None);
@@ -769,7 +1070,15 @@ mod tests {
 
     #[test]
     fn jobs_are_the_stream_methods_for_the_device() {
-        assert_eq!(Job::Start { whip_url: "u".into() }.call("A1"), ("stream_start", json!({"device": "A1", "whip_url": "u"})));
+        assert_eq!(
+            Job::Start { whip_url: "u".into(), params: Params::default() }.call("A1"),
+            ("stream_start", json!({"device": "A1", "whip_url": "u"}))
+        );
+        let high = Params::preset(Preset::High).expect("a preset");
+        assert_eq!(
+            Job::Start { whip_url: "u".into(), params: high }.call("A1"),
+            ("stream_start", json!({"device": "A1", "whip_url": "u", "fps": 60, "max_size": 0, "bitrate": 8_000_000}))
+        );
         assert_eq!(Job::Renew { id: "s".into() }.call("A1"), ("stream_status", json!({"device": "A1", "stream_id": "s"})));
         assert_eq!(Job::Stop { id: "s".into() }.call("A1"), ("stream_stop", json!({"device": "A1", "stream_id": "s"})));
     }
@@ -1024,9 +1333,149 @@ mod tests {
         for p in [Platform::Ios, Platform::Android] {
             let ctx = Context { platform: Some(p), facts: Default::default(), boot_injected: false };
             let ids: Vec<String> = tools(&ctx).into_iter().map(|t| t.id).collect();
-            assert_eq!(ids, ["share:toggle", "share:copy"], "{p:?}");
+            assert_eq!(ids, ["share:toggle", "share:quality", "share:copy"], "{p:?}");
         }
         let none = Context { platform: None, facts: Default::default(), boot_injected: false };
         assert!(tools(&none).is_empty());
+    }
+
+    // ----- the quality picker (#2501) ------------------------------------------------------------
+
+    #[test]
+    fn a_start_carries_the_chosen_presets_parameters_and_standard_carries_none() {
+        let sent = |preset| {
+            let q = Quality { preset, ..Quality::default() };
+            let job = Machine::default().press("u", q.params().expect("valid")).expect("a start");
+            job.call("A1").1
+        };
+        assert_eq!(sent(Preset::Standard), json!({"device": "A1", "whip_url": "u"}), "exactly today's call");
+        assert_eq!(sent(Preset::Low), json!({"device": "A1", "whip_url": "u", "fps": 15, "max_size": 720, "bitrate": 1_000_000}));
+        assert_eq!(sent(Preset::High), json!({"device": "A1", "whip_url": "u", "fps": 60, "max_size": 0, "bitrate": 8_000_000}));
+        let mut q = Quality { preset: Preset::Custom, ..Quality::default() };
+        (q.fps, q.size, q.kbps) = (TextEdit::new("24"), TextEdit::new("0"), TextEdit::new("4000"));
+        assert_eq!(q.params(), Ok(Params { fps: Some(24), max_size: Some(0), bitrate: Some(4_000_000) }));
+    }
+
+    #[test]
+    fn custom_refuses_values_the_method_would() {
+        let bad = |fps: &str, size: &str, kbps: &str| {
+            let q = Quality {
+                preset: Preset::Custom,
+                fps: TextEdit::new(fps),
+                size: TextEdit::new(size),
+                kbps: TextEdit::new(kbps),
+                open: false,
+            };
+            q.params().expect_err(&format!("{fps}/{size}/{kbps}"))
+        };
+        assert!(bad("0", "720", "1000").contains("1 to 240"));
+        assert!(bad("241", "720", "1000").contains("1 to 240"));
+        assert!(bad("abc", "720", "1000").contains("whole number"));
+        assert!(bad("30", "15", "1000").contains("at least 16"));
+        assert!(bad("30", "-1", "1000").contains("whole number"));
+        assert!(bad("30", "720", "9").contains("kbit/s"));
+        assert!(bad("30", "720", "").contains("whole number"));
+        let edge = Quality {
+            preset: Preset::Custom,
+            fps: TextEdit::new("240"),
+            size: TextEdit::new("16"),
+            kbps: TextEdit::new("10"),
+            open: false,
+        };
+        assert_eq!(edge.params(), Ok(Params { fps: Some(240), max_size: Some(16), bitrate: Some(10_000) }));
+    }
+
+    #[test]
+    fn a_refused_custom_start_asks_nothing_of_the_api_and_says_why() {
+        let mut s = Share::default();
+        s.quality.preset = Preset::Custom;
+        s.quality.fps = TextEdit::new("999");
+        s.toggle("A1", "u");
+        assert_eq!(s.phase("A1"), Phase::Idle);
+        assert!(s.quality.open, "the picker opens on the field to fix");
+        assert!(s.take_note().is_some_and(|n| n.contains("1 to 240")));
+    }
+
+    #[test]
+    fn the_worker_sends_the_pickers_choice_and_standard_sends_today_s_call() {
+        let _g = serial();
+        let mut s = share();
+        s.quality.preset = Preset::Low;
+        s.toggle("A1", "http://127.0.0.1:8889/a/whip");
+        let mut t = 0.0;
+        until(&mut s, t, "starting", |s| s.phase("A1") != Phase::Starting);
+        assert_eq!(
+            calls()[0],
+            (
+                "stream_start".to_owned(),
+                json!({"device": "A1", "whip_url": "http://127.0.0.1:8889/a/whip", "fps": 15, "max_size": 720, "bitrate": 1_000_000})
+            )
+        );
+        t += 1.0;
+        s.toggle("A1", "x");
+        until(&mut s, t, "stopped", |s| s.phase("A1") == Phase::Idle);
+        s.quality.preset = Preset::Standard;
+        s.toggle("A1", "http://127.0.0.1:8889/a/whip");
+        until(&mut s, t, "started again", |s| matches!(s.phase("A1"), Phase::Live { .. }));
+        let c = calls();
+        assert_eq!(
+            c.last().expect("a call"),
+            &("stream_start".to_owned(), json!({"device": "A1", "whip_url": "http://127.0.0.1:8889/a/whip"}))
+        );
+    }
+
+    #[test]
+    fn the_picker_shows_the_presets_and_a_running_stream_says_the_choice_applies_on_the_next_start() {
+        let rt = window("share-quality");
+        for p in Preset::ALL {
+            assert!(info(&rt, p.key()).is_some(), "{}", p.name());
+        }
+        assert_eq!(info(&rt, QUALITY_SUMMARY_KEY).and_then(|e| e.text).as_deref(), Some("60 fps · full size · 8 Mbit/s"));
+        assert_eq!(info(&rt, QUALITY_NOTE_KEY).and_then(|e| e.text).as_deref(), Some(NEXT_START));
+        assert!(info(&rt, FPS_KEY).is_none(), "the fields are Custom's");
+        let (picker, plate) = (info(&rt, QUALITY_KEY).expect("the picker"), info(&rt, PLATE_KEY).expect("the plate"));
+        assert!(picker.rect[1] + picker.rect[3] <= plate.rect[1] + 0.5, "the picker is over the plate");
+        let stage = info(&rt, "stage-area").expect("the stage");
+        assert!(picker.rect[0] >= stage.rect[0] && picker.rect[0] + picker.rect[2] <= stage.rect[0] + stage.rect[2] + 0.5);
+    }
+
+    #[test]
+    fn custom_shows_its_three_fields_and_idle_says_nothing_about_a_next_start() {
+        let rt = window("share-quality-custom");
+        for key in [FPS_KEY, SIZE_KEY, KBPS_KEY] {
+            assert!(info(&rt, key).is_some(), "{key}");
+        }
+        assert_eq!(info(&rt, QUALITY_SUMMARY_KEY).and_then(|e| e.text).as_deref(), Some("24 fps · 900 px · 3 Mbit/s"));
+        assert!(info(&rt, QUALITY_NOTE_KEY).is_none() && info(&rt, PLATE_KEY).is_none(), "idle: no plate, nothing to wait for");
+    }
+
+    #[test]
+    fn a_custom_value_out_of_range_shows_its_reason_in_place_of_the_summary() {
+        let mut rt = window("share-quality-custom");
+        rt.update(|s, _| s.share.quality.fps = TextEdit::new("500"));
+        crate::registry::testing::settle(&mut rt);
+        assert!(info(&rt, QUALITY_SUMMARY_KEY).is_none());
+        assert!(info(&rt, QUALITY_ERROR_KEY).and_then(|e| e.text).is_some_and(|t| t.contains("1 to 240")));
+    }
+
+    #[test]
+    fn pressing_a_preset_picks_it_and_the_close_button_closes_the_picker() {
+        let mut rt = window("share-quality");
+        rt.poll = None;
+        let press = |rt: &mut Runtime<State>, key: &str| {
+            let e = info(rt, key).unwrap_or_else(|| panic!("{key}"));
+            let (x, y) = (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        };
+        press(&mut rt, Preset::Low.key());
+        assert!(rt.state.actions.contains(&Action::Share(Op::Pick(Preset::Low))), "{:?}", rt.state.actions);
+        press(&mut rt, QUALITY_CLOSE_KEY);
+        assert!(rt.state.actions.contains(&Action::Share(Op::Quality)));
+        let mut s = crate::init();
+        apply_main(&mut s, Op::Pick(Preset::High), &mut Tx::default());
+        apply_main(&mut s, Op::Quality, &mut Tx::default());
+        assert!((s.share.quality.preset, s.share.quality.open) == (Preset::High, true));
     }
 }

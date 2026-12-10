@@ -116,6 +116,47 @@ fn ctrl_alt_is_refused_on_windows_only() {
     assert_eq!(bind(&mut k, Host::Windows, "record", "alt+shift+e"), Ok(()), "Alt+Shift is not AltGr");
 }
 
+/// A hand-edited Ctrl+Alt chord is AltGr on Windows: not in force, reported, and the report says
+/// what the editor's refusal says. macOS keeps it.
+#[test]
+fn a_hand_edited_altgr_chord_is_dropped_on_windows_only() {
+    let mut k = Keymap::new();
+    k.insert("record".into(), "ctrl+alt+r".into());
+    let r = REBINDABLE.iter().find(|r| r.id == "record").expect("record");
+    assert_eq!(chord_of(&k, r, Host::Windows), canonical(r.shortcut.spelling_on(Host::Windows)));
+    let found = dropped_on(Host::Windows, &k);
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].id.as_str(), found[0].message().as_str()), ("record", "dropped: Ctrl+Alt is AltGr on Windows"));
+    let refusal = Refusal::AltGr("ctrl+alt+r".into()).message_on(Host::Windows);
+    assert!(refusal.contains(&found[0].why), "{refusal}");
+    {
+        let _h = as_host(Host::Windows);
+        sync(&k);
+        assert_eq!(bound(r.shortcut), None, "the default stays in force");
+    }
+    assert_eq!(chord_of(&k, r, Host::Macos), "ctrl+alt+r");
+    assert_eq!(dropped_on(Host::Macos, &k), []);
+    assert_eq!(dropped_on(Host::Linux, &k), []);
+    {
+        let _h = as_host(Host::Macos);
+        sync(&Keymap::new());
+        sync(&k);
+        assert_eq!(bound(r.shortcut), Some("ctrl+alt+r"));
+        sync(&Keymap::new());
+    }
+}
+
+#[test]
+fn the_editor_shows_a_dropped_altgr_chord() {
+    let _h = as_host(Host::Windows);
+    let mut rt = window(|s| {
+        editor_scene(s);
+        s.prefs.current.keymap.insert("record".into(), "ctrl+alt+r".into());
+    });
+    settle(&mut rt);
+    assert_eq!(label(&rt, "shortcuts-dropped-0"), "dropped: Ctrl+Alt is AltGr on Windows");
+}
+
 /// Every shortcuts scene's rebinding is one Windows accepts.
 #[test]
 fn the_scenes_keymap_binds_on_every_host() {

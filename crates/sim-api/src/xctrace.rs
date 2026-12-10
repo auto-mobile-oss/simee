@@ -133,7 +133,7 @@ pub fn swiftui(tool: &Xctrace, udid: &str, pid: i32, seconds: u64, keep: bool) -
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
+    use sim_android::testing::write_script;
 
     use super::*;
 
@@ -153,8 +153,7 @@ mod tests {
             std::fs::write(dir.join("updates.xml"), UPDATES).expect("fixture");
             std::fs::write(dir.join("groups.xml"), GROUPS).expect("fixture");
             let script = format!(
-                r#"#!/bin/sh
-here="{here}"
+                r#"here="{here}"
 echo "$*" >> "$here/calls.log"
 out=""; schema=""; prev=""
 for a in "$@"; do
@@ -176,9 +175,7 @@ esac
 "#,
                 here = dir.display()
             );
-            let path = dir.join("xctrace");
-            std::fs::write(&path, script).expect("script");
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            write_script(&dir.join("xctrace"), &script);
             Self { dir }
         }
 
@@ -189,6 +186,14 @@ esac
         fn calls(&self) -> Vec<String> {
             std::fs::read_to_string(self.dir.join("calls.log")).unwrap_or_default().lines().map(str::to_owned).collect()
         }
+    }
+
+    #[test]
+    fn the_fake_is_written_by_write_script() {
+        let fake = Fake::new("probe", "");
+        let text = std::fs::read_to_string(fake.dir.join("xctrace")).expect("script");
+        assert!(text.contains("SIMEE_FAKE_PROBE"), "no probe guard: {text}");
+        assert_eq!(text.matches("#!/bin/sh").count(), 1, "one shebang: {text}");
     }
 
     #[test]

@@ -7,12 +7,13 @@
 //! contains it. Pure logic over [`Frame`]; it needs no device. Both frames must have the same size:
 //! cells of different density are scaled to a common size by the caller.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use sim_a11y::Bounds;
 use sim_a11y::wire::{Node, ObserveFrame};
 use sim_core::frame::Frame;
 
+use super::delta_e;
 use super::tree::{NodeRef, ident, node_ref};
 
 /// pixelmatch's default: the share of the maximum YIQ distance a pixel may differ by.
@@ -25,6 +26,12 @@ pub const DEFAULT_CONTENT_SSIM: f64 = 0.95;
 /// The most a region's box may shift on average, in YIQ units (0-255 like a color channel), and
 /// still be noise: GPU rounding is a level or two. SSIM alone forgives a flat tint, which this does not.
 pub const NOISE_SHIFT: f64 = 6.0;
+/// One just-noticeable color difference in CIEDE2000 units: the default per-pixel threshold of
+/// [`Metric::DeltaE`].
+pub const DEFAULT_DELTA_E: f64 = 2.3;
+/// A region whose differing pixels average this many times the per-pixel [`Options::delta_e`] is
+/// content under [`Metric::DeltaE`]: a clearly different color, which the YIQ shift can miss.
+const DELTA_E_CONTENT_FACTOR: f64 = 2.0;
 /// The largest `gap` honored: the grouping scan costs about `gap`² per differing pixel.
 pub const MAX_GAP: u32 = 32;
 /// Pixels around a region's box that its SSIM is computed over, for context.
@@ -33,8 +40,25 @@ const SSIM_WINDOW: u32 = 8;
 /// The largest YIQ distance (black against white).
 const MAX_DELTA: f64 = 35215.0;
 
+/// How a pixel counts as different, and how a region is told from noise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Metric {
+    /// The YIQ distance against [`Options::threshold`]; a region is content by SSIM or mean shift.
+    #[default]
+    Pixel,
+    /// The same pixels, but a region is content by SSIM alone: a flat tint is not structure.
+    Ssim,
+    /// The CIEDE2000 difference against [`Options::delta_e`], which weighs hue and chroma as an eye
+    /// does: a hue change at the same brightness is caught.
+    DeltaE,
+}
+
 #[derive(Clone, Debug)]
 pub struct Options {
+    pub metric: Metric,
+    /// The CIEDE2000 difference a pixel may have and still match, for [`Metric::DeltaE`].
+    pub delta_e: f64,
     /// 0 (any difference counts) to 1 (nothing does).
     pub threshold: f64,
     /// Count anti-aliased pixels as differences too.
@@ -47,7 +71,15 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { threshold: DEFAULT_THRESHOLD, include_aa: false, gap: DEFAULT_GAP, content_ssim: DEFAULT_CONTENT_SSIM, masks: Vec::new() }
+        Self {
+            metric: Metric::Pixel,
+            delta_e: DEFAULT_DELTA_E,
+            threshold: DEFAULT_THRESHOLD,
+            include_aa: false,
+            gap: DEFAULT_GAP,
+            content_ssim: DEFAULT_CONTENT_SSIM,
+            masks: Vec::new(),
+        }
     }
 }
 
@@ -108,6 +140,12 @@ impl PixelDiff {
     pub fn mismatch(&self) -> f64 {
         if self.compared == 0 { 0.0 } else { self.differing as f64 / self.compared as f64 }
     }
+
+    /// The similarity score: 1 for images that match, down to 0 when every compared pixel differs
+    /// (`1 - mismatch`).
+    pub fn score(&self) -> f64 {
+        1.0 - self.mismatch()
+    }
 }
 
 /// Compares two same-size frames.
@@ -128,6 +166,8 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
     let max_delta = MAX_DELTA * opts.threshold * opts.threshold;
 
     let mut hit = vec![false; w * h];
+    // The CIEDE2000 difference of each hit pixel, kept only when that metric runs.
+    let mut de = if opts.metric == Metric::DeltaE { vec![0f32; w * h] } else { Vec::new() };
     let (mut compared, mut differing, mut antialiased) = (0u64, 0u64, 0u64);
     for y in 0..h {
         for x in 0..w {
@@ -139,7 +179,14 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
             if pixel(&a.rgba, i) == pixel(&b.rgba, i) {
                 continue;
             }
-            if delta(&a.rgba, &b.rgba, i, i, false).abs() <= max_delta {
+            let over = if opts.metric == Metric::DeltaE {
+                let d = delta_e::between(blended(&a.rgba, i), blended(&b.rgba, i));
+                de[i] = d as f32;
+                d > opts.delta_e
+            } else {
+                delta(&a.rgba, &b.rgba, i, i, false).abs() > max_delta
+            };
+            if !over {
                 continue;
             }
             if !opts.include_aa && (is_antialiased(&a.rgba, &b.rgba, x, y, w, h) || is_antialiased(&b.rgba, &a.rgba, x, y, w, h)) {
@@ -155,7 +202,16 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
         .into_iter()
         .map(|g| {
             let (ssim, shift) = region_score(&a.rgba, &b.rgba, &masked, w, h, &g);
-            let class = if ssim < opts.content_ssim || shift > NOISE_SHIFT { Class::Content } else { Class::Noise };
+            let content = match opts.metric {
+                Metric::Pixel => ssim < opts.content_ssim || shift > NOISE_SHIFT,
+                Metric::Ssim => ssim < opts.content_ssim,
+                Metric::DeltaE => {
+                    ssim < opts.content_ssim
+                        || shift > NOISE_SHIFT
+                        || mean_delta_e(&de, &hit, w, &g) > opts.delta_e * DELTA_E_CONTENT_FACTOR
+                }
+            };
+            let class = if content { Class::Content } else { Class::Noise };
             Region {
                 x: g.x0 as u32,
                 y: g.y0 as u32,
@@ -170,6 +226,19 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
         })
         .collect();
     Ok(PixelDiff { width: a.width, height: a.height, compared, differing, antialiased, regions })
+}
+
+/// The mean CIEDE2000 difference of the group's hit pixels.
+fn mean_delta_e(de: &[f32], hit: &[bool], w: usize, g: &Group) -> f64 {
+    let mut sum = 0.0;
+    for y in g.y0..=g.y1 {
+        for x in g.x0..=g.x1 {
+            if hit[y * w + x] {
+                sum += f64::from(de[y * w + x]);
+            }
+        }
+    }
+    sum / f64::from(g.pixels.max(1))
 }
 
 fn check(f: &Frame) -> Result<(), String> {
