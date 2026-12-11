@@ -2002,8 +2002,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (width and height as turned, rotation in clockwise quarter turns from portrait) and errors (one {pid, app, error} per process \
          whose read failed, the others' windows still in the frame). iOS turns it on (without \
          it, no windows) until observe_stop or a one-shot call's end puts it back (if simee and the helper are killed, the \
-         next start does); automation: off never sets it, assert fails busy instead of reading. backend: the resident reader is the one path \
-         (native, which auto runs); stock answers unsupported and says what the stock tool lacks. No fallback: an error starts with its code, busy (another UiAutomation client holds the connection, or another \
+         next start does); automation: off never sets it, assert fails busy instead of reading. backend: native is the resident reader, which \
+         auto runs first. Android's stock path (#2432) is uiautomator dump in the same frame shape (source: uiautomator, \
+         path keys p0.1.2, the active window only, no heading, state description or keyboard; docs/observe.md \"The stock \
+         path\"), which auto reads when the reader fails; it answers busy while simee's reader holds UiAutomation \
+         (observe_stop releases it). iOS's stock answers unsupported and says what simctl lacks. An error starts with its code, busy (another UiAutomation client holds the connection, or another \
          simee process asserts the iOS device's automation mode), not_booted, not_built (the reader can't be built: \
          Android's dex, iOS's helper), unsupported or extract",
     ),
@@ -2036,7 +2039,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "act",
-        "device, window, key, action, args?, expect?; iOS: set?, backend?(auto|native|stock)",
+        "device, window, key, action, args?, expect?, backend?(auto|native|stock); iOS: set?",
         "Runs an accessibility action on one node through the device's UI reader (docs/observe.md \"Actions\"), addressed as \
          observe and watch address it: window is the window's id, key the node's key. action is one the node's actions list \
          (click, long_click, focus, accessibility_focus, select, scroll_forward, scroll_backward, set_selection, set_text, \
@@ -2063,7 +2066,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          over it), else a long press is refused naming what covers it and a refused click answers no_tap; the tap also \
          needs the node unchanged after the refusal. via: hid means that second attempt. The answer adds via (ax or hid) \
          and ax_error. \
-         Android: no backend, and append_text is iOS's",
+         Android (#2432): backend native is the reader; stock reads the screen with uiautomator dump, finds the node by \
+         its window and key (a stock frame's), checks expect, and runs input at its bounds: click and focus tap its \
+         center, long_click holds it 1 s, scroll_forward and scroll_backward swipe across it, set_text and clear_text tap \
+         it, press Delete once per character it shows and type with input text (printable ASCII only); other actions \
+         answer unsupported. Its answer adds via: input, and accepted means the input was delivered. auto runs the reader, \
+         and input only when the reader couldn't start on the device. append_text is iOS's",
     ),
     (
         "global_action",
