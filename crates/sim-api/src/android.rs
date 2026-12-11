@@ -2758,29 +2758,49 @@ mod tests {
         assert!(e.contains("dnd"), "{e}");
 
         agent.shell_through(&root.join("sdk/platform-tools/adb"));
+        // A read's `skew_s` is the guest's time against the host's seconds sampled before the guest
+        // is asked (each ask spawns fake adb and shell processes), and a set lands on the guest's
+        // time when it ran, not when the offset was read. So a loaded host moves a skew by the real
+        // time the calls took; `slack` is 2 s plus all of it so far. What's asserted is the guest's
+        // offset, not how fast the host is.
+        let slack = std::cell::Cell::new(2i64);
+        let timed = |f: &mut dyn FnMut() -> Value| {
+            let started = std::time::Instant::now();
+            let v = f();
+            slack.set(slack.get() + started.elapsed().as_secs() as i64);
+            v
+        };
+        let near = |v: &Value, want: i64| v["skew_s"].as_i64().is_some_and(|k| (k - want).abs() <= slack.get());
         let both = |s: &mut Session, p: Value| {
             let mut by = |backend: &str| {
                 let mut p = p.clone();
                 p["backend"] = json!(backend);
                 run(s, "clock", p).unwrap_or_else(|e| panic!("clock {backend}: {e}"))
             };
-            let (native, stock) = (by("native"), by("stock"));
+            let (native, stock) = {
+                let started = std::time::Instant::now();
+                let pair = (by("native"), by("stock"));
+                slack.set(slack.get() + started.elapsed().as_secs() as i64);
+                pair
+            };
             assert_eq!((native["backend_used"].as_str(), stock["backend_used"].as_str()), (Some("native"), Some("stock")));
             let diffs = sim_core::backend::parity_diff(&native, &stock, crate::backend::parity_ignored("clock"));
             assert!(diffs.is_empty(), "{diffs:?}\nnative {native}\nstock {stock}");
             let skew = |v: &Value| v["skew_s"].as_i64().expect("skew");
-            assert!((skew(&native) - skew(&stock)).abs() <= 2, "native {native}\nstock {stock}");
+            assert!((skew(&native) - skew(&stock)).abs() <= slack.get(), "native {native}\nstock {stock}");
             native
         };
         let now = both(&mut s, json!({}));
-        assert!(now["skew_s"].as_i64().is_some_and(|k| k.abs() <= 2), "{now}");
-        let moved = run(&mut s, "clock", json!({"offset_s": 3600, "backend": "native"})).expect("offset");
-        assert!(moved["skew_s"].as_i64().is_some_and(|k| (k - 3600).abs() <= 2), "{moved}");
+        assert!(near(&now, 0), "{now}");
+        let moved = timed(&mut || run(&mut s, "clock", json!({"offset_s": 3600, "backend": "native"})).expect("offset"));
+        assert!(near(&moved, 3600), "{moved}");
         assert_eq!(moved["commands"].as_array().map(Vec::len), Some(1), "{moved}");
-        assert!(both(&mut s, json!({}))["skew_s"].as_i64().is_some_and(|k| (k - 3600).abs() <= 2), "stock reads native's change");
-        let back = run(&mut s, "clock", json!({"offset_s": -3600, "backend": "stock"})).expect("back");
-        assert!(back["skew_s"].as_i64().is_some_and(|k| k.abs() <= 2), "{back}");
-        assert!(both(&mut s, json!({}))["skew_s"].as_i64().is_some_and(|k| k.abs() <= 2), "native reads stock's change");
+        let read = both(&mut s, json!({}));
+        assert!(near(&read, 3600), "stock reads native's change: {read}");
+        let back = timed(&mut || run(&mut s, "clock", json!({"offset_s": -3600, "backend": "stock"})).expect("back"));
+        assert!(near(&back, 0), "{back}");
+        let read = both(&mut s, json!({}));
+        assert!(near(&read, 0), "native reads stock's change: {read}");
         let asked = agent.requests.lock().expect("requests").clone();
         assert!(asked.iter().any(|r| r["op"] == "svc" && r["service"] == "alarm" && r["args"][0] == "set-time"), "{asked:?}");
         let _ = std::fs::remove_dir_all(root);
