@@ -103,6 +103,7 @@ pub mod fuzzy;
 pub mod generated;
 pub mod geometry;
 pub mod gesture;
+pub mod gesture_classify;
 pub mod getprop;
 pub mod goldfish;
 pub mod hang;

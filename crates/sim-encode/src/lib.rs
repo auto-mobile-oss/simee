@@ -39,10 +39,12 @@ pub mod hub;
 pub mod i420;
 #[cfg(target_os = "linux")]
 mod linux_source;
+pub mod mov;
 pub mod offline;
 #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
 mod openh264;
 pub mod pacing;
+pub mod prores;
 pub mod seed_watch;
 #[cfg(target_os = "macos")]
 mod source;

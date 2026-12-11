@@ -11,7 +11,7 @@
 //! Only what's needed for config cycles is modeled: IDs, command/status, class, BAR sizing, a
 //! capability list and the writable bytes a function declares.
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use crate::bus::{MmioDevice, le_value, set_le};
 
@@ -414,6 +414,9 @@ pub fn piix3_isa_bridge() -> ConfigSpace {
         .with_registers(PIIX3_PIRQ_ROUTES, &[0x80; 4], &[0x8f; 4])
 }
 
+/// A function on bus 0: (device, function, config space).
+type Slot = (u8, u8, Arc<dyn PciConfig>);
+
 /// Type 1 config address register: enable bit, then bus, device, function, register.
 const CONFIG_ENABLE: u32 = 1 << 31;
 
@@ -427,39 +430,42 @@ const CONFIG_ENABLE: u32 = 1 << 31;
 pub struct PciBus {
     address: AtomicU32,
     /// (device, function, config space), at most one per pair.
-    fns: Vec<(u8, u8, Arc<dyn PciConfig>)>,
+    fns: RwLock<Vec<Slot>>,
 }
 
 impl PciBus {
     /// An empty bus 0.
     pub fn empty() -> PciBus {
-        PciBus { address: AtomicU32::new(0), fns: Vec::new() }
+        PciBus { address: AtomicU32::new(0), fns: RwLock::new(Vec::new()) }
     }
 
     /// Stock's `pc` board's bus 0: the i440FX host bridge at 00:00.0 and the PIIX3 ISA bridge
     /// at 00:01.0. The machine adds its own functions with [`PciBus::add`].
     pub fn pc() -> PciBus {
-        let mut bus = PciBus::empty();
+        let bus = PciBus::empty();
         bus.add(0, 0, Arc::new(Mutex::new(i440fx_host_bridge())));
         bus.add(1, 0, Arc::new(Mutex::new(piix3_isa_bridge())));
         bus
     }
 
     /// Puts `f` at `dev`.`func` on bus 0. Panics on a taken or out-of-range slot: the board is
-    /// static.
-    pub fn add(&mut self, dev: u8, func: u8, f: Arc<dyn PciConfig>) {
+    /// static. Takes `&self` so a bus already behind the port bus can still be populated before
+    /// the guest runs.
+    pub fn add(&self, dev: u8, func: u8, f: Arc<dyn PciConfig>) {
         assert!(dev < 32 && func < 8, "no slot {dev:02x}.{func}");
-        assert!(self.find(dev, func).is_none(), "slot 00:{dev:02x}.{func} is taken");
-        self.fns.push((dev, func, f));
+        let mut fns = self.fns.write().unwrap_or_else(|p| p.into_inner());
+        assert!(!fns.iter().any(|(d, g, _)| (*d, *g) == (dev, func)), "slot 00:{dev:02x}.{func} is taken");
+        fns.push((dev, func, f));
     }
 
-    fn find(&self, dev: u8, func: u8) -> Option<&Arc<dyn PciConfig>> {
-        self.fns.iter().find(|(d, f, _)| (*d, *f) == (dev, func)).map(|(_, _, c)| c)
+    fn find(&self, dev: u8, func: u8) -> Option<Arc<dyn PciConfig>> {
+        let fns = self.fns.read().unwrap_or_else(|p| p.into_inner());
+        fns.iter().find(|(d, f, _)| (*d, *f) == (dev, func)).map(|(_, _, c)| c.clone())
     }
 
     /// The function a config address selects, and the dword-aligned register; `None` with the
     /// enable bit clear, on another bus or at an empty slot.
-    fn select(&self, address: u32) -> Option<(&Arc<dyn PciConfig>, usize)> {
+    fn select(&self, address: u32) -> Option<(Arc<dyn PciConfig>, usize)> {
         if address & CONFIG_ENABLE == 0 || (address >> 16) & 0xff != 0 {
             return None;
         }

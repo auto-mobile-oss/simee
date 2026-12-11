@@ -26,6 +26,7 @@ pub mod inject;
 pub mod ioapic;
 pub mod layout;
 pub mod machine;
+pub mod msi;
 pub mod pic;
 pub mod pio;
 pub mod pit;
