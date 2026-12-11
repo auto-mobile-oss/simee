@@ -16,13 +16,18 @@ include = ["/Cargo.toml", "/LICENSE", "/src"]
 doctest = false
 
 [features]
+default = ["pipe"]
+# `pipe::{Stream, Listener}` over interprocess's named pipes, and the pipe names and access list
+# they take from sim-core. The workspace turns it off (root Cargo.toml) and the crates that use the
+# pipes turn it on, so xtask, which uses only `Job`, doesn't build sim-core to start (windows.yml).
+pipe = ["dep:interprocess", "dep:sim-core", "dep:widestring"]
 # `Listener::bind_with` and `Stream::pipe`, for `sim-api`'s transport tests.
-testing = []
+testing = ["pipe"]
 
 [target.'cfg(windows)'.dependencies]
-interprocess.workspace = true
-sim-core.workspace = true
-widestring.workspace = true
+interprocess = { workspace = true, optional = true }
+sim-core = { workspace = true, optional = true }
+widestring = { workspace = true, optional = true }
 windows-sys.workspace = true
 
 [lints.rust]
