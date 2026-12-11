@@ -24,11 +24,13 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // Native: simee's settings agent in the guest (#2603), a provider call over its socket, from
     // API 30 (the provider's DELETE_ and LIST_ calls). Stock: `adb shell settings`.
     ("settings", Platform::Android, Support::Since(30), Support::All),
-    // `system` and `clock` (#2446). Native: the guest channel's settings call and emu's console
-    // clock (not built yet). Stock: adb's `settings`, `cmd notification set_dnd`, `cmd alarm
-    // set-time` and `date`.
-    ("system", Platform::Android, Support::Missing, Support::All),
-    ("clock", Platform::Android, Support::Missing, Support::All),
+    // `system` and `clock` (#2446, #2661). Native: simee's guest agent (the settings agent), from
+    // API 30, the agent's floor: the provider's calls, `set_dnd` and the alarm service's
+    // `set-time` through each service's shell command, and the clock read in the guest (the wall
+    // clock is set as stock sets it; no emulator console sets a running guest's wall time).
+    // Stock: adb's `settings`, `cmd notification set_dnd`, `cmd alarm set-time` and `date`.
+    ("system", Platform::Android, Support::Since(30), Support::All),
+    ("clock", Platform::Android, Support::Since(30), Support::All),
     // `screen_awake` (#2463). Native: the guest channel's settings call (not built yet). Stock:
     // adb's `svc power stayon` and `settings`. iOS has one path (nothing changes) and refuses `backend`.
     ("screen_awake", Platform::Android, Support::Missing, Support::All),
@@ -325,6 +327,8 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "add_files" => &["commands", "scan", "uri", "name", "device_path"],
         // The `ime` command lines, or the input_method shell commands the agent ran.
         "ime" => &["commands"],
+        // The guest's and the host's clocks, read a moment apart by each path.
+        "clock" => &["epoch_s", "host_epoch_s", "skew_s"],
         // iOS's stock tools have no source for the interface orientation or the App Switcher.
         "foreground" => &["orientation", "app_switcher"],
         // Timings and how many reads each took (#2485).

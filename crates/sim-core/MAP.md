@@ -104,6 +104,7 @@
 - privacy service names
 - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames)
 - `redact.rs` (secret redaction: the MCP audit log's rules, shared with a recording's export; event and log rows, a `RULES` version)
+- `redir.rs` (the stock console's `redir add|del|list`, #3149: stock's parsing (C `strtol` ports), port checks, replies and list lines)
 - `relaunch.rs` (which of a running emulator's own flags a reboot simee makes carries over (never a `-qemu` tail), its advertised `cmdline` parsed, and the refusal when `emu -dry-run` rejects the relaunch line; #1265)
 - `resample.rs` (linear-interpolating rate conversion over stereo `f32` frames, moved from emu-vmm's audio for #2952: emu's sound card and `audio_transcribe`'s 16 kHz prep share it)
 - `root_access.rs` (`exec {root: true}`, #2474: whether adbd is root or `su 0` runs a command as it, the refusal for a user build, and the `su 0 sh -c` wrapper)
@@ -127,6 +128,7 @@
 - `tooling_policy.rs` (the tooling approval policy: ask/auto/never per class, the lock file, drift and pins, and the decision that `auto` needs a lock naming the exact revision; #863)
 - `touch_latency.rs` (touch-to-pixel latency per gesture, #2521: `tap` or `swipe`, the region around a touch kept on screen, a stepped diagonal swipe's points turning at the edges, a frame stamped before the input was sent rebaselining rather than counting as its change, and rounded-index (`round((n-1)*q)`) median/p90/p99/max of input-to-first-changed-frame samples with missed ones counted apart; `sim-api`'s `input_latency` example reports through it)
 - `ui_events.rs` (transient UI events beside `watch`'s frames, #3048: the Android reader's toast, snackbar, live-region, announcement and notification events normalized into `UiEvent`, the repeats of one appearance dropped (`Dedupe`), and `watch`'s `kinds` filter)
+- `vad.rs` (`audio_wait`'s detector, #2951: a tap's stamped s16 buffers cut into 20 ms windows, each's RMS in dBFS (or one frequency's by Goertzel, when it carries 40% of the window), active and quiet with hysteresis, the wait met once the asked-for state holds `min_ms`; holes and idle time past a slack are silence)
 - `vendor_fix.rs` (fixes emu lays over one exact build of a vendor file in an SDK image, pinned by SHA-256 and the bytes it changes: API 35's gralloc allocator gives YV12 buffers their DRM fourcc so ANGLE imports decoded video; #1542)
 - `wake_unlock.rs` (`wake_and_unlock`'s step plan, #2450: wake if off, done if no keyguard, refuse a keyguard an activity shows over, dismiss, then wait out a swipe lock (dismissed twice at most) or type the PIN once SystemUI says the PIN bouncer is on screen (`android_pin_bouncer`), nothing typed if it never shows; `Pin`, never printed; over the `Unlock` trait so it runs on a fake device in `wake_unlock/tests.rs`)
 - `wav.rs` (a captured WAV read back: its level and strongest tone, and its channels averaged at another rate, low-passed first when going down: the 16 kHz mono a speech model takes, #2952)

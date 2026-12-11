@@ -173,6 +173,7 @@ pub fn boot(
             car: inst.car.clone(),
             network: inst.network.clone(),
             nat_flows: inst.nat_flows.clone(),
+            redirects: inst.redirects.clone(),
             audio: inst.audio_tap.clone(),
             audio_tee: crate::console::audio_tee(&avd.dir, &inst.audio_tap),
             // Foldable postures aren't wired in software mode yet.

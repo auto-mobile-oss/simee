@@ -1131,6 +1131,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("audio_mute", "{muted: boolean}"),
     (
+        "mic_source",
+        r#"{source: "off"|"silence"|"tone"|"file", hz: number|null, gain: number|null, path: string|null, bundle_id: string|null, note: string}"#,
+    ),
+    (
         "screenshot_compare",
         r#"{same: boolean, score: number, changed_pct: number, metric: "pixel"|"ssim"|"delta_e", width: number, height: number,
             compared: number, differing: number, antialiased: number, a: string, b: string, masks: [{x: number, y: number, width: number, height: number}],
@@ -1142,6 +1146,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "audio_transcribe",
         "{text: string, segments: [{start_ms: number, end_ms: number, text: string}], model: string, language: string|null, path: string,
             duration_ms: number, sample_rate: number, elapsed_ms: number}",
+    ),
+    (
+        "audio_wait",
+        r#"{matched: boolean, until: "sound"|"silence"|"tone", waited_ms: number, at_ms: number|null, duration_ms: number|null,
+            rms_dbfs: number, loudest_dbfs: number, peak: number, peak_dbfs: number, peak_hz: number|null, threshold_dbfs: number,
+            min_ms: number, device: string, platform: "android"|"ios"}"#,
     ),
     (
         "camera_sources",

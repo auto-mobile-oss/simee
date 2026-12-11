@@ -84,6 +84,13 @@
 // arguments as given; only those pairs are served. Replies {"ok":true,"output":"<what it printed,
 // out and err>","code":<the shell command's result|null for a dump>}; the host reads the output
 // as it reads the stock command's. A failure is "<cmd|dumpsys> <service> <verb>: <exception>".
+// `system` and `clock`'s native path (#2661) adds `cmd notification set_dnd` and `cmd alarm
+// set-time` (AlarmManagerService's setTime, as shell, which holds SET_TIME: the stock way to set
+// the guest's wall clock), and reads the clock with
+//   {"v","op":"clock"}
+// Replies {"ok":true,"epoch_ms":<System.currentTimeMillis>,"time_zone":<persist.sys.timezone|null>,
+// "utc_offset_s":<that zone's offset now>}: what `date +%s`, `getprop persist.sys.timezone` and
+// `date +%z` print.
 //
 // And `widgets`' native path (#3050): the appwidget service's dump through `svc` (as above,
 // `dumpsys appwidget`), and binding and deleting widget ids as the shell user's own host:
@@ -480,6 +487,9 @@ public final class SimeeSettings {
         }
         if (op.equals("widgets")) {
             return Widgets.run(req);
+        }
+        if (op.equals("clock")) {
+            return Clock.read();
         }
         if (op.equals("logs")) {
             return Logs.run(req);
@@ -1473,6 +1483,28 @@ public final class SimeeSettings {
         }
     }
 
+    // ---- clock (#2661) ------------------------------------------------------------------------------
+
+    static final class Clock {
+        /**
+         * The wall clock and the zone, as `date +%s`, `getprop persist.sys.timezone` and `date +%z`
+         * read them. The zone is the property's now (TimeZone.getDefault() is this process's, fixed
+         * when it started), with no zone read as UTC, as bionic reads it.
+         */
+        static JSONObject read() throws Exception {
+            long now = System.currentTimeMillis();
+            String zone = (String) Class.forName("android.os.SystemProperties").getMethod("get", String.class)
+                    .invoke(null, "persist.sys.timezone");
+            boolean none = zone == null || zone.isEmpty();
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("epoch_ms", now);
+            out.put("time_zone", none ? JSONObject.NULL : zone);
+            out.put("utc_offset_s", TimeZone.getTimeZone(none ? "UTC" : zone).getOffset(now) / 1000);
+            return out;
+        }
+    }
+
     // ---- app_ops and notification_policy (#2472) ----------------------------------------------------
 
     static final class Svc {
@@ -1502,7 +1534,7 @@ public final class SimeeSettings {
             return out;
         }
 
-        /** The service commands and dumps `app_ops` and `notification_policy` make, and no others. */
+        /** The service commands and dumps `app_ops`, `notification_policy`, `system` and `clock` make, and no others. */
         static boolean served(String call, String service, String[] args) {
             if (call.equals("dump")) {
                 return service.equals("notification") || service.equals("package") || service.equals("appwidget");
@@ -1514,8 +1546,10 @@ public final class SimeeSettings {
                 case "appops": return args[0].equals("get") || args[0].equals("set");
                 case "notification":
                     return args[0].equals("allow_listener") || args[0].equals("disallow_listener")
-                            || args[0].equals("allow_dnd") || args[0].equals("disallow_dnd");
+                            || args[0].equals("allow_dnd") || args[0].equals("disallow_dnd")
+                            || args[0].equals("set_dnd");
                 case "package": return args[0].equals("grant") || args[0].equals("revoke");
+                case "alarm": return args[0].equals("set-time");
                 default: return false;
             }
         }

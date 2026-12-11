@@ -53,6 +53,10 @@ fn a_call_says_what_is_wrong_with_its_output_and_source() {
         (json!({"script": script, "output": {"path": "a.mp4", "renderer": "x"}}), "unknown `output.renderer`"),
         (json!({"script": script, "output": {"path": "a.mp4", "codec": "av1"}}), "`output.codec`: invalid input: unknown codec \"av1\""),
         (
+            json!({"script": script, "output": {"frames_dir": "x", "codec": "h264"}}),
+            "`output.codec` is the video's codec: give `output.path`",
+        ),
+        (
             json!({"script": script, "output": {"path": "a.mp4", "bitrate": 99_999}}),
             "`output.bitrate` is bits per second, 100000 to 240000000",
         ),
@@ -120,8 +124,11 @@ fn a_dry_run_answers_the_master_settings_it_would_use() {
     let out = plan(deep);
     assert_eq!((out["supersample"].as_u64(), out["png_depth"].as_u64()), (Some(4), Some(16)), "{out}");
     if offline::available() {
-        let out = plan(json!({"path": root.join("a.mp4"), "crf": 18}));
-        assert_eq!((out["codec"].as_str(), out["crf"].as_u64()), (Some("h264"), Some(18)), "{out}");
+        if !cfg!(target_os = "macos") {
+            // VideoToolbox has no crf: the dry run refuses it there (a_dry_run_refuses_a_crf_where_the_real_encode_would).
+            let out = plan(json!({"path": root.join("a.mp4"), "crf": 18}));
+            assert_eq!((out["codec"].as_str(), out["crf"].as_u64()), (Some("h264"), Some(18)), "{out}");
+        }
         let out = plan(json!({"path": root.join("a.mp4"), "bitrate": 50_000_000}));
         assert_eq!(out["bitrate"].as_u64(), Some(50_000_000), "{out}");
     }
@@ -587,4 +594,49 @@ fn a_take_encodes_to_the_same_mp4_bytes_every_time() {
     }
     assert!(files[0] == files[1], "two takes of one call are the same file ({} and {} bytes)", files[0].len(), files[1].len());
     std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_dry_run_refuses_a_crf_where_the_real_encode_would() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-dry-crf");
+    let output = json!({"path": root.join("a.mp4"), "crf": 20, "width": 160, "height": 100});
+    let dry = call_with(&mut s, json!({"script": [{"yaw": 5}], "output": output, "dry_run": true}));
+    if cfg!(target_os = "macos") {
+        let e = dry.expect_err("VideoToolbox has no crf");
+        assert!(e.contains("`output.crf`") && e.contains("output.bitrate"), "{e}");
+    } else {
+        assert_eq!(dry.expect("planned")["crf"], json!(20));
+    }
+    // A bitrate plans everywhere.
+    let output = json!({"path": root.join("a.mp4"), "bitrate": 2_000_000, "width": 160, "height": 100});
+    call_with(&mut s, json!({"script": [{"yaw": 5}], "output": output, "dry_run": true})).expect("planned");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_render_the_host_cannot_hold_is_refused_before_it_starts() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-memory");
+    let output = json!({"frames_dir": root.join("f"), "width": 4096, "height": 4096, "supersample": 4, "png_depth": 16});
+    // 1 MiB free: nothing at 4096 x 4096 fits.
+    let e = super::admit_memory_on(&output_for_test(&output), Some(1 << 20)).expect_err("too big");
+    assert!(e.contains("needs about") && e.contains("lower `output.width`") && !e.contains("output.supersample` and"), "{e}");
+    // Under one band of samples, supersampling is a lever too.
+    let small = json!({"frames_dir": root.join("f"), "width": 1000, "height": 1000, "supersample": 2});
+    let e = super::admit_memory_on(&output_for_test(&small), Some(1 << 20)).expect_err("too big");
+    assert!(e.contains("lower `output.supersample`, `output.width`"), "{e}");
+    super::admit_memory_on(&output_for_test(&output), Some(1 << 40)).expect("fits");
+    super::admit_memory_on(&output_for_test(&output), None).expect("an unreadable host admits");
+    // The call itself is admitted on a host that can hold a small take.
+    call_with(
+        &mut s,
+        json!({"script": [{"yaw": 5}], "output": {"frames_dir": root.join("g"), "width": 160, "height": 100}, "dry_run": true}),
+    )
+    .expect("small");
+    std::fs::remove_dir_all(root).ok();
+}
+
+fn output_for_test(output: &Value) -> super::Output {
+    super::output_of(&json!({"output": output})).expect("output")
 }
