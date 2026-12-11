@@ -73,6 +73,8 @@ POM_LICENCE_NAME = "POM_LICENCE_NAME"
 POM_LICENCE_URL = "POM_LICENCE_URL"
 
 [default.extend-words]
+# AARE, the Android Auto reverse-engineering project (prototux/AARE), cited in docs/research/car-head-unit-arm64.md.
+AARE = "AARE"
 # iOS's Spotlight index daemon, `com.apple.searchd` (the slim profile, crates/sim-trace/src/launchd_profiles.rs).
 searchd = "searchd"
 # The 16550 UART's registers: THR (transmit holding register) and LSR's THRE bit.
