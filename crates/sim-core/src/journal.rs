@@ -9,10 +9,21 @@
 //!   to `applied` is ours and gets the prior back; one equal to the prior is already back; anything
 //!   else was changed by someone else since, so it is left alone and reported (`diverged`).
 //! - A prior the device couldn't be asked for ([`Prior::Unobservable`]) can't be reverted. It is
-//!   reported as `revert_failed`, with the reason.
+//!   `abandoned` at once, with the reason.
+//! - A revert that fails is retried with a growing delay, [`MAX_ATTEMPTS`] times in all; then the
+//!   entry is `abandoned` (terminal, reported by `journal`) and nothing retries it.
+//! - Finished entries (reverted, diverged, abandoned) are pruned past [`MAX_FINISHED`], oldest
+//!   first; an open entry is never dropped.
 //! - Priors can hold user data, so [`Entry::to_json`] redacts them unless asked to reveal.
 
 use serde_json::{Value, json};
+
+/// How many times a failing revert is tried before the entry is abandoned.
+pub const MAX_ATTEMPTS: u32 = 5;
+/// The delay after a failed revert, doubled for each failure so far (milliseconds).
+pub const BACKOFF_MS: u64 = 2_000;
+/// How many finished entries the journal keeps.
+pub const MAX_FINISHED: usize = 256;
 
 /// What the device had before a setter: a value, nothing at all, or something that couldn't be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +57,8 @@ pub enum State {
     /// Someone else changed it since: left alone.
     Diverged,
     RevertFailed,
+    /// Can't be put back (an unknown prior, or the retries ran out): left as it is.
+    Abandoned,
 }
 
 impl State {
@@ -55,12 +68,18 @@ impl State {
             State::Reverted => "reverted",
             State::Diverged => "diverged",
             State::RevertFailed => "revert_failed",
+            State::Abandoned => "abandoned",
         }
     }
 
     /// Whether a revert still has this entry to do.
     pub fn open(self) -> bool {
         matches!(self, State::Applied | State::RevertFailed)
+    }
+
+    /// Whether the entry is done for good.
+    pub fn finished(self) -> bool {
+        matches!(self, State::Reverted | State::Diverged | State::Abandoned)
     }
 }
 
@@ -81,6 +100,10 @@ pub struct Entry {
     /// The value the device read back after the last change (`None`: the setting was deleted).
     pub applied: Option<String>,
     pub state: State,
+    /// How many reverts of this entry failed.
+    pub attempts: u32,
+    /// The earliest time (the caller's clock, milliseconds) the next retry may run.
+    pub retry_at_ms: u64,
     /// What the revert needs to address the setting again (its method's own parameters).
     pub target: Value,
 }
@@ -92,7 +115,7 @@ impl Entry {
         let hidden = || json!({"redacted": true});
         json!({
             "seq": self.seq, "owner": self.owner, "kind": self.kind, "key": self.key, "method": self.method,
-            "backend_used": self.backend_used, "state": self.state.name(),
+            "backend_used": self.backend_used, "state": self.state.name(), "attempts": self.attempts,
             "prior": if reveal { self.prior.to_json() } else { hidden() },
             "applied": if reveal { Prior::from_read(self.applied.clone()).to_json() } else { hidden() },
         })
@@ -177,8 +200,11 @@ impl Journal {
             prior: change.prior,
             applied: change.applied,
             state: State::Applied,
+            attempts: 0,
+            retry_at_ms: 0,
             target: change.target,
         });
+        self.prune(MAX_FINISHED);
         seq
     }
 
@@ -188,12 +214,18 @@ impl Journal {
     }
 
     /// What a revert on `device` has to do, newest first: the open entries after `after_seq`
-    /// (`None`: all), of `owner` only when one is named.
-    pub fn plan(&self, device: &str, owner: Option<&str>, after_seq: Option<u64>) -> Vec<Entry> {
+    /// (`None`: all), of `owner` only when one is named. With `now_ms` (a lease's end, retrying) an
+    /// entry still inside its backoff waits; with `None` (asked for) the backoff doesn't apply and
+    /// an abandoned entry is tried once more.
+    pub fn plan(&self, device: &str, owner: Option<&str>, after_seq: Option<u64>, now_ms: Option<u64>) -> Vec<Entry> {
+        let due = |e: &Entry| match now_ms {
+            Some(now) => e.state.open() && e.retry_at_ms <= now,
+            None => e.state.open() || e.state == State::Abandoned,
+        };
         let mut out: Vec<Entry> = self
             .entries
             .iter()
-            .filter(|e| e.device == device && e.state.open())
+            .filter(|e| e.device == device && due(e))
             .filter(|e| owner.is_none_or(|o| e.owner == o) && after_seq.is_none_or(|s| e.seq > s))
             .cloned()
             .collect();
@@ -217,12 +249,50 @@ impl Journal {
         if let Some(e) = self.entries.iter_mut().find(|e| e.seq == seq) {
             e.state = state;
         }
+        self.prune(MAX_FINISHED);
     }
 
-    /// Forgets the entries of `owner` on `device` that are no longer open: a lease's end reports
-    /// them once.
+    /// A revert of `seq` failed at `now_ms`: the entry waits `BACKOFF_MS` doubled per failure,
+    /// and is abandoned after [`MAX_ATTEMPTS`]. Answers the state it is in now.
+    pub fn failed(&mut self, seq: u64, now_ms: u64) -> State {
+        let Some(e) = self.entries.iter_mut().find(|e| e.seq == seq) else { return State::Abandoned };
+        e.attempts += 1;
+        if e.attempts >= MAX_ATTEMPTS {
+            e.state = State::Abandoned;
+        } else {
+            e.state = State::RevertFailed;
+            e.retry_at_ms = now_ms.saturating_add(BACKOFF_MS << (e.attempts - 1));
+        }
+        let state = e.state;
+        self.prune(MAX_FINISHED);
+        state
+    }
+
+    /// Keeps at most `cap` finished entries, dropping the oldest; open entries stay.
+    pub fn prune(&mut self, cap: usize) {
+        let over = self.entries.iter().filter(|e| e.state.finished()).count().saturating_sub(cap);
+        let mut drop = over;
+        self.entries.retain(|e| {
+            let gone = drop > 0 && e.state.finished();
+            if gone {
+                drop -= 1;
+            }
+            !gone
+        });
+    }
+
+    /// Drops every entry of `owner` on `device`, open or not: the device is gone, and there is
+    /// nothing to put back. Answers how many.
+    pub fn forget_device(&mut self, device: &str, owner: &str) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|e| e.device != device || e.owner != owner);
+        before - self.entries.len()
+    }
+
+    /// Forgets the entries of `owner` on `device` that were put back or left alone: a lease's end
+    /// reports them once. An abandoned one stays, for `journal` to show.
     pub fn forget_closed(&mut self, device: &str, owner: &str) {
-        self.entries.retain(|e| e.state.open() || e.device != device || e.owner != owner);
+        self.entries.retain(|e| e.state.open() || e.state == State::Abandoned || e.device != device || e.owner != owner);
     }
 }
 
@@ -261,12 +331,12 @@ mod tests {
             j.record(change(k, Prior::Absent, Some("x")));
         }
         let keys = |p: Vec<Entry>| p.into_iter().map(|e| e.key).collect::<Vec<_>>();
-        assert_eq!(keys(j.plan("d1", None, None)), ["c", "b", "a"]);
-        assert_eq!(keys(j.plan("d1", None, Some(1))), ["c", "b"]);
-        assert!(j.plan("d1", Some("bob"), None).is_empty());
-        assert!(j.plan("d2", None, None).is_empty());
+        assert_eq!(keys(j.plan("d1", None, None, None)), ["c", "b", "a"]);
+        assert_eq!(keys(j.plan("d1", None, Some(1), None)), ["c", "b"]);
+        assert!(j.plan("d1", Some("bob"), None, None).is_empty());
+        assert!(j.plan("d2", None, None, None).is_empty());
         j.mark(3, State::Reverted);
-        assert_eq!(keys(j.plan("d1", None, None)), ["b", "a"], "a put-back entry is done");
+        assert_eq!(keys(j.plan("d1", None, None, None)), ["b", "a"], "a put-back entry is done");
     }
 
     #[test]
@@ -321,7 +391,75 @@ mod tests {
         let a = j.record(change("a", Prior::Absent, Some("x")));
         j.record(change("b", Prior::Absent, Some("x")));
         j.mark(a, State::Reverted);
+        let c = j.record(change("c", Prior::Absent, Some("x")));
+        j.mark(c, State::Abandoned);
         j.forget_closed("d1", "alice");
-        assert_eq!(j.entries("d1").len(), 1);
+        assert_eq!(j.entries("d1").len(), 2, "the open one and the abandoned one");
+    }
+
+    #[test]
+    fn a_failing_revert_backs_off_then_is_abandoned_and_stops_being_planned() {
+        let mut j = Journal::new();
+        let seq = j.record(change("k", Prior::Value("1".into()), Some("2")));
+        assert_eq!(j.failed(seq, 1_000), State::RevertFailed);
+        assert!(j.plan("d1", None, None, Some(1_000)).is_empty(), "inside its backoff");
+        assert_eq!(j.plan("d1", None, None, Some(1_000 + BACKOFF_MS)).len(), 1, "due after it");
+        let mut now = 1_000;
+        for _ in 1..MAX_ATTEMPTS - 1 {
+            now += 1_000_000;
+            assert_eq!(j.failed(seq, now), State::RevertFailed);
+        }
+        assert_eq!(j.failed(seq, now), State::Abandoned, "the last attempt ends it");
+        assert!(j.plan("d1", None, None, Some(u64::MAX)).is_empty(), "no retry once abandoned");
+        assert!(j.lapsed(|_| None).is_empty(), "nothing waits on it any more");
+        assert_eq!(j.plan("d1", None, None, None).len(), 1, "asking for a revert tries it once more");
+        assert_eq!(j.entries("d1")[0].to_json(false)["state"], "abandoned");
+    }
+
+    #[test]
+    fn the_backoff_doubles() {
+        let mut j = Journal::new();
+        let seq = j.record(change("k", Prior::Absent, Some("2")));
+        j.failed(seq, 0);
+        assert_eq!(j.entries("d1")[0].retry_at_ms, BACKOFF_MS);
+        j.failed(seq, 0);
+        assert_eq!(j.entries("d1")[0].retry_at_ms, 2 * BACKOFF_MS);
+    }
+
+    #[test]
+    fn finished_entries_are_pruned_oldest_first_and_open_ones_stay() {
+        let mut j = Journal::new();
+        let open = j.record(change("open", Prior::Absent, Some("x")));
+        for n in 0..6 {
+            let s = j.record(change(&format!("k{n}"), Prior::Absent, Some("x")));
+            j.mark(s, if n % 2 == 0 { State::Reverted } else { State::Diverged });
+        }
+        j.prune(2);
+        let keys: Vec<String> = j.entries("d1").into_iter().map(|e| e.key).collect();
+        assert_eq!(keys, ["open", "k4", "k5"], "the two newest finished, and the open one");
+        assert_eq!(j.entries("d1")[0].seq, open);
+        let abandoned = j.record(change("gone", Prior::Absent, Some("x")));
+        j.mark(abandoned, State::Abandoned);
+        j.prune(0);
+        assert_eq!(j.entries("d1").len(), 1, "abandoned entries are finished too");
+    }
+
+    #[test]
+    fn the_cap_holds_while_recording() {
+        let mut j = Journal::new();
+        for n in 0..MAX_FINISHED + 20 {
+            let s = j.record(change(&format!("k{n}"), Prior::Absent, Some("x")));
+            j.mark(s, State::Reverted);
+        }
+        assert_eq!(j.entries("d1").len(), MAX_FINISHED);
+    }
+
+    #[test]
+    fn a_gone_device_drops_its_owners_entries() {
+        let mut j = Journal::new();
+        j.record(change("a", Prior::Absent, Some("x")));
+        assert_eq!(j.forget_device("d1", "bob"), 0);
+        assert_eq!(j.forget_device("d1", "alice"), 1);
+        assert!(j.entries("d1").is_empty());
     }
 }

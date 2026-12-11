@@ -520,13 +520,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "journal",
         "device, reveal?",
-        "What a lease's changes replaced (#2462): under a `device_lease`, a journaled setter reads the value it is about to replace and \
+        "What a lease's changes replaced (#2462), on Android: under a `device_lease`, a journaled setter reads the value it is about to replace and \
          records it first; the first prior wins, so a second change keeps what the device had before the first. Lists the device's \
          entries oldest first: seq, owner, kind (`setting:<namespace>:<key>`), key, method, backend_used (the path the setter ran on), \
          state (applied, reverted, diverged, revert_failed) and prior and applied, redacted unless `reveal` (they can hold user data). \
          `dirty` is true when an entry couldn't be put back. `journaled` names the methods that record (`settings` put and delete on \
          Android so far) and `not_journaled` the setters that don't yet: their changes stay. A lease's end (release, force, ttl, connection) puts the priors back. The journal \
-         lives in the server process: a restart clears it. Returns device, holder, count, dirty, journaled, not_journaled, entries. Pure in-process state, so \
+         lives in the server process: a restart or a crash loses it. A revert that keeps failing is retried a few times with a growing delay, then \
+         the entry is `abandoned` and reported here; finished entries are pruned beyond 256, and a deleted device's are dropped. Returns device, holder, count, dirty, journaled, not_journaled, entries. Pure in-process state, so \
          `backend` does not apply",
     ),
     (
@@ -3005,9 +3006,6 @@ const ALL_PLATFORMS: &[&str] = &[
     "unpark",
     // Who may change a device, and in what order (#2461): the process's lease table, no device call.
     "device_lease",
-    // What a lease's changes replaced, and putting it back (#2462).
-    "journal",
-    "journal_revert",
     "scene_get",
     "scene_set",
     // One device's 3D scene described and rendered with no window (`scene_view.rs`, #156).
@@ -3239,6 +3237,9 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
+    // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
+    "journal",
+    "journal_revert",
     // ART method tracing of one app (#723).
     "method_trace",
     // The whole system sampled from the hypervisor (#186).

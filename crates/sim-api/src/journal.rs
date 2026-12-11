@@ -65,6 +65,28 @@ thread_local! {
     static REVERTING: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Sets [`REVERTING`] while it lives, and clears it on drop, a panic included.
+struct Reverting;
+
+impl Reverting {
+    fn enter() -> Reverting {
+        REVERTING.with(|r| r.set(true));
+        Reverting
+    }
+}
+
+impl Drop for Reverting {
+    fn drop(&mut self) {
+        REVERTING.with(|r| r.set(false));
+    }
+}
+
+/// Milliseconds on this process's monotonic clock: what the retry backoff is measured on.
+fn now_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    u64::try_from(START.get_or_init(std::time::Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
 /// Whether any entry waits on a lease's end: the maintainer keeps looking while one does.
 pub(crate) fn waits() -> bool {
     !journal().lapsed(|_| None).is_empty()
@@ -144,12 +166,13 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     if method == "journal" {
         let reveal = opt_bool(p, "reveal")?.unwrap_or(false);
         let entries: Vec<Value> = journal().entries(&device).iter().map(|e| e.to_json(reveal)).collect();
-        let dirty: Vec<&Value> = entries.iter().filter(|e| e["state"] == "revert_failed" || e["state"] == "diverged").collect();
+        let dirty: Vec<&Value> =
+            entries.iter().filter(|e| matches!(e["state"].as_str(), Some("revert_failed" | "diverged" | "abandoned"))).collect();
         let covered = |c: fn(&Coverage) -> bool| COVERAGE.iter().filter(|(_, how)| c(how)).map(|(m, _)| *m).collect::<Vec<_>>();
         return Ok(json!({"device": device, "holder": holder, "count": entries.len(), "dirty": !dirty.is_empty(), "entries": entries,
             "journaled": covered(|c| matches!(c, Coverage::Journaled(..))), "not_journaled": covered(|c| *c == Coverage::Pending)}));
     }
-    let plan = journal().plan(&device, None, opt_u64(p, "to_seq"));
+    let plan = journal().plan(&device, None, opt_u64(p, "to_seq"), None);
     let steps = revert(s, plan);
     let reverted = steps.iter().filter(|r| r["outcome"] == "reverted").count();
     Ok(json!({"device": device, "reverted": reverted, "steps": steps}))
@@ -157,16 +180,21 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 
 /// Puts `plan`'s entries back, one row each. Calls are made as part of the call that asked.
 fn revert(s: &mut Session, plan: Vec<Entry>) -> Vec<Value> {
-    REVERTING.with(|r| r.set(true));
-    let rows = plan.iter().map(|e| revert_one(s, e)).collect();
-    REVERTING.with(|r| r.set(false));
-    rows
+    let _reverting = Reverting::enter();
+    plan.iter().map(|e| revert_one(s, e)).collect()
 }
 
 fn revert_one(s: &mut Session, e: &Entry) -> Value {
     let step = |state: State, outcome: &str, used: Option<&str>, error: Option<String>| {
-        journal().mark(e.seq, state);
-        let mut row = json!({"seq": e.seq, "kind": e.kind, "key": e.key, "outcome": outcome, "backend_used": used});
+        // A failure waits and is retried a few times, then is abandoned (sim_core::journal::MAX_ATTEMPTS).
+        let state = match state {
+            State::RevertFailed => journal().failed(e.seq, now_ms()),
+            done => {
+                journal().mark(e.seq, done);
+                done
+            }
+        };
+        let mut row = json!({"seq": e.seq, "kind": e.kind, "key": e.key, "outcome": outcome, "state": state.name(), "backend_used": used});
         if let Some(error) = error {
             row["error"] = json!(error);
         }
@@ -200,7 +228,7 @@ fn revert_one(s: &mut Session, e: &Entry) -> Value {
         return match sim_core::journal::decide(e, current) {
             Decision::AlreadyBack => step(State::Reverted, "reverted", used, None),
             Decision::Diverged => step(State::Diverged, "diverged", used, None),
-            Decision::Unrevertable(why) => step(State::RevertFailed, "revert_failed", used, Some(format!("the prior is unknown: {why}"))),
+            Decision::Unrevertable(why) => step(State::Abandoned, "revert_failed", used, Some(format!("the prior is unknown: {why}"))),
             Decision::Write(back) => {
                 let write = match back {
                     Some(v) => with("put", Some(("value", json!(v)))),
@@ -222,7 +250,19 @@ pub(crate) fn settle_where(s: &mut Session, device: impl Fn(&str) -> bool) -> Ve
     let lapsed = journal().lapsed(crate::lease::holder);
     let mut rows = Vec::new();
     for (key, owner) in lapsed.into_iter().filter(|(d, _)| device(d)) {
-        let plan = journal().plan(&key, Some(&owner), None);
+        let plan = journal().plan(&key, Some(&owner), None, Some(now_ms()));
+        if plan.is_empty() {
+            continue;
+        }
+        // A device that was deleted has nothing to put back and never will: drop what waits on it.
+        let target = &plan[0].target;
+        if crate::methods::resolve(s, &json!({"device": target["device"], "platform": target["platform"]})).is_err() {
+            let dropped = journal().forget_device(&key, &owner);
+            rows.push(
+                json!({"device": key, "restored": [], "unfollowed": false, "dropped": dropped, "error": "the device no longer exists"}),
+            );
+            continue;
+        }
         let steps = revert(s, plan);
         journal().forget_closed(&key, &owner);
         let ok = |r: &&Value| r["outcome"] == "reverted";
@@ -402,5 +442,88 @@ mod tests {
         let listed = run(&mut s, "journal", json!({})).expect("journal");
         assert_eq!(listed["count"], 0, "a setter that failed leaves no entry: {listed}");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// An entry whose revert can't work (its namespace is refused by the device) is retried after a
+    /// delay, not at once, then abandoned and reported by `journal`; it stops the maintainer.
+    #[test]
+    fn a_revert_that_keeps_failing_backs_off_then_is_abandoned() {
+        let (mut s, root, _adb, _emulator, _agent) = session("abandon");
+        lease(&mut s);
+        put(&mut s, "simee_g", "1", json!({})).expect("put");
+        // Break the entry's address so every revert fails on the device.
+        let key =
+            crate::lease::device_key(&mut s, &json!({"device": NAME.with(|n| n.borrow().clone()), "platform": "android"})).expect("key");
+        {
+            let mut j = journal();
+            let e = j.entries(&key).remove(0);
+            j.forget_device(&key, "alice");
+            let mut target = e.target.clone();
+            target["namespace"] = json!("bogus");
+            j.record(sim_core::journal::Change {
+                device: &key,
+                owner: "alice",
+                kind: &e.kind,
+                key: &e.key,
+                method: "settings",
+                backend_used: e.backend_used.as_deref(),
+                prior: e.prior.clone(),
+                applied: e.applied.clone(),
+                target,
+            });
+        }
+        run(&mut s, "device_lease", json!({"action": "release", "owner": "alice"})).expect("release");
+        let after_release = run(&mut s, "journal", json!({})).expect("journal");
+        assert_eq!(after_release["entries"][0]["state"], "revert_failed", "{after_release}");
+        assert_eq!(after_release["entries"][0]["attempts"], 1, "{after_release}");
+        // Inside its backoff a lease-end settle leaves it alone.
+        settle_where(&mut s, |d| d == key);
+        let waiting = run(&mut s, "journal", json!({})).expect("journal");
+        assert_eq!(waiting["entries"][0]["attempts"], 1, "backing off: {waiting}");
+        for _ in 1..sim_core::journal::MAX_ATTEMPTS {
+            run(&mut s, "journal_revert", json!({})).expect("revert on demand");
+        }
+        let done = run(&mut s, "journal", json!({})).expect("journal");
+        assert_eq!((&done["entries"][0]["state"], &done["dirty"]), (&json!("abandoned"), &json!(true)), "{done}");
+        assert!(!waits_for(&key), "nothing waits on it: the maintainer can stop");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_deleted_devices_entries_are_dropped_not_retried() {
+        let key = "journal-test-gone-device";
+        crate::awake::own_key_for_test(key);
+        journal().record(sim_core::journal::Change {
+            device: key,
+            owner: "alice",
+            kind: "setting:global:k",
+            key: "k",
+            method: "settings",
+            backend_used: None,
+            prior: Prior::Absent,
+            applied: Some("1".into()),
+            target: json!({"device": "no-such-avd", "platform": "android", "namespace": "global", "key": "k"}),
+        });
+        let mut s = Session::default();
+        let rows = settle_where(&mut s, |d| d == key);
+        assert_eq!(rows[0]["dropped"], 1, "{rows:?}");
+        assert!(journal().entries(key).is_empty());
+        assert!(!waits_for(key));
+    }
+
+    /// Whether an entry on `device` still waits on a lease's end.
+    fn waits_for(device: &str) -> bool {
+        journal().lapsed(|_| None).iter().any(|(d, _)| d == device)
+    }
+
+    #[test]
+    fn the_revert_flag_clears_when_a_revert_panics() {
+        let caught = std::panic::catch_unwind(|| {
+            let _reverting = Reverting::enter();
+            assert!(REVERTING.with(Cell::get));
+            panic!("a revert died");
+        });
+        assert!(caught.is_err());
+        assert!(!REVERTING.with(Cell::get), "the setters after it journal again");
     }
 }
