@@ -234,8 +234,11 @@ mod tests {
         );
         assert!(candidates(None, None).is_empty());
         let why = not_built(&found);
+        // Each place looked is named as the platform displays it (backslashes after the root on Windows).
         assert!(
-            why.contains("ondevice-build.sh ios:prototype-agent") && why.contains(PATH_ENV) && why.contains("/r/target/prototype-agent"),
+            why.contains("ondevice-build.sh ios:prototype-agent")
+                && why.contains(PATH_ENV)
+                && found.iter().all(|p| why.contains(&p.display().to_string())),
             "{why}"
         );
         assert!(not_built(&[]).contains("path is unknown"));
