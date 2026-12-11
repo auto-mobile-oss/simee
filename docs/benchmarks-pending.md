@@ -405,3 +405,5 @@ conflict. Don't put tables, headings or text that depends on order here.
   with `--depth 16`, 4.8 and 23.1 s per second (408 and 903 MB). Both are far from real time: the
   rasterizer is single-threaded per frame and fills every triangle's bounding box. Not in the
   script: the post-processing stack (#3003, not built) and the video encode.
+
+- What sets a golden clone's post-boot tail (#2720, second pass, [docs/android.md](android.md#post-boot-tail-of-a-golden-clone-2720)): the tail and guest CPU-seconds of API 36 clones at one boot count, with nothing, `cmd package bg-dexopt-job`, a `speed` compile of the 7 apps at the top of the table, or Google Messages disabled in the golden's last boot, interleaved, median of at least 3, under the quiet-host protocol. Only smoke runs exist (2026-12-10, M3 Max, 1-minute load 11 to 51, no quiet gate): 27.5 s and 21.0 CPU-s for the control (n=6), 25.2 s and 22.1 for `bg-dexopt-job` (n=6, spread overlapping the control's), 26.9 s and 19.8 for `speed` (n=3), 23.8 s and 20.9 for no Messages (n=3).
