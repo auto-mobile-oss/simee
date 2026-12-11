@@ -47,21 +47,25 @@ const STOCK_SERVICES: [&str; 13] = [
     "siri",
 ];
 
-/// `privacy`'s stock path, checked before anything reaches the device: a booted device, `simctl`,
-/// and a service `simctl privacy` knows. A read changes nothing and has no stock tool: it reads
-/// the same stores.
+/// What `simctl privacy` can't do for `action` on `service`, if anything: a read changes nothing
+/// and has no stock tool (it reads the same stores), so only a change is checked.
+fn stock_refusal(action: PrivacyAction, service: &str) -> Option<String> {
+    (action != PrivacyAction::Read && !STOCK_SERVICES.contains(&service))
+        .then(|| format!("`simctl privacy` has no service `{service}` (it takes {})", STOCK_SERVICES.join(", ")))
+}
+
+/// `privacy`'s stock path, checked before anything reaches the device. A change needs a booted
+/// device, `simctl` and a service `simctl privacy` knows; a read needs none of them.
 pub(crate) fn stock_check(device: &Device, p: &Value) -> Result<(), String> {
+    let action = PrivacyAction::parse(need_str(p, "action")?)?;
+    if action == PrivacyAction::Read {
+        return Ok(());
+    }
     if device.state() != sim_core::device::DeviceState::Booted {
         return Err(format!("{} isn't booted; boot it first", device.info().name));
     }
     super::simctl_found()?;
-    if PrivacyAction::parse(need_str(p, "action")?)? != PrivacyAction::Read {
-        let name = need_str(p, "service")?;
-        if !STOCK_SERVICES.contains(&name) {
-            return Err(format!("`simctl privacy` has no service `{name}` (it takes {})", STOCK_SERVICES.join(", ")));
-        }
-    }
-    Ok(())
+    stock_refusal(action, need_str(p, "service")?).map_or(Ok(()), Err)
 }
 
 /// Serves `privacy` on one device through CoreSimulator (native).
@@ -273,5 +277,31 @@ mod tests {
         assert!(none.values().all(|s| s["state"] == "not_determined"), "{none:?}");
         let _ = std::fs::remove_dir_all(&d);
         let _ = std::fs::remove_dir_all(&empty);
+    }
+}
+
+#[cfg(test)]
+mod stock_tests {
+    use super::*;
+
+    #[test]
+    fn stock_maps_deny_to_revoke() {
+        assert_eq!(stock_verb(PrivacyAction::Grant), "grant");
+        assert_eq!(stock_verb(PrivacyAction::Revoke), "revoke");
+        assert_eq!(stock_verb(PrivacyAction::Deny), "revoke", "TCC's denied is what revoke records");
+        assert_eq!(stock_verb(PrivacyAction::Reset), "reset");
+    }
+
+    #[test]
+    fn stock_refuses_the_services_simctl_lacks_for_a_change_only() {
+        for name in STOCK_SERVICES {
+            assert_eq!(stock_refusal(PrivacyAction::Grant, name), None, "{name}");
+        }
+        for action in [PrivacyAction::Grant, PrivacyAction::Revoke, PrivacyAction::Deny, PrivacyAction::Reset] {
+            let why = stock_refusal(action, "camera").expect("simctl has no camera");
+            assert!(why.contains("no service `camera`") && why.contains("photos-add"), "{why}");
+            assert!(stock_refusal(action, "kTCCServiceFocus").is_some());
+        }
+        assert_eq!(stock_refusal(PrivacyAction::Read, "camera"), None, "a read uses no tool");
     }
 }
