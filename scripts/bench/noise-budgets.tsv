@@ -32,6 +32,21 @@ loopback *	0.25
 *with no diff*	-
 *gpu samples*	-
 *quality at the end*	-
+# android-messages.sh, android-balloon.sh: a guest's post-boot tail and its first app launch scatter with what its
+# deferred work happens to run; kills are counts of the guest's memory manager.
+*until settled*	0.20
+*sms, ms*	0.30
+*turned messages on*	-
+*kills*	-
+*available memory*	0.25
+*app launch*	0.30
+# android-park.sh, ios-park.sh: verdicts and counts have no spread; a parked device's CPU is near zero, so a
+# fraction of a percent of scatter is a large share of it; a lease waits for the resume burst to end.
+*still parked*	-
+*lease unparked*	-
+*: processes*	-
+*parked: host cpu*	0.50
+*lease*	0.25
 *mb/s*	0.15
 *cpu*	0.25
 *% of a core*	0.25
