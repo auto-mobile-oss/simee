@@ -49,6 +49,13 @@ fn xcode(dir: &str) -> Option<(Version, Option<String>)> {
     support::xcode_version(&std::fs::read_to_string(Path::new(app).join("Contents/version.plist")).ok()?)
 }
 
+/// The CoreSimulator version the Xcode at `dir` ships (its own copy, which first launch installs system-wide).
+fn xcode_core_simulator(dir: &str) -> Option<String> {
+    let app = support::xcode_app(dir)?;
+    let info = Path::new(app).join("Contents/Developer/Library/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/Info.plist");
+    sim_apple_tooling::xcode::bundle_version(&std::fs::read_to_string(info).ok()?)
+}
+
 /// Whether `emu` carries the hypervisor entitlement (`codesign -d --entitlements`); `None` when
 /// codesign can't tell (not macOS, not signed at all reads as `false`).
 fn entitled(emu: &Path) -> Option<bool> {
@@ -224,6 +231,8 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
         (Some((dir, _)), HostOs::MacOs) if xc.is_some() => Some(core::Apple {
             license_accepted: xcodebuild_passes(dir, &["-license", "check"]),
             first_launch_done: xcodebuild_passes(dir, &["-checkFirstLaunchStatus"]),
+            core_simulator: sim_apple_tooling::xcode_host::api_host().core_simulator,
+            xcode_core_simulator: xcode_core_simulator(dir),
         }),
         _ => None,
     };

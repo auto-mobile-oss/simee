@@ -122,6 +122,10 @@ pub struct Android {
 pub struct Apple {
     pub license_accepted: Option<bool>,
     pub first_launch_done: Option<bool>,
+    /// The CoreSimulator the system has installed (`1174.21`), when it could be read.
+    pub core_simulator: Option<String>,
+    /// The CoreSimulator the selected Xcode ships, when it could be read.
+    pub xcode_core_simulator: Option<String>,
 }
 
 /// Free space on the volume holding something simee writes.
@@ -392,6 +396,38 @@ fn apple(facts: &Facts, out: &mut Vec<Finding>) {
         )),
         None => {}
     }
+    match (&a.core_simulator, &a.xcode_core_simulator) {
+        (Some(sys), Some(xc)) if sys == xc => {
+            out.push(row("xcode", "core_simulator", Level::Ok, format!("CoreSimulator {sys} matches Xcode's"), None))
+        }
+        (Some(sys), Some(xc)) => out.push(row(
+            "xcode",
+            "core_simulator",
+            Level::Warn,
+            format!("CoreSimulator {sys} is installed but the selected Xcode ships {xc}: simulators may not start or lack APIs"),
+            command("sudo xcodebuild -runFirstLaunch"),
+        )),
+        _ => {}
+    }
+}
+
+/// The fixes `doctor --fix` may run on its own: an Android `tooling_install`, which needs no sudo
+/// or Apple ID and still answers to the tooling policy. Each is `{area, id, method, params}`,
+/// the same call once however many findings name it.
+pub fn unattended_fixes(report: &Value) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for f in report["findings"].as_array().into_iter().flatten() {
+        let fix = &f["fix"];
+        let runs = fix["kind"] == "method" && fix["method"] == "tooling_install" && fix["params"]["platform"] == "android";
+        if !runs || !matches!(f["status"].as_str(), Some("warn" | "fail")) {
+            continue;
+        }
+        let call = json!({"area": f["area"], "id": f["id"], "method": fix["method"], "params": fix["params"]});
+        if !out.iter().any(|c| c["method"] == call["method"] && c["params"] == call["params"]) {
+            out.push(call);
+        }
+    }
+    out
 }
 
 fn disk(facts: &Facts, out: &mut Vec<Finding>) {

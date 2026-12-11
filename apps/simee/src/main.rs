@@ -216,6 +216,13 @@ enum Cmd {
         /// Print JSON.
         #[arg(long)]
         json: bool,
+        /// Run the fixes that need no sudo or Apple ID (installs of Android's SDK pieces), after one
+        /// confirmation, then check again.
+        #[arg(long)]
+        fix: bool,
+        /// Answer `--fix`'s confirmation.
+        #[arg(long, short = 'y', requires = "fix")]
+        yes: bool,
     },
     /// Open the desktop window of this simee's version: one installed beside simee or in its
     /// package's prefix, else (macOS) one in /Applications or ~/Applications, else one fetched
@@ -2454,8 +2461,31 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 write!(out, "{}", list_text(&devices)?)?;
             }
         }
-        Cmd::Doctor { json } => {
-            let r = call("doctor", json!({}))?;
+        Cmd::Doctor { json, fix, yes } => {
+            let mut r = call("doctor", json!({}))?;
+            if fix {
+                let fixes = sim_core::doctor::unattended_fixes(&r);
+                if fixes.is_empty() {
+                    writeln!(err, "simee: nothing to fix without sudo or an Apple ID")?;
+                }
+                for f in &fixes {
+                    writeln!(
+                        err,
+                        "simee: {}: {}",
+                        f["id"].as_str().unwrap_or(""),
+                        doctor::fix_text(&json!({"kind": "method", "method": f["method"], "params": f["params"]}))
+                    )?;
+                }
+                if !fixes.is_empty() && (yes || ask_a_person(&format!("run {} fix(es)?", fixes.len()))?.unwrap_or(false)) {
+                    for f in &fixes {
+                        let mut params = f["params"].clone();
+                        params["confirm"] = json!(true);
+                        let done = call(f["method"].as_str().unwrap_or(""), params)?;
+                        writeln!(err, "simee: {}: {} done", f["id"].as_str().unwrap_or(""), done["done"])?;
+                    }
+                    r = call("doctor", json!({}))?;
+                }
+            }
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             } else {
