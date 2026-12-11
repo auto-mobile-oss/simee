@@ -475,6 +475,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `audio_capture_start`
   - `audio_capture_stop`
   - `audio_mute`
+  - `mic_source`
   - `audio_transcribe`
   - `audio_wait`
 - `stream`

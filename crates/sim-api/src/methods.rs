@@ -2475,6 +2475,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          unmute restores the volume it had",
     ),
     (
+        "mic_source",
+        "device, source(off|silence|tone|file), bundle_id?, hz?, gain?, path?, set?",
+        "What an app's microphone hears, without a driver or root (#2948): a tone (hz, default 440; gain 0-1 of full scale, \
+         default 0.5), a WAV file on the host (path, absolute; looped; gain default 1), silence, or off (the host's input \
+         again). For bundle_id's app, else every app on the device without its own. simee's in-app shim, which `launch` \
+         inserts into an app that has a source, hands the app's Core Audio input (AVAudioEngine, voice processing IO, \
+         AudioQueue) the source's samples; an app launched with it follows later changes within about 250 ms, one launched \
+         without needs a relaunch. Not covered: apps simee doesn't launch, and system processes (Siri, dictation)",
+    ),
+    (
         "audio_transcribe",
         "path(.wav), language?, model?",
         "Speech in a WAV file as text, offline (#2952): needs no device, so it takes a capture from audio_capture_stop {path} on \

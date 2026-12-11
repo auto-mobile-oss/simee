@@ -25,7 +25,7 @@ auto-mobile.
 | Can simee be the device's audio endpoint (receive output, supply mic samples) through a private API? | No. No I/O port or SimulatorKit class carries samples. The only audio port (`com.apple.CoreSimulator.Audio.HostRoute`) selects host device UIDs. **[verified port list; inferred: no hidden sample path]** |
 | Driverless output capture | Yes. A Core Audio **process tap** (public, macOS 14.2+) on the device's PIDs captures its output exactly, with no driver. **[verified]** |
 | Driverless per-device "null sink" | Yes, three ways: a muted process tap, `sim_volume = 0`, or pinning output to a silent device. **[verified]** |
-| Driverless microphone injection | No. Pointing the guest at a tap-backed aggregate fails (`AudioQueueStart` -66628), and the router hides such devices. Mic injection needs a real loopback device (driver) or in-app hooking. **[verified failure]** |
+| Driverless microphone injection | Not through a host device: pointing the guest at a tap-backed aggregate fails (`AudioQueueStart` -66628), and the router hides such devices **[verified failure]**. Per app, yes: simee's in-app shim wraps the app's HAL IOProc and feeds it a tone, a file or silence (`mic_source`, #2948; "Driverless microphone input, per app" below) **[verified on iOS 27.2]**. |
 | Per-device pinning to a device the router refuses (BlackHole 2ch) | Works by writing the guest's `audiosettings.plist`, which bypasses the router. Applies to audio clients that start after the write. **[verified]** |
 | Camera | iOS 26.5 exposes no video capture device. CMCapture has only stub `FigCaptureSourceSimulator` / `FigCaptureSessionSimulator`, and no CoreSimulator port or string mentions a camera. **[verified]** Injecting auto-mobile's poster dylib through simee `launch` env works. **[verified]** |
 | Device-wide injection | Boot environment (`simee boot --env DYLD_INSERT_LIBRARIES=…`, or `network_shape {inject:"boot"}`): every process loads the dylib, including WebKit's ExtensionKit processes **[verified, network-shaping test]**. `launchctl setenv`: observed on iOS 26.5 (network-shaping test, see `docs/research/network-shaping.md`): after `launchctl setenv DYLD_INSERT_LIBRARIES <dylib>` inside the device, processes launchd starts afterwards load the dylib (MobileSafari relaunched, `managedappdistributiond`, `mlhostd`). Already-running processes do not until restarted. ExtensionKit extensions (e.g. `com.apple.WebKit.Networking`, `WebContent`) get a sanitized environment and never load it. `launchctl unsetenv` restores the device. |
@@ -212,10 +212,64 @@ kTCCServiceMicrophone" but still recorded. Apps use `simee privacy grant microph
   device's UID **[verified with BlackHole]**, even though the router refuses BlackHole. Isolating
   two simulators still needs one loopback device per simulator, because a pin selects a device, not
   channels.
-- **Driverless, per app [inferred, not built]:** inject a dylib, the same way as the camera poster,
-  that replaces the input side of `AURemoteIO` / `AVAudioEngine.inputNode` / `AudioQueueNewInput`
-  with PCM read from a file or socket. This needs no host change, but each audio API has to be
-  hooked and system apps cannot be covered.
+- **Driverless, per app [verified on iOS 27.2, #2948]:** simee's in-app shim. See the next
+  section.
+
+### Driverless microphone input, per app
+
+`mic_source {device, source: off|silence|tone|file, bundle_id?, hz?, gain?, path?}` sets what an
+app's microphone hears; `launch` inserts simee's in-app shim (`crates/sim-api/native/app_shim.c`)
+into an app that has a source, its own or the device's. No driver, no root, no host change.
+
+- **Where to hook [verified, iOS 27.2].** Every in-process audio input on the simulator ends in an
+  IOProc that the app's audio stack registers with the simulator's Core Audio HAL client through
+  `AudioDeviceCreateIOProcID` (the classic call: the block and clocked variants were not used).
+  Interposing `AudioUnitRender` first saw only the output mixer's renders (`aumx`/`mcmx`, bus 0):
+  AVAudioEngine's input node never pulls bus 1 through it. The shim wraps the IOProc and hands it
+  a copy of the input's layout (float32, each buffer's own channel count) filled from the source,
+  at the device's nominal rate; the device's own input buffers are never written. The HAL calls
+  are not in the iOS SDK's headers, so the shim declares them weak.
+- **Per app, not device-wide [owner refinement, 2026-12-09].** The shim links Core Audio, so it
+  goes only into apps `launch` starts with a source, never into launchd's environment: SpringBoard
+  and the system's processes stay out of the audio path. An app launched with it follows later
+  `mic_source` calls within about 250 ms (it polls its source files); an app launched without needs
+  a relaunch, and apps simee doesn't launch (the home screen, XCUITest) are not covered.
+- **Real time.** The I/O cycle allocates nothing, takes no lock and makes no syscall: the poller
+  publishes each source into a fixed slot through an atomic pointer, a file's samples are mapped on
+  the poller's queue (mono float32 at 48 kHz, converted on the host by `sim_audio::mic`) and
+  resampled in the cycle, and each wrapped IOProc has its own fixed buffers.
+- **Measured [verified]** with `docs/research/mic-input/` (a sample app that records 2 s from
+  AVAudioEngine's input node through a tap and reports RMS and the zero-crossing frequency) on an
+  iPhone 17 Pro, iOS 27.2 (24B8117), Xcode 27.2, on a MacBook Pro with its built-in microphone:
+
+  | Source (`mic_source`) | Session | Heard |
+  | --- | --- | --- |
+  | none (real microphone) | PlayAndRecord | -50 to -68 dBFS room noise |
+  | tone 440 Hz, gain 0.5 (app) | PlayAndRecord | 440 Hz, -9.2 dBFS (RMS 0.348) |
+  | tone 440 Hz, gain 0.5 (app) | voiceChat, voice processing IO | 440 Hz, -9.2 dBFS |
+  | file: 660 Hz WAV, 44.1 kHz stereo (app) | voiceChat, voice processing IO | 660 Hz, -9.4 dBFS |
+  | tone 1000 Hz, gain 0.25 (device) | PlayAndRecord | 1000 Hz, -15.2 dBFS |
+  | silence (app) | PlayAndRecord | RMS 0 (digital silence) |
+  | off | PlayAndRecord | room noise again |
+
+  A switch from tone to silence 2 s into a 4 s recording left 39% of the recording's energy, the
+  tone's first 1.6 s: the running app followed the change live.
+
+  Reproduce (a booted simulator `<udid>`, a `simee serve` running):
+
+  ```bash
+  docs/research/mic-input/build.sh /tmp/out          # /tmp/out/MicSample.app
+  xcrun simctl install <udid> /tmp/out/MicSample.app
+  xcrun simctl privacy <udid> grant microphone dev.simee.research.mic
+  simee call mic_source '{"device":"<udid>","bundle_id":"dev.simee.research.mic","source":"tone","hz":440}'
+  simee call launch '{"device":"<udid>","bundle_id":"dev.simee.research.mic","args":["-voice","1"]}'
+  cat "$(xcrun simctl get_app_container <udid> dev.simee.research.mic data)/tmp/mic.json"
+  ```
+- **Not yet measured:** a host with no input device. There the device's aggregate has no input
+  stream, so the IOProc gets no input buffers to fill, and `AVAudioSession` may refuse
+  `PlayAndRecord` before any IOProc exists; making the session look as if it has an input is the
+  issue's second half. `AudioQueueNewInput` recorders (whose queue may run its IOProc out of the
+  app's process) and two simulators at once are also unmeasured.
 
 ## 3. Camera
 

@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use sim_core::plist::Scalar;
 
+pub mod mic;
 pub mod stream;
 
 /// The helper's Swift source.
