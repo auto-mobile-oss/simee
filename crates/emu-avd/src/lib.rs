@@ -555,7 +555,7 @@ pub fn running_blocker_with(name: &str, dir: &Path, running: Option<&Path>, args
 }
 
 /// [`running_blocker_with`] for a listing: a held lock is reported as it is seen, without waiting out
-/// a phantom holder (a forked child's copy), so a listing never pays [`SETTLE`] per running AVD.
+/// a phantom holder (a forked child's copy), so a listing never pays `SETTLE` per running AVD.
 /// Erase, delete and export use the settled one.
 pub fn running_blocker_now_with(name: &str, dir: &Path, running: Option<&Path>, args: &dyn Fn(i32) -> Option<String>) -> Option<Busy> {
     blocker(name, dir, running, args, false)
