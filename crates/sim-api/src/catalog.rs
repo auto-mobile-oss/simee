@@ -189,10 +189,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "help" | "identity" | "host" | "doctor" | "devices_usage" | "memory_sample" | "form_factors" | "devices" | "runtimes"
         | "device_types" | "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "apps"
         | "ca_debug_state" | "logs" | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic"
-        | "containers" | "ls" | "read" | "du" | "crash_reports" | "info" | "defaults_read" | "network_state" | "network_flows"
-        | "network_env" | "audio_state" | "settle" | "admission_check" | "camera_sources" | "camera_links" | "links" | "link_status" => {
-            Read
-        }
+        | "containers" | "ls" | "read" | "du" | "crash_reports" | "failures_watch" | "info" | "defaults_read" | "network_state"
+        | "network_flows" | "network_env" | "audio_state" | "settle" | "admission_check" | "camera_sources" | "camera_links" | "links"
+        | "link_status" => Read,
         // Reads a WAV file on the host; the first call fetches the model into simee's state directory (#2952).
         "audio_transcribe" => Read,
         // Listens to the device's audio tap until it hears what it waits for (#2951).
@@ -654,7 +653,8 @@ pub fn group(method: &str) -> Option<Group> {
         "add_media" => Settings,
         "add_files" => Files,
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
-        | "mem_vmmap" | "mem_history" | "mem_meminfo" | "mem_alloc_sites" | "hang_watch" | "memory" | "crash_reports" | "console" => Debug,
+        | "mem_vmmap" | "mem_history" | "mem_meminfo" | "mem_alloc_sites" | "hang_watch" | "memory" | "crash_reports"
+        | "failures_watch" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "push_file" | "pull_file" | "defaults_read"
         | "defaults_write" | "reset_keychain" | "app_export" | "app_import" => Files,
         // An app's databases are files in its containers, reached as `ls` and `read` reach them.
