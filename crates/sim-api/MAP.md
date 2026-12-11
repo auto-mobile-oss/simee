@@ -42,6 +42,7 @@ the JSON-lines unix socket API:
 - `keyboard_tests.rs` (`keyboard.rs`' tests: both paths on a fake reader, fake iOS keys and a fake guest, and their parity on one screen)
 - `launchctl_helper.rs` (the device's `launchctl` through simee's in-device helper, #2740: one kept helper per device, built on first use, restarted when it died, and a spawned `launchctl` exactly as before on any failure, for unserved calls, and for calls that pass variables (a library's load check))
 - `launchctl_slot.rs` (the pure part of `launchctl_helper`: which calls the helper answers, the per-device slot, and the backoff after a failed start or a timed-out call (an exit restarts at once); builds on every host)
+- `journal.rs` (`journal` and `journal_revert`, #2462: the process's mutation journal over `sim_core::journal`, the hook `methods::call` runs around a journaled setter (its prior read first, on the setter's own path; Android `settings` put and delete so far), `COVERAGE` of the setters the design names, and the revert `awake::settle` also runs when a lease ends)
 - `lease.rs` (`device_lease`, #2461: the process's lease table over `sim_core::device_lease`, and the gate `methods::call` runs before a mutating call on a device: refuse another owner's, then take a turn in `device_queue.rs`)
 - `tasks.rs` (`tasks` and `window_mode` on Android, #2483: stock only; the dump read, the plan run candidate by candidate with the dump read back after each, and the freeform settings turned on and reported)
 - `METHODS` table and dispatcher (`methods.rs`)

@@ -518,6 +518,28 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Pure in-process state: no stock tool does this, so `backend` does not apply",
     ),
     (
+        "journal",
+        "device, reveal?",
+        "What a lease's changes replaced (#2462): under a `device_lease`, a journaled setter reads the value it is about to replace and \
+         records it first; the first prior wins, so a second change keeps what the device had before the first. Lists the device's \
+         entries oldest first: seq, owner, kind (`setting:<namespace>:<key>`), key, method, backend_used (the path the setter ran on), \
+         state (applied, reverted, diverged, revert_failed) and prior and applied, redacted unless `reveal` (they can hold user data). \
+         `dirty` is true when an entry couldn't be put back. `journaled` names the methods that record (`settings` put and delete on \
+         Android so far) and `not_journaled` the setters that don't yet: their changes stay. A lease's end (release, force, ttl, connection) puts the priors back. The journal \
+         lives in the server process: a restart clears it. Returns device, holder, count, dirty, journaled, not_journaled, entries. Pure in-process state, so \
+         `backend` does not apply",
+    ),
+    (
+        "journal_revert",
+        "device, to_seq?",
+        "Puts back what the journal recorded on a device (#2462), newest first, keeping the lease held; `to_seq` puts back only the \
+         entries after that seq. Each entry is compared with the device first: a value equal to what the change left is written back \
+         (or deleted, when the setting wasn't there); one already as it was counts as reverted; one someone else changed since is left \
+         alone and reported `diverged`. Each entry uses the path its setter ran on (native or stock) and falls back to auto when that path has gone; every step \
+         says which ran in backend_used. `backend` does not apply (it is the setter's own choice). Returns device, reverted \
+         (count), steps [{seq, kind, key, outcome (reverted|diverged|revert_failed), backend_used, error?}]",
+    ),
+    (
         "highlight",
         "device?, shapes?, ttl_ms?(5000), append?(false), clear?(false), backend?(auto|native|stock)",
         "Shapes drawn over a device's frames on the host (#2525), on both platforms: screenshots (`screenshot` with `highlights: true`) and Linux \
@@ -2965,6 +2987,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "unpark",
     // Who may change a device, and in what order (#2461): the process's lease table, no device call.
     "device_lease",
+    // What a lease's changes replaced, and putting it back (#2462).
+    "journal",
+    "journal_revert",
     "scene_get",
     "scene_set",
     // One device's 3D scene described and rendered with no window (`scene_view.rs`, #156).
@@ -3502,7 +3527,10 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     // Checked before anything is made; `create` checks its own (its AVD is written tagged).
     let created_by = if matches!(method, "clone" | "import") { crate::storage::created_by_param(p)? } else { None };
     let prior = ensure_unparked(s, method, p, passive)?;
+    // Under a lease, a journaled setter's prior is read first and recorded once it worked (#2462).
+    let journaled = crate::journal::before(s, method, p);
     let result = routed(s, method, p).map_err(|e| explain_no_match(&e, p, searched.as_deref(), Some(s.android.backend().avd_home())));
+    crate::journal::after(journaled, &result);
     let result = match (result, created_by) {
         (Ok(made), Some(tag)) => tag_made(s, method, made, tag),
         (result, _) => result,
@@ -5022,6 +5050,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::thumbnail::is_method(m) => crate::thumbnail::call(s, p),
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
         m if crate::lease::is_method(m) => crate::lease::call(s, p),
+        m if crate::journal::is_method(m) => crate::journal::call(s, m, p),
         // Records what it replaces under a lease, put back when the lease ends (#2463).
         m if crate::awake::is_method(m) => crate::awake::call(s, m, p),
         m if crate::highlight::is_method(m) => crate::highlight::call(s, p),

@@ -260,6 +260,8 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `unpark`
   - `admission_check`
   - `device_lease`
+  - `journal`
+  - `journal_revert`
   - `settle`
   - `profile`
   - `clone`

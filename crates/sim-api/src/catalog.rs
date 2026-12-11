@@ -134,6 +134,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         // The lease table (#2461): taking, renewing, releasing and forcing change who may act; a
         // status reads (`call_effect`).
         "device_lease" => Set,
+        // The journal (#2462): listing reads (priors redacted; `reveal` raises it to Danger,
+        // `call_effect`); a revert writes back what a lease changed.
+        "journal" => Read,
+        "journal_revert" => Act,
         // The 3D view of this process (#156): reads, and sets the camera and a device's turn.
         "scene_get" => Read,
         "scene_set" => Set,
@@ -581,7 +585,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "reset" | "info" | "park" | "unpark"
-        | "device_lease" => Lifecycle,
+        | "device_lease" | "journal" | "journal_revert" => Lifecycle,
         "golden_ensure" | "golden_list" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,

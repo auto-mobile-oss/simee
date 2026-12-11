@@ -127,6 +127,7 @@ pub mod intent;
 pub mod ios_display;
 pub mod ios_memory;
 pub mod ivf;
+pub mod journal;
 #[cfg(not(target_family = "wasm"))]
 pub mod kernel;
 pub mod keyboard_layout;

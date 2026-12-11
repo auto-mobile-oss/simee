@@ -113,6 +113,7 @@ mod ios_hang;
 mod ios_links;
 #[cfg(test)]
 mod ios_service;
+mod journal;
 mod keyboard;
 #[cfg(target_os = "macos")]
 mod launchctl_helper;
