@@ -83,7 +83,10 @@
             Name="simee"
             Description="simee devices in one window"
             Target="[INSTALLFOLDER]simee-desktop.exe"
-            WorkingDirectory="INSTALLFOLDER" />
+            WorkingDirectory="INSTALLFOLDER">
+          <!-- System.AppUserModel.ID: the same ID desktop/src/app_id.rs sets on the process. -->
+          <ShortcutProperty Key="{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 5" Value="dev.simee.desktop" />
+        </Shortcut>
         <RegistryValue Root="HKCU" Key="Software\simee\Installed" Name="shortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </StandardDirectory>
