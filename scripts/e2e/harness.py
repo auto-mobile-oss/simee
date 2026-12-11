@@ -1015,7 +1015,9 @@ def main() -> int:
                 except (CallError, KeyError, TypeError, ValueError):
                     e["api"] = 36
             if not e["fixture"]:
-                del e["fixture"]
+                # Its id goes too: a row naming {fixture_id} (uninstall, prefs, db) would act on an
+                # app that was never installed and fail instead of skipping.
+                del e["fixture"], e["fixture_id"]
                 log(f"{plat}: no fixture app: install, uninstall and the fixture's rows are skipped (scripts/ondevice-build.sh {plat})")
             env_by_plat[plat] = e
         c.close()
