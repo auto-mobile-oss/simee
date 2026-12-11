@@ -48,6 +48,8 @@ android-reset|android|android-reset.sh|Emulator internals: guest resets
 android-steps|android|api-steps.sh --android|Software mode through emu -avd (tap, screenshot)
 android-farm|android|android-farm.sh|Android farm
 android-bundle|android|android-bundle.sh|Android: device bundles
+android-messages|android|android-messages.sh|Android: Google Messages off in a golden clone (#2720)
+android-balloon|android|android-balloon.sh|Android: a memory balloon target per device (#2719)
 software-mode|linux|software-mode.sh|Boot to sys.boot_completed with emu's devices
 encode-linux|linux|encode-linux.sh|Video encode (H.264, OpenH264 on Linux)
 software-profile|linux|software-profile.sh|Software mode: a smaller screen and 30 Hz
