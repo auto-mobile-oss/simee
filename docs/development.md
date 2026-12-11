@@ -475,6 +475,7 @@ simulator APIs and is the reference for behavior. Three layers check simee again
 | `SIMEE_E2E_UDID=<udid> cargo nextest run -p simee --test e2e` | simee commands on a real device; identity matches `simctl` |
 | `scripts/parity.sh <udid>` | identity, screenshot size and pixels, and app list match `simctl` |
 | `scripts/automobile-harness.sh <udid>` | auto-mobile acquires, observes and drives a simee-booted device (private daemon; touches no other daemon) |
+| `scripts/e2e-harness.sh` | every API method on both platforms and backends, the CLI, MCP and desktop fronts, against a baseline ([End-to-end harness](#end-to-end-harness)) |
 
 Unit tests never read or write the developer's state, and run on a host with no `HOME` (some CI
 shells and process runners start without one, #1580): a sim-api test that drives methods keeping
@@ -489,6 +490,71 @@ Android checks (Apple silicon): `cargo run -p simee-emu -- -avd <name> -show-ker
 
 Many devices of both platforms at once: `scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556`
 runs each harness through one private AutoMobile daemon, one session per device.
+
+## End-to-end harness
+
+`scripts/e2e-harness.sh` calls every API method on real devices it makes for the run, an iOS
+simulator and an Android AVD, and deletes them afterwards. It starts a private `simee serve`
+(its own socket and state directory under the report), creates and boots the devices, and runs
+the method matrix on both platforms at once: each method on each platform `help` lists, once per
+backend (`native`, `stock`) where the method has two. Then it runs the smoke set through the CLI
+(`simee call` and a few subcommands) and the MCP server (`simee mcp` over stdio: `tools/list`
+against the method table, resources, prompts, and each smoke tool), and the desktop binary's
+scriptable flags (`--list-environments`; `--list-scenes` and `--snap` with a debug build, since a
+release build has no headless tooling).
+
+```bash
+scripts/e2e-harness.sh --smoke                          # the smoke set: about 6 minutes
+scripts/e2e-harness.sh                                  # every method: about 11 minutes
+scripts/e2e-harness.sh --simee path/to/simee --platform android --only 'screenshot|tap'
+scripts/e2e-harness.sh --update-baseline                # record this run as the baseline
+```
+
+- **Needs** an Apple-silicon Mac with Xcode (it sources `scripts/xcode-env.sh`, so an Xcode that
+  isn't selected is found) and the Android SDK with an API 36 arm64 image (`--android-image`
+  picks another), or Linux with KVM for Android alone. iOS uses the newest runtime that runs
+  `--ios-device-type` (iPhone 17 by default).
+- **Test apps**: `scripts/ondevice-build.sh` builds `Placeholder.app` and the playground APK into
+  `ondevice/out`, where the harness finds them (or `--ios-app`, `--android-apk`). Without them
+  the rows that need an installed app are skipped, saying so.
+- **The matrix** is `scripts/e2e/matrix.json`: per method, its params on each platform, its
+  phase (setup, read, act, state, teardown), whether it is in the smoke set, what it saves for
+  later calls, calls before and after it, and why a method is skipped (host-wide methods such as
+  `tooling_install`, form factors the run has no device for). A method the matrix doesn't name
+  runs with `{device}` when that is all it needs, else it is skipped with "no fixture", so a new
+  method shows up as a gap rather than passing unseen.
+- **The report**, `report.json` and `report.md` in `target/e2e/<time>/` (or `--out`): one row per
+  method, platform, backend and front, with pass, fail or skip, the time and the error; each
+  result is kept in `files/<platform>/results/`. `scripts/e2e/reports/` keeps a few curated
+  `report.md`s in the tree, each with a note saying what was edited by hand.
+- **The baseline**, `scripts/e2e/baseline.json`, is the result each row had in the recorded run.
+  The harness exits 1 on a regression: a row that fails now and didn't fail in the baseline
+  (including a row the baseline doesn't have). A known failure stays a failure in the report
+  without failing the run, and a row that passed and is now skipped is listed as lost coverage.
+  Exit 2 is a setup error (no binary, a device that didn't boot), 130 an interrupted run.
+  `--update-baseline` refuses either. A full run replaces the baseline, and a partial one
+  (`--smoke`, `--only`, one platform or front) replaces the keys of the methods it ran, so a key
+  no run produces any more doesn't stay excused.
+- **The host**: every boot goes through simee's admission gate, `--admission wait` by default
+  (`refuse` stops when the host is busy; `ignore` skips it), and create and clone refuse when
+  the host has no room (or ignore, with `--admission ignore`). With
+  `BOOT_PREFIX` set (a command and its arguments, such as `boot-slot.sh --`), the harness
+  runs `$BOOT_PREFIX true` before each boot, as `farm-bench-android.sh` does, and a gate that
+  refuses ends the run as a setup error. A method `matrix.json` doesn't name runs only when it
+  takes a `device`; one that names none could act on the whole host, so it skips until the
+  matrix says how to call it.
+- **A device that stops mid-run** (an emulator that exits) is one failure, "the device stopped
+  during the run", and that platform's remaining rows are skipped. The AVD's `simee/` logs
+  (`emu.log`, `console.log`) are copied into `files/android/emu-logs/` before the device is
+  deleted, since deleting it deletes them.
+- It stops devices only through simee (`shutdown`, `delete`) and the server by its own pid, so
+  other emulators and simulators on the host are left alone. `simee serve` and `simee mcp` run in
+  their own sessions, so a terminal's Ctrl-C (or closing it: SIGHUP) reaches only the harness,
+  which deletes the devices made so far, even when a create or boot failed partway, and still
+  writes the report. At the end it deletes any device
+  whose name carries the run's (a clone or import whose own cleanup failed).
+- `scripts/test-e2e-harness.sh` tests the harness's own logic without a device (help's params,
+  substitution, result paths, plans, the baseline compare); `scripts/check.sh` runs it.
 
 ## Install
 
