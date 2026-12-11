@@ -3,9 +3,9 @@
 //! shell loop of `dumpsys dropbox --print` ([`sim_core::dropbox`]) and answered in iOS's shape: a
 //! list of strings, newest first, each a report whose first line says when, what and where.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use sim_android::Android;
 
 use crate::params::str_param;
@@ -25,6 +25,17 @@ pub(crate) fn crash_reports(android: &Android, d: &sim_android::Device, p: &Valu
 /// others past [`DUMP`]'s cap. A tag whose dump was cut there (DropBox prints oldest first, so
 /// its newest entries are the ones missing) puts a line starting `incomplete:` first in the list.
 fn reports(adb: &sim_android::apps::Adb, app: Option<&str>) -> Result<Value, String> {
+    let (mut entries, cut) = entries(adb, app)?;
+    // Newest first across tags, as one dump of every tag would sort them.
+    entries.sort_by(|a, b| b.time.cmp(&a.time));
+    let note = (!cut.is_empty()).then(|| Value::String(incomplete(&cut)));
+    let reports = entries.into_iter().map(|e| Value::String(e.report()));
+    Ok(Value::Array(note.into_iter().chain(reports).collect()))
+}
+
+/// Every crash entry DropBox holds (`app`'s alone when given), in no order, and the tags whose
+/// dumps reached [`DUMP`]'s cap.
+fn entries(adb: &sim_android::apps::Adb, app: Option<&str>) -> Result<(Vec<sim_core::dropbox::Entry>, Vec<&'static str>), String> {
     let mut cut = Vec::new();
     let mut entries = Vec::new();
     for tag in sim_core::dropbox::TAGS {
@@ -35,13 +46,63 @@ fn reports(adb: &sim_android::apps::Adb, app: Option<&str>) -> Result<Value, Str
         if ran.truncated {
             cut.push(*tag);
         }
-        entries.extend(sim_core::dropbox::parse(&ran.stdout));
+        entries.extend(sim_core::dropbox::parse(&ran.stdout).into_iter().filter(|e| app.is_none_or(|a| e.is_of(a))));
     }
-    // Newest first across tags, as one dump of every tag would sort them.
-    entries.sort_by(|a, b| b.time.cmp(&a.time));
-    let note = (!cut.is_empty()).then(|| Value::String(incomplete(&cut)));
-    let reports = entries.into_iter().filter(|e| app.is_none_or(|a| e.is_of(a))).map(|e| Value::String(e.report()));
-    Ok(Value::Array(note.into_iter().chain(reports).collect()))
+    Ok((entries, cut))
+}
+
+/// The longest one `failures_watch` call waits.
+const MAX_WAIT: Duration = Duration::from_secs(60);
+
+/// How often a waiting call reads DropBox again.
+const POLL: Duration = Duration::from_millis(1000);
+
+/// `failures_watch` for the running device `d` (#2469): the crashes, ANRs and native crashes
+/// DropBox filed after `cursor`, waiting up to `wait_ms` for one.
+pub(crate) fn failures_watch(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    let app = str_param(p, "bundle_id").map(sim_android::apps::package_name).transpose()?;
+    let adb = d.adb(android)?;
+    watch(&adb, app, p, POLL)
+}
+
+fn watch(adb: &sim_android::apps::Adb, app: Option<&str>, p: &Value, poll: Duration) -> Result<Value, String> {
+    use sim_core::failure_feed::{Cursor, page};
+    let cursor = str_param(p, "cursor").map(Cursor::parse).transpose()?;
+    let wait = match p.get("wait_ms") {
+        None | Some(Value::Null) => Duration::ZERO,
+        Some(v) => Duration::from_millis(v.as_u64().ok_or_else(|| format!("`wait_ms` must be a whole number of milliseconds, not {v}"))?),
+    }
+    .min(MAX_WAIT);
+    let deadline = Instant::now() + wait;
+    let mut from = cursor;
+    loop {
+        let (all, cut) = entries(adb, app)?;
+        let got = page(all, from.as_ref());
+        // Without a cursor the first call only starts the feed; a wait there would watch for nothing.
+        let started = from.is_none();
+        let now = Instant::now();
+        if started || !got.failures.is_empty() || now >= deadline {
+            let failures: Vec<Value> = got.failures.iter().map(failure).collect();
+            let mut out = json!({"cursor": got.cursor.encode(), "failures": failures});
+            if !cut.is_empty() {
+                out["incomplete"] = Value::String(incomplete(&cut));
+            }
+            return Ok(out);
+        }
+        from = Some(got.cursor);
+        std::thread::sleep(poll.min(deadline - now));
+    }
+}
+
+/// One failure as the feed answers it.
+fn failure(e: &sim_core::dropbox::Entry) -> Value {
+    use sim_core::dropbox::Kind;
+    let kind = match e.kind {
+        Kind::Crash => "crash",
+        Kind::Anr => "anr",
+        Kind::Native => "native_crash",
+    };
+    json!({"at": e.time, "kind": kind, "tag": e.tag, "process": e.process, "pid": e.pid, "package": e.package, "summary": e.summary, "report": e.report()})
 }
 
 /// The note a list whose `cut` tags' dumps reached [`DUMP`]'s cap starts with.
@@ -139,5 +200,56 @@ mod tests {
         assert!(mine.as_array().expect("list").iter().all(|r| r.as_str().is_some_and(|r| r.contains(" com.example.app pid "))), "{mine}");
         let empty = GuestRig::new("crash-none");
         assert_eq!(reports(&empty.adb(SERIAL), None), Ok(json!([])));
+    }
+
+    #[test]
+    fn a_watch_starts_at_now_then_answers_only_what_came_after() {
+        let rig = GuestRig::new("crash-watch");
+        dropbox(&rig);
+        let none = Duration::from_millis(1);
+        let first = watch(&rig.adb(SERIAL), None, &json!({}), none).expect("first");
+        assert_eq!(first["failures"], json!([]));
+        let cursor = first["cursor"].as_str().expect("cursor").to_owned();
+        assert_eq!(cursor, "f1|2026-11-29 10:16:00|1");
+        // Nothing new: an empty page and the same cursor, after the wait runs out.
+        let quiet = watch(&rig.adb(SERIAL), None, &json!({"cursor": cursor, "wait_ms": 20}), none).expect("quiet");
+        assert_eq!(quiet, json!({"cursor": cursor, "failures": []}));
+        // A crash filed since.
+        let crash = "========================================\n2026-11-29 10:20:00 data_app_crash (text, 300 bytes)\nProcess: com.example.app\nPID: 77\n\
+                     java.lang.IllegalStateException: late\n\tat a.b.C.d(C.kt:1)\n\n";
+        rig.guest_file("dropbox.data_app_crash", crash);
+        let got = watch(&rig.adb(SERIAL), None, &json!({"cursor": cursor}), none).expect("got");
+        let failures = got["failures"].as_array().expect("list");
+        assert_eq!(failures.len(), 1, "{got}");
+        assert_eq!((failures[0]["kind"].as_str(), failures[0]["pid"].as_u64()), (Some("crash"), Some(77)));
+        assert_eq!(failures[0]["at"], "2026-11-29 10:20:00");
+        assert!(failures[0]["report"].as_str().is_some_and(|r| r.contains("IllegalStateException: late")), "{got}");
+        let again = watch(&rig.adb(SERIAL), None, &json!({"cursor": got["cursor"]}), none).expect("again");
+        assert_eq!(again["failures"], json!([]));
+    }
+
+    #[test]
+    fn a_watch_wakes_when_a_crash_lands_inside_its_wait_and_filters_by_app() {
+        let rig = GuestRig::new("crash-watch-wait");
+        dropbox(&rig);
+        let cursor = watch(&rig.adb(SERIAL), None, &json!({}), Duration::from_millis(1)).expect("first")["cursor"].clone();
+        let late = "========================================\n2026-11-29 10:30:00 system_app_anr (text, 100 bytes)\nProcess: com.android.systemui\nPID: 900\nSubject: Input dispatching timed out\n\n";
+        rig.guest_file("dropbox.system_app_anr", late);
+        // The app's own watch doesn't see the system app's ANR; the device's does, at once.
+        let mine = watch(&rig.adb(SERIAL), Some("com.example.app"), &json!({"cursor": cursor, "wait_ms": 10}), Duration::from_millis(1))
+            .expect("mine");
+        assert_eq!(mine["failures"], json!([]));
+        let all = watch(&rig.adb(SERIAL), None, &json!({"cursor": cursor, "wait_ms": 60000}), Duration::from_millis(1)).expect("all");
+        assert_eq!(all["failures"][0]["kind"], "anr");
+        assert_eq!(all["failures"][0]["package"], Value::Null);
+    }
+
+    #[test]
+    fn a_watch_refuses_a_cursor_it_didnt_issue_and_a_bad_wait() {
+        let rig = GuestRig::new("crash-watch-bad");
+        let err = watch(&rig.adb(SERIAL), None, &json!({"cursor": "7"}), POLL).expect_err("cursor");
+        assert!(err.contains("failures_watch"), "{err}");
+        let err = watch(&rig.adb(SERIAL), None, &json!({"cursor": "f1||0", "wait_ms": "soon"}), POLL).expect_err("wait");
+        assert!(err.contains("wait_ms"), "{err}");
     }
 }

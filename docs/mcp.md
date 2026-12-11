@@ -421,6 +421,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `mem_meminfo`
   - `mem_alloc_sites`
   - `crash_reports`
+  - `failures_watch`
   - `console`
   - `memory`
 - `files`
