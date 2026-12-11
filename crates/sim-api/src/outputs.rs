@@ -627,8 +627,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{before: {dtuhidd_active: boolean|null, path: "legacy"|"dtuhidd"|"unknown"},
             after: {dtuhidd_active: boolean|null, path: "legacy"|"dtuhidd"|"unknown"}, elapsed_ms: number}"#,
     ),
-    // iOS (#3052): {url, route, app: the app in front afterwards or null, links?: app_links' answer
-    // when route app set them}. Kept as `object`: open_url is a core tool, within the core
+    // iOS (#3052): {url, route, app: the app in front once `route: app`'s app is (null for auto, #3135),
+    // links?: app_links' answer when route app set them}; Android (#3135): {url, app: the resumed
+    // activity's package after the open, or null}. Kept as `object`: open_url is a core tool, within the core
     // tools/list's size budget.
     ("open_url", "null | object"),
     // Android (#2441): what was installed (an app's files, or the package another user's copy was installed from) and the path.

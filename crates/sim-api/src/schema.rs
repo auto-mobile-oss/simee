@@ -111,8 +111,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "repair" => Bool,
         // select (#1120): what to extend the selection over, and by how many steps.
         "extent" => Str,
-        // scene_record: where the video and frames go, and what the screen shows (a name or a recording)
-        "output" | "source" if method == "scene_record" => Doc,
+        // scene_record: where the video and frames go (an object, typed by `scene_output`), and what
+        // the screen shows (a name or a recording)
+        "output" if method == "scene_record" => Obj,
+        "source" if method == "scene_record" => Doc,
         // camera_* and boot's camera links (#323)
         "facing" | "source" | "kind" | "camera_back" | "camera_front" => Str,
         // ui_updates on Android (#743): the app's R8 mapping.txt on the host; the window and how
@@ -725,6 +727,33 @@ fn unit(method: &str, name: &str) -> Option<&'static str> {
     })
 }
 
+/// `scene_record`'s `output`: where a take goes and how it is made (`scene_record.rs` checks each
+/// value and names what is wrong with it).
+fn scene_output() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "path": {"type": "string", "description": "the video file: .mp4 for h264 and hevc_main10, .mov for the ProRes codecs"},
+            "frames_dir": {"type": "string", "description": "a directory for a PNG sequence (frame-000001.png, ...)"},
+            "fps": {"type": "integer", "minimum": 1, "maximum": 60, "default": 30},
+            "width": {"type": "integer", "minimum": 16, "maximum": 4096, "default": 1280},
+            "height": {"type": "integer", "minimum": 16, "maximum": 4096, "default": 800},
+            "renderer": {"type": "string", "enum": ["auto", "software", "gpu"], "default": "auto"},
+            "codec": {
+                "type": "string",
+                "enum": ["h264", "hevc_main10", "prores_4444", "prores_4444_xq"],
+                "default": "h264",
+                "description": "what `path` is coded as; a codec this host can't write answers unsupported and says what is missing"
+            },
+            "bitrate": {"type": "integer", "minimum": 100_000, "maximum": 240_000_000, "description": "average bits per second; not with `crf`"},
+            "crf": {"type": "integer", "minimum": 0, "maximum": 51, "description": "a constant quantizer, 0 the best; not with `bitrate`"},
+            "supersample": {"type": "integer", "minimum": 1, "maximum": 4, "default": 2, "description": "samples a pixel along each axis, at any size"},
+            "png_depth": {"type": "integer", "enum": [8, 16], "default": 8, "description": "bits a `frames_dir` PNG channel has"}
+        }
+    })
+}
+
 /// The schema of one parameter.
 fn property(method: &str, param: &Param) -> Value {
     let ty = param_type(method, &param.name);
@@ -734,6 +763,7 @@ fn property(method: &str, param: &Param) -> Value {
         Some(Ty::Int) => json!({"type": "integer"}),
         Some(Ty::Bool) => json!({"type": "boolean"}),
         Some(Ty::StrMap) => json!({"type": "object", "additionalProperties": {"type": "string"}}),
+        Some(Ty::Obj) if method == "scene_record" && param.name == "output" => scene_output(),
         Some(Ty::Obj) => json!({"type": "object"}),
         Some(Ty::Objects) => json!({"type": "array", "items": {"type": "object"}}),
         Some(Ty::Strings) => json!({"type": "array", "items": {"type": "string"}}),
