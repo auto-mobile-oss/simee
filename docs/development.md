@@ -1056,13 +1056,22 @@ dependencies (#1768). The rules:
 - rust-cache's key ends in two hashes, of the environment and of the lockfile and manifests, so a
   dependency or toolchain change (any workspace `Cargo.toml`, so several times a day) adds a new
   entry beside the old one; a toolchain or Chrome pin change does the same to the
-  rust-toolchain action's `rustup-*` and the chrome action's `chrome-*` entries.
-  `scripts/ci/cache-prune.sh` deletes the older ones (#1977): per prefix (rust-cache's key without
-  its two hashes, rustup's host, Chrome's OS and arch, on main's ref) it keeps the most recently
-  created entry. Created, not last used: a pull request on the old lockfile restores the old
+  rust-toolchain action's `rustup-*` and the chrome action's `chrome-*` entries. So does a change
+  to the on-device Gradle cache's key (`ondevice-gradle-<hash>`, 3.3 GB), to the Windows system
+  image's (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`, 1.8 GB) and to QEMU's
+  (`qemu-<version>-<arch>-<OS>-v<N>`).
+  `scripts/ci/cache-prune.sh` deletes the older ones (#1977): per family (`scripts/ci/cache-prefix.jq`:
+  rust-cache's key without its two hashes, rustup's host, Chrome's OS and arch, the system image's
+  tag and ABI, QEMU's arch and OS, `ondevice-gradle` as one, on main's ref) it keeps the most
+  recently created entry. Golden images prune themselves and are left alone. The family is the key
+  without what changes with its inputs, so two different images never delete each other; and the
+  three workflows that build QEMU (`software-mode.yml`, `bench-linux.yml`, `bench-linux-matrix.yml`)
+  must pin one `QEMU_VERSION`, or each run on main would delete the other's entry
+  (`scripts/test-qemu-build.sh` checks it). Created, not last used: a pull request on the old lockfile restores the old
   entry, and keeping that one would delete the entry main has just saved. It has to run after
-  the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and
-  `cache-prune.yml` runs after each finished run on main of `windows.yml`, `software-mode.yml` and
+  the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves (`ondevice-android` saves the
+  Gradle cache among them), and
+  `cache-prune.yml` runs after each finished run on main of `windows.yml`, `windows-x86-boot.yml` (saves the system image), `software-mode.yml` and
   the post-merge desktop workflows (`post-merge-desktop-linux.yml`, `post-merge-desktop-windows.yml`)
   and after CI's nightly and manual runs (no `cache-usage` there); a push's CI run and a canceled
   run (a pending one a newer push replaced: it never started) start none, so a push gets two
@@ -1094,7 +1103,8 @@ dependencies (#1768). The rules:
 - The `cache-usage` job of `ci.yml` runs on main's pushes once CI's saving jobs are done, with
   `actions: write` (which only it and `cache-prune.yml` have): `scripts/ci/cache-prune.sh`, then
   `scripts/ci/cache-usage.sh`, which prints the
-  usage, the bytes per ref and the largest entries, and warns past 8 GB (it never fails on the size). Both
+  usage, the bytes per ref, the largest entries with their last use and main's bytes per family, and
+  warns past 8 GB, naming the largest families and any holding two entries (it never fails on the size). Both
   read the entry list through `scripts/ci/cache-list.sh`, page by page (`gh api --paginate` can
   stop after the first page). `cache-usage.sh` sums that list rather than asking
   `actions/cache/usage`, which is refreshed only every few minutes: measured right after the

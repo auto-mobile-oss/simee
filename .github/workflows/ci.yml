@@ -848,11 +848,12 @@ jobs:
   # this job deletes the older one first (`cache-prune.sh`, #1977). It waits for every job here
   # that saves an entry, so it prunes this run's saves too: started with the run, it deleted
   # only the previous run's, and each key kept two entries between runs (#1977).
-  # cache-prune.yml does the same after the other workflows that save (the post-merge desktop
-  # workflows among them). `actions: write` is this
-  # job's alone (and cache-prune.yml's), and it runs only on main's pushes.
+  # `ondevice-android` saves the Gradle cache (3.3 GB, a new key whenever its inputs change), so
+  # it is in `needs` too: the old entry goes in the same run. cache-prune.yml does the same after
+  # the other workflows that save (the post-merge desktop workflows among them). `actions: write`
+  # is this job's alone (and cache-prune.yml's), and it runs only on main's pushes.
   cache-usage:
-    needs: [linux, linux-coverage, kvm-arm64-smoke, mac-cross-lint]
+    needs: [linux, linux-coverage, kvm-arm64-smoke, mac-cross-lint, ondevice-android]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

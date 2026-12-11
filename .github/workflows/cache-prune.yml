@@ -1,7 +1,9 @@
 name: Cache prune
 
 # Deletes the cache entries a newer save on main has replaced (scripts/ci/cache-prune.sh,
-# #1977) right after each run on main of a workflow that saves one, so a key holds two entries for
+# #1977: rust-cache, rustup, Chrome, the on-device Gradle cache, the Windows system image and QEMU;
+# `Windows x86 boot` saves the system image) right after each run on main of a workflow that saves
+# one, so a key holds two entries for
 # minutes, not until CI's next `cache-usage` run. A push's CI run is skipped here: its
 # `cache-usage` job prunes its own run's saves before it measures (the nightly and manual CI runs,
 # whose macOS jobs save, have no `cache-usage` and prune here). A canceled run (a pending run a
@@ -10,7 +12,7 @@ name: Cache prune
 # global, so a later run catches anything one of the skipped runs left. docs/development.md "CI cache".
 on:
   workflow_run:
-    workflows: [CI, Windows, Software mode, Post-merge desktop Linux, Post-merge desktop Windows]
+    workflows: [CI, Windows, Windows x86 boot, Software mode, Post-merge desktop Linux, Post-merge desktop Windows]
     types: [completed]
     branches: [main]
   workflow_dispatch:
@@ -45,6 +47,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/ci/cache-prune.sh
+            scripts/ci/cache-prefix.jq
             scripts/ci/cache-list.sh
           sparse-checkout-cone-mode: false
       - env:
