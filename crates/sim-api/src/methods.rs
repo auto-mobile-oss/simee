@@ -2755,6 +2755,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          CoreSimulator, stock runs `simctl spawn <udid> notifyutil -p` of it; returns {backend_used}",
     ),
     (
+        "siri",
+        "device, phrase, backend?(auto|native|stock), set?",
+        "iOS only: open Siri with a typed request, as if phrase (at most 1000 bytes) had been spoken; Siri answers it on \
+         screen (read it with observe or a screenshot). Native sends AssistantServices' typed request to assistantd from an \
+         in-device tool, what XCTest's XCUISiriService does; it returns once assistantd has the request, not when an answer or \
+         intent finished. Siri must be on in the device's settings (it is on a new simulator). On iOS 26.5 Siri answers \
+         \"Siri Not Available\" (that runtime lacks Siri's on-device assets). Stock: unsupported, since \
+         `simctl` has no Siri button or assistant command. Returns {backend_used}",
+    ),
+    (
         "motion_trace",
         "device, action(record|replay), sensors?, duration_ms?, interval_ms?, trace? | csv?, hold_last?",
         "Record or replay the emulator's motion sensors over time (#191, the console's `sensor get` and `sensor set`). record: \

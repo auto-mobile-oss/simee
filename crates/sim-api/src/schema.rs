@@ -114,6 +114,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "restore_clipboard" | "clear" => Bool,
         // iOS input (#1177): repair a dtuhidd input switch before sending.
         "repair" => Bool,
+        // siri (#2486): the words said to Siri.
+        "phrase" => Str,
         // select (#1120): what to extend the selection over, and by how many steps.
         "extent" => Str,
         // scene_record: where the video and frames go (an object, typed by `scene_output`), and what

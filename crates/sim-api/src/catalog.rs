@@ -298,6 +298,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "memory" => Set,
         // A call rings and an SMS is stored each time; a shake swings the accelerometer and puts it back.
         "phone_call" | "sms" | "shake" => Act,
+        // Siri opens and acts on the request each time (#2486): a repeat asks again.
+        "siri" => Act,
         // Takes audio focus from the app that holds it, or gives it back (#2953): the app reacts each time.
         "audio_event" => Act,
         // A route moves the location over time; a motion trace reads the sensors or plays them and puts them back (#191).
@@ -593,7 +595,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "hit_test" | "foreground" | "highlight" | "screenshot_compare" | "screen_compare" | "gym_check" => Observe,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
-        | "repair_input" => Input,
+        | "repair_input" | "siri" => Input,
         // Wake and unlock (#2450): the wake key or Home, then a dismissal and the PIN.
         "wake_and_unlock" => Input,
         "act" | "global_action" => Input,

@@ -424,7 +424,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `set_hinge_angle` (iOS RequestType.swift:46) | Set a foldable's hinge angle | `fold` | covered | - |
 | `refresh_geometry` (iOS RequestType.swift:47) | Refresh the runner's cached screen geometry | none | not needed: the runner's own cache; `screen`, `safe_area` and `observe` read geometry live | - |
 | `request_appearance` (iOS RequestType.swift:48) | Light or dark appearance | `appearance` | covered | - |
-| `request_siri` (iOS RequestType.swift:49) | Send a Siri phrase | none | gap | #2486 |
+| `request_siri` (iOS RequestType.swift:49) | Send a Siri phrase | `siri` (iOS: the typed request XCUISiriService sends, from an in-device tool; no stock path) | covered | #2486 |
 | `request_clipboard` (Android WebSocketRequest.kt:361; iOS RequestType.swift:52) | Clipboard copy, get, clear | `clipboard_get`, `clipboard_set` (clear is set with empty text) | covered | - |
 | `request_device_info` (Android WebSocketRequest.kt:804) | Device model, screen and OS facts | `info`, `screen` | covered | - |
 | `request_global_action` (Android WebSocketRequest.kt:782) | Back, home, recents, notifications and other global actions | `global_action` | covered | - |

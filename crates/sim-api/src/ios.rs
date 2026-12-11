@@ -47,6 +47,7 @@ mod paste;
 mod privacy;
 mod ready;
 mod shake;
+mod siri;
 mod stock_tools;
 mod text;
 mod trust_store;
@@ -6027,6 +6028,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         // UIKit's shake motion event (#2486): native posts its notification, stock `notifyutil -p`.
         "shake" => shake::call(s, p),
+        // A typed Siri request (#2486): simee's in-device tool asks assistantd; stock has none.
+        "siri" => siri::call(s, p),
         "exec" => {
             sim_core::root_access::refuse_on_ios(opt_bool(p, "root")?.unwrap_or(false))?;
             let out = s.device(p)?.exec(need_str(p, "program")?, &strings(p, "args"), &pairs(p, "env")).map_err(err)?;
@@ -6909,6 +6912,7 @@ mod tests {
             ("device_type", "iPhone 17"),
             ("runtime", "iOS-27-2"),
             ("url", "https://example.com"),
+            ("phrase", "what time is it"),
             ("path", "/nonexistent/simee-409"),
             ("bundle_id", "dev.simee.none"),
             ("text", "a"),

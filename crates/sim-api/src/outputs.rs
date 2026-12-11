@@ -1214,6 +1214,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("sms", "{messages_started: boolean, messages_note?: string, messages_unchecked?: string}"),
     ("sensor", "{name: string, values: [number]} | {sensors: [string]}"),
     ("shake", r#"null|{backend_used: "native"|"stock", fallback_reason?: string}"#),
+    ("siri", r#"{backend_used: "native"}"#),
     (
         "motion_trace",
         r#"{sensors: [string], interval_ms: number, duration_ms: number, samples: [{t_ms: number, sensor: string, values: [number]}]}
