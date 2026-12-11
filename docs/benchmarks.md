@@ -761,6 +761,31 @@ Reproduce: `scripts/bench/android-balloon.sh`.
 Targets of 512 MiB and up killed guest processes (kills per boot varied widely across rounds, 3 to 27 at 512);
 256 MiB cost no kills and 163 MB of footprint against `off`.
 
+## Android: Google Messages off in a golden clone (#2720)
+
+Clones of the image's golden (API 36 `google_apis` arm64, 4 vCPUs, 2 GB, `emu -no-window`, a private AVD home),
+each booted once, one at a time, the order of the two arms alternating by round; `settle` is called the moment
+`sys.boot_completed` holds. `messages-off` is the clone as the golden leaves it (the golden's last boot turns
+Messages off); `messages-on` is the same clone with `pm enable --user 0 com.google.android.apps.messaging` right
+after `sys.boot_completed`, standing in for a golden built before the change. Apple M3 Max (Mac15,9, 16 CPUs,
+128 GB), macOS 26.6.2, 2026-12-11, simee 97d9d1d8a, release `emu`, medians of 8 rounds, quiet gate passed after
+341 s (1-minute load 2.2 at the start, 17.7 at the end: other lanes' work resumed; `summarize.py check` calls the
+run publishable). No stock emulator column: the stock emulator has no golden and builds none. Reproduce:
+`BENCH_QUIET_WAIT=1800 scripts/bench/android-messages.sh --rounds 8`.
+
+| Measure | messages-on | messages-off |
+| --- | --- | --- |
+| `sys.boot_completed` until settled (processes under 10% of one core for 10 s), s | 44.05 | 42.5 |
+| Guest CPU-seconds until settled | 21.75 | 19.3 |
+| First `sms`, ms (turns Messages on, makes it the SMS app, waits for its process) | | 581 |
+| Second `sms`, ms | | 18.5 |
+
+Messages off saves 2.5 CPU-seconds of guest work per boot and about 1.5 s of settle time, less than the
+3-round run of the same day suggested (6.3 s). Two of the 16 boots settled early (26.9 s on, 28.0 s off), once in
+each arm; the others sit within 1.2 s of the median. The first `sms` to a messages-off clone turned Messages on in
+all 8 rounds; one round took 68 ms and the other seven 575 to 590 ms. Host record:
+`android-messages-20261211-135557.host.json`.
+
 ## Android: device bundles
 
 `simee export` / `simee import` ([#170](https://github.com/auto-mobile-oss/simee/issues/170)) on an API 36
