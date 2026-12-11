@@ -74,8 +74,8 @@ pub struct Snapshot {
     pub start: Rung,
     pub max_uses: Option<u32>,
     pub uses: u32,
-    /// `baseline` failures in a row from earlier releases; this ladder's own are counted from
-    /// `last`.
+    /// `baseline` failures in a row from earlier releases; this ladder's own are counted by
+    /// `Ladder`.
     pub baseline_failures: u32,
     pub now_ms: u64,
 }
@@ -115,17 +115,33 @@ pub enum Step {
 /// How many `baseline` failures in a row quarantine a device.
 pub const BASELINE_FAILURE_LIMIT: u32 = 2;
 
-/// The next step. `last` is the rung just run and how it ended, or `None` at the start.
-pub fn next(s: &Snapshot, last: Option<(Rung, Outcome)>) -> Step {
-    let Some((rung, outcome)) = last else {
+/// Where one ladder run stands: the rung just run and how it ended, and how many `baseline`
+/// attempts failed in this run. Start from `Ladder::default()` and `record` each rung's outcome,
+/// so the count can't be forgotten.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ladder {
+    last: Option<(Rung, Outcome)>,
+    baseline_failed: u32,
+}
+
+impl Ladder {
+    pub fn record(self, rung: Rung, outcome: Outcome) -> Ladder {
+        let failed = rung == Rung::Baseline && outcome == Outcome::Failed;
+        Ladder { last: Some((rung, outcome)), baseline_failed: self.baseline_failed + u32::from(failed) }
+    }
+}
+
+/// The next step, given the ladder so far.
+pub fn next(s: &Snapshot, ladder: &Ladder) -> Step {
+    let Some((rung, outcome)) = ladder.last else {
         return first(s);
     };
     if outcome == Outcome::Clean {
         return Step::Done { clean: true, unreverted: Vec::new() };
     }
     if rung == Rung::Baseline && outcome == Outcome::Failed {
-        // This failure plus those before it; a third attempt is never made.
-        if s.baseline_failures + 1 >= BASELINE_FAILURE_LIMIT {
+        // This run's failures plus those of earlier releases; a third attempt is never made.
+        if s.baseline_failures + ladder.baseline_failed >= BASELINE_FAILURE_LIMIT {
             return quarantine(s, QuarantineReason::BaselineFailedTwice);
         }
         return Step::Run(Rung::Baseline);
@@ -168,6 +184,10 @@ mod tests {
     use super::*;
     use Outcome::*;
     use Rung::*;
+
+    fn at(rung: Rung, outcome: Outcome) -> Ladder {
+        Ladder::default().record(rung, outcome)
+    }
 
     fn snap() -> Snapshot {
         Snapshot {
@@ -226,24 +246,24 @@ mod tests {
             ("two earlier baseline failures", quarantined_before, quarantined(QuarantineReason::BaselineFailedTwice)),
         ];
         for (name, s, want) in rows {
-            assert_eq!(next(&s, None), want, "{name}");
+            assert_eq!(next(&s, &Ladder::default()), want, "{name}");
         }
     }
 
     #[test]
     fn clean_journal_ends_the_ladder() {
-        assert_eq!(next(&snap(), Some((Journal, Clean))), Step::Done { clean: true, unreverted: vec![] });
+        assert_eq!(next(&snap(), &at(Journal, Clean)), Step::Done { clean: true, unreverted: vec![] });
     }
 
     #[test]
     fn broker_device_climbs_the_rungs() {
         let s = snap();
-        assert_eq!(next(&s, Some((Journal, Dirty))), Step::Run(CleanApps));
-        assert_eq!(next(&s, Some((Journal, Failed))), Step::Run(CleanApps));
-        assert_eq!(next(&s, Some((CleanApps, Dirty))), Step::Run(Baseline));
-        assert_eq!(next(&s, Some((Baseline, Dirty))), Step::Run(Destroy));
-        assert_eq!(next(&s, Some((CleanApps, Clean))), Step::Done { clean: true, unreverted: vec![] });
-        assert_eq!(next(&s, Some((Destroy, Failed))), quarantined(QuarantineReason::DestroyFailed));
+        assert_eq!(next(&s, &at(Journal, Dirty)), Step::Run(CleanApps));
+        assert_eq!(next(&s, &at(Journal, Failed)), Step::Run(CleanApps));
+        assert_eq!(next(&s, &at(CleanApps, Dirty)), Step::Run(Baseline));
+        assert_eq!(next(&s, &at(Baseline, Dirty)), Step::Run(Destroy));
+        assert_eq!(next(&s, &at(CleanApps, Clean)), Step::Done { clean: true, unreverted: vec![] });
+        assert_eq!(next(&s, &at(Destroy, Failed)), quarantined(QuarantineReason::DestroyFailed));
     }
 
     #[test]
@@ -251,8 +271,8 @@ mod tests {
         let mut s = snap();
         s.created_by = None;
         s.unreverted = vec!["setting:a".into(), "app:b".into()];
-        assert_eq!(next(&s, Some((Journal, Dirty))), Step::Done { clean: false, unreverted: s.unreverted.clone() });
-        assert_eq!(next(&s, Some((Journal, Clean))), Step::Done { clean: true, unreverted: vec![] });
+        assert_eq!(next(&s, &at(Journal, Dirty)), Step::Done { clean: false, unreverted: s.unreverted.clone() });
+        assert_eq!(next(&s, &at(Journal, Clean)), Step::Done { clean: true, unreverted: vec![] });
     }
 
     #[test]
@@ -260,25 +280,34 @@ mod tests {
         let mut s = snap();
         s.forced = true;
         s.unreverted = vec!["x".into()];
-        assert_eq!(next(&s, Some((Journal, Failed))), Step::Defer(vec!["x".into()]));
-        assert_eq!(next(&s, Some((Journal, Clean))), Step::Done { clean: true, unreverted: vec![] });
+        assert_eq!(next(&s, &at(Journal, Failed)), Step::Defer(vec!["x".into()]));
+        assert_eq!(next(&s, &at(Journal, Clean)), Step::Done { clean: true, unreverted: vec![] });
+    }
+
+    /// Feeds `next`'s steps back with every baseline failing; returns the steps `next` gave.
+    fn run_failing(s: &Snapshot) -> Vec<Step> {
+        let mut ladder = Ladder::default();
+        let mut steps = vec![];
+        for _ in 0..10 {
+            let step = next(s, &ladder);
+            steps.push(step.clone());
+            match step {
+                Step::Run(r) => ladder = ladder.record(r, Failed),
+                _ => break,
+            }
+        }
+        steps
     }
 
     #[test]
     fn baseline_failing_twice_quarantines_and_never_a_third_try() {
         let mut s = snap();
         s.booted = false;
-        assert_eq!(next(&s, None), Step::Run(Baseline));
-        // The first failure retries once.
-        assert_eq!(next(&s, Some((Baseline, Failed))), Step::Run(Baseline));
-        // A failure after one earlier release's failure is the second in a row.
+        let q = quarantined(QuarantineReason::BaselineFailedTwice);
+        assert_eq!(run_failing(&s), vec![Step::Run(Baseline), Step::Run(Baseline), q.clone()]);
+        // One failure in an earlier release leaves a single attempt.
         s.baseline_failures = 1;
-        assert_eq!(next(&s, Some((Baseline, Failed))), quarantined(QuarantineReason::BaselineFailedTwice));
-        // Whatever the count, a failed baseline never leads to another run once at the limit.
-        for prior in 1..6 {
-            s.baseline_failures = prior;
-            assert!(matches!(next(&s, Some((Baseline, Failed))), Step::Quarantine(_)));
-        }
+        assert_eq!(run_failing(&s), vec![Step::Run(Baseline), q]);
     }
 
     #[test]
