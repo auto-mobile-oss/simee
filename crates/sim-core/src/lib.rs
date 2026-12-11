@@ -39,6 +39,7 @@ pub mod backoff;
 pub mod ble_peripheral;
 pub mod boot_ready;
 pub mod boot_watch;
+pub mod broker;
 // Not on wasm (no threads there).
 #[cfg(not(target_family = "wasm"))]
 pub mod bounded;
