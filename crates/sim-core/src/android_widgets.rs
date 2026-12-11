@@ -8,7 +8,7 @@
 //!   is 150x100 dp; the client converts them in `AppWidgetProviderInfo.updateDimensions`), so sizes
 //!   are reported as the value and unit the XML declared, never as guessed pixels.
 //! - **bind**: the native path only. The agent grants `com.android.shell` the bind permission (what
-//!   `appwidget grantbind` does), allocates an id under simee's own host ([`SIMEE_HOST_ID`]) and binds
+//!   the stock `appwidget grantbind` would, which `cmd appwidget` lacks as a shell command on API 35), allocates an id under simee's own host ([`SIMEE_HOST_ID`]) and binds
 //!   it to the provider. The provider then sees an instance (its `onUpdate`), and `list` names it;
 //!   nothing is on the home screen. No stock command binds a widget: `appwidget` only grants and
 //!   revokes.
@@ -454,6 +454,8 @@ mod tests {
     use super::*;
 
     const DUMP: &str = include_str!("../testdata/dumpsys-appwidget-api35.txt");
+    /// A real API 30 emulator's dump (a stock google_apis image under emu, 2026-12-10).
+    const DUMP_API30: &str = include_str!("../testdata/dumpsys-appwidget-api30.txt");
 
     #[test]
     fn a_complex_dimension_reads_as_its_value_and_unit() {
@@ -501,6 +503,20 @@ mod tests {
         let odd = DUMP.replace("min=(38401x25601)", "min=(1327121x20481)");
         let dump = parse_dump(&odd).expect("dump");
         assert_eq!(dump.providers[3].min, Size { width: 40.5, height: 80.0, unit: "dp" });
+    }
+
+    #[test]
+    fn a_real_api_30_dump_decodes_clocks_declared_sizes() {
+        // Clock's analog widget declares 110x110 dp (minResize 50x50), the digital one 203x117 dp
+        // (minResize 130x50); the dump prints them as 28161x28161 and 51969x29953.
+        let dump = parse_dump(DUMP_API30).expect("dump");
+        assert_eq!(dump.skipped, 0);
+        let clock = list_json(&dump, Some("com.google.android.deskclock"));
+        assert_eq!(clock["count"], 2);
+        assert_eq!(clock["providers"][0]["min"], json!({"width": 110.0, "height": 110.0, "unit": "dp"}));
+        assert_eq!(clock["providers"][0]["min_resize"], json!({"width": 50.0, "height": 50.0, "unit": "dp"}));
+        assert_eq!(clock["providers"][1]["min"], json!({"width": 203.0, "height": 117.0, "unit": "dp"}));
+        assert_eq!(clock["providers"][1]["min_resize"], json!({"width": 130.0, "height": 50.0, "unit": "dp"}));
     }
 
     #[test]

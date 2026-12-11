@@ -1368,7 +1368,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          user, min, min_resize ({width, height, unit}: as the provider's XML declared them, dp for a layout, decoded from the dump's complex value on every release), update_period_ms, resize_mode, categories, \
          zombie}], widgets: [{id, provider, user, host: {package, id}, simee_bound}], skipped (provider rows simee couldn't read)}, only bundle_id's (package's) when given. bind \
          (provider: package/class from list) allocates an id under simee's own host and binds it, as the shell user after \
-         granting it the bind permission (`appwidget grantbind`): the provider sees an instance; nothing is on the home \
+         granting it the bind permission (the appwidget service's own call, as the guest agent makes it): the provider sees an instance; nothing is on the home \
          screen. read returns the widgets on screen {count, widgets: [{name, bounds, texts, class}]} from the accessibility \
          tree (the launcher's AppWidgetHostView, labeled with the widget's name; name filters, case-insensitive; the \
          picker's previews are left out). remove (id) deletes an id simee bound and reads the dump back; a launcher's \
@@ -1378,8 +1378,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          native: simee's guest agent's appwidget dump, API 30+, and observe's frame, which needs no agent); bind and \
          remove are native only. list and read never fall back after a native failure (a failed dump or frame is the \
          error; only a failed native check, such as no agent on this host, runs stock). Bound ids and the shell's bind \
-         grant persist, across reboots and into a golden or a bundle, until remove (by id, or `appwidget revokebind \
-         --package com.android.shell`). Not on iOS",
+         grant persist, across reboots and into a golden or a bundle, until remove (by id; the grant has no shell command to revoke it: `cmd appwidget` has none on API 35). Not on iOS",
     ),
     // Android's users and system properties (#2474).
     (

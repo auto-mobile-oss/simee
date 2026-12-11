@@ -91,7 +91,7 @@
 //    "provider":"<package/class>"}
 //   {"v","op":"widgets","action":"delete","package":"com.android.shell","id":<widget id>}
 // A bind grants the package the bind permission (IAppWidgetService.setBindAppWidgetPermission, what
-// `appwidget grantbind` does), allocates an id under the host (allocateAppWidgetId) and binds it to
+// the stock `appwidget grantbind` would, which `cmd appwidget` lacks as a shell command on API 35), allocates an id under the host (allocateAppWidgetId) and binds it to
 // the provider for the current user (bindAppWidgetId); an id the service refused to bind is deleted
 // again. Replies {"ok":true,"id":<id>,"bound":<bool>}. A delete is deleteAppWidgetId as that host
 // (the service ignores an id the caller doesn't host); replies {"ok":true}.
