@@ -104,7 +104,7 @@ for h in automobile-harness-android.sh automobile-harness.sh; do
   } >"$work/mini-$h"
   chmod +x "$work/mini-$h"
   # The block finds the gate next to $0.
-  cp -r "$here/automobile-gate" "$here/automobile-gate.sh" "$work/"
+  cp -R "$here/automobile-gate" "$here/automobile-gate.sh" "$work/"
   : >"$log"
   out=$(PATH="$work/bin:$PATH" bash "$work/mini-$h" --gate 2>&1)
   rc=$?
