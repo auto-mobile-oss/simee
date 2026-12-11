@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# adb shim: records the call and fails (scripts/automobile-gate.sh).
+# shellcheck source=gate-lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/gate-lib.sh"
+gate_record adb "$@"
+gate_refuse adb
