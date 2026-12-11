@@ -172,11 +172,27 @@ pub(super) fn call(info: &Info, method: &str, params: &Value) -> Result<Value, S
     call_unix(info, method, params)
 }
 
+/// How many times, 20 ms apart, a call tries the owner's socket before giving up.
+#[cfg(all(unix, not(test)))]
+const CONNECT_ATTEMPTS: u32 = 25;
+
+/// What a test turns down so a refused owner costs milliseconds, not the half second it waits for one still binding.
+#[cfg(all(test, unix))]
+pub(super) mod test_hooks {
+    use std::sync::atomic::AtomicU32;
+
+    pub static CONNECT_ATTEMPTS: AtomicU32 = AtomicU32::new(25);
+}
+
 #[cfg(unix)]
 fn call_unix(info: &Info, method: &str, params: &Value) -> Result<Value, String> {
     let mut last = String::new();
     // The owner may still be binding; a dead one's socket refuses at once.
-    for _ in 0..25 {
+    #[cfg(not(test))]
+    let attempts = CONNECT_ATTEMPTS;
+    #[cfg(test)]
+    let attempts = test_hooks::CONNECT_ATTEMPTS.load(std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..attempts {
         match crate::Client::connect(&info.socket) {
             Ok(mut client) => {
                 let ours = crate::forward::build();

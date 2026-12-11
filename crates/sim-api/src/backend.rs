@@ -105,9 +105,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `display_profile` (#2484). Stock: `cmd overlay`, `setprop` and `getprop` over the `adb` binary.
     // Native, the same over the guest channel, is missing.
     ("display_profile", Platform::Android, Support::Missing, Support::All),
-    // `screen_lock` (#2473). Stock: `locksettings set-pin|set-password|clear` over the `adb` binary.
-    // Native, the `LockSettings` binder calls, is missing.
-    ("screen_lock", Platform::Android, Support::Missing, Support::All),
+    // `screen_lock` (#2473). `locksettings set-pin|set-password|clear`: native over simee's own adb
+    // client (no `adb` binary or server), stock through the `adb` binary. The `LockSettings`
+    // binder calls are not built.
+    ("screen_lock", Platform::Android, Support::All, Support::All),
     // `haptics` (#2954). Both run the guest's `date` and `dumpsys vibrator_manager` (API 30:
     // `dumpsys vibrator`): native over simee's own adb client, stock over the `adb` binary.
     ("haptics", Platform::Android, Support::All, Support::All),
@@ -155,6 +156,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // and `settings` over adb. Both read the same output the same way.
     ("app_ops", Platform::Android, Support::Since(30), Support::All),
     ("notification_policy", Platform::Android, Support::Since(30), Support::All),
+    // `notifications` and `notification_post` (#2471) on Android: the same guest agent and `adb`
+    // paths, `dumpsys notification --noredact` read the same way and `cmd notification post`.
+    ("notifications", Platform::Android, Support::Since(30), Support::All),
+    ("notification_post", Platform::Android, Support::Since(30), Support::All),
     // An app's lifecycle (#2442). Android: the same `adb shell` reads, `input keyevent 3`, `am
     // kill` and signals over simee's own adb client (native) or the `adb` binary (stock). iOS:
     // native is libproc, `foreground`'s native read, the HID's Home and kill(2); stock is `simctl

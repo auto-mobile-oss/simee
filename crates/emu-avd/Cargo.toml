@@ -34,7 +34,8 @@ rustix.workspace = true
 # made with their own access list (`sim_winpipe::create_dir_with_sddl`).
 [target.'cfg(windows)'.dependencies]
 emu-hvf.workspace = true
-sim-winpipe.workspace = true
+# `pipe`: the display link (`src/display_link.rs`).
+sim-winpipe = { workspace = true, features = ["pipe"] }
 
 [features]
 # Fixture system images for other crates' tests (`testing`).

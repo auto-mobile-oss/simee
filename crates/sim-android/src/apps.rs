@@ -80,7 +80,11 @@ const KEYCODE_HOME: u32 = 3;
 const KEYCODE_BACK: u32 = 4;
 /// How long the system gets to finish an activity or stop a window after a key, before the start
 /// that is timed: a start in the middle of it measures the transition, not the app.
+#[cfg(not(test))]
 const KEY_SETTLE: Duration = Duration::from_millis(700);
+/// The tests' adb is a script that settles at once.
+#[cfg(test)]
+const KEY_SETTLE: Duration = Duration::from_millis(20);
 
 /// What `startup_time` measured.
 #[derive(Clone, Debug, PartialEq)]

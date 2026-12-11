@@ -210,7 +210,9 @@ Arm stay unverified until someone walks them on Windows 11; record the date and 
 
 The workspace builds for `x86_64-pc-windows-msvc` and CI's `windows` job
 (`.github/workflows/windows.yml`, on `windows-latest`) builds it, lints it with
-`clippy -D warnings` and runs its tests. Its `from-source` job, a `cargo install` with none of
+`clippy -D warnings` and runs its tests; its `windows-openh264` job, on a runner of its own beside
+it, lints and tests OpenH264's build and type-checks the workspace with the dev-dependencies'
+`testing` features off. Its `from-source` job, a `cargo install` with none of
 CI's extra build tools, runs on main and by hand only, not on pull requests. This is the first step of
 [#243](https://github.com/auto-mobile-oss/simee/issues/243): the target for Windows is Android devices
 only (iOS stays on macOS), and a device can't boot there yet, so everything that needs one is
@@ -232,6 +234,14 @@ Windows job runs, and what a Windows contributor runs before pushing. A test kee
 equal to the script's. In CI on Windows (`GITHUB_ACTIONS` set) it skips the desktop's clippy, rustdoc
 and tests with a note: the `desktop-windows` job runs them optimized and with a GPU, and a second cold,
 unoptimized run took 44 minutes of the `windows` job's 60 (#2921). A local Windows run keeps them.
+The `windows` job also sets `SIMEE_CHECK_NEUTRAL_ELSEWHERE=1`, which skips fmt and the desktop
+and website lockfile checks: they come out the same on every host, ci.yml's `checks` runs all three
+on every pull request, and they were about 14 s (fmt) and 50 s (the lockfiles) of the job's serial
+path. Skipping only the desktop's saves nothing: the first `cargo metadata` outside the root
+workspace fetches the crates rust-cache pruned, so the website's then costs the 47 s (it was 1 s
+after the desktop's). Two trials sit behind `windows.yml`'s `workflow_dispatch` inputs, off for
+pull requests until measured: `nextest` (the tests through cargo-nextest with the `ci` profile; emu-whpx's tests one at
+a time, `.config/nextest.toml`) and `lld` (link with rust-lld, [build.md](build.md#ci-linker)).
 
 Each step has a time budget (`xtask/src/bound.rs`): 45 min for `tests` and the desktop's steps, 30 min
 for clippy and rustdoc, 15 min for the rest. A step past its budget is killed with everything it
@@ -243,14 +253,14 @@ long, and the run fails. Ctrl-C (SIGINT or SIGTERM) on unix kills the running st
 | `sim-core`, `sim-bundle`, `sim-debug`, `sim-camera`, `sim-mcp`, `emu-ext4`, `emu-fdt` | build and test | |
 | `emu-sparse` | builds and tests; `punch_hole` marks the file sparse and takes `FSCTL_SET_ZERO_DATA` (NTFS, ReFS), and `allocated_bytes(&File)` reads the allocation size (`tooling_cleanup`'s compaction measures with it; `hostfs::allocated_bytes` still reports the length there); FAT and shares answer `Unsupported`, which callers treat as a filesystem without holes | |
 | `emu-sdk` | builds and tests; an install shells out to `curl` and `unzip`, and Windows has no `unzip`, so `-provision` and the install tests that unpack archives are unix only | [#245](https://github.com/auto-mobile-oss/simee/issues/245) |
-| `sim-encode` | with `--features openh264` (CI's `windows` job lints and tests it): OpenH264's encoder and decoder build and run; no frame source, so `available()` is false and Share and recording stay off | [#250](https://github.com/auto-mobile-oss/simee/issues/250), [#2024](https://github.com/auto-mobile-oss/simee/issues/2024) |
+| `sim-encode` | with `--features openh264` (`windows.yml`'s `windows-openh264` job lints and tests it): OpenH264's encoder and decoder build and run; no frame source, so `available()` is false and Share and recording stay off | [#250](https://github.com/auto-mobile-oss/simee/issues/250), [#2024](https://github.com/auto-mobile-oss/simee/issues/2024) |
 | `emu-hvf` | guest RAM (`VirtualAlloc`), `SharedMap` (a file mapping) and `host::process_alive`; no hypervisor | [#247](https://github.com/auto-mobile-oss/simee/issues/247) |
 | `emu-vmm` | the device models build and test; disks use `sim_core::hostfs` positional I/O; the NAT (`net::Nat`) and the adb bridge (`pipe::adb`) run on WinSock (`WSAPoll` through rustix) with `notify`'s loopback wakeup in place of a socket pair; the NAT drops ICMP echo to outside addresses (no unprivileged ICMP socket) and has no system resolver (`Dns::System` finds none), `net-segment` stays `Unsupported` (Unix datagram sockets), and no machine runs; the eventfd doorbells of `vhost_user`, `vfio_user` and KVM stay Linux-only (no Windows peer) | [#247](https://github.com/auto-mobile-oss/simee/issues/247), [#248](https://github.com/auto-mobile-oss/simee/issues/248) |
 | `emu-avd` | builds and tests; the SDK and AVD homes follow Android Studio's Windows defaults (`%USERPROFILE%`, then `HOME`, for the home; `%LOCALAPPDATA%\Android\Sdk` for the SDK; `ANDROID_AVD_HOME`, `ANDROID_EMULATOR_HOME` and `ANDROID_USER_HOME` as on any host), and the SDK's `adb` is `platform-tools\adb.exe`; `clone_file` is a plain copy (no clone, holes not kept), the `.ini` cache stores nothing | [#245](https://github.com/auto-mobile-oss/simee/issues/245) |
 | `sim-api`, `simee`, `sim-android` | build; the API (`simee serve`, the CLI's forwarding, `simee call`) runs over a named pipe, `\\.\pipe\simee-<sid>`, open to its owner only, whose server a client checks before it sends anything (`sim-api`'s `transport.rs`, `sim-winpipe`; [docs/api.md](api.md#transport)); `simee mcp` over stdio runs methods in its own process; `serve` and `mcp --http` have no orderly shutdown on Ctrl-C. `sim_core::net`'s `UnixStream` and `UnixListener` there can't be built (`ErrorKind::Unsupported`); the camera feed (`sim_camera::feed`) doesn't use them there but an owner-only named pipe, `\\.\pipe\simee-camera-<hash of the device directory>-<name>` (`sim-camera`'s `link.rs`, over `sim_winpipe::pipe`), and its tests that need a closed-peer poll, a socket file or the unix permission bits stay unix only. The display link is a named pipe there too (`emu_avd::display_link`, over `sim_winpipe::pipe`, the types `sim-api`'s transport uses): `emu`'s display server listens on `\\.\pipe\simee-display-<hash of the AVD's path>` (`sim_core::pipe::display_endpoint`), open to its owner only, and `sim-android`'s `display::Display` connects to it after the same checks of the server's account as the API's client; its frames go through a `frames-<pid>-<n>.ring` file in `<avd>/simee/` that `emu` maps and the client reads by position (Windows has no POSIX shared memory, so the file is the ring, written to the page cache and not synced; a ring's file is removed as soon as the server drops its mapping). A pipe has no read deadline, so the tests that rely on one stay unix only, and `display_server/windows_tests.rs` runs the client against the server over the pipe. The tests that use a fake emulator (a Unix socket, `/bin/sh` scripts) are compiled out. Programs on the `PATH` (QEMU, `bundletool`, `adb`) are found by `sim_core::exe`: `;`-separated, with `.exe` and `PATHEXT`. A child `sim-android` started is stopped through its console's `kill` once it has advertised its port, else Ctrl+Break to its own console process group (`CREATE_NEW_PROCESS_GROUP`, `sim-winpipe`'s `ctrl_break`), then `TerminateProcess` after the grace (`CREATE_NEW_PROCESS_GROUP` also turns off Ctrl+C for that child, unlike unix: only the parent stops it); the DHU is stopped with `taskkill` (`/F` after the grace), as `sim_core::exe::terminate_command` spells it; the stock emulator is stopped through its console too (with the user's console token). A tool that a deadline or a shutdown stops with everything it started (the recording's ffmpeg transcode and WebM export) runs in a Job Object there, `sim-winpipe`'s `Job`: created suspended, put in the job, then resumed, and killed whole by `TerminateJobObject` or when its handle closes (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), so it also dies with a worker that exits without stopping it; unix uses a process group (`sim-api`'s `procgroup`). A directory unix makes 0700 for simee's private state (`<avd>/simee/` and the other directories `emu_avd::private::private_dir` makes, and `sim-api`'s `private_state_dir`) is made with its own protected access list instead, `sim_core::hostfs::PRIVATE_DIR_SDDL` (SYSTEM, Administrators and its owner; `sim-winpipe`'s `create_dir_with_sddl`), which the files made in it inherit, as CPython's `os.mkdir(path, 0o700)` does since 3.12.4: `%TEMP%` is per-user for a user but `C:\Windows\Temp` for a service, and an AVD home can be shared. One that was already there is left as it is. Other files made with a unix mode (`0o600`, `0o700`) elsewhere get no ACL of their own and rely on the directory they are made in | [#245](https://github.com/auto-mobile-oss/simee/issues/245), [#247](https://github.com/auto-mobile-oss/simee/issues/247) |
 | `emu` | builds; lists, creates and provisions AVDs like on any host that can't boot; the stop request is the console's control events (`apps/emu/src/host_windows.rs`, in place of `on_signal.rs`'s `sigwait`; `tests/signals` sends real signals and is unix only) | [#245](https://github.com/auto-mobile-oss/simee/issues/245), [#247](https://github.com/auto-mobile-oss/simee/issues/247) |
 | `emu-container` | empty: the container backend needs a Linux host (the crate is `cfg(unix)`) | |
-| `sim-winpipe` | the Win32 calls behind the pipe transport (token and pipe identity, the client open's security level, a pipe's access list, cancelling a blocked read) and its safe `pipe::{Stream, Listener}`; Windows only, empty elsewhere | |
+| `sim-winpipe` | the Win32 calls behind the pipe transport (token and pipe identity, the client open's security level, a pipe's access list, cancelling a blocked read) and its safe `pipe::{Stream, Listener}` (the `pipe` feature, off in the workspace's dependency line and turned on by `sim-api`, `emu-avd` and `sim-camera`, so xtask builds without sim-core); Windows only, empty elsewhere | |
 | `emu-whpx` | the Windows Hypervisor Platform behind safe types (partition, memory, vCPU), looked up at runtime so a host without the feature gets an `Unavailable` error; builds, and its probe test runs; no guest boots yet (the x86 machine model is [design/x86-machine-model.md](design/x86-machine-model.md)) | [#247](https://github.com/auto-mobile-oss/simee/issues/247) |
 | `emu-gfxstream` | builds, lints and tests: the loader (`LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` and `LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`, so neither the current directory nor `PATH` is searched), `pe.rs` (an import-table reader that orders the preloads; its tests, fuzz-style ones included, run on every host), `vulkan-1.dll` (the renderer's, else `System32`'s) and ANGLE on Direct3D 11. Not yet run against a real Windows renderer: the archive's layout (`DLOPENED`) and the MSVC-mangled `FrameBuffer` exports (readback, post callback) are unverified, so no guest draws through it yet | [#249](https://github.com/auto-mobile-oss/simee/issues/249) |
 | iOS crates (`sim-coresim`, `sim-netshape`, `sim-audio`) | macOS only, as before | |
@@ -266,6 +276,8 @@ compile on Windows imports those instead of `std::os::unix`.
 The Windows job's `rust-cache` entry is saved by `main` and restored by pull requests, like the
 Linux and macOS ones. It holds the dependencies' builds, about 220 MB of the repository's 10 GB;
 with it the workspace build took 41 s instead of 104 s on `windows-latest` (2026-11-29).
+`windows-openh264` restores the same entry and saves none, so OpenH264's C++ builds in each of
+its runs, off the `windows` job's path.
 
 ### The exploration matrix on `windows-latest`
 
@@ -486,7 +498,7 @@ in it, a private performance store; the desktop's tests do the same through `sta
 Android checks (Apple silicon): `cargo run -p simee-emu -- -avd <name> -show-kernel -verbose`, then
 `adb -s emulator-5554 shell getprop sys.boot_completed`;
 `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android`;
-both e2e suites are parallel-safe at the default thread count: the tests that drive the front app share one lock, so no `--test-threads=1` is needed;
+both e2e suites need no `--test-threads=1`: under `cargo test` the tests that drive the front app share one in-process lock (`FRONT_APP`), and under nextest, which runs each test in its own process so that lock serializes nothing, `.config/nextest.toml`'s `device-e2e` test group (`max-threads = 1`) runs `binary(e2e)` and `binary(e2e_android)` one test at a time;
 `scripts/automobile-harness-android.sh emulator-5554` (AutoMobile's tools against emu).
 
 Many devices of both platforms at once: `scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556`
@@ -874,7 +886,7 @@ actions, and scripts no job runs reach none of them, so a docs-only pull request
 `mac-route`, `checks` and `ci-ok`; a file only macOS compiles (an iOS backend's) skips `linux`.
 The Linux `mac-cross-lint` job (macOS clippy, rustdoc and the desktop's clippy cross-compiled,
 "Linting macOS code from Linux") runs when `lint` or `desktop` does.
-`plan`, `mac-route`, `checks` (the format checks and the script and docs linters) and `ci-ok` run on every change; pushes to main, the nightly run and manual
+`plan`, `mac-route`, `checks` (the format checks, the desktop lockfile and the script and docs linters) and `ci-ok` run on every change; pushes to main, the nightly run and manual
 runs run everything.
 
 On a pull request (and a merge queue group) the jobs are `plan`, `mac-route`, `checks`, `linux`,
@@ -1165,8 +1177,13 @@ checkout and at the end):
   when a job starts: rustdoc merges each run into cross-crate files there, and a run stopped
   mid-write left one truncated that failed every later `cargo doc` (#1507). They are shared by every job on that runner, which is fine while only the owner's pull
   requests run there: a job that wrote into them could change what later jobs build. A runner's
-  directory over `SIMEE_CI_TARGET_MAX_GB` (default 60) is emptied when a job starts and again
-  when one ends, so two runners stay near 120 GB between them. That `rm -rf` takes its path only
+  directory over `SIMEE_CI_TARGET_MAX_GB` (default 60) is cut back when a job starts and again
+  when one ends, so two runners stay near 120 GB between them. It measures after each step and
+  stops once under the cap: first the `target/*/ci/incremental/` entries no job has touched since
+  the last job started (an `incremental-stamp` file in the runner's directory marks that), then all
+  of `incremental/`, and only if the directory is still over, everything. Incremental state is
+  most of the bytes, and without it the next build recompiles only what changed, not a cold
+  build (a full wipe cost about 11 minutes in lint-test). Every `rm -rf` takes its path only
   from `RUNNER_WORKSPACE`, which Actions won't let a step overwrite, and refuses a directory that
   resolves anywhere else, so no step's `GITHUB_ENV` can point it at other files;
 - `HOME`, `TMPDIR`, `SIMEE_STATE_DIR` (the MCP audit log, token and certificate follow it),

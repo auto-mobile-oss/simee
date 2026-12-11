@@ -208,6 +208,12 @@ impl Take {
         self.events.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Writes the events buffered now, which the take's worker does once a recording second.
+    #[cfg(all(test, unix))]
+    pub fn flush_events(&self) {
+        sim_recording::recording::track::TrackSink::flush(&mut *self.events());
+    }
+
     /// The recording clock now: nanoseconds from the take's origin.
     pub fn now_ns(&self) -> u64 {
         (self.mono)().saturating_sub(self.origin_mono_ns)

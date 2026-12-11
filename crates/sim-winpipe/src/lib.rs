@@ -26,6 +26,7 @@
 //!
 //! Every function returns an `io::Error` built from the failing call's last error.
 
+#[cfg(feature = "pipe")]
 pub mod pipe;
 
 use std::ffi::c_void;

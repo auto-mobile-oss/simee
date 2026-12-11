@@ -19,6 +19,8 @@ use crate::{Action, Input, State, icons};
 pub const TOOLTIP_DELAY: f64 = 0.32;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    // Windows' text size (#2020): the window scales with it, before anything reads its width.
+    cx.zoom(host_look::text_zoom(host_look::look_of(s).is_windows(), cx.system_text_scale(), s.settings_ui.text_scale));
     // The window's width, before anything lays out for it: this pass collapses the panes a narrow
     // window has no room for, with no `on_layout` round trip (#1364, anomalyco/rune#3092).
     crate::panes::size_to(s, cx.window_size().0);
