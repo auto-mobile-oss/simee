@@ -2129,7 +2129,8 @@ pub type SettingsRows = std::collections::BTreeMap<(i64, String, String), String
 /// [`FakeAdb::forward_to`]. It answers as the agent does, refusing a request of another
 /// version, and keeps every request line it got. Its `svc` op (#2472) runs the service command or
 /// dump as the stock shell line on a fake adb's guest ([`FakeSettingsAgent::shell_through`]), so
-/// both paths act on one fake device.
+/// both paths act on one fake device; its `clock` op and the alarm service's `set-time` (#2661)
+/// read and move that guest's clock, and `set_dnd` with no guest sets its own `zen_mode`.
 pub struct FakeSettingsAgent {
     pub port: u16,
     pub requests: Arc<Mutex<Vec<serde_json::Value>>>,
@@ -2156,8 +2157,13 @@ impl FakeSettingsAgent {
                 log.lock().expect("requests").push(req.clone());
                 let current = req["v"].as_str() == Some(crate::settings_agent::version().as_str());
                 let guest = shell.lock().expect("guest").clone();
-                let reply = if current && req["op"] == "svc" {
+                let set_dnd = req["service"] == "notification" && req["args"][0] == "set_dnd";
+                let reply = if current && req["op"] == "svc" && set_dnd && guest.is_none() {
+                    Self::set_dnd(&req, &mut table.lock().expect("rows"))
+                } else if current && req["op"] == "svc" {
                     Self::svc(&req, guest.as_deref())
+                } else if current && req["op"] == "clock" {
+                    Self::clock(guest.as_deref())
                 } else if let (true, "get", Some(adb)) = (current, req["op"].as_str().unwrap_or_default(), guest.as_deref()) {
                     Self::guest_get(&req, adb)
                 } else {
@@ -2178,6 +2184,40 @@ impl FakeSettingsAgent {
     /// Back to answering settings from the agent's own tables, with no guest for `svc`.
     pub fn shell_off(&self) {
         *self.guest.lock().expect("guest") = None;
+    }
+
+    /// `cmd notification set_dnd <mode>` (#2661) on the agent's own tables: the global
+    /// `zen_mode` it leaves, as NotificationManagerService writes it; an unknown mode is refused
+    /// on a nonzero result, as the service's shell command refuses it.
+    fn set_dnd(req: &serde_json::Value, rows: &mut SettingsRows) -> serde_json::Value {
+        let mode = req["args"][1].as_str().unwrap_or_default();
+        let zen = match mode {
+            "off" => "0",
+            "priority" | "on" => "1",
+            "none" => "2",
+            "alarms" => "3",
+            _ => return serde_json::json!({"ok": true, "output": format!("Unknown dnd mode {mode}\n"), "code": 1}),
+        };
+        rows.insert((0, "global".into(), "zen_mode".into()), zen.into());
+        serde_json::json!({"ok": true, "output": "", "code": 0})
+    }
+
+    /// The `clock` op (#2661): the guest's clock as the fake guest's `date` reads it (the host's
+    /// plus the offset `cmd alarm set-time` left), no zone (the fake guest has no `getprop`), and
+    /// the offset its `date +%z` prints. With no guest, the host's clock in UTC.
+    fn clock(adb: Option<&std::path::Path>) -> serde_json::Value {
+        use serde_json::json;
+        let Some(adb) = adb else {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+            return json!({"ok": true, "epoch_ms": now, "time_zone": null, "utc_offset_s": 0});
+        };
+        let date = |arg: &str| {
+            let out = std::process::Command::new(adb.with_file_name("shims").join("date")).arg(arg).output().expect("fake date");
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        let epoch_s: i64 = date("+%s").parse().expect("epoch");
+        let offset = sim_core::device_system::parse_utc_offset(&date("+%z"));
+        json!({"ok": true, "epoch_ms": epoch_s * 1000, "time_zone": null, "utc_offset_s": offset})
     }
 
     /// A settings `get` as `settings get <ns> '<key>'` on the guest: its line, or null for `null`.
@@ -2211,11 +2251,17 @@ impl FakeSettingsAgent {
             ("shell", "appops", [verb, rest @ ..]) => format!("appops {verb} {}", quoted(rest)),
             ("shell", "notification", [verb, rest @ ..]) => format!("cmd notification {verb} {}", quoted(rest)),
             ("shell", "package", [verb, rest @ ..]) => format!("pm {verb} {}", quoted(rest)),
+            ("shell", "alarm", ["set-time", ms]) => format!("cmd alarm set-time {ms}"),
             ("dump", "notification", args) => format!("dumpsys notification {}", args.join(" ")),
             ("dump", "package", args) => format!("dumpsys package {}", quoted(args)),
             _ => return json!({"ok": false, "code": "bad", "error": format!("this agent doesn't serve `{label}`")}),
         };
-        let out = std::process::Command::new(adb).args(["-s", "agent", "shell", &line]).output().expect("fake adb");
+        // The alarm service's `set-time` (#2661) moves the fake guest's clock, as its `cmd` shim does.
+        let out = if service == "alarm" {
+            std::process::Command::new(adb.with_file_name("shims").join("cmd")).args(["alarm"]).args(&args).output().expect("fake cmd")
+        } else {
+            std::process::Command::new(adb).args(["-s", "agent", "shell", &line]).output().expect("fake adb")
+        };
         let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
         match (call, out.status.code()) {
             ("dump", Some(0)) => json!({"ok": true, "output": text, "code": null}),
