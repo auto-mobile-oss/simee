@@ -511,6 +511,47 @@ public final class SimeeUiAlertHarness {
 }
 "#;
 
+/// A web link is `link` (#2431): Chromium (Chrome and the WebView) names a node's web role in its
+/// extras, and a `link` is a link whatever its class; another web role, or none, leaves the class's
+/// role. Says SKIP when this host has no JDK or SDK.
+#[test]
+fn the_java_server_gives_web_links_the_link_role() {
+    let Some((tools, java)) = host_jdk() else {
+        eprintln!("SKIP: no javac, java or android.jar on this host");
+        return;
+    };
+    let text = run_harness(&tools, &java, "SimeeUiLinkHarness", LINK_HARNESS);
+    let got: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        got,
+        [
+            "link android.view.View link",
+            "link android.widget.TextView link",
+            "group android.view.View paragraph",
+            "text android.widget.TextView null",
+            "web android.webkit.WebView null",
+        ],
+        "{text}"
+    );
+}
+
+const LINK_HARNESS: &str = r#"
+public final class SimeeUiLinkHarness {
+    static void check(String cls, boolean hasChildren, String webRole) {
+        System.out.println(SimeeUi.role(cls, true, hasChildren, webRole) + " " + cls + " " + webRole);
+    }
+
+    public static void main(String[] args) {
+        // What Chrome gives an `<a href>` on API 36: a View holding a TextView of its label.
+        check("android.view.View", true, "link");
+        check("android.widget.TextView", false, "link");
+        check("android.view.View", true, "paragraph");
+        check("android.widget.TextView", false, null);
+        check("android.webkit.WebView", true, null);
+    }
+}
+"#;
+
 /// javac and java (`java` beside `javac`), and an android.jar, when this host has them.
 fn host_jdk() -> Option<(Toolchain, PathBuf)> {
     let sdk = std::env::var_os("ANDROID_HOME")
