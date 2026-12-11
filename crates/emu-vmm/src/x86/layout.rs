@@ -24,6 +24,18 @@ pub const fn pci_intx_gsi(slot: u8, pin: u8) -> u32 {
     PCI_GSI_BASE + ((pin as u32 + slot as u32).wrapping_sub(1) & (PCI_INTX_LINES - 1))
 }
 
+/// Each PCI slot's BARs sit in its own window of the PCI hole, from its start: a virtio-pci
+/// function's MSI-X BAR at the window's base, its virtio structures `0x4000` in. The guest keeps
+/// them (the VMM assigns them before boot, as on arm64).
+pub const PCI_SLOT_WINDOW: u64 = 0x1_0000;
+pub const PCI_SLOT_CFG_OFFSET: u64 = 0x4000;
+
+/// Where slot `slot`'s virtio-pci BARs go: (MSI-X BAR, virtio structures BAR).
+pub const fn pci_slot_bars(slot: u8) -> (u64, u64) {
+    let base = PCI_MEM_START + slot as u64 * PCI_SLOT_WINDOW;
+    (base, base + PCI_SLOT_CFG_OFFSET)
+}
+
 /// The HPET's register window.
 pub const HPET_BASE: u64 = 0xfed0_0000;
 /// The IOAPIC's ID, and how many global system interrupts it routes.
