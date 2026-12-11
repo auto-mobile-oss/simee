@@ -102,7 +102,14 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
     ),
     (
         "open-url",
-        &["device num_args=1 action=Set index=1", "url num_args=1 action=Set index=2", "help long=help short=h num_args=0 action=Help"],
+        // `--route` and `--bundle-id` (iOS, #3052) leave the fast path: it takes only `open-url <device> <url>`.
+        &[
+            "device num_args=1 action=Set index=1",
+            "url num_args=1 action=Set index=2",
+            "route long=route num_args=1 action=Set",
+            "bundle_id long=bundle-id num_args=1 action=Set",
+            "help long=help short=h num_args=0 action=Help",
+        ],
     ),
     (
         "launch",
@@ -174,7 +181,7 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
         ["key", device, key] => {
             Cmd::Key { device: s(device), key: s(key), keycode: false, modifiers: Vec::new(), long_press: false, hold: None, backend: None }
         }
-        ["open-url", device, url] => Cmd::OpenUrl { device: s(device), url: s(url) },
+        ["open-url", device, url] => Cmd::OpenUrl { device: s(device), url: s(url), route: None, bundle_id: None },
         ["launch", device, bundle_id] => Cmd::Launch {
             device: s(device),
             bundle_id: s(bundle_id),
@@ -217,7 +224,7 @@ mod tests {
             Cmd::Key { device, key, keycode, modifiers, long_press, hold, backend } => {
                 format!("key {device} {key} {keycode} {modifiers:?} {long_press} {hold:?} {backend:?}")
             }
-            Cmd::OpenUrl { device, url } => format!("open-url {device} {url}"),
+            Cmd::OpenUrl { device, url, route, bundle_id } => format!("open-url {device} {url} {route:?} {bundle_id:?}"),
             Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, activity, wait_foreground } => {
                 format!("launch {device} {bundle_id} {ui_trace} {malloc_stack_logging} {activity:?} {wait_foreground}")
             }

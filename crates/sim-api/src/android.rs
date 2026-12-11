@@ -1641,6 +1641,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::android_clipboard::METHODS.contains(&m) => crate::android_clipboard::call(&d, m, p),
         m if crate::android_locale::METHODS.contains(&m) => crate::android_locale::call(&android, &d, m, p),
         m if crate::android_media::METHODS.contains(&m) => crate::android_media::call(&android, &d, m, p),
+        m if crate::add_files::METHODS.contains(&m) => crate::add_files::call(&android, &d, m, p),
         m if crate::certs::METHODS.contains(&m) => crate::certs::android(&android, &d, m, p),
         m if crate::frames::METHODS.contains(&m) => crate::frames::android(&android, &d, m, p),
         "settle" => settle(&android, &d, p),
@@ -2237,7 +2238,8 @@ mod tests {
             // `wake_and_unlock` reads the keyguard with dumpsys, which the
             // fake adb's host sh lacks, and runs on a fake guest in `android_wake_unlock.rs`. `observe`
             // starts the UI reader the shared fake adb can't run: `observe/tests.rs` covers its
-            // backends on a fake reader.
+            // backends on a fake reader. `add_files` pushes host files and waits for the media
+            // store: `add_files/tests.rs` drives both paths on a fake guest and a fake agent.
             if *platform != sim_core::platform::Platform::Android
                 || matches!(
                     *method,
@@ -2252,6 +2254,7 @@ mod tests {
                         | "pull_file"
                         | "wake_and_unlock"
                         | "observe"
+                        | "add_files"
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
