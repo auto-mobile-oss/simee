@@ -16,9 +16,10 @@ include = ["/Cargo.toml", "/LICENSE", "/src", "/tests"]
 doctest = false
 
 [dependencies]
+base64.workspace = true
 sim-a11y.workspace = true
 sim-core.workspace = true
-# `diff::spec`: cell and node patterns.
+# `gym::check`: a `read`'s bytes, and `diff::spec`'s cell and node patterns.
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

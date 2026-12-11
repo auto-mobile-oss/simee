@@ -3282,6 +3282,7 @@ dependencies = [
  "simee-host",
  "simee-hostclock",
  "simee-netshape",
+ "simee-plan",
  "simee-recording",
  "simee-rtc",
  "simee-trace",
@@ -3636,6 +3637,7 @@ dependencies = [
 name = "simee-plan"
 version = "0.4.0"
 dependencies = [
+ "base64 0.23.1",
  "regex",
  "serde",
  "serde-saphyr",

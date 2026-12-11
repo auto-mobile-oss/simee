@@ -1459,4 +1459,47 @@ fn raw_keycodes_reach_the_guest_dispatcher_on_both_backends() {
         assert!(last.len() >= 2, "{backend}: the plain press reached the queue: {}", last.len());
         assert!(last.iter().rev().take(2).all(|k| k.repeat == 0), "{backend}: a plain press does not repeat");
     }
+
+/// `gym_check` (#2563) reliability: one device state, the same checks 20 times, must give the same
+/// verdicts every time (a disagreement rate of 0), and the checks must pass where the state is what
+/// they say and fail where it is not. Settings is in front with its title on screen; the `db`
+/// check reads Settings' own database as root when the image has it, or reports an `error` that
+/// says why (a Play Store image has neither run-as for Settings nor root).
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all gym_check`
+#[test]
+#[ignore = "needs a running AVD; holds UiAutomation while it runs"]
+fn gym_check_gives_one_verdict_for_one_state_20_times() {
+    let Some(avd) = avd() else { return };
+    ok(&["launch", &avd, "com.android.settings"]);
+    let mut session = sim_api::Session::default();
+    let checks = serde_json::json!([
+        {"foreground": {"bundle_id": "com.android.settings"}},
+        {"observe": {"text": "Settings"}},
+        {"foreground": {"bundle_id": "com.android.settings", "activity": "NoSuchActivity"}},
+        {"observe": {"text": "no such text anywhere on this screen"}},
+        {"answer": {"equals": "done"}},
+        {"db": {"bundle_id": "com.android.settings", "path": "databases/settings_slices.db", "sql": "select count(*) from slice_metadata", "expect": 0}},
+    ]);
+    let mut first: Option<Vec<(String, String)>> = None;
+    let mut disagreements = 0;
+    for _ in 0..20 {
+        let out = sim_api::call_method(&mut session, "gym_check", &serde_json::json!({"device": avd, "checks": checks, "answer": "done"}))
+            .expect("gym_check");
+        let verdicts: Vec<(String, String)> = out["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .map(|r| (r["kind"].as_str().unwrap_or_default().to_owned(), r["status"].as_str().unwrap_or_default().to_owned()))
+            .collect();
+        let first = first.get_or_insert_with(|| verdicts.clone());
+        if *first != verdicts {
+            disagreements += 1;
+        }
+    }
+    let first = first.expect("a first run");
+    let status = |i: usize| first[i].1.as_str();
+    assert_eq!((status(0), status(1), status(2), status(3), status(4)), ("pass", "pass", "fail", "fail", "pass"), "{first:?}");
+    assert!(matches!(status(5), "pass" | "fail" | "error"), "{first:?}");
+    assert_eq!(disagreements, 0, "the same state gave different verdicts in {disagreements} of 20 runs: {first:?}");
 }
