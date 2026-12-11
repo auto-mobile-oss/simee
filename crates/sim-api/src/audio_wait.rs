@@ -13,15 +13,15 @@
 //! (up to 2 s for an iOS helper) and [`JOIN_GRACE`] for its reader, so a call may take about 3 s
 //! longer than `timeout_ms`; `waited_ms` is measured before it.
 //!
-//! Limit: an iOS tap rebuild (the device's audio clients changed) is known here only when the
-//! first buffer after it arrives, so the gap is counted as silence while it runs; a rebuild longer
-//! than the hold plus 200 ms can meet `until: silence` while sound plays. Closing that needs a
-//! "rebuild began" record from the helper (`sim-audio`'s stream protocol).
+//! An iOS tap rebuild (the device's audio clients changed) is unknown time, not silence: the
+//! helper marks where it began (`sim_audio::stream::Item::RebuildBegan`, #3144), which stops the
+//! detector's idle accounting until the rebuilt tap's first buffer.
 
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sim_audio::stream::Item;
 use sim_core::platform::Platform;
 use sim_core::vad::{Config, Detector, Until, arrival_start_ns};
 
@@ -149,7 +149,14 @@ pub fn run(source: AudioSource, request: Request, clock: fn() -> u64, stamps: St
             break;
         }
         match rx.recv_timeout(POLL.min(deadline - now)) {
-            Ok(Ok(Some(b))) => {
+            Ok(Ok(Some(Item::RebuildBegan { t_mono_ns }))) => {
+                let t = match stamps {
+                    Stamps::Host => t_mono_ns,
+                    Stamps::Arrival => clock(),
+                };
+                detector.rebuild_began(t);
+            }
+            Ok(Ok(Some(Item::Buffer(b)))) => {
                 if let Err(e) = detector.check_rate(b.sample_rate) {
                     failed = Some(e);
                     break;
@@ -254,7 +261,7 @@ mod tests {
                 let due = t0 + sent * 10_000_000;
                 if let Some(pcm) = chunks.pop_if(|_| sim_hostclock::mono_ns() >= due) {
                     sent += 1;
-                    return Ok(Some(Buffer { t_mono_ns: due, sample_rate: 48_000, pcm, discontinuity: false }));
+                    return Ok(Some(Buffer { t_mono_ns: due, sample_rate: 48_000, pcm, discontinuity: false }.into()));
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -340,7 +347,7 @@ mod tests {
         let skewed = AudioSource {
             next: Box::new(move || {
                 let mut b = inner();
-                if let Ok(Some(buf)) = b.as_mut() {
+                if let Ok(Some(Item::Buffer(buf))) = b.as_mut() {
                     buf.t_mono_ns += 3_600_000_000_000;
                 }
                 b
@@ -353,6 +360,50 @@ mod tests {
         assert!(out["rms_dbfs"].as_f64().expect("rms") > -20.0, "{out}");
         assert_eq!(Stamps::of(Platform::Ios), Stamps::Host);
         assert_eq!(Stamps::of(Platform::Android) == Stamps::Arrival, cfg!(windows));
+    }
+
+    /// #3144: a tap rebuild of 2 s, marked as it begins, while a tone plays on either side: a
+    /// silence wait isn't met in the gap, only once the rebuilt tap's tone ends.
+    #[test]
+    fn a_marked_rebuild_is_not_silence() {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let tone = tone_s16(440.0, 48_000, 2, 1.0, 0.5);
+        // (due ms after the first call, the item at that time on the host clock)
+        let mut script: Vec<(u64, Option<Vec<i16>>, bool)> = Vec::new();
+        for (i, pcm) in tone.chunks(960).take(30).enumerate() {
+            script.push((i as u64 * 10, Some(pcm.to_vec()), false));
+        }
+        script.push((300, None, false));
+        for (i, pcm) in tone.chunks(960).take(100).enumerate() {
+            script.push((2_300 + i as u64 * 10, Some(pcm.to_vec()), i == 0));
+        }
+        script.reverse();
+        let mut t0 = None;
+        let flag = stopped.clone();
+        let next = move || {
+            let t0 = *t0.get_or_insert_with(sim_hostclock::mono_ns);
+            loop {
+                if flag.load(Ordering::Acquire) {
+                    return Ok(None);
+                }
+                if let Some((due, pcm, rebuilt)) = script.pop_if(|(due, _, _)| sim_hostclock::mono_ns() >= t0 + *due * 1_000_000) {
+                    let t = t0 + due * 1_000_000;
+                    return Ok(Some(match pcm {
+                        Some(pcm) => Item::Buffer(Buffer { t_mono_ns: t, sample_rate: 48_000, pcm, discontinuity: rebuilt }),
+                        None => Item::RebuildBegan { t_mono_ns: t },
+                    }));
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let flag = stopped.clone();
+        let source = AudioSource { next: Box::new(next), stop: Box::new(move || flag.store(true, Ordering::Release)) };
+        let req = request(json!({"until": "silence", "min_ms": 500, "timeout_ms": 8000}));
+        let out = run(source, req, sim_hostclock::mono_ns, Stamps::Host).expect("run");
+        assert_eq!(out["matched"], true, "quiet after the rebuilt tap's tone: {out}");
+        // The tone after the rebuild ends 3.3 s in; the gap at 0.3-2.3 s is not the silence.
+        assert!(out["at_ms"].as_u64().expect("at") >= 3_200, "{out}");
+        assert!(stopped.load(Ordering::Acquire));
     }
 
     #[test]

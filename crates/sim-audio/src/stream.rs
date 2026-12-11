@@ -3,12 +3,16 @@
 //!
 //! The helper prints one JSON line (`started`, `sample_rate`, `timebase_numer`/`timebase_denom`,
 //! or `error`), then binary records: host ticks (u64 LE, the IO proc's input
-//! `AudioTimeStamp.mHostTime`), frames (u32 LE), flags (u32 LE, [`FLAG_REBUILT`], [`FLAG_END`]),
-//! the rate of the tap that made it (u32 LE: a tap rebuilt when the device's clients change may
-//! run at another), then frames x 2 interleaved s16le samples. After the end record it prints its stats line.
+//! `AudioTimeStamp.mHostTime`), frames (u32 LE), flags (u32 LE, [`FLAG_REBUILT`], [`FLAG_END`],
+//! [`FLAG_REBUILDING`]), the rate of the tap that made it (u32 LE: a tap rebuilt when the device's
+//! clients change may run at another), then frames x 2 interleaved s16le samples. A
+//! [`FLAG_REBUILDING`] record has no samples: it marks the host time the helper stopped the tap to
+//! rebuild it (#3144), so a reader knows the time until the next buffer is unknown rather than
+//! quiet. After the end record it prints its stats line.
 //! [`StreamReader`] reads that from any `BufRead` (the helper's stdout, a test's bytes) and turns
 //! ticks into `CLOCK_UPTIME_RAW` nanoseconds with the timebase, the clock a recording is on
-//! (`sim_hostclock::mono_ns`).
+//! (`sim_hostclock::mono_ns`). [`StreamReader::next_item`] gives buffers and rebuild marks;
+//! [`StreamReader::next_buffer`] gives buffers only, so a recording never sees a mark.
 
 use std::io::{BufRead, Read};
 
@@ -20,6 +24,9 @@ use sim_core::clock::Timebase;
 pub const FLAG_REBUILT: u32 = 1;
 /// The last record: nothing follows but the stats line.
 pub const FLAG_END: u32 = 2;
+/// The helper stopped the tap to rebuild it, at the record's host time (#3144): a mark with no
+/// samples. The next buffer carries [`FLAG_REBUILT`].
+pub const FLAG_REBUILDING: u32 = 4;
 /// Channels in a record.
 pub const CHANNELS: usize = 2;
 /// A record larger than this is a corrupt stream, not a buffer (the tap's are 512 frames).
@@ -35,6 +42,23 @@ pub struct Buffer {
     pub pcm: Vec<i16>,
     /// The source's own count restarted before it ([`FLAG_REBUILT`]).
     pub discontinuity: bool,
+}
+
+/// One item of a stream: a buffer of audio, or a mark that a tap rebuild began.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    Buffer(Buffer),
+    /// The tap stopped for a rebuild at this host time (`CLOCK_UPTIME_RAW` ns): nothing is known
+    /// of the device's audio until the next buffer, which is a [`Buffer::discontinuity`].
+    RebuildBegan {
+        t_mono_ns: u64,
+    },
+}
+
+impl From<Buffer> for Item {
+    fn from(b: Buffer) -> Item {
+        Item::Buffer(b)
+    }
 }
 
 /// What the started line says.
@@ -84,9 +108,21 @@ impl<R: BufRead> StreamReader<R> {
         self.header
     }
 
-    /// The next buffer; `None` at the end record, or when the helper ended before it started
-    /// (stopped while it waited for the device's first audio client). Blocks until one comes.
+    /// The next buffer, passing over rebuild marks; `None` at the end record, or when the helper
+    /// ended before it started (stopped while it waited for the device's first audio client).
+    /// Blocks until one comes.
     pub fn next_buffer(&mut self) -> Result<Option<Buffer>, String> {
+        loop {
+            match self.next_item()? {
+                Some(Item::Buffer(b)) => return Ok(Some(b)),
+                Some(Item::RebuildBegan { .. }) => {}
+                None => return Ok(None),
+            }
+        }
+    }
+
+    /// The next buffer or rebuild mark; `None` as for [`StreamReader::next_buffer`].
+    pub fn next_item(&mut self) -> Result<Option<Item>, String> {
         if self.ended {
             return Ok(None);
         }
@@ -114,6 +150,12 @@ impl<R: BufRead> StreamReader<R> {
             self.ended = true;
             return Ok(None);
         }
+        if flags & FLAG_REBUILDING != 0 {
+            if frames != 0 {
+                return Err(format!("the audio helper's stream is corrupt: a rebuild mark with {frames} frames"));
+            }
+            return Ok(Some(Item::RebuildBegan { t_mono_ns: ticks_to_ns(ticks, header.timebase) }));
+        }
         if frames > MAX_FRAMES {
             return Err(format!("the audio helper's stream is corrupt: a record of {frames} frames"));
         }
@@ -122,13 +164,13 @@ impl<R: BufRead> StreamReader<R> {
             return Err("the audio helper's stream ended in a record".into());
         }
         let pcm = bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
-        Ok(Some(Buffer {
+        Ok(Some(Item::Buffer(Buffer {
             t_mono_ns: ticks_to_ns(ticks, header.timebase),
             // The record's own tap's rate; the started line's when it has none.
             sample_rate: if rate > 0 { rate } else { header.sample_rate },
             pcm,
             discontinuity: flags & FLAG_REBUILT != 0,
-        }))
+        })))
     }
 
     /// The stats line after the end record (frames, duration_ms, rms, peak, dbfs).
@@ -222,6 +264,34 @@ mod tests {
         assert_eq!(r.next_buffer().unwrap(), None);
         assert_eq!(r.next_buffer().unwrap(), None, "ended stays ended");
         assert_eq!(r.stats().unwrap()["frames"], 1024);
+    }
+
+    /// #3144: a rebuild mark is an item of its own on the host clock, never an empty buffer, and
+    /// `next_buffer` (a recording's reader) passes over it.
+    #[test]
+    fn a_rebuild_mark_is_an_item_and_never_a_buffer() {
+        let pcm: Vec<i16> = vec![5; 1024];
+        let bytes = stream(&[
+            encode_record(24_000_000, 0, 48_000, &pcm),
+            encode_record(48_000_000, FLAG_REBUILDING, 0, &[]),
+            encode_record(72_000_000, FLAG_REBUILT, 44_100, &pcm),
+            encode_record(0, FLAG_END, 0, &[]),
+        ]);
+        let mut r = StreamReader::new(&bytes[..]);
+        assert!(matches!(r.next_item().unwrap(), Some(Item::Buffer(b)) if !b.discontinuity));
+        assert_eq!(r.next_item().unwrap(), Some(Item::RebuildBegan { t_mono_ns: 2_000_000_000 }));
+        let after = r.next_item().unwrap();
+        assert!(matches!(after, Some(Item::Buffer(ref b)) if b.discontinuity && b.t_mono_ns == 3_000_000_000), "{after:?}");
+        assert_eq!(r.next_item().unwrap(), None);
+        // A recording's reader: two buffers, both with samples, the mark passed over.
+        let mut r = StreamReader::new(&bytes[..]);
+        let a = r.next_buffer().unwrap().unwrap();
+        let b = r.next_buffer().unwrap().unwrap();
+        assert_eq!((a.pcm.len(), b.pcm.len(), b.discontinuity), (1024, 1024, true));
+        assert_eq!(r.next_buffer().unwrap(), None);
+        // A mark that claims samples is a corrupt stream, not a buffer.
+        let bad = stream(&[encode_record(1, FLAG_REBUILDING, 0, &[1, 2])]);
+        assert!(StreamReader::new(&bad[..]).next_item().unwrap_err().contains("rebuild mark"));
     }
 
     #[test]

@@ -405,3 +405,5 @@ conflict. Don't put tables, headings or text that depends on order here.
   with `--depth 16`, 4.8 and 23.1 s per second (408 and 903 MB). Both are far from real time: the
   rasterizer is single-threaded per frame and fills every triangle's bounding box. Not in the
   script: the post-processing stack (#3003, not built) and the video encode.
+
+- iOS audio tap's first-buffer delay (#3144): the time from spawning the audio helper in stream mode (`simaudio tap --stream`, as `audio_wait` and a recording's audio track do) to its first buffer, against `sim_core::vad::STARTUP_GRACE_NS` (1 s, how long `audio_wait` waits before a device that sends nothing counts as quiet). One smoke run on a loaded host (2026-12-10, M3 Max, macOS 26.6.2, iOS 27.2 simulator playing a 440 Hz tone, 1-minute load 25-29 and 5-minute load 43-45, quiet gate not passed): 7 rounds, median 143 ms, slowest 221 ms; the started line came 25-40 ms before the first buffer. That margin is why the grace stays 1 s. A row needs the run under the quiet-host protocol and a script in `scripts/bench/` (the smoke used a throwaway probe that spawns the helper and reads its stdout).
