@@ -285,8 +285,9 @@ pub struct Engine {
     /// The console's `redir` table, and the listeners taken from it (#3149).
     redirects: Option<Arc<Redirects>>,
     listeners: Vec<Listener>,
-    /// UDP redirections' clients, by the guest's port and the gateway port they appear at.
-    inbound_udp: HashMap<(u16, u16), InboundUdp>,
+    /// UDP redirections' clients, by both endpoints as the guest sees them (the guest's address
+    /// and the gateway's, at the client's port or another when a flow has that one), as `udp` is.
+    inbound_udp: HashMap<Key, InboundUdp>,
     /// The next gateway port to try for a redirected connection whose client port is taken.
     inbound_port: u16,
 }
@@ -373,9 +374,12 @@ impl Engine {
                 }
                 // New connections wait in their listeners' backlogs while the TCP cap is reached,
                 // and datagrams in their sockets while the guest's queue is full.
+                let now = Instant::now();
                 for (i, l) in self.listeners.iter().enumerate() {
                     match &l.sock {
-                        Sock::Tcp(t) if self.tcp.len() < self.cfg.limits.tcp => fds.push(PollFd::new(&**t, PollFlags::IN)),
+                        Sock::Tcp(t) if self.tcp.len() < self.cfg.limits.tcp && !l.paused(now) => {
+                            fds.push(PollFd::new(&**t, PollFlags::IN))
+                        }
                         Sock::Udp(u) if !self.wire.blocked => fds.push(PollFd::new(&**u, PollFlags::IN)),
                         _ => continue,
                     }
@@ -456,12 +460,14 @@ impl Engine {
                 t = Some(t.map_or(left, |t| t.min(left)));
             }
         }
+        let paused = self.listeners.iter().filter_map(|l| l.paused_until);
         let deadlines = self
             .udp
             .values()
             .map(|f| f.deadline)
             .chain(self.ping.values().map(|f| f.deadline))
-            .chain(self.inbound_udp.values().map(|f| f.deadline));
+            .chain(self.inbound_udp.values().map(|f| f.deadline))
+            .chain(paused);
         for d in deadlines {
             let left = d.saturating_duration_since(now);
             t = Some(t.map_or(left, |t| t.min(left)));
@@ -789,11 +795,20 @@ impl Engine {
                     return;
                 }
                 match sock.accept() {
-                    Ok((stream, peer)) => self.open_inbound(stream, peer.port(), guest_port),
+                    Ok((stream, peer)) => {
+                        self.listeners[i].accepted();
+                        self.open_inbound(stream, peer.port(), guest_port);
+                    }
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     // WouldBlock: none left. Anything else (the client reset before the
-                    // accept, no descriptors): the next readable poll tries again.
-                    Err(_) => break,
+                    // accept): the next readable poll tries again. Out of descriptors, it
+                    // would find the connection waiting at once, so the listener is paused.
+                    Err(e) => {
+                        if self.listeners[i].accept_failed(&e, Instant::now()) {
+                            eprintln!("emu: redir: accept: {e}; pausing the listener for a moment");
+                        }
+                        break;
+                    }
                 }
             }
         }
@@ -821,26 +836,49 @@ impl Engine {
             if n > usize::from(u16::MAX) - packet::UDP_HDR {
                 continue;
             }
-            let from = SocketAddrV4::new(self.cfg.gateway, client.port());
-            match self.inbound_udp.get_mut(&(guest_port, client.port())) {
-                Some(f) => {
-                    f.deadline = now + UDP_IDLE;
-                    if f.client != client || !Arc::ptr_eq(&f.sock, sock) {
-                        (f.client, f.sock) = (client, sock.clone());
-                    }
-                }
-                None => {
-                    if self.inbound_udp.len() >= self.cfg.limits.udp {
-                        evict(&mut self.inbound_udp, |f| f.deadline);
-                    }
-                    self.inbound_udp
-                        .insert((guest_port, client.port()), InboundUdp { sock: sock.clone(), client, deadline: now + UDP_IDLE });
-                }
-            }
+            let Some(from) = self.inbound_udp_source(sock, client, to, now) else { continue };
             let d = &mut self.scratch[..packet::UDP_HDR + n];
             packet::udp_header(d, from, to);
             self.out.emit(&mut self.wire, *from.ip(), *to.ip(), packet::PROTO_UDP, d);
         }
+    }
+
+    /// The address the guest sees `client` at, and its flow's entry made or refreshed: the
+    /// gateway at the client's port, or at another when a guest-started flow or another client
+    /// has that one (so a reply finds its own peer). None when no port is free.
+    fn inbound_udp_source(&mut self, sock: &Arc<UdpSocket>, client: SocketAddr, to: SocketAddrV4, now: Instant) -> Option<SocketAddrV4> {
+        let at = |port: u16| SocketAddrV4::new(self.cfg.gateway, port);
+        let mine = |f: &InboundUdp| f.client == client && Arc::ptr_eq(&f.sock, sock);
+        let mut key = (to, at(client.port()));
+        if client.port() == 0 || self.udp.contains_key(&key) || self.inbound_udp.get(&key).is_some_and(|f| !mine(f)) {
+            let known = self.inbound_udp.iter().find(|(k, f)| k.0 == to && mine(f)).map(|(k, _)| *k);
+            key = match known {
+                Some(k) => k,
+                None => {
+                    let mut tries = 0;
+                    loop {
+                        let k = (to, at(self.inbound_port));
+                        self.inbound_port = if self.inbound_port >= INBOUND_PORTS + 10000 { INBOUND_PORTS } else { self.inbound_port + 1 };
+                        if !self.udp.contains_key(&k) && !self.inbound_udp.contains_key(&k) {
+                            break k;
+                        }
+                        tries += 1;
+                        if tries > 10000 {
+                            return None;
+                        }
+                    }
+                }
+            };
+        }
+        if let Some(f) = self.inbound_udp.get_mut(&key) {
+            f.deadline = now + UDP_IDLE;
+        } else {
+            if self.inbound_udp.len() >= self.cfg.limits.udp {
+                evict(&mut self.inbound_udp, |f| f.deadline);
+            }
+            self.inbound_udp.insert(key, InboundUdp { sock: sock.clone(), client, deadline: now + UDP_IDLE });
+        }
+        Some(key.1)
     }
 
     /// A host client connected to a redirection: a smoltcp connection from the gateway at the
@@ -1002,7 +1040,7 @@ impl Engine {
         // A reply to a UDP redirection's client goes back from the redirection's host port.
         if *dst.ip() == self.cfg.gateway
             && *src.ip() == redirect::GUEST
-            && let Some(f) = self.inbound_udp.get_mut(&(src.port(), dst.port()))
+            && let Some(f) = self.inbound_udp.get_mut(&key)
         {
             f.deadline = now + UDP_IDLE;
             let _ = f.sock.send_to(payload, f.client);
