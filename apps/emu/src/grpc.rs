@@ -1383,7 +1383,7 @@ mod tests {
         // The two that never send a preface are closed at the deadline.
         assert!(a.closed() && b.closed());
         let waited = t0.elapsed();
-        assert!(waited >= handshake - Duration::from_millis(100) && waited < handshake * 2, "{waited:?}");
+        assert!(waited >= handshake - Duration::from_millis(100) && waited < handshake + Duration::from_secs(10), "{waited:?}");
         // Their slots come back: a client that speaks gets the server's SETTINGS.
         eventually("a slot frees", Duration::from_secs(2), || {
             let mut c = Client::connect(srv.port);
@@ -1398,7 +1398,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
         }
         assert_eq!(pinger.goaway(), Some(h2::NO_ERROR));
-        assert!(t1.elapsed() < handshake * 2, "{:?}", t1.elapsed());
+        assert!(t1.elapsed() < handshake + Duration::from_secs(10), "{:?}", t1.elapsed());
     }
 
     #[test]

@@ -2053,7 +2053,7 @@ mod events_hook {
             if x == 10 {
                 // A stalled host: the feeder's first send fails, after `owner::call`'s ~100 ms of
                 // retries, before the next line. That failure must not forget b's route.
-                std::thread::sleep(ms(250));
+                std::thread::sleep(ms(700));
             }
         }
         assert_eq!(feeder.mark(), mark + 3, "b still routed the three lines to a");
