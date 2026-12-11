@@ -425,13 +425,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `script` or `demo`, on the take's own clock, so frame `i` is at `i / fps` and a take is the same on any host and any run, down to the MP4's bytes where OpenH264 encodes it (one encoder thread, so the host's core count can't change the slices; VideoToolbox's bytes are its own). Each step \
          is applied at its planned time over its own duration and ease, starting from the scene `scene_set` keeps (which a take leaves as it \
          is); each frame is `scene_render`'s picture of `device` at that moment (studio light, no environment). `output` is `{path?, \
-         frames_dir?, fps?(30, at most 60), width?(1280), height?(800), renderer?(auto|software)}`: `path` an H.264 .mp4 (VideoToolbox on macOS, \
+         frames_dir?, fps?(30, at most 60), width?(1280), height?(800), renderer?(auto|software), codec?(h264|hevc_main10|prores_4444|prores_4444_xq), \
+         bitrate?, crf?, supersample?(1 to 4, 2), png_depth?(8|16)}`: `path` an H.264 .mp4 (VideoToolbox on macOS, \
          OpenH264 on Linux and Windows builds with the `openh264` feature; without one the answer is `unsupported`), `frames_dir` a PNG \
-         sequence (`frame-000001.png`, ...), either or both. `renderer` \"gpu\" isn't built yet. `source` is what the screen shows: \
+         sequence (`frame-000001.png`, ...), either or both. Master output (#3004): `bitrate` is the video's average in bits per second (100000 to \
+         240000000; without it, about a fifth of a bit per pixel per frame, 1 to 40 Mbit/s) and `crf` a constant quantizer instead (0, the best, to 51; \
+         OpenH264 holds the quantizer at that value, VideoToolbox has no such mode and answers `unsupported`, a dry run too); give one, with `path`. `supersample` is \
+         the samples a pixel takes along each axis at any size (a 4K take is drawn in bands, so it supersamples as a small one does; 4 is 16 samples a \
+         pixel). `png_depth` 16 writes `frames_dir`'s PNGs at 16 bits a channel, the shading and the supersampled mean carried in floats (a live \
+         screen's picture is 8-bit). `codec` is what `path` is coded as: `h264` (an .mp4, the default), `hevc_main10` (an .mp4) or `prores_4444` and \
+         `prores_4444_xq` (a .mov), and needs `path` (a PNG sequence has none); a codec this build can't write answers `unsupported` and says what is missing (no HEVC Main 10 or ProRes encoder \
+         is wired in yet: give `frames_dir` with `png_depth` 16). A take whose peak memory (the size, `supersample`, the frames drawn at once and the encoder, estimated) is over four fifths of what the host has available is refused before it starts, a dry run too, and the answer says what lowers it. `renderer` \"gpu\" isn't built yet. `source` is what the screen shows: \
          \"synthetic\" (dark glass, the default), \"live\" (the device's screen as it is when the take starts) or `{recording: <id>, from_ms?}` \
          (that recording's frames, each the one at or before its time: a recording of `device`). Steps for another device aren't drawn \
          (a warning says which). Answers `state` (`finished`, `stopped` or `planned`), `path`, `bytes`, `frames_dir`, `frames`, `rendered`, \
-         `fps`, `width`, `height`, `duration_ms`, `renderer` (the one that ran) and `warnings`. `dry_run` plans without rendering; `status` \
+         `fps`, `width`, `height`, `duration_ms`, `renderer` (the one that ran), `supersample`, `codec`, `bitrate` or `crf` (as asked, with `path`), `png_depth` (with `frames_dir`) and `warnings`. `dry_run` plans without rendering; `status` \
          says how far the take is, and `stop` ends it at its next batch of frames, keeping the PNGs written. A take moves as the desktop window does: a motion restarts only when its target changes, so overlapping steps land at the same times in both (#2309). \
          One take at a time \
          per process",
@@ -1019,7 +1027,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `device`, default the booted one; `device:<query>` names another). Pixels count as different by `metric`: `pixel` (default: the YIQ \
          distance against `threshold`, 0 to 1, as pixelmatch's; anti-aliased pixels are set aside), `ssim` (the same pixels, but a region is \
          content by structure alone, so a flat tint is not) or `delta_e` (CIEDE2000 against `delta_e`, default 2.3, one just-noticeable step: \
-         weighs hue and chroma as an eye does, so a hue change at the same brightness is caught where `pixel` misses it). Differing pixels \
+         weighs hue and chroma as an eye does, so a hue change at the same brightness is caught where `pixel` misses it). In every metric, \
+         a region that is near black on both sides (CIELAB lightness up to 10) and whose pixels differ by under two `delta_e` steps on average \
+         is noise, so a faint tint on a dark-mode surface is the same screen. Differing pixels \
          within `gap` pixels (default 4, at most 32) of each other form one region, which is told as `noise` (font hinting, GPU rounding) or \
          `content` (a moved button, a missing row, other text) by its SSIM over the Y, I and Q planes. `mask` is a list of {x, y, width, height} \
          rectangles blanked in both images. `frame` is an observe frame (a saved one's path, or `device`): the status bar, system windows and \
@@ -1113,7 +1123,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "button",
         "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; Android: backend?(auto|native|stock); iOS: set?, repair?",
         "Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), \
-         held hold_ms (default Android 8, iOS 80; iPhone and iPad home and lock 10)",
+         held hold_ms (default Android 8, iOS 80; iPhone and iPad home and lock 10). siri: iPhone/iPad refuse it on legacy input (crashes backboardd)",
     ),
     (
         "type",
@@ -1140,12 +1150,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          goes to the background) and waits for SpringBoard, about 10 s. Returns before and after ({dtuhidd_active, path: \
          legacy|dtuhidd|unknown}) and elapsed_ms",
     ),
-    ("open_url", "device, url; iOS: set?", "Open a URL (Android: `am start -a VIEW`)"),
+    ("open_url", "device, url; iOS: route?(auto|app), bundle_id?, set?", "Open a URL (Android: `am start` VIEW)"),
     (
         "install",
         "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?",
-        "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed: skip an identical build \
-         ({skipped: true, reason}); reset_data: clear the app's data too",
+        "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed skips an identical build \
+         ({skipped: true, reason}); reset_data clears its data too",
     ),
     ("uninstall", "device, bundle_id; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (
@@ -1516,6 +1526,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          backend: stock is `locksettings` over `adb shell`; native isn't built, so auto runs stock. Not on iOS",
     ),
     (
+        "haptics",
+        "device, action(start|read|stop), bundle_id?, backend?(auto|native|stock)",
+        "Android's vibrations (#2954): record the haptic and vibration events apps ask for and read them back. start marks the \
+         guest's clock; read answers every vibration since the mark, oldest first; stop answers them too and ends the recording. \
+         bundle_id keeps one app's. Each event: {at_ms (after the mark), time (as the guest printed it), kind \
+         (oneshot|waveform|predefined|composed|other), source: vibrator_service, duration_ms (the effect's steps summed, once \
+         through), amplitude (0-1, null for the default), effect? (click, tick...; primitives joined by commas), pattern? (a \
+         waveform's steps), repeat?, played_ms? (how long it ran), status? (finished, cancelled_by_user, ignored_background...), \
+         usage?, package?, uid?, reason?}. Read from the vibrator service's history (`dumpsys vibrator_manager`, API 30: \
+         `dumpsys vibrator`, times to the second), which is bounded: a long recording loses its oldest events. Returns {recording, \
+         since?, count?, events, unparsed?, unparsed_lines?, source, limits, backend_used}. A history line in a format this reader does not know is counted in unparsed (first lines in unparsed_lines, a note in limits) and never reads as no vibrations: when none of a history parses, read fails. Times print with no year or UTC offset: the year is inferred from the read and the offset at start is kept. backend: native is simee's own adb client, stock the `adb` \
+         binary. Not on iOS yet (#2948's in-process shim)",
+    ),
+    (
         "clipboard_get",
         "device; iOS: set?",
         "The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: `simctl pbpaste`. Android: emu's \
@@ -1554,6 +1578,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          broadcast; scan is null when it was refused, and from API 30 the provider's index on close then lists the file), then \
          the media store read until it lists each file by its exact path (device_path, uri, indexed); names are unique ignoring \
          case, as /sdcard is; HEIC from API 28, AVIF 31",
+    ),
+    (
+        "add_files",
+        "device, paths, location?(downloads|documents), backend?(auto|native|stock); iOS: set?",
+        "Add documents (paths: absolute host paths; PDF, text (.txt, .md, .csv, .json, .xml, .html), RTF, Office (.docx, \
+         .xlsx, .pptx, .doc, .xls, .ppt), OpenDocument, EPUB and archives (.zip, .gz, .tar, .7z)) where the system file picker \
+         and Files app list them; each file's name and first bytes must agree (a CSV or other text format is any text), and \
+         every file is checked before the device is touched. Returns {added: [{path, format, mime, name, device_path, uri, \
+         ...}], location, directory, ...}. Android: `add_media`'s pipeline into /sdcard/Download (downloads, the default) or \
+         /sdcard/Documents: a push under a safe name that replaces nothing already there (ignoring case), the media scan, \
+         then the media store read until it lists each file by its exact path (uri, indexed), so DocumentsUI \
+         (ACTION_OPEN_DOCUMENT) lists it; stock scans and reads with adb's `content`, native through simee's guest agent's \
+         provider calls (API 30+). iOS: a copy into the Files app's On My iPhone (downloads: its Downloads folder; \
+         documents: its top), the local File Provider's storage found by its app group \
+         (group.com.apple.FileProvider.LocalStorage), under the host file's name or a numbered one, never replacing a file, \
+         then listed back (listed); simctl has no command for the Files app, so iOS has no stock path",
     ),
     (
         "increase_contrast",
@@ -1654,8 +1694,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "app_links",
-        "device, bundle_id, action(get|set|verify|reset), domains?, state?, user?, backend?(auto|native|stock)",
-        "Android 12+ (API 31): a package's app links. get reads `pm get-app-links` (id, signatures, each domain's verification \
+        "device, bundle_id, action(get|set|verify|reset), domains?, state?, backend?(auto|native|stock); Android: user?; iOS: set?",
+        "A package's app links. iOS (#3052; native only: simctl has no associated-domains command): the app's applinks \
+         entries in swcd's database, in Android's shape: each domain's state (verified: approved, denied, or none), its site and user \
+         approvals, mode, last check, error and override; a domain the entitlement claims that swcd hasn't registered reads \
+         registered false. set verified (or approved) is simee's override: the site approved, every path matched and no \
+         re-check, so an https link to the domain opens the app with no apple-app-site-association fetch; denied denies it the \
+         same way; selected and unselected set the user's approval; no_response, reset and verify drop the approvals so swcd \
+         checks again. swcd is stopped around a write; reinstalling the app makes swcd check again, so set it after an install. \
+         Android 12+ (API 31): get reads `pm get-app-links` (id, signatures, each domain's verification \
          state, each user's link handling and selected and unselected domains); set takes domains (host names, or all) and a \
          state: selected or unselected (the user's choice, `set-app-links-user-selection`, for user, default 0) or a \
          verification state (no_response 0, verified 1, approved 2, denied 3, or that code; `set-app-links`); verify asks the system to \
@@ -1706,7 +1753,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "kill",
         "device, pid | bundle_id, signal?; iOS: set?; Android: force?",
-        "Signal a device process (default 15, SIGTERM). iOS takes pid only. Android: bundle_id stops the app instead (`am \
+        "Signal a device process (default 15, SIGTERM). iOS: bundle_id signals the app's. Android: bundle_id stops the app instead (`am \
          force-stop`); a process the shell user may not signal is signaled as root (`su 0`, on google_apis images); init, zygote, \
          zygote64, system_server, surfaceflinger, servicemanager, hwservicemanager, vndservicemanager, vold, lmkd, logd, adbd, netd, \
          installd, ueventd, keystore2 and statsd are refused unless force",
@@ -2436,6 +2483,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          [{start_ms, end_ms, text}], model, language, path, duration_ms, sample_rate and elapsed_ms. Needs a simee built with \
          `--features transcribe`: without it the call says so",
     ),
+    (
+        "audio_wait",
+        "device, until(sound|silence|tone), tone_hz?, threshold_dbfs?, min_ms?, timeout_ms?; iOS: set?",
+        "Wait for the device's audio output to start (sound) or stop (silence) making sound, or to play a tone at tone_hz \
+         (#2951), on the tap audio_capture_start uses (iOS: a process tap; Android: emu's tee, simee's emu only). 20 ms windows \
+         are measured by RMS (a tone: its frequency's share by Goertzel, at least 40% of the window); a window at or above \
+         threshold_dbfs (default -50) is sound, and it takes one 6 dB lower to be quiet again. min_ms is how long the state \
+         must hold (default 500 for silence, 0 for sound and a tone); time with no audio from the tap is silence once it has delivered (or after 1 s of nothing), though an iOS tap rebuild can read as silence while it runs, and a tone_hz under 50 or at or above half the stream rate is refused; the answer can come a few seconds after timeout_ms while the tap stops. Answers at \
+         once when met, else at timeout_ms (default 10000, at most 600000): matched, waited_ms, at_ms and duration_ms (when \
+         the state that met it began, from the call's start, and how long it had held; null when not met), rms_dbfs (the \
+         last window), loudest_dbfs, peak, peak_dbfs and peak_hz (the strongest frequency in what was loud; null when \
+         nothing was)",
+    ),
     // Device cameras (#323): host cameras, virtual cameras and synthetic sources (`sim-camera`).
     (
         "camera_sources",
@@ -2551,6 +2611,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          call to number (or takes it off hold), busy refuses one, hold holds the call and cancel hangs up. Returns the calls \
          (`gsm list`): direction (inbound|outbound), number and state (incoming, waiting, active, held, ringing, or unknown \
          while dialing); list (the default) only lists",
+    ),
+    (
+        "audio_event",
+        "device, kind(interruption_begin|interruption_end|headset_connect|headset_disconnect|bluetooth_connect|bluetooth_disconnect|focus_loss|focus_loss_transient|focus_gain)",
+        "Audio interruptions and focus changes an app reacts to (#2953). Android, from API 30: simee's guest agent asks \
+         AudioService for audio focus as shell and holds it, so the app that holds focus gets onAudioFocusChange as it would \
+         from another app: focus_loss takes AUDIOFOCUS_GAIN for media (the app gets AUDIOFOCUS_LOSS and leaves the focus \
+         stack, so a later focus_gain sends it nothing), focus_loss_transient AUDIOFOCUS_GAIN_TRANSIENT for media \
+         (AUDIOFOCUS_LOSS_TRANSIENT), interruption_begin AUDIOFOCUS_GAIN_TRANSIENT for voice communication, as a call takes \
+         it (AUDIOFOCUS_LOSS_TRANSIENT); focus_gain and interruption_end give simee's focus back (the app that lost it \
+         transiently gets AUDIOFOCUS_GAIN). Only focus changes: no route, device or call state changes, and the focus lasts \
+         while the agent runs (a reboot or a new simee build gives it back). headset_connect and headset_disconnect are \
+         refused: the images' audio policy declares no wired headset output, so no AudioDeviceCallback route change can be \
+         made without changing it. bluetooth_connect and bluetooth_disconnect are refused until emu's Bluetooth controller \
+         (#2960). Returns {kind, platform, sent (what the app was sent), request ({action, gain?, usage?}: what simee asked \
+         AudioService), held (simee holds focus now), backend: guest_agent, limits}. Not on iOS yet: AVAudioSession's \
+         notifications are posted inside the app's process, so they come with the in-process audio shim (#2948)",
     ),
     (
         "sms",
@@ -2860,6 +2937,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "locale",
     // Photos and videos into the device's library (#163).
     "add_media",
+    // Documents where the system file picker and Files app see them (#3047).
+    "add_files",
     "hardware_keyboard",
     "memory_warning",
     "screen",
@@ -2918,6 +2997,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "apps",
     // One app's version, signing, filters and deep links (#2443).
     "app_info",
+    // Android over `pm` (#2440); iOS through swcd's database (#3052).
+    "app_links",
     // Over adb on Android (#414); crash reports from the device's DropBox (#158).
     "logs",
     "crash_reports",
@@ -3023,6 +3104,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "audio_capture_stop",
     // Needs no device: a WAV file's speech as text (`transcribe.rs`, #2952).
     "audio_transcribe",
+    // Waits on the device's audio tap (iOS process tap, Android emu tee) for sound, silence or a tone (`audio_wait.rs`, #2951).
+    "audio_wait",
     // Two images or two observe frames compared on the host; a device only as a source of a fresh capture (`compare.rs`, #3044).
     "screenshot_compare",
     "screen_compare",
@@ -3068,6 +3151,10 @@ const ANDROID_ONLY: &[&str] = &[
     "connectivity",
     "display_profile",
     "screen_lock",
+    // The vibrations apps ask for (#2954); iOS comes with the in-process shim (#2948).
+    "haptics",
+    // Audio focus changes and interruptions (#2953); iOS comes with the in-process shim (#2948).
+    "audio_event",
     "push_file",
     "pull_file",
     // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
@@ -3077,9 +3164,8 @@ const ANDROID_ONLY: &[&str] = &[
     "content",
     // Input methods over adb (`android_ime.rs`, #2438).
     "ime",
-    // Intents and app links over adb (`android_intent.rs`, #2440).
+    // Intents over adb (`android_intent.rs`, #2440). `app_links` is on both since #3052.
     "intent",
-    "app_links",
     "jobs",
     "alarms",
     "phone_call",
@@ -3197,6 +3283,27 @@ pub(crate) fn pick_simulator(infos: &[DeviceInfo], query: &str) -> Result<String
         Selection::None => Err(format!("no device matches `{query}`")),
         Selection::Ambiguous => Err(format!("`{query}` matches several devices; use a UDID or `platform`")),
     }
+}
+
+/// The error for `m` called on a `platform` it doesn't reach: where it works, and why not here
+/// when the method has a specific reason.
+fn not_on_platform(platform: Platform, m: &str) -> String {
+    let on: Vec<&str> = platforms(m).iter().map(|p| p.label()).collect();
+    let why = match platform {
+        Platform::Android => crate::android_notify::UNSUPPORTED_WHY
+            .iter()
+            .chain(crate::android_mem::UNSUPPORTED_WHY)
+            .chain(crate::android_state::UNSUPPORTED_WHY)
+            .find(|(name, _)| *name == m)
+            .map(|(_, why)| *why),
+        Platform::Ios => match m {
+            "touch_latency" => Some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
+            "audio_event" => Some(sim_core::audio_event::IOS_UNSUPPORTED_WHY),
+            _ => None,
+        },
+    };
+    let why = why.map(|w| format!(": {w}")).unwrap_or_default();
+    format!("`{m}` isn't available on {} devices (it works on {}){why}", platform.label(), on.join(", "))
 }
 
 /// Fails with the "no device matches" error when `query` was routed to iOS only by its UDID shape
@@ -4801,6 +4908,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::perf::is_method(m) => crate::perf::call(m, p),
         // Needs no device: reads a WAV file on the host.
         m if crate::transcribe::is_method(m) => crate::transcribe::call(m, p),
+        // Resolves `device` itself, then reads its audio tap until the wait is met (#2951).
+        m if crate::audio_wait::is_method(m) => crate::audio_wait::call(s, p),
         // Reads two images or two observe frames on the host; `device` only as a source of a fresh capture (#3044).
         m if crate::compare::is_method(m) => crate::compare::call(s, m, p),
         // The device's own id keys its saved finish: resolved there.
@@ -5100,18 +5209,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             let (platform, udid) = resolve(s, p)?;
             if !platforms(m).contains(&platform) {
                 ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
-                let on: Vec<&str> = platforms(m).iter().map(|p| p.label()).collect();
-                let why = match platform {
-                    Platform::Android => crate::android_notify::UNSUPPORTED_WHY
-                        .iter()
-                        .chain(crate::android_mem::UNSUPPORTED_WHY)
-                        .chain(crate::android_state::UNSUPPORTED_WHY)
-                        .find(|(name, _)| *name == m)
-                        .map(|(_, why)| *why),
-                    Platform::Ios => (m == "touch_latency").then_some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
-                };
-                let why = why.map(|w| format!(": {w}")).unwrap_or_default();
-                return Err(format!("`{m}` isn't available on {} devices (it works on {}){why}", platform.label(), on.join(", ")));
+                return Err(not_on_platform(platform, m));
             }
             match platform {
                 Platform::Ios => {
@@ -5221,6 +5319,15 @@ fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::progress::Boot
 pub(crate) mod tests {
     use super::*;
     use crate::progress::{CallHooks, with_call_hooks};
+
+    #[test]
+    fn an_ios_audio_event_names_the_shim_it_waits_for() {
+        // The dispatcher's platform gate answers with this text (the device lookup before it needs a
+        // simulator service, so the text is built by `not_on_platform`).
+        let err = not_on_platform(Platform::Ios, "audio_event");
+        assert!(err.starts_with("`audio_event` isn't available on iOS devices (it works on Android): "), "{err}");
+        assert!(err.contains("#2948"), "{err}");
+    }
 
     #[test]
     fn a_failed_home_record_is_reported_not_dropped() {
@@ -8049,6 +8156,10 @@ pub(crate) mod tests {
              android_wake_unlock.rs runs it on a fake guest",
         ),
         ("pull_file", "copies over adb sync, which the shared fake adb lacks: android_transfer.rs runs it on a fake guest"),
+        (
+            "haptics",
+            "runs the guest's `date` and `dumpsys vibrator_manager`, which the shared fake adb's host sh lacks: android_haptics.rs runs it on a fake guest",
+        ),
         (
             "screen_lock",
             "runs `locksettings` in the guest, which the shared fake adb's host sh lacks: android_screen_lock.rs runs it on a fake guest",

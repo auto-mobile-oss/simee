@@ -30,12 +30,13 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_body::scene::describe::{self, Ask};
+use sim_body::scene::raster;
 use sim_body::scene::record::{self, Pose, Track};
 use sim_body::scene::{Edit, timeline};
 use sim_core::frame::Frame;
 use sim_core::platform::Platform;
 use sim_encode::AccessUnit;
-use sim_encode::offline::{self, RgbaEncoder};
+use sim_encode::offline::{self, BITRATE_RANGE, Codec, Rate, RgbaEncoder};
 use sim_recording::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
 
 use crate::methods::Session;
@@ -102,6 +103,58 @@ struct Output {
     frames_dir: Option<String>,
     fps: u32,
     size: (u32, u32),
+    codec: Codec,
+    rate: Rate,
+    /// Samples a pixel along each axis; none is the renderer's own (2).
+    supersample: Option<u32>,
+    /// Bits a PNG channel has: 8 or 16.
+    png_depth: u32,
+}
+
+/// What macOS, which reports no available figure, has free: its free percent of the total.
+fn free_of(m: &sim_host::Memory) -> Option<u64> {
+    m.free_percent.map(|pct| (m.total_bytes as f64 * pct / 100.0) as u64)
+}
+
+/// How many frames are drawn at once.
+fn render_threads() -> usize {
+    std::thread::available_parallelism().map_or(2, usize::from).clamp(1, MAX_THREADS)
+}
+
+/// What the encoder of `codec` holds a pixel at, bytes: its input picture, its YUV copy and its
+/// reference frames. The master codecs take 16-bit pictures, so they hold more.
+fn encoder_pixel_bytes(codec: Codec) -> u64 {
+    match codec {
+        Codec::H264 => 8,
+        Codec::Hevc10 | Codec::ProRes4444 | Codec::ProRes4444Xq => 16,
+    }
+}
+
+/// Whether the take fits in `available` bytes of the host's memory (none if unreadable): refused
+/// before a frame is drawn, with what it needs and what lowers it.
+fn admit_memory_on(out: &Output, available: Option<u64>) -> Result<(), String> {
+    let video = if out.path.is_some() { encoder_pixel_bytes(out.codec) } else { 0 };
+    let peak = record::peak_memory_bytes(out.size, out.supersample, render_threads(), out.png_depth == 16, video);
+    let pixels = u64::from(out.size.0) * u64::from(out.size.1);
+    let ss = u64::from(out.supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE));
+    // Past one band of samples (4 MP) supersampling no longer adds memory, so lowering it won't help.
+    let lever = if pixels * ss * ss < raster::BAND_SAMPLES {
+        "`output.supersample`, `output.width` and `output.height`"
+    } else {
+        "`output.width` and `output.height`"
+    };
+    record::fits_in_memory(peak, available).map_err(|most| {
+        format!(
+            "this take needs about {} MB of memory ({}x{}, `output.supersample` {}, {} drawn at once) and this host has {} MB it may use: \
+             lower {lever}, or close what is running",
+            peak >> 20,
+            out.size.0,
+            out.size.1,
+            out.supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE),
+            render_threads(),
+            most >> 20
+        )
+    })
 }
 
 fn source_of(p: &Value) -> Result<Source, String> {
@@ -138,8 +191,13 @@ fn output_of(p: &Value) -> Result<Output, String> {
         Some(Value::Object(o)) => o,
         Some(v) => return Err(format!("`output` must be an object, not {v}")),
     };
-    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "path" | "frames_dir" | "fps" | "width" | "height" | "renderer")) {
-        return Err(format!("`output` has no `{k}`; it takes `path`, `frames_dir`, `fps`, `width`, `height` and `renderer`"));
+    const KEYS: [&str; 11] =
+        ["path", "frames_dir", "fps", "width", "height", "renderer", "codec", "bitrate", "crf", "supersample", "png_depth"];
+    if let Some(k) = o.keys().find(|k| !KEYS.contains(&k.as_str())) {
+        return Err(format!(
+            "`output` has no `{k}`; it takes `path`, `frames_dir`, `fps`, `width`, `height`, `renderer`, `codec`, `bitrate`, `crf`, \
+             `supersample` and `png_depth`"
+        ));
     }
     let text = |k: &str| -> Result<Option<String>, String> {
         match o.get(k) {
@@ -168,6 +226,55 @@ fn output_of(p: &Value) -> Result<Output, String> {
     if path.is_none() && frames_dir.is_none() {
         return Err("`output` needs a `path` (an .mp4) or a `frames_dir` (PNGs), or both".into());
     }
+    let named = text("codec")?;
+    let codec = match &named {
+        None => Codec::H264,
+        Some(name) => Codec::parse(name).map_err(|e| format!("`output.codec`: {e}"))?,
+    };
+    let (bitrate, crf) = (whole("bitrate")?, whole("crf")?);
+    let rate = match (bitrate, crf) {
+        (Some(_), Some(_)) => return Err("`output.bitrate` and `output.crf` both set the quality: give one".into()),
+        (Some(bps), None) => match u32::try_from(bps).ok().filter(|b| BITRATE_RANGE.contains(b)) {
+            Some(b) => Rate::Bitrate(b),
+            None => {
+                return Err(format!(
+                    "`output.bitrate` is bits per second, {} to {}, not {bps}",
+                    BITRATE_RANGE.start(),
+                    BITRATE_RANGE.end()
+                ));
+            }
+        },
+        (None, Some(q)) => match u8::try_from(q).ok().filter(|q| *q <= sim_encode::MAX_CRF) {
+            Some(q) => Rate::Crf(q),
+            None => return Err(format!("`output.crf` is 0 (best) to {}, not {q}", sim_encode::MAX_CRF)),
+        },
+        (None, None) => Rate::Auto,
+    };
+    if rate != Rate::Auto && path.is_none() {
+        return Err("`output.bitrate` and `output.crf` set the video's quality: give `output.path` too".into());
+    }
+    if named.is_some() && path.is_none() {
+        return Err("`output.codec` is the video's codec: give `output.path` too (a PNG sequence has no codec)".into());
+    }
+    if let Some(p) = &path
+        && named.is_some()
+        && !p.to_ascii_lowercase().ends_with(&format!(".{}", codec.extension()))
+    {
+        return Err(format!("`output.codec` {} goes in a .{} file; `output.path` is {p}", codec.name(), codec.extension()));
+    }
+    let supersample = match whole("supersample")? {
+        None => None,
+        Some(n @ 1..=4) => Some(n as u32),
+        Some(n) => return Err(format!("`output.supersample` is 1 to {}, not {n}", raster::MAX_SUPERSAMPLE)),
+    };
+    let png_depth = match whole("png_depth")? {
+        None | Some(8) => 8,
+        Some(16) => 16,
+        Some(n) => return Err(format!("`output.png_depth` is 8 or 16, not {n}")),
+    };
+    if png_depth == 16 && frames_dir.is_none() {
+        return Err("`output.png_depth` 16 is for a PNG sequence: give `output.frames_dir`".into());
+    }
     let fps = whole("fps")?.unwrap_or(u64::from(record::DEFAULT_FPS));
     if !(1..=u64::from(record::MAX_FPS)).contains(&fps) {
         return Err(format!("`output.fps` is 1 to {}, not {fps}", record::MAX_FPS));
@@ -175,7 +282,7 @@ fn output_of(p: &Value) -> Result<Output, String> {
     let (w, h) = describe::size(whole("width")?, whole("height")?)
         .map_err(|e| e.replace("`width`", "`output.width`").replace("`height`", "`output.height`"))?;
     // 4:2:0 video has an even size.
-    Ok(Output { path, frames_dir, fps: fps as u32, size: (w & !1, h & !1) })
+    Ok(Output { path, frames_dir, fps: fps as u32, size: (w & !1, h & !1), codec, rate, supersample, png_depth })
 }
 
 pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
@@ -213,12 +320,34 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     if let Some(dir) = &out.frames_dir {
         dir_ready(dir)?;
     }
+    admit_memory_on(&out, sim_host::sample().memory.and_then(|m| m.available_bytes.or(free_of(&m))))?;
+    if out.path.is_some() {
+        // Before the dry run's return: it must refuse what the real encode would.
+        offline::check_rate(out.rate).map_err(|e| format!("`output.crf`: {e}"))?;
+    }
+    if out.path.is_some() && out.codec != Codec::H264 {
+        out.codec
+            .check()
+            .map_err(|e| format!("`output.codec`: {e}; give `output.frames_dir` with `png_depth` 16 for a master an editor can import"))?;
+    }
     let mut warnings = Vec::new();
     let take = Take::new(s, p, platform, &device, &plan, &source, out.size, &mut warnings)?;
     let mut answer = json!({
         "device": device, "name": plan.name, "steps": plan.steps, "frames": frames, "fps": out.fps, "duration_ms": plan.total_ms,
         "width": out.size.0, "height": out.size.1, "renderer": "software", "source": source.name(),
+        "supersample": out.supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE),
     });
+    if out.path.is_some() {
+        answer["codec"] = json!(out.codec.name());
+        match out.rate {
+            Rate::Auto => {}
+            Rate::Bitrate(bps) => answer["bitrate"] = json!(bps),
+            Rate::Crf(q) => answer["crf"] = json!(q),
+        }
+    }
+    if out.frames_dir.is_some() {
+        answer["png_depth"] = json!(out.png_depth);
+    }
     if opt_bool(p, "dry_run")?.unwrap_or(false) {
         answer["state"] = json!("planned");
         answer["encoder"] = json!(offline::available());
@@ -405,13 +534,13 @@ fn render(
     }
     let mut encoder = match &out.path {
         Some(path) => Some((
-            RgbaEncoder::new(out.size, out.fps, out.fps * KEYFRAME_SECS).map_err(|e| e.to_string())?,
+            RgbaEncoder::with_rate(out.size, out.fps, out.fps * KEYFRAME_SECS, out.rate).map_err(|e| e.to_string())?,
             Mp4Sink::create(Path::new(path), out.size)?,
         )),
         None => None,
     };
     let mut dropped = 0u64;
-    let threads = std::thread::available_parallelism().map_or(2, usize::from).clamp(1, MAX_THREADS);
+    let threads = render_threads();
     let mut rendered = 0u64;
     for batch in poses.chunks(threads).enumerate().map(|(n, c)| (n * threads, c)) {
         let (first, chunk) = batch;
@@ -431,6 +560,7 @@ fn render(
         }
         let ask = &take.ask;
         let png = out.frames_dir.is_some();
+        let deep = out.png_depth == 16;
         let drawn: Vec<Drawn> = std::thread::scope(|scope| {
             let jobs: Vec<_> = chunk
                 .iter()
@@ -440,7 +570,12 @@ fn render(
                         let mut a = ask.clone();
                         a.hinge = pose.hinge;
                         let solved = describe::solve_with(&a, pose.camera, pose.turn)?;
-                        let picture = describe::render(&a, &solved, screen.as_deref(), false);
+                        if deep {
+                            let master = describe::render_deep(&a, &solved, screen.as_deref(), false, out.supersample);
+                            let png = if png { Some(sim_core::frame::encode_png16(&master)?) } else { None };
+                            return Ok((master.to_8bit(), png));
+                        }
+                        let picture = describe::render_with(&a, &solved, screen.as_deref(), false, out.supersample);
                         let png = if png { Some(sim_core::frame::encode_png(&picture)?) } else { None };
                         Ok((picture, png))
                     })

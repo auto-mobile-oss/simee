@@ -191,6 +191,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         }
         // Reads a WAV file on the host; the first call fetches the model into simee's state directory (#2952).
         "audio_transcribe" => Read,
+        // Listens to the device's audio tap until it hears what it waits for (#2951).
+        "audio_wait" => Read,
         // Reads two images or two saved observe frames on the host, and a device's screen only as a source (#3044).
         "screenshot_compare" | "screen_compare" => Read,
         // Replaces whatever host file is at the caller's path (like `export`); with bodies or reveal
@@ -253,6 +255,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "display_profile" => Set,
         // The screen lock credential (#2473): sets or clears it; a PIN is secret and never read back.
         "screen_lock" => Set,
+        // Starts or ends a recording of the vibrations apps ask for (#2954): only the mark on the host changes; read only reads.
+        "haptics" => Set,
         // Wakes and unlocks the device (#2450): a device already awake and unlocked is left alone.
         "wake_and_unlock" => Set,
         // Copies a file over the one at the destination (#2475): the device's for push_file, the host's for pull_file.
@@ -279,10 +283,15 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Photos and videos into the library (#163): each call adds copies (Android names them
         // apart, never replacing a file), so a repeat adds more.
         "add_media" => Act,
+        // Documents into shared storage or On My iPhone (#3047): like add_media, a repeat adds
+        // more copies under new names and replaces nothing.
+        "add_files" => Act,
         // Reads; with a target, sizes the balloon and reads back what it holds.
         "memory" => Set,
         // A call rings and an SMS is stored each time; a shake swings the accelerometer and puts it back.
         "phone_call" | "sms" | "shake" => Act,
+        // Takes audio focus from the app that holds it, or gives it back (#2953): the app reacts each time.
+        "audio_event" => Act,
         // A route moves the location over time; a motion trace reads the sensors or plays them and puts them back (#191).
         "location_route" | "motion_trace" => Act,
         "create" | "boot" | "boot_many" | "clone" | "rename" | "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key"
@@ -349,6 +358,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // A lease's status changes nothing: only it reads.
     if method == "device_lease" && params.get("action").and_then(serde_json::Value::as_str).is_none_or(|a| a == "status") {
+        return Some(Effect::Read);
+    }
+    // `haptics {action: read}` only reads the vibrations recorded so far.
+    if method == "haptics" && params.get("action").and_then(serde_json::Value::as_str) == Some("read") {
         return Some(Effect::Read);
     }
     // `privacy {action: read}` only reads the app's permission states.
@@ -600,6 +613,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "car_stop"
         | "battery"
         | "phone_call"
+        | "audio_event"
         | "sms"
         | "environment"
         | "device_finish"
@@ -614,10 +628,12 @@ pub fn group(method: &str) -> Option<Group> {
         "jobs" | "alarms" => Debug,
         "display_profile" => Settings,
         "screen_lock" => Settings,
+        "haptics" => Debug,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
         "locale" => Settings,
         "add_media" => Settings,
+        "add_files" => Files,
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
         | "mem_vmmap" | "mem_history" | "mem_meminfo" | "mem_alloc_sites" | "hang_watch" | "memory" | "crash_reports" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "push_file" | "pull_file" | "defaults_read"
@@ -647,7 +663,8 @@ pub fn group(method: &str) -> Option<Group> {
         | "audio_capture_start"
         | "audio_capture_stop"
         | "audio_mute"
-        | "audio_transcribe" => Audio,
+        | "audio_transcribe"
+        | "audio_wait" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,
         m if crate::perf::is_method(m) => Perf,

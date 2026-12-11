@@ -203,6 +203,15 @@ fn unlinking_a_kept_link_says_nothing_is_erased() {
 }
 
 #[test]
+fn a_kill_confirmation_names_the_process_or_the_app() {
+    let target = [("ci-2".to_owned(), Ok(Resolved { udid: "ci-2".into(), name: "ci-2".into(), running: true }))];
+    let by_pid = what_it_does("kill", &json!({"device": "ci-2", "pid": 42, "signal": 9}), &target, None, &[]);
+    assert_eq!(by_pid, "send signal 9 to process 42 on `ci-2`");
+    let by_app = what_it_does("kill", &json!({"device": "ci-2", "bundle_id": "com.example"}), &target, None, &[]);
+    assert_eq!(by_app, "stop or signal the app com.example on `ci-2`");
+}
+
+#[test]
 fn a_confirmation_names_the_app_given_as_package() {
     // `package` is Android's alias for `bundle_id` (#802): the user approves the app by its name, never `?`.
     let target = [("ci-2".to_owned(), Ok(Resolved { udid: "ci-2".into(), name: "ci-2".into(), running: true }))];

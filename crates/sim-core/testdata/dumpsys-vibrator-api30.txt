@@ -1,0 +1,21 @@
+Vibrator Service:
+  mCurrentVibration=null
+  mCurrentExternalVibration=null  mVibratorUnderExternalControl=false
+  mIsVibrating=false
+  mVibratorStateListeners Count=0
+  mLowPowerMode=false
+  mHapticFeedbackIntensity=2
+  mNotificationIntensity=2
+  mRingIntensity=2
+  mSupportedEffects=[0, 2]
+
+  Previous ring vibrations:
+  Previous notification vibrations:
+  Previous alarm vibrations:
+  Previous vibrations:
+    startTime: Dec 10, 2026, 10:56:04 PM, effect: OneShot{mDuration=50, mAmplitude=-1}, originalEffect: null, attrs: VibrationAttributes: Usage=TOUCH Flags=1, uid: 2000, opPkg: test, reason: Shell Command
+    startTime: Dec 10, 2026, 10:56:04 PM, effect: Waveform{mTimings=[30, 40, 50], mAmplitudes=[100, 0, 255], mRepeat=-1}, originalEffect: null, attrs: VibrationAttributes: Usage=TOUCH Flags=1, uid: 2000, opPkg: Shell command, reason: Shell Command
+    startTime: Dec 10, 2026, 10:56:05 PM, effect: Prebaked{mEffectId=0, mEffectStrength=1, mFallback=false}, originalEffect: null, attrs: VibrationAttributes: Usage=TOUCH Flags=1, uid: 2000, opPkg: Shell command, reason: Shell Command
+    startTime: Dec 10, 2026, 10:56:05 PM, effect: Waveform{mTimings=[100, 100], mAmplitudes=[0, -1], mRepeat=0}, originalEffect: null, attrs: VibrationAttributes: Usage=TOUCH Flags=1, uid: 2000, opPkg: Shell command, reason: Shell Command
+    startTime: Dec 10, 2026, 10:56:06 PM, effect: Prebaked{mEffectId=2, mEffectStrength=1, mFallback=false}, originalEffect: null, attrs: VibrationAttributes: Usage=TOUCH Flags=1, uid: 2000, opPkg: tick, reason: Shell Command
+  Previous external vibrations:

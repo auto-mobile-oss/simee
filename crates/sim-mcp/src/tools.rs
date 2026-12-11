@@ -37,6 +37,8 @@ pub const LONG_RUNNING: &[&str] = &[
     // The first call fetches the model (151 MB for tiny.en); then about a second of CPU per few seconds of audio, up
     // to 600 s of it (#2952).
     "audio_transcribe",
+    // Listens until the device starts or stops making sound: up to timeout_ms (10 s by default, at most 600 s) (#2951).
+    "audio_wait",
     // iOS: a cold first call starts observe's helper (seconds, up to observe's ~35 s cold budget) (#2447).
     "foreground",
     // iOS: by default these read through observe's helper too, so a cold first call starts it (#2746).
@@ -73,6 +75,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "install",
     // Android: an `adb push` per file (up to 300 s for a long video), then up to 15 s for the media store to list them.
     "add_media",
+    // Android: an `adb push` per file, then up to 15 s for the media store to list them, as add_media.
+    "add_files",
     "settle",
     "wait_idle",
     // A long poll of up to 60 s (wait_ms); a feed's first call may start the device's UI reader (#2121).

@@ -229,8 +229,8 @@ fn install_with(p: &Value, plan: &mut InstallPlan, d: &sim_android::Device, andr
 }
 
 /// The app methods, over adb: the parameters are read before anything runs, so a missing one is
-/// reported whether or not the device is up. Results are iOS's: nothing for `uninstall`,
-/// `terminate` and `open_url` (`install` says what it installed and which backend ran), `{pid}` for `launch` (null when the app's process
+/// reported whether or not the device is up. Results are iOS's: nothing for `uninstall` and
+/// `terminate`, `{url, app}` for `open_url` (the package in front once the URL is opened, null if none; `install` says what it installed and which backend ran), `{pid}` for `launch` (null when the app's process
 /// isn't named for its package) with the launcher `activity` it started, the package names for `apps`.
 fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> Result<Value, String> {
     let null = |r: Result<(), String>| r.map(|()| Value::Null);
@@ -315,7 +315,13 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
         }
         _ => {
             let url = need_str(p, "url")?;
-            null(d.adb(android)?.open_url(url))
+            let adb = d.adb(android)?;
+            adb.open_url(url)?;
+            // The app that received the URL (#3135): the resumed activity's package, read once
+            // with no wait (`am start` returns once the activity is started). A read that fails or
+            // finds nothing resumed names no app; the URL was opened either way.
+            let app = adb.foreground_package_if_any().ok().flatten();
+            Ok(json!({"url": url, "app": app}))
         }
     }
 }
@@ -1582,6 +1588,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         // Wake and unlock (#2450): `sim_core::wake_unlock`'s plan over simee's adb client or the `adb` binary.
         m if crate::android_wake_unlock::METHODS.contains(&m) => crate::android_wake_unlock::call(&android, &d, p),
         m if crate::android_screen_lock::METHODS.contains(&m) => crate::android_screen_lock::call(&android, &d, p),
+        // Vibrations apps asked for (#2954): `dumpsys vibrator_manager` over simee's adb client or the `adb` binary.
+        m if crate::android_haptics::METHODS.contains(&m) => crate::android_haptics::call(&android, &d, p),
+        // Audio focus taken and given back (#2953): the guest agent's AudioService calls.
+        m if crate::android_audio_event::METHODS.contains(&m) => crate::android_audio_event::call(&android, &d, p),
         // Two backends (#2589): native is `cmd activity compat` over simee's adb client, stock `am compat` through adb.
         "app_compat" => crate::backend::run(
             "app_compat",
@@ -1639,6 +1649,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::android_clipboard::METHODS.contains(&m) => crate::android_clipboard::call(&d, m, p),
         m if crate::android_locale::METHODS.contains(&m) => crate::android_locale::call(&android, &d, m, p),
         m if crate::android_media::METHODS.contains(&m) => crate::android_media::call(&android, &d, m, p),
+        m if crate::add_files::METHODS.contains(&m) => crate::add_files::call(&android, &d, m, p),
         m if crate::certs::METHODS.contains(&m) => crate::certs::android(&android, &d, m, p),
         m if crate::frames::METHODS.contains(&m) => crate::frames::android(&android, &d, m, p),
         "settle" => settle(&android, &d, p),
@@ -2057,6 +2068,7 @@ mod tests {
             "wait_idle" => json!({"quiet_ms": 50}),
             "connectivity" | "display_profile" | "wake_and_unlock" => json!({}),
             "screen_lock" => json!({"none": true}),
+            "haptics" => json!({"action": "read"}),
             "push_file" | "pull_file" => json!({"host_path": "/tmp/x", "device_path": "/sdcard/x"}),
             "app_compat" => json!({"action": "list"}),
             "intent" => json!({"kind": "service", "component": "com.example.app/.Sync"}),
@@ -2234,7 +2246,8 @@ mod tests {
             // `wake_and_unlock` reads the keyguard with dumpsys, which the
             // fake adb's host sh lacks, and runs on a fake guest in `android_wake_unlock.rs`. `observe`
             // starts the UI reader the shared fake adb can't run: `observe/tests.rs` covers its
-            // backends on a fake reader.
+            // backends on a fake reader. `add_files` pushes host files and waits for the media
+            // store: `add_files/tests.rs` drives both paths on a fake guest and a fake agent.
             if *platform != sim_core::platform::Platform::Android
                 || matches!(
                     *method,
@@ -2244,10 +2257,12 @@ mod tests {
                         | "logs"
                         | "display_profile"
                         | "screen_lock"
+                        | "haptics"
                         | "push_file"
                         | "pull_file"
                         | "wake_and_unlock"
                         | "observe"
+                        | "add_files"
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
@@ -3307,7 +3322,11 @@ mod tests {
             run(&mut s, "apps", json!({"all": true})),
             Ok(json!(["android", "com.android.settings", "com.example.app", "com.example.zeta"]))
         );
-        assert_eq!(run(&mut s, "open_url", json!({"url": "https://example.com/"})), Ok(Value::Null));
+        // #3135: the app that received the URL is the resumed activity's package, read once.
+        assert_eq!(
+            run(&mut s, "open_url", json!({"url": "https://example.com/"})),
+            Ok(json!({"url": "https://example.com/", "app": "com.example.app"}))
+        );
         assert_eq!(run(&mut s, "terminate", json!({"bundle_id": "com.example.app"})), Ok(Value::Null));
         assert_eq!(run(&mut s, "uninstall", json!({"bundle_id": "com.example.app"})), Ok(Value::Null));
         let calls = adb.calls();
@@ -3324,10 +3343,24 @@ mod tests {
                 "shell pm list packages -3",
                 "shell pm list packages",
                 "shell am start -a android.intent.action.VIEW -d 'https://example.com/'",
+                "shell dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity:' || true",
                 "shell am force-stop com.example.app",
                 "shell pm uninstall com.example.app",
             ]
         );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `open_url` names the package the resumed activity belongs to after the open, read once with
+    /// no wait (#3135): a browser that took the URL is named, not the app that was in front.
+    #[test]
+    fn open_url_names_the_app_in_front_after_the_open_with_one_read() {
+        let (mut s, root, adb, _emulator) = session("openurlapp");
+        adb.put("foreground.switch", b"1 com.android.chrome");
+        let opened = run(&mut s, "open_url", json!({"url": "https://example.com/"})).expect("open");
+        assert_eq!(opened, json!({"url": "https://example.com/", "app": "com.android.chrome"}));
+        let reads = adb.calls().iter().filter(|c| c.contains("topResumedActivity=")).count();
+        assert_eq!(reads, 1, "no wait: one read after the open");
         std::fs::remove_dir_all(root).ok();
     }
 
