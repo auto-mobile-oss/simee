@@ -22,7 +22,7 @@ sim-core.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# `plan`, `gym::task` and `diff::spec`: YAML with the position of each node.
+# `plan` and `diff::spec`: YAML with the position of each node.
 serde-saphyr = { workspace = true }
 
 [lints]

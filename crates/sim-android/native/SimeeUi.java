@@ -812,12 +812,6 @@ public final class SimeeUi {
     }
 
     /**
-     * docs/observe.md "Windows" (#2431): an app or system window showing a dialog is `alert`. Android
-     * has no window type for one, so its tree says: AlertDialog's title or buttons (`*:id/alertTitle`,
-     * `android:id/button1` to `button3`, which AppCompat's and Material's dialogs keep), or the
-     * permission controller's grant dialog (`*:id/grant_dialog`, `*:id/permission_*_button`).
-     */
-    /**
      * docs/observe.md "Android native fields" (#2431): the links in a node's text, one
      * `{start, end, text, url?}` per ClickableSpan (a URLSpan gives its URL), offsets in UTF-16
      * units of `native.text`; null when there are none.
@@ -854,6 +848,12 @@ public final class SimeeUi {
         return out.isEmpty() ? null : out;
     }
 
+    /**
+     * docs/observe.md "Windows" (#2431): an app or system window showing a dialog is `alert`. Android
+     * has no window type for one, so its tree says: AlertDialog's title or buttons (`*:id/alertTitle`,
+     * `android:id/button1` to `button3`, which AppCompat's and Material's dialogs keep), or the
+     * permission controller's grant dialog (`*:id/grant_dialog`, `*:id/permission_*_button`).
+     */
     static String alertKind(String kind, Iterable<Node> nodes) {
         if (!kind.equals("app") && !kind.equals("system")) {
             return kind;
@@ -946,7 +946,8 @@ public final class SimeeUi {
             pkg = windowPkg;
         }
         int f = flags(n);
-        String role = (f & EDITABLE) != 0 ? "text_field" : role(cls, (f & CLICKABLE) != 0, hasChildren);
+        String webRole = extra(n, CHROME_ROLE);
+        String role = (f & EDITABLE) != 0 ? "text_field" : role(cls, (f & CLICKABLE) != 0, hasChildren, webRole);
         TreeMap<String, Object> m = obj();
         m.put("role", role);
         // a11y_tree's rules: a field's text is its value; elsewhere the description, else the text, labels it.
@@ -995,6 +996,8 @@ public final class SimeeUi {
         nat.put("flags", names);
         nat.put("text", text);
         nat.put("links", links(n.getText()));
+        nat.put("web_role", webRole);
+        nat.put("url", extra(n, TARGET_URL));
         nat.put("desc", desc);
         nat.put("class", cls);
         nat.put("resource-id", rid);
@@ -1054,11 +1057,30 @@ public final class SimeeUi {
     }
 
     /**
-     * The role a widget class stands for: `sim_core::a11y::uiautomator::role_for_class`, the rule
-     * `a11y_tree` uses for a dump. A bare `View` that can be clicked and holds nothing is how
-     * Compose draws a button.
+     * Web content's role and a link's URL, as Chromium (Chrome and the WebView) puts them in a
+     * node's extras: docs/observe.md "Android native fields" (#2431).
      */
-    static String role(String cls, boolean clickable, boolean hasChildren) {
+    static final String CHROME_ROLE = "AccessibilityNodeInfo.chromeRole";
+    static final String TARGET_URL = "AccessibilityNodeInfo.targetUrl";
+
+    /** The extra `name` of `n` as text, or null (none, empty, or extras that can't be read). */
+    static String extra(AccessibilityNodeInfo n, String name) {
+        try {
+            Bundle b = n.getExtras();
+            return b == null ? null : nz(b.getCharSequence(name));
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * The role a node stands for: a web link is `link` (#2431: `webRole` is Chromium's role for a
+     * web content node, null elsewhere); otherwise its widget class's role,
+     * `sim_core::a11y::uiautomator::role_for_class`, the rule `a11y_tree` uses for a dump. A bare
+     * `View` that can be clicked and holds nothing is how Compose draws a button.
+     */
+    static String role(String cls, boolean clickable, boolean hasChildren, String webRole) {
+        if ("link".equals(webRole)) return "link";
         String c = cls == null ? "" : cls;
         String name = c.substring(Math.max(c.lastIndexOf('.'), c.lastIndexOf('$')) + 1);
         if (name.contains("RadioButton")) return "radio";

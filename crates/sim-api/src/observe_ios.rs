@@ -563,6 +563,11 @@ impl Reader for IosReader {
         })
     }
 
+    fn running(&mut self, device: &str) -> Result<bool, String> {
+        // The helper lives as long as the kept connection (a one-shot call's ends with the call).
+        Ok(IOS_CONNS.holds(device))
+    }
+
     fn stop(&mut self, device: &str) -> Result<bool, String> {
         // The helper stops as the last handle on it goes, here: the feed let go of it first.
         Ok(IOS_CONNS.close_with(device, || ()).0)

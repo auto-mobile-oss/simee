@@ -32,7 +32,8 @@ pub enum AddError {
     Active,
     /// The host port couldn't be opened (in use, or not allowed).
     Bind(io::Error),
-    /// No NAT serves redirections (the guest has no eth0): a client would connect and hang.
+    /// The machine has no NAT to serve redirections (no eth0, or it is gone): a client would
+    /// connect and hang.
     NoNat,
 }
 
@@ -58,7 +59,19 @@ pub struct Redirects {
     /// The table changed since the NAT last took it.
     changed: AtomicBool,
     /// The NAT that serves them, rung on a change.
-    nat: Mutex<Option<Weak<Shared>>>,
+    nat: Mutex<Service>,
+}
+
+/// Whether a NAT serves the table.
+#[derive(Default)]
+enum Service {
+    /// The machine is still being built: a NAT may yet attach, and takes what was added.
+    #[default]
+    Pending,
+    /// The NAT that serves them; once it is gone nothing does.
+    Attached(Weak<Shared>),
+    /// The machine has no NAT at all (no eth0, or it couldn't start).
+    Absent,
 }
 
 impl std::fmt::Debug for Redirects {
@@ -118,7 +131,7 @@ fn out_of_descriptors(e: &io::Error) -> bool {
 impl Redirects {
     /// Opens `rule`'s host port on the loopback and hands it to the NAT.
     pub fn add(&self, rule: Redir) -> Result<(), AddError> {
-        if !self.served() {
+        if self.unserved() {
             return Err(AddError::NoNat);
         }
         let mut table = lock(&self.table);
@@ -158,9 +171,19 @@ impl Redirects {
         removed
     }
 
-    /// A NAT is attached and running.
-    fn served(&self) -> bool {
-        lock(&self.nat).as_ref().is_some_and(|w| w.strong_count() > 0)
+    /// No NAT serves these, nor will one: the machine has none, or the one it had is gone. Not
+    /// while the machine is still coming up (the NAT takes the table when it attaches).
+    fn unserved(&self) -> bool {
+        match &*lock(&self.nat) {
+            Service::Pending => false,
+            Service::Attached(w) => w.strong_count() == 0,
+            Service::Absent => true,
+        }
+    }
+
+    /// The machine has no NAT (link only): `add` refuses from now on.
+    pub fn no_nat(&self) {
+        *lock(&self.nat) = Service::Absent;
     }
 
     /// The redirections, in the order added.
@@ -170,7 +193,7 @@ impl Redirects {
 
     /// The NAT that serves these from now on; it takes the table at its first pass.
     pub(super) fn attach(&self, nat: &Arc<Shared>) {
-        *lock(&self.nat) = Some(Arc::downgrade(nat));
+        *lock(&self.nat) = Service::Attached(Arc::downgrade(nat));
         self.changed.store(true, Ordering::Release);
     }
 
@@ -185,7 +208,9 @@ impl Redirects {
 
     fn ring(&self) {
         self.changed.store(true, Ordering::Release);
-        if let Some(nat) = lock(&self.nat).as_ref().and_then(Weak::upgrade) {
+        if let Service::Attached(w) = &*lock(&self.nat)
+            && let Some(nat) = w.upgrade()
+        {
             nat.wake();
         }
     }

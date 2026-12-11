@@ -95,6 +95,12 @@ mod tests {
     }
 
     #[test]
+    fn a_device_with_no_network_is_unavailable_not_a_taken_port() {
+        let reason = crate::redir::NO_NAT.trim_start_matches("KO: ");
+        assert_eq!(read_add(&Err(reason.to_owned())), AddOutcome::Unavailable(reason.to_owned()));
+    }
+
+    #[test]
     fn a_console_without_redir_or_out_of_reach_falls_back() {
         for reason in [
             "unknown command, try 'help'",

@@ -1141,6 +1141,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             regions: [{rect: {x: number, y: number, width: number, height: number}, kind: "noise"|"content", ssim: number, shift: number,
             pixels: number, node?: {id: string, role: string, label: string|null, identifier: string|null}}]}"#,
     ),
+    (
+        "gym_check",
+        r#"{pass: boolean, score: number, passed: number, failed: number, errors: number, total: number, judged: number,
+            which: "success"|"precondition", task: string|null, reader_stopped?: boolean, warning?: string, params: {*: string}, device?: string, platform?: "android"|"ios",
+            results: [{index: number, kind: string, status: "pass"|"fail"|"error"|"judge", passed: boolean, detail: string, observed?: any,
+            via?: "root"}]}"#,
+    ),
     ("screen_compare", "{same: boolean, score: number, reasons: [string], threshold: number, keep_text: boolean, a: string, b: string}"),
     (
         "audio_transcribe",
