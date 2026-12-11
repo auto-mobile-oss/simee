@@ -223,5 +223,6 @@ fn hostile_actions_stay_linear_and_never_panic() {
     actions.push(follow_up);
     let started = std::time::Instant::now();
     let _ = validate_value(&spec(Value::Array(actions)), &ValidationOptions::default());
-    assert!(started.elapsed().as_secs() < 30, "validation took {:?}", started.elapsed());
+    // 30 s for the original 300 actions: the bound scales with the 60 kept.
+    assert!(started.elapsed().as_secs() < 6, "validation took {:?}", started.elapsed());
 }

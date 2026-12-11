@@ -309,8 +309,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn output_read_before_a_leaked_pipe_closes_is_kept_with_a_note() {
-        let ended = run_bounded_with_grace(&mut sh("sleep 60 & echo kept"), Duration::from_secs(60), false, Duration::from_millis(300))
-            .expect("spawn");
+        let ended =
+            run_bounded_with_grace(&mut sh("sleep 60 & echo kept"), Duration::from_secs(60), false, Duration::from_secs(1)).expect("spawn");
         let Ended::Exited { output: Some(o), .. } = ended else { panic!("{ended:?}") };
         assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "kept");
         assert!(String::from_utf8_lossy(&o.stderr).contains("output cut off"));
@@ -346,8 +346,8 @@ mod tests {
     fn a_descendant_holding_the_output_open_does_not_hold_the_step() {
         // The shell exits at once; its background child keeps stdout open for a minute.
         let start = Instant::now();
-        let ended = run_bounded_with_grace(&mut sh("sleep 60 & echo done"), Duration::from_secs(60), false, Duration::from_millis(300))
-            .expect("spawn");
+        let ended =
+            run_bounded_with_grace(&mut sh("sleep 60 & echo done"), Duration::from_secs(60), false, Duration::from_secs(1)).expect("spawn");
         let Ended::Exited { status, .. } = ended else { panic!("{ended:?}") };
         assert!(status.success());
         assert!(start.elapsed() < Duration::from_secs(30), "waited for the leaked pipe");

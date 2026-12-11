@@ -3821,7 +3821,9 @@ mod tests {
         assert_eq!(adb.calls(), ["shell input keyevent 279"]);
         // Plain ASCII never touches the clipboard.
         assert_eq!(d.type_text(&f.android, "a", true, Duration::ZERO), Ok(false), "nothing pasted, nothing restored");
-        assert!(!wait_for(&fake.console, 4).last().expect("last").starts_with("clipboard"));
+        let log = wait_for(&fake.console, 4);
+        assert_eq!(log.len(), 4, "no line after the fourth: {log:?}");
+        assert!(!log.last().expect("last").starts_with("clipboard"));
     }
 
     /// A control key between two pastes (`olé\nnaïve`) goes out in the text's order: the first

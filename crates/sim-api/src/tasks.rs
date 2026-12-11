@@ -38,7 +38,7 @@ fn settle() -> Duration {
 }
 
 /// Shortens [`SETTLE`] for the calling test thread.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn settle_for_test(d: Duration) {
     TEST_SETTLE.set(Some(d));
 }
