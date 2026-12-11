@@ -36,7 +36,7 @@ const NO_HEADSET: &str = "the image's audio policy declares no wired headset out
 /// Why the Bluetooth kinds are refused on Android.
 const NO_BLUETOOTH: &str = "emu has no Bluetooth controller yet: a virtual A2DP/HFP headset comes with #2960";
 /// Why every kind is refused on iOS.
-const NO_IOS: &str = "not on iOS yet: AVAudioSession's interruption and route-change notifications are posted inside the \
+pub const IOS_UNSUPPORTED_WHY: &str = "not on iOS yet: AVAudioSession's interruption and route-change notifications are posted inside the \
      app's own process, so they come with the in-process audio shim (#2948)";
 
 /// One event `audio_event` sends.
@@ -131,11 +131,6 @@ pub fn android(kind: Kind, api: Option<u32>) -> Result<Focus, String> {
     }
 }
 
-/// Why iOS can't send `kind`.
-pub fn ios(kind: Kind) -> String {
-    format!("audio_event {}: {NO_IOS}", kind.name())
-}
-
 /// The result of `kind` on Android, from the agent's `reply` to `focus`.
 pub fn outcome(kind: Kind, focus: Focus, reply: &Value) -> Result<Value, String> {
     let code = reply.get("result").and_then(Value::as_i64).ok_or("audio_event: the guest agent's reply has no `result`")?;
@@ -162,7 +157,12 @@ pub fn outcome(kind: Kind, focus: Focus, reply: &Value) -> Result<Value, String>
                 "gain": if gain == GAIN { "AUDIOFOCUS_GAIN" } else { "AUDIOFOCUS_GAIN_TRANSIENT" },
                 "usage": if usage == USAGE_VOICE_COMMUNICATION { "USAGE_VOICE_COMMUNICATION" } else { "USAGE_MEDIA" },
             });
-            (format!("{lost} to the app that held audio focus"), request)
+            let sent = if was_held {
+                "nothing: simee already held audio focus, so its own request was replaced and no app lost focus".to_owned()
+            } else {
+                format!("{lost} to the app holding audio focus, if any (the agent can't tell whether one did)")
+            };
+            (sent, request)
         }
         Focus::Abandon => {
             let sent = if was_held {

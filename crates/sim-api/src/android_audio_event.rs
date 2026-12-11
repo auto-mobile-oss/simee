@@ -60,7 +60,7 @@ mod tests {
         let agent = FakeAgent::default();
         let begin = sim_core::audio_event::android(Kind::InterruptionBegin, Some(36)).expect("begin");
         let out = send(&agent, Kind::InterruptionBegin, begin).expect("begin");
-        assert_eq!(out["sent"], "AUDIOFOCUS_LOSS_TRANSIENT to the app that held audio focus");
+        assert_eq!(out["sent"], "AUDIOFOCUS_LOSS_TRANSIENT to the app holding audio focus, if any (the agent can't tell whether one did)");
         let end = send(&agent, Kind::InterruptionEnd, Focus::Abandon).expect("end");
         assert!(end["sent"].as_str().is_some_and(|s| s.starts_with("AUDIOFOCUS_GAIN")), "{end}");
         assert_eq!(

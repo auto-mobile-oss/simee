@@ -3234,6 +3234,27 @@ pub(crate) fn pick_simulator(infos: &[DeviceInfo], query: &str) -> Result<String
     }
 }
 
+/// The error for `m` called on a `platform` it doesn't reach: where it works, and why not here
+/// when the method has a specific reason.
+fn not_on_platform(platform: Platform, m: &str) -> String {
+    let on: Vec<&str> = platforms(m).iter().map(|p| p.label()).collect();
+    let why = match platform {
+        Platform::Android => crate::android_notify::UNSUPPORTED_WHY
+            .iter()
+            .chain(crate::android_mem::UNSUPPORTED_WHY)
+            .chain(crate::android_state::UNSUPPORTED_WHY)
+            .find(|(name, _)| *name == m)
+            .map(|(_, why)| *why),
+        Platform::Ios => match m {
+            "touch_latency" => Some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
+            "audio_event" => Some(sim_core::audio_event::IOS_UNSUPPORTED_WHY),
+            _ => None,
+        },
+    };
+    let why = why.map(|w| format!(": {w}")).unwrap_or_default();
+    format!("`{m}` isn't available on {} devices (it works on {}){why}", platform.label(), on.join(", "))
+}
+
 /// Fails with the "no device matches" error when `query` was routed to iOS only by its UDID shape
 /// and no such simulator exists. [`resolve`] doesn't look the simulator up (that listing costs more
 /// than the call it routes), so a platform error that would be about a mistyped UDID checks first.
@@ -5135,18 +5156,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             let (platform, udid) = resolve(s, p)?;
             if !platforms(m).contains(&platform) {
                 ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
-                let on: Vec<&str> = platforms(m).iter().map(|p| p.label()).collect();
-                let why = match platform {
-                    Platform::Android => crate::android_notify::UNSUPPORTED_WHY
-                        .iter()
-                        .chain(crate::android_mem::UNSUPPORTED_WHY)
-                        .chain(crate::android_state::UNSUPPORTED_WHY)
-                        .find(|(name, _)| *name == m)
-                        .map(|(_, why)| *why),
-                    Platform::Ios => (m == "touch_latency").then_some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
-                };
-                let why = why.map(|w| format!(": {w}")).unwrap_or_default();
-                return Err(format!("`{m}` isn't available on {} devices (it works on {}){why}", platform.label(), on.join(", ")));
+                return Err(not_on_platform(platform, m));
             }
             match platform {
                 Platform::Ios => {
@@ -5256,6 +5266,15 @@ fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::progress::Boot
 pub(crate) mod tests {
     use super::*;
     use crate::progress::{CallHooks, with_call_hooks};
+
+    #[test]
+    fn an_ios_audio_event_names_the_shim_it_waits_for() {
+        // The dispatcher's platform gate answers with this text (the device lookup before it needs a
+        // simulator service, so the text is built by `not_on_platform`).
+        let err = not_on_platform(Platform::Ios, "audio_event");
+        assert!(err.starts_with("`audio_event` isn't available on iOS devices (it works on Android): "), "{err}");
+        assert!(err.contains("#2948"), "{err}");
+    }
 
     #[test]
     fn a_failed_home_record_is_reported_not_dropped() {
