@@ -134,6 +134,14 @@ pub struct Flow {
     /// it let go (edited, released as it was, or timed out and released as it was).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breakpoint: Option<String>,
+    /// The WebSocket frames of an upgraded connection (messages, with their fragments joined), in
+    /// order, the newest `MAX_FRAMES` at most. The flow is logged when the connection closes.
+    /// Payloads only in a listing that asks for bodies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ws_frames: Vec<crate::ws::WsFrame>,
+    /// Older frames dropped to keep the newest.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub ws_dropped: u64,
     /// The client's own (device-side) port on its connection to this proxy (#650): what a
     /// `connections` socket's local port is joined on to name the process behind the flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -152,6 +160,10 @@ pub struct Flow {
 }
 
 fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+fn is_zero_u64(n: &u64) -> bool {
     *n == 0
 }
 
@@ -190,6 +202,8 @@ impl Flow {
             inspect_note: None,
             mocked: None,
             breakpoint: None,
+            ws_frames: Vec::new(),
+            ws_dropped: 0,
             client_port: None,
             pid: None,
             process: None,
@@ -199,7 +213,9 @@ impl Flow {
 
     /// Bytes its kept bodies hold.
     fn body_held(&self) -> usize {
-        self.request_body.as_ref().map_or(0, Body::held) + self.response_body.as_ref().map_or(0, Body::held)
+        self.request_body.as_ref().map_or(0, Body::held)
+            + self.response_body.as_ref().map_or(0, Body::held)
+            + self.ws_frames.iter().map(crate::ws::WsFrame::held).sum::<usize>()
     }
 
     /// Bytes its header lists hold, counted as HTTP/2 counts a header list's size.
@@ -212,9 +228,18 @@ impl Flow {
         self.body_held() + self.headers_held()
     }
 
+    /// Leaves the frames' payloads out (their sizes stay).
+    fn drop_ws_payloads(&mut self) {
+        for f in &mut self.ws_frames {
+            f.body = None;
+        }
+    }
+
     /// The flow without its bodies (their sizes stay).
     pub fn without_bodies(&self) -> Flow {
-        Flow { request_body: None, response_body: None, ..self.clone() }
+        let mut flow = Flow { request_body: None, response_body: None, ..self.clone() };
+        flow.drop_ws_payloads();
+        flow
     }
 
     /// The flow as a listing that doesn't reveal secrets shows it: no bodies, and every
@@ -423,7 +448,8 @@ impl Shared {
         // bodies out (they would be copied under no lock either, and no observer reads them).
         let seen = self.observer.lock().ok().and_then(|o| o.clone()).filter(|o| o.wanted()).map(|o| {
             let bodies = (flow.request_body.take(), flow.response_body.take());
-            let light = flow.clone();
+            let mut light = flow.clone();
+            light.drop_ws_payloads();
             (flow.request_body, flow.response_body) = bodies;
             (o, light)
         });
@@ -465,6 +491,7 @@ impl Shared {
                     if bodies {
                         f.request_body = None;
                         f.response_body = None;
+                        f.drop_ws_payloads();
                         log.bodies_dropped += 1;
                     } else {
                         f.request_headers = Vec::new();
@@ -498,6 +525,7 @@ impl Shared {
                 }
                 f.request_body = None;
                 f.response_body = None;
+                f.drop_ws_payloads();
             }
             // What the log still holds is its header lists, redacted.
             let held: usize = log.flows.iter().map(Flow::held).sum();

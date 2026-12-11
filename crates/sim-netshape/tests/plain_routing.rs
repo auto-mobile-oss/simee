@@ -632,3 +632,78 @@ mod breakpoints {
         std::fs::remove_dir_all(dir).ok();
     }
 }
+
+/// WebSocket frames over plain `ws://` through an inspecting proxy.
+#[cfg(feature = "inspect")]
+mod websocket {
+    use simee_netshape::inspect::{Ca, Inspector};
+
+    use super::*;
+
+    /// What the origin sends after its `101`: a text frame, then a close frame.
+    const ANSWER: &[u8] = b"\x81\x07pong-me\x88\x02\x03\xe8";
+    const HEAD: &[u8] = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
+
+    fn origin() -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").expect("origin");
+        let port = l.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    if read_head(&mut s, &mut buf).is_none() || s.write_all(HEAD).is_err() {
+                        return;
+                    }
+                    // One masked frame of 7 bytes: 13 on the wire.
+                    if !fill(&mut s, &mut buf, 13) || s.write_all(ANSWER).is_err() {
+                        return;
+                    }
+                    let mut b = [0u8; 64];
+                    while matches!(s.read(&mut b), Ok(n) if n > 0) {}
+                });
+            }
+        });
+        port
+    }
+
+    /// The client gets the origin's bytes as sent, and the flow (logged when the connection
+    /// closes) holds both directions' frames.
+    #[test]
+    fn plain_websocket_frames_are_logged_and_the_bytes_pass_unchanged() {
+        let o = origin();
+        let (p, dir) = proxy("ws");
+        let ca = Arc::new(Ca::load_or_create(&dir.join("ca")).expect("ca"));
+        p.set_inspector(Some(Arc::new(Inspector::new(ca, 1024))));
+        let mut c = TcpStream::connect(("127.0.0.1", p.port)).expect("proxy");
+        c.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+        c.write_all(
+            format!("GET http://127.0.0.1:{o}/live HTTP/1.1\r\nHost: 127.0.0.1:{o}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+                .as_bytes(),
+        )
+        .expect("upgrade");
+        let mut buf = Vec::new();
+        assert!(fill(&mut c, &mut buf, HEAD.len()), "the 101");
+        let key = [5u8, 4, 3, 2];
+        let mut frame = vec![0x81, 0x87];
+        frame.extend(key);
+        frame.extend(b"ping-me".iter().enumerate().map(|(i, b)| b ^ key[i % 4]));
+        c.write_all(&frame).expect("frame");
+        assert!(fill(&mut c, &mut buf, HEAD.len() + ANSWER.len()), "the answer");
+        assert_eq!(buf, [HEAD, ANSWER].concat(), "unchanged");
+        drop(c);
+        let until = Instant::now() + Duration::from_secs(10);
+        let ws = loop {
+            let f = p.flows_since(0, true);
+            if let Some(x) = f.iter().find(|x| x.ws_frames.len() == 3) {
+                break x.clone();
+            }
+            assert!(Instant::now() < until, "no frames: {f:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let seen: Vec<(&str, &str)> = ws.ws_frames.iter().map(|w| (w.dir.as_str(), w.opcode.as_str())).collect();
+        assert_eq!(seen, [("up", "text"), ("down", "text"), ("down", "close")]);
+        assert_eq!((ws.status, ws.path.as_deref(), ws.inspect.as_deref()), (Some(101), Some("/live"), Some("plain")));
+        assert_eq!(ws.ws_frames[0].body.as_ref().map(|b| b.data.as_str()), Some("ping-me"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

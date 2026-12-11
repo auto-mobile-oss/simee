@@ -1353,6 +1353,25 @@ after the change, and the bodies already logged are dropped.
 `inspect` and `inspect_note`. On iOS each flow also carries `client_port` (the app's own end of its connection to the proxy) and, when known, `pid` and `process`. The proxy keeps a table of its open connections by client port; each `network_flows` joins the unnamed ones to the device's open TCP `connections` (the socket whose local port is that port and whose remote is the proxy), while the tunnel is still open, and the flow copies the owner from its connection when it is logged, so recordings and HAR exports (`_simee.process`) carry it too. A connection that opened and closed between two listings is never named, and a client port shared by sockets of two processes isn't guessed. A reader that predates them, or a proxy with inspection off, sees
 none of them. `since: <seq>` lists only newer flows.
 
+**WebSocket frames (#3202).** A `101 Switching Protocols` that answers `Upgrade: websocket` makes the
+flow of the upgrade request carry the frames that follow, over `ws://` and `wss://` alike (the relay
+passes every byte through unchanged; decoding only observes). The flow is logged when the connection
+closes, with `ws_frames`: one entry per message (fragments joined, a ping interleaved in one is its
+own entry) or control frame, in the order they ended, each `{at_ms, dir: up|down, opcode: text|binary|ping|pong|close|invalid,
+size, fragments, compressed?, close_code?, error?, body?}`. Masked frames are unmasked, and
+permessage-deflate is inflated when the `101` response accepted it (`Sec-WebSocket-Extensions`;
+context takeover per direction as negotiated). `body` is the payload as a flow body (`utf8` or
+`base64`), only with `reveal` as any body is; a listing keeps the entries without it. Each message
+keeps at most `body_limit` bytes (its `size` counts all), the flow the newest 1000 entries and
+`body_limit` bytes of payload together (`ws_dropped` counts the older ones). A frame the decoder can't
+follow (a reserved bit, a control frame over 125 bytes or fragmented, a continuation with nothing to
+continue, bad deflate data, a message inflating past 32 MiB) ends the decoding of the connection
+with one `invalid` entry saying why; the relay goes on. An entry's `error` also notes a text frame that isn't UTF-8, a frame masked the
+wrong way for its direction (a client's must be, a server's must not), an invalid close code and a
+close reason that isn't UTF-8; the frame is still decoded. Payloads are charged to the proxy's
+memory budget as bodies are: when it has no room the payload is cut or missing and the entry has
+`payload_dropped: true`; a limit of 0 keeps the entries and no payloads. WebSocket over HTTP/2 (RFC 8441) isn't decoded.
+
 **Secrets are redacted unless revealed.** A listing replaces the value of every credential header
 with `[redacted]` (the name stays): `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`,
 `Authentication-Info`, `X-Amz-Security-Token`, `DPoP`, and any header whose name has `auth`

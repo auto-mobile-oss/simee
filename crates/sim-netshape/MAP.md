@@ -8,3 +8,4 @@ no-root network shaping: `native/netshape.c` (the injected socket/DNS shaper, bu
 - `native/scproxy.m` (sets the device proxy in its `configd_sim`)
 - `plain.rs` (plain HTTP routed request by request: each to the origin it names, in origin form, the upstream changed only once every response before it reached the client; #1823), `Profile`/`Rule` (the live profile file format). Inspecting proxy: `mock.rs` and `mock_h1.rs`/`mock_h2.rs` (mock rules, #708)
 - `proxy.rs` (shaping HTTP/SOCKS proxy)
+- `ws.rs` (WebSocket frames after a `101`, #3202: a bounded decoder per direction with masking, fragments, control frames and permessage-deflate; observes only)
