@@ -193,9 +193,11 @@ rsa = { version = "0.10", default-features = false, features = ["std", "encoding
 # before decrypting; one it can't verify passes through untouched.
 webpki-roots = { version = "=1.0.12", default-features = false }
 # The iOS trust store (sim-api's `ios/trust_store.rs`, #2743): trustd's `TrustStore.sqlite3` read and
-# written in process instead of through the `sqlite3` CLI. macOS only, against the system's
-# libsqlite3 (no `bundled`: no C build), so nothing else compiles it.
-rusqlite = { version = "0.43", default-features = false }
+# written in process instead of through the `sqlite3` CLI. macOS only. `bundled` compiles SQLite in:
+# rusqlite calls `sqlite3_set_clientdata` (SQLite 3.44), which the system libsqlite3 lacks before
+# macOS 26, so against it simee wouldn't launch on macOS 15 or earlier and the macOS 15 SDK can't
+# link it (the x86_64 release build).
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 # Objective-C runtime bindings. Only sim-coresim may depend on these.
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError"] }
