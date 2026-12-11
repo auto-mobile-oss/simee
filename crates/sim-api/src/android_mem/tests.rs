@@ -345,7 +345,7 @@ fn a_scan_that_deadlocked_the_app_on_api_34_relaunches_it_and_the_next_scan_runs
     let e = run(&mut s, "mem_leaks", json!({"bundle_id": "com.example.app"})).expect_err("timed out");
     assert!(e.starts_with("mem_leaks on pid 4321 (com.example.app): the leak scan timed out (the activity manager's 30 s"), "{e}");
     assert!(e.contains("deadlocked") && e.contains("`binder:4321_1`") && e.contains("malloc_disable"), "{e}");
-    assert!(e.contains("simee relaunched com.example.app with malloc_stack_logging (now pid 4321): call again"), "{e}");
+    assert!(e.contains("simee relaunched com.example.app with malloc_stack_logging (now pid 4321)"), "{e}");
     let calls = adb.calls();
     let at = |needle: &str| calls.iter().position(|c| c.contains(needle)).unwrap_or_else(|| panic!("no {needle}: {calls:?}"));
     // Stopped what the scan left, read the stacks, then relaunched with backtraces (the wrap set, then cleared).
@@ -421,6 +421,22 @@ fn a_deadlock_simee_cannot_tell_or_clear_is_recorded_and_its_pid_fails_fast() {
     assert!(e.starts_with("mem_leaks on pid 4321 (com.example.app): an earlier leak scan"), "{e}");
     // Another process of the app isn't refused.
     assert!(run(&mut s, "mem_alloc_sites", json!({"pid": 4400})).is_err_and(|e| e.contains("isn't debuggable")));
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_native_dump_timeout_whose_stacks_cannot_be_read_records_nothing_and_a_retry_runs() {
+    let (mut s, root, adb, _emulator) = session_at("sites-unreadable", 34);
+    adb.put("nativeheap.hang", b"");
+    adb.put("stacks.unreadable", b"");
+    let e = run(&mut s, "mem_alloc_sites", json!({"pid": 4321, "timeout_s": 1})).expect_err("timed out");
+    assert!(e.contains("the native heap dump timed out") && e.contains("stacks were unreadable"), "{e}");
+    assert!(e.contains("larger `timeout_s`") && !e.contains("refuses"), "{e}");
+    assert!(wedge_log(&root).load().is_empty(), "nothing is recorded for a dump");
+    // A retry is not refused: the dump runs.
+    adb.remove("nativeheap.hang");
+    adb.put("nativeheap.sample", include_bytes!("../../../sim-trace/testdata/androidmem/native-heap-api35.txt"));
+    run(&mut s, "mem_alloc_sites", json!({"pid": 4321, "timeout_s": 30})).expect("the retry runs");
     std::fs::remove_dir_all(root).ok();
 }
 

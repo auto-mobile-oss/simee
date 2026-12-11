@@ -387,9 +387,14 @@ fn wedges(android: &Android, d: &Device) -> bool {
 /// recorded so later calls on its pid fail at once.
 fn after_timeout(d: &Device, adb: &sim_android::apps::Adb, method: &str, t: &Target, said: &str) -> String {
     let recovery = adb.recover(t);
-    if let Recovery::Wedged { .. } = recovery
-        && let Some(dir) = d.state_dir()
-    {
+    // A `mem_alloc_sites` dump whose stacks couldn't be read is not known to be deadlocked: it
+    // records nothing, so a retry with a larger `timeout_s` runs (as it did before #2972).
+    let records = match recovery {
+        Recovery::Wedged { .. } => true,
+        Recovery::Unreadable { .. } => method == "mem_leaks",
+        _ => false,
+    };
+    if records && let Some(dir) = d.state_dir() {
         // Best effort: a log that can't be written must not hide the deadlock from the caller.
         let _ = WedgeLog::at(&dir).record(t);
     }

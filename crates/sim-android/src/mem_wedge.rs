@@ -149,11 +149,16 @@ pub enum Recovery {
     Running,
     /// It was deadlocked (`thread` blocked in `malloc_disable`); the app was relaunched with
     /// malloc_stack_logging, under `pid` (`None` when no process showed up in time).
-    Relaunched { thread: String, pid: Option<u32> },
+    /// `verified`: whether malloc_debug came up in the new process (`BacktraceLaunch::verified`).
+    Relaunched { thread: String, pid: Option<u32>, verified: bool },
     /// It was deadlocked and relaunching failed (`why`); the app was force-stopped instead.
     Stopped { thread: String, why: String },
-    /// Still deadlocked, or not known not to be (`why`): its pid is recorded in the [`WedgeLog`].
+    /// Deadlocked and not cleared (`why`): its pid is recorded in the [`WedgeLog`].
     Wedged { why: String },
+    /// Its threads couldn't be read (`why`), so whether it is deadlocked is unknown. A `mem_leaks`
+    /// scan records its pid, as it did before (#2978); a `mem_alloc_sites` dump records nothing, so a
+    /// retry with a larger `timeout_s` still runs.
+    Unreadable { why: String },
 }
 
 impl Adb {
@@ -163,14 +168,14 @@ impl Adb {
     pub fn recover(&self, t: &Target) -> Recovery {
         let stacks = match self.native_stacks(t.pid) {
             Ok(stacks) => stacks,
-            Err(e) => return Recovery::Wedged { why: format!("its threads couldn't be read to tell ({e})") },
+            Err(e) => return Recovery::Unreadable { why: format!("its threads couldn't be read to tell ({e})") },
         };
         let Some(thread) = deadlocked(&stacks) else { return Recovery::Running };
         let Some(package) = &t.package else {
             return Recovery::Wedged { why: "it is deadlocked, and it is no app's process, so simee can't relaunch it".into() };
         };
         let why = match self.launch_with_backtraces(package) {
-            Ok(l) => return Recovery::Relaunched { thread, pid: l.launched.pid },
+            Ok(l) => return Recovery::Relaunched { thread, pid: l.launched.pid, verified: l.verified },
             Err(e) => e,
         };
         match self.terminate(package) {
@@ -208,21 +213,29 @@ pub fn timed_out(method: &str, t: &Target, said: &str, r: &Recovery) -> String {
     let head = format!("{method} on pid {} ({}): {}", t.pid, t.process, said.trim());
     let again = if method == "mem_leaks" { "; most scans finish in about a second" } else { "" };
     match r {
+        Recovery::Running if method == "mem_alloc_sites" => {
+            format!("{head}. Its threads show no deadlock, so the app runs on: call again with a larger `timeout_s`")
+        }
         Recovery::Running => {
             format!("{head}. Its threads show no deadlock, so the app runs on: a smaller heap finishes within the activity manager's 30 s")
         }
-        Recovery::Relaunched { thread, pid } => format!(
-            "{head}. {}; simee relaunched {} with malloc_stack_logging ({}): call again{again}",
+        Recovery::Relaunched { thread, pid, verified } => format!(
+            "{head}. {}; simee relaunched {} with malloc_stack_logging ({}){}: call again{again}",
             cause(thread),
             t.package.as_deref().unwrap_or(&t.process),
-            pid.map_or_else(|| "its process didn't show up yet".to_owned(), |pid| format!("now pid {pid}"))
+            pid.map_or_else(|| "its process didn't show up yet".to_owned(), |pid| format!("now pid {pid}")),
+            if *verified { "" } else { ", but nothing confirmed malloc_debug came up in it, so its dump may have no stacks" }
+        ),
+        Recovery::Unreadable { why } if method == "mem_alloc_sites" => format!(
+            "{head}. The dump timed out and the app's stacks were unreadable, so simee can't tell whether it is deadlocked: {why}. \
+             Call again with a larger `timeout_s`"
         ),
         Recovery::Stopped { thread, why } => format!(
             "{head}. {}; relaunching it with malloc_stack_logging failed ({why}), so simee force-stopped it: launch it again and \
              call again",
             cause(thread)
         ),
-        Recovery::Wedged { why } => format!(
+        Recovery::Wedged { why } | Recovery::Unreadable { why } => format!(
             "{head}. On API {LAST_WEDGING_API} a timed-out scan can leave an app launched with malloc_debug deadlocked, and simee \
              couldn't clear it: {why}. `mem_alloc_sites` and further scans of pid {} would hang, so simee refuses them for this \
              pid. To scan again, {}",
@@ -332,12 +345,22 @@ ABI: 'arm64'
     fn the_errors_say_what_simee_did() {
         let t = target(4321, "com.example.app");
         let said = "the leak scan timed out (Got IoException!)\n";
-        let e = timed_out("mem_leaks", &t, said, &Recovery::Relaunched { thread: "binder:4321_1".into(), pid: Some(4400) });
+        let e = timed_out("mem_leaks", &t, said, &Recovery::Relaunched { thread: "binder:4321_1".into(), pid: Some(4400), verified: true });
         assert!(e.starts_with("mem_leaks on pid 4321 (com.example.app): the leak scan timed out (Got IoException!). "), "{e}");
         assert!(e.contains("deadlocked") && e.contains("`binder:4321_1`") && e.contains("API 34"), "{e}");
         assert!(e.contains("relaunched com.example.app with malloc_stack_logging (now pid 4400): call again"), "{e}");
-        let e = timed_out("mem_alloc_sites", &t, "x", &Recovery::Relaunched { thread: "b".into(), pid: None });
+        let e = timed_out("mem_alloc_sites", &t, "x", &Recovery::Relaunched { thread: "b".into(), pid: None, verified: false });
         assert!(e.contains("didn't show up yet") && !e.contains("about a second"), "{e}");
+        assert!(e.contains("nothing confirmed malloc_debug came up"), "{e}");
+        let e = timed_out("mem_alloc_sites", &t, "x", &Recovery::Running);
+        assert!(e.contains("larger `timeout_s`") && !e.contains("30 s"), "{e}");
+        let e = timed_out("mem_alloc_sites", &t, "x", &Recovery::Unreadable { why: "denied".into() });
+        assert!(
+            e.contains("stacks were unreadable") && e.contains("denied") && e.contains("larger `timeout_s`") && !e.contains("refuses"),
+            "{e}"
+        );
+        let e = timed_out("mem_leaks", &t, "x", &Recovery::Unreadable { why: "denied".into() });
+        assert!(e.contains("couldn't clear it: denied") && e.contains("refuses them"), "{e}");
         let e = timed_out("mem_leaks", &t, "x", &Recovery::Stopped { thread: "b".into(), why: "setprop failed".into() });
         assert!(e.contains("failed (setprop failed), so simee force-stopped it"), "{e}");
         let e = timed_out("mem_leaks", &t, "x", &Recovery::Running);
