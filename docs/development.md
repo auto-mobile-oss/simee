@@ -657,8 +657,10 @@ prose is written `argv\[0\]`. Docs of macOS-only code are built by the macOS job
 
 ## Coverage
 
-CI's `linux-coverage` job runs the tests once, instrumented, beside the `linux` job, and fails under its `--fail-under-lines` floor
-(raise it with coverage, never lower it). The step is `scripts/ci/coverage-report.sh`: one
+CI's `linux-coverage` job runs the tests once, instrumented, beside the `linux` job. After a merge
+(push, nightly, dispatch) it also reports coverage and fails under its `--fail-under-lines` floor
+(raise it with coverage, never lower it); pull requests run only the instrumented tests, since the
+report never failed on its own (#2789) and a drop under the floor is forward-fixed on main. The step is `scripts/ci/coverage-report.sh`: one
 `cargo llvm-cov report`, and only when it fails, `scripts/coverage-prune.sh` drops any `.profraw`
 that `llvm-profdata` can't read (#758), checking them in parallel, one job per CPU (a workspace
 run leaves about 9600), and the report runs once more; the second report's status is the step's.
