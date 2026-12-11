@@ -498,7 +498,7 @@ in it, a private performance store; the desktop's tests do the same through `sta
 Android checks (Apple silicon): `cargo run -p simee-emu -- -avd <name> -show-kernel -verbose`, then
 `adb -s emulator-5554 shell getprop sys.boot_completed`;
 `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android`;
-both e2e suites are parallel-safe at the default thread count: the tests that drive the front app share one lock, so no `--test-threads=1` is needed;
+both e2e suites need no `--test-threads=1`: under `cargo test` the tests that drive the front app share one in-process lock (`FRONT_APP`), and under nextest, which runs each test in its own process so that lock serializes nothing, `.config/nextest.toml`'s `device-e2e` test group (`max-threads = 1`) runs `binary(e2e)` and `binary(e2e_android)` one test at a time;
 `scripts/automobile-harness-android.sh emulator-5554` (AutoMobile's tools against emu).
 
 Many devices of both platforms at once: `scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556`

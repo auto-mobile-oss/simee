@@ -19,7 +19,7 @@ doctest = false
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix.workspace = true
 
-# macOS: `fcntl(F_PUNCHHOLE)`, which neither std nor rustix wraps (one `unsafe` call, `macos.rs`).
+# macOS: `fcntl(F_PUNCHHOLE)` and `getattrlist`, which neither std nor rustix wraps (one `unsafe` call each, `macos.rs`).
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
 
@@ -27,8 +27,8 @@ libc.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 
-# The workspace's lints, but `unsafe` is denied rather than forbidden: `macos.rs` has one `unsafe`
-# call (`fcntl(F_PUNCHHOLE)`) and `windows.rs` one `DeviceIoControl` helper, allowed on those
+# The workspace's lints, but `unsafe` is denied rather than forbidden: `macos.rs` has two `unsafe`
+# calls (`fcntl(F_PUNCHHOLE)`, `getattrlist`) and `windows.rs` one `DeviceIoControl` helper, allowed on those
 # functions alone.
 [lints.rust]
 unsafe_code = "deny"
