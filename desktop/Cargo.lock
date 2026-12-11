@@ -4564,6 +4564,7 @@ dependencies = [
  "regex",
  "roxmltree",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "sha2",
  "simee-a11y",
@@ -4584,6 +4585,7 @@ dependencies = [
  "simee-apple-tooling",
  "simee-bundle",
  "simee-core",
+ "simee-hostclock",
  "thiserror 2.0.21",
 ]
 

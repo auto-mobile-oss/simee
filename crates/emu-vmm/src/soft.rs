@@ -584,6 +584,7 @@ fn console(cfg: &Config) -> virtio::console::Console {
 
 fn net(cfg: &Config) -> Box<dyn virtio::net::Backend> {
     if std::env::var("EMU_NET").is_ok_and(|v| v == "link") {
+        cfg.redirects.no_nat();
         return Box::new(virtio::net::LinkOnly);
     }
     match crate::net::Nat::new(crate::net::Config {
@@ -596,6 +597,7 @@ fn net(cfg: &Config) -> Box<dyn virtio::net::Backend> {
         Ok(n) => Box::new(n),
         Err(e) => {
             eprintln!("emu: net: no NAT ({e}); the network is link only");
+            cfg.redirects.no_nat();
             Box::new(virtio::net::LinkOnly)
         }
     }

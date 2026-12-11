@@ -30,6 +30,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "profile_vm",
     // Each tap takes about 0.4 s (a still screen, the touch, its frame, the lift): 20 samples are ~8 s, 500 minutes (#2521).
     "touch_latency",
+    // A cold `observe` starts the UI reader (up to ~35 s) and `db_query` reads run `sqlite3` in the guest (#2563).
+    "gym_check",
     "boot",
     "boot_many",
     // `memory_pressure` waits up to 120 s for the holder to fill its memory (#2514).

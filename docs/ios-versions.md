@@ -88,12 +88,14 @@ speedup.
 | hardware keyboard layout (`keyboard_layout`, named)⁴ | not run | not run | pass⁴ | not run | not run | pass⁴ | not run |
 | CarPlay attach/detach | pass² | pass² | pass² | not run³ | not run³ | pass³ | not run³ |
 | AutoMobile harness (getApple, observe, pressButton) | pass | — | — | — | — | pass | pass (folded and unfolded) |
+| `slim` profile (86 jobs): boot, settle, AutoMobile harness⁸ | not run | pass⁸ | pass⁸ | not run | not run | pass⁸ | not run |
 | `fold`, the inner screen (`display=inner`) | — | — | — | — | not run | — (one screen) | pass |
 | `pinch`, 2-finger `multi_touch`⁶ | not run | not run | pass⁶ | not run | not run | pass⁶ | not run |
 | `multi_touch` with 3-5 fingers⁶ | not run | not run | pass⁶ | not run | not run | pass⁶ | not run |
 | `drag_path`⁶ | not run | not run | pass⁶ | not run | not run | pass⁶ | not run |
 | `drag_and_drop` (list reorder)⁶ | not run | not run | pass⁶ | not run | not run | pass⁶ | not run |
 | `act` node actions (accessibility actions, hit-tested presses)⁷ | unsupported⁷ | unsupported⁷ | pass⁷ | not run | not run | pass⁷ | not run |
+| `watch` events: announcements, VoiceOver off⁹ | not run | not run | not run | not run | not run | pass⁹ | not run |
 
 1. In the first minute after boot `push` fails with "Simulator device failed to complete the
    requested operation" while the device's `apsd` is still starting; the same call passes once it
@@ -160,6 +162,17 @@ speedup.
    nothing sent; a row clear of both was pressed at its center; a row whose center was under the
    search field was pressed at a point of it showing above (it opened); a refused `click`
    (-25200) and a refused `focus` were tapped after a read showed them unchanged.
+
+8. `boot --profile slim --settle`, then warm reboots with `boot --settle`, then
+   `scripts/automobile-harness.sh`: iOS 27.2 (24B8117, iPhone 17 Pro, 2026-12-10), 26.5 (23F77,
+   iPhone 17 Pro) and 18.6 (22G86, iPhone 16 Pro, 2026-12-11). No job depends on the runtime;
+   timings and what was checked are in [farm.md](farm.md#what-a-slim-clone-still-holds-in-memory-2735).
+
+9. `watch`'s `events` on iOS (#3048, docs/observe.md "UI events"): checked on iOS 27.2 (24B8117,
+   iPhone 17, 2026-12-10) with `docs/research/announcements/`, which posts
+   `UIAccessibility.post(notification: .announcement, ...)` every 2 s with VoiceOver off: every
+   announcement made while `simee watch --events` ran arrived with its text and the app's bundle id,
+   a median 3.4 ms after the post. Not run on the other runtimes.
 
 ## Safe areas and the sensor housing (#1511)
 
@@ -345,8 +358,23 @@ same CoreSimulator also has `dtuhidd`: `tap` opened a Settings row through it. T
 again after `repair-input` (legacy); on 26.5 both transports gave the same result (6 of 7: the
 `foreground` test fails on 26.5 either way, reading SpringBoard in front of Settings).
 
-Not measured: watchOS and tvOS input under the flag (refused but for buttons, above), and running
-with Device Hub open.
+With Device Hub open (#2741, 2026-12-11, throwaway iPhone 17, iOS 27.2 (24B8117), Xcode 27.2's
+`DeviceHub.app`): opening Device Hub set the flag on the booted device by itself and started the
+device's `dtuhidd`. A `tap` and `type` then landed in Spotlight through `dtuhidd` (the first input
+392 ms, the connection; the next 18 ms), and the device's `backboardd` kept its boot pid. Device
+Hub also started `dtuhidd` in another booted simulator on the host at the same moment, so it is not
+limited to one device. The flag stayed set after Device Hub quit, until `repair-input` (10.35 s, a
+new `backboardd`) cleared it. A second launch of Device Hub, its window for the device restored but never focused,
+left the flag clear, so the serial e2e run below set it with `notifyutil` with Device Hub open.
+Touch-down replies took a median of 1.7 ms through `dtuhidd` and 1.8 ms the legacy way
+([benchmarks-pending.md](benchmarks-pending.md), smoke only). The e2e suite run serially
+(`SIMEE_E2E_UDID=<udid> cargo test -p simee --test e2e -- --test-threads=1`) passed 8 of 8 on
+each transport, with no `backboardd` restart while the flag was set; a home screen `swipe` turned
+the page through `dtuhidd`. Run in parallel, `foreground_names_the_front_app` and
+`act_runs_accessibility_actions_on_ios_nodes` failed on both transports alike (both drive
+Settings at once).
+
+Not measured: watchOS and tvOS input under the flag (refused but for buttons, above).
 
 The Siri button the legacy way (source `0x40_0002`, #3081): with Xcode 27.2's SimulatorKit it
 crashes the device's `backboardd` on iOS 18.6, 26.5 and 27.2 (a new pid and a SIGSEGV or SIGBUS

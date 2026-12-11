@@ -966,3 +966,68 @@ fn observe_frame_bench() {
     });
     println!("observe_frame, 1500 nodes: median of 200 runs {ms:.3} ms");
 }
+
+/// `simee observe` on an API 36 AVD (Google Play image, 720x1280), one frame per line, the
+/// SystemUI windows dropped (each window's hash covers only that window): Chrome showing
+/// example.com (its WebView's content in the tree, a web link), the permission controller's grant
+/// dialog, Chrome's address bar being edited with Gboard up, and Location settings' footer link.
+const ANDROID_API36: &str = include_str!("../testdata/a11y-observe-android-api36.jsonl");
+
+fn android_api36() -> Vec<(Frame, ObserveFrame)> {
+    ANDROID_API36
+        .lines()
+        .map(|line| {
+            let v: Value = serde_json::from_str(line).expect("json");
+            let frame = Frame::new(&v).expect("a frame");
+            frame.verify().expect("every window hashes as the Java reader sent it");
+            let typed = frame.observe().expect("typed");
+            (frame, typed)
+        })
+        .collect()
+}
+
+fn find(o: &ObserveFrame, pred: impl Fn(&Node) -> bool) -> Option<(&Window, &Node)> {
+    o.windows.iter().find_map(|w| w.root.as_ref()?.walk().into_iter().find(|n| pred(n)).map(|n| (w, n)))
+}
+
+/// #2431 on a device: a WebView's page is in the tree and its `<a href>` is a `link` with its URL;
+/// a grant dialog's window is `alert`; the keyboard's state is read from the frame; a TextView's
+/// ClickableSpan is a `native.links` entry.
+#[test]
+fn recorded_android_frames_show_web_links_alerts_the_keyboard_and_text_links() {
+    let frames = android_api36();
+    assert_eq!(frames.len(), 4);
+
+    let (_, web) = &frames[0];
+    let (_, page) = find(web, |n| n.role == Role::Web).expect("Chrome's WebView");
+    assert_eq!(page.native.get("web_role"), Some(&json!("rootWebArea")));
+    assert!(page.walk().iter().any(|n| n.role == Role::Text && n.label.as_deref().is_some_and(|l| l.starts_with("This domain"))));
+    let (_, link) = find(web, |n| n.role == Role::Link).expect("the page's link");
+    assert_eq!(link.label.as_deref(), Some("Learn more"));
+    assert_eq!(link.native.get("url"), Some(&json!("https://iana.org/help/example-domains")));
+    assert_eq!(link.native.get("class"), Some(&json!("android.view.View")), "a View: only its web role says link");
+    assert!(link.children.iter().all(|c| c.role != Role::Link), "its label's text isn't a second link");
+
+    let (_, grant) = &frames[1];
+    assert_eq!(grant.windows.len(), 1);
+    assert_eq!(grant.windows[0].kind, "alert");
+    assert_eq!(grant.windows[0].app.as_deref(), Some("com.google.android.permissioncontroller"));
+
+    let (frame, editing) = &frames[2];
+    let kb = editing.keyboard.clone().expect("the client puts the keyboard in every Android frame");
+    assert_eq!(kb, frame.keyboard(), "a receiver derives the same keyboard from the frame");
+    let ime = editing.windows.iter().find(|w| w.kind == "keyboard").expect("Gboard's window");
+    assert_eq!(
+        (kb.shown, kb.window, kb.layout, kb.return_key.as_deref(), kb.return_label.as_deref()),
+        (true, Some(ime.id), Some(keyboard::Layout::Text), Some("go"), Some("Go"))
+    );
+
+    let (_, settings) = &frames[3];
+    let (_, footer) = find(settings, |n| n.native.contains_key("links")).expect("the footer's link");
+    assert_eq!(
+        footer.native["links"],
+        json!([{"start": 0, "end": 34, "text": "Learn more about Location settings"}]),
+        "a ClickableSpan that isn't a URLSpan has no url"
+    );
+    assert!(find(settings, |n| n.role == Role::Link).is_none(), "a text link is a range in its text, not a node");
+}

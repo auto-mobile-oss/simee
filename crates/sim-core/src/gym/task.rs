@@ -11,8 +11,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use serde_saphyr::Spanned;
 
-use sim_core::form_factor::{FormFactor, Kind};
-use sim_core::platform::Platform;
+use crate::form_factor::{FormFactor, Kind};
+use crate::platform::Platform;
 
 /// The most words a `sentence` draws, parameters a task declares, values a `choice` lists and checks
 /// a task has. A task file is data from outside; these keep one line from making generation or

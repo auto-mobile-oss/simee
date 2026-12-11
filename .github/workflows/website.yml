@@ -1,14 +1,17 @@
 name: Website
 
 # The public site (website/): a Rune app built to wasm, with every page's static HTML written by
-# the app itself, served from Fly by Caddy. A pull request builds and tests it; a push to main
-# that touches what the site reads deploys it to Fly with the FLY_API_TOKEN secret of the
-# `website` environment (a deploy token scoped to the app: website/README.md). Until that secret
-# exists the deploy job says so and passes, so merging this before Fly is set up is safe.
+# the app itself, served from Fly by Caddy. A push to main that touches what the site reads builds
+# and tests it, then deploys it to Fly with the FLY_API_TOKEN secret of the `website` environment
+# (a deploy token scoped to the app: website/README.md); a failed build deploys nothing. Until that
+# secret exists the deploy job says so and passes, so merging this before Fly is set up is safe.
+# After the merge, not on pull requests (docs/development.md "What runs after a merge"): 1 failure
+# in 111 pull request runs (2026-11-22 to 12-11), 12-17 minutes at p90. `gh workflow run
+# website.yml --ref <branch>` builds and tests it on a branch (the deploy runs only on main).
 on:
   push:
     branches: [main]
-    paths: &site
+    paths:
       - website/**
       - docs/**
       - README.md
@@ -19,14 +22,12 @@ on:
       - Cargo.toml
       - rust-toolchain.toml
       - .github/workflows/website.yml
-  pull_request:
-    paths: *site
   workflow_dispatch:
 
 concurrency:
   group: website-${{ github.ref }}
   # A deploy in progress finishes; a newer push deploys after it.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -73,7 +74,7 @@ jobs:
 
   deploy:
     needs: build
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     # Pinned: on the ubuntu-26.04 image (ubuntu-latest from 20261207) apt finds no Ubuntu archive
     # packages, so libxkbcommon-dev is "Unable to locate" even after apt-get update.
     runs-on: ubuntu-24.04

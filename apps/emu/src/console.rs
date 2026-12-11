@@ -2167,6 +2167,7 @@ mod tests {
     #[test]
     fn redir_add_without_a_nat_is_refused() {
         let info = console(FormFactor::Phone);
+        info.redirects.no_nat();
         let port = free_port();
         assert_eq!(run(&info, &format!("redir add tcp:{port}:5000")), sim_core::redir::NO_NAT);
         assert!(run(&info, &format!("redir add tcp:{port}:5000")).starts_with("KO"));

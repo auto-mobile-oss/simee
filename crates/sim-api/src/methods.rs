@@ -1053,6 +1053,26 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          unless a source is `device`",
     ),
     (
+        "gym_check",
+        "task | checks, seed?, params?, which?(success|precondition), answer?, since?, root?(true), device?; iOS: set?",
+        "Runs an agent-gym task's checks against a device and scores them (#2563, docs/gym.md), read only: every check reads through an existing \
+         read method and writes nothing; the UI reader an `observe` check starts (it holds Android's one UiAutomation connection) is \
+         stopped when the call ends, and one already running is left alone (`reader_stopped`). `task` or `checks` is required: `task` is a task file's absolute path (its `success` checks, or its `precondition` \
+         with `which`; `seed` draws its parameters as an episode does, or `params` replays the ones an episode recorded), or `checks` is a list of \
+         `{kind: {…}}` objects (`params` renders their `{name}` placeholders). `db` reads `db_query` and compares `expect` (a scalar: the first \
+         column of the first row; a list: the first row; a list of lists: every row; null: no rows); on Android, when the app is not debuggable \
+         (no run-as), it runs the same query as root (`su 0` or adbd's own root, never `adb root`) and says `via: root`; `root: false` turns \
+         that off. `prefs` reads `prefs_read`, `file` reads the file in the app's container (it exists, and holds `contains`), `observe` \
+         looks for a node showing `text` or `content_desc`, `foreground` reads `foreground`, `log` reads `logs` (`since` is Unix ms, so a log \
+         line or flow from before the episode is not read) for a line matching `pattern`, `network` reads `network_flows` for a flow to `host` \
+         (with `method` and `path`), `answer` compares the agent's final text, passed as `answer`, and `judge` is left for an LLM: reported \
+         as `judge` and not scored. `observe`, `foreground`, `network_flows` and an iOS app's container are read once per call, so the checks \
+         agree with each other. Answers `pass` (every scored check passed), `score` (the fraction that did, the reward), the counts, \
+         `results` ({index, kind, status: pass|fail|error|judge, passed, detail, observed?, via?}: `error` is a state that could not be read \
+         and earns no credit), the task id, the rendered `params`, and the device and its platform. Needs no device when every check is an \
+         `answer` or a `judge`",
+    ),
+    (
         "a11y_tree",
         "device, display?(main), flat?(false), interactive_only?(false), max_nodes?(2000), app?; iOS: set?, backend?(auto|native|stock)",
         "The screen's accessibility tree (#671; iOS: through observe's in-device helper, or with backend stock Apple's host-side AXPTranslator, #2746; Android: from the host, no agent in the device): each element has id (its path, `0.2.1`), \
@@ -2022,11 +2042,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          from then on; a call without a cursor starts anew; stop: true with a cursor ends it now and answers stopped: true \
          and ended: true, or stopped: false with a note when the cursor's feed had already ended or isn't one this process \
          runs). Every answer also carries events: the transient UI after the cursor that frames miss (docs/observe.md \
-         \"UI events\"; Android: toasts, snackbars and other live regions, announcements, notifications, each with kind, \
-         text, package, device_uptime_ms and captured_ns), oldest first, of kinds (all when left out), each appearance once; \
-         events_dropped: true when the cursor is behind the 256 the feed keeps. iOS reads through the helper observe keeps, \
-         after an accessibility notification or simee's own input, and sends no events yet; automation as observe's. Errors \
-         as observe's",
+         \"UI events\"; Android: toasts, snackbars and other live regions, announcements, notifications; iOS: \
+         announcements, with VoiceOver off; each with kind, text, package, device_uptime_ms and captured_ns), oldest first, \
+         of kinds (all when left out), each appearance once; events_dropped: true when the cursor is behind the 256 the feed \
+         keeps. iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; \
+         automation as observe's. Errors as observe's",
     ),
     (
         "observe_stop",
@@ -2174,19 +2194,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "db_tables",
-        "device, bundle_id, path, snapshot?; iOS: set?",
+        "device, bundle_id, path, snapshot?; iOS: set?; Android: root?",
         "A database's tables and views with their columns, {name, type, sql, columns: [{name, type, not_null, default, pk}]}, \
          read as db_query reads",
     ),
     (
         "db_query",
-        "device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?, if_changed?; iOS: set?",
+        "device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?, if_changed?; iOS: set?; Android: root?",
         "Read with the platform's own `sqlite3 -json` (the host's on iOS, the guest's as the app on Android): read-only, at most \
          limit rows (500 unless asked), {columns, rows, row_count, truncated, token}. params binds ?1 or :name ({\"1\": v}, \
          {\"name\": v}; a blob as {base64}). Reads the live database through SQLite's own locking (WAL included); snapshot: true \
          reads a consistent copy of the database and its WAL instead. token is the database's and its WAL's size, inode and time \
          and the WAL index's header, read before the query; if_changed: <token> (sent with the same path and sql) answers {unchanged: true, token} from those alone while they are the same, so a \
-         poller re-reads only after the app commits",
+         poller re-reads only after the app commits. Android `root: true` (db_query and db_tables; #2563) is for an app that isn't debuggable, \
+         which run-as refuses: it runs as root (adbd's own, else `su 0`; never `adb root`, which restarts adbd) and reads a copy made in \
+         /data/local/tmp, so the app's own files are never opened by root; a device with no root fails before anything runs",
     ),
     (
         "db_exec",
@@ -3157,6 +3179,8 @@ const ALL_PLATFORMS: &[&str] = &[
     // Two images or two observe frames compared on the host; a device only as a source of a fresh capture (`compare.rs`, #3044).
     "screenshot_compare",
     "screen_compare",
+    // An agent-gym task's checks read through existing read methods and scored (`gym_check.rs`, #2563).
+    "gym_check",
     // Device links: iOS watch pairs through CoreSimulator, headset-phone links on both (#535).
     "link",
     "unlink",
@@ -3257,6 +3281,13 @@ pub fn platforms(method: &str) -> &'static [Platform] {
     } else {
         &[Platform::Ios]
     }
+}
+
+/// Whether the device's resident UI reader is up now (`observe`'s), without starting it; `None`
+/// when that can't be told. `gym_check` (#2563) stops a reader only when it started it.
+pub(crate) fn ui_reader_running(s: &mut Session, p: &Value) -> Option<bool> {
+    let (platform, udid) = resolve(s, p).ok()?;
+    s.observe.reader(platform).running(&udid).ok()
 }
 
 /// Resolves the `device` parameter to a platform and an exact id. With no Android devices around
@@ -4962,6 +4993,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::audio_wait::is_method(m) => crate::audio_wait::call(s, p),
         // Reads two images or two observe frames on the host; `device` only as a source of a fresh capture (#3044).
         m if crate::compare::is_method(m) => crate::compare::call(s, m, p),
+        // Reads a device through existing read methods; no device when every check is an answer (#2563).
+        m if crate::gym_check::is_method(m) => crate::gym_check::call(s, m, p),
         // The device's own id keys its saved finish: resolved there.
         m if crate::finish::is_method(m) => crate::finish::call(s, m, p),
         // The device's own id keys its saved environment: resolved there.
@@ -8091,6 +8124,8 @@ pub(crate) mod tests {
             "content" => vec![("uri", json!("content://settings/system"))],
             // Its default needs a captured baseline; dropping none is a call that works.
             "reset" => vec![("action", json!("forget"))],
+            // `task | checks`: a check of the agent's answer, which reads no device; a dummy task is no file.
+            "gym_check" => vec![("checks", json!([{"answer": {"equals": "x"}}]))],
             // `mode | follow_host`: none is required alone, and the host's appearance is macOS's only.
             "appearance" => vec![("mode", json!("dark"))],
             _ => Vec::new(),
