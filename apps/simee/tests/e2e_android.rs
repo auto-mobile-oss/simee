@@ -8,6 +8,18 @@
 
 use std::process::{Command, Output};
 
+// Tests run in parallel threads against one device. These take `front_app()` because they launch an
+// app, press home or keys, or read what is in front, so they would race on the one screen:
+// `foreground_names_the_resumed_activity`, `launch_starts_a_named_activity_with_extras_and_waits_for_it`,
+// `input_commands_succeed`, `wait_idle_returns_on_a_still_screen_and_waits_out_a_fling`,
+// `intents_and_app_links_reach_the_guest` and `park_freezes_the_guest_and_unpark_steps_its_clock_back`.
+// The ignored UI tests are run one at a time by name. A panicking test poisons the lock; the next ignores it.
+static FRONT_APP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn front_app() -> std::sync::MutexGuard<'static, ()> {
+    FRONT_APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn avd() -> Option<String> {
     std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty())
 }
@@ -52,6 +64,7 @@ fn screenshot_matches_the_avd_screen() {
 #[test]
 fn foreground_names_the_resumed_activity() {
     let Some(avd) = avd() else { return };
+    let _front = front_app();
     let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
     ok(&["launch", &avd, "com.android.settings"]);
     let f = json(&["foreground", &avd, "--json"]);
@@ -73,6 +86,7 @@ fn foreground_names_the_resumed_activity() {
 #[test]
 fn launch_starts_a_named_activity_with_extras_and_waits_for_it() {
     let Some(avd) = avd() else { return };
+    let _front = front_app();
     let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
     for backend in ["stock", "native"] {
         let pid = ok(&[
@@ -101,6 +115,7 @@ fn launch_starts_a_named_activity_with_extras_and_waits_for_it() {
 #[test]
 fn input_commands_succeed() {
     let Some(avd) = avd() else { return };
+    let _front = front_app();
     ok(&["button", &avd, "home"]);
     ok(&["tap", &avd, "10", "10"]);
     ok(&["swipe", &avd, "300", "900", "300", "300", "--duration", "200"]);
@@ -116,6 +131,7 @@ fn input_commands_succeed() {
 fn wait_idle_returns_on_a_still_screen_and_waits_out_a_fling() {
     use std::time::Instant;
     let Some(avd) = avd() else { return };
+    let _front = front_app();
     let mut session = sim_api::Session::default();
     let mut call = |method: &str, params: serde_json::Value| {
         let mut p = params;
@@ -1040,6 +1056,7 @@ fn a_slow_watcher_is_resynced_and_nothing_hangs() {
 #[test]
 fn intents_and_app_links_reach_the_guest() {
     let Some(avd) = avd() else { return };
+    let _front = front_app();
     let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
     // Each path (#2440 stock, #2617 native, the guest agent from API 30): the same answers.
     // From API 34 a broadcast's result can't be read natively: native refuses, auto runs stock.
@@ -1468,6 +1485,7 @@ fn raw_keycodes_reach_the_guest_dispatcher_on_both_backends() {
 #[test]
 fn park_freezes_the_guest_and_unpark_steps_its_clock_back() {
     let Some(avd) = avd() else { return };
+    let _front = front_app();
     let mut session = sim_api::Session::default();
     let mut call = |method: &str, params: serde_json::Value| {
         let mut p = params;

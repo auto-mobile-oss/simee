@@ -7,6 +7,17 @@
 
 use std::process::{Command, Output};
 
+// Tests run in parallel threads against one device. These take `front_app()` because they launch,
+// terminate or press home on the shared front app (Settings, SpringBoard) or read what is in front:
+// `input_and_app_commands_succeed`, `foreground_names_the_front_app`,
+// `settle_ready_ui_reads_springboard_both_ways` and `act_runs_accessibility_actions_on_ios_nodes`.
+// The rest touch no shared screen state. A panicking test poisons the lock; the next test ignores it.
+static FRONT_APP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn front_app() -> std::sync::MutexGuard<'static, ()> {
+    FRONT_APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn udid() -> Option<String> {
     std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty())
 }
@@ -61,6 +72,7 @@ fn screenshot_matches_the_device_type_resolution() {
 #[test]
 fn input_and_app_commands_succeed() {
     let Some(udid) = udid() else { return };
+    let _front = front_app();
     ok(&["button", &udid, "home"]);
     ok(&["tap", &udid, "10", "10"]);
     ok(&["swipe", &udid, "600", "1800", "600", "1200", "--duration", "200"]);
@@ -77,6 +89,7 @@ fn input_and_app_commands_succeed() {
 #[test]
 fn foreground_names_the_front_app() {
     let Some(udid) = udid() else { return };
+    let _front = front_app();
     let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
     ok(&["launch", &udid, "com.apple.Preferences"]);
     std::thread::sleep(std::time::Duration::from_secs(2));
@@ -99,6 +112,7 @@ fn foreground_names_the_front_app() {
 #[test]
 fn settle_ready_ui_reads_springboard_both_ways() {
     let Some(udid) = udid() else { return };
+    let _front = front_app();
     let words = |line: &str| -> std::collections::HashMap<String, String> {
         line.split_whitespace().filter_map(|w| w.split_once('=')).map(|(k, v)| (k.to_owned(), v.trim_matches('"').to_owned())).collect()
     };
@@ -173,6 +187,7 @@ fn act_until(udid: &str, matches: impl Fn(&serde_json::Value) -> bool, action: &
 #[test]
 fn act_runs_accessibility_actions_on_ios_nodes() {
     let Some(udid) = udid() else { return };
+    let _front = front_app();
     let wait = || std::thread::sleep(std::time::Duration::from_millis(1500));
     let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
     sim(&["terminate", &udid, "com.apple.Preferences"]);
