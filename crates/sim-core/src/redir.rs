@@ -39,6 +39,8 @@ pub const BAD_DEL: &str = "KO: bad redirection format, try (tcp|udp):hostport";
 pub const ACTIVE: &str = "KO: host port already active, use 'redir del' to remove first";
 /// Stock's reply when the host port can't be opened.
 pub const CANT_SETUP: &str = "KO: can't setup redirection, port probably used by another program on host";
+/// simee's reply to `redir add` when no NAT serves redirections (a guest with no eth0).
+pub const NO_NAT: &str = "KO: can't setup redirection, the device has no network to redirect to (no eth0)";
 
 /// simee's reply to `redir add-ipv6|del-ipv6`: its NAT has no IPv6.
 pub const IPV6_UNSUPPORTED: &str = "KO: IPv6 redirection is not implemented in simee yet (its NAT has no IPv6)";
