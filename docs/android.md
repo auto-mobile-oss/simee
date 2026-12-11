@@ -2337,6 +2337,17 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   less than the target (free page reporting had already given some of it back). No target both
   kept the kills at the no-balloon level and saved 300 MB, so `boot_many` sets none by default;
   `docs/farm-android.md` says which to pick.
+- **Free page reporting alone on golden clones (#2719).** Golden clones cold-boot through the
+  kernel and the initrd, so `-balloon`'s first-stage driver load and its reporting order on the
+  command line apply to farm boots as they are, on google_apis_playstore (a user build) too. With
+  no target, 5 minutes after boot an API 36 clone's `footprint` was about 150 MB (7%) lower than
+  its pair's without the balloon, on both images, and boot time and lowmemorykiller kills did not
+  change (smoke, [benchmarks-pending.md](benchmarks-pending.md)). This differs from the
+  2026-12-08 experiment, where reporting started by a late root `modprobe` gave nothing back in
+  60 s; likely because from first stage, reporting at order 2 runs through boot while the guest
+  frees boot-time memory (not isolated). The guest reported 650-850 MB, but most of it was touched again before the measurement,
+  so `reported` overstates what the host keeps. Reporting alone saves less than a target and
+  evicts nothing; a target still decides the larger savings.
 - **Where an idle emu's memory goes (#997).** `ps` and `phys_footprint` said about 4 GB for a
   2 GB guest. About half of that is guest RAM counted twice. Measured on a throwaway API 36
   `google_apis` AVD (720x1280, 2048 MB), each emulator about 160 s after `sys.boot_completed`,
@@ -2671,8 +2682,10 @@ fold, the keyguard dismissed after each fold, and the guest's log read beside th
 - **After.** On a guest that logs its transitions, a fold's frames are held from the console
   command on, not from the guest's new size; a turn the guest makes once laid out at the new
   size makes the view wait for that turn's display change too, whichever order its lines
-  arrive in; and the view goes out 50 ms after the awaited change ends
-  (`sim_core::fold::FINISH_GRACE_NS`), so a turn logged in the same millisecond is seen first.
+  arrive in; and, for a fold or unfold made while turned, the view goes out 50 ms after the
+  awaited change ends (`sim_core::fold::FINISH_GRACE_NS`), so a turn logged in the same
+  millisecond is seen first. A turn alone and a fold made unturned have no grace (#3184), and a
+  guest that logs no transitions keeps its old settling time when it turns.
   Over 2 folds and 2 unfolds while turned on each AVD, plus 2 of each with the keyguard in front
   and a fold, 4 `rotate`s, unfold and 4 `rotate`s on the Pixel Fold, every frame at a new size was
   the guest's settled layout, upright, with its turn record. From the console command to that
@@ -2708,6 +2721,10 @@ in front, the keyguard dismissed after each fold, and auto-rotate on in both pos
   after a fold, rotating to the sensor's side) is logged after its frames and still shows one
   sideways frame, and the frame shown at the transition's end can be the animation's last,
   slightly tilted one.
+- **After #3184.** The rotation timings above stand: a plain `rotate` has no 50 ms grace (it
+  only applies to a fold made while turned), so its path is the one measured on 2026-12-10. They
+  were not re-measured for this change (no device was available); it is covered by unit tests
+  in `sim_core::fold`.
 
 ## Whole-system profiler (in progress, #186)
 

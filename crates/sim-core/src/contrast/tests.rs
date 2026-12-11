@@ -369,23 +369,41 @@ fn photo(width: u32, height: u32, seed: u64) -> Frame {
     f
 }
 
-#[test]
-fn noise_and_photos_are_not_text() {
-    // False positives over every noise-like frame: none allowed.
+/// False positives over one seed's noise-like frames and its photo: none allowed. One test a seed,
+/// so the four run side by side (together they took 6 s).
+fn noise_and_a_photo_are_not_text(seed: u64) {
     let mut checked = 0;
     let mut false_positives = 0;
-    for seed in 1..=4u64 {
-        for (amp, gray) in [(255, true), (255, false), (80, true), (40, false), (16, true), (8, false)] {
-            let f = noise(500, 700, 128, amp, gray, seed * 7919 + u64::from(amp));
-            false_positives += check(&f, &Options { region: None, scale: 2.0 }).regions.len();
-            checked += 1;
-        }
-        let f = photo(500, 700, seed * 104_729);
+    for (amp, gray) in [(255, true), (255, false), (80, true), (40, false), (16, true), (8, false)] {
+        let f = noise(500, 700, 128, amp, gray, seed * 7919 + u64::from(amp));
         false_positives += check(&f, &Options { region: None, scale: 2.0 }).regions.len();
         checked += 1;
     }
+    let f = photo(500, 700, seed * 104_729);
+    false_positives += check(&f, &Options { region: None, scale: 2.0 }).regions.len();
+    checked += 1;
     println!("{checked} noise and photo-like frames: {false_positives} false positives");
     assert_eq!(false_positives, 0);
+}
+
+#[test]
+fn noise_and_photos_are_not_text_seed_1() {
+    noise_and_a_photo_are_not_text(1);
+}
+
+#[test]
+fn noise_and_photos_are_not_text_seed_2() {
+    noise_and_a_photo_are_not_text(2);
+}
+
+#[test]
+fn noise_and_photos_are_not_text_seed_3() {
+    noise_and_a_photo_are_not_text(3);
+}
+
+#[test]
+fn noise_and_photos_are_not_text_seed_4() {
+    noise_and_a_photo_are_not_text(4);
 }
 
 #[test]

@@ -222,6 +222,9 @@ pub struct FrameStore {
     /// The guest's log is followed ([`FrameStore::guest_layout`]), so a requested view waits for
     /// the guest to report its size, up to [`VIEW_WAIT`].
     follows_guest: AtomicBool,
+    /// Tests drive the view follower's clock by hand (ns; 0: the host's), so no timer races them.
+    #[cfg(test)]
+    follow_clock: AtomicU64,
     /// The capture turned upright, for readers that don't turn frames themselves, and the turn
     /// it was made with; filled only while the display is turned.
     upright: Mutex<(Capture, Rotation)>,
@@ -320,6 +323,8 @@ impl FrameStore {
             follow: Mutex::default(),
             view_waiting: AtomicBool::new(false),
             follows_guest: AtomicBool::new(false),
+            #[cfg(test)]
+            follow_clock: AtomicU64::new(0),
             upright: Mutex::default(),
             surface_readback: OnceLock::new(),
             surface: Mutex::new((0, None)),
@@ -371,7 +376,7 @@ impl FrameStore {
     /// ([`FrameStore::follow_guest`]), at once. A guest that hasn't reported it within
     /// [`VIEW_WAIT`] gets it with its next frame, or at [`FrameStore::tick_view`].
     pub fn request_view(&self, view: Option<View>, guest_size: (u32, u32)) {
-        let now = frames::now_ns();
+        let now = self.follow_now();
         let wait = if self.follows_guest.load(Ordering::SeqCst) { VIEW_WAIT.as_nanos() as u64 } else { 0 };
         let mut follow = lock(&self.follow);
         let shown = follow.request(view, guest_size, now, now + wait);
@@ -391,7 +396,7 @@ impl FrameStore {
     fn follow_step(&self, step: impl FnOnce(&mut ViewFollow, u64) -> Option<Shown>) -> Option<u64> {
         let mut follow = lock(&self.follow);
         let (was, due) = (follow.waiting(), follow.due_ns());
-        let shown = step(&mut follow, frames::now_ns());
+        let shown = step(&mut follow, self.follow_now());
         let waiting = follow.waiting();
         self.view_waiting.store(waiting, Ordering::SeqCst);
         if shown.is_none() && was && !waiting {
@@ -402,9 +407,22 @@ impl FrameStore {
         follow.due_ns().filter(|&d| Some(d) != due)
     }
 
+    /// The time the view follower runs on: the host's clock.
+    fn follow_now(&self) -> u64 {
+        #[cfg(test)]
+        if let t @ 1.. = self.follow_clock.load(Ordering::SeqCst) {
+            return t;
+        }
+        frames::now_ns()
+    }
+
     /// Ticks the view at `due_ns` (the host's clock), so a wait ends then on a screen that draws
     /// nothing more: frames would end it too, but a still screen sends none.
     fn tick_view_at(self: &Arc<Self>, due_ns: u64) {
+        #[cfg(test)]
+        if self.follow_clock.load(Ordering::SeqCst) != 0 {
+            return; // a test on its own clock calls `tick_view` itself
+        }
         let store = Arc::downgrade(self);
         let _ = std::thread::Builder::new().name("view-tick".into()).spawn(move || {
             loop {
@@ -433,8 +451,9 @@ impl FrameStore {
     }
 
     /// The guest's log reported a window transition ([`GuestTransition`]): when it is the end of
-    /// the display change a view waits for, the view is shown [`sim_core::fold::FINISH_GRACE_NS`]
-    /// later (with the guest's next frame, or a tick then), unless the guest turns meanwhile and
+    /// the display change a view waits for, the view is shown (with the guest's next frame, or a
+    /// tick) at once, or, for a fold or unfold made while turned,
+    /// [`sim_core::fold::FINISH_GRACE_NS`] later, unless the guest turns meanwhile and
     /// the view waits for that turn's transition too.
     pub fn guest_transition(self: &Arc<Self>, transition: GuestTransition) {
         let due = self.follow_step(|follow, now| {
@@ -457,7 +476,7 @@ impl FrameStore {
             return true;
         }
         let mut follow = lock(&self.follow);
-        let step = follow.presented(frames::now_ns());
+        let step = follow.presented(self.follow_now());
         self.view_waiting.store(follow.waiting(), Ordering::SeqCst);
         match step {
             FrameStep::Count => true,
@@ -1855,6 +1874,7 @@ mod tests {
         let red = |store: &FrameStore| store.latest(|c| (c.width, c.rgba[0])).expect("frame");
         store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(1));
         store.follow_guest();
+        store.follow_clock.store(1_000_000_000, Ordering::SeqCst);
         store.guest_layout(GuestLayout { rotation: Rotation::Deg0, bounds: Some((4, 2)) });
         let n = store.frames();
         store.request_view(Some((1, 0, 2, 2)), (1, 2));
@@ -1874,7 +1894,9 @@ mod tests {
         store.guest_transition(GuestTransition::Sent { id: 7, change: true });
         store.guest_transition(GuestTransition::Finished { id: 7 });
         assert_eq!(store.frames(), n + 1, "a moment later, for a turn that may follow it");
-        wait_for_frame(&store, n + 2);
+        advance(&store, sim_core::fold::FINISH_GRACE_NS - 1);
+        assert_eq!(store.frames(), n + 1, "not before the grace is over");
+        advance(&store, 1);
         assert_eq!((red(&store), store.frames(), store.rotation()), ((2, 4), n + 2, Rotation::Deg90));
         store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(5));
         assert_eq!((red(&store), store.frames()), ((2, 5), n + 3), "and frames count again");
@@ -1898,6 +1920,7 @@ mod tests {
         let red = |store: &FrameStore| store.latest(|c| (c.width, c.rgba[0])).expect("frame");
         store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(1));
         store.follow_guest();
+        store.follow_clock.store(1_000_000_000, Ordering::SeqCst);
         store.guest_layout(GuestLayout { rotation: Rotation::Deg0, bounds: Some((4, 2)) });
         store.guest_transition(GuestTransition::Sent { id: 1, change: false });
         store.guest_transition(GuestTransition::Finished { id: 1 });
@@ -1910,19 +1933,17 @@ mod tests {
         store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(3));
         assert_eq!((red(&store), store.frames(), store.rotation()), ((4, 1), n, Rotation::Deg0), "held");
         store.guest_transition(GuestTransition::Finished { id: 2 });
-        wait_for_frame(&store, n + 1);
+        advance(&store, 0);
         assert_eq!((red(&store), store.frames(), store.rotation()), ((4, 3), n + 1, Rotation::Deg90), "the new layout, turned");
         store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(4));
         assert_eq!(store.frames(), n + 2, "and frames count again");
     }
 
-    /// Waits, up to a second, for `store` to count frame `n`: a view shown once a transition's
-    /// end has had [`sim_core::fold::FINISH_GRACE_NS`] to bring a turn, by a tick then.
-    fn wait_for_frame(store: &FrameStore, n: u64) {
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while store.frames() < n && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+    /// Moves a store's hand-driven clock on by `ns` and ticks its view, as the timer would at the
+    /// time a wait is due.
+    fn advance(store: &FrameStore, ns: u64) {
+        store.follow_clock.fetch_add(ns, Ordering::SeqCst);
+        store.tick_view();
     }
 
     /// A store that follows a guest which logs its transitions, one frame presented: its frame
