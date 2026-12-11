@@ -2337,6 +2337,17 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   less than the target (free page reporting had already given some of it back). No target both
   kept the kills at the no-balloon level and saved 300 MB, so `boot_many` sets none by default;
   `docs/farm-android.md` says which to pick.
+- **Free page reporting alone on golden clones (#2719).** Golden clones cold-boot through the
+  kernel and the initrd, so `-balloon`'s first-stage driver load and its reporting order on the
+  command line apply to farm boots as they are, on google_apis_playstore (a user build) too. With
+  no target, 5 minutes after boot an API 36 clone's `footprint` was about 150 MB (7%) lower than
+  its pair's without the balloon, on both images, and boot time and lowmemorykiller kills did not
+  change (smoke, [benchmarks-pending.md](benchmarks-pending.md)). This differs from the
+  2026-12-08 experiment, where reporting started by a late root `modprobe` gave nothing back in
+  60 s; likely because from first stage, reporting at order 2 runs through boot while the guest
+  frees boot-time memory (not isolated). The guest reported 650-850 MB, but most of it was touched again before the measurement,
+  so `reported` overstates what the host keeps. Reporting alone saves less than a target and
+  evicts nothing; a target still decides the larger savings.
 - **Where an idle emu's memory goes (#997).** `ps` and `phys_footprint` said about 4 GB for a
   2 GB guest. About half of that is guest RAM counted twice. Measured on a throwaway API 36
   `google_apis` AVD (720x1280, 2048 MB), each emulator about 160 s after `sys.boot_completed`,
