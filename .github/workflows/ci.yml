@@ -132,6 +132,9 @@ jobs:
       - run: scripts/test-sim-core-modules.sh
       - run: cargo fmt --all --check
       - run: rustfmt --check --edition 2024 desktop/src/main.rs
+      # desktop/Cargo.lock still matches the root crates it links (#1636): the pull request check
+      # for it on every change, which `cargo xtask check` on Windows leaves to this job (windows.yml).
+      - run: cargo metadata --locked --format-version 1 --manifest-path desktop/Cargo.toml > /dev/null
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: shfmt@3.14.1,typos@1.52.2
