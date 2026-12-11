@@ -1580,7 +1580,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          none: true; exactly one of the three. old is the credential in force now, which the framework needs to change or \
          clear a lock that is set. `locksettings` exits 0 on failure, so its output is read. A credential is a secret: it is \
          never logged or echoed, and `commands` shows it as ***. Returns {lock: pin|password|none, commands, backend_used}. \
-         backend: stock is `locksettings` over `adb shell`; native isn't built, so auto runs stock. Not on iOS",
+         backend: native runs `locksettings` over simee's own adb client (no `adb` binary), stock through the `adb` binary; the same words either way. Not on iOS",
     ),
     (
         "haptics",
