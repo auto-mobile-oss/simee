@@ -1,10 +1,11 @@
 name: Chrome for Testing
 description: >-
-  Puts the pinned Chrome for Testing build (scripts/chrome-fetch.sh) in $CHROME_BIN. The ~200 MB
-  archive is restored from one Actions cache entry per pinned version and platform, saved only from
-  main (the repository's cache is small, and pull requests would each add 200 MB). The script checks
-  the archive against its SHA-256 whether it came from the cache or the network, so a bad entry
-  can't be used.
+  Puts the pinned Chrome for Testing build (scripts/chrome-fetch.sh) in $CHROME_BIN. Linux
+  downloads the ~200 MB archive every time (the repository's cache is small, and the only Linux
+  user is a main-only job). Only macOS keeps an Actions cache entry, one per pinned version and
+  platform, saved only from main (pull requests would each add 200 MB). The script checks the
+  archive against its SHA-256 whether it came from the cache or the network, so a bad entry can't
+  be used.
 runs:
   using: composite
   steps:
@@ -12,6 +13,7 @@ runs:
       shell: bash
       run: echo "version=$(sed -n 's/^VERSION=//p' scripts/chrome-fetch.sh)" >> "$GITHUB_OUTPUT"
     - id: restore
+      if: runner.os == 'macOS'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/chrome/*.zip
@@ -21,7 +23,7 @@ runs:
         bin=$(scripts/chrome-fetch.sh "$RUNNER_TEMP/chrome")
         "$bin" --version
         echo "CHROME_BIN=$bin" >> "$GITHUB_ENV"
-    - if: steps.restore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+    - if: steps.restore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && runner.os == 'macOS'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/chrome/*.zip

@@ -793,7 +793,8 @@ jobs:
   # Hypervisor.framework, which hosted runners lack, so that stays a local check, docs/android.md).
   # Nightly and manual runs only: `lint-test` already compiles and lints `emu` on every pull
   # request that can reach it, and a release build is minutes of a scarce runner for little more.
-  # Always hosted, with its own cache (release artifacts share nothing with the `ci` profile).
+  # Always hosted, and builds cold: no rust-cache step (release artifacts share nothing with the `ci`
+  # profile, 3 of 3 recent nightlies missed the entry, and its save cost about 20 s).
   emu-release:
     needs: plan
     if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.emu == 'true'
@@ -806,10 +807,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: macos-release
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --locked --release -p simee-emu
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
