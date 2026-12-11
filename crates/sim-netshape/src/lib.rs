@@ -27,6 +27,7 @@ mod mock_h2;
 mod plain;
 pub mod proxy;
 pub mod replay;
+pub mod ws;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

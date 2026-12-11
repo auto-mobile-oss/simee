@@ -80,7 +80,11 @@ const KEYCODE_HOME: u32 = 3;
 const KEYCODE_BACK: u32 = 4;
 /// How long the system gets to finish an activity or stop a window after a key, before the start
 /// that is timed: a start in the middle of it measures the transition, not the app.
+#[cfg(not(test))]
 const KEY_SETTLE: Duration = Duration::from_millis(700);
+/// The tests' adb is a script that settles at once.
+#[cfg(test)]
+const KEY_SETTLE: Duration = Duration::from_millis(20);
 
 /// What `startup_time` measured.
 #[derive(Clone, Debug, PartialEq)]
@@ -304,8 +308,19 @@ impl Adb {
 
     /// `pm uninstall`.
     pub fn uninstall(&self, package: &str) -> Result<(), String> {
+        self.uninstall_for(package, None)
+    }
+
+    /// `pm uninstall [--user id]`: with a user, the app is removed for that user only. `pm` takes
+    /// a user id there, so `current` and `all` are refused.
+    pub fn uninstall_for(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<(), String> {
         let package = package_name(package)?;
-        install_result(true, &self.shell(&format!("pm uninstall {package}"), self.deadlines.install)?)
+        let flag = match user {
+            None => String::new(),
+            Some(sim_core::intent::User::Id(id)) => format!("--user {id} "),
+            Some(other) => return Err(format!("`user` for uninstall must be a user id, not `{}`", other.arg())),
+        };
+        install_result(true, &self.shell(&format!("pm uninstall {flag}{package}"), self.deadlines.install)?)
     }
 
     /// Starts the app's own launcher activity, the first one its package lists (an app can have
@@ -430,8 +445,14 @@ impl Adb {
 
     /// `am force-stop`.
     pub fn terminate(&self, package: &str) -> Result<(), String> {
+        self.terminate_for(package, None)
+    }
+
+    /// `am force-stop [--user id|current|all]`.
+    pub fn terminate_for(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<(), String> {
         let package = package_name(package)?;
-        self.shell(&format!("am force-stop {package}"), self.deadlines.query).map(|_| ())
+        let flag = user.map(|u| format!("--user {} ", u.arg())).unwrap_or_default();
+        self.shell(&format!("am force-stop {flag}{package}"), self.deadlines.query).map(|_| ())
     }
 
     /// The installed packages, sorted: the third-party ones, or with `all` the system's too.

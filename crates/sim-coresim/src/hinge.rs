@@ -120,6 +120,19 @@ impl HingeRelay {
     pub fn set(&self, angle: f64) -> Result<u32> {
         let degrees = hinge_relay::degrees(angle).map_err(Error::Invalid)?;
         let line = hinge_relay::line(f64::from(degrees)).map_err(Error::Invalid)?;
+        self.send(line).map(|()| degrees)
+    }
+
+    /// Sets the device's orientation through the relay's orientation picker
+    /// ([`hinge_relay::orientation_line`], #3055), once it is written and dispatched. One the relay
+    /// has no name for (upside-down) is [`Error::Invalid`].
+    pub fn orient(&self, orientation: sim_core::hid::Orientation) -> Result<()> {
+        let line = hinge_relay::orientation_line(orientation).map_err(Error::Invalid)?;
+        self.send(line)
+    }
+
+    /// Writes one payload line and waits for the program's answer (`WRITE_WITHIN` each).
+    fn send(&self, line: String) -> Result<()> {
         self.take_late_answers();
         if self.unanswered.load(Ordering::Acquire) > 0 {
             return Err(Error::Service { op: "hinge", message: "the relay program stopped: it hasn't answered an earlier angle".into() });
@@ -147,7 +160,7 @@ impl HingeRelay {
             self.unanswered.store(0, Ordering::Release);
         }
         match answer {
-            Ok(Ok(line)) => answered(&line).map(|()| degrees),
+            Ok(Ok(line)) => answered(&line),
             Ok(Err(e)) => Err(stopped(format!("reading it: {e}"))),
             Err(mpsc::RecvTimeoutError::Timeout) => Err(stopped(format!("an angle wasn't answered in {}s", WRITE_WITHIN.as_secs()))),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(stopped("it exited".into())),

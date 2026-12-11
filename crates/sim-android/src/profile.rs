@@ -29,7 +29,8 @@ pub const PROFILES: &[Profile] = &[Profile { name: "slim", disabled: SLIM }];
 /// no account signed in, and that nothing an app under test, AutoMobile or simee's own methods
 /// call reaches. On an API 36 `google_apis` clone (#2720, docs/android.md "Performance notes",
 /// smoke numbers) none of them shortens the post-boot tail, which System Server, Play services and
-/// Messaging set; they save CPU and memory pressure in it: the first four below about 0.9 CPU-s a
+/// Messaging set (a golden keeps Messaging off instead, `emu_avd::golden::MESSAGES`, and `sms` turns
+/// it back on); they save CPU and memory pressure in it: the first four below about 0.9 CPU-s a
 /// boot (API 36 has no `apps.turbo`). An entry that saves nothing measurable comes out.
 ///
 /// - Device Health Services (`apps.turbo`): adaptive battery and brightness models, retrained in

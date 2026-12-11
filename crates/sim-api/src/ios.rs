@@ -41,12 +41,14 @@ use crate::settle::{Settled, not_settled, put_load, round, rule as settle_rule};
 
 mod act;
 mod app_state;
+mod ctrlproxy;
 mod golden;
 mod park;
 mod paste;
 mod privacy;
 mod ready;
 mod shake;
+mod siri;
 mod stock_tools;
 mod text;
 mod trust_store;
@@ -1450,9 +1452,29 @@ impl Input {
     /// on first use in this boot; the whole degrees sent. The relay and the device are dropped on
     /// failure, as in [`Input::run`].
     fn hinge(&mut self, udid: &str, angle: f64) -> Result<u32, String> {
+        self.relay(udid, |relay| relay.set(angle).map_err(err))
+    }
+
+    /// Runs `steps` through the device's hinge relay ([`Input::hinge`]'s), in order: an
+    /// orientation, an angle, or a wait (#3055).
+    fn relay_steps(&mut self, udid: &str, steps: &[duo::RelayStep]) -> Result<(), String> {
+        self.relay(udid, |relay| {
+            steps.iter().try_for_each(|step| match *step {
+                duo::RelayStep::Orient(o) => relay.orient(o).map_err(err),
+                duo::RelayStep::Angle(a) => relay.set(a).map(drop).map_err(err),
+                duo::RelayStep::Wait(d) => {
+                    sleep(d);
+                    Ok(())
+                }
+            })
+        })
+    }
+
+    /// `use_it` on the device's hinge relay, started on first use in this boot.
+    fn relay<T>(&mut self, udid: &str, use_it: impl FnOnce(&sim_coresim::HingeRelay) -> Result<T, String>) -> Result<T, String> {
         let Self { set, open, ctx, device, changes, watch, hinge, .. } = self;
         let result = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid)
-            .and_then(|(device, key)| hinge.with(key, || crate::duo::relay(device), |relay| relay.set(angle).map_err(err)));
+            .and_then(|(device, key)| hinge.with(key, || crate::duo::relay(device), use_it));
         if result.is_err() {
             self.device = None;
             self.watch = None;
@@ -3838,6 +3860,11 @@ fn fold_continuous(s: &mut Session, p: &Value) -> Result<Value, String> {
     let angle = crate::duo::continuous_angle(p)?;
     let (set, open) = (s.set()?, s.opener());
     let udid = s.udid(p)?;
+    // The hinge may swap screens: a bare rotate steps from the lit screen afresh. Read first, so
+    // a slider's 30 sends a second take no lock.
+    if crate::duo::has_turn(&udid) {
+        crate::duo::forget_turn(&udid);
+    }
     let degrees = INPUT.run(&udid.clone(), move |input| {
         input.on_set(set, open);
         sim_coresim::autoreleasepool(|| input.hinge(&udid, angle))
@@ -4088,13 +4115,65 @@ fn rotate(device: &Device, wanted: Option<Orientation>) -> Result<Value, String>
     // Counted before and after: a pointer call that starts while the device turns, or reads the
     // count before it, doesn't move on from where the pointer was before.
     TURNS.fetch_add(1, Ordering::AcqRel);
-    // An iPhone Duo's inner screen ignores the orientation event (#880): SpringBoard takes it
-    // with a display-tool sweep that leaves the hinge where it is.
-    let sent = if duo::folds(&info.device_type_id) { crate::duo::rotate(device, next) } else { device.set_orientation(next).map_err(err) };
+    let sent = device.set_orientation(next).map_err(err);
     TURNS.fetch_add(1, Ordering::AcqRel);
     sent?;
     remember_orientation(&info.udid, next);
     Ok(json!({"orientation": next.as_str()}))
+}
+
+/// `rotate` on an iPhone Duo (#3055). Its inner screen ignores the orientation event (#880) and
+/// backboardd's orientation doesn't follow a turn, so a bare rotate steps clockwise from the
+/// orientation the lit screen shows ([`crate::duo::shown`]), as the desktop's Rotate does, or on
+/// past one the app in front refused ([`duo::bare_step`]). `via`
+/// picks the path ([`duo::turn_plan`]): the hinge relay's orientation (about 0.3 s, iOS 27.2) or
+/// the display tool's sweep to where the hinge rests (seconds); `auto` tries the relay first and
+/// falls back to the sweep. The answer says the orientation asked for, the one the lit screen
+/// shows after (`shown`: an app that doesn't turn that way keeps its own), the path that ran
+/// (`via`), why the relay was passed over (`fallback_reason`), the time taken, and a `note` where
+/// the device turned but the app kept its orientation.
+fn duo_rotate(s: &mut Session, p: &Value, device: &Device) -> Result<Value, String> {
+    let wanted = opt_orientation(p)?;
+    let via = duo::Via::parse(str_param(p, "via"))?;
+    let info = device.info();
+    let lock = turn_lock(&info.udid);
+    let _turning = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let started = Instant::now();
+    let shown = crate::duo::shown(device);
+    let shown_o = shown.map(|(_, o)| o);
+    let next = wanted.unwrap_or_else(|| duo::bare_step(shown_o, crate::duo::last_turn(device), known_orientation(&info.udid)));
+    let (set, open) = (s.set()?, s.opener());
+    let udid = info.udid.clone();
+    let relay = move |steps: Vec<duo::RelayStep>| -> Result<(), String> {
+        let (set, open, udid) = (set.clone(), open.clone(), udid.clone());
+        INPUT.run(&udid.clone(), move |input| {
+            input.on_set(set, open);
+            sim_coresim::autoreleasepool(|| input.relay_steps(&udid, &steps))
+        })?
+    };
+    TURNS.fetch_add(1, Ordering::AcqRel);
+    let turned = crate::duo::turn(device, next, via, shown, relay);
+    TURNS.fetch_add(1, Ordering::AcqRel);
+    let turned = turned?;
+    remember_orientation(&info.udid, next);
+    // Only an ask the screen didn't show: a turn that showed and later came back (Home, another
+    // app) is no refusal for the next bare rotate to step past.
+    crate::duo::remember_turn(device, duo::refused_turn(shown_o, next, turned.shown));
+    let mut out = json!({
+        "orientation": next.as_str(),
+        "via": turned.path.as_str(),
+        "seconds": (started.elapsed().as_secs_f64() * 1000.0).round() / 1000.0,
+    });
+    // Each only where there is one: what the screen shows when it can be read, why `auto` passed
+    // the relay over, and that the device turned but the app in front kept its orientation.
+    for (key, value) in
+        [("shown", turned.shown.map(|o| o.as_str().to_owned())), ("fallback_reason", turned.fallback), ("note", turned.note)]
+    {
+        if let Some(value) = value {
+            out[key] = json!(value);
+        }
+    }
+    Ok(out)
 }
 
 /// Sends key reports [`KEY_GAP`] apart, against deadlines from the first ([`pace`]), so a busy
@@ -5323,6 +5402,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "device_types" => serde_json::to_value(s.ctx()?.device_types().map_err(err)?).map_err(err),
         "create" => {
+            crate::android::reject_android_hw("create", p)?;
             let device_type = need_str(p, "device_type")?;
             // The one method that makes a device set's directory (#409): opening a set makes none.
             if let Some(set) = s.set()? {
@@ -5424,6 +5504,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(Value::Null)
         }
         "boot" => {
+            crate::android::reject_android_hw("boot", p)?;
             // One deadline for the connect, the boot call and the wait (#2380).
             let called = Instant::now();
             let ready = ready::ready_param(p)?;
@@ -5687,7 +5768,20 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             (|_| Ok(()), |s, ()| crate::a11y::run(&mut A11yTarget { s, p, reader: A11yReader::Translator }, method, p)),
         ),
         m if INPUT_METHODS.contains(&m) => input(s, m, p),
-        "rotate" => rotate(&s.device(p)?, opt_orientation(p)?),
+        "rotate" => {
+            let device = s.device(p)?;
+            if duo::folds(&device.info().device_type_id) {
+                duo_rotate(s, p, &device)
+            } else if str_param(p, "via").is_some() {
+                Err(format!(
+                    "`via` picks how an iPhone Duo turns ({}); {} turns by its orientation event",
+                    duo::Via::CHOICES,
+                    device.info().name
+                ))
+            } else {
+                rotate(&device, opt_orientation(p)?)
+            }
+        }
         "fold" if opt_bool(p, "continuous")? == Some(true) => fold_continuous(s, p),
         "fold" => {
             let device = s.device(p)?;
@@ -5697,6 +5791,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             TURNS.fetch_add(1, Ordering::AcqRel);
             let folded = crate::duo::fold(&device, p);
             TURNS.fetch_add(1, Ordering::AcqRel);
+            crate::duo::forget_turn(&device.info().udid);
             // A fold that told SpringBoard an orientation (laptop, tent, or one given) turned the
             // device: a bare `rotate` turns on from there.
             if let Some(o) = folded.as_ref().ok().and_then(|r| r["orientation"].as_str()).and_then(Orientation::parse) {
@@ -5822,7 +5917,24 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 "note": "a simulator never locks itself: SpringBoard's idle timer doesn't run on one, so it stays awake already"}))
         }
         "location" => ok(s.device(p)?.set_location(need_f64(p, "latitude")?, need_f64(p, "longitude")?)),
-        "privacy" => privacy::call(&s.device(p)?, p),
+        // Two backends (#2428): native is CoreSimulator's privacy calls, stock is `simctl privacy`;
+        // both read back from the device's TCC.db and locationd's plist.
+        "privacy" => crate::backend::run(
+            "privacy",
+            sim_core::platform::Platform::Ios,
+            p,
+            s,
+            |_| None,
+            (|s: &mut Session| s.device(p), |_: &mut Session, d: Device| privacy::call(&d, p)),
+            (
+                |s: &mut Session| {
+                    let d = s.device(p)?;
+                    privacy::stock_check(&d, p)?;
+                    Ok(d)
+                },
+                |_: &mut Session, d: Device| privacy::call_stock(&d, p),
+            ),
+        ),
         "push" => {
             let payload = p.get("payload").ok_or("missing parameter `payload`")?;
             ok(s.device(p)?.push(need_str(p, "bundle_id")?, &payload.to_string()))
@@ -5936,6 +6048,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         // UIKit's shake motion event (#2486): native posts its notification, stock `notifyutil -p`.
         "shake" => shake::call(s, p),
+        // A typed Siri request (#2486): simee's in-device tool asks assistantd; stock has none.
+        "siri" => siri::call(s, p),
+        // CtrlProxy's XCTest runner (#2458): native installs through CoreSimulator, stock `simctl install`;
+        // both start it with `xcodebuild test-without-building`.
+        "ctrlproxy" => ctrlproxy::call(s, p),
         "exec" => {
             sim_core::root_access::refuse_on_ios(opt_bool(p, "root")?.unwrap_or(false))?;
             let out = s.device(p)?.exec(need_str(p, "program")?, &strings(p, "args"), &pairs(p, "env")).map_err(err)?;
@@ -6818,6 +6935,7 @@ mod tests {
             ("device_type", "iPhone 17"),
             ("runtime", "iOS-27-2"),
             ("url", "https://example.com"),
+            ("phrase", "what time is it"),
             ("path", "/nonexistent/simee-409"),
             ("bundle_id", "dev.simee.none"),
             ("text", "a"),

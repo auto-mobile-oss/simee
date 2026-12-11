@@ -142,7 +142,12 @@ pub(super) fn has_live_owner(dir: &Path) -> bool {
     let Ok(file) = sim_core::perf::private_file().write(true).create(true).truncate(false).open(dir.join(LIVE_LOCK)) else {
         return true;
     };
-    !matches!(file.try_lock(), Ok(()))
+    if file.try_lock().is_ok() {
+        // Not a plain drop: a forked copy of the descriptor would keep the lock held (#3260).
+        let _ = file.unlock();
+        return false;
+    }
+    true
 }
 
 /// Compares in time that doesn't depend on where the tokens first differ.
@@ -206,6 +211,12 @@ impl Take {
 
     fn events(&self) -> MutexGuard<'_, DiskSink> {
         self.events.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Writes the events buffered now, which the take's worker does once a recording second.
+    #[cfg(all(test, unix))]
+    pub fn flush_events(&self) {
+        sim_recording::recording::track::TrackSink::flush(&mut *self.events());
     }
 
     /// The recording clock now: nanoseconds from the take's origin.

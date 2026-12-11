@@ -146,7 +146,7 @@ fn write_har(job: &Job<'_>) -> Result<Report, String> {
     // A flow is keyed by its start but written at completion, so one that overlaps the range can
     // start before it, by any length: read the whole track and count only the flows that overlap.
     let (rows, truncated, outside) = read_rows(&file, max_rows(), overlapping(job.range))?;
-    let flows: Vec<Flow> = rows
+    let flows: Vec<Flow> = one_row_per_seq(rows)
         .into_iter()
         .map(|row| if job.reveal { row } else { redact_flow_row(&row) })
         .filter_map(|row| serde_json::from_value(row).ok())
@@ -167,6 +167,29 @@ fn write_har(job: &Job<'_>) -> Result<Report, String> {
         warnings,
         extra: json!({"entries": report.entries, "clipped": report.clipped, "skipped": report.skipped + outside}),
     })
+}
+
+/// One row per `seq`: a WebSocket's flow is written at its upgrade and again, marked `closed`, when
+/// it closes (#3307), and the closed row replaces the handshake's at its place. Rows without a
+/// `seq` (recordings made before it was written) pass unchanged.
+pub(super) fn one_row_per_seq(rows: Vec<Value>) -> Vec<Value> {
+    let mut at: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+    let mut out: Vec<Value> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(seq) = row["seq"].as_u64() else {
+            out.push(row);
+            continue;
+        };
+        match at.get(&seq) {
+            Some(&i) if row["closed"].as_bool() == Some(true) => out[i] = row,
+            Some(_) => {}
+            None => {
+                at.insert(seq, out.len());
+                out.push(row);
+            }
+        }
+    }
+    out
 }
 
 /// Which rows overlap `range` by [`sim_recording::recording::events::overlaps`], the rule HAR uses: a row

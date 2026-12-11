@@ -149,7 +149,11 @@ build scripts are most of what these jobs link. Ubuntu's signed package installs
 `scripts/ci/apt-install.sh` line (no third-party action to pin), and the action fails unless a
 probe binary's `.comment` names mold. It is CI only: `.cargo/config.toml` doesn't name it, so a
 Linux contributor without mold builds as before. `kvm-arm64-smoke` (an aarch64 cross build) and
-the macOS and Windows jobs are unchanged; on macOS, `ld64.lld` lost to ld-prime above.
+the macOS jobs are unchanged; on macOS, `ld64.lld` lost to ld-prime above. Windows' `windows` job
+can link with the toolchain's rust-lld (lld-link) as a trial: `windows.yml`'s `lld` dispatch input
+sets `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld` for that job only, after rust-cache
+restores main's entry. It is off for pull requests until dispatched runs show it faster; the
+`from-source` job, release.yml and the desktop workflows keep MSVC's link.exe either way.
 
 The action sets `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER` to `scripts/ci/mold-cc.sh`, a `cc`
 that ends its arguments with `-fuse-ld=mold` (the last `-fuse-ld` wins over rustc's lld one). It
@@ -170,7 +174,8 @@ sccache was not added. With rust-cache warm, a run recompiles only the workspace
 a pull request changes and sccache would miss on too; it would help only on a key change (a
 lockfile or toolchain bump), and its GitHub Actions backend stores each compiled unit as its own
 entry in the same 10 GB cache that rust-cache keeps near 8 GB (#1977), evicting rust-cache's
-entries. The coverage merge (about 160 s) is a larger target than either.
+entries. The coverage merge (about 160 s) is a larger target than either; the prune that ran before it
+now runs only after a failed report (#3233, 48-76 s a run).
 
 ## Caching the workspace crates (#2629)
 

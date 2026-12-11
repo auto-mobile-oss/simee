@@ -27,6 +27,8 @@ use serde_json::json;
 use sim_core::form_factor::{Kind, Shape};
 use sim_core::frame::Frame;
 use sim_recording::playback::{self, Command, FrameIndex, GopCache, Plan, Rows};
+use sim_recording::recording::events::Event as Recorded;
+use sim_recording::recording::touch::{self, Gestures, Style};
 use sim_recording::timeline::{Cursor, Dir};
 
 use crate::{Action, State, icons};
@@ -54,6 +56,8 @@ pub struct Opened {
     /// The events track's rows (input, device, app) and its markers, as times.
     pub events: Vec<u64>,
     pub markers: Vec<u64>,
+    /// The input track's taps, long presses and swipes, for the touch indicators (#3006).
+    pub touches: Gestures,
 }
 
 /// Where a session's frames come from.
@@ -91,7 +95,7 @@ impl Source for ApiSource {
         let video = manifest.video.as_ref().ok_or("the recording has no video")?;
         let index = playback::read_index(&dir, video)?;
         self.decoder = sim_api::RecordingDecoder::open(&dir, video, recording_codec()).ok();
-        let (mut events, mut markers) = (Vec::new(), Vec::new());
+        let (mut events, mut markers, mut recorded) = (Vec::new(), Vec::new(), Vec::new());
         let mut cursor: Option<String> = None;
         for _ in 0..EVENT_PAGES {
             let mut p = json!({"id": self.id, "track": "events", "limit": 1000});
@@ -100,7 +104,9 @@ impl Source for ApiSource {
             }
             // A recording with no events track plays without event steps.
             let Ok(page) = sim_api::call_method(&mut sim_api::Session::default(), "recording_events", &p) else { break };
-            playback::event_times(page["rows"].as_array().map_or(&[][..], Vec::as_slice), &mut events, &mut markers);
+            let rows = page["rows"].as_array().map_or(&[][..], Vec::as_slice);
+            playback::event_times(rows, &mut events, &mut markers);
+            recorded.extend(rows.iter().filter_map(|r| serde_json::from_value::<Recorded>(r.clone()).ok()));
             cursor = page["next_cursor"].as_str().map(str::to_owned);
             if cursor.is_none() {
                 break;
@@ -115,6 +121,7 @@ impl Source for ApiSource {
             index,
             events,
             markers,
+            touches: touch::gestures(&recorded),
         })
     }
 
@@ -468,6 +475,9 @@ pub struct PlaybackSession {
     pub timeline: Option<crate::timeline::Timeline>,
     /// Its events, log lines and flows as the Events, Logs and Network panes list them (#1056).
     pub recorded: Option<crate::events::Recorded>,
+    /// How the touch indicators look, or `None` for none (#3006). On by default; drawn over the
+    /// frame on the host, so the recording itself never changes.
+    pub touches: Option<Style>,
 }
 
 impl PlaybackSession {
@@ -492,6 +502,7 @@ impl PlaybackSession {
             frame_times: Vec::new(),
             timeline: None,
             recorded: None,
+            touches: Some(Style::default()),
         }
     }
 
@@ -804,6 +815,7 @@ pub fn canvas(p: &PlaybackSession, hidden: &[sim_recording::timeline::Track], da
                 .aspect_fit(ratio)
                 .radius(crate::view::screen_radius(p.shape(), 10_000.0))
                 .pixels_fit(&p.pixels, SurfaceFit::Fill)
+                .children(touch_layer(p))
         }
         (Some(e), None) => text(e.clone()).key("playback-error").font(type_::BODY).color(t.text_secondary).wrap(),
         (None, None) => text("Opening the recording…").key("playback-opening").font(type_::BODY).color(t.text_secondary),
@@ -819,6 +831,43 @@ pub fn canvas(p: &PlaybackSession, hidden: &[sim_recording::timeline::Track], da
         None => out,
     }
 }
+
+/// The touch indicators at the cursor, drawn over the frame (#3006): rings and swipe trails from
+/// the recording's input events, nothing when the style is off or no gesture is on screen.
+fn touch_layer(p: &PlaybackSession) -> Option<El> {
+    let (style, opened) = (p.touches.as_ref()?, p.opened.as_ref()?);
+    let (w, h) = p.pixels.size();
+    let marks = opened.touches.marks(style, i64::try_from(p.cursor.t_ns).unwrap_or(i64::MAX));
+    if marks.is_empty() || w == 0 || h == 0 {
+        return None;
+    }
+    let [r, g, b] = style.color;
+    let base = rune::color::hex(&format!("#{r:02x}{g:02x}{b:02x}")).unwrap_or(rune::Color::WHITE);
+    let mut shape = rune::Shape::new().view_box(w as f32, h as f32);
+    for m in &marks {
+        let color = base.alpha(m.alpha.clamp(0.0, 1.0));
+        let width = (w as f32 * 0.004).max(2.0);
+        if m.trail.len() > 1 {
+            shape = shape.stroke(
+                m.trail.iter().map(|q| [q[0] as f32, q[1] as f32]).collect::<Vec<_>>(),
+                width * 2.0,
+                base.alpha(m.alpha * 0.6),
+            );
+        }
+        let radius = w as f32 * m.size / 2.0;
+        let ring = (0..=RING_POINTS)
+            .map(|i| {
+                let a = i as f32 / RING_POINTS as f32 * std::f32::consts::TAU;
+                [m.at[0] as f32 + radius * a.cos(), m.at[1] as f32 + radius * a.sin()]
+            })
+            .collect::<Vec<_>>();
+        shape = shape.stroke(ring, width, color);
+    }
+    Some(rune::canvas(shape).key("playback-touches").role("none").absolute(0.0, 0.0).w_full().h_full().inert())
+}
+
+/// Straight pieces a touch ring is drawn as.
+const RING_POINTS: usize = 40;
 
 /// Play and pause, frame steps, speed, loop, the scrubber and the time.
 fn transport(p: &PlaybackSession, t: Theme) -> El {
@@ -937,6 +986,7 @@ fn scene_opened(kind: Option<Kind>) -> Opened {
         index: FrameIndex::new(frames),
         events: vec![1_200_000_000, 3_400_000_000, 3_400_000_000, 7_800_000_000],
         markers: vec![4_000_000_000, 9_500_000_000],
+        touches: Gestures::default(),
     }
 }
 
@@ -980,6 +1030,7 @@ impl Source for LateSource {
             index: FrameIndex::new(frames),
             events: Vec::new(),
             markers: Vec::new(),
+            touches: Gestures::default(),
         })
     }
 
@@ -1061,6 +1112,7 @@ mod tests {
             index: FrameIndex::new(refs),
             events: vec![250_000_000, 650_000_000],
             markers: vec![900_000_000],
+            touches: Gestures::default(),
         }
     }
 
@@ -1250,6 +1302,62 @@ mod tests {
             assert!(Instant::now() < deadline, "the frame came");
             p.wait(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn touch_indicators_follow_the_cursor_and_the_style() {
+        let tap = sim_recording::recording::events::Event {
+            t: 400_000_000,
+            d_ns: None,
+            track: "input".into(),
+            kind: "tap".into(),
+            src: "api".into(),
+            args: json!({"x": 4, "y": 4}),
+            ok: None,
+        };
+        let mut o = opened(10, 5);
+        o.touches = touch::gestures(&[tap]);
+        let mut session = PlaybackSession::fixed("r", o, &counter_frame(8, 8, 1), 450_000_000);
+        assert!(touch_layer(&session).is_some(), "a ring while the tap fades");
+        session.cursor.seek(300_000_000);
+        assert!(touch_layer(&session).is_none(), "nothing before the tap");
+        session.cursor.seek(2_000_000_000);
+        assert!(touch_layer(&session).is_none(), "nothing once it has faded");
+        session.cursor.seek(450_000_000);
+        session.touches = None;
+        assert!(touch_layer(&session).is_none(), "off from the script");
+    }
+
+    #[test]
+    fn the_canvas_lays_the_touch_layer_over_the_frame_and_the_script_can_turn_it_off() {
+        fn tapped(_: &str) -> Box<dyn Source> {
+            let mut o = opened(30, 10);
+            let tap = sim_recording::recording::events::Event {
+                t: 0,
+                d_ns: None,
+                track: "input".into(),
+                kind: "tap".into(),
+                src: "api".into(),
+                args: json!({"x": 4, "y": 4}),
+                ok: None,
+            };
+            o.touches = touch::gestures(&[tap]);
+            Box::new(Fake { opened: o, decoded: Arc::default(), fail: false })
+        }
+        let mut rt = runtime(crate::bodies::android_scene);
+        rt.update(|s, _| {
+            s.player.connect_with(tapped, None);
+            s.actions.push(Action::OpenRecording("20261202-101500".into()));
+        });
+        until_shown(&mut rt);
+        assert!(info(&rt, "playback-touches").is_some(), "a ring over the frame at the tap");
+        rt.update(|s, _| {
+            if let Some(p) = s.player.shown_mut() {
+                p.touches = None;
+            }
+        });
+        frames(&mut rt);
+        assert!(info(&rt, "playback-touches").is_none(), "off: no layer");
     }
 
     #[test]
@@ -1489,7 +1597,15 @@ mod tests {
             };
             self.decoder = Some(sim_api::RecordingDecoder::open(&self.dir, &self.video, codec)?);
             let duration_ns = index.times().last().copied().unwrap_or(0) + 100_000_000;
-            Ok(Opened { title: "ring".into(), kind: None, duration_ns, index, events: vec![], markers: vec![] })
+            Ok(Opened {
+                title: "ring".into(),
+                kind: None,
+                duration_ns,
+                index,
+                events: vec![],
+                markers: vec![],
+                touches: Gestures::default(),
+            })
         }
 
         fn decode(

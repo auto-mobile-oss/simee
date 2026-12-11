@@ -3,7 +3,8 @@
 //! A fresh AVD's first boot formats and encrypts user data, decompresses the image's compressed
 //! APEX files one at a time and runs the first-boot work of `system_server`: 190 to 200 s more
 //! than a warm boot in software mode (docs/research/software-mode-profile.md). The first AVD
-//! made from an image boots to the launcher (and with adb reboots and settles again) and is stopped; its simee disks
+//! made from an image boots to the launcher (and with adb turns off [`OFF_IN_GOLDEN`], then reboots
+//! and settles again) and is stopped; its simee disks
 //! ([`CLONED_DISKS`], the set `-clone-avd` copies) are kept here, and every later AVD of that
 //! image starts from a copy-on-write clone of them.
 //!
@@ -68,6 +69,24 @@ pub const SHAPE_KEYS: [&str; 10] = [
 /// What a golden says about guest identity, in `golden.ini` and in docs.
 pub const DUPLICATED_IDENTITY: &str = "every AVD made from a golden is the same device to its guest: android_id and per-app SSAIDs \
      live in the copied, encrypted user data";
+
+/// Google Messages' package. A golden's build turns it off for user 0, so every AVD started from
+/// the golden has it off too (owner decision 2026-12-11, #2720): its deferred startup (SIM state,
+/// RCS provisioning, the MMS configuration) runs 16 to 22 s after `boot_completed` and sets when a
+/// clone's post-boot tail ends; with it off an API 36 clone settled 3.7 s sooner (docs/android.md
+/// "Post-boot tail of a golden clone", smoke numbers). simee's `sms` turns it back on, and gives
+/// it the SMS role when no app holds it, at the first SMS sent to a device that has
+/// [`MESSAGES_OFF_MARKER`]. An image without it is unchanged.
+pub const MESSAGES: &str = "com.google.android.apps.messaging";
+
+/// The packages a golden's build turns off for user 0: [`MESSAGES`].
+pub const OFF_IN_GOLDEN: &[&str] = &[MESSAGES];
+
+/// The guest file a golden's build leaves once it has turned [`MESSAGES`] off: the user data
+/// every clone copies holds it, so it says "simee turned Messages off here". `sms` turns Messages
+/// back on only where it finds it, and removes it; a device that never had it (Messages turned off
+/// by its user, a test or the app under test) is left as it is.
+pub const MESSAGES_OFF_MARKER: &str = "/data/local/tmp/simee-messages-off";
 
 /// How a disk was copied, and the one function that copies them (`clone.rs`).
 pub use crate::clone::{CloneKind, clone_file, clone_file_atomic};
@@ -259,7 +278,7 @@ impl Env {
             return Ok(Outcome { key, source: Source::Cloned, took: started.elapsed(), copied, waited: Duration::ZERO });
         }
         let lock_path = root.join(format!("{}.lock", key.name));
-        let lock = File::create(&lock_path).map_err(|e| io(&lock_path, e))?;
+        let lock = File::create(&lock_path).map(crate::Unlocking).map_err(|e| io(&lock_path, e))?;
         let waited_from = Instant::now();
         let mut told = false;
         while lock.try_lock().is_err() {
@@ -322,7 +341,7 @@ fn publish(env: &Env, key: &GoldenKey, avd: &Avd) -> Result<CloneKind> {
     let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
     let src = state_dir(&avd.dir);
     let lock_path = src.join("instance.lock");
-    let lock = File::create(&lock_path).map_err(|e| io(&lock_path, e))?;
+    let lock = File::create(&lock_path).map(crate::Unlocking).map_err(|e| io(&lock_path, e))?;
     if lock.try_lock().is_err() {
         return Err(Error::Config(format!("{} is still running; its disks can't be kept as the golden", avd.name)));
     }
@@ -389,7 +408,7 @@ fn apply(golden: &Golden, avd: &Avd) -> Result<CloneKind> {
     let dst = state_dir(&avd.dir);
     crate::private::private_dir(&dst).map_err(|e| io(&dst, e))?;
     let lock_path = dst.join("instance.lock");
-    let lock = File::create(&lock_path).map_err(|e| io(&lock_path, e))?;
+    let lock = File::create(&lock_path).map(crate::Unlocking).map_err(|e| io(&lock_path, e))?;
     if lock.try_lock().is_err() {
         return Err(Error::Config(format!("{} is running; it can't be given a golden's user data", avd.name)));
     }

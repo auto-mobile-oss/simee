@@ -87,7 +87,7 @@ backend (no device). It covers `server/discover`'s version list, -32022 with the
 unknown version, -32602 for missing `_meta` fields, `initialize` agreeing on each older revision and
 offering the newest for one it lacks (2024-11-05), output schemas only from 2025-06-18, the HTTP
 headers below, and older revisions' sessions. CI runs it on its own in the `MCP conformance`
-workflow (`.github/workflows/mcp-conformance.yml`) as well as in the test jobs:
+workflow (`.github/workflows/mcp-conformance.yml`, after each merge to main) as well as in the test jobs:
 `cargo test -p simee-mcp --test conformance`.
 
 It is a Rust test, not a CI job driving an outside tool, because of what each tool checks
@@ -178,7 +178,7 @@ crate:
 - Annotations follow what the method does, from one table in `crates/sim-api/src/catalog.rs` that
   classifies every method (a test fails for one that isn't listed). Read-only means it changes
   nothing on the device or the host: listings, reads, screenshots. Settings are idempotent;
-  `exec`, `launch`, `startup_time`, `push`, `notify`, `intent`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, `network_inspect`, `network_replay`, `cert_install`, `console`, `kill`, `background_app` and `crash_app` (an app's unsaved state can go with its process), `fault`, `locale` (an Android language change restarts the framework), `export`, `app_export` and `app_import` (an app's files, signed-in state included, written to a host file or over what is on the device),
+  `exec`, `launch`, `startup_time`, `push`, `notify`, `intent`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, `network_inspect`, `network_replay`, `cert_install`, `console`, `kill`, `background_app` and `crash_app` (an app's unsaved state can go with its process), `ctrlproxy` (installs and runs an XCTest runner that drives the device), `fault`, `locale` (an Android language change restarts the framework), `export`, `app_export` and `app_import` (an app's files, signed-in state included, written to a host file or over what is on the device),
   `audio_capture_start`, `stream_start`, `stream_stop` and `network_har` (it replaces the file it writes) are marked destructive (they run code, reboot or restart
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `reset`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`, `push_file`, `pull_file`,
@@ -260,6 +260,8 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `unpark`
   - `admission_check`
   - `device_lease`
+  - `journal`
+  - `journal_revert`
   - `settle`
   - `profile`
   - `clone`
@@ -294,8 +296,10 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `tasks`
   - `window_mode`
   - `widgets`
+  - `wear`
   - `intent`
   - `app_links`
+  - `ctrlproxy`
 - `input`
   - `tap`
   - `swipe`
@@ -319,6 +323,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `ime_action`
   - `sensor`
   - `shake`
+  - `siri`
   - `motion_trace`
   - `rotate`
   - `fold`
@@ -343,6 +348,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `contrast_check`
   - `screenshot_compare`
   - `screen_compare`
+  - `gym_check`
   - `a11y_tree`
   - `a11y_element`
   - `logs`
@@ -389,6 +395,8 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `fault`
   - `app_ops`
   - `notification_policy`
+  - `notifications`
+  - `notification_post`
   - `app_compat`
   - `fault_state`
   - `environment`
@@ -420,6 +428,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `mem_meminfo`
   - `mem_alloc_sites`
   - `crash_reports`
+  - `failures_watch`
   - `console`
   - `memory`
 - `files`
@@ -874,10 +883,12 @@ A client that declares `io.modelcontextprotocol/tasks` gets a task, instead of a
 these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `cargo xtask docs`):
 
 <!-- generated:tasks -->
+- `failures_watch`
 - `type`
 - `mem_alloc_sites`
 - `profile_vm`
 - `touch_latency`
+- `gym_check`
 - `boot`
 - `boot_many`
 - `fault`
@@ -894,6 +905,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `wait_for_app_state`
 - `background_app`
 - `crash_app`
+- `ctrlproxy`
 - `park`
 - `unpark`
 - `drag_and_drop`

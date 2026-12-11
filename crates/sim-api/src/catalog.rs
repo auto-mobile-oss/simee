@@ -134,6 +134,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         // The lease table (#2461): taking, renewing, releasing and forcing change who may act; a
         // status reads (`call_effect`).
         "device_lease" => Set,
+        // The journal (#2462): listing reads (priors redacted; `reveal` raises it to Danger,
+        // `call_effect`); a revert writes back what a lease changed.
+        "journal" => Read,
+        "journal_revert" => Act,
         // The 3D view of this process (#156): reads, and sets the camera and a device's turn.
         "scene_get" => Read,
         "scene_set" => Set,
@@ -185,16 +189,17 @@ pub fn effect(method: &str) -> Option<Effect> {
         "help" | "identity" | "host" | "doctor" | "devices_usage" | "memory_sample" | "form_factors" | "devices" | "runtimes"
         | "device_types" | "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "apps"
         | "ca_debug_state" | "logs" | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic"
-        | "containers" | "ls" | "read" | "du" | "crash_reports" | "info" | "defaults_read" | "network_state" | "network_flows"
-        | "network_env" | "audio_state" | "settle" | "admission_check" | "camera_sources" | "camera_links" | "links" | "link_status" => {
-            Read
-        }
+        | "containers" | "ls" | "read" | "du" | "crash_reports" | "failures_watch" | "info" | "defaults_read" | "network_state"
+        | "network_flows" | "network_env" | "audio_state" | "settle" | "admission_check" | "camera_sources" | "camera_links" | "links"
+        | "link_status" => Read,
         // Reads a WAV file on the host; the first call fetches the model into simee's state directory (#2952).
         "audio_transcribe" => Read,
         // Listens to the device's audio tap until it hears what it waits for (#2951).
         "audio_wait" => Read,
         // Reads two images or two saved observe frames on the host, and a device's screen only as a source (#3044).
         "screenshot_compare" | "screen_compare" => Read,
+        // Every check reads through a read method; nothing is written (#2563).
+        "gym_check" => Read,
         // Replaces whatever host file is at the caller's path (like `export`); with bodies or reveal
         // it writes secrets too (`call_effect`).
         "network_har" => Danger,
@@ -243,6 +248,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // App ops and the notification policy (#2472): each reads back what it set; get reads
         // (`call_effect`), and setting the same value again changes nothing more.
         "app_ops" | "notification_policy" => Set,
+        // Android notifications (#2471): `notifications` only reads; a post adds one.
+        "notifications" => Read,
+        "notification_post" => Act,
         // Android's display density and size (#159): reads back what it set; reset puts both back.
         "display_density" => Set,
         // The settings provider (#2444): get and list read (`call_effect`); put and delete read back
@@ -250,6 +258,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "settings" => Set,
         // Moves a task to a windowing mode and reads the dump back (#2483); asking for the mode it is in changes nothing.
         "window_mode" => Set,
+        // Ambient on or off and a surface put on the watch (#2523); repeating either changes nothing more.
+        "wear" => Set,
         // Android's connectivity toggles (#2445): reads back what it set; setting the same value again changes nothing more.
         "connectivity" => Set,
         // The cutout and navigation overlays, force dark (#2484): reads back what it set; repeating it changes nothing more.
@@ -293,6 +303,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         "memory" => Set,
         // A call rings and an SMS is stored each time; a shake swings the accelerometer and puts it back.
         "phone_call" | "sms" | "shake" => Act,
+        // Siri opens and acts on the request each time (#2486): a repeat asks again.
+        "siri" => Act,
+        // CtrlProxy's runner (#2458): installs apps and runs an XCUITest that drives the device.
+        "ctrlproxy" => Danger,
         // Takes audio focus from the app that holds it, or gives it back (#2953): the app reacts each time.
         "audio_event" => Act,
         // A route moves the location over time; a motion trace reads the sensors or plays them and puts them back (#191).
@@ -579,24 +593,25 @@ pub fn group(method: &str) -> Option<Group> {
         | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "reset" | "info" | "park" | "unpark"
-        | "device_lease" => Lifecycle,
+        | "device_lease" | "journal" | "journal_revert" => Lifecycle,
         "golden_ensure" | "golden_list" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs"
         | "ui_updates" | "a11y_tree" | "a11y_element" | "method_trace" | "observe" | "watch" | "observe_stop" | "profile_vm"
-        | "hit_test" | "foreground" | "highlight" | "screenshot_compare" | "screen_compare" => Observe,
+        | "hit_test" | "foreground" | "highlight" | "screenshot_compare" | "screen_compare" | "gym_check" => Observe,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
-        | "repair_input" => Input,
+        | "repair_input" | "siri" => Input,
         // Wake and unlock (#2450): the wake key or Home, then a dismissal and the PIN.
         "wake_and_unlock" => Input,
         "act" | "global_action" => Input,
         "keyboard" | "ime_action" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
-        "app_info" | "tasks" | "window_mode" | "intent" | "app_links" => Apps,
+        "app_info" | "tasks" | "window_mode" | "wear" | "intent" | "app_links" => Apps,
         "app_state" | "wait_for_app_state" | "background_app" | "crash_app" => Apps,
+        "ctrlproxy" => Apps,
         // Android's users and system properties (#2474).
         "users" | "getprop" => Settings,
         "widgets" => Apps,
@@ -627,7 +642,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "device_finish"
         | "location_route" => Settings,
         // Simulated conditions (#165).
-        "fault" | "fault_state" | "app_compat" | "app_ops" | "notification_policy" => Settings,
+        "fault" | "fault_state" | "app_compat" | "app_ops" | "notification_policy" | "notifications" | "notification_post" => Settings,
         "display_density" => Settings,
         "settings" | "system" | "clock" | "ime" => Settings,
         "screen_awake" => Settings,
@@ -643,7 +658,8 @@ pub fn group(method: &str) -> Option<Group> {
         "add_media" => Settings,
         "add_files" => Files,
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
-        | "mem_vmmap" | "mem_history" | "mem_meminfo" | "mem_alloc_sites" | "hang_watch" | "memory" | "crash_reports" | "console" => Debug,
+        | "mem_vmmap" | "mem_history" | "mem_meminfo" | "mem_alloc_sites" | "hang_watch" | "memory" | "crash_reports"
+        | "failures_watch" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "push_file" | "pull_file" | "defaults_read"
         | "defaults_write" | "reset_keychain" | "app_export" | "app_import" => Files,
         // An app's databases are files in its containers, reached as `ls` and `read` reach them.

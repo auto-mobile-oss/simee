@@ -225,7 +225,7 @@ give is left out or null, never filled in:
 | node `value` | a text field's text; null elsewhere (no state description) |
 | node `hint` | API 34 and later only |
 | node `actions` | what `input` performs here, from the dump's flags: `focus` (focusable, not focused), `click`, `long_click`, `scroll_forward` and `scroll_backward` (scrollable), `set_text` (an enabled text field) |
-| `native` | `flags` (`clickable`, `long_clickable`, `focusable`, `focused`, `scrollable`, `checkable`, `checked`, `selected`, `enabled`, `password`, and `visible_to_user` for a node with a box on the screen: a dump also lists rows scrolled out of a list, with an empty box), `text`, `desc`, `class`, `resource-id`, `package`, `drawing-order` (API 34+). None of `links`, `state_description`, `error`, `pane_title`, `tooltip`, `unique_id`, `range`, `collection`, `collection_item`, `input_type`, `live_region` or `max_text_length` |
+| `native` | `flags` (`clickable`, `long_clickable`, `focusable`, `focused`, `scrollable`, `checkable`, `checked`, `selected`, `enabled`, `password`, and `visible_to_user` for a node with a box on the screen: a dump also lists rows scrolled out of a list, with an empty box), `text`, `desc`, `class`, `resource-id`, `package`, `drawing-order` (API 34+). None of `links`, `web_role`, `url` (a dump has no node extras, so a web link reads `group`), `state_description`, `error`, `pane_title`, `tooltip`, `unique_id`, `range`, `collection`, `collection_item`, `input_type`, `live_region` or `max_text_length` |
 
 `act {window, key, action, args?, expect?, backend: "stock"}` reads the screen the same way, finds
 the window by its stock id and the node by its key, checks `expect`, and runs `input` at the part
@@ -403,7 +403,7 @@ virtual descendants under the node whose role is `web` (Chromium's `rootWebArea`
 under the `AXRemoteElement` the web content process (`native.pid`) draws ([iOS native
 fields](#ios-native-fields)). Checked on an API 36 AVD (Chrome showing example.com) and an iPhone
 17 on iOS 27.2 (Safari, the same page): the page's text and its "Learn more" link, with its URL, on
-both. `observe`'s `backend: stock` is `unsupported`, so none of this has a stock path.
+both. Android's `backend: stock` (`uiautomator dump`) carries no node extras, so a web link there reads `group` with no `web_role` or `url` ([The stock path](#the-stock-path-android)); iOS's `backend: stock` is `unsupported`.
 
 ### Android native fields
 
@@ -735,13 +735,13 @@ caller that polls after the toast went still reads it.
   happened on the device's clock (the clock of a frame's `device_uptime_ms`), `captured_ns` when simee
   received it (a frame's `captured_ns` clock). `sim_core::ui_events` is the normalization.
 
-| `kind` | Android source |
-|---|---|
-| `toast` | `TYPE_NOTIFICATION_STATE_CHANGED` whose class is `android.widget.Toast`, or that carries no `Notification`. Since API 30 SystemUI draws text toasts and raises the event with the posting app's package. |
-| `notification` | `TYPE_NOTIFICATION_STATE_CHANGED` carrying a `Notification` (a status bar notification posted). |
-| `announcement` | `TYPE_ANNOUNCEMENT` (`View.announceForAccessibility`). |
-| `snackbar` | A live region that appeared or changed what it says, holding a view whose resource id ends in `snackbar_text` (Material's `Snackbar`), or whose class is a snackbar's. |
-| `live_region` | Any other live region (`accessibilityLiveRegion`, Compose's `liveRegion`) that appeared or changed what it says: what TalkBack speaks without focus. A live region that empties says nothing and isn't sent. |
+| `kind` | Android source | iOS source |
+|---|---|---|
+| `toast` | `TYPE_NOTIFICATION_STATE_CHANGED` whose class is `android.widget.Toast`, or that carries no `Notification`. Since API 30 SystemUI draws text toasts and raises the event with the posting app's package. | None (iOS has no toasts). |
+| `notification` | `TYPE_NOTIFICATION_STATE_CHANGED` carrying a `Notification` (a status bar notification posted). | Not yet. |
+| `announcement` | `TYPE_ANNOUNCEMENT` (`View.announceForAccessibility`). | `UIAccessibility.post(notification: .announcement, argument:)`: the helper's observer gets notification 1008 with the text, VoiceOver off. `package` is the posting app's bundle id when the app is on screen. |
+| `snackbar` | A live region that appeared or changed what it says, holding a view whose resource id ends in `snackbar_text` (Material's `Snackbar`), or whose class is a snackbar's. | None. |
+| `live_region` | Any other live region (`accessibilityLiveRegion`, Compose's `liveRegion`) that appeared or changed what it says: what TalkBack speaks without focus. A live region that empties says nothing and isn't sent. | Not yet. |
 
 On Android the UiAutomation server sends events only while someone watches: a notification-state or
 announcement event goes out from its accessibility thread at once; a content change is read on the
@@ -751,9 +751,17 @@ and takes the region's text from its first 32 nodes. Checked on an API 36 emulat
 app's `Toast.makeText`, `announceForAccessibility` and a polite live region holding `snackbar_text`
 each came once, with its text and package.
 
-iOS sends no events yet: its accessibility helper's pid-0 observer doesn't register the announcement
-notification. `simee watch --events` prints events as JSON lines with `"frame": "event"`
-(`--kind` picks kinds).
+On iOS the accessibility helper's pid-0 observer (the one `watch` reads after) also registers the
+announcement notification, 1008, and sends each as an event frame with its text, never a trigger: an
+announcement changes nothing on screen, so it leads to no read, and a `watch` waiting for a change
+answers it at once. It arrives with VoiceOver off: once the helper has turned ApplicationAccessibility
+on, UIKit posts it to the system's accessibility observers, not only to the screen reader. Its
+`device_uptime_ms` is the helper's mach clock (a simulator's is the host's). Checked on iOS 27.2
+(iPhone 17, #3048) with `docs/research/announcements/` (a SwiftUI app that announces every 2 s, run
+before the watch started): `simee watch --events` printed every announcement after the first with its
+text and the app's bundle id, a median 3.4 ms (most 20.5 ms, 62 events) after the app posted it.
+
+`simee watch --events` prints events as JSON lines with `"frame": "event"` (`--kind` picks kinds).
 
 ## Debounce
 

@@ -8,6 +8,18 @@
 
 use std::process::{Command, Output};
 
+// Tests run in parallel threads against one device. These take `front_app()` because they launch an
+// app, press home or keys, or read what is in front, so they would race on the one screen:
+// `foreground_names_the_resumed_activity`, `launch_starts_a_named_activity_with_extras_and_waits_for_it`,
+// `input_commands_succeed`, `wait_idle_returns_on_a_still_screen_and_waits_out_a_fling`,
+// `intents_and_app_links_reach_the_guest` and `park_freezes_the_guest_and_unpark_steps_its_clock_back`.
+// The ignored UI tests are run one at a time by name. A panicking test poisons the lock; the next ignores it.
+static FRONT_APP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn front_app() -> std::sync::MutexGuard<'static, ()> {
+    FRONT_APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn avd() -> Option<String> {
     std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty())
 }
@@ -52,6 +64,7 @@ fn screenshot_matches_the_avd_screen() {
 #[test]
 fn foreground_names_the_resumed_activity() {
     let Some(avd) = avd() else { return };
+    let _front = front_app();
     let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
     ok(&["launch", &avd, "com.android.settings"]);
     let f = json(&["foreground", &avd, "--json"]);
@@ -73,6 +86,7 @@ fn foreground_names_the_resumed_activity() {
 #[test]
 fn launch_starts_a_named_activity_with_extras_and_waits_for_it() {
     let Some(avd) = avd() else { return };
+    let _front = front_app();
     let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
     for backend in ["stock", "native"] {
         let pid = ok(&[
@@ -101,6 +115,7 @@ fn launch_starts_a_named_activity_with_extras_and_waits_for_it() {
 #[test]
 fn input_commands_succeed() {
     let Some(avd) = avd() else { return };
+    let _front = front_app();
     ok(&["button", &avd, "home"]);
     ok(&["tap", &avd, "10", "10"]);
     ok(&["swipe", &avd, "300", "900", "300", "300", "--duration", "200"]);
@@ -116,6 +131,7 @@ fn input_commands_succeed() {
 fn wait_idle_returns_on_a_still_screen_and_waits_out_a_fling() {
     use std::time::Instant;
     let Some(avd) = avd() else { return };
+    let _front = front_app();
     let mut session = sim_api::Session::default();
     let mut call = |method: &str, params: serde_json::Value| {
         let mut p = params;
@@ -1040,6 +1056,7 @@ fn a_slow_watcher_is_resynced_and_nothing_hangs() {
 #[test]
 fn intents_and_app_links_reach_the_guest() {
     let Some(avd) = avd() else { return };
+    let _front = front_app();
     let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
     // Each path (#2440 stock, #2617 native, the guest agent from API 30): the same answers.
     // From API 34 a broadcast's result can't be read natively: native refuses, auto runs stock.
@@ -1459,4 +1476,82 @@ fn raw_keycodes_reach_the_guest_dispatcher_on_both_backends() {
         assert!(last.len() >= 2, "{backend}: the plain press reached the queue: {}", last.len());
         assert!(last.iter().rev().take(2).all(|k| k.repeat == 0), "{backend}: a plain press does not repeat");
     }
+}
+
+/// `park` and `unpark` (#2717) through the API on a real device under simee's emu: the park
+/// freezes the guest clock and the device lists as parked; the unpark resumes it, waits for adb's
+/// shell, and steps the wall clock by the frozen time, so the guest reads the same skew from the
+/// host as before the park. Forced past the settle check so it runs on a busy test device.
+#[test]
+fn park_freezes_the_guest_and_unpark_steps_its_clock_back() {
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, params: serde_json::Value| {
+        let mut p = params;
+        p["device"] = serde_json::json!(avd);
+        sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"))
+    };
+    let skew = |c: &serde_json::Value| c["skew_s"].as_i64().unwrap_or_else(|| panic!("skew_s: {c}"));
+    let before = skew(&call("clock", serde_json::json!({})));
+    let parked = call("park", serde_json::json!({"force": true}));
+    assert_eq!(parked["frozen"], true, "{parked}");
+    let listed = call("devices", serde_json::json!({"platform": "android"}));
+    let row = listed.as_array().and_then(|a| a.iter().find(|d| d["udid"] == avd.as_str())).unwrap_or_else(|| panic!("listed: {listed}"));
+    assert_eq!(row["parked"], true, "a listing leaves it parked and says so: {row}");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let u = call("unpark", serde_json::json!({}));
+    assert_eq!((&u["parked"], &u["ready"]), (&serde_json::json!(true), &serde_json::json!(true)), "{u}");
+    assert!(u["frozen_ms"].as_u64().is_some_and(|f| f >= 2_900), "frozen for the 3 s slept: {u}");
+    assert!(u["clock_stepped_ms"].is_u64() && u.get("clock_error").is_none(), "a freeze over 1 s steps the clock: {u}");
+    assert!(u["ready_ms"].as_f64().is_some_and(|ms| ms < 1_000.0), "usable in under 1 s: {u}");
+    let after = skew(&call("clock", serde_json::json!({})));
+    assert!((after - before).abs() <= 2, "the guest's skew from the host is back where it was: {before} s before, {after} s after");
+    let listed = call("devices", serde_json::json!({"platform": "android"}));
+    let row = listed.as_array().and_then(|a| a.iter().find(|d| d["udid"] == avd.as_str())).expect("listed");
+    assert_ne!(row["parked"], true, "{row}");
+}
+
+/// `gym_check` (#2563) reliability: one device state, the same checks 20 times, must give the same
+/// verdicts every time (a disagreement rate of 0), and the checks must pass where the state is what
+/// they say and fail where it is not. Settings is in front with its title on screen; the `db`
+/// check reads Settings' own database as root when the image has it, or reports an `error` that
+/// says why (a Play Store image has neither run-as for Settings nor root).
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all gym_check`
+#[test]
+#[ignore = "needs a running AVD; holds UiAutomation while it runs"]
+fn gym_check_gives_one_verdict_for_one_state_20_times() {
+    let Some(avd) = avd() else { return };
+    ok(&["launch", &avd, "com.android.settings"]);
+    let mut session = sim_api::Session::default();
+    let checks = serde_json::json!([
+        {"foreground": {"bundle_id": "com.android.settings"}},
+        {"observe": {"text": "Settings"}},
+        {"foreground": {"bundle_id": "com.android.settings", "activity": "NoSuchActivity"}},
+        {"observe": {"text": "no such text anywhere on this screen"}},
+        {"answer": {"equals": "done"}},
+        {"db": {"bundle_id": "com.android.settings", "path": "databases/settings_slices.db", "sql": "select count(*) from slice_metadata", "expect": 0}},
+    ]);
+    let mut first: Option<Vec<(String, String)>> = None;
+    let mut disagreements = 0;
+    for _ in 0..20 {
+        let out = sim_api::call_method(&mut session, "gym_check", &serde_json::json!({"device": avd, "checks": checks, "answer": "done"}))
+            .expect("gym_check");
+        let verdicts: Vec<(String, String)> = out["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .map(|r| (r["kind"].as_str().unwrap_or_default().to_owned(), r["status"].as_str().unwrap_or_default().to_owned()))
+            .collect();
+        let first = first.get_or_insert_with(|| verdicts.clone());
+        if *first != verdicts {
+            disagreements += 1;
+        }
+    }
+    let first = first.expect("a first run");
+    let status = |i: usize| first[i].1.as_str();
+    assert_eq!((status(0), status(1), status(2), status(3), status(4)), ("pass", "pass", "fail", "fail", "pass"), "{first:?}");
+    assert!(matches!(status(5), "pass" | "fail" | "error"), "{first:?}");
+    assert_eq!(disagreements, 0, "the same state gave different verdicts in {disagreements} of 20 runs: {first:?}");
 }

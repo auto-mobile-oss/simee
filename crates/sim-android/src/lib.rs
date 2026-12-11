@@ -678,6 +678,20 @@ impl Android {
         device: Option<&str>,
         created_by: Option<&str>,
     ) -> Result<DeviceInfo, String> {
+        self.create_device_with(name, system_image, form_factor, device, created_by, &sim_core::android_hw::CreateHw::default())
+    }
+
+    /// [`Android::create_device`] with `hw`'s screen, RAM, heap, cores and data partition in place
+    /// of the form factor's (#2515): what `avdmanager` takes as `-d` hardware overrides.
+    pub fn create_device_with(
+        &self,
+        name: &str,
+        system_image: &str,
+        form_factor: Option<FormFactor>,
+        device: Option<&str>,
+        created_by: Option<&str>,
+        hw: &sim_core::android_hw::CreateHw,
+    ) -> Result<DeviceInfo, String> {
         if let Some(tag) = created_by.filter(|t| !sim_core::storage::valid_tag(t)) {
             return Err(format!("`created_by` '{tag}' isn't a tag (lowercase letters, digits, - and _, at most 32)"));
         }
@@ -718,6 +732,16 @@ impl Android {
         let mut new = NewAvd::for_profile(name, &sysdir, &profile);
         if let Some(tag) = created_by {
             new.extra.push((sim_core::storage::CREATED_BY_KEY.to_owned(), tag.to_owned()));
+        }
+        if let Some((w, h, dpi)) = hw.lcd {
+            let dpi = dpi.unwrap_or(new.lcd.2);
+            new = new.with_lcd((w, h, dpi));
+        }
+        new.ram_mb = hw.ram_mb.unwrap_or(new.ram_mb);
+        new.cores = hw.cores.unwrap_or(new.cores);
+        for (key, value) in hw.extra() {
+            new.extra.retain(|(k, _)| *k != key);
+            new.extra.push((key, value));
         }
         self.env.create_avd(&new).map_err(|e| e.to_string())?;
         Ok(self.describe(name, &[]).info)
@@ -2747,13 +2771,24 @@ enum Probe {
     },
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: how long the look for an "isn't responding" dialog waits on adb on this thread, in
+    /// place of [`ADB_PROBE_LIMIT`].
+    static TEST_ANR_LIMIT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
 /// The process of the "isn't responding" dialog listed on the booted instance `r`, shown or about
 /// to be ([`settle::ANR_DIALOG`]): `Some(None)` when none is, `None` when adb couldn't ask.
 fn anr_dialog(r: &Running, adb: &Path) -> Option<Option<String>> {
     let mut cmd = Command::new(adb);
     cmd.args(["-s", &r.serial(), "shell", settle::ANR_DIALOG]);
     // Time-limited like every boot probe: a hung adb must not hold the boot past its deadline.
-    let out = run_limited(cmd, ADB_PROBE_LIMIT).ok()?;
+    #[cfg(test)]
+    let limit = TEST_ANR_LIMIT.get().unwrap_or(ADB_PROBE_LIMIT);
+    #[cfg(not(test))]
+    let limit = ADB_PROBE_LIMIT;
+    let out = run_limited(cmd, limit).ok()?;
     out.success.then(|| sim_core::window::anr_dialog(&out.stdout))
 }
 
@@ -2766,6 +2801,11 @@ fn booted(r: &Running, adb: Option<&Path>) -> bool {
 /// Looks at a running instance: `sys.boot_completed` through `adb` (one probe at most `limit`) when
 /// given, else the display's frame count. An adb that fails says how.
 fn probe(r: &Running, adb: Option<&Path>, limit: Duration) -> Probe {
+    probe_within(r, adb, limit, CONSOLE_GRACE)
+}
+
+/// [`probe`] with how long a simee console may stay silent before the guest counts as not asked.
+fn probe_within(r: &Running, adb: Option<&Path>, limit: Duration, console_grace: Duration) -> Probe {
     let started = Instant::now();
     // Only simee's console is pinged here; for the stock emulator (whose console also wants its
     // auth token first) adb alone says whether it has booted.
@@ -2774,7 +2814,7 @@ fn probe(r: &Running, adb: Option<&Path>, limit: Duration) -> Probe {
             if console::send(r.console_port, &["ping".into()]).is_ok() {
                 break true;
             }
-            if started.elapsed() > CONSOLE_GRACE {
+            if started.elapsed() > console_grace {
                 break false;
             }
             sleep(Duration::from_millis(200));
@@ -3024,35 +3064,35 @@ fn read_cameras(avd_dir: &Path) -> (Vec<(String, String)>, Vec<String>) {
     (links, warnings)
 }
 
-/// Holds the lock of one of simee's files in a state directory (an advisory lock file next to it:
-/// `<file>.lock`) until dropped, so two saves of it run one after the other. A lock file older
-/// than `LOCK_STALE` is a dead holder's and is taken over. Camera links (`cameras.ini`) and
-/// device links (`links.json`, on both platforms) take it.
-pub struct StateLock(PathBuf);
-
-const LOCK_STALE: Duration = Duration::from_secs(30);
+/// Holds the lock of one of simee's files in a state directory (an `flock` on `<file>.lock`) until
+/// dropped, so two saves of it run one after the other. The operating system releases it when the
+/// holder dies, so there is no staleness clock: a holder may run as long as it needs (a Wear
+/// pairing holds its members' locks across a phone reboot) and nobody takes its lock over. The
+/// file stays in place after the release: removing it would let a waiter lock the old file while a
+/// newcomer creates a new one. Camera links (`cameras.ini`) and device links (`links.json`, on both
+/// platforms) take it. An older simee beside this one still treats the file as a lock that goes
+/// stale after 30 s, so a mixed pair can race until both are upgraded.
+pub struct StateLock(std::fs::File);
 
 impl StateLock {
     /// Takes `dir`'s lock for `file`, creating `dir`; waits up to 10 s for another holder.
     pub fn take(dir: &Path, file: &str) -> Result<StateLock, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let path = dir.join(format!("{file}.lock"));
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(_) => return Ok(StateLock(path)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale =
-                        std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > LOCK_STALE));
-                    if stale {
-                        let _ = std::fs::remove_file(&path);
-                    } else if Instant::now() > deadline {
-                        return Err(format!("{}: another save holds the lock", path.display()));
-                    } else {
-                        sleep(Duration::from_millis(2));
-                    }
-                }
-                Err(e) => return Err(format!("{}: {e}", path.display())),
+            match f.try_lock() {
+                Ok(()) => return Ok(StateLock(f)),
+                Err(std::fs::TryLockError::WouldBlock) if Instant::now() <= deadline => sleep(Duration::from_millis(2)),
+                Err(std::fs::TryLockError::WouldBlock) => return Err(format!("{}: another save holds the lock", path.display())),
+                Err(std::fs::TryLockError::Error(e)) => return Err(format!("{}: {e}", path.display())),
             }
         }
     }
@@ -3060,7 +3100,9 @@ impl StateLock {
 
 impl Drop for StateLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        // Let go now, not when the last copy of the descriptor closes: a child forked by another
+        // thread and not yet exec'ed holds one.
+        let _ = self.0.unlock();
     }
 }
 
@@ -3227,6 +3269,67 @@ impl FrameCounter {
 /// adb), which Windows can't host until it has a transport.
 #[cfg(all(test, unix))]
 mod tests {
+    /// #3261: a holder past the old 30 s staleness mark keeps its lock, and its release leaves the
+    /// next holder's alone.
+    #[test]
+    fn state_lock_is_held_for_as_long_as_its_holder_lives() {
+        let dir = std::env::temp_dir().join(format!("sa-statelock-{}", std::process::id()));
+        let a = StateLock::take(&dir, "x.json").expect("a takes it");
+        // Age the file past the old staleness mark: a live holder's lock is not a dead one's.
+        let old = std::time::SystemTime::now() - Duration::from_secs(120);
+        std::fs::File::options().write(true).open(dir.join("x.json.lock")).and_then(|f| f.set_modified(old)).expect("age");
+        let held = std::thread::scope(|s| s.spawn(|| try_take_within(&dir, "x.json", Duration::from_millis(50))).join().expect("thread"));
+        assert!(!held, "b took a's lock because its file was old");
+        drop(a);
+        let b = StateLock::take(&dir, "x.json").expect("b takes it after a");
+        // `a`'s release was before `b`'s take, so nothing of it can reach `b`; and a third taker waits.
+        assert!(!try_take_within(&dir, "x.json", Duration::from_millis(50)), "c got in beside b");
+        drop(b);
+        assert!(try_take_within(&dir, "x.json", Duration::from_millis(50)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A lock file a dead holder left behind (it is only a file now) is taken at once, and racing
+    /// takers of it never overlap.
+    #[test]
+    fn state_lock_survives_a_dead_holders_file_and_racing_takers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = std::env::temp_dir().join(format!("sa-statelock-race-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("y.json.lock"), b"").expect("file");
+        let (inside, overlaps) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..20 {
+                        let _lock = StateLock::take(&dir, "y.json").expect("take");
+                        if inside.fetch_add(1, Ordering::SeqCst) != 0 {
+                            overlaps.fetch_add(1, Ordering::SeqCst);
+                        }
+                        std::thread::yield_now();
+                        inside.fetch_sub(1, Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        assert_eq!(overlaps.load(Ordering::SeqCst), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn try_take_within(dir: &Path, file: &str, wait: Duration) -> bool {
+        let f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join(format!("{file}.lock"))).expect("open");
+        let deadline = Instant::now() + wait;
+        loop {
+            if f.try_lock().is_ok() {
+                return true;
+            }
+            if Instant::now() > deadline {
+                return false;
+            }
+            sleep(Duration::from_millis(2));
+        }
+    }
+
     #[test]
     fn emu_candidates_follow_the_resolvers_order() {
         use sim_core::exe::Os;
@@ -3805,7 +3908,9 @@ mod tests {
         assert_eq!(adb.calls(), ["shell input keyevent 279"]);
         // Plain ASCII never touches the clipboard.
         assert_eq!(d.type_text(&f.android, "a", true, Duration::ZERO), Ok(false), "nothing pasted, nothing restored");
-        assert!(!wait_for(&fake.console, 6).last().expect("last").starts_with("clipboard"));
+        let log = wait_for(&fake.console, 4);
+        assert_eq!(log.len(), 4, "no line after the fourth: {log:?}");
+        assert!(!log.last().expect("last").starts_with("clipboard"));
     }
 
     /// A control key between two pastes (`olé\nnaïve`) goes out in the text's order: the first
@@ -4018,7 +4123,7 @@ mod tests {
         let d = f.android.device("booted").expect("the running device is `booted`");
         d.console(&["clipboard set-hex 6869".into()]).expect("seed");
         assert_eq!(d.type_text(&f.android, "\u{e9}", true, Duration::ZERO), Ok(true));
-        let log = wait_for(&fake.console, 6);
+        let log = wait_for(&fake.console, 5);
         assert_eq!(log[1..], ["clipboard get-hex", "clipboard set-hex c3a9", "clipboard status", "clipboard set-hex 6869",]);
         assert_eq!(adb.calls(), ["shell input keyevent 279"], "pasted before the restore");
     }
@@ -4738,11 +4843,12 @@ esac
         r.simee = true;
         r.console_port = 1;
         let hang = broken_adb(&f, "sleep 30");
-        assert_eq!(probe(&r, Some(&hang), Duration::from_millis(300)), Probe::NotAsked);
+        let grace = Duration::from_millis(400);
+        assert_eq!(probe_within(&r, Some(&hang), Duration::from_millis(300), grace), Probe::NotAsked);
         // The loop leaves what adb last said alone for it.
         let mut seen = AdbSeen::default();
         seen.see(Some("adb server version mismatch".into()), true);
-        match probe(&r, Some(&hang), Duration::from_millis(300)) {
+        match probe_within(&r, Some(&hang), Duration::from_millis(300), grace) {
             Probe::NotAsked => {}
             _ => seen.see(None, false),
         }
@@ -5281,6 +5387,8 @@ esac
         broken_adb(&f, &format!("if [ -e {m} ]; then sleep 60; fi; touch {m}; echo 1", m = marker.display()));
         let d = f.android.device("phone").expect("stopped");
         let _fake = fake_emulator(&f.android, "phone");
+        // The look at the dialog is the call that hangs; it gives up after its limit, not 5 s.
+        TEST_ANR_LIMIT.set(Some(Duration::from_millis(500)));
         let t = Instant::now();
         d.boot_with(&f.android, Duration::from_secs(30), sh("echo 'emu: boot completed in 0.1s'; sleep 20")).expect("boots");
         assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());

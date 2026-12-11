@@ -180,6 +180,11 @@ impl BodyBuf {
         self.kept.extend_from_slice(&data[..got]);
     }
 
+    /// Whether the budget, not the limit, cut what it kept.
+    pub fn starved(&self) -> bool {
+        self.starved
+    }
+
     /// Bytes kept now (what it holds of the budget).
     pub fn kept(&self) -> usize {
         self.kept.len()
@@ -580,6 +585,9 @@ pub struct Exchange {
     pub mocked: Option<String>,
     /// What a breakpoint did to it (#709).
     pub breakpoint: Option<String>,
+    /// A WebSocket upgrade whose frames follow through [`Watcher::ws`]: the flow is logged at the
+    /// `101` and gets them as they end.
+    pub ws_open: bool,
     /// What its header lists hold of the budget.
     headers_held: HeaderHold,
 }
@@ -612,6 +620,7 @@ impl Exchange {
             error: None,
             mocked: None,
             breakpoint: None,
+            ws_open: false,
             headers_held: HeaderHold { budget: budget.cloned(), held: 0, starved: false },
         }
     }
@@ -691,6 +700,10 @@ impl Exchange {
             inspect_note,
             mocked: self.mocked,
             breakpoint: self.breakpoint,
+            ws_open: self.ws_open,
+            ws_frames: Vec::new(),
+            ws_dropped: 0,
+            ws_next: 0,
             client_port: None,
             pid: None,
             process: None,
@@ -711,6 +724,11 @@ pub trait Watcher: Send {
     /// on the connection from 1 (HTTP/1.1) or its stream (HTTP/2). It may come before the
     /// watcher has seen the request.
     fn mark(&mut self, _key: u32, _mark: Mark) {}
+    /// What an open WebSocket (an exchange with `ws_open`) learned since it was last asked, and
+    /// whether the connection `closed`: nothing when it has nothing new.
+    fn ws(&mut self, _now: Instant, _closed: bool) -> Option<crate::ws::Delta> {
+        None
+    }
 }
 
 /// What the relay learned of an exchange that its watcher can't see on the wire.

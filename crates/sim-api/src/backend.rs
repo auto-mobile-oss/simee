@@ -31,6 +31,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // Stock: adb's `settings`, `cmd notification set_dnd`, `cmd alarm set-time` and `date`.
     ("system", Platform::Android, Support::Since(30), Support::All),
     ("clock", Platform::Android, Support::Since(30), Support::All),
+    // `privacy` (#2470). Android: native (the guest agent's PackageManager calls) isn't built; stock is
+    // adb's `pm`, `dumpsys package` and `appops`. iOS: native is CoreSimulator's privacy calls, stock is
+    // `simctl privacy` (its own service list); both read back from TCC.db and locationd.
+    ("privacy", Platform::Android, Support::Missing, Support::All),
+    ("privacy", Platform::Ios, Support::All, Support::All),
     // `screen_awake` (#2463). Native: the guest channel's settings call (not built yet). Stock:
     // adb's `svc power stayon` and `settings`. iOS has one path (nothing changes) and refuses `backend`.
     ("screen_awake", Platform::Android, Support::Missing, Support::All),
@@ -77,6 +82,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // emu runs; Java has no call that lists every property).
     ("users", Platform::Android, Support::Since(30), Support::All),
     ("getprop", Platform::Android, Support::All, Support::All),
+    // `wear` (#2523). Stock: the power keys and `dumpsys power` for ambient, the Wear OS system's
+    // `DEBUG_SURFACE` broadcast for tiles, complications and watch faces. Native, the guest agent, is missing.
+    ("wear", Platform::Android, Support::Missing, Support::All),
     // A still screen (#2448). Native: emu's count of the frames the guest posts (console `frames`).
     // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). iOS has
     // one path (the display's frame callback) and refuses `backend`.
@@ -105,9 +113,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `display_profile` (#2484). Stock: `cmd overlay`, `setprop` and `getprop` over the `adb` binary.
     // Native, the same over the guest channel, is missing.
     ("display_profile", Platform::Android, Support::Missing, Support::All),
-    // `screen_lock` (#2473). Stock: `locksettings set-pin|set-password|clear` over the `adb` binary.
-    // Native, the `LockSettings` binder calls, is missing.
-    ("screen_lock", Platform::Android, Support::Missing, Support::All),
+    // `screen_lock` (#2473). `locksettings set-pin|set-password|clear`: native over simee's own adb
+    // client (no `adb` binary or server), stock through the `adb` binary. The `LockSettings`
+    // binder calls are not built.
+    ("screen_lock", Platform::Android, Support::All, Support::All),
     // `haptics` (#2954). Both run the guest's `date` and `dumpsys vibrator_manager` (API 30:
     // `dumpsys vibrator`): native over simee's own adb client, stock over the `adb` binary.
     ("haptics", Platform::Android, Support::All, Support::All),
@@ -155,6 +164,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // and `settings` over adb. Both read the same output the same way.
     ("app_ops", Platform::Android, Support::Since(30), Support::All),
     ("notification_policy", Platform::Android, Support::Since(30), Support::All),
+    // `notifications` and `notification_post` (#2471) on Android: the same guest agent and `adb`
+    // paths, `dumpsys notification --noredact` read the same way and `cmd notification post`.
+    ("notifications", Platform::Android, Support::Since(30), Support::All),
+    ("notification_post", Platform::Android, Support::Since(30), Support::All),
     // An app's lifecycle (#2442). Android: the same `adb shell` reads, `input keyevent 3`, `am
     // kill` and signals over simee's own adb client (native) or the `adb` binary (stock). iOS:
     // native is libproc, `foreground`'s native read, the HID's Home and kill(2); stock is `simctl
@@ -213,6 +226,15 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // Stock: `simctl spawn <udid> notifyutil -p`. Android's has one path (the console's
     // accelerometer) and refuses `backend`.
     ("shake", Platform::Ios, Support::All, Support::All),
+    // `siri` (#2486). Native: simee's in-device tool sends AssistantServices' typed request
+    // (`startUIRequestWithText:`, XCUISiriService's) to assistantd. Stock: none; simctl has no Siri
+    // button or assistant command, so `backend: stock` answers `unsupported`.
+    ("siri", Platform::Ios, Support::All, Support::Missing),
+    // `ctrlproxy` (#2458): CtrlProxy's XCTest runner. Native: CoreSimulator's install, installed
+    // apps and terminate. Stock: `simctl install`, `get_app_container` and `terminate`. Both start
+    // it with `xcodebuild test-without-building`, the one way an XCUITest runs (simee has no
+    // testmanagerd client), and read `/health` on the host's loopback.
+    ("ctrlproxy", Platform::Ios, Support::All, Support::All),
     // `containers`, `certs` and `cert_remove` on iOS (#2743). Native: the in-process bplist reader
     // for each container's metadata and rusqlite on trustd's `TrustStore.sqlite3`, no host tool.
     // Stock: the host's `plutil` per container and the `sqlite3` CLI. Android's have one path (adb)
@@ -354,6 +376,8 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "wait_for_app_state" | "background_app" => &["waited_ms"],
         // A crash is of a new process each run: its pid and report differ.
         "crash_app" => &["waited_ms", "pid", "report"],
+        // Each start is a new xcodebuild with its own pid, wait and log file (#2458).
+        "ctrlproxy" => &["pid", "waited_ms", "log"],
         _ => &[],
     }
 }
@@ -396,6 +420,8 @@ mod tests {
                         include_str!("ios/text.rs"),
                         include_str!("ios/ready.rs"),
                         include_str!("ios/shake.rs"),
+                        include_str!("ios/siri.rs"),
+                        include_str!("ios/ctrlproxy.rs"),
                         include_str!("ios/stock_tools.rs"),
                         include_str!("observe.rs")
                     )

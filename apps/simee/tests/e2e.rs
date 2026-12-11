@@ -7,6 +7,17 @@
 
 use std::process::{Command, Output};
 
+// Tests run in parallel threads against one device. These take `front_app()` because they launch,
+// terminate or press home on the shared front app (Settings, SpringBoard) or read what is in front:
+// `input_and_app_commands_succeed`, `foreground_names_the_front_app`,
+// `settle_ready_ui_reads_springboard_both_ways` and `act_runs_accessibility_actions_on_ios_nodes`.
+// The rest touch no shared screen state. A panicking test poisons the lock; the next test ignores it.
+static FRONT_APP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn front_app() -> std::sync::MutexGuard<'static, ()> {
+    FRONT_APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn udid() -> Option<String> {
     std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty())
 }
@@ -61,6 +72,7 @@ fn screenshot_matches_the_device_type_resolution() {
 #[test]
 fn input_and_app_commands_succeed() {
     let Some(udid) = udid() else { return };
+    let _front = front_app();
     ok(&["button", &udid, "home"]);
     ok(&["tap", &udid, "10", "10"]);
     ok(&["swipe", &udid, "600", "1800", "600", "1200", "--duration", "200"]);
@@ -77,6 +89,7 @@ fn input_and_app_commands_succeed() {
 #[test]
 fn foreground_names_the_front_app() {
     let Some(udid) = udid() else { return };
+    let _front = front_app();
     let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
     ok(&["launch", &udid, "com.apple.Preferences"]);
     std::thread::sleep(std::time::Duration::from_secs(2));
@@ -88,8 +101,17 @@ fn foreground_names_the_front_app() {
     assert_eq!((&f["screen_on"], &f["locked"], &f["app_switcher"]), (&t, &n, &n), "{f}");
     assert!(f["orientation"].is_string(), "{f}");
     ok(&["button", &udid, "home"]);
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    assert_eq!(json(&["foreground", &udid, "--json"])["bundle_id"], "com.apple.springboard");
+    // While the app's window closes, the native read can name no app (null): wait for SpringBoard
+    // (iOS 26.5's first run read null 1 s after home, #2447).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let home = loop {
+        let home = json(&["foreground", &udid, "--json"]);
+        if home["bundle_id"] == "com.apple.springboard" || std::time::Instant::now() >= deadline {
+            break home;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    assert_eq!(home["bundle_id"], "com.apple.springboard", "{home}");
     let stock = json(&["foreground", &udid, "--backend", "stock", "--json"]);
     assert_eq!((stock["bundle_id"].as_str(), stock["backend_used"].as_str()), (Some("com.apple.springboard"), Some("stock")), "{stock}");
 }
@@ -99,6 +121,7 @@ fn foreground_names_the_front_app() {
 #[test]
 fn settle_ready_ui_reads_springboard_both_ways() {
     let Some(udid) = udid() else { return };
+    let _front = front_app();
     let words = |line: &str| -> std::collections::HashMap<String, String> {
         line.split_whitespace().filter_map(|w| w.split_once('=')).map(|(k, v)| (k.to_owned(), v.trim_matches('"').to_owned())).collect()
     };
@@ -173,6 +196,7 @@ fn act_until(udid: &str, matches: impl Fn(&serde_json::Value) -> bool, action: &
 #[test]
 fn act_runs_accessibility_actions_on_ios_nodes() {
     let Some(udid) = udid() else { return };
+    let _front = front_app();
     let wait = || std::thread::sleep(std::time::Duration::from_millis(1500));
     let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
     sim(&["terminate", &udid, "com.apple.Preferences"]);
@@ -299,4 +323,77 @@ fn logs_since_reads_the_unified_log_by_either_backend() {
     }
     let e = sim_api::call_method(&mut session, "logs", &serde_json::json!({"device": udid, "buffer": "crash"})).expect_err("buffer");
     assert!(e.contains("Android"), "{e}");
+}
+
+/// An iPhone Duo's two rotate paths (#3055) agree: each orientation the relay names, asked for
+/// through the relay and then through the sweep, leaves the lit screen showing it. Skipped on any
+/// other device, and on a runtime without the hinge relay. The relay is tried first each time,
+/// once a sweep's hold on SpringBoard's pose (`SWEEP_LOCK_S`) has passed.
+#[test]
+fn duo_rotate_paths_agree() {
+    let Some(udid) = udid() else { return };
+    let list: serde_json::Value = serde_json::from_str(&ok(&["list", "--json", "--booted"])).expect("json");
+    let me = list.as_array().expect("array").iter().find(|d| d["udid"] == udid.as_str()).expect("listed").clone();
+    if !me["device_type_id"].as_str().is_some_and(|t| t.ends_with("iPhone-Duo")) {
+        return;
+    }
+    if sim_core::hinge_relay::refusal(me["runtime_id"].as_str().unwrap_or_default()).is_some() {
+        return;
+    }
+    // "<orientation>\nvia <path> in <s>s, shows <orientation>"
+    let shows = |via: &str, o: &str| -> (String, String) {
+        let out = ok(&["rotate", &udid, "--orientation", o, "--via", via]);
+        let line = out.lines().find(|l| l.starts_with("via ")).unwrap_or_else(|| panic!("no via line: {out}"));
+        let path = line.split_whitespace().nth(1).unwrap_or_default().to_owned();
+        (path, line.rsplit(' ').next().unwrap_or_default().to_owned())
+    };
+    for o in ["landscape-left", "portrait", "landscape-right", "portrait"] {
+        std::thread::sleep(std::time::Duration::from_secs(sim_core::duo::SWEEP_LOCK_S));
+        let relay = shows("relay", o);
+        let sweep = shows("sweep", o);
+        assert_eq!(relay, ("relay".to_owned(), o.to_owned()), "the relay turned to {o}");
+        assert_eq!(sweep, ("sweep".to_owned(), o.to_owned()), "the sweep turned to {o}");
+    }
+}
+
+/// `ctrlproxy` (#2458): CtrlProxy's XCTest runner installed, started, read and stopped by each
+/// path. Needs the runner built (`scripts/ondevice-build.sh ios`) and its `.xctestrun` in
+/// `SIMEE_E2E_CTRLPROXY_XCTESTRUN`; skipped without it. Native installs through CoreSimulator,
+/// stock through `simctl install`; both start the runner with `xcodebuild test-without-building`
+/// and read its `/health`, which names this device.
+#[test]
+fn ctrlproxy_installs_starts_reads_and_stops_the_runner_by_each_backend() {
+    let Some(udid) = udid() else { return };
+    let Some(xctestrun) = std::env::var("SIMEE_E2E_CTRLPROXY_XCTESTRUN").ok().filter(|s| !s.is_empty()) else {
+        eprintln!("skipped: set SIMEE_E2E_CTRLPROXY_XCTESTRUN to the runner's .xctestrun");
+        return;
+    };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    for backend in ["native", "stock"] {
+        let installed = json(&["ctrlproxy", &udid, "install", "--xctestrun", &xctestrun, "--backend", backend]);
+        assert_eq!(installed["backend_used"], backend, "{installed}");
+        let runner = installed["runner_bundle_id"].as_str().expect("runner id").to_owned();
+        assert!(installed["installed"].as_array().expect("ids").iter().any(|id| id == runner.as_str()), "{installed}");
+        let started = json(&["ctrlproxy", &udid, "start", "--xctestrun", &xctestrun, "--backend", backend]);
+        assert_eq!((&started["running"], &started["backend_used"]), (&serde_json::json!(true), &serde_json::json!(backend)), "{started}");
+        assert_eq!(started["device_id"].as_str().map(str::to_ascii_uppercase), Some(udid.to_ascii_uppercase()), "{started}");
+        assert_eq!(started["adopted"], false, "{started}");
+        let port = started["port"].as_u64().expect("port");
+        let again = json(&["ctrlproxy", &udid, "start", "--xctestrun", &xctestrun, "--backend", backend]);
+        assert_eq!(
+            (&again["adopted"], &again["port"], &again["pid"]),
+            (&serde_json::json!(true), &started["port"], &started["pid"]),
+            "{again}"
+        );
+        let status = json(&["ctrlproxy", &udid, "status", "--backend", backend]);
+        assert_eq!(
+            (&status["running"], &status["installed"], status["port"].as_u64()),
+            (&serde_json::json!(true), &serde_json::json!(true), Some(port)),
+            "{status}"
+        );
+        let stopped = json(&["ctrlproxy", &udid, "stop", "--backend", backend]);
+        assert_eq!(stopped["stopped"], true, "{stopped}");
+        let after = json(&["ctrlproxy", &udid, "status", "--backend", backend]);
+        assert_eq!((&after["running"], &after["pid"]), (&serde_json::json!(false), &serde_json::Value::Null), "{after}");
+    }
 }

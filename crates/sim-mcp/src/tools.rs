@@ -22,6 +22,8 @@ pub const VIEW_TOOL: &str = "device_view";
 /// handle for these, and everything else a progress heartbeat while the call blocks. A method not
 /// listed runs inline. (`provision` and `record` aren't API methods, so they aren't tools.)
 pub const LONG_RUNNING: &[&str] = &[
+    // Waits up to 60 s for a crash after its cursor (#2469).
+    "failures_watch",
     // Android presses a key every 5 ms after a console round trip: up to ~25 s at the 5,000-character cap (#1420).
     "type",
     // Dumps the app's native heap and reads it back: seconds, up to timeout_s.
@@ -30,6 +32,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "profile_vm",
     // Each tap takes about 0.4 s (a still screen, the touch, its frame, the lift): 20 samples are ~8 s, 500 minutes (#2521).
     "touch_latency",
+    // A cold `observe` starts the UI reader (up to ~35 s) and `db_query` reads run `sqlite3` in the guest (#2563).
+    "gym_check",
     "boot",
     "boot_many",
     // `memory_pressure` waits up to 120 s for the holder to fill its memory (#2514).
@@ -58,6 +62,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "wait_for_app_state",
     "background_app",
     "crash_app",
+    // Starting CtrlProxy's runner waits for xcodebuild and the runner's /health: about 20 to 60 s, up to timeout_ms (#2458).
+    "ctrlproxy",
     // A park waits up to 30 s for the device to settle; an unpark up to ready_timeout_s for it to be ready.
     "park",
     "unpark",
@@ -271,8 +277,7 @@ const WITHHELD: &[(&str, &str, &str)] = &[
         "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far \
          fewer bytes (scale (0-1] or max_size shrinks; JPEG quality 1-100). width and height are the full size; a \
          resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe \
-         take `screen`'s units: width and height (a folded Android foldable: the guest's layout, not the outer \
-         screen)",
+         take `screen`'s units (width and height; a folded foldable: the guest's layout)",
     ),
     (
         "recording_frame",
@@ -402,7 +407,7 @@ fn describe(method: &str, params: &str, doc: &str, schema: &Value) -> String {
         text.push_str(" Coordinates: upright device pixels (not points), as `screen` reports.");
     }
     if LONG_RUNNING.contains(&method) {
-        text.push_str(" Can take a while: a tasks-capable client gets a task to poll.");
+        text.push_str(" Long-running: tasks-capable clients get a task.");
     }
     if crate::safety::may_confirm(method) {
         text.push_str(&format!(" {}", crate::safety::confirm_sentence(method)));

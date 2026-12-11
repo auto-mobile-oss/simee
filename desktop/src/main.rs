@@ -57,6 +57,8 @@
 // Sorted by name (a test checks): a new module goes in its place, never at the tail.
 mod admission;
 mod android;
+#[cfg(any(target_os = "windows", test))]
+mod app_id;
 mod bezel;
 mod bodies;
 mod breakpoint_rules;
@@ -100,6 +102,7 @@ mod placement;
 mod player;
 mod popout;
 mod prefs_pane;
+mod presentation;
 mod record;
 mod recordings;
 mod registry;
@@ -297,6 +300,9 @@ pub struct State {
     /// This window runs a `--window-script` (#251): it follows the script, so real input isn't
     /// expected to work and the stage says so ([`SCRIPTED_NOTE`]).
     pub scripted: bool,
+    /// Presentation mode (#842): this window shows the device's canvas alone ([`crate::presentation`]).
+    /// Not saved: a window always opens with its tools.
+    pub presenting: bool,
     pub debug: debug::Debug,
     /// The unix socket this window serves the API on.
     pub socket: Option<String>,
@@ -884,6 +890,7 @@ fn init() -> State {
         mark: mark::Clock::default(),
         status: view3d_status,
         scripted: is_scripted(std::env::args()),
+        presenting: false,
         debug: debug::Debug::default(),
         socket: None,
         socket_error: None,
@@ -2544,6 +2551,7 @@ scene_sets![
     disk_use::SCENES,
     events::SCENES,
     health::SCENES,
+    host_look::PANE_SCENES,
     host_look::SCENES,
     hud::SCENES,
     layouts::SCENES,
@@ -2560,6 +2568,7 @@ scene_sets![
     player::SCENES,
     popout::MAIN_SCENES,
     prefs_pane::SCENES,
+    presentation::SCENES,
     record::QUIT_SCENES,
     record::SCENES,
     recordings::SCENES,
@@ -2638,6 +2647,10 @@ fn main() {
     sim_api::set_long_lived();
     // The title bar, taskbar and Alt+Tab icon on Windows (#2011); the exe's own icon is the
     // resource `build.rs` embeds. A headless run sets nothing.
+    #[cfg(target_os = "windows")]
+    if let Err(e) = app_id::set() {
+        eprintln!("simee-desktop: couldn't set the AppUserModelID: {e}");
+    }
     #[cfg(target_os = "windows")]
     if let Err(e) = rune::set_app_icon(include_bytes!("../../assets/brand/png/simee-icon-256.png").as_slice()) {
         eprintln!("simee-desktop: couldn't set the window icon: {e}");
@@ -2793,6 +2806,7 @@ mod tests {
         "bodies::SCENES",
         "database::SCENES",
         "events::SCENES",
+        "host_look::PANE_SCENES",
         "layouts::SCENES",
         "logs::SCENES",
         "look::SCENES",

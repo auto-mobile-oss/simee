@@ -50,8 +50,9 @@ pub struct WatchArgs {
     /// serve`, at `simee observe-stop` or the server's end.
     #[arg(long, value_parser = ["assert", "off", "report"])]
     pub automation: Option<String>,
-    /// Also print the transient UI events after each poll's frames (toasts, snackbars and other
-    /// live regions, announcements, notifications; docs/observe.md "UI events"), one JSON line
+    /// Also print the transient UI events after each poll's frames (Android: toasts, snackbars and
+    /// other live regions, announcements, notifications; iOS: announcements; docs/observe.md "UI
+    /// events"), one JSON line
     /// each with `"frame": "event"`. `--count` counts frames only.
     #[arg(long)]
     pub events: bool,

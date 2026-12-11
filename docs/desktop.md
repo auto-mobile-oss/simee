@@ -1450,7 +1450,8 @@ screen at least 420), double-click it for the default width. To hide and show th
 - the View menu on macOS: Show/Hide Device List (⌘⌥S), Show/Hide Panel (⌘⌥I), Resources (⌘⌥R),
   checked while it shows, the sidebar's Logs (⌘⌥L) and Network (⌘⌥N) panes, checked while on
   screen, [Frame Rate](#frame-rate) (⌘⌥F), checked while on, and [Tabs Layout](#tabs-layout)
-  (⌘⌥T), checked while the tabs show;
+  (⌘⌥T), checked while the tabs show, and [Presentation Mode](#presentation-mode-842) (⌘⌥P;
+  Ctrl+Shift+M on Windows, where Ctrl+Shift+P is the palette), checked while on;
 - the shortcuts alone on every platform.
 
 A pane slides in and out through its outer edge while the stage widens or narrows with it, on
@@ -1647,6 +1648,21 @@ schedules no wake. In the 3D view it stays in the stage's corner, in screen spac
 model. Each window keeps its own: the main window's in the settings file as `frame_rate`, each
 pop-out's by device in `popout_frame_rate`, and ⌘⌥F in a pop-out turns only that window's on or
 off. The headless scenes `hud`, `hud-android` and `hud-3d` show it with fixed data.
+
+## Presentation mode (#842)
+
+⌘⌥P, View > Presentation Mode (Ctrl+Shift+M on Windows) shows the device's canvas alone: both
+panes, the stage's toolbar and docked toggles, the gutters round the screen, the status line and
+the screenshot thumbnails go (a screenshot is still saved). The device keeps its 24-point edge
+band, and its screen takes the keyboard, so input reaches it as before. Where simee draws the title
+band (macOS, Windows) a 28-point band above the device keeps the traffic lights off it and moves
+the window. It is one field on the window's state (`presenting`), never saved, so a window always
+opens with its tools; the panes' own choices are untouched and come back on leaving. ⌘⌥P again
+leaves; a pane's shortcut (⌘⌥S, ⌘⌥I, ⌘⌥R, ⌘⌥L, ⌘⌥N) leaves first and shows its pane; Escape stays
+the device's. The headless scenes `present`, `present-android`, `present-tv` and `present-watch`
+show it. Not yet built (the plan in [docs/research/presentation-mode.md](research/presentation-mode.md)):
+the palette rows, the basic controls strip and Hide Controls, the window fitting the device,
+pop-outs, `--present`, full screen's background, the error pill and the first-time hint.
 
 ## Record button and ring (#1053)
 

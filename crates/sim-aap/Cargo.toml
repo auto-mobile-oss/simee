@@ -1,0 +1,35 @@
+[package]
+name = "simee-aap"
+description = "The Android Auto projection protocol's head unit side: framing, the version and TLS handshake, service discovery and the control channel, over any byte stream."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["android-auto", "head-unit", "protocol", "simulator", "emulator"]
+categories = ["development-tools::testing", "network-programming"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[features]
+# The TLS layer (`tls.rs`): rustls on the aws-lc-rs provider, whose C build the Apple-SDK-less
+# cross-lint can't do (`--no-default-features` drops it, like `simee-mcp`'s and `simee-netshape`'s).
+# Framing, messages and discovery need none of it.
+default = ["tls"]
+tls = ["dep:rustls"]
+
+[dependencies]
+rustls = { workspace = true, optional = true, features = ["tls12"] }
+thiserror.workspace = true
+
+# The fake phone's certificates (tests/head_unit.rs). aws-lc's C needs an Apple SDK, which the macOS
+# cross-lint from Linux (`--cfg simee_no_apple_sdk`) lacks: it leaves them out, and the test file with them.
+[target.'cfg(not(simee_no_apple_sdk))'.dev-dependencies]
+rcgen.workspace = true
+
+[lints]
+workspace = true

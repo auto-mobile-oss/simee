@@ -614,9 +614,20 @@ impl Hardware {
     }
 }
 
-/// `lines` once it holds `n` entries (or after 5 s, whatever it holds).
+/// How long [`wait_for`] waits for its entries. It returns the moment they are there, so the
+/// limit only decides when a test that never gets them gives up: it is long because a host
+/// running a whole workspace's tests at once can starve the fake's reader threads for seconds
+/// (#284), and a 5 s limit turned that into a failure of whichever test was waiting.
+const WAIT_FOR_LIMIT: Duration = Duration::from_secs(60);
+
+/// `lines` once it holds `n` entries (or after [`WAIT_FOR_LIMIT`], whatever it holds).
 pub fn wait_for(lines: &Mutex<Vec<String>>, n: usize) -> Vec<String> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    wait_for_within(lines, n, WAIT_FOR_LIMIT)
+}
+
+/// [`wait_for`] giving up after `limit`.
+fn wait_for_within(lines: &Mutex<Vec<String>>, n: usize, limit: Duration) -> Vec<String> {
+    let deadline = Instant::now() + limit;
     while lines.lock().expect("lines").len() < n && Instant::now() < deadline {
         sleep(Duration::from_millis(10));
     }
@@ -912,6 +923,26 @@ impl FakeAdb {
     /// writes on the fake device (nothing without it).
     pub fn put(&self, name: &str, bytes: &[u8]) {
         std::fs::write(self.log.with_file_name(name), bytes).expect("fake file");
+    }
+
+    /// The file `name` beside the script, None when there is none.
+    pub fn read(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.log.with_file_name(name)).ok()
+    }
+
+    /// Makes the fake a golden clone before its first `sms`: Google Messages is off for user 0 and
+    /// the golden's marker (`emu_avd::golden::MESSAGES_OFF_MARKER`) is in the guest's
+    /// `/data/local/tmp` (`guest-tmp/` beside the script).
+    pub fn golden_messages_off(&self) {
+        self.put("disabled", format!("package:{}\n", emu_avd::golden::MESSAGES).as_bytes());
+        let tmp = self.log.with_file_name("guest-tmp");
+        std::fs::create_dir_all(&tmp).expect("guest-tmp");
+        std::fs::write(tmp.join("simee-messages-off"), b"").expect("marker");
+    }
+
+    /// Whether the golden's marker is still in the fake guest's `/data/local/tmp`.
+    pub fn golden_marker(&self) -> bool {
+        self.log.with_file_name("guest-tmp").join("simee-messages-off").exists()
     }
 
     /// Removes the file `name` beside the script that [`FakeAdb::put`] wrote.
@@ -1465,6 +1496,31 @@ shell)
     "pm uninstall "*) echo "Success";;
     "pm list packages -3") printf 'package:com.example.app\npackage:com.example.zeta\n';;
     "pm list packages; echo @disabled; pm list packages -d") installed; echo @disabled; cat "$d/disabled" 2>/dev/null || true;;
+    # `sms`'s check before each SMS (controls::messages_on_line) runs on the host's sh, its guest
+    # tools as functions over files beside the script: `pm enable` takes a package out of
+    # `disabled`; `cmd role` reads and writes the SMS role's holder in `sms.role` (no file: none);
+    # `getprop` reads the API level from `sdk` (36 without it); `/data/local/tmp/` is `guest-tmp/`
+    # (FakeAdb::golden_messages_off leaves the golden's marker there). The wait for Messages'
+    # process after the SMS answers at once.
+    "m=/data/local/tmp/simee-messages-off; "*)
+      pm() {
+        [ "$1 $2 $3" = "enable --user 0" ] || { echo "fake pm: unhandled: $*" >&2; return 2; }
+        touch "$d/disabled"; grep -vx "package:$4" "$d/disabled" > "$d/disabled.tmp"; mv "$d/disabled.tmp" "$d/disabled"
+        echo "Package $4 new state: enabled"
+      }
+      getprop() { cat "$d/sdk" 2>/dev/null || echo 36; }
+      cmd() {
+        if [ "$(getprop)" -le 28 ]; then echo "cmd: Can't find service: $1" >&2; return 20; fi
+        case "$1 $2 $3 $4 $5" in
+          "role get-role-holders --user 0 android.app.role.SMS") cat "$d/sms.role" 2>/dev/null || true;;
+          "role add-role-holder --user 0 android.app.role.SMS") echo "$6" > "$d/sms.role";;
+          *) echo "fake cmd: unhandled: $*" >&2; return 2;;
+        esac
+      }
+      mkdir -p "$d/guest-tmp"
+      line=$(printf '%s' "$2" | sed "s#/data/local/tmp/#$d/guest-tmp/#g")
+      ( eval "$line" ); exit $?;;
+    "n=0; while [ \$n -lt 30 ]; do pidof com.google.android.apps.messaging"*) echo @up;;
     "pm disable-user "*|"pm enable "*)
       # The guest's flush suffix (profile::FLUSH) has semicolons of its own: it is cut off and
       # answered at the end, in order: `flush.stuck` beside the script (the file never changes:
@@ -1575,12 +1631,31 @@ shell)
     "settings get secure 'enabled_notification_listeners'") if [ -s "$d/notif.listeners" ]; then paste -sd: "$d/notif.listeners"; else echo null; fi;;
     "settings get secure 'enabled_notification_policy_access_packages'")
       if [ -e "$d/notif.dnd-setting" ] && [ -s "$d/notif.dnd" ]; then paste -sd: "$d/notif.dnd"; else echo null; fi;;
+    # `notifications` and `notification_post` (#2471): a post is a `tag~title~text` line of
+    # `notif.posted` (the same tag replaces its line; `notif.nopost` makes `cmd` print an error on a
+    # zero exit; `notif.silent` accepts and lists nothing); the dump lists them as the shell's own.
+    "cmd notification post "*)
+      line=$2; [ -e "$d/notif.nopost" ] && { printf 'Error: notification service not ready\n'; exit 0; }
+      echo "$line" >> "$d/notif.log"; [ -e "$d/notif.silent" ] && exit 0
+      eval "set -- ${line#cmd notification post }"; t=; [ "$1" = -t ] && { t=$2; shift 2; }
+      [ -e "$d/notif.posted" ] && { awk -F'~' -v k="$1" '$1!=k' "$d/notif.posted" > "$d/notif.tmp"; mv "$d/notif.tmp" "$d/notif.posted"; }
+      printf '%s~%s~%s\n' "$1" "$t" "$2" >> "$d/notif.posted"; echo "Posted: Notification(channel=shell_cmd)";;
     "dumpsys notification --noredact")
       [ -e "$d/notif.broken" ] && { echo "Can't find service: notification"; exit 1; }
       imp=DEFAULT; [ "$(cat "$d/perm.post" 2>/dev/null)" = false ] && imp=NONE
       [ -e "$d/notif.importance" ] && imp=$(cat "$d/notif.importance")
+      printf '%s\n' 'Current Notification Manager state:' '  Notification List:' \
+        '    NotificationRecord(0x0bb2: pkg=com.example.app user=UserHandle{0} id=7 tag=null importance=3 key=0|com.example.app|7|null|10164: Notification(channel=alerts flags=0x0))' \
+        '      extras={' '        android.title=String (Sync)' '        android.text=String (Done)' '      }' \
+        '      actions={' '        [0] "Open" -> PendingIntent{1}' '      }'
+      if [ -s "$d/notif.posted" ]; then
+        while IFS='~' read -r tag title text; do
+          printf '%s\n' "    NotificationRecord(0x0aa1: pkg=com.android.shell user=UserHandle{0} id=2000 tag=$tag importance=3 key=0|com.android.shell|2000|$tag|2000: Notification(channel=shell_cmd flags=0x0))" '      extras={'
+          [ -n "$title" ] && echo "        android.title=String ($title)"
+          printf '%s\n' "        android.text=String ($text)" '      }'
+        done < "$d/notif.posted"
+      fi
       printf '%s\n' \
-        'Current Notification Manager state:' \
         "      AppSettings: com.example.app (10164) importance=$imp userSet=false" \
         "        NotificationChannel{mId='alerts', mName=Alerts, mDescription=null, mImportance=4, mBypassDnd=false}" \
         '      AppSettings: com.other.app (10170) importance=DEFAULT userSet=false' \
@@ -1636,6 +1711,18 @@ shell)
       echo "$2" >> "$d/wm.log"
       if [ ! -e "$d/wmshell.prefixed" ] && [ -e "$d/activities.split" ]; then cp "$d/activities.split" "$d/activities.dump"; fi; true;;
     "dumpsys activity service SystemUIService WMShell "*) echo "$2" >> "$d/wm.log"; true;;
+    # `wear` (#2523): the power keys set the wakefulness `dumpsys power` reads (unless `wear.stuck`
+    # is there), and the DEBUG_SURFACE broadcast answers result=1 (an add-tile with Index=[2]),
+    # result=0 with `wear.old`, result=3 with `wear.refuse`. `wear.log` lists the commands run.
+    "input keyevent KEYCODE_SLEEP"|"input keyevent KEYCODE_WAKEUP")
+      echo "$2" >> "$d/wear.log"
+      if [ ! -e "$d/wear.stuck" ]; then case "$2" in *SLEEP) echo Dozing > "$d/wear.wake";; *) echo Awake > "$d/wear.wake";; esac; fi;;
+    "dumpsys power") printf 'POWER MANAGER (dumpsys power)\n\nPower Manager State:\n  mWakefulness=%s\n  mWakefulnessChanging=false\n' "$(cat "$d/wear.wake" 2>/dev/null || echo Awake)";;
+    "am broadcast -a com.google.android.wearable.app.DEBUG_S"*)
+      echo "$2" >> "$d/wear.log"
+      if [ -e "$d/wear.old" ]; then printf 'Broadcasting: Intent { }\nBroadcast completed: result=0\n'
+      elif [ -e "$d/wear.refuse" ]; then printf 'Broadcast completed: result=3, data="A complication slot is required."\n'
+      else case "$2" in *add-tile*) printf 'Broadcast completed: result=1, data="Index=[2]"\n';; *) printf 'Broadcast completed: result=1\n';; esac; fi;;
     "input keyevent KEYCODE_HOME") echo "$2" >> "$d/wm.log"; [ -e "$d/activities.pip" ] && cp "$d/activities.pip" "$d/activities.dump"; true;;
     "settings get global enable_freeform_support"|"settings get global force_resizable_activities") cat "$d/wm.setting.${2##* }" 2>/dev/null || echo null;;
     "settings put global enable_freeform_support "*|"settings put global force_resizable_activities "*)
@@ -2521,6 +2608,24 @@ impl FakeSettingsAgent {
 mod tests {
     use super::*;
     use crate::listing::Host as _;
+
+    /// #284: a reader thread starved for longer than the old 5 s limit still delivers; a line
+    /// that never comes ends the wait at its limit with what there is.
+    #[test]
+    fn wait_for_waits_on_the_lines_not_on_a_short_deadline() {
+        assert!(WAIT_FOR_LIMIT >= Duration::from_secs(30), "a loaded host can starve the fake for seconds");
+        let lines = Arc::new(Mutex::new(vec!["a".to_owned()]));
+        let late = lines.clone();
+        let writer = std::thread::spawn(move || {
+            sleep(Duration::from_millis(300));
+            late.lock().expect("lines").push("b".to_owned());
+        });
+        assert_eq!(wait_for_within(&lines, 2, Duration::from_secs(30)), ["a", "b"], "returned once the second line was there");
+        writer.join().expect("writer");
+        let started = Instant::now();
+        assert_eq!(wait_for_within(&lines, 3, Duration::from_millis(100)), ["a", "b"], "gives up with what it has");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
 
     /// A shell that execs another before running the script (macOS's `/bin/sh` is such a shim:
     /// it execs the shell `/private/var/select/sh` names) has the qemu's command line before that

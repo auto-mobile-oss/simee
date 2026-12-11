@@ -411,7 +411,7 @@ impl Segment<'_> {
             dev: Mutex::new(()),
             org: Mutex::new(()),
             state: Mutex::new(State {
-                answers: H1::new("http", 0),
+                answers: H1::new("http", 0).without_frames(),
                 gone: false,
                 client_closed: false,
                 writing: false,

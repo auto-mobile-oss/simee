@@ -22,6 +22,27 @@ pub(crate) const NATIVE_MISSING: &str =
 const SETTLE: Duration = Duration::from_secs(3);
 const EVERY: Duration = Duration::from_millis(250);
 
+#[cfg(test)]
+thread_local! {
+    /// A test's shorter [`SETTLE`], so a command that never takes isn't waited out for 3 s.
+    static TEST_SETTLE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// [`SETTLE`], or a test's shorter one.
+fn settle() -> Duration {
+    #[cfg(test)]
+    if let Some(d) = TEST_SETTLE.get() {
+        return d;
+    }
+    SETTLE
+}
+
+/// Shortens [`SETTLE`] for the calling test thread.
+#[cfg(all(test, unix))]
+pub(crate) fn settle_for_test(d: Duration) {
+    TEST_SETTLE.set(Some(d));
+}
+
 /// The device's adb for a stock path: always the binary (the stock tool), never simee's own client,
 /// whatever the device has.
 pub(crate) fn stock_adb(d: &sim_android::Device, android: &sim_android::Android) -> Result<sim_android::apps::Adb, String> {
@@ -145,7 +166,7 @@ fn settled(adb: &sim_android::apps::Adb, id: u32, req: &Request) -> Result<Optio
         {
             return Ok(Some(task));
         }
-        if start.elapsed() >= SETTLE {
+        if start.elapsed() >= settle() {
             return Ok(None);
         }
         std::thread::sleep(EVERY);

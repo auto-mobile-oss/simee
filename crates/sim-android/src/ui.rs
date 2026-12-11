@@ -473,6 +473,12 @@ impl Adb {
         format!("the UI server couldn't start: {}{named}", why.trim_start_matches("busy: "))
     }
 
+    /// Whether a UI server serves now (`ui_stop` would stop one), without starting or touching it.
+    pub fn ui_running(&self) -> Result<bool, String> {
+        let probe = parse_probe(&self.shell(&probe_script(), self.deadlines.query)?);
+        Ok(matches!(probe.running, Some((_, _, true))))
+    }
+
     /// Stops the UI server if one runs: asks it to release UiAutomation and exit, and kills it when it
     /// doesn't answer (only the process the pid file names, and only if it is a `SimeeUi` server).
     /// `true` when one was running.

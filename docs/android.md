@@ -81,7 +81,15 @@ Host requirements:
   `KVM_CAP_IMMEDIATE_EXIT` (any kernel since 4.13); `emu` checks these when it starts.
 - **A GICv3 interrupt controller.** The stock board is GICv3, and KVM can only offer a guest the
   GIC generation the host has. GICv2-only hosts, such as the Raspberry Pi 5 (GIC-400), are
-  refused with that reason.
+  refused with that reason. Owner decision (2026-12-07, [#2241](https://github.com/auto-mobile-oss/simee/issues/2241)):
+  a GICv2 board variant, chosen only on a GICv2-only host (GICv3 hosts keep the stock board).
+  The variant is in the tree but opt-in (`SIMEE_KVM_GICV2=1`) until it is verified: it keeps the
+  stock addresses (distributor `0x0800_0000`, CPU interface `0x0801_0000`) and the same SPI
+  numbers, describes an `arm,cortex-a15-gic`, and caps the guest at 8 vCPUs. Still to do, both
+  needing a GICv2 host and the SDK's images: check that each API 30 to 36 kernel's `config.gz`
+  includes `irq-gic` (an API level without it must refuse with the reason), and boot an API 36
+  phone on a Raspberry Pi 5 with the boot time, frame pacing and RSS recorded. Then the opt-in
+  and the refusal go away.
 - **Access to `/dev/kvm`, without root**: join the group that owns it (`sudo usermod -aG kvm
   $USER`, then log in again). `emu` checks this up front and prints that fix when access is
   denied, or how to get KVM when there is no `/dev/kvm` (module, firmware, nested
@@ -120,6 +128,22 @@ logs `kvm: HYP mode not available`), so CI runs the emulated smoke test on x86_6
 KVM host, run it natively with `scripts/kvm-smoke.sh --native`, or dispatch the `kvm-arm64`
 workflow on a self-hosted runner. Not yet verified: an Android boot on arm64 KVM hardware and
 numbers against stock on the same host ([benchmarks](benchmarks.md#not-yet-measured)).
+
+## ARM-only native libraries on x86_64 guests (#3046)
+
+An app that ships `arm64-v8a` libraries only needs a native bridge on an x86_64 image: the
+runtime loads the library named by `ro.dalvik.vm.native.bridge` (stock images from API 30 ship
+`libndk_translation.so`). The properties come from the image's own build.prop, which emu doesn't
+change, so emu should match stock; that is not yet checked. `info` on a running Android device
+reports `abis`: `supported` (`ro.product.cpu.abilist`), `bridge_library`, `native_bridge` and, when
+the device runs only x86 code without an active bridge, a `note` saying why an arm64-only app can't
+load its libraries. It is `null` when the device isn't running or adb can't answer, and on a parked
+device (its guest is frozen, so adb hangs; `abis_note` says to unpark).
+
+Not yet done: the per-API-level table (API 30-37 `google_apis` x86_64: the three properties,
+`/system/lib64/libndk_translation.so`, `/proc/sys/fs/binfmt_misc/status`, an arm64-only APK that
+loads a JNI library, under emu and the stock emulator), `install`'s error naming the missing
+bridge, and the cost of translated code. They need a Linux host with `/dev/kvm`.
 
 ## Layout
 
@@ -2337,6 +2361,17 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   less than the target (free page reporting had already given some of it back). No target both
   kept the kills at the no-balloon level and saved 300 MB, so `boot_many` sets none by default;
   `docs/farm-android.md` says which to pick.
+- **Free page reporting alone on golden clones (#2719).** Golden clones cold-boot through the
+  kernel and the initrd, so `-balloon`'s first-stage driver load and its reporting order on the
+  command line apply to farm boots as they are, on google_apis_playstore (a user build) too. With
+  no target, 5 minutes after boot an API 36 clone's `footprint` was about 150 MB (7%) lower than
+  its pair's without the balloon, on both images, and boot time and lowmemorykiller kills did not
+  change (smoke, [benchmarks-pending.md](benchmarks-pending.md)). This differs from the
+  2026-12-08 experiment, where reporting started by a late root `modprobe` gave nothing back in
+  60 s; likely because from first stage, reporting at order 2 runs through boot while the guest
+  frees boot-time memory (not isolated). The guest reported 650-850 MB, but most of it was touched again before the measurement,
+  so `reported` overstates what the host keeps. Reporting alone saves less than a target and
+  evicts nothing; a target still decides the larger savings.
 - **Where an idle emu's memory goes (#997).** `ps` and `phys_footprint` said about 4 GB for a
   2 GB guest. About half of that is guest RAM counted twice. Measured on a throwaway API 36
   `google_apis` AVD (720x1280, 2048 MB), each emulator about 160 s after `sys.boot_completed`,
@@ -2588,9 +2623,28 @@ ran interleaved.
   reads quiet about 10 s after the last one. Messages and `system_server` lead the last 15 s of
   every control run. With Messages disabled the tail is 3.7 s shorter, and the guest's CPU doesn't
   change. The launcher, SurfaceFlinger and the composer HAL then lead the last 15 s.
-  **Not taken: an owner decision.** Messages answers the console's `sms send`, so no profile
-  disables it (`crates/sim-android/src/profile.rs`). Turning off its chat features (RCS) instead
-  would change a stock app's own setting.
+  **Taken (owner decision 2026-12-11).** The golden's build turns Messages off for user 0 after
+  its first settle, before its reboot (`apps/emu/src/golden.rs`, `emu_avd::golden::OFF_IN_GOLDEN`),
+  so every AVD started from the golden has it off, and leaves `/data/local/tmp/simee-messages-off`
+  (`emu_avd::golden::MESSAGES_OFF_MARKER`) in the user data the clones copy. simee's `sms` turns
+  Messages back on at a device's first SMS: one adb call before each SMS (at most 10 s) checks for
+  the marker, and only where it is is Messages enabled and given the SMS role when no app holds
+  it (turning it off took the role away, and turning it on doesn't give it back at once; an app
+  under test that took the role keeps it, and API 28 and older have no `cmd role`, which the
+  result's `messages_note` says); the marker goes last, so two first SMSs at once both find
+  Messages back before they send. The call then waits up to 15 s for Messages' process after the
+  SMS and returns `messages_started: true`. A device without the marker (Messages turned off by
+  its user, a test or an app under test) is left as it is. The console's own `sms send` (`console`, `adb emu`) doesn't turn it on,
+  and a Messages that is off doesn't show what it delivers. Smoke numbers (2026-12-11, the same
+  machine, debug `emu`, 4 vCPUs and 2 GB, 1-minute load 5 to 7, no quiet gate, n=3 per arm,
+  interleaved, first boot of each clone): API 36 clones of a golden with Messages on settled
+  23.9 s after `boot_completed` (22.8-24.9) with 15.7 CPU-s; with it off 20.7 s (17.6-22.0) with
+  12.1 CPU-s. The first `sms` to such a clone took 0.57 s and reached Messages (inbox row,
+  notification, SMS role back); the second took 0.01 s. A golden built before this change keeps
+  Messages on until it is rebuilt. With Messages off, the top of the tail is Play services'
+  persistent process (1.6 CPU-s), `system_server` (1.5), `kswapd0` (1.2), the launcher (1.0),
+  Play services (0.9), SurfaceFlinger (0.8), TTS (0.7) and the dialer (0.6); none of them is
+  turned off without an owner decision.
 - **The images ship no AOT code for the apps that run in the tail.** The launcher, SystemUI, Play
   services and Messages are `verify` (`reason=prebuilt`). `dalvik.vm.systemuicompilerfilter` is
   unset, and the images carry no profiles. So `speed-profile` (both `compile -m speed-profile -a` and
@@ -2636,6 +2690,33 @@ ActivityTaskManager log.
   configuration; one whose log emu doesn't follow (API 29, 30) gets the view at once, as before,
   and one whose size never arrives gets it after 3 s.
 
+Folding and unfolding while turned, measured 2026-12-11 the same way (a quiet host, 1-minute
+load 5-10 on 16 cores; debug `emu`), on a Pixel Fold and a dual-screen AVD (API 36
+`google_apis`), Settings in front, auto-rotate on in every posture, one `rotate` before the first
+fold, the keyguard dismissed after each fold, and the guest's log read beside the stream:
+
+- **Before.** The guest's log reaches emu after its frames do, and folding while turned the
+  Pixel Fold first lays out the folded screen at the old turn, then turns it upright (its
+  keyguard won't turn) in a second display change; its rotation line and the first change's end
+  share a millisecond. On one fold the folded screen went out sideways (the old turn, as the
+  guest drew it) for 350 ms before its turn record; on the next the turn record came with the
+  first folded frame, but that frame was still drawn sideways and the one after it was the
+  guest's rotation animation. Unfolding while turned, the frame before emu read the guest's new
+  size was its rotation animation, sent in the folded view.
+- **After.** On a guest that logs its transitions, a fold's frames are held from the console
+  command on, not from the guest's new size; a turn the guest makes once laid out at the new
+  size makes the view wait for that turn's display change too, whichever order its lines
+  arrive in; and, for a fold or unfold made while turned, the view goes out 50 ms after the
+  awaited change ends (`sim_core::fold::FINISH_GRACE_NS`), so a turn logged in the same
+  millisecond is seen first. A turn alone and a fold made unturned have no grace (#3184), and a
+  guest that logs no transitions keeps its old settling time when it turns.
+  Over 2 folds and 2 unfolds while turned on each AVD, plus 2 of each with the keyguard in front
+  and a fold, 4 `rotate`s, unfold and 4 `rotate`s on the Pixel Fold, every frame at a new size was
+  the guest's settled layout, upright, with its turn record. From the console command to that
+  first frame: folding while turned 880-950 ms on the Pixel Fold (it waits for the second change),
+  unfolding while turned 635-710 ms; with the keyguard in front 425-450 ms both ways; on the
+  dual-screen, which stays turned folded, 440-460 ms folding and 375-390 ms unfolding.
+
 Rotation, measured 2026-12-10 the same way (loaded host, 1-minute load 50-120; debug `emu`), on
 a Pixel Fold AVD (API 36 `google_apis`) under emu and under the stock emulator 37.2.13, Settings
 in front, the keyguard dismissed after each fold, and auto-rotate on in both postures:
@@ -2664,6 +2745,10 @@ in front, the keyguard dismissed after each fold, and auto-rotate on in both pos
   after a fold, rotating to the sensor's side) is logged after its frames and still shows one
   sideways frame, and the frame shown at the transition's end can be the animation's last,
   slightly tilted one.
+- **After #3184.** The rotation timings above stand: a plain `rotate` has no 50 ms grace (it
+  only applies to a fold made while turned), so its path is the one measured on 2026-12-10. They
+  were not re-measured for this change (no device was available); it is covered by unit tests
+  in `sim_core::fold`.
 
 ## Whole-system profiler (in progress, #186)
 

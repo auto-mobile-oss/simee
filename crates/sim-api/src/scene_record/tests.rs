@@ -90,22 +90,75 @@ fn a_call_says_what_is_wrong_with_its_output_and_source() {
 }
 
 #[test]
-fn a_master_codec_this_host_cannot_write_is_unsupported_and_says_what_is_missing() {
+fn hevc_main10_is_unsupported_and_says_what_is_missing() {
     let _g = fresh();
     let (mut s, root) = session("rec-master");
-    for (codec, file, want) in [
-        ("hevc_main10", "a.mp4", "HEVC Main 10 needs a 10-bit HEVC encoder"),
-        ("prores_4444", "a.mov", "ProRes 4444 needs Apple's ProRes encoder"),
-        ("prores_4444_xq", "a.mov", "ProRes 4444 needs Apple's ProRes encoder"),
-    ] {
-        // A dry run refuses too: it would otherwise promise a file that can't be made.
-        for dry in [true, false] {
-            let output = json!({"path": root.join(file), "codec": codec});
-            let e = call_with(&mut s, json!({"script": [{"yaw": 5}], "output": output, "dry_run": dry})).expect_err("unsupported");
-            assert!(e.contains("`output.codec`: unsupported") && e.contains(want) && e.contains("png_depth"), "{codec} (dry {dry}): {e}");
-        }
-        assert!(!root.join(file).exists() && !root.join(format!("{file}.part")).exists());
+    // A dry run refuses too: it would otherwise promise a file that can't be made.
+    for dry in [true, false] {
+        let output = json!({"path": root.join("a.mp4"), "codec": "hevc_main10"});
+        let e = call_with(&mut s, json!({"script": [{"yaw": 5}], "output": output, "dry_run": dry})).expect_err("unsupported");
+        assert!(
+            e.contains("`output.codec`: unsupported") && e.contains("HEVC Main 10 needs a 10-bit HEVC encoder") && e.contains("png_depth"),
+            "(dry {dry}): {e}"
+        );
     }
+    assert!(!root.join("a.mp4").exists() && !root.join("a.mp4.part").exists());
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_prores_take_refuses_a_bitrate_and_a_crf_and_plans_on_every_host() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-prores-plan");
+    let path = root.join("a.mov");
+    for rate in [json!({"bitrate": 50_000_000}), json!({"crf": 18})] {
+        let mut output = json!({"path": path, "codec": "prores_4444"});
+        output.as_object_mut().expect("object").extend(rate.as_object().expect("object").clone());
+        let e = call_with(&mut s, json!({"script": [{"yaw": 5}], "output": output, "dry_run": true})).expect_err("no rate");
+        assert!(e.contains("don't apply to prores_4444"), "{e}");
+    }
+    let out = call_with(&mut s, json!({"script": [{"yaw": 5}], "output": {"path": path, "codec": "prores_4444_xq"}, "dry_run": true}))
+        .expect("planned");
+    assert_eq!((out["state"].as_str(), out["codec"].as_str()), (Some("planned"), Some("prores_4444_xq")), "{out}");
+    assert!(!path.exists());
+    std::fs::remove_dir_all(root).ok();
+}
+
+fn ffprobe_available() -> bool {
+    std::process::Command::new("ffprobe").arg("-version").output().is_ok_and(|o| o.status.success())
+}
+
+#[test]
+fn a_prores_take_writes_a_mov_ffprobe_reads_as_prores_4444() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-prores");
+    let path = root.join("take.mov");
+    let output = json!({"path": path, "codec": "prores_4444", "fps": 10, "width": 160, "height": 100, "supersample": 2});
+    let out = call_with(&mut s, json!({"script": [{"view": "front"}, {"yaw": 60, "duration_ms": 300}], "output": output})).expect("record");
+    assert_eq!(
+        (out["state"].as_str(), out["codec"].as_str(), out["frames"].as_u64()),
+        (Some("finished"), Some("prores_4444"), Some(14)),
+        "{out}"
+    );
+    assert_eq!(out["bytes"].as_u64(), Some(std::fs::metadata(&path).expect("the file").len()), "{out}");
+    assert!(!root.join("take.mov.part").exists(), "the partial file is moved into place");
+    if !ffprobe_available() {
+        eprintln!("ffprobe is not installed; the container check is for hosts that have it (CI does)");
+    } else {
+        let probe = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0", "-count_frames"])
+            .args(["-show_entries", "stream=codec_name,profile,width,height,pix_fmt,r_frame_rate,nb_read_frames", "-of", "csv=p=0"])
+            .arg(&path)
+            .output()
+            .expect("ffprobe");
+        assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "prores,4444,160,100,yuv444p12le,10/1,14");
+    }
+    // The same take with a PNG sequence writes both: a second step of 1 s is 11 frames.
+    let mut both = output.clone();
+    both["frames_dir"] = json!(root.join("frames"));
+    both["png_depth"] = json!(16);
+    call_with(&mut s, json!({"script": [{"yaw": 10}], "output": both})).expect("a mov and 16-bit PNGs");
+    assert_eq!(pngs(&root.join("frames")).len(), 11);
     std::fs::remove_dir_all(root).ok();
 }
 

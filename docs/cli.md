@@ -17,7 +17,7 @@ simee doctor --fix [--yes]                   # run the fixes that need no sudo o
 
 `doctor` is the API method of the same name (so MCP and the desktop run it too); the CLI renders
 it. It reads this host, nothing else, and changes nothing. On a Mac it checks the chip, macOS, Xcode
-(its license, first launch, and CoreSimulator's version against Xcode's) and Hypervisor.framework; on Linux, `/dev/kvm` (present, and this
+(its license, first launch, and CoreSimulator's version against Xcode's (when Xcode's can be read)) and Hypervisor.framework; on Linux, `/dev/kvm` (present, and this
 user can open it); on Windows, the Windows Hypervisor Platform. On every host it checks Android's
 SDK root (and which variable chose it), the AVD home, adb (path, version, whether its server
 answers), the renderer and its source, installed images against the host's ABI, the one `emu` a
@@ -77,6 +77,8 @@ simee --set ~/farm/sims screenshot farm-1 shot.png
 simee --set ~/farm/sims list
 simee --set ~/farm/sims shutdown farm-1 && simee --set ~/farm/sims delete farm-1
 ```
+
+**Journal (`journal`).** `simee journal <device>` lists what a lease changed on an Android device (`--reveal` shows the values); `--revert [--to-seq N]` puts it back. Both need `simee serve`: the journal lives in the server.
 
 **Leasing a device (`device-lease`).** `simee --owner ci device-lease <device> acquire --ttl 300` gives the owner
 `ci` the device for 5 minutes (`renew`, `release`, `force` and `status` are the other actions; every action but `status` needs `simee serve` and fails without it,

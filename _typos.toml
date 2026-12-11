@@ -38,6 +38,11 @@ extend-exclude = [
   # The imported playground app's modules are nested one level deeper (#2487): British spellings, a
   # minified script and base64 fixtures.
   "ondevice/android/playground/",
+  # AutoMobile's iOS runner and its wire package, imported the same way (#2455).
+  "ondevice/ios/control-proxy/Sources/",
+  "ondevice/ios/control-proxy/Tests/",
+  "ondevice/ios/sdk-wire/Sources/",
+  "ondevice/ios/sdk-wire/Tests/",
   "ondevice/test/",
   "ondevice/schemas/",
   "ondevice/samples/",
@@ -73,6 +78,8 @@ POM_LICENCE_NAME = "POM_LICENCE_NAME"
 POM_LICENCE_URL = "POM_LICENCE_URL"
 
 [default.extend-words]
+# AARE, the Android Auto reverse-engineering project (prototux/AARE), cited in docs/research/car-head-unit-arm64.md.
+AARE = "AARE"
 # iOS's Spotlight index daemon, `com.apple.searchd` (the slim profile, crates/sim-trace/src/launchd_profiles.rs).
 searchd = "searchd"
 # The 16550 UART's registers: THR (transmit holding register) and LSR's THRE bit.

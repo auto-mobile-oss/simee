@@ -36,6 +36,7 @@ pub mod queue;
 pub mod ring;
 pub mod store;
 pub mod tar;
+pub mod touch;
 pub mod track;
 
 pub use manifest::{

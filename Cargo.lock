@@ -3227,6 +3227,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-aap"
+version = "0.5.1"
+dependencies = [
+ "rcgen",
+ "rustls",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "simee-android"
 version = "0.5.1"
 dependencies = [
@@ -3373,6 +3382,7 @@ dependencies = [
  "regex",
  "roxmltree",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "sha2",
  "simee-a11y",
@@ -3394,6 +3404,7 @@ dependencies = [
  "simee-apple-tooling",
  "simee-bundle",
  "simee-core",
+ "simee-hostclock",
  "simee-netshape",
  "thiserror 2.0.21",
 ]

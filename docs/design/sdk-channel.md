@@ -54,7 +54,7 @@ issues").
 | View hierarchy, window classes, safe-area insets, `view_hierarchy` events | CtrlProxy, not the SDK | `ViewHierarchy/` (`/hierarchy`) | host possible | `observe`, `watch`, `safe_area` |
 | Highlight overlays | CtrlProxy | `/highlight` | host possible | drawn on the host over frames ([automobile-observe.md](../automobile-observe.md)) |
 | Network capture: requests, headers, bodies | `network/AutoMobileNetworkInterceptor.kt`, `NetworkBodyCapture.kt` | `Network/NetworkCaptureRecorder.swift` | host possible | `network_inspect`, `network_flows`, `network_har` |
-| WebSocket frames | `network/AutoMobileWebSocket*.kt` | `websocket_frame` events | host possible | not built: the proxy stops parsing at `101 Switching Protocols` (`sim-netshape/src/h1.rs`); unfiled |
+| WebSocket frames | `network/AutoMobileWebSocket*.kt` | `websocket_frame` events | host possible | built (#3202): `network_inspect` decodes the frames after a `101` into the flow's `ws_frames` (`sim-netshape/src/ws.rs`), `ws://` and `wss://`; the flow is logged at the upgrade and its frames are readable while the socket is open (`network_flows` `seq` + `frames_after`); WebSocket over HTTP/2 (RFC 8441) is not decoded |
 | Network mock rules, error simulation, fault rules | `network/NetworkMockRuleStore.kt` (broadcasts) | `/network/mock`, `/network/error-simulation`, `/network/fault-rules` | host possible | `network_mock`, `network_breakpoints`, `network_shape`, `connectivity` |
 | SharedPreferences, DataStore, UserDefaults: read, write, change events | `storage/` | `Storage/UserDefaults*.swift`, `/preferences`, `storage_changed` | host possible | `prefs_*`, `prefs` watch |
 | Databases: SQLite, Room, Core Data | `database/` | `Storage/DatabaseInspector.swift`, `/db/*` | host possible: Room's and Core Data's stores are SQLite files | `db_*`, `db` watch; #2518 for Core Data entities. A custom non-SQLite `DatabaseDriver` loses inspection (accepted by the owner decision) |
@@ -189,8 +189,7 @@ and are told apart by `bundle_id` and token (each app gets its own token).
   `prefs`, `db` and `app_state` read those from the host.
 - **#2482 (`sdk_request`).** Add `car.templates`, `car.action`, `accessibility.focus` and
   `accessibility.magic_tap` to its kinds; `keystore.reset` comes with #2517.
-- **To file:** WebSocket frame decoding in `network_inspect` (the audit's one host-possible gap);
-  the port of the in-app-only SDK modules into `ondevice/android` and `ondevice/ios`, including the
+- **To file:** the port of the in-app-only SDK modules into `ondevice/android` and `ondevice/ios`, including the
   socket client this design describes.
 
 ## Open questions, for the issues that build it

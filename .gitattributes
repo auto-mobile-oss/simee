@@ -6,3 +6,8 @@
 # A list of independent bullets (docs/benchmarks-pending.md): two PRs that each add one keep both.
 # Never for a table or an ordered list.
 /docs/benchmarks-pending.md merge=union
+
+# The e2e harness's baseline and kept reports are written by scripts/e2e/harness.py (each file
+# whole, no prose to review): collapsed in GitHub's diffs and left out of its language counts.
+/scripts/e2e/baseline.json linguist-generated=true
+/scripts/e2e/reports/** linguist-generated=true

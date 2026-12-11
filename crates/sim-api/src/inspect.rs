@@ -120,6 +120,8 @@ pub fn reveals_secrets(method: &str, p: &Value) -> bool {
         // A recording's rows as they were recorded: arguments typed, log messages, credential headers.
         "recording_events" => set("reveal"),
         "recording_export" => set("reveal"),
+        // The journal's priors and applied values can be user data (#2462).
+        "journal" => set("reveal"),
         _ => false,
     }
 }
@@ -160,6 +162,7 @@ pub(crate) fn flows(key: &str, p: &Value, missing: &str) -> Result<Value, String
     let bodies = crate::params::opt_bool(p, "bodies")?.unwrap_or(false);
     let reveal = crate::params::opt_bool(p, "reveal")?.unwrap_or(false);
     let seq = crate::params::opt_u64(p, "seq");
+    let after = crate::params::opt_u64(p, "frames_after");
     if bodies && !reveal {
         return Err("`bodies: true` returns decrypted bodies, which may hold secrets: pass `reveal: true` with it (an MCP client \
                     confirms that)"
@@ -171,7 +174,10 @@ pub(crate) fn flows(key: &str, p: &Value, missing: &str) -> Result<Value, String
             Some(n) => px.flow_view(n, reveal).into_iter().collect(),
             None => px.flows_since(since, bodies),
         };
-        let flows: Vec<_> = if reveal { flows } else { flows.iter().map(sim_netshape::proxy::Flow::redacted).collect() };
+        let mut flows: Vec<_> = if reveal { flows } else { flows.iter().map(sim_netshape::proxy::Flow::redacted).collect() };
+        for f in &mut flows {
+            f.ws_cursor(after);
+        }
         serde_json::to_value(flows).map_err(|e| e.to_string())
     })
 }
@@ -1049,6 +1055,37 @@ pub(crate) mod tests {
         let all = super::flows("redact", &json!({"bodies": true, "reveal": true}), "none").expect("bodies");
         assert!(all[0].get("response_body").is_some());
         super::with_proxies(|m| m.remove("redact"));
+    }
+
+    /// A WebSocket's flow is listed while it is open, with the frames so far and the cursor for
+    /// the next read: `frames_after` returns only the frames numbered from it.
+    #[test]
+    fn an_open_websocket_lists_its_frames_and_a_cursor_reads_only_the_new_ones() {
+        use serde_json::json;
+        use sim_netshape::proxy::{Flow, Proxy};
+        use sim_netshape::ws::WsFrame;
+        let dir = sim_core::scratch::Scratch::new("sa-inspect-ws");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let px = Proxy::start(dir.join("p.conf")).expect("proxy");
+        let mut f = Flow::connection("GET", "chat.test", 443);
+        f.status = Some(101);
+        f.ws_open = true;
+        f.ws_dropped = 4;
+        f.ws_frames =
+            (0..3).map(|n| WsFrame { at_ms: n, dir: "down".into(), opcode: "text".into(), size: 1, ..WsFrame::default() }).collect();
+        px.record_flow(f);
+        super::with_proxies(|m| m.insert("ws-open".into(), px));
+        let first = super::flows("ws-open", &json!({}), "none").expect("list");
+        assert_eq!(
+            (first[0]["ws_open"].clone(), first[0]["ws_frames"].as_array().map(Vec::len), first[0]["ws_next"].clone()),
+            (json!(true), Some(3), json!(7))
+        );
+        let next = super::flows("ws-open", &json!({"seq": 1, "frames_after": 6}), "none").expect("next");
+        let at: Vec<_> = next[0]["ws_frames"].as_array().expect("frames").iter().map(|f| f["at_ms"].clone()).collect();
+        assert_eq!((at, next[0]["ws_next"].clone(), next[0]["ws_dropped"].clone()), (vec![json!(2)], json!(7), json!(4)));
+        let none = super::flows("ws-open", &json!({"seq": 1, "frames_after": 7}), "none").expect("none");
+        assert!(none[0].get("ws_frames").is_none() && none[0]["ws_next"] == json!(7), "{none}");
+        super::with_proxies(|m| m.remove("ws-open"));
     }
 
     /// `network_har` writes a HAR 1.2 file only its owner can read: requests without bodies or

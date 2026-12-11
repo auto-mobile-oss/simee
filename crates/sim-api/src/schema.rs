@@ -114,6 +114,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "restore_clipboard" | "clear" => Bool,
         // iOS input (#1177): repair a dtuhidd input switch before sending.
         "repair" => Bool,
+        // siri (#2486): the words said to Siri.
+        "phrase" => Str,
         // select (#1120): what to extend the selection over, and by how many steps.
         "extent" => Str,
         // scene_record: where the video and frames go (an object, typed by `scene_output`), and what
@@ -172,6 +174,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "owner" => Str,
         "ttl_s" if method == "device_lease" => Num,
         "persist" if method == "device_lease" => Bool,
+        // journal (#2462): reveal is below with the other secret-bearing flag; revert's point.
+        "to_seq" if method == "journal_revert" => Int,
         // every iOS method's device set (#409)
         "set" => Str,
         // connections (#651): add the DNS lookups the device's NAT saw as rows of their own.
@@ -211,6 +215,12 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "min_ms" if method == "audio_wait" => Int,
         "gap" if method == "screenshot_compare" => Int,
         "metric" if method == "screenshot_compare" => Str,
+        // gym_check (#2563): a task file or inline checks, the episode's seed or recorded parameters, the agent's answer.
+        "task" if method == "gym_check" => Str,
+        "checks" if method == "gym_check" => Objects,
+        "seed" if method == "gym_check" => Int,
+        "params" if method == "gym_check" => Obj,
+        "which" | "answer" if method == "gym_check" => Str,
         // touch_latency (#2521): how many inputs to time.
         "samples" if method == "touch_latency" => Int,
         "bytes" if method == "record_ring" => Int,
@@ -243,9 +253,14 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "side" if method == "window_mode" => Str,
         // app_ops and notification_policy (#2472): the op's name and the listener's component; the on/off fields.
         "op" | "listener" => Str,
+        // notification_post (#2471): the notification's title.
+        "title" if method == "notification_post" => Str,
         "enabled" | "dnd_access" | "listener_access" => Bool,
         // getprop (#2474): the property names to read.
         "keys" if method == "getprop" => Strings,
+        // wear (#2523): the surface's carousel-independent slot, and the watch's ambient state, surface and face.
+        "slot" if method == "wear" => Int,
+        "ambient" | "surface" | "watch_face" if method == "wear" => Str,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,
         // system and clock (#2446): do not disturb's filter, one scale for the three animations, the
@@ -305,6 +320,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // car_start (#437)
         "resolution" => Str,
         "dpi" => Int,
+        // ctrlproxy (#2458): the runner's .xctestrun, and the host port it serves on.
+        "xctestrun" => Str,
+        "port" if method == "ctrlproxy" => Int,
         // accessibility (#674): a size name or index, a filter name, and the on/off fields.
         "text_size" => Doc,
         "color_filter" => Str,
@@ -367,7 +385,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // startup_time (#166): starts to time (iOS also takes settle_ms and timeout_ms).
         "runs" => Int,
         // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.
-        "body_limit" | "since" | "seq" => Int,
+        "body_limit" | "since" | "seq" | "frames_after" => Int,
         // network_replay (#648): the seq of the flow to send again.
         "flow" => Int,
         "bodies" | "reveal" => Bool,
@@ -382,6 +400,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "screenshot" => Bool,
         // fold on an iPhone Duo (#883): how the hinge moves.
         "motion" | "band" => Str,
+        // rotate on an iPhone Duo (#3055): the hinge relay or a sweep.
+        "via" if method == "rotate" => Str,
         "duration" => Num,
         "booted" | "companions" | "on" | "suppressed" | "undo" | "shaped" | "settle" | "settle_foreground" | "audio" | "mute" | "sizes"
         | "offline" | "proxy" | "face" | "foreground" | "eraser" | "folded" | "continuous" | "restart" | "stream" | "stop_stream"
@@ -422,6 +442,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // boot, boot_many and park on Android (#2719): a balloon, and what it holds.
         "balloon" => Bool,
         "balloon_mib" => Int,
+        // boot and create on Android (#2515): hardware options.
+        "cold" | "wipe_data" => Bool,
+        "gpu" | "lcd" => Str,
+        "memory_mb" | "ram_mb" | "heap_mb" | "cores" | "disk_mb" => Int,
         "intensity" => Num,
         // environment (#1378)
         "time_of_day" | "brightness" | "heading" | "cloud_cover" | "tilt" | "roll" => Num,
@@ -1064,6 +1088,7 @@ mod tests {
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
             (_, "screenshot_compare") => text(crate::compare::shot_options(p)),
             (_, "screen_compare") => text(crate::compare::screen_options(p)),
+            (_, "gym_check") => text(crate::gym_check::options(p)),
             (_, "thumbnail") => text(crate::thumbnail::options(p)),
             (_, "reset") => text(crate::device_reset::keep_param(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),

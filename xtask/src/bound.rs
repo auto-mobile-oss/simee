@@ -55,6 +55,12 @@ pub enum Ended {
 /// it is captured (read as it is written, so a full pipe can't stall the child). On a timeout the
 /// child's whole process tree is killed and reaped before this returns.
 pub fn run_bounded(command: &mut Command, budget: Duration, stream: bool) -> std::io::Result<Ended> {
+    run_bounded_with_grace(command, budget, stream, LEAK_GRACE)
+}
+
+/// [`run_bounded`] with the leaked-pipe grace named, so a test of that path doesn't wait out the
+/// real one.
+fn run_bounded_with_grace(command: &mut Command, budget: Duration, stream: bool, leak_grace: Duration) -> std::io::Result<Ended> {
     if !stream {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
     }
@@ -81,14 +87,14 @@ pub fn run_bounded(command: &mut Command, budget: Duration, stream: bool) -> std
     // started, holding the inherited pipe) would keep a plain `output()` blocked forever, the
     // likeliest cause of #2921's hang, so the readers get a short grace and are then abandoned.
     let output = readers.map(|(out, err)| {
-        let grace = Instant::now() + if status.is_some() { LEAK_GRACE } else { Duration::ZERO };
+        let grace = Instant::now() + if status.is_some() { leak_grace } else { Duration::ZERO };
         let (stdout, out_cut) = out.collect(grace);
         let (mut stderr, err_cut) = err.collect(grace);
         if out_cut || err_cut {
             stderr.extend_from_slice(
                 format!(
-                    "\nxtask: output cut off: a process the step started still holds its pipe open {} s after the step ended\n",
-                    LEAK_GRACE.as_secs()
+                    "\nxtask: output cut off: a process the step started still holds its pipe open {:.0} s after the step ended\n",
+                    leak_grace.as_secs_f32()
                 )
                 .as_bytes(),
             );
@@ -303,7 +309,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn output_read_before_a_leaked_pipe_closes_is_kept_with_a_note() {
-        let ended = run_bounded(&mut sh("sleep 60 & echo kept"), Duration::from_secs(60), false).expect("spawn");
+        let ended =
+            run_bounded_with_grace(&mut sh("sleep 60 & echo kept"), Duration::from_secs(60), false, Duration::from_secs(1)).expect("spawn");
         let Ended::Exited { output: Some(o), .. } = ended else { panic!("{ended:?}") };
         assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "kept");
         assert!(String::from_utf8_lossy(&o.stderr).contains("output cut off"));
@@ -339,7 +346,8 @@ mod tests {
     fn a_descendant_holding_the_output_open_does_not_hold_the_step() {
         // The shell exits at once; its background child keeps stdout open for a minute.
         let start = Instant::now();
-        let ended = run_bounded(&mut sh("sleep 60 & echo done"), Duration::from_secs(60), false).expect("spawn");
+        let ended =
+            run_bounded_with_grace(&mut sh("sleep 60 & echo done"), Duration::from_secs(60), false, Duration::from_secs(1)).expect("spawn");
         let Ended::Exited { status, .. } = ended else { panic!("{ended:?}") };
         assert!(status.success());
         assert!(start.elapsed() < Duration::from_secs(30), "waited for the leaked pipe");

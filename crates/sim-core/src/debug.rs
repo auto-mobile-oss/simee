@@ -1,5 +1,5 @@
 //! Named values for the debug surface: render-server overlays, Dynamic Type sizes, status bar
-//! enums, biometric notifications and the shake notification.
+//! enums, biometric notifications, the shake notification and Siri's typed requests.
 
 /// Core Animation render-server debug overlays: (id, key, label). Ids were mapped by toggling each
 /// option on a running device and comparing frames.
@@ -82,6 +82,93 @@ pub fn ios_shake_refusal(given: &[&str]) -> Option<String> {
     ))
 }
 
+/// The longest Siri phrase `siri` sends, in bytes: a spoken request is a sentence, and the
+/// phrase travels as one argument to simee's in-device tool.
+pub const SIRI_PHRASE_MAX: usize = 1000;
+
+/// `siri`'s `phrase`, checked before anything reaches the device: trimmed, not empty, no NUL
+/// (it is a program argument) and at most [`SIRI_PHRASE_MAX`] bytes. Errors never quote it (a
+/// phrase can be anything the caller typed).
+pub fn siri_phrase(phrase: &str) -> Result<&str, String> {
+    let phrase = phrase.trim();
+    if phrase.is_empty() {
+        return Err("`phrase` is empty: give the words to say to Siri".into());
+    }
+    if phrase.contains('\0') {
+        return Err("`phrase` contains a NUL character".into());
+    }
+    if phrase.len() > SIRI_PHRASE_MAX {
+        return Err(format!("`phrase` is {} bytes; Siri takes at most {SIRI_PHRASE_MAX}", phrase.len()));
+    }
+    Ok(phrase)
+}
+
+/// What simee's in-device Siri tool answered (`native/siritool.m`): [`SiriReply::Sent`] once
+/// assistantd has the request and Siri can take it; `Off` when Siri is turned off on the device;
+/// `Unavailable` when the runtime lacks the class or method the tool looks up; `Declined` when
+/// SpringBoard dismisses the request at once (Siri flashes "Siri Not Available"). Each carries the
+/// reason, ready to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SiriReply {
+    Sent,
+    Off(String),
+    Unavailable(String),
+    Declined(String),
+}
+
+/// The most of the tool's stderr an error quotes, in bytes (its end, where a crash says why).
+const SIRI_STDERR_TAIL: usize = 400;
+
+impl SiriReply {
+    /// Reads the tool's output: the last non-empty line of `stdout` is `ok`, `off: <why>`,
+    /// `unavailable: <why>` or `declined: <code>`; anything else is an error naming what came back,
+    /// and one with no answer at all quotes the end of `stderr`.
+    pub fn parse(stdout: &str, stderr: &str) -> Result<SiriReply, String> {
+        let line = stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("");
+        if line == "ok" {
+            Ok(SiriReply::Sent)
+        } else if let Some(why) = line.strip_prefix("off: ") {
+            Ok(SiriReply::Off(why.to_owned()))
+        } else if let Some(why) = line.strip_prefix("unavailable: ") {
+            Ok(SiriReply::Unavailable(why.to_owned()))
+        } else if let Some(code) = line.strip_prefix("declined: ") {
+            Ok(SiriReply::Declined(siri_decline_reason(code.trim())))
+        } else if line.is_empty() {
+            let tail = stderr_tail(stderr);
+            Err(if tail.is_empty() {
+                "the Siri tool exited without an answer".into()
+            } else {
+                format!("the Siri tool exited without an answer; its stderr ends: {tail}")
+            })
+        } else {
+            Err(format!("the Siri tool answered `{line}`"))
+        }
+    }
+}
+
+/// Why SpringBoard dismissed a Siri request, from the tool's `declined:` code (the branch of
+/// `+[AFUISiriSession availabilityState]` that refused it).
+pub fn siri_decline_reason(code: &str) -> String {
+    match code {
+        "no-network" => "Siri dismissed the request at once (\"Siri Not Available: Data for using Siri is downloading\"): \
+             the device has no network path and this runtime has no on-device understanding for its language \
+             (iOS 26.5's simulator lacks it); Siri answers on iOS 27.2"
+            .into(),
+        "locked" => "Siri dismissed the request at once: the device hasn't been unlocked since it booted".into(),
+        other => format!("Siri dismissed the request at once (availability `{other}`)"),
+    }
+}
+
+/// The end of `stderr`, trimmed, at most [`SIRI_STDERR_TAIL`] bytes on a character boundary.
+fn stderr_tail(stderr: &str) -> &str {
+    let s = stderr.trim();
+    let mut start = s.len().saturating_sub(SIRI_STDERR_TAIL);
+    while !s.is_char_boundary(start) {
+        start += 1;
+    }
+    &s[start..]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,5 +196,48 @@ mod tests {
             let why = ios_shake_refusal(given).unwrap_or_else(|| panic!("{given:?} refused"));
             assert!(why.starts_with(&format!("`{named}` is Android's")), "{why}");
         }
+    }
+
+    #[test]
+    fn siri_phrases_are_trimmed_and_bounded() {
+        assert_eq!(siri_phrase("  what time is it \n"), Ok("what time is it"));
+        assert!(siri_phrase(" \t").expect_err("empty").contains("empty"));
+        assert!(siri_phrase("a\0b").expect_err("nul").contains("NUL"));
+        assert_eq!(siri_phrase(&"a".repeat(SIRI_PHRASE_MAX)).map(str::len), Ok(SIRI_PHRASE_MAX));
+        let why = siri_phrase(&"secret ".repeat(200)).expect_err("too long");
+        assert!(why.contains("at most 1000") && !why.contains("secret"), "{why}");
+    }
+
+    #[test]
+    fn the_siri_tools_answers_are_read() {
+        assert_eq!(SiriReply::parse("ok\n", ""), Ok(SiriReply::Sent));
+        assert_eq!(SiriReply::parse("noise\nok\n\n", ""), Ok(SiriReply::Sent));
+        assert_eq!(SiriReply::parse("off: Siri is turned off\n", ""), Ok(SiriReply::Off("Siri is turned off".into())));
+        assert_eq!(
+            SiriReply::parse("unavailable: no AFSettingsConnection", ""),
+            Ok(SiriReply::Unavailable("no AFSettingsConnection".into()))
+        );
+        assert!(SiriReply::parse("", "").expect_err("nothing").ends_with("without an answer"));
+        assert!(SiriReply::parse("what", "").expect_err("other").contains("`what`"));
+    }
+
+    #[test]
+    fn a_declined_request_says_why_siri_dismissed_it() {
+        let Ok(SiriReply::Declined(why)) = SiriReply::parse("declined: no-network\n", "") else { panic!("not declined") };
+        assert!(why.contains("Siri Not Available") && why.contains("on-device understanding"), "{why}");
+        let Ok(SiriReply::Declined(why)) = SiriReply::parse("declined: locked", "") else { panic!("not declined") };
+        assert!(why.contains("unlocked since it booted"), "{why}");
+        let Ok(SiriReply::Declined(why)) = SiriReply::parse("declined: 7", "") else { panic!("not declined") };
+        assert!(why.contains("`7`"), "{why}");
+    }
+
+    #[test]
+    fn no_answer_quotes_the_end_of_stderr() {
+        let why = SiriReply::parse("\n", "dyld: loading\nAbort trap: 6\n").expect_err("no answer");
+        assert!(why.ends_with("its stderr ends: dyld: loading\nAbort trap: 6"), "{why}");
+        let long = format!("{}é{}", "x".repeat(10), "y".repeat(SIRI_STDERR_TAIL - 1));
+        let why = SiriReply::parse("", &long).expect_err("no answer");
+        let tail = why.rsplit("ends: ").next().unwrap_or("");
+        assert!(tail.len() <= SIRI_STDERR_TAIL && tail.ends_with('y') && !tail.contains('x'), "{tail}");
     }
 }
