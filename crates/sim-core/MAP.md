@@ -3,6 +3,7 @@
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
 - `adb_server.rs` (whether an adb in the process table runs from a `platform-tools` directory, #859)
+- `android_hw.rs` (hardware options of an Android `boot` and `create`, #2515: `cold`, `wipe_data`, `gpu`, `memory_mb`, `cores` checked and turned into emu flags; `lcd`, `ram_mb`, `heap_mb`, `cores`, `disk_mb` checked and turned into `config.ini` values)
 - `android_install.rs` (Android `install` options, #2441: `downgrade`, `grant_all`, `test`, `user` as `adb install` / `install-multiple` arguments, `pm install-existing`, and the `pm install-create`/`write`/`commit` session commands of the native path; pm's `Failure [CODE]` mapped to what to do, a refused downgrade first)
 - `android_users.rs` (`users`, #2474: `pm list users`' rows (id, name, flags, running) and `am get-current-user`; an output with no row is an error, since `pm` exits 0 on failure)
 - `android_widgets.rs` (`widgets` on Android, #3050: the request (list, bind, read, remove) checked, `dumpsys appwidget`'s providers and bound ids read (sizes decoded from `TypedValue` complexes, on every release; an unreadable provider row skipped and counted), the guest agent's dump, bind and delete requests, which ids `remove` may delete, and the widgets on screen read from an accessibility tree (host views, not the picker's previews))

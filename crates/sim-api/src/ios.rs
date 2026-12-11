@@ -5400,6 +5400,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "device_types" => serde_json::to_value(s.ctx()?.device_types().map_err(err)?).map_err(err),
         "create" => {
+            crate::android::reject_android_hw("create", p)?;
             let device_type = need_str(p, "device_type")?;
             // The one method that makes a device set's directory (#409): opening a set makes none.
             if let Some(set) = s.set()? {
@@ -5501,6 +5502,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(Value::Null)
         }
         "boot" => {
+            crate::android::reject_android_hw("boot", p)?;
             // One deadline for the connect, the boot call and the wait (#2380).
             let called = Instant::now();
             let ready = ready::ready_param(p)?;

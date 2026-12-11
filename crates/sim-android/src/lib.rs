@@ -678,6 +678,20 @@ impl Android {
         device: Option<&str>,
         created_by: Option<&str>,
     ) -> Result<DeviceInfo, String> {
+        self.create_device_with(name, system_image, form_factor, device, created_by, &sim_core::android_hw::CreateHw::default())
+    }
+
+    /// [`Android::create_device`] with `hw`'s screen, RAM, heap, cores and data partition in place
+    /// of the form factor's (#2515): what `avdmanager` takes as `-d` hardware overrides.
+    pub fn create_device_with(
+        &self,
+        name: &str,
+        system_image: &str,
+        form_factor: Option<FormFactor>,
+        device: Option<&str>,
+        created_by: Option<&str>,
+        hw: &sim_core::android_hw::CreateHw,
+    ) -> Result<DeviceInfo, String> {
         if let Some(tag) = created_by.filter(|t| !sim_core::storage::valid_tag(t)) {
             return Err(format!("`created_by` '{tag}' isn't a tag (lowercase letters, digits, - and _, at most 32)"));
         }
@@ -718,6 +732,16 @@ impl Android {
         let mut new = NewAvd::for_profile(name, &sysdir, &profile);
         if let Some(tag) = created_by {
             new.extra.push((sim_core::storage::CREATED_BY_KEY.to_owned(), tag.to_owned()));
+        }
+        if let Some((w, h, dpi)) = hw.lcd {
+            let dpi = dpi.unwrap_or(new.lcd.2);
+            new = new.with_lcd((w, h, dpi));
+        }
+        new.ram_mb = hw.ram_mb.unwrap_or(new.ram_mb);
+        new.cores = hw.cores.unwrap_or(new.cores);
+        for (key, value) in hw.extra() {
+            new.extra.retain(|(k, _)| *k != key);
+            new.extra.push((key, value));
         }
         self.env.create_avd(&new).map_err(|e| e.to_string())?;
         Ok(self.describe(name, &[]).info)

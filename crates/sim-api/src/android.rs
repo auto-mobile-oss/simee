@@ -108,6 +108,56 @@ fn reject_ios_ready(method: &str, p: &Value) -> Result<(), String> {
     }
 }
 
+/// A whole-number parameter: absent or null is `None`, anything else that isn't a whole number is refused.
+fn whole(p: &Value, key: &str) -> Result<Option<u64>, String> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_u64().map(Some).ok_or_else(|| format!("{key} must be a whole number")),
+    }
+}
+
+/// `boot`'s hardware options on Android (#2515): `cold`, `wipe_data`, `gpu`, `memory_mb`, `cores`,
+/// checked, as emu flags.
+pub(crate) fn boot_hw(p: &Value) -> Result<sim_core::android_hw::BootHw, String> {
+    let gpu = match p.get("gpu") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_str().ok_or("gpu must be a mode name (auto, host, swiftshader_indirect, ...)")?),
+    };
+    sim_core::android_hw::BootHw::new(
+        opt_bool(p, "cold")?.unwrap_or(false),
+        opt_bool(p, "wipe_data")?.unwrap_or(false),
+        gpu,
+        whole(p, "memory_mb")?,
+        whole(p, "cores")?,
+    )
+}
+
+/// `create`'s hardware options on Android (#2515): `lcd`, `ram_mb`, `heap_mb`, `cores`, `disk_mb`, checked.
+pub(crate) fn create_hw(p: &Value) -> Result<sim_core::android_hw::CreateHw, String> {
+    let lcd = match p.get("lcd") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_str().ok_or("lcd must be `WIDTHxHEIGHT` or `WIDTHxHEIGHT@DPI`")?),
+    };
+    sim_core::android_hw::CreateHw::new(lcd, whole(p, "ram_mb")?, whole(p, "heap_mb")?, whole(p, "cores")?, whole(p, "disk_mb")?)
+}
+
+/// The hardware options an iOS `boot` or `create` was given: refused, not dropped (#2515).
+// Called by the iOS backend, which only macOS builds.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub(crate) fn reject_android_hw(method: &str, p: &Value) -> Result<(), String> {
+    let keys: &[&str] = if method == "boot" {
+        &["cold", "wipe_data", "gpu", "memory_mb", "cores"]
+    } else {
+        &["lcd", "ram_mb", "heap_mb", "cores", "disk_mb"]
+    };
+    for key in keys {
+        if !matches!(p.get(*key), None | Some(Value::Null | Value::Bool(false))) {
+            return Err(format!("`{method}` takes `{key}` for Android devices only (an AVD's hardware)"));
+        }
+    }
+    Ok(())
+}
+
 /// [`reject_ios_boot_params`] for any table of iOS-only parameters.
 fn reject_ios_params(method: &str, p: &Value, params: &[(&str, &str)]) -> Result<(), String> {
     for (key, why) in params {
@@ -1112,11 +1162,22 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             }
             let (timeout, audio) = boot_options(p)?;
             let balloon = balloon_options(p)?;
+            let hw = boot_hw(p)?;
+            // Flags only reach a launch: an emulator running already keeps the ones it has.
+            if d.running.is_some() && !hw.is_default() {
+                return Err(format!(
+                    "{} is running: `cold`, `wipe_data`, `gpu`, `memory_mb` and `cores` apply to a launch; `shutdown` it first",
+                    d.info.name
+                ));
+            }
             // An emulator already running is waited on; only a launch needs a guest this host runs.
             if let Some(why) = d.boot_blocker().filter(|_| d.running.is_none() && s.checks_guest()) {
                 return Err(format!("{} can't boot on this host: {why}", d.info.name));
             }
-            let note = d.boot_asking_with(&android, timeout, audio, balloon.flags(), &crate::progress::launching)?;
+            let mut flags: Vec<String> = balloon.flags().iter().map(|f| (*f).to_owned()).collect();
+            flags.extend(hw.flags());
+            let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+            let note = d.boot_asking_with(&android, timeout, audio, &flags, &crate::progress::launching)?;
             // adbd forgot its reverses when the device stopped: put back the recorded ones (#168).
             // `port_reverse list` shows any that didn't take as inactive.
             for failed in crate::android_net::restore_reverses(&android, &d.info.udid) {
@@ -2099,6 +2160,71 @@ mod tests {
         let err = out["devices"][0]["error"].as_str().unwrap_or_default();
         assert!(err.contains("foreign can't boot on this host") && err.contains("emu -provision 36"), "{out}");
         assert_eq!(out["failed"], 1, "{out}");
+    }
+
+    #[test]
+    fn boot_hardware_options_become_emu_flags_and_bad_ones_are_refused() {
+        let hw = crate::android::boot_hw(
+            &json!({"cold": true, "wipe_data": true, "gpu": "swiftshader_indirect", "memory_mb": 3072, "cores": 2}),
+        )
+        .expect("valid");
+        assert_eq!(hw.flags(), ["-no-snapshot", "-wipe-data", "-gpu", "swiftshader_indirect", "-memory", "3072", "-cores", "2"]);
+        assert!(crate::android::boot_hw(&json!({"cold": null, "gpu": null})).expect("nulls").is_default());
+        for (p, want) in [
+            (json!({"gpu": "vulkan"}), "unknown mode"),
+            (json!({"gpu": 3}), "gpu must be"),
+            (json!({"memory_mb": "2g"}), "memory_mb must be a whole number"),
+            (json!({"cores": 0}), "cores"),
+            (json!({"cold": "yes"}), "cold"),
+        ] {
+            assert!(crate::android::boot_hw(&p).expect_err("refused").contains(want), "{p}");
+        }
+        // iOS is told, not silently given an AVD's options.
+        assert!(
+            crate::android::reject_android_hw("boot", &json!({"cores": 2})).expect_err("ios").contains("`cores` for Android devices only")
+        );
+        assert!(crate::android::reject_android_hw("create", &json!({"lcd": "720x1280"})).is_err());
+        assert!(crate::android::reject_android_hw("boot", &json!({"cold": false, "gpu": null})).is_ok());
+    }
+
+    #[test]
+    fn create_writes_the_hardware_options_into_the_avds_config() {
+        let root = sim_core::scratch::Scratch::short("sa-hw");
+        let abi = sim_core::form_factor::host_abi();
+        let image = root.join(format!("sdk/system-images/android-36/google_apis/{abi}"));
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        let mut s = Session::with_android(android);
+        let id = format!("system-images;android-36;google_apis;{abi}");
+        let p = json!({"platform": "android", "name": "big", "system_image": id, "lcd": "1080x2400@420", "ram_mb": 4096,
+            "heap_mb": 512, "cores": 6, "disk_mb": 8192});
+        call(&mut s, "create", &p).expect("create");
+        let config = std::fs::read_to_string(root.join("avd/big.avd/config.ini")).expect("config.ini");
+        for line in [
+            "hw.lcd.width=1080",
+            "hw.lcd.height=2400",
+            "hw.lcd.density=420",
+            "hw.ramSize=4096",
+            "hw.cpu.ncore=6",
+            "vm.heapSize=512",
+            "disk.dataPartition.size=8192M",
+        ] {
+            assert_eq!(config.lines().filter(|l| *l == line).count(), 1, "{line} once in {config}");
+        }
+        assert_eq!(config.lines().filter(|l| l.starts_with("disk.dataPartition.size=")).count(), 1, "{config}");
+        // A bad value creates nothing.
+        let err =
+            call(&mut s, "create", &json!({"platform": "android", "name": "bad", "system_image": id, "ram_mb": 1})).expect_err("range");
+        assert!(err.contains("ram_mb") && !root.join("avd/bad.avd").exists(), "{err}");
+        // Without options the defaults stand.
+        call(&mut s, "create", &json!({"platform": "android", "name": "plain", "system_image": id})).expect("plain");
+        let plain = std::fs::read_to_string(root.join("avd/plain.avd/config.ini")).expect("config.ini");
+        assert!(
+            plain.contains("hw.ramSize=2048") && plain.contains("disk.dataPartition.size=4G") && !plain.contains("vm.heapSize"),
+            "{plain}"
+        );
     }
 
     /// The parameters a dispatch test calls a two-backend method with (beside `device`).

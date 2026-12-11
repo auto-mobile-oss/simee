@@ -10,6 +10,7 @@ pub use sim_a11y as a11y;
 pub mod accessibility;
 pub mod adb_server;
 pub use sim_trace::agtrace;
+pub mod android_hw;
 pub mod android_image;
 pub mod android_install;
 pub mod android_settings;
