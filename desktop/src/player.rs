@@ -28,7 +28,7 @@ use sim_core::form_factor::{Kind, Shape};
 use sim_core::frame::Frame;
 use sim_recording::playback::{self, Command, FrameIndex, GopCache, Plan, Rows};
 use sim_recording::recording::events::Event as Recorded;
-use sim_recording::recording::touch::{self, Gesture, Style};
+use sim_recording::recording::touch::{self, Gestures, Style};
 use sim_recording::timeline::{Cursor, Dir};
 
 use crate::{Action, State, icons};
@@ -57,7 +57,7 @@ pub struct Opened {
     pub events: Vec<u64>,
     pub markers: Vec<u64>,
     /// The input track's taps, long presses and swipes, for the touch indicators (#3006).
-    pub touches: Vec<Gesture>,
+    pub touches: Gestures,
 }
 
 /// Where a session's frames come from.
@@ -837,7 +837,7 @@ pub fn canvas(p: &PlaybackSession, hidden: &[sim_recording::timeline::Track], da
 fn touch_layer(p: &PlaybackSession) -> Option<El> {
     let (style, opened) = (p.touches.as_ref()?, p.opened.as_ref()?);
     let (w, h) = p.pixels.size();
-    let marks = touch::marks(&opened.touches, style, i64::try_from(p.cursor.t_ns).unwrap_or(i64::MAX));
+    let marks = opened.touches.marks(style, i64::try_from(p.cursor.t_ns).unwrap_or(i64::MAX));
     if marks.is_empty() || w == 0 || h == 0 {
         return None;
     }
@@ -986,7 +986,7 @@ fn scene_opened(kind: Option<Kind>) -> Opened {
         index: FrameIndex::new(frames),
         events: vec![1_200_000_000, 3_400_000_000, 3_400_000_000, 7_800_000_000],
         markers: vec![4_000_000_000, 9_500_000_000],
-        touches: Vec::new(),
+        touches: Gestures::default(),
     }
 }
 
@@ -1030,7 +1030,7 @@ impl Source for LateSource {
             index: FrameIndex::new(frames),
             events: Vec::new(),
             markers: Vec::new(),
-            touches: Vec::new(),
+            touches: Gestures::default(),
         })
     }
 
@@ -1112,7 +1112,7 @@ mod tests {
             index: FrameIndex::new(refs),
             events: vec![250_000_000, 650_000_000],
             markers: vec![900_000_000],
-            touches: vec![],
+            touches: Gestures::default(),
         }
     }
 
@@ -1326,6 +1326,38 @@ mod tests {
         session.cursor.seek(450_000_000);
         session.touches = None;
         assert!(touch_layer(&session).is_none(), "off from the script");
+    }
+
+    #[test]
+    fn the_canvas_lays_the_touch_layer_over_the_frame_and_the_script_can_turn_it_off() {
+        fn tapped(_: &str) -> Box<dyn Source> {
+            let mut o = opened(30, 10);
+            let tap = sim_recording::recording::events::Event {
+                t: 0,
+                d_ns: None,
+                track: "input".into(),
+                kind: "tap".into(),
+                src: "api".into(),
+                args: json!({"x": 4, "y": 4}),
+                ok: None,
+            };
+            o.touches = touch::gestures(&[tap]);
+            Box::new(Fake { opened: o, decoded: Arc::default(), fail: false })
+        }
+        let mut rt = runtime(crate::bodies::android_scene);
+        rt.update(|s, _| {
+            s.player.connect_with(tapped, None);
+            s.actions.push(Action::OpenRecording("20261202-101500".into()));
+        });
+        until_shown(&mut rt);
+        assert!(info(&rt, "playback-touches").is_some(), "a ring over the frame at the tap");
+        rt.update(|s, _| {
+            if let Some(p) = s.player.shown_mut() {
+                p.touches = None;
+            }
+        });
+        frames(&mut rt);
+        assert!(info(&rt, "playback-touches").is_none(), "off: no layer");
     }
 
     #[test]
@@ -1565,7 +1597,15 @@ mod tests {
             };
             self.decoder = Some(sim_api::RecordingDecoder::open(&self.dir, &self.video, codec)?);
             let duration_ns = index.times().last().copied().unwrap_or(0) + 100_000_000;
-            Ok(Opened { title: "ring".into(), kind: None, duration_ns, index, events: vec![], markers: vec![], touches: vec![] })
+            Ok(Opened {
+                title: "ring".into(),
+                kind: None,
+                duration_ns,
+                index,
+                events: vec![],
+                markers: vec![],
+                touches: Gestures::default(),
+            })
         }
 
         fn decode(

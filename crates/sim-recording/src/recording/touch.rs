@@ -10,8 +10,11 @@
 //!   opacity while the finger is down, then fades like a tap's.
 //! - **Swipe or drag:** a ring at the finger and a trail behind it from where it started, which
 //!   fades once the finger lifts.
+//! - **Raw touches** (a click or drag in the desktop, recorded as `touch` samples with a phase):
+//!   each `down` to its `up` is a tap, a long press, or a swipe along the samples when it wandered
+//!   more than a few pixels.
 //! - **Left out:** events that failed, on another display, and kinds with no position (`key`,
-//!   `type`, raw `touch` samples, edge swipes).
+//!   `type`, edge swipes).
 //!
 //! Coordinates are the recorded ones, in the screen's pixels; the caller divides by the frame's
 //! size. Sizes are fractions of the frame's width, so a mark has the same look on any screen.
@@ -25,6 +28,9 @@ pub const LONG_PRESS_MS: i64 = 500;
 
 /// The points in a swipe's trail.
 const TRAIL_POINTS: usize = 24;
+
+/// A raw touch sample: time from the gesture's start, and place.
+pub type Sample = (i64, [f64; 2]);
 
 /// What a gesture was.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +51,8 @@ pub struct Gesture {
     pub from: [f64; 2],
     /// Where it lifted: `from` for a tap.
     pub to: [f64; 2],
+    /// A raw drag's samples, time from `t_ns` and place; empty for a straight swipe.
+    pub path: Vec<Sample>,
 }
 
 /// How the indicators look; the script picks it.
@@ -117,11 +125,95 @@ pub struct Mark {
     pub trail: Vec<[f64; 2]>,
 }
 
-/// The gestures of `events`' input track, in time order.
-pub fn gestures(events: &[Event]) -> Vec<Gesture> {
-    let mut out: Vec<Gesture> = events.iter().filter_map(gesture).collect();
-    out.sort_by_key(|g| g.t_ns);
+/// The gestures of an input track, in time order, with what [`Gestures::marks`] needs to find the
+/// live ones without walking them all.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Gestures {
+    items: Vec<Gesture>,
+    /// The longest any gesture is down.
+    longest: i64,
+}
+
+impl Gestures {
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn as_slice(&self) -> &[Gesture] {
+        &self.items
+    }
+
+    /// What is on the screen at `t_ns`: a binary search on the start time bounds the walk to the
+    /// gestures that began within the longest span and the fade before it.
+    pub fn marks(&self, style: &Style, t_ns: i64) -> Vec<Mark> {
+        let fade = i64::from(style.fade_ms) * 1_000_000;
+        let first = self.items.partition_point(|g| g.t_ns < t_ns.saturating_sub(fade).saturating_sub(self.longest));
+        let last = self.items.partition_point(|g| g.t_ns <= t_ns);
+        let live = self.items[first..last.max(first)].iter().filter(|g| t_ns.saturating_sub(g.t_ns.saturating_add(g.d_ns)) < fade);
+        live.map(|g| mark(g, style, t_ns, fade)).collect()
+    }
+}
+
+/// The gestures of `events`' input track: the API's `tap` and `swipe`, and the raw `touch`
+/// samples (phase `down`, `move`, `up`) the desktop records for a click or a drag.
+pub fn gestures(events: &[Event]) -> Gestures {
+    let mut items: Vec<Gesture> = events.iter().filter_map(gesture).collect();
+    items.extend(raw_touches(events));
+    items.sort_by_key(|g| g.t_ns);
+    let longest = items.iter().map(|g| g.d_ns).max().unwrap_or(0);
+    Gestures { items, longest }
+}
+
+/// How far (pixels) a raw touch may wander and still be a tap or a long press.
+const SLOP_PX: f64 = 20.0;
+
+/// The gestures of the raw `touch` samples: each `down` to the next `up`, the samples between as a
+/// path. One that stayed within [`SLOP_PX`] is a tap, or a long press when held [`LONG_PRESS_MS`].
+fn raw_touches(events: &[Event]) -> Vec<Gesture> {
+    let mut samples: Vec<(i64, &str, [f64; 2])> = events
+        .iter()
+        .filter(|e| e.track == "input" && e.kind == "touch" && e.ok != Some(false))
+        .filter(|e| e.args.get("display").and_then(Value::as_str).is_none_or(|d| d == "main"))
+        .filter_map(|e| Some((e.t, e.args.get("phase")?.as_str()?, [e.args.get("x")?.as_f64()?, e.args.get("y")?.as_f64()?])))
+        .collect();
+    samples.sort_by_key(|s| s.0);
+    let mut out = Vec::new();
+    let mut down: Option<(i64, Vec<Sample>)> = None;
+    for (t, phase, at) in samples {
+        match (phase, down.as_mut()) {
+            ("down", _) => down = Some((t, vec![(0, at)])),
+            ("move", Some((t0, path))) => path.push((t.saturating_sub(*t0), at)),
+            ("up", Some(_)) => {
+                let Some((t0, mut path)) = down.take() else { continue };
+                path.push((t.saturating_sub(t0), at));
+                out.push(raw_gesture(t0, path));
+            }
+            _ => {}
+        }
+    }
     out
+}
+
+fn raw_gesture(t_ns: i64, path: Vec<Sample>) -> Gesture {
+    let (from, to) = (path[0].1, path[path.len() - 1].1);
+    let d_ns = path[path.len() - 1].0.max(1);
+    let wandered = path.iter().any(|(_, p)| (p[0] - from[0]).hypot(p[1] - from[1]) > SLOP_PX);
+    if wandered {
+        return Gesture { kind: Kind::Swipe, t_ns, d_ns, from, to, path };
+    }
+    let long = d_ns >= LONG_PRESS_MS.saturating_mul(1_000_000);
+    Gesture {
+        kind: if long { Kind::LongPress } else { Kind::Tap },
+        t_ns,
+        d_ns: if long { d_ns } else { 0 },
+        from,
+        to: from,
+        path: Vec::new(),
+    }
 }
 
 fn gesture(e: &Event) -> Option<Gesture> {
@@ -132,47 +224,64 @@ fn gesture(e: &Event) -> Option<Gesture> {
     if a.get("display").and_then(Value::as_str).is_some_and(|d| d != "main") {
         return None;
     }
+    // Recorded numbers may be anything (an imported bundle's): a float cast saturates, and so do
+    // the products and sums here.
     let num = |k: &str| a.get(k).and_then(Value::as_f64);
+    let ms_ns = |ms: f64| (ms as i64).saturating_mul(1_000_000);
     let span = e.d_ns.unwrap_or(0).max(0);
     match e.kind.as_str() {
         "tap" => {
             let at = [num("x")?, num("y")?];
-            let hold = num("hold_ms").map_or(0, |h| h as i64);
-            let kind = if hold >= LONG_PRESS_MS { Kind::LongPress } else { Kind::Tap };
-            Some(Gesture { kind, t_ns: e.t, d_ns: hold.max(0) * 1_000_000, from: at, to: at })
+            let hold = num("hold_ms").map_or(0, ms_ns).max(0);
+            let kind = if hold >= LONG_PRESS_MS.saturating_mul(1_000_000) { Kind::LongPress } else { Kind::Tap };
+            Some(Gesture { kind, t_ns: e.t, d_ns: hold, from: at, to: at, path: Vec::new() })
         }
         "swipe" => {
             if a.get("edge").is_some_and(|v| !v.is_null()) {
                 return None;
             }
-            let ms = num("duration_ms").map_or(span, |d| d as i64 * 1_000_000);
-            Some(Gesture { kind: Kind::Swipe, t_ns: e.t, d_ns: ms.max(1), from: [num("x1")?, num("y1")?], to: [num("x2")?, num("y2")?] })
+            let ns = num("duration_ms").map_or(span, ms_ns);
+            Some(Gesture {
+                kind: Kind::Swipe,
+                t_ns: e.t,
+                d_ns: ns.max(1),
+                from: [num("x1")?, num("y1")?],
+                to: [num("x2")?, num("y2")?],
+                path: Vec::new(),
+            })
         }
         _ => None,
     }
 }
 
-/// What is on the screen at `t_ns`.
-pub fn marks(gestures: &[Gesture], style: &Style, t_ns: i64) -> Vec<Mark> {
-    let fade = i64::from(style.fade_ms) * 1_000_000;
-    // Gestures are in time order: stop at the first not yet begun.
-    let live = gestures.iter().take_while(|g| g.t_ns <= t_ns).filter(|g| t_ns - (g.t_ns + g.d_ns) < fade);
-    live.map(|g| mark(g, style, t_ns, fade)).collect()
-}
-
 fn mark(g: &Gesture, style: &Style, t_ns: i64, fade: i64) -> Mark {
-    let down = t_ns - g.t_ns < g.d_ns;
+    let age = t_ns.saturating_sub(g.t_ns);
+    let down = age < g.d_ns;
     // 0 while the finger is down, then 0 to 1 over the fade.
-    let gone = if down { 0.0 } else { (t_ns - (g.t_ns + g.d_ns)) as f32 / fade as f32 };
+    let gone = if down { 0.0 } else { t_ns.saturating_sub(g.t_ns.saturating_add(g.d_ns)) as f32 / fade as f32 };
     let alpha = 1.0 - gone;
     match g.kind {
         Kind::Tap | Kind::LongPress => {
             // A tap has no down time: it grows as it fades. A long press holds its size.
-            let grow = if g.kind == Kind::Tap { (t_ns - g.t_ns) as f32 / fade as f32 } else { 1.0 };
+            let grow = if g.kind == Kind::Tap { age as f32 / fade as f32 } else { 1.0 };
             Mark { at: g.from, size: style.size * (0.5 + 0.5 * grow.clamp(0.0, 1.0)), alpha, trail: Vec::new() }
         }
+        Kind::Swipe if !g.path.is_empty() => {
+            let upto = g.path.partition_point(|(t, _)| *t <= age);
+            let mut trail: Vec<[f64; 2]> = g.path[..upto].iter().map(|(_, p)| *p).collect();
+            let at = match g.path.get(upto) {
+                Some((t1, p1)) if upto > 0 => {
+                    let (t0, p0) = g.path[upto - 1];
+                    let f = (age - t0) as f64 / (*t1 - t0).max(1) as f64;
+                    [p0[0] + (p1[0] - p0[0]) * f, p0[1] + (p1[1] - p0[1]) * f]
+                }
+                _ => g.path[upto.saturating_sub(1)].1,
+            };
+            trail.push(at);
+            Mark { at, size: style.size, alpha, trail }
+        }
         Kind::Swipe => {
-            let progress = ((t_ns - g.t_ns) as f64 / g.d_ns as f64).clamp(0.0, 1.0);
+            let progress = (age as f64 / g.d_ns as f64).clamp(0.0, 1.0);
             let lerp = |p: f64| [g.from[0] + (g.to[0] - g.from[0]) * p, g.from[1] + (g.to[1] - g.from[1]) * p];
             let n = ((progress * TRAIL_POINTS as f64).ceil() as usize).max(1);
             let mut trail: Vec<[f64; 2]> = (0..n).map(|i| lerp(progress * i as f64 / n as f64)).collect();
@@ -217,6 +326,7 @@ mod tests {
             failed,
         ];
         let g = gestures(&events);
+        let g = g.as_slice();
         let kinds: Vec<_> = g.iter().map(|g| (g.t_ns / MS, g.kind)).collect();
         assert_eq!(kinds, [(100, Kind::Tap), (500, Kind::LongPress), (600, Kind::Tap), (900, Kind::Swipe)]);
         assert_eq!(g[1].d_ns, 800 * MS);
@@ -227,12 +337,12 @@ mod tests {
     fn a_tap_grows_and_fades_then_is_gone() {
         let g = gestures(&[input(100, "tap", json!({"x": 5, "y": 6}), None)]);
         let s = Style { fade_ms: 400, ..Style::default() };
-        assert!(marks(&g, &s, 99 * MS).is_empty(), "nothing before the tap");
-        let first = &marks(&g, &s, 100 * MS)[0];
+        assert!(g.marks(&s, 99 * MS).is_empty(), "nothing before the tap");
+        let first = &g.marks(&s, 100 * MS)[0];
         assert_eq!((first.alpha, first.size, first.at), (1.0, s.size * 0.5, [5.0, 6.0]));
-        let mid = &marks(&g, &s, 300 * MS)[0];
+        let mid = &g.marks(&s, 300 * MS)[0];
         assert!((mid.alpha - 0.5).abs() < 1e-6 && (mid.size - s.size * 0.75).abs() < 1e-6);
-        assert!(marks(&g, &s, 500 * MS).is_empty(), "faded out after fade_ms");
+        assert!(g.marks(&s, 500 * MS).is_empty(), "faded out after fade_ms");
     }
 
     #[test]
@@ -240,26 +350,26 @@ mod tests {
         let g = gestures(&[input(0, "tap", json!({"x": 5, "y": 6, "hold_ms": 1000}), None)]);
         let s = Style { fade_ms: 200, ..Style::default() };
         for t in [1, 500, 999] {
-            let m = &marks(&g, &s, t * MS)[0];
+            let m = &g.marks(&s, t * MS)[0];
             assert_eq!((m.alpha, m.size), (1.0, s.size));
         }
-        assert!((marks(&g, &s, 1100 * MS)[0].alpha - 0.5).abs() < 1e-6);
-        assert!(marks(&g, &s, 1200 * MS).is_empty());
+        assert!((g.marks(&s, 1100 * MS)[0].alpha - 0.5).abs() < 1e-6);
+        assert!(g.marks(&s, 1200 * MS).is_empty());
     }
 
     #[test]
     fn a_swipe_leads_with_a_ring_and_trails_behind_it() {
         let g = gestures(&[input(0, "swipe", json!({"x1": 0, "y1": 0, "x2": 100, "y2": 0, "duration_ms": 200}), None)]);
         let s = Style { fade_ms: 100, ..Style::default() };
-        let half = &marks(&g, &s, 100 * MS)[0];
+        let half = &g.marks(&s, 100 * MS)[0];
         assert_eq!(half.at, [50.0, 0.0]);
         assert_eq!(half.alpha, 1.0);
         assert_eq!(half.trail.first(), Some(&[0.0, 0.0]));
         assert_eq!(half.trail.last(), Some(&[50.0, 0.0]));
         assert!(half.trail.windows(2).all(|w| w[0][0] <= w[1][0]));
-        let after = &marks(&g, &s, 250 * MS)[0];
+        let after = &g.marks(&s, 250 * MS)[0];
         assert_eq!((after.at, after.alpha), ([100.0, 0.0], 0.5));
-        assert!(marks(&g, &s, 300 * MS).is_empty());
+        assert!(g.marks(&s, 300 * MS).is_empty());
     }
 
     #[test]
@@ -269,8 +379,8 @@ mod tests {
             input(50, "swipe", json!({"x1": 0, "y1": 0, "x2": 9, "y2": 9}), Some(100)),
         ]);
         let s = Style::default();
-        assert_eq!(marks(&g, &s, 120 * MS), marks(&g, &s, 120 * MS));
-        assert_eq!(marks(&g, &s, 120 * MS).len(), 2);
+        assert_eq!(g.marks(&s, 120 * MS), g.marks(&s, 120 * MS));
+        assert_eq!(g.marks(&s, 120 * MS).len(), 2);
     }
 
     #[test]
@@ -283,5 +393,68 @@ mod tests {
         assert!(Style::parse(&json!({"color": "red"})).is_err());
         assert!(Style::parse(&json!({"glow": 1})).is_err_and(|e| e.contains("glow")));
         assert!(Style::parse(&json!("on")).is_err());
+    }
+
+    #[test]
+    fn huge_recorded_numbers_saturate_instead_of_overflowing() {
+        let big = u64::MAX as f64;
+        let events = [
+            input(i64::MAX / MS, "tap", json!({"x": 1, "y": 1, "hold_ms": big}), None),
+            input(5, "swipe", json!({"x1": 0, "y1": 0, "x2": 1, "y2": 1, "duration_ms": big}), None),
+            input(6, "tap", json!({"x": 1, "y": 1}), Some(i64::MAX / MS)),
+        ];
+        let g = gestures(&events);
+        assert_eq!(g.len(), 3);
+        let s = Style::default();
+        for t in [0, 10 * MS, i64::MAX / 2, i64::MAX] {
+            let _ = g.marks(&s, t);
+        }
+        assert_eq!(g.marks(&s, 10 * MS).len(), 2, "the endless swipe and the fresh tap");
+        assert_eq!(g.marks(&s, i64::MAX / 2).len(), 1, "the endless swipe stays");
+    }
+
+    #[test]
+    fn raw_touches_make_taps_long_presses_and_drags() {
+        let t = |t_ms: i64, phase: &str, x: i64, y: i64| input(t_ms, "touch", json!({"x": x, "y": y, "phase": phase}), None);
+        let events = [
+            t(100, "down", 10, 10),
+            t(160, "up", 11, 10),
+            t(1000, "down", 50, 50),
+            t(1900, "up", 50, 52),
+            t(3000, "down", 0, 0),
+            t(3100, "move", 100, 0),
+            t(3300, "move", 100, 200),
+            t(3400, "up", 100, 200),
+            t(5000, "move", 5, 5),
+        ];
+        let g = gestures(&events);
+        let kinds: Vec<_> = g.as_slice().iter().map(|g| g.kind).collect();
+        assert_eq!(kinds, [Kind::Tap, Kind::LongPress, Kind::Swipe]);
+        let s = Style { fade_ms: 100, ..Style::default() };
+        let mid = &g.marks(&s, 3200 * MS)[0];
+        assert_eq!(mid.at, [100.0, 100.0], "halfway along the second leg");
+        assert_eq!(mid.trail, [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0]]);
+        assert_eq!(g.marks(&s, 3500 * MS).len(), 0);
+    }
+
+    #[test]
+    fn the_search_finds_what_a_full_walk_would() {
+        let events: Vec<Event> = (0..200)
+            .map(|i| {
+                if i % 7 == 0 {
+                    input(i * 90, "tap", json!({"x": i, "y": 1, "hold_ms": 700}), None)
+                } else {
+                    input(i * 90, "tap", json!({"x": i, "y": 1}), None)
+                }
+            })
+            .collect();
+        let g = gestures(&events);
+        let s = Style::default();
+        let fade = i64::from(s.fade_ms) * MS;
+        for t in (0..20_000).step_by(37) {
+            let t = t * MS;
+            let walk = g.as_slice().iter().filter(|x| x.t_ns <= t && t - (x.t_ns + x.d_ns) < fade).count();
+            assert_eq!(g.marks(&s, t).len(), walk, "at {t}");
+        }
     }
 }
