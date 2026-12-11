@@ -47,8 +47,10 @@ real time. The proptest conformance test that drives `sim_core::broker` through 
 | `BrokerLeaseRevertNoLock.cfg` | `RevertComplete` violated in 10 states (finding 3) |
 
 The last three are the seeded design gaps: each must fail, and the failure is the evidence for the
-rule in the design doc. Findings 1 and 2 (does a plain acquire take the device lock; a resume budget
-for a claimed release) are open design decisions for #2461.
+rule in the design doc. Findings 1 and 2 are decided there ("Lock order": a plain acquire takes the
+device lock; "Crash recovery": a claimed release is resumed at most 3 times, then the device is
+marked dirty and the release finishes). #2461 and the maintainer implement them. The spec doesn't
+model the resume budget yet: `BrokerLease.cfg` passes `ReleasedIfMaintainerRecovers` without it.
 
 ### Check it
 
