@@ -1241,7 +1241,15 @@ enum Cmd {
     },
     /// Grant, revoke, deny, reset or read a privacy permission for an app (photos, camera, contacts,
     /// all, ...); read prints each service's state as JSON.
-    Privacy { device: String, action: String, service: String, bundle_id: String },
+    Privacy {
+        device: String,
+        action: String,
+        service: String,
+        bundle_id: String,
+        /// auto, native (CoreSimulator, or the guest agent) or stock (`simctl privacy`, or adb's `pm`).
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Android's settings provider: `settings <device> get global airplane_mode_on`, `put secure
     /// <key> <value>`, `delete system <key>`, `list global`. get prints the value (`null`: no such
     /// key), list prints `key=value` lines, put and delete print nothing once read back.
@@ -3481,8 +3489,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 transfer_params(&device, if apks { "bundle_id" } else { "device_path" }, &source, &host_path, apks, backend.as_deref());
             writeln!(out, "{}", serde_json::to_string_pretty(&call("pull_file", params)?)?)?;
         }
-        Cmd::Privacy { device, action, service, bundle_id } => {
-            let r = call("privacy", json!({"device": device, "action": action, "service": service, "bundle_id": bundle_id}))?;
+        Cmd::Privacy { device, action, service, bundle_id, backend } => {
+            let mut params = json!({"device": device, "action": action, "service": service, "bundle_id": bundle_id});
+            if let Some(backend) = backend {
+                params["backend"] = json!(backend);
+            }
+            let r = call("privacy", params)?;
             if action == "read" {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             }

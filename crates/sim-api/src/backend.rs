@@ -31,6 +31,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // Stock: adb's `settings`, `cmd notification set_dnd`, `cmd alarm set-time` and `date`.
     ("system", Platform::Android, Support::Since(30), Support::All),
     ("clock", Platform::Android, Support::Since(30), Support::All),
+    // `privacy` (#2470). Android: native (the guest agent's PackageManager calls) isn't built; stock is
+    // adb's `pm`, `dumpsys package` and `appops`. iOS: native is CoreSimulator's privacy calls, stock is
+    // `simctl privacy` (its own service list); both read back from TCC.db and locationd.
+    ("privacy", Platform::Android, Support::Missing, Support::All),
+    ("privacy", Platform::Ios, Support::All, Support::All),
     // `screen_awake` (#2463). Native: the guest channel's settings call (not built yet). Stock:
     // adb's `svc power stayon` and `settings`. iOS has one path (nothing changes) and refuses `backend`.
     ("screen_awake", Platform::Android, Support::Missing, Support::All),

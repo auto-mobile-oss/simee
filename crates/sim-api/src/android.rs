@@ -1773,6 +1773,20 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::android_background::METHODS.contains(&m) => crate::android_background::call(&android, &d, m, p),
         m if crate::android_app_ops::METHODS.contains(&m) => crate::android_app_ops::call(&android, &d, m, p),
         m if crate::android_connectivity::METHODS.contains(&m) => crate::android_connectivity::call(&android, &d, p),
+        // Runtime permissions (#2470). Native (the guest agent's PackageManager calls) isn't built
+        // yet; stock is adb's `pm`, `dumpsys package` and `appops`.
+        "privacy" => crate::backend::run(
+            "privacy",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (
+                |_: &mut ()| -> Result<(), String> { Err("no native privacy path yet".into()) },
+                |_: &mut (), ()| -> Result<Value, String> { Err("no native privacy path yet".into()) },
+            ),
+            (|_: &mut ()| Ok(()), |_: &mut (), ()| crate::android_settings::call(&android, &d, "privacy", p)),
+        ),
         m if crate::android_settings::METHODS.contains(&m) => crate::android_settings::call(&android, &d, m, p),
         // Intents and app links (#2440). Two backends (#2428): native is simee's guest agent
         // (#2617), the intent's binder calls from API 30 and DomainVerificationManager from API
@@ -2498,6 +2512,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn privacy_runs_through_the_backend_seam() {
+        let (mut s, root, _adb, _emulator, _agent) = agent_session("privacy-call");
+        let p = |backend: &str| json!({"action": "read", "bundle_id": "com.example.app", "backend": backend});
+        // Native isn't built: asked for, it says so; `auto` goes to stock, which reaches the guest.
+        let native = run(&mut s, "privacy", p("native")).expect_err("no native path");
+        assert!(native.contains("native") && native.contains("privacy"), "{native}");
+        for backend in ["stock", "auto"] {
+            let e = run(&mut s, "privacy", p(backend)).expect_err("the fake guest has no such package");
+            assert!(e.contains("no package `com.example.app`"), "{backend}: {e}");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// Every method that declares two backends on Android answers through `backend::run`, with each
     /// path it declares: the result says which one ran (#2428).
     ///
@@ -2526,7 +2554,8 @@ mod tests {
             // store: `add_files/tests.rs` drives both paths on a fake guest and a fake agent.
             // `widgets` (#3050) reads with observe's reader on its native path:
             // `android_widgets.rs` drives both paths on a fake agent and a fake guest, and
-            // `widgets_run_through_the_backend_seam` runs its stock path through `call`.
+            // `widgets_run_through_the_backend_seam` runs its stock path through `call`. `privacy`
+            // reads `dumpsys package`, which the fake guest lacks: `privacy_runs_through_the_backend_seam`.
             if *platform != sim_core::platform::Platform::Android
                 || matches!(
                     *method,
@@ -2544,6 +2573,7 @@ mod tests {
                         | "act"
                         | "add_files"
                         | "widgets"
+                        | "privacy"
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.

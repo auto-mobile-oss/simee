@@ -1327,8 +1327,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "privacy",
-        "device, action(grant|revoke|deny|reset|read), service?, bundle_id; iOS: set?",
-        "Privacy permission (#2470): grant, revoke, deny (denied with no prompt), reset (not determined: the next request \
+        "device, action(grant|revoke|deny|reset|read), service?, bundle_id, backend?(auto|native|stock); iOS: set?",
+        "Privacy permission (#2470; backend: iOS native is CoreSimulator's privacy calls, stock is `simctl privacy grant|revoke|reset` \
+         for the services simctl takes, a change needing a booted device; Android native (the guest agent) isn't built, so native is \
+         unsupported and auto runs stock, adb's `pm`, `dumpsys package` and `appops`; every read comes from the same stores): grant, revoke, deny (denied with no prompt), reset (not determined: the next request \
          prompts) or read (changes nothing; service defaults to all, the whole app); service is required for the rest. Every \
          action reads back and returns states: {name: {state: granted|denied|limited|not_determined, ...}}; a change that \
          doesn't read as it should is an error. iOS: grant, revoke and deny through CoreSimulator (deny is revoke: TCC's \

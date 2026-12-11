@@ -5915,7 +5915,24 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 "note": "a simulator never locks itself: SpringBoard's idle timer doesn't run on one, so it stays awake already"}))
         }
         "location" => ok(s.device(p)?.set_location(need_f64(p, "latitude")?, need_f64(p, "longitude")?)),
-        "privacy" => privacy::call(&s.device(p)?, p),
+        // Two backends (#2428): native is CoreSimulator's privacy calls, stock is `simctl privacy`;
+        // both read back from the device's TCC.db and locationd's plist.
+        "privacy" => crate::backend::run(
+            "privacy",
+            sim_core::platform::Platform::Ios,
+            p,
+            s,
+            |_| None,
+            (|s: &mut Session| s.device(p), |_: &mut Session, d: Device| privacy::call(&d, p)),
+            (
+                |s: &mut Session| {
+                    let d = s.device(p)?;
+                    privacy::stock_check(&d, p)?;
+                    Ok(d)
+                },
+                |_: &mut Session, d: Device| privacy::call_stock(&d, p),
+            ),
+        ),
         "push" => {
             let payload = p.get("payload").ok_or("missing parameter `payload`")?;
             ok(s.device(p)?.push(need_str(p, "bundle_id")?, &payload.to_string()))
