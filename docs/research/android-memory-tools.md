@@ -334,12 +334,21 @@ Source: `dumpsys -t 40 meminfo --unreachable <pkg>` (the client timeout just abo
 wait, so simee reports AMS's `IoException` rather than its own timeout). **No `timeout_s`
 parameter on Android**: it can't extend the scan, and a value above 30 would promise what AMS
 refuses. The method says in `help` that the scan stops after 30 s, and fails with that cause when
-the report has `Got IoException!` or no summary line. On API 34 and older a scan that times out
-leaves an app launched with malloc_debug wedged (#2972: its next `am dumpheap -n` hangs for 40 to
-240 s; API 35 showed none): there the error says so and names the fix (relaunch the app), simee
-stops the waiting `dumpsys` and the app's libmemunreachable forks, and it remembers the pid in
-`<avd>/simee/mem-wedged`, so `mem_alloc_sites` and `mem_leaks` on it fail at once until the app runs
-under a new pid (`sim_android::mem_wedge`). It also fails, with `Failed to get
+the report has `Got IoException!` or no summary line. On API 34 and older a scan of an app
+launched with malloc_debug can deadlock it (#2972; 2 of 24 scans of the leakapp on a stock API 34
+`google_apis` emulator, 2026-12-10, and 0 of 10 launched without malloc_debug; API 35 showed none). `debuggerd -b` of such an app shows the
+cause: the scan's binder thread is in malloc_debug's `debug_malloc_disable`, holding scudo's locks
+and waiting for malloc_debug's pointer-table lock (`PointerData::PrepareFork`), while a thread
+freeing memory (`PointerData::Remove`) holds that lock and waits for scudo's. No thread is
+ptrace-stopped and no libmemunreachable helper is left; every other thread blocks in its next
+`malloc` or `free`, so the app never runs again and its next `am dumpheap -n` hangs. After a scan
+(or a native dump) that times out there, simee stops the waiting `dumpsys` and the app's
+libmemunreachable forks, reads the app's stacks with `debuggerd -b` and, when they show the
+deadlock, relaunches the app with malloc_stack_logging (force-stops it if that fails); the error
+says which. A slow scan with no deadlock is left alone. When the stacks can't be read or the app
+can't be stopped, it remembers the pid in `<avd>/simee/mem-wedged`, so `mem_alloc_sites` and
+`mem_leaks` on it fail at once until the app runs under a new pid (`sim_android::mem_wedge`). It
+also fails, with `Failed to get
 unreachable memory`, for an app that is neither debuggable nor profileable from shell (**inferred**
 from the zygote source, above; confirm on a device): the method says so and names the manifest
 flags that would allow it, rather than reporting zero leaks. No root is needed; `raw` is available. Answer matching `{...@mem, leak_count,

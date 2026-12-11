@@ -890,6 +890,11 @@ impl FakeAdb {
         std::fs::write(self.log.with_file_name(name), bytes).expect("fake file");
     }
 
+    /// Removes the file `name` beside the script that [`FakeAdb::put`] wrote.
+    pub fn remove(&self, name: &str) {
+        std::fs::remove_file(self.log.with_file_name(name)).expect("fake file");
+    }
+
     /// Makes adb itself fail every call with `message` (exit 1, on stderr), as for a device that
     /// is offline, not found or unauthorized.
     pub fn adb_error(&self, message: &str) {
@@ -1712,6 +1717,11 @@ shell)
     "dumpsys -t "*" meminfo "*) set -- $2; shift 2; dumpsys_meminfo "$@";;
     # What a timed-out scan or native dump left on the guest, stopped (#2972): nothing is left here.
     "pkill -f 'meminfo --unreachable "*|"pkill -f 'dumpheap -n "*) ;;
+    # `debuggerd -b <pid>` as root (#2972): `stacks.txt` beside the script is what it prints
+    # (`stacks.unreadable`: it fails), else one thread waiting in its looper.
+    *"debuggerd -b "*)
+      if [ -e "$d/noroot" ] || [ -e "$d/stacks.unreadable" ]; then echo "debuggerd: failed to get process info: Permission denied" >&2; exit 1; fi
+      cat "$d/stacks.txt" 2>/dev/null || printf '%s\n' '"main" sysTid=4321' '    #00 pc 00000000000b8658  /apex/com.android.runtime/lib64/bionic/libc.so (__epoll_pwait+8)';;
     "am dumpheap "*)
       set -- $2; shift 2
       [ "$1" = -g ] && shift
@@ -1726,7 +1736,8 @@ shell)
       mkdir -p "$d/device$(dirname "$2")"
       if [ $native = 1 ]; then
         # `-n`: malloc_debug's text dump, `nativeheap.sample` beside the script (an empty file without it:
-        # the process has no malloc_debug).
+        # the process has no malloc_debug; `nativeheap.hang`: a deadlocked app's dump never returns).
+        if [ -e "$d/nativeheap.hang" ]; then exec sleep 10; fi
         if [ -e "$d/nativeheap.sample" ]; then cp "$d/nativeheap.sample" "$d/device$2"; else : > "$d/device$2"; fi
         exit 0
       fi
