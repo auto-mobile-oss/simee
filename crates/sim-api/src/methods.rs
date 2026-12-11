@@ -2697,7 +2697,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, from, text",
         "Deliver an SMS to the device (the console's `sms send`), which the guest's SMS provider stores and the default SMS \
          app shows: from is a phone number (digits, * and #, an optional leading +; at most 20) or a sender name of at most \
-         11 letters and digits; text is one line (its runs of spaces arrive as one), sent in several parts when long",
+         11 letters and digits; text is one line (its runs of spaces arrive as one), sent in several parts when long. An AVD \
+         started from a golden has Google Messages off (it lengthens the post-boot tail) and a marker saying simee turned it \
+         off: the first sms to it turns Messages back on, makes it the SMS app when no app holds that role (an app under test \
+         that holds it keeps it; API 28 and older have no `cmd role`), removes the marker, then waits (up to 15 s) for \
+         Messages to start cold, so that call is slower; later ones aren't (each checks, one adb call of at most 10 s). A \
+         device without the marker is left as it is, Messages off or not. The raw console's sms send doesn't turn it on. \
+         Returns {messages_started} (true when this call turned Messages on), messages_note (why Messages wasn't made the SMS \
+         app) and messages_unchecked (why) when adb couldn't check; the SMS is sent either way",
     ),
     (
         "memory",
