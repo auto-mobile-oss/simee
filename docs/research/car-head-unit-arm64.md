@@ -26,7 +26,7 @@ certificate simee may legally ship or obtain.** Then fall back to translation (b
 
 | Question | Answer | Source |
 | --- | --- | --- |
-| 1. Non-Google certificate | **No.** The app's trust store has one anchor, the Google Automotive Link root; a self-signed head unit is hung up on during the TLS handshake. | [AARE certificates.md](https://github.com/prototux/AARE/blob/main/docs/certificates.md) (an open phone-side implementation; **inferred** for Google's app, not run here) |
+| 1. Non-Google certificate | **No.** The app's trust store has one anchor, the Google Automotive Link root; a self-signed head unit is hung up on during the TLS handshake. | [an open phone-side project's certificate notes](https://github.com/prototux/AARE/blob/main/docs/certificates.md) (**inferred** for Google's app, not run here) |
 | 2. Accepted certificates | Only ones chaining to that root. The open-source head units (aasdk, OpenAuto) and the DHU ship such a certificate whose private key is published with their source or download. Google issues no certificates to third parties for emulators; using the published one is a licensing question for the owner. | same page; aasdk's `Cryptor.cpp` |
 | 3. Protocol size | Not asked: question 2 has no answer simee may act on without the owner. | n/a |
 
