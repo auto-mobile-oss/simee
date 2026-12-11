@@ -739,6 +739,28 @@ their commands: [farm-android.md](farm-android.md).
 Most of the settle time is the guest's telephony retrying mobile data, since emu has no network
 device yet ([#29](https://github.com/auto-mobile-oss/simee/issues/29)).
 
+## Android: memory balloon target (#2719)
+
+One API 36 `google_apis` arm64 clone per arm and round (4 vCPUs, 2 GB, `emu -no-window`), booted one at a
+time, arms rotated by round; `footprint` of the emu process 300 s after `sys.boot_completed`. Arms: `off`
+(no `-balloon`), `reporting` (`-balloon`, free page reporting alone) and a target in MiB set once the device
+settles. Apple M3 Max (16 CPUs, 128 GB), macOS 26.6.2, 2026-12-11, medians of 3 rounds, quiet gate passed
+(1-minute load 1.4 at the start, 19.3 at the end: the load rose after the gate; `summarize.py check` calls the
+run publishable). No stock emulator column: the stock emulator has no balloon target.
+Reproduce: `scripts/bench/android-balloon.sh`.
+
+| Arm | Footprint, MB | lowmemorykiller kills after inflate | First app launch after inflate, ms | Guest available, MB |
+| --- | --- | --- | --- | --- |
+| off | 1940 | 0 | 77 | not measured |
+| reporting | 1808 | 0 | 76 | 843 |
+| 256 | 1773 | 0 | 109 | 608 |
+| 512 | 1789 | 15 | 93 | 433 |
+| 768 | 1676 | 38 | 96 | 309 |
+| 1024 | 1519 | 54 | 115 | 157 |
+
+Targets of 512 MiB and up killed guest processes (kills per boot varied widely across rounds, 3 to 27 at 512);
+256 MiB cost no kills and 163 MB of footprint against `off`.
+
 ## Android: device bundles
 
 `simee export` / `simee import` ([#170](https://github.com/auto-mobile-oss/simee/issues/170)) on an API 36
