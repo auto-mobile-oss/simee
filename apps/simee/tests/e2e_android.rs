@@ -1461,6 +1461,39 @@ fn raw_keycodes_reach_the_guest_dispatcher_on_both_backends() {
     }
 }
 
+/// `park` and `unpark` (#2717) through the API on a real device under simee's emu: the park
+/// freezes the guest clock and the device lists as parked; the unpark resumes it, waits for adb's
+/// shell, and steps the wall clock by the frozen time, so the guest reads the same skew from the
+/// host as before the park. Forced past the settle check so it runs on a busy test device.
+#[test]
+fn park_freezes_the_guest_and_unpark_steps_its_clock_back() {
+    let Some(avd) = avd() else { return };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, params: serde_json::Value| {
+        let mut p = params;
+        p["device"] = serde_json::json!(avd);
+        sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"))
+    };
+    let skew = |c: &serde_json::Value| c["skew_s"].as_i64().unwrap_or_else(|| panic!("skew_s: {c}"));
+    let before = skew(&call("clock", serde_json::json!({})));
+    let parked = call("park", serde_json::json!({"force": true}));
+    assert_eq!(parked["frozen"], true, "{parked}");
+    let listed = call("devices", serde_json::json!({"platform": "android"}));
+    let row = listed.as_array().and_then(|a| a.iter().find(|d| d["udid"] == avd.as_str())).unwrap_or_else(|| panic!("listed: {listed}"));
+    assert_eq!(row["parked"], true, "a listing leaves it parked and says so: {row}");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let u = call("unpark", serde_json::json!({}));
+    assert_eq!((&u["parked"], &u["ready"]), (&serde_json::json!(true), &serde_json::json!(true)), "{u}");
+    assert!(u["frozen_ms"].as_u64().is_some_and(|f| f >= 2_900), "frozen for the 3 s slept: {u}");
+    assert!(u["clock_stepped_ms"].is_u64() && u.get("clock_error").is_none(), "a freeze over 1 s steps the clock: {u}");
+    assert!(u["ready_ms"].as_f64().is_some_and(|ms| ms < 1_000.0), "usable in under 1 s: {u}");
+    let after = skew(&call("clock", serde_json::json!({})));
+    assert!((after - before).abs() <= 2, "the guest's skew from the host is back where it was: {before} s before, {after} s after");
+    let listed = call("devices", serde_json::json!({"platform": "android"}));
+    let row = listed.as_array().and_then(|a| a.iter().find(|d| d["udid"] == avd.as_str())).expect("listed");
+    assert_ne!(row["parked"], true, "{row}");
+}
+
 /// `gym_check` (#2563) reliability: one device state, the same checks 20 times, must give the same
 /// verdicts every time (a disagreement rate of 0), and the checks must pass where the state is what
 /// they say and fail where it is not. Settings is in front with its title on screen; the `db`
