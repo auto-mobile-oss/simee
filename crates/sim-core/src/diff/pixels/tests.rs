@@ -608,12 +608,13 @@ fn rgb(c: [u8; 4]) -> [f64; 3] {
 /// is noise on are the two a capture shows most: pure black and that gray.
 const DARK_SURFACES: [[u8; 4]; 2] = [BLACK, [0x1c, 0x1c, 0x1e, 255]];
 
-/// A faint tint of up to two just-noticeable steps is noise on every dark-mode surface, in every
-/// metric, in each channel: on #1C1C1E the brightest such tint (green +4, delta E 4.6) is L* 11.8.
+/// A faint tint is noise on every dark-mode surface, in every metric, in each channel (3 lifts all
+/// three, a gray step of the surface): up to two just-noticeable steps on black (the brightest,
+/// green +8, is L* 1.6) and up to one on #1C1C1E, which is above black's own cutoff (green +2, ΔE 2.4,
+/// is L* 11.1; the gray +7 lift, ΔE 2.2, L* 14.0).
 #[test]
 fn a_faint_tint_on_a_dark_mode_surface_is_noise() {
-    for surface in DARK_SURFACES {
-        // Channels 0-2 tint one primary; 3 lifts all three, a gray step of the surface.
+    for (surface, steps) in [(DARK_SURFACES[0], 2.0), (DARK_SURFACES[1], 1.0)] {
         for channel in 0..4 {
             for step in 1..=16u8 {
                 let a = solid(40, 40, surface);
@@ -629,7 +630,7 @@ fn a_faint_tint_on_a_dark_mode_surface_is_noise() {
                     fill(&mut b, 10, y, 20, 2, c);
                 }
                 let de = delta_e::between(rgb(surface), rgb(c));
-                if de > 2.0 * DEFAULT_DELTA_E {
+                if de > steps * DEFAULT_DELTA_E {
                     continue;
                 }
                 for metric in [Metric::Pixel, Metric::Ssim, Metric::DeltaE] {
@@ -642,8 +643,39 @@ fn a_faint_tint_on_a_dark_mode_surface_is_noise() {
     }
 }
 
+/// Android's dark surfaces: Material 2's #121212 and its elevation overlays, and Material 3's
+/// surface and surface-container tones. A card or sheet that appears on one is a step of 2.7 to 4.1
+/// delta E, under two just-noticeable steps and still a change, so a card going from #121212 to
+/// #1E1E1E (3.58) or #141218 to #211F26 (4.07) must be content.
+#[test]
+fn a_card_appearing_on_an_android_dark_surface_is_content() {
+    let pairs: [(u32, u32); 9] = [
+        (0x121212, 0x1E1E1E),
+        (0x141218, 0x211F26),
+        (0x141218, 0x1D1B20),
+        (0x1D1B20, 0x2B2930),
+        (0x211F26, 0x2B2930),
+        (0x2B2930, 0x36343B),
+        (0x0F0D13, 0x1D1B20),
+        (0x1E1E1E, 0x272727),
+        (0x121212, 0x222222),
+    ];
+    let color = |h: u32| [(h >> 16) as u8, (h >> 8) as u8, h as u8, 255];
+    for (from, to) in pairs {
+        let de = delta_e::between(rgb(color(from)), rgb(color(to)));
+        assert!(de > DEFAULT_DELTA_E, "{from:06X}->{to:06X} is delta E {de}, a step under one just-noticeable difference");
+        let a = solid(40, 40, color(from));
+        let mut b = a.clone();
+        fill(&mut b, 8, 8, 24, 24, color(to));
+        for metric in [Metric::Pixel, Metric::Ssim, Metric::DeltaE] {
+            let d = diff(&a, &b, &Options { metric, threshold: 0.0, ..Options::default() }).unwrap();
+            assert_eq!(d.content().count(), 1, "{from:06X}->{to:06X} (delta E {de:.2}) {metric:?}: {d:?}");
+        }
+    }
+}
+
 /// Neighboring behavior: gray and white text on a dark-mode surface, and a brighter step of the
-/// surface (#2C2C2E, an elevated card, delta E 8.2 from #1C1C1E), stay content.
+/// surface (#2C2C2E, an elevated card, delta E 5.04 from #1C1C1E), stay content.
 #[test]
 fn text_and_real_changes_on_a_dark_mode_surface_are_content() {
     for surface in DARK_SURFACES {

@@ -34,22 +34,27 @@ pub const DEFAULT_DELTA_E: f64 = 2.3;
 /// two of them, a region near black is noise in every metric.
 const DELTA_E_CONTENT_FACTOR: f64 = 2.0;
 /// CIELAB lightness (0 black, 100 white) up to which a pixel is "near black" for the
-/// just-noticeable cutoff: about sRGB gray 44, which takes in dark mode's surfaces and a faint tint
-/// on them. CIEDE2000's lightness weight is smallest there, so a step of two just-noticeable
-/// differences (4.6) is a few levels on black and a dozen on gray.
+/// just-noticeable cutoff, which forgives a region under two just-noticeable steps (4.6): about
+/// sRGB gray 28. CIEDE2000's lightness weight is smallest there, so two steps are a few levels.
+const BLACK_L: f64 = 10.0;
+/// The lightness up to which a pixel is "dark" for the narrower cutoff of a dark-mode surface
+/// above black, which forgives a region under one just-noticeable step (2.3): about sRGB gray 44.
 ///
-/// Calibrated on synthetic dark-mode frames (no device): the iOS surface #1C1C1E is L* 10.3, so the
-/// old cutoff of 10 left it out, and a faint tint on it still scored as content. Measured (ΔE
-/// from the surface):
-/// - A gray lift of #1C1C1E to #202022 (ΔE 1.3) reads as structure under every metric. The most a
-///   region may differ and be noise, 4.6, is a lift of 14 levels to #2A2A2C, L* 17.1; of #000000,
-///   22 levels to #161616, L* 7.3 (ΔE 4.3). The cutoff is that ceiling rounded up, 18.
-/// - #8E8E93 text is L* 59 (ΔE 40 from #1C1C1E, 46 from black), white text 100 (ΔE 85 and 100) and
-///   #3A3A3C, a divider or a disabled label, L* 24.5 (ΔE 9.5 and 15.7): all over the cutoff and far
-///   over 4.6, so content. An elevated card, #2C2C2E (L* 18.07, ΔE 8.2), is content by its ΔE too.
-/// - The cutoff has to stay under the deep blue and cyan steps this exists to keep: #000099 to
-///   #330099 (ΔE 3.2) ends at L* 20.1, and #00FFFF to #77FFFF (ΔE 4.0) at L* 91. Both are
-///   under 4.6 and are changes only because a side is over the cutoff.
+/// Calibrated on synthetic dark-mode frames (no device). The iOS surface #1C1C1E is L* 10.3, just
+/// over [`BLACK_L`], and a faint tint on it scored as content. But a cutoff of two steps up to
+/// L* 18 swallows real steps of Android's dark surfaces: a card from #121212 to #1E1E1E (ΔE 3.6)
+/// or #141218 to #211F26 (ΔE 4.1) is a change. So the wider tier stays at black, where the base's
+/// two steps are a few levels, and surfaces above it forgive one step. Measured (ΔE):
+/// - #1C1C1E lifted by 4 levels, #202022: 1.3 (L* 12.3), noise. The most one step allows is +7,
+///   L* 14.0 (2.2); 18 is that rounded up, and takes in M3's #2B2930 (L* 17.1).
+/// - Content, all over one step: #121212 to #1E1E1E 3.6, to #222222 4.8; #141218 to #1D1B20 2.7,
+///   to #211F26 4.1; #1D1B20 to #2B2930 4.6; #1C1C1E to the elevated card #2C2C2E 5.0, to #3A3A3C
+///   9.5; #8E8E93 text on #1C1C1E 40, white text 85 (L* 59 and 100, far over 18).
+/// - Steps under one JND on a dark surface stay noise: #1E1E1E to #222222 (1.3), #1D1B20 to
+///   #211F26 (1.8). That is the trade: a card whose elevation overlay is under one step on its
+///   surface is not reported.
+/// - The cutoff stays under the deep blue and cyan steps this exists to keep: #000099 to #330099
+///   (ΔE 3.2) ends at L* 20.1, and #00FFFF to #77FFFF (ΔE 4.0) at L* 91.
 const DARK_L: f64 = 18.0;
 /// The largest `gap` honored: the grouping scan costs about `gap`² per differing pixel.
 pub const MAX_GAP: u32 = 32;
@@ -229,14 +234,23 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
             // does. Under `DeltaE` a region over two just-noticeable steps is content. Where every
             // pixel on both sides is near black, a region under that is noise whatever its structure:
             // a faint tint on black has little contrast in YIQ units, and its edge would score as
-            // structure. Brighter, a small step can be a real change, so the cutoff is not applied.
-            let (mean_de, dark) = if structural || opts.metric == Metric::DeltaE {
+            // structure. On a dark surface above black the cutoff is one step, and brighter it is not applied:
+            // a small step can be a real change.
+            let (mean_de, lightest) = if structural || opts.metric == Metric::DeltaE {
                 mean_delta_e(&a.rgba, &b.rgba, &hit, w, &g, opts.metric == Metric::DeltaE)
             } else {
-                (0.0, false)
+                (0.0, f64::INFINITY)
             };
             let over = opts.metric == Metric::DeltaE && mean_de > limit;
-            let content = (structural || over) && !(dark && mean_de <= limit);
+            // Two steps where every pixel is near black, one where it is a dark surface.
+            let forgiven = if lightest <= BLACK_L {
+                limit
+            } else if lightest <= DARK_L {
+                opts.delta_e
+            } else {
+                -1.0
+            };
+            let content = (structural || over) && mean_de > forgiven;
             let class = if content { Class::Content } else { Class::Noise };
             Region {
                 x: g.x0 as u32,
@@ -264,27 +278,27 @@ fn far_from_black(c: [f64; 3]) -> bool {
     c[0] * 0.2127 + c[1] * 0.7152 + c[2] * 0.0722 > NOT_DARK_LUMA
 }
 
-/// The mean CIEDE2000 difference of the group's hit pixels, and whether both sides of every one of
-/// them are dark (CIELAB L* at most [`DARK_L`]). Without `need_mean`, only the second is wanted, so
-/// the scan stops at the first pixel far from black, with no color math for it.
-fn mean_delta_e(a: &[u8], b: &[u8], hit: &[bool], w: usize, g: &Group, need_mean: bool) -> (f64, bool) {
+/// The mean CIEDE2000 difference of the group's hit pixels, and the greatest CIELAB lightness over
+/// both sides of them (infinite when it is known to be over [`DARK_L`]). Without `need_mean`, only
+/// the second is wanted, so the scan stops at the first pixel far from black, with no color math.
+fn mean_delta_e(a: &[u8], b: &[u8], hit: &[bool], w: usize, g: &Group, need_mean: bool) -> (f64, f64) {
     let mut sum = 0.0;
-    let mut dark = true;
+    let mut lightest = 0.0_f64;
     for y in g.y0..=g.y1 {
         for x in g.x0..=g.x1 {
             let i = y * w + x;
             if hit[i] {
                 let (pa, pb) = (blended(a, i), blended(b, i));
                 if !need_mean && (far_from_black(pa) || far_from_black(pb)) {
-                    return (0.0, false);
+                    return (0.0, f64::INFINITY);
                 }
                 let (p, q) = (delta_e::lab(pa), delta_e::lab(pb));
-                dark &= p.l <= DARK_L && q.l <= DARK_L;
+                lightest = lightest.max(p.l).max(q.l);
                 sum += delta_e::ciede2000(p, q);
             }
         }
     }
-    (sum / f64::from(g.pixels.max(1)), dark)
+    (sum / f64::from(g.pixels.max(1)), lightest)
 }
 
 fn check(f: &Frame) -> Result<(), String> {
