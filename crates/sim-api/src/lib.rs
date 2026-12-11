@@ -1360,7 +1360,14 @@ mod tests {
         // rather than passing a clock bound. A child another test thread forked and hasn't yet
         // exec'ed holds a copy of the dropped listener, so the socket accepts until that exec: ask
         // again until it is refused.
-        wait_until("the dropped listener refuses", || Client::connect(&path).is_err());
+        let last = std::cell::Cell::new(std::time::Duration::ZERO);
+        wait_until("the dropped listener refuses", || {
+            let start = std::time::Instant::now();
+            let refused = Client::connect(&path).is_err();
+            last.set(start.elapsed());
+            refused
+        });
+        assert!(last.get() < Duration::from_secs(5), "the refusal came at once, not after {:?}", last.get());
         std::fs::remove_file(&path).ok();
     }
 

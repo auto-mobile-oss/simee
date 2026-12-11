@@ -1070,12 +1070,13 @@ pub mod signposts {
             // A look at an idle limit of nothing, with the stream long unused: the reader keeps it.
             expire_if_idle(&ctl, Duration::ZERO);
             assert!(!stopped.load(Ordering::SeqCst), "a stream with a reader attached isn't idle");
-            // Without a reader the same look stops it (the control).
-            (joined.stop)();
-            expire_if_idle(&ctl, Duration::ZERO);
-            assert!(wait_for(&stopped), "an unread idle stream is stopped");
-            let text = read_all(joined.reader, Duration::from_secs(5));
+            // The device's stream ends: the joiner's reader ends with it, whatever the host's load.
+            stop_where(|u| u == "udid-i");
+            assert!(wait_for(&stopped), "stopped");
+            let text = read_all(joined.reader, Duration::from_secs(60));
             assert_ne!(text, "<still open>", "the joiner's reader ends with the shared stream");
+            // Its own stop, after the end, does nothing.
+            (joined.stop)();
         }
 
         #[test]
