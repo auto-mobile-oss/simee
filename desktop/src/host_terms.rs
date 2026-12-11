@@ -33,14 +33,16 @@ pub struct Terms {
     pub quitting: &'static str,
     /// The place deleted files go: the Trash, the Recycle Bin.
     pub trash: &'static str,
+    /// The modifier a two-finger drag holds: Option, Alt.
+    pub alt: &'static str,
 }
 
 impl Host {
     pub const fn terms(self) -> Terms {
         match self {
-            Host::Macos => Terms { files: "Finder", quit: "Quit", quitting: "quitting", trash: "the Trash" },
-            Host::Windows => Terms { files: "File Explorer", quit: "Exit", quitting: "exiting", trash: "the Recycle Bin" },
-            Host::Linux => Terms { files: "Files", quit: "Quit", quitting: "quitting", trash: "the Trash" },
+            Host::Macos => Terms { files: "Finder", quit: "Quit", quitting: "quitting", trash: "the Trash", alt: "Option" },
+            Host::Windows => Terms { files: "File Explorer", quit: "Exit", quitting: "exiting", trash: "the Recycle Bin", alt: "Alt" },
+            Host::Linux => Terms { files: "Files", quit: "Quit", quitting: "quitting", trash: "the Trash", alt: "Alt" },
         }
     }
 
@@ -144,13 +146,14 @@ mod tests {
             h.save_before_quitting(2),
             crate::settings_window::TITLE.into(),
             t.files.into(),
+            crate::two_fingers::old_emu_status_for(h, "emulator-5554"),
         ]
     }
 
     #[test]
     fn windows_strings_name_no_macos_thing() {
         for s in rendered(Host::Windows) {
-            for banned in ["Finder", "Quit", "quit", "Trash", "Preferences", "Dock"] {
+            for banned in ["Finder", "Quit", "quit", "Trash", "Preferences", "Dock", "Option"] {
                 assert!(!s.contains(banned), "{s:?} says {banned}");
             }
         }
@@ -165,6 +168,7 @@ mod tests {
         assert_eq!(Host::Macos.reveal_in_files(), "Reveal in Finder");
         assert_eq!(Host::Macos.terms().quit, "Quit");
         assert_eq!(Host::Macos.terms().trash, "the Trash");
+        assert!(crate::two_fingers::old_emu_status_for(Host::Macos, "e").contains("Option-drag"));
         assert_eq!(Host::Macos.save_before_quitting(1), "Save the ring before quitting?");
         assert_eq!(Host::Macos.save_before_quitting(3), "Save the rings before quitting?");
     }
