@@ -17,6 +17,9 @@ loopback *	0.25
 *failures*	-
 *shown (*	-
 *janky*	0.50
+# ios-render.sh: a screenshot of a changed screen and the frames a swipe presents scatter with what the screen holds and the host's scheduling.
+*screenshot of a changed screen*	0.30
+*frames presented per swipe*	0.25
 # ui-updates-*.sh: the call's time beyond its window is a few tens of ms of app and host scheduling.
 *call extra wall*	0.30
 *% of frames*	0.50
