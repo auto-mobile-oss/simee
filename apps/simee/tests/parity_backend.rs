@@ -250,6 +250,23 @@ fn intent_native_and_stock_agree_on_android() {
     }
 }
 
+/// `launch` both ways (#2439): Settings' Wi-Fi activity by component, with an extra, a flag and
+/// user 0, waited into the front: the same activity by either path (the pid is each start's own).
+#[test]
+#[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
+fn launch_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let wifi = json!({"device": avd, "bundle_id": "com.android.settings", "activity": "com.android.settings.Settings$WifiSettingsActivity",
+        "extras": {"simee_parity": "it's; x"}, "flags": ["FLAG_ACTIVITY_CLEAR_TOP"], "user": 0, "wait_foreground": true});
+    let run = parity("launch", &wifi);
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    assert_eq!(run.native["activity"], "com.android.settings/com.android.settings.Settings$WifiSettingsActivity", "{}", run.native);
+    assert!(run.native["pid"].as_i64().is_some_and(|p| p > 0) && run.stock["pid"].as_i64().is_some_and(|p| p > 0), "{}", run.stock);
+}
+
 /// `content` both ways (#2775): a settings row written through stock with a value whose brackets
 /// don't match and that holds `, name=`, then read back by each path with and without a
 /// projection, as the current user and as user 0: the same rows. A `call` (the settings

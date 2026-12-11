@@ -260,11 +260,12 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             let restart = opt_bool(p, "restart")?.unwrap_or(true);
             if sim_core::launch::wants_intent(p) {
                 if opt_bool(p, "malloc_stack_logging")?.unwrap_or(false) {
-                    return Err(
-                        "`malloc_stack_logging` starts the app's launcher activity: leave out `activity` and `wait_foreground`".into()
-                    );
+                    return Err(format!(
+                        "`malloc_stack_logging` starts the app's launcher activity: leave out {}",
+                        sim_core::launch::INTENT_KEYS.map(|k| format!("`{k}`")).join(", ")
+                    ));
                 }
-                return launch_intent(&d.adb(android)?, package, restart, p);
+                return launch_intent(android, d, package, restart, p);
             }
             if opt_bool(p, "malloc_stack_logging")?.unwrap_or(false) {
                 if !restart {
@@ -326,26 +327,58 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
     }
 }
 
-/// `launch` with a named activity or `wait_foreground` (#2439), over adb: `activity` (default the
-/// launcher activity) goes into the `am start -W` that `intent` builds, `restart` stops the app
-/// first (`am force-stop`), and `wait_foreground` waits up to the start deadline (30 s) for the app to be in front. The
-/// answer is `launch`'s: `pid` and `activity`.
-fn launch_intent(adb: &sim_android::apps::Adb, package: &str, restart: bool, p: &Value) -> Result<Value, String> {
+/// `launch` with a named activity, extras, flags, a user, `wait_foreground` or a `backend` (#2439):
+/// `activity` (default the launcher activity) goes into the start that `intent` builds, `restart`
+/// stops the app first (`am force-stop`), and `wait_foreground` waits up to the start deadline
+/// (30 s) for the app to be in front. Two backends (#2428): native sends the start through simee's
+/// guest agent (`startActivityAndWait`, as `intent`'s native path), stock runs `am start -W` over
+/// adb. An agent that never started (after the stop, before any start) is a refusal, so `auto` runs stock. The answer is `launch`'s, `pid` and `activity`, with `backend_used`.
+fn launch_intent(android: &Android, d: &sim_android::Device, package: &str, restart: bool, p: &Value) -> Result<Value, String> {
     let wait = sim_core::launch::wait_foreground(p)?;
-    let component = match sim_core::launch::activity(p)? {
-        Some(a) => sim_core::launch::component(package, a)?,
-        None => adb.launcher_activity(package)?,
+    let named = sim_core::launch::activity(p)?.map(|a| sim_core::launch::component(package, a)).transpose()?;
+    // The extras, flags and user read before anything runs, against the component (or a stand-in
+    // for the launcher activity, which is looked up on the device).
+    let probe = named.clone().unwrap_or_else(|| format!("{package}/.Launcher"));
+    sim_core::intent::Intent::parse(&sim_core::launch::intent_params(&probe, p))?;
+    let start = |adb: &sim_android::apps::Adb,
+                 send: &dyn Fn(&sim_android::apps::Adb, &sim_core::intent::Intent) -> Result<Value, String>| {
+        let component = match &named {
+            Some(c) => c.clone(),
+            None => adb.launcher_activity(package)?,
+        };
+        let intent = sim_core::intent::Intent::parse(&sim_core::launch::intent_params(&component, p))?;
+        if restart {
+            adb.terminate(package)?;
+        }
+        send(adb, &intent)?;
+        let pid = adb.wait_pid(package)?;
+        if wait {
+            adb.wait_foreground(package, adb.deadlines.start)?;
+        }
+        Ok(json!({"pid": pid, "activity": component}))
     };
-    let intent = sim_core::intent::Intent::parse(&sim_core::launch::intent_params(&component))?;
-    if restart {
-        adb.terminate(package)?;
-    }
-    crate::android_intent::send(adb, &intent)?;
-    let pid = adb.wait_pid(package)?;
-    if wait {
-        adb.wait_foreground(package, adb.deadlines.start)?;
-    }
-    Ok(json!({"pid": pid, "activity": component}))
+    crate::backend::run(
+        "launch",
+        sim_core::platform::Platform::Android,
+        p,
+        &mut (),
+        |_| d.api_level(android),
+        (
+            |_: &mut ()| {
+                let adb = d.adb(android)?;
+                sim_android::settings_agent::available(android)?;
+                Ok(adb)
+            },
+            |_: &mut (), adb| {
+                // An agent that never came up started nothing: the refusal lets `auto` run stock.
+                start(&adb, &|adb, i| {
+                    crate::android_intent::send_native(adb, android, i)
+                        .map_err(|e| if e.contains(sim_android::settings_agent::START_FAILED) { sim_core::backend::refused(e) } else { e })
+                })
+            },
+        ),
+        (|_: &mut ()| d.adb(android), |_: &mut (), adb| start(&adb, &|adb, i| crate::android_intent::send(adb, i))),
+    )
 }
 
 /// The longest `exec` `timeout_s`: a day.
@@ -2091,6 +2124,7 @@ mod tests {
             "push_file" | "pull_file" => json!({"host_path": "/tmp/x", "device_path": "/sdcard/x"}),
             "app_compat" => json!({"action": "list"}),
             "intent" => json!({"kind": "service", "component": "com.example.app/.Sync"}),
+            "launch" => json!({"bundle_id": "com.android.settings", "activity": ".Settings"}),
             "app_links" => json!({"bundle_id": "com.example.app", "action": "get"}),
             "jobs" | "alarms" => json!({}),
             "highlight" => json!({}),
@@ -3605,7 +3639,7 @@ mod tests {
 
     #[test]
     fn launch_with_an_activity_builds_one_am_start() {
-        let (mut s, root, adb, _emulator) = session("launchintent");
+        let (mut s, root, adb, _emulator) = agentless_session("launchintent");
         let answer = run(&mut s, "launch", json!({"bundle_id": "com.example.app", "activity": ".MainActivity"})).expect("launch");
         assert_eq!((&answer["pid"], &answer["activity"]), (&json!(4321), &json!("com.example.app/.MainActivity")));
         let calls = adb.calls();
@@ -3618,13 +3652,19 @@ mod tests {
 
     #[test]
     fn launch_with_an_intent_refuses_what_it_cannot_send() {
-        let (mut s, root, adb, _emulator) = session("launchintentbad");
+        let (mut s, root, adb, _emulator) = agentless_session("launchintentbad");
         for (extra, says) in [
             (json!({"activity": "com.other/.Main"}), "not com.example.app"),
             (json!({"activity": 3}), "`activity` must be a string"),
             (json!({"activity": ".Ma in"}), "component"),
             (json!({"wait_foreground": "yes"}), "`wait_foreground` must be true or false"),
             (json!({"activity": ".Main", "malloc_stack_logging": true}), "malloc_stack_logging"),
+            (json!({"extras": [1]}), "must be an object"),
+            (json!({"extras": {"k": "a\u{0}b"}}), "k"),
+            (json!({"flags": ["NOT_A_FLAG"]}), "NOT_A_FLAG"),
+            (json!({"user": true}), "user"),
+            (json!({"backend": "fast"}), "auto|native|stock"),
+            (json!({"activity": ".Main", "backend": "native"}), "agent"),
         ] {
             let mut p = json!({"bundle_id": "com.example.app"});
             for (k, v) in extra.as_object().expect("object") {
@@ -3639,9 +3679,99 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    /// `launch`'s extras, flags and user (#2439) go into the one `am start -W` on the stock path;
+    /// a host without the guest agent runs stock on `auto` and says why.
+    #[test]
+    fn launch_sends_extras_flags_and_a_user_on_the_stock_path() {
+        let (mut s, root, adb, _emulator) = agentless_session("launchextras");
+        let answer = run(
+            &mut s,
+            "launch",
+            json!({"bundle_id": "com.example.app", "activity": ".MainActivity", "extras": {"mode": "it's", "n": 3, "on": true},
+                "flags": ["FLAG_ACTIVITY_CLEAR_TOP"], "user": 0}),
+        )
+        .expect("launch");
+        assert_eq!((&answer["pid"], &answer["backend_used"]), (&json!(4321), &json!("stock")), "{answer}");
+        assert!(answer["fallback_reason"].as_str().is_some_and(|r| r.contains("agent")), "{answer}");
+        let calls = adb.calls();
+        let start = calls.iter().find(|c| c.contains("am start")).expect("an am start");
+        assert!(
+            start.contains(
+                "-n 'com.example.app/.MainActivity' --es 'mode' 'it'\\''s' --ei 'n' '3' --ez 'on' 'true' -f '67108864' --user '0'"
+            ),
+            "{start}"
+        );
+        // A launch that asks for none of them keeps its one path, which names none.
+        let plain = run(&mut s, "launch", json!({"bundle_id": "com.example.app"})).expect("plain");
+        assert_eq!(plain.get("backend_used"), None, "{plain}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `launch`'s native path (#2439): the start goes to simee's guest agent as typed fields (the
+    /// call `intent`'s native path makes, waited for), with no `am start`; the stop before it and
+    /// the pid read after are adb's. `backend: stock` on the same device runs `am`.
+    #[test]
+    fn launch_goes_through_the_guest_agent_natively() {
+        let (mut s, root, adb, _emulator, agent) = agent_session("launchnative");
+        let answer = run(
+            &mut s,
+            "launch",
+            json!({"bundle_id": "com.example.app", "activity": ".MainActivity", "extras": {"mode": "wifi"}, "flags": ["FLAG_ACTIVITY_CLEAR_TOP"],
+                "user": 0}),
+        )
+        .expect("native");
+        assert_eq!(
+            (&answer["pid"], &answer["activity"], &answer["backend_used"]),
+            (&json!(4321), &json!("com.example.app/.MainActivity"), &json!("native")),
+            "{answer}"
+        );
+        let calls = adb.calls();
+        assert!(calls.iter().any(|c| c == "shell am force-stop com.example.app"), "{calls:?}");
+        assert!(!calls.iter().any(|c| c.contains("am start")), "{calls:?}");
+        let requests = agent.requests.lock().expect("requests").clone();
+        let sent = requests.iter().find(|r| r["component"] == "com.example.app/.MainActivity").expect("the start reached the agent");
+        assert_eq!((&sent["flags"], &sent["user"], &sent["wait"]), (&json!(0x0400_0000), &json!(0), &json!(true)), "{sent}");
+        assert_eq!(sent["extras"][0]["key"], "mode", "{sent}");
+        let stock =
+            run(&mut s, "launch", json!({"bundle_id": "com.example.app", "activity": ".MainActivity", "backend": "stock"})).expect("stock");
+        assert_eq!((&stock["activity"], &stock["backend_used"]), (&answer["activity"], &json!("stock")), "{stock}");
+        assert!(adb.calls().iter().any(|c| c.contains("am start -W")), "{:?}", adb.calls());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A native start whose agent never came up started nothing (#2439): `auto` runs stock for the
+    /// launch, and says why. `backend: native` keeps the error.
+    #[test]
+    fn launch_runs_stock_when_the_agent_never_starts() {
+        let (mut s, root, adb, _emulator) = session_with("launchagentdown", |android, adb| {
+            // A listener that reads the request and closes: adb's forward to a guest with no agent.
+            let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("bind");
+            adb.forward_to(listener.local_addr().expect("addr").port());
+            std::thread::spawn(move || {
+                for conn in listener.incoming().flatten() {
+                    let mut line = String::new();
+                    let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(&conn), &mut line);
+                }
+            });
+            let dex = android.env.avd_home.with_file_name("simee-settings.dex");
+            std::fs::write(&dex, b"dex").expect("dex");
+            android.settings_agent_dex = Some(dex);
+        });
+        let p = json!({"bundle_id": "com.example.app", "activity": ".MainActivity"});
+        let answer = run(&mut s, "launch", p.clone()).expect("auto falls back");
+        assert_eq!(answer["backend_used"], "stock", "{answer}");
+        assert!(answer["fallback_reason"].as_str().is_some_and(|r| r.contains("did not start")), "{answer}");
+        assert!(adb.calls().iter().any(|c| c.contains("am start -W")), "{:?}", adb.calls());
+        let mut native = p;
+        native["backend"] = json!("native");
+        let err = run(&mut s, "launch", native).expect_err("native keeps the error");
+        assert!(err.contains("did not start"), "{err}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
     #[test]
     fn launch_waits_for_the_app_to_come_to_the_front() {
-        let (mut s, root, _adb, _emulator) = session("launchfront");
+        let (mut s, root, _adb, _emulator) = agentless_session("launchfront");
         // The fake guest keeps Settings in front, so Settings is up at once.
         let answer = run(&mut s, "launch", json!({"bundle_id": "com.android.settings", "activity": ".Settings", "wait_foreground": true}))
             .expect("front");

@@ -118,6 +118,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // back to stock). Stock: adb `am start|broadcast|startservice` and `pm get-app-links|
     // set-app-links|set-app-links-user-selection|verify-app-links|reset-app-links`.
     ("intent", Platform::Android, Support::Since(30), Support::All),
+    // `launch` with an activity, extras, flags, a user, a wait or a `backend` (#2439): `intent`'s
+    // start on the same two paths (native from API 30). A launch with none of them keeps its one
+    // adb path; `malloc_stack_logging` takes none of them.
+    ("launch", Platform::Android, Support::Since(30), Support::All),
     // `keyboard` and `ime_action` (#2436). Native: the observe frame's keyboard through the UI
     // reader, its global Back and `act ime_enter` (`ACTION_IME_ENTER`, API 30+); on iOS the
     // helper's frames and HID keys. Stock: Android's `dumpsys input_method` and `input keyevent`;
@@ -320,6 +324,8 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "wait_idle" => &["waited_ms", "frames", "bundle_id", "first_frame_ms"],
         // What each path ran: `am`'s or `pm`'s command lines, or the agent's binder calls.
         "intent" => &["command"],
+        // Which process the app got: each path starts it anew.
+        "launch" => &["pid"],
         "app_links" => &["commands"],
         // The `content` command line, or the provider call the agent made.
         "content" => &["command"],
