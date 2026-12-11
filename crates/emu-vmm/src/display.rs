@@ -433,16 +433,20 @@ impl FrameStore {
     }
 
     /// The guest's log reported a window transition ([`GuestTransition`]): when it is the end of
-    /// the display change a view waits for, the view is shown now, and the frame the guest
-    /// presented last (held until now) is counted.
-    pub fn guest_transition(&self, transition: GuestTransition) {
-        self.follow_step(|follow, _| match transition {
-            GuestTransition::Sent { id, change } => {
-                follow.transition_sent(id, change);
-                None
+    /// the display change a view waits for, the view is shown [`sim_core::fold::FINISH_GRACE_NS`]
+    /// later (with the guest's next frame, or a tick then), unless the guest turns meanwhile and
+    /// the view waits for that turn's transition too.
+    pub fn guest_transition(self: &Arc<Self>, transition: GuestTransition) {
+        let due = self.follow_step(|follow, now| {
+            match transition {
+                GuestTransition::Sent { id, change } => follow.transition_sent(id, change),
+                GuestTransition::Finished { id } => follow.transition_finished(id, now),
             }
-            GuestTransition::Finished { id } => follow.transition_finished(id),
+            None
         });
+        if let Some(due) = due {
+            self.tick_view_at(due);
+        }
     }
 
     /// A new frame is about to be stored: a waiting view the guest is ready for (or out of time
@@ -1869,6 +1873,8 @@ mod tests {
         store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(4));
         store.guest_transition(GuestTransition::Sent { id: 7, change: true });
         store.guest_transition(GuestTransition::Finished { id: 7 });
+        assert_eq!(store.frames(), n + 1, "a moment later, for a turn that may follow it");
+        wait_for_frame(&store, n + 2);
         assert_eq!((red(&store), store.frames(), store.rotation()), ((2, 4), n + 2, Rotation::Deg90));
         store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(5));
         assert_eq!((red(&store), store.frames()), ((2, 5), n + 3), "and frames count again");
@@ -1904,9 +1910,19 @@ mod tests {
         store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(3));
         assert_eq!((red(&store), store.frames(), store.rotation()), ((4, 1), n, Rotation::Deg0), "held");
         store.guest_transition(GuestTransition::Finished { id: 2 });
+        wait_for_frame(&store, n + 1);
         assert_eq!((red(&store), store.frames(), store.rotation()), ((4, 3), n + 1, Rotation::Deg90), "the new layout, turned");
         store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(4));
         assert_eq!(store.frames(), n + 2, "and frames count again");
+    }
+
+    /// Waits, up to a second, for `store` to count frame `n`: a view shown once a transition's
+    /// end has had [`sim_core::fold::FINISH_GRACE_NS`] to bring a turn, by a tick then.
+    fn wait_for_frame(store: &FrameStore, n: u64) {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while store.frames() < n && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// A store that follows a guest which logs its transitions, one frame presented: its frame

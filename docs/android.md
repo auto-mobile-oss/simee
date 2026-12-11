@@ -2636,6 +2636,31 @@ ActivityTaskManager log.
   configuration; one whose log emu doesn't follow (API 29, 30) gets the view at once, as before,
   and one whose size never arrives gets it after 3 s.
 
+Folding and unfolding while turned, measured 2026-12-11 the same way (a quiet host, 1-minute
+load 5-10 on 16 cores; debug `emu`), on a Pixel Fold and a dual-screen AVD (API 36
+`google_apis`), Settings in front, auto-rotate on in every posture, one `rotate` before the first
+fold, the keyguard dismissed after each fold, and the guest's log read beside the stream:
+
+- **Before.** The guest's log reaches emu after its frames do, and folding while turned the
+  Pixel Fold first lays out the folded screen at the old turn, then turns it upright (its
+  keyguard won't turn) in a second display change; its rotation line and the first change's end
+  share a millisecond. On one fold the folded screen went out sideways (the old turn, as the
+  guest drew it) for 350 ms before its turn record; on the next the turn record came with the
+  first folded frame, but that frame was still drawn sideways and the one after it was the
+  guest's rotation animation. Unfolding while turned, the frame before emu read the guest's new
+  size was its rotation animation, sent in the folded view.
+- **After.** On a guest that logs its transitions, a fold's frames are held from the console
+  command on, not from the guest's new size; a turn the guest makes once laid out at the new
+  size makes the view wait for that turn's display change too, whichever order its lines
+  arrive in; and the view goes out 50 ms after the awaited change ends
+  (`sim_core::fold::FINISH_GRACE_NS`), so a turn logged in the same millisecond is seen first.
+  Over 2 folds and 2 unfolds while turned on each AVD, plus 2 of each with the keyguard in front
+  and a fold, 4 `rotate`s, unfold and 4 `rotate`s on the Pixel Fold, every frame at a new size was
+  the guest's settled layout, upright, with its turn record. From the console command to that
+  first frame: folding while turned 880-950 ms on the Pixel Fold (it waits for the second change),
+  unfolding while turned 635-710 ms; with the keyguard in front 425-450 ms both ways; on the
+  dual-screen, which stays turned folded, 440-460 ms folding and 375-390 ms unfolding.
+
 Rotation, measured 2026-12-10 the same way (loaded host, 1-minute load 50-120; debug `emu`), on
 a Pixel Fold AVD (API 36 `google_apis`) under emu and under the stock emulator 37.2.13, Settings
 in front, the keyguard dismissed after each fold, and auto-rotate on in both postures:
