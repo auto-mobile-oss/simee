@@ -9,7 +9,7 @@ fn s(v: &Value) -> String {
 }
 
 /// A fix as one line: the command, the method call, or the doc.
-fn fix_text(fix: &Value) -> String {
+pub fn fix_text(fix: &Value) -> String {
     match fix["kind"].as_str() {
         Some("command") => s(&fix["command"]),
         Some("method") => format!("simee call {} '{}'", s(&fix["method"]), fix["params"]),

@@ -29,7 +29,7 @@ fn mac() -> Facts {
         },
         arch: "aarch64".into(),
         android: healthy_android(),
-        apple: Some(Apple { license_accepted: Some(true), first_launch_done: Some(true) }),
+        apple: Some(Apple { license_accepted: Some(true), first_launch_done: Some(true), ..Apple::default() }),
         disk: vec![Disk { what: "AVDs", path: "/avd".into(), free_bytes: Some(200 * GIB) }],
         ports: vec![Port { port: 5554, busy: false }, Port { port: 5555, busy: false }],
     }
@@ -69,7 +69,7 @@ fn every_warning_and_failure_has_a_fix() {
     let mut bare_mac = mac();
     bare_mac.host.xcode = None;
     bare_mac.host.emu_entitled = Some(false);
-    bare_mac.apple = Some(Apple { license_accepted: Some(false), first_launch_done: Some(false) });
+    bare_mac.apple = Some(Apple { license_accepted: Some(false), first_launch_done: Some(false), ..Apple::default() });
     bare_mac.android = Android { avd_home: "/avd".into(), ..broken_android.clone() };
     bare_mac.disk[0].free_bytes = Some(GIB);
     hosts.push(bare_mac);
@@ -146,7 +146,7 @@ fn a_mac_names_each_xcode_and_signing_fix() {
     m.host.installed_xcode = Some("/Applications/Xcode-27.2.0.app".into());
     m.host.emu_entitled = Some(false);
     m.android.sign_hint = Some("codesign -f -s - --entitlements e.plist /bin/emu".into());
-    m.apple = Some(Apple { license_accepted: Some(false), first_launch_done: Some(false) });
+    m.apple = Some(Apple { license_accepted: Some(false), first_launch_done: Some(false), ..Apple::default() });
     let all = findings(&m);
     assert!(
         matches!(&find(&all, "ios").fix, Some(Fix::Command { command }) if command == "simee tooling xcode /Applications/Xcode-27.2.0.app")
@@ -236,4 +236,46 @@ fn a_bad_renderer_override_fails_with_its_own_fix() {
     let all = findings(&f);
     let r = find(&all, "renderer");
     assert!(matches!(&r.fix, Some(Fix::Command { command }) if command == "emu -provision-renderer"), "{r:?}");
+}
+
+/// CoreSimulator older than the selected Xcode's warns with the first-launch fix; equal is ok;
+/// unreadable says nothing.
+#[test]
+fn core_simulator_is_checked_against_xcodes() {
+    let mut f = mac();
+    let versions = |sys: Option<&str>, xc: Option<&str>| Apple {
+        license_accepted: Some(true),
+        first_launch_done: Some(true),
+        core_simulator: sys.map(Into::into),
+        xcode_core_simulator: xc.map(Into::into),
+    };
+    f.apple = Some(versions(Some("1174.21"), Some("1200.1")));
+    let all = findings(&f);
+    let r = find(&all, "core_simulator");
+    assert!(r.status == Level::Warn && r.finding.contains("1174.21") && r.finding.contains("1200.1"), "{r:?}");
+    assert!(matches!(&r.fix, Some(Fix::Command { command }) if command == "sudo xcodebuild -runFirstLaunch"), "{r:?}");
+    f.apple = Some(versions(Some("1200.1"), Some("1200.1")));
+    assert_eq!(find(&findings(&f), "core_simulator").status, Level::Ok);
+    f.apple = Some(versions(None, Some("1200.1")));
+    assert!(findings(&f).iter().all(|r| r.id != "core_simulator"));
+}
+
+/// `--fix` runs only an Android `tooling_install`, once per distinct call; commands (sudo) and
+/// docs are left to the person, and ok rows never run.
+#[test]
+fn unattended_fixes_are_android_installs_only() {
+    let install = json!({"kind": "method", "method": "tooling_install", "params": {"platform": "android", "items": ["platform-tools"]}});
+    let report = json!({"findings": [
+        {"area": "android", "id": "sdk", "status": "fail", "fix": install},
+        {"area": "android", "id": "adb", "status": "warn", "fix": install},
+        {"area": "android", "id": "images", "status": "ok", "fix": install},
+        {"area": "xcode", "id": "license", "status": "fail", "fix": {"kind": "command", "command": "sudo xcodebuild -license accept"}},
+        {"area": "disk", "id": "avd", "status": "warn", "fix": {"kind": "method", "method": "storage", "params": {}}},
+        {"area": "x", "id": "y", "status": "fail", "fix": {"kind": "doc", "doc": "docs/android.md"}},
+    ]});
+    let fixes = unattended_fixes(&report);
+    assert_eq!(fixes.len(), 1, "{fixes:?}");
+    assert_eq!(fixes[0]["id"], "sdk");
+    assert_eq!(fixes[0]["params"]["items"], json!(["platform-tools"]));
+    assert!(unattended_fixes(&json!({})).is_empty());
 }
