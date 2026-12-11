@@ -621,7 +621,11 @@ fn a_render_the_host_cannot_hold_is_refused_before_it_starts() {
     let output = json!({"frames_dir": root.join("f"), "width": 4096, "height": 4096, "supersample": 4, "png_depth": 16});
     // 1 MiB free: nothing at 4096 x 4096 fits.
     let e = super::admit_memory_on(&output_for_test(&output), Some(1 << 20)).expect_err("too big");
-    assert!(e.contains("needs about") && e.contains("lower `output.supersample`"), "{e}");
+    assert!(e.contains("needs about") && e.contains("lower `output.width`") && !e.contains("output.supersample` and"), "{e}");
+    // Under one band of samples, supersampling is a lever too.
+    let small = json!({"frames_dir": root.join("f"), "width": 1000, "height": 1000, "supersample": 2});
+    let e = super::admit_memory_on(&output_for_test(&small), Some(1 << 20)).expect_err("too big");
+    assert!(e.contains("lower `output.supersample`, `output.width`"), "{e}");
     super::admit_memory_on(&output_for_test(&output), Some(1 << 40)).expect("fits");
     super::admit_memory_on(&output_for_test(&output), None).expect("an unreadable host admits");
     // The call itself is admitted on a host that can hold a small take.

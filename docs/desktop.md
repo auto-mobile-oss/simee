@@ -479,14 +479,6 @@ The in-process file is H.264 Main at about 0.2 bit a pixel a frame (4 to 80 Mbit
 every two seconds; ffmpeg's is x264 at CRF 18, smaller for the same look. The run prints
 `simee-desktop: wrote FILE (N frames, WxH, H.264 from VideoToolbox, in process)`.
 
-*Known gap: the in-process encoder can drop frames.* `video_sink.rs` builds its encoder config with
-`skip_frames: true`, so when the rate control is starved (a busy picture at a low bitrate) the
-encoder may skip a frame to stay near its bitrate. The file then has fewer than N frames and a hole
-at that time, though the run is deterministic and frame `k` is meant to be at `k/fps`. `scene_record`
-turns skipping off for the same reason (a file made frame by frame keeps every frame), and the
-desktop does not yet (#3127). Until it flips the flag, compare the printed frame count with the run's
-expected one, or use `--video-encoder ffmpeg`, which keeps every frame.
-
 **Scripted windows (#251).** A window started with `--window-script` is driven by its script
 and looks like any live window, so it shows a note under the stage ("Scripted run
 (--window-script) …") saying it follows the script and real clicks or keys aren't expected to

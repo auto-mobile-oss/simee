@@ -135,10 +135,18 @@ fn encoder_pixel_bytes(codec: Codec) -> u64 {
 fn admit_memory_on(out: &Output, available: Option<u64>) -> Result<(), String> {
     let video = if out.path.is_some() { encoder_pixel_bytes(out.codec) } else { 0 };
     let peak = record::peak_memory_bytes(out.size, out.supersample, render_threads(), out.png_depth == 16, video);
+    let pixels = u64::from(out.size.0) * u64::from(out.size.1);
+    let ss = u64::from(out.supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE));
+    // Past one band of samples (4 MP) supersampling no longer adds memory, so lowering it won't help.
+    let lever = if pixels * ss * ss < raster::BAND_SAMPLES {
+        "`output.supersample`, `output.width` and `output.height`"
+    } else {
+        "`output.width` and `output.height`"
+    };
     record::fits_in_memory(peak, available).map_err(|most| {
         format!(
             "this take needs about {} MB of memory ({}x{}, `output.supersample` {}, {} drawn at once) and this host has {} MB it may use: \
-             lower `output.supersample`, `output.width` and `output.height`, or close what is running",
+             lower {lever}, or close what is running",
             peak >> 20,
             out.size.0,
             out.size.1,

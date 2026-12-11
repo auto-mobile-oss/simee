@@ -35,7 +35,7 @@ pub const DEFAULT_SUPERSAMPLE: u32 = 2;
 /// The most samples along each axis a render may take per pixel.
 pub const MAX_SUPERSAMPLE: u32 = 4;
 /// The most samples one band of a render holds at once (about 17 bytes each).
-const BAND_SAMPLES: u64 = 4096 * 4096 / 4;
+pub const BAND_SAMPLES: u64 = 4096 * 4096 / 4;
 /// Bytes a sample holds while its band is drawn: depth, color and coverage in floats and the
 /// triangle's coordinates, about 17.
 const SAMPLE_BYTES: u64 = 17;
