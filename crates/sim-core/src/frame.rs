@@ -10,6 +10,53 @@ pub struct Frame {
     pub rgba: Vec<u8>,
 }
 
+/// A frame with 16 bits per channel (a master take's PNG sequence): tightly packed RGBA, top row
+/// first, each channel `0..=65535` over the 8-bit frame's `0..=255`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frame16 {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u16>,
+}
+
+impl Frame16 {
+    /// The 8-bit frame these samples round to.
+    pub fn to_8bit(&self) -> Frame {
+        let rgba = self.rgba.iter().map(|&v| ((u32::from(v) + 128) / 257) as u8).collect();
+        Frame { width: self.width, height: self.height, rgba }
+    }
+}
+
+/// Encodes a frame as a 16-bit RGBA PNG (big-endian samples, as PNG stores them). Slower and
+/// larger than [`encode_png`]: it is for a master, not a screenshot.
+pub fn encode_png16(frame: &Frame16) -> Result<Vec<u8>, String> {
+    let want = frame.width as usize * frame.height as usize * 4;
+    if frame.rgba.len() != want {
+        return Err(format!("{} samples is not a {}x{} RGBA picture", frame.rgba.len(), frame.width, frame.height));
+    }
+    let bytes: Vec<u8> = frame.rgba.iter().flat_map(|v| v.to_be_bytes()).collect();
+    let mut out = Vec::with_capacity(bytes.len() / 2 + 1024);
+    let mut encoder = png::Encoder::new(&mut out, frame.width, frame.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Sixteen);
+    encoder.set_compression(png::Compression::Fast);
+    encoder.write_header().and_then(|mut w| w.write_image_data(&bytes)).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// Decodes a 16-bit RGBA PNG (what [`encode_png16`] writes).
+pub fn decode_png16(png: &[u8]) -> Result<Frame16, String> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().map_err(|e| e.to_string())?;
+    let mut buf = vec![0; reader.output_buffer_size().ok_or("the PNG is too large to decode")?];
+    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    if info.bit_depth != png::BitDepth::Sixteen || info.color_type != png::ColorType::Rgba {
+        return Err(format!("only 16-bit RGBA PNGs decode here, not {:?} {:?}", info.bit_depth, info.color_type));
+    }
+    buf.truncate(info.buffer_size());
+    let rgba = buf.as_chunks::<2>().0.iter().map(|b| u16::from_be_bytes(*b)).collect();
+    Ok(Frame16 { width: info.width, height: info.height, rgba })
+}
+
 /// Encodes a frame as an 8-bit PNG, favoring speed over size: screenshots are taken after nearly
 /// every automated step. It is RGB when every alpha byte is 0xff (all of the iOS and Android
 /// frames: 25% fewer bytes to filter and compress), RGBA otherwise.
@@ -170,6 +217,17 @@ pub fn from_i420_bt709(width: u32, height: u32, y: &[u8], u: &[u8], v: &[u8]) ->
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_16_bit_png_round_trips_and_rounds_to_8_bits() {
+        let rgba = vec![0, 257, 65535, 65535, 1000, 40000, 128, 65535];
+        let f = Frame16 { width: 2, height: 1, rgba };
+        let png = encode_png16(&f).expect("png");
+        assert_eq!(decode_png16(&png).expect("decode"), f);
+        assert_eq!(f.to_8bit().rgba, vec![0, 1, 255, 255, 4, 156, 0, 255]);
+        assert!(encode_png16(&Frame16 { width: 2, height: 2, rgba: vec![0; 3] }).is_err());
+        assert!(decode_png16(&encode_png(&f.to_8bit()).expect("8-bit")).is_err(), "an 8-bit PNG isn't 16-bit");
+    }
+
     use super::*;
 
     #[test]

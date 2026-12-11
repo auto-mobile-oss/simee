@@ -51,7 +51,22 @@ fn a_call_says_what_is_wrong_with_its_output_and_source() {
         (json!({"script": script, "output": {"path": "a.mp4", "width": 2}}), "`output.width`"),
         (json!({"script": script, "output": {"path": "a.mp4", "renderer": "gpu"}}), "isn't built yet"),
         (json!({"script": script, "output": {"path": "a.mp4", "renderer": "x"}}), "unknown `output.renderer`"),
-        (json!({"script": script, "output": {"path": "a.mp4", "codec": "av1"}}), "`output` has no `codec`"),
+        (json!({"script": script, "output": {"path": "a.mp4", "codec": "av1"}}), "`output.codec`: invalid input: unknown codec \"av1\""),
+        (
+            json!({"script": script, "output": {"path": "a.mp4", "bitrate": 99_999}}),
+            "`output.bitrate` is bits per second, 100000 to 240000000",
+        ),
+        (json!({"script": script, "output": {"path": "a.mp4", "bitrate": 240_000_001}}), "`output.bitrate` is bits per second"),
+        (json!({"script": script, "output": {"path": "a.mp4", "bitrate": "fast"}}), "`output.bitrate` must be a whole number"),
+        (json!({"script": script, "output": {"path": "a.mp4", "crf": 52}}), "`output.crf` is 0 (best) to 51, not 52"),
+        (json!({"script": script, "output": {"path": "a.mp4", "crf": 20, "bitrate": 5_000_000}}), "give one"),
+        (json!({"script": script, "output": {"frames_dir": "x", "crf": 20}}), "give `output.path` too"),
+        (json!({"script": script, "output": {"path": "a.mp4", "codec": "prores_4444"}}), "goes in a .mov file"),
+        (json!({"script": script, "output": {"path": "a.mov", "codec": "hevc_main10"}}), "goes in a .mp4 file"),
+        (json!({"script": script, "output": {"path": "a.mp4", "supersample": 0}}), "`output.supersample` is 1 to 4, not 0"),
+        (json!({"script": script, "output": {"path": "a.mp4", "supersample": 5}}), "`output.supersample` is 1 to 4, not 5"),
+        (json!({"script": script, "output": {"frames_dir": "x", "png_depth": 12}}), "`output.png_depth` is 8 or 16"),
+        (json!({"script": script, "output": {"path": "a.mp4", "png_depth": 16}}), "give `output.frames_dir`"),
         (json!({"script": script, "output": {"path": "a.mp4"}, "source": "perform"}), "isn't built yet"),
         (json!({"script": script, "output": {"path": "a.mp4"}, "source": "camera"}), "unknown `source`"),
         (json!({"script": script, "output": {"path": "a.mp4"}, "source": {"recording": "r", "x": 1}}), "`source` has no `x`"),
@@ -67,6 +82,108 @@ fn a_call_says_what_is_wrong_with_its_output_and_source() {
     let e = call_with(&mut s, json!({"script": [{"studio": {"key": 0.2}}], "output": {"path": "a.mp4"}})).expect_err("no studio light");
     assert!(e.contains("step 1") && e.contains("`studio`"), "{e}");
     assert_eq!(*run_lock(), None, "nothing started");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_master_codec_this_host_cannot_write_is_unsupported_and_says_what_is_missing() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-master");
+    for (codec, file, want) in [
+        ("hevc_main10", "a.mp4", "HEVC Main 10 needs a 10-bit HEVC encoder"),
+        ("prores_4444", "a.mov", "ProRes 4444 needs Apple's ProRes encoder"),
+        ("prores_4444_xq", "a.mov", "ProRes 4444 needs Apple's ProRes encoder"),
+    ] {
+        // A dry run refuses too: it would otherwise promise a file that can't be made.
+        for dry in [true, false] {
+            let output = json!({"path": root.join(file), "codec": codec});
+            let e = call_with(&mut s, json!({"script": [{"yaw": 5}], "output": output, "dry_run": dry})).expect_err("unsupported");
+            assert!(e.contains("`output.codec`: unsupported") && e.contains(want) && e.contains("png_depth"), "{codec} (dry {dry}): {e}");
+        }
+        assert!(!root.join(file).exists() && !root.join(format!("{file}.part")).exists());
+    }
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_dry_run_answers_the_master_settings_it_would_use() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-dry-master");
+    let dir = root.join("t");
+    let mut plan = |output: Value| call_with(&mut s, json!({"script": [{"yaw": 5}], "output": output, "dry_run": true})).expect("planned");
+    let out = plan(small(&dir));
+    assert_eq!((out["supersample"].as_u64(), out["png_depth"].as_u64()), (Some(2), Some(8)), "{out}");
+    assert!(out.get("codec").is_none() && out.get("crf").is_none(), "nothing about a video that isn't asked for");
+    let mut deep = small(&dir);
+    deep["supersample"] = json!(4);
+    deep["png_depth"] = json!(16);
+    let out = plan(deep);
+    assert_eq!((out["supersample"].as_u64(), out["png_depth"].as_u64()), (Some(4), Some(16)), "{out}");
+    if offline::available() {
+        let out = plan(json!({"path": root.join("a.mp4"), "crf": 18}));
+        assert_eq!((out["codec"].as_str(), out["crf"].as_u64()), (Some("h264"), Some(18)), "{out}");
+        let out = plan(json!({"path": root.join("a.mp4"), "bitrate": 50_000_000}));
+        assert_eq!(out["bitrate"].as_u64(), Some(50_000_000), "{out}");
+    }
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_16_bit_take_writes_16_bit_pngs_that_round_to_the_8_bit_ones() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-deep");
+    let script = json!([{"view": "front"}, {"yaw": 60, "duration_ms": 200}]);
+    let (flat, deep) = (root.join("flat"), root.join("deep"));
+    call_with(&mut s, json!({"script": script, "output": small(&flat)})).expect("8-bit take");
+    let mut output = small(&deep);
+    output["png_depth"] = json!(16);
+    let out = call_with(&mut s, json!({"script": script, "output": output})).expect("16-bit take");
+    assert_eq!(out["png_depth"].as_u64(), Some(16), "{out}");
+    let (flat, deep) = (pngs(&flat.join("frames")), pngs(&deep.join("frames")));
+    assert_eq!(flat.len(), deep.len());
+    let mut between = false;
+    for (a, b) in flat.iter().zip(&deep) {
+        let wide = sim_core::frame::decode_png16(&std::fs::read(b).expect("png")).expect("a 16-bit PNG");
+        let narrow = sim_core::frame::decode_png(&std::fs::read(a).expect("png")).expect("an 8-bit PNG");
+        assert_eq!(wide.to_8bit(), narrow, "{}", b.display());
+        between |= wide.rgba.iter().any(|v| v % 257 != 0);
+    }
+    assert!(between, "a shaded body has levels an 8-bit PNG can't hold");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn supersampling_is_the_calls_to_choose_and_changes_the_edges() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-ss");
+    let mut pictures = Vec::new();
+    for ss in [1, 4] {
+        let mut output = small(&root.join(format!("ss{ss}")));
+        output["supersample"] = json!(ss);
+        let out = call_with(&mut s, json!({"script": [{"yaw": 30}], "output": output})).expect("record");
+        assert_eq!(out["supersample"].as_u64(), Some(ss), "{out}");
+        pictures.push(std::fs::read(pngs(&root.join(format!("ss{ss}/frames")))[0].clone()).expect("png"));
+    }
+    assert_ne!(pictures[0], pictures[1], "one sample a pixel and sixteen draw an edge differently");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
+#[test]
+fn a_crf_or_bitrate_sets_how_much_of_the_take_the_mp4_keeps() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-rate");
+    let script = json!([{"view": "front"}, {"yaw": 120, "duration_ms": 1000}]);
+    let mut size = |rate: Value| {
+        let path = root.join(format!("{}.mp4", rate.to_string().replace(['{', '}', '"', ':', ','], "")));
+        let mut output = json!({"path": path, "fps": 10, "width": 320, "height": 200});
+        output.as_object_mut().expect("object").extend(rate.as_object().expect("object").clone());
+        let out = call_with(&mut s, json!({"script": script, "output": output})).expect("record");
+        assert_eq!(out["state"].as_str(), Some("finished"), "{out}");
+        out["bytes"].as_u64().expect("bytes")
+    };
+    assert!(size(json!({"crf": 8})) > size(json!({"crf": 45})), "a lower crf keeps more");
+    assert!(size(json!({"bitrate": 30_000_000})) > size(json!({"bitrate": 150_000})), "a higher bitrate keeps more");
     std::fs::remove_dir_all(root).ok();
 }
 
