@@ -12,8 +12,10 @@ the H.264 encoder (safe; its FFI is `sim-coresim`'s `videotoolbox.rs` behind the
 - `highlight.rs` (`HighlightSource`: a CPU-picture source with the device's live highlight shapes drawn on a copy, #2525; Linux's `AndroidSource`)
 - `i420.rs` (BGRA/RGBA to BT.709 I420 and the `max_size` downscale, on reused buffers)
 - `linux_source.rs`
+- `mov.rs` (`MovWriter`: a QuickTime `.mov` of intra-only frames at an exact rational rate, #3004)
 - `offline.rs` (`RgbaEncoder`: RGBA pictures to access units on the host's encoder for a file made frame by frame, #2155)
 - `pacing.rs` (fps cap, idle heartbeat, strictly increasing PTS)
+- `prores.rs` (`encode_frame`: Apple ProRes 4444 in pure Rust from 16-bit RGBA, a take's master file, #3004; its tests decode with ffmpeg where it is installed)
 - `source.rs` (`IosSource` wraps the framebuffer IOSurface, `AndroidSource` copies emu's ring frames into an IOSurface pool; macOS)
 - `stream.rs` (the loop: `Source`, `Encoder`, `Controls`)
 - `vt.rs` (`VtEncoder`, `Decoder`; macOS)
