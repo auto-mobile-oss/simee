@@ -425,13 +425,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `script` or `demo`, on the take's own clock, so frame `i` is at `i / fps` and a take is the same on any host and any run, down to the MP4's bytes where OpenH264 encodes it (one encoder thread, so the host's core count can't change the slices; VideoToolbox's bytes are its own). Each step \
          is applied at its planned time over its own duration and ease, starting from the scene `scene_set` keeps (which a take leaves as it \
          is); each frame is `scene_render`'s picture of `device` at that moment (studio light, no environment). `output` is `{path?, \
-         frames_dir?, fps?(30, at most 60), width?(1280), height?(800), renderer?(auto|software)}`: `path` an H.264 .mp4 (VideoToolbox on macOS, \
+         frames_dir?, fps?(30, at most 60), width?(1280), height?(800), renderer?(auto|software), codec?(h264|hevc_main10|prores_4444|prores_4444_xq), \
+         bitrate?, crf?, supersample?(1 to 4, 2), png_depth?(8|16)}`: `path` an H.264 .mp4 (VideoToolbox on macOS, \
          OpenH264 on Linux and Windows builds with the `openh264` feature; without one the answer is `unsupported`), `frames_dir` a PNG \
-         sequence (`frame-000001.png`, ...), either or both. `renderer` \"gpu\" isn't built yet. `source` is what the screen shows: \
+         sequence (`frame-000001.png`, ...), either or both. Master output (#3004): `bitrate` is the video's average in bits per second (100000 to \
+         240000000; without it, about a fifth of a bit per pixel per frame, 1 to 40 Mbit/s) and `crf` a constant quantizer instead (0, the best, to 51; \
+         OpenH264 holds the quantizer at that value, VideoToolbox has no such mode and answers `unsupported`); give one, with `path`. `supersample` is \
+         the samples a pixel takes along each axis at any size (a 4K take is drawn in bands, so it supersamples as a small one does; 4 is 16 samples a \
+         pixel). `png_depth` 16 writes `frames_dir`'s PNGs at 16 bits a channel, the shading and the supersampled mean carried in floats (a live \
+         screen's picture is 8-bit). `codec` is what `path` is coded as: `h264` (an .mp4, the default), `hevc_main10` (an .mp4) or `prores_4444` and \
+         `prores_4444_xq` (a .mov); a codec this build can't write answers `unsupported` and says what is missing (no HEVC Main 10 or ProRes encoder \
+         is wired in yet: give `frames_dir` with `png_depth` 16). `renderer` \"gpu\" isn't built yet. `source` is what the screen shows: \
          \"synthetic\" (dark glass, the default), \"live\" (the device's screen as it is when the take starts) or `{recording: <id>, from_ms?}` \
          (that recording's frames, each the one at or before its time: a recording of `device`). Steps for another device aren't drawn \
          (a warning says which). Answers `state` (`finished`, `stopped` or `planned`), `path`, `bytes`, `frames_dir`, `frames`, `rendered`, \
-         `fps`, `width`, `height`, `duration_ms`, `renderer` (the one that ran) and `warnings`. `dry_run` plans without rendering; `status` \
+         `fps`, `width`, `height`, `duration_ms`, `renderer` (the one that ran), `supersample`, `codec`, `bitrate` or `crf` (as asked, with `path`), `png_depth` (with `frames_dir`) and `warnings`. `dry_run` plans without rendering; `status` \
          says how far the take is, and `stop` ends it at its next batch of frames, keeping the PNGs written. A take moves as the desktop window does: a motion restarts only when its target changes, so overlapping steps land at the same times in both (#2309). \
          One take at a time \
          per process",
@@ -1019,7 +1027,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `device`, default the booted one; `device:<query>` names another). Pixels count as different by `metric`: `pixel` (default: the YIQ \
          distance against `threshold`, 0 to 1, as pixelmatch's; anti-aliased pixels are set aside), `ssim` (the same pixels, but a region is \
          content by structure alone, so a flat tint is not) or `delta_e` (CIEDE2000 against `delta_e`, default 2.3, one just-noticeable step: \
-         weighs hue and chroma as an eye does, so a hue change at the same brightness is caught where `pixel` misses it). Differing pixels \
+         weighs hue and chroma as an eye does, so a hue change at the same brightness is caught where `pixel` misses it). In every metric, \
+         a region that is near black on both sides (CIELAB lightness up to 10) and whose pixels differ by under two `delta_e` steps on average \
+         is noise, so a faint tint on a dark-mode surface is the same screen. Differing pixels \
          within `gap` pixels (default 4, at most 32) of each other form one region, which is told as `noise` (font hinting, GPU rounding) or \
          `content` (a moved button, a missing row, other text) by its SSIM over the Y, I and Q planes. `mask` is a list of {x, y, width, height} \
          rectangles blanked in both images. `frame` is an observe frame (a saved one's path, or `device`): the status bar, system windows and \
@@ -1140,7 +1150,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          goes to the background) and waits for SpringBoard, about 10 s. Returns before and after ({dtuhidd_active, path: \
          legacy|dtuhidd|unknown}) and elapsed_ms",
     ),
-    ("open_url", "device, url; iOS: set?", "Open a URL (Android: `am start -a VIEW`)"),
+    ("open_url", "device, url; iOS: route?(auto|app), bundle_id?, set?", "Open a URL (Android: `am start` VIEW)"),
     (
         "install",
         "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?",
@@ -1570,6 +1580,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          case, as /sdcard is; HEIC from API 28, AVIF 31",
     ),
     (
+        "add_files",
+        "device, paths, location?(downloads|documents), backend?(auto|native|stock); iOS: set?",
+        "Add documents (paths: absolute host paths; PDF, text (.txt, .md, .csv, .json, .xml, .html), RTF, Office (.docx, \
+         .xlsx, .pptx, .doc, .xls, .ppt), OpenDocument, EPUB and archives (.zip, .gz, .tar, .7z)) where the system file picker \
+         and Files app list them; each file's name and first bytes must agree (a CSV or other text format is any text), and \
+         every file is checked before the device is touched. Returns {added: [{path, format, mime, name, device_path, uri, \
+         ...}], location, directory, ...}. Android: `add_media`'s pipeline into /sdcard/Download (downloads, the default) or \
+         /sdcard/Documents: a push under a safe name that replaces nothing already there (ignoring case), the media scan, \
+         then the media store read until it lists each file by its exact path (uri, indexed), so DocumentsUI \
+         (ACTION_OPEN_DOCUMENT) lists it; stock scans and reads with adb's `content`, native through simee's guest agent's \
+         provider calls (API 30+). iOS: a copy into the Files app's On My iPhone (downloads: its Downloads folder; \
+         documents: its top), the local File Provider's storage found by its app group \
+         (group.com.apple.FileProvider.LocalStorage), under the host file's name or a numbered one, never replacing a file, \
+         then listed back (listed); simctl has no command for the Files app, so iOS has no stock path",
+    ),
+    (
         "increase_contrast",
         "device, on; iOS: set?",
         "Increase Contrast (Android: high-contrast text, `high_text_contrast_enabled`, and from API 34 the color contrast, \
@@ -1668,8 +1694,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "app_links",
-        "device, bundle_id, action(get|set|verify|reset), domains?, state?, user?, backend?(auto|native|stock)",
-        "Android 12+ (API 31): a package's app links. get reads `pm get-app-links` (id, signatures, each domain's verification \
+        "device, bundle_id, action(get|set|verify|reset), domains?, state?, backend?(auto|native|stock); Android: user?; iOS: set?",
+        "A package's app links. iOS (#3052; native only: simctl has no associated-domains command): the app's applinks \
+         entries in swcd's database, in Android's shape: each domain's state (verified: approved, denied, or none), its site and user \
+         approvals, mode, last check, error and override; a domain the entitlement claims that swcd hasn't registered reads \
+         registered false. set verified (or approved) is simee's override: the site approved, every path matched and no \
+         re-check, so an https link to the domain opens the app with no apple-app-site-association fetch; denied denies it the \
+         same way; selected and unselected set the user's approval; no_response, reset and verify drop the approvals so swcd \
+         checks again. swcd is stopped around a write; reinstalling the app makes swcd check again, so set it after an install. \
+         Android 12+ (API 31): get reads `pm get-app-links` (id, signatures, each domain's verification \
          state, each user's link handling and selected and unselected domains); set takes domains (host names, or all) and a \
          state: selected or unselected (the user's choice, `set-app-links-user-selection`, for user, default 0) or a \
          verification state (no_response 0, verified 1, approved 2, denied 3, or that code; `set-app-links`); verify asks the system to \
@@ -2891,6 +2924,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "locale",
     // Photos and videos into the device's library (#163).
     "add_media",
+    // Documents where the system file picker and Files app see them (#3047).
+    "add_files",
     "hardware_keyboard",
     "memory_warning",
     "screen",
@@ -2949,6 +2984,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "apps",
     // One app's version, signing, filters and deep links (#2443).
     "app_info",
+    // Android over `pm` (#2440); iOS through swcd's database (#3052).
+    "app_links",
     // Over adb on Android (#414); crash reports from the device's DropBox (#158).
     "logs",
     "crash_reports",
@@ -3112,9 +3149,8 @@ const ANDROID_ONLY: &[&str] = &[
     "content",
     // Input methods over adb (`android_ime.rs`, #2438).
     "ime",
-    // Intents and app links over adb (`android_intent.rs`, #2440).
+    // Intents over adb (`android_intent.rs`, #2440). `app_links` is on both since #3052.
     "intent",
-    "app_links",
     "jobs",
     "alarms",
     "phone_call",

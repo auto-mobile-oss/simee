@@ -6,6 +6,7 @@
 - `body/` (device bodies for the desktop's 3D view, #151: what each device type looks like from the outside as plain data in mm, the generated mesh and its cache, sculpts, interiors, and the per-kind tables for phones, watches, TVs, cars and headsets; `tests.rs` holds the mesh and sculpt tests)
 - `environment.rs` (environment effects, #1378: a sun at a time of day, sky, lights, weather, glass coating and the device's pose over time, as data and logic with no GPU)
 - `environment/` (the starter environments built on it: city night, daylight, forest, highway, jog and direct sunlight)
+- `examples/scene_throughput.rs` (how fast the software scene renderer draws a take at a size, #3004: seconds of render per second of output and peak memory; scripts/bench/scene-throughput.sh)
 - `finish.rs` (a device's case color, #1471: each body's real finishes, a custom color and the choice kept per device; only how the device is drawn)
 - `headnav.rs` (moving a headset's head from a desktop pointer and keyboard, #1135: keys, drag turn and the steps that pile up while the device is busy)
 - `hinge.rs` (a foldable's drawn hinge: motion profiles, postures, the `fold` throttle and when to ask a device its angle; #154)

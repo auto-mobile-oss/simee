@@ -627,7 +627,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{before: {dtuhidd_active: boolean|null, path: "legacy"|"dtuhidd"|"unknown"},
             after: {dtuhidd_active: boolean|null, path: "legacy"|"dtuhidd"|"unknown"}, elapsed_ms: number}"#,
     ),
-    ("open_url", "null"),
+    // iOS (#3052): {url, route, app: the app in front once `route: app`'s app is (null for auto, #3135),
+    // links?: app_links' answer when route app set them}; Android (#3135): {url, app: the resumed
+    // activity's package after the open, or null}. Kept as `object`: open_url is a core tool, within the core
+    // tools/list's size budget.
+    ("open_url", "null | object"),
     // Android (#2441): what was installed (an app's files, or the package another user's copy was installed from) and the path.
     (
         "install",
@@ -815,6 +819,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{added: [{path: string, kind: string, format: string, name?: string, device_path?: string, scan?: string|null, \
          uri?: string|null, indexed?: boolean}], album?: string, commands?: [string], note?: string}",
     ),
+    (
+        "add_files",
+        "{added: [{path: string, format: string, mime: string, name: string, device_path: string, uri: string|null, \
+         scan?: string|null, indexed?: boolean, listed?: boolean}], location: string, directory: string, commands?: [string], \
+         note: string}",
+    ),
     ("increase_contrast", "null"),
     (
         "accessibility",
@@ -854,9 +864,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "app_links",
-        r#"{links: {package: string, id: string|null, signatures: [string], domains: [{domain: string, state: string}],
+        // iOS (#3052) adds each domain's approvals, mode, last check, error, override and whether swcd registered it.
+        r#"{links: {package: string, id: string|null, signatures: [string], domains: [{domain: string, state: string,
+            mode?: string|null, site_approval?: string, user_approval?: string, updating?: boolean, override?: boolean,
+            last_checked?: string|null, error?: string|null, registered?: boolean}],
             users: [{user: number, link_handling_allowed: boolean|null, enabled: [string], disabled: [string]}]},
-            commands: [string], backend_used: "stock"}"#,
+            commands: [string], backend_used: "stock"|"native"}"#,
     ),
     ("exec", "{pid: number|null, stdout: string, stderr: string, exit_code?: number|null, truncated?: boolean}"),
     (
