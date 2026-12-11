@@ -2545,6 +2545,8 @@ impl Bar {
 /// beside the traffic lights, on the window's own background with no rule under it, and its
 /// empty parts move the window; the screen is centered below it.
 pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
+    // Windows' text size (#2020), as the main window follows it.
+    cx.zoom(crate::host_look::text_zoom(crate::host_look::Look::from_env().is_windows(), cx.system_text_scale(), None));
     // Its 3D panes hold their environments' motion still under reduced motion (#1383).
     w.split.envs.note_reduced_motion(cx.is_reduced_motion());
     // The frame's facts (#2017): the host a scene emulates, and what the caption buttons take.

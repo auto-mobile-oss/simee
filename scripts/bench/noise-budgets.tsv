@@ -40,6 +40,13 @@ loopback *	0.25
 *kills*	-
 *available memory*	0.25
 *app launch*	0.30
+# android-park.sh, ios-park.sh: verdicts and counts have no spread; a parked device's CPU is near zero, so a
+# fraction of a percent of scatter is a large share of it; a lease waits for the resume burst to end.
+*still parked*	-
+*lease unparked*	-
+*: processes*	-
+*parked: host cpu*	0.50
+*lease*	0.25
 *mb/s*	0.15
 *cpu*	0.25
 *% of a core*	0.25
