@@ -94,7 +94,15 @@ struct VirtualSource {
     left: u64,
     newest: Option<u64>,
     exhausted: Arc<AtomicBool>,
+    /// Units the loop has handed the take, and units the take has read: the producer waits while
+    /// more than [`LEAD`] are between the two, so a slow take never overflows its queue and
+    /// loses (the hub drops, then skips to the next IDR) part of the scripted frames.
+    pushed: Arc<AtomicU64>,
+    consumed: Arc<AtomicU64>,
 }
+
+/// How many units the scripted producer may run ahead of the take, well under its queue.
+const LEAD: u64 = 16;
 
 impl Source for VirtualSource {
     type Picture = u64;
@@ -102,6 +110,9 @@ impl Source for VirtualSource {
     fn wait(&mut self, deadline: Instant) -> sim_encode::Result<Option<Instant>> {
         // Real time only paces the producer so the take's queue isn't flooded.
         std::thread::sleep(ms(1));
+        while self.left > 0 && self.pushed.load(Ordering::SeqCst).saturating_sub(self.consumed.load(Ordering::SeqCst)) >= LEAD {
+            std::thread::sleep(ms(1));
+        }
         if self.left == 0 {
             self.exhausted.store(true, Ordering::SeqCst);
             return Ok(None);
@@ -163,6 +174,9 @@ pub(super) struct CountingMedia {
     /// `Some(n)`: runs on a virtual clock, `n` frames of 8 ms, then idles; see [`VirtualSource`].
     script: Option<u64>,
     exhausted: Arc<AtomicBool>,
+    /// See [`VirtualSource`]: the test's poll of the take sets `consumed`.
+    pushed: Arc<AtomicU64>,
+    consumed: Arc<AtomicU64>,
 }
 
 impl CountingMedia {
@@ -190,9 +204,21 @@ impl Media for CountingMedia {
         let mut encoder = CountingEncoder { encodes: self.encodes.clone(), interval: config.keyframe_interval, last_key: None };
         if let Some(frames) = self.script {
             let now = Rc::new(Cell::new(Instant::now()));
-            let mut source =
-                VirtualSource { now: now.clone(), next: now.get(), left: frames, newest: None, exhausted: self.exhausted.clone() };
-            return sim_encode::stream::run_with_clock(&mut source, &mut encoder, pacing, controls, &VirtualClock(now), sink)
+            let mut source = VirtualSource {
+                now: now.clone(),
+                next: now.get(),
+                left: frames,
+                newest: None,
+                exhausted: self.exhausted.clone(),
+                pushed: self.pushed.clone(),
+                consumed: self.consumed.clone(),
+            };
+            let pushed = self.pushed.clone();
+            let mut counted = |unit: AccessUnit| {
+                pushed.fetch_add(1, Ordering::SeqCst);
+                sink(unit)
+            };
+            return sim_encode::stream::run_with_clock(&mut source, &mut encoder, pacing, controls, &VirtualClock(now), &mut counted)
                 .map(drop)
                 .map_err(|e| e.to_string());
         }
@@ -414,7 +440,18 @@ fn a_take_of_five_seconds_leaves_segments_that_parse_back_and_start_at_idrs() {
     assert_eq!((video.width, video.height, video.state), (96, 160, VideoState::Segments));
     assert_eq!((video.fps_max, video.keyframe_interval_ms, video.max_size, video.max_size_requested), (30, 1000, 160, 1280));
 
-    wait_until("the scripted five seconds of frames", || rig.media.exhausted.load(Ordering::SeqCst));
+    wait_until("the scripted five seconds of frames", || {
+        let units = rig.call("record_status", json!({"id": id})).expect("record_status")["video"]["units"].as_u64().unwrap_or(0);
+        rig.media.consumed.store(units, Ordering::SeqCst);
+        rig.media.exhausted.load(Ordering::SeqCst)
+    });
+    // The take reads what the loop handed it before it stops, so no unit is left in the queue.
+    wait_until("the take to read every unit", || {
+        let status = rig.call("record_status", json!({"id": id})).expect("record_status");
+        status["video"]["units"].as_u64() == Some(rig.media.pushed.load(Ordering::SeqCst))
+    });
+    let status = rig.call("record_status", json!({"id": id})).expect("record_status");
+    assert_eq!(status["video"]["dropped"], 0, "the take lost no unit: {status}");
     let stopped = rig.call("record_stop", json!({"id": id})).expect("record_stop");
     let m: Manifest = serde_json::from_value(stopped).expect("record_stop answers the manifest");
     let segs = check_files(&dir, &m);
