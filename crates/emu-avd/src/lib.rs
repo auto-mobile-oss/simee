@@ -467,6 +467,22 @@ fn try_lock_within(lock: &std::fs::File, wait: std::time::Duration) -> bool {
     }
 }
 
+/// Whether `lock` stays held by another open file for the settle of [`try_lock_settled`]. When it
+/// is free, it is taken by `lock` on return (the caller unlocks it).
+fn held_settled(lock: &std::fs::File) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match lock.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            _ => return false,
+        }
+        if std::time::Instant::now() >= deadline {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// Lock files the stock emulator keeps in an AVD directory while it runs it: `multiinstance.lock`
 /// (a file lock) and `hardware-qemu.ini.lock` (holds its PID). Also simee's own.
 fn held_lock(dir: &Path) -> Option<PathBuf> {
@@ -479,7 +495,8 @@ fn held_lock(dir: &Path) -> Option<PathBuf> {
         .chain(std::iter::once(state_dir(dir).join("instance.lock")));
     for path in candidates {
         let Ok(f) = std::fs::File::open(&path) else { continue };
-        if matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
+        // Waits out a phantom holder (see `try_lock_settled`): a real one costs the wait.
+        if held_settled(&f) {
             return Some(path);
         }
         // Held by us now if the lock was free: Windows' locks are mandatory, so reading the file
@@ -1613,6 +1630,28 @@ mod tests {
         let other = std::fs::File::create(&path).expect("open");
         assert!(!try_lock_within(&other, std::time::Duration::from_millis(50)));
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_lock_file_a_forked_child_copy_holds_for_a_moment_is_not_a_running_emulator() {
+        let dir = std::env::temp_dir().join(format!("emu-avd-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("multiinstance.lock");
+        let phantom = std::fs::File::create(&path).expect("create");
+        phantom.lock().expect("hold");
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(phantom);
+        });
+        assert_eq!(held_lock(&dir), None, "free once the phantom is gone");
+        releaser.join().expect("join");
+        // A lock that is held stays a refusal after the wait.
+        let holder = std::fs::File::create(&path).expect("open");
+        holder.lock().expect("hold");
+        assert_eq!(held_lock(&dir), Some(path));
+        drop(holder);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

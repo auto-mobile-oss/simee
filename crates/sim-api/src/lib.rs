@@ -1356,9 +1356,11 @@ mod tests {
     fn a_stale_socket_fails_at_once() {
         let path = transport::test_endpoint(&format!("simee-api-stale-{}.sock", std::process::id()));
         drop(Listener::bind(&path).expect("bind"));
-        let start = std::time::Instant::now();
-        assert!(Client::connect(&path).is_err(), "the listener is gone");
-        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        // A refusal comes back from the connect call itself, so a connect that blocks hangs the test
+        // rather than passing a clock bound. A child another test thread forked and hasn't yet
+        // exec'ed holds a copy of the dropped listener, so the socket accepts until that exec: ask
+        // again until it is refused.
+        wait_until("the dropped listener refuses", || Client::connect(&path).is_err());
         std::fs::remove_file(&path).ok();
     }
 

@@ -669,7 +669,16 @@ fn refusals_leave_no_record_behind_and_say_what_aosp_says() {
     let mut half = hprof();
     half.truncate(half.len() - 30);
     adb.put("hprof.sample", &half);
-    let e = run(&mut s, "mem_heap", json!({"pid": 4321, "timeout_s": 1})).expect_err("truncated");
+    // The one second is each adb call's limit too: a loaded host may take longer than that to run
+    // the fake adb once, which says nothing about the dump, so the dump is asked for again.
+    let mut asked = 0;
+    let e = loop {
+        let e = run(&mut s, "mem_heap", json!({"pid": 4321, "timeout_s": 1})).expect_err("truncated");
+        asked += 1;
+        if !e.contains("timed out after") || asked == 10 {
+            break e;
+        }
+    };
     assert!(e.contains("didn't finish") && e.contains("no HEAP DUMP END record"), "{e}");
     assert!(std::fs::read_dir(records_of(&device())).map_or(true, |d| d.count() == 0), "no record directory is left");
     std::fs::remove_dir_all(records_of(&device())).ok();

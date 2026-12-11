@@ -3927,7 +3927,8 @@ mod tests {
         let (mut s, root, adb, emulator) = session("input");
         let tap = run(&mut s, "tap", json!({"x": 10, "y": 20, "backend": "native"})).expect("native tap");
         assert_eq!(tap, json!({"backend_used": "native"}));
-        assert!(!emulator.display.lock().expect("display").is_empty(), "the touch reached the display socket");
+        // The fake's socket thread records the line when it is scheduled, not before `tap` returns.
+        assert!(!sim_android::testing::wait_for(&emulator.display, 1).is_empty(), "the touch reached the display socket");
         let stock = run(&mut s, "tap", json!({"x": 10.4, "y": 19.6, "backend": "stock"})).expect("stock tap");
         assert_eq!(sim_core::backend::parity_diff(&tap, &stock, &[]), Vec::<String>::new(), "both paths answer alike");
         run(&mut s, "tap", json!({"x": 5, "y": 6, "hold_ms": 600, "backend": "stock"})).expect("held");

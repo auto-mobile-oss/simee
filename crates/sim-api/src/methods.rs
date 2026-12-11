@@ -7416,14 +7416,29 @@ pub(crate) mod tests {
         assert_eq!(fleet.calls.lock().expect("calls").len(), 1);
     }
 
-    /// Hooks that record every step and cancel `ms` milliseconds from now.
-    fn canceling_after(heard: &std::sync::Arc<std::sync::Mutex<Vec<crate::Progress>>>, ms: u64) -> CallHooks {
+    /// Hooks that record every step and cancel once each of `begun` has begun booting on `fleet`,
+    /// however late a loaded host schedules them.
+    fn canceling_after(
+        heard: &std::sync::Arc<std::sync::Mutex<Vec<crate::Progress>>>,
+        fleet: &std::sync::Arc<FakeFleet>,
+        begun: &'static [&'static str],
+    ) -> CallHooks {
         let (hooks, canceled_at) = watching(heard, |_| false);
+        let fleet = fleet.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(ms));
+            wait_begun(&fleet, begun);
             *canceled_at.lock().expect("at") = Some(std::time::Instant::now());
         });
         hooks
+    }
+
+    /// Waits until every device in `ids` has begun booting on `fleet` (10 s at most, so a boot that
+    /// never begins fails its test rather than hangs it).
+    fn wait_begun(fleet: &FakeFleet, ids: &[&str]) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !ids.iter().all(|id| fleet.begun.lock().expect("begun").iter().any(|b| b == id)) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Releases `fleet`'s held boots and waits until every boot begun has returned and `n`
@@ -7452,7 +7467,7 @@ pub(crate) mod tests {
         // Canceled at 200 ms, waiting on d1 and d2: only d1, which this call booted, is shut down.
         let fleet = std::sync::Arc::new(FakeFleet { ms: vec![50, HOLD, HOLD], goes_live: Some(("d0", "d2")), ..Default::default() });
         let heard = std::sync::Arc::default();
-        let hooks = canceling_after(&heard, 200);
+        let hooks = canceling_after(&heard, &fleet, &["d0", "d1", "d2"]);
         let mut tally = Tally { done: 0, failed: 0, total: 3 };
         let r = with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(3, &[]), 2, &mut tally)).expect("partial");
         let errors: Vec<&str> = r["devices"].as_array().expect("devices").iter().map(|d| d["error"].as_str().unwrap_or("")).collect();
@@ -7472,7 +7487,7 @@ pub(crate) mod tests {
         // The final step counts what `devices` says: none done.
         let fleet = std::sync::Arc::new(FakeFleet { ms: vec![HOLD, HOLD], shut_ms: 200, ..Default::default() });
         let heard = std::sync::Arc::default();
-        let hooks = canceling_after(&heard, 100);
+        let hooks = canceling_after(&heard, &fleet, &["d0", "d1"]);
         let mut tally = Tally { done: 0, failed: 0, total: 2 };
         let r = with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(2, &[]), 2, &mut tally)).expect("partial");
         let devices = r["devices"].as_array().expect("devices");
@@ -7490,7 +7505,7 @@ pub(crate) mod tests {
         // this call waits on it: it isn't shut down, then or once it comes up.
         let fleet = std::sync::Arc::new(FakeFleet { ms: vec![HOLD], ..Default::default() }.with_live(&["d0"]));
         let heard = std::sync::Arc::default();
-        let hooks = canceling_after(&heard, 100);
+        let hooks = canceling_after(&heard, &fleet, &["d0"]);
         let err =
             with_call_hooks(hooks, || boot_one(&fleet, json!({"device": "d0"}), "d0".into(), Platform::Android)).expect_err("canceled");
         assert_eq!(err, "boot was canceled while it waited on d0, which this call hadn't booted (another had), so it was left as it was");
@@ -7502,11 +7517,12 @@ pub(crate) mod tests {
     fn a_watched_boot_canceled_mid_boot_shuts_down_the_device_it_started() {
         let fleet = std::sync::Arc::new(FakeFleet { ms: vec![HOLD], ..Default::default() });
         let heard = std::sync::Arc::default();
-        // Canceled 100 ms into the boot.
+        // Canceled once the boot has begun.
         let (hooks, canceled_at) = watching(&heard, |_| false);
         let at = canceled_at.clone();
+        let begun = fleet.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
+            wait_begun(&begun, &["d0"]);
             *at.lock().expect("at") = Some(std::time::Instant::now());
         });
         let err =
@@ -7959,7 +7975,8 @@ pub(crate) mod tests {
     /// running fake) is aboard for milliseconds, so the refusal says nothing about the schema (#3019).
     fn call_unbusy(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         let mut result = call(s, method, p);
-        for _ in 0..200 {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while std::time::Instant::now() < until {
             if !result.as_ref().is_err_and(|e| e.contains("busy: ")) {
                 break;
             }
@@ -8036,8 +8053,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// Methods that wait for the device to go quiet: probed before the rest start loading it.
-    const PROBED_ALONE: &[&str] = &["settle", "wait_idle"];
+    /// Methods that wait for the device to go quiet (`settle`, `wait_idle`) or are refused while any
+    /// other call runs on it (`park`): probed before the rest start loading it.
+    const PROBED_ALONE: &[&str] = &["settle", "wait_idle", "park"];
 
     /// How many methods the schema sweep probes at once.
     const PROBE_WORKERS: usize = 8;

@@ -548,6 +548,12 @@ impl Probes {
     fn running(&self, key: &str) -> bool {
         self.lock().contains_key(key)
     }
+
+    /// What holds `key`'s probe: the map and its thread, and one more for each wait on it.
+    #[cfg(test)]
+    fn holders(&self, key: &str) -> usize {
+        self.lock().get(key).map_or(0, Arc::strong_count)
+    }
 }
 
 /// Set by a long-running front end other than `simee serve` (`simee mcp`): this process outlives
@@ -962,7 +968,13 @@ mod tests {
                 Ok(())
             })
         });
-        std::thread::sleep(Duration::from_millis(50));
+        // Released once the second wait holds the probe (the map and its thread, then the wait),
+        // however late the host schedules its thread.
+        let t = Instant::now();
+        while PROBES_T.holders(UDID) < 3 {
+            assert!(t.elapsed() < Duration::from_secs(20), "the second wait joined the probe");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         release.send(()).expect("release");
         assert_eq!(second.join().expect("second"), Ok(()));
         assert_eq!(STARTED.load(Ordering::SeqCst), 1, "one probe, one thread");
