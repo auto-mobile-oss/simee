@@ -715,14 +715,18 @@ jobs:
       # nextest with the `ci` profile (desktop/.config/nextest.toml): a flaky test retries.
       - if: ${{ !cancelled() && needs.plan.outputs.desktop_mac == 'true' }}
         run: cd desktop && cargo nextest run --locked --profile ci --cargo-profile ci --hide-progress-bar
-      # The on-device iOS project (ondevice/ios, #2453): xcodegen, then build-for-testing for the
-      # simulator. A step of this job, not a job of its own, so a pull request still runs one
-      # macOS job; the Android half is the Linux `ondevice-android` job.
+      # The on-device iOS projects (ondevice/ios, #2453, #2455): xcodegen, then build-for-testing for
+      # the simulator: the placeholder and CtrlProxy's runner in its iPhone, tvOS, visionOS and
+      # watchOS variants (0.8 min on the self-hosted Mac), then the runner's and sdk-wire's SwiftPM
+      # unit tests (--test). scripts/xcode-env.sh picks the Xcode the other macOS steps use (an
+      # explicit DEVELOPER_DIR wins). A step of this job, not a job of its own, so a pull request
+      # still runs one macOS job; the Android half is the Linux `ondevice-android` job.
       - name: On-device iOS build
         if: ${{ !cancelled() && needs.plan.outputs.ondevice == 'true' }}
         run: |
           command -v xcodegen >/dev/null || brew install xcodegen
-          scripts/ondevice-build.sh --out "$RUNNER_TEMP/ondevice" ios
+          . scripts/xcode-env.sh
+          scripts/ondevice-build.sh --test --out "$RUNNER_TEMP/ondevice" ios
       - if: always() && runner.environment == 'self-hosted'
         uses: ./.github/actions/self-hosted-mac
         with:
