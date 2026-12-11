@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the on-device projects (ondevice/, #2453) and prints where the artifacts are:
 #
-#   scripts/ondevice-build.sh [--out DIR] [--test [--changed-since REF]] [android] [ios]   # default: every platform this host can build
+#   scripts/ondevice-build.sh [--out DIR] [--test [--changed-since REF]] [android] [ios | ios:VARIANT,...]   # default: every platform this host can build
 #
 #   android  ondevice/android: `./gradlew assembleDebug`; copies each module's debug APK to
 #            DIR/android/ (a module in a subdirectory by its path: playground/app is
@@ -11,9 +11,15 @@
 #            --changed-since REF tests only the modules changed since REF (git diff REF...HEAD):
 #            all of them when the build, the catalog or the shared data changed.
 #   ios      ondevice/ios: `xcodegen generate`, then `xcodebuild build-for-testing` for the
-#            simulator; DerivedData goes to DIR/ios/DerivedData, and the host app, the UI-test
-#            runner app and the .xctestrun are listed. macOS with Xcode (DEVELOPER_DIR, else the
-#            xcode-select one, else the newest Xcode*.app) and xcodegen only.
+#            simulator: the placeholder (DIR/ios/DerivedData), and CtrlProxy's XCTest runner
+#            (ondevice/ios/control-proxy, #2455) in its four variants, iphone, tvos, visionos and
+#            watchos (DIR/ios/ctrlproxy/DerivedData); `ios:<variant>,...` builds only those
+#            runner variants (and not the placeholder). Each host app, UI-test runner app and
+#            .xctestrun is listed. macOS with Xcode (DEVELOPER_DIR, else the xcode-select one, else
+#            the newest Xcode*.app); one not in XCODE_SUPPORTED gives way to an installed supported
+#            Xcode, else builds with a warning (ONDEVICE_ANY_XCODE=1 keeps the selected one),
+#            with each variant's simulator platform installed, and xcodegen only. With --test,
+#            also runs control-proxy's and sdk-wire's SwiftPM unit tests on the Mac.
 #
 # DIR defaults to ondevice/out (not tracked). Prints one `<kind> <path>` line per artifact on
 # stdout; build output goes to stderr. Exit 2 for a usage error, 1 for a failed or unavailable build.
@@ -24,6 +30,7 @@ out="$root/ondevice/out"
 run_tests=0
 changed_since=
 targets=()
+ios_variants=
 while [[ $# -gt 0 ]]; do
   case $1 in
     --out)
@@ -50,12 +57,17 @@ while [[ $# -gt 0 ]]; do
       targets+=("$1")
       shift
       ;;
+    ios:*)
+      ios_variants=${1#ios:}
+      targets+=(ios)
+      shift
+      ;;
     -h | --help)
-      sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "usage: scripts/ondevice-build.sh [--out DIR] [--test [--changed-since REF]] [android] [ios]" >&2
+      echo "usage: scripts/ondevice-build.sh [--out DIR] [--test [--changed-since REF]] [android] [ios | ios:VARIANT,...]" >&2
       exit 2
       ;;
   esac
@@ -147,7 +159,44 @@ build_android() {
   done < <(find "$root/ondevice/android" \( -path '*/build/outputs/apk/debug/*.apk' -o -path '*/build/outputs/apk/base/debug/*.apk' \) -type f | sort)
 }
 
+# The Xcode versions (major.minor) the iOS projects are built and tested with: the runner's
+# Package.swift needs Swift 6.3 (Xcode 26.4 or later). Add a version once all four variants build
+# with it and the iPhone runner runs on a simulator (docs/development.md "On-device projects").
+XCODE_SUPPORTED="26.6 27.2"
+
+# CtrlProxy's runner variants: name, scheme, xcodebuild destination, products directory.
+CTRLPROXY_VARIANTS="iphone:AutoMobileTest:iOS:iphonesimulator
+tvos:AutoMobileTVTest:tvOS:appletvsimulator
+visionos:AutoMobileVisionTest:visionOS:xrsimulator
+watchos:CtrlProxyWatch:watchOS:watchsimulator"
+
+# Prints `<kind> <path>` for each app, UI-test runner and .xctestrun in DerivedData $1's products
+# directory $2 (kind prefix $3); the .xctestrun files whose name starts with $4.
+list_ios_products() {
+  local p
+  for p in "$1/Build/Products/$2"/*.app "$1/Build/Products/$4"*.xctestrun; do
+    [[ -e $p ]] || continue
+    case $p in
+      *.xctestrun) echo "$3-xctestrun $p" ;;
+      *-Runner.app) echo "$3-ui-test-runner $p" ;;
+      *) echo "$3-app $p" ;;
+    esac
+  done
+}
+
+# Xcode's major.minor version (xcodebuild -version's first line).
+xcode_version() {
+  xcodebuild -version | awk 'NR == 1 { split($2, v, "."); print v[1] "." (v[2] == "" ? 0 : v[2]) }'
+}
+
 build_ios() {
+  local v
+  for v in ${ios_variants//,/ }; do
+    grep -q "^$v:" <<<"$CTRLPROXY_VARIANTS" || {
+      echo "ios: no runner variant \`$v\` (iphone, tvos, visionos, watchos)" >&2
+      exit 2
+    }
+  done
   if [[ $(uname -s) != Darwin ]]; then
     echo "ios: needs macOS with Xcode" >&2
     return 1
@@ -166,23 +215,61 @@ build_ios() {
     }
     export DEVELOPER_DIR=$app/Contents/Developer
   fi
-  local dd="$out/ios/DerivedData"
+  # A supported Xcode: the selected one, else an installed supported one (a newer Xcode on a
+  # runner must not fail the build), else the selected one with a warning.
+  local xcode app v
+  xcode=$(xcode_version)
+  if [[ " $XCODE_SUPPORTED " != *" $xcode "* && ${ONDEVICE_ANY_XCODE:-} != 1 ]]; then
+    while IFS= read -r app; do
+      v=$(DEVELOPER_DIR=$app/Contents/Developer xcode_version 2>/dev/null) || continue
+      if [[ " $XCODE_SUPPORTED " == *" $v "* ]]; then
+        echo "ios: using $app (Xcode $v; the selected Xcode $xcode is not in $XCODE_SUPPORTED)" >&2
+        export DEVELOPER_DIR=$app/Contents/Developer
+        xcode=$v
+        break
+      fi
+    done < <(find /Applications "$HOME/Applications" -maxdepth 1 -name 'Xcode*.app' 2>/dev/null | sort -rV)
+  fi
+  if [[ " $XCODE_SUPPORTED " != *" $xcode "* ]]; then
+    echo "ios: Xcode $xcode is untested (supported: $XCODE_SUPPORTED); building with it" >&2
+  fi
   mkdir -p "$out/ios"
-  (
-    cd "$root/ondevice/ios"
-    xcodegen generate --quiet
-    xcodebuild -project OnDevice.xcodeproj -scheme Placeholder -destination 'generic/platform=iOS Simulator' \
-      -derivedDataPath "$dd" build-for-testing
-  ) >&2
-  local p
-  for p in "$dd"/Build/Products/Debug-iphonesimulator/*.app "$dd"/Build/Products/*.xctestrun; do
-    [[ -e $p ]] || continue
-    case $p in
-      *.xctestrun) echo "ios-xctestrun $p" ;;
-      *-Runner.app) echo "ios-ui-test-runner $p" ;;
-      *) echo "ios-app $p" ;;
-    esac
+  local wanted=${ios_variants//,/ }
+  if [[ -z $wanted ]]; then
+    local dd="$out/ios/DerivedData"
+    (
+      cd "$root/ondevice/ios"
+      xcodegen generate --quiet
+      xcodebuild -project OnDevice.xcodeproj -scheme Placeholder -destination 'generic/platform=iOS Simulator' \
+        -derivedDataPath "$dd" build-for-testing
+    ) >&2
+    list_ios_products "$dd" Debug-iphonesimulator ios Placeholder
+    wanted="iphone tvos visionos watchos"
+  fi
+  # CtrlProxy's runner, unsigned like upstream's simulator builds (no signing identity); one
+  # DerivedData, so sdk-wire's sources are shared and each platform's products sit side by side.
+  local cdd="$out/ios/ctrlproxy/DerivedData" name scheme platform products
+  (cd "$root/ondevice/ios/control-proxy" && xcodegen generate --quiet) >&2
+  for v in $wanted; do
+    IFS=: read -r name scheme platform products < <(grep "^$v:" <<<"$CTRLPROXY_VARIANTS")
+    if ! grep -q -- "-sdk $products" <<<"$(xcodebuild -showsdks 2>/dev/null)"; then
+      echo "ios: no $platform simulator SDK in this Xcode (Xcode > Settings > Components, or xcodebuild -downloadPlatform $platform)" >&2
+      return 1
+    fi
+    (
+      cd "$root/ondevice/ios/control-proxy"
+      xcodebuild -project CtrlProxy.xcodeproj -scheme "$scheme" -destination "generic/platform=$platform Simulator" \
+        -derivedDataPath "$cdd" CODE_SIGNING_ALLOWED=NO build-for-testing
+    ) >&2
+    list_ios_products "$cdd" "Debug-$products" "ctrlproxy-$name" "${scheme}_"
   done
+  # The runner's and sdk-wire's SwiftPM unit tests, on the Mac (they read ondevice/test/fixtures).
+  if ((run_tests)); then
+    local pkg
+    for pkg in sdk-wire control-proxy; do
+      swift test --package-path "$root/ondevice/ios/$pkg" --scratch-path "$out/ios/spm-$pkg" >&2
+    done
+  fi
 }
 
 for t in "${targets[@]}"; do

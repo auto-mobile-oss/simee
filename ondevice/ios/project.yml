@@ -1,7 +1,7 @@
 # The on-device iOS projects (#2453), generated with xcodegen: `xcodegen generate` in this
-# directory writes OnDevice.xcodeproj (not tracked). Planned, added as targets or packages
-# (imports in #2455): control-proxy, sdk-wire, the runner and the fixtures; each lives in its
-# own directory beside Placeholder/, and `sources:` below names it.
+# directory writes OnDevice.xcodeproj (not tracked). The placeholder app is the e2e harness's iOS
+# fixture. CtrlProxy's runner, imported from AutoMobile (#2455), is its own xcodegen project in
+# control-proxy/ (with the sdk-wire package beside it), as upstream lays it out.
 name: OnDevice
 options:
   bundleIdPrefix: dev.simee.ondevice
