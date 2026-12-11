@@ -142,7 +142,12 @@ pub(super) fn has_live_owner(dir: &Path) -> bool {
     let Ok(file) = sim_core::perf::private_file().write(true).create(true).truncate(false).open(dir.join(LIVE_LOCK)) else {
         return true;
     };
-    !matches!(file.try_lock(), Ok(()))
+    if file.try_lock().is_ok() {
+        // Not a plain drop: a forked copy of the descriptor would keep the lock held (#3260).
+        let _ = file.unlock();
+        return false;
+    }
+    true
 }
 
 /// Compares in time that doesn't depend on where the tokens first differ.

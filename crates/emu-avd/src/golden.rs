@@ -278,7 +278,7 @@ impl Env {
             return Ok(Outcome { key, source: Source::Cloned, took: started.elapsed(), copied, waited: Duration::ZERO });
         }
         let lock_path = root.join(format!("{}.lock", key.name));
-        let lock = File::create(&lock_path).map_err(|e| io(&lock_path, e))?;
+        let lock = File::create(&lock_path).map(crate::Unlocking).map_err(|e| io(&lock_path, e))?;
         let waited_from = Instant::now();
         let mut told = false;
         while lock.try_lock().is_err() {
@@ -341,7 +341,7 @@ fn publish(env: &Env, key: &GoldenKey, avd: &Avd) -> Result<CloneKind> {
     let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
     let src = state_dir(&avd.dir);
     let lock_path = src.join("instance.lock");
-    let lock = File::create(&lock_path).map_err(|e| io(&lock_path, e))?;
+    let lock = File::create(&lock_path).map(crate::Unlocking).map_err(|e| io(&lock_path, e))?;
     if lock.try_lock().is_err() {
         return Err(Error::Config(format!("{} is still running; its disks can't be kept as the golden", avd.name)));
     }
@@ -408,7 +408,7 @@ fn apply(golden: &Golden, avd: &Avd) -> Result<CloneKind> {
     let dst = state_dir(&avd.dir);
     crate::private::private_dir(&dst).map_err(|e| io(&dst, e))?;
     let lock_path = dst.join("instance.lock");
-    let lock = File::create(&lock_path).map_err(|e| io(&lock_path, e))?;
+    let lock = File::create(&lock_path).map(crate::Unlocking).map_err(|e| io(&lock_path, e))?;
     if lock.try_lock().is_err() {
         return Err(Error::Config(format!("{} is running; it can't be given a golden's user data", avd.name)));
     }
