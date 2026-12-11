@@ -41,14 +41,15 @@ jobs:
   # What a pull request can reach (scripts/ci-scope.py): macOS runners are the scarce ones, so a
   # change that touches only docs, Linux-only code or other workflows skips `lint-test`, and one
   # that can't reach the desktop skips its desktop steps.
-  # `streaming` is the WebRTC publisher, its encoder and MediaMTX's config and fetch scripts: the
-  # `mediamtx` job and the Chromium playback tests (a browser to download and a minute of video)
-  # run only for a change that can reach them. `desktop_mac` and `streaming_mac` are the narrow
-  # reads for the Mac: the desktop steps and the WHEP tests of `lint-test` run on a pull request
-  # only for what the Linux jobs (`desktop-linux`, `mediamtx`) can't cover, and the Mac run after
-  # a merge and the nightly run cover the rest. `kvm` and `arm64` are the two KVM jobs' crates:
-  # `kvm-x86` builds simee-emu-kvm's tests, and `kvm-arm64-smoke` covers the crates whose Linux
-  # build depends on the architecture (the x86_64 `linux` job covers the rest on every change).
+  # `streaming` is the WebRTC publisher, its encoder and MediaMTX's config and fetch scripts.
+  # `desktop_mac` and `streaming_mac` are the narrow reads for the Mac: the desktop steps and the
+  # WHEP tests of `lint-test` run on a pull request only for what the Linux desktop and MediaMTX
+  # jobs can't cover; those two now run after the merge (post-merge-desktop-linux.yml,
+  # post-merge-mediamtx.yml), and the nightly run covers the Mac's rest. `kvm` and `arm64` are the
+  # two KVM jobs' crates: `kvm-x86` (post-merge-kvm-x86.yml) builds simee-emu-kvm's tests, and
+  # `kvm-arm64-smoke` covers the crates whose Linux build depends on the architecture (the x86_64
+  # `linux` job covers the rest on every change). `streaming` and `kvm` gate no job here any more;
+  # `plan` still prints them (scripts/ci-scope.py `check` wants every scope passed on).
   # `mac` is `lint` narrowed for the Mac: a Rust file that compiles there but behaves as it does on
   # Linux (no cfg that differs, in no crate whose tests the Mac keeps whole, see `mac-filter`) is
   # linted by `mac-cross-lint` and tested by `linux`, so a change made only of those skips
@@ -119,7 +120,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
       # The macOS test list names every crate with macOS-specific code, and Software mode's
-      # pull_request paths every file its build reads (this reads `cargo metadata`).
+      # push paths every file its build reads (this reads `cargo metadata`).
       - run: python3 scripts/ci-scope.py check
       # Its path scoping on this tree: docs skip every scoped job, macOS-only files skip `linux`.
       - run: bash scripts/test-ci-scope.sh
@@ -448,95 +449,6 @@ jobs:
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
-  # The WebRTC publisher against a real MediaMTX (tests/mediamtx/mediamtx.yml), and the rest of
-  # `simee-rtc`'s end-to-end tests: the `linux` job builds without the `rust-crypto` DTLS backend,
-  # so those skip there. MediaMTX is the release pinned in scripts/mediamtx-fetch.sh, checked
-  # against its SHA-256 on every run (the download is about a second; an Actions cache entry would
-  # cost as much to restore and evict other entries from the full cache). `lint-test` runs the
-  # same tests on macOS (it tests simee-rtc already). Setting
-  # SIMEE_REQUIRE_MEDIAMTX makes a skipped MediaMTX test a failure, so a broken download or a
-  # missing DTLS backend can't go green by skipping.
-  mediamtx:
-    needs: plan
-    if: needs.plan.outputs.streaming == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      SIMEE_REQUIRE_MEDIAMTX: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      # The `linux` job's linker, so the key below is its entry's. nasm: OpenH264, as below.
-      - run: scripts/ci/apt-install.sh nasm mold
-        timeout-minutes: 10
-      - uses: ./.github/actions/mold
-      # Restore-only, from the `linux` job's entry: the repository's Actions cache is over its
-      # limit, and a second Linux entry saved from main would evict older ones (macOS included).
-      # What `linux` didn't build (aws-lc, for `rust-crypto`) compiles each run.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: linux
-          save-if: false
-          cache-directories: ${{ runner.temp }}/simee-cache-stamp
-      # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
-      # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
-      # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
-      - name: Workspace crates' mtimes
-        env:
-          SAVE: "false"
-        run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
-      - name: MediaMTX
-        run: |
-          bin=$(scripts/mediamtx-fetch.sh "$RUNNER_TEMP/mediamtx")
-          "$bin" --version
-          echo "MEDIAMTX_BIN=$bin" >> "$GITHUB_ENV"
-      - run: cargo test --locked --profile ci -p simee-rtc --features rust-crypto
-      # The Chromium WHEP playback tests (#268, crates/sim-whep-tests): a synthetic device published
-      # through the MediaMTX above and played by a headless Chromium, the pinned Chrome for Testing
-      # build checked against its SHA-256 like MediaMTX (scripts/chrome-fetch.sh; its ~200 MB
-      # archive comes from the cache the `chrome` action keeps, MediaMTX's 12 MB doesn't need one).
-      # The encoder is OpenH264, built from C++ (nasm for the x86 assembly), as in the `linux` job.
-      # nextest runs them one at a time with a per-test timeout (.config/nextest.toml), so a hung
-      # browser costs minutes, not the job's whole budget. The JSON they measure (stage timings,
-      # inbound-rtp series) is uploaded. SIMEE_REQUIRE_CHROME turns a skipped test into a failure,
-      # as SIMEE_REQUIRE_MEDIAMTX does.
-      - uses: ./.github/actions/chrome
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-nextest
-      - run: cargo nextest run --locked --profile ci --cargo-profile ci -p simee-whep-tests --features openh264 --hide-progress-bar
-        env:
-          SIMEE_REQUIRE_CHROME: "1"
-          SIMEE_WHEP_ARTIFACTS: ${{ runner.temp }}/whep
-      - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: whep-linux
-          path: ${{ runner.temp }}/whep
-          if-no-files-found: warn
-
-  # What the KVM fast paths save, on real KVM (x86_64; GitHub's arm64 runners have no /dev/kvm,
-  # see #54): a virtio-style doorbell store that exits to userspace against one completed in the
-  # kernel by an ioeventfd. The numbers go to the job summary.
-  kvm-x86:
-    needs: plan
-    if: needs.plan.outputs.kvm == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      # No rust-cache: one crate and its 13 dependencies build in 3 s, which is what restoring
-      # an entry took.
-      - uses: ./.github/actions/enable-kvm
-      - run: |
-          cargo test --locked --release -p simee-emu-kvm notify_cost -- --ignored --nocapture | tee bench.txt
-          { echo '### KVM notify cost (x86_64 runner)'; echo '```text'; grep notify_cost: bench.txt; nproc; grep -m1 'model name' /proc/cpuinfo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-
   # The on-device Android build (ondevice/android, #2453): the debug APKs and the modules' unit tests, on the runner image's
   # JDK 21 and Android SDK. The iOS half is a step of `lint-test`. The Gradle cache is restored
   # on pull requests and saved only on main (docs/development.md "CI cache").
@@ -709,7 +621,7 @@ jobs:
         if: needs.plan.outputs.lint == 'true'
         timeout-minutes: 5
         run: time xcrun simctl list devices > /dev/null
-      # simee-rtc's MediaMTX tests (Apple's DTLS backend; the `mediamtx` job runs them on Linux):
+      # simee-rtc's MediaMTX tests (Apple's DTLS backend; post-merge-mediamtx.yml runs them on Linux):
       # the pinned, SHA-256-checked release, about a second. SIMEE_REQUIRE_MEDIAMTX below makes a
       # skipped MediaMTX test a failure.
       - name: MediaMTX
@@ -787,7 +699,7 @@ jobs:
       - if: ${{ !cancelled() && needs.plan.outputs.lint == 'true' }}
         uses: ./.github/actions/macos-lint
       # The desktop workspace on macOS, for a change that can reach it (its own cache: it is its
-      # own workspace). The Linux and Windows desktop jobs build the rest of its platforms.
+      # own workspace). The post-merge Linux and Windows desktop workflows build the rest of its platforms.
       - if: ${{ !cancelled() && needs.plan.outputs.desktop_mac == 'true' && runner.environment != 'self-hosted' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -929,96 +841,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/mac-queue-watchdog.sh
 
-  # The window and its headless view tests also run on Linux: the iOS side compiles to a stub
-  # there (desktop/src/device.rs), so labels, scenes and input mapping are checked without a Mac.
-  # Also on the arm64 runner (#2243), where the release builds the arm64 desktop.
-  desktop-linux:
-    needs: plan
-    if: needs.plan.outputs.desktop == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The runner image's package index is usually fresh enough; the script refreshes it only when
-      # the download fails.
-      # Mesa's lavapipe (a software Vulkan) is what tests/environment_snaps.rs renders the 3D scenes on (#1480).
-      - run: scripts/ci/apt-install.sh libxkbcommon-dev libvulkan1 mesa-vulkan-drivers mold
-        timeout-minutes: 10
-      - uses: ./.github/actions/rust-toolchain
-      # mold links Rune's test binaries (docs/build.md "CI linker"). The action is x86_64 only, so
-      # the arm64 leg links with the default linker.
-      - if: runner.arch == 'X64'
-        uses: ./.github/actions/mold
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: desktop
-          shared-key: desktop-linux-${{ matrix.os }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
-      - run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --profile ci
-      - run: cd desktop && cargo test --locked --profile ci
-
-  # The same on Windows (#2009, x86_64-pc-windows-msvc): the window builds there with Rune's own
-  # Windows stack, the iOS side a stub as on Linux, and Inspect HTTPS's aws-lc built by the MSVC
-  # runner as the `windows` workflow builds it for `simee`. Its own rust-cache entry, saved by main.
-  # Not in `ci-ok` until it has been green on main: then a change that breaks the Windows window
-  # blocks the merge like any other job.
-  desktop-windows:
-    needs: plan
-    if: needs.plan.outputs.desktop == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 60
-    defaults:
-      run:
-        working-directory: desktop
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      # OpenH264's x86 assembly (#2024): without nasm `openh264-sys2` skips it silently and the encoder
-      # is about 2.4x slower. windows-latest doesn't ship it.
-      - name: Install nasm
-        shell: pwsh
-        run: |
-          choco install nasm -y --no-progress
-          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-      - name: nasm version
-        shell: pwsh
-        run: |
-          $env:PATH = "C:\Program Files\NASM;$env:PATH"
-          nasm -v
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: desktop
-          shared-key: desktop-windows
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
-      - run: cargo doc --locked --no-deps --profile ci
-        env:
-          RUSTDOCFLAGS: -D warnings
-      # SIMEE_REQUIRE_GPU turns "no GPU adapter" from a skip into a failure in `environment_snaps` and
-      # `sheet_snaps` (the 3D view's wgpu pipeline, WGSL through naga to HLSL on DX12, on WARP: #2010).
-      - run: cargo test --locked --profile ci
-        env:
-          SIMEE_REQUIRE_GPU: "1"
-      # The headless scenes, drawn by WARP, D3D12's software rasterizer, which is all a runner has.
-      - run: cargo build --locked --profile ci
-      - run: ../scripts/ci/windows-scenes.ps1 -Bin target/ci/simee-desktop.exe -Out scenes
-        shell: pwsh
-      - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: desktop-windows-scenes
-          path: desktop/scenes/*.png
-          if-no-files-found: warn
-
   # The repository's Actions cache is capped at 10 GB and GitHub evicts the least recently used
   # entries at the cap, so a pull request restores an older rust-cache entry or none (#1768).
   # Main's runs print the usage (summed from the live entry list: the usage endpoint lags the
@@ -1028,10 +850,11 @@ jobs:
   # this job deletes the older one first (`cache-prune.sh`, #1977). It waits for every job here
   # that saves an entry, so it prunes this run's saves too: started with the run, it deleted
   # only the previous run's, and each key kept two entries between runs (#1977).
-  # cache-prune.yml does the same after the other workflows that save. `actions: write` is this
+  # cache-prune.yml does the same after the other workflows that save (the post-merge desktop
+  # workflows among them). `actions: write` is this
   # job's alone (and cache-prune.yml's), and it runs only on main's pushes.
   cache-usage:
-    needs: [linux, linux-coverage, kvm-arm64-smoke, mac-cross-lint, desktop-linux, desktop-windows]
+    needs: [linux, linux-coverage, kvm-arm64-smoke, mac-cross-lint]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1055,10 +878,13 @@ jobs:
   # job passed or was skipped because the change can't reach it, red when any failed or was
   # canceled (a failed `plan` fails it too, though the jobs after it show as skipped). It also runs
   # the advisory lost-runner check once `lint-test` is done (a job can't check itself, and a
-  # `lint-test` step can't run when its runner is the one that went away).
+  # `lint-test` step can't run when its runner is the one that went away). The post-merge
+  # workflows (post-merge-*.yml, mcp-conformance.yml, software-mode.yml, website.yml:
+  # docs/development.md "What runs after a merge") are not here: they run after the merge and
+  # never hold one.
   ci-ok:
     if: always()
-    needs: [plan, mac-route, checks, linux, linux-tls-off, linux-coverage, mediamtx, kvm-x86, kvm-arm64-smoke, ondevice-android, mac-cross-lint, lint-test, lint-intel, emu-release, desktop-linux]
+    needs: [plan, mac-route, checks, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, ondevice-android, mac-cross-lint, lint-test, lint-intel, emu-release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -225,7 +225,7 @@ give is left out or null, never filled in:
 | node `value` | a text field's text; null elsewhere (no state description) |
 | node `hint` | API 34 and later only |
 | node `actions` | what `input` performs here, from the dump's flags: `focus` (focusable, not focused), `click`, `long_click`, `scroll_forward` and `scroll_backward` (scrollable), `set_text` (an enabled text field) |
-| `native` | `flags` (`clickable`, `long_clickable`, `focusable`, `focused`, `scrollable`, `checkable`, `checked`, `selected`, `enabled`, `password`, and `visible_to_user` for a node with a box on the screen: a dump also lists rows scrolled out of a list, with an empty box), `text`, `desc`, `class`, `resource-id`, `package`, `drawing-order` (API 34+). None of `links`, `state_description`, `error`, `pane_title`, `tooltip`, `unique_id`, `range`, `collection`, `collection_item`, `input_type`, `live_region` or `max_text_length` |
+| `native` | `flags` (`clickable`, `long_clickable`, `focusable`, `focused`, `scrollable`, `checkable`, `checked`, `selected`, `enabled`, `password`, and `visible_to_user` for a node with a box on the screen: a dump also lists rows scrolled out of a list, with an empty box), `text`, `desc`, `class`, `resource-id`, `package`, `drawing-order` (API 34+). None of `links`, `web_role`, `url` (a dump has no node extras, so a web link reads `group`), `state_description`, `error`, `pane_title`, `tooltip`, `unique_id`, `range`, `collection`, `collection_item`, `input_type`, `live_region` or `max_text_length` |
 
 `act {window, key, action, args?, expect?, backend: "stock"}` reads the screen the same way, finds
 the window by its stock id and the node by its key, checks `expect`, and runs `input` at the part
@@ -403,7 +403,7 @@ virtual descendants under the node whose role is `web` (Chromium's `rootWebArea`
 under the `AXRemoteElement` the web content process (`native.pid`) draws ([iOS native
 fields](#ios-native-fields)). Checked on an API 36 AVD (Chrome showing example.com) and an iPhone
 17 on iOS 27.2 (Safari, the same page): the page's text and its "Learn more" link, with its URL, on
-both. `observe`'s `backend: stock` is `unsupported`, so none of this has a stock path.
+both. Android's `backend: stock` (`uiautomator dump`) carries no node extras, so a web link there reads `group` with no `web_role` or `url` ([The stock path](#the-stock-path-android)); iOS's `backend: stock` is `unsupported`.
 
 ### Android native fields
 

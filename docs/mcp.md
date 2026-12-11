@@ -87,7 +87,7 @@ backend (no device). It covers `server/discover`'s version list, -32022 with the
 unknown version, -32602 for missing `_meta` fields, `initialize` agreeing on each older revision and
 offering the newest for one it lacks (2024-11-05), output schemas only from 2025-06-18, the HTTP
 headers below, and older revisions' sessions. CI runs it on its own in the `MCP conformance`
-workflow (`.github/workflows/mcp-conformance.yml`) as well as in the test jobs:
+workflow (`.github/workflows/mcp-conformance.yml`, after each merge to main) as well as in the test jobs:
 `cargo test -p simee-mcp --test conformance`.
 
 It is a Rust test, not a CI job driving an outside tool, because of what each tool checks
