@@ -234,8 +234,9 @@ fn display_profile_sets_and_reads_back_over_stock() {
     ]);
 }
 
-/// `system` and `clock` (#2446, #2661): each field is set and read back by each path (auto runs
-/// native from API 30), the two paths read the same state, and the original values are put back.
+/// `system` and `clock` (#2446, #2661): each field is set and read back by each path, named
+/// explicitly (auto runs native from API 30), the two paths read the same state, and the original
+/// values are put back.
 #[test]
 fn system_and_clock_set_and_read_back() {
     let Some(avd) = avd() else { return };
@@ -280,11 +281,13 @@ fn system_and_clock_set_and_read_back() {
     if let Some(dnd) = before["dnd"].as_str() {
         ok(&["system", &avd, "--dnd", dnd]);
     }
-    let read = json(&["clock", &avd, "--json"]);
+    // Stock's clock set (`cmd alarm set-time`, then `date -u`), named explicitly: auto is native.
+    let read = json(&["clock", &avd, "--backend", "stock", "--json"]);
     let was = read["epoch_s"].as_i64().expect("epoch_s");
-    let moved = json(&["clock", &avd, "--offset-s", "3600", "--json"]);
+    let moved = json(&["clock", &avd, "--offset-s", "3600", "--backend", "stock", "--json"]);
+    assert_eq!(moved["backend_used"], "stock", "{moved}");
     assert!((moved["epoch_s"].as_i64().expect("epoch_s") - (was + 3600)).abs() <= 10, "{moved}");
-    let back = json(&["clock", &avd, "--time-s", &was.to_string(), "--json"]);
+    let back = json(&["clock", &avd, "--time-s", &was.to_string(), "--backend", "stock", "--json"]);
     assert!((back["epoch_s"].as_i64().expect("epoch_s") - was).abs() <= 10, "{back}");
 
     // Native (#2661): the same changes through simee's guest agent, each read back by stock.
@@ -292,10 +295,30 @@ fn system_and_clock_set_and_read_back() {
         let diffs = sim_core::backend::parity_diff(a, b, ignore);
         assert!(diffs.is_empty(), "{what}: native and stock disagree: {diffs:?}\nnative {a}\nstock {b}");
     };
-    let set = json(&["system", &avd, "--dnd", "priority", "--animation-scale", "0.5", "--backend", "native", "--json"]);
+    let set = json(&[
+        "system",
+        &avd,
+        "--dnd",
+        "priority",
+        "--animation-scale",
+        "0.5",
+        "--brightness",
+        "66",
+        "--screen-timeout-ms",
+        "90000",
+        "--backend",
+        "native",
+        "--json",
+    ]);
     assert_eq!(
-        (&set["dnd"], &set["animation_scale"], &set["backend_used"]),
-        (&serde_json::json!("priority"), &serde_json::json!(0.5), &serde_json::json!("native")),
+        (&set["dnd"], &set["animation_scale"], &set["brightness"], &set["screen_timeout_ms"], &set["backend_used"]),
+        (
+            &serde_json::json!("priority"),
+            &serde_json::json!(0.5),
+            &serde_json::json!(66),
+            &serde_json::json!(90_000),
+            &serde_json::json!("native")
+        ),
         "{set}"
     );
     let read = |backend: &str| json(&["system", &avd, "--backend", backend, "--json"]);
@@ -311,6 +334,8 @@ fn system_and_clock_set_and_read_back() {
     ok(&["clock", &avd, "--time-s", &was.to_string(), "--backend", "native"]);
     assert_eq!(json(&["clock", &avd, "--json"])["backend_used"], "native", "auto prefers native from API 30");
     ok(&["system", &avd, "--dnd", "off", "--animation-scale", &before["animation_scale"].as_f64().unwrap_or(1.0).to_string()]);
+    restore("--brightness", "brightness");
+    restore("--screen-timeout-ms", "screen_timeout_ms");
     if let Some(dnd) = before["dnd"].as_str() {
         ok(&["system", &avd, "--dnd", dnd]);
     }
