@@ -3,9 +3,10 @@
 //!
 //! - **list**: the providers installed and the widget ids bound, from the appwidget service's dump.
 //!   Stock runs `dumpsys appwidget` over adb; native has simee's guest agent call the same dump
-//!   (`IBinder.dump` as shell), so both paths read one text with [`parse_dump`]. From API 31 the
+//!   (`IBinder.dump` as shell), so both paths read one text with [`parse_dump`]. On every release the
 //!   dump prints a provider's sizes as the raw `TypedValue` complex its XML gave (`min=(38401x25601)`
-//!   is 150x100 dp); before, as pixels.
+//!   is 150x100 dp; the client converts them in `AppWidgetProviderInfo.updateDimensions`), so sizes
+//!   are reported as the value and unit the XML declared, never as guessed pixels.
 //! - **bind**: the native path only. The agent grants `com.android.shell` the bind permission (what
 //!   `appwidget grantbind` does), allocates an id under simee's own host ([`SIMEE_HOST_ID`]) and binds
 //!   it to the provider. The provider then sees an instance (its `onUpdate`), and `list` names it;
@@ -114,7 +115,7 @@ impl Component {
     }
 }
 
-/// A size the dump prints: a `TypedValue` complex from API 31, pixels before.
+/// A size the dump prints: a `TypedValue` complex, decoded to its value and unit (dp for a layout).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Size {
     pub width: f64,
@@ -123,10 +124,7 @@ pub struct Size {
 }
 
 impl Size {
-    fn from_dump(w: i64, h: i64, complex: bool) -> Size {
-        if !complex {
-            return Size { width: w as f64, height: h as f64, unit: "px" };
-        }
+    fn from_dump(w: i64, h: i64) -> Size {
         // A width and height in two units would be a malformed XML; the width's unit is said.
         let (width, unit) = complex_dimension(w);
         Size { width, height: complex_dimension(h).0, unit }
@@ -137,7 +135,9 @@ impl Size {
     }
 }
 
-/// A `TypedValue` complex dimension (`TypedValue.complexToFloat` and its unit): `0x9601` is 150 dp.
+/// A `TypedValue` complex dimension, as AOSP encodes it: bits 0-3 the unit (0 px, 1 dp, 2 sp, 3 pt,
+/// 4 in, 5 mm), bits 4-5 the radix (the mantissa's binary point: 23p0, 16p7, 8p15 or 0p23), bits 8-31
+/// the signed mantissa (`complexToFloat`). `38401` (`0x9601`) is 150 dp.
 pub fn complex_dimension(raw: i64) -> (f64, &'static str) {
     let c = raw as u32 as i32;
     const RADIX: [f64; 4] = [1.0, 1.0 / 128.0, 1.0 / 32768.0, 1.0 / 8_388_608.0];
@@ -194,6 +194,8 @@ impl Widget {
 pub struct Dump {
     pub providers: Vec<Provider>,
     pub widgets: Vec<Widget>,
+    /// Provider rows simee couldn't read (a class name outside `[A-Za-z0-9._$]`), left out.
+    pub skipped: usize,
 }
 
 /// `key:value` of a `ProviderId{user:0, app:10151, cmp:ComponentInfo{pkg/cls}}` or `HostId{..}`.
@@ -224,14 +226,14 @@ fn number<T: std::str::FromStr>(line: &str, name: &str) -> Option<T> {
     rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())].parse().ok()
 }
 
-/// The appwidget service's dump (`dumpsys appwidget`). `api` says how sizes are printed. A text
-/// with no `Providers:` section (a missing service, an error) is an error, never an empty list.
-pub fn parse_dump(text: &str, api: u32) -> Result<Dump, String> {
+/// The appwidget service's dump (`dumpsys appwidget`). A text with no `Providers:` section (a missing
+/// service, an error) is an error, never an empty list; one provider row that can't be read is
+/// skipped and counted in [`Dump::skipped`], not an error for the rest.
+pub fn parse_dump(text: &str) -> Result<Dump, String> {
     if !text.lines().any(|l| l.trim_end() == "Providers:") {
         let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("nothing");
         return Err(format!("the appwidget service's dump has no Providers section (it printed: {first})"));
     }
-    let complex = api >= 31;
     let mut dump = Dump::default();
     let mut section = "";
     let lines: Vec<&str> = text.lines().collect();
@@ -247,15 +249,19 @@ pub fn parse_dump(text: &str, api: u32) -> Result<Dump, String> {
         match section {
             "Providers:" if trimmed.starts_with('[') && trimmed.contains("] provider ") => {
                 let next = lines.get(i + 1).copied().unwrap_or_default();
-                let component = component_in(trimmed).ok_or_else(|| format!("a provider row simee can't read: {trimmed}"))?;
+                let Some(component) = component_in(trimmed) else {
+                    dump.skipped += 1;
+                    i += 2;
+                    continue;
+                };
                 let (mw, mh) = pair(next, "min").unwrap_or_default();
                 let (rw, rh) = pair(next, "minResize").unwrap_or_default();
                 dump.providers.push(Provider {
                     component,
                     user: field(trimmed, "user").and_then(|v| v.parse().ok()).unwrap_or_default(),
                     uid: field(trimmed, "app").and_then(|v| v.parse().ok()).unwrap_or_default(),
-                    min: Size::from_dump(mw, mh, complex),
-                    min_resize: Size::from_dump(rw, rh, complex),
+                    min: Size::from_dump(mw, mh),
+                    min_resize: Size::from_dump(rw, rh),
                     update_period_ms: number(next, "updatePeriodMillis").unwrap_or_default(),
                     resize_mode: number(next, "resizeMode").unwrap_or_default(),
                     category: number(next, "widgetCategory").unwrap_or_default(),
@@ -327,7 +333,7 @@ pub fn list_json(dump: &Dump, package: Option<&str>) -> Value {
             })
         })
         .collect();
-    json!({"count": providers.len(), "providers": providers, "widgets": widgets})
+    json!({"count": providers.len(), "providers": providers, "widgets": widgets, "skipped": dump.skipped})
 }
 
 /// The guest agent's request for the appwidget service's dump (its `svc` op).
@@ -461,7 +467,7 @@ mod tests {
 
     #[test]
     fn the_dump_lists_providers_and_bound_ids() {
-        let dump = parse_dump(DUMP, 35).expect("dump");
+        let dump = parse_dump(DUMP).expect("dump");
         assert_eq!(dump.providers.len(), 4);
         let digital = &dump.providers[3];
         assert_eq!(digital.component.flat(), "com.google.android.deskclock/com.android.alarmclock.DigitalAppWidgetProvider");
@@ -486,23 +492,40 @@ mod tests {
     }
 
     #[test]
-    fn before_api_31_sizes_are_pixels() {
-        let dump = parse_dump(DUMP, 30).expect("dump");
-        assert_eq!(dump.providers[3].min, Size { width: 38401.0, height: 25601.0, unit: "px" });
+    fn sizes_are_complex_values_on_every_release() {
+        // A release before API 31 prints the same raw complex (`TypedValue.data`) the service stores:
+        // 150x100 dp is 38401x25601, never pixels.
+        let dump = parse_dump(DUMP).expect("dump");
+        assert_eq!(dump.providers[3].min, Size { width: 150.0, height: 100.0, unit: "dp" });
+        // A fraction needs a radix: 40.5 dp is 16p7 (5184 << 8 | 1 << 4 | 1 = 1327121); 80 dp is 20481.
+        let odd = DUMP.replace("min=(38401x25601)", "min=(1327121x20481)");
+        let dump = parse_dump(&odd).expect("dump");
+        assert_eq!(dump.providers[3].min, Size { width: 40.5, height: 80.0, unit: "dp" });
+    }
+
+    #[test]
+    fn an_unreadable_provider_row_is_skipped_and_counted() {
+        let all = parse_dump(DUMP).expect("dump");
+        let bad =
+            DUMP.replace("com.google.android.deskclock/com.android.alarmclock.DigitalAppWidgetProvider", "com.example/Caf\u{e9}-Provider");
+        let dump = parse_dump(&bad).expect("the rest still lists");
+        assert_eq!((dump.providers.len(), dump.skipped), (all.providers.len() - 1, 1));
+        assert_eq!(list_json(&dump, None)["skipped"], 1);
+        assert_eq!(list_json(&all, None)["skipped"], 0);
     }
 
     #[test]
     fn a_dump_with_no_providers_section_is_an_error() {
-        let e = parse_dump("Can't find service: appwidget\n", 35).expect_err("no service");
+        let e = parse_dump("Can't find service: appwidget\n").expect_err("no service");
         assert!(e.contains("Can't find service: appwidget"), "{e}");
         // An empty Providers section is an empty list.
-        let empty = parse_dump("Providers:\n \nWidgets:\n \nHosts:\n \nGrants:\n", 35).expect("empty");
+        let empty = parse_dump("Providers:\n \nWidgets:\n \nHosts:\n \nGrants:\n").expect("empty");
         assert_eq!(empty, Dump::default());
     }
 
     #[test]
     fn list_filters_by_package_and_names_categories() {
-        let dump = parse_dump(DUMP, 35).expect("dump");
+        let dump = parse_dump(DUMP).expect("dump");
         let all = list_json(&dump, None);
         assert_eq!(all["count"], 4);
         assert_eq!(all["widgets"][0]["host"], json!({"package": "com.google.android.apps.nexuslauncher", "id": 1024}));
@@ -551,7 +574,7 @@ mod tests {
 
     #[test]
     fn remove_takes_only_simees_ids() {
-        let mut dump = parse_dump(DUMP, 35).expect("dump");
+        let mut dump = parse_dump(DUMP).expect("dump");
         let e = check_remove(&dump, 2).expect_err("the launcher's");
         assert!(e.contains("com.google.android.apps.nexuslauncher") && e.contains("Remove target"), "{e}");
         assert!(check_remove(&dump, 99).expect_err("none").contains("no widget id 99"));

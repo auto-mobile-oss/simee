@@ -5,9 +5,13 @@
 //!   (`sim_android::settings_agent`, from API 30) calling the appwidget service's own dump. Both
 //!   read the same text into one result.
 //! - `read`: the widgets on screen from the accessibility tree: native is observe's frame through
-//!   the device's UI reader; stock is `uiautomator dump`.
+//!   the device's UI reader (no guest agent needed); stock is `uiautomator dump`.
 //! - `bind` and `remove`: native only (the agent binds and deletes as simee's own host); no shell
 //!   command does either, so stock refuses them before anything runs.
+//!
+//! `list` and `read` never fall back after a native failure: `widgets` is classed as acting
+//! (`catalog::effect`), so under `auto` only a failed native check (no agent on this host)
+//! runs stock; a failed dump or observe frame is the error.
 //!
 //! Placing a widget on a launcher's home screen is not here: see `docs/api.md`'s `widgets` row.
 
@@ -43,31 +47,26 @@ impl StockGuest for sim_android::apps::Adb {
 }
 
 /// The native list: the agent's dump of the appwidget service.
-fn agent_dump(agent: &impl Agent, api: u32) -> Result<w::Dump, String> {
+fn agent_dump(agent: &impl Agent) -> Result<w::Dump, String> {
     let reply = agent.request(&w::dump_request())?;
     let text = reply["output"].as_str().ok_or_else(|| format!("the guest agent's appwidget dump has no output: {reply}"))?;
-    w::parse_dump(text, api)
+    w::parse_dump(text)
 }
 
 /// `action` on the native path: the agent for the service calls, `observe` for what is on screen.
-pub(crate) fn native(
-    action: &Action,
-    api: u32,
-    agent: &impl Agent,
-    observe: impl FnOnce() -> Result<Value, String>,
-) -> Result<Value, String> {
+pub(crate) fn native(action: &Action, agent: &impl Agent, observe: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
     match action {
-        Action::List { package } => Ok(w::list_json(&agent_dump(agent, api)?, package.as_deref())),
+        Action::List { package } => Ok(w::list_json(&agent_dump(agent)?, package.as_deref())),
         Action::Read { name } => Ok(w::read_json(&w::on_screen(&observe()?, name.as_deref()))),
         Action::Bind { provider } => {
             let reply = agent.request(&w::bind_request(provider))?;
             w::bind_result(&reply, provider)
         }
         Action::Remove { id } => {
-            w::check_remove(&agent_dump(agent, api)?, *id)?;
+            w::check_remove(&agent_dump(agent)?, *id)?;
             agent.request(&w::delete_request(*id))?;
             // The service ignores an id the caller doesn't host: the dump says whether it went.
-            if agent_dump(agent, api)?.widgets.iter().any(|x| x.id == *id) {
+            if agent_dump(agent)?.widgets.iter().any(|x| x.id == *id) {
                 return Err(format!("widget {id} is still bound after simee's host deleted it"));
             }
             Ok(serde_json::json!({"id": id, "removed": true}))
@@ -76,9 +75,9 @@ pub(crate) fn native(
 }
 
 /// `action` on the stock path (`list` and `read`; the others were refused by its check).
-pub(crate) fn stock(action: &Action, api: u32, guest: &impl StockGuest) -> Result<Value, String> {
+pub(crate) fn stock(action: &Action, guest: &impl StockGuest) -> Result<Value, String> {
     match action {
-        Action::List { package } => Ok(w::list_json(&w::parse_dump(&guest.dump()?, api)?, package.as_deref())),
+        Action::List { package } => Ok(w::list_json(&w::parse_dump(&guest.dump()?)?, package.as_deref())),
         Action::Read { name } => Ok(w::read_json(&w::on_screen(&guest.tree()?, name.as_deref()))),
         other => Err(other.no_stock()),
     }
@@ -94,8 +93,6 @@ pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, p: &V
     let d = android.device(udid)?;
     let reader: &mut dyn Reader = s.observe.reader(Platform::Android);
     let mut ctx = reader;
-    // The dump's sizes depend on the release; an unread level reads as the newest.
-    let api = |d: &sim_android::Device| d.api_level(&android).unwrap_or(u32::MAX);
     crate::backend::run(
         "widgets",
         Platform::Android,
@@ -105,10 +102,13 @@ pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, p: &V
         (
             |_: &mut &mut dyn Reader| -> Result<DeviceAgent<'_>, String> {
                 let adb = d.adb(&android)?;
-                sim_android::settings_agent::available(&android)?;
+                // `read` is observe's frame alone: it needs no agent to be supplied on this host.
+                if !matches!(action, Action::Read { .. }) {
+                    sim_android::settings_agent::available(&android)?;
+                }
                 Ok(DeviceAgent { adb, android: &android })
             },
-            |r: &mut &mut dyn Reader, agent| native(&action, api(&d), &agent, || r.observe(udid, Automation::Default)),
+            |r: &mut &mut dyn Reader, agent| native(&action, &agent, || r.observe(udid, Automation::Default)),
         ),
         (
             |_: &mut &mut dyn Reader| {
@@ -117,7 +117,7 @@ pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, p: &V
                 }
                 d.adb_stock(&android)
             },
-            |_: &mut &mut dyn Reader, adb| stock(&action, api(&d), &adb),
+            |_: &mut &mut dyn Reader, adb| stock(&action, &adb),
         ),
     )
 }
@@ -180,8 +180,8 @@ mod tests {
     #[test]
     fn native_and_stock_list_alike() {
         let action = Action::List { package: Some("com.google.android.deskclock".into()) };
-        let native = native(&action, 35, &Fake::new(&[DUMP]), no_observe).expect("native");
-        let stock = stock(&action, 35, &Stock).expect("stock");
+        let native = native(&action, &Fake::new(&[DUMP]), no_observe).expect("native");
+        let stock = stock(&action, &Stock).expect("stock");
         assert_eq!(native, stock);
         assert_eq!(native["count"], 2);
     }
@@ -190,8 +190,8 @@ mod tests {
     fn native_read_is_the_observe_frame_and_stock_reads_uiautomator() {
         let frame = json!({"windows": [{"id": 2, "root": Stock.tree().expect("tree")}]});
         let action = Action::Read { name: Some("Digital".into()) };
-        let n = native(&action, 35, &Fake::new(&[DUMP]), || Ok(frame)).expect("native");
-        assert_eq!(n, stock(&action, 35, &Stock).expect("stock"));
+        let n = native(&action, &Fake::new(&[DUMP]), || Ok(frame)).expect("native");
+        assert_eq!(n, stock(&action, &Stock).expect("stock"));
         assert_eq!(n["widgets"][0]["texts"], json!(["8:16"]));
     }
 
@@ -201,15 +201,15 @@ mod tests {
             sim_core::android_widgets::Component::parse("com.google.android.deskclock/com.android.alarmclock.DigitalAppWidgetProvider")
                 .expect("component");
         let fake = Fake::new(&[DUMP]);
-        let bound = native(&Action::Bind { provider: provider.clone() }, 35, &fake, no_observe).expect("bind");
+        let bound = native(&Action::Bind { provider: provider.clone() }, &fake, no_observe).expect("bind");
         assert_eq!(bound["id"], 9);
         assert_eq!(fake.seen.borrow()[0]["action"], "bind");
         let refused = Fake { bound: false, ..Fake::new(&[DUMP]) };
-        assert!(native(&Action::Bind { provider }, 35, &refused, no_observe).is_err());
+        assert!(native(&Action::Bind { provider }, &refused, no_observe).is_err());
 
         // The launcher's widget is refused before any delete is sent.
         let fake = Fake::new(&[DUMP]);
-        let e = native(&Action::Remove { id: 2 }, 35, &fake, no_observe).expect_err("launcher's");
+        let e = native(&Action::Remove { id: 2 }, &fake, no_observe).expect_err("launcher's");
         assert!(e.contains("Remove target"), "{e}");
         assert!(fake.seen.borrow().iter().all(|r| r["op"] == "svc"));
 
@@ -220,11 +220,11 @@ mod tests {
         );
         let gone = DUMP.replace("  [0] id=2\n", "  [0] id=200\n");
         let fake = Fake::new(&[&mine, &gone]);
-        assert_eq!(native(&Action::Remove { id: 2 }, 35, &fake, no_observe).expect("removed"), json!({"id": 2, "removed": true}));
+        assert_eq!(native(&Action::Remove { id: 2 }, &fake, no_observe).expect("removed"), json!({"id": 2, "removed": true}));
         assert_eq!(fake.seen.borrow()[1], json!({"op": "widgets", "action": "delete", "package": "com.android.shell", "id": 2}));
         let fake = Fake::new(&[&mine]);
-        assert!(native(&Action::Remove { id: 2 }, 35, &fake, no_observe).expect_err("still there").contains("still bound"));
+        assert!(native(&Action::Remove { id: 2 }, &fake, no_observe).expect_err("still there").contains("still bound"));
 
-        assert!(stock(&Action::Remove { id: 2 }, 35, &Stock).expect_err("no stock").contains("no stock command"));
+        assert!(stock(&Action::Remove { id: 2 }, &Stock).expect_err("no stock").contains("no stock command"));
     }
 }

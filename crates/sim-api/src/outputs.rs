@@ -803,7 +803,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             min_resize: {width: number, height: number, unit: string}, update_period_ms: number, resize_mode: number,
             categories: [string], zombie: boolean}], widgets?: [{id?: number, provider?: string|null, user?: number,
             host?: {package: string, id: number}, simee_bound?: boolean, name?: string|null, bounds?: object, texts?: [string],
-            class?: string}], id?: number, provider?: string, host?: {package: string, id: number}, on_home_screen?: boolean,
+            class?: string}], skipped?: number, id?: number, provider?: string, host?: {package: string, id: number}, on_home_screen?: boolean,
             removed?: boolean, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (

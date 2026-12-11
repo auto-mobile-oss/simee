@@ -1663,7 +1663,9 @@ public final class SimeeSettings {
                 if (provider == null) {
                     return error("bad", "`" + req.optString("provider") + "` isn't a component (package/class)");
                 }
-                int user = (Integer) Class.forName("android.app.ActivityManager").getMethod("getCurrentUser").invoke(null);
+                // The agent's own user: the service checks the grant and the provider's profile
+                // against the calling user, not the foreground one.
+                int user = (Integer) Class.forName("android.os.UserHandle").getMethod("myUserId").invoke(null);
                 int id;
                 try {
                     invoke(need(svc, "setBindAppWidgetPermission", 3), svc, pkg, user, true);

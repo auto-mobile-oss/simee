@@ -1365,8 +1365,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "widgets",
         "device, action?(list|bind|read|remove), bundle_id?, provider?, name?, id?, backend?(auto|native|stock)",
         "Android's home-screen widgets (app widgets). list (the default) returns {count, providers: [{provider, package, \
-         user, min, min_resize ({width, height, unit}: dp from API 31, px before), update_period_ms, resize_mode, categories, \
-         zombie}], widgets: [{id, provider, user, host: {package, id}, simee_bound}]}, only bundle_id's (package's) when given. bind \
+         user, min, min_resize ({width, height, unit}: as the provider's XML declared them, dp for a layout, decoded from the dump's complex value on every release), update_period_ms, resize_mode, categories, \
+         zombie}], widgets: [{id, provider, user, host: {package, id}, simee_bound}], skipped (provider rows simee couldn't read)}, only bundle_id's (package's) when given. bind \
          (provider: package/class from list) allocates an id under simee's own host and binds it, as the shell user after \
          granting it the bind permission (`appwidget grantbind`): the provider sees an instance; nothing is on the home \
          screen. read returns the widgets on screen {count, widgets: [{name, bounds, texts, class}]} from the accessibility \
@@ -1375,8 +1375,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          widget is refused (only its host can delete it: on Launcher3, drag it to the Remove target). Placing on the home \
          screen is the launcher's (Launcher3: observe's Home `custom:Widgets`, then `custom:Add to home screen` on the \
          widget's cell). backend: list and read have both paths (stock: `dumpsys appwidget` and `uiautomator dump`; \
-         native: simee's guest agent's appwidget dump, API 30+, and observe's frame); bind and remove are native only. \
-         Not on iOS",
+         native: simee's guest agent's appwidget dump, API 30+, and observe's frame, which needs no agent); bind and \
+         remove are native only. list and read never fall back after a native failure (a failed dump or frame is the \
+         error; only a failed native check, such as no agent on this host, runs stock). Bound ids and the shell's bind \
+         grant persist, across reboots and into a golden or a bundle, until remove (by id, or `appwidget revokebind \
+         --package com.android.shell`). Not on iOS",
     ),
     // Android's users and system properties (#2474).
     (
