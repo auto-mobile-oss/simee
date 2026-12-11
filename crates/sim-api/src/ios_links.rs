@@ -141,14 +141,29 @@ fn write(path: &Path, archive: &Plist) -> Result<(), String> {
     result.map_err(fail)
 }
 
-/// Holds an exclusive lock on a file beside `swc.db` until dropped: a change reads, edits and
-/// rewrites the whole database, so two at once (threads, connections or processes) must not
-/// interleave. The kernel drops it with the file.
+/// Holds an exclusive lock on a file in simee's state directory until dropped: a change reads,
+/// edits and rewrites the whole database, so two at once (threads, connections or processes) must
+/// not interleave. The kernel drops it with the process. The file stays (one empty file per
+/// device under `<state>/locks`): removing it after use would let a waiter lock the unlinked file
+/// while a newcomer creates and locks a new one, and both would hold "the" lock. Nothing is left
+/// in the device's data directory, which belongs to the simulator.
 struct Locked(#[allow(dead_code, reason = "held for its lock, released on drop")] std::fs::File);
 
+/// The lock file for the database at `db`, under `dir`: named by a stable hash of the path (FNV-1a,
+/// so every simee build and process agrees on it).
+fn lock_file(dir: &Path, db: &Path) -> PathBuf {
+    let hash =
+        db.as_os_str().as_encoded_bytes().iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3));
+    dir.join(format!("swc-{hash:016x}.lock"))
+}
+
 fn lock(path: &Path) -> Result<Locked, String> {
-    let lock = path.with_extension("db.simee-lock");
+    let dir = crate::state_dir()
+        .map(|d| d.join("locks"))
+        .ok_or("locking swc.db: no state directory: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR")?;
+    let lock = lock_file(&dir, path);
     let fail = |e: std::io::Error| format!("locking swc.db ({}): {e}", lock.display());
+    std::fs::create_dir_all(&dir).map_err(fail)?;
     let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock).map_err(fail)?;
     file.lock().map_err(fail)?;
     Ok(Locked(file))
@@ -222,6 +237,7 @@ mod tests {
 
     /// A device data directory holding `db` where `swcd` keeps it.
     fn device(name: &str, db: &[u8]) -> PathBuf {
+        crate::isolate_for_tests();
         let data = std::env::temp_dir().join(format!("simee-swc-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
         let dir = data.join("Containers/Data/InternalDaemon/EECDE79B/com.apple.SharedWebCredentials");
@@ -273,31 +289,60 @@ mod tests {
 
     #[test]
     fn concurrent_changes_never_corrupt_or_lose_each_other() {
+        // Half the threads set the user's approval, half the site's: two changes to one entry that
+        // touch different bits, so both must survive any order. Without the lock a thread reads,
+        // edits and writes over another's change, and one of the two is lost.
         let data = device("concurrent", &fixture("swc-unverified-ios27.2.xml"));
         let declared = vec!["applinks:example.test".to_owned()];
         let path = db_path(&data).expect("db");
+        let (_, json) = read(&path).expect("read");
+        let before = swc::entries(&json).expect("entries")[0].fields;
+        assert_eq!(
+            (swc::user_approval(before), swc::site_approval(before)),
+            (swc::Approval::Unspecified, swc::Approval::Unspecified),
+            "the fixture starts with neither"
+        );
+        let threads = 16;
+        let start = std::sync::Barrier::new(threads);
         std::thread::scope(|scope| {
-            for i in 0..8 {
-                let (data, declared) = (&data, &declared);
+            for i in 0..threads {
+                let (data, declared, start) = (&data, &declared, &start);
                 scope.spawn(move || {
-                    let c = if i % 2 == 0 {
-                        call(json!({"bundle_id": "dev.simee.research.links", "action": "set", "domains": "example.test", "state": "verified"}))
-                    } else {
-                        call(json!({"bundle_id": "dev.simee.research.links", "action": "reset"}))
-                    };
+                    let state = if i % 2 == 0 { "selected" } else { "verified" };
+                    let c =
+                        call(json!({"bundle_id": "dev.simee.research.links", "action": "set", "domains": "example.test", "state": state}));
+                    start.wait();
                     links(data, &c, declared, &mut || Ok(None)).expect("change");
                 });
             }
         });
-        // Every write was whole: the archive decodes, and no temp file is left behind.
+        // Every write was whole and none was lost: both approvals are there.
         let (_, json) = read(&path).expect("a whole archive");
-        swc::entries(&json).expect("entries");
+        let fields = swc::entries(&json).expect("entries")[0].fields;
+        assert_eq!(swc::user_approval(fields), swc::Approval::Approved, "a thread's selection was lost");
+        assert_eq!(swc::site_approval(fields), swc::Approval::Approved, "a thread's verification was lost");
         let left: Vec<_> = std::fs::read_dir(path.parent().expect("dir"))
             .expect("dir")
             .filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().contains("simee-tmp"))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "swc.db")
             .collect();
-        assert!(left.is_empty(), "{left:?}");
+        assert!(left.is_empty(), "nothing else is left beside swc.db: {left:?}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_lock_lives_in_simees_state_not_the_devices_data() {
+        let data = device("lockfile", &fixture("swc-unverified-ios27.2.xml"));
+        let path = db_path(&data).expect("db");
+        let _held = lock(&path).expect("lock");
+        let state = crate::state_dir().expect("isolated state");
+        let file = lock_file(&state.join("locks"), &path);
+        assert!(file.is_file(), "{}", file.display());
+        assert!(!path.parent().expect("dir").join("swc.db.simee-lock").exists());
+        // One file per database: the name is stable, and another database gets another.
+        assert_eq!(lock_file(&state, &path), lock_file(&state, &path));
+        assert_ne!(lock_file(&state, &path), lock_file(&state, &path.with_extension("other")));
         let _ = std::fs::remove_dir_all(&data);
     }
 

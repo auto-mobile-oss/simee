@@ -814,7 +814,7 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// Open a URL. iOS prints the app in front afterwards.
+    /// Open a URL. iOS prints the app in front once `--route app`'s app is (null for `auto`); Android prints the app in front.
     OpenUrl {
         device: String,
         url: String,
