@@ -185,6 +185,12 @@ pub trait Reader: Send {
     fn assert_automation(&mut self, _device: &str, _automation: Automation) -> Result<(), String> {
         Err(automation_is_ios())
     }
+    /// Whether the device's reader is up now, without starting it (#2563: a caller that starts it
+    /// for one read puts it back). A reader that can't say answers `true`, so nobody stops one it
+    /// didn't start.
+    fn running(&mut self, _device: &str) -> Result<bool, String> {
+        Ok(true)
+    }
     /// Stops the device's reader and lets go of what it holds; `true` when one was running.
     fn stop(&mut self, device: &str) -> Result<bool, String>;
     /// Runs an action on one node (#2115).
@@ -396,6 +402,12 @@ impl<C> Conns<C> {
         Ok(out)
     }
 
+    /// Whether `device` has a kept connection now.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn holds(&self, device: &str) -> bool {
+        self.slot(device).lock().unwrap_or_else(PoisonError::into_inner).is_some()
+    }
+
     /// Closes `device`'s kept connection, then runs `then` still holding the device's slot, so a
     /// read that comes meanwhile waits for it instead of connecting to a reader `then` is stopping.
     /// Answers whether there was a connection, and `then`'s result.
@@ -547,6 +559,11 @@ impl Reader for AndroidReader {
             || adb.ui_connect().and_then(sim_android::ui::UiClient::watch),
         )?;
         Ok(Box::new(AndroidStream(watch)))
+    }
+
+    fn running(&mut self, device: &str) -> Result<bool, String> {
+        let (adb, _) = self.ready(device)?;
+        adb.ui_running().map_err(reader_error)
     }
 
     fn stop(&mut self, device: &str) -> Result<bool, String> {

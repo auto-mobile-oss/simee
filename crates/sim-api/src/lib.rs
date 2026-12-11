@@ -89,6 +89,7 @@ mod farm;
 mod finish;
 mod forward;
 pub mod frames;
+mod gym_check;
 mod highlight;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod icon_drag_shim;

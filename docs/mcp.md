@@ -343,6 +343,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `contrast_check`
   - `screenshot_compare`
   - `screen_compare`
+  - `gym_check`
   - `a11y_tree`
   - `a11y_element`
   - `logs`
@@ -878,6 +879,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `mem_alloc_sites`
 - `profile_vm`
 - `touch_latency`
+- `gym_check`
 - `boot`
 - `boot_many`
 - `fault`

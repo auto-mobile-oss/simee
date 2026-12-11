@@ -211,6 +211,12 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "min_ms" if method == "audio_wait" => Int,
         "gap" if method == "screenshot_compare" => Int,
         "metric" if method == "screenshot_compare" => Str,
+        // gym_check (#2563): a task file or inline checks, the episode's seed or recorded parameters, the agent's answer.
+        "task" if method == "gym_check" => Str,
+        "checks" if method == "gym_check" => Objects,
+        "seed" if method == "gym_check" => Int,
+        "params" if method == "gym_check" => Obj,
+        "which" | "answer" if method == "gym_check" => Str,
         // touch_latency (#2521): how many inputs to time.
         "samples" if method == "touch_latency" => Int,
         "bytes" if method == "record_ring" => Int,
@@ -1064,6 +1070,7 @@ mod tests {
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
             (_, "screenshot_compare") => text(crate::compare::shot_options(p)),
             (_, "screen_compare") => text(crate::compare::screen_options(p)),
+            (_, "gym_check") => text(crate::gym_check::options(p)),
             (_, "thumbnail") => text(crate::thumbnail::options(p)),
             (_, "reset") => text(crate::device_reset::keep_param(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),
