@@ -28,7 +28,7 @@ const DEFS: &[(&str, &str)] = &[
     (
         "storage_item",
         r#"{platform: "android"|"ios"|null, kind: "device"|"image"|"runtime"|"snapshot"|"recording"|"cache"|null, source: string, id: string,
-            name: string, path?: string, bytes?: number, last_used_unix?: number, last_used_from?: "inventory"|"mtime", in_use: boolean|null,
+            name: string, path?: string, bytes?: number, private_bytes?: number, last_used_unix?: number, last_used_from?: "inventory"|"mtime", in_use: boolean|null,
             in_use_by?: [string], depends_on?: string, depends_on_installed?: boolean, used_by?: [string], linked?: [string], kept: boolean,
             created_by?: string, broken?: string, home?: string, reclaimable?: boolean, protected?: string,
             action?: "delete"|"remove_stub"|"recording_delete"|"tooling_cleanup"}"#,
@@ -283,7 +283,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "storage",
-        r#"{items: [@storage_item], totals: {*: {count: number, bytes: number, reclaimable_bytes: number}}, bytes: number, reclaimable_bytes: number,
+        r#"{items: [@storage_item], totals: {*: {count: number, bytes: number, private_bytes: number, reclaimable_bytes: number}}, bytes: number, private_bytes: number, reclaimable_bytes: number,
             suggestions: [{title: string, rule: object, count: number, bytes: number}], note: string, notes: [string], now_unix: number,
             runtime_advice?: [{kind: string, title: string, bytes?: number, mounted_bytes?: number, estimate: boolean, overlaps?: string, ids: [string], how: string}]}"#,
     ),
