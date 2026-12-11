@@ -149,7 +149,11 @@ build scripts are most of what these jobs link. Ubuntu's signed package installs
 `scripts/ci/apt-install.sh` line (no third-party action to pin), and the action fails unless a
 probe binary's `.comment` names mold. It is CI only: `.cargo/config.toml` doesn't name it, so a
 Linux contributor without mold builds as before. `kvm-arm64-smoke` (an aarch64 cross build) and
-the macOS and Windows jobs are unchanged; on macOS, `ld64.lld` lost to ld-prime above.
+the macOS jobs are unchanged; on macOS, `ld64.lld` lost to ld-prime above. Windows' `windows` job
+can link with the toolchain's rust-lld (lld-link) as a trial: `windows.yml`'s `lld` dispatch input
+sets `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld` for that job only, after rust-cache
+restores main's entry. It is off for pull requests until dispatched runs show it faster; the
+`from-source` job, release.yml and the desktop workflows keep MSVC's link.exe either way.
 
 The action sets `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER` to `scripts/ci/mold-cc.sh`, a `cc`
 that ends its arguments with `-fuse-ld=mold` (the last `-fuse-ld` wins over rustc's lld one). It

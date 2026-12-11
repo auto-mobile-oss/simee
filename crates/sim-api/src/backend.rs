@@ -105,9 +105,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `display_profile` (#2484). Stock: `cmd overlay`, `setprop` and `getprop` over the `adb` binary.
     // Native, the same over the guest channel, is missing.
     ("display_profile", Platform::Android, Support::Missing, Support::All),
-    // `screen_lock` (#2473). Stock: `locksettings set-pin|set-password|clear` over the `adb` binary.
-    // Native, the `LockSettings` binder calls, is missing.
-    ("screen_lock", Platform::Android, Support::Missing, Support::All),
+    // `screen_lock` (#2473). `locksettings set-pin|set-password|clear`: native over simee's own adb
+    // client (no `adb` binary or server), stock through the `adb` binary. The `LockSettings`
+    // binder calls are not built.
+    ("screen_lock", Platform::Android, Support::All, Support::All),
     // `haptics` (#2954). Both run the guest's `date` and `dumpsys vibrator_manager` (API 30:
     // `dumpsys vibrator`): native over simee's own adb client, stock over the `adb` binary.
     ("haptics", Platform::Android, Support::All, Support::All),

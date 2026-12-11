@@ -43,9 +43,13 @@ impl Notification {
 /// [`DEFAULT_TAG`]; it is the handle the post is read back by, so it is restricted to a name.
 pub fn post_args(tag: Option<&str>, title: Option<&str>, text: &str) -> Result<(String, Option<String>, String), String> {
     let tag = tag.unwrap_or(DEFAULT_TAG);
-    let name = !tag.is_empty() && tag.len() <= MAX_TAG && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    // A leading `-` would be read as one of `cmd notification post`'s options.
+    let name = !tag.is_empty()
+        && !tag.starts_with('-')
+        && tag.len() <= MAX_TAG
+        && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
     if !name {
-        return Err(format!("`tag` is 1 to {MAX_TAG} letters, digits, `.`, `_` or `-`: `{tag}`"));
+        return Err(format!("`tag` is 1 to {MAX_TAG} letters, digits, `.`, `_` or `-`, and doesn't start with `-`: `{tag}`"));
     }
     let plain = |what: &str, v: &str, max: usize| match v.chars().any(|c| c == '\0') || v.chars().count() > max {
         true => Err(format!("`{what}` is at most {max} characters with no NUL")),
@@ -191,9 +195,10 @@ Current Notification Manager state:
     #[test]
     fn post_arguments_are_checked() {
         assert_eq!(post_args(None, None, "hi"), Ok(("simee".into(), None, "hi".into())));
+        assert_eq!(post_args(Some("a-b"), None, "-x").expect("text may start with -").2, "-x");
         assert_eq!(post_args(Some("a.b-c_1"), Some("T"), "x"), Ok(("a.b-c_1".into(), Some("T".into()), "x".into())));
         assert_eq!(post_args(Some("a"), Some(""), "x").expect("ok").1, None);
-        for bad in [Some("has space"), Some(""), Some("semi;colon")] {
+        for bad in [Some("has space"), Some(""), Some("semi;colon"), Some("-t"), Some("--help")] {
             assert!(post_args(bad, None, "x").expect_err("refused").contains("`tag`"));
         }
         assert!(post_args(None, None, "  ").expect_err("refused").contains("`text`"));
