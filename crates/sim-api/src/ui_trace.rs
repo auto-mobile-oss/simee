@@ -1683,9 +1683,16 @@ mod tests {
         let stop = Box::new(move || {
             count.fetch_add(1, Ordering::SeqCst);
         });
-        let attached = Attached::attach(LogStream { reader: Box::new(reader), stop }, Duration::from_secs(5)).expect("attached");
+        let mut attached = Attached::attach(LogStream { reader: Box::new(reader), stop }, Duration::from_secs(5)).expect("attached");
         drop(writer);
-        // The grace lets the reader see the end before the stop would be sent.
+        // The reader has seen the end before the stop would be sent: waited for, not left to the
+        // grace, which a loaded host's scheduler can outrun.
+        let until = Instant::now() + Duration::from_secs(20);
+        while !attached.ended {
+            assert!(Instant::now() < until, "the reader reported the end");
+            attached.note_end();
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let text = attached.finish(Duration::from_millis(200), Duration::from_secs(5));
         assert_eq!(signaled.load(Ordering::SeqCst), 0);
         assert_eq!(signpost::commits(&text, Some(74), NS).len(), 1);

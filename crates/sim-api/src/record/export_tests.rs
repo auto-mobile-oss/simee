@@ -139,7 +139,18 @@ fn a_recording_still_being_written_is_refused_and_one_whose_owner_died_is_not() 
     assert!(!path.exists());
     // Without an owner it is a crashed take, marked partial, and exports.
     drop(lock);
-    assert_eq!(export(&rig, &id, &path, json!({})).unwrap()["entries"], 1);
+    // A child another test thread forked and hasn't yet exec'ed holds a copy of the descriptor, so
+    // the lock looks taken until then: ask again rather than assume the drop released it.
+    let start = std::time::Instant::now();
+    let exported = loop {
+        match export(&rig, &id, &path, json!({})) {
+            Err(e) if e.contains("still being recorded") && start.elapsed() < std::time::Duration::from_secs(20) => {
+                std::thread::sleep(std::time::Duration::from_millis(10))
+            }
+            other => break other.unwrap(),
+        }
+    };
+    assert_eq!(exported["entries"], 1);
 }
 
 /// A recording with `n` one-second flows, one per second, the last of them long enough to reach
