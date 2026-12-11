@@ -1,7 +1,9 @@
 //! `screen_lock` on Android (#2473): sets or clears the screen lock credential with
-//! `locksettings set-pin|set-password|clear`. Stock only (#2428): the `adb` binary runs the
-//! command (its words reach `adb shell` single-quoted, `sim_core::intent::quote`'s rule, in the
-//! bridge's `exec`); the native path, the `LockSettings` binder calls, is missing.
+//! `locksettings set-pin|set-password|clear`. Native runs it over simee's own adb client (no
+//! `adb` binary or server; the credential crosses a socket, never a host command line); stock
+//! runs it through the `adb` binary (its words reach `adb shell` single-quoted,
+//! `sim_core::intent::quote`'s rule, in the bridge's `exec`). Both run the same words through
+//! [`apply`]; the `LockSettings` binder calls are not built.
 //!
 //! The credential is a secret: it is never logged, echoed in an error, a `commands` record or
 //! `help`, and the credential `locksettings` echoes back (`Pin set to '1234'`) is never passed
@@ -37,10 +39,7 @@ pub(crate) fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, St
         p,
         &mut (),
         |_| None,
-        (
-            |_: &mut ()| -> Result<(), String> { Err("no native screen_lock path yet".into()) },
-            |_: &mut (), ()| -> Result<Value, String> { Err("no native screen_lock path yet".into()) },
-        ),
+        (|_: &mut ()| d.adb_native(), |_: &mut (), adb| apply(&adb, &req)),
         (|_: &mut ()| d.adb_stock(android), |_: &mut (), adb| apply(&adb, &req)),
     )
 }

@@ -215,12 +215,27 @@ pub(crate) fn listing(items: &[Item], notes: &[String], now_unix: u64) -> Value 
         "items": listed,
         "totals": totals,
         "bytes": totals.values().map(|t| t.bytes).sum::<u64>(),
+        "private_bytes": totals.values().map(|t| t.private_bytes).sum::<u64>(),
         "reclaimable_bytes": totals.values().map(|t| t.reclaimable_bytes).sum::<u64>(),
         "suggestions": model::suggestions(items, now_unix),
         "note": UPPER_BOUND_NOTE,
         "notes": notes,
         "now_unix": now_unix,
     })
+}
+
+/// Sets each measured device's and golden's `private_bytes` (what deleting it alone frees, APFS clones
+/// subtracted) where the host can tell; elsewhere they stay unset and `bytes` stand.
+fn set_private_bytes(items: &mut [Item]) {
+    let paths: Vec<(usize, PathBuf)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.bytes.is_some() && matches!(i.kind, Some(Kind::Device | Kind::Snapshot)))
+        .filter_map(|(n, i)| i.path.as_ref().map(|p| (n, PathBuf::from(p))))
+        .collect();
+    for (n, private) in crate::tooling::measure_private(&paths.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>()).into_iter().enumerate() {
+        items[paths[n].0].private_bytes = private;
+    }
 }
 
 /// The inventory kinds `storage` lists ([`model::from_inventory`]), the only ones it measures: an
@@ -305,6 +320,10 @@ fn gather_sized(s: &mut crate::methods::Session, platform: Option<Platform>, siz
         Err(e) => return Err(format!("{e}: fix or remove the file; nothing is reclaimed while what is kept is unknown")),
     }
     let mut items = model::from_inventory(&inv, &facts);
+    if sizes {
+        crate::progress::call_progress("telling what deleting each item frees");
+        set_private_bytes(&mut items);
+    }
     if links_unknown {
         for i in items.iter_mut().filter(|i| i.kind == Some(Kind::Device) && i.broken.is_none()) {
             i.linked = vec!["unknown".into()];
@@ -693,7 +712,7 @@ pub(crate) fn reclaim(items: &[Item], notes: &[String], o: &Options, now_unix: u
     let bytes_of = |i: usize| match (&dedupe, trims.get(&i)) {
         (_, Some(p)) => p.bytes(),
         (Some(d), None) if dedupe_idx.contains(&i) => d.summary(&items[i].id).map_or(0, |s| s.bytes),
-        _ => items[i].bytes.unwrap_or(0),
+        _ => items[i].freed_bytes(),
     };
     let reclaimable: u64 = chosen_idx.iter().map(|&i| bytes_of(i)).sum();
     let mut plan = json!({
@@ -714,7 +733,7 @@ pub(crate) fn reclaim(items: &[Item], notes: &[String], o: &Options, now_unix: u
         }).collect::<Vec<_>>(),
         "kept": kept.iter().map(|(i, why)| {
             let it = &items[*i];
-            json!({"id": it.id, "name": it.name, "kind": it.kind, "platform": it.platform, "bytes": it.bytes, "why": why})
+            json!({"id": it.id, "name": it.name, "kind": it.kind, "platform": it.platform, "bytes": it.bytes, "private_bytes": it.private_bytes, "why": why})
         }).collect::<Vec<_>>(),
         "count": chosen.len(),
         "reclaimable_bytes": reclaimable,
@@ -826,7 +845,7 @@ fn run(
     for item in by(Action::RecordingDelete).chain(by(Action::Delete)) {
         let r = if model::action(item) == Action::Delete { host.delete_device(item) } else { host.delete_recording(item) };
         match r {
-            Ok(()) => record(item, "deleted", None, item.bytes, &mut results),
+            Ok(()) => record(item, "deleted", None, Some(item.freed_bytes()), &mut results),
             Err(e) => record(item, "failed", Some(e), None, &mut results),
         }
     }
@@ -842,7 +861,8 @@ fn run(
                     let r = rs.iter().find(|r| r["id"] == item.id.as_str());
                     let status = r.and_then(|r| r["status"].as_str()).unwrap_or("skipped");
                     let reason = r.and_then(|r| r["reason"].as_str()).map(str::to_owned);
-                    let bytes = (status == "deleted").then(|| r.and_then(|r| r["freed_bytes"].as_u64()).or(item.bytes)).flatten();
+                    let bytes =
+                        (status == "deleted").then(|| r.and_then(|r| r["freed_bytes"].as_u64()).or(Some(item.freed_bytes()))).flatten();
                     record(item, status, reason, bytes, &mut results);
                 }
             }

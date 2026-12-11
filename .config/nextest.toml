@@ -17,6 +17,8 @@ success-output = "immediate"
 whep-browser = { max-threads = 1 }
 compute = { max-threads = "num-cpus" }
 device-parity = { max-threads = 1 }
+whpx = { max-threads = 1 }
+device-e2e = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = 'package(simee-whep-tests)'
@@ -28,6 +30,23 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 [[profile.default.overrides]]
 filter = 'package(simee) & binary(parity_backend)'
 test-group = 'device-parity'
+
+# emu-whpx's tests make one guest partition at a time (`one_partition()`, a lock in the test
+# process): partitions made in parallel failed `WHvMapGpaRange` on the hosted Windows runners
+# (#2256). Under nextest each test is its own process and that lock holds nothing, so one at a time.
+[[profile.default.overrides]]
+filter = 'package(simee-emu-whpx)'
+test-group = 'whpx'
+
+# The e2e and e2e_android tests launch, terminate and press home on one device's front app (#3177).
+# `FRONT_APP` in each test file serializes them under plain `cargo test`, one process; nextest runs
+# each test in its own process, where a static lock serializes nothing, so they get a group too. The
+# slowest (`act_runs_accessibility_actions_on_ios_nodes`) takes about 45 s on a device, past the
+# default's 30 s kill: a minute before a test counts as slow, four before it is killed.
+[[profile.default.overrides]]
+filter = 'package(simee) & (binary(e2e) | binary(e2e_android))'
+test-group = 'device-e2e'
+slow-timeout = { period = "60s", terminate-after = 4 }
 
 # sim-core's tests compute (meshes, rasterizers, contrast sweeps), where most of the others wait on
 # a socket, a timer or a child process. CI's `linux` job runs two tests per CPU (`--test-threads`
