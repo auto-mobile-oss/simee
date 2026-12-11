@@ -22,6 +22,7 @@ use serde_json::{Map, Value};
 use serde_saphyr::Spanned;
 
 pub mod map;
+pub mod run;
 
 pub use map::{Call, MappedStep, Resolve, Target};
 
@@ -29,6 +30,8 @@ pub use map::{Call, MappedStep, Resolve, Target};
 /// from making validation or mapping allocate without bound.
 pub const MAX_STEPS: usize = 10_000;
 pub const MAX_DEVICES: usize = 64;
+/// The most extra attempts one step may ask for.
+pub const MAX_RETRIES: u32 = 20;
 
 /// What went wrong with a plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +122,8 @@ pub struct Step {
     pub label: Option<String>,
     /// A best-effort step: when it fails the run records it as skipped and goes on.
     pub optional: bool,
+    /// Extra attempts after a failure (`retries: 2` runs a failing step three times).
+    pub retries: u32,
     /// The device label the step runs on (`params.device` wins over a top-level `device`).
     pub device: Option<String>,
     /// The tool's parameters: the step's top-level keys under `params`' (which win).
@@ -174,7 +179,7 @@ struct Raw {
 
 /// The keys every step may carry; the rest are the tool's own parameters.
 const STEP_KEYS: &[&str] =
-    &["tool", "command", "params", "device", "label", "optional", "description", "expect", "expectations", "geometry"];
+    &["tool", "command", "params", "device", "label", "optional", "retries", "description", "expect", "expectations", "geometry"];
 
 impl Plan {
     /// Parse and validate a plan file.
@@ -322,6 +327,15 @@ fn parse_step(node: &Node, devices: &[PlanDevice]) -> Result<Step, PlanError> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(invalid(at, format!("step `{tool}`: `optional` is true or false"))),
     };
+    let retries = match m.get("retries") {
+        None | Some(Value::Null) => 0,
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .filter(|n| *n <= u64::from(MAX_RETRIES))
+            .ok_or_else(|| invalid(at, format!("step `{tool}`: `retries` is a whole number from 0 to {MAX_RETRIES}")))?
+            as u32,
+        Some(_) => return Err(invalid(at, format!("step `{tool}`: `retries` is a whole number from 0 to {MAX_RETRIES}"))),
+    };
     // Top-level keys first, `params` over them.
     let mut params = Map::new();
     for (k, v) in m {
@@ -378,7 +392,7 @@ fn parse_step(node: &Node, devices: &[PlanDevice]) -> Result<Step, PlanError> {
         Some(Value::Array(a)) => a.clone(),
         Some(_) => return Err(invalid(at, format!("step `{tool}`: `expectations` is a list"))),
     };
-    Ok(Step { at, tool, label, optional, device, params, expect, expectations })
+    Ok(Step { at, tool, label, optional, retries, device, params, expect, expectations })
 }
 
 #[cfg(test)]
