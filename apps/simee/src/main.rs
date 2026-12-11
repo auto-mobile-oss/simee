@@ -1811,6 +1811,15 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// iOS: open Siri with a typed request, as if PHRASE had been spoken; prints the result once
+    /// Siri has the request (its answer is on screen: read it with observe or a screenshot)
+    Siri {
+        device: String,
+        phrase: String,
+        /// auto (default) or native; stock is unsupported (simctl has no Siri).
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Wake the screen and dismiss the lock screen (Android: with the PIN when the lock is secure);
     /// prints the result: the steps it took and the screen's state after
     WakeAndUnlock {
@@ -3851,6 +3860,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Keyboard(a) => observe_cli::keyboard(a, &mut call, out)?,
         Cmd::ImeAction(a) => observe_cli::ime_action(a, &mut call, out)?,
+        Cmd::Siri { device, phrase, backend } => {
+            let r = call("siri", json!({"device": device, "phrase": phrase, "backend": backend}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        }
         Cmd::Foreground { device, backend, json } => {
             let r = call("foreground", json!({"device": device, "backend": backend}))?;
             if json {
@@ -6615,6 +6628,16 @@ mod tests {
                 .is_ok(),
             "the server refuses this pair itself"
         );
+    }
+
+    #[test]
+    fn siri_takes_a_device_and_a_phrase() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(
+            parse(&["siri", "d", "what time is it", "--backend", "native"]),
+            Ok(Cmd::Siri { device, phrase, backend: Some(b) }) if device == "d" && phrase == "what time is it" && b == "native"
+        ));
+        assert!(parse(&["siri", "d"]).is_err(), "the phrase is required");
     }
 
     #[test]

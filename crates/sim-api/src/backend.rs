@@ -226,6 +226,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // Stock: `simctl spawn <udid> notifyutil -p`. Android's has one path (the console's
     // accelerometer) and refuses `backend`.
     ("shake", Platform::Ios, Support::All, Support::All),
+    // `siri` (#2486). Native: simee's in-device tool sends AssistantServices' typed request
+    // (`startUIRequestWithText:`, XCUISiriService's) to assistantd. Stock: none; simctl has no Siri
+    // button or assistant command, so `backend: stock` answers `unsupported`.
+    ("siri", Platform::Ios, Support::All, Support::Missing),
     // `containers`, `certs` and `cert_remove` on iOS (#2743). Native: the in-process bplist reader
     // for each container's metadata and rusqlite on trustd's `TrustStore.sqlite3`, no host tool.
     // Stock: the host's `plutil` per container and the `sqlite3` CLI. Android's have one path (adb)
@@ -409,6 +413,7 @@ mod tests {
                         include_str!("ios/text.rs"),
                         include_str!("ios/ready.rs"),
                         include_str!("ios/shake.rs"),
+                        include_str!("ios/siri.rs"),
                         include_str!("ios/stock_tools.rs"),
                         include_str!("observe.rs")
                     )

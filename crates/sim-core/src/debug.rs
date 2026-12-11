@@ -1,5 +1,5 @@
 //! Named values for the debug surface: render-server overlays, Dynamic Type sizes, status bar
-//! enums, biometric notifications and the shake notification.
+//! enums, biometric notifications, the shake notification and Siri's typed requests.
 
 /// Core Animation render-server debug overlays: (id, key, label). Ids were mapped by toggling each
 /// option on a running device and comparing frames.
@@ -82,6 +82,56 @@ pub fn ios_shake_refusal(given: &[&str]) -> Option<String> {
     ))
 }
 
+/// The longest Siri phrase `siri` sends, in bytes: a spoken request is a sentence, and the
+/// phrase travels as one argument to simee's in-device tool.
+pub const SIRI_PHRASE_MAX: usize = 1000;
+
+/// `siri`'s `phrase`, checked before anything reaches the device: trimmed, not empty, no NUL
+/// (it is a program argument) and at most [`SIRI_PHRASE_MAX`] bytes. Errors never quote it (a
+/// phrase can be anything the caller typed).
+pub fn siri_phrase(phrase: &str) -> Result<&str, String> {
+    let phrase = phrase.trim();
+    if phrase.is_empty() {
+        return Err("`phrase` is empty: give the words to say to Siri".into());
+    }
+    if phrase.contains('\0') {
+        return Err("`phrase` contains a NUL character".into());
+    }
+    if phrase.len() > SIRI_PHRASE_MAX {
+        return Err(format!("`phrase` is {} bytes; Siri takes at most {SIRI_PHRASE_MAX}", phrase.len()));
+    }
+    Ok(phrase)
+}
+
+/// What simee's in-device Siri tool answered (`native/siritool.m`): [`SiriReply::Sent`] once
+/// assistantd has the request; `Off` when Siri is turned off on the device; `Unavailable` when the
+/// runtime lacks the class or method the tool looks up. Each carries the tool's reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SiriReply {
+    Sent,
+    Off(String),
+    Unavailable(String),
+}
+
+impl SiriReply {
+    /// Reads the tool's stdout: its last non-empty line is `ok`, `off: <why>` or
+    /// `unavailable: <why>`; anything else is an error naming what came back.
+    pub fn parse(stdout: &str) -> Result<SiriReply, String> {
+        let line = stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("");
+        if line == "ok" {
+            Ok(SiriReply::Sent)
+        } else if let Some(why) = line.strip_prefix("off: ") {
+            Ok(SiriReply::Off(why.to_owned()))
+        } else if let Some(why) = line.strip_prefix("unavailable: ") {
+            Ok(SiriReply::Unavailable(why.to_owned()))
+        } else if line.is_empty() {
+            Err("the Siri tool exited without an answer".into())
+        } else {
+            Err(format!("the Siri tool answered `{line}`"))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,5 +159,25 @@ mod tests {
             let why = ios_shake_refusal(given).unwrap_or_else(|| panic!("{given:?} refused"));
             assert!(why.starts_with(&format!("`{named}` is Android's")), "{why}");
         }
+    }
+
+    #[test]
+    fn siri_phrases_are_trimmed_and_bounded() {
+        assert_eq!(siri_phrase("  what time is it \n"), Ok("what time is it"));
+        assert!(siri_phrase(" \t").expect_err("empty").contains("empty"));
+        assert!(siri_phrase("a\0b").expect_err("nul").contains("NUL"));
+        assert_eq!(siri_phrase(&"a".repeat(SIRI_PHRASE_MAX)).map(str::len), Ok(SIRI_PHRASE_MAX));
+        let why = siri_phrase(&"secret ".repeat(200)).expect_err("too long");
+        assert!(why.contains("at most 1000") && !why.contains("secret"), "{why}");
+    }
+
+    #[test]
+    fn the_siri_tools_answers_are_read() {
+        assert_eq!(SiriReply::parse("ok\n"), Ok(SiriReply::Sent));
+        assert_eq!(SiriReply::parse("noise\nok\n\n"), Ok(SiriReply::Sent));
+        assert_eq!(SiriReply::parse("off: Siri is turned off\n"), Ok(SiriReply::Off("Siri is turned off".into())));
+        assert_eq!(SiriReply::parse("unavailable: no AFSettingsConnection"), Ok(SiriReply::Unavailable("no AFSettingsConnection".into())));
+        assert!(SiriReply::parse("").expect_err("nothing").contains("without an answer"));
+        assert!(SiriReply::parse("what").expect_err("other").contains("`what`"));
     }
 }
