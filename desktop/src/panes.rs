@@ -842,7 +842,7 @@ pub enum ViewItem {
     FrameRate,
     /// ⌘⌥T: the tabs layout, or back to the rail (#1352, [`crate::layouts::toggle_tabs`]).
     TabsLayout,
-    /// ⌘⌥P: presentation mode, the device's canvas alone (#842, [`present`]).
+    /// ⌘⌥P: presentation mode, the device's canvas alone (#842, [`crate::presentation`]).
     Presentation,
 }
 

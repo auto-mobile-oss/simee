@@ -300,7 +300,7 @@ pub struct State {
     /// This window runs a `--window-script` (#251): it follows the script, so real input isn't
     /// expected to work and the stage says so ([`SCRIPTED_NOTE`]).
     pub scripted: bool,
-    /// Presentation mode (#842): this window shows the device's canvas alone ([`panes::present`]).
+    /// Presentation mode (#842): this window shows the device's canvas alone ([`crate::presentation`]).
     /// Not saved: a window always opens with its tools.
     pub presenting: bool,
     pub debug: debug::Debug,
