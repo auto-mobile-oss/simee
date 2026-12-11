@@ -389,7 +389,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "device_lease",
         "{device: string, action: string, held: boolean, holder?: {owner: string, expires_in_s: number, persist: boolean}|null,
             previous?: {owner: string, expires_in_s: number, persist: boolean}|null, released?: boolean, observers?: number, observing?: boolean,
-            restored?: [{device: string, restored: [string], unfollowed: boolean, error?: string}]}",
+            restored?: [{device: string, restored: [string], unfollowed: boolean, error?: string, diverged?: number}]}",
+    ),
+    (
+        "journal",
+        "{device: string, holder: string|null, count: number, dirty: boolean, journaled: [string], not_journaled: [string], entries: [{seq: number, owner: string, kind: string, key: string, method: string, backend_used: string|null, state: string, prior: object, applied: object}]}",
+    ),
+    (
+        "journal_revert",
+        "{device: string, reverted: number, steps: [{seq: number, kind: string, key: string, outcome: \"reverted\"|\"diverged\"|\"revert_failed\", backend_used: string|null, error?: string}]}",
     ),
     ("scene_get", "@scene"),
     ("scene_set", "{...@scene_fields, fold?: object, fold_error?: string}"),

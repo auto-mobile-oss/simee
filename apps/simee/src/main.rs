@@ -451,6 +451,20 @@ enum Cmd {
         #[arg(long, value_name = "SECONDS")]
         ttl: Option<f64>,
     },
+    /// Android: list what a device lease changed (`journal`), or with `--revert` put it back
+    /// (`journal_revert`). The journal lives in the server (`simee serve`).
+    Journal {
+        device: String,
+        /// Put back what the journal recorded, newest first, instead of listing it.
+        #[arg(long)]
+        revert: bool,
+        /// With `--revert`: only the entries after this seq.
+        #[arg(long, value_name = "SEQ", requires = "revert")]
+        to_seq: Option<u64>,
+        /// Show the recorded values (they can hold user data); listing only.
+        #[arg(long, conflicts_with = "revert")]
+        reveal: bool,
+    },
     /// Unpark a device and wait until it is ready. iOS: SIGCONT what `park` stopped. Android:
     /// resume the guest's clock, wait for adb's shell, and step its wall clock by the time frozen.
     Unpark {
@@ -2833,6 +2847,25 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if let Some(previous) = r["previous"]["owner"].as_str() {
                 writeln!(err, "simee: took the lease over from `{previous}`")?;
             }
+        }
+        Cmd::Journal { device, revert, to_seq, reveal } => {
+            let mut params = json!({"device": device});
+            if revert {
+                if let Some(seq) = to_seq {
+                    params["to_seq"] = json!(seq);
+                }
+            } else if reveal {
+                params["reveal"] = json!(true);
+            }
+            // The journal is state of the server process, as a lease is.
+            if !transport.connected() {
+                let why = transport.unused.as_deref().unwrap_or("no server answered");
+                anyhow::bail!(
+                    "`simee journal` needs a running server of this build (`simee serve`): the journal lives in the server process ({why})"
+                );
+            }
+            let r = transport.call(if revert { "journal_revert" } else { "journal" }, params)?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
         Cmd::Unpark { device, no_ready, ready_timeout } => {
             let r = call("unpark", json!({"device": device, "ready": !no_ready, "ready_timeout_s": ready_timeout}))?;
@@ -6557,6 +6590,9 @@ mod tests {
         assert!(matches!(parse(&["reset", "a", "--no-keep-driver"]), Ok(Cmd::Reset { no_keep_driver: true, .. })));
         assert!(matches!(parse(&["reset", "a"]), Ok(Cmd::Reset { no_keep_driver: false, .. })));
         assert!(matches!(parse(&["device-lease", "a", "acquire", "--ttl", "5"]), Ok(Cmd::DeviceLease { ttl: Some(_), .. })));
+        assert!(matches!(parse(&["journal", "a"]), Ok(Cmd::Journal { revert: false, .. })));
+        assert!(matches!(parse(&["journal", "a", "--revert", "--to-seq", "3"]), Ok(Cmd::Journal { revert: true, to_seq: Some(3), .. })));
+        assert!(parse(&["journal", "a", "--to-seq", "3"]).is_err(), "--to-seq needs --revert");
         assert!(parse(&["device-lease", "a", "grab"]).is_err());
         assert_eq!(Cli::try_parse_from(["simee", "--owner", "ci", "devices"]).expect("arguments").owner.as_deref(), Some("ci"));
         assert_eq!(with_owner(json!({"device": "a"}), Some("ci")), json!({"device": "a", "owner": "ci"}));

@@ -78,6 +78,8 @@ simee --set ~/farm/sims list
 simee --set ~/farm/sims shutdown farm-1 && simee --set ~/farm/sims delete farm-1
 ```
 
+**Journal (`journal`).** `simee journal <device>` lists what a lease changed on an Android device (`--reveal` shows the values); `--revert [--to-seq N]` puts it back. Both need `simee serve`: the journal lives in the server.
+
 **Leasing a device (`device-lease`).** `simee --owner ci device-lease <device> acquire --ttl 300` gives the owner
 `ci` the device for 5 minutes (`renew`, `release`, `force` and `status` are the other actions; every action but `status` needs `simee serve` and fails without it,
 as a lease lives in the server). While it is held, other owners' mutating commands fail with `device_owned_by_other`

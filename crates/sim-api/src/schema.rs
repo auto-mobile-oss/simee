@@ -172,6 +172,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "owner" => Str,
         "ttl_s" if method == "device_lease" => Num,
         "persist" if method == "device_lease" => Bool,
+        // journal (#2462): reveal is below with the other secret-bearing flag; revert's point.
+        "to_seq" if method == "journal_revert" => Int,
         // every iOS method's device set (#409)
         "set" => Str,
         // connections (#651): add the DNS lookups the device's NAT saw as rows of their own.
