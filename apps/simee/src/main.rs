@@ -1457,6 +1457,29 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Android: the active notifications (title, text, channel, actions), one app's with `--bundle-id`.
+    Notifications {
+        device: String,
+        #[arg(long)]
+        bundle_id: Option<String>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android: post a local notification and read it back.
+    NotificationPost {
+        device: String,
+        /// The notification's text.
+        text: String,
+        #[arg(long)]
+        title: Option<String>,
+        /// Its handle (default `simee`); the same tag replaces the last post.
+        #[arg(long)]
+        tag: Option<String>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Simulate a memory warning.
     MemoryWarning { device: String },
     /// iOS: bring back the legacy input path after the device switched its input to dtuhidd
@@ -3537,6 +3560,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let p = json!({"device": device, "bundle_id": bundle_id, "enabled": enabled, "dnd_access": dnd_access,
                 "listener": listener, "listener_access": listener_access, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("notification_policy", p)?)?)?;
+        }
+        Cmd::Notifications { device, bundle_id, backend } => {
+            let r = call("notifications", json!({"device": device, "bundle_id": bundle_id, "backend": backend}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        }
+        Cmd::NotificationPost { device, text, title, tag, backend } => {
+            let r = call("notification_post", json!({"device": device, "text": text, "title": title, "tag": tag, "backend": backend}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
         Cmd::MemoryWarning { device } => drop(call("memory_warning", json!({"device": device}))?),
         Cmd::RepairInput { device } => {
@@ -5752,6 +5783,8 @@ mod tests {
             "app_compat",
             "app_ops",
             "notification_policy",
+            "notifications",
+            "notification_post",
             "memory_warning",
             "repair_input",
             "foreground",

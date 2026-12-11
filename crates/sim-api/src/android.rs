@@ -540,6 +540,38 @@ pub fn audio_capture_stop(s: &mut Session, p: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
+/// A running device's ABIs and native bridge state (#3046): `abis` is `null` when it isn't
+/// running or adb can't be asked. A parked guest's adb shells hang, so `info` (which leaves it
+/// parked) doesn't ask: `abis_note` says to unpark.
+fn abis_of(d: &sim_android::Device, android: &sim_android::Android) -> Value {
+    let parked = crate::android_park::parked_states(std::slice::from_ref(d)).get(&d.info.udid).is_some_and(|&(p, _)| p);
+    abis_value(d.running.is_some(), parked, || {
+        let adb = d.adb(android)?;
+        let limit = adb.deadlines.query;
+        adb.shell_output(sim_core::native_bridge::PROPS_COMMAND, limit)
+    })
+}
+
+/// [`abis_of`]'s reply for a device that `running` and is `parked` or not, with `read` as the one
+/// adb shell (never called for a device that isn't running or is parked).
+fn abis_value(running: bool, parked: bool, read: impl FnOnce() -> Result<(bool, String), String>) -> Value {
+    if !running {
+        return json!({"abis": null});
+    }
+    if parked {
+        return json!({"abis": null, "abis_note": "parked: its guest is frozen, so adb can't be asked; `unpark` it and call `info` again"});
+    }
+    match read() {
+        Ok((true, text)) => {
+            let abis = sim_core::native_bridge::Abis::from_props(&text);
+            let mut out = json!(abis);
+            out["note"] = json!(abis.arm_only_note());
+            json!({"abis": out})
+        }
+        _ => json!({"abis": null}),
+    }
+}
+
 /// `fold`: `folded` (the console's `fold` or `unfold`), a hinge `angle`, or a `posture` (stock's
 /// names or ids: closed, half-opened, opened, flipped, tent); a `null` one is absent. Answers
 /// with the hinge as simee's emulator then has it (angle, posture, whether folded, the display
@@ -1768,13 +1800,20 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 .running
                 .as_ref()
                 .map(|r| json!({"serial": r.serial(), "console_port": r.console_port, "adb_port": r.adb_port, "pid": r.pid, "emulator": r.emulator()}));
-            Ok(json!({
+            let mut out = json!({
                 "device": d.info,
                 "avd_dir": avd.map(|a| a.dir.display().to_string()),
                 "system_image": avd.map(|a| a.sysdir.display().to_string()),
                 "profile": d.profile().ok(),
                 "running": running,
-            }))
+            });
+            // `abis: false` skips the adb shell: internal lookups that only need the device.
+            if opt_bool(p, "abis")?.unwrap_or(true)
+                && let (Some(out), Some(abis)) = (out.as_object_mut(), abis_of(&d, &android).as_object())
+            {
+                out.extend(abis.clone());
+            }
+            Ok(out)
         }
         "console" => {
             let commands: Vec<String> = match (str_param(p, "command"), p.get("commands").and_then(Value::as_array)) {
@@ -2132,6 +2171,8 @@ mod tests {
             "tasks" | "users" | "getprop" => json!({}),
             "app_ops" => json!({"bundle_id": "com.example.app", "op": "POST_NOTIFICATION"}),
             "notification_policy" => json!({"bundle_id": "com.example.app"}),
+            "notifications" => json!({}),
+            "notification_post" => json!({"text": "hello", "tag": "probe"}),
             "window_mode" => json!({"task": 12, "mode": "fullscreen"}),
             "wait_idle" => json!({"quiet_ms": 50}),
             "connectivity" | "display_profile" | "wake_and_unlock" => json!({}),
@@ -2335,7 +2376,7 @@ mod tests {
         for (method, platform, native, stock) in crate::backend::DECLARED.iter().skip(shard).step_by(BACKEND_SHARDS) {
             // `app_ops` and `notification_policy` (#2472): the agent runs their service commands on
             // the fake guest; every other method's agent ops answer from its own tables.
-            if matches!(*method, "app_ops" | "notification_policy") {
+            if matches!(*method, "app_ops" | "notification_policy" | "notifications" | "notification_post") {
                 agent.shell_through(&root.join("sdk/platform-tools/adb"));
             } else {
                 agent.shell_off();
@@ -2692,6 +2733,72 @@ mod tests {
         let _ = std::fs::remove_file(tools.join("notif.broken"));
         // No auto call needed stock: the agent served every one.
         assert_eq!(run(&mut s, "app_ops", app(json!({}))).expect("auto")["backend_used"], "native");
+        drop(adb);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `notifications` and `notification_post` (#2471) by each path on the same fake device: a post
+    /// by one path is listed by the other, both read alike, and a `cmd` that prints an error on a
+    /// zero exit, or posts nothing, is an error.
+    #[test]
+    fn notifications_post_and_list_on_both_paths_and_agree() {
+        let (mut s, root, adb, _emulator, agent) = agent_session("notifications");
+        let tools = root.join("sdk/platform-tools");
+        agent.shell_through(&tools.join("adb"));
+        let both = |s: &mut Session, method: &str, p: Value| {
+            let mut by = |backend: &str| {
+                let mut p = p.clone();
+                p["backend"] = json!(backend);
+                run(s, method, p).unwrap_or_else(|e| panic!("{method} {backend}: {e}"))
+            };
+            let (native, stock) = (by("native"), by("stock"));
+            assert_eq!((native["backend_used"].as_str(), stock["backend_used"].as_str()), (Some("native"), Some("stock")));
+            let diffs = sim_core::backend::parity_diff(&native, &stock, crate::backend::parity_ignored(method));
+            assert!(diffs.is_empty(), "{method} {p}: {diffs:?}\nnative {native}\nstock {stock}");
+            native
+        };
+        let before = both(&mut s, "notifications", json!({}));
+        assert_eq!(before["count"], 1, "{before}");
+        assert_eq!((&before["notifications"][0]["title"], &before["notifications"][0]["actions"]), (&json!("Sync"), &json!(["Open"])));
+        let post = |s: &mut Session, backend: &str, p: Value| {
+            let mut p = p;
+            p["backend"] = json!(backend);
+            run(s, "notification_post", p)
+        };
+        let out = post(&mut s, "native", json!({"text": "Build ok", "title": "CI's done", "tag": "ci"})).expect("native post");
+        assert_eq!(out["backend_used"], "native");
+        assert_eq!((&out["notification"]["title"], &out["notification"]["text"]), (&json!("CI's done"), &json!("Build ok")), "{out}");
+        assert_eq!((&out["notification"]["bundle_id"], &out["notification"]["tag"]), (&json!("com.android.shell"), &json!("ci")));
+        let out = post(&mut s, "stock", json!({"text": "second"})).expect("stock post, default tag");
+        assert_eq!((&out["tag"], &out["notification"]["title"]), (&json!("simee"), &Value::Null), "{out}");
+        // Each path lists what the other posted; the same tag replaces.
+        let all = both(&mut s, "notifications", json!({}));
+        assert_eq!(all["count"], 3, "{all}");
+        post(&mut s, "stock", json!({"text": "again", "tag": "ci"})).expect("replace");
+        let shell = both(&mut s, "notifications", json!({"bundle_id": "com.android.shell"}));
+        assert_eq!(shell["count"], 2, "{shell}");
+        let other = both(&mut s, "notifications", json!({"bundle_id": "com.example.app"}));
+        assert_eq!(other["count"], 1, "{other}");
+        // The agent got the post's words unquoted.
+        let asked = agent.requests.lock().expect("requests").clone();
+        assert!(
+            asked.iter().any(|r| r["service"] == "notification" && r["args"] == json!(["post", "-t", "CI's done", "ci", "Build ok"])),
+            "{asked:?}"
+        );
+        // Bad arguments never reach the device; an error on a zero exit, and a post that isn't listed, are errors.
+        for bad in [json!({}), json!({"text": "x", "tag": "a b"}), json!({"text": " "})] {
+            assert!(post(&mut s, "stock", bad).is_err());
+        }
+        std::fs::write(tools.join("notif.silent"), "").expect("silent");
+        for backend in ["native", "stock"] {
+            let e = post(&mut s, backend, json!({"text": "lost", "tag": "lost"})).expect_err("not listed");
+            assert!(e.contains("lists no notification tagged lost"), "{backend}: {e}");
+        }
+        std::fs::write(tools.join("notif.nopost"), "").expect("nopost");
+        for backend in ["native", "stock"] {
+            let e = post(&mut s, backend, json!({"text": "x"})).expect_err("refused");
+            assert!(e.contains("Error: notification service not ready"), "{backend}: {e}");
+        }
         drop(adb);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -3250,6 +3357,19 @@ mod tests {
         let e = run(&mut s, "key", json!({"usage": 40, "android_keycode": "ENTER"})).expect_err("both");
         assert!(e.contains("not both"), "{e}");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn abis_are_read_over_adb_unless_the_guest_is_frozen_or_down() {
+        let boom = || -> Result<(bool, String), String> { panic!("no adb shell for a frozen or stopped guest") };
+        let parked = super::abis_value(true, true, boom);
+        assert_eq!(parked["abis"], Value::Null);
+        assert!(parked["abis_note"].as_str().expect("note").contains("unpark"), "{parked}");
+        assert_eq!(super::abis_value(false, false, boom), json!({"abis": null}));
+        let up = super::abis_value(true, false, || Ok((true, "x86_64,x86\n\n\n".into())));
+        assert_eq!((&up["abis"]["supported"], &up["abis"]["native_bridge"]), (&json!(["x86_64", "x86"]), &json!(false)), "{up}");
+        assert!(up["abis"]["note"].is_string());
+        assert_eq!(super::abis_value(true, false, || Err("closed".into())), json!({"abis": null}));
     }
 
     /// `app_info` (#2443) over adb: `dumpsys package` and the base APK's signing block, read in

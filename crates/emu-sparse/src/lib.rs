@@ -49,6 +49,20 @@ pub fn allocated_bytes(file: &File) -> io::Result<u64> {
     return Ok(file.metadata()?.len());
 }
 
+/// The bytes deleting the file at `path` (a regular file, symlinks not followed) would free, whose
+/// metadata is `meta`: its allocated bytes less what APFS clones share with it. `None` where that
+/// can't be told: not macOS, not APFS, or a compressed file (its private size reads 0 though its
+/// data is in the resource fork), and a caller counts [`allocated_bytes`]-style then.
+pub fn private_bytes(path: &std::path::Path, meta: &std::fs::Metadata) -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    return if meta.is_file() && !macos::is_compressed(meta) { macos::private_size(path) } else { None };
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (path, meta);
+        None
+    }
+}
+
 /// Whether `e` says the filesystem has no holes (as opposed to a bad range or descriptor).
 pub fn is_unsupported(e: &io::Error) -> bool {
     if e.kind() == io::ErrorKind::Unsupported {
@@ -62,6 +76,25 @@ pub fn is_unsupported(e: &io::Error) -> bool {
     return e.raw_os_error().is_some_and(|c| windows::NO_HOLES.contains(&c));
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     false
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod private_tests {
+    #[test]
+    fn a_clone_shares_what_it_has_not_changed() {
+        let dir = std::env::temp_dir().join(format!("emu-sparse-private-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        std::fs::write(&a, vec![0x5au8; 8 << 20]).expect("write");
+        let cloned = std::process::Command::new("cp").arg("-c").arg(&a).arg(&b).status().is_ok_and(|s| s.success());
+        let meta = std::fs::symlink_metadata(&b).expect("meta");
+        let private = super::private_bytes(&b, &meta);
+        let _ = std::fs::remove_dir_all(&dir);
+        if !cloned {
+            return; // not APFS: nothing to share
+        }
+        assert!(private.is_some_and(|p| p < 1 << 20), "a fresh clone owns almost nothing: {private:?}");
+    }
 }
 
 /// The block size zero runs are found and punched in (APFS's; also a page).

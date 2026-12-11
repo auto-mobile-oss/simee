@@ -228,6 +228,8 @@ pub enum Command {
     DumpNotification,
     /// `getprop ro.build.version.sdk`.
     Sdk,
+    /// `cmd notification post [-t <title>] <tag> <text>` (#2471).
+    Post { tag: String, title: Option<String>, text: String },
 }
 
 impl Command {
@@ -244,12 +246,19 @@ impl Command {
             Command::DumpPackage { package } => np::package_command(package),
             Command::DumpNotification => "dumpsys notification --noredact".to_owned(),
             Command::Sdk => "getprop ro.build.version.sdk".to_owned(),
+            Command::Post { tag, title, text } => {
+                let title = title.as_deref().map_or_else(String::new, |t| format!("-t {} ", crate::intent::quote(t)));
+                format!("cmd notification post {title}{} {}", crate::intent::quote(tag), crate::intent::quote(text))
+            }
         }
     }
 
     /// Whether the command changes the device (so a failure after it was sent may have changed it).
     pub fn changes(&self) -> bool {
-        matches!(self, Command::OpsSet { .. } | Command::Listener { .. } | Command::Dnd { .. } | Command::Permission { .. })
+        matches!(
+            self,
+            Command::OpsSet { .. } | Command::Listener { .. } | Command::Dnd { .. } | Command::Permission { .. } | Command::Post { .. }
+        )
     }
 
     /// The native path's request to the guest agent (`native/SimeeSettings.java`'s `svc` op, a
@@ -277,6 +286,14 @@ impl Command {
             Command::DumpPackage { package } => dump("package", vec![package]),
             Command::DumpNotification => dump("notification", vec!["--noredact"]),
             Command::Sdk => json!({"op": "ping"}),
+            Command::Post { tag, title, text } => {
+                let mut args = vec!["post"];
+                if let Some(t) = title {
+                    args.extend(["-t", t.as_str()]);
+                }
+                args.extend([tag.as_str(), text.as_str()]);
+                shell("notification", args)
+            }
         }
     }
 
@@ -351,6 +368,16 @@ mod tests {
                 json!(["dump", "package", ["com.example.app"]]),
             ),
             (Command::DumpNotification, "dumpsys notification --noredact", json!(["dump", "notification", ["--noredact"]])),
+            (
+                Command::Post { tag: "t".into(), title: Some("It's".into()), text: "hi".into() },
+                "cmd notification post -t 'It'\\''s' 't' 'hi'",
+                json!(["shell", "notification", ["post", "-t", "It's", "t", "hi"]]),
+            ),
+            (
+                Command::Post { tag: "t".into(), title: None, text: "hi".into() },
+                "cmd notification post 't' 'hi'",
+                json!(["shell", "notification", ["post", "t", "hi"]]),
+            ),
         ];
         for (cmd, line, svc) in cases {
             assert_eq!(cmd.shell_line(), line);
@@ -358,7 +385,14 @@ mod tests {
             assert_eq!((&req["op"], json!([req["call"], req["service"], req["args"]])), (&json!("svc"), svc), "{line}");
             assert_eq!(
                 cmd.changes(),
-                matches!(cmd, Command::OpsSet { .. } | Command::Listener { .. } | Command::Dnd { .. } | Command::Permission { .. })
+                matches!(
+                    cmd,
+                    Command::OpsSet { .. }
+                        | Command::Listener { .. }
+                        | Command::Dnd { .. }
+                        | Command::Permission { .. }
+                        | Command::Post { .. }
+                )
             );
         }
         let setting = Command::Setting { key: "enabled_notification_listeners".into() };

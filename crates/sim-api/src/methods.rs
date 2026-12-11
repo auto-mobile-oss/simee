@@ -434,8 +434,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the samples a pixel takes along each axis at any size (a 4K take is drawn in bands, so it supersamples as a small one does; 4 is 16 samples a \
          pixel). `png_depth` 16 writes `frames_dir`'s PNGs at 16 bits a channel, the shading and the supersampled mean carried in floats (a live \
          screen's picture is 8-bit). `codec` is what `path` is coded as: `h264` (an .mp4, the default), `hevc_main10` (an .mp4) or `prores_4444` and \
-         `prores_4444_xq` (a .mov), and needs `path` (a PNG sequence has none); a codec this build can't write answers `unsupported` and says what is missing (no HEVC Main 10 or ProRes encoder \
-         is wired in yet: give `frames_dir` with `png_depth` 16). A take whose peak memory (the size, `supersample`, the frames drawn at once and the encoder, estimated) is over four fifths of what the host has available is refused before it starts, a dry run too, and the answer says what lowers it. `renderer` \"gpu\" isn't built yet. `source` is what the screen shows: \
+         `prores_4444_xq` (a .mov), and needs `path` (a PNG sequence has none); ProRes is 12-bit 4:4:4 from the 16-bit picture, with no `bitrate` or `crf`; `hevc_main10` has no encoder yet and answers `unsupported` \
+         (give `frames_dir` with `png_depth` 16). A take whose peak memory (the size, `supersample`, the frames drawn at once and the encoder, estimated) is over four fifths of what the host has available is refused before it starts, a dry run too, and the answer says what lowers it. `renderer` \"gpu\" isn't built yet. `source` is what the screen shows: \
          \"synthetic\" (dark glass, the default), \"live\" (the device's screen as it is when the take starts) or `{recording: <id>, from_ms?}` \
          (that recording's frames, each the one at or before its time: a recording of `device`). Steps for another device aren't drawn \
          (a warning says which). Answers `state` (`finished`, `stopped` or `planned`), `path`, `bytes`, `frames_dir`, `frames`, `rendered`, \
@@ -2422,6 +2422,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          agent can't run or a service refused it before anything changed. Not on iOS",
     ),
     (
+        "notifications",
+        "device, bundle_id?, backend?(auto|native|stock)",
+        "Android's active notifications (#2471), as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, \
+         importance, title, text, sub_text, ongoing, actions: [label]}]}, one app's with bundle_id. backend: stock is adb; native (API 30+) is simee's \
+         guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs \
+         stock when the agent can't run. Posting is `notification_post`; tapping, dismissing and clearing a notification, and iOS's Notification \
+         Center, are not here yet (#2471). Not on iOS",
+    ),
+    (
+        "notification_post",
+        "device, text, title?, tag?, backend?(auto|native|stock)",
+        "Posts a local notification on Android (#2471): `cmd notification post`, as the shell package (`com.android.shell`), then reads it back from \
+         `dumpsys notification` by its tag (default `simee`; a post with the same tag replaces the last) and returns {tag, notification} as \
+         `notifications` lists it; one that isn't listed afterward is an error, because `cmd` exits 0 either way. Posting needs the \
+         notification service's shell command: on a device where it isn't there the error says what the device printed. backend: stock is adb; \
+         native (API 30+) is simee's guest agent running the same command through the service's binder. Not on iOS",
+    ),
+    (
         "app_compat",
         "device, action(list|enable|disable|reset), bundle_id?, change?, backend?(auto|native|stock)",
         "Android compatibility changes (API 30+). list reads `dumpsys platform_compat`: each change's id, name, the target SDK it \
@@ -3217,6 +3235,9 @@ const ANDROID_ONLY: &[&str] = &[
     // App ops and the notification policy (#2472).
     "app_ops",
     "notification_policy",
+    // Active notifications and posting one (#2471).
+    "notifications",
+    "notification_post",
     // Users and system properties (#2474).
     "users",
     "getprop",
@@ -3865,7 +3886,7 @@ struct Target {
 }
 
 fn target(s: &mut Session, query: &str, platform: Option<&Value>) -> Result<Target, String> {
-    let info = dispatch(s, "info", &json!({"device": query, "platform": platform}))?;
+    let info = dispatch(s, "info", &json!({"device": query, "platform": platform, "abis": false}))?;
     let d: DeviceInfo = serde_json::from_value(info["device"].clone()).map_err(|e| e.to_string())?;
     let running = matches!(d.state, DeviceState::Booted | DeviceState::Booting);
     Ok(Target { udid: d.udid, item: Item { platform: d.platform, form_factor: d.form_factor, profile: Profile::Default }, running })
@@ -8134,7 +8155,7 @@ pub(crate) mod tests {
             "install" => vec![("existing", json!("com.example.app"))],
             // Its native path is the guest agent, which the shared fake adb can't run, and it
             // requires nothing but one of a group, so only a call that works probes it.
-            "intent" | "ime" | "notification_policy" | "app_ops" | "users" | "widgets" | "system" | "clock" => {
+            "intent" | "ime" | "notification_policy" | "notifications" | "app_ops" | "users" | "widgets" | "system" | "clock" => {
                 vec![("backend", json!("stock"))]
             }
             // A URI the dummy string isn't.
