@@ -140,7 +140,7 @@ pub fn available() -> Result<(), String> {
 
 /// Starts a streaming tap of the device whose `launchd_sim` is `launchd_pid` (a recording's own,
 /// independent of any [`Capture`]). Returns at once: the helper waits for the device's first
-/// audio client for as long as it runs, so the reader's first [`stream::StreamReader::next_buffer`]
+/// audio client for as long as it runs, so the reader's first [`stream::StreamReader::next_item`]
 /// blocks until then. With `mute`, the device is silent on the host meanwhile.
 pub fn start_stream(launchd_pid: i32, mute: bool) -> Result<(stream::StreamReader<BufReader<ChildStdout>>, StreamStop), String> {
     available()?;
@@ -315,12 +315,22 @@ mod tests {
     fn the_stream_mode_stamps_the_input_time_and_shares_the_readers_flags() {
         assert!(HELPER_SOURCE.contains("case \"--stream\": stream = true"));
         assert!(HELPER_SOURCE.contains("hostTime: inputTime.pointee.mHostTime"));
-        assert!(!HELPER_SOURCE.contains("mach_absolute_time()"), "no stamp at callback time");
+        // The one host-clock read is the rebuild mark's, outside the IO proc: no buffer is
+        // stamped at callback time.
+        assert_eq!(HELPER_SOURCE.matches("mach_absolute_time()").count(), 1, "no stamp at callback time");
+        assert!(HELPER_SOURCE.contains("let stoppedAt = mach_absolute_time()\n        session.stop()"));
         assert!(HELPER_SOURCE.contains(&format!(
-            "let flagRebuilt: UInt32 = {}, flagEnd: UInt32 = {}",
+            "let flagRebuilt: UInt32 = {}, flagEnd: UInt32 = {}, flagRebuilding: UInt32 = {}",
             stream::FLAG_REBUILT,
-            stream::FLAG_END
+            stream::FLAG_END,
+            stream::FLAG_REBUILDING
         )));
+        // #3144: the mark is written after the old tap stopped (so it follows that tap's last
+        // buffer), only for a tap that ran, and before the new tap starts.
+        let mark = HELPER_SOURCE.find("flags: flagRebuilding, rate: 0)").expect("the rebuild mark");
+        let stop = HELPER_SOURCE.find("let stoppedAt = mach_absolute_time()\n        session.stop()").expect("stop");
+        assert!(stop < mark, "the mark follows the stop");
+        assert!(HELPER_SOURCE.contains("if stream && live {\n            capture.lock.lock(); capture.appendRecord(hostTime: stoppedAt, frames: 0, flags: flagRebuilding"));
         assert!(HELPER_SOURCE.contains("\"timebase_numer\": Int(tb.numer), \"timebase_denom\": Int(tb.denom)"));
         // Review of #1057: each record carries its tap's rate; the rebuild flag is set before the
         // new tap starts; a debug line never lands in the binary stream.
@@ -328,6 +338,7 @@ mod tests {
         let rebuilt = HELPER_SOURCE.find("capture.rebuilt = true").expect("rebuilt");
         let restart = HELPER_SOURCE.find("guard let next = start(Array(now)) else { continue }").expect("restart");
         assert!(rebuilt < restart, "the flag is set before the new tap starts");
+        assert!(mark < restart, "the mark precedes the new tap");
         // A failed rebuild is retried on the next tick: the clients count as handled only once a
         // tap over them runs, and a stopped tap is rebuilt even when the clients didn't change.
         let handled = HELPER_SOURCE.find("        current = now\n        live = true").expect("current after start");

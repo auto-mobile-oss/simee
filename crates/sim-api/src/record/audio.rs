@@ -14,14 +14,15 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use sim_audio::stream::Buffer;
+use sim_audio::stream::{Buffer, Item};
 use sim_core::platform::Platform;
 use sim_recording::recording::audio::{Summary, Writer};
 
 /// One running audio source of a device.
 pub struct AudioSource {
-    /// The next buffer; `None` at the end of the source. Blocks until one comes.
-    pub next: Box<dyn FnMut() -> Result<Option<Buffer>, String> + Send>,
+    /// The next buffer or rebuild mark (an iOS tap's, #3144: a recording passes over it); `None`
+    /// at the end of the source. Blocks until one comes.
+    pub next: Box<dyn FnMut() -> Result<Option<Item>, String> + Send>,
     /// Ends the source, so that `next` ends.
     pub stop: Box<dyn FnOnce() + Send>,
 }
@@ -74,7 +75,12 @@ pub(crate) fn tee_source(tee: sim_android::audio::AudioTee, poll: Duration) -> A
         let done = stopped.load(Ordering::Acquire);
         match reader.read_next() {
             Ok(Some(r)) => {
-                return Ok(Some(Buffer { t_mono_ns: r.t_mono_ns, sample_rate: r.rate, pcm: r.pcm, discontinuity: r.discontinuity }));
+                return Ok(Some(Item::Buffer(Buffer {
+                    t_mono_ns: r.t_mono_ns,
+                    sample_rate: r.rate,
+                    pcm: r.pcm,
+                    discontinuity: r.discontinuity,
+                })));
             }
             Ok(None) if done => return Ok(None),
             Ok(None) => std::thread::sleep(poll),
@@ -88,7 +94,7 @@ pub(crate) fn tee_source(tee: sim_android::audio::AudioTee, poll: Duration) -> A
 fn ios_source(udid: &str) -> Result<AudioSource, String> {
     let pid = sim_coresim::procs::launchd_sim(udid).ok_or_else(|| format!("no launchd_sim for {udid}; is the device booted?"))?;
     let (mut reader, stop) = sim_audio::start_stream(pid, false)?;
-    Ok(AudioSource { next: Box::new(move || reader.next_buffer()), stop: Box::new(move || stop.stop(STOP_GRACE)) })
+    Ok(AudioSource { next: Box::new(move || reader.next_item()), stop: Box::new(move || stop.stop(STOP_GRACE)) })
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -142,7 +148,7 @@ impl AudioTap {
 }
 
 fn read(
-    next: &mut dyn FnMut() -> Result<Option<Buffer>, String>,
+    next: &mut dyn FnMut() -> Result<Option<Item>, String>,
     take_dir: &std::path::Path,
     origin_mono_ns: u64,
     first: impl FnOnce(u32),
@@ -153,7 +159,10 @@ fn read(
     let mut first = Some(first);
     let error = loop {
         let buffer = match next() {
-            Ok(Some(b)) => b,
+            Ok(Some(Item::Buffer(b))) => b,
+            // A rebuild mark has no samples: the rebuilt tap's first buffer is the discontinuity
+            // the writer needs.
+            Ok(Some(Item::RebuildBegan { .. })) => continue,
             Ok(None) => break None,
             Err(e) => break Some(e),
         };
