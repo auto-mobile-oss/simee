@@ -393,36 +393,56 @@ impl Call {
 /// What `sms` did besides delivering the SMS.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SmsSent {
-    /// Google Messages was off (a golden clone keeps it off until its first SMS,
-    /// [`emu_avd::golden::MESSAGES`]) and this call turned it back on, gave it back the SMS role,
-    /// and waited for its process to start cold after the SMS: why the call took longer.
+    /// The device still had the golden's marker ([`emu_avd::golden::MESSAGES_OFF_MARKER`]: a golden
+    /// clone keeps Google Messages off until its first SMS) and this call turned Messages back on,
+    /// made it the SMS app when no app held that role, and waited for its process to start cold
+    /// after the SMS: why the call took longer.
     pub messages_started: bool,
-    /// Why Messages' state couldn't be checked (no adb, adb failed): the SMS went to the console
-    /// anyway, and a Messages that is off doesn't show it.
+    /// Why Messages, turned back on, wasn't made the SMS app: another app holds the role (it keeps
+    /// it), or the image is API 28 or older (no `cmd role`).
+    pub messages_note: Option<String>,
+    /// Why Messages' state couldn't be checked (no adb, adb failed or took too long): the SMS went
+    /// to the console anyway, and a Messages that is off doesn't show it.
     pub messages_unchecked: Option<String>,
 }
 
-/// The guest line `sms` runs before each SMS: when Google Messages is off for user 0, turns it on
-/// and makes it the SMS app again (turning it off took the role away, and turning it on doesn't
-/// give it back at once: API 36, 2026-12-11), then prints `@started`; prints `@on` when it is on
-/// already or the image hasn't it. Only a golden clone's first SMS changes anything; each later
-/// one finds it on.
+/// The guest line `sms` runs before each SMS. Only where the golden's marker
+/// ([`emu_avd::golden::MESSAGES_OFF_MARKER`]) is does it change anything: it turns Google Messages
+/// on for user 0 and, when no app holds the SMS role, gives it to Messages (turning Messages off
+/// took the role away, and turning it on doesn't give it back at once: API 36, 2026-12-11), then
+/// removes the marker and prints `@started`. An app that holds the role keeps it (`@held <app>`);
+/// API 28 and older have no `cmd role` (`@norole`). With no marker it prints `@on` and touches
+/// nothing, whatever Messages' state: someone else turned it off.
+///
+/// Each step is idempotent and the marker goes last, so two first SMSs at once are safe: the
+/// second either finds the marker and repeats the steps, or finds none because the first is done
+/// (it never sends while Messages is half back). The role is checked and added in this one shell.
 pub fn messages_on_line() -> String {
-    let p = emu_avd::golden::MESSAGES;
+    let (m, p) = (emu_avd::golden::MESSAGES_OFF_MARKER, emu_avd::golden::MESSAGES);
     format!(
-        "p={p}; if pm list packages -d $p | grep -qx package:$p; then pm enable --user 0 $p && \
-         cmd role add-role-holder --user 0 android.app.role.SMS $p && echo @started; else echo @on; fi"
+        "m={m}; p={p}; r=android.app.role.SMS; if [ ! -e $m ]; then echo @on; elif pm enable --user 0 $p; then \
+         if [ \"$(getprop ro.build.version.sdk)\" -le 28 ]; then echo @norole; else h=$(cmd role get-role-holders --user 0 $r); \
+         if [ -z \"$h\" ]; then cmd role add-role-holder --user 0 $r $p || exit 1; elif [ \"$h\" != $p ]; then echo \"@held $h\"; fi; fi; \
+         rm -f $m && echo @started; fi"
     )
 }
 
-/// What [`messages_on_line`] printed: `Ok(true)` when it turned Messages on, `Ok(false)` when it
-/// was on, Err with the output when it said neither (the package manager or the role failed).
-pub fn messages_turned_on(out: &str) -> Result<bool, String> {
-    let has = |t: &str| out.lines().any(|l| l.trim() == t);
-    if has("@started") {
-        Ok(true)
-    } else if has("@on") {
-        Ok(false)
+/// What [`messages_on_line`] printed: whether it turned Messages on, and why it didn't make it the
+/// SMS app; Err with the output when it said neither `@started` nor `@on` (the package manager or
+/// the role failed: the marker stays, so the next SMS tries again).
+pub fn messages_turned_on(out: &str) -> Result<(bool, Option<String>), String> {
+    let lines = || out.lines().map(str::trim);
+    if lines().any(|l| l == "@started") {
+        let note = lines().find_map(|l| {
+            if l == "@norole" {
+                Some("API 28 and older have no `cmd role`: Google Messages is on, not made the SMS app".to_owned())
+            } else {
+                l.strip_prefix("@held ").map(|h| format!("{} holds the SMS role and keeps it", h.trim()))
+            }
+        });
+        Ok((true, note))
+    } else if lines().any(|l| l == "@on") {
+        Ok((false, None))
     } else {
         Err(format!("couldn't turn Google Messages back on: {}", out.trim()))
     }
@@ -437,9 +457,10 @@ pub fn messages_up_line() -> String {
     )
 }
 
-/// The longest [`messages_on_line`] or [`messages_up_line`] may take on the host's side: the
-/// guest's own 15 s wait, and adb's.
-const MESSAGES_LIMIT: Duration = Duration::from_secs(30);
+/// The longest [`messages_up_line`] may take on the host's side: the guest's own 15 s wait, and
+/// adb's. [`messages_on_line`] runs before every SMS, which waits for it, so it gets adb's
+/// `query` deadline (10 s): a hung adb can't hold the SMS longer.
+const MESSAGES_UP_LIMIT: Duration = Duration::from_secs(30);
 
 /// `sms send <from> <text>`. The sender is a number (as [`check_number`], at most 20) or a name
 /// of at most 11 letters and digits (an alphanumeric sender, such as a bank's). The console reads
@@ -572,25 +593,25 @@ impl Device {
 
     /// Delivers an SMS from `from` to the device. A golden clone keeps Google Messages off
     /// ([`emu_avd::golden::MESSAGES`]): the first SMS turns it back on first (over `android`'s
-    /// adb), and waits for it to start cold after the SMS (see [`SmsSent`]).
+    /// adb), and waits for it to start cold after the SMS (see [`SmsSent`], [`messages_on_line`]).
     pub fn sms(&self, android: &crate::Android, from: &str, text: &str) -> Result<SmsSent, String> {
         let line = sms_command(from, text)?;
         let adb = self.adb(android);
         let checked = adb.as_ref().map_err(String::clone).and_then(|adb| {
-            let out = adb.run(&["shell", &messages_on_line()], MESSAGES_LIMIT)?.1;
+            let out = adb.run(&["shell", &messages_on_line()], adb.deadlines.query)?.1;
             messages_turned_on(&out).map(|on| (adb, on))
         });
         self.console(&[line])?;
         match checked {
-            Ok((adb, started)) => {
+            Ok((adb, (started, note))) => {
                 if started {
                     // The SMS starts Messages cold; whether it came up in time changes nothing for
                     // the caller, which has its SMS either way.
-                    let _ = adb.run(&["shell", &messages_up_line()], MESSAGES_LIMIT);
+                    let _ = adb.run(&["shell", &messages_up_line()], MESSAGES_UP_LIMIT);
                 }
-                Ok(SmsSent { messages_started: started, messages_unchecked: None })
+                Ok(SmsSent { messages_started: started, messages_note: note, messages_unchecked: None })
             }
-            Err(why) => Ok(SmsSent { messages_started: false, messages_unchecked: Some(why) }),
+            Err(why) => Ok(SmsSent { messages_unchecked: Some(why), ..SmsSent::default() }),
         }
     }
 
@@ -821,14 +842,20 @@ mod tests {
     }
 
     #[test]
-    fn the_first_sms_turns_messages_on_and_gives_it_the_sms_role() {
+    fn the_first_sms_turns_messages_on_only_where_the_golden_left_its_marker() {
         let on = messages_on_line();
-        let p = emu_avd::golden::MESSAGES;
-        assert!(on.starts_with(&format!("p={p}; ")), "{on}");
-        assert!(on.contains("pm list packages -d $p | grep -qx package:$p"), "{on}");
-        assert!(on.contains("pm enable --user 0 $p && cmd role add-role-holder --user 0 android.app.role.SMS $p && echo @started"), "{on}");
-        assert_eq!(messages_turned_on("Package com.google.android.apps.messaging new state: enabled\n@started\n"), Ok(true));
-        assert_eq!(messages_turned_on("@on\n"), Ok(false));
+        let (m, p) = (emu_avd::golden::MESSAGES_OFF_MARKER, emu_avd::golden::MESSAGES);
+        assert!(on.starts_with(&format!("m={m}; p={p}; r=android.app.role.SMS; if [ ! -e $m ]; then echo @on; ")), "{on}");
+        // The role is added only when nobody holds it, and the marker goes last.
+        assert!(on.contains("if [ -z \"$h\" ]; then cmd role add-role-holder --user 0 $r $p || exit 1;"), "{on}");
+        assert!(on.ends_with("rm -f $m && echo @started; fi"), "{on}");
+        assert!(!on.contains('\n'), "one line: {on:?}");
+        assert_eq!(messages_turned_on("Package com.google.android.apps.messaging new state: enabled\n@started\n"), Ok((true, None)));
+        assert_eq!(messages_turned_on("@on\n"), Ok((false, None)));
+        let (started, held) = messages_turned_on("@held com.example.sms\n@started\n").expect("held");
+        assert!(started && held.is_some_and(|n| n.contains("com.example.sms holds")));
+        let (started, old) = messages_turned_on("@norole\n@started\n").expect("API 28");
+        assert!(started && old.is_some_and(|n| n.contains("API 28")));
         let err = messages_turned_on("Error: java.lang.SecurityException: Shell cannot change component state\n").expect_err("neither");
         assert!(err.contains("Google Messages") && err.contains("SecurityException"), "{err}");
         let up = messages_up_line();

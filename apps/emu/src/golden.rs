@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use emu_avd::golden::{OFF_IN_GOLDEN, Outcome, Source};
+use emu_avd::golden::{MESSAGES, MESSAGES_OFF_MARKER, OFF_IN_GOLDEN, Outcome, Source};
 use emu_avd::{Avd, Env, Error};
 
 use crate::args::Opts;
@@ -314,8 +314,16 @@ fn drive(
             say(&format!("second boot completed after {:.0} s", rebooted.elapsed().as_secs_f64()));
             settle(adb, port, Instant::now(), say)
                 .map_err(|why| Error::Config(format!("{why} (second boot); see {}", log_path.display())))?;
-            let off = adb_shell(adb, port, "pm list packages -d", Duration::from_secs(60)).map(|l| off_in(&l, OFF_IN_GOLDEN));
-            match off {
+            let listed = adb_shell(
+                adb,
+                port,
+                &format!("pm list packages -d; [ -e {MESSAGES_OFF_MARKER} ] && echo @marked"),
+                Duration::from_secs(60),
+            );
+            if listed.as_deref().is_some_and(|l| off_in(l, &[MESSAGES]).len() == 1 && !l.lines().any(|l| l.trim() == "@marked")) {
+                say(&format!("{MESSAGES_OFF_MARKER} is missing: `sms` leaves Messages off in clones"));
+            }
+            match listed.map(|l| off_in(&l, OFF_IN_GOLDEN)) {
                 Some(off) if !off.is_empty() => say(&format!("kept off in clones until their first `sms`: {}", off.join(", "))),
                 Some(_) => say("Google Messages isn't off (the image hasn't it, or the change didn't hold)"),
                 None => say("couldn't read which packages are off (adb failed)"),
@@ -452,10 +460,18 @@ fn settle(adb: &Path, port: u16, since: Instant, say: &mut dyn FnMut(&str)) -> R
 /// What the golden's guest runs once it has settled, before its reboot (#2720, owner decision
 /// 2026-12-11): turns each of `packages` ([`OFF_IN_GOLDEN`]) off for user 0, so every AVD started
 /// from the golden has them off. A package the image doesn't have fails alone and the line goes
-/// on. The package manager writes `package-restrictions.xml` about ten seconds after a change, so
-/// the line waits that out and syncs: the reboot then keeps the change.
+/// on. Turning [`MESSAGES`] off leaves [`MESSAGES_OFF_MARKER`], which the clones' user data copies,
+/// so `sms` turns Messages back on only where simee turned it off. The package manager writes
+/// `package-restrictions.xml` about ten seconds after a change, so the line waits that out and
+/// syncs: the reboot then keeps the change.
 fn turn_off_line(packages: &[&str]) -> String {
-    let mut line: Vec<String> = packages.iter().map(|p| format!("pm disable-user --user 0 {p}")).collect();
+    let mut line: Vec<String> = packages
+        .iter()
+        .map(|&p| {
+            let off = format!("pm disable-user --user 0 {p}");
+            if p == MESSAGES { format!("{off} && touch {MESSAGES_OFF_MARKER}") } else { off }
+        })
+        .collect();
     line.push("sleep 12; sync".into());
     line.join("; ")
 }
@@ -770,7 +786,11 @@ mod tests {
     #[test]
     fn the_golden_turns_messages_off_and_waits_for_the_package_manager_to_write_it() {
         let line = turn_off_line(OFF_IN_GOLDEN);
-        assert!(line.starts_with("pm disable-user --user 0 com.google.android.apps.messaging; "), "{line}");
+        // The marker that tells `sms` simee turned Messages off is left only when it went off.
+        assert!(
+            line.starts_with("pm disable-user --user 0 com.google.android.apps.messaging && touch /data/local/tmp/simee-messages-off; "),
+            "{line}"
+        );
         // The package manager's ten-second debounce is waited out and the write synced before the reboot.
         assert!(line.ends_with("sleep 12; sync"), "{line}");
         for p in OFF_IN_GOLDEN {

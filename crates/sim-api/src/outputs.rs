@@ -1196,7 +1196,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{kind: string, platform: "android", sent: string, request: {action: "request"|"abandon", gain?: string, usage?: string},
             held: boolean, backend: "guest_agent", limits: [string]}"#,
     ),
-    ("sms", "{messages_started: boolean, messages_unchecked?: string}"),
+    ("sms", "{messages_started: boolean, messages_note?: string, messages_unchecked?: string}"),
     ("sensor", "{name: string, values: [number]} | {sensors: [string]}"),
     ("shake", r#"null|{backend_used: "native"|"stock", fallback_reason?: string}"#),
     (

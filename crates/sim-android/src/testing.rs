@@ -914,6 +914,26 @@ impl FakeAdb {
         std::fs::write(self.log.with_file_name(name), bytes).expect("fake file");
     }
 
+    /// The file `name` beside the script, None when there is none.
+    pub fn read(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.log.with_file_name(name)).ok()
+    }
+
+    /// Makes the fake a golden clone before its first `sms`: Google Messages is off for user 0 and
+    /// the golden's marker (`emu_avd::golden::MESSAGES_OFF_MARKER`) is in the guest's
+    /// `/data/local/tmp` (`guest-tmp/` beside the script).
+    pub fn golden_messages_off(&self) {
+        self.put("disabled", format!("package:{}\n", emu_avd::golden::MESSAGES).as_bytes());
+        let tmp = self.log.with_file_name("guest-tmp");
+        std::fs::create_dir_all(&tmp).expect("guest-tmp");
+        std::fs::write(tmp.join("simee-messages-off"), b"").expect("marker");
+    }
+
+    /// Whether the golden's marker is still in the fake guest's `/data/local/tmp`.
+    pub fn golden_marker(&self) -> bool {
+        self.log.with_file_name("guest-tmp").join("simee-messages-off").exists()
+    }
+
     /// Removes the file `name` beside the script that [`FakeAdb::put`] wrote.
     pub fn remove(&self, name: &str) {
         std::fs::remove_file(self.log.with_file_name(name)).expect("fake file");
@@ -1465,14 +1485,30 @@ shell)
     "pm uninstall "*) echo "Success";;
     "pm list packages -3") printf 'package:com.example.app\npackage:com.example.zeta\n';;
     "pm list packages; echo @disabled; pm list packages -d") installed; echo @disabled; cat "$d/disabled" 2>/dev/null || true;;
-    # `sms`'s check before each SMS (controls::messages_on_line): Messages is off when `disabled`
-    # lists it; turning it on takes it out. The wait for its process after the SMS answers at once.
-    "p=com.google.android.apps.messaging; if pm list packages -d "*)
-      p=com.google.android.apps.messaging
-      if grep -qx "package:$p" "$d/disabled" 2>/dev/null; then
-        grep -vx "package:$p" "$d/disabled" > "$d/disabled.tmp"; mv "$d/disabled.tmp" "$d/disabled"
-        echo "Package $p new state: enabled"; echo @started
-      else echo @on; fi;;
+    # `sms`'s check before each SMS (controls::messages_on_line) runs on the host's sh, its guest
+    # tools as functions over files beside the script: `pm enable` takes a package out of
+    # `disabled`; `cmd role` reads and writes the SMS role's holder in `sms.role` (no file: none);
+    # `getprop` reads the API level from `sdk` (36 without it); `/data/local/tmp/` is `guest-tmp/`
+    # (FakeAdb::golden_messages_off leaves the golden's marker there). The wait for Messages'
+    # process after the SMS answers at once.
+    "m=/data/local/tmp/simee-messages-off; "*)
+      pm() {
+        [ "$1 $2 $3" = "enable --user 0" ] || { echo "fake pm: unhandled: $*" >&2; return 2; }
+        touch "$d/disabled"; grep -vx "package:$4" "$d/disabled" > "$d/disabled.tmp"; mv "$d/disabled.tmp" "$d/disabled"
+        echo "Package $4 new state: enabled"
+      }
+      getprop() { cat "$d/sdk" 2>/dev/null || echo 36; }
+      cmd() {
+        if [ "$(getprop)" -le 28 ]; then echo "cmd: Can't find service: $1" >&2; return 20; fi
+        case "$1 $2 $3 $4 $5" in
+          "role get-role-holders --user 0 android.app.role.SMS") cat "$d/sms.role" 2>/dev/null || true;;
+          "role add-role-holder --user 0 android.app.role.SMS") echo "$6" > "$d/sms.role";;
+          *) echo "fake cmd: unhandled: $*" >&2; return 2;;
+        esac
+      }
+      mkdir -p "$d/guest-tmp"
+      line=$(printf '%s' "$2" | sed "s#/data/local/tmp/#$d/guest-tmp/#g")
+      ( eval "$line" ); exit $?;;
     "n=0; while [ \$n -lt 30 ]; do pidof com.google.android.apps.messaging"*) echo @up;;
     "pm disable-user "*|"pm enable "*)
       # The guest's flush suffix (profile::FLUSH) has semicolons of its own: it is cut off and

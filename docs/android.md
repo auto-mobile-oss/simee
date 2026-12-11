@@ -2590,11 +2590,16 @@ ran interleaved.
   change. The launcher, SurfaceFlinger and the composer HAL then lead the last 15 s.
   **Taken (owner decision 2026-12-11).** The golden's build turns Messages off for user 0 after
   its first settle, before its reboot (`apps/emu/src/golden.rs`, `emu_avd::golden::OFF_IN_GOLDEN`),
-  so every AVD started from the golden has it off. simee's `sms` turns it back on at a device's
-  first SMS: one adb call before each SMS checks, and when Messages is off it is enabled and made
-  the SMS app again (turning it off took the role away, and turning it on doesn't give it back
-  at once), then the call waits up to 15 s for Messages' process after the SMS and returns
-  `messages_started: true`. The console's own `sms send` (`console`, `adb emu`) doesn't turn it on,
+  so every AVD started from the golden has it off, and leaves `/data/local/tmp/simee-messages-off`
+  (`emu_avd::golden::MESSAGES_OFF_MARKER`) in the user data the clones copy. simee's `sms` turns
+  Messages back on at a device's first SMS: one adb call before each SMS (at most 10 s) checks for
+  the marker, and only where it is is Messages enabled and given the SMS role when no app holds
+  it (turning it off took the role away, and turning it on doesn't give it back at once; an app
+  under test that took the role keeps it, and API 28 and older have no `cmd role`, which the
+  result's `messages_note` says); the marker goes last, so two first SMSs at once both find
+  Messages back before they send. The call then waits up to 15 s for Messages' process after the
+  SMS and returns `messages_started: true`. A device without the marker (Messages turned off by
+  its user, a test or an app under test) is left as it is. The console's own `sms send` (`console`, `adb emu`) doesn't turn it on,
   and a Messages that is off doesn't show what it delivers. Smoke numbers (2026-12-11, the same
   machine, debug `emu`, 4 vCPUs and 2 GB, 1-minute load 5 to 7, no quiet gate, n=3 per arm,
   interleaved, first boot of each clone): API 36 clones of a golden with Messages on settled

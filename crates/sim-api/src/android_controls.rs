@@ -422,10 +422,13 @@ fn battery_change(p: &Value) -> Result<BatteryChange, String> {
     Ok(change)
 }
 
-/// `sms`'s result: `messages_started`, and `messages_unchecked` only when Messages' state
-/// couldn't be read.
+/// `sms`'s result: `messages_started`, `messages_note` only when Messages, turned back on, wasn't
+/// made the SMS app, and `messages_unchecked` only when Messages' state couldn't be read.
 fn sms_json(s: &SmsSent) -> Value {
     let mut v = json!({"messages_started": s.messages_started});
+    if let Some(note) = &s.messages_note {
+        v["messages_note"] = json!(note);
+    }
     if let Some(why) = &s.messages_unchecked {
         v["messages_unchecked"] = json!(why);
     }
@@ -666,29 +669,80 @@ mod tests {
         assert!(console(&f).is_empty());
     }
 
-    #[test]
-    fn the_first_sms_to_a_golden_clone_turns_messages_back_on_once() {
-        let mut f = fixture("smsgolden");
+    /// A fixture with a fake adb beside its emulator.
+    fn sms_fixture(name: &str) -> (Fixture, sim_android::testing::FakeAdb) {
+        let f = fixture(name);
         let adb = sim_android::testing::fake_adb(&Android::new(emu_avd::Env {
             sdk_root: Some(f.root.join("sdk")),
             avd_home: f.root.join("avd"),
         }));
-        // A golden clone: Messages is off for user 0.
-        adb.put("disabled", format!("package:{}\n", emu_avd::golden::MESSAGES).as_bytes());
-        let first = run(&mut f, "sms", json!({"from": "+15551234567", "text": "Your code is 1234"})).expect("first");
+        (f, adb)
+    }
+
+    fn sms_ok(f: &mut Fixture, text: &str) -> Value {
+        run(f, "sms", json!({"from": "+15551234567", "text": text})).expect(text)
+    }
+
+    #[test]
+    fn the_first_sms_to_a_golden_clone_turns_messages_back_on_once() {
+        let (mut f, adb) = sms_fixture("smsgolden");
+        adb.golden_messages_off();
+        let first = sms_ok(&mut f, "Your code is 1234");
         assert_eq!(first, json!({"messages_started": true}));
         assert_eq!(console(&f), ["sms send +15551234567 Your code is 1234"]);
+        // Messages is on, holds the SMS role nobody held, and the golden's marker is gone.
+        assert_eq!(adb.read("disabled").as_deref(), Some(""));
+        assert_eq!(adb.read("sms.role").as_deref().map(str::trim), Some(emu_avd::golden::MESSAGES));
+        assert!(!adb.golden_marker());
         let calls = adb.calls();
-        let on = calls.iter().position(|c| c.contains("pm enable --user 0 $p")).expect("turned on");
+        let on = calls.iter().position(|c| c.contains(emu_avd::golden::MESSAGES_OFF_MARKER)).expect("checked");
         let up = calls.iter().position(|c| c.contains("pidof com.google.android.apps.messaging")).expect("waited for it");
         assert!(on < up, "on before the SMS, the wait after: {calls:?}");
-        // Messages is on now: a second SMS changes nothing and waits for nothing.
-        let second = run(&mut f, "sms", json!({"from": "+15551234567", "text": "again"})).expect("second");
+        // A second SMS finds no marker: it changes nothing and waits for nothing.
+        let second = sms_ok(&mut f, "again");
         assert_eq!(second, json!({"messages_started": false}));
         assert_eq!(console(&f), ["sms send +15551234567 again"]);
-        // Each SMS checks (one adb call); only the first found Messages off.
-        assert_eq!(adb.calls().iter().filter(|c| c.contains("pm enable")).count(), 2, "{:?}", adb.calls());
         assert!(!adb.calls().iter().skip(calls.len()).any(|c| c.contains("pidof")), "no wait the second time");
+    }
+
+    #[test]
+    fn sms_leaves_the_role_with_an_app_under_test_that_holds_it() {
+        let (mut f, adb) = sms_fixture("smsheld");
+        adb.golden_messages_off();
+        // The developer made their app the SMS app before the first sms.
+        adb.put("sms.role", b"com.example.sms\n");
+        let sent = sms_ok(&mut f, "hi");
+        assert_eq!(sent["messages_started"], json!(true), "{sent}");
+        assert_eq!(adb.read("sms.role").as_deref(), Some("com.example.sms\n"), "the role stays");
+        assert!(sent["messages_note"].as_str().is_some_and(|n| n.contains("com.example.sms")), "{sent}");
+        assert!(!adb.golden_marker());
+    }
+
+    #[test]
+    fn sms_leaves_a_device_without_the_golden_marker_untouched() {
+        let (mut f, adb) = sms_fixture("smsnomarker");
+        // Messages is off, but not by a golden: the user, a test or the app under test turned it off.
+        let off = format!("package:{}\n", emu_avd::golden::MESSAGES);
+        adb.put("disabled", off.as_bytes());
+        adb.put("sms.role", b"com.example.sms\n");
+        assert_eq!(sms_ok(&mut f, "hi"), json!({"messages_started": false}));
+        assert_eq!(adb.read("disabled"), Some(off), "Messages stays off");
+        assert_eq!(adb.read("sms.role").as_deref(), Some("com.example.sms\n"), "the role stays");
+        assert_eq!(console(&f), ["sms send +15551234567 hi"]);
+    }
+
+    #[test]
+    fn sms_on_api_28_has_no_role_to_give_and_says_so() {
+        let (mut f, adb) = sms_fixture("sms28");
+        adb.golden_messages_off();
+        adb.put("sdk", b"28\n");
+        let sent = sms_ok(&mut f, "hi");
+        assert_eq!(sent["messages_started"], json!(true), "{sent}");
+        assert!(sent["messages_note"].as_str().is_some_and(|n| n.contains("API 28")), "{sent}");
+        assert!(sent.get("messages_unchecked").is_none(), "{sent}");
+        assert_eq!(adb.read("disabled").as_deref(), Some(""), "Messages is on");
+        assert_eq!(adb.read("sms.role"), None);
+        assert!(!adb.golden_marker());
     }
 
     #[test]
