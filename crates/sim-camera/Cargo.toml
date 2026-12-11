@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "../../README.md"
-keywords = ["camera", "webcam", "simulator", "emulator", "v4l2", "media-foundation"]
+keywords = ["camera", "simulator", "emulator", "v4l2", "media-foundation"]
 categories = ["development-tools::testing", "multimedia::video", "os::macos-apis"]
 include = ["/Cargo.toml", "/LICENSE", "/fixtures", "/src"]
 
