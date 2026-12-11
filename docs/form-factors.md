@@ -13,7 +13,8 @@ print it. Which iOS and tvOS runtime versions each feature works on: [ios-versio
 | `foldable` | Android | iOS (the iPhone Duo, iOS 27.1 runtimes on) |
 | `watch` | Wear OS | watchOS |
 | `tv` | Android TV | tvOS |
-| `auto` | Android Automotive | CarPlay |
+| `auto` | Android Auto on arm64 Linux | `car_start` refuses: Google ships the Desktop Head Unit for macOS, Linux x64 and Windows only (`emu-sdk` names the hosts that have an archive). A head unit of simee's own can't be shipped: the phone's Android Auto app accepts only certificates chained to Google's root, and the only ones in the open are Google's own with published keys (finding and exit rule: [car-head-unit-arm64.md](research/car-head-unit-arm64.md), #2244). Translating the x86_64 DHU with FEX-Emu or box64 is the owner's fallback and hasn't been tried. |
+| Android Automotive | CarPlay |
 | `vision` | Android XR | visionOS |
 
 Every pair exists. iOS's foldable is the iPhone Duo (the iOS 27.1 and `iOS-27-2-iPhone19-4`
