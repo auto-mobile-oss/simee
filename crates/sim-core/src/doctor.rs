@@ -398,6 +398,17 @@ fn apple(facts: &Facts, out: &mut Vec<Finding>) {
         )),
         None => {}
     }
+    // Xcodes that keep CoreSimulator in XcodeSystemResources.pkg have no framework to read (#3169):
+    // say the comparison didn't happen instead of printing nothing.
+    if let (Some(sys), None) = (&a.core_simulator, &a.xcode_core_simulator) {
+        out.push(row(
+            "xcode",
+            "core_simulator",
+            Level::Info,
+            format!("CoreSimulator {sys} is installed; the selected Xcode's required version can't be read, so the two aren't compared"),
+            None,
+        ));
+    }
     if let (Some(sys), Some(xc)) = (&a.core_simulator, &a.xcode_core_simulator) {
         match compare_versions(sys, xc) {
             Some(Ordering::Less) => out.push(row(

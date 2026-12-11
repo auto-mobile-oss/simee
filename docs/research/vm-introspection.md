@@ -331,4 +331,5 @@ and the per-app perf series name the same fields, with `backend` saying which pa
 - **`emu: hardware breakpoints for vmi tracing on HVF and KVM (research)`**. Whether debug-register
   breakpoints on kernel functions (`do_exit`, binder transactions) can be taken without writing guest
   memory on Hypervisor.framework and KVM, their per-hit cost, and how visible they are to the guest.
-  Depends on the third issue and #186.
+  Depends on the third issue and #186. Researched in `docs/research/vmi-hw-breakpoints.md`
+  (#2583): feasible by design on both, costs unmeasured.
