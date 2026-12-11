@@ -224,6 +224,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "audio_volume"
         | "audio_route"
         | "audio_mute"
+        | "mic_source"
         | "fold"
         | "environment"
         | "device_finish"
@@ -663,6 +664,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "audio_capture_start"
         | "audio_capture_stop"
         | "audio_mute"
+        | "mic_source"
         | "audio_transcribe"
         | "audio_wait" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
