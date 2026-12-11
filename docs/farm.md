@@ -201,10 +201,11 @@ Weather, Wallet, Game Center, Screen Time, watch and Find My companions, experim
 App Intents (linkd), account sync, Focus status, Memoji, Apple Intelligence's model catalog, Spotlight's
 indexers, accessibility asset downloads (with the speech units they start), Apple Media Services accounts,
 Now Playing and media remote control (mediaremoted), alarms and timers (mobiletimerd) and Biome's
-activity streams (biomed). Those last three were checked by booting, settling, the AutoMobile harness, and
-launching Settings and Maps on iOS 27.2 only; media playback, Now Playing, alarms and timers, and iOS 26.5
-and 18.6 were not exercised with them off. An app under test that needs one of these should boot without
-`slim`.
+activity streams (biomed). Those last three were checked by booting, settling and the AutoMobile harness
+on iOS 27.2, 26.5 and 18.6, launching Settings and Maps on 27.2, and playing a video with sound in
+Photos on 26.5 and 18.6 ([below](#what-a-slim-clone-still-holds-in-memory-2735)). The Now Playing controls
+(Control Center, the lock screen) and alarms and timers were not exercised: the simulator has no Clock
+or Music app. An app under test that needs one of these should boot without `slim`.
 The list, each job's rationale and safety note, and what was kept on purpose are a table, `SLIM`
 and `KEPT` in `crates/sim-trace/src/launchd_profiles.rs` ([ios.md](ios.md#launchd-job-profiles)).
 
@@ -414,7 +415,7 @@ The top 30 after 10 minutes (median of 3, MB):
 | 15 | donotdisturbd | 9.8 | keep | notification delivery and Focus |
 | 16 | mobileassetd | 9.8 | keep | keyboard and font assets |
 | 17 | liveactivitiesd | 9.2 | keep (`SLIM_KEPT`) | Live Activities; `automobile` cuts it, as AutoMobile does |
-| 18 | mediaremoted | 9.2 | **cut** (in `slim`, 2026-12-10) | Now Playing and remote commands, which are system UI; playback itself goes through the audio daemons. Off: boot, settle, harness, Settings and Maps unchanged (below) |
+| 18 | mediaremoted | 9.2 | **cut** (in `slim`, 2026-12-10) | Now Playing and remote commands, which are system UI; playback itself goes through the audio daemons. Off: boot, settle, harness, Settings and Maps unchanged on 27.2; boot, settle, harness and video playback in Photos on 26.5 and 18.6 (below) |
 | 19 | rapportd | 9.2 | keep | off with four others, CoreSimulator's boot status never finished (below) |
 | 20 | amsaccountsd | 9.2 | **cut** (in `slim`) | Store accounts, which need an Apple Account |
 | 21 | identityservicesd | 9.1 | keep | iMessage and FaceTime identity, which many daemons look up; untried |
@@ -460,6 +461,26 @@ processes against 664.8 MB (661.7-665.0) and 84-85**, 32 MB per device: mediarem
 8.8, biomed 7.7, and AppIntentsLiveEntityService (5.8), which stops starting. Settle time didn't move
 (20.9-21.9 s against 19.3-20.9 s). The harness passed again on the cut arm. They are in `slim` now (86
 jobs).
+
+The same three on the older runtimes (2026-12-11, smoke: an iPhone 17 Pro on iOS 26.5 and an iPhone 16
+Pro on iOS 18.6, fresh devices, a debug simee, one device booted at a time through the boot gate, host
+load 4-15). Both runtimes ship all three LaunchDaemons, and `launchctl print-disabled system` listed
+them disabled after a first `boot --profile slim --settle` (`disabled=86 failed=0`). Three warm reboots
+with `boot --settle` each, median (runs):
+
+| | iOS 26.5 | iOS 18.6 |
+| --- | --- | --- |
+| boot | 6.4 s (4.6, 6.5, 6.4) | 3.4 s (3.4, 3.4, 3.4) |
+| settled in | 17.8 s (17.2, 18.3, 17.8) | 14.3 s (14.2, 14.3, 14.3) |
+| processes at settle | 76 | 73-74 |
+| the 84-job profile, 2026-12-10 (one reboot, #2735) | 17.3 s, 80 processes | 14.2 s, 75 processes |
+
+Settle didn't move, so neither runtime spins without them, as iOS 26.5 did without assistantd (#2736).
+`scripts/automobile-harness.sh <udid>` (getApple, observe, home) exited 0 with `success: true` on both.
+A 20 s H.264 video with an AAC track, added with `simctl addmedia`, played in Photos on both (its
+on-screen counter advanced between two screenshots 5 s apart). On 26.5 the MediaRemote subsystem logged
+nothing in the 3 minutes around it; on 18.6 the device settled again afterwards in 10.2 s. The cuts stay
+unconditional: no runtime needs one of them.
 
 `boot --profile slim --settle`, fresh clones of a booted-once template, the 62-job profile against
 the 74-job one, 3 interleaved rounds each (2026-11-27, this host at 1-minute load 8-21), median

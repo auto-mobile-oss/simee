@@ -88,6 +88,7 @@ speedup.
 | hardware keyboard layout (`keyboard_layout`, named)⁴ | not run | not run | pass⁴ | not run | not run | pass⁴ | not run |
 | CarPlay attach/detach | pass² | pass² | pass² | not run³ | not run³ | pass³ | not run³ |
 | AutoMobile harness (getApple, observe, pressButton) | pass | — | — | — | — | pass | pass (folded and unfolded) |
+| `slim` profile (86 jobs): boot, settle, AutoMobile harness⁸ | not run | pass⁸ | pass⁸ | not run | not run | pass⁸ | not run |
 | `fold`, the inner screen (`display=inner`) | — | — | — | — | not run | — (one screen) | pass |
 | `pinch`, 2-finger `multi_touch`⁶ | not run | not run | pass⁶ | not run | not run | pass⁶ | not run |
 | `multi_touch` with 3-5 fingers⁶ | not run | not run | pass⁶ | not run | not run | pass⁶ | not run |
@@ -160,6 +161,11 @@ speedup.
    nothing sent; a row clear of both was pressed at its center; a row whose center was under the
    search field was pressed at a point of it showing above (it opened); a refused `click`
    (-25200) and a refused `focus` were tapped after a read showed them unchanged.
+
+8. `boot --profile slim --settle`, then warm reboots with `boot --settle`, then
+   `scripts/automobile-harness.sh`: iOS 27.2 (24B8117, iPhone 17 Pro, 2026-12-10), 26.5 (23F77,
+   iPhone 17 Pro) and 18.6 (22G86, iPhone 16 Pro, 2026-12-11). No job depends on the runtime;
+   timings and what was checked are in [farm.md](farm.md#what-a-slim-clone-still-holds-in-memory-2735).
 
 ## Safe areas and the sensor housing (#1511)
 
