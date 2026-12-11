@@ -1014,10 +1014,10 @@ says what an agent needs to choose and call it. The rest is here.
   starting `incomplete:` first in the list, naming the tag. An ANR's summary is its `Subject:` (else `Reason:`) line found in the
   first 4 KiB of the entry, because Android 16 starts an entry with the `/proc/pressure/*` dumps, before the subject.
 - `failures_watch` (#2469) is `crash_reports` as a feed, a long poll that keeps nothing on the host. Its cursor is the time
-  of the newest DropBox entry the caller has seen and the tags seen at that time, so two failures in one second
-  are each delivered once, whichever order they arrive in. A call without a cursor answers `{cursor, failures: []}` (where the feed stands; the past is in
+  of the newest DropBox entry the caller has seen and how many entries of each tag were seen at that time (`tag:n`), so
+  failures in one second, even of one tag, are each delivered once, whichever order they arrive in. A call without a cursor answers `{cursor, failures: []}` (where the feed stands; the past is in
   `crash_reports`); with one, the failures after it, oldest first, waiting up to `wait_ms` (at most 60000, one DropBox read
-  every 2 s; each read is one `dumpsys` per tag). A cursor older than every entry DropBox holds adds `missed_possible: true`; a cut tag
+  every 2 s; each read is one `dumpsys` per tag). A cursor belongs to one `bundle_id` (or none): reused with another, it can report `missed_possible` when nothing rotated. A cursor older than every entry DropBox holds adds `missed_possible: true`; a cut tag
   adds `incomplete`, whose newest failures the feed can't see: read `logs` for them. A cursor ahead of every entry (DropBox rotated them out) stays where it is. It is Android only: iOS crash
   reports are files, and its feed is still to do, as are the perf and logs feeds (`logs {stream}` already is one for logs)
   and the `device_incident` record of an emulator's loss, which stay open on #2469.
