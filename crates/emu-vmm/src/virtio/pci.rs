@@ -710,7 +710,7 @@ mod tests {
         let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
         let intx = Arc::new(TestLine::default());
         let msi = Arc::new(TestMsi::default());
-        let mut bus = PciBus::pc();
+        let bus = PciBus::pc();
         let mut fns = Vec::new();
         let mut devs: Vec<(u8, Box<dyn VirtioDevice>)> = vec![(RNG_SLOT, Box::new(Rng::new()))];
         if let Some(b) = disk {
@@ -1126,7 +1126,7 @@ mod tests {
     fn shm_board(regions: Vec<(u8, u64, u64)>) -> Board {
         let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
         let (intx, msi) = (Arc::new(TestLine::default()), Arc::new(TestMsi::default()));
-        let mut bus = PciBus::pc();
+        let bus = PciBus::pc();
         let f = VirtioPci::new(
             Box::new(ShmDev(regions)),
             mem.clone(),
