@@ -1140,12 +1140,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          goes to the background) and waits for SpringBoard, about 10 s. Returns before and after ({dtuhidd_active, path: \
          legacy|dtuhidd|unknown}) and elapsed_ms",
     ),
-    ("open_url", "device, url; iOS: route?(auto|app), bundle_id?, set?", "Open a URL (Android: `am start -a VIEW`)"),
+    ("open_url", "device, url; iOS: route?(auto|app), bundle_id?, set?", "Open a URL (Android: `am start` VIEW)"),
     (
         "install",
         "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?",
-        "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed: skip an identical build \
-         ({skipped: true, reason}); reset_data: clear the app's data too",
+        "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed skips an identical build \
+         ({skipped: true, reason}); reset_data clears its data too",
     ),
     ("uninstall", "device, bundle_id; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (
