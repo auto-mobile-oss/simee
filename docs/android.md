@@ -2615,7 +2615,9 @@ in front, the keyguard dismissed after each fold, and auto-rotate on in both pos
   `simee rotate` returned could be either.
 - **After.** On a guest that logs its transitions, a turn waits like a fold's view
   (`sim_core::fold::ViewFollow`): its frames are held from the turn until its rotation's
-  `CHANGE` transition finishes (at most 1 s), and the turn goes out with the new layout. Over
+  `CHANGE` transition finishes, and the turn goes out with the new layout. It waits at most
+  1 s: a timer shows the turn then on a screen that draws nothing more, and a turn the guest
+  undoes before its transition releases the held frames at once. Over
   four `rotate`s folded and four unfolded every streamed frame was upright, and `simee rotate`
   returns once emu shows the turn, so the screenshot after it is the new layout (1840x949
   folded). Left: a turn the guest makes inside another transition (the keyguard going away
