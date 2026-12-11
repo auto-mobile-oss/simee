@@ -53,11 +53,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("tap", Platform::Android, Support::All, Support::All),
     ("swipe", Platform::Android, Support::All, Support::All),
     ("button", Platform::Android, Support::All, Support::All),
-    // What is in front (#2447). Android: native, emu's guest channel, isn't built yet; stock is one
-    // `adb shell` of dumpsys. iOS: native is observe's helper and SpringBoard's notification
+    // What is in front (#2447). Android: one shell of dumpsys, native over simee's own adb client
+    // (devices simee's emu runs), stock over the `adb` binary. iOS: native is observe's helper and SpringBoard's notification
     // states through CoreSimulator; stock is `simctl spawn`'s `notifyutil -g` and `launchctl
     // list`, and the host's `ps -o pri` for the app RunningBoard made focal.
-    ("foreground", Platform::Android, Support::Missing, Support::All),
+    ("foreground", Platform::Android, Support::All, Support::All),
     ("foreground", Platform::Ios, Support::All, Support::All),
     // `app_info` (#2443, #2643). Native: simee's own adb client to adbd (no `adb` binary or
     // server; devices simee's emu runs). Stock: the `adb` binary. Both read `dumpsys package`,

@@ -1207,19 +1207,17 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         // in the guest (#2603), a provider call over its socket, from API 30; stock is `adb shell
         // settings`. Native's check needs only that this host has the agent's dex or can build
         // it; neither path needs the adb binary where simee's own adb client reaches the device.
-        // What is in front (#2447). Two backends (#2428): native, emu's guest channel, is missing;
-        // stock is one `adb shell` of dumpsys.
+        // What is in front (#2447). Two backends (#2428) run the same one shell of dumpsys: native
+        // over simee's own adb client (no `adb` binary or server; devices simee's emu runs), stock
+        // over the `adb` binary.
         "foreground" => crate::backend::run(
             "foreground",
             sim_core::platform::Platform::Android,
             p,
             &mut (),
             |_| None,
-            (
-                |_: &mut ()| -> Result<(), String> { Err("no native foreground path yet".into()) },
-                |_: &mut (), ()| -> Result<Value, String> { Err("no native foreground path yet".into()) },
-            ),
-            (|_: &mut ()| d.adb(&android), |_: &mut (), adb: sim_android::apps::Adb| adb.foreground().map(|f| f.to_json())),
+            (|_: &mut ()| d.adb_native(), |_: &mut (), adb: sim_android::apps::Adb| adb.foreground().map(|f| f.to_json())),
+            (|_: &mut ()| d.adb_stock(&android), |_: &mut (), adb: sim_android::apps::Adb| adb.foreground().map(|f| f.to_json())),
         ),
         // The settings provider (#2444). Two backends (#2428): native is simee's settings agent
         // in the guest (#2603, API 30+), a provider call over its socket; stock is `adb shell
@@ -2348,7 +2346,7 @@ mod tests {
             }
             // The fake emulators run no adbd, so a path that needs simee's own adb client can't run
             // here: `auto` falls back to stock (its native path is `android_compat.rs`' tests', and `sim_android::install`'s).
-            let adbd = matches!(*method, "app_compat" | "install");
+            let adbd = matches!(*method, "app_compat" | "install" | "foreground");
             let both = native.exists() && stock.exists() && !adbd;
             for (backend, ran, declared) in [
                 ("native", "native", native.exists() && !adbd),
@@ -2660,8 +2658,9 @@ mod tests {
     /// and, on a host that can't supply it (this fake SDK has no d8), falls back to stock and says
     /// why; native asked for there is refused before anything reaches the device; a bad namespace
     /// is refused before adb is asked.
-    /// `foreground` (#2447) has only a stock path: auto runs one `adb shell` of dumpsys and says why
-    /// it didn't run native; native is refused.
+    /// `foreground` (#2447): both paths run one shell of dumpsys, native over simee's own adb
+    /// client and stock over the `adb` binary. This fake emulator runs no adbd, so auto falls back
+    /// to stock and says why, and native asked for fails without reaching the `adb` binary.
     #[test]
     fn foreground_reads_the_resumed_activity_and_keyguard_over_adb() {
         let (mut s, root, adb, _emulator) = session("foreground");
@@ -2675,10 +2674,16 @@ mod tests {
                 "fallback_reason": out["fallback_reason"],
             })
         );
-        assert!(out["fallback_reason"].as_str().is_some_and(|r| r.contains("no native path")), "{out}");
-        assert_eq!(adb.calls().iter().filter(|c| c.starts_with("shell dumpsys -t 3 activity activities;")).count(), 1, "one shell");
-        let e = run(&mut s, "foreground", json!({"backend": "native"})).expect_err("native");
-        assert!(e.contains("backend native"), "{e}");
+        let why = out["fallback_reason"].as_str().unwrap_or_default();
+        assert!(why.contains("adb") && !why.contains("no native path"), "auto tried simee's adb client first: {out}");
+        let shells = || adb.calls().iter().filter(|c| c.starts_with("shell dumpsys -t 3 activity activities;")).count();
+        assert_eq!(shells(), 1, "one shell");
+        let stock = run(&mut s, "foreground", json!({"backend": "stock"})).expect("stock");
+        assert_eq!((&stock["backend_used"], stock.get("fallback_reason")), (&json!("stock"), None), "{stock}");
+        assert_eq!(stock["activity"], "com.android.settings.Settings", "{stock}");
+        let e = run(&mut s, "foreground", json!({"backend": "native"})).expect_err("no adbd here");
+        assert!(!e.contains("no native"), "native ran simee's adb client: {e}");
+        assert_eq!(shells(), 2, "native never runs the adb binary");
         let _ = std::fs::remove_dir_all(root);
     }
 
