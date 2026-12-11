@@ -118,6 +118,28 @@ twice, so the 802.11 frames themselves weren't captured.)
 | Link speed | 1–2 Mbps reported (`iw`: rx 2.0, tx 1.0 MBit/s; 332k tx retries in 2 minutes) | 54 Mbps both ways, no retries (every frame to the AP is acknowledged) |
 | Default network | Wi-Fi (`wlan0`, validated), with `eth0` (10.0.2.15) still up behind the radio HAL | the same |
 
+## Console `redir`
+
+From a running stock instance (emulator 37.2.13, API 35 `google_apis`, 2026-12-10), each reply as
+the console sent it (`\r\n` line ends, shown as line breaks). simee's replies are the same
+(`apps/emu/src/console.rs`, `crates/sim-core/src/redir.rs`; #3149) except where the table says.
+
+| Command | Stock | simee |
+| --- | --- | --- |
+| `redir`, `redir <unknown>` | the group's help: `allows you to add, list and remove UDP and/or PORT redirection from the host to the device`, the `redir add tcp:5000:6000` example, the sub-commands `list`, `add`, `del`, `add-ipv6`, `del-ipv6`, then `KO: missing sub-command` (`KO:  bad sub-command`, two spaces, for an unknown one) | the same |
+| `redir list` | `no active redirections`, then `OK`; or a line per redirection in the order added, `ipv4 tcp:15000 => 5000 ` (`%s %s:%-5d => %-5d`), then `OK` | the same |
+| `redir add tcp:15000:5000`, `udp:...` | `OK`; a listener on `127.0.0.1:15000` (UDP: a socket bound there) | the same |
+| `redir add tcp: 15005:+5000` | `OK` (the ports are read with `strtol`: blanks and a sign are taken) | the same |
+| the same protocol and host port again | `KO: host port already active, use 'redir del' to remove first` | the same |
+| a host port in use | `KO: can't setup redirection, port probably used by another program on host` | the same |
+| `redir add`, `tcp:15000`, `tcp:x:5000`, `tcp:1:2x`, `sctp:1:2` | `KO: bad redirection format, try (tcp\|udp):hostport:guestport` | the same |
+| `redir add tcp:70000:5000`, `tcp:0:5000`, `tcp:15003:0`, `tcp:-1:5000` | `OK`, listed as typed (`tcp:0` listens on a random port) | `KO: can't setup redirection, port probably used by another program on host`: a port outside 1..=65535 is refused |
+| `redir del tcp:15000` | `OK`; the port refuses connections at once | `OK`; the port closes at the NAT's next pass (it is woken) |
+| `redir del tcp:15009` (none) | `KO: can't remove unknown redirection (tcp:15009)` | the same |
+| `redir del`, `tcp:15000:5000`, `foo` | `KO: bad redirection format, try (tcp\|udp):hostport` | the same |
+| `redir add-ipv6 tcp:15006:5000`, `del-ipv6` | `OK` (a listener on `[::1]:15006`, which `del-ipv6` answered `OK` to but left listening) | `KO: IPv6 redirection is not implemented in simee yet (its NAT has no IPv6)` |
+| a connection to the host port | reaches a guest `toybox nc -l -p 5000`; bytes both ways | the same; the guest sees it from 10.0.2.2 at the host client's port (slirp's mapping for a loopback client) |
+
 ## Kernel command line and bootconfig
 
 Kernel, stock's `-show-kernel` command line (its `console=ttyAMA0,38400` and `printk.devkmsg=on`
