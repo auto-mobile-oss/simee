@@ -21,6 +21,7 @@
 - `ble_peripheral.rs` (a simulated BLE peripheral, #2524: its description (services, characteristics, advertising) checked, the advertising data, UUIDs, and the ATT/GATT server that answers a central's discovery, read, write and subscribe requests; pure, no I/O)
 - `boot_ready.rs` (`ready` of `boot` and `settle` on iOS, #2485: `booted|ui`, what a read must show to count as SpringBoard's screen readable, and the deadline-bounded poll both backends share)
 - `boot_watch.rs` (an iOS boot's stages and deadline, #2380: `Watchdog`, the watchdog threads blocking service calls run on and the count of abandoned ones that refuses a retry, `Budget`, the one deadline a boot's steps share, `Stage`/`Seen`, how far the wait got from each look, and the stalled-call and timed-out messages)
+- `broker/` (the session broker's pure decisions: `disposition.rs`, #3326, the release ladder `journal`, `clean_apps`, `baseline`, `destroy`: `next(snapshot, last_outcome)` gives `Run(rung)`, `Done`, `Quarantine` or `Defer`; broker-created devices only past `journal`, forced releases defer, two `baseline` failures quarantine)
 - BGRA→RGBA conversion
 - `ca_image.rs` (a CA as an Android system image carries it: the store file's name and contents, API 34+'s init script, which files an image gets; #713)
 - `car_redir.rs` (`car`'s console redirect, #2336: the console port an `emulator-<n>` serial names, `redir add|del|list` command lines, a refusal read as a taken port (retry) or an unavailable console (adb forward), and whether `redir list` shows the redirect)
