@@ -900,3 +900,30 @@ fn key_native_and_stock_agree_on_android() {
     }
     call("observe_stop", json!({"device": avd})).expect("stop");
 }
+
+/// `key` rows for what the typing test above leaves out (#2437): the media and system keycodes by
+/// name and number, a CTRL+A combination, and a long press (with and without `hold_ms`) answer the
+/// same on both paths, field for field.
+#[test]
+#[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
+fn key_combinations_and_long_presses_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let rows = [
+        json!({"android_keycode": "MEDIA_PLAY_PAUSE"}),
+        json!({"android_keycode": 85}),
+        json!({"android_keycode": "KEYCODE_VOLUME_UP"}),
+        json!({"android_keycode": "A", "modifiers": ["CTRL"]}),
+        json!({"android_keycode": "A", "modifiers": ["CTRL", "SHIFT"]}),
+        json!({"android_keycode": "MEDIA_NEXT", "long_press": true}),
+        json!({"android_keycode": "MEDIA_NEXT", "long_press": true, "hold_ms": 1200}),
+    ];
+    for mut row in rows {
+        row["device"] = json!(avd);
+        let run = parity("key", &row);
+        eprintln!("key {row} on {avd}: native {} stock {}", run.native, run.stock);
+        assert!(run.diffs.is_empty(), "key {row}: native and stock answer differently: {:?}", run.diffs);
+    }
+}
