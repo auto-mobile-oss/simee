@@ -431,9 +431,9 @@ jobs:
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-llvm-cov,cargo-nextest
-      # The tests run once, instrumented. Per-file coverage goes to the job summary, and the job
-      # fails when line coverage drops under the floor: raise it as coverage grows, never lower it
-      # to get green.
+      # The tests run once, instrumented. After a merge (push, nightly, dispatch), per-file coverage
+      # goes to the job summary and the job fails when line coverage drops under the floor: raise
+      # it as coverage grows, never lower it to get green. Pull requests run the tests only.
       - run: cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --test-threads 8
       # x86_64 runners expose /dev/kvm (root:kvm 0660): open it to the runner user, then run
       # emu-kvm's tests that drive real KVM guests (ignored where there is no KVM).
@@ -445,7 +445,11 @@ jobs:
       # the merge after every test passed (#758): only when the report fails, the script drops and
       # names those, then reports once more, and the second report's status is the step's. The
       # always-on prune cost 48-76 s a run and dropped nothing in 7 sampled runs (#3233).
-      - run: scripts/ci/coverage-report.sh target/llvm-cov-target
+      # Not on pull requests (#2789): the floor and the report failed 0 times in the job's 48
+      # failures since 2026-12-08 (all were in the instrumented tests or apt), so they run after
+      # the merge, where a drop under the floor is forward-fixed, and PRs save about a minute.
+      - if: github.event_name != 'pull_request'
+        run: scripts/ci/coverage-report.sh target/llvm-cov-target
 
   # The on-device Android build (ondevice/android, #2453): the debug APKs and the modules' unit tests, on the runner image's
   # JDK 21 and Android SDK. The iOS half is a step of `lint-test`. The Gradle cache is restored
