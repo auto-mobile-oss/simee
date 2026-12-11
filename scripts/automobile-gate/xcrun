@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# xcrun shim: fails for simctl, devicectl and xctrace, passes everything else through to the
+# real xcrun (scripts/automobile-gate.sh).
+# shellcheck source=gate-lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/gate-lib.sh"
+# The tool xcrun is asked to run: the first argument that is neither an option nor an option's value.
+tool=
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case ${args[i]} in
+    -sdk | --sdk | -toolchain | --toolchain) i=$((i + 1)) ;;
+    -*) ;;
+    *)
+      tool=${args[i]}
+      break
+      ;;
+  esac
+done
+case $tool in
+  simctl | devicectl | xctrace)
+    gate_record xcrun "$@"
+    gate_refuse "xcrun $tool"
+    ;;
+esac
+PATH=$(gate_real_path)
+export PATH
+exec xcrun "$@"
