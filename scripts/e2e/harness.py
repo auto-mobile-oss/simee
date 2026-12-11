@@ -379,11 +379,13 @@ def device_running(client: "Client", device: str) -> bool:
     return str(dev.get("state", "")).lower() == "booted"
 
 
-def run_platform(sock: str, plat: str, cases: list[Case], env: dict, results: Results, deadline: float) -> None:
+def run_platform(sock: str, plat: str, cases: list[Case], env: dict, results: Results, deadline: float, stop: threading.Event | None = None) -> None:
     client = Client(sock)
     for c in cases:
         if c.plat != plat:
             continue
+        if stop is not None and stop.is_set():
+            break
         name = c.method + (f"#{c.variant}" if c.variant else "")
         try:
             run_case(client, plat, c, name, env, results, deadline)
@@ -714,7 +716,7 @@ def make_devices(c: Client, plats: list[str], args: argparse.Namespace, run_id: 
     """Creates and boots one device per platform into `made` ({plat: {id, name, ...}}), each one
     as soon as it exists, so a failure part way leaves `made` naming every device to delete."""
     for plat in plats:
-        name = f"simee-e2e-{run_id}" if plat == "ios" else f"simee_e2e_{run_id}"
+        name = run_names(run_id)[0 if plat == "ios" else 1]
         p = {"name": name, "platform": plat, "created_by": "e2e", "admission": create_admission(args.admission)}
         if plat == "ios":
             p.update(device_type=args.ios_device_type, runtime=args.ios_runtime)
@@ -736,8 +738,14 @@ def make_devices(c: Client, plats: list[str], args: argparse.Namespace, run_id: 
                     log(f"{plat}: the host has no room yet; trying create again in 30 s ({str(e)[:120]})")
                     time.sleep(30)
         finally:
-            # Named even when create failed or timed out: it may have made the device anyway.
-            dev = next((d for d in c.call("devices", {"platform": plat}, 120) if d.get("name") == name), None)
+            # Named even when create failed, timed out or was interrupted: it may have made the
+            # device anyway. A new connection: an interrupted call's reply may still be unread on
+            # the old one. If this lookup fails too, the end-of-run sweep finds it by its name.
+            c.close()
+            try:
+                dev = next((d for d in c.call("devices", {"platform": plat}, 120) if d.get("name") == name), None)
+            except CallError:
+                dev = None
             if dev:
                 made[plat] = {"id": dev["udid"], "name": name}
         results.add("api", plat, "create", None, "pass", (time.monotonic() - t0) * 1000)
@@ -791,7 +799,12 @@ def keep_avd_logs(avd: str, dest: Path) -> None:
             log(f"couldn't keep {f}: {e}")
 
 
-def delete_devices(sock: str, made: dict[str, dict]) -> None:
+def run_names(run_id: str) -> list[str]:
+    """The names this run gives its devices; a clone or import adds to one."""
+    return [f"simee-e2e-{run_id}", f"simee_e2e_{run_id}"]
+
+
+def delete_devices(sock: str, made: dict[str, dict], prefixes: list[str]) -> None:
     c = Client(sock)
     for plat, d in made.items():
         for meth in ("shutdown", "delete"):
@@ -800,11 +813,10 @@ def delete_devices(sock: str, made: dict[str, dict]) -> None:
             except CallError as e:
                 if meth == "delete":
                     log(f"couldn't delete {plat} device {d['name']}: {e}")
-    # Anything else this run made (a clone or import whose own cleanup failed) carries a device's
-    # name as its prefix.
-    names = [d["name"] for d in made.values()]
+    # Anything else this run made carries one of its names as a prefix: a clone or import whose own
+    # cleanup failed, or a device whose create was interrupted before it was recorded.
     try:
-        left = [x for x in c.call("devices", {}, 120) if any(x.get("name", "").startswith(n) for n in names)]
+        left = [x for x in c.call("devices", {}, 120) if any(x.get("name", "").startswith(n) for n in prefixes)]
     except CallError as e:
         log(f"couldn't list devices to sweep this run's: {e}")
         left = []
@@ -954,6 +966,8 @@ def main() -> int:
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGHUP, on_signal)
     code = 0
+    stop = threading.Event()
+    threads: list[threading.Thread] = []
     try:
         wait_socket(sock, 30)
         c = Client(sock)
@@ -1011,7 +1025,7 @@ def main() -> int:
         cases = expand(entries, help_by, plats, args.smoke)
         deadline = time.monotonic() + (args.budget_min * 60 if args.budget_min else 1e9)
         if "api" in fronts:
-            threads = [threading.Thread(target=run_platform, args=(sock, p, cases, env_by_plat[p], results, deadline)) for p in plats]
+            threads[:] = [threading.Thread(target=run_platform, args=(sock, p, cases, env_by_plat[p], results, deadline, stop)) for p in plats]
             for t in threads:
                 t.start()
             for t in threads:
@@ -1055,8 +1069,19 @@ def main() -> int:
     finally:
         if "android" in made:
             keep_avd_logs(made["android"]["name"], out / "files" / "android" / "emu-logs")
-        if made and not args.keep_devices:
-            delete_devices(sock, made)
+        # Cleanup runs to the end: a second Ctrl-C or a closed terminal doesn't cut it short (SIGTERM
+        # still does, as the last resort).
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        # The platform threads finish their current case before the devices go, so a clone they
+        # are making can't outlive the sweep.
+        stop.set()
+        for t in threads:
+            if t.is_alive():
+                t.join()
+        if not args.keep_devices:
+            delete_devices(sock, made, run_names(run_id))
         serve.send_signal(signal.SIGINT)
         try:
             serve.wait(30)
@@ -1075,7 +1100,7 @@ def main() -> int:
     if args.update_baseline and code:
         log("baseline not written: the run didn't finish (setup error or interrupted)")
     elif args.update_baseline:
-        base = updated_baseline(baseline.get("results", {}), results.rows, full=not (args.smoke or args.only) and set(plats) == set(PLATFORMS) and fronts >= {"api", "cli", "mcp", "desktop"})
+        base = updated_baseline(baseline.get("results", {}), results.rows, full=not (args.smoke or args.only or args.budget_min) and set(plats) == set(PLATFORMS) and fronts >= {"api", "cli", "mcp", "desktop"})
         Path(args.baseline).write_text(json.dumps({"updated": stamp, "build_commit": build, "harness_commit": commit, "results": dict(sorted(base.items()))}, indent=1) + "\n")
         log(f"baseline written: {args.baseline}")
     if code:
