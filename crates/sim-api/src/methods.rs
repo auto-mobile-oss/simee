@@ -72,7 +72,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "devices",
         "booted?, platform?(android|ios), form_factor?; iOS: set?",
-        "List devices with platform, form factor, sub-platform and links; an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 boots API 28 and older)",
+        "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 boots API 28 and older and clears it)",
     ),
     (
         "runtimes",
@@ -663,7 +663,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device; iOS: set?, force?",
         "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: \
          true asks the service whatever the state, then stops what is left of the device's launchd_sim tree, re-parented \
-         processes too (up to about 42 s): swept (stopped after the service's call), killed (of those, by SIGKILL)",
+         ones too (up to 42 s): swept (stopped after the service's call), killed (of those, by SIGKILL)",
     ),
     (
         "erase",
@@ -1161,7 +1161,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "launch",
         "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?; Android: activity?, extras?, \
          flags?, user?, wait_foreground?, backend?(auto|native|stock)",
-        "Launch an app; returns pid (Android: and activity). restart (default true) terminates first, false \
+        "Launch an app. restart (default true) terminates first, false \
          fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Android: activity (of the app), \
          extras, flags, user as intent's; wait_foreground: 30 s at most",
     ),
@@ -1761,9 +1761,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "logs",
         "device, last?, stream?(false), since?, regex?, backend?(auto|native|stock); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?, buffer?, clear?(false)",
         "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, \
-         min_level (V..F). stream: one kept stream (iOS: stop_stream stops it). regex keeps matching lines. backend, since (Unix \
+         min_level (V..F). stream: one kept stream (iOS: stop_stream stops it). regex filters lines. backend, since (Unix \
          ms), buffer (comma-separated main, system, crash, events, radio; default or all) or clear \
-         (empties them) read the running device's log once, with backend_used (Android: buffers, cleared). Native: simee's agent on logd's sockets (Android, API \
+         (empties them) read the live log once, with backend_used (Android: buffers, cleared). Native: simee's agent on logd's sockets (Android, API \
          30+), log show via CoreSimulator (iOS). Stock: adb logcat -d -b (-c), simctl spawn log show",
     ),
     (

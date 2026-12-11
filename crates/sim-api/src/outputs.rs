@@ -638,7 +638,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "null|object",
     ),
     ("uninstall", "null"),
-    ("launch", "{pid: number|null, activity?: string}"),
+    ("launch", "{pid: number|null, activity?: string, backend_used?: string, fallback_reason?: string}"),
     ("terminate", "null"),
     (
         "app_state",

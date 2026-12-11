@@ -5783,9 +5783,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let bundle = need_str(p, "bundle_id")?;
             refuse_being_updated(&d, bundle)?;
             if let Some(key) = sim_core::launch::INTENT_KEYS.iter().find(|k| p.get(**k).is_some_and(|v| !v.is_null())) {
-                return Err(format!(
-                    "`launch` takes `{key}` for Android devices only (an Android app starts from an intent: see `intent`)"
-                ));
+                let hint = if *key == "backend" { "" } else { " (an Android app starts from an intent: see `intent`)" };
+                return Err(format!("`launch` takes `{key}` for Android devices only{hint}"));
             }
             let mut env = pairs(p, "env");
             if p.get("shaped").and_then(Value::as_bool).unwrap_or(false) {

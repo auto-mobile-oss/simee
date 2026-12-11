@@ -332,7 +332,7 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
 /// stops the app first (`am force-stop`), and `wait_foreground` waits up to the start deadline
 /// (30 s) for the app to be in front. Two backends (#2428): native sends the start through simee's
 /// guest agent (`startActivityAndWait`, as `intent`'s native path), stock runs `am start -W` over
-/// adb. The answer is `launch`'s, `pid` and `activity`, with `backend_used`.
+/// adb. An agent that never started (after the stop, before any start) is a refusal, so `auto` runs stock. The answer is `launch`'s, `pid` and `activity`, with `backend_used`.
 fn launch_intent(android: &Android, d: &sim_android::Device, package: &str, restart: bool, p: &Value) -> Result<Value, String> {
     let wait = sim_core::launch::wait_foreground(p)?;
     let named = sim_core::launch::activity(p)?.map(|a| sim_core::launch::component(package, a)).transpose()?;
@@ -369,7 +369,13 @@ fn launch_intent(android: &Android, d: &sim_android::Device, package: &str, rest
                 sim_android::settings_agent::available(android)?;
                 Ok(adb)
             },
-            |_: &mut (), adb| start(&adb, &|adb, i| crate::android_intent::send_native(adb, android, i)),
+            |_: &mut (), adb| {
+                // An agent that never came up started nothing: the refusal lets `auto` run stock.
+                start(&adb, &|adb, i| {
+                    crate::android_intent::send_native(adb, android, i)
+                        .map_err(|e| if e.contains(sim_android::settings_agent::START_FAILED) { sim_core::backend::refused(e) } else { e })
+                })
+            },
         ),
         (|_: &mut ()| d.adb(android), |_: &mut (), adb| start(&adb, &|adb, i| crate::android_intent::send(adb, i))),
     )
@@ -3730,6 +3736,36 @@ mod tests {
             run(&mut s, "launch", json!({"bundle_id": "com.example.app", "activity": ".MainActivity", "backend": "stock"})).expect("stock");
         assert_eq!((&stock["activity"], &stock["backend_used"]), (&answer["activity"], &json!("stock")), "{stock}");
         assert!(adb.calls().iter().any(|c| c.contains("am start -W")), "{:?}", adb.calls());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A native start whose agent never came up started nothing (#2439): `auto` runs stock for the
+    /// launch, and says why. `backend: native` keeps the error.
+    #[test]
+    fn launch_runs_stock_when_the_agent_never_starts() {
+        let (mut s, root, adb, _emulator) = session_with("launchagentdown", |android, adb| {
+            // A listener that reads the request and closes: adb's forward to a guest with no agent.
+            let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("bind");
+            adb.forward_to(listener.local_addr().expect("addr").port());
+            std::thread::spawn(move || {
+                for conn in listener.incoming().flatten() {
+                    let mut line = String::new();
+                    let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(&conn), &mut line);
+                }
+            });
+            let dex = android.env.avd_home.with_file_name("simee-settings.dex");
+            std::fs::write(&dex, b"dex").expect("dex");
+            android.settings_agent_dex = Some(dex);
+        });
+        let p = json!({"bundle_id": "com.example.app", "activity": ".MainActivity"});
+        let answer = run(&mut s, "launch", p.clone()).expect("auto falls back");
+        assert_eq!(answer["backend_used"], "stock", "{answer}");
+        assert!(answer["fallback_reason"].as_str().is_some_and(|r| r.contains("did not start")), "{answer}");
+        assert!(adb.calls().iter().any(|c| c.contains("am start -W")), "{:?}", adb.calls());
+        let mut native = p;
+        native["backend"] = json!("native");
+        let err = run(&mut s, "launch", native).expect_err("native keeps the error");
+        assert!(err.contains("did not start"), "{err}");
         std::fs::remove_dir_all(root).ok();
     }
 
