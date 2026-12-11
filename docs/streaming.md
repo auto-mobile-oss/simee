@@ -955,9 +955,9 @@ to the MediaMTX and Chrome fetch scripts, to `Cargo.lock`, to `.config/`, or to 
 (`ci.yml`, the actions, `Cargo.toml`). Docs, the desktop and other crates leave it false. On macOS
 the tests are a step of their own after the crate list (the list still names the crate: `ci-scope.py
 check` requires it), so another crate's flaky test neither stops them nor is stopped by them. The
-~200 MB Chrome archive is restored from one cache entry per pinned version and platform (the
-`.github/actions/chrome` action; saved from main only, so pull requests don't add 200 MB each) and
-checked against its SHA-256 either way. On Linux nextest runs them one at a time with a 60 s slow
+~200 MB Chrome archive is restored on macOS from one cache entry per pinned version (the
+`.github/actions/chrome` action; saved from main only, so pull requests don't add 200 MB each);
+Linux downloads it every time. Either way it is checked against its SHA-256. On Linux nextest runs them one at a time with a 60 s slow
 period and three terminations' patience (`.config/nextest.toml`), and the `ci` profile retries a
 failed test once (reported as flaky), so a hung browser costs minutes, not the job's budget. The
 DevTools handshake has its own 10 s timeout and a killed browser takes its whole process group

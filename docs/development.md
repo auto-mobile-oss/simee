@@ -1056,7 +1056,8 @@ dependencies (#1768). The rules:
 - rust-cache's key ends in two hashes, of the environment and of the lockfile and manifests, so a
   dependency or toolchain change (any workspace `Cargo.toml`, so several times a day) adds a new
   entry beside the old one; a toolchain or Chrome pin change does the same to the
-  rust-toolchain action's `rustup-*` and the chrome action's `chrome-*` entries. So does a change
+  rust-toolchain action's `rustup-*` and the chrome action's `chrome-*` entries (macOS only: Linux downloads Chrome every time and
+  `emu-release` builds cold, #1977). So does a change
   to the on-device Gradle cache's key (`ondevice-gradle-<hash>`, 3.3 GB), to the Windows system
   image's (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`, 1.8 GB) and to QEMU's
   (`qemu-<version>-<arch>-<OS>-v<N>`).
@@ -1139,7 +1140,7 @@ all of these hold; otherwise it runs hosted:
   `lint-test` on the Mac saves no `macos` or `desktop` cache entry (the rust-cache steps are
   skipped on self-hosted); those entries, which hosted `lint-test` runs (forks, merge groups, the
   fallback) restore, are saved only when the nightly falls back to hosted. The nightly's other
-  hosted jobs keep saving `mac-cross`, `macos-release` and the Linux and Windows entries;
+  hosted jobs keep saving `mac-cross` and the Linux and Windows entries (`emu-release` builds cold);
 - the secret `SIMEE_MAC_RUNNER_READ_TOKEN` exists and the runners it lists have an idle, online
   `simee-mac` runner, or every online one is busy and the estimated wait is shorter than a hosted
   run: `waiting / online × MAC_POOL_JOB_MINUTES + MAC_POOL_JOB_MINUTES` (the queue ahead plus its own run, 7.5 each, measured) under
