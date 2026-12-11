@@ -596,7 +596,7 @@
         "readOnlyHint": true,
         "title": "screenshot"
       },
-      "description": "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far fewer bytes (scale (0-1] or max_size shrinks; JPEG quality 1-100). width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units: width and height (a folded Android foldable: the guest's layout, not the outer screen). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
+      "description": "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far fewer bytes (scale (0-1] or max_size shrinks; JPEG quality 1-100). width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units (width and height; a folded foldable: the guest's layout). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -1292,7 +1292,7 @@
         "readOnlyHint": false,
         "title": "uninstall"
       },
-      "description": "Uninstall an app (Android: the package name; `pm uninstall`). Destructive: deletes, stops or overwrites something; deleted data is not recovered. Needs the user's confirmation every time: a client that supports elicitation asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; iOS: set?. Toolsets: core, apps.",
+      "description": "Uninstall an app (Android: the package name; `pm uninstall`). Destructive: deletes, stops or overwrites something; deleted data is not recovered. Needs the user's confirmation every time: a client that supports elicitation asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; Android: user?; iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "bundle_id": {
@@ -1319,6 +1319,12 @@
           },
           "set": {
             "type": "string"
+          },
+          "user": {
+            "type": [
+              "string",
+              "integer"
+            ]
           }
         },
         "required": [
@@ -1470,7 +1476,7 @@
         "readOnlyHint": false,
         "title": "terminate"
       },
-      "description": "Terminate an app (Android: `am force-stop`). Destructive: deletes, stops or overwrites something; deleted data is not recovered.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; iOS: set?. Toolsets: core, apps.",
+      "description": "Terminate an app (Android: `am force-stop`). Destructive: deletes, stops or overwrites something; deleted data is not recovered.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; Android: user?; iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "bundle_id": {
@@ -1493,6 +1499,12 @@
           },
           "set": {
             "type": "string"
+          },
+          "user": {
+            "type": [
+              "string",
+              "integer"
+            ]
           }
         },
         "required": [
@@ -1675,7 +1687,7 @@
         "readOnlyHint": true,
         "title": "logs"
       },
-      "description": "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, min_level (V..F). stream: one kept stream (iOS: stop_stream stops it). regex filters lines. backend, since (Unix ms), buffer (comma-separated main, system, crash, events, radio; default or all) or clear (empties them) read the live log once, with backend_used (Android: buffers, cleared). Native: simee's agent on logd's sockets (Android, API 30+), log show via CoreSimulator (iOS). Stock: adb logcat -d -b (-c), simctl spawn log show. Read-only. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false), since?, regex?, backend?(auto|native|stock); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?, buffer?, clear?(false). Toolsets: core, observe.",
+      "description": "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, min_level (V..F). stream: a kept stream (iOS: stop_stream ends it). regex filters lines. backend, since (Unix ms), buffer (comma-separated main, system, crash, events, radio; default all) or clear (empties them) read once, with backend_used (Android: buffers, cleared). Native: simee's agent on logd (Android 30+), CoreSimulator (iOS). Stock: adb logcat, simctl. Read-only. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false), since?, regex?, backend?(auto|native|stock); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?, buffer?, clear?(false). Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "backend": {
