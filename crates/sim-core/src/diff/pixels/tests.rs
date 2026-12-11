@@ -447,11 +447,12 @@ fn a_small_color_step_on_a_bright_or_saturated_surface_is_still_a_change() {
     let pairs = [([0, 255, 255, 255], [0x77, 255, 255, 255]), ([0, 0, 0x99, 255], [0x33, 0, 0x99, 255])];
     for (from, to) in pairs {
         let (a, b) = (solid(30, 30, from), solid(30, 30, to));
-        let de = delta_e::between(
-            [f64::from(from[0]), f64::from(from[1]), f64::from(from[2])],
-            [f64::from(to[0]), f64::from(to[1]), f64::from(to[2])],
-        );
-        assert!(de < DEFAULT_DELTA_E * DELTA_E_CONTENT_FACTOR + 10.0, "{from:?} to {to:?}: delta E {de}");
+        let (p, q) = (rgb(from), rgb(to));
+        // Both are under two just-noticeable steps (3.98 and 3.23, against 4.6), so only being too
+        // light to be near black keeps them changes: one side's lightness is above the cutoff.
+        let de = delta_e::between(p, q);
+        assert!(de < DEFAULT_DELTA_E * DELTA_E_CONTENT_FACTOR, "{from:?} to {to:?}: delta E {de}");
+        assert!(delta_e::lab(p).l.max(delta_e::lab(q).l) > DARK_L, "{from:?} to {to:?} is near black");
         for metric in [Metric::Pixel, Metric::Ssim, Metric::DeltaE] {
             let d = diff(&a, &b, &Options { metric, threshold: 0.0, ..Options::default() }).unwrap();
             assert_eq!(d.regions.len(), 1, "{from:?} to {to:?} {metric:?}");
@@ -597,4 +598,197 @@ fn the_metric_names_parse_from_json() {
     }
     assert!(serde_json::from_str::<Metric>("\"lab\"").is_err());
     assert_eq!(Metric::default(), Metric::Pixel);
+}
+
+fn rgb(c: [u8; 4]) -> [f64; 3] {
+    [f64::from(c[0]), f64::from(c[1]), f64::from(c[2])]
+}
+
+/// The iOS dark surface (#1C1C1E, L* 10.3) is just above black, and the dark-mode surfaces a tint
+/// is noise on are the two a capture shows most: pure black and that gray.
+const DARK_SURFACES: [[u8; 4]; 2] = [BLACK, [0x1c, 0x1c, 0x1e, 255]];
+
+/// A faint tint is noise on every dark-mode surface, in every metric, in each channel (3 lifts all
+/// three, a gray step of the surface): up to two just-noticeable steps on black (the brightest,
+/// green +8, is L* 1.6) and up to one on #1C1C1E, which is above black's own cutoff (green +2, ΔE 2.4,
+/// is L* 11.1; the gray +7 lift, ΔE 2.2, L* 14.0).
+#[test]
+fn a_faint_tint_on_a_dark_mode_surface_is_noise() {
+    for (surface, steps) in [(DARK_SURFACES[0], 2.0), (DARK_SURFACES[1], 1.0)] {
+        for channel in 0..4 {
+            for step in 1..=16u8 {
+                let a = solid(40, 40, surface);
+                let mut b = a.clone();
+                let mut c = surface;
+                for (k, v) in c.iter_mut().enumerate().take(3) {
+                    if channel == 3 || k == channel {
+                        *v += step;
+                    }
+                }
+                // Stripes, so the tint has edges: structure for SSIM, which is what the cutoff forgives.
+                for y in (10..30).step_by(4) {
+                    fill(&mut b, 10, y, 20, 2, c);
+                }
+                let de = delta_e::between(rgb(surface), rgb(c));
+                if de > steps * DEFAULT_DELTA_E {
+                    continue;
+                }
+                for metric in [Metric::Pixel, Metric::Ssim, Metric::DeltaE] {
+                    let opts = Options { metric, threshold: 0.0, ..Options::default() };
+                    let d = diff(&a, &b, &opts).unwrap();
+                    assert_eq!(d.content().count(), 0, "{surface:?} channel {channel} step {step} {metric:?} (delta E {de}): {d:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Android's dark surfaces: Material 2's #121212 and its elevation overlays, and Material 3's
+/// surface and surface-container tones. A card or sheet that appears on one is a step of 2.7 to 4.1
+/// delta E, under two just-noticeable steps and still a change, so a card going from #121212 to
+/// #1E1E1E (3.58) or #141218 to #211F26 (4.07) must be content.
+#[test]
+fn a_card_appearing_on_an_android_dark_surface_is_content() {
+    let pairs: [(u32, u32); 9] = [
+        (0x121212, 0x1E1E1E),
+        (0x141218, 0x211F26),
+        (0x141218, 0x1D1B20),
+        (0x1D1B20, 0x2B2930),
+        (0x211F26, 0x2B2930),
+        (0x2B2930, 0x36343B),
+        (0x0F0D13, 0x1D1B20),
+        (0x1E1E1E, 0x272727),
+        (0x121212, 0x222222),
+    ];
+    let color = |h: u32| [(h >> 16) as u8, (h >> 8) as u8, h as u8, 255];
+    for (from, to) in pairs {
+        let de = delta_e::between(rgb(color(from)), rgb(color(to)));
+        assert!(de > DEFAULT_DELTA_E, "{from:06X}->{to:06X} is delta E {de}, a step under one just-noticeable difference");
+        let a = solid(40, 40, color(from));
+        let mut b = a.clone();
+        fill(&mut b, 8, 8, 24, 24, color(to));
+        for metric in [Metric::Pixel, Metric::Ssim, Metric::DeltaE] {
+            let d = diff(&a, &b, &Options { metric, threshold: 0.0, ..Options::default() }).unwrap();
+            assert_eq!(d.content().count(), 1, "{from:06X}->{to:06X} (delta E {de:.2}) {metric:?}: {d:?}");
+        }
+    }
+}
+
+/// Neighboring behavior: gray and white text on a dark-mode surface, and a brighter step of the
+/// surface (#2C2C2E, an elevated card, delta E 5.04 from #1C1C1E), stay content.
+#[test]
+fn text_and_real_changes_on_a_dark_mode_surface_are_content() {
+    for surface in DARK_SURFACES {
+        for level in [[0x8e, 0x8e, 0x93, 255], [255, 255, 255, 255], [0x3a, 0x3a, 0x3c, 255]] {
+            let a = solid(40, 40, surface);
+            let mut b = a.clone();
+            for y in (10..30).step_by(4) {
+                fill(&mut b, 10, y, 20, 2, level);
+            }
+            for metric in [Metric::Pixel, Metric::Ssim, Metric::DeltaE] {
+                let d = diff(&a, &b, &Options { metric, ..Options::default() }).unwrap();
+                assert_eq!(d.content().count(), 1, "{surface:?} text {level:?} {metric:?}");
+            }
+        }
+    }
+    let a = solid(40, 40, DARK_SURFACES[1]);
+    let mut b = a.clone();
+    fill(&mut b, 10, 10, 20, 20, [0x2c, 0x2c, 0x2e, 255]);
+    for metric in [Metric::Pixel, Metric::DeltaE] {
+        let d = diff(&a, &b, &Options { metric, threshold: 0.0, ..Options::default() }).unwrap();
+        assert_eq!(d.content().count(), 1, "{metric:?}");
+    }
+}
+
+/// The cheap pre-check may only skip the color math for a pixel that is not near black: over a
+/// grid of the whole RGB cube, no pixel it calls far from black is within the cutoff.
+#[test]
+fn the_luma_precheck_never_rules_out_a_near_black_pixel() {
+    for r in (0..=255u16).step_by(5) {
+        for g in (0..=255u16).step_by(5) {
+            for b in (0..=255u16).step_by(5) {
+                let c = [f64::from(r), f64::from(g), f64::from(b)];
+                if far_from_black(c) {
+                    assert!(delta_e::lab(c).l > DARK_L, "{c:?} is L* {}", delta_e::lab(c).l);
+                }
+            }
+        }
+    }
+    assert!(!far_from_black([28.0, 28.0, 30.0]) && far_from_black([142.0, 142.0, 147.0]));
+}
+
+/// Wall time of a full-screen compare (1290x2796, an iPhone Pro Max capture) for three kinds of
+/// change, the median of 7 runs of each: `cargo test -p simee-core --release --lib diff::pixels::tests::bench_full_screen -- --ignored --nocapture`.
+/// The work it times is the per-pixel color-difference math of the near-black cutoff.
+#[test]
+#[ignore = "a timing, not a check: run it by hand with --release"]
+fn bench_full_screen_compare() {
+    let (w, h) = (1290u32, 2796u32);
+    let base = solid(w, h, DARK_SURFACES[1]);
+    // Content: a light status bar, a card and text-like stripes.
+    let mut content = base.clone();
+    fill(&mut content, 0, 0, w, 120, [0x2c, 0x2c, 0x2e, 255]);
+    for y in (300..2400).step_by(40) {
+        fill(&mut content, 60, y, 1000, 14, [0x8e, 0x8e, 0x93, 255]);
+    }
+    // Noise: a faint gray lift over the whole screen.
+    let noise = solid(w, h, [0x20, 0x20, 0x22, 255]);
+    // Fully different: every pixel differs.
+    let all = solid(w, h, [255, 255, 255, 255]);
+    for (name, other) in [("content", &content), ("faint tint everywhere", &noise), ("every pixel", &all)] {
+        for metric in [Metric::Pixel, Metric::DeltaE] {
+            let opts = Options { metric, ..Options::default() };
+            let mut ms = Vec::new();
+            for _ in 0..7 {
+                let t = std::time::Instant::now();
+                let d = diff(&base, other, &opts).unwrap();
+                ms.push(t.elapsed().as_secs_f64() * 1000.0);
+                std::hint::black_box(d);
+            }
+            ms.sort_by(f64::total_cmp);
+            println!("BENCH {name:22} {metric:?}: median {:.1} ms (min {:.1}, max {:.1})", ms[3], ms[0], ms[6]);
+        }
+    }
+}
+
+/// The extra work of the near-black cutoff on its own, in one process so host noise cancels: for a
+/// full-screen region of text-like stripes (every differing pixel hit), the median of 7 runs of
+/// `mean_delta_e` with the whole color math (`need_mean`) and with the luma pre-check, against the
+/// whole `Metric::Pixel` compare: `cargo test -p simee-core --release --lib bench_cutoff_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a timing, not a check: run it by hand with --release"]
+fn bench_cutoff_cost() {
+    let (w, h) = (1290usize, 2796usize);
+    let a = solid(w as u32, h as u32, DARK_SURFACES[1]);
+    let mut b = a.clone();
+    for y in (300..2400).step_by(40) {
+        fill(&mut b, 60, y as u32, 1000, 14, [0x8e, 0x8e, 0x93, 255]);
+    }
+    let hit: Vec<bool> = (0..w * h).map(|i| a.rgba[i * 4..i * 4 + 3] != b.rgba[i * 4..i * 4 + 3]).collect();
+    let pixels = hit.iter().filter(|&&x| x).count() as u32;
+    let g = Group { x0: 0, y0: 0, x1: w - 1, y1: h - 1, pixels };
+    let median = |f: &dyn Fn()| {
+        let mut ms = Vec::new();
+        for _ in 0..7 {
+            let t = std::time::Instant::now();
+            f();
+            ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        ms.sort_by(f64::total_cmp);
+        ms[3]
+    };
+    for round in 0..3 {
+        let full = median(&|| {
+            std::hint::black_box(mean_delta_e(&a.rgba, &b.rgba, &hit, w, &g, true));
+        });
+        let pre = median(&|| {
+            std::hint::black_box(mean_delta_e(&a.rgba, &b.rgba, &hit, w, &g, false));
+        });
+        let whole = median(&|| {
+            std::hint::black_box(diff(&a, &b, &Options::default()).unwrap());
+        });
+        println!(
+            "BENCH2 round {round}: {pixels} hit pixels; full color math {full:.1} ms, luma pre-check {pre:.1} ms, whole Pixel compare {whole:.1} ms"
+        );
+    }
 }
