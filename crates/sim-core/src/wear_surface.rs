@@ -103,7 +103,7 @@ pub struct Request {
 }
 
 impl Request {
-    /// Reads `ambient`, `surface`, `id`, `watch_face`, `slot` and `type` (a name from [`TYPES`] or its number, as text or a number).
+    /// Reads `ambient`, `surface`, `id`, `watch_face`, `slot` and `type` (a name from `TYPES` or its number, as text or a number).
     pub fn parse(p: &Value) -> Result<Self, String> {
         let text = |k: &str| p.get(k).filter(|v| !v.is_null());
         let ambient =
