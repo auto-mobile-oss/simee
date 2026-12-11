@@ -237,7 +237,7 @@ fn tests_own(key: &str) -> bool {
 static OWNED: Mutex<BTreeMap<String, std::thread::ThreadId>> = Mutex::new(BTreeMap::new());
 
 /// Keeps another thread's `settle` (the maintainer's) from settling `key` in a test: its own does.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn own_key_for_test(key: &str) {
     OWNED.lock().expect("owned").insert(key.to_owned(), std::thread::current().id());
 }

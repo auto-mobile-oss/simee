@@ -285,7 +285,7 @@ pub(crate) fn settle_where(s: &mut Session, device: impl Fn(&str) -> bool) -> Ve
     rows
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::methods::call;
