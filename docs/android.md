@@ -81,7 +81,15 @@ Host requirements:
   `KVM_CAP_IMMEDIATE_EXIT` (any kernel since 4.13); `emu` checks these when it starts.
 - **A GICv3 interrupt controller.** The stock board is GICv3, and KVM can only offer a guest the
   GIC generation the host has. GICv2-only hosts, such as the Raspberry Pi 5 (GIC-400), are
-  refused with that reason.
+  refused with that reason. Owner decision (2026-12-07, [#2241](https://github.com/auto-mobile-oss/simee/issues/2241)):
+  a GICv2 board variant, chosen only on a GICv2-only host (GICv3 hosts keep the stock board).
+  The variant is in the tree but opt-in (`SIMEE_KVM_GICV2=1`) until it is verified: it keeps the
+  stock addresses (distributor `0x0800_0000`, CPU interface `0x0801_0000`) and the same SPI
+  numbers, describes an `arm,cortex-a15-gic`, and caps the guest at 8 vCPUs. Still to do, both
+  needing a GICv2 host and the SDK's images: check that each API 30 to 36 kernel's `config.gz`
+  includes `irq-gic` (an API level without it must refuse with the reason), and boot an API 36
+  phone on a Raspberry Pi 5 with the boot time, frame pacing and RSS recorded. Then the opt-in
+  and the refusal go away.
 - **Access to `/dev/kvm`, without root**: join the group that owns it (`sudo usermod -aG kvm
   $USER`, then log in again). `emu` checks this up front and prints that fix when access is
   denied, or how to get KVM when there is no `/dev/kvm` (module, firmware, nested
