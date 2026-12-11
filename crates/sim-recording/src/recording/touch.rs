@@ -1,6 +1,6 @@
 //! Touch indicators drawn from a recording's input events (#3006): where a viewer sees what was
 //! tapped. Pure arithmetic over [`Event`]s: [`gestures`] reads the taps, long presses and swipes
-//! of the `input` track, and [`marks`] says what is on the screen at a recorded time, so the same
+//! of the `input` track, and [`Gestures::marks`] says what is on the screen at a recorded time, so the same
 //! take draws the same marks every time. The marks are drawn on the host over the frame and never
 //! injected into the device, so the recording renders with or without them.
 //!
