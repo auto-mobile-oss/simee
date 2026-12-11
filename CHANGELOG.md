@@ -7,6 +7,12 @@ moves the fragments, and any entries already under `## [Unreleased]`, under the 
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-11
+
+### Fixed
+
+- simee builds and runs on macOS 15 and earlier again (#3105). 0.5.0 linked the system SQLite, but rusqlite needs SQLite 3.44, which macOS ships only from macOS 26. So `cargo install simee` 0.5.0 fails to link on older macOS, and its binary wouldn't launch there; 0.5.0 never got binary releases for that reason. SQLite is now compiled into simee.
+
 ## [0.5.0] - 2026-12-11
 
 ### Added
