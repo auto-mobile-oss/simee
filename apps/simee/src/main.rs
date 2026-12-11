@@ -1468,6 +1468,10 @@ enum Cmd {
         /// Android: the side a locked display holds, 0 (upright), 1 (90°), 2 (180°) or 3 (270°), instead of turning.
         #[arg(long)]
         user_rotation: Option<u8>,
+        /// iPhone Duo: how it turns: relay (the hinge relay, about 0.3 s, iOS 27.2), sweep (the
+        /// display tool's, seconds) or auto (the relay, else the sweep; the default).
+        #[arg(long)]
+        via: Option<String>,
     },
     /// Set a foldable's hinge: fold, unfold, a posture (closed, half-opened, opened, flipped, tent) or an angle (0-180;
     /// 0-360 on a dual-screen). Android foldables, and the iPhone Duo (iOS: closed, half-opened, laptop, tent, opened, 0-180).
@@ -3529,13 +3533,26 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let ms = r["elapsed_ms"].as_u64().unwrap_or(0);
             writeln!(out, "input path: {} before, {} after ({ms} ms)", path(&r["before"]), path(&r["after"]))?;
         }
-        Cmd::Rotate { device, orientation, lock, user_rotation } => {
-            let r = call("rotate", rotate_params(&device, orientation.as_deref(), lock, user_rotation))?;
+        Cmd::Rotate { device, orientation, lock, user_rotation, via } => {
+            let mut params = rotate_params(&device, orientation.as_deref(), lock, user_rotation);
+            if let Some(via) = via {
+                params["via"] = json!(via);
+            }
+            let r = call("rotate", params)?;
             if r["locked"].is_boolean() || r["user_rotation"].is_u64() {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             }
             if let Some(o) = r["orientation"].as_str() {
                 writeln!(out, "{o}")?;
+            }
+            // An iPhone Duo: the path that turned it, what its screen shows after, and why the
+            // relay was passed over.
+            if let Some(via) = r["via"].as_str() {
+                let shown = r["shown"].as_str().unwrap_or("unknown");
+                writeln!(out, "via {via} in {}s, shows {shown}", r["seconds"])?;
+                if let Some(why) = r["fallback_reason"].as_str() {
+                    writeln!(out, "not the relay: {why}")?;
+                }
             }
             // Android: why the guest didn't follow the turn, else where it turned to.
             if let Some(note) = r["note"].as_str() {

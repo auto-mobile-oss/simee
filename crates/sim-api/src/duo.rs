@@ -75,9 +75,14 @@ fn tool(device: &Device) -> Result<Tool, String> {
 /// (sweep or hand), `duration` (a sweep's; none is SpringBoard's median hand fold), `profile`
 /// (continuous by default) and `band` (a hand replay's speed).
 pub fn request(p: &Value) -> Result<duo::Fold, String> {
+    request_told(p, |o| o)
+}
+
+/// [`request`] with the `orientation` given as the display tool is told it (`told`).
+fn request_told(p: &Value, told: impl FnOnce(Orientation) -> Orientation) -> Result<duo::Fold, String> {
     let mut target = duo::target(opt_bool(p, "folded")?, p.get("angle").and_then(Value::as_f64), str_param(p, "posture"))?;
     if let Some(o) = opt_orientation(p)? {
-        target = target.with_orientation(o);
+        target = target.with_orientation(told(o));
     }
     let duration = match p.get("duration") {
         None | Some(Value::Null) => None,
@@ -102,13 +107,19 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
     let Some(inner) = inner else {
         return Err(format!("{} has no inner screen yet; boot it and try again", info.name));
     };
+    // The orientation names what the screen the fold lands on shows, as `rotate`'s does: the
+    // tool is told the cover screen's landscapes swapped, and a posture's own is named so.
+    let lands = duo::screen_after(duo::active(outer.lit(), inner.lit()), fold.target.angle);
+    let given = opt_orientation(p)?;
+    let oriented = duo::fold_orientation(lands, given, fold.target.orientation.filter(|_| given.is_none()));
+    let fold = request_told(p, |o| duo::sweep_orientation(lands, o))?;
     let tool = tool(device)?;
     let flags = fold.args();
     // Parsed before the hinge moves and the pose log starts: a first parse takes seconds.
     let (settings, kept) = settings(device, &tool, &flags, false)?;
     if let Some(o) = fold.turn_first() {
         // A replay's settings carry no orientation: a sweep to where the hinge is carries it.
-        turn(device, &tool, o).map_err(|e| format!("fold: turning the device first: {e}"))?;
+        sweep_to(device, &tool, o).map_err(|e| format!("fold: turning the device first: {e}"))?;
     }
     // The hinge is about to move: forget where it rested, so a fold that fails partway leaves no
     // stale angle for the next turn.
@@ -173,18 +184,257 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
         "profile": if hand { Value::Null } else { json!(fold.profile.as_str()) },
         "band": if hand { json!(fold.band.as_str()) } else { Value::Null },
         "duration": fold.duration,
-        "orientation": fold.target.orientation.map(|o| o.as_str()),
+        "orientation": oriented.map(|(_, named)| named.as_str()),
         "seconds": (swept.as_secs_f64() * 1000.0).round() / 1000.0,
     }))
 }
 
-/// `rotate` on an iPhone Duo: tells SpringBoard the device's orientation with a sweep to where the
-/// hinge already is, so the hinge doesn't move. SpringBoard ignores the simulator's orientation
-/// event for the inner screen (#880), and once a fold has carried an orientation it keeps that one
-/// over the event on either screen; the sweep's settings reach both.
-pub fn rotate(device: &Device, orientation: Orientation) -> Result<(), String> {
-    let tool = tool(device)?;
-    turn(device, &tool, orientation).map_err(|e| format!("rotate: {e}"))
+/// The screen an iPhone Duo shows (the lit one, [`duo::active`]) and the orientation it shows
+/// there ([`duo::shown_orientation`]); `None` where its screens or the interface orientation
+/// can't be read.
+pub fn shown(device: &Device) -> Option<(Screen, Orientation)> {
+    let (outer, inner) = device.builtin_displays().ok()?;
+    let inner = inner?;
+    let screen = duo::active(outer.lit(), inner.lit());
+    let display = if screen == Screen::Inner { &inner } else { &outer };
+    let ui = display.ui_orientation()?;
+    let raw = display.size().ok()?;
+    Some((screen, duo::shown_orientation(&device.info().device_type_id, raw, ui)))
+}
+
+/// How a `rotate` of an iPhone Duo went ([`turn`]).
+#[derive(Debug)]
+pub struct Turned {
+    /// The path that turned it.
+    pub path: duo::TurnPath,
+    /// The orientation the lit screen shows after, as read ([`shown`]).
+    pub shown: Option<Orientation>,
+    /// Why the relay didn't turn it, where `auto` went on to the sweep.
+    pub fallback: Option<String>,
+    /// That the device turned but the app in front kept its own orientation.
+    pub note: Option<String>,
+}
+
+/// How long a relay orientation may take to show: it shows in about 0.3 s (iOS 27.2).
+const RELAY_SHOWS: Duration = Duration::from_millis(700);
+/// How long a sweep's orientation may take to show after SpringBoard's reply.
+const SWEEP_SHOWS: Duration = Duration::from_secs(1);
+
+/// Turns an iPhone Duo to `next`, as the lit screen `shown` ([`shown`], read before) names it,
+/// by the paths `via` picks ([`duo::turn_plan`]). The relay (`relay` runs its steps on the
+/// device's input worker) sends the orientation, and when the screen doesn't show it in time
+/// takes SpringBoard's pose back from a sweep first ([`duo::relay_takeover`]). The sweep goes to
+/// where the hinge rests and carries the orientation the display tool names for the lit screen
+/// ([`duo::sweep_orientation`]): the cover screen swaps its landscapes.
+pub fn turn(
+    device: &Device,
+    next: Orientation,
+    via: duo::Via,
+    shown_before: Option<(Screen, Orientation)>,
+    relay: impl FnMut(Vec<duo::RelayStep>) -> Result<(), String>,
+) -> Result<Turned, String> {
+    let info = device.info();
+    let sb = springboard(device).ok_or("the device has no SpringBoard running; is it booted?")?;
+    let since_sweep = kept_pose(&sb).map(|(_, at)| unix_now().saturating_sub(at));
+    let refusal = duo::relay_refusal(next, sim_core::hinge_relay::refusal(&info.runtime_id), since_sweep);
+    let plan = duo::turn_plan(via, refusal)?;
+    let screen = shown_before.map_or(Screen::Outer, |(screen, _)| screen);
+    turn_by(&mut OnDevice { device, sb: &sb, relay }, plan, next, screen, shown_before.map(|(_, o)| o))
+}
+
+/// What [`turn`] does to the device, apart from the order it does it in, so that order is tested
+/// without a device.
+trait TurnOps {
+    /// Runs relay steps on the device's input worker.
+    fn relay(&mut self, steps: Vec<duo::RelayStep>) -> Result<(), String>;
+    /// The orientation the lit screen shows once it shows `want`, or what it shows when `within`
+    /// has passed ([`shown`]).
+    fn landed(&mut self, want: Orientation, within: Duration) -> Option<Orientation>;
+    /// Where the hinge rests ([`resting`]).
+    fn resting(&mut self) -> Result<f64, String>;
+    /// A sweep to where the hinge rests, telling the display tool `told` ([`sweep_to`]).
+    fn sweep(&mut self, told: Orientation) -> Result<(), String>;
+    /// Whether the relay holds SpringBoard's pose ([`duo::relay_holds`]).
+    fn relay_holds(&mut self) -> bool;
+    /// Records that the relay holds it now.
+    fn mark_relay(&mut self);
+}
+
+struct OnDevice<'a, R> {
+    device: &'a Device,
+    sb: &'a Springboard,
+    relay: R,
+}
+
+impl<R: FnMut(Vec<duo::RelayStep>) -> Result<(), String>> TurnOps for OnDevice<'_, R> {
+    fn relay(&mut self, steps: Vec<duo::RelayStep>) -> Result<(), String> {
+        (self.relay)(steps)
+    }
+
+    fn landed(&mut self, want: Orientation, within: Duration) -> Option<Orientation> {
+        let deadline = Instant::now() + within;
+        loop {
+            let now = shown(self.device).map(|(_, o)| o);
+            if now == Some(want) || Instant::now() >= deadline {
+                return now;
+            }
+            std::thread::sleep(duo::TURN_RECHECK);
+        }
+    }
+
+    fn resting(&mut self) -> Result<f64, String> {
+        resting(self.device, self.sb)
+    }
+
+    fn sweep(&mut self, told: Orientation) -> Result<(), String> {
+        sweep_to(self.device, &tool(self.device)?, told)
+    }
+
+    fn relay_holds(&mut self) -> bool {
+        relay_holds(self.sb)
+    }
+
+    fn mark_relay(&mut self) {
+        mark_relay(self.sb);
+    }
+}
+
+/// Where simee keeps each iPhone Duo's last refused `rotate` ask ([`duo::last_turn`]).
+fn turns_path() -> PathBuf {
+    sim_netshape::cache_dir().join("duo-turns")
+}
+
+/// The last `rotate` ask the app in front of `device` refused under its running SpringBoard, so
+/// a bare rotate walks past it ([`duo::bare_step`]) from one CLI call to the next.
+pub fn last_turn(device: &Device) -> Option<duo::LastTurn> {
+    let sb = springboard(device)?;
+    duo::last_turn(&std::fs::read_to_string(turns_path()).unwrap_or_default(), &sb.key())
+}
+
+/// Whether simee keeps a refused ask for `udid` (under any SpringBoard).
+pub fn has_turn(udid: &str) -> bool {
+    duo::has_turn(&std::fs::read_to_string(turns_path()).unwrap_or_default(), udid)
+}
+
+/// Records `turn` as the ask `device`'s running SpringBoard refused, under the same kind of lock
+/// as [`remember_pose_in`]. `None`, or no SpringBoard to key it by, forgets it
+/// ([`forget_turn`]).
+pub fn remember_turn(device: &Device, turn: Option<duo::LastTurn>) {
+    let udid = device.info().udid;
+    match (turn, turn.and_then(|_| springboard(device))) {
+        (Some(turn), Some(sb)) => update_turns(&udid, Some((&sb.key(), turn))),
+        _ => forget_turn(&udid),
+    }
+}
+
+/// Forgets `udid`'s refused ask: a turn showed, or a fold moved the hinge or swapped the screen.
+pub fn forget_turn(udid: &str) {
+    update_turns(udid, None);
+}
+
+fn update_turns(udid: &str, turn: Option<(&duo::KeptPose<'_>, duo::LastTurn)>) {
+    let path = turns_path();
+    let _guard =
+        std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("lock")).ok().and_then(|f| {
+            f.lock().ok()?;
+            Some(f)
+        });
+    let was = std::fs::read_to_string(&path).unwrap_or_default();
+    keep(&path, &was, &duo::turns_with(&was, udid, turn));
+}
+
+/// Where simee records when the hinge relay last held each SpringBoard's pose: [`poses_path`]'s
+/// lines, the angle unused.
+fn relay_marks_path() -> PathBuf {
+    sim_netshape::cache_dir().join("duo-relay")
+}
+
+/// [`duo::relay_holds`] for the SpringBoard `sb`, from simee's records.
+fn relay_holds(sb: &Springboard) -> bool {
+    let marks = std::fs::read_to_string(relay_marks_path()).unwrap_or_default();
+    duo::relay_holds(kept_pose(sb).map(|(_, at)| at), duo::kept_pose_at(&marks, &sb.key()).map(|(_, at)| at))
+}
+
+/// Records that the relay holds `sb`'s pose: it turned the device or moved its hinge.
+fn mark_relay(sb: &Springboard) {
+    remember_pose_in(&relay_marks_path(), &sb.key(), Some(0.0));
+}
+
+/// [`turn`]'s paths in order (`plan`, [`duo::turn_plan`]) until one turns the device to `next`,
+/// on the lit `screen` that showed `shown` before; each one that fails is the next one's
+/// `fallback_reason`.
+fn turn_by(
+    ops: &mut impl TurnOps,
+    (paths, mut fallback): (Vec<duo::TurnPath>, Option<String>),
+    next: Orientation,
+    screen: Screen,
+    shown: Option<Orientation>,
+) -> Result<Turned, String> {
+    let mut last_err = None;
+    for path in paths {
+        let done = match path {
+            duo::TurnPath::Relay => relay_turn(ops, next, shown),
+            duo::TurnPath::Sweep => ops.sweep(duo::sweep_orientation(screen, next)).map_err(|e| format!("rotate: {e}")).map(|()| {
+                let now = ops.landed(next, SWEEP_SHOWS);
+                (now, now.filter(|o| *o != next).map(|kept| refused(next, kept)))
+            }),
+        };
+        match done {
+            Ok((shown, note)) => return Ok(Turned { path, shown, fallback, note }),
+            Err(e) => {
+                fallback = Some(e.clone());
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| "rotate: no path could turn the device".into()))
+}
+
+/// The relay path of [`turn`]: the orientation alone (it moves no hinge), then, when the screen
+/// doesn't show it in [`RELAY_SHOWS`], either the app in front refused it (the relay holds
+/// SpringBoard's pose, [`duo::relay_holds`]: the device turned, said in a note) or a sweep holds
+/// the pose and the takeover takes it back, which needs the hinge resting at an end
+/// ([`duo::relay_nudge`]). A takeover that fails partway puts the relay's hinge back at its end
+/// ([`duo::relay_end`]) where it can. An error, so `auto` goes on to the sweep, where the relay
+/// can't run or the screen can't be read.
+fn relay_turn(ops: &mut impl TurnOps, next: Orientation, shown: Option<Orientation>) -> Result<RelayTurned, String> {
+    ops.relay(vec![duo::RelayStep::Orient(next)]).map_err(|e| format!("the hinge relay: {e}"))?;
+    let now = ops.landed(next, RELAY_SHOWS);
+    if now == Some(next) {
+        ops.mark_relay();
+        return Ok((now, None));
+    }
+    if let (Some(kept), true) = (now, ops.relay_holds()) {
+        return Ok((now, Some(refused(next, kept))));
+    }
+    let rest = ops.resting()?;
+    let steps = duo::relay_takeover(now.or(shown).unwrap_or(next), rest, next);
+    if steps.is_empty() {
+        return Err(format!("the hinge rests at {rest}°, between closed and open flat, where moving the relay's hinge can fold"));
+    }
+    if let Err(e) = ops.relay(steps) {
+        let end = duo::relay_end(rest);
+        return Err(match ops.relay(vec![duo::RelayStep::Angle(end)]) {
+            Ok(()) => format!("the hinge relay: {e}"),
+            Err(back) => format!("the hinge relay: {e}; putting its hinge back at {end}° failed too: {back}"),
+        });
+    }
+    // The relay's hinge moved: SpringBoard follows the relay again.
+    ops.mark_relay();
+    match ops.landed(next, RELAY_SHOWS) {
+        now if now == Some(next) => Ok((now, None)),
+        Some(kept) => Ok((Some(kept), Some(refused(next, kept)))),
+        None => Err("the hinge relay's orientation can't be read on the screen".into()),
+    }
+}
+
+/// What the relay path answers: the orientation the screen shows, and a note where the app in
+/// front didn't follow the turn.
+type RelayTurned = (Option<Orientation>, Option<String>);
+
+/// The note for an app that keeps `kept` when the device turns to `next`.
+fn refused(next: Orientation, kept: Orientation) -> String {
+    format!("the device turned to {}; the app in front stays in {} (it doesn't turn that way)", next.as_str(), kept.as_str())
 }
 
 /// The display tool's options, which `fold {continuous: true}` doesn't take: the relay moves the
@@ -291,20 +541,25 @@ fn remember_pose_in(path: &Path, key: &duo::KeptPose<'_>, angle: Option<f64>) {
 /// Sends SpringBoard `orientation` with a sweep to where the hinge rests ([`rest`]): the display
 /// tool can't send an orientation without a position (a swap with none goes to the other screen),
 /// so the position is the hinge's own.
-fn turn(device: &Device, tool: &Tool, orientation: Orientation) -> Result<(), String> {
+fn sweep_to(device: &Device, tool: &Tool, orientation: Orientation) -> Result<(), String> {
     let sb = springboard(device).ok_or("the device has no SpringBoard running; is it booted?")?;
-    let lit = || {
-        let (outer, inner) = device.builtin_displays().ok()?;
-        duo::lit_rest(outer.lit(), inner?.lit())
-    };
-    let up_s = unix_now().saturating_sub(sb.started_s);
-    let angle = rest(kept_pose(&sb), unix_now(), up_s, |secs| springboard_log(device, &duo::log_window(secs)), sb.pid, lit)?;
+    let angle = resting(device, &sb)?;
     let fold = duo::Fold::turn(angle, orientation);
     let flags = fold.args();
     let (settings, kept) = settings(device, tool, &flags, false)?;
     send(device, tool, &flags, settings, kept)?;
     remember_pose(&sb, Some(angle));
     Ok(())
+}
+
+/// Where the hinge of the device `sb` runs on rests ([`rest`]).
+fn resting(device: &Device, sb: &Springboard) -> Result<f64, String> {
+    let lit = || {
+        let (outer, inner) = device.builtin_displays().ok()?;
+        duo::lit_rest(outer.lit(), inner?.lit())
+    };
+    let up_s = unix_now().saturating_sub(sb.started_s);
+    rest(kept_pose(sb), unix_now(), up_s, |secs| springboard_log(device, &duo::log_window(secs)), sb.pid, lit)
 }
 
 /// Where the hinge rests, the cheapest answer first, `kept` as `(angle, written at)`:
@@ -511,7 +766,129 @@ mod tests {
     use sim_core::duo::{BOOK, Band, CLOSED, Fold, Motion, OPEN, Profile, Screen, TENT, logged_angle, logged_screen};
     use sim_core::hid::Orientation;
 
-    use super::{NOT_CONTINUOUS, continuous_angle, continuous_answer, gather, request, rest, stale_settings};
+    use super::{NOT_CONTINUOUS, TurnOps, continuous_angle, continuous_answer, gather, request, rest, stale_settings, turn_by};
+
+    /// A device for [`turn_by`]: the screen shows `shows` (after the relay or the sweep, as each
+    /// is set to land), relay steps fail from the `fail_at`th call, and every call is recorded.
+    #[derive(Default)]
+    struct Fake {
+        shows: Option<Orientation>,
+        relay_lands: bool,
+        sweep_lands: bool,
+        fail_at: Option<usize>,
+        rest: f64,
+        holds: bool,
+        relayed: Vec<Vec<sim_core::duo::RelayStep>>,
+        swept: Vec<Orientation>,
+    }
+
+    impl TurnOps for Fake {
+        fn relay(&mut self, steps: Vec<sim_core::duo::RelayStep>) -> Result<(), String> {
+            let n = self.relayed.len();
+            let orient = steps.iter().rev().find_map(|s| match s {
+                sim_core::duo::RelayStep::Orient(o) => Some(*o),
+                _ => None,
+            });
+            self.relayed.push(steps);
+            if self.fail_at.is_some_and(|at| n >= at) {
+                return Err("the relay exited".into());
+            }
+            if self.relay_lands {
+                self.shows = orient.or(self.shows);
+            }
+            Ok(())
+        }
+        fn landed(&mut self, _want: Orientation, _within: Duration) -> Option<Orientation> {
+            self.shows
+        }
+        fn resting(&mut self) -> Result<f64, String> {
+            Ok(self.rest)
+        }
+        fn sweep(&mut self, told: Orientation) -> Result<(), String> {
+            self.swept.push(told);
+            if self.sweep_lands {
+                self.shows = Some(sim_core::duo::mirrored(told));
+            }
+            self.holds = false;
+            Ok(())
+        }
+        fn relay_holds(&mut self) -> bool {
+            self.holds
+        }
+        fn mark_relay(&mut self) {
+            self.holds = true;
+        }
+    }
+
+    fn auto() -> (Vec<sim_core::duo::TurnPath>, Option<String>) {
+        sim_core::duo::turn_plan(sim_core::duo::Via::Auto, None).expect("auto")
+    }
+
+    #[test]
+    fn auto_turns_by_the_relay_when_the_screen_follows_it() {
+        let mut fake = Fake { shows: Some(Orientation::Portrait), relay_lands: true, ..Fake::default() };
+        let t = turn_by(&mut fake, auto(), Orientation::LandscapeRight, Screen::Outer, Some(Orientation::Portrait)).expect("turned");
+        assert_eq!((t.path, t.shown, t.fallback, t.note), (sim_core::duo::TurnPath::Relay, Some(Orientation::LandscapeRight), None, None));
+        assert_eq!(fake.relayed.len(), 1, "no takeover");
+        assert!(fake.swept.is_empty());
+        assert!(fake.holds, "the relay is known to hold the pose");
+    }
+
+    #[test]
+    fn an_app_that_doesnt_turn_is_a_turn_with_a_note_not_a_fallback() {
+        // The relay holds the pose and a portrait-only app (or the home screen) stays: no hinge
+        // move, no sweep (#3191 review).
+        let mut fake = Fake { shows: Some(Orientation::Portrait), holds: true, rest: CLOSED, ..Fake::default() };
+        let t = turn_by(&mut fake, auto(), Orientation::LandscapeRight, Screen::Outer, Some(Orientation::Portrait)).expect("turned");
+        assert_eq!((t.path, t.shown, t.fallback), (sim_core::duo::TurnPath::Relay, Some(Orientation::Portrait), None));
+        assert!(t.note.as_deref().is_some_and(|n| n.contains("stays in portrait")), "{:?}", t.note);
+        assert_eq!(fake.relayed.len(), 1, "no takeover");
+        assert!(fake.swept.is_empty());
+        // After a sweep the takeover runs once; an app that still stays is a note, and the relay
+        // holds the pose from then on.
+        let mut fake = Fake { shows: Some(Orientation::Portrait), rest: CLOSED, ..Fake::default() };
+        let t = turn_by(&mut fake, auto(), Orientation::LandscapeRight, Screen::Outer, Some(Orientation::Portrait)).expect("turned");
+        assert_eq!((t.path, t.fallback.is_none(), t.note.is_some()), (sim_core::duo::TurnPath::Relay, true, true));
+        assert_eq!(fake.relayed.len(), 2, "the orientation, then the takeover");
+        assert!(fake.swept.is_empty() && fake.holds);
+    }
+
+    #[test]
+    fn auto_falls_back_to_the_sweep_and_says_why() {
+        // Mid-way the takeover can't move the relay's hinge: the sweep turns it, telling the tool
+        // the cover screen's swapped landscape.
+        let mut fake = Fake { shows: Some(Orientation::Portrait), sweep_lands: true, rest: BOOK, ..Fake::default() };
+        let t = turn_by(&mut fake, auto(), Orientation::LandscapeRight, Screen::Outer, Some(Orientation::Portrait)).expect("turned");
+        assert_eq!((t.path, t.shown, t.note), (sim_core::duo::TurnPath::Sweep, Some(Orientation::LandscapeRight), None));
+        assert!(t.fallback.as_deref().is_some_and(|f| f.contains("between closed and open")), "{:?}", t.fallback);
+        assert_eq!(fake.swept, [Orientation::LandscapeLeft]);
+        // A sweep the app doesn't follow says so too.
+        let sweep = sim_core::duo::turn_plan(sim_core::duo::Via::Sweep, None).expect("sweep");
+        let mut fake = Fake { shows: Some(Orientation::LandscapeRight), ..Fake::default() };
+        let t = turn_by(&mut fake, sweep, Orientation::PortraitUpsideDown, Screen::Outer, None).expect("swept");
+        assert!(t.note.as_deref().is_some_and(|n| n.contains("stays in landscape-right")), "{:?}", t.note);
+        // A relay that fails outright falls back too, and says so.
+        let mut fake = Fake { shows: Some(Orientation::Portrait), sweep_lands: true, fail_at: Some(0), ..Fake::default() };
+        let t = turn_by(&mut fake, auto(), Orientation::Portrait, Screen::Inner, None).expect("turned");
+        assert_eq!(t.path, sim_core::duo::TurnPath::Sweep);
+        assert!(t.fallback.as_deref().is_some_and(|f| f.contains("the relay exited")), "{:?}", t.fallback);
+        // Both paths failing is the last one's error.
+        let mut fake = Fake { fail_at: Some(0), rest: BOOK, ..Fake::default() };
+        let relay = sim_core::duo::turn_plan(sim_core::duo::Via::Relay, None).expect("relay");
+        assert!(turn_by(&mut fake, relay, Orientation::Portrait, Screen::Inner, None).is_err());
+    }
+
+    #[test]
+    fn a_failed_takeover_puts_the_hinge_back_at_its_end() {
+        let relay = sim_core::duo::turn_plan(sim_core::duo::Via::Relay, None).expect("relay");
+        for end in [CLOSED, OPEN] {
+            let mut fake = Fake { shows: Some(Orientation::Portrait), fail_at: Some(1), rest: end, ..Fake::default() };
+            let e = turn_by(&mut fake, relay.clone(), Orientation::LandscapeLeft, Screen::Inner, None).expect_err("relay only");
+            assert!(e.contains("the relay exited"), "{e}");
+            assert_eq!(fake.relayed.last().map(Vec::as_slice), Some(&[sim_core::duo::RelayStep::Angle(end)][..]), "back at {end}");
+            assert!(fake.swept.is_empty(), "via relay never sweeps");
+        }
+    }
 
     #[test]
     fn a_continuous_fold_takes_an_angle_alone() {

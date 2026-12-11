@@ -2749,9 +2749,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "rotate",
-        "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: set?",
-        "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens (seconds: it finds its hinge \
-         pose first). Android: lock or user_rotation (clockwise) set the auto-rotate lock and its side instead, read back as {locked, user_rotation}",
+        "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: via?(auto|relay|sweep), set?",
+        "Rotate 90° clockwise, or to an orientation (iOS). Android: lock or user_rotation (clockwise) set the auto-rotate lock instead",
     ),
     (
         "fold",
@@ -2763,8 +2762,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          duration in seconds (default: SpringBoard's median hand fold per direction, faster opening than closing; 0 is the instant \
          swap, only from closed) and profile (default continuous, as the real device: the inner screen lights mid-fold; fade \
          cross-fades; default is SpringBoard's selected one). motion hand replays one whole sweep of SpringBoard's 100 Hz hand \
-         recording of the real device to closed or opened, of a band's speed (default medium, about 0.6 s). orientation (iOS) is the one SpringBoard \
-         is told with the fold (laptop and tent: landscape-right, the hinge on top). Returns angle (where SpringBoard left the hinge \
+         recording of the real device to closed or opened, of a band's speed (default medium, about 0.6 s). orientation (iOS) names what the screen \
+         the fold leaves in use shows, as rotate's does (laptop and tent stand hinge-level, the hinge on top: \
+         landscape-right on the inner screen, landscape-left on the cover, where a tent from closed stands; the other landscape \
+         makes either the book). Returns angle (where SpringBoard left the hinge \
          when it says, named in angle_source, else the target), target, posture (Android: closed, half-opened, opened, flipped or tent, or unknown when the guest reports none of them; iOS: closed, half-opened, opened, and laptop and tent by name unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS posture by angle is SpringBoard's own boundaries: closed below 5°, opened from 176°, half-opened between; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of \
          the screen in use, named in display), and on iOS motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once \
          before the hinge moves and not in seconds; the 32 most recent sets are kept. iOS continuous (with angle alone, iOS 27.2) moves the hinge as \
@@ -5867,6 +5868,8 @@ pub(crate) mod tests {
         assert_eq!(call(&mut s, "rotate", &json!({"device": "fold"})).expect_err("stopped"), "fold isn't running; boot it first");
         let err = call(&mut s, "rotate", &json!({"device": "fold", "orientation": "portrait"})).expect_err("iOS-only orientation");
         assert!(err.contains("`orientation` is iOS-only"), "{err}");
+        let err = call(&mut s, "rotate", &json!({"device": "fold", "via": "relay"})).expect_err("Duo-only via");
+        assert!(err.contains("iPhone Duo") && err.contains("auto|relay|sweep"), "{err}");
         let err = call(&mut s, "tap", &json!({"device": "fold", "x": 1, "y": 1, "display": "carplay"})).expect_err("no head unit");
         assert_eq!(err, "no head unit is running for this device: start one with `car_start`");
         let err = call(&mut s, "carplay", &json!({"device": "fold", "on": true})).expect_err("iOS-only");

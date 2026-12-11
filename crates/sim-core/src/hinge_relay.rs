@@ -10,7 +10,10 @@
 //! reads those, and SpringBoard's device pose (and its continuous fold) follows them.
 //!
 //! This module writes those payloads; an in-device program (`sim-coresim`'s `native/hingerelay.m`)
-//! posts them from a virtual HID service, one per line of hex on its stdin ([`line()`]).
+//! posts them from a virtual HID service, one per line of hex on its stdin ([`line()`]). The same
+//! relay takes an orientation (`orientation-picker-control`, [`orientation_line`], #3055).
+
+use crate::hid::Orientation;
 
 /// The vendor-defined usage page and usage the relay listens on.
 pub const USAGE_PAGE: u32 = 0xff61;
@@ -72,14 +75,49 @@ pub fn payload(degrees: u32) -> Vec<u8> {
 
 /// One line for the in-device program's stdin: `angle`'s payload in lowercase hex and a newline.
 pub fn line(angle: f64) -> Result<String, String> {
-    let payload = payload(degrees(angle)?);
+    Ok(hex_line(&payload(degrees(angle)?)))
+}
+
+/// The relay's name for an orientation (`orientation-picker-control`'s enum, as locationd's
+/// `CMDeviceStateRelayManager` reads it on iOS 27.2: `portrait`, `landscape-left`,
+/// `landscape-right`, `faceup`, `facedown`, `ambiguous`), named from the screen in use; it has
+/// none for upside-down.
+pub fn orientation_name(o: Orientation) -> Option<&'static str> {
+    match o {
+        Orientation::Portrait => Some("portrait"),
+        Orientation::LandscapeLeft => Some("landscape-left"),
+        Orientation::LandscapeRight => Some("landscape-right"),
+        Orientation::PortraitUpsideDown => None,
+    }
+}
+
+/// The relay's payload for an orientation named `name` ([`orientation_name`]), its NUL included.
+pub fn orientation_payload(name: &str) -> Vec<u8> {
+    let mut bytes = format!(
+        "<dict><key>type</key><string>enum</string><key>value</key><string>{name}</string>\
+         <key>source</key><string>orientation-picker-control</string></dict>"
+    )
+    .into_bytes();
+    bytes.push(0);
+    bytes
+}
+
+/// One line for the in-device program's stdin that sets the device's orientation to `o`; an error
+/// for one the relay has no name for.
+pub fn orientation_line(o: Orientation) -> Result<String, String> {
+    let name = orientation_name(o).ok_or_else(|| format!("the hinge relay has no {} orientation", o.as_str()))?;
+    Ok(hex_line(&orientation_payload(name)))
+}
+
+/// A payload in lowercase hex and a newline.
+fn hex_line(payload: &[u8]) -> String {
     debug_assert!(payload.len() <= MAX_PAYLOAD);
     let mut out = String::with_capacity(payload.len() * 2 + 1);
     for b in payload {
         out.push_str(&format!("{b:02x}"));
     }
     out.push('\n');
-    Ok(out)
+    out
 }
 
 /// What dropping a relay does next.
@@ -137,6 +175,17 @@ mod tests {
         assert_eq!(GUEST_120.len(), 154, "the length the probe dispatched");
         assert_eq!(payload(0).len(), 153, "and for 0°");
         assert!(String::from_utf8(payload(0)).expect("ASCII").contains(">0x0</integer>"));
+    }
+
+    #[test]
+    fn an_orientation_is_the_pickers_enum() {
+        let expected = b"<dict><key>type</key><string>enum</string><key>value</key><string>landscape-left</string>\
+                         <key>source</key><string>orientation-picker-control</string></dict>\0";
+        assert_eq!(orientation_payload("landscape-left"), expected.to_vec());
+        assert_eq!(orientation_name(Orientation::LandscapeRight), Some("landscape-right"));
+        assert!(orientation_line(Orientation::PortraitUpsideDown).is_err_and(|e| e.contains("portrait-upside-down")));
+        let line = orientation_line(Orientation::Portrait);
+        assert!(line.is_ok_and(|l| l.ends_with("00\n") && l.len() <= MAX_PAYLOAD * 2 + 1));
     }
 
     #[test]
