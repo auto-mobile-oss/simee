@@ -100,6 +100,7 @@ mod placement;
 mod player;
 mod popout;
 mod prefs_pane;
+mod presentation;
 mod record;
 mod recordings;
 mod registry;
@@ -297,6 +298,9 @@ pub struct State {
     /// This window runs a `--window-script` (#251): it follows the script, so real input isn't
     /// expected to work and the stage says so ([`SCRIPTED_NOTE`]).
     pub scripted: bool,
+    /// Presentation mode (#842): this window shows the device's canvas alone ([`panes::present`]).
+    /// Not saved: a window always opens with its tools.
+    pub presenting: bool,
     pub debug: debug::Debug,
     /// The unix socket this window serves the API on.
     pub socket: Option<String>,
@@ -884,6 +888,7 @@ fn init() -> State {
         mark: mark::Clock::default(),
         status: view3d_status,
         scripted: is_scripted(std::env::args()),
+        presenting: false,
         debug: debug::Debug::default(),
         socket: None,
         socket_error: None,
@@ -2560,6 +2565,7 @@ scene_sets![
     player::SCENES,
     popout::MAIN_SCENES,
     prefs_pane::SCENES,
+    presentation::SCENES,
     record::QUIT_SCENES,
     record::SCENES,
     recordings::SCENES,

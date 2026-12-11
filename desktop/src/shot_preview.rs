@@ -581,7 +581,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 /// `root` (the whole window) with the previews pinned over its bottom-right corner.
 pub fn over(mut root: El, s: &State, reduced: bool) -> El {
     let t = tok::theme(true);
-    for p in s.previews.placed(reduced) {
+    // Presenting shows the device alone: the shot is still saved, its thumbnail isn't drawn (#842).
+    let placed = if s.presenting { Vec::new() } else { s.previews.placed(reduced) };
+    for p in placed {
         if let Some(e) = s.previews.entry(p.id) {
             root = root.child(card(&p, e, t));
         }

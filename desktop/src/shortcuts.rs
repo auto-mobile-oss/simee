@@ -215,6 +215,7 @@ fn view_name(v: ViewItem) -> String {
         ViewItem::Data(p) => format!("The {} pane", p.name()),
         ViewItem::FrameRate => "The framerate HUD".into(),
         ViewItem::TabsLayout => "The tabs layout".into(),
+        ViewItem::Presentation => "Presentation mode".into(),
     }
 }
 

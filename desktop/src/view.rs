@@ -50,7 +50,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The 3D view's environment holds its motion still under reduced motion (#1383).
     crate::scene::environment::note_reduced_motion(s, reduced);
     // A page of the left pane's bottom group takes the stage's place (#1348, #1349).
-    let stage = match crate::placement::open_page(s) {
+    let stage = match crate::placement::open_page(s).filter(|_| !s.presenting) {
         Some(pane) => on_layer(&host, t, crate::placement::page(s, pane, leading, t)),
         None => stage,
     };
@@ -59,7 +59,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         if host.windows() { list.fill(host.list_fill(t)) } else { list }
     };
     // The prototype layouts (#281) replace the arrangement; the default is the panes as ever.
-    let root = match s.layout {
+    // Presenting takes every layout's arrangement away: the stage alone (#842).
+    let root = match if s.presenting { Layout::Panes } else { s.layout } {
         Layout::Panes => crate::panes::layout(s, t, leading, reduced, list(s), stage, panel),
         Layout::Placed => crate::panes::layout(s, t, leading, reduced, list(s), stage, panel),
         Layout::Rail => {
@@ -788,7 +789,10 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32,
     let body = crate::split_view::stage_body(s, body, t);
     // The canvas is the device's alone (#662): no data view ever shares it. `stage-area` is the
     // device's box, and the anchor a framerate HUD pins over it.
-    let below = col().key("stage-body").w_full().grow(1.0).min_h(0.0).px(16.0).pt(4.0).pb(16.0).gap(12.0).child(
+    // Presenting (#842): the canvas alone. No gutters, no toolbar, no status line.
+    let below = col().key("stage-body").w_full().grow(1.0).min_h(0.0).gap(12.0);
+    let below = if s.presenting { below } else { below.px(16.0).pt(4.0).pb(16.0) };
+    let below = below.child(
         col()
             .key("stage-area")
             .w_full()
@@ -800,6 +804,13 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32,
             // The drop highlight, HUDs, the record bar and pickers ([`crate::registry::VIEWS`]).
             .children(views(ViewSlot::StageOverlay, s, &cx)),
     );
+    if s.presenting {
+        // Where the title band is drawn the traffic lights sit over the top-left: a band above the
+        // device keeps them off it, and moves the window.
+        let band = crate::window_frame::draws_band(crate::window_frame::host())
+            .then(|| crate::panes::drag_band(el().key("present-band").w_full().h(crate::panes::PRESENT_BAND)));
+        return col().w_full().grow(1.0).min_w(0.0).children(band).child(below);
+    }
     let below = below.children(views(ViewSlot::StageNote, s, &cx));
     col().w_full().grow(1.0).min_w(0.0).child(crate::panes::stage_bar(s, leading, controls)).child(below)
 }
