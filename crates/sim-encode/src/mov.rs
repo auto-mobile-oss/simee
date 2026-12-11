@@ -23,7 +23,7 @@ impl Profile {
 }
 
 /// The field-handling atom's code (spelled out: a typo checker reads it as a word).
-const FIELD_ATOM: [u8; 4] = [b'f', b'i', b'e', b'l'];
+const FIELD_ATOM: [u8; 4] = 0x6669_656c_u32.to_be_bytes();
 
 fn io(e: std::io::Error) -> Error {
     Error::Source(e.to_string())
