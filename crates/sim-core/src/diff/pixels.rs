@@ -34,11 +34,23 @@ pub const DEFAULT_DELTA_E: f64 = 2.3;
 /// two of them, a region near black is noise in every metric.
 const DELTA_E_CONTENT_FACTOR: f64 = 2.0;
 /// CIELAB lightness (0 black, 100 white) up to which a pixel is "near black" for the
-/// just-noticeable cutoff: about sRGB gray 28, where a dark-mode surface's faint tints live. CIEDE2000's
-/// lightness weight is smallest there, so a step of two just-noticeable differences is a few levels.
-/// Above it (a saturated cyan, L* 91, or a deep blue like #000099, L* 16) the same mean ΔE can be a
-/// plainly different color, so it is not forgiven.
-const DARK_L: f64 = 10.0;
+/// just-noticeable cutoff: about sRGB gray 44, which takes in dark mode's surfaces and a faint tint
+/// on them. CIEDE2000's lightness weight is smallest there, so a step of two just-noticeable
+/// differences (4.6) is a few levels on black and a dozen on gray.
+///
+/// Calibrated on synthetic dark-mode frames (no device): the iOS surface #1C1C1E is L* 10.3, so the
+/// old cutoff of 10 left it out, and a faint tint on it still scored as content. Measured (ΔE
+/// from the surface):
+/// - A gray lift of #1C1C1E to #202022 (ΔE 1.3) reads as structure under every metric. The most a
+///   region may differ and be noise, 4.6, is a lift of 14 levels to #2A2A2C, L* 17.1; of #000000,
+///   22 levels to #161616, L* 7.3 (ΔE 4.3). The cutoff is that ceiling rounded up, 18.
+/// - #8E8E93 text is L* 59 (ΔE 40 from #1C1C1E, 46 from black), white text 100 (ΔE 85 and 100) and
+///   #3A3A3C, a divider or a disabled label, L* 24.5 (ΔE 9.5 and 15.7): all over the cutoff and far
+///   over 4.6, so content. An elevated card, #2C2C2E (L* 18.07, ΔE 8.2), is content by its ΔE too.
+/// - The cutoff has to stay under the deep blue and cyan steps this exists to keep: #000099 to
+///   #330099 (ΔE 3.2) ends at L* 20.1, and #00FFFF to #77FFFF (ΔE 4.0) at L* 91. Both are
+///   under 4.6 and are changes only because a side is over the cutoff.
+const DARK_L: f64 = 18.0;
 /// The largest `gap` honored: the grouping scan costs about `gap`² per differing pixel.
 pub const MAX_GAP: u32 = 32;
 /// Pixels around a region's box that its SSIM is computed over, for context.
@@ -218,8 +230,11 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
             // pixel on both sides is near black, a region under that is noise whatever its structure:
             // a faint tint on black has little contrast in YIQ units, and its edge would score as
             // structure. Brighter, a small step can be a real change, so the cutoff is not applied.
-            let (mean_de, dark) =
-                if structural || opts.metric == Metric::DeltaE { mean_delta_e(&a.rgba, &b.rgba, &hit, w, &g) } else { (0.0, false) };
+            let (mean_de, dark) = if structural || opts.metric == Metric::DeltaE {
+                mean_delta_e(&a.rgba, &b.rgba, &hit, w, &g, opts.metric == Metric::DeltaE)
+            } else {
+                (0.0, false)
+            };
             let over = opts.metric == Metric::DeltaE && mean_de > limit;
             let content = (structural || over) && !(dark && mean_de <= limit);
             let class = if content { Class::Content } else { Class::Noise };
@@ -239,16 +254,31 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
     Ok(PixelDiff { width: a.width, height: a.height, compared, differing, antialiased, regions })
 }
 
+/// A color whose weighted sRGB channel mean (Rec. 709 weights) is over this is not near black. The
+/// sRGB curve is convex, so a color's linear luminance is at least that of its channel mean's gray,
+/// and gray 46 is L* 19.6, over [`DARK_L`]: no near-black pixel is over it, and the test costs
+/// three multiplies where CIELAB costs three `powf` and a `cbrt`.
+const NOT_DARK_LUMA: f64 = 46.0;
+
+fn far_from_black(c: [f64; 3]) -> bool {
+    c[0] * 0.2127 + c[1] * 0.7152 + c[2] * 0.0722 > NOT_DARK_LUMA
+}
+
 /// The mean CIEDE2000 difference of the group's hit pixels, and whether both sides of every one of
-/// them are dark (CIELAB L* at most [`DARK_L`]).
-fn mean_delta_e(a: &[u8], b: &[u8], hit: &[bool], w: usize, g: &Group) -> (f64, bool) {
+/// them are dark (CIELAB L* at most [`DARK_L`]). Without `need_mean`, only the second is wanted, so
+/// the scan stops at the first pixel far from black, with no color math for it.
+fn mean_delta_e(a: &[u8], b: &[u8], hit: &[bool], w: usize, g: &Group, need_mean: bool) -> (f64, bool) {
     let mut sum = 0.0;
     let mut dark = true;
     for y in g.y0..=g.y1 {
         for x in g.x0..=g.x1 {
             let i = y * w + x;
             if hit[i] {
-                let (p, q) = (delta_e::lab(blended(a, i)), delta_e::lab(blended(b, i)));
+                let (pa, pb) = (blended(a, i), blended(b, i));
+                if !need_mean && (far_from_black(pa) || far_from_black(pb)) {
+                    return (0.0, false);
+                }
+                let (p, q) = (delta_e::lab(pa), delta_e::lab(pb));
                 dark &= p.l <= DARK_L && q.l <= DARK_L;
                 sum += delta_e::ciede2000(p, q);
             }

@@ -1028,7 +1028,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          distance against `threshold`, 0 to 1, as pixelmatch's; anti-aliased pixels are set aside), `ssim` (the same pixels, but a region is \
          content by structure alone, so a flat tint is not) or `delta_e` (CIEDE2000 against `delta_e`, default 2.3, one just-noticeable step: \
          weighs hue and chroma as an eye does, so a hue change at the same brightness is caught where `pixel` misses it). In every metric, \
-         a region that is near black on both sides (CIELAB lightness up to 10) and whose pixels differ by under two `delta_e` steps on average \
+         a region that is near black on both sides (CIELAB lightness up to 18, which takes in dark-mode surfaces such as #1C1C1E) and whose pixels differ by under two `delta_e` steps on average \
          is noise, so a faint tint on a dark-mode surface is the same screen. Differing pixels \
          within `gap` pixels (default 4, at most 32) of each other form one region, which is told as `noise` (font hinting, GPU rounding) or \
          `content` (a moved button, a missing row, other text) by its SSIM over the Y, I and Q planes. `mask` is a list of {x, y, width, height} \
