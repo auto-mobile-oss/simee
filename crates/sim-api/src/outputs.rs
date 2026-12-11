@@ -1210,7 +1210,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             target_bytes: number, reported_bytes: number, released_bytes: number,
             guest: {total_bytes: number|null, free_bytes: number|null, available_bytes: number|null, caches_bytes: number|null}}"#,
     ),
-    ("rotate", "{orientation?: string, rotation?: number|null, note?: string, locked?: boolean|null, user_rotation?: number|null}"),
+    (
+        "rotate",
+        "{orientation?: string, shown?: string, via?: string, fallback_reason?: string, seconds?: number, \
+         rotation?: number|null, note?: string, locked?: boolean|null, user_rotation?: number|null}",
+    ),
     (
         "fold",
         "{angle?: number|null, angle_source?: string, target?: number, posture?: string, springboard_posture?: string, folded?: boolean, display?: string, \

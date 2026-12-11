@@ -3858,6 +3858,11 @@ fn fold_continuous(s: &mut Session, p: &Value) -> Result<Value, String> {
     let angle = crate::duo::continuous_angle(p)?;
     let (set, open) = (s.set()?, s.opener());
     let udid = s.udid(p)?;
+    // The hinge may swap screens: a bare rotate steps from the lit screen afresh. Read first, so
+    // a slider's 30 sends a second take no lock.
+    if crate::duo::last_turn(&udid).is_some() {
+        crate::duo::remember_turn(&udid, None);
+    }
     let degrees = INPUT.run(&udid.clone(), move |input| {
         input.on_set(set, open);
         sim_coresim::autoreleasepool(|| input.hinge(&udid, angle))
@@ -4117,12 +4122,14 @@ fn rotate(device: &Device, wanted: Option<Orientation>) -> Result<Value, String>
 
 /// `rotate` on an iPhone Duo (#3055). Its inner screen ignores the orientation event (#880) and
 /// backboardd's orientation doesn't follow a turn, so a bare rotate steps clockwise from the
-/// orientation the lit screen shows ([`crate::duo::shown`]), as the desktop's Rotate does. `via`
+/// orientation the lit screen shows ([`crate::duo::shown`]), as the desktop's Rotate does, or on
+/// past one the app in front refused ([`duo::bare_step`]). `via`
 /// picks the path ([`duo::turn_plan`]): the hinge relay's orientation (about 0.3 s, iOS 27.2) or
 /// the display tool's sweep to where the hinge rests (seconds); `auto` tries the relay first and
 /// falls back to the sweep. The answer says the orientation asked for, the one the lit screen
 /// shows after (`shown`: an app that doesn't turn that way keeps its own), the path that ran
-/// (`via`), why the relay was passed over (`fallback_reason`) and the time taken.
+/// (`via`), why the relay was passed over (`fallback_reason`), the time taken, and a `note` where
+/// the device turned but the app kept its orientation.
 fn duo_rotate(s: &mut Session, p: &Value, device: &Device) -> Result<Value, String> {
     let wanted = opt_orientation(p)?;
     let via = duo::Via::parse(str_param(p, "via"))?;
@@ -4131,7 +4138,8 @@ fn duo_rotate(s: &mut Session, p: &Value, device: &Device) -> Result<Value, Stri
     let _turning = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let started = Instant::now();
     let shown = crate::duo::shown(device);
-    let next = wanted.unwrap_or_else(|| next_step(shown.map(|(_, o)| o), known_orientation(&info.udid)));
+    let shown_o = shown.map(|(_, o)| o);
+    let next = wanted.unwrap_or_else(|| duo::bare_step(shown_o, crate::duo::last_turn(&info.udid), known_orientation(&info.udid)));
     let (set, open) = (s.set()?, s.opener());
     let udid = info.udid.clone();
     let relay = move |steps: Vec<duo::RelayStep>| -> Result<(), String> {
@@ -4146,13 +4154,22 @@ fn duo_rotate(s: &mut Session, p: &Value, device: &Device) -> Result<Value, Stri
     TURNS.fetch_add(1, Ordering::AcqRel);
     let turned = turned?;
     remember_orientation(&info.udid, next);
-    Ok(json!({
+    crate::duo::remember_turn(&info.udid, Some(duo::LastTurn { from: shown_o, asked: next }));
+    let mut out = json!({
         "orientation": next.as_str(),
-        "shown": turned.shown.map(Orientation::as_str),
         "via": turned.path.as_str(),
-        "fallback_reason": turned.fallback,
         "seconds": (started.elapsed().as_secs_f64() * 1000.0).round() / 1000.0,
-    }))
+    });
+    // Each only where there is one: what the screen shows when it can be read, why `auto` passed
+    // the relay over, and that the device turned but the app in front kept its orientation.
+    for (key, value) in
+        [("shown", turned.shown.map(|o| o.as_str().to_owned())), ("fallback_reason", turned.fallback), ("note", turned.note)]
+    {
+        if let Some(value) = value {
+            out[key] = json!(value);
+        }
+    }
+    Ok(out)
 }
 
 /// Sends key reports [`KEY_GAP`] apart, against deadlines from the first ([`pace`]), so a busy
@@ -5768,6 +5785,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             TURNS.fetch_add(1, Ordering::AcqRel);
             let folded = crate::duo::fold(&device, p);
             TURNS.fetch_add(1, Ordering::AcqRel);
+            crate::duo::remember_turn(&device.info().udid, None);
             // A fold that told SpringBoard an orientation (laptop, tent, or one given) turned the
             // device: a bare `rotate` turns on from there.
             if let Some(o) = folded.as_ref().ok().and_then(|r| r["orientation"].as_str()).and_then(Orientation::parse) {

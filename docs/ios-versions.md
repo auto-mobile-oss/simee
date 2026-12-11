@@ -420,7 +420,15 @@ hinge slider streams angles that way on that runtime ([api.md](api.md), `fold`).
   - `auto` (the default) tries the relay, then the sweep, and says why in `fallback_reason`.
 
   The answer's `shown` is what the lit screen shows after: an iPhone app on the cover screen
-  keeps its own orientation when asked for upside-down. Checked on iOS 27.2 (2026-12-11) with
+  keeps its own orientation when asked for upside-down, and a portrait-only app or the cover's
+  home screen keeps portrait. The device turned all the same, so the answer says so in a `note`
+  rather than moving the hinge or sweeping: the relay holds SpringBoard's pose until a sweep or
+  fold by simee (simee records both), so only the first relay turn after one takes it back. A
+  bare rotate whose last ask the app refused steps on from that ask, not from what the screen
+  still shows, so it goes round (portrait, landscape-right, upside-down refused, landscape-left)
+  instead of asking for the refused one again. `fold`'s `orientation` names landscape the same
+  way, for the screen the fold leaves in use: `fold closed --orientation landscape-right` shows
+  landscape-right on the cover, its camera on the right. Checked on iOS 27.2 (2026-12-11) with
   Safari: the sweep turned the inner screen to all four orientations and the cover to portrait
   and both landscapes (Safari stays out of upside-down there); the relay turned both screens to
   portrait and both landscapes, with the camera on the same side as the sweep's.

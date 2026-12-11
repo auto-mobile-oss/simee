@@ -1770,6 +1770,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             };
             d.console(&commands).map(|lines| json!(lines))
         }
+        // `via` picks an iPhone Duo's turn path (#3055): an Android device has one.
+        "rotate" if str_param(p, "via").is_some() => {
+            Err(format!("`via` picks how an iPhone Duo turns ({}); Android's rotate turns by its console", sim_core::duo::Via::CHOICES))
+        }
         // `lock` / `user_rotation` (#2484) set the rotation settings and read them back, over adb.
         "rotate" if crate::android_display_profile::rotation_request(p)?.is_some() => {
             let (lock, user) = crate::android_display_profile::rotation_request(p)?.unwrap_or_default();

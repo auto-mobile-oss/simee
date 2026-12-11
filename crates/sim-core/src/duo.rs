@@ -547,6 +547,79 @@ pub fn sweep_orientation(screen: Screen, o: Orientation) -> Orientation {
     }
 }
 
+/// The screen a fold from `before` to a hinge at `angle` leaves in use: the end's own at either
+/// end ([`expected_screen`]); between, the cover screen until the hinge opens past about 85° and
+/// the inner one until it closes below about 20° (SpringBoard's swap boundaries).
+pub fn screen_after(before: Screen, angle: f64) -> Screen {
+    expected_screen(angle).unwrap_or(match before {
+        Screen::Outer if angle < SWAP_OPEN => Screen::Outer,
+        Screen::Inner if angle > SWAP_CLOSE => Screen::Inner,
+        Screen::Outer => Screen::Inner,
+        Screen::Inner => Screen::Outer,
+    })
+}
+
+/// A `fold`'s orientation as the display tool is told it and as simee names it on `screen`, the
+/// screen the fold leaves in use ([`screen_after`]), in that order. An orientation `given` with
+/// the fold names what that screen shows, as `rotate`'s does ([`sweep_orientation`]: the cover
+/// screen swaps the sweep's landscapes); a posture's own (`posture`, [`HINGE_LEVEL`]) is the
+/// tool's, so the name simee answers with is swapped instead.
+pub fn fold_orientation(screen: Screen, given: Option<Orientation>, posture: Option<Orientation>) -> Option<(Orientation, Orientation)> {
+    match (given, posture) {
+        (Some(o), _) => Some((sweep_orientation(screen, o), o)),
+        (None, Some(p)) => Some((p, sweep_orientation(screen, p))),
+        (None, None) => None,
+    }
+}
+
+/// The last turn simee asked of an iPhone Duo's lit screen: what it showed then (`from`, `None`
+/// where it couldn't be read) and the orientation asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LastTurn {
+    pub from: Option<Orientation>,
+    pub asked: Orientation,
+}
+
+/// The last turn of `udid` in `kept`, [`turns_with`]'s lines (one per device, kept by simee
+/// across processes: each CLI call is one).
+pub fn last_turn(kept: &str, udid: &str) -> Option<LastTurn> {
+    kept.lines().rev().find_map(|line| {
+        let [id, from, asked] = line.split('\t').collect::<Vec<_>>()[..] else { return None };
+        (id == udid).then_some(())?;
+        Some(LastTurn { from: Orientation::parse(from), asked: Orientation::parse(asked)? })
+    })
+}
+
+/// `kept` with `udid`'s last turn replaced by `turn` (`None`: forgotten, a fold moved the hinge),
+/// at most [`KEPT_POSES`] lines.
+pub fn turns_with(kept: &str, udid: &str, turn: Option<LastTurn>) -> String {
+    let mut lines: Vec<String> = kept
+        .lines()
+        .filter(|line| line.split('\t').count() == 3 && line.split('\t').next().is_some_and(|id| !id.is_empty() && id != udid))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    lines.extend(turn.map(|t| format!("{udid}\t{}\t{}\n", t.from.map_or("-", Orientation::as_str), t.asked.as_str())));
+    let drop = lines.len().saturating_sub(KEPT_POSES);
+    lines.drain(..drop);
+    lines.concat()
+}
+
+/// The orientation a bare `rotate` of an iPhone Duo asks for: one step clockwise of what the lit
+/// screen shows (`shown`, [`shown_orientation`]), else of `cached` (what simee last set). Where
+/// the screen still shows what it showed before simee's `last` ask, the app in front refused that
+/// orientation (most phone apps have no upside-down; a portrait-only app or the home screen turns
+/// to none): one step on from the ask instead, so bare rotates go round rather than asking for
+/// the refused one again. A screen that shows something else was turned since, by the ask or by
+/// another tool: on from what it shows.
+pub fn bare_step(shown: Option<Orientation>, last: Option<LastTurn>, cached: Option<Orientation>) -> Orientation {
+    let from = match (shown, last) {
+        (Some(s), Some(LastTurn { from: Some(f), asked })) if f == s && asked != s => asked,
+        (Some(s), _) => s,
+        (None, _) => cached.unwrap_or(Orientation::Portrait),
+    };
+    from.clockwise()
+}
+
 /// The path that turns an iPhone Duo (#3055).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TurnPath {
@@ -594,6 +667,20 @@ impl Via {
 /// How long after a display-tool sweep SpringBoard keeps following the sweep's pose and ignores
 /// the relay's, seconds: the sweep's 10 s testing lock, and one more for the clock's whole seconds.
 pub const SWEEP_LOCK_S: u64 = 11;
+
+/// Whether the hinge relay holds SpringBoard's pose, so an orientation it sends turns the device
+/// whether or not the app in front follows: `swept_at` is when simee's last sweep or fold under
+/// this SpringBoard ended, `relay_at` when the relay last turned the device or moved its hinge
+/// (Unix seconds). A SpringBoard no sweep has reached follows the relay; after a sweep it ignores
+/// the relay until the relay's hinge moves ([`relay_takeover`]). A sweep by another tool leaves
+/// no record, so it isn't seen here.
+pub fn relay_holds(swept_at: Option<u64>, relay_at: Option<u64>) -> bool {
+    match (swept_at, relay_at) {
+        (None, _) => true,
+        (Some(swept), Some(relay)) => relay >= swept,
+        (Some(_), None) => false,
+    }
+}
 
 /// Where the relay's hinge goes and comes back from to hand SpringBoard's pose back to the relay
 /// after a sweep (an orientation alone is ignored until the relay's hinge moves): 4° in from the
@@ -655,6 +742,12 @@ pub enum RelayStep {
 /// interpolation and SpringBoard's orientation deferral while the pose changes.
 pub const RELAY_SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
 
+/// The end a hinge resting at `rest` is at, where [`relay_takeover`] brings the relay's hinge
+/// back to (and where a takeover that fails partway puts it back).
+pub fn relay_end(rest: f64) -> f64 {
+    if rest <= CLOSED + 0.5 { CLOSED } else { OPEN }
+}
+
 /// The relay steps that take SpringBoard's pose back from a sweep and then turn the device to
 /// `next`, for a hinge resting at `rest` with the screen showing `shown`: the shown orientation
 /// first (a hinge move re-sends the relay's last one, which may be stale), the hinge out to
@@ -664,7 +757,7 @@ pub fn relay_takeover(shown: Orientation, rest: f64, next: Orientation) -> Vec<R
     let Some(nudge) = relay_nudge(rest) else {
         return Vec::new();
     };
-    let end = if rest <= CLOSED + 0.5 { CLOSED } else { OPEN };
+    let end = relay_end(rest);
     vec![
         RelayStep::Orient(shown),
         RelayStep::Angle(nudge),
@@ -1349,6 +1442,76 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_rotate_walks_past_an_orientation_the_app_refuses() {
+        use Orientation::*;
+        // The cover screen with an app that has no upside-down: asked for it, the screen keeps
+        // landscape-right. Bare rotates from portrait go on to landscape-left and portrait, never
+        // stuck asking for upside-down again (#3191 review).
+        let refuses = |shown: Orientation, asked: Orientation| if asked == PortraitUpsideDown { shown } else { asked };
+        let (mut shown, mut last) = (Portrait, None);
+        let mut asked = Vec::new();
+        for _ in 0..5 {
+            let next = bare_step(Some(shown), last, last.map(|l: LastTurn| l.asked));
+            last = Some(LastTurn { from: Some(shown), asked: next });
+            shown = refuses(shown, next);
+            asked.push(next);
+        }
+        assert_eq!(asked, [LandscapeRight, PortraitUpsideDown, LandscapeLeft, Portrait, LandscapeRight]);
+        // A portrait-only app (or the home screen) keeps portrait: the asks still go round.
+        let (mut last, mut asked) = (None, Vec::new());
+        for _ in 0..4 {
+            let next = bare_step(Some(Portrait), last, None);
+            last = Some(LastTurn { from: Some(Portrait), asked: next });
+            asked.push(next);
+        }
+        assert_eq!(asked, [LandscapeRight, PortraitUpsideDown, LandscapeLeft, Portrait]);
+    }
+
+    #[test]
+    fn a_fold_names_its_orientation_on_the_screen_it_lands_on() {
+        use Orientation::*;
+        assert_eq!(screen_after(Screen::Inner, CLOSED), Screen::Outer);
+        assert_eq!(screen_after(Screen::Outer, OPEN), Screen::Inner);
+        assert_eq!(screen_after(Screen::Outer, TENT), Screen::Outer, "a tent from closed keeps the cover");
+        assert_eq!(screen_after(Screen::Inner, TENT), Screen::Inner, "and from open the inner screen");
+        assert_eq!(screen_after(Screen::Outer, BOOK), Screen::Inner, "a book from closed swaps");
+        // `fold closed --orientation landscape-right` lands where `rotate` means by the name.
+        let (told, named) = fold_orientation(Screen::Outer, Some(LandscapeRight), None).expect("given");
+        assert_eq!((told, named), (LandscapeLeft, LandscapeRight));
+        assert_eq!(shown_orientation(DUO, OUTER_PX, measured_ui(Screen::Outer, told)), LandscapeRight);
+        assert_eq!(fold_orientation(Screen::Inner, Some(LandscapeRight), None), Some((LandscapeRight, LandscapeRight)));
+        // A tent's own orientation goes to the tool as it is; on the cover it's named swapped.
+        assert_eq!(fold_orientation(Screen::Outer, None, Some(HINGE_LEVEL)), Some((HINGE_LEVEL, LandscapeLeft)));
+        assert_eq!(fold_orientation(Screen::Inner, None, None), None);
+    }
+
+    #[test]
+    fn the_last_turn_is_kept_per_device_across_processes() {
+        use Orientation::*;
+        let turn = LastTurn { from: Some(LandscapeRight), asked: PortraitUpsideDown };
+        let kept = turns_with("", "A", Some(turn));
+        let kept = turns_with(&kept, "B", Some(LastTurn { from: None, asked: Portrait }));
+        assert_eq!(last_turn(&kept, "A"), Some(turn));
+        assert_eq!(last_turn(&kept, "B"), Some(LastTurn { from: None, asked: Portrait }));
+        let kept = turns_with(&kept, "A", None);
+        assert_eq!((last_turn(&kept, "A"), last_turn(&kept, "B").is_some()), (None, true));
+        assert_eq!(last_turn("garbage\nA\tportrait\n", "A"), None);
+    }
+
+    #[test]
+    fn a_bare_rotate_steps_from_the_screen_when_something_else_turned_it() {
+        use Orientation::*;
+        // Another tool turned the screen since simee's last ask: step on from what it shows.
+        let last = Some(LastTurn { from: Some(Portrait), asked: LandscapeRight });
+        assert_eq!(bare_step(Some(LandscapeLeft), last, Some(LandscapeRight)), Portrait);
+        // The turn showed: on from there.
+        assert_eq!(bare_step(Some(LandscapeRight), last, Some(LandscapeRight)), PortraitUpsideDown);
+        // Unreadable screen: on from what simee last set, else portrait.
+        assert_eq!(bare_step(None, last, Some(LandscapeLeft)), Portrait);
+        assert_eq!(bare_step(None, None, None), LandscapeRight);
+    }
+
+    #[test]
     fn via_picks_the_turn_path() {
         assert_eq!(Via::parse(None), Ok(Via::Auto));
         assert_eq!(Via::parse(Some("relay")), Ok(Via::Relay));
@@ -1375,6 +1538,14 @@ mod tests {
         assert!(relay_refusal(Portrait, Some("old runtime".into()), None).is_some_and(|e| e.contains("old runtime")));
         assert!(relay_refusal(Portrait, None, Some(3)).is_some_and(|e| e.contains("3 s ago")));
         assert_eq!(relay_nudge(BOOK), None, "between the ends the relay's hinge stays put");
+    }
+
+    #[test]
+    fn the_relay_holds_the_pose_until_a_sweep_and_again_once_it_takes_it_back() {
+        assert!(relay_holds(None, None), "no sweep since SpringBoard started");
+        assert!(!relay_holds(Some(100), None), "a sweep took it");
+        assert!(!relay_holds(Some(100), Some(90)), "a sweep since the relay's last turn");
+        assert!(relay_holds(Some(100), Some(120)), "the relay took it back");
     }
 
     #[test]

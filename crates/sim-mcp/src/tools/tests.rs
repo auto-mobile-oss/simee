@@ -137,7 +137,7 @@ fn descriptions_say_what_a_method_does_where_and_in_what_units() {
     assert!(find("fold").contains("Platforms: Android, iOS."), "the iPhone Duo folds too");
     assert!(find("appearance").contains("Platforms: Android, iOS."));
     assert!(find("dynamic_island").contains("Platforms: iOS."));
-    assert!(find("boot").contains("task") && find("boot").contains("Can take a while"));
+    assert!(find("boot").contains("task") && find("boot").contains("Long-running"));
     assert!(!find("tap").contains("task"));
     // Coordinates in device pixels where the method takes them; not for the touchpad's own units.
     for m in ["tap", "swipe", "touch", "stylus", "pointer"] {
