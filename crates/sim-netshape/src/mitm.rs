@@ -1299,7 +1299,7 @@ mod tests {
     }
 
     /// WebSocket frames over a decrypted tunnel (`wss://`): the app gets the origin's bytes as the
-    /// origin sent them, and the flow, logged when the connection closes, holds both ways' frames.
+    /// origin sent them, and the flow, logged at the upgrade, holds both ways' frames while it is open and after.
     #[test]
     fn websocket_frames_are_logged_over_a_decrypted_tunnel() {
         let r = rig("wss", 1024, true);
@@ -1317,6 +1317,17 @@ mod tests {
         let mut sent = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".to_vec();
         sent.extend_from_slice(WS_ANSWER);
         assert_eq!(got, sent, "the relay passes the origin's bytes through unchanged");
+        // The flow is there, with its frames, before the socket closes.
+        let until = Instant::now() + Duration::from_secs(10);
+        let open = loop {
+            let flows = r.proxy.flows_since(0, true);
+            if let Some(f) = flows.into_iter().find(|f| f.status == Some(101) && f.ws_frames.len() == 3) {
+                break f;
+            }
+            assert!(Instant::now() < until, "no frames while open: {:?}", r.proxy.flows_since(0, false));
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(open.ws_open);
         drop(tls);
         let flows = finished(&r);
         let f = flows.iter().find(|f| f.status == Some(101)).expect("the upgrade's flow");
@@ -1324,7 +1335,7 @@ mod tests {
             f.ws_frames.iter().map(|w| (w.dir.as_str(), w.opcode.as_str(), w.body.as_ref().map(|b| b.data.as_str()))).collect();
         assert_eq!(seen, [("up", "text", Some("ping-me")), ("down", "text", Some("pong-me")), ("down", "close", None)]);
         assert_eq!(f.ws_frames[2].close_code, Some(1000));
-        assert_eq!((f.path.as_deref(), f.inspect.as_deref()), (Some("/socket"), Some("decrypted")));
+        assert_eq!((f.path.as_deref(), f.inspect.as_deref(), f.ws_open), (Some("/socket"), Some("decrypted"), false));
         // A listing without bodies keeps the frames' shape and leaves their payloads out.
         let listed = r.proxy.flows_since(0, false);
         let l = listed.iter().find(|f| f.status == Some(101)).expect("listed");

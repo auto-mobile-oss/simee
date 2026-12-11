@@ -449,6 +449,24 @@ pub const PORT_TAKEN: &str = "is taken by another simee instance";
 /// How long a lock is waited for while a forked child that hasn't yet `exec`ed may hold a copy of it.
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// A held lock file that lets go with `unlock()` before it closes. A `flock` belongs to the open
+/// file description, so a child another thread forked and hasn't yet `exec`ed holds a copy of it:
+/// closing our descriptor alone leaves the lock held until that `exec`.
+pub struct Unlocking(pub std::fs::File);
+
+impl std::ops::Deref for Unlocking {
+    type Target = std::fs::File;
+    fn deref(&self) -> &std::fs::File {
+        &self.0
+    }
+}
+
+impl Drop for Unlocking {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Takes `lock`, waiting out a phantom holder for a moment. A child another thread of this process
 /// forked and hasn't yet `exec`ed holds a copy of every open descriptor, and the lock lives with
 /// the open file: it looks taken for the few milliseconds until that `exec`, though its owner
@@ -1144,7 +1162,7 @@ impl Env {
         let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
         // Held while copying, so the golden can't start (or is refused if it's running).
         let lock_path = src_disks.join("instance.lock");
-        let lock = std::fs::File::create(&lock_path).map_err(|e| io(&lock_path, e))?;
+        let lock = std::fs::File::create(&lock_path).map(Unlocking).map_err(|e| io(&lock_path, e))?;
         if !try_lock_settled(&lock) {
             return Err(Error::Config(format!("{golden} is running; stop it before cloning it")));
         }
@@ -1627,6 +1645,20 @@ mod tests {
     fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<PathBuf> {
         let pairs: Vec<(String, PathBuf)> = pairs.iter().map(|(k, v)| ((*k).to_owned(), PathBuf::from(v))).collect();
         move |k: &str| pairs.iter().find(|(name, _)| name == k).map(|(_, v)| v.clone())
+    }
+
+    #[test]
+    fn an_unlocking_guard_frees_the_lock_though_a_forked_copy_of_the_descriptor_lives() {
+        let path = std::env::temp_dir().join(format!("emu-avd-unlocking-{}.lock", std::process::id()));
+        let guard = Unlocking(std::fs::File::create(&path).expect("create"));
+        guard.try_lock().expect("taken");
+        // What a child forked and not yet exec'd holds: another descriptor of the same open file.
+        let forked = guard.try_clone().expect("copy");
+        drop(guard);
+        let next = std::fs::File::create(&path).expect("open");
+        assert!(next.try_lock().is_ok(), "freed by the guard, not by the copy's close");
+        drop(forked);
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]

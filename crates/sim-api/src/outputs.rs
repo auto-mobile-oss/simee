@@ -1073,7 +1073,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             protocol?: string, request_headers?: [[string]], response_headers?: [[string]], request_body_size?: number,
             response_body_size?: number, content_type?: string, ttfb_ms?: number, request_body?: @body, response_body?: @body,
             inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string, breakpoint?: string,
-            ws_frames?: [@ws_frame], ws_dropped?: number}]"#,
+            ws_frames?: [@ws_frame], ws_dropped?: number, ws_open?: boolean, ws_next?: number}]"#,
     ),
     (
         "network_har",

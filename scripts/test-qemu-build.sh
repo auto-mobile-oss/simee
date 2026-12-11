@@ -19,12 +19,17 @@ check() {
 is() { if "$@"; then echo ok; else echo no; fi; }
 
 pin() { sed -n "s/^$2=//p" "$1" | head -1; }
-wf() { sed -n "s/^  $1: *//p" "$root/.github/workflows/software-mode.yml" | head -1; }
+wf() { sed -n "s/^  $1: *//p" "$root/.github/workflows/${2:-software-mode.yml}" | head -1; }
 version=$(pin "$here/qemu-build.sh" VERSION)
 sha=$(pin "$here/qemu-build.sh" SHA256)
 
-# 1. One release is pinned in three places; they must move together.
+# 1. One release is pinned in several places; they must move together.
 check "the workflow pins the same version" "$(is test "$(wf QEMU_VERSION)" = "$version")"
+# The cache key is qemu-<version>-...; cache-prune.sh keeps only the newest per arch and OS, so
+# workflows that disagree would delete each other's entry on main.
+for w in bench-linux.yml bench-linux-matrix.yml; do
+  check "$w pins the same version" "$(is test "$(wf QEMU_VERSION "$w")" = "$version")"
+done
 check "the workflow pins the same SHA-256" "$(is test "$(wf QEMU_SHA256)" = "$sha")"
 check "soft-host.sh pins the same version" "$(is test "$(pin "$here/bench/soft-host.sh" QEMU_VERSION)" = "$version")"
 check "soft-host.sh pins the same SHA-256" "$(is test "$(pin "$here/bench/soft-host.sh" QEMU_SHA256)" = "$sha")"

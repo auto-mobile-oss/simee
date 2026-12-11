@@ -155,19 +155,20 @@ impl Request {
 
 fn face_args(f: &Face, component_flag: &str) -> String {
     match f {
-        Face::Component(c) => format!(" --ecn {component_flag} {c}"),
-        Face::Package(p) => format!(" --es watchFaceId {p}"),
+        Face::Component(c) => format!(" --ecn {component_flag} '{c}'"),
+        Face::Package(p) => format!(" --es watchFaceId '{p}'"),
     }
 }
 
 impl Surface {
-    /// The broadcast that changes the surface.
+    /// The broadcast that changes the surface. Components and faces are single-quoted: the guest's
+    /// shell would take a nested class's `$Inner` for a variable. They can't hold a `'`.
     pub fn command(&self) -> String {
         match self {
-            Self::Tile { component } => format!("{SURFACE} --es operation add-tile --ecn component {component}"),
+            Self::Tile { component } => format!("{SURFACE} --es operation add-tile --ecn component '{component}'"),
             Self::WatchFace { face } => format!("{SURFACE} --es operation set-watchface{}", face_args(face, "component")),
             Self::Complication { component, face, slot, kind } => format!(
-                "{SURFACE} --es operation set-complication --ecn component {component}{} --ei slot {slot} --ei type {kind}",
+                "{SURFACE} --es operation set-complication --ecn component '{component}'{} --ei slot {slot} --ei type {kind}",
                 face.as_ref().map(|f| face_args(f, "watchface")).unwrap_or_default()
             ),
         }

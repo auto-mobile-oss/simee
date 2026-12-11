@@ -6,6 +6,7 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sim_core::form_factor::FormFactor;
 use sim_core::wear_surface::{Ambient, Answer, Request, Surface, show_tile_command, wakefulness};
 
 const LIMIT: Duration = Duration::from_secs(15);
@@ -14,6 +15,16 @@ const SETTLE: Duration = Duration::from_secs(3);
 const EVERY: Duration = Duration::from_millis(200);
 
 pub(crate) const NATIVE_MISSING: &str = "this has no native path yet (the guest agent); use backend stock or auto";
+
+/// Refuses a device that isn't a Wear OS watch, before any adb call (a phone told to go ambient
+/// would just sleep).
+pub(crate) fn require_watch(d: &sim_android::Device) -> Result<(), String> {
+    match d.info.form_factor {
+        Some(FormFactor::Watch) => Ok(()),
+        Some(other) => Err(format!("`wear` drives a Wear OS watch; {} is a {}", d.info.name, other.as_str())),
+        None => Err(format!("`wear` drives a Wear OS watch; {}'s form factor isn't known", d.info.name)),
+    }
+}
 
 /// The parameters, checked before anything reaches the device.
 pub(crate) fn request(p: &Value) -> Result<Request, String> {
@@ -28,8 +39,23 @@ pub(crate) fn wear_stock(adb: &sim_android::apps::Adb, req: &Request) -> Result<
         }
         None => wakefulness(&adb.shell_output("dumpsys power", LIMIT)?.1).map(str::to_owned),
     };
-    let surface = req.surface.as_ref().map(|s| run_surface(adb, s)).transpose()?;
+    // A failed surface still says where ambient got to: it already ran.
+    let surface = req
+        .surface
+        .as_ref()
+        .map(|s| {
+            run_surface(adb, s).map_err(|e| match req.ambient {
+                Some(a) => format!("{e} (ambient was set first: {})", ambient_note(a, wake.as_deref())),
+                None => e,
+            })
+        })
+        .transpose()?;
     Ok(sim_core::wear_surface::result(req.ambient, wake.as_deref(), surface))
+}
+
+fn ambient_note(state: Ambient, wake: Option<&str>) -> String {
+    let want = if state == Ambient::On { "on" } else { "off" };
+    format!("requested {want}, wakefulness {}, reached {}", wake.unwrap_or("unknown"), state.reached(wake))
 }
 
 /// The wakefulness once it is the one `state` means, else the last one read.

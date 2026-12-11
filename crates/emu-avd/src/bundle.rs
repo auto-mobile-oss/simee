@@ -261,7 +261,7 @@ impl Env {
             return Err(Error::Config(format!("{name} has no simee user data yet (boot it once with emu, then stop it)")));
         }
         let lock_path = disks_dir.join("instance.lock");
-        let lock = std::fs::File::create(&lock_path).map_err(|e| Error::Io(lock_path.clone(), e))?;
+        let lock = std::fs::File::create(&lock_path).map(crate::Unlocking).map_err(|e| Error::Io(lock_path.clone(), e))?;
         if !crate::try_lock_settled(&lock) {
             return Err(Error::Config(format!("{name} is running; stop it before exporting it")));
         }

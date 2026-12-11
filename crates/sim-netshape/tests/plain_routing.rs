@@ -666,8 +666,8 @@ mod websocket {
         port
     }
 
-    /// The client gets the origin's bytes as sent, and the flow (logged when the connection
-    /// closes) holds both directions' frames.
+    /// The client gets the origin's bytes as sent, and the flow (logged at the upgrade) holds both
+    /// directions' frames while the socket is still open.
     #[test]
     fn plain_websocket_frames_are_logged_and_the_bytes_pass_unchanged() {
         let o = origin();
@@ -690,7 +690,6 @@ mod websocket {
         c.write_all(&frame).expect("frame");
         assert!(fill(&mut c, &mut buf, HEAD.len() + ANSWER.len()), "the answer");
         assert_eq!(buf, [HEAD, ANSWER].concat(), "unchanged");
-        drop(c);
         let until = Instant::now() + Duration::from_secs(10);
         let ws = loop {
             let f = p.flows_since(0, true);
@@ -700,6 +699,12 @@ mod websocket {
             assert!(Instant::now() < until, "no frames: {f:?}");
             std::thread::sleep(Duration::from_millis(20));
         };
+        assert!(ws.ws_open, "the client has not closed");
+        drop(c);
+        while p.flows_since(0, false).iter().any(|x| x.ws_open) {
+            assert!(Instant::now() < until, "never closed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let seen: Vec<(&str, &str)> = ws.ws_frames.iter().map(|w| (w.dir.as_str(), w.opcode.as_str())).collect();
         assert_eq!(seen, [("up", "text"), ("down", "text"), ("down", "close")]);
         assert_eq!((ws.status, ws.path.as_deref(), ws.inspect.as_deref()), (Some(101), Some("/live"), Some("plain")));
