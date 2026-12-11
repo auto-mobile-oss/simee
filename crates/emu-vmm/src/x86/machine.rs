@@ -754,7 +754,69 @@ mod tests {
         let mut feature = [0u8; 4];
         assert!(t.board.mmio.read_at(cfg + 4, &mut feature).is_some(), "the common config answers");
         assert!(t.board.mmio.read_at(msix, &mut feature).is_some(), "the MSI-X table answers");
-        // INTA of slot 8 reaches the GSI the _PRT names.
-        assert_eq!(pci_intx_gsi(8, 0), 16 + 3);
+    }
+
+    /// Adds virtio-rng at slot 8, brings it up through the buses as a driver would (its queue's MSI-X
+    /// vector `queue_vector`) and has it complete one request.
+    fn rng_request(b: &mut Board, queue_vector: u16, before_request: impl FnOnce(&Board)) {
+        use crate::virtio::queue::tests::Driver;
+        let ram = 0x4000_0000;
+        let mem = Arc::new(GuestRam::new(ram, 0x10_0000).expect("ram"));
+        let f = b.add_virtio_pci(8, Box::new(crate::virtio::rng::Rng::new()), mem.clone());
+        let (_, cfg) = pci_slot_bars(8);
+        let w = |b: &Board, off: u64, len: usize, v: u64| assert!(b.mmio.write_at(cfg + off, &v.to_le_bytes()[..len]).is_some());
+        w(b, 0x14, 1, 0);
+        w(b, 0x14, 1, 3);
+        w(b, 0x08, 4, 1);
+        w(b, 0x0c, 4, 1);
+        w(b, 0x14, 1, 0xb);
+        let mut drv = Driver::at(ram + 0x1000, 8);
+        w(b, 0x16, 2, 0);
+        w(b, 0x18, 2, 8);
+        w(b, 0x1a, 2, u64::from(queue_vector));
+        w(b, 0x20, 8, drv.cfg.desc);
+        w(b, 0x28, 8, drv.cfg.avail);
+        w(b, 0x30, 8, drv.cfg.used);
+        w(b, 0x1c, 2, 1);
+        w(b, 0x14, 1, 0xf);
+        before_request(b);
+        drv.push(&mem, &[(ram + 0x8000, 16, true)]);
+        assert!(b.mmio.write_at(f.notify_address(0), &0u16.to_le_bytes()).is_some());
+    }
+
+    /// Without MSI-X the device's INTA goes through the IOAPIC input the `_PRT` names.
+    #[test]
+    fn a_virtio_pci_interrupt_reaches_the_apic_through_intx() {
+        let mut t = board();
+        route(&t.board, pci_intx_gsi(8, 0), 0x33);
+        rng_request(&mut t.board, 0xffff, |_| {});
+        assert_eq!(t.inject.take(), [0x33]);
+    }
+
+    /// With MSI-X enabled the queue's table entry is the message, delivered as an APIC interrupt.
+    #[test]
+    fn a_virtio_pci_interrupt_reaches_the_apic_through_msi_x() {
+        let mut t = board();
+        rng_request(&mut t.board, 1, |b| {
+            let cfg32 = |reg: u32| {
+                assert!(b.pio.write(PCI_ADDRESS, &(0x8000_0000 | (8 << 11) | reg).to_le_bytes()));
+                let mut d = [0u8; 4];
+                assert!(b.pio.read(PCI_DATA, &mut d));
+                u32::from_le_bytes(d)
+            };
+            // Walk the capability list to MSI-X (ID 0x11) and enable it.
+            let mut at = cfg32(0x34) & 0xfc;
+            while cfg32(at) & 0xff != 0x11 {
+                at = (cfg32(at) >> 8) & 0xfc;
+            }
+            assert!(b.pio.write(PCI_ADDRESS, &(0x8000_0000 | (8 << 11) | at).to_le_bytes()));
+            assert!(b.pio.write(PCI_DATA + 2, &0x8000u16.to_le_bytes()));
+            // Entry 1: the local APIC's window, vector 0x42, unmasked.
+            let (msix, _) = pci_slot_bars(8);
+            for (off, v) in [(0u64, 0xfee0_0000u32), (4, 0), (8, 0x42), (12, 0)] {
+                assert!(b.mmio.write_at(msix + 16 + off, &v.to_le_bytes()).is_some());
+            }
+        });
+        assert_eq!(t.inject.take(), [0x42]);
     }
 }

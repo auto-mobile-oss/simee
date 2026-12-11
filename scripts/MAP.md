@@ -9,7 +9,9 @@
 - `automobile-farm.sh` (every device through one private AutoMobile daemon; `automobile-daemon.sh` starts, joins and stops it, and the harnesses join it through `AM_DAEMON_ENV`)
 - `automobile-harness-android.sh`
 - `automobile-harness.sh`
+- `bench/android-balloon.sh` (a memory balloon target per Android device, #2719: the emu process's `footprint` a set time after boot with no balloon, free page reporting alone and `memory {target_mib}`, plus lowmemorykiller kills, the guest's available memory and the first app launch after the inflate; clones of the image's golden, one at a time)
 - `bench/android-boot-timeline.py` (a warm emu boot's launch and boot breakdown: `-verbose`'s `emu: launch +N ms` stages from the spawn, then the guest's `ro.boottime.*` and `boot_progress_*` on its own clock; docs/android.md "Launch and warm-boot breakdown") (#2724)
+- `bench/android-messages.sh` (Google Messages off in a golden clone, #2720: `settle`'s tail and guest CPU-s with Messages on and off, and the first and second `sms`; clones of the image's golden, one boot each)
 - `bench/android-park.sh` (parking an Android device on emu: the emu process tree's host CPU running idle and parked, `park`'s time, and a `device_lease` of the parked device until `adb shell echo ok` answers; its own AVD, or `--avd`/`--port` for one already running) (#2717)
 - `bench/cli-start.sh` (the `simee` CLI's cold start per automation step, #3017: `--version`, `help` and a `screenshot` forwarded to `simee serve`, under hyperfine, `--baseline` for a before/after; `bench/fake-emu-console.py` stands in for the emu behind it, advertised and answering its console's `screenshot` at once)
 - `bench/ios-clone.sh` (iOS device creation: a clone of a golden against `simctl create`, time to a booted device and disk per device; `bench/run-all.sh` lists it as `ios-clone`)
