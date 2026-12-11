@@ -1069,18 +1069,25 @@ mod real_encoder {
         let mut find = lookup(&display);
         let origin = Instant::now();
         let started = rec.call("record_start", &json!({}), &mut find).expect("record_start");
+        let started_at = Instant::now();
         let id = id_of(&started);
         let frames0 = display.frames_sent();
         wait_until("5 s of frames", || display.frames_sent() - frames0 >= u64::from(FPS) * 5);
         let stop_at = Instant::now();
         let m: Manifest = serde_json::from_value(rec.call("record_stop", &json!({"id": id}), &mut find).expect("record_stop")).unwrap();
-        let wall = stop_at - origin;
+        let stopped_at = Instant::now();
         let frames = display.frames_sent() - frames0;
         let dir = root.0.join("recordings/emulator-5554").join(&id);
         let segs = check_files(&dir, &m);
         let video = m.video.as_ref().unwrap();
         assert_eq!((video.width, video.height), display.size());
-        assert!(segs.len() >= 3, "5 s is two sealed segments and a tail: {:?}", index(&dir));
+        let samples: u64 = segs.iter().map(|s| s.runs.len() as u64).sum();
+        // A cut waits for the first IDR after the segment has run 1.5 s, and the IDRs come every 1.5 s of the
+        // take from the first one's phase: 5 s holds one cut or two as that phase falls (the unloaded run
+        // on a quiet host cut twice, a loaded one's IDRs were late). Where the encoder kept up with the
+        // display the take must have cut at least once; a starved one may not have reached an IDR yet.
+        let kept_up = samples * 4 >= frames * 3;
+        assert!(segs.len() >= if kept_up { 2 } else { 1 }, "5 s is a sealed segment and a tail: {:?}", index(&dir));
         // Every segment decodes from its own first sample with the init's parameter sets.
         let (sps, pps) = parameter_sets(&std::fs::read(dir.join("video/init.mp4")).unwrap());
         for (n, seg) in segs.iter().enumerate() {
@@ -1089,13 +1096,20 @@ mod real_encoder {
             let size = sim_encode::Decoder::new().expect("decoder").decode(&first).unwrap_or_else(|e| panic!("segment {n}: {e}"));
             assert_eq!(size, display.size(), "segment {n}");
         }
-        // The span is the wall time the take ran within a frame (and the start's wait for the first IDR).
+        // The span is the wall time the take ran within a frame. The take began somewhere between the
+        // call and its return (the start waits for the first IDR) and ended somewhere between the
+        // stop's call and its return, and a loaded host stretches both calls: the bounds are those
+        // windows, not a fixed allowance around one instant.
         let shown = Duration::from_nanos(m.span.t1_ns);
         let frame = ms(1000 / u64::from(FPS));
-        assert!(shown.abs_diff(wall) <= frame * 2 + SCHEDULING, "the take spans {shown:?} of a {wall:?} wall time");
-        // Frames in the segments are the frames the display drew in that time, give or take the ends.
-        let samples: usize = segs.iter().map(|s| s.runs.len()).sum();
-        assert!((samples as u64).abs_diff(frames) <= 6.max(frames / 10), "{samples} samples for {frames} frames drawn");
+        let (least, most) = (stop_at - started_at, stopped_at - origin);
+        assert!(shown + frame * 2 + SCHEDULING >= least, "the take spans {shown:?}, under the {least:?} between its start and the stop");
+        assert!(shown <= most + frame * 2 + SCHEDULING, "the take spans {shown:?}, over the {most:?} the call took");
+        // The encoder keeps the newest frame: one that falls behind skips the frames it missed rather than
+        // queueing them, so a loaded host records fewer samples than the display drew, never more (give
+        // or take the ends). A quarter of them is the floor: below it the encoder stalled rather than lagged.
+        assert!(samples <= frames + 6, "{samples} samples for {frames} frames drawn: more than the display drew");
+        assert!(samples * 4 >= frames, "{samples} samples for {frames} frames drawn: the encoder stalled");
         assert!(m.warnings.is_empty(), "{:?}", m.warnings);
     }
 
@@ -2462,12 +2476,20 @@ mod audio_tap {
         (started, feed)
     }
 
+    /// Waits until the host clock reads more than the 50 ms the tests put a buffer before the take's
+    /// origin. Where the clock counts from the process's first read (Windows), a test that is the
+    /// process's first reads a few ms at its start and `origin - 50 ms` would wrap below zero.
+    fn clock_past_the_pre_roll() {
+        wait_until("the host clock to pass 50 ms", || sim_hostclock::mono_ns() > 50_000_000);
+    }
+
     fn buffer(t_mono_ns: u64, value: i16) -> Buffer {
         Buffer { t_mono_ns, sample_rate: RATE, pcm: vec![value; BUF * 2], discontinuity: false }
     }
 
     #[test]
     fn a_takes_audio_lands_in_segments_on_the_recording_clock_with_gaps_kept() {
+        clock_past_the_pre_roll();
         let rig = Rig::new();
         let (started, feed) = fake_audio(&rig.rec);
         let answer = rig.start(json!({"audio": true}));
@@ -2565,6 +2587,7 @@ mod audio_tap {
     fn an_android_tee_lands_in_segments_on_the_recording_clock() {
         use sim_android::audio::{AudioTee, TeeHold};
         use sim_core::audio_tee::{Layout, SLOT_HEADER_LEN, Writer};
+        clock_past_the_pre_roll();
         let rig = Rig::new();
         let path = rig.root.0.join("audio-1-tee.ring");
         let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
