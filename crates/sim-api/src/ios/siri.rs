@@ -6,10 +6,12 @@
 //! entitlement assistantd checks. On iOS 27.2, "what time is it" opens Siri with the request shown
 //! and then its clock answer. On iOS 26.5 the request reaches Siri the same way (SpringBoard's
 //! `SASRequestSourceTesting` activation, carrying the text), but Siri dismisses itself at once and
-//! posts "Siri Not Available: Data for using Siri is downloading": that runtime has no on-device
-//! understanding assets ("no UOD support") and Siri's network check fails. XCUISiriService takes
-//! the same path, so it gets the same answer. The call can't tell this apart yet: it returns once
-//! assistantd has the request.
+//! posts "Siri Not Available: Data for using Siri is downloading": SpringBoard's
+//! `+[AFUISiriSession availabilityState]` finds `+[AFConnection isAvailable]` NO (no network path,
+//! and no on-device understanding: "no UOD support") and doesn't start the request. XCUISiriService
+//! takes the same path, so it gets the same answer. The tool reads those same inputs once
+//! assistantd has the request and answers `declined`, which this call returns as `unavailable`
+//! with the reason (a few milliseconds: it waits only for the network monitor's first update).
 //!
 //! Two other routes were tried and don't work (PR #3080): HID's Siri button crashes iOS 27.2's
 //! backboardd, and the `dtuhidd` route opens only Siri's voice orb, with no way to type.
@@ -62,10 +64,11 @@ fn native_check(d: Device) -> Result<Device, String> {
 fn native(d: &Device, phrase: &str) -> Result<Value, String> {
     let tool = tool(d)?;
     let out = d.exec_within(&tool, &["ask".to_owned(), phrase.to_owned()], &[], TOOL_TIMEOUT).map_err(err)?;
-    match SiriReply::parse(&out.stdout)? {
+    match SiriReply::parse(&out.stdout, &out.stderr)? {
         SiriReply::Sent => Ok(json!({})),
         SiriReply::Off(why) => Err(format!("{}: {why}", d.info().name)),
         SiriReply::Unavailable(why) => Err(format!("unavailable: Siri can't be asked on {}: {why}", d.info().name)),
+        SiriReply::Declined(why) => Err(format!("unavailable: Siri can't answer on {}: {why}", d.info().name)),
     }
 }
 
@@ -80,7 +83,7 @@ fn tool(d: &Device) -> Result<String, String> {
     let section = format!("-Wl,-sectcreate,__TEXT,__entitlements,{}", plist.display());
     // The entitlements are part of the build: other ones make another tool.
     let source = format!("{SOURCE}\n/* entitlements:\n{ENTITLEMENTS}*/\n");
-    let path = sim_netshape::objc_tool(sdk, "siritool", &source, &["-framework", "Foundation", &section])?;
+    let path = sim_netshape::objc_tool(sdk, "siritool", &source, &["-framework", "Foundation", "-framework", "Network", &section])?;
     Ok(path.display().to_string())
 }
 

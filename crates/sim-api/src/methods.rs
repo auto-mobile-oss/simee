@@ -2810,8 +2810,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "iOS only: open Siri with a typed request, as if phrase (at most 1000 bytes) had been spoken; Siri answers it on \
          screen (read it with observe or a screenshot). Native sends AssistantServices' typed request to assistantd from an \
          in-device tool, what XCTest's XCUISiriService does; it returns once assistantd has the request, not when an answer or \
-         intent finished. Siri must be on in the device's settings (it is on a new simulator). On iOS 26.5 Siri answers \
-         \"Siri Not Available\" (that runtime lacks Siri's on-device assets). Stock: unsupported, since \
+         intent finished. Siri must be on in the device's settings (it is on a new simulator). When SpringBoard dismisses the \
+         request at once (iOS 26.5: \"Siri Not Available\", no network path and no on-device understanding) it answers \
+         Unavailable with the reason. Stock: unsupported, since \
          `simctl` has no Siri button or assistant command. Returns {backend_used}",
     ),
     (
