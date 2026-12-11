@@ -460,7 +460,8 @@ impl Engine {
                 t = Some(t.map_or(left, |t| t.min(left)));
             }
         }
-        let paused = self.listeners.iter().filter_map(|l| l.paused_until);
+        // Only a pause still ahead is a deadline: a past one would be a zero timeout.
+        let paused = self.listeners.iter().filter_map(|l| l.paused_until).filter(|d| *d > now);
         let deadlines = self
             .udp
             .values()
@@ -1215,5 +1216,31 @@ fn io_result(r: io::Result<usize>) -> (usize, io::Result<usize>) {
 fn evict<K: Copy + Eq + std::hash::Hash, V>(flows: &mut HashMap<K, V>, deadline: impl Fn(&V) -> Instant) {
     if let Some(k) = flows.iter().min_by_key(|(_, v)| deadline(v)).map(|(k, _)| *k) {
         flows.remove(&k);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::Nat;
+
+    fn engine() -> Engine {
+        let nat = Nat::new(Config::default()).expect("nat");
+        Engine::new(Config::default(), nat.shared.clone())
+    }
+
+    /// A listener paused after EMFILE holds the thread's timeout to the pause; once it has
+    /// passed, it isn't a deadline: the thread sleeps on, not spins at a zero timeout.
+    #[test]
+    fn a_passed_accept_pause_is_not_a_zero_timeout() {
+        let mut e = engine();
+        let l = std::sync::Arc::new(std::net::TcpListener::bind("127.0.0.1:0").expect("bind"));
+        let mut listener = Listener::new(5000, Sock::Tcp(l));
+        listener.paused_until = Some(Instant::now() + Duration::from_secs(60));
+        e.listeners.push(listener);
+        let ahead = e.timeout().expect("the pause is a deadline");
+        assert!(ahead > Duration::from_secs(30), "{ahead:?}");
+        e.listeners[0].paused_until = Some(Instant::now() - Duration::from_millis(1));
+        assert_eq!(e.timeout(), None, "a passed pause is no deadline");
     }
 }

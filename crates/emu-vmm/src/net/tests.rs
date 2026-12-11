@@ -1404,18 +1404,32 @@ fn a_redirect_survives_a_guest_reset() {
     }
 }
 
-/// `redir add` with no NAT to serve it (no eth0) is refused, not accepted into a table nothing
-/// reads; a NAT that is gone refuses it too.
+/// `redir add` on a machine with no NAT (no eth0) is refused, not accepted into a table
+/// nothing reads; so is one whose NAT is gone.
 #[test]
 fn a_redirect_is_refused_without_a_nat() {
     let redirects = Arc::new(redirect::Redirects::default());
-    let port = free_port();
-    assert!(matches!(redirects.add(tcp_redir(port, 5000)), Err(redirect::AddError::NoNat)));
+    redirects.no_nat();
+    assert!(matches!(redirects.add(tcp_redir(free_port(), 5000)), Err(redirect::AddError::NoNat)));
     assert!(redirects.list().is_empty());
+
+    let redirects = Arc::new(redirect::Redirects::default());
     let n = nat(Config { redirects: Some(redirects.clone()), ..Config::default() });
-    redirects.add(tcp_redir(port, 5000)).expect("served");
+    redirects.add(tcp_redir(free_port(), 5000)).expect("served");
     drop(n);
     assert!(matches!(redirects.add(tcp_redir(free_port(), 5000)), Err(redirect::AddError::NoNat)));
+}
+
+/// While the NAT is still coming up (not attached yet) `redir add` is kept for it, not refused:
+/// the NAT takes the table when it attaches.
+#[test]
+fn a_redirect_added_before_the_nat_attaches_is_kept() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let port = free_port();
+    redirects.add(tcp_redir(port, 5000)).expect("the NAT may yet attach");
+    assert_eq!(redirects.list().len(), 1);
+    let _n = nat(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    assert!(matches!(redirects.add(tcp_redir(port, 5000)), Err(redirect::AddError::Active)));
 }
 
 /// A listener whose `accept` fails for lack of descriptors is left alone for a moment and the
