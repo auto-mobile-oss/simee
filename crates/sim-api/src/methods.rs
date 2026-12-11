@@ -840,11 +840,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, path?, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
         "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start. For an agent, a scaled JPEG \
          (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) \
-         shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), for a local client that wants pixels, and over a binary reply the bytes follow the line; a resized image adds \
+         shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), and over a binary reply the bytes follow the line; a resized image adds \
          image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take \
          `screen`'s units, which differ on a folded Android foldable). simulate shows the screen as a viewer with that color vision \
-         (Machado et al. 2009, severity 1) or low acuity (blur) sees it, computed on the host, the same on both platforms; severity \
-         0-1 (default 1) scales it (a straight blend from the unchanged screen). highlights: true draws the device's live `highlight` shapes over the image (before it is scaled) and adds `highlights`, how many. The device is untouched. backend: native \
+         or low acuity (blur) sees it, computed on the host, the same on both platforms; severity \
+         0-1 (default 1) scales it. highlights: true draws the device's live `highlight` shapes over the image (before it is scaled) and adds `highlights`, how many. backend: native \
          (console, framebuffer) or stock (adb screencap, simctl io; main display only)",
     ),
     (
@@ -1202,7 +1202,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed skips an identical build \
          ({skipped: true, reason}); reset_data clears its data too",
     ),
-    ("uninstall", "device, bundle_id; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
+    ("uninstall", "device, bundle_id; Android: user?; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (
         "launch",
         "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?; Android: activity?, extras?, \
@@ -1211,7 +1211,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Android: activity (of the app), \
          extras, flags, user as intent's; wait_foreground: 30 s at most",
     ),
-    ("terminate", "device, bundle_id; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
+    ("terminate", "device, bundle_id; Android: user?; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
     // An app's lifecycle (#2442): AutoMobile's AppStateWaiter, LaunchForegroundWait, AppLifecycle and CrashApp.
     (
         "app_state",
@@ -1823,10 +1823,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "logs",
         "device, last?, stream?(false), since?, regex?, backend?(auto|native|stock); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?, buffer?, clear?(false)",
         "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, \
-         min_level (V..F). stream: one kept stream (iOS: stop_stream stops it). regex filters lines. backend, since (Unix \
-         ms), buffer (comma-separated main, system, crash, events, radio; default or all) or clear \
-         (empties them) read the live log once, with backend_used (Android: buffers, cleared). Native: simee's agent on logd's sockets (Android, API \
-         30+), log show via CoreSimulator (iOS). Stock: adb logcat -d -b (-c), simctl spawn log show",
+         min_level (V..F). stream: a kept stream (iOS: stop_stream ends it). regex filters lines. backend, since (Unix \
+         ms), buffer (comma-separated main, system, crash, events, radio; default all) or clear \
+         (empties them) read once, with backend_used (Android: buffers, cleared). Native: simee's agent on logd (Android 30+), \
+         CoreSimulator (iOS). Stock: adb logcat, simctl",
     ),
     (
         "processes",

@@ -302,7 +302,8 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
         }
         "uninstall" => {
             let package = need_str(p, "bundle_id")?;
-            null(d.adb(android)?.uninstall(package))
+            let user = user_param(p)?;
+            null(d.adb(android)?.uninstall_for(package, user.as_ref()))
         }
         "launch" => {
             let package = need_str(p, "bundle_id")?;
@@ -358,7 +359,8 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
         }
         "terminate" => {
             let package = need_str(p, "bundle_id")?;
-            null(d.adb(android)?.terminate(package))
+            let user = user_param(p)?;
+            null(d.adb(android)?.terminate_for(package, user.as_ref()))
         }
         "apps" => {
             let all = opt_bool(p, "all")?.unwrap_or(false);
@@ -375,6 +377,11 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             Ok(json!({"url": url, "app": app}))
         }
     }
+}
+
+/// The optional `user` of `uninstall` and `terminate`: an id, `current` or `all`.
+fn user_param(p: &Value) -> Result<Option<sim_core::intent::User>, String> {
+    p.get("user").filter(|v| !v.is_null()).map(sim_core::intent::User::parse).transpose()
 }
 
 /// `launch` with a named activity, extras, flags, a user, `wait_foreground` or a `backend` (#2439):
@@ -3892,6 +3899,15 @@ mod tests {
                 "shell pm uninstall com.example.app",
             ]
         );
+        let before = adb.calls().len();
+        assert_eq!(run(&mut s, "terminate", json!({"bundle_id": "com.example.app", "user": 10})), Ok(Value::Null));
+        assert_eq!(run(&mut s, "uninstall", json!({"bundle_id": "com.example.app", "user": "10"})), Ok(Value::Null));
+        assert_eq!(
+            adb.calls()[before..],
+            ["shell am force-stop --user 10 com.example.app", "shell pm uninstall --user 10 com.example.app"]
+        );
+        assert!(run(&mut s, "uninstall", json!({"bundle_id": "com.example.app", "user": "all"})).expect_err("all").contains("user id"));
+        assert!(run(&mut s, "terminate", json!({"bundle_id": "com.example.app", "user": "bob"})).is_err());
         std::fs::remove_dir_all(root).ok();
     }
 
