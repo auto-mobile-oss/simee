@@ -3226,6 +3226,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-aap"
+version = "0.4.0"
+dependencies = [
+ "rcgen",
+ "rustls",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "simee-android"
 version = "0.4.0"
 dependencies = [
