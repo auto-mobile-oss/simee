@@ -72,7 +72,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "devices",
         "booted?, platform?(android|ios), form_factor?; iOS: set?",
-        "List devices with platform, form factor, sub-platform and links; an Android AVD this host can't boot (another architecture, or API 28 and older) also has `boot_blocker`, the reason and an `emu -provision <api>` to try (API 28 and older boot with EMU_ALLOW_OLD_IMAGES=1, which clears it)",
+        "List devices with platform, form factor, sub-platform and links; an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 boots API 28 and older)",
     ),
     (
         "runtimes",
@@ -662,9 +662,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "shutdown",
         "device; iOS: set?, force?",
         "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: \
-         true records that device's own launchd_sim and its process tree, asks the service whatever the state, then stops each \
-         recorded process still running, re-parented ones too (up to about 42 s); returns swept (processes stopped after the \
-         service's call) and killed (of those, the ones that needed SIGKILL)",
+         true asks the service whatever the state, then stops what is left of the device's launchd_sim tree, re-parented \
+         processes too (up to about 42 s): swept (stopped after the service's call), killed (of those, by SIGKILL)",
     ),
     (
         "erase",
@@ -1129,8 +1128,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "type",
         "device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock)",
         "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first \
-         empties the focused field (Android below API 34 reads it back, ~2 s a read, and a field that keeps text gets a \
-         `warning`; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only",
+         empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text \
+         stays; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only",
     ),
     (
         "key",
@@ -1160,10 +1159,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("uninstall", "device, bundle_id; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (
         "launch",
-        "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?; Android: activity?, wait_foreground?",
+        "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?; Android: activity?, extras?, \
+         flags?, user?, wait_foreground?, backend?(auto|native|stock)",
         "Launch an app; returns pid (Android: and activity). restart (default true) terminates first, false \
-         fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Android: activity starts that one; \
-         wait_foreground: 30 s at most",
+         fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Android: activity (of the app), \
+         extras, flags, user as intent's; wait_foreground: 30 s at most",
     ),
     ("terminate", "device, bundle_id; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
     // An app's lifecycle (#2442): AutoMobile's AppStateWaiter, LaunchForegroundWait, AppLifecycle and CrashApp.
@@ -1762,9 +1762,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, last?, stream?(false), since?, regex?, backend?(auto|native|stock); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?, buffer?, clear?(false)",
         "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, \
          min_level (V..F). stream: one kept stream (iOS: stop_stream stops it). regex keeps matching lines. backend, since (Unix \
-         ms, e.g. a session's start), buffer (comma-separated main, system, crash, events, radio; default or all) or clear \
-         (empties them) read the running device's log once, with backend_used (Android: buffers, cleared). Native: Android, simee's guest agent on logd's sockets (API 30+); iOS, log show via CoreSimulator. \
-         Stock: adb logcat -d -b (-c); simctl spawn log show",
+         ms), buffer (comma-separated main, system, crash, events, radio; default or all) or clear \
+         (empties them) read the running device's log once, with backend_used (Android: buffers, cleared). Native: simee's agent on logd's sockets (Android, API \
+         30+), log show via CoreSimulator (iOS). Stock: adb logcat -d -b (-c), simctl spawn log show",
     ),
     (
         "processes",
@@ -2712,8 +2712,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "rotate",
         "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: set?",
-        "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens, finding its hinge pose first \
-         (can take seconds). Android: lock or user_rotation (0-3 clockwise) sets the auto-rotate lock and the side it holds instead (see display_profile), read back as {locked, user_rotation}",
+        "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens (seconds: it finds its hinge \
+         pose first). Android: lock or user_rotation (clockwise) set the auto-rotate lock and its side instead, read back as {locked, user_rotation}",
     ),
     (
         "fold",

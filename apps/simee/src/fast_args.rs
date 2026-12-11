@@ -120,6 +120,10 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "malloc_stack_logging long=malloc-stack-logging default=false num_args=0 action=SetTrue",
             "activity long=activity num_args=1 action=Set",
             "wait_foreground long=wait-foreground default=false num_args=0 action=SetTrue",
+            "extras long=extras num_args=1 action=Set",
+            "flags long=flag num_args=1 action=Append",
+            "user long=user num_args=1 action=Set",
+            "backend long=backend num_args=1 action=Set",
             "help long=help short=h num_args=0 action=Help",
         ],
     ),
@@ -189,6 +193,10 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
             malloc_stack_logging: false,
             activity: None,
             wait_foreground: false,
+            extras: None,
+            flags: Vec::new(),
+            user: None,
+            backend: None,
         },
         ["terminate", device, bundle_id] => Cmd::Terminate { device: s(device), bundle_id: s(bundle_id) },
         _ => return None,
@@ -225,8 +233,10 @@ mod tests {
                 format!("key {device} {key} {keycode} {modifiers:?} {long_press} {hold:?} {backend:?}")
             }
             Cmd::OpenUrl { device, url, route, bundle_id } => format!("open-url {device} {url} {route:?} {bundle_id:?}"),
-            Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, activity, wait_foreground } => {
-                format!("launch {device} {bundle_id} {ui_trace} {malloc_stack_logging} {activity:?} {wait_foreground}")
+            Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, activity, wait_foreground, extras, flags, user, backend } => {
+                format!(
+                    "launch {device} {bundle_id} {ui_trace} {malloc_stack_logging} {activity:?} {wait_foreground} {extras:?} {flags:?} {user:?} {backend:?}"
+                )
             }
             Cmd::Terminate { device, bundle_id } => format!("terminate {device} {bundle_id}"),
             _ => "another command".to_owned(),

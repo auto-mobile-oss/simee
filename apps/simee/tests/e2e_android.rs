@@ -65,6 +65,36 @@ fn foreground_names_the_resumed_activity() {
     assert!(!sim(&["foreground", &avd, "--backend", "native"]).status.success(), "no native path yet");
 }
 
+/// `launch` with a component, an extra, a flag, a user and `wait_foreground` (#2439): Settings'
+/// Wi-Fi activity is the one in front when it returns, by either backend.
+#[test]
+fn launch_starts_a_named_activity_with_extras_and_waits_for_it() {
+    let Some(avd) = avd() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    for backend in ["stock", "native"] {
+        let pid = ok(&[
+            "launch",
+            &avd,
+            "com.android.settings",
+            "--activity",
+            "com.android.settings/.Settings$WifiSettingsActivity",
+            "--extras",
+            r#"{"simee_e2e": "it's; x", "n": 3}"#,
+            "--flag",
+            "FLAG_ACTIVITY_CLEAR_TOP",
+            "--user",
+            "0",
+            "--wait-foreground",
+            "--backend",
+            backend,
+        ]);
+        assert!(pid.trim().parse::<i64>().is_ok_and(|p| p > 0), "{backend}: {pid}");
+        let f = json(&["foreground", &avd, "--json"]);
+        assert_eq!(f["bundle_id"].as_str(), Some("com.android.settings"), "{backend}: {f}");
+        assert!(f["activity"].as_str().is_some_and(|a| a.contains("Wifi")), "{backend}: {f}");
+    }
+}
+
 #[test]
 fn input_commands_succeed() {
     let Some(avd) = avd() else { return };
