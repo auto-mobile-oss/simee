@@ -464,16 +464,18 @@ scripts/ondevice-build.sh                       # android, plus ios on macOS, in
 scripts/ondevice-build.sh --out /tmp/od ios     # one platform, another directory
 scripts/ondevice-build.sh --test android        # the APKs, then the Android modules' unit tests
 scripts/ondevice-build.sh ios:iphone,watchos     # only those runner variants
-scripts/ondevice-build.sh ios:prototype-agent    # only the prototype agent dylib (#2528)
+scripts/ondevice-build.sh ios:prototype-agent    # the prototype agent dylib (#2528): only by name, never in the default
 ```
 
 The script prints one `<kind> <path>` line per artifact: `android-apk`, `ios-app`, `ios-ui-test-runner` and
 `ios-xctestrun` (the placeholder), and `ctrlproxy-<variant>-app`, `-ui-test-runner` and `-xctestrun` for each runner
-variant (`iphone`, `tvos`, `visionos`, `watchos`), and `prototype-agent-dylib` for AutoMobile's prototype agent
-(`ondevice/ios/prototype-agent`, an ad-hoc signed simulator dylib for this host's architecture; it needs Xcode's Metal
-Toolchain, `xcodebuild -downloadComponent metalToolchain`), which `prototype_launch` inserts: simee looks for it
-in `SIMEE_PROTOTYPE_AGENT`, else `prototype-agent/` beside its executable or one directory up, else this checkout's
-`ondevice/out/ios/prototype-agent/`. An Android APK is named for its module (`wear-fixture-debug.apk`), and one in a subdirectory for its
+variant (`iphone`, `tvos`, `visionos`, `watchos`), and with `ios:prototype-agent` (not part of `ios`'s default, so CI's
+on-device step doesn't build it) `prototype-agent-dylib` for AutoMobile's prototype agent (`ondevice/ios/prototype-agent`,
+an ad-hoc signed simulator dylib for this host's architecture; a few minutes of whole-module Swift, and it needs Xcode's
+Metal Toolchain, `xcodebuild -downloadComponent metalToolchain`, but not xcodegen), which `prototype_launch` inserts.
+simee looks for it in `SIMEE_PROTOTYPE_AGENT`, read from the environment of the process serving the call (a running
+`simee serve`'s, not the CLI's when a server answers), else takes the newest of `prototype-agent/` beside its
+executable, one directory up, and this checkout's `ondevice/out/ios/prototype-agent/`. An Android APK is named for its module (`wear-fixture-debug.apk`), and one in a subdirectory for its
 path (`playground-app-debug.apk`). By hand: `cd ondevice/android && ./gradlew assembleDebug testDebugUnitTest :protocol:test`, and
 `cd ondevice/ios && xcodegen generate && xcodebuild -project OnDevice.xcodeproj -scheme Placeholder -destination 'generic/platform=iOS Simulator'
 build-for-testing`, and for the runner `cd ondevice/ios/control-proxy && xcodegen generate && xcodebuild -project

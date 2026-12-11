@@ -13,11 +13,12 @@
 #   ios      ondevice/ios: `xcodegen generate`, then `xcodebuild build-for-testing` for the
 #            simulator: the placeholder (DIR/ios/DerivedData), and CtrlProxy's XCTest runner
 #            (ondevice/ios/control-proxy, #2455) in its four variants, iphone, tvos, visionos and
-#            watchos (DIR/ios/ctrlproxy/DerivedData), and the prototype agent
-#            (ondevice/ios/prototype-agent, #2528): an ad-hoc signed simulator dylib for this
-#            host's architecture, DIR/ios/prototype-agent/AutoMobilePrototypeAgent.dylib, which
-#            `prototype_launch` inserts; `ios:<variant>,...` builds only those (iphone,
-#            tvos, visionos, watchos, prototype-agent; not the placeholder). Each host app, UI-test runner app and
+#            watchos (DIR/ios/ctrlproxy/DerivedData); `ios:<variant>,...` builds only those (iphone,
+#            tvos, visionos, watchos; not the placeholder). `ios:prototype-agent`, never part of the
+#            default, builds the prototype agent (ondevice/ios/prototype-agent, #2528): an ad-hoc
+#            signed simulator dylib for this host's architecture,
+#            DIR/ios/prototype-agent/AutoMobilePrototypeAgent.dylib, which `prototype_launch`
+#            inserts (minutes; needs Xcode's Metal Toolchain, not xcodegen). Each host app, UI-test runner app and
 #            .xctestrun is listed. macOS with Xcode (DEVELOPER_DIR, else the xcode-select one, else
 #            the newest Xcode*.app); one not in XCODE_SUPPORTED gives way to an installed supported
 #            Xcode, else builds with a warning (ONDEVICE_ANY_XCODE=1 keeps the selected one),
@@ -66,7 +67,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h | --help)
-      sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -244,7 +245,8 @@ build_ios() {
     echo "ios: needs macOS with Xcode" >&2
     return 1
   fi
-  if ! command -v xcodegen >/dev/null; then
+  # xcodegen generates the placeholder's and CtrlProxy's projects; the prototype agent alone needs none.
+  if [[ ${ios_variants//,/ } != prototype-agent ]] && ! command -v xcodegen >/dev/null; then
     echo "ios: xcodegen not found (brew install xcodegen)" >&2
     return 1
   fi
@@ -287,8 +289,10 @@ build_ios() {
         -derivedDataPath "$dd" build-for-testing
     ) >&2
     list_ios_products "$dd" Debug-iphonesimulator ios Placeholder
-    wanted="iphone tvos visionos watchos prototype-agent"
+    wanted="iphone tvos visionos watchos"
   fi
+  # The prototype agent only when asked for by name: minutes of whole-module Swift and the Metal
+  # Toolchain, which the default build (CI's on-device step) doesn't need.
   if [[ " $wanted " == *" prototype-agent "* ]]; then
     build_prototype_agent "$out/ios/prototype-agent"
     wanted=${wanted//prototype-agent/}

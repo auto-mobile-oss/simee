@@ -108,7 +108,8 @@ pub fn parse_hello_result(line: &str) -> Result<Handshake, String> {
     Ok(Handshake { agent_version, protocol_version, capabilities, app_instance_id })
 }
 
-/// Where to look for the agent: `explicit` ([`PATH_ENV`]) alone when given, else
+/// Where to look for the agent: `explicit` ([`PATH_ENV`], read from the environment of the process
+/// that serves the call: a running `simee serve`'s, not the CLI's) alone when given, else
 /// `prototype-agent/` beside the simee executable or one directory up (`target/prototype-agent`
 /// for `target/{debug,release}/simee`), then the checkout's `ondevice/out/ios/prototype-agent/`,
 /// where `scripts/ondevice-build.sh` writes it, for a simee run from `target/<profile>/`.
@@ -127,12 +128,26 @@ pub fn candidates(explicit: Option<PathBuf>, exe: Option<&Path>) -> Vec<PathBuf>
     out
 }
 
+/// Which of the built agents found (each with its modification time) to insert: the newest, so a
+/// fresh `scripts/ondevice-build.sh` build beats an older copy beside the executable; on a tie,
+/// the first in [`candidates`]' order.
+pub fn newest(found: &[(PathBuf, std::time::SystemTime)]) -> Option<&Path> {
+    let mut best: Option<&(PathBuf, std::time::SystemTime)> = None;
+    for f in found {
+        if best.is_none_or(|b| f.1 > b.1) {
+            best = Some(f);
+        }
+    }
+    best.map(|(p, _)| p.as_path())
+}
+
 /// The error when no candidate is a file: how to build the agent and where simee looked.
 pub fn not_built(looked: &[PathBuf]) -> String {
     let looked: Vec<String> = looked.iter().map(|p| p.display().to_string()).collect();
     format!(
         "the iOS prototype agent isn't built: run `scripts/ondevice-build.sh ios:prototype-agent` (it writes \
-         ondevice/out/ios/prototype-agent/{DYLIB}), or set {PATH_ENV} to a built {DYLIB}; looked for {}",
+         ondevice/out/ios/prototype-agent/{DYLIB}), or set {PATH_ENV} to a built {DYLIB} in the environment of the process serving the call (a running `simee serve`'s); \
+         looked for {}",
         if looked.is_empty() { "nothing (this executable's path is unknown)".to_owned() } else { looked.join(", ") }
     )
 }
@@ -190,6 +205,18 @@ mod tests {
             launch_env(5000, "abc"),
             [("AUTOMOBILE_PROTOTYPE_PORT".to_owned(), "5000".to_owned()), ("AUTOMOBILE_PROTOTYPE_TOKEN".to_owned(), "abc".to_owned())]
         );
+    }
+
+    #[test]
+    fn the_newest_build_wins_and_a_tie_keeps_the_search_order() {
+        use std::time::{Duration, SystemTime};
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let (beside, out) = (PathBuf::from("/r/target/prototype-agent/a.dylib"), PathBuf::from("/r/ondevice/out/a.dylib"));
+        // A fresh ondevice/out build beats a stale copy beside the binary.
+        assert_eq!(newest(&[(beside.clone(), t), (out.clone(), t + Duration::from_secs(5))]), Some(out.as_path()));
+        assert_eq!(newest(&[(beside.clone(), t + Duration::from_secs(5)), (out.clone(), t)]), Some(beside.as_path()));
+        assert_eq!(newest(&[(beside.clone(), t), (out, t)]), Some(beside.as_path()));
+        assert_eq!(newest(&[]), None);
     }
 
     #[test]

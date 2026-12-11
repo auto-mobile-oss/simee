@@ -884,6 +884,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 
 <!-- generated:tasks -->
 - `failures_watch`
+- `prototype_launch`
 - `type`
 - `mem_alloc_sites`
 - `profile_vm`

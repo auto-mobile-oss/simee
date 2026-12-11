@@ -33,7 +33,8 @@ pub(super) struct Ready {
 }
 
 /// The native path's check, before anything reaches the device: a target the agent can be
-/// injected into and a built agent. The launch always starts a fresh process: dyld inserts the
+/// injected into and a built agent ([`agent::PATH_ENV`] is this process's: the server's, when a
+/// `simee serve` answers the call). The launch always starts a fresh process: dyld inserts the
 /// agent only at launch.
 pub(super) fn check(bundle: &str) -> Result<Ready, String> {
     agent::check_target(bundle)?;
@@ -41,11 +42,18 @@ pub(super) fn check(bundle: &str) -> Result<Ready, String> {
     Ok(Ready { dylib: find_dylib(explicit, std::env::current_exe().ok().as_deref())? })
 }
 
-/// The built agent: the first candidate that is a file, made absolute, with a path dyld can take.
+/// The built agent: the newest candidate that is a file (`sim_core::prototype_agent::newest`), made
+/// absolute.
 fn find_dylib(explicit: Option<PathBuf>, exe: Option<&Path>) -> Result<PathBuf, String> {
     let looked = agent::candidates(explicit.map(|p| std::path::absolute(&p).unwrap_or(p)), exe);
-    let found = looked.iter().find(|p| p.is_file()).ok_or_else(|| agent::not_built(&looked))?;
-    Ok(std::fs::canonicalize(found).unwrap_or_else(|_| found.clone()))
+    let found: Vec<(PathBuf, std::time::SystemTime)> = looked
+        .iter()
+        .filter_map(|p| {
+            std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| (p.clone(), m.modified().unwrap_or(std::time::UNIX_EPOCH)))
+        })
+        .collect();
+    let found = agent::newest(&found).ok_or_else(|| agent::not_built(&looked))?;
+    Ok(std::fs::canonicalize(found).unwrap_or_else(|_| found.to_path_buf()))
 }
 
 /// The native path: a port and token for this launch, the agent inserted after whatever `env`
@@ -57,10 +65,13 @@ pub(super) fn launch(
     within: Duration,
     start: impl FnOnce(&[(String, String)]) -> Result<i32, String>,
 ) -> Result<Value, String> {
-    let port = free_port()?;
+    // The port stays bound until just before the launch, so the window in which another process
+    // can take it is the launch itself.
+    let (held, port) = free_port()?;
     let token = sim_core::entropy::hex(16).map_err(|e| e.to_string())?;
     super::insert_library(env, &ready.dylib)?;
     env.extend(agent::launch_env(port, &token));
+    drop(held);
     let pid = start(env)?;
     let handshake = handshake(port, &token, within).map_err(|e| format!("the app launched (pid {pid}) but {e}"))?;
     Ok(json!({"pid": pid, "prototype": handshake.to_json(port, &token)}))
@@ -68,9 +79,11 @@ pub(super) fn launch(
 
 /// A loopback port nothing listens on now, for the agent to listen on. Simulator apps share the
 /// host's network, so the host reaches the agent at `127.0.0.1:<port>`.
-fn free_port() -> Result<u16, String> {
+/// The listener holds it until the caller drops it.
+fn free_port() -> Result<(TcpListener, u16), String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| format!("no loopback port for the prototype agent: {e}"))?;
-    listener.local_addr().map(|a| a.port()).map_err(|e| e.to_string())
+    let port = listener.local_addr().map(|a| a.port()).map_err(|e| e.to_string())?;
+    Ok((listener, port))
 }
 
 /// Connects to the agent on `port` until `within` has passed, sends `hello` and reads its
@@ -84,7 +97,8 @@ fn handshake(port: u16, token: &str, within: Duration) -> Result<agent::Handshak
             Ok(s) => break s,
             Err(e) if Instant::now() >= deadline => {
                 return Err(format!(
-                    "no prototype agent listened on {addr} within {} s ({e}): the agent didn't load in the app, or the app exited",
+                    "no prototype agent listened on {addr} within {} s ({e}): the agent didn't load in the app, the app exited, or \
+                     another process took the port between simee picking it and the agent binding it (launch again for a new port)",
                     within.as_secs()
                 ));
             }
@@ -98,11 +112,11 @@ fn handshake(port: u16, token: &str, within: Duration) -> Result<agent::Handshak
         .read_line(&mut line)
         .map_err(|e| format!("the prototype agent didn't answer its hello within {} s: {e}", HELLO_WITHIN.as_secs()))?;
     if read == 0 {
-        return Err(
-            "the prototype agent closed the connection without answering its hello (a wrong token, or another agent on the port)".into()
-        );
+        return Err("the process on the agent's port closed the connection without answering its hello: another process took the port \
+             before the agent bound it, or another agent holds it (launch again for a new port)"
+            .into());
     }
-    agent::parse_hello_result(&line)
+    agent::parse_hello_result(&line).map_err(|e| format!("{e} (if another process took the agent's port, launch again for a new port)"))
 }
 
 /// `backend: stock`'s answer.
@@ -155,9 +169,26 @@ mod tests {
         t.join().expect("agent");
     }
 
+    /// Review of #3321: another process holding the port fails at once, saying so, not after the
+    /// 20 s deadline.
+    #[test]
+    fn another_process_on_the_port_fails_fast_and_says_so() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let t = std::thread::spawn(move || {
+            let (s, _) = listener.accept().expect("accept");
+            (&s).write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").expect("reply");
+        });
+        let started = Instant::now();
+        let why = handshake(port, "t", Duration::from_secs(20)).expect_err("not an agent");
+        assert!(why.contains("another process took the agent's port"), "{why}");
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        t.join().expect("peer");
+    }
+
     #[test]
     fn nothing_listening_is_an_error_after_the_deadline() {
-        let port = free_port().expect("port");
+        let port = free_port().expect("port").1;
         let started = Instant::now();
         let why = handshake(port, "t", Duration::from_millis(300)).expect_err("nobody");
         assert!(why.contains("no prototype agent listened") && why.contains(&port.to_string()), "{why}");
@@ -180,6 +211,30 @@ mod tests {
         assert_eq!(get("DYLD_INSERT_LIBRARIES"), "/shaper.dylib:/b/AutoMobilePrototypeAgent.dylib");
         assert!(get(agent::PORT_ENV).parse::<u16>().is_ok_and(|p| p > 0));
         assert_eq!(get(agent::TOKEN_ENV).len(), 32);
+    }
+
+    /// Review of #3321: an app with a mic source keeps simee's in-app shim under the agent, shim
+    /// first, and the shim is built only when one of its modules applies.
+    #[test]
+    fn the_in_app_shim_stays_inserted_before_the_agent() {
+        let mut env = Vec::new();
+        let shim_env = vec![("SIMEE_APP_SHIM_MIC_DIR".to_owned(), "/d/mic".to_owned())];
+        super::super::add_app_shim(&mut env, shim_env, || Ok(PathBuf::from("/c/app_shim.dylib"))).expect("shim");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ready = Ready { dylib: PathBuf::from("/b/AutoMobilePrototypeAgent.dylib") };
+        launch(ready, &mut env, Duration::from_millis(100), |e| {
+            tx.send(e.to_vec()).expect("send");
+            Ok(7)
+        })
+        .expect_err("no agent answers");
+        let seen = rx.recv().expect("launched");
+        let get = |k: &str| seen.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).expect(k);
+        assert_eq!(get("DYLD_INSERT_LIBRARIES"), "/c/app_shim.dylib:/b/AutoMobilePrototypeAgent.dylib");
+        assert_eq!(get("SIMEE_APP_SHIM_MIC_DIR"), "/d/mic");
+        // No module applies: nothing is built or inserted.
+        let mut none = Vec::new();
+        super::super::add_app_shim(&mut none, Vec::new(), || panic!("built with nothing to insert")).expect("nothing");
+        assert!(none.is_empty());
     }
 
     #[test]
