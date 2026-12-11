@@ -19,9 +19,10 @@
 - `background_work.rs` (Android's scheduled work, #2513: `dumpsys jobscheduler`'s jobs and `dumpsys alarm`'s pending alarms parsed by label across API 29 to 36, `TimeUtils.formatDuration` text as milliseconds, and `cmd jobscheduler run`'s command and its refusals, which exit 0)
 - `backend.rs` (which path runs a two-backend capability, #2428: `backend: auto|native|stock`, each method's declared paths per platform with OS minimums, the plan, the run with its fallback rules (never after a mutating call may have run) and its `backend_used`/`fallback_reason` report, and the parity harness's result diff and pixel difference)
 - `ble_peripheral.rs` (a simulated BLE peripheral, #2524: its description (services, characteristics, advertising) checked, the advertising data, UUIDs, and the ATT/GATT server that answers a central's discovery, read, write and subscribe requests; pure, no I/O)
+- `broker/` (session receipts, #3331: acquisition and release records with unmeasured phases omitted, `stats` over a window (p50/p90 per profile and phase by linear interpolation as AutoMobile does, reuse hit rate, fallback rate, retirements), and `Retention` with pruning by kind, 30 days by default; `broker/mod.rs` holds the module list)
+- `broker/disposition.rs` (the release ladder `journal`, `clean_apps`, `baseline`, `destroy`, #3326: `next(snapshot, last_outcome)` gives `Run(rung)`, `Done`, `Quarantine` or `Defer`; broker-created devices only past `journal`, forced releases defer, two `baseline` failures quarantine)
 - `boot_ready.rs` (`ready` of `boot` and `settle` on iOS, #2485: `booted|ui`, what a read must show to count as SpringBoard's screen readable, and the deadline-bounded poll both backends share)
 - `boot_watch.rs` (an iOS boot's stages and deadline, #2380: `Watchdog`, the watchdog threads blocking service calls run on and the count of abandoned ones that refuses a retry, `Budget`, the one deadline a boot's steps share, `Stage`/`Seen`, how far the wait got from each look, and the stalled-call and timed-out messages)
-- `broker/` (the session broker's pure decisions: `disposition.rs`, #3326, the release ladder `journal`, `clean_apps`, `baseline`, `destroy`: `next(snapshot, last_outcome)` gives `Run(rung)`, `Done`, `Quarantine` or `Defer`; broker-created devices only past `journal`, forced releases defer, two `baseline` failures quarantine)
 - BGRA→RGBA conversion
 - `ca_image.rs` (a CA as an Android system image carries it: the store file's name and contents, API 34+'s init script, which files an image gets; #713)
 - `car_redir.rs` (`car`'s console redirect, #2336: the console port an `emulator-<n>` serial names, `redir add|del|list` command lines, a refusal read as a taken port (retry) or an unavailable console (adb forward), and whether `redir list` shows the redirect)
@@ -112,6 +113,7 @@
 - `platform.rs` (Android vs iOS, Apple and Android sub-platforms)
 - `pointing.rs` (what a press on a drawn screen becomes per form factor: a touch, `vision pinch` on a Vision Pro, `xr hand` on Android XR; #1220)
 - privacy service names
+- `prototype_agent.rs` (`prototype_launch` on iOS, #2528: AutoMobile's prototype agent dylib's launch contract: the port and token environment, the `hello` frame and `hello_result` parse with its protocol version, the refusal of Apple's system apps, where the built dylib is looked for)
 - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames)
 - `redact.rs` (secret redaction: the MCP audit log's rules, shared with a recording's export; event and log rows, a `RULES` version)
 - `redir.rs` (the stock console's `redir add|del|list`, #3149: stock's parsing (C `strtol` ports), port checks, replies and list lines)

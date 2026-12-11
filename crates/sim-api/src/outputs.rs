@@ -1241,6 +1241,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("sensor", "{name: string, values: [number]} | {sensors: [string]}"),
     ("shake", r#"null|{backend_used: "native"|"stock", fallback_reason?: string}"#),
     ("siri", r#"{backend_used: "native"}"#),
+    ("prototype_launch", "{pid: number, prototype: {port: number, token: string, agent_version: string, protocol_version: number, capabilities: [string], app_instance_id?: string}, backend_used: string}"),
     (
         "ctrlproxy",
         r#"{backend_used: "native"|"stock", fallback_reason?: string, installed?: boolean|null|[string], running?: boolean,

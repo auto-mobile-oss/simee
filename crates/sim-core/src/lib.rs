@@ -39,10 +39,10 @@ pub mod backoff;
 pub mod ble_peripheral;
 pub mod boot_ready;
 pub mod boot_watch;
+pub mod broker;
 // Not on wasm (no threads there).
 #[cfg(not(target_family = "wasm"))]
 pub mod bounded;
-pub mod broker;
 pub mod ca_image;
 pub mod ca_trust;
 pub mod car_redir;
@@ -179,6 +179,7 @@ pub mod plist;
 pub mod pointer;
 pub mod pointing;
 pub use sim_trace::profile;
+pub mod prototype_agent;
 pub mod r8;
 pub mod redact;
 pub mod redir;
