@@ -22,6 +22,7 @@ mod add_files;
 mod android;
 mod android_app_ops;
 mod android_app_state;
+mod android_audio_event;
 mod android_background;
 mod android_car;
 mod android_clipboard;

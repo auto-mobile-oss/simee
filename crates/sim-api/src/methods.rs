@@ -2600,6 +2600,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          while dialing); list (the default) only lists",
     ),
     (
+        "audio_event",
+        "device, kind(interruption_begin|interruption_end|headset_connect|headset_disconnect|bluetooth_connect|bluetooth_disconnect|focus_loss|focus_loss_transient|focus_gain)",
+        "Audio interruptions and focus changes an app reacts to (#2953). Android, from API 30: simee's guest agent asks \
+         AudioService for audio focus as shell and holds it, so the app that holds focus gets onAudioFocusChange as it would \
+         from another app: focus_loss takes AUDIOFOCUS_GAIN for media (the app gets AUDIOFOCUS_LOSS and leaves the focus \
+         stack, so a later focus_gain sends it nothing), focus_loss_transient AUDIOFOCUS_GAIN_TRANSIENT for media \
+         (AUDIOFOCUS_LOSS_TRANSIENT), interruption_begin AUDIOFOCUS_GAIN_TRANSIENT for voice communication, as a call takes \
+         it (AUDIOFOCUS_LOSS_TRANSIENT); focus_gain and interruption_end give simee's focus back (the app that lost it \
+         transiently gets AUDIOFOCUS_GAIN). Only focus changes: no route, device or call state changes, and the focus lasts \
+         while the agent runs (a reboot or a new simee build gives it back). headset_connect and headset_disconnect are \
+         refused: the images' audio policy declares no wired headset output, so no AudioDeviceCallback route change can be \
+         made without changing it. bluetooth_connect and bluetooth_disconnect are refused until emu's Bluetooth controller \
+         (#2960). Returns {kind, platform, sent (what the app was sent), request ({action, gain?, usage?}: what simee asked \
+         AudioService), held (simee holds focus now), backend: guest_agent, limits}. Not on iOS yet: AVAudioSession's \
+         notifications are posted inside the app's process, so they come with the in-process audio shim (#2948)",
+    ),
+    (
         "sms",
         "device, from, text",
         "Deliver an SMS to the device (the console's `sms send`), which the guest's SMS provider stores and the default SMS \
@@ -3121,6 +3138,8 @@ const ANDROID_ONLY: &[&str] = &[
     "screen_lock",
     // The vibrations apps ask for (#2954); iOS comes with the in-process shim (#2948).
     "haptics",
+    // Audio focus changes and interruptions (#2953); iOS comes with the in-process shim (#2948).
+    "audio_event",
     "push_file",
     "pull_file",
     // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
@@ -3249,6 +3268,27 @@ pub(crate) fn pick_simulator(infos: &[DeviceInfo], query: &str) -> Result<String
         Selection::None => Err(format!("no device matches `{query}`")),
         Selection::Ambiguous => Err(format!("`{query}` matches several devices; use a UDID or `platform`")),
     }
+}
+
+/// The error for `m` called on a `platform` it doesn't reach: where it works, and why not here
+/// when the method has a specific reason.
+fn not_on_platform(platform: Platform, m: &str) -> String {
+    let on: Vec<&str> = platforms(m).iter().map(|p| p.label()).collect();
+    let why = match platform {
+        Platform::Android => crate::android_notify::UNSUPPORTED_WHY
+            .iter()
+            .chain(crate::android_mem::UNSUPPORTED_WHY)
+            .chain(crate::android_state::UNSUPPORTED_WHY)
+            .find(|(name, _)| *name == m)
+            .map(|(_, why)| *why),
+        Platform::Ios => match m {
+            "touch_latency" => Some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
+            "audio_event" => Some(sim_core::audio_event::IOS_UNSUPPORTED_WHY),
+            _ => None,
+        },
+    };
+    let why = why.map(|w| format!(": {w}")).unwrap_or_default();
+    format!("`{m}` isn't available on {} devices (it works on {}){why}", platform.label(), on.join(", "))
 }
 
 /// Fails with the "no device matches" error when `query` was routed to iOS only by its UDID shape
@@ -5152,18 +5192,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             let (platform, udid) = resolve(s, p)?;
             if !platforms(m).contains(&platform) {
                 ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
-                let on: Vec<&str> = platforms(m).iter().map(|p| p.label()).collect();
-                let why = match platform {
-                    Platform::Android => crate::android_notify::UNSUPPORTED_WHY
-                        .iter()
-                        .chain(crate::android_mem::UNSUPPORTED_WHY)
-                        .chain(crate::android_state::UNSUPPORTED_WHY)
-                        .find(|(name, _)| *name == m)
-                        .map(|(_, why)| *why),
-                    Platform::Ios => (m == "touch_latency").then_some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
-                };
-                let why = why.map(|w| format!(": {w}")).unwrap_or_default();
-                return Err(format!("`{m}` isn't available on {} devices (it works on {}){why}", platform.label(), on.join(", ")));
+                return Err(not_on_platform(platform, m));
             }
             match platform {
                 Platform::Ios => {
@@ -5273,6 +5302,15 @@ fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::progress::Boot
 pub(crate) mod tests {
     use super::*;
     use crate::progress::{CallHooks, with_call_hooks};
+
+    #[test]
+    fn an_ios_audio_event_names_the_shim_it_waits_for() {
+        // The dispatcher's platform gate answers with this text (the device lookup before it needs a
+        // simulator service, so the text is built by `not_on_platform`).
+        let err = not_on_platform(Platform::Ios, "audio_event");
+        assert!(err.starts_with("`audio_event` isn't available on iOS devices (it works on Android): "), "{err}");
+        assert!(err.contains("#2948"), "{err}");
+    }
 
     #[test]
     fn a_failed_home_record_is_reported_not_dropped() {

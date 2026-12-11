@@ -288,6 +288,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "memory" => Set,
         // A call rings and an SMS is stored each time; a shake swings the accelerometer and puts it back.
         "phone_call" | "sms" | "shake" => Act,
+        // Takes audio focus from the app that holds it, or gives it back (#2953): the app reacts each time.
+        "audio_event" => Act,
         // A route moves the location over time; a motion trace reads the sensors or plays them and puts them back (#191).
         "location_route" | "motion_trace" => Act,
         "create" | "boot" | "boot_many" | "clone" | "rename" | "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key"
@@ -609,6 +611,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "car_stop"
         | "battery"
         | "phone_call"
+        | "audio_event"
         | "sms"
         | "environment"
         | "device_finish"
