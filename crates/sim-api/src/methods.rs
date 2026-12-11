@@ -1113,7 +1113,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "button",
         "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; Android: backend?(auto|native|stock); iOS: set?, repair?",
         "Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), \
-         held hold_ms (default Android 8, iOS 80; iPhone and iPad home and lock 10)",
+         held hold_ms (default Android 8, iOS 80; iPhone and iPad home and lock 10). siri: iPhone/iPad refuse it on legacy input (crashes backboardd)",
     ),
     (
         "type",
@@ -1140,7 +1140,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          goes to the background) and waits for SpringBoard, about 10 s. Returns before and after ({dtuhidd_active, path: \
          legacy|dtuhidd|unknown}) and elapsed_ms",
     ),
-    ("open_url", "device, url; iOS: set?", "Open a URL (Android: `am start -a VIEW`)"),
+    ("open_url", "device, url; iOS: route?(auto|app), bundle_id?, set?", "Open a URL (Android: `am start -a VIEW`)"),
     (
         "install",
         "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?",
@@ -1516,6 +1516,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          backend: stock is `locksettings` over `adb shell`; native isn't built, so auto runs stock. Not on iOS",
     ),
     (
+        "haptics",
+        "device, action(start|read|stop), bundle_id?, backend?(auto|native|stock)",
+        "Android's vibrations (#2954): record the haptic and vibration events apps ask for and read them back. start marks the \
+         guest's clock; read answers every vibration since the mark, oldest first; stop answers them too and ends the recording. \
+         bundle_id keeps one app's. Each event: {at_ms (after the mark), time (as the guest printed it), kind \
+         (oneshot|waveform|predefined|composed|other), source: vibrator_service, duration_ms (the effect's steps summed, once \
+         through), amplitude (0-1, null for the default), effect? (click, tick...; primitives joined by commas), pattern? (a \
+         waveform's steps), repeat?, played_ms? (how long it ran), status? (finished, cancelled_by_user, ignored_background...), \
+         usage?, package?, uid?, reason?}. Read from the vibrator service's history (`dumpsys vibrator_manager`, API 30: \
+         `dumpsys vibrator`, times to the second), which is bounded: a long recording loses its oldest events. Returns {recording, \
+         since?, count?, events, unparsed?, unparsed_lines?, source, limits, backend_used}. A history line in a format this reader does not know is counted in unparsed (first lines in unparsed_lines, a note in limits) and never reads as no vibrations: when none of a history parses, read fails. Times print with no year or UTC offset: the year is inferred from the read and the offset at start is kept. backend: native is simee's own adb client, stock the `adb` \
+         binary. Not on iOS yet (#2948's in-process shim)",
+    ),
+    (
         "clipboard_get",
         "device; iOS: set?",
         "The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: `simctl pbpaste`. Android: emu's \
@@ -1554,6 +1568,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          broadcast; scan is null when it was refused, and from API 30 the provider's index on close then lists the file), then \
          the media store read until it lists each file by its exact path (device_path, uri, indexed); names are unique ignoring \
          case, as /sdcard is; HEIC from API 28, AVIF 31",
+    ),
+    (
+        "add_files",
+        "device, paths, location?(downloads|documents), backend?(auto|native|stock); iOS: set?",
+        "Add documents (paths: absolute host paths; PDF, text (.txt, .md, .csv, .json, .xml, .html), RTF, Office (.docx, \
+         .xlsx, .pptx, .doc, .xls, .ppt), OpenDocument, EPUB and archives (.zip, .gz, .tar, .7z)) where the system file picker \
+         and Files app list them; each file's name and first bytes must agree (a CSV or other text format is any text), and \
+         every file is checked before the device is touched. Returns {added: [{path, format, mime, name, device_path, uri, \
+         ...}], location, directory, ...}. Android: `add_media`'s pipeline into /sdcard/Download (downloads, the default) or \
+         /sdcard/Documents: a push under a safe name that replaces nothing already there (ignoring case), the media scan, \
+         then the media store read until it lists each file by its exact path (uri, indexed), so DocumentsUI \
+         (ACTION_OPEN_DOCUMENT) lists it; stock scans and reads with adb's `content`, native through simee's guest agent's \
+         provider calls (API 30+). iOS: a copy into the Files app's On My iPhone (downloads: its Downloads folder; \
+         documents: its top), the local File Provider's storage found by its app group \
+         (group.com.apple.FileProvider.LocalStorage), under the host file's name or a numbered one, never replacing a file, \
+         then listed back (listed); simctl has no command for the Files app, so iOS has no stock path",
     ),
     (
         "increase_contrast",
@@ -1654,8 +1684,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "app_links",
-        "device, bundle_id, action(get|set|verify|reset), domains?, state?, user?, backend?(auto|native|stock)",
-        "Android 12+ (API 31): a package's app links. get reads `pm get-app-links` (id, signatures, each domain's verification \
+        "device, bundle_id, action(get|set|verify|reset), domains?, state?, backend?(auto|native|stock); Android: user?; iOS: set?",
+        "A package's app links. iOS (#3052; native only: simctl has no associated-domains command): the app's applinks \
+         entries in swcd's database, in Android's shape: each domain's state (verified: approved, denied, or none), its site and user \
+         approvals, mode, last check, error and override; a domain the entitlement claims that swcd hasn't registered reads \
+         registered false. set verified (or approved) is simee's override: the site approved, every path matched and no \
+         re-check, so an https link to the domain opens the app with no apple-app-site-association fetch; denied denies it the \
+         same way; selected and unselected set the user's approval; no_response, reset and verify drop the approvals so swcd \
+         checks again. swcd is stopped around a write; reinstalling the app makes swcd check again, so set it after an install. \
+         Android 12+ (API 31): get reads `pm get-app-links` (id, signatures, each domain's verification \
          state, each user's link handling and selected and unselected domains); set takes domains (host names, or all) and a \
          state: selected or unselected (the user's choice, `set-app-links-user-selection`, for user, default 0) or a \
          verification state (no_response 0, verified 1, approved 2, denied 3, or that code; `set-app-links`); verify asks the system to \
@@ -2870,6 +2907,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "locale",
     // Photos and videos into the device's library (#163).
     "add_media",
+    // Documents where the system file picker and Files app see them (#3047).
+    "add_files",
     "hardware_keyboard",
     "memory_warning",
     "screen",
@@ -2928,6 +2967,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "apps",
     // One app's version, signing, filters and deep links (#2443).
     "app_info",
+    // Android over `pm` (#2440); iOS through swcd's database (#3052).
+    "app_links",
     // Over adb on Android (#414); crash reports from the device's DropBox (#158).
     "logs",
     "crash_reports",
@@ -3078,6 +3119,8 @@ const ANDROID_ONLY: &[&str] = &[
     "connectivity",
     "display_profile",
     "screen_lock",
+    // The vibrations apps ask for (#2954); iOS comes with the in-process shim (#2948).
+    "haptics",
     "push_file",
     "pull_file",
     // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
@@ -3087,9 +3130,8 @@ const ANDROID_ONLY: &[&str] = &[
     "content",
     // Input methods over adb (`android_ime.rs`, #2438).
     "ime",
-    // Intents and app links over adb (`android_intent.rs`, #2440).
+    // Intents over adb (`android_intent.rs`, #2440). `app_links` is on both since #3052.
     "intent",
-    "app_links",
     "jobs",
     "alarms",
     "phone_call",
@@ -8059,6 +8101,10 @@ pub(crate) mod tests {
              android_wake_unlock.rs runs it on a fake guest",
         ),
         ("pull_file", "copies over adb sync, which the shared fake adb lacks: android_transfer.rs runs it on a fake guest"),
+        (
+            "haptics",
+            "runs the guest's `date` and `dumpsys vibrator_manager`, which the shared fake adb's host sh lacks: android_haptics.rs runs it on a fake guest",
+        ),
         (
             "screen_lock",
             "runs `locksettings` in the guest, which the shared fake adb's host sh lacks: android_screen_lock.rs runs it on a fake guest",

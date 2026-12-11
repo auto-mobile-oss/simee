@@ -124,6 +124,7 @@ pub fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "locale" => Err(format!("iOS language, locale, time zone and right-to-left are unsupported here: {REASON}")),
         // `simctl addmedia` needs a Mac with Xcode (#163).
         "add_media" => Err(format!("adding photos and videos to an iOS device is unsupported here: {REASON}")),
+        "add_files" => Err(format!("adding documents to an iOS device is unsupported here: {REASON}")),
         // Read like the iOS backend does: its captures are a counter's ids, and none exist here.
         "audio_capture_stop" => Err(format!("no capture `{}`", crate::params::need_str(p, "capture_id")?)),
         _ => {

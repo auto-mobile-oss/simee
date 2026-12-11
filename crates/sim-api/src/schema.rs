@@ -261,6 +261,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "activity" => Str,
         "wait_foreground" => Bool,
         "categories" | "domains" => Strings,
+        // open_url on iOS (#3052): where a universal link goes (auto, app).
+        "route" => Str,
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
         "user" if method == "install" => Str,
         "reset_data" if method == "install" => Bool,
@@ -402,6 +404,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // add_media (#163): the host files, and Android's album under /sdcard/DCIM.
         "paths" => Strings,
         "album" => Str,
+        // add_files (#3047): downloads or documents.
+        "location" if method == "add_files" => Str,
         "free_mib" => Int,
         // emu's memory report (#776): the balloon's target.
         "target_mib" => Int,
@@ -660,7 +664,12 @@ pub fn input_schema(method: &str) -> Option<Value> {
         }
         properties.insert(param.name.clone(), prop);
     }
-    if properties.contains_key("bundle_id") && crate::methods::platforms(method).contains(&sim_core::platform::Platform::Android) {
+    // An iOS-only `bundle_id` (`open_url`'s, for `route: app`) has no Android alias to name.
+    let ios_only = properties.get("bundle_id").and_then(|b| b["description"].as_str()).is_some_and(|d| d.contains("iOS only"));
+    if properties.contains_key("bundle_id")
+        && !ios_only
+        && crate::methods::platforms(method).contains(&sim_core::platform::Platform::Android)
+    {
         if let Some(Value::Object(prop)) = properties.get_mut("bundle_id") {
             let text = match prop.get("description").and_then(Value::as_str) {
                 Some(text) => format!("{text}; {}", PACKAGE_ALIAS),
@@ -838,6 +847,10 @@ mod tests {
         }
         // iOS-only methods keep `bundle_id` alone.
         assert!(schema("mem_history")["properties"].get("package").is_none());
+        // `open_url`'s `bundle_id` is iOS's (`route: app`): Android ignores it, so no alias.
+        let open_url = schema("open_url");
+        assert!(open_url["properties"].get("package").is_none());
+        assert_eq!(open_url["properties"]["bundle_id"]["description"], "iOS only");
         assert_eq!(schema("launch")["required"], json!(["device", "bundle_id"]));
     }
 

@@ -1582,6 +1582,8 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         // Wake and unlock (#2450): `sim_core::wake_unlock`'s plan over simee's adb client or the `adb` binary.
         m if crate::android_wake_unlock::METHODS.contains(&m) => crate::android_wake_unlock::call(&android, &d, p),
         m if crate::android_screen_lock::METHODS.contains(&m) => crate::android_screen_lock::call(&android, &d, p),
+        // Vibrations apps asked for (#2954): `dumpsys vibrator_manager` over simee's adb client or the `adb` binary.
+        m if crate::android_haptics::METHODS.contains(&m) => crate::android_haptics::call(&android, &d, p),
         // Two backends (#2589): native is `cmd activity compat` over simee's adb client, stock `am compat` through adb.
         "app_compat" => crate::backend::run(
             "app_compat",
@@ -1639,6 +1641,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::android_clipboard::METHODS.contains(&m) => crate::android_clipboard::call(&d, m, p),
         m if crate::android_locale::METHODS.contains(&m) => crate::android_locale::call(&android, &d, m, p),
         m if crate::android_media::METHODS.contains(&m) => crate::android_media::call(&android, &d, m, p),
+        m if crate::add_files::METHODS.contains(&m) => crate::add_files::call(&android, &d, m, p),
         m if crate::certs::METHODS.contains(&m) => crate::certs::android(&android, &d, m, p),
         m if crate::frames::METHODS.contains(&m) => crate::frames::android(&android, &d, m, p),
         "settle" => settle(&android, &d, p),
@@ -2057,6 +2060,7 @@ mod tests {
             "wait_idle" => json!({"quiet_ms": 50}),
             "connectivity" | "display_profile" | "wake_and_unlock" => json!({}),
             "screen_lock" => json!({"none": true}),
+            "haptics" => json!({"action": "read"}),
             "push_file" | "pull_file" => json!({"host_path": "/tmp/x", "device_path": "/sdcard/x"}),
             "app_compat" => json!({"action": "list"}),
             "intent" => json!({"kind": "service", "component": "com.example.app/.Sync"}),
@@ -2234,7 +2238,8 @@ mod tests {
             // `wake_and_unlock` reads the keyguard with dumpsys, which the
             // fake adb's host sh lacks, and runs on a fake guest in `android_wake_unlock.rs`. `observe`
             // starts the UI reader the shared fake adb can't run: `observe/tests.rs` covers its
-            // backends on a fake reader.
+            // backends on a fake reader. `add_files` pushes host files and waits for the media
+            // store: `add_files/tests.rs` drives both paths on a fake guest and a fake agent.
             if *platform != sim_core::platform::Platform::Android
                 || matches!(
                     *method,
@@ -2244,10 +2249,12 @@ mod tests {
                         | "logs"
                         | "display_profile"
                         | "screen_lock"
+                        | "haptics"
                         | "push_file"
                         | "pull_file"
                         | "wake_and_unlock"
                         | "observe"
+                        | "add_files"
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.

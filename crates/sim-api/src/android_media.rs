@@ -2,7 +2,8 @@
 //! files are checked here for both platforms ([`host_files`]) before a device is touched. On
 //! Android each file is pushed to `/sdcard/DCIM/<album>` under a safe name that replaces nothing
 //! already there, the media provider is asked to scan it, and the media store is read until it
-//! holds the file, so photo pickers list it. The checks, names and commands are
+//! holds the file, so photo pickers list it ([`place`], which `add_files` shares for documents in
+//! `/sdcard/Download` and `/sdcard/Documents`). The checks, names and commands are
 //! `sim_core::media`'s.
 
 use std::io::Read;
@@ -82,8 +83,24 @@ pub(crate) fn album(p: &Value) -> Result<String, String> {
 }
 
 /// A device files are pushed to and whose shell runs the scans: adb in production, a fake in tests.
+/// The media scan and the media store read run the stock `content` commands through the shell
+/// unless a path overrides them (`add_files`' native path asks simee's guest agent).
 pub(crate) trait Target: Shell {
     fn push(&self, local: &Path, remote: &str) -> Result<(), String>;
+
+    /// Asks the media provider to scan the file at `path` (under `/sdcard`): what ran, and
+    /// whether it was taken.
+    fn scan(&self, api: u32, path: &str) -> Result<(String, bool), String> {
+        let scan = cmd::scan(api, path);
+        let (out, code) = self.run(&scan)?;
+        Ok((scan.join(" "), code == Some(0) && media::scan_taken(&out)))
+    }
+
+    /// The media store's row id of the file at `path` (under `/sdcard`), if it lists it.
+    fn row_id(&self, path: &str) -> Result<Option<u64>, String> {
+        let (out, _) = self.run(&cmd::query_path(path))?;
+        Ok(media::parse_row_id(&out))
+    }
 }
 
 impl Target for Adb {
@@ -104,7 +121,7 @@ pub(crate) fn call(android: &Android, d: &Device, _method: &str, p: &Value) -> R
 }
 
 /// The device's API level: the AVD's image's, else the guest's own `ro.build.version.sdk`.
-fn api_level(sh: &impl Shell, known: Option<u32>) -> Result<u32, String> {
+pub(crate) fn api_level(sh: &impl Shell, known: Option<u32>) -> Result<u32, String> {
     if let Some(api) = known {
         return Ok(api);
     }
@@ -113,13 +130,72 @@ fn api_level(sh: &impl Shell, known: Option<u32>) -> Result<u32, String> {
     out.trim().parse().map_err(|_| format!("ro.build.version.sdk is `{}`", out.trim()))
 }
 
-/// One file on its way into the library.
-struct Added<'a> {
-    file: &'a HostFile,
-    name: String,
-    remote: String,
-    scanned_by: Option<String>,
-    uri: Option<String>,
+/// One file on its way into shared storage.
+pub(crate) struct Placed {
+    /// What the call reports of the host file.
+    pub described: Value,
+    pub name: String,
+    pub remote: String,
+    pub scanned_by: Option<String>,
+    pub uri: Option<String>,
+}
+
+/// Pushes each `(host path, description)` of `files` into `dir` (under `/sdcard`) under a safe
+/// name that replaces nothing already there (`/sdcard` ignores case), scans each and waits for the
+/// media store to list them: what was placed, and the commands that ran. `add_media` and
+/// `add_files` both put files here.
+pub(crate) fn place(
+    t: &impl Target,
+    api: u32,
+    dir: &str,
+    files: &[(&Path, Value)],
+    clock: &dyn Clock,
+) -> Result<(Vec<Placed>, Vec<String>), String> {
+    let mut commands = Vec::new();
+    let (listed, _) = t.run(&cmd::list(dir))?;
+    let mut taken = media::parse_list(&listed);
+    let mut added: Vec<Placed> = Vec::new();
+    for (path, described) in files {
+        let fallback = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = media::unique_name(&media::safe_name(&fallback), &mut taken);
+        let remote = format!("{dir}/{name}");
+        t.push(path, &remote).map_err(|e| partial(&added, e))?;
+        commands.push(format!("adb push {} {remote}", path.display()));
+        // `scan` is the command that was taken, or null: from API 30 a refused call leaves the
+        // file to the provider's index on close, which the store's answer below confirms or not.
+        let (line, taken) = t.scan(api, &remote)?;
+        commands.push(line.clone());
+        let scanned_by = taken.then_some(line);
+        added.push(Placed { described: described.clone(), name, remote, scanned_by, uri: None });
+    }
+    // From API 30 the provider also indexes what is written to shared storage when it is closed:
+    // the store is the judge of whether pickers see a file, whether or not a scan was taken.
+    let deadline = clock.now() + INDEX_TIMEOUT;
+    loop {
+        for a in added.iter_mut().filter(|a| a.uri.is_none()) {
+            a.uri = t.row_id(&a.remote)?.map(cmd::uri);
+        }
+        if added.iter().all(|a| a.uri.is_some()) || clock.now() >= deadline {
+            break;
+        }
+        clock.sleep(INDEX_POLL);
+    }
+    Ok((added, commands))
+}
+
+/// The names of the placed files the media store didn't list, and the note that says what that
+/// means for pickers (`listed` when it listed every one).
+pub(crate) fn index_note(added: &[Placed], listed: String) -> String {
+    let missing: Vec<&str> = added.iter().filter(|a| a.uri.is_none()).map(|a| a.name.as_str()).collect();
+    if missing.is_empty() {
+        return listed;
+    }
+    format!(
+        "pushed, but the media store didn't list {} within {INDEX_TIMEOUT:?}: photo and file pickers won't show {} until it scans \
+         (a reboot always does)",
+        missing.join(", "),
+        if missing.len() == 1 { "it" } else { "them" }
+    )
 }
 
 /// Pushes `files` into `album`, scans each and waits for the media store to list them.
@@ -132,49 +208,9 @@ pub(crate) fn add(t: &impl Target, known: Option<u32>, files: &[HostFile], album
         }
     }
     let dir = media::album_dir(album);
-    let mut commands = Vec::new();
-    let (listed, _) = t.run(&cmd::list(&dir))?;
-    let mut taken = media::parse_list(&listed);
-    let mut added: Vec<Added> = Vec::new();
-    for file in files {
-        let fallback = file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let name = media::unique_name(&media::safe_name(&fallback), &mut taken);
-        let remote = format!("{dir}/{name}");
-        t.push(&file.path, &remote).map_err(|e| partial(&added, e))?;
-        commands.push(format!("adb push {} {remote}", file.path.display()));
-        // `scan` is the command that was taken, or null: from API 30 a refused call leaves the
-        // file to the provider's index on close, which the store's answer below confirms or not.
-        let scan = cmd::scan(api, &remote);
-        let line = scan.join(" ");
-        let (out, code) = t.run(&scan)?;
-        commands.push(line.clone());
-        let scanned_by = (code == Some(0) && media::scan_taken(&out)).then_some(line);
-        added.push(Added { file, name, remote, scanned_by, uri: None });
-    }
-    // From API 30 the provider also indexes what is written to shared storage when it is closed:
-    // the store is the judge of whether pickers see a file, whether or not a scan was taken.
-    let deadline = clock.now() + INDEX_TIMEOUT;
-    loop {
-        for a in added.iter_mut().filter(|a| a.uri.is_none()) {
-            let (out, _) = t.run(&cmd::query(album, &a.name))?;
-            a.uri = media::parse_row_id(&out).map(cmd::uri);
-        }
-        if added.iter().all(|a| a.uri.is_some()) || clock.now() >= deadline {
-            break;
-        }
-        clock.sleep(INDEX_POLL);
-    }
-    let missing: Vec<&str> = added.iter().filter(|a| a.uri.is_none()).map(|a| a.name.as_str()).collect();
-    let note = if missing.is_empty() {
-        format!("each file is in the media store's {album} album under /sdcard/DCIM; photo pickers list it")
-    } else {
-        format!(
-            "pushed, but the media store didn't list {} within {INDEX_TIMEOUT:?}: photo pickers won't show {} until it scans \
-             (a reboot always does)",
-            missing.join(", "),
-            if missing.len() == 1 { "it" } else { "them" }
-        )
-    };
+    let described: Vec<(&Path, Value)> = files.iter().map(|f| (f.path.as_path(), describe(f))).collect();
+    let (added, commands) = place(t, api, &dir, &described, clock)?;
+    let note = index_note(&added, format!("each file is in the media store's {album} album under /sdcard/DCIM; photo pickers list it"));
     Ok(json!({
         "added": added.iter().map(entry).collect::<Vec<_>>(),
         "album": album,
@@ -183,8 +219,9 @@ pub(crate) fn add(t: &impl Target, known: Option<u32>, files: &[HostFile], album
     }))
 }
 
-fn entry(a: &Added) -> Value {
-    let mut v = describe(a.file);
+/// What a call reports of one placed file: its description, and where it went and how.
+pub(crate) fn entry(a: &Placed) -> Value {
+    let mut v = a.described.clone();
     v["name"] = json!(a.name);
     v["device_path"] = json!(a.remote);
     v["scan"] = json!(a.scanned_by);
@@ -194,7 +231,7 @@ fn entry(a: &Added) -> Value {
 }
 
 /// An error that says which files were already added before it.
-fn partial(added: &[Added], e: String) -> String {
+fn partial(added: &[Placed], e: String) -> String {
     if added.is_empty() {
         e
     } else {
