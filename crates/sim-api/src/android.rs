@@ -1245,7 +1245,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                     sim_android::settings_agent::available(&android)?;
                     Ok((req, crate::android_ime::DeviceAgent { adb, android: &android }))
                 },
-                |_: &mut (), (req, agent)| crate::android_system::system(&crate::android_system::Native(&agent), &req),
+                |_: &mut (), (req, agent)| crate::android_system::run_native(&agent, |g| crate::android_system::system(g, &req)),
             ),
             (
                 |_: &mut ()| {
@@ -1306,7 +1306,9 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                     Ok((req, crate::android_ime::DeviceAgent { adb, android: &android }))
                 },
                 |_: &mut (), (req, agent)| {
-                    crate::android_system::clock(&crate::android_system::Native(&agent), req, crate::android_system::host_epoch_s())
+                    crate::android_system::run_native(&agent, |g| {
+                        crate::android_system::clock(g, req, crate::android_system::host_epoch_s())
+                    })
                 },
             ),
             (

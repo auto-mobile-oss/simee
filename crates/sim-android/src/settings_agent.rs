@@ -165,6 +165,10 @@ fn install_dex_script(pushed: &str) -> String {
     )
 }
 
+/// What an agent request's error starts with when the agent couldn't be started on the device:
+/// nothing was sent, so no request has run.
+pub const START_FAILED: &str = "the settings agent did not start: ";
+
 impl Adb {
     /// One exchange with the guest socket `name`: `request` written, the reply read until the
     /// guest closes. `None` when nothing listens there (nothing reached the guest). Over simee's
@@ -214,15 +218,17 @@ impl Adb {
         self.agent_line(local_dex, &format!("{request}\n"), limit)
     }
 
+    /// [`agent_request`](Self::agent_request)'s line: the agent started on demand, and a start that
+    /// fails says [`START_FAILED`], having sent nothing.
     fn agent_line(&self, local_dex: &dyn Fn() -> Result<PathBuf, String>, line: &str, limit: Duration) -> Result<Value, String> {
         let mut started = false;
         loop {
             let reply = self.abstract_exchange(AGENT_SOCKET, line.as_bytes(), limit)?;
             let Some(reply) = reply else {
                 if started {
-                    return Err("the settings agent started but nothing serves its socket".into());
+                    return Err(format!("{START_FAILED}it started but nothing serves its socket"));
                 }
-                self.settings_agent_start(local_dex)?;
+                self.settings_agent_start(local_dex).map_err(|e| format!("{START_FAILED}{e}"))?;
                 started = true;
                 continue;
             };
@@ -230,8 +236,8 @@ impl Adb {
                 Ok(v) => return Ok(v),
                 // Another version acted on nothing: replace it once.
                 Err(AgentError::Version(_)) if !started => {
-                    self.settings_agent_stop()?;
-                    self.settings_agent_start(local_dex)?;
+                    self.settings_agent_stop().map_err(|e| format!("{START_FAILED}{e}"))?;
+                    self.settings_agent_start(local_dex).map_err(|e| format!("{START_FAILED}{e}"))?;
                     started = true;
                 }
                 Err(e) => return Err(e.to_string()),
