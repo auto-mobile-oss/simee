@@ -621,7 +621,7 @@ mod tests {
         let refused = |e: &str, who: &str| e.starts_with("device_owned_by_other:") && e.contains(&format!("`{who}`"));
 
         // A takes a short lease; every other client, socket or in-process, is refused naming A.
-        let got = a.call("device_lease", &json!({"device": d, "action": "acquire", "owner": "alice", "ttl_s": 0.4})).expect("acquire");
+        let got = a.call("device_lease", &json!({"device": d, "action": "acquire", "owner": "alice", "ttl_s": 2})).expect("acquire");
         assert_eq!(got["holder"]["owner"], "alice");
         let e = b.call("tap", &tap).expect_err("refused");
         assert!(refused(&e, "alice"), "{e}");
@@ -637,17 +637,17 @@ mod tests {
         }
         // A renews it for a long time, past the first ttl, so it is still A's.
         a.call("device_lease", &json!({"device": d, "action": "renew", "owner": "alice", "ttl_s": 30})).expect("renew");
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(2500));
         let e = b.call("tap", &tap).expect_err("still leased");
         assert!(refused(&e, "alice"), "{e}");
 
         // B forces it over; A is refused, naming B.
-        let forced = b.call("device_lease", &json!({"device": d, "action": "force", "owner": "bob", "ttl_s": 0.3})).expect("force");
+        let forced = b.call("device_lease", &json!({"device": d, "action": "force", "owner": "bob", "ttl_s": 1})).expect("force");
         assert_eq!(forced["previous"]["owner"], "alice");
         let e = a.call("tap", &tap).expect_err("refused");
         assert!(refused(&e, "bob"), "{e}");
         // B's lease lapses at its ttl with no timer: the next call finds the device free.
-        std::thread::sleep(Duration::from_millis(400));
+        std::thread::sleep(Duration::from_millis(1500));
         let e = a.call("tap", &tap).expect_err("no simulator on this host");
         assert!(!e.starts_with("device_"), "{e}");
         let e = call(&mut local, "tap", &tap).expect_err("no simulator on this host");
