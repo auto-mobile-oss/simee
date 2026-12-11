@@ -25,6 +25,9 @@ set -euo pipefail
 if [ "${1:-}" = --gate ]; then
   shift
   gate=$(cd "$(dirname "$0")" && pwd)/automobile-gate.sh
+  # install_fixtures runs the real adb (the one stock-tool step); the shim must not stand in for it.
+  ADB=${ADB:-$(command -v adb || true)}
+  if [ -n "$ADB" ]; then export ADB; else unset ADB; fi
   export SIMEE_GATE_LOG=${SIMEE_GATE_LOG:-$(mktemp "${TMPDIR:-/tmp}/simee-gate.XXXXXX")}
   rc=0
   "$gate" run -- "$0" "$@" || rc=$?

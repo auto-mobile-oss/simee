@@ -6,7 +6,7 @@ gate_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # gate_json <string>: the string as a JSON string literal (quotes, backslashes, control bytes).
 gate_json() {
-  local s=$1 out= c i
+  local s=$1 out='' c i
   s=${s//\\/\\\\}
   s=${s//\"/\\\"}
   s=${s//$'\n'/\\n}
@@ -34,7 +34,7 @@ gate_parent() {
 
 # gate_record <tool> <argv...>
 gate_record() {
-  local tool=$1 argv= a
+  local tool=$1 argv='' a
   shift
   for a in "$@"; do
     argv+=${argv:+,}$(gate_json "$a")
@@ -54,7 +54,7 @@ gate_refuse() {
 
 # gate_real_path: PATH without the shim directory, for passing a call through.
 gate_real_path() {
-  local p out= IFS=:
+  local p out='' IFS=:
   for p in $PATH; do
     [ "$p" = "$gate_dir" ] || out+=${out:+:}$p
   done

@@ -8,7 +8,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 gate=$here/automobile-gate.sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/test-automobile-gate.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+trap 'rm -rf "${work:?}"' EXIT
 fails=0
 check() { # description, condition result
   if [ "$2" = ok ]; then
@@ -87,6 +87,34 @@ check "a clean log exits 0" "$(is [ "$rc" -eq 0 ])"
 bash "$gate" report "$work/none" >/dev/null 2>&1
 rc=$?
 check "a missing log exits 2" "$(is [ "$rc" -eq 2 ])"
+
+# --gate on the harnesses: the block is cut out of the real script and run as its own program.
+# The harness's own adb (ADB, what install_fixtures uses) must be the real one, not the shim.
+mkdir "$work/bin"
+printf '#!/bin/sh\necho real adb\n' >"$work/bin/adb"
+chmod +x "$work/bin/adb"
+for h in automobile-harness-android.sh automobile-harness.sh; do
+  {
+    echo '#!/usr/bin/env bash'
+    echo 'set -euo pipefail'
+    sed -n '/^# --gate:/,/^fi$/p' "$here/$h"
+    # shellcheck disable=SC2016 # the line is written into the mini script, which expands it
+    echo 'echo "ADB=${ADB:-unset}"'
+    echo 'adb shell id'
+  } >"$work/mini-$h"
+  chmod +x "$work/mini-$h"
+  # The block finds the gate next to $0.
+  cp -r "$here/automobile-gate" "$here/automobile-gate.sh" "$work/"
+  : >"$log"
+  out=$(PATH="$work/bin:$PATH" bash "$work/mini-$h" --gate 2>&1)
+  rc=$?
+  check "$h --gate fails on the escaped adb call" "$(is [ "$rc" -eq 1 ])"
+  if [ "$h" = automobile-harness-android.sh ]; then
+    check "$h --gate exports the real adb as ADB" "$(is grep -q "ADB=$work/bin/adb" <<<"$out")"
+  fi
+  check "$h --gate reports the escape" "$(is grep -q 'escaped call' <<<"$out")"
+done
+unset SIMEE_GATE_LOG
 
 [ "$fails" -eq 0 ] || {
   echo "$fails failed"
