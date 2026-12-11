@@ -229,8 +229,8 @@ fn install_with(p: &Value, plan: &mut InstallPlan, d: &sim_android::Device, andr
 }
 
 /// The app methods, over adb: the parameters are read before anything runs, so a missing one is
-/// reported whether or not the device is up. Results are iOS's: nothing for `uninstall`,
-/// `terminate` and `open_url` (`install` says what it installed and which backend ran), `{pid}` for `launch` (null when the app's process
+/// reported whether or not the device is up. Results are iOS's: nothing for `uninstall` and
+/// `terminate`, `{url, app}` for `open_url` (the package in front once the URL is opened, null if none; `install` says what it installed and which backend ran), `{pid}` for `launch` (null when the app's process
 /// isn't named for its package) with the launcher `activity` it started, the package names for `apps`.
 fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> Result<Value, String> {
     let null = |r: Result<(), String>| r.map(|()| Value::Null);
@@ -315,7 +315,13 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
         }
         _ => {
             let url = need_str(p, "url")?;
-            null(d.adb(android)?.open_url(url))
+            let adb = d.adb(android)?;
+            adb.open_url(url)?;
+            // The app that received the URL (#3135): the resumed activity's package, read once
+            // with no wait (`am start` returns once the activity is started). A read that fails or
+            // finds nothing resumed names no app; the URL was opened either way.
+            let app = adb.foreground_package_if_any().ok().flatten();
+            Ok(json!({"url": url, "app": app}))
         }
     }
 }
@@ -3314,7 +3320,11 @@ mod tests {
             run(&mut s, "apps", json!({"all": true})),
             Ok(json!(["android", "com.android.settings", "com.example.app", "com.example.zeta"]))
         );
-        assert_eq!(run(&mut s, "open_url", json!({"url": "https://example.com/"})), Ok(Value::Null));
+        // #3135: the app that received the URL is the resumed activity's package, read once.
+        assert_eq!(
+            run(&mut s, "open_url", json!({"url": "https://example.com/"})),
+            Ok(json!({"url": "https://example.com/", "app": "com.example.app"}))
+        );
         assert_eq!(run(&mut s, "terminate", json!({"bundle_id": "com.example.app"})), Ok(Value::Null));
         assert_eq!(run(&mut s, "uninstall", json!({"bundle_id": "com.example.app"})), Ok(Value::Null));
         let calls = adb.calls();
@@ -3331,10 +3341,24 @@ mod tests {
                 "shell pm list packages -3",
                 "shell pm list packages",
                 "shell am start -a android.intent.action.VIEW -d 'https://example.com/'",
+                "shell dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity:' || true",
                 "shell am force-stop com.example.app",
                 "shell pm uninstall com.example.app",
             ]
         );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `open_url` names the package the resumed activity belongs to after the open, read once with
+    /// no wait (#3135): a browser that took the URL is named, not the app that was in front.
+    #[test]
+    fn open_url_names_the_app_in_front_after_the_open_with_one_read() {
+        let (mut s, root, adb, _emulator) = session("openurlapp");
+        adb.put("foreground.switch", b"1 com.android.chrome");
+        let opened = run(&mut s, "open_url", json!({"url": "https://example.com/"})).expect("open");
+        assert_eq!(opened, json!({"url": "https://example.com/", "app": "com.android.chrome"}));
+        let reads = adb.calls().iter().filter(|c| c.contains("topResumedActivity=")).count();
+        assert_eq!(reads, 1, "no wait: one read after the open");
         std::fs::remove_dir_all(root).ok();
     }
 

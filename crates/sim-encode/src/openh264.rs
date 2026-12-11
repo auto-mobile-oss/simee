@@ -7,7 +7,7 @@ use openh264::OpenH264API;
 use openh264::Timestamp;
 use openh264::decoder::Decoder as RawDecoder;
 use openh264::encoder::{
-    BitRate, Encoder as RawEncoder, EncoderConfig as RawConfig, FrameRate, FrameType, IntraFramePeriod, Profile as RawProfile,
+    BitRate, Encoder as RawEncoder, EncoderConfig as RawConfig, FrameRate, FrameType, IntraFramePeriod, Profile as RawProfile, QpRange,
     RateControlMode, UsageType, VuiConfig,
 };
 use openh264::formats::YUVSource;
@@ -136,10 +136,11 @@ impl OpenH264Encoder {
     fn raw_config(&self) -> RawConfig {
         let raw = RawConfig::new()
             .usage_type(UsageType::ScreenContentRealTime)
-            .rate_control_mode(RateControlMode::Bitrate)
+            .rate_control_mode(if self.config.crf.is_some() { RateControlMode::Quality } else { RateControlMode::Bitrate })
+            .qp(self.config.crf.map_or_else(QpRange::default, |q| QpRange::new(q.min(51), q.min(51))))
             .bitrate(BitRate::from_bps(self.bitrate))
             .max_frame_rate(FrameRate::from_hz(self.config.fps as f32))
-            .skip_frames(true)
+            .skip_frames(self.config.skip_frames)
             .profile(match self.config.profile {
                 Profile::ConstrainedBaseline => RawProfile::Baseline,
                 Profile::Main => RawProfile::Main,

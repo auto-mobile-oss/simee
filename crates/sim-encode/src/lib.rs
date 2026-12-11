@@ -52,7 +52,7 @@ mod vt;
 
 #[cfg(target_os = "macos")]
 pub use android_frames::{HeldSurface, SurfaceLink};
-pub use config::{EncoderConfig, Hardware, Profile, output_size};
+pub use config::{EncoderConfig, Hardware, MAX_CRF, Profile, output_size};
 pub use i420::{Converter, I420, Picture, PixelOrder, Raster};
 #[cfg(target_os = "linux")]
 pub use linux_source::AndroidSource;
