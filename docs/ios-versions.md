@@ -406,10 +406,26 @@ hinge slider streams angles that way on that runtime ([api.md](api.md), `fold`).
   (`IndigoHIDTargetForScreen`). The main digitizer follows SpringBoard's primary screen, so after a
   fold it lands on the inner screen: on a device with two screens every touch names its screen.
   Other iPhones and iPads keep the main digitizer, unchanged.
-- **Rotate.** `rotate` turns both screens without moving the hinge: it sends a sweep to where
-  the hinge already rests, carrying the new orientation ([api.md](api.md)'s `rotate` row says how
-  simee finds that pose). Checked on iOS 27.2 after the book, tent and open postures (#897): the
-  hinge stayed put and screenshots showed the inner screen in all four orientations.
+- **Rotate.** `rotate` turns both screens without moving the hinge (#3055). A bare `rotate` steps
+  clockwise from the orientation the lit screen shows (its `uiOrientation`, the inner screen's a
+  quarter back), as the desktop's Rotate does; backboardd's orientation doesn't follow a Duo.
+  `via` picks the path:
+  - `relay`: the hinge relay's orientation picker (`orientation-picker-control`, iOS 27.2), in
+    0.3-0.7 s from the CLI. It has no upside-down. After a sweep, SpringBoard ignores it for
+    about 10 s and until the relay's hinge moves, so simee moves it 4° off the end it rests at
+    and back first (about 3 s); between the ends it doesn't.
+  - `sweep`: a display-tool sweep to where the hinge rests, carrying the orientation (2.5-4.5 s).
+    The sweep names landscape from the inner screen's face, so for the cover screen simee swaps
+    the two: told landscape-right, the cover would show landscape-left, its camera on the left.
+  - `auto` (the default) tries the relay, then the sweep, and says why in `fallback_reason`.
+
+  The answer's `shown` is what the lit screen shows after: an iPhone app on the cover screen
+  keeps its own orientation when asked for upside-down. Checked on iOS 27.2 (2026-12-11) with
+  Safari: the sweep turned the inner screen to all four orientations and the cover to portrait
+  and both landscapes (Safari stays out of upside-down there); the relay turned both screens to
+  portrait and both landscapes, with the camera on the same side as the sweep's.
+  Earlier, after the book, tent and open postures (#897), the hinge stayed put and screenshots
+  showed the inner screen in all four orientations.
 - **The desktop** shows the screen in use, upright, and switches when the device folds; touches
   and edge swipes on the inner screen are mapped back to its framebuffer (#880,
   [desktop.md](desktop.md)). An iPhone Duo's toolbar gets Fold, Half open and Unfold.

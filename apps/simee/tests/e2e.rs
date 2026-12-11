@@ -300,3 +300,34 @@ fn logs_since_reads_the_unified_log_by_either_backend() {
     let e = sim_api::call_method(&mut session, "logs", &serde_json::json!({"device": udid, "buffer": "crash"})).expect_err("buffer");
     assert!(e.contains("Android"), "{e}");
 }
+
+/// An iPhone Duo's two rotate paths (#3055) agree: each orientation the relay names, asked for
+/// through the relay and then through the sweep, leaves the lit screen showing it. Skipped on any
+/// other device, and on a runtime without the hinge relay. The relay is tried first each time,
+/// once a sweep's hold on SpringBoard's pose (`SWEEP_LOCK_S`) has passed.
+#[test]
+fn duo_rotate_paths_agree() {
+    let Some(udid) = udid() else { return };
+    let list: serde_json::Value = serde_json::from_str(&ok(&["list", "--json", "--booted"])).expect("json");
+    let me = list.as_array().expect("array").iter().find(|d| d["udid"] == udid.as_str()).expect("listed").clone();
+    if !me["device_type_id"].as_str().is_some_and(|t| t.ends_with("iPhone-Duo")) {
+        return;
+    }
+    if sim_core::hinge_relay::refusal(me["runtime_id"].as_str().unwrap_or_default()).is_some() {
+        return;
+    }
+    // "<orientation>\nvia <path> in <s>s, shows <orientation>"
+    let shows = |via: &str, o: &str| -> (String, String) {
+        let out = ok(&["rotate", &udid, "--orientation", o, "--via", via]);
+        let line = out.lines().find(|l| l.starts_with("via ")).unwrap_or_else(|| panic!("no via line: {out}"));
+        let path = line.split_whitespace().nth(1).unwrap_or_default().to_owned();
+        (path, line.rsplit(' ').next().unwrap_or_default().to_owned())
+    };
+    for o in ["landscape-left", "portrait", "landscape-right", "portrait"] {
+        std::thread::sleep(std::time::Duration::from_secs(sim_core::duo::SWEEP_LOCK_S));
+        let relay = shows("relay", o);
+        let sweep = shows("sweep", o);
+        assert_eq!(relay, ("relay".to_owned(), o.to_owned()), "the relay turned to {o}");
+        assert_eq!(sweep, ("sweep".to_owned(), o.to_owned()), "the sweep turned to {o}");
+    }
+}

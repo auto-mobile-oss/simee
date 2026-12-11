@@ -382,6 +382,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "screenshot" => Bool,
         // fold on an iPhone Duo (#883): how the hinge moves.
         "motion" | "band" => Str,
+        // rotate on an iPhone Duo (#3055): the hinge relay or a sweep.
+        "via" if method == "rotate" => Str,
         "duration" => Num,
         "booted" | "companions" | "on" | "suppressed" | "undo" | "shaped" | "settle" | "settle_foreground" | "audio" | "mute" | "sizes"
         | "offline" | "proxy" | "face" | "foreground" | "eraser" | "folded" | "continuous" | "restart" | "stream" | "stop_stream"

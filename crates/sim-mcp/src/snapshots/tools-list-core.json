@@ -2091,7 +2091,7 @@
         "readOnlyHint": false,
         "title": "rotate"
       },
-      "description": "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens (seconds: it finds its hinge pose first). Android: lock or user_rotation (clockwise) set the auto-rotate lock and its side instead, read back as {locked, user_rotation}. Acts on the device. Can take a while: a tasks-capable client gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: set?. Toolsets: core, input.",
+      "description": "Rotate 90° clockwise, or to an orientation (iOS). Android: lock or user_rotation (clockwise) set the auto-rotate lock and its side instead, read back as {locked, user_rotation}. Acts on the device. Can take a while: a tasks-capable client gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: via?(auto|relay|sweep), set?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -2125,6 +2125,14 @@
             "maximum": 3,
             "minimum": 0,
             "type": "integer"
+          },
+          "via": {
+            "enum": [
+              "auto",
+              "relay",
+              "sweep"
+            ],
+            "type": "string"
           }
         },
         "required": [

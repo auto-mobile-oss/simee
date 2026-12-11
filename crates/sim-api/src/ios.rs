@@ -1450,9 +1450,29 @@ impl Input {
     /// on first use in this boot; the whole degrees sent. The relay and the device are dropped on
     /// failure, as in [`Input::run`].
     fn hinge(&mut self, udid: &str, angle: f64) -> Result<u32, String> {
+        self.relay(udid, |relay| relay.set(angle).map_err(err))
+    }
+
+    /// Runs `steps` through the device's hinge relay ([`Input::hinge`]'s), in order: an
+    /// orientation, an angle, or a wait (#3055).
+    fn relay_steps(&mut self, udid: &str, steps: &[duo::RelayStep]) -> Result<(), String> {
+        self.relay(udid, |relay| {
+            steps.iter().try_for_each(|step| match *step {
+                duo::RelayStep::Orient(o) => relay.orient(o).map_err(err),
+                duo::RelayStep::Angle(a) => relay.set(a).map(drop).map_err(err),
+                duo::RelayStep::Wait(d) => {
+                    sleep(d);
+                    Ok(())
+                }
+            })
+        })
+    }
+
+    /// `use_it` on the device's hinge relay, started on first use in this boot.
+    fn relay<T>(&mut self, udid: &str, use_it: impl FnOnce(&sim_coresim::HingeRelay) -> Result<T, String>) -> Result<T, String> {
         let Self { set, open, ctx, device, changes, watch, hinge, .. } = self;
         let result = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid)
-            .and_then(|(device, key)| hinge.with(key, || crate::duo::relay(device), |relay| relay.set(angle).map_err(err)));
+            .and_then(|(device, key)| hinge.with(key, || crate::duo::relay(device), use_it));
         if result.is_err() {
             self.device = None;
             self.watch = None;
@@ -4088,13 +4108,51 @@ fn rotate(device: &Device, wanted: Option<Orientation>) -> Result<Value, String>
     // Counted before and after: a pointer call that starts while the device turns, or reads the
     // count before it, doesn't move on from where the pointer was before.
     TURNS.fetch_add(1, Ordering::AcqRel);
-    // An iPhone Duo's inner screen ignores the orientation event (#880): SpringBoard takes it
-    // with a display-tool sweep that leaves the hinge where it is.
-    let sent = if duo::folds(&info.device_type_id) { crate::duo::rotate(device, next) } else { device.set_orientation(next).map_err(err) };
+    let sent = device.set_orientation(next).map_err(err);
     TURNS.fetch_add(1, Ordering::AcqRel);
     sent?;
     remember_orientation(&info.udid, next);
     Ok(json!({"orientation": next.as_str()}))
+}
+
+/// `rotate` on an iPhone Duo (#3055). Its inner screen ignores the orientation event (#880) and
+/// backboardd's orientation doesn't follow a turn, so a bare rotate steps clockwise from the
+/// orientation the lit screen shows ([`crate::duo::shown`]), as the desktop's Rotate does. `via`
+/// picks the path ([`duo::turn_plan`]): the hinge relay's orientation (about 0.3 s, iOS 27.2) or
+/// the display tool's sweep to where the hinge rests (seconds); `auto` tries the relay first and
+/// falls back to the sweep. The answer says the orientation asked for, the one the lit screen
+/// shows after (`shown`: an app that doesn't turn that way keeps its own), the path that ran
+/// (`via`), why the relay was passed over (`fallback_reason`) and the time taken.
+fn duo_rotate(s: &mut Session, p: &Value, device: &Device) -> Result<Value, String> {
+    let wanted = opt_orientation(p)?;
+    let via = duo::Via::parse(str_param(p, "via"))?;
+    let info = device.info();
+    let lock = turn_lock(&info.udid);
+    let _turning = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let started = Instant::now();
+    let shown = crate::duo::shown(device);
+    let next = wanted.unwrap_or_else(|| next_step(shown.map(|(_, o)| o), known_orientation(&info.udid)));
+    let (set, open) = (s.set()?, s.opener());
+    let udid = info.udid.clone();
+    let relay = move |steps: Vec<duo::RelayStep>| -> Result<(), String> {
+        let (set, open, udid) = (set.clone(), open.clone(), udid.clone());
+        INPUT.run(&udid.clone(), move |input| {
+            input.on_set(set, open);
+            sim_coresim::autoreleasepool(|| input.relay_steps(&udid, &steps))
+        })?
+    };
+    TURNS.fetch_add(1, Ordering::AcqRel);
+    let turned = crate::duo::turn(device, next, via, shown, relay);
+    TURNS.fetch_add(1, Ordering::AcqRel);
+    let turned = turned?;
+    remember_orientation(&info.udid, next);
+    Ok(json!({
+        "orientation": next.as_str(),
+        "shown": turned.shown.map(Orientation::as_str),
+        "via": turned.path.as_str(),
+        "fallback_reason": turned.fallback,
+        "seconds": (started.elapsed().as_secs_f64() * 1000.0).round() / 1000.0,
+    }))
 }
 
 /// Sends key reports [`KEY_GAP`] apart, against deadlines from the first ([`pace`]), so a busy
@@ -5687,7 +5745,20 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             (|_| Ok(()), |s, ()| crate::a11y::run(&mut A11yTarget { s, p, reader: A11yReader::Translator }, method, p)),
         ),
         m if INPUT_METHODS.contains(&m) => input(s, m, p),
-        "rotate" => rotate(&s.device(p)?, opt_orientation(p)?),
+        "rotate" => {
+            let device = s.device(p)?;
+            if duo::folds(&device.info().device_type_id) {
+                duo_rotate(s, p, &device)
+            } else if str_param(p, "via").is_some() {
+                Err(format!(
+                    "`via` picks how an iPhone Duo turns ({}); {} turns by its orientation event",
+                    duo::Via::CHOICES,
+                    device.info().name
+                ))
+            } else {
+                rotate(&device, opt_orientation(p)?)
+            }
+        }
         "fold" if opt_bool(p, "continuous")? == Some(true) => fold_continuous(s, p),
         "fold" => {
             let device = s.device(p)?;
