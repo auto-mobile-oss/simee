@@ -58,6 +58,7 @@ ios-steps|ios|api-steps.sh|iOS: simee against simctl (time per automation step)
 ios-farm|ios|ios-farm.sh|iOS: simee against simctl (farm, default and slim)
 ios-clone|ios|ios-clone.sh|iOS: a clone of a golden against simctl create (time to a device, disk per device)
 ios-settle|ios|ios-settle.sh|The slim profile, one clone at a time
+ios-park|ios|ios-park.sh|iOS: parking a settled device
 ios-api-lookup|ios|ios-api.py --suite lookup|Per-call device lookup on a crowded host
 ios-api-introspection|ios|ios-api.py --suite introspection|Introspection
 ios-api-launch|ios|ios-api.py --suite launch|launch, with and without restart

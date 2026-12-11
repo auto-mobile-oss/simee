@@ -8,6 +8,10 @@
 
 pub const GIC_DIST_BASE: u64 = 0x0800_0000;
 pub const GIC_REDIST_BASE: u64 = 0x080a_0000;
+/// The GICv2 board variant's CPU interface (stock's GICv2 puts it here too), for GICv2-only hosts.
+pub const GIC_V2_CPU_BASE: u64 = 0x0801_0000;
+/// A GICv2 guest has at most this many vCPUs (its CPU-target bitmask is 8 bits).
+pub const GIC_V2_MAX_CPUS: u32 = 8;
 /// Redistributors must end before the first peripheral.
 pub const GIC_REDIST_LIMIT: u64 = 0x0900_0000;
 
