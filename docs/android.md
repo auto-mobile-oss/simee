@@ -81,7 +81,15 @@ Host requirements:
   `KVM_CAP_IMMEDIATE_EXIT` (any kernel since 4.13); `emu` checks these when it starts.
 - **A GICv3 interrupt controller.** The stock board is GICv3, and KVM can only offer a guest the
   GIC generation the host has. GICv2-only hosts, such as the Raspberry Pi 5 (GIC-400), are
-  refused with that reason.
+  refused with that reason. Owner decision (2026-12-07, [#2241](https://github.com/auto-mobile-oss/simee/issues/2241)):
+  a GICv2 board variant, chosen only on a GICv2-only host (GICv3 hosts keep the stock board).
+  The variant is in the tree but opt-in (`SIMEE_KVM_GICV2=1`) until it is verified: it keeps the
+  stock addresses (distributor `0x0800_0000`, CPU interface `0x0801_0000`) and the same SPI
+  numbers, describes an `arm,cortex-a15-gic`, and caps the guest at 8 vCPUs. Still to do, both
+  needing a GICv2 host and the SDK's images: check that each API 30 to 36 kernel's `config.gz`
+  includes `irq-gic` (an API level without it must refuse with the reason), and boot an API 36
+  phone on a Raspberry Pi 5 with the boot time, frame pacing and RSS recorded. Then the opt-in
+  and the refusal go away.
 - **Access to `/dev/kvm`, without root**: join the group that owns it (`sudo usermod -aG kvm
   $USER`, then log in again). `emu` checks this up front and prints that fix when access is
   denied, or how to get KVM when there is no `/dev/kvm` (module, firmware, nested
@@ -120,6 +128,22 @@ logs `kvm: HYP mode not available`), so CI runs the emulated smoke test on x86_6
 KVM host, run it natively with `scripts/kvm-smoke.sh --native`, or dispatch the `kvm-arm64`
 workflow on a self-hosted runner. Not yet verified: an Android boot on arm64 KVM hardware and
 numbers against stock on the same host ([benchmarks](benchmarks.md#not-yet-measured)).
+
+## ARM-only native libraries on x86_64 guests (#3046)
+
+An app that ships `arm64-v8a` libraries only needs a native bridge on an x86_64 image: the
+runtime loads the library named by `ro.dalvik.vm.native.bridge` (stock images from API 30 ship
+`libndk_translation.so`). The properties come from the image's own build.prop, which emu doesn't
+change, so emu should match stock; that is not yet checked. `info` on a running Android device
+reports `abis`: `supported` (`ro.product.cpu.abilist`), `bridge_library`, `native_bridge` and, when
+the device runs only x86 code without an active bridge, a `note` saying why an arm64-only app can't
+load its libraries. It is `null` when the device isn't running or adb can't answer, and on a parked
+device (its guest is frozen, so adb hangs; `abis_note` says to unpark).
+
+Not yet done: the per-API-level table (API 30-37 `google_apis` x86_64: the three properties,
+`/system/lib64/libndk_translation.so`, `/proc/sys/fs/binfmt_misc/status`, an arm64-only APK that
+loads a JNI library, under emu and the stock emulator), `install`'s error naming the missing
+bridge, and the cost of translated code. They need a Linux host with `/dev/kvm`.
 
 ## Layout
 

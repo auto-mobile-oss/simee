@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(Stamps::of(Platform::Android) == Stamps::Arrival, cfg!(windows));
     }
 
-    /// #3144: a tap rebuild of 2 s, marked as it begins, while a tone plays on either side: a
+    /// #3144: a tap rebuild of 1 s, marked as it begins, while a tone plays on either side: a
     /// silence wait isn't met in the gap, only once the rebuilt tap's tone ends.
     #[test]
     fn a_marked_rebuild_is_not_silence() {
@@ -375,7 +375,7 @@ mod tests {
         }
         script.push((300, None, false));
         for (i, pcm) in tone.chunks(960).take(100).enumerate() {
-            script.push((2_300 + i as u64 * 10, Some(pcm.to_vec()), i == 0));
+            script.push((1_300 + i as u64 * 10, Some(pcm.to_vec()), i == 0));
         }
         script.reverse();
         let mut t0 = None;
@@ -401,8 +401,8 @@ mod tests {
         let req = request(json!({"until": "silence", "min_ms": 500, "timeout_ms": 8000}));
         let out = run(source, req, sim_hostclock::mono_ns, Stamps::Host).expect("run");
         assert_eq!(out["matched"], true, "quiet after the rebuilt tap's tone: {out}");
-        // The tone after the rebuild ends 3.3 s in; the gap at 0.3-2.3 s is not the silence.
-        assert!(out["at_ms"].as_u64().expect("at") >= 3_200, "{out}");
+        // The tone after the rebuild ends 2.3 s in; the gap at 0.3-1.3 s is not the silence.
+        assert!(out["at_ms"].as_u64().expect("at") >= 2_200, "{out}");
         assert!(stopped.load(Ordering::Acquire));
     }
 

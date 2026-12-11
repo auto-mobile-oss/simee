@@ -614,9 +614,20 @@ impl Hardware {
     }
 }
 
-/// `lines` once it holds `n` entries (or after 5 s, whatever it holds).
+/// How long [`wait_for`] waits for its entries. It returns the moment they are there, so the
+/// limit only decides when a test that never gets them gives up: it is long because a host
+/// running a whole workspace's tests at once can starve the fake's reader threads for seconds
+/// (#284), and a 5 s limit turned that into a failure of whichever test was waiting.
+const WAIT_FOR_LIMIT: Duration = Duration::from_secs(60);
+
+/// `lines` once it holds `n` entries (or after [`WAIT_FOR_LIMIT`], whatever it holds).
 pub fn wait_for(lines: &Mutex<Vec<String>>, n: usize) -> Vec<String> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    wait_for_within(lines, n, WAIT_FOR_LIMIT)
+}
+
+/// [`wait_for`] giving up after `limit`.
+fn wait_for_within(lines: &Mutex<Vec<String>>, n: usize, limit: Duration) -> Vec<String> {
+    let deadline = Instant::now() + limit;
     while lines.lock().expect("lines").len() < n && Instant::now() < deadline {
         sleep(Duration::from_millis(10));
     }
@@ -1620,12 +1631,31 @@ shell)
     "settings get secure 'enabled_notification_listeners'") if [ -s "$d/notif.listeners" ]; then paste -sd: "$d/notif.listeners"; else echo null; fi;;
     "settings get secure 'enabled_notification_policy_access_packages'")
       if [ -e "$d/notif.dnd-setting" ] && [ -s "$d/notif.dnd" ]; then paste -sd: "$d/notif.dnd"; else echo null; fi;;
+    # `notifications` and `notification_post` (#2471): a post is a `tag~title~text` line of
+    # `notif.posted` (the same tag replaces its line; `notif.nopost` makes `cmd` print an error on a
+    # zero exit; `notif.silent` accepts and lists nothing); the dump lists them as the shell's own.
+    "cmd notification post "*)
+      line=$2; [ -e "$d/notif.nopost" ] && { printf 'Error: notification service not ready\n'; exit 0; }
+      echo "$line" >> "$d/notif.log"; [ -e "$d/notif.silent" ] && exit 0
+      eval "set -- ${line#cmd notification post }"; t=; [ "$1" = -t ] && { t=$2; shift 2; }
+      [ -e "$d/notif.posted" ] && { awk -F'~' -v k="$1" '$1!=k' "$d/notif.posted" > "$d/notif.tmp"; mv "$d/notif.tmp" "$d/notif.posted"; }
+      printf '%s~%s~%s\n' "$1" "$t" "$2" >> "$d/notif.posted"; echo "Posted: Notification(channel=shell_cmd)";;
     "dumpsys notification --noredact")
       [ -e "$d/notif.broken" ] && { echo "Can't find service: notification"; exit 1; }
       imp=DEFAULT; [ "$(cat "$d/perm.post" 2>/dev/null)" = false ] && imp=NONE
       [ -e "$d/notif.importance" ] && imp=$(cat "$d/notif.importance")
+      printf '%s\n' 'Current Notification Manager state:' '  Notification List:' \
+        '    NotificationRecord(0x0bb2: pkg=com.example.app user=UserHandle{0} id=7 tag=null importance=3 key=0|com.example.app|7|null|10164: Notification(channel=alerts flags=0x0))' \
+        '      extras={' '        android.title=String (Sync)' '        android.text=String (Done)' '      }' \
+        '      actions={' '        [0] "Open" -> PendingIntent{1}' '      }'
+      if [ -s "$d/notif.posted" ]; then
+        while IFS='~' read -r tag title text; do
+          printf '%s\n' "    NotificationRecord(0x0aa1: pkg=com.android.shell user=UserHandle{0} id=2000 tag=$tag importance=3 key=0|com.android.shell|2000|$tag|2000: Notification(channel=shell_cmd flags=0x0))" '      extras={'
+          [ -n "$title" ] && echo "        android.title=String ($title)"
+          printf '%s\n' "        android.text=String ($text)" '      }'
+        done < "$d/notif.posted"
+      fi
       printf '%s\n' \
-        'Current Notification Manager state:' \
         "      AppSettings: com.example.app (10164) importance=$imp userSet=false" \
         "        NotificationChannel{mId='alerts', mName=Alerts, mDescription=null, mImportance=4, mBypassDnd=false}" \
         '      AppSettings: com.other.app (10170) importance=DEFAULT userSet=false' \
@@ -2578,6 +2608,24 @@ impl FakeSettingsAgent {
 mod tests {
     use super::*;
     use crate::listing::Host as _;
+
+    /// #284: a reader thread starved for longer than the old 5 s limit still delivers; a line
+    /// that never comes ends the wait at its limit with what there is.
+    #[test]
+    fn wait_for_waits_on_the_lines_not_on_a_short_deadline() {
+        assert!(WAIT_FOR_LIMIT >= Duration::from_secs(30), "a loaded host can starve the fake for seconds");
+        let lines = Arc::new(Mutex::new(vec!["a".to_owned()]));
+        let late = lines.clone();
+        let writer = std::thread::spawn(move || {
+            sleep(Duration::from_millis(300));
+            late.lock().expect("lines").push("b".to_owned());
+        });
+        assert_eq!(wait_for_within(&lines, 2, Duration::from_secs(30)), ["a", "b"], "returned once the second line was there");
+        writer.join().expect("writer");
+        let started = Instant::now();
+        assert_eq!(wait_for_within(&lines, 3, Duration::from_millis(100)), ["a", "b"], "gives up with what it has");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
 
     /// A shell that execs another before running the script (macOS's `/bin/sh` is such a shim:
     /// it execs the shell `/private/var/select/sh` names) has the qemu's command line before that

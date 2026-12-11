@@ -29,6 +29,14 @@ const GIC_IRQS: u32 = 256;
 /// GICv3 distributor size, and each vCPU's redistributor (RD_base + SGI_base frames).
 const GIC_DIST_SIZE: u64 = 0x1_0000;
 const GIC_REDIST_PER_CPU: u64 = 0x2_0000;
+/// The GICv2 variant's CPU interface frame (the stock board's GICv2 map gives it 64 KiB).
+const GIC_V2_CPU_SIZE: u64 = 0x1_0000;
+
+/// A GICv2-only host (a Raspberry Pi 4 or 5) boots the GICv2 board variant only when asked:
+/// `SIMEE_KVM_GICV2=1`. Not yet booted on one (#2241), so without it `emu` refuses with the reason.
+fn gicv2_opted_in() -> bool {
+    std::env::var_os("SIMEE_KVM_GICV2").is_some_and(|v| v == "1")
+}
 /// EL1h with D, A, I and F masked: the state the arm64 boot protocol requires.
 const PSTATE_EL1H_DAIF: u64 = 0x3c5;
 /// How often a stop kicks vCPU threads again: a kick that lands just before a thread enters
@@ -86,12 +94,19 @@ impl Hypervisor {
     /// Creates the in-kernel GICv3; [`Hypervisor::start_vcpus`] initializes it once the vCPUs
     /// exist.
     pub fn create_gic(&self, dist_base: u64, redist_base: u64) -> Result<GicInfo, Error> {
-        let vgic = self.vm.create_vgic_v3(dist_base, redist_base, GIC_IRQS)?;
+        let (vgic, v2_cpu_iface) = match self.vm.create_vgic_v3(dist_base, redist_base, GIC_IRQS) {
+            Err(Error::Unsupported(_)) if gicv2_opted_in() => {
+                let cpu = crate::layout::GIC_V2_CPU_BASE;
+                (self.vm.create_vgic_v2(dist_base, cpu, GIC_IRQS)?, Some((cpu, GIC_V2_CPU_SIZE)))
+            }
+            other => (other?, None),
+        };
         *self.vgic.lock().unwrap_or_else(PoisonError::into_inner) = Some(vgic);
         Ok(GicInfo {
             dist_base,
             dist_size: GIC_DIST_SIZE,
             redist_base,
+            v2_cpu_iface,
             redist_region_size: u64::from(self.cpus) * GIC_REDIST_PER_CPU,
             spi_base: 32,
             spi_count: GIC_IRQS - 32,
