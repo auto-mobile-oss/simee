@@ -8,6 +8,8 @@ pub struct BoardInfo<'a> {
     pub ram_bytes: u64,
     pub gic_dist: (u64, u64),
     pub gic_redist: (u64, u64),
+    /// The GICv2 variant: the CPU interface `(base, size)`; `gic_redist` is then unused.
+    pub gic_v2_cpu: Option<(u64, u64)>,
     pub cmdline: &'a str,
     pub initrd: Option<(u64, u64)>,
     /// Slots that hold a device; the rest are still described (and answer as empty), like stock.
@@ -71,13 +73,13 @@ pub fn build(b: &BoardInfo) -> Result<Vec<u8>, emu_fdt::FdtError> {
     f.end_node();
 
     f.begin_node(&format!("intc@{:x}", b.gic_dist.0));
-    f.prop_str("compatible", "arm,gic-v3");
+    f.prop_str("compatible", if b.gic_v2_cpu.is_some() { "arm,cortex-a15-gic" } else { "arm,gic-v3" });
     f.prop_u32("#interrupt-cells", 3);
     f.prop_empty("interrupt-controller");
     f.prop_u32("#address-cells", 2);
     f.prop_u32("#size-cells", 2);
     f.prop_empty("ranges");
-    f.prop_reg("reg", &[b.gic_dist, b.gic_redist]);
+    f.prop_reg("reg", &[b.gic_dist, b.gic_v2_cpu.unwrap_or(b.gic_redist)]);
     f.prop_u32("phandle", gic);
     f.end_node();
 
@@ -85,8 +87,10 @@ pub fn build(b: &BoardInfo) -> Result<Vec<u8>, emu_fdt::FdtError> {
     f.prop_strs("compatible", &["arm,armv8-timer", "arm,armv7-timer"]);
     // Secure phys, non-secure phys, virtual, hypervisor.
     let mut cells = Vec::new();
+    // A GICv2 PPI also names the CPUs that take it (bits 8..16 of the flags cell).
+    let ppi_cpus = if b.gic_v2_cpu.is_some() { ((1u32 << b.cpus.min(8)) - 1) << 8 } else { 0 };
     for ppi in [13, 14, 11, 10] {
-        cells.extend_from_slice(&[GIC_PPI, ppi, IRQ_TYPE_LEVEL_HIGH]);
+        cells.extend_from_slice(&[GIC_PPI, ppi, IRQ_TYPE_LEVEL_HIGH | ppi_cpus]);
     }
     f.prop_cells("interrupts", &cells);
     f.prop_empty("always-on");
@@ -226,6 +230,7 @@ mod tests {
             ram_bytes: 2 << 30,
             gic_dist: (GIC_DIST_BASE, 0x10000),
             gic_redist: (GIC_REDIST_BASE, 0x20000 * 4),
+            gic_v2_cpu: None,
             cmdline: "console=ttyAMA0",
             initrd: Some((INITRD_ADDR, INITRD_ADDR + 100)),
             virtio_slots: VIRTIO_MMIO_SLOTS,
@@ -245,6 +250,32 @@ mod tests {
         assert!(text.contains("google,goldfish-battery"));
     }
 
+    /// The GICv2 variant changes the interrupt controller and the timer's CPU masks, nothing else.
+    #[test]
+    fn the_gicv2_variant_describes_a_gic_400_and_leaves_the_rest() {
+        let info = |gic_v2_cpu| BoardInfo {
+            cpus: 4,
+            ram_bytes: 1 << 30,
+            gic_dist: (GIC_DIST_BASE, 0x10000),
+            gic_redist: (GIC_REDIST_BASE, 0x20000 * 4),
+            gic_v2_cpu,
+            cmdline: "",
+            initrd: None,
+            virtio_slots: VIRTIO_MMIO_SLOTS,
+            late_slot: None,
+            pci: false,
+            pci_intx: false,
+            goldfish_pipe: false,
+            rng_seed: [0; 64],
+            kaslr_seed: 1,
+        };
+        let v3 = String::from_utf8_lossy(&build(&info(None)).expect("dtb")).into_owned();
+        let v2 = String::from_utf8_lossy(&build(&info(Some((GIC_V2_CPU_BASE, 0x10000)))).expect("dtb")).into_owned();
+        assert!(v3.contains("arm,gic-v3") && !v3.contains("arm,cortex-a15-gic"));
+        assert!(v2.contains("arm,cortex-a15-gic") && !v2.contains("arm,gic-v3"));
+        assert!(v2.contains("virtio_mmio@a003600") && v2.contains("arm,armv8-timer"));
+    }
+
     /// The INTx map is stock's, word for word, and only there when asked for: a board without
     /// Intel HDA (API 32 and later) is unchanged.
     #[test]
@@ -254,6 +285,7 @@ mod tests {
             ram_bytes: 1 << 30,
             gic_dist: (GIC_DIST_BASE, 0x10000),
             gic_redist: (GIC_REDIST_BASE, 0x20000),
+            gic_v2_cpu: None,
             cmdline: "",
             initrd: None,
             virtio_slots: VIRTIO_MMIO_SLOTS,
@@ -289,6 +321,7 @@ mod tests {
             ram_bytes: 1 << 30,
             gic_dist: (GIC_DIST_BASE, 0x10000),
             gic_redist: (GIC_REDIST_BASE, 0x20000),
+            gic_v2_cpu: None,
             cmdline: "console=ttyAMA0",
             initrd: None,
             virtio_slots: VIRTIO_MMIO_SLOTS,

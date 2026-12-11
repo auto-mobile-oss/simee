@@ -162,7 +162,7 @@ impl Vm {
         use kvm_bindings::*;
         let mut dev = kvm_create_device { type_: kvm_device_type_KVM_DEV_TYPE_ARM_VGIC_V3, fd: 0, flags: 0 };
         let fd = self.fd.create_device(&mut dev).map_err(|e| match e.errno() {
-            libc::ENODEV | libc::ENXIO => Error::Unsupported("an in-kernel GICv3 (the host's interrupt controller isn't GICv3: GICv2 hosts such as the Raspberry Pi 5 can't run the stock board)"),
+            libc::ENODEV | libc::ENXIO => Error::Unsupported("an in-kernel GICv3 (the host's interrupt controller isn't GICv3: GICv2 hosts such as the Raspberry Pi 5 can't run the stock board; SIMEE_KVM_GICV2=1 tries the GICv2 board variant, #2241)"),
             _ => kvm_err("KVM_CREATE_DEVICE(vgic-v3)")(e),
         })?;
         let vgic = Vgic { fd };
@@ -171,9 +171,27 @@ impl Vm {
         vgic.set(KVM_DEV_ARM_VGIC_GRP_NR_IRQS, 0, &irqs, "the GIC's interrupt count")?;
         Ok(vgic)
     }
+
+    /// Creates the in-kernel GICv2 for a GICv2-only host (a Raspberry Pi 4 or 5's GIC-400):
+    /// distributor at `dist`, CPU interface at `cpu`, handling `irqs` interrupt IDs. The guest
+    /// has at most 8 vCPUs. Call [`Vgic::init`] after creating every vCPU.
+    #[cfg(target_arch = "aarch64")]
+    pub fn create_vgic_v2(&self, dist: u64, cpu: u64, irqs: u32) -> Result<Vgic> {
+        use kvm_bindings::*;
+        let mut dev = kvm_create_device { type_: kvm_device_type_KVM_DEV_TYPE_ARM_VGIC_V2, fd: 0, flags: 0 };
+        let fd = self.fd.create_device(&mut dev).map_err(|e| match e.errno() {
+            libc::ENODEV | libc::ENXIO => Error::Unsupported("an in-kernel GICv2 (the host has no GICv2 either)"),
+            _ => kvm_err("KVM_CREATE_DEVICE(vgic-v2)")(e),
+        })?;
+        let vgic = Vgic { fd };
+        vgic.set(KVM_DEV_ARM_VGIC_GRP_ADDR, u64::from(KVM_VGIC_V2_ADDR_TYPE_DIST), &dist, "the GIC distributor address")?;
+        vgic.set(KVM_DEV_ARM_VGIC_GRP_ADDR, u64::from(KVM_VGIC_V2_ADDR_TYPE_CPU), &cpu, "the GIC CPU interface address")?;
+        vgic.set(KVM_DEV_ARM_VGIC_GRP_NR_IRQS, 0, &irqs, "the GIC's interrupt count")?;
+        Ok(vgic)
+    }
 }
 
-/// The in-kernel GICv3.
+/// The in-kernel GIC (v3, or v2 on a GICv2-only host).
 #[cfg(target_arch = "aarch64")]
 pub struct Vgic {
     fd: kvm_ioctls::DeviceFd,

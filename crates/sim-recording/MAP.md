@@ -16,6 +16,7 @@
   - the versioned manifest and `RecordingStore` over `recordings/<device>/<id>/`;
   - every rewrite of an existing manifest goes through `update` under `manifest.lock` (`create` and `recover` write under it too, `delete` and `prune` re-check under it);
   - `track.rs`: track files and their 16-byte seek index, `TrackWriter`/`TrackReader`, cursors, `TrackSink` with `DiskSink` and the ring's `RingSink`, #1036;
+  - `touch.rs`: touch indicators from the input track (#3006): `gestures` reads taps, long presses and swipes, `marks` says what ring and trail is on screen at a time, `Style` is the script's size, color and fade;
   - `events.rs`: the typed lines `Event`, `LogLine`, `Flow`, `Sample`;
   - `ring.rs`: the always-on ring's `Ring` (#1049: segments and track lines in memory, evicted by window and byte budget, never mid-GOP; `rebase_line` for a save);
   - `perfetto_export.rs`: a recording as a Perfetto trace, a hand-written protobuf writer (`recording_export {format: "perfetto"}`, #1068);

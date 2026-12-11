@@ -18,13 +18,14 @@ use sim_android::apps::Adb;
 use sim_android::{Android, Device};
 use sim_core::app_ops::{self as ops, Command, Op};
 use sim_core::notification_policy as np;
+use sim_core::notifications::{self as notes, Notification};
 use sim_core::platform::Platform;
 
 use crate::android_ime::{Agent, DeviceAgent};
 use crate::params::{app_param, opt_bool, str_param};
 
 /// The methods this module serves.
-pub(crate) const METHODS: [&str; 2] = ["app_ops", "notification_policy"];
+pub(crate) const METHODS: [&str; 4] = ["app_ops", "notification_policy", "notifications", "notification_post"];
 
 /// How long one command may take.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -135,6 +136,33 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
                 |_: &mut ()| Ok((policy_request(p)?, d.adb_stock(android)?)),
                 |_: &mut (), (req, adb): (PolicyRequest, Adb)| policy_run(&adb, &req, api),
             ),
+        ),
+        "notifications" => crate::backend::run(
+            "notifications",
+            Platform::Android,
+            p,
+            &mut (),
+            |_| api,
+            (
+                |_: &mut ()| native_check(d, android, list_request(p)),
+                |_: &mut (), (req, agent): (ListRequest, DeviceAgent)| run_native(&agent, |g| notifications_run(g, &req)),
+            ),
+            (
+                |_: &mut ()| Ok((list_request(p)?, d.adb_stock(android)?)),
+                |_: &mut (), (req, adb): (ListRequest, Adb)| notifications_run(&adb, &req),
+            ),
+        ),
+        "notification_post" => crate::backend::run(
+            "notification_post",
+            Platform::Android,
+            p,
+            &mut (),
+            |_| api,
+            (
+                |_: &mut ()| native_check(d, android, post_request(p)),
+                |_: &mut (), (req, agent): (PostRequest, DeviceAgent)| run_native(&agent, |g| post_run(g, &req)),
+            ),
+            (|_: &mut ()| Ok((post_request(p)?, d.adb_stock(android)?)), |_: &mut (), (req, adb): (PostRequest, Adb)| post_run(&adb, &req)),
         ),
         other => Err(format!("{other} isn't an app ops method")),
     }
@@ -456,4 +484,52 @@ mod tests {
         assert!(policy_request(&json!({"listener": "com.example.app/.S;reboot", "listener_access": true})).is_err());
         assert!(policy_request(&json!({"listener": "com.example.app/.S", "listener_access": true})).is_ok());
     }
+}
+
+/// `notifications`' parameters: the app to list, if one.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ListRequest {
+    package: Option<String>,
+}
+
+pub(crate) fn list_request(p: &Value) -> Result<ListRequest, String> {
+    Ok(ListRequest { package: package(p)? })
+}
+
+fn active(g: &impl Guest) -> Result<Vec<Notification>, String> {
+    Ok(notes::parse(&dump_notification(g)?))
+}
+
+/// `notifications` on either path (#2471): `dumpsys notification`'s active list, one app's with `bundle_id`.
+pub(crate) fn notifications_run(g: &impl Guest, req: &ListRequest) -> Result<Value, String> {
+    let all: Vec<Value> =
+        active(g)?.iter().filter(|n| req.package.as_ref().is_none_or(|p| *p == n.package)).map(Notification::to_json).collect();
+    Ok(json!({"count": all.len(), "notifications": all}))
+}
+
+/// `notification_post`'s parameters, checked before anything reaches the device.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PostRequest {
+    tag: String,
+    title: Option<String>,
+    text: String,
+}
+
+pub(crate) fn post_request(p: &Value) -> Result<PostRequest, String> {
+    let text = str_param(p, "text").ok_or("missing `text` (the notification's text)")?;
+    let (tag, title, text) = notes::post_args(str_param(p, "tag"), str_param(p, "title"), text)?;
+    Ok(PostRequest { tag, title, text })
+}
+
+/// `notification_post` on either path (#2471): `cmd notification post` (the shell's own, as the
+/// `com.android.shell` package), then the notification read back from the dump by its tag. `cmd`
+/// exits 0 on failure, so a post that isn't listed afterward is the error.
+pub(crate) fn post_run(g: &impl Guest, req: &PostRequest) -> Result<Value, String> {
+    let post = Command::Post { tag: req.tag.clone(), title: req.title.clone(), text: req.text.clone() };
+    run(g, &post, np::refusal)?;
+    let found = active(g)?.into_iter().find(|n| n.tag.as_deref() == Some(req.tag.as_str()) && n.package == "com.android.shell");
+    let Some(n) = found else {
+        return Err(format!("`{}` ran, but `dumpsys notification` lists no notification tagged {}", post.shell_line(), req.tag));
+    };
+    Ok(json!({"tag": req.tag, "notification": n.to_json()}))
 }
