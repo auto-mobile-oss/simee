@@ -27,18 +27,21 @@ fn requests_become_broadcasts() {
     let r = Request::parse(&json!({"surface": "tile", "id": "com.example.wear/.T"})).expect("ok");
     assert_eq!(
         r.surface.expect("ok").command(),
-        "am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation add-tile --ecn component com.example.wear/.T"
+        "am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation add-tile --ecn component 'com.example.wear/.T'"
     );
     let r = Request::parse(&json!({"surface": "watch_face", "id": "com.example.face"})).expect("ok");
-    assert!(r.surface.expect("ok").command().ends_with("--es operation set-watchface --es watchFaceId com.example.face"));
+    assert!(r.surface.expect("ok").command().ends_with("--es operation set-watchface --es watchFaceId 'com.example.face'"));
     let r = Request::parse(&json!({"surface": "watch_face", "id": "com.example.face/.Service"})).expect("ok");
-    assert!(r.surface.expect("ok").command().ends_with("set-watchface --ecn component com.example.face/.Service"));
+    assert!(r.surface.expect("ok").command().ends_with("set-watchface --ecn component 'com.example.face/.Service'"));
     let r =
         Request::parse(&json!({"surface": "complication", "id": "com.p/.C", "slot": 0, "type": "short_text", "watch_face": "com.f/.F"}))
             .expect("ok");
-    assert!(r.surface.expect("ok").command().ends_with("--ecn component com.p/.C --ecn watchface com.f/.F --ei slot 0 --ei type 3"));
+    assert!(r.surface.expect("ok").command().ends_with("--ecn component 'com.p/.C' --ecn watchface 'com.f/.F' --ei slot 0 --ei type 3"));
     let r = Request::parse(&json!({"surface": "complication", "id": "com.p/.C", "slot": 1, "type": 5, "watch_face": "com.f"})).expect("ok");
-    assert!(r.surface.expect("ok").command().ends_with("--es watchFaceId com.f --ei slot 1 --ei type 5"));
+    assert!(r.surface.expect("ok").command().ends_with("--es watchFaceId 'com.f' --ei slot 1 --ei type 5"));
+    // A nested class keeps its `$`: quoted, the guest's shell leaves it alone.
+    let r = Request::parse(&json!({"surface": "tile", "id": "com.example.wear/com.example.wear.Tile$Inner"})).expect("ok");
+    assert!(r.surface.expect("ok").command().ends_with("--ecn component 'com.example.wear/com.example.wear.Tile$Inner'"));
     assert!(show_tile_command(2).ends_with("--es operation show-tile --ei index 2"));
 }
 

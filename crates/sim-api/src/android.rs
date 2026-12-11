@@ -1653,18 +1653,21 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             (|_: &mut ()| crate::tasks::stock_adb(&d, &android), |_: &mut (), adb| crate::tasks::tasks_stock(&adb)),
         ),
         // A watch's ambient mode and surfaces (#2523): adb's path only so far.
-        "wear" => crate::backend::run(
-            "wear",
-            sim_core::platform::Platform::Android,
-            p,
-            &mut (),
-            |_| None,
-            (|_: &mut ()| Err(crate::wear::NATIVE_MISSING.to_owned()), |_: &mut (), ()| Err(crate::wear::NATIVE_MISSING.to_owned())),
-            (
-                |_: &mut ()| Ok((crate::wear::request(p)?, crate::tasks::stock_adb(&d, &android)?)),
-                |_: &mut (), (req, adb)| crate::wear::wear_stock(&adb, &req),
-            ),
-        ),
+        "wear" => {
+            crate::wear::require_watch(&d)?;
+            crate::backend::run(
+                "wear",
+                sim_core::platform::Platform::Android,
+                p,
+                &mut (),
+                |_| None,
+                (|_: &mut ()| Err(crate::wear::NATIVE_MISSING.to_owned()), |_: &mut (), ()| Err(crate::wear::NATIVE_MISSING.to_owned())),
+                (
+                    |_: &mut ()| Ok((crate::wear::request(p)?, crate::tasks::stock_adb(&d, &android)?)),
+                    |_: &mut (), (req, adb)| crate::wear::wear_stock(&adb, &req),
+                ),
+            )
+        }
         "window_mode" => crate::backend::run(
             "window_mode",
             sim_core::platform::Platform::Android,
@@ -2186,6 +2189,19 @@ mod tests {
         (Session::with_android(android), root, adb, emulator)
     }
 
+    /// [`session`] with a Wear OS AVD named `watch` beside the `phone`, both booted.
+    fn wear_session(tag: &str) -> (Session, sim_core::scratch::Scratch, FakeAdb, (FakeEmulator, FakeEmulator)) {
+        let (mut s, root, adb, phone) = session_with(tag, |android, _| {
+            let image = android.env.sdk_root.clone().expect("sdk").join("system-images/android-34/android-wear/x86_64");
+            std::fs::create_dir_all(&image).expect("image dir");
+            std::fs::write(image.join("system.img"), b"s").expect("system.img");
+            std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=34\nSystemImage.TagId=android-wear\n").expect("props");
+            android.create("watch", "system-images;android-34;android-wear;x86_64", None).expect("watch");
+        });
+        let watch = fake_emulator(s.android.backend(), "watch");
+        (s, root, adb, (phone, watch))
+    }
+
     /// [`session`] whose device has simee's settings agent running: a [`FakeSettingsAgent`] that
     /// adb's next forward reaches, and a dex this host would push.
     fn agent_session(tag: &str) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator, sim_android::testing::FakeSettingsAgent) {
@@ -2581,6 +2597,9 @@ mod tests {
                         | "add_files"
                         | "widgets"
                         | "privacy"
+                        // A watch's only (#3265): this session's device is a phone;
+                        // `wear_runs_stock_and_reads_the_answers` drives it on a watch.
+                        | "wear"
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
@@ -3627,50 +3646,65 @@ mod tests {
     #[test]
     fn wear_runs_stock_and_reads_the_answers() {
         crate::wear::settle_for_test(Duration::from_millis(300));
-        let (mut s, root, adb, _emulator) = session("wear");
+        let (mut s, root, adb, _emulators) = wear_session("wear");
         let tools = root.join("sdk/platform-tools");
-        let out = run(&mut s, "wear", json!({"ambient": "on"})).expect("ambient on");
+        let watch = |s: &mut Session, method: &str, p: Value| {
+            let mut p = p;
+            p["device"] = json!("watch");
+            p["platform"] = json!("android");
+            call(s, method, &p)
+        };
+        // A phone is refused before any adb call.
+        let before = adb.calls().len();
+        let e = run(&mut s, "wear", json!({"ambient": "on"})).expect_err("a phone");
+        assert!(e.contains("drives a Wear OS watch") && e.contains("phone"), "{e}");
+        assert_eq!(adb.calls().len(), before, "no adb call: {:?}", adb.calls());
+        let out = watch(&mut s, "wear", json!({"ambient": "on"})).expect("ambient on");
         assert_eq!(out["backend_used"], "stock", "{out}");
         assert_eq!(out["ambient"], json!({"requested": "on", "wakefulness": "Dozing", "reached": true}), "{out}");
-        let out = run(&mut s, "wear", json!({"ambient": "off"})).expect("ambient off");
+        let out = watch(&mut s, "wear", json!({"ambient": "off"})).expect("ambient off");
         assert_eq!(out["ambient"]["wakefulness"], "Awake", "{out}");
         // A watch that stays awake: the call says it didn't reach ambient, not that it did.
         std::fs::write(tools.join("wear.stuck"), "").expect("stuck");
         std::fs::remove_file(tools.join("wear.wake")).expect("wake");
-        let out = run(&mut s, "wear", json!({"ambient": "on"})).expect("stuck");
+        let out = watch(&mut s, "wear", json!({"ambient": "on"})).expect("stuck");
         assert_eq!((out["ambient"]["reached"].as_bool(), out["ambient"]["wakefulness"].as_str()), (Some(false), Some("Awake")), "{out}");
 
-        let out = run(&mut s, "wear", json!({"surface": "tile", "id": "com.example.wear/.TileService"})).expect("tile");
+        let out = watch(&mut s, "wear", json!({"surface": "tile", "id": "com.example.wear/.TileService"})).expect("tile");
         assert_eq!((out["surface"]["index"].as_u64(), out["surface"]["shown"].as_bool()), (Some(2), Some(true)), "{out}");
-        let out = run(&mut s, "wear", json!({"surface": "watch_face", "id": "com.example.face"})).expect("face");
+        let out = watch(&mut s, "wear", json!({"surface": "watch_face", "id": "com.example.face"})).expect("face");
         assert_eq!(out["surface"]["result"], 1, "{out}");
         let params = json!({"surface": "complication", "id": "com.p/.C", "slot": 0, "type": "short_text", "watch_face": "com.f/.F"});
-        run(&mut s, "wear", params.clone()).expect("complication");
+        watch(&mut s, "wear", params.clone()).expect("complication");
         let log = std::fs::read_to_string(tools.join("wear.log")).expect("wear.log");
         for want in [
-            "operation add-tile --ecn component com.example.wear/.TileService",
+            "operation add-tile --ecn component 'com.example.wear/.TileService'",
             "show-tile --ei index 2",
-            "set-watchface --es watchFaceId com.example.face",
-            "--ecn watchface com.f/.F --ei slot 0 --ei type 3",
+            "set-watchface --es watchFaceId 'com.example.face'",
+            "--ecn watchface 'com.f/.F' --ei slot 0 --ei type 3",
         ] {
             assert!(log.contains(want), "{want} in {log}");
         }
 
         std::fs::write(tools.join("wear.refuse"), "").expect("refuse");
-        let e = run(&mut s, "wear", params).expect_err("refused");
+        let e = watch(&mut s, "wear", params.clone()).expect_err("refused");
         assert!(e.contains("result=3") && e.contains("slot is required"), "{e}");
+        let mut both = params.clone();
+        both["ambient"] = json!("off");
+        let e = watch(&mut s, "wear", both).expect_err("refused after ambient");
+        assert!(e.contains("slot is required") && e.contains("requested off, wakefulness"), "{e}");
         std::fs::remove_file(tools.join("wear.refuse")).expect("rm");
         std::fs::write(tools.join("wear.old"), "").expect("old");
-        let e = run(&mut s, "wear", json!({"surface": "tile", "id": "com.example.wear/.T"})).expect_err("old");
+        let e = watch(&mut s, "wear", json!({"surface": "tile", "id": "com.example.wear/.T"})).expect_err("old");
         assert!(e.contains("no receiver"), "{e}");
         let before = adb.calls().len();
-        let e = run(&mut s, "wear", json!({"surface": "tile", "id": "com.a/.B; reboot"})).expect_err("bad id");
+        let e = watch(&mut s, "wear", json!({"surface": "tile", "id": "com.a/.B; reboot"})).expect_err("bad id");
         assert!(e.contains("isn't a component"), "{e}");
         assert!(!adb.calls()[before..].iter().any(|c| c.contains("reboot") || c.contains("broadcast")), "{:?}", adb.calls());
         // Nothing asked: the power state is read and nothing changes.
-        let out = run(&mut s, "wear", json!({})).expect("read");
+        let out = watch(&mut s, "wear", json!({})).expect("read");
         assert_eq!(out["ambient"], json!({"requested": null, "wakefulness": "Awake", "reached": null}), "{out}");
-        let e = run(&mut s, "wear", json!({"ambient": "on", "backend": "native"})).expect_err("no native");
+        let e = watch(&mut s, "wear", json!({"ambient": "on", "backend": "native"})).expect_err("no native");
         assert!(e.contains("native"), "{e}");
         let _ = std::fs::remove_dir_all(root);
     }
