@@ -16,7 +16,8 @@
 #            watchos (DIR/ios/ctrlproxy/DerivedData); `ios:<variant>,...` builds only those
 #            runner variants (and not the placeholder). Each host app, UI-test runner app and
 #            .xctestrun is listed. macOS with Xcode (DEVELOPER_DIR, else the xcode-select one, else
-#            the newest Xcode*.app) in XCODE_SUPPORTED (ONDEVICE_ANY_XCODE=1 builds with another),
+#            the newest Xcode*.app); one not in XCODE_SUPPORTED gives way to an installed supported
+#            Xcode, else builds with a warning (ONDEVICE_ANY_XCODE=1 keeps the selected one),
 #            with each variant's simulator platform installed, and xcodegen only. With --test,
 #            also runs control-proxy's and sdk-wire's SwiftPM unit tests on the Mac.
 #
@@ -183,7 +184,19 @@ list_ios_products() {
   done
 }
 
+# Xcode's major.minor version (xcodebuild -version's first line).
+xcode_version() {
+  xcodebuild -version | awk 'NR == 1 { split($2, v, "."); print v[1] "." (v[2] == "" ? 0 : v[2]) }'
+}
+
 build_ios() {
+  local v
+  for v in ${ios_variants//,/ }; do
+    grep -q "^$v:" <<<"$CTRLPROXY_VARIANTS" || {
+      echo "ios: no runner variant \`$v\` (iphone, tvos, visionos, watchos)" >&2
+      exit 2
+    }
+  done
   if [[ $(uname -s) != Darwin ]]; then
     echo "ios: needs macOS with Xcode" >&2
     return 1
@@ -202,23 +215,26 @@ build_ios() {
     }
     export DEVELOPER_DIR=$app/Contents/Developer
   fi
-  local xcode
-  xcode=$(xcodebuild -version | awk 'NR == 1 { split($2, v, "."); print v[1] "." (v[2] == "" ? 0 : v[2]) }')
+  # A supported Xcode: the selected one, else an installed supported one (a newer Xcode on a
+  # runner must not fail the build), else the selected one with a warning.
+  local xcode app v
+  xcode=$(xcode_version)
+  if [[ " $XCODE_SUPPORTED " != *" $xcode "* && ${ONDEVICE_ANY_XCODE:-} != 1 ]]; then
+    while IFS= read -r app; do
+      v=$(DEVELOPER_DIR=$app/Contents/Developer xcode_version 2>/dev/null) || continue
+      if [[ " $XCODE_SUPPORTED " == *" $v "* ]]; then
+        echo "ios: using $app (Xcode $v; the selected Xcode $xcode is not in $XCODE_SUPPORTED)" >&2
+        export DEVELOPER_DIR=$app/Contents/Developer
+        xcode=$v
+        break
+      fi
+    done < <(find /Applications "$HOME/Applications" -maxdepth 1 -name 'Xcode*.app' 2>/dev/null | sort -rV)
+  fi
   if [[ " $XCODE_SUPPORTED " != *" $xcode "* ]]; then
-    if [[ ${ONDEVICE_ANY_XCODE:-} != 1 ]]; then
-      echo "ios: Xcode $xcode is not one the on-device projects are built with ($XCODE_SUPPORTED); set DEVELOPER_DIR, or ONDEVICE_ANY_XCODE=1 to try it" >&2
-      return 1
-    fi
-    echo "ios: Xcode $xcode is untested (supported: $XCODE_SUPPORTED)" >&2
+    echo "ios: Xcode $xcode is untested (supported: $XCODE_SUPPORTED); building with it" >&2
   fi
   mkdir -p "$out/ios"
-  local wanted=${ios_variants//,/ } v
-  for v in $wanted; do
-    grep -q "^$v:" <<<"$CTRLPROXY_VARIANTS" || {
-      echo "ios: no runner variant \`$v\` (iphone, tvos, visionos, watchos)" >&2
-      return 2
-    }
-  done
+  local wanted=${ios_variants//,/ }
   if [[ -z $wanted ]]; then
     local dd="$out/ios/DerivedData"
     (

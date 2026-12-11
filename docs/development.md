@@ -453,8 +453,9 @@ Prerequisites:
 - Android: a JDK 21 (`JAVA_HOME` or `java` on the `PATH`; Gradle's wrapper brings Gradle itself) and an Android SDK
   with platform 37.1 and its licenses accepted (`ANDROID_HOME` or `ANDROID_SDK_ROOT`; the script also finds Android
   Studio's `~/Library/Android/sdk` and `~/Android/Sdk`). Any host.
-- iOS: macOS with Xcode 26.6 or 27.2 (`XCODE_SUPPORTED` in the script, which refuses another unless
-  `ONDEVICE_ANY_XCODE=1`; `DEVELOPER_DIR`, else the `xcode-select` one when it works, else the newest `Xcode*.app`), the
+- iOS: macOS with Xcode 26.6 or 27.2 (`XCODE_SUPPORTED` in the script; `DEVELOPER_DIR`, else the `xcode-select` one
+  when it works, else the newest `Xcode*.app`. Another selected Xcode gives way to an installed supported one, else
+  the script builds with it and warns; `ONDEVICE_ANY_XCODE=1` keeps the selected one), the
   iOS, tvOS, visionOS and watchOS simulator platforms (Xcode > Settings > Components), and `xcodegen` (`brew install
   xcodegen`; upstream pins 2.46.0). The runner builds unsigned for the simulator: no signing identity.
 
