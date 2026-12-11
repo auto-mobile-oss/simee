@@ -826,11 +826,46 @@ fn observe_and_watch_read_every_window() {
 #[test]
 #[ignore = "needs a running API 36 AVD; holds UiAutomation while it runs"]
 fn settings_by_node_actions() {
+    let Some(avd) = avd() else { return };
+    settings_by_node_actions_with(&avd, None);
+}
+
+/// The same walk on the stock path (#2432): every read is `uiautomator dump` and every action
+/// `input` at the node's bounds, so the frames have path keys and say `source: uiautomator`; Back
+/// is a key event, as no global action has a stock path. simee's reader is stopped first, since it
+/// would hold the one UiAutomation connection a dump needs.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all settings_by_node_actions_through_stock`
+#[test]
+#[ignore = "needs a running API 36 AVD; stops simee's UI reader"]
+fn settings_by_node_actions_through_stock() {
+    let Some(avd) = avd() else { return };
+    assert!(sim(&["observe-stop", &avd]).status.success());
+    settings_by_node_actions_with(&avd, Some("stock"));
+}
+
+/// [`settings_by_node_actions`] with `backend` on every `observe` and `act` (left out: `auto`).
+fn settings_by_node_actions_with(avd: &str, backend: Option<&str>) {
     use serde_json::Value;
     use sim_a11y::wire::{Node, ObserveFrame};
 
-    let Some(avd) = avd() else { return };
-    let observe = || ObserveFrame::from_value(&serde_json::from_str(&ok(&["observe", &avd])).expect("JSON")).expect("an observe frame");
+    let avd = avd.to_owned();
+    let stock = backend == Some("stock");
+    let with_backend = |mut args: Vec<String>| {
+        if let Some(b) = backend {
+            args.extend(["--backend".to_owned(), b.to_owned()]);
+        }
+        args
+    };
+    let observe = || {
+        let args = with_backend(vec!["observe".into(), avd.clone()]);
+        let raw: Value = serde_json::from_str(&ok(&args.iter().map(String::as_str).collect::<Vec<_>>())).expect("JSON");
+        assert_eq!(raw["backend_used"], if stock { "stock" } else { "native" }, "{}", raw["backend_used"]);
+        let frame = ObserveFrame::from_value(&raw).expect("an observe frame");
+        sim_a11y::wire::Frame::new(&raw).expect("a frame a receiver accepts");
+        assert_eq!(frame.source, if stock { "uiautomator" } else { "uiautomation" });
+        frame
+    };
     // The first node of an app's window that `pick` takes, with its window id.
     let find = |frame: &ObserveFrame, app: &str, pick: &dyn Fn(&Node) -> bool| -> Option<(i64, Node)> {
         frame
@@ -840,11 +875,13 @@ fn settings_by_node_actions() {
             .find_map(|w| w.root.as_ref().and_then(|r| r.walk().into_iter().find(|n| pick(n)).map(|n| (w.id, n.clone()))))
     };
     let act = |window: i64, key: &str, action: &[&str]| -> Value {
-        let mut args = vec!["act", &avd];
-        let window = window.to_string();
-        args.extend([window.as_str(), key]);
-        args.extend(action);
-        serde_json::from_str(&ok(&args)).expect("JSON")
+        let mut args = vec!["act".to_owned(), avd.clone(), window.to_string(), key.to_owned()];
+        args.extend(action.iter().map(|a| (*a).to_owned()));
+        let args = with_backend(args);
+        let out: Value = serde_json::from_str(&ok(&args.iter().map(String::as_str).collect::<Vec<_>>())).expect("JSON");
+        assert_eq!(out["backend_used"], if stock { "stock" } else { "native" }, "{out}");
+        assert_eq!(out.get("via").and_then(Value::as_str), stock.then_some("input"), "{out}");
+        out
     };
     let settle = || std::thread::sleep(std::time::Duration::from_millis(1500));
     let android = sim_android::Android::from_env();
@@ -896,14 +933,23 @@ fn settings_by_node_actions() {
     assert_eq!(value.as_deref(), Some("wifi"));
     // Back twice to Settings' home, then home: the search window and its keys are gone.
     for _ in 0..2 {
-        let back: Value = serde_json::from_str(&ok(&["global-action", &avd, "back"])).expect("JSON");
-        assert_eq!(back["accepted"], true);
+        if stock {
+            assert!(shell("input keyevent KEYCODE_BACK").status.success());
+        } else {
+            let back: Value = serde_json::from_str(&ok(&["global-action", &avd, "back"])).expect("JSON");
+            assert_eq!(back["accepted"], true);
+        }
         settle();
     }
-    let gone = sim(&["act", &avd, &fw.to_string(), &field.key, "click"]);
+    let args = with_backend(vec!["act".into(), avd.clone(), fw.to_string(), field.key.clone(), "click".into()]);
+    let gone = sim(&args.iter().map(String::as_str).collect::<Vec<_>>());
     assert!(!gone.status.success() && String::from_utf8_lossy(&gone.stderr).contains("stale: "), "{gone:?}");
-    let home: Value = serde_json::from_str(&ok(&["global-action", &avd, "home"])).expect("JSON");
-    assert_eq!(home["accepted"], true);
+    if stock {
+        assert!(shell("input keyevent KEYCODE_HOME").status.success());
+    } else {
+        let home: Value = serde_json::from_str(&ok(&["global-action", &avd, "home"])).expect("JSON");
+        assert_eq!(home["accepted"], true);
+    }
     assert!(sim(&["observe-stop", &avd]).status.success());
 }
 

@@ -44,6 +44,8 @@ struct Fake {
     acted: Arc<Mutex<Vec<Value>>>,
     /// Each call's ask of automation mode: (`observe`, `watch` or `assert`, what).
     asserts: Arc<Mutex<Vec<(&'static str, Automation)>>>,
+    /// The stock path's reads and actions (#2432): `observe` or the action's request.
+    stock: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Fake {
@@ -73,12 +75,28 @@ impl Reader for Fake {
     }
 
     fn act(&mut self, _: &str, act: &Act) -> Result<Acted, String> {
+        // The real reader's start on a device below its API level, before anything is sent.
+        if act.key == "old-api" {
+            return Err(reader_error("the UI server needs API 29 or later; this device is API 28".into()));
+        }
         self.acted.lock().expect("lock").push(act.request());
         // The real reader's refusal, as `sim_android::ui` words it.
         if act.key == "gone" {
             return Err(reader_error(format!("the UI server refused `act` (stale): window {} has no node `gone` now", act.window)));
         }
         Ok(Acted { accepted: act.performs != "dismiss", offered: Some(true) })
+    }
+
+    fn observe_stock(&mut self, _: &str) -> Result<Value, String> {
+        self.stock.lock().expect("lock").push(json!("observe"));
+        let mut f = frame(4, "stock");
+        f["source"] = json!("uiautomator");
+        Ok(f)
+    }
+
+    fn act_stock(&mut self, _: &str, act: &Act) -> Result<Acted, String> {
+        self.stock.lock().expect("lock").push(act.request());
+        Ok(Acted { accepted: true, offered: Some(false) })
     }
 
     fn global(&mut self, _: &str, global: &Global) -> Result<Acted, String> {
@@ -530,7 +548,7 @@ fn observe_reads_and_passes_the_readers_error_through() {
 }
 
 #[test]
-fn observe_has_one_path_and_stock_answers_unsupported_naming_what_is_missing() {
+fn observe_on_android_has_a_stock_path_and_ios_answers_unsupported_naming_what_is_missing() {
     let mut fake = Fake::default();
     let dev = device("backend");
     for platform in [Platform::Ios, Platform::Android] {
@@ -540,16 +558,52 @@ fn observe_has_one_path_and_stock_answers_unsupported_naming_what_is_missing() {
             assert_eq!(got["backend_used"], "native", "{platform:?} {backend:?}: {got}");
             assert!(got.get("fallback_reason").is_none(), "{got}");
         }
-        let reads = fake.asserts.lock().expect("lock").len();
-        let e = call(&mut fake, platform, &dev, "observe", &json!({"backend": "stock"})).expect_err("no stock path");
-        assert!(e.starts_with("unsupported: observe has no stock path"), "{e}");
-        let missing =
-            if platform == Platform::Ios { "`simctl` has no accessibility tree" } else { "`adb` has no resident UiAutomation reader" };
-        assert!(e.contains(missing), "{e}");
-        assert_eq!(fake.asserts.lock().expect("lock").len(), reads, "nothing was read for a stock request");
     }
+    assert!(fake.stock.lock().expect("lock").is_empty(), "auto prefers native");
+    // Android's stock path is `uiautomator dump` (#2432).
+    let got = call(&mut fake, Platform::Android, &dev, "observe", &json!({"backend": "stock"})).expect("stock");
+    assert_eq!((got["backend_used"].as_str(), got["source"].as_str()), (Some("stock"), Some("uiautomator")), "{got}");
+    assert_eq!(fake.stock.lock().expect("lock").len(), 1);
+    // Auto falls back to it when the native reader can't run here.
+    *fake.refuse.lock().expect("lock") = Some(reader_error("the UI server needs API 29 or later; this device is API 28".into()));
+    let got = call(&mut fake, Platform::Android, &dev, "observe", &json!({})).expect("fell back");
+    assert_eq!(got["backend_used"], "stock", "{got}");
+    assert!(got["fallback_reason"].as_str().is_some_and(|r| r.contains("needs API 29")), "{got}");
+    let e = call(&mut fake, Platform::Android, &dev, "observe", &json!({"backend": "native"})).expect_err("native only");
+    assert!(e.starts_with("unsupported: "), "{e}");
+    *fake.refuse.lock().expect("lock") = None;
+    // iOS has none: refused before anything is read.
+    let reads = fake.asserts.lock().expect("lock").len();
+    let e = call(&mut fake, Platform::Ios, &dev, "observe", &json!({"backend": "stock"})).expect_err("no stock path");
+    assert!(e.starts_with("unsupported: observe has no stock path on iOS") && e.contains("`simctl` has no accessibility tree"), "{e}");
+    assert_eq!(fake.asserts.lock().expect("lock").len(), reads, "nothing was read for a stock request");
     let e = call(&mut fake, Platform::Ios, &dev, "observe", &json!({"backend": "adb"})).expect_err("not a backend");
     assert!(e.contains("auto|native|stock"), "{e}");
+}
+
+#[test]
+fn act_on_android_runs_the_reader_or_input_by_backend() {
+    let fake = Fake::default();
+    let dev = device("act-backend");
+    let act = |p: Value| call(&mut fake.clone(), Platform::Android, &dev, "act", &p);
+    let click = json!({"window": 3, "key": "p0.1", "action": "click"});
+    let native = act(json!({"window": 3, "key": "p0.1", "action": "click", "backend": "native"})).expect("native");
+    assert_eq!(native["backend_used"], "native", "{native}");
+    assert_eq!(act(click.clone()).expect("auto")["backend_used"], "native", "auto prefers the reader");
+    let stock = act(json!({"window": 3, "key": "p0.1", "action": "click", "backend": "stock"})).expect("stock");
+    assert_eq!(
+        stock,
+        json!({"accepted": true, "offered": false, "window": 3, "key": "p0.1", "action": "click", "via": "input", "backend_used": "stock"})
+    );
+    assert_eq!(fake.stock.lock().expect("lock").clone(), [Act::new(3, "p0.1", "click", &Value::Null).expect("act").request()]);
+    // A reader that can't start on this device sent nothing: auto acts through input instead.
+    let old = act(json!({"window": 3, "key": "old-api", "action": "click"})).expect("fell back");
+    assert_eq!(old["backend_used"], "stock", "{old}");
+    assert!(old["fallback_reason"].as_str().is_some_and(|r| r.contains("needs API 29")), "{old}");
+    // A refusal after the action reached the reader never falls back: it may have run.
+    let e = act(json!({"window": 3, "key": "gone", "action": "click"})).expect_err("stale");
+    assert!(e.starts_with("stale: "), "{e}");
+    assert_eq!(fake.stock.lock().expect("lock").len(), 2, "only the old device's click went through input");
 }
 
 #[test]
@@ -882,7 +936,10 @@ fn act_checks_its_action_and_answers_whether_it_was_accepted() {
     let dev = device("act");
     let act = |p: Value| call(&mut fake.clone(), Platform::Android, &dev, "act", &p);
     let clicked = act(json!({"window": 3, "key": "ffffffff0000002a", "action": "click"})).expect("click");
-    assert_eq!(clicked, json!({"accepted": true, "offered": true, "window": 3, "key": "ffffffff0000002a", "action": "click"}));
+    assert_eq!(
+        clicked,
+        json!({"accepted": true, "offered": true, "window": 3, "key": "ffffffff0000002a", "action": "click", "backend_used": "native"})
+    );
     let typed = act(json!({"window": 3, "key": "k", "action": "set_text", "args": {"text": "wifi"}})).expect("set_text");
     assert_eq!(typed["action"], "set_text");
     assert_eq!(act(json!({"window": 3, "key": "k", "action": "dismiss"})).expect("dismiss")["accepted"], false);
@@ -906,9 +963,7 @@ fn act_checks_its_action_and_answers_whether_it_was_accepted() {
         assert!(e.contains(why) && !code::ALL.iter().any(|c| e.starts_with(&format!("{c}: "))), "{p}: {e}");
     }
     assert_eq!(fake.acted.lock().expect("lock").len(), before);
-    // Android's act has one path, and append_text is iOS's (#2434): neither reaches the reader.
-    let e = act(json!({"window": 3, "key": "k", "action": "click", "backend": "native"})).expect_err("one path");
-    assert!(e.contains("takes no `backend`"), "{e}");
+    // append_text is iOS's (#2434): it doesn't reach the reader.
     let e = act(json!({"window": 3, "key": "k", "action": "append_text", "args": {"text": "x"}})).expect_err("iOS's");
     assert!(e.starts_with("unsupported: ") && e.contains("append_text is iOS's"), "{e}");
     assert_eq!(fake.acted.lock().expect("lock").len(), before);

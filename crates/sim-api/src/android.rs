@@ -2314,8 +2314,8 @@ mod tests {
             // `android_display_profile.rs`, an app's lifecycle (#2442) in `android_app_state.rs`;
             // `wake_and_unlock` reads the keyguard with dumpsys, which the
             // fake adb's host sh lacks, and runs on a fake guest in `android_wake_unlock.rs`. `observe`
-            // starts the UI reader the shared fake adb can't run: `observe/tests.rs` covers its
-            // backends on a fake reader. `add_files` pushes host files and waits for the media
+            // and `act` start the UI reader the shared fake adb can't run: `observe/tests.rs` covers
+            // their backends on a fake reader (#2432). `add_files` pushes host files and waits for the media
             // store: `add_files/tests.rs` drives both paths on a fake guest and a fake agent.
             // `widgets` (#3050) reads with observe's reader on its native path:
             // `android_widgets.rs` drives both paths on a fake agent and a fake guest, and
@@ -2334,6 +2334,7 @@ mod tests {
                         | "pull_file"
                         | "wake_and_unlock"
                         | "observe"
+                        | "act"
                         | "add_files"
                         | "widgets"
                 )

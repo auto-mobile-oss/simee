@@ -20,12 +20,13 @@ The commands are `observe`, `watch` and `observe_stop`. They reach the CLI, the 
 method table (#2121).
 
 - `observe {device, automation?, backend?}`: one read of every window, answered as an observe frame
-  ([The envelope](#the-envelope)) with `backend_used: "native"`. There is no fallback reader in v1:
-  when the reader can't run, `observe` fails with one of the [error codes](#errors). The resident
-  reader is the one path: `backend: auto` and `native` run it, and `backend: stock` answers
+  ([The envelope](#the-envelope)) with `backend_used`. `backend: native` is the resident reader and
+  `auto` runs it first. Android's `backend: stock` is `uiautomator dump`, converted to the same
+  frame ([The stock path](#the-stock-path-android)); `auto` reads it only when the reader can't
+  start on the device (`unsupported`, `not_built`), with `fallback_reason` saying why, and answers
+  any other failure of the reader with its [code](#errors). iOS's `backend: stock` answers
   `unsupported` and says what the stock tool lacks (`simctl` has no accessibility tree, no
-  interface orientation and no per-process read errors; `adb` has no resident UiAutomation reader),
-  before anything is read.
+  interface orientation and no per-process read errors), before anything is read.
 - `automation` (iOS, on `observe` and `watch`): left out, the call turns the device's automation
   mode on (without it the helper reads no windows) and holds it until the reader stops, which puts
   it back ([Automation mode](#automation-mode-ios)). Where another simee process already asserts
@@ -47,8 +48,9 @@ method table (#2121).
 - Node actions are their own methods (#2115): `act {device, window, key, action, args?}` runs an
   accessibility action on the node `key` of window `window`, `global_action {device, action}` runs a
   global action (back, home, recents, notifications...), and `hit_test {device, x, y, display?}`
-  finds the node at a pixel. See [Actions](#actions). `act` and `global_action` are Android's (on iOS they answer
-  `unsupported`; what `act` does there is not decided yet); `hit_test` also works on iOS.
+  finds the node at a pixel. See [Actions](#actions). Android's `act` takes `backend` too: `stock`
+  acts through `input` ([The stock path](#the-stock-path-android)). iOS's `act` and `global_action`
+  are in [Actions on iOS](#actions-on-ios); `hit_test` also works on iOS.
 
 ### Errors
 
@@ -195,6 +197,54 @@ Switcher, Notification Center and Control Center have no accessibility call a si
 make (AXSpringBoardServer's `openAppSwitcher`, `showNotificationCenter` and `showControlCenter:` do
 nothing from one), so those answer `unsupported`: swipe from the screen's edge instead.
 
+## The stock path (Android)
+
+`observe` and `act` with `backend: stock` (#2432) use only the stock tools: one `adb exec-out` of
+`cat /proc/uptime; wm size; wm density; uiautomator dump /dev/tty` (an uncompressed dump, so the
+views accessibility ignores are in it, as the reader reads them), converted on the host
+(`sim_a11y::uiautomator_wire`), and `input` for actions. A dump takes about 2 s (the JVM
+starting); the reader's read is one round trip. The frame has the shape above; what a dump can't
+give is left out or null, never filled in:
+
+| Field | Stock |
+| --- | --- |
+| `source` | `uiautomator` |
+| `epoch`, `seq` | per host process: `seq` counts that process's stock reads |
+| `read_ms` | the host's round trip of the read (a dump doesn't time itself) |
+| `device_uptime_ms` | `/proc/uptime` before the dump |
+| `displays` | one, `wm size` (override first, turned with `rotation`) and `wm density` over 160; `rotation` from the dump |
+| `keyboard`, `automation`, `errors` | left out: a dump lists no input method window (`keyboard`'s stock path reads `dumpsys input_method`) |
+| `focus` | the first node the dump marks `focused` |
+| `windows` | the dump's windows: on API 36 the active window only (no status bar, navigation bar or keyboard) |
+| window `id` | FNV-1a of `<display>/<package>/<root class>` in 31 bits (the next free id on a clash), the same read to read while that window shows |
+| window `kind` | `alert` by the dialog rule in [Windows](#windows), `system` for `com.android.systemui`, else `app`; never `keyboard` or `overlay` |
+| window `layer`, `active`, `focused` | `layer` counts down from the first window listed; `active` and `focused` are the window holding the focused node, else the first app window |
+| window `pid`, `title`, `pip` | null, null, false |
+| node `key` | the path form `p0.1.2` (a dump has no source node id): it names a position, so a row inserted above changes the keys after it |
+| node `heading` | left out: a dump has no heading flag |
+| node `value` | a text field's text; null elsewhere (no state description) |
+| node `hint` | API 34 and later only |
+| node `actions` | what `input` performs here, from the dump's flags: `focus` (focusable, not focused), `click`, `long_click`, `scroll_forward` and `scroll_backward` (scrollable), `set_text` (an enabled text field) |
+| `native` | `flags` (`clickable`, `long_clickable`, `focusable`, `focused`, `scrollable`, `checkable`, `checked`, `selected`, `enabled`, `password`, and `visible_to_user` for a node with a box on the screen: a dump also lists rows scrolled out of a list, with an empty box), `text`, `desc`, `class`, `resource-id`, `package`, `drawing-order` (API 34+). None of `links`, `state_description`, `error`, `pane_title`, `tooltip`, `unique_id`, `range`, `collection`, `collection_item`, `input_type`, `live_region` or `max_text_length` |
+
+`act {window, key, action, args?, expect?, backend: "stock"}` reads the screen the same way, finds
+the window by its stock id and the node by its key, checks `expect`, and runs `input` at the part
+of the node inside its window: `click` and `focus` tap its center, `long_click` holds it 1 s
+(`input swipe` in place), `scroll_forward` and `scroll_backward` swipe across the middle half of it
+(across its width for a `Horizontal*` or `ViewPager` class, else its height), `set_text` and
+`clear_text` tap it, press `KEYCODE_MOVE_END` and one `KEYCODE_DEL` per character it holds (none for a field showing its hint; a multi-line field adds as many `KEYCODE_FORWARD_DEL`), then
+type with `input text` (printable ASCII; `%s` is cut so it isn't typed as a space). Other actions
+answer `unsupported` before anything runs. The answer adds `via: "input"`, and `accepted` means
+the input was delivered: the stock tools can't say whether the app took it. The lines run on the
+shell's input, not the host's command line, and a failure once they were sent is `ambiguous`. A
+key from a native frame names nothing in a stock read (and the other way round): observe with the
+same backend first. `auto` acts through `input` only when the reader couldn't start on the device,
+since nothing was sent.
+
+UiAutomation has one connection. While simee's reader holds it (after a native `observe` or
+`watch`, until `observe_stop`), the system kills a dump, and the stock path answers `busy` saying
+so; it doesn't stop the reader, which a watch may be using.
+
 ## The envelope
 
 Every observe frame is one envelope:
@@ -209,12 +259,12 @@ Every observe frame is one envelope:
 | `seq` | integer | The reader's read counter. It grows by one per read within an epoch; a diff's `base_seq` names one. |
 | `captured_ns` | integer | When simee received the read, on the host's raw monotonic clock (`sim_hostclock::mono_ns()`). |
 | `device_uptime_ms` | integer | The device's uptime when the read ended (Android `SystemClock.uptimeMillis()`; iOS the host's uptime clock, `CLOCK_UPTIME_RAW`, which a simulator's processes read as theirs, taken when simee received the read). |
-| `source` | string | The reader: `uiautomation` (Android) or `axserver` (iOS). |
+| `source` | string | The reader: `uiautomation` (Android), `uiautomator` (Android's stock path) or `axserver` (iOS). |
 | `read_ms` | integer | How long the read took on the device. |
 | `automation` | boolean | iOS only: whether the device's automation mode was on at the read ([Automation mode](#automation-mode-ios)). It changes what the trees hold. Absent on Android, and on an iOS runtime whose helper can't say. |
 | `displays` | array | One `{id, width, height, scale, rotation}` per display that has windows (see [Bounds and scale](#bounds-and-scale)). |
 | `errors` | array | iOS only: one `{pid, app, error}` per process whose read failed (an app or SpringBoard whose accessibility server isn't loaded yet; `app` is its bundle id or null, `error` the reader's reason). The other processes' windows are still in the frame. A failed interface orientation read is one more entry, `{pid: null, app: null, error}`, and the frame keeps the last `rotation` read. `[]` when every read worked; absent on Android. A diff carries `errors` (the whole list, `[]` when it recovered) when it changed. |
-| `backend_used` | string | `observe`'s answer only, not a feed's frames: `native` ([Commands](#commands)). |
+| `backend_used` | string | `observe`'s answer only, not a feed's frames: `native` or, on Android, `stock` ([Commands](#commands)). |
 | `focus` | object or null | `{window, node}`: the window id and node key with input focus, or null when no node has it. |
 | `keyboard` | object | The software keyboard's state: `{shown, window, type, return_key, return_label}` (see [Keyboard](#keyboard)). |
 | `windows` | array | Every window on every display, topmost first (see [Windows](#windows)). |

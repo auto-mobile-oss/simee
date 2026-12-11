@@ -22,6 +22,7 @@ pub mod ios_ax;
 pub mod ios_wire;
 pub mod keyboard;
 pub mod uiautomator;
+pub mod uiautomator_wire;
 pub mod watch;
 pub mod wire;
 
