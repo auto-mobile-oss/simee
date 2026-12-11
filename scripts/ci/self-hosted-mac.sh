@@ -5,8 +5,9 @@
 #
 #   setup               refuses a run the routing doesn't allow (a second check of the workflow's
 #                       expression: it guards against routing mistakes, not against a pull request,
-#                       which can edit this file), empties the runner's directory when it is over
-#                       its cap, and points everything the job writes away from the owner's: HOME,
+#                       which can edit this file), brings the runner's directory under its cap when it
+#                       is over (stale incremental state first, all of it next, the whole
+#                       directory last), and points everything the job writes away from the owner's: HOME,
 #                       TMPDIR and simee's state under $RUNNER_TEMP, CARGO_HOME and
 #                       CARGO_TARGET_DIR in the runner's directory ($RUNNER_WORKSPACE/simee-ci.noindex,
 #                       kept between jobs, out of Spotlight's index; the target's doc/ is
@@ -39,6 +40,8 @@ die() {
 # variables and nothing a step sets. Actions won't let a step overwrite RUNNER_* through
 # GITHUB_ENV, so no step can point the cap's `rm -rf` anywhere else.
 readonly runner_dir_name=simee-ci.noindex
+# Touched when a job starts: incremental/ entries older than it were unused by that job.
+readonly incremental_stamp=incremental-stamp
 runner_root() {
   local ws=${RUNNER_WORKSPACE:-}
   [[ $ws == /?* && /$ws/ != */../* && /$ws/ != */./* ]] ||
@@ -46,11 +49,29 @@ runner_root() {
   echo "${ws%/}/$runner_dir_name"
 }
 
-# Empties the runner's directory once it is over SIMEE_CI_TARGET_MAX_GB. Refuses any other path,
-# a symbolic link included: it only ever removes $RUNNER_WORKSPACE/simee-ci.noindex.
+# Prints the resolved path of directory $1 if it is a real directory under the resolved runner
+# directory $2, else fails: a link anywhere in the path (target/<job>, ci, incremental) that leads
+# outside is skipped, so nothing outside the runner's directory is ever removed.
+inside_root() {
+  local real
+  [[ -d $1 && ! -L $1 ]] || return 1
+  real=$(cd -P -- "$1" && pwd -P) || return 1
+  [[ $real == "$2"/?* ]] || return 1
+  echo "$real"
+}
+
+# Brings the runner's directory back under SIMEE_CI_TARGET_MAX_GB, removing as little warm state as
+# it can, in steps, measuring after each: (1) the incremental/ entries no job has touched since the
+# last stamp (the stamp is the start of this job at cleanup, of the previous job at setup), (2) every
+# target/*/ci/incremental, (3) the whole directory. Incremental state is most of the bytes, and
+# removing it costs one non-incremental rebuild of what changed, not a cold build. Refuses any other
+# path, a symbolic link included: it only ever removes inside $RUNNER_WORKSPACE/simee-ci.noindex.
+# SIMEE_CI_TARGET_MAX_KB overrides the cap in KB (for the tests).
 enforce_cap() { # when (for the notice)
-  local when=$1 max_gb="${SIMEE_CI_TARGET_MAX_GB:-60}" used_kb root real ws
+  local when=$1 max_gb="${SIMEE_CI_TARGET_MAX_GB:-60}" max_kb used_kb root real ws inc
   [[ $max_gb =~ ^[0-9]+$ ]] || die "SIMEE_CI_TARGET_MAX_GB is not a whole number of GB: $max_gb"
+  max_kb=${SIMEE_CI_TARGET_MAX_KB:-$((max_gb * 1048576))}
+  [[ $max_kb =~ ^[0-9]+$ ]] || die "SIMEE_CI_TARGET_MAX_KB is not a whole number of KB: $max_kb"
   root=$(runner_root)
   [[ -e $root || -L $root ]] || return 0
   ws=$(cd -P -- "$RUNNER_WORKSPACE" && pwd) || die "can't resolve RUNNER_WORKSPACE"
@@ -59,10 +80,28 @@ enforce_cap() { # when (for the notice)
     die "$root resolves to $real, outside $ws/$runner_dir_name: not emptying it"
   used_kb=$(du -sk "$root" | cut -f1)
   echo "$root: $((used_kb / 1048576)) GB (cap ${max_gb} GB)"
-  if ((used_kb > max_gb * 1048576)); then
+  ((used_kb > max_kb)) || return 0
+  # Paths below are $root (checked above) plus a glob under it; a link is never followed.
+  if [[ -f $root/$incremental_stamp && ! -L $root/$incremental_stamp ]]; then
+    for inc in "$root"/target/*/ci/incremental; do
+      inc=$(inside_root "$inc" "$real") || continue
+      find "$inc" -mindepth 1 -maxdepth 1 ! -newer "$root/$incremental_stamp" -exec rm -rf -- {} +
+    done
+    used_kb=$(du -sk "$root" | cut -f1)
+    echo "$root: $((used_kb / 1048576)) GB after removing incremental state older than the last job"
+    ((used_kb > max_kb)) || return 0
+  fi
+  for inc in "$root"/target/*/ci/incremental; do
+    inc=$(inside_root "$inc" "$real") || continue
+    rm -rf -- "$inc"
+  done
+  used_kb=$(du -sk "$root" | cut -f1)
+  echo "$root: $((used_kb / 1048576)) GB after removing all incremental state"
+  ((used_kb > max_kb)) && {
     echo "::notice::$root is over ${max_gb} GB $when: emptying it, so the next build there starts from scratch"
     rm -rf -- "$root"
-  fi
+  }
+  return 0
 }
 
 setup() {
@@ -84,6 +123,8 @@ setup() {
   [[ ${GITHUB_JOB:-} =~ ^[A-Za-z0-9_-]+$ ]] || die "GITHUB_JOB is not a plain job id: '${GITHUB_JOB:-}'"
   enforce_cap "as this job starts"
   mkdir -p "$root/cargo-home" "$root/target/$GITHUB_JOB" "$root/sign-run-stamps"
+  # At cleanup, "older than the stamp" means unused by this job.
+  touch "$root/$incremental_stamp"
   # Rustdoc's output starts fresh each job (#1507). Rustdoc merges every run into cross-crate
   # files under doc/ (trait.impl/, type.impl/, search indexes), and a run stopped mid-write
   # leaves one truncated, which fails every later `cargo doc` in this directory ("invalid

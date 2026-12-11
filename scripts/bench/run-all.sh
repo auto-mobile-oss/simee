@@ -56,6 +56,7 @@ software-profile|linux|software-profile.sh|Software mode: a smaller screen and 3
 ios-boot|ios|ios-boot.sh|iOS: simee against simctl (boots)
 ios-command|ios|ios-command.sh|iOS: simee against simctl (one screenshot as a command)
 ios-frames|ios|ios-frames.sh|Frame pacing, iOS
+ios-render|ios|ios-render.sh|Render cost by screen scale and Reduce Motion, iOS
 ios-steps|ios|api-steps.sh|iOS: simee against simctl (time per automation step)
 ios-farm|ios|ios-farm.sh|iOS: simee against simctl (farm, default and slim)
 ios-clone|ios|ios-clone.sh|iOS: a clone of a golden against simctl create (time to a device, disk per device)

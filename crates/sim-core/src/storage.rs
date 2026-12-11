@@ -70,6 +70,11 @@ pub struct Item {
     /// Allocated bytes (`st_blocks`): see [`UPPER_BOUND_NOTE`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
+    /// What deleting only this item frees: [`Item::bytes`] less the blocks APFS clones share with
+    /// another file (a compressed file counts its allocated bytes). Absent where it isn't told
+    /// (not macOS or not APFS, a runtime, unmeasured): the item's `bytes` stand.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_used_unix: Option<u64>,
     /// `inventory` (the tool's own record: simctl's `lastBootedAt`, the AVD's files), `simee` (a
@@ -104,11 +109,20 @@ pub struct Item {
     pub home: Option<String>,
 }
 
-/// Sizes are what each item allocates on its own volume, counted per item: APFS clones (an AVD
-/// cloned from a golden, a simulator cloned from another) share blocks, so the sum is an upper
-/// bound of what deleting frees.
-pub const UPPER_BOUND_NOTE: &str = "sizes are allocated bytes per item; APFS clones (AVDs cloned from a golden, simulators cloned from \
-     another) share blocks, so totals are an upper bound of what deleting frees";
+impl Item {
+    /// What deleting this item frees now: [`Item::private_bytes`] where known, else its `bytes`.
+    pub fn freed_bytes(&self) -> u64 {
+        self.private_bytes.or(self.bytes).unwrap_or(0)
+    }
+}
+
+/// `bytes` is what each item allocates on its own volume, counted per item: APFS clones (an AVD
+/// cloned from a golden, a simulator cloned from another) share blocks, so their sum is an upper
+/// bound of what deleting frees. `private_bytes` is what deleting that item alone frees; a family
+/// of clones all share the same blocks, so it sums to a lower bound for deleting them together.
+pub const UPPER_BOUND_NOTE: &str = "bytes are allocated bytes per item; APFS clones (AVDs cloned from a golden, simulators cloned from \
+     another) share blocks, so totals of bytes are an upper bound of what deleting frees. private_bytes (macOS) is what deleting \
+     that item alone frees, so its total is a lower bound for deleting clones together";
 
 /// What `sim-api` read beside the inventory, keyed so [`from_inventory`] can attach it.
 #[derive(Clone, Debug, Default)]
@@ -239,6 +253,7 @@ fn item_of(i: &Value, installed: &BTreeSet<String>, facts: &Facts) -> Option<Ite
         in_use: i["in_use"].as_bool(),
         in_use_by: strings(i, "in_use_by"),
         bytes: i["bytes"].as_u64(),
+        private_bytes: None,
         source,
         id,
         path,
@@ -523,6 +538,8 @@ pub fn token_with(rule: &Rule, selected: &[&Item], extra: &[String]) -> String {
 pub struct Total {
     pub count: u64,
     pub bytes: u64,
+    /// The items' [`Item::freed_bytes`]: their `private_bytes` where known, else their `bytes`.
+    pub private_bytes: u64,
     pub reclaimable_bytes: u64,
 }
 
@@ -534,8 +551,9 @@ pub fn totals(items: &[Item]) -> BTreeMap<&'static str, Total> {
         let b = item.bytes.unwrap_or(0);
         t.count += 1;
         t.bytes += b;
+        t.private_bytes += item.freed_bytes();
         if protection(item).is_none() {
-            t.reclaimable_bytes += b;
+            t.reclaimable_bytes += item.freed_bytes();
         }
     }
     out
@@ -1013,6 +1031,24 @@ mod tests {
     }
 
     #[test]
+    fn totals_count_private_bytes_where_known_and_bytes_where_not() {
+        let mut items = items();
+        let udid = items.iter().position(|i| i.id == "UDID-1").expect("device");
+        let before = totals(&items)["device"];
+        assert_eq!(before.private_bytes, before.bytes, "no private bytes known: bytes stand");
+        let bytes = items[udid].bytes.expect("sized");
+        items[udid].private_bytes = Some(1_000);
+        assert_eq!(items[udid].freed_bytes(), 1_000);
+        let after = totals(&items)["device"];
+        assert_eq!((after.bytes, after.private_bytes), (before.bytes, before.bytes - bytes + 1_000));
+        let (reclaimable, whole) = (after.reclaimable_bytes, before.reclaimable_bytes);
+        assert_eq!(reclaimable, whole - bytes + 1_000, "reclaimable totals count what a delete frees, as reclaim's plan does");
+        items[udid].bytes = None;
+        items[udid].private_bytes = None;
+        assert_eq!(items[udid].freed_bytes(), 0, "unmeasured frees nothing in a total");
+    }
+
+    #[test]
     fn actions_tokens_totals_and_suggestions() {
         let items = items();
         let by = |id: &str| items.iter().find(|i| i.id == id).expect(id);
@@ -1027,7 +1063,10 @@ mod tests {
         assert_ne!(token(&rule, &[a]), token(&Rule { broken: true, ..Rule::default() }, &[a]));
         assert_eq!(token(&rule, &[a]).len(), 16);
         let t = totals(&items);
-        assert_eq!(t["runtime"], Total { count: 2, bytes: 17_000_000_000, reclaimable_bytes: 8_000_000_000 });
+        assert_eq!(
+            t["runtime"],
+            Total { count: 2, bytes: 17_000_000_000, private_bytes: 17_000_000_000, reclaimable_bytes: 8_000_000_000 }
+        );
         assert_eq!(t["device"].count, 10);
         let s = suggestions(&items, NOW);
         let titles: Vec<&str> = s.iter().map(|s| s.title.as_str()).collect();

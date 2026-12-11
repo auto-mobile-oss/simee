@@ -164,3 +164,24 @@ discovery from Settings (unit-tested: Command Status, then Inquiry Complete with
 - UWB answers CORE_GET_DEVICE_INFO with pica's values (UCI 2.0, MAC and PHY 1.3, test 1.1), caps
   and config with nothing, the country code with OK, a reset with OK and a ready notification,
   and refuses session and ranging commands.
+
+## BLE peripheral
+
+[#2524](https://github.com/auto-mobile-oss/simee/issues/2524): `ble_peripheral` exposes a simulated
+peripheral the guest can scan and connect to.
+
+- **Options.** (1) Rootcanal-style scripting through netsimd's gRPC: needs the SDK's netsimd build
+  to carry the scripting service, which 1.0.23 doesn't expose on its packet stream. (2) A virtual
+  device on netsimd's TCP packet stream, the transport emu already speaks ([`sim_core::netsim`]):
+  the peripheral joins the device's netsim group as one more device, with its own address, sends
+  LE advertising reports and answers a connection with ATT over L2CAP. No new dependency, no
+  stock tool involved, and it works for every device in the group. (3) adb: no route exists.
+  Chosen: (2).
+- **Layers.** The description, the advertising and scan-response data, and the GATT server (ATT
+  requests in, responses and notifications out) are pure and live in `sim_core::ble_peripheral`.
+  What remains: the netsimd client that joins as a peripheral and speaks the link layer (HCI
+  events for advertising reports, a connection, ACL framing of ATT), the `ble_peripheral` API
+  method and its `backend` selection (`stock` answers `unsupported`: no stock tool can do this),
+  and an AVD check with a fixture app that scans, connects and reads a characteristic.
+- **Not yet verified on a device.** The ATT subset follows the Bluetooth Core spec's PDU formats
+  and is covered by unit tests only.

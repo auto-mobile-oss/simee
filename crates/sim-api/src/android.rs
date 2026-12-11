@@ -540,6 +540,38 @@ pub fn audio_capture_stop(s: &mut Session, p: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
+/// A running device's ABIs and native bridge state (#3046): `abis` is `null` when it isn't
+/// running or adb can't be asked. A parked guest's adb shells hang, so `info` (which leaves it
+/// parked) doesn't ask: `abis_note` says to unpark.
+fn abis_of(d: &sim_android::Device, android: &sim_android::Android) -> Value {
+    let parked = crate::android_park::parked_states(std::slice::from_ref(d)).get(&d.info.udid).is_some_and(|&(p, _)| p);
+    abis_value(d.running.is_some(), parked, || {
+        let adb = d.adb(android)?;
+        let limit = adb.deadlines.query;
+        adb.shell_output(sim_core::native_bridge::PROPS_COMMAND, limit)
+    })
+}
+
+/// [`abis_of`]'s reply for a device that `running` and is `parked` or not, with `read` as the one
+/// adb shell (never called for a device that isn't running or is parked).
+fn abis_value(running: bool, parked: bool, read: impl FnOnce() -> Result<(bool, String), String>) -> Value {
+    if !running {
+        return json!({"abis": null});
+    }
+    if parked {
+        return json!({"abis": null, "abis_note": "parked: its guest is frozen, so adb can't be asked; `unpark` it and call `info` again"});
+    }
+    match read() {
+        Ok((true, text)) => {
+            let abis = sim_core::native_bridge::Abis::from_props(&text);
+            let mut out = json!(abis);
+            out["note"] = json!(abis.arm_only_note());
+            json!({"abis": out})
+        }
+        _ => json!({"abis": null}),
+    }
+}
+
 /// `fold`: `folded` (the console's `fold` or `unfold`), a hinge `angle`, or a `posture` (stock's
 /// names or ids: closed, half-opened, opened, flipped, tent); a `null` one is absent. Answers
 /// with the hinge as simee's emulator then has it (angle, posture, whether folded, the display
@@ -1754,13 +1786,20 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 .running
                 .as_ref()
                 .map(|r| json!({"serial": r.serial(), "console_port": r.console_port, "adb_port": r.adb_port, "pid": r.pid, "emulator": r.emulator()}));
-            Ok(json!({
+            let mut out = json!({
                 "device": d.info,
                 "avd_dir": avd.map(|a| a.dir.display().to_string()),
                 "system_image": avd.map(|a| a.sysdir.display().to_string()),
                 "profile": d.profile().ok(),
                 "running": running,
-            }))
+            });
+            // `abis: false` skips the adb shell: internal lookups that only need the device.
+            if opt_bool(p, "abis")?.unwrap_or(true)
+                && let (Some(out), Some(abis)) = (out.as_object_mut(), abis_of(&d, &android).as_object())
+            {
+                out.extend(abis.clone());
+            }
+            Ok(out)
         }
         "console" => {
             let commands: Vec<String> = match (str_param(p, "command"), p.get("commands").and_then(Value::as_array)) {
@@ -3288,6 +3327,19 @@ mod tests {
         let e = run(&mut s, "key", json!({"usage": 40, "android_keycode": "ENTER"})).expect_err("both");
         assert!(e.contains("not both"), "{e}");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn abis_are_read_over_adb_unless_the_guest_is_frozen_or_down() {
+        let boom = || -> Result<(bool, String), String> { panic!("no adb shell for a frozen or stopped guest") };
+        let parked = super::abis_value(true, true, boom);
+        assert_eq!(parked["abis"], Value::Null);
+        assert!(parked["abis_note"].as_str().expect("note").contains("unpark"), "{parked}");
+        assert_eq!(super::abis_value(false, false, boom), json!({"abis": null}));
+        let up = super::abis_value(true, false, || Ok((true, "x86_64,x86\n\n\n".into())));
+        assert_eq!((&up["abis"]["supported"], &up["abis"]["native_bridge"]), (&json!(["x86_64", "x86"]), &json!(false)), "{up}");
+        assert!(up["abis"]["note"].is_string());
+        assert_eq!(super::abis_value(true, false, || Err("closed".into())), json!({"abis": null}));
     }
 
     /// `app_info` (#2443) over adb: `dumpsys package` and the base APK's signing block, read in
