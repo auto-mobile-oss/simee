@@ -165,7 +165,7 @@ pub fn properties_byte(names: &[String]) -> Result<u8, String> {
 /// Hex (`0a1b`, optional spaces) to bytes.
 pub fn parse_hex(s: &str) -> Result<Vec<u8>, String> {
     let h: String = s.chars().filter(|c| !c.is_whitespace()).collect();
-    if !h.len().is_multiple_of(2) || !h.is_ascii() {
+    if !h.len().is_multiple_of(2) || !h.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(format!("{s:?} is not hex bytes (an even number of hex digits)"));
     }
     (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).map_err(|_| format!("{s:?} is not hex bytes"))).collect()
@@ -273,6 +273,9 @@ const ERR_READ_NOT_PERMITTED: u8 = 0x02;
 const ERR_WRITE_NOT_PERMITTED: u8 = 0x03;
 const ERR_INVALID_PDU: u8 = 0x04;
 const ERR_NOT_SUPPORTED: u8 = 0x06;
+const ERR_INVALID_OFFSET: u8 = 0x07;
+const ERR_INVALID_LENGTH: u8 = 0x0D;
+const ERR_CCCD_IMPROPER: u8 = 0xFD;
 const ERR_NOT_FOUND: u8 = 0x0A;
 const ERR_UNSUPPORTED_GROUP: u8 = 0x10;
 
@@ -381,15 +384,40 @@ impl Gatt {
     pub fn handle(&mut self, pdu: &[u8]) -> Vec<u8> {
         let Some(&op) = pdu.first() else { return Vec::new() };
         let body = &pdu[1..];
+        // A command (bit 6) never gets an answer, not even an error (Core spec Vol 3 Part F 3.3, 3.4.9).
+        if op & 0x40 != 0 {
+            if op == 0x52 && body.len() >= 2 {
+                let _ = self.write(le16(body), &body[2..]);
+            }
+            return Vec::new();
+        }
+        let want = match op {
+            0x02 | 0x0A => 2,
+            0x04 | 0x0C => 4,
+            0x08 | 0x10 => 6,
+            0x12 | 0x16 => 2,
+            0x18 => 1,
+            // Responses, confirmations and notifications this server never asked for.
+            0x01 | 0x03 | 0x05 | 0x09 | 0x0B | 0x0D | 0x11 | 0x13 | 0x17 | 0x19 | 0x1B | 0x1D | 0x1E => return Vec::new(),
+            _ => return err(op, 0, ERR_NOT_SUPPORTED),
+        };
+        let ok = match op {
+            0x08 | 0x10 => body.len() == 6 || body.len() == 20,
+            0x12 | 0x16 => body.len() >= want,
+            _ => body.len() == want,
+        };
+        if !ok {
+            return err(op, if body.len() >= 2 { le16(body) } else { 0 }, ERR_INVALID_PDU);
+        }
         match op {
-            0x02 if body.len() == 2 => {
+            0x02 => {
                 self.mtu = le16(body).clamp(DEFAULT_MTU, SERVER_MTU);
                 let mut r = vec![0x03];
                 r.extend(SERVER_MTU.to_le_bytes());
                 r
             }
-            0x04 if body.len() == 4 => self.find_information(le16(body), le16(&body[2..])),
-            0x08 | 0x10 if body.len() == 6 || body.len() == 20 => {
+            0x04 => self.find_information(le16(body), le16(&body[2..])),
+            0x08 | 0x10 => {
                 let (start, end) = (le16(body), le16(&body[2..]));
                 let Some(ty) = Uuid::from_wire(&body[4..]) else { return err(op, start, ERR_INVALID_PDU) };
                 if start == 0 || start > end {
@@ -397,48 +425,58 @@ impl Gatt {
                 }
                 if op == 0x10 { self.read_by_group(start, end, ty) } else { self.read_by_type(start, end, ty) }
             }
-            0x0A if body.len() == 2 => {
+            0x0A | 0x0C => {
                 let h = le16(body);
-                match self.attr(h) {
+                let offset = if op == 0x0C { le16(&body[2..]) as usize } else { 0 };
+                match self.attr(h).map(Self::read_value) {
                     None => err(op, h, ERR_INVALID_HANDLE),
-                    Some(a) => match Self::read_value(a) {
-                        Err(c) => err(op, h, c),
-                        Ok(v) => {
-                            let mut r = vec![0x0B];
-                            r.extend(&v[..v.len().min(self.mtu as usize - 1)]);
-                            r
-                        }
-                    },
+                    Some(Err(c)) => err(op, h, c),
+                    Some(Ok(v)) if offset > v.len() => err(op, h, ERR_INVALID_OFFSET),
+                    Some(Ok(v)) => {
+                        let mut r = vec![op + 1];
+                        r.extend(&v[offset..v.len().min(offset + self.mtu as usize - 1)]);
+                        r
+                    }
                 }
             }
-            0x12 | 0x52 if body.len() >= 2 => {
+            0x12 => {
                 let h = le16(body);
-                let r = self.write(h, &body[2..]);
-                match (op, r) {
-                    (0x52, _) => Vec::new(),
-                    (_, Ok(())) => vec![0x13],
-                    (_, Err(c)) => err(op, h, c),
+                match self.write(h, &body[2..]) {
+                    Ok(()) => vec![0x13],
+                    Err(c) => err(op, h, c),
                 }
             }
-            // Responses, confirmations and commands this server never asked for.
-            0x01 | 0x03 | 0x05 | 0x09 | 0x0B | 0x11 | 0x13 | 0x1B | 0x1D | 0x1E => Vec::new(),
-            _ => err(op, 0, ERR_NOT_SUPPORTED),
+            // Prepare and Execute Write: no queued writes here.
+            _ => err(op, if body.len() >= 2 { le16(body) } else { 0 }, ERR_NOT_SUPPORTED),
         }
     }
 
     fn write(&mut self, handle: u16, value: &[u8]) -> Result<(), u8> {
-        let a = self.attr_mut(handle).ok_or(ERR_INVALID_HANDLE)?;
+        let index = usize::from(handle.checked_sub(1).ok_or(ERR_INVALID_HANDLE)?);
+        let a = self.attrs.get(index).ok_or(ERR_INVALID_HANDLE)?;
         match a.kind {
-            Kind::CharValue { props } if props & 0x0C != 0 && value.len() <= MAX_VALUE => {
-                a.value = value.to_vec();
-                Ok(())
+            Kind::CharValue { props } if props & 0x0C != 0 => {
+                if value.len() > MAX_VALUE {
+                    return Err(ERR_INVALID_LENGTH);
+                }
             }
-            Kind::Cccd if value.len() == 2 => {
-                a.value = value.to_vec();
-                Ok(())
+            Kind::Cccd => {
+                if value.len() != 2 {
+                    return Err(ERR_INVALID_LENGTH);
+                }
+                let props = match self.attrs.get(index.wrapping_sub(1)).map(|c| &c.kind) {
+                    Some(Kind::CharValue { props }) => *props,
+                    _ => 0,
+                };
+                let bits = u16::from_le_bytes([value[0], value[1]]);
+                if (bits & 1 != 0 && props & 0x10 == 0) || (bits & 2 != 0 && props & 0x20 == 0) || bits > 3 {
+                    return Err(ERR_CCCD_IMPROPER);
+                }
             }
-            _ => Err(ERR_WRITE_NOT_PERMITTED),
+            _ => return Err(ERR_WRITE_NOT_PERMITTED),
         }
+        self.attrs[index].value = value.to_vec();
+        Ok(())
     }
 
     fn find_information(&self, start: u16, end: u16) -> Vec<u8> {
@@ -489,6 +527,10 @@ impl Gatt {
     }
 
     fn read_by_group(&self, start: u16, end: u16, ty: Uuid) -> Vec<u8> {
+        if ty == short(0x2801) {
+            // Secondary services: this server has none.
+            return err(0x10, start, ERR_NOT_FOUND);
+        }
         if ty != short(0x2800) {
             return err(0x10, start, ERR_UNSUPPORTED_GROUP);
         }
@@ -626,8 +668,81 @@ mod tests {
     fn unknown_and_malformed_requests_get_an_error() {
         let mut g = Gatt::new(&battery()).unwrap();
         assert_eq!(g.handle(&[0x20]), err(0x20, 0, ERR_NOT_SUPPORTED));
+        assert_eq!(g.handle(&[0x10, 1, 0, 2, 0, 0x01, 0x28]), err(0x10, 1, ERR_NOT_FOUND));
+        assert_eq!(g.handle(&[0x0A, 3]), err(0x0A, 0, ERR_INVALID_PDU));
+        assert_eq!(g.handle(&[0x0A]), err(0x0A, 0, ERR_INVALID_PDU));
+        assert_eq!(g.handle(&[0x04, 1, 0, 2]), err(0x04, 1, ERR_INVALID_PDU));
+        assert_eq!(g.handle(&[0x16, 3, 0, 0, 0, 1]), err(0x16, 3, ERR_NOT_SUPPORTED));
+        assert_eq!(g.handle(&[0x18, 1]), err(0x18, 0, ERR_NOT_SUPPORTED));
+        assert!(parse_hex("+a").is_err() && parse_hex("-1").is_err() && parse_hex("0a 1B").is_ok());
         assert_eq!(g.handle(&[0x10, 1, 0, 2, 0, 0x03, 0x28]), err(0x10, 1, ERR_UNSUPPORTED_GROUP));
         assert_eq!(g.handle(&[0x08, 0, 0, 2, 0, 0x03, 0x28]), err(0x08, 0, ERR_INVALID_HANDLE));
         assert!(g.handle(&[]).is_empty());
+    }
+
+    #[test]
+    fn read_blob_continues_a_long_value_and_checks_the_offset() {
+        let mut p = battery();
+        p.services[0].characteristics[0].value = "ab".repeat(60);
+        let mut g = Gatt::new(&p).unwrap();
+        let blob = |g: &mut Gatt, off: u16| {
+            let o = off.to_le_bytes();
+            g.handle(&[0x0C, 3, 0, o[0], o[1]])
+        };
+        // Default MTU 23: 22 value bytes per response.
+        let first = g.handle(&[0x0A, 3, 0]);
+        assert_eq!((first[0], first.len()), (0x0B, 23));
+        assert_eq!(blob(&mut g, 0)[1..], first[1..]);
+        let mid = blob(&mut g, 22);
+        assert_eq!((mid[0], mid.len(), mid[1]), (0x0D, 23, 0xAB));
+        let last = blob(&mut g, 44);
+        assert_eq!((last[0], last.len()), (0x0D, 17));
+        // At the end: an empty value; past it: Invalid Offset.
+        assert_eq!(blob(&mut g, 60), vec![0x0D]);
+        assert_eq!(blob(&mut g, 61), err(0x0C, 3, ERR_INVALID_OFFSET));
+        assert_eq!(g.handle(&[0x0C, 99, 0, 0, 0]), err(0x0C, 99, ERR_INVALID_HANDLE));
+        let w = g.value_handle("2a00").unwrap();
+        assert_eq!(g.handle(&[0x0C, w as u8, 0, 0, 0]), err(0x0C, w, ERR_READ_NOT_PERMITTED));
+    }
+
+    #[test]
+    fn commands_are_never_answered() {
+        let mut g = Gatt::new(&battery()).unwrap();
+        let w = g.value_handle("2a00").unwrap() as u8;
+        for pdu in [&[0x52][..], &[0x52, w], &[0x52, 99, 0, 1], &[0xD2, 3, 0, 1, 2, 3], &[0x40], &[0x7F, 1], &[0xFF]] {
+            assert!(g.handle(pdu).is_empty(), "{pdu:x?}");
+        }
+        // A well-formed command still writes.
+        g.handle(&[0x52, w, 0, 9]);
+        assert_eq!(g.attr(u16::from(w)).unwrap().value, [9]);
+    }
+
+    #[test]
+    fn a_cccd_refuses_bits_the_characteristic_does_not_declare() {
+        let mut g = Gatt::new(&battery()).unwrap();
+        // The battery level can notify, not indicate.
+        assert_eq!(g.handle(&[0x12, 4, 0, 2, 0]), err(0x12, 4, ERR_CCCD_IMPROPER));
+        assert_eq!(g.handle(&[0x12, 4, 0, 3, 0]), err(0x12, 4, ERR_CCCD_IMPROPER));
+        assert_eq!(g.handle(&[0x12, 4, 0, 4, 0]), err(0x12, 4, ERR_CCCD_IMPROPER));
+        assert_eq!(g.handle(&[0x12, 4, 0, 1]), err(0x12, 4, ERR_INVALID_LENGTH));
+        assert_eq!(g.notification(3), None);
+        assert_eq!(g.handle(&[0x12, 4, 0, 1, 0]), vec![0x13]);
+        assert_eq!(g.handle(&[0x12, 4, 0, 0, 0]), vec![0x13]);
+        // A characteristic that declares neither has no CCCD to write.
+        let mut q = battery();
+        q.services[0].characteristics[0].properties = vec!["read".into(), "indicate".into()];
+        let mut g = Gatt::new(&q).unwrap();
+        assert_eq!(g.handle(&[0x12, 4, 0, 1, 0]), err(0x12, 4, ERR_CCCD_IMPROPER));
+        assert_eq!(g.handle(&[0x12, 4, 0, 2, 0]), vec![0x13]);
+        assert_eq!(g.notification(3).map(|n| n[0]), Some(0x1D));
+    }
+
+    #[test]
+    fn an_over_long_write_is_an_invalid_length() {
+        let mut g = Gatt::new(&battery()).unwrap();
+        let w = g.value_handle("2a00").unwrap() as u8;
+        let mut pdu = vec![0x12, w, 0];
+        pdu.extend(vec![0; MAX_VALUE + 1]);
+        assert_eq!(g.handle(&pdu), err(0x12, u16::from(w), ERR_INVALID_LENGTH));
     }
 }
