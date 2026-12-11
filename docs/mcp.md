@@ -878,6 +878,7 @@ A client that declares `io.modelcontextprotocol/tasks` gets a task, instead of a
 these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `cargo xtask docs`):
 
 <!-- generated:tasks -->
+- `failures_watch`
 - `type`
 - `mem_alloc_sites`
 - `profile_vm`

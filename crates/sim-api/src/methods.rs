@@ -2230,8 +2230,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Failures as a feed, a long poll like observe's `watch` that keeps no state on the host: without a cursor it answers {cursor, \
          failures: []} (where the feed stands now; `crash_reports` has the past); with the cursor, the crashes, ANRs and native crashes the \
          device's DropBox filed after it, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor. Each failure is \
-         {at, kind(crash|anr|native_crash), tag, process, pid, package, summary, report}; bundle_id keeps one app's; incomplete says a \
-         tag's dump was cut, as in crash_reports. Android only, one path (adb, as crash_reports); iOS has no feed yet",
+         {at, kind(crash|anr|native_crash), tag, process, pid, package, summary, report}; bundle_id keeps one app's; missed_possible: true says the cursor is older than every entry DropBox still holds, so some may have rotated out unread; incomplete says a \
+         tag's dump was cut (as in crash_reports) and its newest failures may be missing: read `logs` for them. Android only, one path (adb, as crash_reports); iOS has no feed yet",
     ),
     ("info", "device; iOS: set?", "Paths and identity, with the device's links"),
     (

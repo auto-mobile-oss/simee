@@ -1028,7 +1028,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "failures_watch",
         "{cursor: string, failures: [{at: string, kind: \"crash\"|\"anr\"|\"native_crash\", tag: string, process: string|null, pid: number|null,
-            package: string|null, summary: string|null, report: string}], incomplete?: string}",
+            package: string|null, summary: string|null, report: string}], missed_possible?: boolean, incomplete?: string}",
     ),
     (
         "info",

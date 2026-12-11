@@ -55,7 +55,7 @@ fn entries(adb: &sim_android::apps::Adb, app: Option<&str>) -> Result<(Vec<sim_c
 const MAX_WAIT: Duration = Duration::from_secs(60);
 
 /// How often a waiting call reads DropBox again.
-const POLL: Duration = Duration::from_millis(1000);
+const POLL: Duration = Duration::from_millis(2000);
 
 /// `failures_watch` for the running device `d` (#2469): the crashes, ANRs and native crashes
 /// DropBox filed after `cursor`, waiting up to `wait_ms` for one.
@@ -84,8 +84,16 @@ fn watch(adb: &sim_android::apps::Adb, app: Option<&str>, p: &Value, poll: Durat
         if started || !got.failures.is_empty() || now >= deadline {
             let failures: Vec<Value> = got.failures.iter().map(failure).collect();
             let mut out = json!({"cursor": got.cursor.encode(), "failures": failures});
+            if got.gap {
+                out["missed_possible"] = Value::Bool(true);
+            }
             if !cut.is_empty() {
-                out["incomplete"] = Value::String(incomplete(&cut));
+                out["incomplete"] = Value::String(format!(
+                    "{} Failures of {} after the cursor may be missing and the feed can't read past the cap: read the app's logcat \
+                     (`logs`) for them",
+                    incomplete(&cut),
+                    if cut.len() == 1 { "that tag" } else { "those tags" }
+                ));
             }
             return Ok(out);
         }
@@ -210,7 +218,7 @@ mod tests {
         let first = watch(&rig.adb(SERIAL), None, &json!({}), none).expect("first");
         assert_eq!(first["failures"], json!([]));
         let cursor = first["cursor"].as_str().expect("cursor").to_owned();
-        assert_eq!(cursor, "f1|2026-11-29 10:16:00|1");
+        assert_eq!(cursor, "f2|2026-11-29 10:16:00|system_app_crash");
         // Nothing new: an empty page and the same cursor, after the wait runs out.
         let quiet = watch(&rig.adb(SERIAL), None, &json!({"cursor": cursor, "wait_ms": 20}), none).expect("quiet");
         assert_eq!(quiet, json!({"cursor": cursor, "failures": []}));
@@ -249,7 +257,7 @@ mod tests {
         let rig = GuestRig::new("crash-watch-bad");
         let err = watch(&rig.adb(SERIAL), None, &json!({"cursor": "7"}), POLL).expect_err("cursor");
         assert!(err.contains("failures_watch"), "{err}");
-        let err = watch(&rig.adb(SERIAL), None, &json!({"cursor": "f1||0", "wait_ms": "soon"}), POLL).expect_err("wait");
+        let err = watch(&rig.adb(SERIAL), None, &json!({"cursor": "f2||", "wait_ms": "soon"}), POLL).expect_err("wait");
         assert!(err.contains("wait_ms"), "{err}");
     }
 }
