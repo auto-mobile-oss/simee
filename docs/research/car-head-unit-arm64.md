@@ -44,3 +44,7 @@ DHU's GL window and audio work under either, and whether the phone side (an arm6
 with the Android Auto app) needs anything beyond what `car_start` sends today. The first check, on
 an arm64 Linux host with FEX-Emu: provision the Linux x64 archive by hand, run `desktop-head-unit`
 through `FEXInterpreter`, and connect a phone to it over `adb forward tcp:5277 tcp:5277`.
+
+Other options (translation in detail, open-source head units, wireless, Automotive images,
+containers, Car App Library tests) and a ranked recommendation:
+[car-head-unit-options.md](car-head-unit-options.md).

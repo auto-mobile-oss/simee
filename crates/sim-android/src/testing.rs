@@ -614,9 +614,20 @@ impl Hardware {
     }
 }
 
-/// `lines` once it holds `n` entries (or after 5 s, whatever it holds).
+/// How long [`wait_for`] waits for its entries. It returns the moment they are there, so the
+/// limit only decides when a test that never gets them gives up: it is long because a host
+/// running a whole workspace's tests at once can starve the fake's reader threads for seconds
+/// (#284), and a 5 s limit turned that into a failure of whichever test was waiting.
+const WAIT_FOR_LIMIT: Duration = Duration::from_secs(60);
+
+/// `lines` once it holds `n` entries (or after [`WAIT_FOR_LIMIT`], whatever it holds).
 pub fn wait_for(lines: &Mutex<Vec<String>>, n: usize) -> Vec<String> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    wait_for_within(lines, n, WAIT_FOR_LIMIT)
+}
+
+/// [`wait_for`] giving up after `limit`.
+fn wait_for_within(lines: &Mutex<Vec<String>>, n: usize, limit: Duration) -> Vec<String> {
+    let deadline = Instant::now() + limit;
     while lines.lock().expect("lines").len() < n && Instant::now() < deadline {
         sleep(Duration::from_millis(10));
     }
@@ -2566,6 +2577,24 @@ impl FakeSettingsAgent {
 mod tests {
     use super::*;
     use crate::listing::Host as _;
+
+    /// #284: a reader thread starved for longer than the old 5 s limit still delivers; a line
+    /// that never comes ends the wait at its limit with what there is.
+    #[test]
+    fn wait_for_waits_on_the_lines_not_on_a_short_deadline() {
+        assert!(WAIT_FOR_LIMIT >= Duration::from_secs(30), "a loaded host can starve the fake for seconds");
+        let lines = Arc::new(Mutex::new(vec!["a".to_owned()]));
+        let late = lines.clone();
+        let writer = std::thread::spawn(move || {
+            sleep(Duration::from_millis(300));
+            late.lock().expect("lines").push("b".to_owned());
+        });
+        assert_eq!(wait_for_within(&lines, 2, Duration::from_secs(30)), ["a", "b"], "returned once the second line was there");
+        writer.join().expect("writer");
+        let started = Instant::now();
+        assert_eq!(wait_for_within(&lines, 3, Duration::from_millis(100)), ["a", "b"], "gives up with what it has");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
 
     /// A shell that execs another before running the script (macOS's `/bin/sh` is such a shim:
     /// it execs the shell `/private/var/select/sh` names) has the qemu's command line before that
