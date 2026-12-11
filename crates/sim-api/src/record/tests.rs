@@ -2014,9 +2014,17 @@ mod events_hook {
         for x in 0..3 {
             tap(x);
         }
-        wait_until("b's lines to reach a's events", || rows(&a, &id).len() == 3);
+        // The events file is flushed once a recording second; the test flushes it itself.
+        let take = a.rec.take(&id).unwrap();
+        wait_until("b's lines to reach a's events", || {
+            take.flush_events();
+            rows(&a, &id).len() == 3
+        });
         assert_eq!(b.feed("pixel", "events", sim_hostclock::mono_ns(), json!({"type": "probe"})), Fed::Queued);
-        wait_until("the probe to reach a's events", || rows(&a, &id).len() == 4);
+        wait_until("the probe to reach a's events", || {
+            take.flush_events();
+            rows(&a, &id).len() == 4
+        });
         // b remembers who owns the device for `OWNER_TTL`, so it keeps sending to a for a moment
         // after a goes. Its caches' clock is held from here: however slow the host, that moment
         // lasts until the test moves the clock on.
@@ -2038,10 +2046,12 @@ mod events_hook {
         }
         let feeder = b.feeders.lock().unwrap().get(&("pixel".to_owned(), "events".to_owned())).cloned().expect("b's events feeder");
         let mark = feeder.mark();
+        // A refused owner is retried 5 times, 20 ms apart, not 25: the shape is the same, the wait a fifth.
+        owner::test_hooks::CONNECT_ATTEMPTS.store(5, Ordering::SeqCst);
         for x in 10..13 {
             assert!(tap(x) < ms(100), "the hook never waits for the owner");
             if x == 10 {
-                // A stalled host: the feeder's first send fails, after `owner::call`'s ~500 ms of
+                // A stalled host: the feeder's first send fails, after `owner::call`'s ~100 ms of
                 // retries, before the next line. That failure must not forget b's route.
                 std::thread::sleep(ms(700));
             }
