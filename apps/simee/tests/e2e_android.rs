@@ -754,8 +754,17 @@ fn observe_and_watch_read_every_window() {
     let (x, y) = icon.bounds.expect("bounds").center();
     let tapped = Instant::now();
     shell(&format!("input tap {x} {y}"));
-    let update = watch.next(Duration::from_secs(5)).expect("next").expect("a diff after the tap");
-    let Update::Diff(diff) = update else { panic!("a diff, not a reset: {update:?}") };
+    // Transient UI events (#3048) may come first: an app's first launch announces a live region
+    // (Messages on API 31: "Once you start a new conversation, ..."). They change no frame.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let diff = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match watch.next(left).expect("next").expect("a diff after the tap") {
+            Update::Diff(diff) => break diff,
+            Update::Event(e) => eprintln!("smoke: an event before the diff: {:?} {:?}", e.kind, e.package),
+            reset @ Update::Reset(_) => panic!("a diff, not a reset: {reset:?}"),
+        }
+    };
     watch.frame().verify().expect("the frame the diff leads to hashes as sent");
     let ops: usize = diff.windows.changed.iter().map(|c| c.ops.len()).sum();
     eprintln!(
