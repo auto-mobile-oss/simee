@@ -4617,7 +4617,8 @@ esac
         let d = f.android.device("phone").expect("stopped");
         let _fake = fake_emulator(&f.android, "phone");
         // The ANR wait is cut to what is left of the boot's own timeout.
-        let e = d.boot_with(&f.android, Duration::from_secs(3), sh("echo 'emu: boot completed in 0.1s'; sleep 10")).expect_err("still up");
+        let e =
+            d.boot_with(&f.android, Duration::from_millis(1200), sh("echo 'emu: boot completed in 0.1s'; sleep 10")).expect_err("still up");
         assert!(e.starts_with("System UI ANR after boot: host was CPU-starved;"), "{e}");
     }
 
@@ -5265,7 +5266,7 @@ esac
         );
         let d = f.android.device("phone").expect("stopped");
         let _fake = fake_emulator(&f.android, "phone");
-        let err = d.boot_with(&f.android, Duration::from_secs(3), sh("echo started; exec sleep 20")).expect_err("never boots");
+        let err = d.boot_with(&f.android, Duration::from_millis(1200), sh("echo started; exec sleep 20")).expect_err("never boots");
         assert!(err.contains("did not finish booting"), "{err}");
         assert!(err.contains("error: device unauthorized.") && err.contains("1.0.41") && err.contains("#2278"), "{err}");
     }
