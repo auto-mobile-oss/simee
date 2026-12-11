@@ -3064,35 +3064,35 @@ fn read_cameras(avd_dir: &Path) -> (Vec<(String, String)>, Vec<String>) {
     (links, warnings)
 }
 
-/// Holds the lock of one of simee's files in a state directory (an advisory lock file next to it:
-/// `<file>.lock`) until dropped, so two saves of it run one after the other. A lock file older
-/// than `LOCK_STALE` is a dead holder's and is taken over. Camera links (`cameras.ini`) and
-/// device links (`links.json`, on both platforms) take it.
-pub struct StateLock(PathBuf);
-
-const LOCK_STALE: Duration = Duration::from_secs(30);
+/// Holds the lock of one of simee's files in a state directory (an `flock` on `<file>.lock`) until
+/// dropped, so two saves of it run one after the other. The operating system releases it when the
+/// holder dies, so there is no staleness clock: a holder may run as long as it needs (a Wear
+/// pairing holds its members' locks across a phone reboot) and nobody takes its lock over. The
+/// file stays in place after the release: removing it would let a waiter lock the old file while a
+/// newcomer creates a new one. Camera links (`cameras.ini`) and device links (`links.json`, on both
+/// platforms) take it. An older simee beside this one still treats the file as a lock that goes
+/// stale after 30 s, so a mixed pair can race until both are upgraded.
+pub struct StateLock(std::fs::File);
 
 impl StateLock {
     /// Takes `dir`'s lock for `file`, creating `dir`; waits up to 10 s for another holder.
     pub fn take(dir: &Path, file: &str) -> Result<StateLock, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let path = dir.join(format!("{file}.lock"));
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(_) => return Ok(StateLock(path)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale =
-                        std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > LOCK_STALE));
-                    if stale {
-                        let _ = std::fs::remove_file(&path);
-                    } else if Instant::now() > deadline {
-                        return Err(format!("{}: another save holds the lock", path.display()));
-                    } else {
-                        sleep(Duration::from_millis(2));
-                    }
-                }
-                Err(e) => return Err(format!("{}: {e}", path.display())),
+            match f.try_lock() {
+                Ok(()) => return Ok(StateLock(f)),
+                Err(std::fs::TryLockError::WouldBlock) if Instant::now() <= deadline => sleep(Duration::from_millis(2)),
+                Err(std::fs::TryLockError::WouldBlock) => return Err(format!("{}: another save holds the lock", path.display())),
+                Err(std::fs::TryLockError::Error(e)) => return Err(format!("{}: {e}", path.display())),
             }
         }
     }
@@ -3100,7 +3100,9 @@ impl StateLock {
 
 impl Drop for StateLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        // Let go now, not when the last copy of the descriptor closes: a child forked by another
+        // thread and not yet exec'ed holds one.
+        let _ = self.0.unlock();
     }
 }
 
@@ -3267,6 +3269,67 @@ impl FrameCounter {
 /// adb), which Windows can't host until it has a transport.
 #[cfg(all(test, unix))]
 mod tests {
+    /// #3261: a holder past the old 30 s staleness mark keeps its lock, and its release leaves the
+    /// next holder's alone.
+    #[test]
+    fn state_lock_is_held_for_as_long_as_its_holder_lives() {
+        let dir = std::env::temp_dir().join(format!("sa-statelock-{}", std::process::id()));
+        let a = StateLock::take(&dir, "x.json").expect("a takes it");
+        // Age the file past the old staleness mark: a live holder's lock is not a dead one's.
+        let old = std::time::SystemTime::now() - Duration::from_secs(120);
+        std::fs::File::options().write(true).open(dir.join("x.json.lock")).and_then(|f| f.set_modified(old)).expect("age");
+        let held = std::thread::scope(|s| s.spawn(|| try_take_within(&dir, "x.json", Duration::from_millis(50))).join().expect("thread"));
+        assert!(!held, "b took a's lock because its file was old");
+        drop(a);
+        let b = StateLock::take(&dir, "x.json").expect("b takes it after a");
+        // `a`'s release was before `b`'s take, so nothing of it can reach `b`; and a third taker waits.
+        assert!(!try_take_within(&dir, "x.json", Duration::from_millis(50)), "c got in beside b");
+        drop(b);
+        assert!(try_take_within(&dir, "x.json", Duration::from_millis(50)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A lock file a dead holder left behind (it is only a file now) is taken at once, and racing
+    /// takers of it never overlap.
+    #[test]
+    fn state_lock_survives_a_dead_holders_file_and_racing_takers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = std::env::temp_dir().join(format!("sa-statelock-race-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("y.json.lock"), b"").expect("file");
+        let (inside, overlaps) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..20 {
+                        let _lock = StateLock::take(&dir, "y.json").expect("take");
+                        if inside.fetch_add(1, Ordering::SeqCst) != 0 {
+                            overlaps.fetch_add(1, Ordering::SeqCst);
+                        }
+                        std::thread::yield_now();
+                        inside.fetch_sub(1, Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        assert_eq!(overlaps.load(Ordering::SeqCst), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn try_take_within(dir: &Path, file: &str, wait: Duration) -> bool {
+        let f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join(format!("{file}.lock"))).expect("open");
+        let deadline = Instant::now() + wait;
+        loop {
+            if f.try_lock().is_ok() {
+                return true;
+            }
+            if Instant::now() > deadline {
+                return false;
+            }
+            sleep(Duration::from_millis(2));
+        }
+    }
+
     #[test]
     fn emu_candidates_follow_the_resolvers_order() {
         use sim_core::exe::Os;
