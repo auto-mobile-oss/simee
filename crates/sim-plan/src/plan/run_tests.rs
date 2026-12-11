@@ -356,3 +356,24 @@ fn retries_parse_and_are_bounded() {
     // `retries` is a step key, not a tool parameter the mapping would call ignored.
     assert!(s[0].ignored.is_empty());
 }
+
+#[test]
+fn a_secret_visible_in_a_failure_capture_is_redacted() {
+    let s = steps("  - tool: inputText\n    text: ${TOKEN}\n  - tool: homeScreen\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.fail.push(("button", 0, failed("no")));
+    port.results.insert("observe", json!({"fields": [{"text": "hunter2"}]}));
+    let params = BTreeMap::from([("TOKEN".to_string(), "hunter2".to_string())]);
+    let opts = RunOptions {
+        params,
+        secret_parameters: vec!["TOKEN".into()],
+        screenshots_on_failure: true,
+        capture: Capture::Observe,
+        ..RunOptions::default()
+    };
+    let rec = exec(&s, &opts, &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Failed);
+    assert_eq!(rec.steps[1].capture, Some(json!({"fields": [{"text": REDACTED}]})));
+    assert!(!format!("{rec:?}").contains("hunter2"));
+}
