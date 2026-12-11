@@ -191,6 +191,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         }
         // Reads a WAV file on the host; the first call fetches the model into simee's state directory (#2952).
         "audio_transcribe" => Read,
+        // Listens to the device's audio tap until it hears what it waits for (#2951).
+        "audio_wait" => Read,
         // Reads two images or two saved observe frames on the host, and a device's screen only as a source (#3044).
         "screenshot_compare" | "screen_compare" => Read,
         // Replaces whatever host file is at the caller's path (like `export`); with bodies or reveal
@@ -289,6 +291,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "memory" => Set,
         // A call rings and an SMS is stored each time; a shake swings the accelerometer and puts it back.
         "phone_call" | "sms" | "shake" => Act,
+        // Takes audio focus from the app that holds it, or gives it back (#2953): the app reacts each time.
+        "audio_event" => Act,
         // A route moves the location over time; a motion trace reads the sensors or plays them and puts them back (#191).
         "location_route" | "motion_trace" => Act,
         "create" | "boot" | "boot_many" | "clone" | "rename" | "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key"
@@ -610,6 +614,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "car_stop"
         | "battery"
         | "phone_call"
+        | "audio_event"
         | "sms"
         | "environment"
         | "device_finish"
@@ -660,7 +665,8 @@ pub fn group(method: &str) -> Option<Group> {
         | "audio_capture_stop"
         | "audio_mute"
         | "mic_source"
-        | "audio_transcribe" => Audio,
+        | "audio_transcribe"
+        | "audio_wait" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,
         m if crate::perf::is_method(m) => Perf,

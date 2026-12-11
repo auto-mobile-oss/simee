@@ -22,6 +22,7 @@ mod add_files;
 mod android;
 mod android_app_ops;
 mod android_app_state;
+mod android_audio_event;
 mod android_background;
 mod android_car;
 mod android_clipboard;
@@ -60,6 +61,7 @@ mod app_info;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod app_shim;
 mod app_state;
+mod audio_wait;
 mod awake;
 pub mod backend;
 mod camera;

@@ -202,6 +202,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "mask_nodes" if method == "screenshot_compare" => Strings,
         "system_masks" | "keep_text" => Bool,
         "threshold" | "delta_e" if matches!(method, "screenshot_compare" | "screen_compare") => Num,
+        // audio_wait (#2951): what to wait for, the tone's frequency, the level that is sound and the hold time.
+        "until" if method == "audio_wait" => Str,
+        "tone_hz" | "threshold_dbfs" if method == "audio_wait" => Num,
+        "min_ms" if method == "audio_wait" => Int,
         "gap" if method == "screenshot_compare" => Int,
         "metric" if method == "screenshot_compare" => Str,
         // touch_latency (#2521): how many inputs to time.

@@ -151,9 +151,7 @@ impl Lifecycle for Native<'_> {
     }
 
     fn home(&mut self) -> Result<(), String> {
-        let mut sub = self.p.clone();
-        sub["button"] = Value::from("home");
-        super::call(self.s, "button", &sub).map(|_| ())
+        super::call(self.s, "button", &home_params(self.p)).map(|_| ())
     }
 
     fn kill_backgrounded(&mut self, pid: i32) -> Result<(), String> {
@@ -246,6 +244,17 @@ impl Lifecycle for Stock<'_> {
     }
 }
 
+/// `button`'s parameters for the Home press `background_app` makes: the caller's device and set,
+/// without the `backend` that picked this path (`button` on iOS has one path and refuses it).
+fn home_params(p: &Value) -> Value {
+    let mut sub = p.clone();
+    if let Some(o) = sub.as_object_mut() {
+        o.remove("backend");
+    }
+    sub["button"] = Value::from("home");
+    sub
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -305,6 +314,12 @@ mod tests {
             Ok(())
         );
         assert_eq!(sent, [4321]);
+    }
+
+    #[test]
+    fn the_home_press_drops_the_backend_that_picked_this_path() {
+        let sub = home_params(&json!({"device": "booted", "bundle_id": "dev.simee.tiny", "backend": "native"}));
+        assert_eq!(sub, json!({"device": "booted", "bundle_id": "dev.simee.tiny", "button": "home"}));
     }
 
     #[test]

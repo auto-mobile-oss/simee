@@ -35,7 +35,20 @@ pub const DEFAULT_SUPERSAMPLE: u32 = 2;
 /// The most samples along each axis a render may take per pixel.
 pub const MAX_SUPERSAMPLE: u32 = 4;
 /// The most samples one band of a render holds at once (about 17 bytes each).
-const BAND_SAMPLES: u64 = 4096 * 4096 / 4;
+pub const BAND_SAMPLES: u64 = 4096 * 4096 / 4;
+/// Bytes a sample holds while its band is drawn: depth, color and coverage in floats and the
+/// triangle's coordinates, about 17.
+const SAMPLE_BYTES: u64 = 17;
+
+/// The bytes one draw of a `size` picture at `ss` samples a side holds at its peak: the float
+/// accumulator (16 bytes a pixel, whatever the supersampling) and one band of samples (capped, so
+/// supersampling past a 4 MP picture doesn't grow it). A render's frame comes on top.
+pub fn working_bytes(size: (u32, u32), ss: Option<u32>) -> u64 {
+    let (w, h) = clamp_size(size);
+    let ss = u64::from(ss.unwrap_or(DEFAULT_SUPERSAMPLE).clamp(1, MAX_SUPERSAMPLE));
+    let pixels = u64::from(w) * u64::from(h);
+    pixels * 16 + SAMPLE_BYTES * (pixels * ss * ss).min(BAND_SAMPLES)
+}
 
 /// How the scene looks: what the body is made of, what its screen shows and what is behind it.
 pub struct Look<'a> {

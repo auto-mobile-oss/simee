@@ -1139,6 +1139,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             duration_ms: number, sample_rate: number, elapsed_ms: number}",
     ),
     (
+        "audio_wait",
+        r#"{matched: boolean, until: "sound"|"silence"|"tone", waited_ms: number, at_ms: number|null, duration_ms: number|null,
+            rms_dbfs: number, loudest_dbfs: number, peak: number, peak_dbfs: number, peak_hz: number|null, threshold_dbfs: number,
+            min_ms: number, device: string, platform: "android"|"ios"}"#,
+    ),
+    (
         "camera_sources",
         r#"{permission: {status: string, fix: string|null, action: "none"|"ask"|"open-settings"|"reset-and-ask",
             responsible: {name: string, bundle_id: string|null, path: string, is_self: boolean}|null}, sources: [{source: string, name: string, kind: string, virtual: boolean,
@@ -1176,6 +1182,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("battery", "{level: number, ac: boolean, status: string, health: string, present: boolean}"),
     ("cellular", "{voice: string|null, data: string|null}"),
     ("phone_call", r#"[{direction: "inbound"|"outbound", number: string, state: string}]"#),
+    (
+        "audio_event",
+        r#"{kind: string, platform: "android", sent: string, request: {action: "request"|"abandon", gain?: string, usage?: string},
+            held: boolean, backend: "guest_agent", limits: [string]}"#,
+    ),
     ("sms", "null"),
     ("sensor", "{name: string, values: [number]} | {sensors: [string]}"),
     ("shake", r#"null|{backend_used: "native"|"stock", fallback_reason?: string}"#),

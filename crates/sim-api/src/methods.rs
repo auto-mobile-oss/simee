@@ -430,12 +430,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          OpenH264 on Linux and Windows builds with the `openh264` feature; without one the answer is `unsupported`), `frames_dir` a PNG \
          sequence (`frame-000001.png`, ...), either or both. Master output (#3004): `bitrate` is the video's average in bits per second (100000 to \
          240000000; without it, about a fifth of a bit per pixel per frame, 1 to 40 Mbit/s) and `crf` a constant quantizer instead (0, the best, to 51; \
-         OpenH264 holds the quantizer at that value, VideoToolbox has no such mode and answers `unsupported`); give one, with `path`. `supersample` is \
+         OpenH264 holds the quantizer at that value, VideoToolbox has no such mode and answers `unsupported`, a dry run too); give one, with `path`. `supersample` is \
          the samples a pixel takes along each axis at any size (a 4K take is drawn in bands, so it supersamples as a small one does; 4 is 16 samples a \
          pixel). `png_depth` 16 writes `frames_dir`'s PNGs at 16 bits a channel, the shading and the supersampled mean carried in floats (a live \
          screen's picture is 8-bit). `codec` is what `path` is coded as: `h264` (an .mp4, the default), `hevc_main10` (an .mp4) or `prores_4444` and \
-         `prores_4444_xq` (a .mov); a codec this build can't write answers `unsupported` and says what is missing (no HEVC Main 10 or ProRes encoder \
-         is wired in yet: give `frames_dir` with `png_depth` 16). `renderer` \"gpu\" isn't built yet. `source` is what the screen shows: \
+         `prores_4444_xq` (a .mov), and needs `path` (a PNG sequence has none); a codec this build can't write answers `unsupported` and says what is missing (no HEVC Main 10 or ProRes encoder \
+         is wired in yet: give `frames_dir` with `png_depth` 16). A take whose peak memory (the size, `supersample`, the frames drawn at once and the encoder, estimated) is over four fifths of what the host has available is refused before it starts, a dry run too, and the answer says what lowers it. `renderer` \"gpu\" isn't built yet. `source` is what the screen shows: \
          \"synthetic\" (dark glass, the default), \"live\" (the device's screen as it is when the take starts) or `{recording: <id>, from_ms?}` \
          (that recording's frames, each the one at or before its time: a recording of `device`). Steps for another device aren't drawn \
          (a warning says which). Answers `state` (`finished`, `stopped` or `planned`), `path`, `bytes`, `frames_dir`, `frames`, `rendered`, \
@@ -1154,8 +1154,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "install",
         "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?",
-        "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed: skip an identical build \
-         ({skipped: true, reason}); reset_data: clear the app's data too",
+        "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed skips an identical build \
+         ({skipped: true, reason}); reset_data clears its data too",
     ),
     ("uninstall", "device, bundle_id; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (
@@ -1753,7 +1753,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "kill",
         "device, pid | bundle_id, signal?; iOS: set?; Android: force?",
-        "Signal a device process (default 15, SIGTERM). iOS takes pid only. Android: bundle_id stops the app instead (`am \
+        "Signal a device process (default 15, SIGTERM). iOS: bundle_id signals the app's. Android: bundle_id stops the app instead (`am \
          force-stop`); a process the shell user may not signal is signaled as root (`su 0`, on google_apis images); init, zygote, \
          zygote64, system_server, surfaceflinger, servicemanager, hwservicemanager, vndservicemanager, vold, lmkd, logd, adbd, netd, \
          installd, ueventd, keystore2 and statsd are refused unless force",
@@ -2493,6 +2493,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          [{start_ms, end_ms, text}], model, language, path, duration_ms, sample_rate and elapsed_ms. Needs a simee built with \
          `--features transcribe`: without it the call says so",
     ),
+    (
+        "audio_wait",
+        "device, until(sound|silence|tone), tone_hz?, threshold_dbfs?, min_ms?, timeout_ms?; iOS: set?",
+        "Wait for the device's audio output to start (sound) or stop (silence) making sound, or to play a tone at tone_hz \
+         (#2951), on the tap audio_capture_start uses (iOS: a process tap; Android: emu's tee, simee's emu only). 20 ms windows \
+         are measured by RMS (a tone: its frequency's share by Goertzel, at least 40% of the window); a window at or above \
+         threshold_dbfs (default -50) is sound, and it takes one 6 dB lower to be quiet again. min_ms is how long the state \
+         must hold (default 500 for silence, 0 for sound and a tone); time with no audio from the tap is silence once it has delivered (or after 1 s of nothing), though an iOS tap rebuild can read as silence while it runs, and a tone_hz under 50 or at or above half the stream rate is refused; the answer can come a few seconds after timeout_ms while the tap stops. Answers at \
+         once when met, else at timeout_ms (default 10000, at most 600000): matched, waited_ms, at_ms and duration_ms (when \
+         the state that met it began, from the call's start, and how long it had held; null when not met), rms_dbfs (the \
+         last window), loudest_dbfs, peak, peak_dbfs and peak_hz (the strongest frequency in what was loud; null when \
+         nothing was)",
+    ),
     // Device cameras (#323): host cameras, virtual cameras and synthetic sources (`sim-camera`).
     (
         "camera_sources",
@@ -2608,6 +2621,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          call to number (or takes it off hold), busy refuses one, hold holds the call and cancel hangs up. Returns the calls \
          (`gsm list`): direction (inbound|outbound), number and state (incoming, waiting, active, held, ringing, or unknown \
          while dialing); list (the default) only lists",
+    ),
+    (
+        "audio_event",
+        "device, kind(interruption_begin|interruption_end|headset_connect|headset_disconnect|bluetooth_connect|bluetooth_disconnect|focus_loss|focus_loss_transient|focus_gain)",
+        "Audio interruptions and focus changes an app reacts to (#2953). Android, from API 30: simee's guest agent asks \
+         AudioService for audio focus as shell and holds it, so the app that holds focus gets onAudioFocusChange as it would \
+         from another app: focus_loss takes AUDIOFOCUS_GAIN for media (the app gets AUDIOFOCUS_LOSS and leaves the focus \
+         stack, so a later focus_gain sends it nothing), focus_loss_transient AUDIOFOCUS_GAIN_TRANSIENT for media \
+         (AUDIOFOCUS_LOSS_TRANSIENT), interruption_begin AUDIOFOCUS_GAIN_TRANSIENT for voice communication, as a call takes \
+         it (AUDIOFOCUS_LOSS_TRANSIENT); focus_gain and interruption_end give simee's focus back (the app that lost it \
+         transiently gets AUDIOFOCUS_GAIN). Only focus changes: no route, device or call state changes, and the focus lasts \
+         while the agent runs (a reboot or a new simee build gives it back). headset_connect and headset_disconnect are \
+         refused: the images' audio policy declares no wired headset output, so no AudioDeviceCallback route change can be \
+         made without changing it. bluetooth_connect and bluetooth_disconnect are refused until emu's Bluetooth controller \
+         (#2960). Returns {kind, platform, sent (what the app was sent), request ({action, gain?, usage?}: what simee asked \
+         AudioService), held (simee holds focus now), backend: guest_agent, limits}. Not on iOS yet: AVAudioSession's \
+         notifications are posted inside the app's process, so they come with the in-process audio shim (#2948)",
     ),
     (
         "sms",
@@ -3084,6 +3114,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "audio_capture_stop",
     // Needs no device: a WAV file's speech as text (`transcribe.rs`, #2952).
     "audio_transcribe",
+    // Waits on the device's audio tap (iOS process tap, Android emu tee) for sound, silence or a tone (`audio_wait.rs`, #2951).
+    "audio_wait",
     // Two images or two observe frames compared on the host; a device only as a source of a fresh capture (`compare.rs`, #3044).
     "screenshot_compare",
     "screen_compare",
@@ -3131,6 +3163,8 @@ const ANDROID_ONLY: &[&str] = &[
     "screen_lock",
     // The vibrations apps ask for (#2954); iOS comes with the in-process shim (#2948).
     "haptics",
+    // Audio focus changes and interruptions (#2953); iOS comes with the in-process shim (#2948).
+    "audio_event",
     "push_file",
     "pull_file",
     // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
@@ -3259,6 +3293,27 @@ pub(crate) fn pick_simulator(infos: &[DeviceInfo], query: &str) -> Result<String
         Selection::None => Err(format!("no device matches `{query}`")),
         Selection::Ambiguous => Err(format!("`{query}` matches several devices; use a UDID or `platform`")),
     }
+}
+
+/// The error for `m` called on a `platform` it doesn't reach: where it works, and why not here
+/// when the method has a specific reason.
+fn not_on_platform(platform: Platform, m: &str) -> String {
+    let on: Vec<&str> = platforms(m).iter().map(|p| p.label()).collect();
+    let why = match platform {
+        Platform::Android => crate::android_notify::UNSUPPORTED_WHY
+            .iter()
+            .chain(crate::android_mem::UNSUPPORTED_WHY)
+            .chain(crate::android_state::UNSUPPORTED_WHY)
+            .find(|(name, _)| *name == m)
+            .map(|(_, why)| *why),
+        Platform::Ios => match m {
+            "touch_latency" => Some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
+            "audio_event" => Some(sim_core::audio_event::IOS_UNSUPPORTED_WHY),
+            _ => None,
+        },
+    };
+    let why = why.map(|w| format!(": {w}")).unwrap_or_default();
+    format!("`{m}` isn't available on {} devices (it works on {}){why}", platform.label(), on.join(", "))
 }
 
 /// Fails with the "no device matches" error when `query` was routed to iOS only by its UDID shape
@@ -4863,6 +4918,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::perf::is_method(m) => crate::perf::call(m, p),
         // Needs no device: reads a WAV file on the host.
         m if crate::transcribe::is_method(m) => crate::transcribe::call(m, p),
+        // Resolves `device` itself, then reads its audio tap until the wait is met (#2951).
+        m if crate::audio_wait::is_method(m) => crate::audio_wait::call(s, p),
         // Reads two images or two observe frames on the host; `device` only as a source of a fresh capture (#3044).
         m if crate::compare::is_method(m) => crate::compare::call(s, m, p),
         // The device's own id keys its saved finish: resolved there.
@@ -5162,18 +5219,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             let (platform, udid) = resolve(s, p)?;
             if !platforms(m).contains(&platform) {
                 ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
-                let on: Vec<&str> = platforms(m).iter().map(|p| p.label()).collect();
-                let why = match platform {
-                    Platform::Android => crate::android_notify::UNSUPPORTED_WHY
-                        .iter()
-                        .chain(crate::android_mem::UNSUPPORTED_WHY)
-                        .chain(crate::android_state::UNSUPPORTED_WHY)
-                        .find(|(name, _)| *name == m)
-                        .map(|(_, why)| *why),
-                    Platform::Ios => (m == "touch_latency").then_some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
-                };
-                let why = why.map(|w| format!(": {w}")).unwrap_or_default();
-                return Err(format!("`{m}` isn't available on {} devices (it works on {}){why}", platform.label(), on.join(", ")));
+                return Err(not_on_platform(platform, m));
             }
             match platform {
                 Platform::Ios => {
@@ -5283,6 +5329,15 @@ fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::progress::Boot
 pub(crate) mod tests {
     use super::*;
     use crate::progress::{CallHooks, with_call_hooks};
+
+    #[test]
+    fn an_ios_audio_event_names_the_shim_it_waits_for() {
+        // The dispatcher's platform gate answers with this text (the device lookup before it needs a
+        // simulator service, so the text is built by `not_on_platform`).
+        let err = not_on_platform(Platform::Ios, "audio_event");
+        assert!(err.starts_with("`audio_event` isn't available on iOS devices (it works on Android): "), "{err}");
+        assert!(err.contains("#2948"), "{err}");
+    }
 
     #[test]
     fn a_failed_home_record_is_reported_not_dropped() {
