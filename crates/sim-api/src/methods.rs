@@ -2420,6 +2420,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          agent can't run or a service refused it before anything changed. Not on iOS",
     ),
     (
+        "notifications",
+        "device, bundle_id?, backend?(auto|native|stock)",
+        "Android's active notifications (#2471), as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, \
+         importance, title, text, sub_text, ongoing, actions: [label]}]}, one app's with bundle_id. backend: stock is adb; native (API 30+) is simee's \
+         guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs \
+         stock when the agent can't run. Posting is `notification_post`; tapping, dismissing and clearing a notification, and iOS's Notification \
+         Center, are not here yet (#2471). Not on iOS",
+    ),
+    (
+        "notification_post",
+        "device, text, title?, tag?, backend?(auto|native|stock)",
+        "Posts a local notification on Android (#2471): `cmd notification post`, as the shell package (`com.android.shell`), then reads it back from \
+         `dumpsys notification` by its tag (default `simee`; a post with the same tag replaces the last) and returns {tag, notification} as \
+         `notifications` lists it; one that isn't listed afterward is an error, because `cmd` exits 0 either way. Posting needs the \
+         notification service's shell command: on a device where it isn't there the error says what the device printed. backend: stock is adb; \
+         native (API 30+) is simee's guest agent running the same command through the service's binder. Not on iOS",
+    ),
+    (
         "app_compat",
         "device, action(list|enable|disable|reset), bundle_id?, change?, backend?(auto|native|stock)",
         "Android compatibility changes (API 30+). list reads `dumpsys platform_compat`: each change's id, name, the target SDK it \
@@ -3215,6 +3233,9 @@ const ANDROID_ONLY: &[&str] = &[
     // App ops and the notification policy (#2472).
     "app_ops",
     "notification_policy",
+    // Active notifications and posting one (#2471).
+    "notifications",
+    "notification_post",
     // Users and system properties (#2474).
     "users",
     "getprop",
@@ -8132,7 +8153,7 @@ pub(crate) mod tests {
             "install" => vec![("existing", json!("com.example.app"))],
             // Its native path is the guest agent, which the shared fake adb can't run, and it
             // requires nothing but one of a group, so only a call that works probes it.
-            "intent" | "ime" | "notification_policy" | "app_ops" | "users" | "widgets" | "system" | "clock" => {
+            "intent" | "ime" | "notification_policy" | "notifications" | "app_ops" | "users" | "widgets" | "system" | "clock" => {
                 vec![("backend", json!("stock"))]
             }
             // A URI the dummy string isn't.

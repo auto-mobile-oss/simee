@@ -1620,12 +1620,31 @@ shell)
     "settings get secure 'enabled_notification_listeners'") if [ -s "$d/notif.listeners" ]; then paste -sd: "$d/notif.listeners"; else echo null; fi;;
     "settings get secure 'enabled_notification_policy_access_packages'")
       if [ -e "$d/notif.dnd-setting" ] && [ -s "$d/notif.dnd" ]; then paste -sd: "$d/notif.dnd"; else echo null; fi;;
+    # `notifications` and `notification_post` (#2471): a post is a `tag~title~text` line of
+    # `notif.posted` (the same tag replaces its line; `notif.nopost` makes `cmd` print an error on a
+    # zero exit; `notif.silent` accepts and lists nothing); the dump lists them as the shell's own.
+    "cmd notification post "*)
+      line=$2; [ -e "$d/notif.nopost" ] && { printf 'Error: notification service not ready\n'; exit 0; }
+      echo "$line" >> "$d/notif.log"; [ -e "$d/notif.silent" ] && exit 0
+      eval "set -- ${line#cmd notification post }"; t=; [ "$1" = -t ] && { t=$2; shift 2; }
+      [ -e "$d/notif.posted" ] && { awk -F'~' -v k="$1" '$1!=k' "$d/notif.posted" > "$d/notif.tmp"; mv "$d/notif.tmp" "$d/notif.posted"; }
+      printf '%s~%s~%s\n' "$1" "$t" "$2" >> "$d/notif.posted"; echo "Posted: Notification(channel=shell_cmd)";;
     "dumpsys notification --noredact")
       [ -e "$d/notif.broken" ] && { echo "Can't find service: notification"; exit 1; }
       imp=DEFAULT; [ "$(cat "$d/perm.post" 2>/dev/null)" = false ] && imp=NONE
       [ -e "$d/notif.importance" ] && imp=$(cat "$d/notif.importance")
+      printf '%s\n' 'Current Notification Manager state:' '  Notification List:' \
+        '    NotificationRecord(0x0bb2: pkg=com.example.app user=UserHandle{0} id=7 tag=null importance=3 key=0|com.example.app|7|null|10164: Notification(channel=alerts flags=0x0))' \
+        '      extras={' '        android.title=String (Sync)' '        android.text=String (Done)' '      }' \
+        '      actions={' '        [0] "Open" -> PendingIntent{1}' '      }'
+      if [ -s "$d/notif.posted" ]; then
+        while IFS='~' read -r tag title text; do
+          printf '%s\n' "    NotificationRecord(0x0aa1: pkg=com.android.shell user=UserHandle{0} id=2000 tag=$tag importance=3 key=0|com.android.shell|2000|$tag|2000: Notification(channel=shell_cmd flags=0x0))" '      extras={'
+          [ -n "$title" ] && echo "        android.title=String ($title)"
+          printf '%s\n' "        android.text=String ($text)" '      }'
+        done < "$d/notif.posted"
+      fi
       printf '%s\n' \
-        'Current Notification Manager state:' \
         "      AppSettings: com.example.app (10164) importance=$imp userSet=false" \
         "        NotificationChannel{mId='alerts', mName=Alerts, mDescription=null, mImportance=4, mBypassDnd=false}" \
         '      AppSettings: com.other.app (10170) importance=DEFAULT userSet=false' \

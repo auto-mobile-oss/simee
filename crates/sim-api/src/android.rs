@@ -2118,6 +2118,8 @@ mod tests {
             "tasks" | "users" | "getprop" => json!({}),
             "app_ops" => json!({"bundle_id": "com.example.app", "op": "POST_NOTIFICATION"}),
             "notification_policy" => json!({"bundle_id": "com.example.app"}),
+            "notifications" => json!({}),
+            "notification_post" => json!({"text": "hello", "tag": "probe"}),
             "window_mode" => json!({"task": 12, "mode": "fullscreen"}),
             "wait_idle" => json!({"quiet_ms": 50}),
             "connectivity" | "display_profile" | "wake_and_unlock" => json!({}),
@@ -2307,7 +2309,7 @@ mod tests {
         for (method, platform, native, stock) in crate::backend::DECLARED.iter().skip(shard).step_by(BACKEND_SHARDS) {
             // `app_ops` and `notification_policy` (#2472): the agent runs their service commands on
             // the fake guest; every other method's agent ops answer from its own tables.
-            if matches!(*method, "app_ops" | "notification_policy") {
+            if matches!(*method, "app_ops" | "notification_policy" | "notifications" | "notification_post") {
                 agent.shell_through(&root.join("sdk/platform-tools/adb"));
             } else {
                 agent.shell_off();
@@ -2662,6 +2664,72 @@ mod tests {
         let _ = std::fs::remove_file(tools.join("notif.broken"));
         // No auto call needed stock: the agent served every one.
         assert_eq!(run(&mut s, "app_ops", app(json!({}))).expect("auto")["backend_used"], "native");
+        drop(adb);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `notifications` and `notification_post` (#2471) by each path on the same fake device: a post
+    /// by one path is listed by the other, both read alike, and a `cmd` that prints an error on a
+    /// zero exit, or posts nothing, is an error.
+    #[test]
+    fn notifications_post_and_list_on_both_paths_and_agree() {
+        let (mut s, root, adb, _emulator, agent) = agent_session("notifications");
+        let tools = root.join("sdk/platform-tools");
+        agent.shell_through(&tools.join("adb"));
+        let both = |s: &mut Session, method: &str, p: Value| {
+            let mut by = |backend: &str| {
+                let mut p = p.clone();
+                p["backend"] = json!(backend);
+                run(s, method, p).unwrap_or_else(|e| panic!("{method} {backend}: {e}"))
+            };
+            let (native, stock) = (by("native"), by("stock"));
+            assert_eq!((native["backend_used"].as_str(), stock["backend_used"].as_str()), (Some("native"), Some("stock")));
+            let diffs = sim_core::backend::parity_diff(&native, &stock, crate::backend::parity_ignored(method));
+            assert!(diffs.is_empty(), "{method} {p}: {diffs:?}\nnative {native}\nstock {stock}");
+            native
+        };
+        let before = both(&mut s, "notifications", json!({}));
+        assert_eq!(before["count"], 1, "{before}");
+        assert_eq!((&before["notifications"][0]["title"], &before["notifications"][0]["actions"]), (&json!("Sync"), &json!(["Open"])));
+        let post = |s: &mut Session, backend: &str, p: Value| {
+            let mut p = p;
+            p["backend"] = json!(backend);
+            run(s, "notification_post", p)
+        };
+        let out = post(&mut s, "native", json!({"text": "Build ok", "title": "CI's done", "tag": "ci"})).expect("native post");
+        assert_eq!(out["backend_used"], "native");
+        assert_eq!((&out["notification"]["title"], &out["notification"]["text"]), (&json!("CI's done"), &json!("Build ok")), "{out}");
+        assert_eq!((&out["notification"]["bundle_id"], &out["notification"]["tag"]), (&json!("com.android.shell"), &json!("ci")));
+        let out = post(&mut s, "stock", json!({"text": "second"})).expect("stock post, default tag");
+        assert_eq!((&out["tag"], &out["notification"]["title"]), (&json!("simee"), &Value::Null), "{out}");
+        // Each path lists what the other posted; the same tag replaces.
+        let all = both(&mut s, "notifications", json!({}));
+        assert_eq!(all["count"], 3, "{all}");
+        post(&mut s, "stock", json!({"text": "again", "tag": "ci"})).expect("replace");
+        let shell = both(&mut s, "notifications", json!({"bundle_id": "com.android.shell"}));
+        assert_eq!(shell["count"], 2, "{shell}");
+        let other = both(&mut s, "notifications", json!({"bundle_id": "com.example.app"}));
+        assert_eq!(other["count"], 1, "{other}");
+        // The agent got the post's words unquoted.
+        let asked = agent.requests.lock().expect("requests").clone();
+        assert!(
+            asked.iter().any(|r| r["service"] == "notification" && r["args"] == json!(["post", "-t", "CI's done", "ci", "Build ok"])),
+            "{asked:?}"
+        );
+        // Bad arguments never reach the device; an error on a zero exit, and a post that isn't listed, are errors.
+        for bad in [json!({}), json!({"text": "x", "tag": "a b"}), json!({"text": " "})] {
+            assert!(post(&mut s, "stock", bad).is_err());
+        }
+        std::fs::write(tools.join("notif.silent"), "").expect("silent");
+        for backend in ["native", "stock"] {
+            let e = post(&mut s, backend, json!({"text": "lost", "tag": "lost"})).expect_err("not listed");
+            assert!(e.contains("lists no notification tagged lost"), "{backend}: {e}");
+        }
+        std::fs::write(tools.join("notif.nopost"), "").expect("nopost");
+        for backend in ["native", "stock"] {
+            let e = post(&mut s, backend, json!({"text": "x"})).expect_err("refused");
+            assert!(e.contains("Error: notification service not ready"), "{backend}: {e}");
+        }
         drop(adb);
         let _ = std::fs::remove_dir_all(root);
     }

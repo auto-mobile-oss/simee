@@ -153,6 +153,7 @@ pub mod netsim;
 pub mod network;
 pub mod node_text;
 pub mod notification_policy;
+pub mod notifications;
 pub mod overlay;
 pub mod pacing;
 pub mod park;
