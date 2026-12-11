@@ -10,7 +10,7 @@ name: Cache prune
 # global, so a later run catches anything one of the skipped runs left. docs/development.md "CI cache".
 on:
   workflow_run:
-    workflows: [CI, Windows, Software mode]
+    workflows: [CI, Windows, Software mode, Post-merge desktop Linux, Post-merge desktop Windows]
     types: [completed]
     branches: [main]
   workflow_dispatch:

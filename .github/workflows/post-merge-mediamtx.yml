@@ -1,0 +1,98 @@
+name: Post-merge MediaMTX
+
+# After the merge, not on pull requests (docs/development.md "What runs after a merge"): green on
+# every pull request it ran on (0 of 131, 2026-11-22 to 12-11), so it moved out of ci.yml's
+# pull request run. Every push to main and the nightly run run it; `gh workflow run
+# post-merge-mediamtx.yml --ref <branch>` runs it alone on a branch, to forward-fix main.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 9 * * *"
+  workflow_dispatch:
+
+# ci.yml's pattern: a run on main finishes, so every merge that gets a run is checked; a group holds
+# one running and one pending run, and the nightly run has its own group.
+concurrency:
+  group: post-merge-mediamtx-${{ github.event_name == 'schedule' && 'nightly-' || '' }}${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+# ci.yml's: the rust-cache entry restored below hashes these, so they match the `linux` job's.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+  RUSTUP_MAX_RETRIES: 10
+  NEXTEST_PROFILE: ci
+
+jobs:
+  # The WebRTC publisher against a real MediaMTX (tests/mediamtx/mediamtx.yml), and the rest of
+  # `simee-rtc`'s end-to-end tests: ci.yml's `linux` job builds without the `rust-crypto` DTLS
+  # backend, so those skip there. MediaMTX is the release pinned in scripts/mediamtx-fetch.sh,
+  # checked against its SHA-256 on every run (the download is about a second; an Actions cache
+  # entry would cost as much to restore and evict other entries from the full cache). ci.yml's
+  # `lint-test` runs the same tests on macOS (it tests simee-rtc already). Setting
+  # SIMEE_REQUIRE_MEDIAMTX makes a skipped MediaMTX test a failure, so a broken download or a
+  # missing DTLS backend can't go green by skipping.
+  mediamtx:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SIMEE_REQUIRE_MEDIAMTX: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      # The `linux` job's linker, so the key below is its entry's. nasm: OpenH264, as below.
+      - run: scripts/ci/apt-install.sh nasm mold
+        timeout-minutes: 10
+      - uses: ./.github/actions/mold
+      # Restore-only, from ci.yml's `linux` entry: the repository's Actions cache is over its
+      # limit, and a second Linux entry saved from main would evict older ones (macOS included).
+      # What `linux` didn't build (aws-lc, for `rust-crypto`) compiles each run.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux
+          save-if: false
+          cache-directories: ${{ runner.temp }}/simee-cache-stamp
+      # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
+      # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
+      # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
+      - name: Workspace crates' mtimes
+        env:
+          SAVE: "false"
+        run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
+      - name: MediaMTX
+        run: |
+          bin=$(scripts/mediamtx-fetch.sh "$RUNNER_TEMP/mediamtx")
+          "$bin" --version
+          echo "MEDIAMTX_BIN=$bin" >> "$GITHUB_ENV"
+      - run: cargo test --locked --profile ci -p simee-rtc --features rust-crypto
+      # The Chromium WHEP playback tests (#268, crates/sim-whep-tests): a synthetic device published
+      # through the MediaMTX above and played by a headless Chromium, the pinned Chrome for Testing
+      # build checked against its SHA-256 like MediaMTX (scripts/chrome-fetch.sh; its ~200 MB
+      # archive comes from the cache the `chrome` action keeps, MediaMTX's 12 MB doesn't need one).
+      # The encoder is OpenH264, built from C++ (nasm for the x86 assembly), as in the `linux` job.
+      # nextest runs them one at a time with a per-test timeout (.config/nextest.toml), so a hung
+      # browser costs minutes, not the job's whole budget. The JSON they measure (stage timings,
+      # inbound-rtp series) is uploaded. SIMEE_REQUIRE_CHROME turns a skipped test into a failure,
+      # as SIMEE_REQUIRE_MEDIAMTX does.
+      - uses: ./.github/actions/chrome
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest
+      - run: cargo nextest run --locked --profile ci --cargo-profile ci -p simee-whep-tests --features openh264 --hide-progress-bar
+        env:
+          SIMEE_REQUIRE_CHROME: "1"
+          SIMEE_WHEP_ARTIFACTS: ${{ runner.temp }}/whep
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: whep-linux
+          path: ${{ runner.temp }}/whep
+          if-no-files-found: warn

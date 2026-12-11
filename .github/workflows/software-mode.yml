@@ -8,19 +8,21 @@ name: Software mode
 # against the stock emulator on the same runner (scripts/bench/android-boot.sh). QEMU
 # 11.1 (Ubuntu's is older) is built once and cached, as are the system image and the SDK's Linux
 # renderer.
+# After the merge, not on pull requests (docs/development.md "What runs after a merge"): the KVM
+# leg was green on every pull request it ran on (0 of 124, 7-8 min) and the TCG leg failed once in
+# 133 (5-6 min). `gh workflow run software-mode.yml --ref <branch>` runs both legs on a branch, to
+# forward-fix main; `-f mode=kvm` or `-f mode=tcg` runs one.
 on:
-  # Every push to main runs the full check.
-  push:
-    branches: [main]
-  # A pull request runs it only when the change can reach what `cargo build -p simee-emu -p simee`
-  # compiles on Linux: every crate those two pull in, the lockfile and the toolchain. Not: tests,
-  # examples, benches and docs, and the files that build gates off Linux from another file
-  # (macOS-only modules behind a `#[cfg] mod` line, the Objective-C only they include). A file
-  # gated off only by its own `#![cfg]` stays in (editing it alone can turn it on). Later
-  # patterns win over earlier ones. `scripts/ci-scope.py check` (CI's fmt job,
+  # A push to main runs the full check when the change can reach what `cargo build -p simee-emu
+  # -p simee` compiles on Linux: every crate those two pull in, the lockfile and the toolchain.
+  # Not: tests, examples, benches and docs, and the files that build gates off Linux from another
+  # file (macOS-only modules behind a `#[cfg] mod` line, the Objective-C only they include). A
+  # file gated off only by its own `#![cfg]` stays in (editing it alone can turn it on). Later
+  # patterns win over earlier ones. `scripts/ci-scope.py check` (CI's `checks` job,
   # scripts/check.sh) fails when a file that build reads is skipped, or a crate it doesn't build
   # is named.
-  pull_request:
+  push:
+    branches: [main]
     paths:
       - "apps/emu/**"
       - "apps/simee/**"
@@ -92,11 +94,17 @@ on:
       - "!crates/sim-coresim/src/rt.rs"
       - "!crates/sim-coresim/src/service.rs"
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Which leg to run, KVM or TCG (-accel off), or both
+        type: choice
+        options: [both, kvm, tcg]
+        default: both
 
 concurrency:
   group: software-mode-${{ github.ref }}
   # A run on main finishes; a newer push waits as the one pending run (ci.yml says why).
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -121,8 +129,9 @@ jobs:
       actions: write
     strategy:
       fail-fast: false
+      # Both legs on a push; a manual run's `mode` picks one or both.
       matrix:
-        accel: [kvm, tcg]
+        accel: ${{ fromJSON(inputs.mode == 'kvm' && '["kvm"]' || inputs.mode == 'tcg' && '["tcg"]' || '["kvm","tcg"]') }}
     steps:
       # Everything outside the checkout lives under the runner's temp dir. The runner exports
       # ANDROID_SDK_ROOT for its preinstalled SDK, and emu prefers it, so both point at the

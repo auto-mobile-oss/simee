@@ -130,7 +130,7 @@ Run it: `MEDIAMTX_BIN=/path/to/mediamtx cargo test -p simee-rtc --test mediamtx`
 
 #### In CI
 
-CI's `mediamtx` job (`.github/workflows/ci.yml`, and the macOS `lint-test` job for the same MediaMTX tests) runs all of `simee-rtc`'s tests with
+CI's `mediamtx` job (`.github/workflows/post-merge-mediamtx.yml`, after each merge to main; and the macOS `lint-test` job for the same MediaMTX tests) runs all of `simee-rtc`'s tests with
 `--features rust-crypto` against MediaMTX v1.19.2, so the publisher's end-to-end tests (WHIP to
 the fake server, the input channel, MediaMTX) run on Linux; the `linux` job builds without a DTLS
 backend, where they skip. `scripts/mediamtx-fetch.sh` is the one place with the pin: the version

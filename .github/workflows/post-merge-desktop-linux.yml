@@ -1,0 +1,69 @@
+name: Post-merge desktop Linux
+
+# After the merge, not on pull requests (docs/development.md "What runs after a merge"): 2 failures
+# in 165 pull request runs (2026-11-22 to 12-11) at about 6 minutes, so it moved out of ci.yml's
+# pull request run. Not sharded instead: `cargo test` is 3.5-5.5 of those minutes, most of it
+# compiling the test binaries that every shard would compile again, so a clippy/test split or a
+# test partition still leaves a leg over 5 minutes. A pull request still lints the desktop for
+# macOS from Linux (ci.yml's `mac-cross-lint`). Every push to main and the nightly run run it;
+# `gh workflow run post-merge-desktop-linux.yml --ref <branch>` runs it alone on a branch, to
+# forward-fix main.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 9 * * *"
+  workflow_dispatch:
+
+# ci.yml's pattern: a run on main finishes, so every merge that gets a run is checked; a group holds
+# one running and one pending run, and the nightly run has its own group.
+concurrency:
+  group: post-merge-desktop-linux-${{ github.event_name == 'schedule' && 'nightly-' || '' }}${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+# ci.yml's, so the rust-cache keys stay the ones the job saved there.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+  RUSTUP_MAX_RETRIES: 10
+  NEXTEST_PROFILE: ci
+
+jobs:
+  # The window and its headless view tests also run on Linux: the iOS side compiles to a stub
+  # there (desktop/src/device.rs), so labels, scenes and input mapping are checked without a Mac.
+  # Also on the arm64 runner (#2243), where the release builds the arm64 desktop. Each leg saves
+  # its own rust-cache entry on main; cache-prune.yml prunes after this workflow.
+  desktop-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runner image's package index is usually fresh enough; the script refreshes it only when
+      # the download fails.
+      # Mesa's lavapipe (a software Vulkan) is what tests/environment_snaps.rs renders the 3D scenes on (#1480).
+      - run: scripts/ci/apt-install.sh libxkbcommon-dev libvulkan1 mesa-vulkan-drivers mold
+        timeout-minutes: 10
+      - uses: ./.github/actions/rust-toolchain
+      # mold links Rune's test binaries (docs/build.md "CI linker"). The action is x86_64 only, so
+      # the arm64 leg links with the default linker.
+      - if: runner.arch == 'X64'
+        uses: ./.github/actions/mold
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+          shared-key: desktop-linux-${{ matrix.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
+      - run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --profile ci
+      - run: cd desktop && cargo test --locked --profile ci
