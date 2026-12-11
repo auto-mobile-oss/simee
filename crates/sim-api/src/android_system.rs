@@ -11,6 +11,8 @@
 //! wall time (the kernel reads the RTC once, at boot). The parameters, commands and the reading
 //! of their output are `sim_core::device_system`'s.
 
+use std::cell::Cell;
+
 use serde_json::{Value, json};
 use sim_core::awake::{self, Setting};
 use sim_core::device_system::{self as sys, ClockRequest, Dnd, SystemRequest};
@@ -107,6 +109,51 @@ impl<A: Agent> Provider for Native<'_, A> {
     fn list(&self, req: &Request) -> Result<std::collections::BTreeMap<String, Option<String>>, String> {
         provider::agent_rows(&self.provider_call(req, "list", None, None)?).map_err(|e| e.to_string())
     }
+}
+
+/// The agent with a record of what was sent: whether a change may have run, and whether the
+/// request that failed was refused first. A read fails with nothing changed; a write fails
+/// before changing anything only when the agent didn't start or a service threw
+/// SecurityException. Any other failure of a write (a timeout, a lost connection) may have run.
+pub(crate) struct Tracked<'a, A: Agent> {
+    agent: &'a A,
+    acted: Cell<bool>,
+    refused: Cell<bool>,
+}
+
+impl<A: Agent> Agent for Tracked<'_, A> {
+    fn request(&self, req: &Value) -> Result<Value, String> {
+        let read = matches!(req.get("op").and_then(Value::as_str), Some("get" | "list" | "clock"));
+        match self.agent.request(req) {
+            Ok(reply) => {
+                self.acted.set(self.acted.get() || !read);
+                Ok(reply)
+            }
+            Err(e) => {
+                let before_any_change =
+                    read || e.starts_with(sim_android::settings_agent::START_FAILED) || e.contains("java.lang.SecurityException");
+                if before_any_change && !self.acted.get() {
+                    self.refused.set(true);
+                } else if !before_any_change {
+                    self.acted.set(true);
+                }
+                Err(e)
+            }
+        }
+    }
+}
+
+/// Runs `procedure` on the agent: its result, with an error that ended while nothing had changed
+/// (a read, or a write the agent never started for or a service refused) marked refused, so
+/// `backend: auto` runs stock for that call. A failure after a change may have run is never
+/// marked: stock would run it again.
+pub(crate) fn run_native<A: Agent>(
+    agent: &A,
+    procedure: impl FnOnce(&Native<'_, Tracked<'_, A>>) -> Result<Value, String>,
+) -> Result<Value, String> {
+    let tracked = Tracked { agent, acted: Cell::new(false), refused: Cell::new(false) };
+    let result = procedure(&Native(&tracked));
+    result.map_err(|e| if tracked.refused.get() && !tracked.acted.get() { sim_core::backend::refused(e) } else { e })
 }
 
 impl<A: Agent> Guest for Native<'_, A> {
@@ -503,6 +550,75 @@ mod tests {
         let frozen = Fake { frozen: true, ..fake(5) };
         let e = clock(&Native(&agent(&frozen)), ClockRequest::Set { epoch_ms: 1_800_000_000_000 }, 0).expect_err("ignored");
         assert_eq!(e, "the guest's clock reads 5 after setting 1800000000");
+    }
+
+    /// An agent that fails as `fail` says (for requests matching `when`) and otherwise serves
+    /// through `inner`, counting what reached it.
+    struct Failing<'a> {
+        inner: FakeAgent<'a>,
+        when: fn(&Value) -> bool,
+        why: String,
+    }
+
+    impl Agent for Failing<'_> {
+        fn request(&self, req: &Value) -> Result<Value, String> {
+            if (self.when)(req) { Err(self.why.clone()) } else { self.inner.request(req) }
+        }
+    }
+
+    fn failing<'a>(guest: &'a Fake, when: fn(&Value) -> bool, why: &str) -> Failing<'a> {
+        Failing { inner: agent(guest), when, why: why.to_owned() }
+    }
+
+    const SECURITY: &str = "cmd notification: java.lang.SecurityException: Permission Denial: shell";
+
+    /// A read the agent can't serve (it won't start) changed nothing: refused, so `auto` runs stock.
+    #[test]
+    fn a_read_the_agent_cant_serve_is_a_refusal() {
+        let g = fake(0);
+        let down = format!("{}the dex won't push", sim_android::settings_agent::START_FAILED);
+        let a = failing(&g, |_| true, &down);
+        let e = run_native(&a, |n| system(n, &SystemRequest::default())).expect_err("agent down");
+        assert_eq!(e, sim_core::backend::refused(&down));
+        let e = run_native(&a, |n| clock(n, ClockRequest::Read, 0)).expect_err("agent down");
+        assert_eq!(e, sim_core::backend::refused(&down));
+        // Any failure of a read is one: nothing was changed, so stock may read again.
+        let a = failing(&g, |r| r["op"] == "get", "the guest socket @simee: connection reset");
+        let e = run_native(&a, |n| system(n, &SystemRequest::default())).expect_err("lost");
+        assert!(e.starts_with(&sim_core::backend::refused("")), "{e:?}");
+    }
+
+    /// A write the agent never started for, or a service refused with SecurityException, changed
+    /// nothing: refused. The same write failing any other way may have run: never marked.
+    #[test]
+    fn a_write_that_failed_before_changing_anything_is_a_refusal() {
+        let req = SystemRequest::parse(&json!({"dnd": "priority"})).expect("req");
+        let g = fake(0);
+        let down = format!("{}no d8", sim_android::settings_agent::START_FAILED);
+        let e = run_native(&failing(&g, |_| true, &down), |n| system(n, &req)).expect_err("down");
+        assert!(e.starts_with(&sim_core::backend::refused(&down)), "{e:?}");
+        let svc: fn(&Value) -> bool = |r| r["op"] == "svc";
+        let e = run_native(&failing(&g, svc, SECURITY), |n| system(n, &req)).expect_err("denied");
+        assert!(e.starts_with(&sim_core::backend::refused("")) && e.contains("SecurityException"), "{e:?}");
+        assert!(g.log.borrow().is_empty(), "nothing ran: {:?}", g.log.borrow());
+        let e = run_native(&failing(&g, svc, "the guest socket @simee: timed out"), |n| system(n, &req)).expect_err("timed out");
+        assert!(!e.contains('\u{0}'), "a timed out write may have run: {e:?}");
+    }
+
+    /// A write that applied some of its changes and then failed is never retried on stock, a
+    /// SecurityException on the later one included.
+    #[test]
+    fn a_partly_applied_write_is_not_a_refusal() {
+        let req = SystemRequest::parse(&json!({"dnd": "priority", "brightness": 12})).expect("req");
+        let g = fake(0);
+        let a = failing(&g, |r| r["op"] == "put", SECURITY);
+        let e = run_native(&a, |n| system(n, &req)).expect_err("second change denied");
+        assert!(e.contains("SecurityException") && !e.contains('\u{0}'), "{e:?}");
+        assert_eq!(g.rows.borrow().get(&("global".to_owned(), "zen_mode".to_owned())).map(String::as_str), Some("1"), "dnd did change");
+        // And a read that fails after the change is not one either.
+        let a = failing(&g, |r| r["op"] == "get" && r["key"] == "zen_mode", "the guest socket @simee: reset");
+        let e = run_native(&a, |n| system(n, &req)).expect_err("read back lost");
+        assert!(!e.contains('\u{0}'), "{e:?}");
     }
 
     fn fake(epoch: i64) -> Fake {

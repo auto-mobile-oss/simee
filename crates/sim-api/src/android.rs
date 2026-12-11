@@ -1245,7 +1245,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                     sim_android::settings_agent::available(&android)?;
                     Ok((req, crate::android_ime::DeviceAgent { adb, android: &android }))
                 },
-                |_: &mut (), (req, agent)| crate::android_system::system(&crate::android_system::Native(&agent), &req),
+                |_: &mut (), (req, agent)| crate::android_system::run_native(&agent, |g| crate::android_system::system(g, &req)),
             ),
             (
                 |_: &mut ()| {
@@ -1306,7 +1306,9 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                     Ok((req, crate::android_ime::DeviceAgent { adb, android: &android }))
                 },
                 |_: &mut (), (req, agent)| {
-                    crate::android_system::clock(&crate::android_system::Native(&agent), req, crate::android_system::host_epoch_s())
+                    crate::android_system::run_native(&agent, |g| {
+                        crate::android_system::clock(g, req, crate::android_system::host_epoch_s())
+                    })
                 },
             ),
             (
@@ -2241,6 +2243,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// `widgets` through `call` and `backend::run` (#3050): stock lists from the fake adb's dump and
+    /// says so, and refuses `bind` and `remove` before any device work.
+    #[test]
+    fn widgets_run_through_the_backend_seam() {
+        let (mut s, root, _adb, _emulator, _agent) = agent_session("widgets-call");
+        let listed = run(&mut s, "widgets", json!({"action": "list", "backend": "stock"})).expect("stock list");
+        assert_eq!(
+            (listed["backend_used"].as_str(), listed["count"].as_u64(), listed["skipped"].as_u64()),
+            (Some("stock"), Some(0), Some(0))
+        );
+        let bind = run(&mut s, "widgets", json!({"action": "bind", "provider": "com.example/com.example.W", "backend": "stock"}))
+            .expect_err("no stock bind");
+        assert!(bind.contains("no stock command"), "{bind}");
+        let remove = run(&mut s, "widgets", json!({"action": "remove", "id": 3, "backend": "stock"})).expect_err("no stock remove");
+        assert!(remove.contains("no stock command"), "{remove}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// Every method that declares two backends on Android answers through `backend::run`, with each
     /// path it declares: the result says which one ran (#2428).
     #[test]
@@ -2265,6 +2285,9 @@ mod tests {
             // starts the UI reader the shared fake adb can't run: `observe/tests.rs` covers its
             // backends on a fake reader. `add_files` pushes host files and waits for the media
             // store: `add_files/tests.rs` drives both paths on a fake guest and a fake agent.
+            // `widgets` (#3050) reads with observe's reader on its native path:
+            // `android_widgets.rs` drives both paths on a fake agent and a fake guest, and
+            // `widgets_run_through_the_backend_seam` runs its stock path through `call`.
             if *platform != sim_core::platform::Platform::Android
                 || matches!(
                     *method,
@@ -2280,6 +2303,7 @@ mod tests {
                         | "wake_and_unlock"
                         | "observe"
                         | "add_files"
+                        | "widgets"
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.

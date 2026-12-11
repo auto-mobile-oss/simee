@@ -134,6 +134,7 @@ mod outputs;
 mod params;
 // The ledgers are written and read by the iOS backend only: elsewhere only the check remains.
 mod android_users;
+mod android_widgets;
 mod app_series;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod park;

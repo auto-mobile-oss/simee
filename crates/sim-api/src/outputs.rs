@@ -798,6 +798,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             result?: string|null, bundle?: {*: string|null}|null}"#,
     ),
     (
+        "widgets",
+        r#"{count?: number, providers?: [{provider: string, package: string, user: number, min: {width: number, height: number, unit: string},
+            min_resize: {width: number, height: number, unit: string}, update_period_ms: number, resize_mode: number,
+            categories: [string], zombie: boolean}], widgets?: [{id?: number, provider?: string|null, user?: number,
+            host?: {package: string, id: number}, simee_bound?: boolean, name?: string|null, bounds?: object, texts?: [string],
+            class?: string}], skipped?: number, id?: number, provider?: string, host?: {package: string, id: number}, on_home_screen?: boolean,
+            removed?: boolean, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "ime",
         r#"{action: "list"|"enable"|"disable"|"set"|"current"|"reset", current: string|null, enabled: [string],
             installed?: [string], previous?: string|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
@@ -1219,7 +1228,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("pointer", "null"),
     ("vision", "{yaw: number, pitch: number, position: [number], pinching: boolean}"),
     ("carplay", "null|{display: string, width: number, height: number}"),
-    ("car_start", "{pid: number, serial: string, forward_port: number, resolution: string, dpi: number, input: string, headless: boolean}"),
+    ("car_start", "{pid: number, serial: string, forward_port: number, forward: string, redir_fallback?: string, resolution: string, dpi: number, input: string, headless: boolean}"),
     ("car_stop", "{pid: number, was_running: boolean, forward_removed: boolean}"),
 ];
 

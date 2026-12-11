@@ -288,7 +288,7 @@ screen is unmeasured.
 | | Surface | Link |
 | --- | --- | --- |
 | CarPlay | the phone's car display, `display: "carplay"` or `"car"` | none (one device) |
-| Android Auto | the phone's car display, `display: "car"`; `car_start` / `car_stop` | a supervised DHU process and an adb forward, recorded as a `projection` link |
+| Android Auto | the phone's car display, `display: "car"`; `car_start` / `car_stop` | a supervised DHU process and a console redirect (an adb forward where the console refuses `redir`), recorded as a `projection` link |
 | Android Automotive | a normal `auto` device | `link {car, phone, kind: car-phone}` over Bluetooth |
 
 This keeps two ideas apart: a **projection** (the phone draws a car display; CarPlay and Android
