@@ -203,6 +203,8 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
     let served_exiting = exiting.clone();
     let clock: Arc<Mutex<(bool, i64)>> = Arc::default();
     let served_clock = clock.clone();
+    // `redir add|del|list`, shared by every session as the NAT's table is (stock has it too).
+    let redirs: Arc<Mutex<Vec<sim_core::redir::Redir>>> = Arc::default();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             // A thread per connection, so concurrent clients are served concurrently.
@@ -213,6 +215,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
             let (fails_after, sets) = (served_fails_after.clone(), clipboard_sets.clone());
             let (capture, exiting, trail) = (capture.clone(), served_exiting.clone(), served_trail.clone());
             let (at, clock) = (served_at.clone(), served_clock.clone());
+            let redirs = redirs.clone();
             std::thread::spawn(move || {
                 let mut out = stream.try_clone().expect("clone");
                 let _ = out.write_all(b"Android Console: type 'help' for a list of commands\r\nOK\r\n");
@@ -229,6 +232,27 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                             continue;
                         }
                         ["ping"] => "I am alive!\r\nOK".to_owned(),
+                        ["redir", "add", args] => match sim_core::redir::parse_add(args) {
+                            Ok(r) => {
+                                redirs.lock().expect("redirs").push(r);
+                                "OK".to_owned()
+                            }
+                            Err(e) => e.reply().to_owned(),
+                        },
+                        ["redir", "del", args] => {
+                            let mut all = redirs.lock().expect("redirs");
+                            match sim_core::redir::parse_del(args) {
+                                Some((proto, Ok(host))) => match all.iter().position(|r| r.proto == proto && r.host_port == host) {
+                                    Some(i) => {
+                                        all.remove(i);
+                                        "OK".to_owned()
+                                    }
+                                    None => sim_core::redir::unknown(proto, host),
+                                },
+                                _ => sim_core::redir::BAD_DEL.to_owned(),
+                            }
+                        }
+                        ["redir", "list"] => format!("{}\r\nOK", sim_core::redir::list(&redirs.lock().expect("redirs"))),
                         ["frames"] => "3\r\nOK".to_owned(),
                         // A scrolling list's last 5 s, with two long frames; a stock console refuses it.
                         ["frames", "stats", ..] if stock => "KO: unknown command, try 'help'".to_owned(),

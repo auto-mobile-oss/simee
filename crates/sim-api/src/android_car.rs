@@ -40,15 +40,21 @@ pub(crate) fn start_options(p: &Value) -> Result<Options, String> {
 }
 
 fn projection_json(p: &dhu::Projection) -> Value {
-    json!({
+    let mut out = json!({
         "pid": p.pid,
         "serial": p.serial,
         "forward_port": p.forward_port,
+        "forward": if p.redirect { "console_redir" } else { "adb_forward" },
         "resolution": p.config.resolution.as_str(),
         "dpi": p.config.dpi,
         "input": p.config.input.as_str(),
         "headless": p.headless,
-    })
+    });
+    // Said when the console refused `redir` and an adb forward stands in for it (#2336).
+    if let Some(reason) = &p.fallback {
+        out["redir_fallback"] = json!(reason);
+    }
+    out
 }
 
 /// Answers one of [`METHODS`] for the running device `d`.
@@ -261,7 +267,11 @@ done
             (Some("800x480"), Some(200), Some("hybrid"), Some(true))
         );
         assert!(started["pid"].as_u64().is_some() && started["serial"].as_str().is_some_and(|s| s.starts_with("emulator-")), "{started}");
-        assert!(f.adb.calls().iter().any(|c| *c == format!("forward --no-rebind tcp:{port} tcp:5277")), "{:?}", f.adb.calls());
+        // The phone's own console holds the redirect (#2336); adb's forward table is untouched.
+        assert_eq!(started["forward"], "console_redir");
+        assert!(started.get("redir_fallback").is_none(), "{started}");
+        assert!(f._emulator.console.lock().expect("console").contains(&format!("redir add tcp:{port}:5277")));
+        assert!(!f.adb.calls().iter().any(|c| c.starts_with("forward")), "{:?}", f.adb.calls());
         let auto = f.root.join("sdk/extras/google/auto");
         assert!(lines(&auto.join("dhu.argv"), 1)[0].starts_with(&format!("--adb={port} -i hybrid -c ")));
         assert!(run(&mut f, "car_start", json!({})).expect_err("twice").contains("already running"));
@@ -300,7 +310,8 @@ done
 
         let stopped = run(&mut f, "car_stop", json!({})).expect("stop");
         assert_eq!((stopped["was_running"].as_bool(), stopped["forward_removed"].as_bool()), (Some(true), Some(true)));
-        assert!(f.adb.calls().iter().any(|c| *c == format!("forward --remove tcp:{port}")), "{:?}", f.adb.calls());
+        assert!(f._emulator.console.lock().expect("console").contains(&format!("redir del tcp:{port}")));
+        assert!(!f.adb.calls().iter().any(|c| c.starts_with("forward")), "{:?}", f.adb.calls());
         assert!(run(&mut f, "tap", json!({"x": 1, "y": 1, "display": "car"})).expect_err("stopped").contains("no head unit is running"));
         // Without a head unit, `vehicle` is the HAL's again (and a phone has none).
         assert!(run(&mut f, "vehicle", json!({"property": "speed", "value": 1})).expect_err("HAL").contains("vehicle HAL"));

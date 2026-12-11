@@ -41,6 +41,7 @@ pub mod boot_watch;
 pub mod bounded;
 pub mod ca_image;
 pub mod ca_trust;
+pub mod car_redir;
 pub mod carplay;
 pub mod cert;
 pub mod clipboard;
