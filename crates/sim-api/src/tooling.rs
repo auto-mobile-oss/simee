@@ -712,7 +712,7 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         }
     }
 
-    let busy_check = |name: &str, dir: &Path| emu_avd::running_blocker_with(name, dir, scan.running_dir.as_deref(), &scan.args);
+    let busy_check = |name: &str, dir: &Path| emu_avd::running_blocker_now_with(name, dir, scan.running_dir.as_deref(), &scan.args);
     let orphans: Vec<Item> = scan.homes.iter().flat_map(|h| orphan_dirs(&h.path, &all_dirs, &busy_check, stock_emulators)).collect();
     let running_avds = running_only_images(scan.sdk_root.as_deref(), &running, &all_dirs);
 
@@ -783,7 +783,7 @@ fn avd_row(env: &Env, name: &str, dir: &Path, running_dir: Option<&Path>, args: 
     };
     item.note = Some("the user's own device: `delete` removes it; tooling never does without a per-device confirmation".into());
     item.extra.insert("home".into(), json!(env.avd_home));
-    let busy = emu_avd::running_blocker_with(name, dir, running_dir, args);
+    let busy = emu_avd::running_blocker_now_with(name, dir, running_dir, args);
     item.in_use = Some(busy.is_some());
     match busy {
         Some(emu_avd::Busy::Advertised(r)) => item.in_use_by.push(r.serial()),

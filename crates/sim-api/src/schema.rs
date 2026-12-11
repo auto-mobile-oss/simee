@@ -266,7 +266,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // intent and app_links on Android (#2440): the intent's parts; the user and flags take a name or a number;
         // app_links' state is a name or a code.
         "component" => Str,
-        // launch on Android (#2439): an activity of the package; whether to wait until the app is in front.
+        // launch on Android (#2439): an activity of the package; whether to wait until the app is in
+        // front. Its extras, flags and user are typed as intent's.
         "activity" => Str,
         "wait_foreground" => Bool,
         "categories" | "domains" => Strings,
@@ -777,8 +778,10 @@ fn property(method: &str, param: &Param) -> Value {
         Some(Ty::Objects) => json!({"type": "array", "items": {"type": "object"}}),
         Some(Ty::Strings) => json!({"type": "array", "items": {"type": "string"}}),
         Some(Ty::Numbers) => json!({"type": "array", "items": {"type": "number"}}),
-        // An intent's flags and user take a name or a number: no example (the rule lines below are a budget's).
-        Some(Ty::Doc) if matches!(param.name.as_str(), "flags" | "user") => json!({"type": ["string", "object", "array"]}),
+        // An intent's flags and user take a name or a number (flags a list of them too): no example
+        // (the rule lines below are a budget's).
+        Some(Ty::Doc) if param.name == "flags" => json!({"type": ["string", "integer", "array"]}),
+        Some(Ty::Doc) if param.name == "user" => json!({"type": ["string", "integer"]}),
         // An example a client can copy: a budget as a list of rule lines.
         Some(Ty::Doc) => json!({"type": ["string", "object", "array"], "examples": [["frames.fps p50 >= 55 error", "cpu.pct mean <= 80"]]}),
         None => json!({}),

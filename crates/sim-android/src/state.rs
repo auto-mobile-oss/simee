@@ -228,7 +228,7 @@ impl Android {
         // Held for the whole erase: emu takes it to boot, so the AVD can't start halfway through.
         let lock_path = disks.join("instance.lock");
         let lock = File::create(&lock_path).map_err(|e| io(&lock_path, e))?;
-        if lock.try_lock().is_err() {
+        if !emu_avd::try_lock_settled(&lock) {
             return Err(format!("{name} is running (its instance lock is held); shut it down before erasing it"));
         }
         for f in emu_avd::CLONED_DISKS {

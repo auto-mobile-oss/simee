@@ -43,7 +43,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host \
          (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD \
          home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is \
-         named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license and first launch, free \
+         named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's, free \
          disk for AVDs and simee's state, and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a \
          person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary \
          counts the findings by status. `simee doctor` renders it",
@@ -72,7 +72,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "devices",
         "booted?, platform?(android|ios), form_factor?; iOS: set?",
-        "List devices with platform, form factor, sub-platform and links; an Android AVD this host can't boot (another architecture, or API 28 and older) also has `boot_blocker`, the reason and an `emu -provision <api>` to try (API 28 and older boot with EMU_ALLOW_OLD_IMAGES=1, which clears it)",
+        "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 boots API 28 and older and clears it)",
     ),
     (
         "runtimes",
@@ -662,9 +662,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "shutdown",
         "device; iOS: set?, force?",
         "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: \
-         true records that device's own launchd_sim and its process tree, asks the service whatever the state, then stops each \
-         recorded process still running, re-parented ones too (up to about 42 s); returns swept (processes stopped after the \
-         service's call) and killed (of those, the ones that needed SIGKILL)",
+         true asks the service whatever the state, then stops what is left of the device's launchd_sim tree, re-parented \
+         ones too (up to 42 s): swept (stopped after the service's call), killed (of those, by SIGKILL)",
     ),
     (
         "erase",
@@ -1028,8 +1027,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          distance against `threshold`, 0 to 1, as pixelmatch's; anti-aliased pixels are set aside), `ssim` (the same pixels, but a region is \
          content by structure alone, so a flat tint is not) or `delta_e` (CIEDE2000 against `delta_e`, default 2.3, one just-noticeable step: \
          weighs hue and chroma as an eye does, so a hue change at the same brightness is caught where `pixel` misses it). In every metric, \
-         a region that is near black on both sides (CIELAB lightness up to 10) and whose pixels differ by under two `delta_e` steps on average \
-         is noise, so a faint tint on a dark-mode surface is the same screen. Differing pixels \
+         a region that is near black on both sides (CIELAB lightness up to 10) and whose pixels differ by under two `delta_e` steps on average, \
+         or is a dark-mode surface on both sides (lightness up to 18, such as #1C1C1E) and differs by under one step, \
+         is noise, so a faint tint on a dark-mode surface is the same screen while a card appearing on one is not. Differing pixels \
          within `gap` pixels (default 4, at most 32) of each other form one region, which is told as `noise` (font hinting, GPU rounding) or \
          `content` (a moved button, a missing row, other text) by its SSIM over the Y, I and Q planes. `mask` is a list of {x, y, width, height} \
          rectangles blanked in both images. `frame` is an observe frame (a saved one's path, or `device`): the status bar, system windows and \
@@ -1129,8 +1129,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "type",
         "device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock)",
         "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first \
-         empties the focused field (Android below API 34 reads it back, ~2 s a read, and a field that keeps text gets a \
-         `warning`; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only",
+         empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text \
+         stays; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only",
     ),
     (
         "key",
@@ -1160,10 +1160,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("uninstall", "device, bundle_id; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (
         "launch",
-        "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?; Android: activity?, wait_foreground?",
-        "Launch an app; returns pid (Android: and activity). restart (default true) terminates first, false \
-         fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Android: activity starts that one; \
-         wait_foreground: 30 s at most",
+        "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?; Android: activity?, extras?, \
+         flags?, user?, wait_foreground?, backend?(auto|native|stock)",
+        "Launch an app. restart (default true) terminates first, false \
+         fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Android: activity (of the app), \
+         extras, flags, user as intent's; wait_foreground: 30 s at most",
     ),
     ("terminate", "device, bundle_id; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
     // An app's lifecycle (#2442): AutoMobile's AppStateWaiter, LaunchForegroundWait, AppLifecycle and CrashApp.
@@ -1761,10 +1762,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "logs",
         "device, last?, stream?(false), since?, regex?, backend?(auto|native|stock); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?, buffer?, clear?(false)",
         "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, \
-         min_level (V..F). stream: one kept stream (iOS: stop_stream stops it). regex keeps matching lines. backend, since (Unix \
-         ms, e.g. a session's start), buffer (comma-separated main, system, crash, events, radio; default or all) or clear \
-         (empties them) read the running device's log once, with backend_used (Android: buffers, cleared). Native: Android, simee's guest agent on logd's sockets (API 30+); iOS, log show via CoreSimulator. \
-         Stock: adb logcat -d -b (-c); simctl spawn log show",
+         min_level (V..F). stream: one kept stream (iOS: stop_stream stops it). regex filters lines. backend, since (Unix \
+         ms), buffer (comma-separated main, system, crash, events, radio; default or all) or clear \
+         (empties them) read the live log once, with backend_used (Android: buffers, cleared). Native: simee's agent on logd's sockets (Android, API \
+         30+), log show via CoreSimulator (iOS). Stock: adb logcat -d -b (-c), simctl spawn log show",
     ),
     (
         "processes",
@@ -2720,8 +2721,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "rotate",
         "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: set?",
-        "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens, finding its hinge pose first \
-         (can take seconds). Android: lock or user_rotation (0-3 clockwise) sets the auto-rotate lock and the side it holds instead (see display_profile), read back as {locked, user_rotation}",
+        "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens (seconds: it finds its hinge \
+         pose first). Android: lock or user_rotation (clockwise) set the auto-rotate lock and its side instead, read back as {locked, user_rotation}",
     ),
     (
         "fold",
@@ -7533,14 +7534,29 @@ pub(crate) mod tests {
         assert_eq!(fleet.calls.lock().expect("calls").len(), 1);
     }
 
-    /// Hooks that record every step and cancel `ms` milliseconds from now.
-    fn canceling_after(heard: &std::sync::Arc<std::sync::Mutex<Vec<crate::Progress>>>, ms: u64) -> CallHooks {
+    /// Hooks that record every step and cancel once each of `begun` has begun booting on `fleet`,
+    /// however late a loaded host schedules them.
+    fn canceling_after(
+        heard: &std::sync::Arc<std::sync::Mutex<Vec<crate::Progress>>>,
+        fleet: &std::sync::Arc<FakeFleet>,
+        begun: &'static [&'static str],
+    ) -> CallHooks {
         let (hooks, canceled_at) = watching(heard, |_| false);
+        let fleet = fleet.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(ms));
+            wait_begun(&fleet, begun);
             *canceled_at.lock().expect("at") = Some(std::time::Instant::now());
         });
         hooks
+    }
+
+    /// Waits until every device in `ids` has begun booting on `fleet` (10 s at most, so a boot that
+    /// never begins fails its test rather than hangs it).
+    fn wait_begun(fleet: &FakeFleet, ids: &[&str]) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !ids.iter().all(|id| fleet.begun.lock().expect("begun").iter().any(|b| b == id)) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Releases `fleet`'s held boots and waits until every boot begun has returned and `n`
@@ -7569,7 +7585,7 @@ pub(crate) mod tests {
         // Canceled at 200 ms, waiting on d1 and d2: only d1, which this call booted, is shut down.
         let fleet = std::sync::Arc::new(FakeFleet { ms: vec![50, HOLD, HOLD], goes_live: Some(("d0", "d2")), ..Default::default() });
         let heard = std::sync::Arc::default();
-        let hooks = canceling_after(&heard, 200);
+        let hooks = canceling_after(&heard, &fleet, &["d0", "d1", "d2"]);
         let mut tally = Tally { done: 0, failed: 0, total: 3 };
         let r = with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(3, &[]), 2, &mut tally)).expect("partial");
         let errors: Vec<&str> = r["devices"].as_array().expect("devices").iter().map(|d| d["error"].as_str().unwrap_or("")).collect();
@@ -7589,7 +7605,7 @@ pub(crate) mod tests {
         // The final step counts what `devices` says: none done.
         let fleet = std::sync::Arc::new(FakeFleet { ms: vec![HOLD, HOLD], shut_ms: 200, ..Default::default() });
         let heard = std::sync::Arc::default();
-        let hooks = canceling_after(&heard, 100);
+        let hooks = canceling_after(&heard, &fleet, &["d0", "d1"]);
         let mut tally = Tally { done: 0, failed: 0, total: 2 };
         let r = with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(2, &[]), 2, &mut tally)).expect("partial");
         let devices = r["devices"].as_array().expect("devices");
@@ -7607,7 +7623,7 @@ pub(crate) mod tests {
         // this call waits on it: it isn't shut down, then or once it comes up.
         let fleet = std::sync::Arc::new(FakeFleet { ms: vec![HOLD], ..Default::default() }.with_live(&["d0"]));
         let heard = std::sync::Arc::default();
-        let hooks = canceling_after(&heard, 100);
+        let hooks = canceling_after(&heard, &fleet, &["d0"]);
         let err =
             with_call_hooks(hooks, || boot_one(&fleet, json!({"device": "d0"}), "d0".into(), Platform::Android)).expect_err("canceled");
         assert_eq!(err, "boot was canceled while it waited on d0, which this call hadn't booted (another had), so it was left as it was");
@@ -7619,11 +7635,12 @@ pub(crate) mod tests {
     fn a_watched_boot_canceled_mid_boot_shuts_down_the_device_it_started() {
         let fleet = std::sync::Arc::new(FakeFleet { ms: vec![HOLD], ..Default::default() });
         let heard = std::sync::Arc::default();
-        // Canceled 100 ms into the boot.
+        // Canceled once the boot has begun.
         let (hooks, canceled_at) = watching(&heard, |_| false);
         let at = canceled_at.clone();
+        let begun = fleet.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
+            wait_begun(&begun, &["d0"]);
             *at.lock().expect("at") = Some(std::time::Instant::now());
         });
         let err =
@@ -8078,7 +8095,8 @@ pub(crate) mod tests {
     /// running fake) is aboard for milliseconds, so the refusal says nothing about the schema (#3019).
     fn call_unbusy(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         let mut result = call(s, method, p);
-        for _ in 0..200 {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while std::time::Instant::now() < until {
             if !result.as_ref().is_err_and(|e| e.contains("busy: ")) {
                 break;
             }
@@ -8155,8 +8173,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// Methods that wait for the device to go quiet: probed before the rest start loading it.
-    const PROBED_ALONE: &[&str] = &["settle", "wait_idle"];
+    /// Methods that wait for the device to go quiet (`settle`, `wait_idle`) or are refused while any
+    /// other call runs on it (`park`): probed before the rest start loading it.
+    const PROBED_ALONE: &[&str] = &["settle", "wait_idle", "park"];
 
     /// How many methods the schema sweep probes at once.
     const PROBE_WORKERS: usize = 8;

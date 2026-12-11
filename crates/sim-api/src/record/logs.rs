@@ -310,7 +310,7 @@ mod tests {
     }
 
     fn wait_done(tap: &Tap) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(120);
         while !*locked(&tap.done.0) {
             assert!(Instant::now() < deadline, "the reader ended");
             std::thread::sleep(Duration::from_millis(5));

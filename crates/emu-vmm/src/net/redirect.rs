@@ -10,12 +10,13 @@
 //! side closes them, as on stock. Redirections outlive a guest reset and end with the process.
 //!
 //! UDP: a socket bound to the host port. Each datagram a host client sends there reaches the
-//! guest's port from 10.0.2.2 at the client's port, and what the guest sends back to that
+//! guest's port from 10.0.2.2 at the client's port (another gateway port when a guest-started flow has that pair), and what the guest sends back to that
 //! address goes to the client from the host port, until the pair is idle for a minute.
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use sim_core::redir::{Proto, Redir};
 
@@ -31,7 +32,12 @@ pub enum AddError {
     Active,
     /// The host port couldn't be opened (in use, or not allowed).
     Bind(io::Error),
+    /// No NAT serves redirections (the guest has no eth0): a client would connect and hang.
+    NoNat,
 }
+
+/// How long a listener whose `accept` fails for lack of descriptors is left alone.
+pub(super) const ACCEPT_BACKOFF: Duration = Duration::from_millis(250);
 
 /// A redirection's host socket (shared with the NAT thread while it polls it).
 #[derive(Clone)]
@@ -67,11 +73,54 @@ pub(super) struct Listener {
     pub sock: Sock,
     /// It polled readable: connections wait to be accepted, or datagrams to be read.
     pub ready: bool,
+    /// `accept` found no descriptors: the listener isn't polled until then.
+    pub paused_until: Option<Instant>,
+    /// The pause was logged (until an accept succeeds again).
+    logged: bool,
+}
+
+impl Listener {
+    pub(super) fn new(guest_port: u16, sock: Sock) -> Self {
+        Listener { guest_port, sock, ready: false, paused_until: None, logged: false }
+    }
+
+    /// Whether the listener is left alone at `now`.
+    pub(super) fn paused(&self, now: Instant) -> bool {
+        self.paused_until.is_some_and(|t| t > now)
+    }
+
+    /// An `accept` failed. Out of descriptors (EMFILE, ENFILE) leaves the connection in the
+    /// backlog, so the listener would poll readable at once, forever: pause it. True when this
+    /// should be logged (once until an accept succeeds).
+    pub(super) fn accept_failed(&mut self, e: &io::Error, now: Instant) -> bool {
+        if !out_of_descriptors(e) {
+            return false;
+        }
+        self.paused_until = Some(now + ACCEPT_BACKOFF);
+        !std::mem::replace(&mut self.logged, true)
+    }
+
+    /// An `accept` succeeded.
+    pub(super) fn accepted(&mut self) {
+        self.logged = false;
+    }
+}
+
+/// EMFILE or ENFILE (on Windows, WSAEMFILE).
+fn out_of_descriptors(e: &io::Error) -> bool {
+    #[cfg(unix)]
+    const CODES: &[i32] = &[23, 24];
+    #[cfg(windows)]
+    const CODES: &[i32] = &[10024];
+    e.raw_os_error().is_some_and(|c| CODES.contains(&c))
 }
 
 impl Redirects {
     /// Opens `rule`'s host port on the loopback and hands it to the NAT.
     pub fn add(&self, rule: Redir) -> Result<(), AddError> {
+        if !self.served() {
+            return Err(AddError::NoNat);
+        }
         let mut table = lock(&self.table);
         if table.iter().any(|e| e.rule.proto == rule.proto && e.rule.host_port == rule.host_port) {
             return Err(AddError::Active);
@@ -109,6 +158,11 @@ impl Redirects {
         removed
     }
 
+    /// A NAT is attached and running.
+    fn served(&self) -> bool {
+        lock(&self.nat).as_ref().is_some_and(|w| w.strong_count() > 0)
+    }
+
     /// The redirections, in the order added.
     pub fn list(&self) -> Vec<Redir> {
         lock(&self.table).iter().map(|e| e.rule).collect()
@@ -126,7 +180,7 @@ impl Redirects {
         if !self.changed.swap(false, Ordering::AcqRel) {
             return None;
         }
-        Some(lock(&self.table).iter().map(|e| Listener { guest_port: e.rule.guest_port, sock: e.sock.clone(), ready: false }).collect())
+        Some(lock(&self.table).iter().map(|e| Listener::new(e.rule.guest_port, e.sock.clone())).collect())
     }
 
     fn ring(&self) {

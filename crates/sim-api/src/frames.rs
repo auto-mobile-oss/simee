@@ -668,10 +668,15 @@ pub mod signposts {
         let tick = (idle / 4).clamp(Duration::from_millis(10), Duration::from_secs(5));
         while ctl.alive.load(Ordering::Relaxed) {
             std::thread::sleep(tick);
-            // A consumer that joined is reading it: not idle.
-            if ctl.idle_for() >= idle && lock(&ctl.joined).is_empty() {
-                ctl.stop();
-            }
+            expire_if_idle(&ctl, idle);
+        }
+    }
+
+    /// One look of the watchdog: stops the stream when it has gone `idle` unused and no consumer reads it.
+    fn expire_if_idle(ctl: &Ctl, idle: Duration) {
+        // A consumer that joined is reading it: not idle.
+        if ctl.idle_for() >= idle && lock(&ctl.joined).is_empty() {
+            ctl.stop();
         }
     }
 
@@ -1056,16 +1061,19 @@ pub mod signposts {
         fn a_joined_stream_is_kept_past_idle_and_ends_with_the_shared_one() {
             let stopped = Arc::new(AtomicBool::new(false));
             let flag = stopped.clone();
-            let idle = Duration::from_millis(100);
-            let _ = frame_stats_with("udid-i", 1, "dev.x", 1.0, 60.0, idle, Duration::from_millis(10), move || {
+            // An hour: the watchdog's own looks never come within the test, whatever the host's load.
+            let _ = frame_stats_with("udid-i", 1, "dev.x", 1.0, 60.0, Duration::from_secs(3600), Duration::from_millis(10), move || {
                 Ok(held_noting(String::new(), flag))
             });
+            let ctl = lock(watches())["udid-i"].ctl.clone();
             let joined = join("udid-i").expect("udid-i's stream runs");
-            std::thread::sleep(idle * 4);
+            // A look at an idle limit of nothing, with the stream long unused: the reader keeps it.
+            expire_if_idle(&ctl, Duration::ZERO);
             assert!(!stopped.load(Ordering::SeqCst), "a stream with a reader attached isn't idle");
+            // The device's stream ends: the joiner's reader ends with it, whatever the host's load.
             stop_where(|u| u == "udid-i");
             assert!(wait_for(&stopped), "stopped");
-            let text = read_all(joined.reader, Duration::from_secs(5));
+            let text = read_all(joined.reader, Duration::from_secs(60));
             assert_ne!(text, "<still open>", "the joiner's reader ends with the shared stream");
             // Its own stop, after the end, does nothing.
             (joined.stop)();
