@@ -799,7 +799,9 @@ fn private_bytes_follow_the_host_clone_support() {
     let listed = crate::methods::call(&mut s, "storage", &json!({"platform": "android"})).expect("storage");
     for i in under(&root, &listed["items"]) {
         let path = Path::new(i["path"].as_str().expect("path"));
-        if cfg!(target_os = "macos") {
+        if !matches!(i["kind"].as_str(), Some("device" | "snapshot")) {
+            assert!(i.get("private_bytes").is_none(), "only devices and goldens are walked for it: {i:#}");
+        } else if cfg!(target_os = "macos") {
             let private = i["private_bytes"].as_u64().expect("private bytes on macOS");
             assert!(private <= i["bytes"].as_u64().expect("bytes"), "{i:#}");
             assert_eq!(private, crate::tooling::private_allocated(path), "{i:#}");
