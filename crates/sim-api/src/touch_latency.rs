@@ -480,6 +480,13 @@ mod tests {
         o
     }
 
+    /// A run that expects no miss waits as long as a loaded runner needs: a frame that comes ends the
+    /// wait, so a passing run costs nothing for it (#3235's macOS runner took 86 ms against 60).
+    fn patient(mut o: Options) -> Options {
+        o.timeout = Duration::from_secs(5);
+        o
+    }
+
     #[test]
     fn options_default_to_twenty_taps_and_check_their_bounds() {
         let o = Options::parse(&json!({})).expect("defaults");
@@ -501,10 +508,12 @@ mod tests {
     #[test]
     fn each_tap_is_timed_to_the_frame_that_changed_its_region() {
         let mut rig = FakeDisplay::new(Duration::from_millis(12), true);
-        let r = measure(&mut rig, &quick("tap", 4)).expect("measured");
+        let r = measure(&mut rig, &patient(quick("tap", 4))).expect("measured");
         assert_eq!((r["gesture"].as_str(), r["n"].as_u64(), r["missed"].as_u64()), (Some("tap"), Some(4), Some(0)), "{r}");
         let median = r["median_ms"].as_f64().expect("a median");
-        assert!((12.0..60.0).contains(&median), "{r}");
+        // The fake answers 12 ms after a touch: that is the floor. The ceiling only catches a runaway; a
+        // loaded CI runner (86 ms on a macOS runner, #3235) must not fail it.
+        assert!((12.0..5_000.0).contains(&median), "{r}");
         assert!(r["max_ms"].as_f64() >= r["p90_ms"].as_f64() && r["p90_ms"].as_f64() >= r["median_ms"].as_f64(), "{r}");
         // One warm-up tap, then the four timed: each a down then an up at the spot.
         let downs = rig.touches.iter().filter(|t| t.2 == Phase::Down).count();
@@ -526,7 +535,7 @@ mod tests {
     fn a_swipe_times_each_move_around_its_own_point_and_lifts_where_it_ended() {
         let mut rig = FakeDisplay::new(Duration::from_millis(5), true);
         // Five moves: two swipes of three after the warm-up one, the last cut to two.
-        let r = measure(&mut rig, &quick("swipe", 5)).expect("measured");
+        let r = measure(&mut rig, &patient(quick("swipe", 5))).expect("measured");
         assert_eq!((r["gesture"].as_str(), r["n"].as_u64(), r["missed"].as_u64()), (Some("swipe"), Some(5), Some(0)), "{r}");
         let phases: Vec<Phase> = rig.touches.iter().map(|t| t.2).collect();
         let one = [Phase::Down, Phase::Move, Phase::Move, Phase::Move, Phase::Up];

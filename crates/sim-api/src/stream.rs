@@ -317,7 +317,8 @@ pub(crate) fn lookup(s: &mut Session, p: &Value, screen: bool) -> Result<Target,
     // The device set this call named, said again to the calls below (`""` is the default set). One
     // it can't use fails an iOS device only (the calls below say why); an Android device needs none.
     let set = s.ios.set();
-    let mut query = json!({"device": str_param(p, "device").unwrap_or("booted")});
+    // `abis: false`: a stream lookup never needs the guest's properties (an adb shell).
+    let mut query = json!({"device": str_param(p, "device").unwrap_or("booted"), "abis": false});
     if let Ok(set) = &set {
         query["set"] = json!(set.clone().unwrap_or_default());
     }

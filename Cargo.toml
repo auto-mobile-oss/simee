@@ -22,6 +22,7 @@ homepage = "https://github.com/auto-mobile-oss/simee"
 # named after its package (`simee_core`). The keys keep the old names, so dependents say
 # `sim_core::`; the `=` pins move with the workspace version (scripts/release.sh).
 sim-core = { package = "simee-core", path = "crates/sim-core", version = "=0.4.0" }
+sim-aap = { package = "simee-aap", path = "crates/sim-aap", version = "=0.4.0" }
 sim-a11y = { package = "simee-a11y", path = "crates/sim-a11y", version = "=0.4.0" }
 sim-prototype = { package = "simee-prototype", path = "crates/sim-prototype", version = "=0.4.0" }
 emu-proto = { package = "simee-emu-proto", path = "crates/emu-proto", version = "=0.4.0" }

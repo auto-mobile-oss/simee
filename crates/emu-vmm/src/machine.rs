@@ -629,7 +629,10 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     crate::launch::mark("VM created, guest RAM mapped");
     let gic = vm.create_gic(GIC_DIST_BASE, GIC_REDIST_BASE)?;
     let redist_size = u64::from(cfg.cpus) * 0x2_0000;
-    if gic.redist_base + redist_size > GIC_REDIST_LIMIT || redist_size > gic.redist_region_size {
+    if gic.v2_cpu_iface.is_some() && cfg.cpus > GIC_V2_MAX_CPUS {
+        bail!("a GICv2 host can give the guest at most {GIC_V2_MAX_CPUS} vCPUs, not {}", cfg.cpus);
+    }
+    if gic.v2_cpu_iface.is_none() && gic.redist_base + redist_size > GIC_REDIST_LIMIT || redist_size > gic.redist_region_size {
         bail!("GIC redistributors for {} vCPUs don't fit the memory map", cfg.cpus);
     }
     let max_spi = VIRTIO_MMIO_SPI_BASE + VIRTIO_MMIO_SLOTS;
@@ -660,6 +663,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         ram_bytes: cfg.ram_bytes,
         gic_dist: (gic.dist_base, gic.dist_size),
         gic_redist: (gic.redist_base, redist_size),
+        gic_v2_cpu: gic.v2_cpu_iface,
         cmdline: &cfg.cmdline,
         initrd,
         virtio_slots: VIRTIO_MMIO_SLOTS,
