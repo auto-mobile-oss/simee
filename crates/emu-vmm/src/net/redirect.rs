@@ -59,6 +59,9 @@ pub struct Redirects {
     changed: AtomicBool,
     /// The NAT that serves them, rung on a change.
     nat: Mutex<Option<Weak<Shared>>>,
+    /// The machine has no NAT at all (see [`Redirects::no_nat`]); until then a missing NAT is
+    /// one still coming up.
+    no_nat: AtomicBool,
 }
 
 impl std::fmt::Debug for Redirects {
@@ -118,7 +121,7 @@ fn out_of_descriptors(e: &io::Error) -> bool {
 impl Redirects {
     /// Opens `rule`'s host port on the loopback and hands it to the NAT.
     pub fn add(&self, rule: Redir) -> Result<(), AddError> {
-        if !self.served() {
+        if !self.accepting() {
             return Err(AddError::NoNat);
         }
         let mut table = lock(&self.table);
@@ -158,9 +161,21 @@ impl Redirects {
         removed
     }
 
-    /// A NAT is attached and running.
-    fn served(&self) -> bool {
-        lock(&self.nat).as_ref().is_some_and(|w| w.strong_count() > 0)
+    /// A redirection can be added: a NAT is attached and running, or none has attached yet
+    /// and the machine hasn't said it has none (the console is up before the machine builds
+    /// its NAT; the table is handed over when it attaches). A NAT that is gone refuses.
+    fn accepting(&self) -> bool {
+        match lock(&self.nat).as_ref() {
+            Some(w) => w.strong_count() > 0,
+            None => !self.no_nat.load(Ordering::Acquire),
+        }
+    }
+
+    /// The machine has no NAT (no eth0 behind one): `redir add` is refused from now on, and
+    /// redirections accepted while it was coming up are dropped.
+    pub fn no_nat(&self) {
+        self.no_nat.store(true, Ordering::Release);
+        lock(&self.table).clear();
     }
 
     /// The redirections, in the order added.

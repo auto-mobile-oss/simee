@@ -1409,6 +1409,7 @@ fn a_redirect_survives_a_guest_reset() {
 #[test]
 fn a_redirect_is_refused_without_a_nat() {
     let redirects = Arc::new(redirect::Redirects::default());
+    redirects.no_nat();
     let port = free_port();
     assert!(matches!(redirects.add(tcp_redir(port, 5000)), Err(redirect::AddError::NoNat)));
     assert!(redirects.list().is_empty());
@@ -1416,6 +1417,43 @@ fn a_redirect_is_refused_without_a_nat() {
     redirects.add(tcp_redir(port, 5000)).expect("served");
     drop(n);
     assert!(matches!(redirects.add(tcp_redir(free_port(), 5000)), Err(redirect::AddError::NoNat)));
+}
+
+/// While the machine builds its NAT (the console is up first) `redir add` is accepted and handed
+/// to the NAT when it attaches; once the machine says it has none, the table is dropped and
+/// further adds are refused.
+#[test]
+fn a_redirect_is_accepted_while_the_nat_is_coming_up() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let port = free_port();
+    redirects.add(tcp_redir(port, 5000)).expect("accepted before the NAT exists");
+    assert_eq!(redirects.list().len(), 1);
+    let n = nat(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    assert_eq!(redirects.take_changed().map(|l| l.len()), Some(1), "handed over at attach");
+    drop(n);
+
+    let none = redirect::Redirects::default();
+    none.add(tcp_redir(free_port(), 5000)).expect("pending");
+    none.no_nat();
+    assert!(none.list().is_empty());
+    assert!(matches!(none.add(tcp_redir(free_port(), 5000)), Err(redirect::AddError::NoNat)));
+}
+
+/// A listener's EMFILE pause bounds the NAT thread's sleep while it lasts and stops counting
+/// once it has passed: a past deadline is a zero timeout, which would spin the thread.
+#[test]
+fn a_passed_accept_pause_does_not_zero_the_timeout() {
+    let n = Nat::new(Config::default()).expect("nat");
+    let mut e = engine::Engine::new(Config::default(), n.shared.clone());
+    assert_eq!(e.timeout(), None, "nothing to wait for");
+    let l = Arc::new(TcpListener::bind("127.0.0.1:0").expect("bind"));
+    let mut listener = redirect::Listener::new(5000, redirect::Sock::Tcp(l));
+    listener.paused_until = Some(Instant::now() + Duration::from_secs(60));
+    e.listeners.push(listener);
+    let left = e.timeout().expect("a pause is a deadline");
+    assert!(left > Duration::from_secs(30) && left <= Duration::from_secs(60), "{left:?}");
+    e.listeners[0].paused_until = Some(Instant::now() - Duration::from_millis(1));
+    assert_eq!(e.timeout(), None, "a passed pause is no deadline");
 }
 
 /// A listener whose `accept` fails for lack of descriptors is left alone for a moment and the

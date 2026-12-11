@@ -284,7 +284,7 @@ pub struct Engine {
     loss: Loss,
     /// The console's `redir` table, and the listeners taken from it (#3149).
     redirects: Option<Arc<Redirects>>,
-    listeners: Vec<Listener>,
+    pub(super) listeners: Vec<Listener>,
     /// UDP redirections' clients, by both endpoints as the guest sees them (the guest's address
     /// and the gateway's, at the client's port or another when a flow has that one), as `udp` is.
     inbound_udp: HashMap<Key, InboundUdp>,
@@ -440,7 +440,7 @@ impl Engine {
 
     /// How long the thread may sleep: smoltcp's next timer (unless the guest's queue is full:
     /// then the device wakes it), or the next idle datagram flow's expiry. None: until woken.
-    fn timeout(&mut self) -> Option<Duration> {
+    pub(super) fn timeout(&mut self) -> Option<Duration> {
         if std::mem::take(&mut self.again) {
             return Some(Duration::ZERO);
         }
@@ -460,7 +460,8 @@ impl Engine {
                 t = Some(t.map_or(left, |t| t.min(left)));
             }
         }
-        let paused = self.listeners.iter().filter_map(|l| l.paused_until);
+        // A pause that has passed is no deadline: it would be a zero timeout, forever.
+        let paused = self.listeners.iter().filter_map(|l| l.paused_until).filter(|&d| d > now);
         let deadlines = self
             .udp
             .values()

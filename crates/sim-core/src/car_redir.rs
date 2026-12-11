@@ -94,6 +94,13 @@ mod tests {
         }
     }
 
+    /// A machine with no NAT says so, and that is "use `adb forward`", not "try another port".
+    #[test]
+    fn a_console_with_no_nat_is_unavailable() {
+        let reason = crate::redir::NO_NAT.trim_start_matches("KO: ");
+        assert_eq!(read_add(&Err(reason.to_owned())), AddOutcome::Unavailable(reason.to_owned()));
+    }
+
     #[test]
     fn a_console_without_redir_or_out_of_reach_falls_back() {
         for reason in [
