@@ -949,9 +949,9 @@ None of these is in `ci-ok` or required, and none blocks a merge. Each workflow 
 without the rest:
 
 ```sh
-gh workflow run post-merge-desktop-linux.yml --ref <branch>
-gh workflow run software-mode.yml --ref <branch> -f mode=tcg   # or kvm; both by default
-gh run list --workflow post-merge-desktop-linux.yml --branch <branch> --limit 1
+gh workflow run post-merge-desktop-linux.yml --ref "$BRANCH"
+gh workflow run software-mode.yml --ref "$BRANCH" -f mode=tcg   # or kvm; both by default
+gh run list --workflow post-merge-desktop-linux.yml --branch "$BRANCH" --limit 1
 ```
 
 Their runs on main never cancel each other (`cancel-in-progress: false`; ci.yml's pattern: one
