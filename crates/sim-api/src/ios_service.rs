@@ -44,8 +44,6 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     // The farm's ceiling: a file on the host (#207).
     "farm_ceiling",
     "device_lease",
-    "journal",
-    "journal_revert",
     // Shapes drawn over a device's frames: a file on the host (#2525).
     "highlight",
     // The performance store: files on the host, keyed by device id (#664).
