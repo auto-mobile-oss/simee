@@ -915,6 +915,7 @@ fn key_combinations_and_long_presses_native_and_stock_agree_on_android() {
         json!({"android_keycode": "MEDIA_PLAY_PAUSE"}),
         json!({"android_keycode": 85}),
         json!({"android_keycode": "KEYCODE_VOLUME_UP"}),
+        json!({"android_keycode": "KEYCODE_VOLUME_DOWN"}),
         json!({"android_keycode": "A", "modifiers": ["CTRL"]}),
         json!({"android_keycode": "A", "modifiers": ["CTRL", "SHIFT"]}),
         json!({"android_keycode": "MEDIA_NEXT", "long_press": true}),

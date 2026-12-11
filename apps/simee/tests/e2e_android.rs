@@ -1272,8 +1272,14 @@ fn guest_keys(avd: &str) -> Vec<GuestKey> {
         let value = line[at..].split(',').next().unwrap_or_default();
         if name == "keyCode" { value } else { value.trim_end_matches(')') }.to_owned()
     };
-    ok(&["exec", avd, "dumpsys", "input"])
-        .lines()
+    // Only the dispatcher's live RecentQueue: connection queues and an old ANR dump also print
+    // KeyEvent lines, which would make "the last two keys" someone else's.
+    let dump = ok(&["exec", avd, "dumpsys", "input"]);
+    let mut lines = dump.lines().skip_while(|l| !l.trim_start().starts_with("RecentQueue:"));
+    let header = lines.next().unwrap_or_else(|| panic!("no RecentQueue in dumpsys input:\n{dump}"));
+    let depth = header.len() - header.trim_start().len();
+    lines
+        .take_while(|l| l.len() - l.trim_start().len() > depth)
         .filter(|l| l.trim_start().starts_with("KeyEvent(deviceId"))
         .map(|l| GuestKey {
             action: field(l, "action"),
@@ -1290,6 +1296,7 @@ fn guest_keys(avd: &str) -> Vec<GuestKey> {
 /// A pressed with CTRL's meta state; a long press holds (repeat DOWNs, or Android's long-press
 /// flag) for `hold_ms` and returns after it; a plain press repeats nothing.
 #[test]
+#[ignore = "needs a running API 36 AVD; injects keys the other input tests share a queue with"]
 fn raw_keycodes_reach_the_guest_dispatcher_on_both_backends() {
     let Some(avd) = avd() else { return };
     let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
@@ -1360,6 +1367,8 @@ fn raw_keycodes_reach_the_guest_dispatcher_on_both_backends() {
         let plain = json(&["key", &avd, "MEDIA_NEXT", "--backend", backend]);
         assert_eq!(plain["long_press"], false, "{plain}");
         settle();
-        assert!(guest_keys(&avd).iter().rev().take(2).all(|k| k.repeat == 0), "{backend}: a plain press does not repeat");
+        let last = guest_keys(&avd);
+        assert!(last.len() >= 2, "{backend}: the plain press reached the queue: {}", last.len());
+        assert!(last.iter().rev().take(2).all(|k| k.repeat == 0), "{backend}: a plain press does not repeat");
     }
 }
