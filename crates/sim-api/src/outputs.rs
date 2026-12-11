@@ -72,9 +72,9 @@ const DEFS: &[(&str, &str)] = &[
     ),
     (
         "admission",
-        r#"{verdict: "admit"|"hold"|"backoff", reasons: [string], predicted: {subject: string, devices: number, admissible: number,
-            costs: [object], boot_cpu_pct: number, idle_cpu_pct: number, boot_memory_bytes: number, idle_memory_bytes: number,
-            memory_used_pct: object|null, memory_available_bytes: object|null, load: object|null}, host_basis?: string}"#,
+        r#"{verdict: "admit"|"hold"|"backoff", reasons: [string], predicted: {subject?: string, devices?: number, admissible?: number,
+            costs?: [object], boot_cpu_pct?: number, idle_cpu_pct?: number, boot_memory_bytes?: number, idle_memory_bytes?: number,
+            memory_used_pct?: object|null, memory_available_bytes?: object|null, load?: object|null}, host_basis?: string}"#,
     ),
     (
         "scene_fields",
@@ -87,7 +87,7 @@ const DEFS: &[(&str, &str)] = &[
         r#"{device: string, at: [number], on_screen: boolean, scene_revision: number, uv?: [number], x?: number, y?: number,
             screen?: {width: number, height: number, display: "main"|"inner"|"outer"}}"#,
     ),
-    ("pacing", "{waited_s: number, timed_out: boolean, canceled: boolean, steps: [object]}"),
+    ("pacing", "{waited_s?: number, timed_out?: boolean, canceled?: boolean, steps?: [object]}"),
     ("rate", r#"{"1s": number|null, "1m": number|null}"#),
     (
         "usage",
@@ -389,7 +389,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "device_lease",
         "{device: string, action: string, held: boolean, holder?: {owner: string, expires_in_s: number, persist: boolean}|null,
             previous?: {owner: string, expires_in_s: number, persist: boolean}|null, released?: boolean, observers?: number, observing?: boolean,
-            restored?: [{device: string, restored: [string], unfollowed: boolean, error?: string}]}",
+            restored?: [{device: string, restored: [string], unfollowed: boolean, error?: string, diverged?: number}]}",
+    ),
+    (
+        "journal",
+        "{device: string, holder: string|null, count: number, dirty: boolean, journaled: [string], not_journaled: [string], entries: [{seq: number, owner: string, kind: string, key: string, method: string, backend_used: string|null, state: string, prior: object, applied: object}]}",
+    ),
+    (
+        "journal_revert",
+        "{device: string, reverted: number, steps: [{seq: number, kind: string, key: string, outcome: \"reverted\"|\"diverged\"|\"revert_failed\", backend_used: string|null, error?: string}]}",
     ),
     ("scene_get", "@scene"),
     ("scene_set", "{...@scene_fields, fold?: object, fold_error?: string}"),
@@ -664,6 +672,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "startup_time",
         "{kind: string, method: string, runs: number, median_ms: number, p90_ms: number, min_ms: number, max_ms: number, samples_ms: [number], discarded?: [string], activity?: string, os_transition_median_ms?: number}",
+    ),
+    (
+        "wear",
+        r#"{ambient: {requested: "on"|"off"|null, wakefulness: string|null, reached: boolean|null},
+            surface?: {command: string, result: number, index?: number, shown?: boolean}, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     ("apps", "[string]"),
     (

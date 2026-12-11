@@ -108,6 +108,56 @@ fn reject_ios_ready(method: &str, p: &Value) -> Result<(), String> {
     }
 }
 
+/// A whole-number parameter: absent or null is `None`, anything else that isn't a whole number is refused.
+fn whole(p: &Value, key: &str) -> Result<Option<u64>, String> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_u64().map(Some).ok_or_else(|| format!("{key} must be a whole number")),
+    }
+}
+
+/// `boot`'s hardware options on Android (#2515): `cold`, `wipe_data`, `gpu`, `memory_mb`, `cores`,
+/// checked, as emu flags.
+pub(crate) fn boot_hw(p: &Value) -> Result<sim_core::android_hw::BootHw, String> {
+    let gpu = match p.get("gpu") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_str().ok_or("gpu must be a mode name (auto, host, swiftshader_indirect, ...)")?),
+    };
+    sim_core::android_hw::BootHw::new(
+        opt_bool(p, "cold")?.unwrap_or(false),
+        opt_bool(p, "wipe_data")?.unwrap_or(false),
+        gpu,
+        whole(p, "memory_mb")?,
+        whole(p, "cores")?,
+    )
+}
+
+/// `create`'s hardware options on Android (#2515): `lcd`, `ram_mb`, `heap_mb`, `cores`, `disk_mb`, checked.
+pub(crate) fn create_hw(p: &Value) -> Result<sim_core::android_hw::CreateHw, String> {
+    let lcd = match p.get("lcd") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_str().ok_or("lcd must be `WIDTHxHEIGHT` or `WIDTHxHEIGHT@DPI`")?),
+    };
+    sim_core::android_hw::CreateHw::new(lcd, whole(p, "ram_mb")?, whole(p, "heap_mb")?, whole(p, "cores")?, whole(p, "disk_mb")?)
+}
+
+/// The hardware options an iOS `boot` or `create` was given: refused, not dropped (#2515).
+// Called by the iOS backend, which only macOS builds.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn reject_android_hw(method: &str, p: &Value) -> Result<(), String> {
+    let keys: &[&str] = if method == "boot" {
+        &["cold", "wipe_data", "gpu", "memory_mb", "cores"]
+    } else {
+        &["lcd", "ram_mb", "heap_mb", "cores", "disk_mb"]
+    };
+    for key in keys {
+        if !matches!(p.get(*key), None | Some(Value::Null | Value::Bool(false))) {
+            return Err(format!("`{method}` takes `{key}` for Android devices only (an AVD's hardware)"));
+        }
+    }
+    Ok(())
+}
+
 /// [`reject_ios_boot_params`] for any table of iOS-only parameters.
 fn reject_ios_params(method: &str, p: &Value, params: &[(&str, &str)]) -> Result<(), String> {
     for (key, why) in params {
@@ -820,6 +870,11 @@ fn settle_and_park_spares(
 /// told about each.
 pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn crate::progress::BootHook) -> Result<Value, String> {
     reject_ios_boot_params("boot_many", p)?;
+    for key in ["cold", "wipe_data", "gpu", "memory_mb", "cores"] {
+        if !matches!(p.get(key), None | Some(Value::Null | Value::Bool(false))) {
+            return Err(format!("`boot_many` doesn't take `{key}`: boot each device with `boot` to give it hardware options"));
+        }
+    }
     if udids.is_empty() {
         return Err("give `devices`: a list of AVD names".into());
     }
@@ -1144,11 +1199,22 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             }
             let (timeout, audio) = boot_options(p)?;
             let balloon = balloon_options(p)?;
+            let hw = boot_hw(p)?;
+            // Flags only reach a launch: an emulator running already keeps the ones it has.
+            if d.running.is_some() && !hw.is_default() {
+                return Err(format!(
+                    "{} is running: `cold`, `wipe_data`, `gpu`, `memory_mb` and `cores` apply to a launch; `shutdown` it first",
+                    d.info.name
+                ));
+            }
             // An emulator already running is waited on; only a launch needs a guest this host runs.
             if let Some(why) = d.boot_blocker().filter(|_| d.running.is_none() && s.checks_guest()) {
                 return Err(format!("{} can't boot on this host: {why}", d.info.name));
             }
-            let note = d.boot_asking_with(&android, timeout, audio, balloon.flags(), &crate::progress::launching)?;
+            let mut flags: Vec<String> = balloon.flags().iter().map(|f| (*f).to_owned()).collect();
+            flags.extend(hw.flags());
+            let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+            let note = d.boot_asking_with(&android, timeout, audio, &flags, &crate::progress::launching)?;
             // adbd forgot its reverses when the device stopped: put back the recorded ones (#168).
             // `port_reverse list` shows any that didn't take as inactive.
             for failed in crate::android_net::restore_reverses(&android, &d.info.udid) {
@@ -1578,6 +1644,19 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             |_| None,
             (|_: &mut ()| Err(crate::tasks::NATIVE_MISSING.to_owned()), |_: &mut (), ()| Err(crate::tasks::NATIVE_MISSING.to_owned())),
             (|_: &mut ()| crate::tasks::stock_adb(&d, &android), |_: &mut (), adb| crate::tasks::tasks_stock(&adb)),
+        ),
+        // A watch's ambient mode and surfaces (#2523): adb's path only so far.
+        "wear" => crate::backend::run(
+            "wear",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (|_: &mut ()| Err(crate::wear::NATIVE_MISSING.to_owned()), |_: &mut (), ()| Err(crate::wear::NATIVE_MISSING.to_owned())),
+            (
+                |_: &mut ()| Ok((crate::wear::request(p)?, crate::tasks::stock_adb(&d, &android)?)),
+                |_: &mut (), (req, adb)| crate::wear::wear_stock(&adb, &req),
+            ),
         ),
         "window_mode" => crate::backend::run(
             "window_mode",
@@ -2140,6 +2219,85 @@ mod tests {
         assert_eq!(out["failed"], 1, "{out}");
     }
 
+    #[test]
+    fn boot_hardware_options_become_emu_flags_and_bad_ones_are_refused() {
+        let hw = crate::android::boot_hw(
+            &json!({"cold": true, "wipe_data": true, "gpu": "swiftshader_indirect", "memory_mb": 3072, "cores": 2}),
+        )
+        .expect("valid");
+        assert_eq!(hw.flags(), ["-no-snapshot", "-wipe-data", "-gpu", "swiftshader_indirect", "-memory", "3072", "-cores", "2"]);
+        assert!(crate::android::boot_hw(&json!({"cold": null, "gpu": null})).expect("nulls").is_default());
+        for (p, want) in [
+            (json!({"gpu": "vulkan"}), "unknown mode"),
+            (json!({"gpu": 3}), "gpu must be"),
+            (json!({"memory_mb": "2g"}), "memory_mb must be a whole number"),
+            (json!({"cores": 0}), "cores"),
+            (json!({"cold": "yes"}), "cold"),
+        ] {
+            assert!(crate::android::boot_hw(&p).expect_err("refused").contains(want), "{p}");
+        }
+        // iOS is told, not silently given an AVD's options.
+        assert!(
+            crate::android::reject_android_hw("boot", &json!({"cores": 2})).expect_err("ios").contains("`cores` for Android devices only")
+        );
+        assert!(crate::android::reject_android_hw("create", &json!({"lcd": "720x1280"})).is_err());
+        assert!(crate::android::reject_android_hw("boot", &json!({"cold": false, "gpu": null})).is_ok());
+    }
+
+    #[test]
+    fn a_running_emulator_refuses_launch_options_and_boot_many_refuses_them_too() {
+        let (mut s, root, _adb, _emulator) = session("hw-running");
+        for p in
+            [json!({"cold": true}), json!({"wipe_data": true}), json!({"gpu": "host"}), json!({"memory_mb": 2048}), json!({"cores": 2})]
+        {
+            let err = run(&mut s, "boot", p.clone()).expect_err("running");
+            assert!(err.contains("phone is running") && err.contains("`shutdown` it first"), "{p}: {err}");
+        }
+        let err = run(&mut s, "boot_many", json!({"devices": ["phone"], "cores": 2})).expect_err("boot_many");
+        assert!(err.contains("`boot_many` doesn't take `cores`"), "{err}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn create_writes_the_hardware_options_into_the_avds_config() {
+        let root = sim_core::scratch::Scratch::short("sa-hw");
+        let abi = sim_core::form_factor::host_abi();
+        let image = root.join(format!("sdk/system-images/android-36/google_apis/{abi}"));
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        let mut s = Session::with_android(android);
+        let id = format!("system-images;android-36;google_apis;{abi}");
+        let p = json!({"platform": "android", "name": "big", "system_image": id, "lcd": "1080x2400@420", "ram_mb": 4096,
+            "heap_mb": 512, "cores": 6, "disk_mb": 8192});
+        call(&mut s, "create", &p).expect("create");
+        let config = std::fs::read_to_string(root.join("avd/big.avd/config.ini")).expect("config.ini");
+        for line in [
+            "hw.lcd.width=1080",
+            "hw.lcd.height=2400",
+            "hw.lcd.density=420",
+            "hw.ramSize=4096",
+            "hw.cpu.ncore=6",
+            "vm.heapSize=512",
+            "disk.dataPartition.size=8192M",
+        ] {
+            assert_eq!(config.lines().filter(|l| *l == line).count(), 1, "{line} once in {config}");
+        }
+        assert_eq!(config.lines().filter(|l| l.starts_with("disk.dataPartition.size=")).count(), 1, "{config}");
+        // A bad value creates nothing.
+        let err =
+            call(&mut s, "create", &json!({"platform": "android", "name": "bad", "system_image": id, "ram_mb": 1})).expect_err("range");
+        assert!(err.contains("ram_mb") && !root.join("avd/bad.avd").exists(), "{err}");
+        // Without options the defaults stand.
+        call(&mut s, "create", &json!({"platform": "android", "name": "plain", "system_image": id})).expect("plain");
+        let plain = std::fs::read_to_string(root.join("avd/plain.avd/config.ini")).expect("config.ini");
+        assert!(
+            plain.contains("hw.ramSize=2048") && plain.contains("disk.dataPartition.size=4G") && !plain.contains("vm.heapSize"),
+            "{plain}"
+        );
+    }
+
     /// The parameters a dispatch test calls a two-backend method with (beside `device`).
     fn backend_params(method: &str) -> Value {
         match method {
@@ -2155,6 +2313,7 @@ mod tests {
             "foreground" => json!({}),
             "app_info" => json!({"bundle_id": "com.example.app"}),
             "tasks" | "users" | "getprop" => json!({}),
+            "wear" => json!({"ambient": "on"}),
             "app_ops" => json!({"bundle_id": "com.example.app", "op": "POST_NOTIFICATION"}),
             "notification_policy" => json!({"bundle_id": "com.example.app"}),
             "notifications" => json!({}),
@@ -3423,6 +3582,59 @@ mod tests {
         format!(
             "Display #0:\n  * Task{{4a1c2d3 #12 type=standard A=10164:com.example.app U=0 mode={mode} sz=1}}\n    bounds={bounds}\n    * Hist  #0: ActivityRecord{{9e8f7a6 u0 com.example.app/.MainActivity t12}}\n  topResumedActivity=ActivityRecord{{9e8f7a6 u0 com.example.app/.MainActivity t12}}\n"
         )
+    }
+
+    /// `wear` (#2523) over adb: ambient reads the power state back, the surfaces are broadcasts
+    /// whose answers are read, and a bad request never reaches the guest.
+    #[test]
+    fn wear_runs_stock_and_reads_the_answers() {
+        crate::wear::settle_for_test(Duration::from_millis(300));
+        let (mut s, root, adb, _emulator) = session("wear");
+        let tools = root.join("sdk/platform-tools");
+        let out = run(&mut s, "wear", json!({"ambient": "on"})).expect("ambient on");
+        assert_eq!(out["backend_used"], "stock", "{out}");
+        assert_eq!(out["ambient"], json!({"requested": "on", "wakefulness": "Dozing", "reached": true}), "{out}");
+        let out = run(&mut s, "wear", json!({"ambient": "off"})).expect("ambient off");
+        assert_eq!(out["ambient"]["wakefulness"], "Awake", "{out}");
+        // A watch that stays awake: the call says it didn't reach ambient, not that it did.
+        std::fs::write(tools.join("wear.stuck"), "").expect("stuck");
+        std::fs::remove_file(tools.join("wear.wake")).expect("wake");
+        let out = run(&mut s, "wear", json!({"ambient": "on"})).expect("stuck");
+        assert_eq!((out["ambient"]["reached"].as_bool(), out["ambient"]["wakefulness"].as_str()), (Some(false), Some("Awake")), "{out}");
+
+        let out = run(&mut s, "wear", json!({"surface": "tile", "id": "com.example.wear/.TileService"})).expect("tile");
+        assert_eq!((out["surface"]["index"].as_u64(), out["surface"]["shown"].as_bool()), (Some(2), Some(true)), "{out}");
+        let out = run(&mut s, "wear", json!({"surface": "watch_face", "id": "com.example.face"})).expect("face");
+        assert_eq!(out["surface"]["result"], 1, "{out}");
+        let params = json!({"surface": "complication", "id": "com.p/.C", "slot": 0, "type": "short_text", "watch_face": "com.f/.F"});
+        run(&mut s, "wear", params.clone()).expect("complication");
+        let log = std::fs::read_to_string(tools.join("wear.log")).expect("wear.log");
+        for want in [
+            "operation add-tile --ecn component com.example.wear/.TileService",
+            "show-tile --ei index 2",
+            "set-watchface --es watchFaceId com.example.face",
+            "--ecn watchface com.f/.F --ei slot 0 --ei type 3",
+        ] {
+            assert!(log.contains(want), "{want} in {log}");
+        }
+
+        std::fs::write(tools.join("wear.refuse"), "").expect("refuse");
+        let e = run(&mut s, "wear", params).expect_err("refused");
+        assert!(e.contains("result=3") && e.contains("slot is required"), "{e}");
+        std::fs::remove_file(tools.join("wear.refuse")).expect("rm");
+        std::fs::write(tools.join("wear.old"), "").expect("old");
+        let e = run(&mut s, "wear", json!({"surface": "tile", "id": "com.example.wear/.T"})).expect_err("old");
+        assert!(e.contains("no receiver"), "{e}");
+        let before = adb.calls().len();
+        let e = run(&mut s, "wear", json!({"surface": "tile", "id": "com.a/.B; reboot"})).expect_err("bad id");
+        assert!(e.contains("isn't a component"), "{e}");
+        assert!(!adb.calls()[before..].iter().any(|c| c.contains("reboot") || c.contains("broadcast")), "{:?}", adb.calls());
+        // Nothing asked: the power state is read and nothing changes.
+        let out = run(&mut s, "wear", json!({})).expect("read");
+        assert_eq!(out["ambient"], json!({"requested": null, "wakefulness": "Awake", "reached": null}), "{out}");
+        let e = run(&mut s, "wear", json!({"ambient": "on", "backend": "native"})).expect_err("no native");
+        assert!(e.contains("native"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// `tasks` and `window_mode` (#2483) over adb: the list parses, a mode change reads back, and

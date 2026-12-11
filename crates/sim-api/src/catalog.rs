@@ -134,6 +134,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         // The lease table (#2461): taking, renewing, releasing and forcing change who may act; a
         // status reads (`call_effect`).
         "device_lease" => Set,
+        // The journal (#2462): listing reads (priors redacted; `reveal` raises it to Danger,
+        // `call_effect`); a revert writes back what a lease changed.
+        "journal" => Read,
+        "journal_revert" => Act,
         // The 3D view of this process (#156): reads, and sets the camera and a device's turn.
         "scene_get" => Read,
         "scene_set" => Set,
@@ -255,6 +259,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "settings" => Set,
         // Moves a task to a windowing mode and reads the dump back (#2483); asking for the mode it is in changes nothing.
         "window_mode" => Set,
+        // Ambient on or off and a surface put on the watch (#2523); repeating either changes nothing more.
+        "wear" => Set,
         // Android's connectivity toggles (#2445): reads back what it set; setting the same value again changes nothing more.
         "connectivity" => Set,
         // The cutout and navigation overlays, force dark (#2484): reads back what it set; repeating it changes nothing more.
@@ -584,7 +590,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "reset" | "info" | "park" | "unpark"
-        | "device_lease" => Lifecycle,
+        | "device_lease" | "journal" | "journal_revert" => Lifecycle,
         "golden_ensure" | "golden_list" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
@@ -600,7 +606,7 @@ pub fn group(method: &str) -> Option<Group> {
         "keyboard" | "ime_action" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
-        "app_info" | "tasks" | "window_mode" | "intent" | "app_links" => Apps,
+        "app_info" | "tasks" | "window_mode" | "wear" | "intent" | "app_links" => Apps,
         "app_state" | "wait_for_app_state" | "background_app" | "crash_app" => Apps,
         // Android's users and system properties (#2474).
         "users" | "getprop" => Settings,

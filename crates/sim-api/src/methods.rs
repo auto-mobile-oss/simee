@@ -287,13 +287,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "create",
-        "name, platform?(ios|android), form_factor?, boot?, admission?(ignore|refuse), created_by?, companion?, kind?; iOS: device_type, runtime?(default: the newest installed runtime of the device type's OS; `26.5` and `iOS 26` match), profile?(slim|automobile), set?; Android: system_image?(default: the newest installed image that fits the form factor, the host ABI first; an API level such as `36` takes the default tag and the host ABI; giving one implies platform android), install?, confirm?, device?(pixel_fold|surface_duo)",
+        "name, platform?(ios|android), form_factor?, boot?, admission?(ignore|refuse), created_by?, companion?, kind?; iOS: device_type, runtime?(default: the newest installed runtime of the device type's OS; `26.5` and `iOS 26` match), profile?(slim|automobile), set?; Android: lcd?(WxH[@DPI]), ram_mb?, heap_mb?, cores?, disk_mb?, system_image?(default: the newest installed image that fits the form factor, the host ABI first; an API level such as `36` takes the default tag and the host ABI; giving one implies platform android), install?, confirm?, device?(pixel_fold|surface_duo)",
         "Create a device. form_factor is checked against the device type (iOS) or the system image (Android) and shapes a new AVD. \
          iOS: profile writes that set of daemons off before the first boot (`automobile`: wallpaper, widgets and Live Activities, \
          as AutoMobile provisions a simulator; returned as `profile` with `applied` and `reason` on every runtime: `true` on iOS 18.6 and newer (measured to read the file), \
          `false` when nothing was written (iOS 18.0, whose launchd doesn't read that file, or a failed write, also `preset_error`) and `null` \
          on runtimes not measured (iOS 18.1 to 18.5, iOS 17 and older, tvOS, watchOS, xrOS), where the file is written but `boot` with \
          the profile applies it for certain). \
+         Android hardware (#2515): lcd (`WIDTHxHEIGHT` or `WIDTHxHEIGHT@DPI`), ram_mb, cores, heap_mb (`vm.heapSize`) and disk_mb \
+         (the data partition) replace the form factor's defaults in the new AVD's `config.ini`, each checked against a range first. \
          created_by tags the new device with who made it (`test`, `lane`: lowercase letters, digits, - and _), what \
          `reclaim {created_by}` selects (#1495): an AVD's `config.ini` `simee.created_by`, a simulator's `storage_mark` tag; \
          returned as `created_by`, and a tag that can't be written deletes the new device again. \
@@ -317,10 +319,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, \
          settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; \
-         Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?",
+         Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?",
         "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), \
-         ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon gives free memory \
-         back, balloon_mib MiB held once settled. companions: linked too, phone first. admission refuse fails unless admitted; wait waits",
+         ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest \
+         memory, balloon_mib MiB held once settled; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too, phone first. admission: refuse fails unless admitted, wait waits",
     ),
     (
         "boot_many",
@@ -516,6 +518,29 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          arrival order (a wait over 10 minutes fails with `device_busy`); no other method queues. State lives in the server process: a restart clears it. \
          Returns device (its id), action, held, holder {owner, expires_in_s, persist}, previous (force), released (release), observers, observing. \
          Pure in-process state: no stock tool does this, so `backend` does not apply",
+    ),
+    (
+        "journal",
+        "device, reveal?",
+        "What a lease's changes replaced (#2462), on Android: under a `device_lease`, a journaled setter reads the value it is about to replace and \
+         records it first; the first prior wins, so a second change keeps what the device had before the first. Lists the device's \
+         entries oldest first: seq, owner, kind (`setting:<namespace>:<key>`), key, method, backend_used (the path the setter ran on), \
+         state (applied, reverted, diverged, revert_failed) and prior and applied, redacted unless `reveal` (they can hold user data). \
+         `dirty` is true when an entry couldn't be put back. `journaled` names the methods that record (`settings` put and delete on \
+         Android so far) and `not_journaled` the setters that don't yet: their changes stay. A lease's end (release, force, ttl, connection) puts the priors back. The journal \
+         lives in the server process: a restart or a crash loses it. A revert that keeps failing is retried a few times with a growing delay, then \
+         the entry is `abandoned` and reported here; finished entries are pruned beyond 256, and a deleted device's are dropped. Returns device, holder, count, dirty, journaled, not_journaled, entries. Pure in-process state, so \
+         `backend` does not apply",
+    ),
+    (
+        "journal_revert",
+        "device, to_seq?",
+        "Puts back what the journal recorded on a device (#2462), newest first, keeping the lease held; `to_seq` puts back only the \
+         entries after that seq. Each entry is compared with the device first: a value equal to what the change left is written back \
+         (or deleted, when the setting wasn't there); one already as it was counts as reverted; one someone else changed since is left \
+         alone and reported `diverged`. Each entry uses the path its setter ran on (native or stock) and falls back to auto when that path has gone; every step \
+         says which ran in backend_used. `backend` does not apply (it is the setter's own choice). Returns device, reverted \
+         (count), steps [{seq, kind, key, outcome (reverted|diverged|revert_failed), backend_used, error?}]",
     ),
     (
         "highlight",
@@ -1419,6 +1444,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          have (an empty one is \"\"); without, every property. backend: stock is the `adb` binary; native is \
          the same `getprop` over simee's own adb client, for devices simee's emu runs (auto runs stock on a stock emulator). \
          Not on iOS",
+    ),
+    // A Wear OS watch's ambient mode and surfaces (#2523).
+    (
+        "wear",
+        "device, ambient?(on|off), surface?(tile|complication|watch_face), id?, watch_face?, slot?, type?, backend?(auto|native|stock)",
+        "Drives a Wear OS watch: ambient (on|off) sends the power keys (KEYCODE_SLEEP, KEYCODE_WAKEUP) and reads `dumpsys power`'s \
+         wakefulness back (Dozing is ambient, Awake is interactive; ambient needs the always-on display on, and the result says \
+         `reached`); surface tile adds the tile `id` (a pkg/cls component) to the carousel and shows it (returns index); watch_face \
+         sets `id`, a pkg/cls component or a bare package for a Watch Face Format face; complication puts the provider `id` \
+         (pkg/cls) in `slot` with `type` (short_text, long_text, ranged_value, icon, small_image, large_image, or the AndroidX \
+         number) of `watch_face` (a component or package; the current face when omitted). Both may be given: ambient runs first; with \
+         neither it only reads the power state. Returns {ambient: {requested, wakefulness, reached}, surface?: {command, result, index?, shown?}, backend_used, \
+         fallback_reason?}. The surface calls use the Wear OS system's undocumented debug broadcast: a result of 0 means this image \
+         has no receiver. backend: stock is adb; native isn't built yet, so auto runs stock. Not on iOS",
     ),
     // Android's settings provider (#2444).
     (
@@ -3214,6 +3253,9 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
+    // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
+    "journal",
+    "journal_revert",
     // ART method tracing of one app (#723).
     "method_trace",
     // The whole system sampled from the hypervisor (#186).
@@ -3244,6 +3286,7 @@ const ANDROID_ONLY: &[&str] = &[
     // Tasks and their windowing modes (#2483).
     "tasks",
     "window_mode",
+    "wear",
     "connectivity",
     "display_profile",
     "screen_lock",
@@ -3523,7 +3566,10 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     // Checked before anything is made; `create` checks its own (its AVD is written tagged).
     let created_by = if matches!(method, "clone" | "import") { crate::storage::created_by_param(p)? } else { None };
     let prior = ensure_unparked(s, method, p, passive)?;
+    // Under a lease, a journaled setter's prior is read first and recorded once it worked (#2462).
+    let journaled = crate::journal::before(s, method, p);
     let result = routed(s, method, p).map_err(|e| explain_no_match(&e, p, searched.as_deref(), Some(s.android.backend().avd_home())));
+    crate::journal::after(journaled, &result);
     let result = match (result, created_by) {
         (Ok(made), Some(tag)) => tag_made(s, method, made, tag),
         (result, _) => result,
@@ -5043,6 +5089,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::thumbnail::is_method(m) => crate::thumbnail::call(s, p),
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
         m if crate::lease::is_method(m) => crate::lease::call(s, p),
+        m if crate::journal::is_method(m) => crate::journal::call(s, m, p),
         // Records what it replaces under a lease, put back when the lease ends (#2463).
         m if crate::awake::is_method(m) => crate::awake::call(s, m, p),
         m if crate::highlight::is_method(m) => crate::highlight::call(s, p),
@@ -5201,6 +5248,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                     }
                     let device = crate::params::str_param(p, "device");
                     let name = need_str(p, "name")?;
+                    let hw = crate::android::create_hw(p)?;
                     let (image, picked) = match str_param(p, "system_image") {
                         // A bare API level (`36`) is the default tag on this host's ABI (#2374).
                         Some(image) if sim_core::android_image::is_bare_api(image) => {
@@ -5223,7 +5271,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                     if let Some(why) = sim_android::Android::create_blocker(&image).filter(|_| s.android.checks_guest()) {
                         return Err(format!("{image} can't boot on this host: {why}"));
                     }
-                    let info = s.android.backend().create_device(name, &image, form_factor, device, created_by)?;
+                    let info = s.android.backend().create_device_with(name, &image, form_factor, device, created_by, &hw)?;
                     let mut made = serde_json::to_value(info).map_err(|e| e.to_string())?;
                     if picked {
                         made["system_image_picked"] =

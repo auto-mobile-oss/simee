@@ -123,6 +123,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sim_cores_gpu_modes_are_these_modes() {
+        assert_eq!(sim_core::android_hw::GPU_MODES, MODES);
+    }
+
+    #[test]
     fn a_boot_without_the_renderer_is_refused_with_the_fix_and_the_sdk() {
         let sdk = std::path::Path::new("/sdk/here");
         let why = renderer_gap(false, false, Some(sdk)).expect("refused");

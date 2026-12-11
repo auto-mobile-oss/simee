@@ -394,6 +394,16 @@ from it, as the catalog's test does for effects. A prior reader is another metho
 #2444's settings read before its put, `appearance`'s current mode before a mode change, `apps`
 before `install`; it also reads the current value at revert time.
 
+Status (first slice of #2462): the journal is in-memory and keyed by device and lease owner (leases have
+no ids until the broker's store lands). Only Android's `settings` put and delete record a prior, read
+with its own `get` on the path the setter ran on; `journal` lists the other setters as `not_journaled`.
+`journal_revert` takes `device` and `to_seq` and has no `backend`: each entry reverts on the path its
+setter ran on and falls back to auto, and every step reports `backend_used`. A lease's end reverts
+through `awake::settle`, which the maintainer thread also runs for ttl and connection ends. A revert that fails is retried with a doubling delay (2 s first), five attempts in all, then the
+entry is `abandoned` (terminal, listed by `journal`, the device dirty); an unreadable prior is abandoned at once;
+a deleted device's entries are dropped; finished entries are pruned past 256, oldest first. The journal and its
+methods are Android-only until an iOS setter journals.
+
 ### Keep-awake and appearance (#2463)
 
 | Method | Effect | Parameters | Result |

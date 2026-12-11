@@ -120,6 +120,8 @@ pub fn reveals_secrets(method: &str, p: &Value) -> bool {
         // A recording's rows as they were recorded: arguments typed, log messages, credential headers.
         "recording_events" => set("reveal"),
         "recording_export" => set("reveal"),
+        // The journal's priors and applied values can be user data (#2462).
+        "journal" => set("reveal"),
         _ => false,
     }
 }

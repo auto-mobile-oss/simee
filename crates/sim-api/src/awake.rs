@@ -236,6 +236,12 @@ fn tests_own(key: &str) -> bool {
 #[cfg(test)]
 static OWNED: Mutex<BTreeMap<String, std::thread::ThreadId>> = Mutex::new(BTreeMap::new());
 
+/// Keeps another thread's `settle` (the maintainer's) from settling `key` in a test: its own does.
+#[cfg(all(test, unix))]
+pub(crate) fn own_key_for_test(key: &str) {
+    OWNED.lock().expect("owned").insert(key.to_owned(), std::thread::current().id());
+}
+
 #[cfg(not(test))]
 fn tests_own(_: &str) -> bool {
     false
@@ -243,6 +249,8 @@ fn tests_own(_: &str) -> bool {
 
 /// [`settle`] for the device keys `device` picks.
 fn settle_where(s: &mut Session, device: impl Fn(&str) -> bool) -> Vec<Value> {
+    // What the mutation journal recorded (#2462) goes back first, as the later changes were made last.
+    let journaled = crate::journal::settle_where(s, &device);
     let (ended, targets) = {
         let mut st = state();
         let ended = st.ledger.ended_where(device, crate::lease::holder);
@@ -253,7 +261,7 @@ fn settle_where(s: &mut Session, device: impl Fn(&str) -> bool) -> Vec<Value> {
         }
         (ended, st.targets.clone())
     };
-    ended.into_iter().map(|(key, e)| restore(s, targets.get(&key), &key, e)).collect()
+    journaled.into_iter().chain(ended.into_iter().map(|(key, e)| restore(s, targets.get(&key), &key, e))).collect()
 }
 
 /// Runs `f` with `s`'s iOS calls in the device set `set`, then gives `s` back its own.
@@ -335,7 +343,7 @@ fn follow_host(s: &mut Session) {
 /// Starts the maintainer while anything waits on a lease's end: it puts back what a lease ending
 /// by its ttl changed, and follows the host. It stops when nothing waits.
 pub(crate) fn maintain() {
-    if !state().ledger.waits_on_leases() || MAINTAINING.swap(true, Ordering::SeqCst) {
+    if !(state().ledger.waits_on_leases() || crate::journal::waits()) || MAINTAINING.swap(true, Ordering::SeqCst) {
         return;
     }
     let spawned = std::thread::Builder::new().name("simee-awake".into()).spawn(|| {
@@ -344,11 +352,11 @@ pub(crate) fn maintain() {
             std::thread::sleep(TICK);
             log_failed(&settle(&mut s));
             follow_host(&mut s);
-            if !state().ledger.waits_on_leases() {
+            if !(state().ledger.waits_on_leases() || crate::journal::waits()) {
                 MAINTAINING.store(false, Ordering::SeqCst);
                 // Something recorded between the look and the store starts its own maintainer
                 // unless this one carries on.
-                if !state().ledger.waits_on_leases() || MAINTAINING.swap(true, Ordering::SeqCst) {
+                if !(state().ledger.waits_on_leases() || crate::journal::waits()) || MAINTAINING.swap(true, Ordering::SeqCst) {
                     return;
                 }
             }

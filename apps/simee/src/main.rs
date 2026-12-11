@@ -302,6 +302,21 @@ enum Cmd {
         /// Boot the device once it is made and wait for it, as `simee boot` does.
         #[arg(long)]
         boot: bool,
+        /// Android: the screen, `WIDTHxHEIGHT` or `WIDTHxHEIGHT@DPI` (default: the form factor's).
+        #[arg(long, value_name = "WxH[@DPI]")]
+        lcd: Option<String>,
+        /// Android: guest RAM in MiB.
+        #[arg(long, value_name = "MIB")]
+        ram_mb: Option<u64>,
+        /// Android: the Dalvik heap limit in MiB (`vm.heapSize`).
+        #[arg(long, value_name = "MIB")]
+        heap_mb: Option<u64>,
+        /// Android: guest CPU cores.
+        #[arg(long)]
+        cores: Option<u64>,
+        /// Android: the user data partition in MiB.
+        #[arg(long, value_name = "MIB")]
+        disk_mb: Option<u64>,
     },
     /// Delete a device and its data, unlinking it from every device it is linked to first.
     Delete { device: String },
@@ -349,6 +364,21 @@ enum Cmd {
         /// Android: once the device settles, the balloon holds this many MiB (implies --balloon).
         #[arg(long, value_name = "MIB")]
         balloon_mib: Option<u64>,
+        /// Android: boot without loading a snapshot.
+        #[arg(long)]
+        cold: bool,
+        /// Android: reset the device's user data before booting.
+        #[arg(long)]
+        wipe_data: bool,
+        /// Android: the renderer (`auto`, `host`, `swiftshader_indirect`, `angle_indirect`, `guest`, ...).
+        #[arg(long)]
+        gpu: Option<String>,
+        /// Android: guest RAM in MiB for this boot.
+        #[arg(long, value_name = "MIB")]
+        memory_mb: Option<u64>,
+        /// Android: guest CPU cores for this boot.
+        #[arg(long)]
+        cores: Option<u64>,
         /// Also boot the devices it is linked to (`simee links`): its phone first, then its watches
         /// and headsets. A companion that fails to boot is reported, not fatal.
         #[arg(long)]
@@ -450,6 +480,20 @@ enum Cmd {
         /// Seconds the lease lasts from now (default 60, at most 3600).
         #[arg(long, value_name = "SECONDS")]
         ttl: Option<f64>,
+    },
+    /// Android: list what a device lease changed (`journal`), or with `--revert` put it back
+    /// (`journal_revert`). The journal lives in the server (`simee serve`).
+    Journal {
+        device: String,
+        /// Put back what the journal recorded, newest first, instead of listing it.
+        #[arg(long)]
+        revert: bool,
+        /// With `--revert`: only the entries after this seq.
+        #[arg(long, value_name = "SEQ", requires = "revert")]
+        to_seq: Option<u64>,
+        /// Show the recorded values (they can hold user data); listing only.
+        #[arg(long, conflicts_with = "revert")]
+        reveal: bool,
     },
     /// Unpark a device and wait until it is ready. iOS: SIGCONT what `park` stopped. Android:
     /// resume the guest's clock, wait for adb's shell, and step its wall clock by the time frozen.
@@ -1297,6 +1341,34 @@ enum Cmd {
         /// With one name: print the value alone (empty when the device doesn't have it).
         #[arg(long)]
         value: bool,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android: a Wear OS watch's ambient mode and surfaces: `wear <device> --ambient on`, `wear
+    /// <device> --surface tile --id com.example.wear/.TileService`, `--surface watch_face --id
+    /// <component or package>`, or `--surface complication --id <provider> --slot 0 --type
+    /// short_text [--watch-face <face>]`.
+    Wear {
+        device: String,
+        /// on or off.
+        #[arg(long)]
+        ambient: Option<String>,
+        /// tile, complication or watch_face.
+        #[arg(long)]
+        surface: Option<String>,
+        /// The surface's component (pkg/cls); a watch face may be a bare package.
+        #[arg(long)]
+        id: Option<String>,
+        /// The face a complication goes on (a component or package); the current one when omitted.
+        #[arg(long)]
+        watch_face: Option<String>,
+        /// The complication's slot.
+        #[arg(long)]
+        slot: Option<u32>,
+        /// The complication's type: short_text, long_text, ranged_value, icon, small_image, large_image or a number.
+        #[arg(long = "type")]
+        kind: Option<String>,
         /// auto (default), native or stock.
         #[arg(long)]
         backend: Option<String>,
@@ -2590,6 +2662,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             install,
             yes,
             boot,
+            lcd,
+            ram_mb,
+            heap_mb,
+            cores,
+            disk_mb,
         } => {
             let mut params = json!({"name": name, "device_type": device_type, "runtime": runtime, "platform": platform,
                 "system_image": system_image, "form_factor": form_factor});
@@ -2609,6 +2686,16 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if boot {
                 params["boot"] = json!(true);
             }
+            set_hardware(
+                &mut params,
+                [
+                    ("lcd", json!(lcd)),
+                    ("ram_mb", json!(ram_mb)),
+                    ("heap_mb", json!(heap_mb)),
+                    ("cores", json!(cores)),
+                    ("disk_mb", json!(disk_mb)),
+                ],
+            );
             let d = create_cli::create(params, create_cli::Extras { install, yes }, &mut call, err, &mut ask_a_person)?;
             writeln!(out, "{}", text(&d["udid"]))?;
             if let Some(id) = d["link"]["id"].as_str() {
@@ -2648,6 +2735,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             camera_front,
             balloon,
             balloon_mib,
+            cold,
+            wipe_data,
+            gpu,
+            memory_mb,
+            cores,
             companions,
             admission,
             admission_timeout,
@@ -2674,6 +2766,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 params["audio"] = json!(true);
             }
             set_balloon(&mut params, balloon, balloon_mib);
+            if cold {
+                params["cold"] = json!(true);
+            }
+            if wipe_data {
+                params["wipe_data"] = json!(true);
+            }
+            set_hardware(&mut params, [("gpu", json!(gpu)), ("memory_mb", json!(memory_mb)), ("cores", json!(cores))]);
             if companions {
                 params["companions"] = json!(true);
             }
@@ -2805,6 +2904,25 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if let Some(previous) = r["previous"]["owner"].as_str() {
                 writeln!(err, "simee: took the lease over from `{previous}`")?;
             }
+        }
+        Cmd::Journal { device, revert, to_seq, reveal } => {
+            let mut params = json!({"device": device});
+            if revert {
+                if let Some(seq) = to_seq {
+                    params["to_seq"] = json!(seq);
+                }
+            } else if reveal {
+                params["reveal"] = json!(true);
+            }
+            // The journal is state of the server process, as a lease is.
+            if !transport.connected() {
+                let why = transport.unused.as_deref().unwrap_or("no server answered");
+                anyhow::bail!(
+                    "`simee journal` needs a running server of this build (`simee serve`): the journal lives in the server process ({why})"
+                );
+            }
+            let r = transport.call(if revert { "journal_revert" } else { "journal" }, params)?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
         Cmd::Unpark { device, no_ready, ready_timeout } => {
             let r = call("unpark", json!({"device": device, "ready": !no_ready, "ready_timeout_s": ready_timeout}))?;
@@ -3446,6 +3564,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             };
             let params = json!({"device": device, "mode": mode, "task": task, "bundle_id": bundle_id, "bounds": bounds, "side": side, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("window_mode", params)?)?)?
+        }
+        Cmd::Wear { device, ambient, surface, id, watch_face, slot, kind, backend } => {
+            let params = json!({"device": device, "ambient": ambient, "surface": surface, "id": id, "watch_face": watch_face, "slot": slot, "type": kind, "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("wear", params)?)?)?
         }
         Cmd::System { device, dnd, animation_scale, brightness, screen_timeout_ms, backend, json } => {
             let params = json!({"device": device, "dnd": dnd, "animation_scale": animation_scale, "brightness": brightness, "screen_timeout_ms": screen_timeout_ms, "backend": backend});
@@ -4172,6 +4294,13 @@ fn set_admission(params: &mut Value, mode: Option<AdmissionMode>, timeout: Optio
 
 /// `--balloon` and `--balloon-mib` as `boot`'s and `boot_many`'s parameters (#2719), each only when
 /// given: an iOS device rejects neither, and an Android one boots without the balloon by default.
+/// Each hardware option that was given, by name (null ones are left out, so the API's defaults stay).
+fn set_hardware<const N: usize>(params: &mut Value, options: [(&str, Value); N]) {
+    for (name, value) in options.into_iter().filter(|(_, v)| !v.is_null()) {
+        params[name] = value;
+    }
+}
+
 fn set_balloon(params: &mut Value, balloon: bool, mib: Option<u64>) {
     if balloon {
         params["balloon"] = json!(true);
@@ -5761,6 +5890,7 @@ mod tests {
             "settings",
             "tasks",
             "window_mode",
+            "wear",
             "users",
             "widgets",
             "getprop",
@@ -6524,6 +6654,9 @@ mod tests {
         assert!(matches!(parse(&["reset", "a", "--no-keep-driver"]), Ok(Cmd::Reset { no_keep_driver: true, .. })));
         assert!(matches!(parse(&["reset", "a"]), Ok(Cmd::Reset { no_keep_driver: false, .. })));
         assert!(matches!(parse(&["device-lease", "a", "acquire", "--ttl", "5"]), Ok(Cmd::DeviceLease { ttl: Some(_), .. })));
+        assert!(matches!(parse(&["journal", "a"]), Ok(Cmd::Journal { revert: false, .. })));
+        assert!(matches!(parse(&["journal", "a", "--revert", "--to-seq", "3"]), Ok(Cmd::Journal { revert: true, to_seq: Some(3), .. })));
+        assert!(parse(&["journal", "a", "--to-seq", "3"]).is_err(), "--to-seq needs --revert");
         assert!(parse(&["device-lease", "a", "grab"]).is_err());
         assert_eq!(Cli::try_parse_from(["simee", "--owner", "ci", "devices"]).expect("arguments").owner.as_deref(), Some("ci"));
         assert_eq!(with_owner(json!({"device": "a"}), Some("ci")), json!({"device": "a", "owner": "ci"}));
