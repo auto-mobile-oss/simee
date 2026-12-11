@@ -57,6 +57,8 @@
 // Sorted by name (a test checks): a new module goes in its place, never at the tail.
 mod admission;
 mod android;
+#[cfg(any(target_os = "windows", test))]
+mod app_id;
 mod bezel;
 mod bodies;
 mod breakpoint_rules;
@@ -2638,6 +2640,10 @@ fn main() {
     sim_api::set_long_lived();
     // The title bar, taskbar and Alt+Tab icon on Windows (#2011); the exe's own icon is the
     // resource `build.rs` embeds. A headless run sets nothing.
+    #[cfg(target_os = "windows")]
+    if let Err(e) = app_id::set() {
+        eprintln!("simee-desktop: couldn't set the AppUserModelID: {e}");
+    }
     #[cfg(target_os = "windows")]
     if let Err(e) = rune::set_app_icon(include_bytes!("../../assets/brand/png/simee-icon-256.png").as_slice()) {
         eprintln!("simee-desktop: couldn't set the window icon: {e}");

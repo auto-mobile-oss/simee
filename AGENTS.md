@@ -15,7 +15,7 @@ for both is to match the stock tools exactly and then exceed them.
   `apps/emu`'s `shutdown_signals` (signal masks) and `host_windows.rs` (the console control handler), `crates/sim-encode`'s `src/openh264.rs` (one OpenH264
   `SetOption` call: a runtime bitrate change), `crates/sim-hostclock` (on macOS, one call each: `clock_gettime(CLOCK_UPTIME_RAW)` for the uptime clock, `clock_gettime(CLOCK_MONOTONIC_RAW)` for the continuous clock, and `mach_timebase_info`), `crates/emu-sparse`'s `src/macos.rs` (one
   `fcntl(F_PUNCHHOLE)` call) and `src/windows.rs` (`DeviceIoControl` and `GetFileInformationByHandleEx`: `FSCTL_SET_SPARSE`, `FSCTL_SET_ZERO_DATA` and `FILE_STANDARD_INFO`'s allocation size; Linux punches holes through rustix's safe `fallocate`), `desktop/src/surface.rs` (the zero-copy
-  bridge) and `crates/sim-camera`'s `avf.rs` (AVFoundation capture), `mf.rs` (Windows Media Foundation capture, device notifications and the camera privacy keys: COM and registry calls) and `v4l2.rs` (Linux V4L2
+  bridge), `desktop/src/app_id.rs` (one Windows shell call: the AppUserModelID) and `crates/sim-camera`'s `avf.rs` (AVFoundation capture), `mf.rs` (Windows Media Foundation capture, device notifications and the camera privacy keys: COM and registry calls) and `v4l2.rs` (Linux V4L2
   ioctls). Every `unsafe` block carries a `// SAFETY:` comment
   (`clippy::undocumented_unsafe_blocks` is denied or warned there). Everything else forbids it.
 - Private service APIs are reached by selector/symbol lookup at runtime and checked with
