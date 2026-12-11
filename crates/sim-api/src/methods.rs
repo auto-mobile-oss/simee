@@ -518,6 +518,29 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Pure in-process state: no stock tool does this, so `backend` does not apply",
     ),
     (
+        "journal",
+        "device, reveal?",
+        "What a lease's changes replaced (#2462), on Android: under a `device_lease`, a journaled setter reads the value it is about to replace and \
+         records it first; the first prior wins, so a second change keeps what the device had before the first. Lists the device's \
+         entries oldest first: seq, owner, kind (`setting:<namespace>:<key>`), key, method, backend_used (the path the setter ran on), \
+         state (applied, reverted, diverged, revert_failed) and prior and applied, redacted unless `reveal` (they can hold user data). \
+         `dirty` is true when an entry couldn't be put back. `journaled` names the methods that record (`settings` put and delete on \
+         Android so far) and `not_journaled` the setters that don't yet: their changes stay. A lease's end (release, force, ttl, connection) puts the priors back. The journal \
+         lives in the server process: a restart or a crash loses it. A revert that keeps failing is retried a few times with a growing delay, then \
+         the entry is `abandoned` and reported here; finished entries are pruned beyond 256, and a deleted device's are dropped. Returns device, holder, count, dirty, journaled, not_journaled, entries. Pure in-process state, so \
+         `backend` does not apply",
+    ),
+    (
+        "journal_revert",
+        "device, to_seq?",
+        "Puts back what the journal recorded on a device (#2462), newest first, keeping the lease held; `to_seq` puts back only the \
+         entries after that seq. Each entry is compared with the device first: a value equal to what the change left is written back \
+         (or deleted, when the setting wasn't there); one already as it was counts as reverted; one someone else changed since is left \
+         alone and reported `diverged`. Each entry uses the path its setter ran on (native or stock) and falls back to auto when that path has gone; every step \
+         says which ran in backend_used. `backend` does not apply (it is the setter's own choice). Returns device, reverted \
+         (count), steps [{seq, kind, key, outcome (reverted|diverged|revert_failed), backend_used, error?}]",
+    ),
+    (
         "highlight",
         "device?, shapes?, ttl_ms?(5000), append?(false), clear?(false), backend?(auto|native|stock)",
         "Shapes drawn over a device's frames on the host (#2525), on both platforms: screenshots (`screenshot` with `highlights: true`) and Linux \
@@ -1419,6 +1442,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          have (an empty one is \"\"); without, every property. backend: stock is the `adb` binary; native is \
          the same `getprop` over simee's own adb client, for devices simee's emu runs (auto runs stock on a stock emulator). \
          Not on iOS",
+    ),
+    // A Wear OS watch's ambient mode and surfaces (#2523).
+    (
+        "wear",
+        "device, ambient?(on|off), surface?(tile|complication|watch_face), id?, watch_face?, slot?, type?, backend?(auto|native|stock)",
+        "Drives a Wear OS watch: ambient (on|off) sends the power keys (KEYCODE_SLEEP, KEYCODE_WAKEUP) and reads `dumpsys power`'s \
+         wakefulness back (Dozing is ambient, Awake is interactive; ambient needs the always-on display on, and the result says \
+         `reached`); surface tile adds the tile `id` (a pkg/cls component) to the carousel and shows it (returns index); watch_face \
+         sets `id`, a pkg/cls component or a bare package for a Watch Face Format face; complication puts the provider `id` \
+         (pkg/cls) in `slot` with `type` (short_text, long_text, ranged_value, icon, small_image, large_image, or the AndroidX \
+         number) of `watch_face` (a component or package; the current face when omitted). Both may be given: ambient runs first; with \
+         neither it only reads the power state. Returns {ambient: {requested, wakefulness, reached}, surface?: {command, result, index?, shown?}, backend_used, \
+         fallback_reason?}. The surface calls use the Wear OS system's undocumented debug broadcast: a result of 0 means this image \
+         has no receiver. backend: stock is adb; native isn't built yet, so auto runs stock. Not on iOS",
     ),
     // Android's settings provider (#2444).
     (
@@ -3225,6 +3262,9 @@ const ALL_PLATFORMS: &[&str] = &[
 const ANDROID_ONLY: &[&str] = &[
     // The crash feed over DropBox (#2469).
     "failures_watch",
+    // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
+    "journal",
+    "journal_revert",
     // ART method tracing of one app (#723).
     "method_trace",
     // The whole system sampled from the hypervisor (#186).
@@ -3255,6 +3295,7 @@ const ANDROID_ONLY: &[&str] = &[
     // Tasks and their windowing modes (#2483).
     "tasks",
     "window_mode",
+    "wear",
     "connectivity",
     "display_profile",
     "screen_lock",
@@ -3534,7 +3575,10 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     // Checked before anything is made; `create` checks its own (its AVD is written tagged).
     let created_by = if matches!(method, "clone" | "import") { crate::storage::created_by_param(p)? } else { None };
     let prior = ensure_unparked(s, method, p, passive)?;
+    // Under a lease, a journaled setter's prior is read first and recorded once it worked (#2462).
+    let journaled = crate::journal::before(s, method, p);
     let result = routed(s, method, p).map_err(|e| explain_no_match(&e, p, searched.as_deref(), Some(s.android.backend().avd_home())));
+    crate::journal::after(journaled, &result);
     let result = match (result, created_by) {
         (Ok(made), Some(tag)) => tag_made(s, method, made, tag),
         (result, _) => result,
@@ -5054,6 +5098,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::thumbnail::is_method(m) => crate::thumbnail::call(s, p),
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
         m if crate::lease::is_method(m) => crate::lease::call(s, p),
+        m if crate::journal::is_method(m) => crate::journal::call(s, m, p),
         // Records what it replaces under a lease, put back when the lease ends (#2463).
         m if crate::awake::is_method(m) => crate::awake::call(s, m, p),
         m if crate::highlight::is_method(m) => crate::highlight::call(s, p),

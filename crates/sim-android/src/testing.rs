@@ -1711,6 +1711,18 @@ shell)
       echo "$2" >> "$d/wm.log"
       if [ ! -e "$d/wmshell.prefixed" ] && [ -e "$d/activities.split" ]; then cp "$d/activities.split" "$d/activities.dump"; fi; true;;
     "dumpsys activity service SystemUIService WMShell "*) echo "$2" >> "$d/wm.log"; true;;
+    # `wear` (#2523): the power keys set the wakefulness `dumpsys power` reads (unless `wear.stuck`
+    # is there), and the DEBUG_SURFACE broadcast answers result=1 (an add-tile with Index=[2]),
+    # result=0 with `wear.old`, result=3 with `wear.refuse`. `wear.log` lists the commands run.
+    "input keyevent KEYCODE_SLEEP"|"input keyevent KEYCODE_WAKEUP")
+      echo "$2" >> "$d/wear.log"
+      if [ ! -e "$d/wear.stuck" ]; then case "$2" in *SLEEP) echo Dozing > "$d/wear.wake";; *) echo Awake > "$d/wear.wake";; esac; fi;;
+    "dumpsys power") printf 'POWER MANAGER (dumpsys power)\n\nPower Manager State:\n  mWakefulness=%s\n  mWakefulnessChanging=false\n' "$(cat "$d/wear.wake" 2>/dev/null || echo Awake)";;
+    "am broadcast -a com.google.android.wearable.app.DEBUG_S"*)
+      echo "$2" >> "$d/wear.log"
+      if [ -e "$d/wear.old" ]; then printf 'Broadcasting: Intent { }\nBroadcast completed: result=0\n'
+      elif [ -e "$d/wear.refuse" ]; then printf 'Broadcast completed: result=3, data="A complication slot is required."\n'
+      else case "$2" in *add-tile*) printf 'Broadcast completed: result=1, data="Index=[2]"\n';; *) printf 'Broadcast completed: result=1\n';; esac; fi;;
     "input keyevent KEYCODE_HOME") echo "$2" >> "$d/wm.log"; [ -e "$d/activities.pip" ] && cp "$d/activities.pip" "$d/activities.dump"; true;;
     "settings get global enable_freeform_support"|"settings get global force_resizable_activities") cat "$d/wm.setting.${2##* }" 2>/dev/null || echo null;;
     "settings put global enable_freeform_support "*|"settings put global force_resizable_activities "*)

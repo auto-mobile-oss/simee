@@ -451,6 +451,20 @@ enum Cmd {
         #[arg(long, value_name = "SECONDS")]
         ttl: Option<f64>,
     },
+    /// Android: list what a device lease changed (`journal`), or with `--revert` put it back
+    /// (`journal_revert`). The journal lives in the server (`simee serve`).
+    Journal {
+        device: String,
+        /// Put back what the journal recorded, newest first, instead of listing it.
+        #[arg(long)]
+        revert: bool,
+        /// With `--revert`: only the entries after this seq.
+        #[arg(long, value_name = "SEQ", requires = "revert")]
+        to_seq: Option<u64>,
+        /// Show the recorded values (they can hold user data); listing only.
+        #[arg(long, conflicts_with = "revert")]
+        reveal: bool,
+    },
     /// Unpark a device and wait until it is ready. iOS: SIGCONT what `park` stopped. Android:
     /// resume the guest's clock, wait for adb's shell, and step its wall clock by the time frozen.
     Unpark {
@@ -1297,6 +1311,34 @@ enum Cmd {
         /// With one name: print the value alone (empty when the device doesn't have it).
         #[arg(long)]
         value: bool,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android: a Wear OS watch's ambient mode and surfaces: `wear <device> --ambient on`, `wear
+    /// <device> --surface tile --id com.example.wear/.TileService`, `--surface watch_face --id
+    /// <component or package>`, or `--surface complication --id <provider> --slot 0 --type
+    /// short_text [--watch-face <face>]`.
+    Wear {
+        device: String,
+        /// on or off.
+        #[arg(long)]
+        ambient: Option<String>,
+        /// tile, complication or watch_face.
+        #[arg(long)]
+        surface: Option<String>,
+        /// The surface's component (pkg/cls); a watch face may be a bare package.
+        #[arg(long)]
+        id: Option<String>,
+        /// The face a complication goes on (a component or package); the current one when omitted.
+        #[arg(long)]
+        watch_face: Option<String>,
+        /// The complication's slot.
+        #[arg(long)]
+        slot: Option<u32>,
+        /// The complication's type: short_text, long_text, ranged_value, icon, small_image, large_image or a number.
+        #[arg(long = "type")]
+        kind: Option<String>,
         /// auto (default), native or stock.
         #[arg(long)]
         backend: Option<String>,
@@ -2806,6 +2848,25 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "simee: took the lease over from `{previous}`")?;
             }
         }
+        Cmd::Journal { device, revert, to_seq, reveal } => {
+            let mut params = json!({"device": device});
+            if revert {
+                if let Some(seq) = to_seq {
+                    params["to_seq"] = json!(seq);
+                }
+            } else if reveal {
+                params["reveal"] = json!(true);
+            }
+            // The journal is state of the server process, as a lease is.
+            if !transport.connected() {
+                let why = transport.unused.as_deref().unwrap_or("no server answered");
+                anyhow::bail!(
+                    "`simee journal` needs a running server of this build (`simee serve`): the journal lives in the server process ({why})"
+                );
+            }
+            let r = transport.call(if revert { "journal_revert" } else { "journal" }, params)?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        }
         Cmd::Unpark { device, no_ready, ready_timeout } => {
             let r = call("unpark", json!({"device": device, "ready": !no_ready, "ready_timeout_s": ready_timeout}))?;
             let mut line = String::new();
@@ -3446,6 +3507,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             };
             let params = json!({"device": device, "mode": mode, "task": task, "bundle_id": bundle_id, "bounds": bounds, "side": side, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("window_mode", params)?)?)?
+        }
+        Cmd::Wear { device, ambient, surface, id, watch_face, slot, kind, backend } => {
+            let params = json!({"device": device, "ambient": ambient, "surface": surface, "id": id, "watch_face": watch_face, "slot": slot, "type": kind, "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("wear", params)?)?)?
         }
         Cmd::System { device, dnd, animation_scale, brightness, screen_timeout_ms, backend, json } => {
             let params = json!({"device": device, "dnd": dnd, "animation_scale": animation_scale, "brightness": brightness, "screen_timeout_ms": screen_timeout_ms, "backend": backend});
@@ -5761,6 +5826,7 @@ mod tests {
             "settings",
             "tasks",
             "window_mode",
+            "wear",
             "users",
             "widgets",
             "getprop",
@@ -6524,6 +6590,9 @@ mod tests {
         assert!(matches!(parse(&["reset", "a", "--no-keep-driver"]), Ok(Cmd::Reset { no_keep_driver: true, .. })));
         assert!(matches!(parse(&["reset", "a"]), Ok(Cmd::Reset { no_keep_driver: false, .. })));
         assert!(matches!(parse(&["device-lease", "a", "acquire", "--ttl", "5"]), Ok(Cmd::DeviceLease { ttl: Some(_), .. })));
+        assert!(matches!(parse(&["journal", "a"]), Ok(Cmd::Journal { revert: false, .. })));
+        assert!(matches!(parse(&["journal", "a", "--revert", "--to-seq", "3"]), Ok(Cmd::Journal { revert: true, to_seq: Some(3), .. })));
+        assert!(parse(&["journal", "a", "--to-seq", "3"]).is_err(), "--to-seq needs --revert");
         assert!(parse(&["device-lease", "a", "grab"]).is_err());
         assert_eq!(Cli::try_parse_from(["simee", "--owner", "ci", "devices"]).expect("arguments").owner.as_deref(), Some("ci"));
         assert_eq!(with_owner(json!({"device": "a"}), Some("ci")), json!({"device": "a", "owner": "ci"}));
