@@ -216,6 +216,13 @@ enum Cmd {
         /// Print JSON.
         #[arg(long)]
         json: bool,
+        /// Run the fixes that need no sudo or Apple ID (installs of Android's SDK pieces), after one
+        /// confirmation, then check again.
+        #[arg(long)]
+        fix: bool,
+        /// Answer `--fix`'s confirmation.
+        #[arg(long, short = 'y', requires = "fix")]
+        yes: bool,
     },
     /// Open the desktop window of this simee's version: one installed beside simee or in its
     /// package's prefix, else (macOS) one in /Applications or ~/Applications, else one fetched
@@ -2489,8 +2496,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 write!(out, "{}", list_text(&devices)?)?;
             }
         }
-        Cmd::Doctor { json } => {
-            let r = call("doctor", json!({}))?;
+        Cmd::Doctor { json, fix, yes } => {
+            let mut r = call("doctor", json!({}))?;
+            if fix {
+                let mut ask = |q: &str| ask_a_person(q);
+                if doctor::run_fixes(&r, yes, &mut ask, &mut call, err)? {
+                    r = call("doctor", json!({}))?;
+                }
+            }
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             } else {
