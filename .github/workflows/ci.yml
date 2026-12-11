@@ -331,6 +331,7 @@ jobs:
       # (.config/nextest.toml's `compute` group).
       - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
       - run: scripts/test-coverage-prune.sh
+      - run: scripts/test-coverage-report.sh
       # Builds nothing but asks cargo for the workspace's crates, so it runs where cargo is.
       - run: scripts/test-check-new-crates.sh
 
@@ -433,21 +434,13 @@ jobs:
       # emu-kvm's tests that drive real KVM guests (ignored where there is no KVM).
       - uses: ./.github/actions/enable-kvm
       - run: cargo llvm-cov nextest --locked -p simee-emu-kvm --cargo-profile ci --no-report --hide-progress-bar --run-ignored only -E 'not test(notify_cost)'
-      # A child killed while its profile runtime writes at exit leaves a truncated .profraw, and
-      # one unreadable profile fails the whole merge after every test passed (#758): drop and name
-      # those first. The floor below still applies to what's left.
-      - run: scripts/coverage-prune.sh target/llvm-cov-target
-      # One report: each `cargo llvm-cov report` merges every profile again (7423 on 2026-12-08,
-      # about 40 s), so the summary table and the floor come from the same pass. Nothing read the
-      # lcov file this step used to upload as well.
-      - run: |
-          set -o pipefail
-          echo '### Coverage (Linux)' >> "$GITHUB_STEP_SUMMARY"
-          echo '```text' >> "$GITHUB_STEP_SUMMARY"
-          status=0
-          cargo llvm-cov report --profile ci --summary-only --fail-under-lines 85 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          exit "$status"
+      # One report: each `cargo llvm-cov report` merges every profile (9653 on 2026-12-11, about
+      # 60 s), so the summary table and the floor come from the same pass. A child killed while its
+      # profile runtime writes at exit leaves a truncated .profraw, and one unreadable profile fails
+      # the merge after every test passed (#758): only when the report fails, the script drops and
+      # names those, then reports once more, and the second report's status is the step's. The
+      # always-on prune cost 48-76 s a run and dropped nothing in 7 sampled runs (#3233).
+      - run: scripts/ci/coverage-report.sh target/llvm-cov-target
 
   # The on-device Android build (ondevice/android, #2453): the debug APKs and the modules' unit tests, on the runner image's
   # JDK 21 and Android SDK. The iOS half is a step of `lint-test`. The Gradle cache is restored

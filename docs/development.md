@@ -646,12 +646,15 @@ prose is written `argv\[0\]`. Docs of macOS-only code are built by the macOS job
 ## Coverage
 
 CI's `linux-coverage` job runs the tests once, instrumented, beside the `linux` job, and fails under its `--fail-under-lines` floor
-(raise it with coverage, never lower it). Before the report, `scripts/coverage-prune.sh` drops any
-`.profraw` that `llvm-profdata` can't read (#758), checking them in parallel, one job per CPU
-(a workspace run leaves about 7400). A child killed while its profile runtime writes
-at exit leaves one truncated, and one bad file fails the whole merge. Each dropped file is named in
-the log (its name holds the writer's PID and binary signature) and counted in the job summary, so
-the test behind it can be found. Its tests are `scripts/test-coverage-prune.sh`.
+(raise it with coverage, never lower it). The step is `scripts/ci/coverage-report.sh`: one
+`cargo llvm-cov report`, and only when it fails, `scripts/coverage-prune.sh` drops any `.profraw`
+that `llvm-profdata` can't read (#758), checking them in parallel, one job per CPU (a workspace
+run leaves about 9600), and the report runs once more; the second report's status is the step's.
+A child killed while its profile runtime writes at exit leaves one truncated, and one bad file
+fails the whole merge. Each dropped file is named in the log (its name holds the writer's PID and
+binary signature) and listed in the job summary with a warning, so the test behind it can be found.
+Pruning first cost 48-76 s a run and dropped nothing in 7 sampled runs (#3233). Their tests are
+`scripts/test-coverage-prune.sh` and `scripts/test-coverage-report.sh`.
 
 ## Generated docs
 
