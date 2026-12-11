@@ -4,11 +4,15 @@
 # or `CARGO_*` change saves a new entry beside the old one, which otherwise stays until it has
 # gone 7 days unused or GitHub evicts something at the 10 GB cap. The rust-toolchain action's
 # `rustup-<channel>-<host>-<hash>` and the chrome action's `chrome-<OS>-<arch>-<version>` do the
-# same when the pinned toolchain or Chrome changes. Per prefix (rust-cache's key without its two
-# hashes, rustup's host, Chrome's OS and arch), on main's ref, this keeps the most recently
+# same when the pinned toolchain or Chrome changes. So do the on-device Gradle cache
+# (`ondevice-gradle-<hash>`, 3.3 GB, saved under a new key whenever its inputs change), the Windows
+# system image (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`) and QEMU
+# (`qemu-<version>-<arch>-<OS>-v<N>`). Per family (cache-prefix.jq: rust-cache's key without its
+# two hashes, rustup's host, Chrome's OS and arch, the system image's tag and ABI, QEMU's arch and
+# OS), on main's ref, this keeps the most recently
 # created entry and deletes the rest. Created, not last accessed: a pull request still on the old
 # lockfile restores the old entry, and keeping that one would delete the entry main just saved.
-# Other caches (QEMU, golden images, which prune themselves) are left alone. It runs after the
+# Golden images prune themselves and are left alone. It runs after the
 # saves: in ci.yml's `cache-usage` (which waits for CI's saving jobs) and in cache-prune.yml
 # (after each run on main of the other workflows that save), so a superseded entry lives minutes,
 # not until the next run.
@@ -18,12 +22,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 superseded='
-  def prefix:
-    if test("^v0-rust-.+-[0-9a-f]+-[0-9a-f]+$") then sub("-[0-9a-f]+-[0-9a-f]+$"; "")
-    elif test("^rustup-.+-[^-]+-[^-]+-[^-]+-[0-9a-f]+$") then
-      "rustup-" + capture("-(?<host>[^-]+-[^-]+-[^-]+)-[0-9a-f]+$").host
-    elif test("^chrome-[^-]+-[^-]+-.+$") then capture("^(?<p>chrome-[^-]+-[^-]+)-").p
-    else null end;
+  include "cache-prefix";
   [.actions_caches[]
     | select(.ref == "refs/heads/main")
     | . + {prefix: (.key | prefix)}
@@ -37,7 +36,7 @@ else
   repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}
   json=$(bash "$here/cache-list.sh") || exit 2
 fi
-rows=$(jq -r "$superseded" <<<"$json") || exit 2
+rows=$(jq -L "$here" -r "$superseded" <<<"$json") || exit 2
 if [ -z "$rows" ]; then
   echo "no superseded cache entries"
   exit 0

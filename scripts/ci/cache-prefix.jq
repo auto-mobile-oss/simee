@@ -1,0 +1,20 @@
+# The family of an Actions cache key: the key without the part that changes when its inputs do.
+# Shared by cache-prune.sh (keeps the newest entry per family) and cache-usage.sh (totals per
+# family), so the two agree. null for a key no family covers (golden images prune themselves).
+#   v0-rust-<shared-key>-<environment hash>-<lockfile hash>        -> v0-rust-<shared-key>
+#   rustup-<channel>-<host>-<hash>                                 -> rustup-<host>
+#   chrome-<OS>-<arch>-<version>                                   -> chrome-<OS>-<arch>
+#   ondevice-gradle-<hash>                                         -> ondevice-gradle
+#   windows-sysimg-android-<api>-<tag>-<abi>-v<N>                  -> windows-sysimg-<tag>-<abi>
+#   qemu-<version>-<arch>-<OS>-v<N>                                -> qemu-<arch>-<OS>
+def prefix:
+  if test("^v0-rust-.+-[0-9a-f]+-[0-9a-f]+$") then sub("-[0-9a-f]+-[0-9a-f]+$"; "")
+  elif test("^rustup-.+-[^-]+-[^-]+-[^-]+-[0-9a-f]+$") then
+    "rustup-" + capture("-(?<host>[^-]+-[^-]+-[^-]+)-[0-9a-f]+$").host
+  elif test("^chrome-[^-]+-[^-]+-.+$") then capture("^(?<p>chrome-[^-]+-[^-]+)-").p
+  elif test("^ondevice-gradle-[0-9a-f]+$") then "ondevice-gradle"
+  elif test("^windows-sysimg-android-[0-9]+-.+-v[0-9]+$") then
+    "windows-sysimg-" + capture("^windows-sysimg-android-[0-9]+-(?<ta>.+)-v[0-9]+$").ta
+  elif test("^qemu-[0-9.]+-.+-v[0-9]+$") then
+    "qemu-" + capture("^qemu-[0-9.]+-(?<a>.+)-v[0-9]+$").a
+  else null end;
