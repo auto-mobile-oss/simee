@@ -394,6 +394,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `device_finish`
   - `battery`
   - `phone_call`
+  - `audio_event`
   - `sms`
   - `car_start`
   - `car_stop`

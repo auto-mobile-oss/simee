@@ -1159,6 +1159,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("battery", "{level: number, ac: boolean, status: string, health: string, present: boolean}"),
     ("cellular", "{voice: string|null, data: string|null}"),
     ("phone_call", r#"[{direction: "inbound"|"outbound", number: string, state: string}]"#),
+    (
+        "audio_event",
+        r#"{kind: string, platform: "android", sent: string, request: {action: "request"|"abandon", gain?: string, usage?: string},
+            held: boolean, backend: "guest_agent", limits: [string]}"#,
+    ),
     ("sms", "null"),
     ("sensor", "{name: string, values: [number]} | {sensors: [string]}"),
     ("shake", r#"null|{backend_used: "native"|"stock", fallback_reason?: string}"#),

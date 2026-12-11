@@ -104,6 +104,17 @@
 // uid whose entries the host keeps. A clear is `clear <id>` per buffer on the stream socket `logd`.
 // Replies {"ok":true,"entries":[..],"uid"?} or {"ok":true,"cleared":[ids]}.
 //
+// And `audio_event`'s focus kinds (#2953): audio focus taken from apps and given back, as another
+// app taking it would, through IAudioService (no `cmd` takes focus):
+//   {"v","op":"audio_focus","action":"request","gain":<AUDIOFOCUS_GAIN*>,"usage":<USAGE_*>}
+//   {"v","op":"audio_focus","action":"abandon"}
+// A request is requestAudioFocus with one client id ("simee-audio-event"), the calling package
+// com.android.shell, a binder this agent keeps and no focus dispatcher (simee listens for
+// nothing); it holds the focus as long as this process lives (AudioService abandons a dead
+// client's), and a second request replaces the first. An abandon is abandonAudioFocus for that
+// client. Replies {"ok":true,"result":<AUDIOFOCUS_REQUEST_*>,"held":<simee holds focus after>,
+// "was_held":<it did before>}. A failure is "requestAudioFocus|abandonAudioFocus: <exception>".
+//
 // Lines on stdout (the log the host polls): "simee-settings ready pid=<pid> api=<sdk> version=<v>",
 // or "simee-settings error <code>: <why>" before exiting.
 
@@ -458,6 +469,9 @@ public final class SimeeSettings {
         }
         if (op.equals("logs")) {
             return Logs.run(req);
+        }
+        if (op.equals("audio_focus")) {
+            return AudioFocus.run(req);
         }
         String ns = req.optString("ns");
         if (!ns.equals("system") && !ns.equals("secure") && !ns.equals("global")) {
@@ -1855,6 +1869,76 @@ public final class SimeeSettings {
             }
             Object flags = m.getParameterTypes()[1] == long.class ? (Object) 0L : (Object) 0;
             return (Integer) invoke(m, pm, pkg, flags, 0);
+        }
+    }
+
+    // ---- audio_event's focus kinds (#2953) --------------------------------------------------------
+
+    static final class AudioFocus {
+        static final String CLIENT = "simee-audio-event";
+        /** The binder of the request simee holds, null when it holds none. */
+        static IBinder token;
+        static android.media.AudioAttributes attributes;
+
+        static JSONObject run(JSONObject req) throws Exception {
+            Object audio = systemService("audio", "android.media.IAudioService$Stub");
+            String action = req.optString("action");
+            JSONObject out = new JSONObject();
+            synchronized (AudioFocus.class) {
+                out.put("was_held", token != null);
+                if (action.equals("request")) {
+                    android.media.AudioAttributes aa = new android.media.AudioAttributes.Builder()
+                            .setUsage(req.getInt("usage")).build();
+                    IBinder cb = new Binder();
+                    Method m = null;
+                    for (Method c : audio.getClass().getMethods()) {
+                        int n = c.getParameterTypes().length;
+                        if (c.getName().equals("requestAudioFocus") && (n == 9 || n == 10)) {
+                            m = c;
+                        }
+                    }
+                    if (m == null) {
+                        return error("failed", "requestAudioFocus: no signature this agent knows on API " + Build.VERSION.SDK_INT);
+                    }
+                    int gain = req.getInt("gain");
+                    Object result;
+                    try {
+                        // (aa, durationHint, cb, fd, clientId, callingPackage, [attributionTag,] flags, policy, sdk)
+                        result = m.getParameterTypes().length == 10
+                                ? invoke(m, audio, aa, gain, cb, null, CLIENT, SHELL_PACKAGE, null, 0, null, Build.VERSION.SDK_INT)
+                                : invoke(m, audio, aa, gain, cb, null, CLIENT, SHELL_PACKAGE, 0, null, Build.VERSION.SDK_INT);
+                    } catch (Exception e) {
+                        return thrown("requestAudioFocus", e);
+                    }
+                    int code = (Integer) result;
+                    if (code == 1) {
+                        token = cb;
+                        attributes = aa;
+                    }
+                    out.put("result", code);
+                } else if (action.equals("abandon")) {
+                    int code = 1;
+                    if (token != null) {
+                        Method m = method(audio, "abandonAudioFocus", 4);
+                        if (m == null) {
+                            return error("failed", "abandonAudioFocus: no signature this agent knows on API " + Build.VERSION.SDK_INT);
+                        }
+                        try {
+                            code = (Integer) invoke(m, audio, null, CLIENT, attributes, SHELL_PACKAGE);
+                        } catch (Exception e) {
+                            return thrown("abandonAudioFocus", e);
+                        }
+                        token = null;
+                        attributes = null;
+                    }
+                    out.put("result", code);
+                } else {
+                    return error("bad", "audio_focus: unknown action `" + action + "` (request or abandon)");
+                }
+                out.put("held", token != null);
+            }
+            out.put("ok", true);
+            return out;
         }
     }
 }

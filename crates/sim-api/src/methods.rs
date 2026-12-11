@@ -2567,6 +2567,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          while dialing); list (the default) only lists",
     ),
     (
+        "audio_event",
+        "device, kind(interruption_begin|interruption_end|headset_connect|headset_disconnect|bluetooth_connect|bluetooth_disconnect|focus_loss|focus_loss_transient|focus_gain)",
+        "Audio interruptions and focus changes an app reacts to (#2953). Android, from API 30: simee's guest agent asks \
+         AudioService for audio focus as shell and holds it, so the app that holds focus gets onAudioFocusChange as it would \
+         from another app: focus_loss takes AUDIOFOCUS_GAIN for media (the app gets AUDIOFOCUS_LOSS and leaves the focus \
+         stack, so a later focus_gain sends it nothing), focus_loss_transient AUDIOFOCUS_GAIN_TRANSIENT for media \
+         (AUDIOFOCUS_LOSS_TRANSIENT), interruption_begin AUDIOFOCUS_GAIN_TRANSIENT for voice communication, as a call takes \
+         it (AUDIOFOCUS_LOSS_TRANSIENT); focus_gain and interruption_end give simee's focus back (the app that lost it \
+         transiently gets AUDIOFOCUS_GAIN). Only focus changes: no route, device or call state changes, and the focus lasts \
+         while the agent runs (a reboot or a new simee build gives it back). headset_connect and headset_disconnect are \
+         refused: the images' audio policy declares no wired headset output, so no AudioDeviceCallback route change can be \
+         made without changing it. bluetooth_connect and bluetooth_disconnect are refused until emu's Bluetooth controller \
+         (#2960). Returns {kind, platform, sent (what the app was sent), request ({action, gain?, usage?}: what simee asked \
+         AudioService), held (simee holds focus now), backend: guest_agent, limits}. Not on iOS yet: AVAudioSession's \
+         notifications are posted inside the app's process, so they come with the in-process audio shim (#2948)",
+    ),
+    (
         "sms",
         "device, from, text",
         "Deliver an SMS to the device (the console's `sms send`), which the guest's SMS provider stores and the default SMS \
@@ -3084,6 +3101,8 @@ const ANDROID_ONLY: &[&str] = &[
     "screen_lock",
     // The vibrations apps ask for (#2954); iOS comes with the in-process shim (#2948).
     "haptics",
+    // Audio focus changes and interruptions (#2953); iOS comes with the in-process shim (#2948).
+    "audio_event",
     "push_file",
     "pull_file",
     // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
