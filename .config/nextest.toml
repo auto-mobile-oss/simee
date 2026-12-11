@@ -17,6 +17,7 @@ success-output = "immediate"
 whep-browser = { max-threads = 1 }
 compute = { max-threads = "num-cpus" }
 device-parity = { max-threads = 1 }
+whpx = { max-threads = 1 }
 device-e2e = { max-threads = 1 }
 
 [[profile.default.overrides]]
@@ -29,6 +30,13 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 [[profile.default.overrides]]
 filter = 'package(simee) & binary(parity_backend)'
 test-group = 'device-parity'
+
+# emu-whpx's tests make one guest partition at a time (`one_partition()`, a lock in the test
+# process): partitions made in parallel failed `WHvMapGpaRange` on the hosted Windows runners
+# (#2256). Under nextest each test is its own process and that lock holds nothing, so one at a time.
+[[profile.default.overrides]]
+filter = 'package(simee-emu-whpx)'
+test-group = 'whpx'
 
 # The e2e and e2e_android tests launch, terminate and press home on one device's front app (#3177).
 # `FRONT_APP` in each test file serializes them under plain `cargo test`, one process; nextest runs
