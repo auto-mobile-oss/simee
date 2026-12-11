@@ -2091,9 +2091,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          screen is in front: the keyguard shows and no app shows over it), keyguard_showing (the keyguard, iOS: \
          SpringBoard's lockstate, shows at all, an app such as Camera may be over it), and on Android secure (unlocking \
          needs a credential) and rotation (degrees, as rotate reports it), on iOS orientation (as rotate takes it) and \
-         app_switcher. A field the platform doesn't have, or the read didn't say, is null. backend: Android's stock path \
-         is one `adb shell` of dumpsys activity, window policy, power and window displays (native, emu's guest channel, \
-         isn't built yet, so auto runs stock); iOS's native path reads the apps on screen through observe's helper (the \
+         app_switcher. A field the platform doesn't have, or the read didn't say, is null. backend: Android's paths run \
+         one shell of dumpsys activity, window policy, power and window displays, native over simee's own adb client (no \
+         adb binary; devices simee's emu runs), stock over `adb shell`; iOS's native path reads the apps on screen through observe's helper (the \
          first call starts it, about 3 s) and SpringBoard's lockstate and hasBlankedScreen notification states through \
          CoreSimulator; iOS's stock path reads the same states with `simctl spawn <udid> notifyutil -g`, the running apps \
          with `simctl spawn <udid> launchctl list`, and the front app from the host's `ps -o pid=,pri=`: the one app above the \
