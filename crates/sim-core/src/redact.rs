@@ -50,6 +50,8 @@ fn content_fields(tool: &str) -> &'static [&'static str] {
         "push" => &["payload"],
         // An SMS body is often a one-time code; the console's commands carry SMS text, finger and event injection.
         "sms" => &["text"],
+        // What is said to Siri is what the caller typed (#2486).
+        "siri" => &["phrase"],
         "console" => &["command", "commands"],
         "notify" => &["extras"],
         // `act`'s arguments carry set_text's text, and `expect` what a field showed (#2115).
