@@ -717,6 +717,17 @@ canvas into **playback mode**:
   pans sideways. The filmstrip is a placeholder band until the player makes thumbnails. The lanes
   are drawn per pixel column, so their cost is the width's, not the row count's.
 
+### Touch indicators (#3006)
+
+A recording's taps, long presses and swipes are drawn over the frame at their recorded times: a
+ring that grows and fades for a tap, one held at full size for a long press (a `tap` with
+`hold_ms` of 500 or more), a ring and a fading trail for a swipe. `sim_recording::recording::touch`
+is the pure model (the same time gives the same marks); the player lays them over the frame as a
+vector layer on the host (the desktop's own clicks and drags, recorded as raw `touch` samples, draw as taps and trails too), so the recording and the device never change and the same take renders
+with or without them. `PlaybackSession::touches` holds the `Style` (`size` as a fraction of the
+frame's width, `color`, `fade_ms`) or `None` for none. Not yet: a take script's step that sets the
+style, and the scene's screen reading it (the scene has no recording source yet).
+
 ### One shared cursor
 
 The pure model lives in `sim_recording::timeline` (tested without a window): a `Cursor { t_ns, anchor: Option<(Track, line)>,

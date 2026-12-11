@@ -150,6 +150,7 @@ pub mod media;
 #[cfg(not(target_family = "wasm"))]
 pub mod mem_artifacts;
 pub mod multitouch;
+pub mod native_bridge;
 pub mod net;
 pub mod netsim;
 pub mod network;
