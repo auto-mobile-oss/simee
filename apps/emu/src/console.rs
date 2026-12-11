@@ -2158,6 +2158,29 @@ mod tests {
         TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port()
     }
 
+    /// Adds each `(protocol, guest port)` redirection on one fresh host port and returns it. A
+    /// port `free_port` found can be taken before the add binds it (Windows hands a just-released
+    /// port out again quickly), so on the bind KO it undoes the adds so far and tries another.
+    fn redir_on_free_port(info: &ConsoleInfo, adds: &[(&str, u16)]) -> u16 {
+        let cant = "KO: can't setup redirection, port probably used by another program on host";
+        'ports: for _ in 0..20 {
+            let port = free_port();
+            for (i, (proto, guest)) in adds.iter().enumerate() {
+                let reply = run(info, &format!("redir add {proto}:{port}:{guest}"));
+                if reply == "OK" {
+                    continue;
+                }
+                assert_eq!(reply, cant);
+                for (proto, _) in &adds[..i] {
+                    assert_eq!(run(info, &format!("redir del {proto}:{port}")), "OK");
+                }
+                continue 'ports;
+            }
+            return port;
+        }
+        panic!("no host port could be redirected in 20 tries");
+    }
+
     /// A NAT serving the console's `redir` table, as eth0's does; keep it for the test.
     fn nat_for(info: &ConsoleInfo) -> emu_vmm::net::Nat {
         emu_vmm::net::Nat::new(emu_vmm::net::Config { redirects: Some(info.redirects.clone()), ..Default::default() }).expect("nat")
@@ -2182,9 +2205,8 @@ mod tests {
         let info = console(FormFactor::Phone);
         let _nat = nat_for(&info);
         assert_eq!(run(&info, "redir list"), "no active redirections\r\nOK");
-        let (a, b) = (free_port(), free_port());
-        assert_eq!(run(&info, &format!("redir add tcp:{a}:5000")), "OK");
-        assert_eq!(run(&info, &format!("redir add tcp:{b}:80")), "OK");
+        let a = redir_on_free_port(&info, &[("tcp", 5000)]);
+        let b = redir_on_free_port(&info, &[("tcp", 80)]);
         assert_eq!(run(&info, "redir list"), format!("ipv4 tcp:{a:<5} => 5000 \r\nipv4 tcp:{b:<5} => 80   \r\nOK"));
         assert_eq!(run(&info, &format!("redir add tcp:{a}:6000")), "KO: host port already active, use 'redir del' to remove first");
         assert!(std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, a)).is_ok(), "the host port is open");
@@ -2194,9 +2216,7 @@ mod tests {
         assert_eq!(run(&info, &format!("redir del tcp:{b}")), "OK");
         assert_eq!(run(&info, "redir list"), "no active redirections\r\nOK");
         // UDP, on a port number TCP has too: a separate redirection.
-        let c = free_port();
-        assert_eq!(run(&info, &format!("redir add udp:{c}:53")), "OK");
-        assert_eq!(run(&info, &format!("redir add tcp:{c}:53")), "OK");
+        let c = redir_on_free_port(&info, &[("udp", 53), ("tcp", 53)]);
         assert_eq!(run(&info, "redir list"), format!("ipv4 udp:{c:<5} => 53   \r\nipv4 tcp:{c:<5} => 53   \r\nOK"));
         assert_eq!(run(&info, &format!("redir del udp:{c}")), "OK");
         assert_eq!(run(&info, &format!("redir del tcp:{c}")), "OK");
