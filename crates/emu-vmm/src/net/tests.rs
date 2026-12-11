@@ -1227,8 +1227,17 @@ fn a_seeded_half_loss_drops_exactly_the_seeds_pattern() {
 }
 
 /// A host port nobody holds now (it can be taken again before it is used; tests retry nothing).
+/// A loopback port free for both TCP and UDP. A port free for TCP can still refuse UDP: Windows
+/// answers WSAEACCES (10013) for ports in its excluded ranges, which a test redirecting both
+/// protocols on one port number would hit at random.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port()
+    for _ in 0..64 {
+        let port = TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
+        if UdpSocket::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("no loopback port free for both TCP and UDP in 64 tries")
 }
 
 fn tcp_redir(host_port: u16, guest_port: u16) -> sim_core::redir::Redir {
