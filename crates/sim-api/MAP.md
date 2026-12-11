@@ -44,6 +44,7 @@ the JSON-lines unix socket API:
 - `launchctl_slot.rs` (the pure part of `launchctl_helper`: which calls the helper answers, the per-device slot, and the backoff after a failed start or a timed-out call (an exit restarts at once); builds on every host)
 - `lease.rs` (`device_lease`, #2461: the process's lease table over `sim_core::device_lease`, and the gate `methods::call` runs before a mutating call on a device: refuse another owner's, then take a turn in `device_queue.rs`)
 - `tasks.rs` (`tasks` and `window_mode` on Android, #2483: stock only; the dump read, the plan run candidate by candidate with the dump read back after each, and the freeform settings turned on and reported)
+- `wear.rs` (`wear` on Android, #2523: stock only; ambient by the power keys read back from `dumpsys power`, and the tile, complication and watch face broadcasts with their answers read)
 - `METHODS` table and dispatcher (`methods.rs`)
 - parameter parsing (`params.rs`)
 - `observe.rs` (`observe` and `watch`, #2121, with the transient UI events beside its frames, #3048 (`sim_core::ui_events`), and `act`, `global_action` and `hit_test`, #2115 (Android's UiAutomation server only; `hit_test` reads one observe frame, so it works on iOS too): the device's UI reader, Android's UiAutomation server through `sim_android::ui`, iOS's in `observe_ios.rs` (`unsupported` off macOS); `automation: "assert"`; `observe_stop`; one cursor feed per device in the serving process, as `prefs_watch` keeps one; the wire format's error codes; `observe/tests.rs` drives it with a fake reader)
