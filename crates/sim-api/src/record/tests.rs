@@ -592,6 +592,33 @@ fn a_recording_whose_process_was_killed_is_partial_and_can_be_stopped_and_delete
 
 #[cfg(unix)]
 #[test]
+fn a_probe_that_finds_the_live_lock_free_leaves_no_holder_behind() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = std::env::temp_dir().join(format!("simee-live-probe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Another thread forking children: each holds a copy of every open descriptor until its exec (#3260).
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let forker = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let _ = std::process::Command::new("/usr/bin/true").status();
+            }
+        })
+    };
+    for _ in 0..200 {
+        assert!(!take::has_live_owner(&dir));
+        let next = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join(take::LIVE_LOCK)).unwrap();
+        assert!(next.try_lock().is_ok(), "a probe left the lock held by a forked copy");
+        next.unlock().unwrap();
+    }
+    stop.store(true, Ordering::Relaxed);
+    forker.join().unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(unix)]
+#[test]
 fn starting_a_recording_recovers_the_ones_a_dead_process_left() {
     let rig = Rig::new();
     let id = id_of(&rig.start(json!({})));
