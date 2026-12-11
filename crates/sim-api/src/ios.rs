@@ -41,6 +41,7 @@ use crate::settle::{Settled, not_settled, put_load, round, rule as settle_rule};
 
 mod act;
 mod app_state;
+mod ctrlproxy;
 mod golden;
 mod park;
 mod paste;
@@ -6049,6 +6050,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "shake" => shake::call(s, p),
         // A typed Siri request (#2486): simee's in-device tool asks assistantd; stock has none.
         "siri" => siri::call(s, p),
+        // CtrlProxy's XCTest runner (#2458): native installs through CoreSimulator, stock `simctl install`;
+        // both start it with `xcodebuild test-without-building`.
+        "ctrlproxy" => ctrlproxy::call(s, p),
         "exec" => {
             sim_core::root_access::refuse_on_ios(opt_bool(p, "root")?.unwrap_or(false))?;
             let out = s.device(p)?.exec(need_str(p, "program")?, &strings(p, "args"), &pairs(p, "env")).map_err(err)?;

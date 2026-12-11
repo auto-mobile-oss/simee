@@ -230,6 +230,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // (`startUIRequestWithText:`, XCUISiriService's) to assistantd. Stock: none; simctl has no Siri
     // button or assistant command, so `backend: stock` answers `unsupported`.
     ("siri", Platform::Ios, Support::All, Support::Missing),
+    // `ctrlproxy` (#2458): CtrlProxy's XCTest runner. Native: CoreSimulator's install, installed
+    // apps and terminate. Stock: `simctl install`, `get_app_container` and `terminate`. Both start
+    // it with `xcodebuild test-without-building`, the one way an XCUITest runs (simee has no
+    // testmanagerd client), and read `/health` on the host's loopback.
+    ("ctrlproxy", Platform::Ios, Support::All, Support::All),
     // `containers`, `certs` and `cert_remove` on iOS (#2743). Native: the in-process bplist reader
     // for each container's metadata and rusqlite on trustd's `TrustStore.sqlite3`, no host tool.
     // Stock: the host's `plutil` per container and the `sqlite3` CLI. Android's have one path (adb)
@@ -371,6 +376,8 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "wait_for_app_state" | "background_app" => &["waited_ms"],
         // A crash is of a new process each run: its pid and report differ.
         "crash_app" => &["waited_ms", "pid", "report"],
+        // Each start is a new xcodebuild with its own pid, wait and log file (#2458).
+        "ctrlproxy" => &["pid", "waited_ms", "log"],
         _ => &[],
     }
 }
@@ -414,6 +421,7 @@ mod tests {
                         include_str!("ios/ready.rs"),
                         include_str!("ios/shake.rs"),
                         include_str!("ios/siri.rs"),
+                        include_str!("ios/ctrlproxy.rs"),
                         include_str!("ios/stock_tools.rs"),
                         include_str!("observe.rs")
                     )

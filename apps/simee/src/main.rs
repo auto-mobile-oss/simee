@@ -1820,6 +1820,28 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// iOS: CtrlProxy's XCTest runner on a simulator: install, start (waits for its /health), status
+    /// or stop; prints the result
+    Ctrlproxy {
+        device: String,
+        /// install, start, status (default) or stop.
+        action: Option<String>,
+        /// The runner's .xctestrun from `scripts/ondevice-build.sh ios` (install and start).
+        #[arg(long)]
+        xctestrun: Option<String>,
+        /// The host port the runner serves on (start: the first free one from 8765 by default).
+        #[arg(long)]
+        port: Option<u16>,
+        /// How long a start waits for the runner, in milliseconds (180000).
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// The app the runner drives by default (start).
+        #[arg(long)]
+        bundle_id: Option<String>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Wake the screen and dismiss the lock screen (Android: with the PIN when the lock is secure);
     /// prints the result: the steps it took and the screen's state after
     WakeAndUnlock {
@@ -3860,6 +3882,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Keyboard(a) => observe_cli::keyboard(a, &mut call, out)?,
         Cmd::ImeAction(a) => observe_cli::ime_action(a, &mut call, out)?,
+        Cmd::Ctrlproxy { device, action, xctestrun, port, timeout_ms, bundle_id, backend } => {
+            let params = json!({"device": device, "action": action, "xctestrun": xctestrun, "port": port,
+                "timeout_ms": timeout_ms, "bundle_id": bundle_id, "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("ctrlproxy", params)?)?)?;
+        }
         Cmd::Siri { device, phrase, backend } => {
             let r = call("siri", json!({"device": device, "phrase": phrase, "backend": backend}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
@@ -6628,6 +6655,18 @@ mod tests {
                 .is_ok(),
             "the server refuses this pair itself"
         );
+    }
+
+    #[test]
+    fn ctrlproxy_takes_an_action_and_the_runners_xctestrun() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(
+            parse(&["ctrlproxy", "d", "start", "--xctestrun", "/x.xctestrun", "--port", "8766", "--backend", "stock"]),
+            Ok(Cmd::Ctrlproxy { device, action: Some(a), xctestrun: Some(x), port: Some(8766), backend: Some(b), .. })
+                if device == "d" && a == "start" && x == "/x.xctestrun" && b == "stock"
+        ));
+        assert!(matches!(parse(&["ctrlproxy", "d"]), Ok(Cmd::Ctrlproxy { action: None, .. })), "status by default");
+        assert!(parse(&["ctrlproxy", "d", "stop", "--port", "70000"]).is_err(), "a port is 16 bits");
     }
 
     #[test]

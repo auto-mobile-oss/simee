@@ -1113,3 +1113,41 @@ fn act_native_and_stock_agree_on_android() {
     }
     call("observe_stop", json!({"device": avd})).expect("stop");
 }
+
+/// `ctrlproxy` both ways on a simulator (#2458): the same apps installed, the same runner started
+/// on the same port and serving the same device, the same status while it runs and after it stops.
+/// Only what each start makes anew (xcodebuild's pid, the wait, the log file) is left out. Needs
+/// the runner built (`scripts/ondevice-build.sh ios`) and its `.xctestrun` in
+/// `SIMEE_E2E_CTRLPROXY_XCTESTRUN`.
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID and the runner's .xctestrun in SIMEE_E2E_CTRLPROXY_XCTESTRUN"]
+fn ctrlproxy_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_UDID to a booted simulator");
+    };
+    let Some(xctestrun) = std::env::var("SIMEE_E2E_CTRLPROXY_XCTESTRUN").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_CTRLPROXY_XCTESTRUN to the runner's .xctestrun (scripts/ondevice-build.sh ios)");
+    };
+    let mut session = sim_api::Session::default();
+    let mut call = |p: Value| sim_api::call_method(&mut session, "ctrlproxy", &p).unwrap_or_else(|e| panic!("ctrlproxy {p}: {e}"));
+    let mut started = Vec::new();
+    let mut running = Vec::new();
+    let mut stopped = Vec::new();
+    for backend in ["native", "stock"] {
+        call(json!({"device": udid, "action": "install", "xctestrun": xctestrun, "backend": backend}));
+        let start = call(json!({"device": udid, "action": "start", "xctestrun": xctestrun, "backend": backend}));
+        assert_eq!((&start["running"], &start["backend_used"]), (&json!(true), &json!(backend)), "{start}");
+        started.push(start);
+        running.push(call(json!({"device": udid, "action": "status", "backend": backend})));
+        let stop = call(json!({"device": udid, "action": "stop", "backend": backend}));
+        assert_eq!(stop["stopped"], true, "{stop}");
+        stopped.push(call(json!({"device": udid, "action": "status", "backend": backend})));
+    }
+    let ignored = sim_api::backend::parity_ignored("ctrlproxy");
+    for (what, pair) in [("start", &started), ("status while running", &running), ("status after stop", &stopped)] {
+        let diffs = sim_core::backend::parity_diff(&pair[0], &pair[1], ignored);
+        assert!(diffs.is_empty(), "{what}: native and stock disagree: {diffs:?}\nnative {}\nstock {}", pair[0], pair[1]);
+    }
+    eprintln!("ctrlproxy parity on {udid}: start {}", started[0]);
+}

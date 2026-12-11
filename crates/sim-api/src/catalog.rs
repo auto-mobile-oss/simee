@@ -305,6 +305,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "phone_call" | "sms" | "shake" => Act,
         // Siri opens and acts on the request each time (#2486): a repeat asks again.
         "siri" => Act,
+        // CtrlProxy's runner (#2458): installs apps and runs an XCUITest that drives the device.
+        "ctrlproxy" => Danger,
         // Takes audio focus from the app that holds it, or gives it back (#2953): the app reacts each time.
         "audio_event" => Act,
         // A route moves the location over time; a motion trace reads the sensors or plays them and puts them back (#191).
@@ -609,6 +611,7 @@ pub fn group(method: &str) -> Option<Group> {
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "app_info" | "tasks" | "window_mode" | "wear" | "intent" | "app_links" => Apps,
         "app_state" | "wait_for_app_state" | "background_app" | "crash_app" => Apps,
+        "ctrlproxy" => Apps,
         // Android's users and system properties (#2474).
         "users" | "getprop" => Settings,
         "widgets" => Apps,
