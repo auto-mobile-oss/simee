@@ -426,6 +426,42 @@ fn a_just_noticeable_tint_on_black_is_noise_by_delta_e() {
     assert!(seen > 0);
 }
 
+/// Brightness alone: a flat gray tint on black has no chroma, so only the Y plane's luminance term
+/// scores it, and it must not read as structure.
+#[test]
+fn a_few_levels_of_brightness_over_black_keep_the_ssim_score_high() {
+    for step in 1..=4u8 {
+        let a = solid(40, 40, BLACK);
+        let mut b = a.clone();
+        fill(&mut b, 10, 10, 20, 20, [step, step, step, 255]);
+        let d = diff(&a, &b, &Options { threshold: 0.0, ..Options::default() }).unwrap();
+        assert_eq!(d.regions.len(), 1, "step {step}");
+        assert!(d.regions[0].ssim >= DEFAULT_CONTENT_SSIM, "step {step}: ssim {}", d.regions[0].ssim);
+    }
+}
+
+/// The just-noticeable cutoff is for near black only: a step of a few delta E on a bright or deeply
+/// saturated surface is a different color.
+#[test]
+fn a_small_color_step_on_a_bright_or_saturated_surface_is_still_a_change() {
+    let pairs = [([0, 255, 255, 255], [0x77, 255, 255, 255]), ([0, 0, 0x99, 255], [0x33, 0, 0x99, 255])];
+    for (from, to) in pairs {
+        let (a, b) = (solid(30, 30, from), solid(30, 30, to));
+        let de = delta_e::between(
+            [f64::from(from[0]), f64::from(from[1]), f64::from(from[2])],
+            [f64::from(to[0]), f64::from(to[1]), f64::from(to[2])],
+        );
+        assert!(de < DEFAULT_DELTA_E * DELTA_E_CONTENT_FACTOR + 10.0, "{from:?} to {to:?}: delta E {de}");
+        for metric in [Metric::Pixel, Metric::Ssim, Metric::DeltaE] {
+            let d = diff(&a, &b, &Options { metric, threshold: 0.0, ..Options::default() }).unwrap();
+            assert_eq!(d.regions.len(), 1, "{from:?} to {to:?} {metric:?}");
+            if metric != Metric::Ssim {
+                assert_eq!(d.content().count(), 1, "{from:?} to {to:?} {metric:?}: {d:?}");
+            }
+        }
+    }
+}
+
 /// Neighboring behavior: real content on black (text of any visible gray, a colored icon) is content.
 #[test]
 fn real_content_on_black_is_content() {

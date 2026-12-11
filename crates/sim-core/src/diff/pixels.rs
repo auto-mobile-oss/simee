@@ -30,8 +30,15 @@ pub const NOISE_SHIFT: f64 = 6.0;
 /// [`Metric::DeltaE`].
 pub const DEFAULT_DELTA_E: f64 = 2.3;
 /// A region whose differing pixels average this many times the per-pixel [`Options::delta_e`] is
-/// content under [`Metric::DeltaE`]: a clearly different color, which the YIQ shift can miss.
+/// content under [`Metric::DeltaE`]: a clearly different color, which the YIQ shift can miss. Under
+/// two of them, a region near black is noise in every metric.
 const DELTA_E_CONTENT_FACTOR: f64 = 2.0;
+/// CIELAB lightness (0 black, 100 white) up to which a pixel is "near black" for the
+/// just-noticeable cutoff: about sRGB gray 28, where a dark-mode surface's faint tints live. CIEDE2000's
+/// lightness weight is smallest there, so a step of two just-noticeable differences is a few levels.
+/// Above it (a saturated cyan, L* 91, or a deep blue like #000099, L* 16) the same mean ΔE can be a
+/// plainly different color, so it is not forgiven.
+const DARK_L: f64 = 10.0;
 /// The largest `gap` honored: the grouping scan costs about `gap`² per differing pixel.
 pub const MAX_GAP: u32 = 32;
 /// Pixels around a region's box that its SSIM is computed over, for context.
@@ -45,21 +52,25 @@ const MAX_DELTA: f64 = 35215.0;
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
     /// The YIQ distance against [`Options::threshold`]; a region is content by SSIM or mean shift,
-    /// unless its mean CIEDE2000 difference is under two just-noticeable steps.
+    /// unless it is near black on both sides and its mean CIEDE2000 difference is under two
+    /// just-noticeable steps.
     #[default]
     Pixel,
-    /// The same pixels, but a region is content by SSIM alone: a flat tint is not structure.
+    /// The same pixels, but a region is content by SSIM alone: a flat tint is not structure. The
+    /// near-black cutoff of [`Metric::Pixel`] applies too.
     Ssim,
     /// The CIEDE2000 difference against [`Options::delta_e`], which weighs hue and chroma as an eye
-    /// does: a hue change at the same brightness is caught. A region is content when its mean
-    /// difference is over two steps, whatever its structure or YIQ shift.
+    /// does: a hue change at the same brightness is caught. A region is also content when its mean
+    /// difference is over two steps, whatever its structure or YIQ shift; near black, under two
+    /// steps is noise.
     DeltaE,
 }
 
 #[derive(Clone, Debug)]
 pub struct Options {
     pub metric: Metric,
-    /// The CIEDE2000 difference a pixel may have and still match, for [`Metric::DeltaE`].
+    /// The CIEDE2000 difference a pixel may have and still match, for [`Metric::DeltaE`]. Every metric
+    /// also takes two of them as the most a near-black region may differ by and be noise.
     pub delta_e: f64,
     /// 0 (any difference counts) to 1 (nothing does).
     pub threshold: f64,
@@ -201,16 +212,16 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
         .map(|g| {
             let (ssim, shift) = region_score(&a.rgba, &b.rgba, &masked, w, h, &g);
             let limit = opts.delta_e * DELTA_E_CONTENT_FACTOR;
-            let structural = match opts.metric {
-                Metric::Pixel => ssim < opts.content_ssim || shift > NOISE_SHIFT,
-                Metric::Ssim => ssim < opts.content_ssim,
-                Metric::DeltaE => true,
-            };
+            let structural = ssim < opts.content_ssim || (opts.metric != Metric::Ssim && shift > NOISE_SHIFT);
             // The mean CIEDE2000 difference of the region's pixels weighs a color change as an eye
-            // does, in every metric: a region under two just-noticeable differences is noise whatever
-            // its structure (a faint tint on black has little contrast in YIQ units, and its edge
-            // would score as structure), and under `DeltaE` a region over that is content.
-            let content = structural && mean_delta_e(&a.rgba, &b.rgba, &hit, w, &g) > limit;
+            // does. Under `DeltaE` a region over two just-noticeable steps is content. Where every
+            // pixel on both sides is near black, a region under that is noise whatever its structure:
+            // a faint tint on black has little contrast in YIQ units, and its edge would score as
+            // structure. Brighter, a small step can be a real change, so the cutoff is not applied.
+            let (mean_de, dark) =
+                if structural || opts.metric == Metric::DeltaE { mean_delta_e(&a.rgba, &b.rgba, &hit, w, &g) } else { (0.0, false) };
+            let over = opts.metric == Metric::DeltaE && mean_de > limit;
+            let content = (structural || over) && !(dark && mean_de <= limit);
             let class = if content { Class::Content } else { Class::Noise };
             Region {
                 x: g.x0 as u32,
@@ -228,18 +239,22 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
     Ok(PixelDiff { width: a.width, height: a.height, compared, differing, antialiased, regions })
 }
 
-/// The mean CIEDE2000 difference of the group's hit pixels.
-fn mean_delta_e(a: &[u8], b: &[u8], hit: &[bool], w: usize, g: &Group) -> f64 {
+/// The mean CIEDE2000 difference of the group's hit pixels, and whether both sides of every one of
+/// them are dark (CIELAB L* at most [`DARK_L`]).
+fn mean_delta_e(a: &[u8], b: &[u8], hit: &[bool], w: usize, g: &Group) -> (f64, bool) {
     let mut sum = 0.0;
+    let mut dark = true;
     for y in g.y0..=g.y1 {
         for x in g.x0..=g.x1 {
             let i = y * w + x;
             if hit[i] {
-                sum += delta_e::between(blended(a, i), blended(b, i));
+                let (p, q) = (delta_e::lab(blended(a, i)), delta_e::lab(blended(b, i)));
+                dark &= p.l <= DARK_L && q.l <= DARK_L;
+                sum += delta_e::ciede2000(p, q);
             }
         }
     }
-    sum / f64::from(g.pixels.max(1))
+    (sum / f64::from(g.pixels.max(1)), dark)
 }
 
 fn check(f: &Frame) -> Result<(), String> {
