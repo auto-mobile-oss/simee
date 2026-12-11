@@ -1451,12 +1451,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "wear",
         "device, ambient?(on|off), surface?(tile|complication|watch_face), id?, watch_face?, slot?, type?, backend?(auto|native|stock)",
-        "Drives a Wear OS watch: ambient (on|off) sends the power keys (KEYCODE_SLEEP, KEYCODE_WAKEUP) and reads `dumpsys power`'s \
+        "Drives a Wear OS watch (refuses any other device): ambient (on|off) sends the power keys (KEYCODE_SLEEP, KEYCODE_WAKEUP) and reads `dumpsys power`'s \
          wakefulness back (Dozing is ambient, Awake is interactive; ambient needs the always-on display on, and the result says \
          `reached`); surface tile adds the tile `id` (a pkg/cls component) to the carousel and shows it (returns index); watch_face \
          sets `id`, a pkg/cls component or a bare package for a Watch Face Format face; complication puts the provider `id` \
          (pkg/cls) in `slot` with `type` (short_text, long_text, ranged_value, icon, small_image, large_image, or the AndroidX \
-         number) of `watch_face` (a component or package; the current face when omitted). Both may be given: ambient runs first; with \
+         number as text) of `watch_face` (a component or package; the current face when omitted). Both may be given: ambient runs first; with \
          neither it only reads the power state. Returns {ambient: {requested, wakefulness, reached}, surface?: {command, result, index?, shown?}, backend_used, \
          fallback_reason?}. The surface calls use the Wear OS system's undocumented debug broadcast: a result of 0 means this image \
          has no receiver. backend: stock is adb; native isn't built yet, so auto runs stock. Not on iOS",
@@ -8567,7 +8567,7 @@ pub(crate) mod tests {
                 .filter(|method| {
                     device
                         == match *method {
-                            "rotary" => "watch",
+                            "rotary" | "wear" => "watch",
                             "vehicle" => "car",
                             _ => "fold",
                         }
