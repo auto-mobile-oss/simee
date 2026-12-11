@@ -6,10 +6,9 @@
 //! Bounded: a header is at most 14 bytes, a message keeps at most `limit` bytes of its payload (the
 //! rest is counted, not held, and fed through the inflater so a compressed stream stays in step),
 //! a control payload is at most 125 bytes, the frames kept per connection are at most
-//! [`MAX_FRAMES`] and `limit` bytes of payload together (the oldest go first), and a deflated
+//! [`MAX_FRAMES`] and `limit` bytes of payload together ([`trim`]: the oldest go first), and a deflated
 //! message inflates to at most [`MAX_INFLATED`] bytes.
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 
 use flate2::{Decompress, FlushDecompress, Status};
@@ -420,38 +419,66 @@ impl Decoder {
     }
 }
 
-/// A connection's two decoders and the frames they kept.
+/// A connection's two decoders. The frames they end are charged to the budget as they come and
+/// handed on ([`Session::feed`]): the flow's log keeps them, bounded by [`trim`].
 pub struct Session {
     up: Decoder,
     down: Decoder,
-    frames: VecDeque<WsFrame>,
-    dropped: u64,
-    held: usize,
-    keep: usize,
     budget: Option<Arc<Budget>>,
 }
 
+/// What an open WebSocket's watcher has learned since it was last asked: the frames it ended
+/// (their payloads already charged to the budget, which the log now owns) and the connection's
+/// totals so far.
+#[derive(Debug, Default)]
+pub struct Delta {
+    pub frames: Vec<WsFrame>,
+    /// Payload bytes the frames hold in the budget.
+    pub held: usize,
+    /// The most payload bytes the flow keeps (the inspector's body limit).
+    pub keep: usize,
+    pub bytes_up: u64,
+    pub bytes_down: u64,
+    /// Milliseconds since the upgrade request started.
+    pub millis: u64,
+    /// The connection closed.
+    pub closed: bool,
+}
+
+/// Drops the oldest of `frames` until at most [`MAX_FRAMES`] are left and their payloads hold at
+/// most `keep` bytes (the newest always stays); returns how many went and the bytes they held.
+pub fn trim(frames: &mut Vec<WsFrame>, keep: usize) -> (u64, usize) {
+    let mut held: usize = frames.iter().map(WsFrame::held).sum();
+    let mut n = frames.len().saturating_sub(MAX_FRAMES);
+    let mut freed: usize = frames[..n].iter().map(WsFrame::held).sum();
+    held -= freed;
+    while held > keep && n + 1 < frames.len() {
+        let h = frames[n].held();
+        held -= h;
+        freed += h;
+        n += 1;
+    }
+    frames.drain(..n);
+    (n as u64, freed)
+}
+
 impl Session {
-    /// A session keeping at most `limit` payload bytes per message and in all, taken from `budget`.
+    /// A session keeping at most `limit` payload bytes per message, taken from `budget`.
     pub fn new(limit: usize, budget: Option<Arc<Budget>>, deflate: Option<Deflate>) -> Self {
         Session {
             up: Decoder::new(true, limit, budget.clone(), deflate.map(|d| d.client_no_context_takeover)),
             down: Decoder::new(false, limit, budget.clone(), deflate.map(|d| d.server_no_context_takeover)),
-            frames: VecDeque::new(),
-            dropped: 0,
-            held: 0,
-            keep: limit,
             budget,
         }
     }
 
-    pub fn feed(&mut self, up: bool, data: &[u8], at_ms: u64) {
+    /// Decodes `data` from one side; the frames it ended, each charged as an HTTP body is: from the
+    /// proxy's budget, which asks the log to free old bodies first. With no room the payload goes
+    /// and the entry stays.
+    pub fn feed(&mut self, up: bool, data: &[u8], at_ms: u64) -> Vec<WsFrame> {
         let mut out = Vec::new();
         if up { &mut self.up } else { &mut self.down }.feed(data, at_ms, &mut out);
-        for f in out {
-            let mut f = f;
-            // Charged as an HTTP body is: from the proxy's budget, which asks the log to free old
-            // bodies first. With no room the payload goes and the entry stays.
+        for f in &mut out {
             let want = f.held();
             let got = match &self.budget {
                 Some(b) if want > 0 => b.take(want),
@@ -464,38 +491,9 @@ impl Session {
                 }
                 f.body = None;
                 f.payload_dropped = true;
-            } else {
-                self.held += want;
-            }
-            self.frames.push_back(f);
-            while self.frames.len() > MAX_FRAMES || (self.held > self.keep && self.frames.len() > 1) {
-                let Some(old) = self.frames.pop_front() else { break };
-                self.release(old.held());
-                self.dropped += 1;
             }
         }
-    }
-
-    fn release(&mut self, n: usize) {
-        self.held -= n;
-        if let Some(b) = &self.budget {
-            b.give(n);
-        }
-    }
-
-    /// The frames kept and how many older ones were dropped. Their budget goes back: the log
-    /// counts the flow they join.
-    pub fn take(&mut self) -> (Vec<WsFrame>, u64) {
-        let held = self.held;
-        self.release(held);
-        (std::mem::take(&mut self.frames).into(), self.dropped)
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        let held = self.held;
-        self.release(held);
+        out
     }
 }
 
@@ -793,28 +791,20 @@ mod tests {
     }
 
     #[test]
-    fn a_session_keeps_the_newest_frames_within_its_limit() {
+    fn trim_keeps_the_newest_frames_within_the_limit() {
         let budget = Budget::new(1 << 20);
         let mut s = Session::new(100, Some(budget.clone()), None);
+        let mut frames = Vec::new();
         for i in 0..10u8 {
-            s.feed(true, &frame(1, true, false, true, &[b'a' + i; 40]), u64::from(i));
+            frames.extend(s.feed(true, &frame(1, true, false, true, &[b'a' + i; 40]), u64::from(i)));
         }
-        assert!(budget.used() <= 100 + 40, "{}", budget.used());
-        let (frames, dropped) = s.take();
-        assert_eq!(budget.used(), 0, "the log counts them from here");
+        assert_eq!(budget.used(), 400, "the frames hold what they were charged");
+        let (dropped, freed) = trim(&mut frames, 100);
+        assert_eq!((frames.len() as u64 + dropped, freed), (10, 40 * dropped as usize));
         assert!(frames.len() <= 3 && dropped >= 7, "{} kept, {dropped} dropped", frames.len());
         assert_eq!(frames.last().expect("newest").at_ms, 9);
-        assert_eq!(frames.len() as u64 + dropped, 10);
-    }
-
-    #[test]
-    fn a_session_gives_its_budget_back_when_dropped() {
-        let budget = Budget::new(1 << 20);
-        let mut s = Session::new(1000, Some(budget.clone()), None);
-        s.feed(false, &frame(1, true, false, false, b"held"), 0);
-        assert_eq!(budget.used(), 4);
-        drop(s);
-        assert_eq!(budget.used(), 0);
+        let (none, zero) = trim(&mut frames, 100);
+        assert_eq!((none, zero), (0, 0), "trimming twice changes nothing");
     }
 
     #[test]
@@ -860,37 +850,17 @@ mod tests {
     fn a_full_budget_drops_payloads_and_keeps_entries() {
         let budget = Budget::new(10);
         let mut s = Session::new(1000, Some(budget.clone()), None);
-        s.feed(true, &frame(1, true, false, true, b"12345678"), 0);
-        s.feed(true, &frame(1, true, false, true, b"abcdefgh"), 1);
-        s.feed(true, &frame(1, true, false, true, b"ijklmnop"), 2);
+        let mut frames = Vec::new();
+        frames.extend(s.feed(true, &frame(1, true, false, true, b"12345678"), 0));
+        frames.extend(s.feed(true, &frame(1, true, false, true, b"abcdefgh"), 1));
+        frames.extend(s.feed(true, &frame(1, true, false, true, b"ijklmnop"), 2));
         assert_eq!(budget.used(), 10);
-        let (frames, _) = s.take();
         assert_eq!(frames.len(), 3);
         assert!(frames[0].body.is_some() && !frames[0].payload_dropped);
         // Cut to the 2 bytes of room, then none.
         assert_eq!((frames[1].body.as_ref().map(|b| b.data.as_str()), frames[1].payload_dropped), (Some("ab"), true));
         assert!(frames[2].body.is_none() && frames[2].payload_dropped);
         assert_eq!((frames[1].size, frames[2].size), (8, 8));
-        assert_eq!(budget.used(), 0);
-    }
-
-    /// Long-lived sockets can't hold the proxy's budget against HTTP bodies: what they keep is
-    /// capped and charged like a body, and a body that finds the budget spent still gets room
-    /// once the sockets have used what they may.
-    #[test]
-    fn open_sockets_leave_room_for_http_bodies() {
-        let budget = Budget::new(1000);
-        let mut sockets: Vec<Session> = (0..8).map(|_| Session::new(100, Some(budget.clone()), None)).collect();
-        for s in &mut sockets {
-            for i in 0..50u8 {
-                s.feed(false, &frame(2, true, false, false, &[i; 60]), u64::from(i));
-            }
-        }
-        assert!(budget.used() <= 1000, "{}", budget.used());
-        let mut http = BodyBuf::budgeted(1000, Some(budget.clone()));
-        http.push(&[1; 200]);
-        assert!(http.kept() > 0 || budget.used() == budget.max(), "sockets hold at most their caps ({} used)", budget.used());
-        assert!(sockets.iter().all(|s| s.held <= 100));
     }
 
     #[test]

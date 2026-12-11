@@ -382,7 +382,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // startup_time (#166): starts to time (iOS also takes settle_ms and timeout_ms).
         "runs" => Int,
         // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.
-        "body_limit" | "since" | "seq" => Int,
+        "body_limit" | "since" | "seq" | "frames_after" => Int,
         // network_replay (#648): the seq of the flow to send again.
         "flow" => Int,
         "bodies" | "reveal" => Bool,
