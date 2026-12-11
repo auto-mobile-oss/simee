@@ -101,8 +101,17 @@ fn foreground_names_the_front_app() {
     assert_eq!((&f["screen_on"], &f["locked"], &f["app_switcher"]), (&t, &n, &n), "{f}");
     assert!(f["orientation"].is_string(), "{f}");
     ok(&["button", &udid, "home"]);
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    assert_eq!(json(&["foreground", &udid, "--json"])["bundle_id"], "com.apple.springboard");
+    // While the app's window closes, the native read can name no app (null): wait for SpringBoard
+    // (iOS 26.5's first run read null 1 s after home, #2447).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let home = loop {
+        let home = json(&["foreground", &udid, "--json"]);
+        if home["bundle_id"] == "com.apple.springboard" || std::time::Instant::now() >= deadline {
+            break home;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    assert_eq!(home["bundle_id"], "com.apple.springboard", "{home}");
     let stock = json(&["foreground", &udid, "--backend", "stock", "--json"]);
     assert_eq!((stock["bundle_id"].as_str(), stock["backend_used"].as_str()), (Some("com.apple.springboard"), Some("stock")), "{stock}");
 }
