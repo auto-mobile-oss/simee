@@ -15,9 +15,15 @@
 //! that starts past where the last ended counts the hole before it the same way. A tap that has not
 //! delivered yet is not known to be quiet (the iOS helper takes a while to start, and again after
 //! a rebuild): idle time counts only once a buffer has arrived, or [`STARTUP_GRACE_NS`] has passed
-//! for a device that sends nothing at all. [`Detector::rebuilt`] skips a rebuild's gap, which is
-//! unknown, not quiet. [`arrival_start_ns`] places buffers by arrival for hosts whose stamps are
-//! on another process's clock.
+//! for a device that sends nothing at all, and the time before the first buffer never counts toward
+//! a hold. [`Detector::rebuilt`] skips a rebuild's gap, which is unknown, not quiet, and restarts
+//! the hold after it. [`arrival_start_ns`] places buffers by arrival for hosts whose stamps are on
+//! another process's clock.
+//!
+//! Limit: the iOS helper says a tap was rebuilt only on the first buffer after the rebuild, so
+//! while the rebuild runs, [`Detector::idle_until`] counts the gap as silence; a rebuild longer
+//! than [`IDLE_SLACK_NS`] plus the hold can meet a silence wait while sound plays. Closing it needs
+//! a "rebuild began" record from the helper.
 
 /// The share of a window's energy (its channels averaged) a tone must carry to count as present.
 pub const TONE_SHARE: f64 = 0.4;
@@ -28,6 +34,9 @@ pub const IDLE_SLACK_NS: u64 = 200_000_000;
 /// How long a tap may send nothing before a device that plays nothing counts as quiet from the
 /// start: an iOS tap's helper needs well under this to deliver its first buffer.
 pub const STARTUP_GRACE_NS: u64 = 1_000_000_000;
+
+/// The lowest `tone_hz` measured: one cycle in a 20 ms window.
+pub const MIN_TONE_HZ: f64 = 50.0;
 
 /// The floor of every level: the iOS helper's and `wav::Stats::dbfs`'s for silence.
 pub const FLOOR_DBFS: f64 = -160.0;
@@ -52,7 +61,10 @@ impl Until {
         match (until, tone_hz) {
             ("sound", _) => Ok(Until::Sound),
             ("silence", _) => Ok(Until::Silence),
-            ("tone", Some(hz)) if hz.is_finite() && hz > 0.0 => Ok(Until::Tone(hz)),
+            ("tone", Some(hz)) if hz.is_finite() && hz >= MIN_TONE_HZ => Ok(Until::Tone(hz)),
+            ("tone", Some(hz)) if hz.is_finite() && hz > 0.0 => {
+                Err(format!("tone_hz must be at least {MIN_TONE_HZ} Hz (one cycle in a 20 ms window), not {hz}"))
+            }
             ("tone", Some(hz)) => Err(format!("tone_hz must be a positive frequency in Hz, not {hz}")),
             ("tone", None) => Err("until `tone` needs tone_hz, the tone's frequency in Hz".into()),
             (other, _) => Err(format!("until must be sound, silence or tone, not `{other}`")),
@@ -167,7 +179,12 @@ impl Detector {
         if rate == 0 || channels == 0 || pcm.len() < channels {
             return self.matched;
         }
-        self.live = true;
+        if !self.live {
+            // The time before the first buffer is unknown, not quiet: only the startup grace
+            // (`idle_until`) may call a device that sends nothing silent.
+            self.live = true;
+            self.skip_to(t_ns);
+        }
         if rate != self.rate {
             self.drop_window();
             self.rate = rate;
@@ -204,11 +221,18 @@ impl Detector {
     }
 
     /// The tap was rebuilt (a buffer's `discontinuity`): the time from the cursor to `t_ns` is
-    /// unknown, so it is skipped rather than counted as quiet.
+    /// unknown, so it is skipped rather than counted as quiet, and the hold starts again there.
     pub fn rebuilt(&mut self, t_ns: u64) {
         self.live = true;
+        self.skip_to(t_ns);
+    }
+
+    /// Skips the unknown time up to `t_ns`: it is neither quiet nor sound, so it counts toward no
+    /// hold.
+    fn skip_to(&mut self, t_ns: u64) {
         self.drop_window();
         self.cursor_ns = self.cursor_ns.max(t_ns);
+        self.run_start_ns = self.run_start_ns.max(self.cursor_ns);
     }
 
     /// Whether a tone wait can be measured at `rate`: its frequency must be under half the rate
@@ -570,6 +594,39 @@ mod tests {
         d.rebuilt(t + 2_000 * MS);
         assert_eq!(d.cursor_ns(), t + 2_000 * MS);
         assert_eq!(d.matched(), None);
+    }
+
+    #[test]
+    fn a_late_first_buffer_does_not_back_fill_quiet() {
+        // An iOS helper whose first buffer comes 600 ms after the origin while a tone plays: the
+        // time before it is unknown, so a 500 ms silence wait is not met.
+        let mut d = detector(Until::Silence);
+        let (m, t) = feed_all(&mut d, T0 + 600 * MS, &tone_s16(440.0, RATE, 2, 0.5, 0.5));
+        assert_eq!(m, None, "sound is playing");
+        assert_eq!(d.idle_until(t + 100 * MS), None);
+        // A late first buffer of silence holds from where it starts, not from the origin.
+        let mut d = detector(Until::Silence);
+        let m = feed_all(&mut d, T0 + 600 * MS, &silence(1.0)).0.expect("silence");
+        assert!((600..=620).contains(&m.at_ms), "{m:?}");
+        assert!((500..=520).contains(&m.duration_ms), "{m:?}");
+    }
+
+    #[test]
+    fn a_rebuild_gap_does_not_count_toward_the_hold() {
+        // Quiet, a 600 ms rebuild, then 20 ms of quiet: not a 500 ms hold of known audio.
+        let mut d = detector(Until::Silence);
+        let (m, t) = feed_all(&mut d, T0, &silence(0.1));
+        assert_eq!(m, None);
+        d.rebuilt(t + 600 * MS);
+        assert_eq!(d.feed(t + 600 * MS, RATE, 2, &silence(0.02)), None);
+        let m = feed_all(&mut d, t + 620 * MS, &silence(0.5)).0.expect("held 500 ms after the rebuild");
+        assert!((700..=720).contains(&m.at_ms), "{m:?}");
+    }
+
+    #[test]
+    fn a_tone_under_the_floor_is_refused() {
+        assert!(Until::parse("tone", Some(20.0)).expect_err("refused").contains("50 Hz"));
+        assert_eq!(Until::parse("tone", Some(50.0)), Ok(Until::Tone(50.0)));
     }
 
     #[test]

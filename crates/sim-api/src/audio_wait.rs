@@ -12,6 +12,11 @@
 //! (`Stamps::Arrival`). The answer comes at the timeout plus the teardown: the source's stop
 //! (up to 2 s for an iOS helper) and [`JOIN_GRACE`] for its reader, so a call may take about 3 s
 //! longer than `timeout_ms`; `waited_ms` is measured before it.
+//!
+//! Limit: an iOS tap rebuild (the device's audio clients changed) is known here only when the
+//! first buffer after it arrives, so the gap is counted as silence while it runs; a rebuild longer
+//! than the hold plus 200 ms can meet `until: silence` while sound plays. Closing that needs a
+//! "rebuild began" record from the helper (`sim-audio`'s stream protocol).
 
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -268,6 +273,7 @@ mod tests {
         let err = |p: Value| Request::parse(&p).expect_err("refused");
         assert!(err(json!({})).contains("until"));
         assert!(err(json!({"until": "tone"})).contains("tone_hz"));
+        assert!(err(json!({"until": "tone", "tone_hz": 30})).contains("at least 50 Hz"));
         assert!(err(json!({"until": "sound", "threshold_dbfs": 3})).contains("-160 to 0"));
         assert!(err(json!({"until": "sound", "threshold_dbfs": "loud"})).contains("must be a number"));
         assert!(err(json!({"until": "sound", "timeout_ms": 0})).contains("from 1"));
