@@ -92,6 +92,17 @@
 // "utc_offset_s":<that zone's offset now>}: what `date +%s`, `getprop persist.sys.timezone` and
 // `date +%z` print.
 //
+// And `widgets`' native path (#3050): the appwidget service's dump through `svc` (as above,
+// `dumpsys appwidget`), and binding and deleting widget ids as the shell user's own host:
+//   {"v","op":"widgets","action":"bind","package":"com.android.shell","host":<host id>,
+//    "provider":"<package/class>"}
+//   {"v","op":"widgets","action":"delete","package":"com.android.shell","id":<widget id>}
+// A bind grants the package the bind permission (IAppWidgetService.setBindAppWidgetPermission, what
+// the stock `appwidget grantbind` would, which `cmd appwidget` lacks as a shell command on API 35), allocates an id under the host (allocateAppWidgetId) and binds it to
+// the provider for the current user (bindAppWidgetId); an id the service refused to bind is deleted
+// again. Replies {"ok":true,"id":<id>,"bound":<bool>}. A delete is deleteAppWidgetId as that host
+// (the service ignores an id the caller doesn't host); replies {"ok":true}.
+//
 // And `users`' native path (#2474), the users as `pm list users` and `am get-current-user` read them:
 //   {"v","op":"users"}
 // IUserManager's getUsers (pre-created users left out, as `pm list users` does), each user's
@@ -473,6 +484,9 @@ public final class SimeeSettings {
         }
         if (op.equals("users")) {
             return Users.list();
+        }
+        if (op.equals("widgets")) {
+            return Widgets.run(req);
         }
         if (op.equals("clock")) {
             return Clock.read();
@@ -1523,7 +1537,7 @@ public final class SimeeSettings {
         /** The service commands and dumps `app_ops`, `notification_policy`, `system` and `clock` make, and no others. */
         static boolean served(String call, String service, String[] args) {
             if (call.equals("dump")) {
-                return service.equals("notification") || service.equals("package");
+                return service.equals("notification") || service.equals("package") || service.equals("appwidget");
             }
             if (!call.equals("shell") || args.length == 0) {
                 return false;
@@ -1664,6 +1678,67 @@ public final class SimeeSettings {
             }
             out.put("ok", true);
             return out;
+        }
+    }
+
+    // ---- widgets (#3050) -------------------------------------------------------------------------
+
+    static final class Widgets {
+        static JSONObject run(JSONObject req) throws Exception {
+            String action = req.optString("action");
+            String pkg = req.optString("package");
+            if (!pkg.equals("com.android.shell")) {
+                return error("bad", "widgets binds and deletes as com.android.shell only, not `" + pkg + "`");
+            }
+            Object svc = systemService("appwidget", "com.android.internal.appwidget.IAppWidgetService$Stub");
+            JSONObject out = new JSONObject();
+            if (action.equals("bind")) {
+                ComponentName provider = ComponentName.unflattenFromString(req.optString("provider"));
+                if (provider == null) {
+                    return error("bad", "`" + req.optString("provider") + "` isn't a component (package/class)");
+                }
+                // The agent's own user: the service checks the grant and the provider's profile
+                // against the calling user, not the foreground one.
+                int user = (Integer) Class.forName("android.os.UserHandle").getMethod("myUserId").invoke(null);
+                int id;
+                try {
+                    invoke(need(svc, "setBindAppWidgetPermission", 3), svc, pkg, user, true);
+                    id = (Integer) invoke(need(svc, "allocateAppWidgetId", 2), svc, pkg, req.getInt("host"));
+                } catch (Exception e) {
+                    return thrown("appwidget allocate", e);
+                }
+                boolean bound;
+                try {
+                    bound = Boolean.TRUE.equals(invoke(need(svc, "bindAppWidgetId", 5), svc, pkg, id, user, provider, null));
+                } catch (Exception e) {
+                    invoke(need(svc, "deleteAppWidgetId", 2), svc, pkg, id);
+                    return thrown("appwidget bind " + provider.flattenToShortString(), e);
+                }
+                if (!bound) {
+                    invoke(need(svc, "deleteAppWidgetId", 2), svc, pkg, id);
+                }
+                out.put("id", id);
+                out.put("bound", bound);
+            } else if (action.equals("delete")) {
+                try {
+                    invoke(need(svc, "deleteAppWidgetId", 2), svc, pkg, req.getInt("id"));
+                } catch (Exception e) {
+                    return thrown("appwidget delete", e);
+                }
+            } else {
+                return error("bad", "widgets action must be bind or delete, not `" + action + "`");
+            }
+            out.put("ok", true);
+            return out;
+        }
+
+        /** `svc`'s method `name` with `n` parameters, or a failure that names it. */
+        static Method need(Object svc, String name, int n) {
+            Method m = method(svc, name, n);
+            if (m == null) {
+                throw new IllegalStateException("IAppWidgetService on API " + Build.VERSION.SDK_INT + " has no " + name + " this agent knows");
+            }
+            return m;
         }
     }
 
