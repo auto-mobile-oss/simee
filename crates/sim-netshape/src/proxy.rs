@@ -283,6 +283,9 @@ pub trait FlowObserver: Send + Sync {
     fn wanted(&self) -> bool;
     /// A flow just logged, without its bodies.
     fn flow(&self, flow: &Flow);
+    /// A WebSocket flow, logged at its upgrade, has closed: `flow` is its final state (same `seq`),
+    /// whose duration and byte totals cover the socket's lifetime. Nothing by default.
+    fn flow_closed(&self, _flow: &Flow) {}
 }
 
 /// The most flows a proxy keeps; the oldest go first.
@@ -453,8 +456,10 @@ impl Shared {
     /// flow's, and a close marks it done. With the flow gone from the log, or inspection changed
     /// since, the frames' budget goes back.
     pub(crate) fn ws_append(&self, seq: u64, generation: u64, d: crate::ws::Delta) {
-        let Ok(mut log) = self.log.lock() else { return };
-        let log = &mut *log;
+        // Asked before the log's lock, as in `record_at`: the observer may look up an owner.
+        let observer = if d.closed { self.observer.lock().ok().and_then(|o| o.clone()).filter(|o| o.wanted()) } else { None };
+        let Ok(mut log_guard) = self.log.lock() else { return };
+        let log = &mut *log_guard;
         let flow = if generation == self.generation() { log.flows.iter_mut().rev().find(|f| f.seq == seq) } else { None };
         let Some(flow) = flow else {
             self.budget.give(d.held);
@@ -470,6 +475,18 @@ impl Shared {
         let after = flow.held();
         self.budget.give((before + d.held).saturating_sub(after));
         log.held = (log.held + after).saturating_sub(before);
+        let closed = observer.map(|o| {
+            let mut light = flow.clone();
+            light.request_body = None;
+            light.response_body = None;
+            light.drop_ws_payloads();
+            (o, light)
+        });
+        drop(log_guard);
+        // Outside the log's lock: the observer may write a file.
+        if let Some((observer, flow)) = closed {
+            observer.flow_closed(&flow);
+        }
     }
 
     /// Logs `flow`, unless it was captured under inspector `generation` and that has changed:
@@ -782,6 +799,13 @@ impl Proxy {
     /// tests of what it serves from the log.
     pub fn record_flow(&self, flow: Flow) {
         self.shared.record(flow);
+    }
+
+    /// Gives flow `seq` an open WebSocket's news as the relay does (`ws_append`), for a caller's
+    /// tests of what it does when a socket closes. `delta`'s payload bytes are charged first.
+    pub fn record_ws_news(&self, seq: u64, delta: crate::ws::Delta) {
+        self.shared.budget.add(delta.held);
+        self.shared.ws_append(seq, self.shared.generation(), delta);
     }
 
     /// One flow by its sequence number, with its bodies.
@@ -1919,6 +1943,40 @@ mod tests {
         proxy.shared.budget.add(held);
         let d = crate::ws::Delta { frames, held, keep, bytes_up: 7, bytes_down: 9, millis: 11, closed };
         proxy.shared.ws_append(seq, proxy.shared.generation(), d);
+    }
+
+    /// A wanted observer is told once, with the final state, when a logged WebSocket closes; not at
+    /// each news, and not when nobody wants flows.
+    #[test]
+    fn an_observer_is_told_when_a_websocket_closes() {
+        struct Closed(Mutex<Vec<Flow>>, AtomicBool);
+        impl FlowObserver for Closed {
+            fn wanted(&self) -> bool {
+                self.1.load(Ordering::SeqCst)
+            }
+            fn flow(&self, _: &Flow) {}
+            fn flow_closed(&self, flow: &Flow) {
+                self.0.lock().expect("flows").push(flow.clone());
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("sim-netshape-wsclose-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let proxy = Proxy::start(dir.join("p.conf")).expect("proxy");
+        let seen = Arc::new(Closed(Mutex::new(Vec::new()), AtomicBool::new(true)));
+        proxy.set_observer(Some(seen.clone()));
+        let mut flow = Flow::connection("GET", "chat.test", 443);
+        flow.status = Some(101);
+        flow.ws_open = true;
+        let seq = proxy.shared.record_at(flow, None).expect("logged");
+        ws_news(&proxy, seq, vec![ws_frame(1, "one")], 1000, false);
+        assert!(seen.0.lock().expect("flows").is_empty(), "an open socket is not news to the observer");
+        ws_news(&proxy, seq, vec![ws_frame(2, "two")], 1000, true);
+        let got = seen.0.lock().expect("flows").clone();
+        assert_eq!((got.len(), got[0].seq, got[0].millis, got[0].bytes_up, got[0].ws_open), (1, seq, 11, 7, false));
+        assert!(got[0].ws_frames.iter().all(|f| f.body.is_none()), "payloads stay out of the copy");
+        seen.1.store(false, Ordering::SeqCst);
+        ws_news(&proxy, seq, vec![], 1000, true);
+        assert_eq!(seen.0.lock().expect("flows").len(), 1, "unwanted: no copy");
     }
 
     /// An open WebSocket's flow is in the log with its first frames, a read after a cursor returns

@@ -40,7 +40,25 @@ impl FlowObserver for Tap {
     }
 
     fn flow(&self, flow: &Flow) {
-        let (mono_ns, body) = line(flow, sim_hostclock::mono_ns(), sim_netshape::capture::now_ms());
+        self.feed(flow, false);
+    }
+
+    /// A second line for the socket, with the same `seq` and start: its `dur_ns` and byte totals
+    /// cover the session, where the line written at the upgrade covers only the handshake.
+    fn flow_closed(&self, flow: &Flow) {
+        self.feed(flow, true);
+    }
+}
+
+impl Tap {
+    fn feed(&self, flow: &Flow, closed: bool) {
+        let (mono_ns, mut body) = line(flow, sim_hostclock::mono_ns(), sim_netshape::capture::now_ms());
+        if let Some(fields) = body.as_object_mut() {
+            fields.insert("seq".into(), flow.seq.into());
+            if closed {
+                fields.insert("closed".into(), true.into());
+            }
+        }
         if let Some(r) = self.recorders() {
             r.feed(&self.device, "network", mono_ns, body);
         }
