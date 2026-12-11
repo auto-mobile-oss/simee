@@ -75,6 +75,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "install",
     // Android: an `adb push` per file (up to 300 s for a long video), then up to 15 s for the media store to list them.
     "add_media",
+    // Android: an `adb push` per file, then up to 15 s for the media store to list them, as add_media.
+    "add_files",
     "settle",
     "wait_idle",
     // A long poll of up to 60 s (wait_ms); a feed's first call may start the device's UI reader (#2121).

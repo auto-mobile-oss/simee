@@ -174,6 +174,37 @@ impl Button {
     }
 }
 
+/// The iOS runtimes on which the legacy Siri press ([`Button::apple_press`]'s `0x40_0002`) was
+/// measured to crash the device's `backboardd`, with Xcode 27.2's SimulatorKit building the message:
+/// SimulatorHID reads it as a vendor-defined event and `IOHIDEventCreateVendorDefinedEvent` copies
+/// past the message (#3081: a new `backboardd` pid and a SIGSEGV or SIGBUS report at each press).
+/// Every runtime measured crashed, so every iOS runtime is refused. Home, lock, Apple Pay and Action
+/// left it running on 27.2.
+pub const LEGACY_SIRI_CRASHES: &[(u32, u32)] = &[(18, 6), (26, 5), (27, 2)];
+
+/// Why the legacy press of `button` ([`Button::apple_press`]) isn't sent to a device of
+/// `form_factor` and `runtime_id` (`com.apple.CoreSimulator.SimRuntime.iOS-27-2`), or `None` when
+/// it may be (#3081). Only the Siri button of an iOS (iPhone, iPad) runtime is refused; Apple TV's
+/// Siri is the remote's own button, a different message, and watchOS's is unmeasured.
+pub fn apple_legacy_refusal(button: Button, form_factor: Option<FormFactor>, runtime_id: &str) -> Option<String> {
+    if button != Button::Siri || form_factor == Some(FormFactor::Tv) {
+        return None;
+    }
+    let tail = runtime_id.rsplit('.').next().unwrap_or(runtime_id);
+    let version = tail.strip_prefix("iOS-")?;
+    let runtime = match crate::xctrace::runtime_version(version) {
+        Some((major, minor)) => format!("iOS {major}.{minor}"),
+        None => runtime_id.to_string(),
+    };
+    let measured: Vec<String> = LEGACY_SIRI_CRASHES.iter().map(|(a, b)| format!("{a}.{b}")).collect();
+    Some(format!(
+        "the Siri button isn't sent to this {runtime} device the legacy way: that press crashes the device's backboardd \
+         (measured on iOS {}). simee sends Siri through dtuhidd instead, which it uses only while the device's input has \
+         switched to it (com.apple.coredevice.dtuhidd.active is set, as Xcode 27's Device Hub does)",
+        measured.join(", ")
+    ))
+}
+
 /// The Apple simulator HID target for hardware buttons.
 pub const TARGET_HARDWARE: u32 = 0x33;
 /// The Apple simulator HID target for the Siri Remote's buttons.
@@ -601,6 +632,46 @@ mod tests {
         assert_eq!(Button::Action.apple_press(Some(FormFactor::Phone)).map(|p| p.source), Some(3002));
         assert_eq!(Button::PlayPause.apple_press(Some(FormFactor::Phone)), None);
         assert!(Button::DpadLeft.on_apple() && !Button::Recents.on_apple());
+    }
+
+    #[test]
+    fn legacy_siri_is_refused_on_ios_where_it_crashes_backboardd() {
+        let phone = Some(FormFactor::Phone);
+        for runtime in [
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-2",
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4",
+            "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-1",
+            "com.apple.CoreSimulator.SimRuntime.iOS-18-6",
+        ] {
+            let why = apple_legacy_refusal(Button::Siri, phone, runtime).expect(runtime);
+            assert!(why.contains("backboardd") && why.contains("dtuhidd"), "{why}");
+            assert!(!why.contains("repair"), "a repair makes input legacy, which is what crashes: {why}");
+        }
+        let why =
+            apple_legacy_refusal(Button::Siri, Some(FormFactor::Tablet), "com.apple.CoreSimulator.SimRuntime.iOS-27-2").expect("iPad");
+        assert!(why.contains("iOS 27.2"), "names the runtime: {why}");
+    }
+
+    #[test]
+    fn other_legacy_presses_are_still_sent() {
+        let ios = "com.apple.CoreSimulator.SimRuntime.iOS-27-2";
+        // Measured on 27.2 (#3081): home, lock, Apple Pay and Action leave backboardd running.
+        for button in [Button::Home, Button::Lock, Button::Side, Button::ApplePay, Button::Action] {
+            assert_eq!(apple_legacy_refusal(button, Some(FormFactor::Phone), ios), None, "{button:?}");
+        }
+        // Apple TV's Siri is the remote's own button (0x3f2 on the remote target), not this press.
+        assert_eq!(apple_legacy_refusal(Button::Siri, Some(FormFactor::Tv), "com.apple.CoreSimulator.SimRuntime.tvOS-27-0"), None);
+    }
+
+    #[test]
+    fn siri_is_not_refused_on_watchos_or_visionos() {
+        // Only iOS (iPhone, iPad) crashes; watchOS and visionOS runtimes, whatever the version, are sent (#3130).
+        let watch = "com.apple.CoreSimulator.SimRuntime.watchOS-27-2";
+        let vision = "com.apple.CoreSimulator.SimRuntime.xrOS-27-2";
+        assert_eq!(apple_legacy_refusal(Button::Siri, Some(FormFactor::Watch), watch), None);
+        assert_eq!(apple_legacy_refusal(Button::Siri, Some(FormFactor::Vision), vision), None);
+        assert_eq!(apple_legacy_refusal(Button::Siri, None, "com.apple.CoreSimulator.SimRuntime.visionOS-26-5"), None);
     }
 
     #[test]

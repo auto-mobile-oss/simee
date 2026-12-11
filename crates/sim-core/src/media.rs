@@ -189,7 +189,7 @@ fn article(f: Format) -> String {
 }
 
 /// The extension of the file name `name`, if it has one.
-fn extension(name: &str) -> Option<&str> {
+pub(crate) fn extension(name: &str) -> Option<&str> {
     let (stem, ext) = name.rsplit_once('.')?;
     (!stem.is_empty() && !ext.is_empty()).then_some(ext)
 }
@@ -311,8 +311,22 @@ pub mod android {
     /// and would match another file. Both names are [`super::safe_name`]'s and [`super::album`]'s,
     /// so neither holds a quote.
     pub fn query(album: &str, name: &str) -> Argv {
-        let clause = format!("_data = '{STORAGE_ROOT}/DCIM/{album}/{name}'");
-        argv(&["content", "query", "--uri", "content://media/external/file", "--projection", "_id", "--where", &clause])
+        query_path(&format!("/sdcard/DCIM/{album}/{name}"))
+    }
+
+    /// What asks the media store for the row of the file at `device_path` (under `/sdcard`), by
+    /// its whole stored path, as [`query`] does. The path's parts are safe names (no quote).
+    pub fn query_path(device_path: &str) -> Argv {
+        argv(&["content", "query", "--uri", FILES_URI, "--projection", "_id", "--where", &data_clause(device_path)])
+    }
+
+    /// The media store's table of every file, which [`query_path`] reads.
+    pub const FILES_URI: &str = "content://media/external/file";
+
+    /// The `where` clause that picks the row of the file at `device_path` by its stored path.
+    pub fn data_clause(device_path: &str) -> String {
+        let stored = device_path.strip_prefix("/sdcard/").map_or_else(|| device_path.to_owned(), |rest| format!("{STORAGE_ROOT}/{rest}"));
+        format!("_data = '{stored}'")
     }
 
     /// The media store's content URI for the row `id`.
@@ -509,6 +523,10 @@ mod tests {
         let clause = android::query("my_album", "a_b.jpg").pop().expect("clause");
         assert_eq!(clause, "_data = '/storage/emulated/0/DCIM/my_album/a_b.jpg'");
         assert!(!clause.contains("LIKE") && !clause.contains('%'), "{clause}");
+        assert_eq!(
+            android::query_path("/sdcard/Download/report.pdf").last().map(String::as_str),
+            Some("_data = '/storage/emulated/0/Download/report.pdf'")
+        );
         assert_eq!(parse_list("ls: /sdcard/DCIM/simee: No such file or directory\n"), HashSet::new());
         assert_eq!(parse_list("a.jpg\nB.MP4\n"), ["a.jpg".to_owned(), "b.mp4".to_owned()].into());
     }

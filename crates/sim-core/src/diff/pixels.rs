@@ -30,8 +30,15 @@ pub const NOISE_SHIFT: f64 = 6.0;
 /// [`Metric::DeltaE`].
 pub const DEFAULT_DELTA_E: f64 = 2.3;
 /// A region whose differing pixels average this many times the per-pixel [`Options::delta_e`] is
-/// content under [`Metric::DeltaE`]: a clearly different color, which the YIQ shift can miss.
+/// content under [`Metric::DeltaE`]: a clearly different color, which the YIQ shift can miss. Under
+/// two of them, a region near black is noise in every metric.
 const DELTA_E_CONTENT_FACTOR: f64 = 2.0;
+/// CIELAB lightness (0 black, 100 white) up to which a pixel is "near black" for the
+/// just-noticeable cutoff: about sRGB gray 28, where a dark-mode surface's faint tints live. CIEDE2000's
+/// lightness weight is smallest there, so a step of two just-noticeable differences is a few levels.
+/// Above it (a saturated cyan, L* 91, or a deep blue like #000099, L* 16) the same mean ΔE can be a
+/// plainly different color, so it is not forgiven.
+const DARK_L: f64 = 10.0;
 /// The largest `gap` honored: the grouping scan costs about `gap`² per differing pixel.
 pub const MAX_GAP: u32 = 32;
 /// Pixels around a region's box that its SSIM is computed over, for context.
@@ -44,20 +51,26 @@ const MAX_DELTA: f64 = 35215.0;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
-    /// The YIQ distance against [`Options::threshold`]; a region is content by SSIM or mean shift.
+    /// The YIQ distance against [`Options::threshold`]; a region is content by SSIM or mean shift,
+    /// unless it is near black on both sides and its mean CIEDE2000 difference is under two
+    /// just-noticeable steps.
     #[default]
     Pixel,
-    /// The same pixels, but a region is content by SSIM alone: a flat tint is not structure.
+    /// The same pixels, but a region is content by SSIM alone: a flat tint is not structure. The
+    /// near-black cutoff of [`Metric::Pixel`] applies too.
     Ssim,
     /// The CIEDE2000 difference against [`Options::delta_e`], which weighs hue and chroma as an eye
-    /// does: a hue change at the same brightness is caught.
+    /// does: a hue change at the same brightness is caught. A region is also content when its mean
+    /// difference is over two steps, whatever its structure or YIQ shift; near black, under two
+    /// steps is noise.
     DeltaE,
 }
 
 #[derive(Clone, Debug)]
 pub struct Options {
     pub metric: Metric,
-    /// The CIEDE2000 difference a pixel may have and still match, for [`Metric::DeltaE`].
+    /// The CIEDE2000 difference a pixel may have and still match, for [`Metric::DeltaE`]. Every metric
+    /// also takes two of them as the most a near-black region may differ by and be noise.
     pub delta_e: f64,
     /// 0 (any difference counts) to 1 (nothing does).
     pub threshold: f64,
@@ -166,8 +179,6 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
     let max_delta = MAX_DELTA * opts.threshold * opts.threshold;
 
     let mut hit = vec![false; w * h];
-    // The CIEDE2000 difference of each hit pixel, kept only when that metric runs.
-    let mut de = if opts.metric == Metric::DeltaE { vec![0f32; w * h] } else { Vec::new() };
     let (mut compared, mut differing, mut antialiased) = (0u64, 0u64, 0u64);
     for y in 0..h {
         for x in 0..w {
@@ -180,9 +191,7 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
                 continue;
             }
             let over = if opts.metric == Metric::DeltaE {
-                let d = delta_e::between(blended(&a.rgba, i), blended(&b.rgba, i));
-                de[i] = d as f32;
-                d > opts.delta_e
+                delta_e::between(blended(&a.rgba, i), blended(&b.rgba, i)) > opts.delta_e
             } else {
                 delta(&a.rgba, &b.rgba, i, i, false).abs() > max_delta
             };
@@ -202,15 +211,17 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
         .into_iter()
         .map(|g| {
             let (ssim, shift) = region_score(&a.rgba, &b.rgba, &masked, w, h, &g);
-            let content = match opts.metric {
-                Metric::Pixel => ssim < opts.content_ssim || shift > NOISE_SHIFT,
-                Metric::Ssim => ssim < opts.content_ssim,
-                Metric::DeltaE => {
-                    ssim < opts.content_ssim
-                        || shift > NOISE_SHIFT
-                        || mean_delta_e(&de, &hit, w, &g) > opts.delta_e * DELTA_E_CONTENT_FACTOR
-                }
-            };
+            let limit = opts.delta_e * DELTA_E_CONTENT_FACTOR;
+            let structural = ssim < opts.content_ssim || (opts.metric != Metric::Ssim && shift > NOISE_SHIFT);
+            // The mean CIEDE2000 difference of the region's pixels weighs a color change as an eye
+            // does. Under `DeltaE` a region over two just-noticeable steps is content. Where every
+            // pixel on both sides is near black, a region under that is noise whatever its structure:
+            // a faint tint on black has little contrast in YIQ units, and its edge would score as
+            // structure. Brighter, a small step can be a real change, so the cutoff is not applied.
+            let (mean_de, dark) =
+                if structural || opts.metric == Metric::DeltaE { mean_delta_e(&a.rgba, &b.rgba, &hit, w, &g) } else { (0.0, false) };
+            let over = opts.metric == Metric::DeltaE && mean_de > limit;
+            let content = (structural || over) && !(dark && mean_de <= limit);
             let class = if content { Class::Content } else { Class::Noise };
             Region {
                 x: g.x0 as u32,
@@ -228,17 +239,22 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
     Ok(PixelDiff { width: a.width, height: a.height, compared, differing, antialiased, regions })
 }
 
-/// The mean CIEDE2000 difference of the group's hit pixels.
-fn mean_delta_e(de: &[f32], hit: &[bool], w: usize, g: &Group) -> f64 {
+/// The mean CIEDE2000 difference of the group's hit pixels, and whether both sides of every one of
+/// them are dark (CIELAB L* at most [`DARK_L`]).
+fn mean_delta_e(a: &[u8], b: &[u8], hit: &[bool], w: usize, g: &Group) -> (f64, bool) {
     let mut sum = 0.0;
+    let mut dark = true;
     for y in g.y0..=g.y1 {
         for x in g.x0..=g.x1 {
-            if hit[y * w + x] {
-                sum += f64::from(de[y * w + x]);
+            let i = y * w + x;
+            if hit[i] {
+                let (p, q) = (delta_e::lab(blended(a, i)), delta_e::lab(blended(b, i)));
+                dark &= p.l <= DARK_L && q.l <= DARK_L;
+                sum += delta_e::ciede2000(p, q);
             }
         }
     }
-    sum / f64::from(g.pixels.max(1))
+    (sum / f64::from(g.pixels.max(1)), dark)
 }
 
 fn check(f: &Frame) -> Result<(), String> {
@@ -420,14 +436,17 @@ fn group(hit: &[bool], w: usize, h: usize, gap: usize) -> Vec<Group> {
     out
 }
 
-/// Chroma (I, Q) is centered on 0 and Y runs 0-255, but SSIM's constants assume a positive 0-255
-/// channel: a surface whose chroma is near 0 would score a tiny tint as structure. I spans about
-/// +-152 and Q about +-133, so an offset of 255 keeps every color's plane value well clear of 0
-/// (saturated cyans, whose I is near -152, included) and the constants keep their scale. A shift
-/// is unaffected.
-const CHROMA_OFFSET: f64 = 255.0;
+/// SSIM's constants assume a positive channel far from 0: its luminance term is
+/// `2*ma*mb + C1` over `ma^2 + mb^2 + C1`, which swings from 1 to under 0.5 when one mean is 0 and
+/// the other 3. Chroma (I, Q) is centered on 0, and Y is 0 on black (dark mode's surface), so a
+/// tiny tint on either would score as structure. I spans about +-152 and Q about +-133, so an
+/// offset of 255 keeps every plane value well clear of 0 (saturated cyans, whose I is near -152,
+/// included) and the constants keep their scale. The offset hides only a flat change of a few
+/// levels, which SSIM should forgive: a bigger one is caught by [`NOISE_SHIFT`] and the contrast
+/// and structure terms (text on black) don't depend on it. A shift is unaffected.
+const PLANE_OFFSET: f64 = 255.0;
 
-/// The Y, I (offset) and Q (offset) planes of the box, row-major with the box's width. Only the
+/// The Y, I and Q planes, each offset by [`PLANE_OFFSET`], of the box, row-major with the box's width. Only the
 /// box and its context are held (`f32`, a region at a time), not the whole frame. A masked pixel
 /// takes `a`'s value on both sides, so it adds no difference.
 fn box_planes(rgba: &[u8], other: &[u8], masked: &[bool], w: usize, bx: &Rect) -> [Vec<f32>; 3] {
@@ -438,9 +457,9 @@ fn box_planes(rgba: &[u8], other: &[u8], masked: &[bool], w: usize, bx: &Rect) -
             let i = y * w + x;
             let src = if masked[i] { other } else { rgba };
             let (py, pi, pq) = yiq(blended(src, i));
-            out[0].push(py as f32);
-            out[1].push((pi + CHROMA_OFFSET) as f32);
-            out[2].push((pq + CHROMA_OFFSET) as f32);
+            out[0].push((py + PLANE_OFFSET) as f32);
+            out[1].push((pi + PLANE_OFFSET) as f32);
+            out[2].push((pq + PLANE_OFFSET) as f32);
         }
     }
     out

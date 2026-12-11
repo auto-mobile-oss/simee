@@ -340,6 +340,8 @@ fn config(fps: f64, bitrate_bps: u32) -> sim_encode::EncoderConfig {
         keyframe_interval: Duration::from_secs(3600),
         max_size: None,
         deterministic: true,
+        crf: None,
+        skip_frames: true,
     }
 }
 

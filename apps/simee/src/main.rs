@@ -814,8 +814,17 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// Open a URL.
-    OpenUrl { device: String, url: String },
+    /// Open a URL. iOS prints the app in front once `--route app`'s app is (null for `auto`); Android prints the app in front.
+    OpenUrl {
+        device: String,
+        url: String,
+        /// iOS: `app` delivers an https link to --bundle-id as a universal link (its domain approved first), `auto` as the system routes it.
+        #[arg(long)]
+        route: Option<String>,
+        /// iOS: the app a `--route app` link is for.
+        #[arg(long)]
+        bundle_id: Option<String>,
+    },
     /// Android: send an intent (am start, broadcast or startservice).
     Intent {
         device: String,
@@ -3062,7 +3071,18 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             input = true;
         }
-        Cmd::OpenUrl { device, url } => drop(call("open_url", json!({"device": device, "url": url}))?),
+        Cmd::OpenUrl { device, url, route, bundle_id } => {
+            let mut p = json!({"device": device, "url": url});
+            for (k, v) in [("route", route), ("bundle_id", bundle_id)] {
+                if let Some(v) = v {
+                    p[k] = json!(v);
+                }
+            }
+            let got = call("open_url", p)?;
+            if !got.is_null() {
+                writeln!(out, "{}", serde_json::to_string_pretty(&got)?)?;
+            }
+        }
         Cmd::Intent { device, kind, action, data, mime, categories, component, bundle_id, extras, flags, user, wait, backend } => {
             let fields = [
                 ("action", action.as_deref()),

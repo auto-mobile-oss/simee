@@ -626,6 +626,10 @@ impl Hid {
         if let Some(press) = button.apple_press(self.form_factor) {
             // The route sent it the legacy way: the flag is clear, or this is a watch's or TV's
             // button, whose service the switch leaves connected (no dtuhidd client connects there).
+            // A press that crashes backboardd there (Siri, #3081) is refused instead.
+            if let Some(why) = sim_core::hid::apple_legacy_refusal(button, self.form_factor, &self.runtime_id) {
+                return Err(Error::Unsupported(why));
+            }
             // SAFETY: plain integer arguments; returns a malloc'd message or null.
             return self.send_legacy(unsafe { (self.button)(press.source, press.value(direction), press.target) });
         }
