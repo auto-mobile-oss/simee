@@ -64,6 +64,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "wait_for_app_state",
     "background_app",
     "crash_app",
+    // Starting CtrlProxy's runner waits for xcodebuild and the runner's /health: about 20 to 60 s, up to timeout_ms (#2458).
+    "ctrlproxy",
     // A park waits up to 30 s for the device to settle; an unpark up to ready_timeout_s for it to be ready.
     "park",
     "unpark",

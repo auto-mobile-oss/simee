@@ -320,6 +320,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // car_start (#437)
         "resolution" => Str,
         "dpi" => Int,
+        // ctrlproxy (#2458): the runner's .xctestrun, and the host port it serves on.
+        "xctestrun" => Str,
+        "port" if method == "ctrlproxy" => Int,
         // accessibility (#674): a size name or index, a filter name, and the on/off fields.
         "text_size" => Doc,
         "color_filter" => Str,

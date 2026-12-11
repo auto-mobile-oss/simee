@@ -1243,6 +1243,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("siri", r#"{backend_used: "native"}"#),
     ("prototype_launch", "{pid: number, prototype: {port: number, token: string, agent_version: string, protocol_version: number, capabilities: [string], app_instance_id?: string}, backend_used: string}"),
     (
+        "ctrlproxy",
+        r#"{backend_used: "native"|"stock", fallback_reason?: string, installed?: boolean|null|[string], running?: boolean,
+            port?: number|null, ws_url?: string|null, pid?: number|null, device_id?: string|null, runner_bundle_id?: string|null,
+            host_bundle_id?: string|null, adopted?: boolean, waited_ms?: number, log?: string|null, stopped?: boolean,
+            starting?: boolean, was_starting?: boolean}"#,
+    ),
+    (
         "motion_trace",
         r#"{sensors: [string], interval_ms: number, duration_ms: number, samples: [{t_ms: number, sensor: string, values: [number]}]}
             | {samples: number, sensors: [string], duration_ms: number, restored: boolean}"#,

@@ -355,3 +355,45 @@ fn duo_rotate_paths_agree() {
         assert_eq!(sweep, ("sweep".to_owned(), o.to_owned()), "the sweep turned to {o}");
     }
 }
+
+/// `ctrlproxy` (#2458): CtrlProxy's XCTest runner installed, started, read and stopped by each
+/// path. Needs the runner built (`scripts/ondevice-build.sh ios`) and its `.xctestrun` in
+/// `SIMEE_E2E_CTRLPROXY_XCTESTRUN`; skipped without it. Native installs through CoreSimulator,
+/// stock through `simctl install`; both start the runner with `xcodebuild test-without-building`
+/// and read its `/health`, which names this device.
+#[test]
+fn ctrlproxy_installs_starts_reads_and_stops_the_runner_by_each_backend() {
+    let Some(udid) = udid() else { return };
+    let Some(xctestrun) = std::env::var("SIMEE_E2E_CTRLPROXY_XCTESTRUN").ok().filter(|s| !s.is_empty()) else {
+        eprintln!("skipped: set SIMEE_E2E_CTRLPROXY_XCTESTRUN to the runner's .xctestrun");
+        return;
+    };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    for backend in ["native", "stock"] {
+        let installed = json(&["ctrlproxy", &udid, "install", "--xctestrun", &xctestrun, "--backend", backend]);
+        assert_eq!(installed["backend_used"], backend, "{installed}");
+        let runner = installed["runner_bundle_id"].as_str().expect("runner id").to_owned();
+        assert!(installed["installed"].as_array().expect("ids").iter().any(|id| id == runner.as_str()), "{installed}");
+        let started = json(&["ctrlproxy", &udid, "start", "--xctestrun", &xctestrun, "--backend", backend]);
+        assert_eq!((&started["running"], &started["backend_used"]), (&serde_json::json!(true), &serde_json::json!(backend)), "{started}");
+        assert_eq!(started["device_id"].as_str().map(str::to_ascii_uppercase), Some(udid.to_ascii_uppercase()), "{started}");
+        assert_eq!(started["adopted"], false, "{started}");
+        let port = started["port"].as_u64().expect("port");
+        let again = json(&["ctrlproxy", &udid, "start", "--xctestrun", &xctestrun, "--backend", backend]);
+        assert_eq!(
+            (&again["adopted"], &again["port"], &again["pid"]),
+            (&serde_json::json!(true), &started["port"], &started["pid"]),
+            "{again}"
+        );
+        let status = json(&["ctrlproxy", &udid, "status", "--backend", backend]);
+        assert_eq!(
+            (&status["running"], &status["installed"], status["port"].as_u64()),
+            (&serde_json::json!(true), &serde_json::json!(true), Some(port)),
+            "{status}"
+        );
+        let stopped = json(&["ctrlproxy", &udid, "stop", "--backend", backend]);
+        assert_eq!(stopped["stopped"], true, "{stopped}");
+        let after = json(&["ctrlproxy", &udid, "status", "--backend", backend]);
+        assert_eq!((&after["running"], &after["pid"]), (&serde_json::json!(false), &serde_json::Value::Null), "{after}");
+    }
+}
