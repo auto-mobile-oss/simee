@@ -2567,6 +2567,46 @@ Each top job, and what was done:
 Reproduce: the per-process sampler and its run scripts are not in the repository; the probe is
 `sim_android::settle::PROBE`, and `settle {settle_trace: true}` gives the same window from the API.
 
+**What sets the tail's length, and three cuts tried in the golden (second pass).** Smoke numbers:
+2026-12-10, the same machine, release emu and flags plus `-verbose`, API 36 `google_apis`, 4 vCPUs
+and 2 GB. The host's 1-minute load was 11 to 51 when each boot queued, and the quiet gate wasn't
+run. Each arm's clones come from one user data that was booted once more from the golden and
+powered off, with or without that arm's step. So every arm is at the same boot count, and the arms
+ran interleaved.
+
+| Clone of a golden whose last boot also ran... | tail, median | guest CPU, median |
+|---|---|---|
+| nothing (the control), n=6 | 27.5 s (25.9-28.0) | 21.0 CPU-s |
+| `cmd package bg-dexopt-job`, the stock idle dexopt job (35 s), n=6 | 25.2 s (24.9-30.2) | 22.1 CPU-s |
+| `cmd package compile -m speed -f` on the 7 apps at the top of the table (73 s), n=3 | 26.9 s (26.9-27.1) | 19.8 CPU-s |
+| `pm disable-user com.google.android.apps.messaging`, n=3 | 23.8 s (22.8-24.0) | 20.9 CPU-s |
+
+- **Google Messages' deferred startup sets the tail's end.** `BugleStartup` (SIM state, RCS
+  provisioning, the MMS config) runs about 16 s after `boot_completed`, and the queued startup
+  actions (`FixupMessageStatusOnStartupAction`, `ProcessPendingMessagesAction`) run about 6 s after
+  that. Each is 0.25 to 0.33 CPU-s at once, with `system_server` answering it. The settle window
+  reads quiet about 10 s after the last one. Messages and `system_server` lead the last 15 s of
+  every control run. With Messages disabled the tail is 3.7 s shorter, and the guest's CPU doesn't
+  change. The launcher, SurfaceFlinger and the composer HAL then lead the last 15 s.
+  **Not taken: an owner decision.** Messages answers the console's `sms send`, so no profile
+  disables it (`crates/sim-android/src/profile.rs`). Turning off its chat features (RCS) instead
+  would change a stock app's own setting.
+- **The images ship no AOT code for the apps that run in the tail.** The launcher, SystemUI, Play
+  services and Messages are `verify` (`reason=prebuilt`). `dalvik.vm.systemuicompilerfilter` is
+  unset, and the images carry no profiles. So `speed-profile` (both `compile -m speed-profile -a` and
+  `bg-dexopt-job`) leaves them at `verify`. Compiling them `speed` saved about 1 CPU-s and no tail
+  time. It cost 1.27 GB more of `/data` (0.88 to 2.15 GB) and 73 s per golden, and `kswapd0` rose.
+  Not taken.
+- **`bg-dexopt-job` (inconclusive).** Its median is 2.3 s lower, but its spread covers the
+  control's, and its CPU didn't fall. It changed no top app's compile state, so there's no
+  mechanism yet. It needs a quiet-host run before the golden runs it.
+- **Host side.** In the trickle, `sample <emu pid> 5` shows the vCPU threads in `hv_trap` about 7%
+  of the time. `-verbose` counted 10^4 to 10^5 MMIO exits per vCPU for the whole run, so the host
+  isn't what holds the guest back. Two simee-side findings came out of this. `-logcat '*:I'`
+  dropped 0.3 to 3.8 MB a boot ("logcat bytes dropped (its output fell behind)"). And on this
+  host, clones booted to `boot_completed` in 3 s after the first two boots following the golden
+  build, against 11 to 12 s for those two.
+
 ### Fold and unfold frames (#3056)
 
 Measured 2026-12-10 on Apple silicon (a loaded host, 1-minute load about 50 on 16 cores; debug
