@@ -63,6 +63,7 @@
 - `Frame` and PNG encoding
 - `framebuffer.rs` (which framebuffer port is an Apple device's main display)
 - `generated.rs` (generated blocks in hand-written docs, #1764: the text between `<!-- generated:NAME -->` and `<!-- /generated -->` spliced, read back and escaped for a table cell; pure text, the caller does the file I/O)
+- `gesture_classify.rs` (recorded touch samples classified into `tap`, `long_press`, `swipe`, `drag`, `pinch`, `two_finger_drag` and `multi_touch` gestures with timing, #2521: sessions run first down to last up, a stationary touch is a tap or a long press, a moving one a swipe or drag by end velocity, two pointers a pinch when their distance changed; the pure half of `input_record_stop`)
 - geometry
 - gesture planning
 - `getprop.rs` (`getprop`, #2474: the bare `getprop` listing as a map, multi-line values kept, and the caller's keys picked from it with the missing ones named)
