@@ -1249,5 +1249,38 @@ pub(crate) fn allocated(path: &Path) -> u64 {
     own + std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| allocated(&e.path())).sum::<u64>()
 }
 
+/// What deleting each of `paths` frees by itself, where the host can tell (APFS: [`private_allocated`]);
+/// `None` elsewhere, where the item's allocated bytes are the answer. One walk per path, a few at once.
+pub(crate) fn measure_private(paths: &[PathBuf]) -> Vec<Option<u64>> {
+    if !cfg!(target_os = "macos") {
+        return vec![None; paths.len()];
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let out: Vec<std::sync::OnceLock<u64>> = paths.iter().map(|_| std::sync::OnceLock::new()).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..crate::sizer::workers().min(paths.len()) {
+            scope.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(path) = paths.get(n) else { break };
+                    let _ = out[n].set(private_allocated(path));
+                }
+            });
+        }
+    });
+    out.into_iter().map(|c| c.into_inner()).collect()
+}
+
+/// [`allocated`], but each regular file counts only its private bytes ([`emu_sparse::private_bytes`])
+/// where the filesystem says, so APFS clones count what they own. Files it can't tell count allocated.
+pub(crate) fn private_allocated(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
+    let own = emu_sparse::private_bytes(path, &meta).unwrap_or_else(|| sim_core::hostfs::allocated_bytes(&meta));
+    if !meta.is_dir() {
+        return own;
+    }
+    own + std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| private_allocated(&e.path())).sum::<u64>()
+}
+
 #[cfg(test)]
 mod tests;
