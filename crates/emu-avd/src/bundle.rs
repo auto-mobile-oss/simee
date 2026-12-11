@@ -253,7 +253,7 @@ impl Env {
     /// A disk that shares nothing with it is stored whole.
     pub fn export_avd(&self, name: &str, to: &Path, opts: &Options) -> Result<Exported> {
         let avd = self.load(name)?;
-        if let Some(lock) = held_lock(&avd.dir) {
+        if let Some(lock) = held_lock(&avd.dir, true) {
             return Err(Error::Config(format!("{name} is running ({} is held); stop it before exporting it", lock.display())));
         }
         let disks_dir = state_dir(&avd.dir);

@@ -574,6 +574,9 @@ pub(crate) fn output_within(command: &mut Command, limit: Duration, what: &str) 
     Ok((ran.code == Some(0), stdout, stderr))
 }
 
+/// How long [`capture`] waits, after the command has exited, for a process it left holding its pipes.
+const PIPE_GRACE: Duration = Duration::from_secs(1);
+
 /// The most bytes `screencap -p` may print: a 4K RGBA screen's PNG is well under it.
 const SCREENCAP_CAP: usize = 128 << 20;
 /// How long one `screencap -p` may take on a loaded guest.
@@ -748,8 +751,10 @@ pub(crate) fn capture(
         ran.stopped = true;
     }
     // What it wrote last, or before it was stopped, may still be on its way from the readers. A
-    // process it left holding the pipes gets a moment, not the deadline.
-    let grace = Instant::now() + Duration::from_millis(100);
+    // process it left holding the pipes gets a moment, not the deadline. The moment is long enough
+    // for readers a loaded host hasn't run yet to hand over what the pipes hold: a command whose
+    // pipes all close is done at once, so only a process that keeps them pays it.
+    let grace = Instant::now() + PIPE_GRACE;
     while open > 0 {
         match rx.recv_timeout(grace.saturating_duration_since(Instant::now())) {
             Ok((i, Some(bytes))) => ran.truncated |= keep(&mut out, i, &bytes),

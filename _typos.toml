@@ -22,6 +22,7 @@ extend-exclude = [
   "crates/sim-core/testdata/swc/",
   # Accessibility trees captured from real pages, in the languages those pages are written in.
   "crates/sim-a11y/testdata/a11y-axserver-*.json",
+  "crates/sim-a11y/testdata/a11y-observe-*.jsonl",
   # An API 36 guest's settings tables as `settings list` prints them (Android's own key names).
   "crates/sim-core/testdata/settings-list-*.txt",
   # AutoMobile's prototype contract and shared corpus, copied unchanged (the fixtures spell "colour" and

@@ -141,11 +141,13 @@ pub fn run(args: &[String]) -> Result<(), Failure> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Host {
     pub os: String,
+    /// Running under GitHub Actions (`GITHUB_ACTIONS` set), where other jobs cover some steps (#2921).
+    pub is_ci: bool,
 }
 
 impl Host {
     pub fn current() -> Host {
-        Host { os: std::env::consts::OS.to_owned() }
+        Host { os: std::env::consts::OS.to_owned(), is_ci: std::env::var_os("GITHUB_ACTIONS").is_some() }
     }
 }
 
@@ -340,6 +342,7 @@ const WASM_TARGET: &str = "wasm32-unknown-unknown";
 const CROSS_NOTE: &str = "without simee's default features (inspection, TLS): no cross C compiler for aws-lc";
 
 /// What a desktop check off macOS says about the tests only a Mac runs (#1557).
+const DESKTOP_WINDOWS_SKIP: &str = "CI's desktop-windows job runs it (optimized, with a GPU)";
 const MAC_ONLY_TESTS_NOTE: &str = "its macOS-only tests (the window's own drag) did not run here: CI's lint-test runs them";
 /// The macOS cross-lint from Linux, which has no Apple SDK (#1523): `--cfg simee_no_apple_sdk` swaps
 /// out the two dependencies whose build scripts need one (blake3's NEON C for its Rust code, str0m's
@@ -586,7 +589,16 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
                 alone: false,
             })
         };
-        steps.push(desktop("desktop clippy", &["clippy", "--all-targets", "--quiet", "--", "-D", "warnings"]));
+        // CI's `desktop-windows` job runs clippy, rustdoc and the tests, optimized and with a GPU; here
+        // they build cold with unoptimized dependencies and took 44 minutes of the job's 60 (#2921).
+        let desktop_elsewhere = host.os == "windows" && host.is_ci;
+        if desktop_elsewhere {
+            for label in ["desktop clippy", "desktop rustdoc", "desktop tests"] {
+                steps.push(skip(label, DESKTOP_WINDOWS_SKIP));
+            }
+        } else {
+            steps.push(desktop("desktop clippy", &["clippy", "--all-targets", "--quiet", "--", "-D", "warnings"]));
+        }
         // Its macOS-only code type-checked from Linux (#1557); its tests still run only on a Mac.
         if host.os == "linux" {
             let mac = "aarch64-apple-darwin";
@@ -613,9 +625,11 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
                 steps.push(desktop(&label, &args));
             }
         }
-        steps.push(desktop("desktop rustdoc", &["--config", DENY_DOC_WARNINGS, "doc", "--no-deps", "--quiet"]));
-        steps.push(desktop("desktop tests", &["test", "--quiet"]));
-        if host.os != "macos" {
+        if !desktop_elsewhere {
+            steps.push(desktop("desktop rustdoc", &["--config", DENY_DOC_WARNINGS, "doc", "--no-deps", "--quiet"]));
+            steps.push(desktop("desktop tests", &["test", "--quiet"]));
+        }
+        if host.os != "macos" && !desktop_elsewhere {
             steps.push(note("desktop tests", MAC_ONLY_TESTS_NOTE));
         }
     }
@@ -872,11 +886,43 @@ mod tests {
     use super::*;
 
     fn linux() -> Host {
-        Host { os: "linux".into() }
+        Host { os: "linux".into(), is_ci: false }
     }
 
     fn windows() -> Host {
-        Host { os: "windows".into() }
+        Host { os: "windows".into(), is_ci: false }
+    }
+
+    fn in_ci(os: &str) -> Host {
+        Host { os: os.into(), is_ci: true }
+    }
+
+    /// #2921: the Windows job's second, cold, unoptimized run of the desktop suite took 44 minutes.
+    #[test]
+    fn windows_ci_leaves_the_desktop_steps_to_desktop_windows() {
+        let desktop = |host: &Host| plan(Mode::Changed, host, &all_tools(), &files(&["desktop/src/main.rs"]));
+        let steps = desktop(&in_ci("windows"));
+        let ran: Vec<&str> = steps.iter().filter_map(|s| if let Planned::Run(s) = s { Some(s.label.as_str()) } else { None }).collect();
+        for label in ["desktop clippy", "desktop rustdoc", "desktop tests"] {
+            assert!(!ran.contains(&label), "{label} ran");
+            assert!(
+                steps.iter().any(|s| matches!(s, Planned::Skip { label: l, why } if l == label && why.contains("desktop-windows"))),
+                "{label} names its home"
+            );
+        }
+        assert!(ran.contains(&"desktop lockfile"));
+        let local_steps = desktop(&windows());
+        let local = labels(&local_steps);
+        for label in ["desktop clippy", "desktop rustdoc", "desktop tests", "desktop lockfile"] {
+            assert!(local.contains(&label), "a local Windows run keeps {label}");
+        }
+        for os in ["linux", "macos"] {
+            let ci_steps = desktop(&in_ci(os));
+            let ci = labels(&ci_steps);
+            for label in ["desktop clippy", "desktop rustdoc", "desktop tests"] {
+                assert!(ci.contains(&label), "{os} CI keeps {label}");
+            }
+        }
     }
 
     fn all_tools() -> Tools {
@@ -1012,7 +1058,7 @@ mod tests {
     fn a_mac_gates_its_own_lint_and_tests_on_lint_and_the_linux_cross_lint_on_linux() {
         let mut have = all_tools();
         have.targets.push("x86_64-unknown-linux-gnu".into());
-        let steps = plan(Mode::Changed, &Host { os: "macos".into() }, &have, &files(&["crates/sim-core/src/lib.rs"]));
+        let steps = plan(Mode::Changed, &Host { os: "macos".into(), is_ci: false }, &have, &files(&["crates/sim-core/src/lib.rs"]));
         use lanes::Gate::{Lint, Linux};
         assert_eq!(
             gates(&steps),
@@ -1218,7 +1264,7 @@ mod tests {
             !labels(&plan(Mode::Quick, &linux(), &linux_have, &files(&["a.rs"]))).iter().any(|l| l.starts_with("clippy (")),
             "--quick skips it"
         );
-        let mac = Host { os: "macos".into() };
+        let mac = Host { os: "macos".into(), is_ci: false };
         let mac_have = Tools { targets: vec!["x86_64-unknown-linux-gnu".into()], ..all_tools() };
         let steps = plan(Mode::Changed, &mac, &mac_have, &files(&["a.rs"]));
         assert!(labels(&steps).contains(&"clippy (x86_64-unknown-linux-gnu)"));
@@ -1284,7 +1330,7 @@ mod tests {
         };
         assert_eq!(skipped(&Tools { clang: false, ..all_tools() }).as_deref(), Some("install clang (it assembles psm for the target)"));
         assert_eq!(skipped(&Tools { targets: vec![], ..all_tools() }).as_deref(), Some("rustup target add aarch64-apple-darwin"));
-        let mac = desktop(&Host { os: "macos".into() }, &all_tools());
+        let mac = desktop(&Host { os: "macos".into(), is_ci: false }, &all_tools());
         assert!(!labels(&mac).contains(&mac_lint), "a Mac builds it natively");
         assert!(!mac.iter().any(|s| matches!(s, Planned::Note { label, .. } if label == "desktop tests")), "and runs every test");
     }
@@ -1300,7 +1346,7 @@ mod tests {
         };
         let runs = |have: &Tools, mode, host: &Host| labels(&plan(mode, host, have, &files(&["a.rs"]))).contains(&win.as_str());
         assert!(runs(&all_tools(), Mode::Changed, &linux()));
-        assert!(runs(&all_tools(), Mode::Changed, &Host { os: "macos".into() }));
+        assert!(runs(&all_tools(), Mode::Changed, &Host { os: "macos".into(), is_ci: false }));
         let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["a.rs"]));
         assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == win
             && s.args == ["xwin", "clippy", "--workspace", "--no-default-features", "--all-targets", "--target", WINDOWS_TARGET, "--quiet", "--", "-D", "warnings"])));
@@ -1319,7 +1365,7 @@ mod tests {
     fn sim_core_is_checked_for_the_websites_wasm_target() {
         let label = format!("sim-core ({WASM_TARGET})");
         let planned = |mode, host: &Host, have: &Tools| plan(mode, host, have, &files(&["crates/sim-core/src/lib.rs"]));
-        for host in [linux(), windows(), Host { os: "macos".into() }] {
+        for host in [linux(), windows(), Host { os: "macos".into(), is_ci: false }] {
             let steps = planned(Mode::Changed, &host, &all_tools());
             assert!(
                 steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == label
@@ -1469,7 +1515,7 @@ mod tests {
         for label in SHARED_LABELS {
             assert!(in_script.iter().any(|l| l == label), "SHARED_LABELS names `{label}`, which scripts/check.sh no longer has");
         }
-        let planned = plan(Mode::All, &Host { os: "macos".into() }, &all_tools(), &[]);
+        let planned = plan(Mode::All, &Host { os: "macos".into(), is_ci: false }, &all_tools(), &[]);
         for label in SHARED_LABELS.iter().chain(&["release imports"]) {
             assert!(labels(&planned).contains(label), "plan never produces `{label}`");
         }

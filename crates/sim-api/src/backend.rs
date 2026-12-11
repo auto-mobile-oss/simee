@@ -53,11 +53,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("tap", Platform::Android, Support::All, Support::All),
     ("swipe", Platform::Android, Support::All, Support::All),
     ("button", Platform::Android, Support::All, Support::All),
-    // What is in front (#2447). Android: native, emu's guest channel, isn't built yet; stock is one
-    // `adb shell` of dumpsys. iOS: native is observe's helper and SpringBoard's notification
+    // What is in front (#2447). Android: one shell of dumpsys, native over simee's own adb client
+    // (devices simee's emu runs), stock over the `adb` binary. iOS: native is observe's helper and SpringBoard's notification
     // states through CoreSimulator; stock is `simctl spawn`'s `notifyutil -g` and `launchctl
     // list`, and the host's `ps -o pri` for the app RunningBoard made focal.
-    ("foreground", Platform::Android, Support::Missing, Support::All),
+    ("foreground", Platform::Android, Support::All, Support::All),
     ("foreground", Platform::Ios, Support::All, Support::All),
     // `app_info` (#2443, #2643). Native: simee's own adb client to adbd (no `adb` binary or
     // server; devices simee's emu runs). Stock: the `adb` binary. Both read `dumpsys package`,
@@ -118,6 +118,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // back to stock). Stock: adb `am start|broadcast|startservice` and `pm get-app-links|
     // set-app-links|set-app-links-user-selection|verify-app-links|reset-app-links`.
     ("intent", Platform::Android, Support::Since(30), Support::All),
+    // `launch` with an activity, extras, flags, a user, a wait or a `backend` (#2439): `intent`'s
+    // start on the same two paths (native from API 30). A launch with none of them keeps its one
+    // adb path; `malloc_stack_logging` takes none of them.
+    ("launch", Platform::Android, Support::Since(30), Support::All),
     // `keyboard` and `ime_action` (#2436). Native: the observe frame's keyboard through the UI
     // reader, its global Back and `act ime_enter` (`ACTION_IME_ENTER`, API 30+); on iOS the
     // helper's frames and HID keys. Stock: Android's `dumpsys input_method` and `input keyevent`;
@@ -164,11 +168,17 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("background_app", Platform::Ios, Support::All, Support::Missing),
     ("crash_app", Platform::Android, Support::All, Support::All),
     ("crash_app", Platform::Ios, Support::All, Support::All),
-    // `observe` (#2430). Native: the resident reader (Android's UiAutomation server, iOS's in-device
-    // accessibility helper). Stock: none; `simctl` and `adb` have no equivalent, so `backend: stock`
-    // answers `unsupported`.
-    ("observe", Platform::Android, Support::All, Support::Missing),
+    // `observe` (#2430, #2432). Native: the resident reader (Android's UiAutomation server, iOS's
+    // in-device accessibility helper). Stock: Android's `uiautomator dump`, converted to the same
+    // frame (`sim_a11y::uiautomator_wire`; docs/observe.md "The stock path" lists what a dump
+    // can't give); `simctl` has no accessibility tree, so iOS's `backend: stock` answers
+    // `unsupported`.
+    ("observe", Platform::Android, Support::All, Support::All),
     ("observe", Platform::Ios, Support::All, Support::Missing),
+    // `act` on Android (#2432). Native: the reader's `performAction`. Stock: a stock read finds the
+    // node, and `input` taps, holds, swipes or types at its bounds. `auto` acts through input only
+    // when the reader couldn't start on the device (nothing was sent).
+    ("act", Platform::Android, Support::All, Support::All),
     // `a11y_tree` and `a11y_element` on iOS (#2746). Native: observe's in-device accessibility
     // helper (the device's kept one, or one started for the call), the front app's windows and
     // SpringBoard's alerts over it (`sim_core::foreground::ios_front_tree`). Stock: the host's
@@ -320,6 +330,8 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "wait_idle" => &["waited_ms", "frames", "bundle_id", "first_frame_ms"],
         // What each path ran: `am`'s or `pm`'s command lines, or the agent's binder calls.
         "intent" => &["command"],
+        // Which process the app got: each path starts it anew.
+        "launch" => &["pid"],
         "app_links" => &["commands"],
         // The `content` command line, or the provider call the agent made.
         "content" => &["command"],

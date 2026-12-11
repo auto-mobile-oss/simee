@@ -83,8 +83,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
 
 /// Methods that connect only when the host runs a simulator (`devices_usage` names the running
 /// ones) or when a source is a device (`screenshot_compare` and `screen_compare` read files, or
-/// capture `device`): either way is right, as long as a connection is on the call's set.
-pub(crate) const WHEN_SIMULATORS_RUN: &[&str] = &["devices_usage", "farm_status", "screenshot_compare", "screen_compare"];
+/// capture `device`; `gym_check` reads a device only for a check that needs one): either way is right, as long as a connection is on the call's set.
+pub(crate) const WHEN_SIMULATORS_RUN: &[&str] = &["devices_usage", "farm_status", "screenshot_compare", "screen_compare", "gym_check"];
 
 /// The iOS methods in `METHODS`' order: the order `ios.rs`'s tests meet them in.
 fn ios_methods() -> Vec<&'static str> {

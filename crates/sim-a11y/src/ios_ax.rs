@@ -911,10 +911,11 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String, in_remote: bool
     n.children =
         child_keys(&raw.children, &key).into_iter().zip(&raw.children).map(|(k, c)| node(c, window_pid, scale, k, below)).collect();
     // A link's own text isn't searched: web content gives a link a link-role child with its label.
+    // A UIKit text view's paragraph element holds its text in its value, with no label.
     let shown = match role {
         Role::Link => None,
         Role::TextField => n.value.as_deref(),
-        _ => n.label.as_deref(),
+        _ => n.label.as_deref().or(n.value.as_deref()),
     };
     let found = shown.map(|s| links(s, &n.children)).unwrap_or_default();
     if !found.is_empty() {
@@ -925,7 +926,8 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String, in_remote: bool
 }
 
 /// The links in a node's text (#2431), Android's `native.links` shape: one `{start, end, text,
-/// url}` per child with the link role whose label is in `text`, `start` and `end` in UTF-16 units.
+/// url}` per child with the link role whose label is in `text` (the node's label, or its value when
+/// it is a text field or has no label), `start` and `end` in UTF-16 units.
 /// iOS gives a text's inline links as child elements (SwiftUI's `LinkElement`; UIKit's link
 /// subelements of a text view), not as ranges, so each is found in the text in order, the next
 /// one searched after the last, and a link whose label isn't there is left out. `url` is the

@@ -794,6 +794,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     // user-mode NAT (10.0.2.2 the host's loopback, 10.0.2.3 its resolver). `EMU_NET=link`: the
     // link alone, to measure what the NAT costs (scripts/net-bench.sh).
     let net: Box<dyn virtio::net::Backend> = if std::env::var("EMU_NET").is_ok_and(|v| v == "link") {
+        cfg.redirects.no_nat();
         Box::new(virtio::net::LinkOnly)
     } else {
         nat(
@@ -1324,12 +1325,15 @@ fn nat(
         flows: flows.clone(),
         limits,
         data_off,
-        redirects,
+        redirects: redirects.clone(),
         ..Default::default()
     }) {
         Ok(n) => Box::new(n),
         Err(e) => {
             eprintln!("emu: {what}: no NAT ({e}); {fallback}");
+            if let Some(r) = &redirects {
+                r.no_nat();
+            }
             Box::new(virtio::net::LinkOnly)
         }
     }

@@ -803,6 +803,28 @@ fn links_are_found_in_order_with_their_urls_and_a_link_outside_the_text_is_left_
     assert!(!more.native.contains_key("links"));
 }
 
+// Safari's first-launch sheet on iOS 27.2 (#2431): a UIKit text view whose paragraph element holds
+// the text in its value, with no label, and the link subelement "About Safari & Privacy…" as its
+// child.
+const TEXT_VIEW_LINK: &str = include_str!("../testdata/a11y-axserver-textview-link-ios27.2.json");
+
+#[test]
+fn a_text_views_paragraph_finds_its_link_in_its_value() {
+    let o = observe(TEXT_VIEW_LINK);
+    let safari = o.windows.iter().find(|w| w.bundle_id.as_deref() == Some("com.apple.mobilesafari")).expect("Safari");
+    let paragraph = all(&safari.root)
+        .into_iter()
+        .find(|n| n.native.get("class").and_then(Value::as_str) == Some("_AXUITextViewParagraphElement"))
+        .expect("the paragraph");
+    assert_eq!((paragraph.role, paragraph.label.as_deref()), (Role::Text, None));
+    assert!(paragraph.value.as_deref().is_some_and(|v| v.ends_with("About Safari & Privacy…")));
+    assert_eq!(paragraph.native["links"], json!([{"start": 81, "end": 104, "text": "About Safari & Privacy…"}]));
+    assert_eq!(paragraph.children[0].role, Role::Link);
+    // The text view above it holds the same text, but its link is the paragraph's child, not its own.
+    let with_links: Vec<_> = all(&safari.root).into_iter().filter(|n| n.native.contains_key("links")).collect();
+    assert_eq!(with_links.len(), 1);
+}
+
 // An unfolded iPhone Duo's inner screen (#2998), read on iOS 27.1 with Safari's tab menu up and
 // then on the home screen: a landscape panel stored portrait (2007 x 2853 pixels at 3x, shown at
 // 2853 x 2007 after a quarter turn clockwise). Safari's window and its context menu are laid out

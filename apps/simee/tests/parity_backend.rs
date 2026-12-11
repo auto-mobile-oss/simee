@@ -250,6 +250,23 @@ fn intent_native_and_stock_agree_on_android() {
     }
 }
 
+/// `launch` both ways (#2439): Settings' Wi-Fi activity by component, with an extra, a flag and
+/// user 0, waited into the front: the same activity by either path (the pid is each start's own).
+#[test]
+#[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
+fn launch_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let wifi = json!({"device": avd, "bundle_id": "com.android.settings", "activity": "com.android.settings.Settings$WifiSettingsActivity",
+        "extras": {"simee_parity": "it's; x"}, "flags": ["FLAG_ACTIVITY_CLEAR_TOP"], "user": 0, "wait_foreground": true});
+    let run = parity("launch", &wifi);
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    assert_eq!(run.native["activity"], "com.android.settings/com.android.settings.Settings$WifiSettingsActivity", "{}", run.native);
+    assert!(run.native["pid"].as_i64().is_some_and(|p| p > 0) && run.stock["pid"].as_i64().is_some_and(|p| p > 0), "{}", run.stock);
+}
+
 /// `content` both ways (#2775): a settings row written through stock with a value whose brackets
 /// don't match and that holds `, name=`, then read back by each path with and without a
 /// projection, as the current user and as user 0: the same rows. A `call` (the settings
@@ -927,4 +944,153 @@ fn key_combinations_and_long_presses_native_and_stock_agree_on_android() {
         eprintln!("key {row} on {avd}: native {} stock {}", run.native, run.stock);
         assert!(run.diffs.is_empty(), "key {row}: native and stock answer differently: {:?}", run.diffs);
     }
+}
+
+/// The parts of an Android observe frame both paths give (#2432): each window's tree reduced to
+/// the nodes visible to the user (a dump skips the rest), keyed by its path in that reduced tree,
+/// with its role, identifier, label, value, bounds and the flags a dump has.
+fn shared_nodes(frame: &Value, app: &str) -> Vec<Value> {
+    const FLAGS: [&str; 10] =
+        ["clickable", "long_clickable", "focusable", "focused", "scrollable", "checkable", "checked", "selected", "enabled", "password"];
+    fn visible(n: &Value) -> bool {
+        n["native"]["flags"].as_array().is_some_and(|f| f.iter().any(|x| x == "visible_to_user"))
+    }
+    fn walk(n: &Value, path: &str, out: &mut Vec<Value>) {
+        let flags: Vec<&Value> = n["native"]["flags"].as_array().into_iter().flatten().filter(|f| FLAGS.iter().any(|x| *f == *x)).collect();
+        out.push(json!({
+            "path": path, "role": n["role"], "identifier": n.get("identifier"), "label": n.get("label"), "value": n.get("value"),
+            "bounds": n.get("bounds"), "flags": flags, "class": n["native"]["class"],
+        }));
+        let kids = n["children"].as_array().into_iter().flatten().filter(|c| visible(c));
+        for (i, c) in kids.enumerate() {
+            walk(c, &format!("{path}.{i}"), out);
+        }
+    }
+    let mut out = Vec::new();
+    for w in frame["windows"].as_array().into_iter().flatten().filter(|w| w["app"] == app) {
+        walk(&w["root"], "0", &mut out);
+    }
+    out
+}
+
+/// `observe` both ways on one screen (#2432): Settings' home read by simee's reader, then by
+/// `uiautomator dump` once the reader let go of UiAutomation. The frames agree on the display, the
+/// app window's box, and every visible node's place, role, identifier, label, value, bounds and
+/// flags; the focus names the same node. Keys differ by design: a dump has no source node id, so
+/// stock keys are paths (`docs/observe.md` "The stock path (Android)").
+#[test]
+#[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
+fn observe_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p);
+    // Settings' home, with no search left open over it (its caret never lets the
+    // screen settle).
+    for _ in 0..2 {
+        call("key", json!({"device": avd, "android_keycode": "BACK", "backend": "stock"})).expect("back");
+        std::thread::sleep(std::time::Duration::from_millis(700));
+    }
+    call("launch", json!({"device": avd, "bundle_id": "com.android.settings"})).expect("launch");
+    call("wait_idle", json!({"device": avd, "quiet_ms": 2000, "timeout_ms": 20000})).expect("settled");
+    let native = call("observe", json!({"device": avd, "backend": "native"})).expect("native");
+    // While the reader holds UiAutomation, a dump is killed: stock says busy and names the way out.
+    let busy = call("observe", json!({"device": avd, "backend": "stock"})).expect_err("busy");
+    assert!(busy.starts_with("busy: ") && busy.contains("observe_stop"), "{busy}");
+    call("observe_stop", json!({"device": avd})).expect("stop");
+    let stock = call("observe", json!({"device": avd, "backend": "stock"})).expect("stock");
+    assert_eq!((native["backend_used"].as_str(), stock["backend_used"].as_str()), (Some("native"), Some("stock")));
+    assert_eq!((stock["source"].as_str(), stock["platform"].as_str()), (Some("uiautomator"), Some("android")));
+    assert_eq!(native["displays"], stock["displays"], "the same display");
+    let app = "com.android.settings";
+    let window = |f: &Value| f["windows"].as_array().and_then(|w| w.iter().find(|w| w["app"] == app).cloned()).expect("Settings' window");
+    assert_eq!(window(&native)["bounds"], window(&stock)["bounds"]);
+    let (n, s) = (shared_nodes(&native, app), shared_nodes(&stock, app));
+    eprintln!(
+        "observe parity on {avd}: {} native windows, {} stock; {} visible nodes",
+        native["windows"].as_array().map_or(0, Vec::len),
+        stock["windows"].as_array().map_or(0, Vec::len),
+        s.len()
+    );
+    assert!(s.len() > 10, "a real screen: {}", s.len());
+    let diffs: Vec<String> = n.iter().zip(&s).filter(|(a, b)| a != b).map(|(a, b)| format!("native {a}\n stock {b}")).collect();
+    let extra: Vec<&Value> = if n.len() > s.len() { n[s.len()..].iter().collect() } else { s[n.len()..].iter().collect() };
+    assert!(
+        diffs.is_empty() && n.len() == s.len(),
+        "{} native, {} stock nodes; differ:\n{}\nonly in the longer: {extra:?}",
+        n.len(),
+        s.len(),
+        diffs.join("\n")
+    );
+    // Every stock key is its path; the focus (none on this list) agrees.
+    assert_eq!(native["focus"].is_null(), stock["focus"].is_null(), "native {} stock {}", native["focus"], stock["focus"]);
+    let auto = call("observe", json!({"device": avd})).expect("auto");
+    assert_eq!(auto["backend_used"], "native", "auto prefers the reader");
+    call("observe_stop", json!({"device": avd})).expect("stop");
+}
+
+/// `act` both ways (#2432): a click on Settings' search bar opens search, whether the reader
+/// performs it or `input` taps the bar's center; both answer accepted and offered, and each path's
+/// next read shows the search field.
+#[test]
+#[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
+fn act_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p);
+    let bar = "com.android.settings:id/search_action_bar";
+    let mut answers = Vec::new();
+    for backend in ["native", "stock"] {
+        call("observe_stop", json!({"device": avd})).expect("stop");
+        // Out of any search left open (the keyboard, then the search), back to Settings' home.
+        for _ in 0..2 {
+            call("key", json!({"device": avd, "android_keycode": "BACK", "backend": "stock"})).expect("back");
+            // Each Back is handled before the next call, so none lands on the launched Settings.
+            std::thread::sleep(std::time::Duration::from_millis(700));
+        }
+        call("launch", json!({"device": avd, "bundle_id": "com.android.settings"})).expect("Settings");
+        // Settings' home once its search bar is drawn, read by this path.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let (window, key) = loop {
+            let frame = call("observe", json!({"device": avd, "backend": backend})).expect("observe");
+            let f = sim_a11y::wire::ObserveFrame::from_value(&frame).expect("frame");
+            let found = f.windows.iter().find_map(|w| {
+                w.root.as_ref()?.walk().into_iter().find(|n| n.identifier.as_deref() == Some(bar)).map(|n| (w.id, n.key.clone()))
+            });
+            match found {
+                Some(found) => break found,
+                None if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(500)),
+                None => panic!("{backend}: no search bar in {frame}"),
+            }
+        };
+        let answer =
+            call("act", json!({"device": avd, "window": window, "key": key, "action": "click", "backend": backend})).expect("click");
+        assert_eq!(answer["backend_used"], backend, "{answer}");
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let after = call("observe", json!({"device": avd, "backend": backend})).expect("observe");
+        let field = after["windows"].as_array().into_iter().flatten().any(|w| {
+            let mut stack = vec![&w["root"]];
+            while let Some(n) = stack.pop() {
+                if n["role"] == "text_field" {
+                    return true;
+                }
+                stack.extend(n["children"].as_array().into_iter().flatten());
+            }
+            false
+        });
+        assert!(field, "{backend}: the click opened search");
+        answers.push(answer);
+    }
+    let shared = |a: &Value| json!({"accepted": a["accepted"], "offered": a["offered"], "action": a["action"]});
+    assert_eq!(shared(&answers[0]), shared(&answers[1]), "native {} stock {}", answers[0], answers[1]);
+    assert_eq!(answers[1]["via"], "input");
+    for _ in 0..2 {
+        call("key", json!({"device": avd, "android_keycode": "BACK", "backend": "stock"})).expect("back");
+    }
+    call("observe_stop", json!({"device": avd})).expect("stop");
 }

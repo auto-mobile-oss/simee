@@ -12,11 +12,12 @@ simee list --platform android --form-factor watch
 simee devices                                # the same command: `devices` is the API method's and the MCP tool's name
 simee form-factors
 simee doctor                                 # this host's setup: features on or off and why, each finding with a fix (--json)
+simee doctor --fix [--yes]                   # run the fixes that need no sudo or Apple ID (Android installs), after one confirmation, then check again
 ```
 
 `doctor` is the API method of the same name (so MCP and the desktop run it too); the CLI renders
 it. It reads this host, nothing else, and changes nothing. On a Mac it checks the chip, macOS, Xcode
-(and its license and first launch) and Hypervisor.framework; on Linux, `/dev/kvm` (present, and this
+(its license, first launch, and CoreSimulator's version against Xcode's) and Hypervisor.framework; on Linux, `/dev/kvm` (present, and this
 user can open it); on Windows, the Windows Hypervisor Platform. On every host it checks Android's
 SDK root (and which variable chose it), the AVD home, adb (path, version, whether its server
 answers), the renderer and its source, installed images against the host's ABI, the one `emu` a

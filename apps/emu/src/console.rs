@@ -147,6 +147,7 @@ fn redir(info: &ConsoleInfo, words: &[&str]) -> String {
                 Ok(()) => "OK".into(),
                 Err(emu_vmm::net::redirect::AddError::Active) => redir::ACTIVE.into(),
                 Err(emu_vmm::net::redirect::AddError::Bind(_)) => redir::CANT_SETUP.into(),
+                Err(emu_vmm::net::redirect::AddError::NoNat) => redir::NO_NAT.into(),
             },
         },
         ["del", arg @ ..] => match redir::parse_del(&arg.join(" ")) {
@@ -2157,11 +2158,29 @@ mod tests {
         TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port()
     }
 
+    /// A NAT serving the console's `redir` table, as eth0's does; keep it for the test.
+    fn nat_for(info: &ConsoleInfo) -> emu_vmm::net::Nat {
+        emu_vmm::net::Nat::new(emu_vmm::net::Config { redirects: Some(info.redirects.clone()), ..Default::default() }).expect("nat")
+    }
+
+    /// With no NAT (a guest with no eth0) `redir add` is a KO that says so, and adds nothing.
+    #[test]
+    fn redir_add_without_a_nat_is_refused() {
+        let info = console(FormFactor::Phone);
+        info.redirects.no_nat();
+        let port = free_port();
+        assert_eq!(run(&info, &format!("redir add tcp:{port}:5000")), sim_core::redir::NO_NAT);
+        assert!(run(&info, &format!("redir add tcp:{port}:5000")).starts_with("KO"));
+        assert_eq!(run(&info, "redir list"), "no active redirections\r\nOK");
+        assert!(std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err(), "no port was opened");
+    }
+
     /// `redir add|list|del`, with stock's replies: the list in the order added, one redirection
     /// per protocol and host port, and a del of one that doesn't exist refused.
     #[test]
     fn redir_adds_lists_and_deletes_with_stocks_replies() {
         let info = console(FormFactor::Phone);
+        let _nat = nat_for(&info);
         assert_eq!(run(&info, "redir list"), "no active redirections\r\nOK");
         let (a, b) = (free_port(), free_port());
         assert_eq!(run(&info, &format!("redir add tcp:{a}:5000")), "OK");
@@ -2188,6 +2207,7 @@ mod tests {
     #[test]
     fn redir_refuses_what_stock_refuses() {
         let info = console(FormFactor::Phone);
+        let _nat = nat_for(&info);
         for bad in ["redir add", "redir add tcp:5000", "redir add tcp:x:5000", "redir add sctp:1:2", "redir add tcp:1:2x"] {
             assert_eq!(run(&info, bad), "KO: bad redirection format, try (tcp|udp):hostport:guestport", "{bad}");
         }

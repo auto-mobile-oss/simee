@@ -47,22 +47,55 @@ fn screenshot_matches_the_avd_screen() {
 }
 
 /// `foreground` (#2447): Settings launched is in front, its process and task named, the screen on
-/// and the device unlocked; home puts the launcher in front. auto runs stock (`adb shell dumpsys`).
+/// and the device unlocked; home puts the launcher in front. auto runs native (dumpsys over simee's
+/// own adb client), and stock (the `adb` binary) answers the same.
 #[test]
 fn foreground_names_the_resumed_activity() {
     let Some(avd) = avd() else { return };
     let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
     ok(&["launch", &avd, "com.android.settings"]);
     let f = json(&["foreground", &avd, "--json"]);
-    assert_eq!((f["bundle_id"].as_str(), f["backend_used"].as_str()), (Some("com.android.settings"), Some("stock")), "{f}");
+    assert_eq!((f["bundle_id"].as_str(), f["backend_used"].as_str()), (Some("com.android.settings"), Some("native")), "{f}");
     assert!(f["activity"].as_str().is_some_and(|a| a.starts_with("com.android.settings.")), "{f}");
     assert!(f["pid"].as_i64().is_some_and(|p| p > 0) && f["task_id"].is_i64(), "{f}");
     assert_eq!((&f["screen_on"], &f["locked"], &f["user"]), (&serde_json::json!(true), &serde_json::json!(false), &serde_json::json!(0)));
     assert!(f["rotation"].is_u64(), "{f}");
+    let mut stock = json(&["foreground", &avd, "--backend", "stock", "--json"]);
+    stock["backend_used"] = f["backend_used"].clone();
+    assert_eq!(stock, f, "both paths read the same");
     ok(&["button", &avd, "home"]);
     let home = json(&["foreground", &avd, "--json"]);
     assert_ne!(home["bundle_id"], f["bundle_id"], "the launcher is in front: {home}");
-    assert!(!sim(&["foreground", &avd, "--backend", "native"]).status.success(), "no native path yet");
+}
+
+/// `launch` with a component, an extra, a flag, a user and `wait_foreground` (#2439): Settings'
+/// Wi-Fi activity is the one in front when it returns, by either backend.
+#[test]
+fn launch_starts_a_named_activity_with_extras_and_waits_for_it() {
+    let Some(avd) = avd() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    for backend in ["stock", "native"] {
+        let pid = ok(&[
+            "launch",
+            &avd,
+            "com.android.settings",
+            "--activity",
+            "com.android.settings/.Settings$WifiSettingsActivity",
+            "--extras",
+            r#"{"simee_e2e": "it's; x", "n": 3}"#,
+            "--flag",
+            "FLAG_ACTIVITY_CLEAR_TOP",
+            "--user",
+            "0",
+            "--wait-foreground",
+            "--backend",
+            backend,
+        ]);
+        assert!(pid.trim().parse::<i64>().is_ok_and(|p| p > 0), "{backend}: {pid}");
+        let f = json(&["foreground", &avd, "--json"]);
+        assert_eq!(f["bundle_id"].as_str(), Some("com.android.settings"), "{backend}: {f}");
+        assert!(f["activity"].as_str().is_some_and(|a| a.contains("Wifi")), "{backend}: {f}");
+    }
 }
 
 #[test]
@@ -793,11 +826,46 @@ fn observe_and_watch_read_every_window() {
 #[test]
 #[ignore = "needs a running API 36 AVD; holds UiAutomation while it runs"]
 fn settings_by_node_actions() {
+    let Some(avd) = avd() else { return };
+    settings_by_node_actions_with(&avd, None);
+}
+
+/// The same walk on the stock path (#2432): every read is `uiautomator dump` and every action
+/// `input` at the node's bounds, so the frames have path keys and say `source: uiautomator`; Back
+/// is a key event, as no global action has a stock path. simee's reader is stopped first, since it
+/// would hold the one UiAutomation connection a dump needs.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all settings_by_node_actions_through_stock`
+#[test]
+#[ignore = "needs a running API 36 AVD; stops simee's UI reader"]
+fn settings_by_node_actions_through_stock() {
+    let Some(avd) = avd() else { return };
+    assert!(sim(&["observe-stop", &avd]).status.success());
+    settings_by_node_actions_with(&avd, Some("stock"));
+}
+
+/// [`settings_by_node_actions`] with `backend` on every `observe` and `act` (left out: `auto`).
+fn settings_by_node_actions_with(avd: &str, backend: Option<&str>) {
     use serde_json::Value;
     use sim_a11y::wire::{Node, ObserveFrame};
 
-    let Some(avd) = avd() else { return };
-    let observe = || ObserveFrame::from_value(&serde_json::from_str(&ok(&["observe", &avd])).expect("JSON")).expect("an observe frame");
+    let avd = avd.to_owned();
+    let stock = backend == Some("stock");
+    let with_backend = |mut args: Vec<String>| {
+        if let Some(b) = backend {
+            args.extend(["--backend".to_owned(), b.to_owned()]);
+        }
+        args
+    };
+    let observe = || {
+        let args = with_backend(vec!["observe".into(), avd.clone()]);
+        let raw: Value = serde_json::from_str(&ok(&args.iter().map(String::as_str).collect::<Vec<_>>())).expect("JSON");
+        assert_eq!(raw["backend_used"], if stock { "stock" } else { "native" }, "{}", raw["backend_used"]);
+        let frame = ObserveFrame::from_value(&raw).expect("an observe frame");
+        sim_a11y::wire::Frame::new(&raw).expect("a frame a receiver accepts");
+        assert_eq!(frame.source, if stock { "uiautomator" } else { "uiautomation" });
+        frame
+    };
     // The first node of an app's window that `pick` takes, with its window id.
     let find = |frame: &ObserveFrame, app: &str, pick: &dyn Fn(&Node) -> bool| -> Option<(i64, Node)> {
         frame
@@ -807,11 +875,13 @@ fn settings_by_node_actions() {
             .find_map(|w| w.root.as_ref().and_then(|r| r.walk().into_iter().find(|n| pick(n)).map(|n| (w.id, n.clone()))))
     };
     let act = |window: i64, key: &str, action: &[&str]| -> Value {
-        let mut args = vec!["act", &avd];
-        let window = window.to_string();
-        args.extend([window.as_str(), key]);
-        args.extend(action);
-        serde_json::from_str(&ok(&args)).expect("JSON")
+        let mut args = vec!["act".to_owned(), avd.clone(), window.to_string(), key.to_owned()];
+        args.extend(action.iter().map(|a| (*a).to_owned()));
+        let args = with_backend(args);
+        let out: Value = serde_json::from_str(&ok(&args.iter().map(String::as_str).collect::<Vec<_>>())).expect("JSON");
+        assert_eq!(out["backend_used"], if stock { "stock" } else { "native" }, "{out}");
+        assert_eq!(out.get("via").and_then(Value::as_str), stock.then_some("input"), "{out}");
+        out
     };
     let settle = || std::thread::sleep(std::time::Duration::from_millis(1500));
     let android = sim_android::Android::from_env();
@@ -863,14 +933,23 @@ fn settings_by_node_actions() {
     assert_eq!(value.as_deref(), Some("wifi"));
     // Back twice to Settings' home, then home: the search window and its keys are gone.
     for _ in 0..2 {
-        let back: Value = serde_json::from_str(&ok(&["global-action", &avd, "back"])).expect("JSON");
-        assert_eq!(back["accepted"], true);
+        if stock {
+            assert!(shell("input keyevent KEYCODE_BACK").status.success());
+        } else {
+            let back: Value = serde_json::from_str(&ok(&["global-action", &avd, "back"])).expect("JSON");
+            assert_eq!(back["accepted"], true);
+        }
         settle();
     }
-    let gone = sim(&["act", &avd, &fw.to_string(), &field.key, "click"]);
+    let args = with_backend(vec!["act".into(), avd.clone(), fw.to_string(), field.key.clone(), "click".into()]);
+    let gone = sim(&args.iter().map(String::as_str).collect::<Vec<_>>());
     assert!(!gone.status.success() && String::from_utf8_lossy(&gone.stderr).contains("stale: "), "{gone:?}");
-    let home: Value = serde_json::from_str(&ok(&["global-action", &avd, "home"])).expect("JSON");
-    assert_eq!(home["accepted"], true);
+    if stock {
+        assert!(shell("input keyevent KEYCODE_HOME").status.success());
+    } else {
+        let home: Value = serde_json::from_str(&ok(&["global-action", &avd, "home"])).expect("JSON");
+        assert_eq!(home["accepted"], true);
+    }
     assert!(sim(&["observe-stop", &avd]).status.success());
 }
 
@@ -1380,4 +1459,48 @@ fn raw_keycodes_reach_the_guest_dispatcher_on_both_backends() {
         assert!(last.len() >= 2, "{backend}: the plain press reached the queue: {}", last.len());
         assert!(last.iter().rev().take(2).all(|k| k.repeat == 0), "{backend}: a plain press does not repeat");
     }
+}
+
+/// `gym_check` (#2563) reliability: one device state, the same checks 20 times, must give the same
+/// verdicts every time (a disagreement rate of 0), and the checks must pass where the state is what
+/// they say and fail where it is not. Settings is in front with its title on screen; the `db`
+/// check reads Settings' own database as root when the image has it, or reports an `error` that
+/// says why (a Play Store image has neither run-as for Settings nor root).
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all gym_check`
+#[test]
+#[ignore = "needs a running AVD; holds UiAutomation while it runs"]
+fn gym_check_gives_one_verdict_for_one_state_20_times() {
+    let Some(avd) = avd() else { return };
+    ok(&["launch", &avd, "com.android.settings"]);
+    let mut session = sim_api::Session::default();
+    let checks = serde_json::json!([
+        {"foreground": {"bundle_id": "com.android.settings"}},
+        {"observe": {"text": "Settings"}},
+        {"foreground": {"bundle_id": "com.android.settings", "activity": "NoSuchActivity"}},
+        {"observe": {"text": "no such text anywhere on this screen"}},
+        {"answer": {"equals": "done"}},
+        {"db": {"bundle_id": "com.android.settings", "path": "databases/settings_slices.db", "sql": "select count(*) from slice_metadata", "expect": 0}},
+    ]);
+    let mut first: Option<Vec<(String, String)>> = None;
+    let mut disagreements = 0;
+    for _ in 0..20 {
+        let out = sim_api::call_method(&mut session, "gym_check", &serde_json::json!({"device": avd, "checks": checks, "answer": "done"}))
+            .expect("gym_check");
+        let verdicts: Vec<(String, String)> = out["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .map(|r| (r["kind"].as_str().unwrap_or_default().to_owned(), r["status"].as_str().unwrap_or_default().to_owned()))
+            .collect();
+        let first = first.get_or_insert_with(|| verdicts.clone());
+        if *first != verdicts {
+            disagreements += 1;
+        }
+    }
+    let first = first.expect("a first run");
+    let status = |i: usize| first[i].1.as_str();
+    assert_eq!((status(0), status(1), status(2), status(3), status(4)), ("pass", "pass", "fail", "fail", "pass"), "{first:?}");
+    assert!(matches!(status(5), "pass" | "fail" | "error"), "{first:?}");
+    assert_eq!(disagreements, 0, "the same state gave different verdicts in {disagreements} of 20 runs: {first:?}");
 }

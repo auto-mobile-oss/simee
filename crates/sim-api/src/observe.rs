@@ -58,9 +58,14 @@
 //! - **`hit_test {device, x, y, display?}`** reads the screen as `observe` does and answers the
 //!   node at the pixel (`sim_a11y::act::hit_test`): its window, key and fields.
 //!
-//! No fallbacks: when the reader can't run, both answer an error whose message starts with a code
-//! and a colon, `docs/observe.md` "Errors": `busy`, `not_booted`, `not_built`, `unsupported` or
-//! `extract`. A reader is a [`Reader`]; the tests drive the feed with a fake one.
+//! - **Android's stock path** (#2432): `observe` and `act` with `backend: stock` read the screen with
+//!   `uiautomator dump` (`sim_a11y::uiautomator_wire`) and act with `input` at the node's bounds;
+//!   `auto` runs them only when the reader can't start on the device (`unsupported`, `not_built`),
+//!   so nothing was read or sent. `watch` has the reader only.
+//!
+//! Otherwise no fallbacks: when the reader can't run, each answers an error whose message starts
+//! with a code and a colon, `docs/observe.md` "Errors": `busy`, `not_booted`, `not_built`,
+//! `unsupported` or `extract`. A reader is a [`Reader`]; the tests drive the feed with a fake one.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -181,6 +186,12 @@ pub trait Reader: Send {
     fn assert_automation(&mut self, _device: &str, _automation: Automation) -> Result<(), String> {
         Err(automation_is_ios())
     }
+    /// Whether the device's reader is up now, without starting it (#2563: a caller that starts it
+    /// for one read puts it back). A reader that can't say answers `true`, so nobody stops one it
+    /// didn't start.
+    fn running(&mut self, _device: &str) -> Result<bool, String> {
+        Ok(true)
+    }
     /// Stops the device's reader and lets go of what it holds; `true` when one was running.
     fn stop(&mut self, device: &str) -> Result<bool, String>;
     /// Runs an action on one node (#2115).
@@ -195,6 +206,18 @@ pub trait Reader: Send {
     fn act_ios(&mut self, device: &str, act: &sim_a11y::ios_act::IosAct) -> Result<IosActed, String> {
         let _ = (device, act);
         Err(coded(code::UNSUPPORTED, "iOS node actions run in the iOS accessibility helper"))
+    }
+    /// The stock path's observe (#2432): one `uiautomator dump` as an observe frame
+    /// (`sim_a11y::uiautomator_wire`). Only Android has one.
+    fn observe_stock(&mut self, device: &str) -> Result<Value, String> {
+        let _ = device;
+        Err(coded(code::UNSUPPORTED, "this platform's stock tools have no accessibility tree"))
+    }
+    /// The stock path's node action (#2432): a stock read finds the node, and `input` touches or
+    /// types at its bounds. Only Android has one.
+    fn act_stock(&mut self, device: &str, act: &Act) -> Result<Acted, String> {
+        let _ = (device, act);
+        Err(coded(code::UNSUPPORTED, "this platform's stock tools have no node actions"))
     }
     /// Runs a global action (#2115).
     fn global(&mut self, device: &str, global: &Global) -> Result<Acted, String> {
@@ -380,6 +403,12 @@ impl<C> Conns<C> {
         Ok(out)
     }
 
+    /// Whether `device` has a kept connection now.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn holds(&self, device: &str) -> bool {
+        self.slot(device).lock().unwrap_or_else(PoisonError::into_inner).is_some()
+    }
+
     /// Closes `device`'s kept connection, then runs `then` still holding the device's slot, so a
     /// read that comes meanwhile waits for it instead of connecting to a reader `then` is stopping.
     /// Answers whether there was a connection, and `then`'s result.
@@ -510,6 +539,19 @@ impl Reader for AndroidReader {
         self.action(device, |c| c.global(global))
     }
 
+    fn observe_stock(&mut self, device: &str) -> Result<Value, String> {
+        let (adb, _) = self.ready(device)?;
+        stock_observe(&adb)
+    }
+
+    fn act_stock(&mut self, device: &str, act: &Act) -> Result<Acted, String> {
+        let (adb, _) = self.ready(device)?;
+        let frame = ObserveFrame::from_value(&stock_observe(&adb)?).map_err(|e| coded(code::EXTRACT, e))?;
+        let input = sim_a11y::uiautomator_wire::plan(&frame, act).map_err(|e| coded(code::EXTRACT, e))?;
+        adb.stock_input(&input.script()).map_err(reader_error)?;
+        Ok(input.acted())
+    }
+
     fn watch(&mut self, device: &str, _: Automation) -> Result<Box<dyn Stream>, String> {
         let (adb, sdk) = self.ready(device)?;
         let watch = after_start(
@@ -520,12 +562,41 @@ impl Reader for AndroidReader {
         Ok(Box::new(AndroidStream(watch)))
     }
 
+    fn running(&mut self, device: &str) -> Result<bool, String> {
+        let (adb, _) = self.ready(device)?;
+        adb.ui_running().map_err(reader_error)
+    }
+
     fn stop(&mut self, device: &str) -> Result<bool, String> {
         let (adb, _) = self.ready(device)?;
         // The kept connection goes first, and the reader stops with the device's slot held: an
         // `observe` that comes meanwhile waits, then starts the reader anew.
         ANDROID_CONNS.close_with(device, || adb.ui_stop()).1.map_err(reader_error)
     }
+}
+
+/// The stock path's reads in this process (#2432): an epoch picked once, and a read counter.
+static STOCK_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn stock_epoch() -> &'static str {
+    static EPOCH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    EPOCH.get_or_init(|| {
+        let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        format!("{:016x}", sim_a11y::wire::fnv1a64(format!("stock/{}/{ns}", std::process::id()).as_bytes()))
+    })
+}
+
+/// One stock read of the device `adb` reaches, as an observe frame.
+fn stock_observe(adb: &sim_android::apps::Adb) -> Result<Value, String> {
+    let (printed, took) = adb.stock_read().map_err(reader_error)?;
+    let read = sim_a11y::uiautomator_wire::StockRead {
+        device: adb.serial.clone(),
+        epoch: stock_epoch().to_owned(),
+        seq: STOCK_SEQ.fetch_add(1, Ordering::Relaxed) + 1,
+        captured_ns: sim_hostclock::mono_ns(),
+        read_ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
+    };
+    sim_a11y::uiautomator_wire::observe_frame(&printed, &read).map_err(|e| coded(code::EXTRACT, e))
 }
 
 struct AndroidStream(sim_android::ui::Watch);
@@ -649,16 +720,20 @@ pub fn automation_arg(p: &Value, platform: Platform) -> Result<Automation, Strin
     }
 }
 
-/// Why `observe` has no `backend: stock` (#2430): what the platform's stock tool lacks.
+/// Why `observe` has no `backend: stock` on iOS (#2430): what the stock tool lacks.
 fn no_stock_path(platform: Platform) -> String {
     match platform {
         Platform::Ios => "observe has no stock path on iOS: `simctl` has no accessibility tree, no interface orientation and no \
                           per-process read errors; only simee's in-device helper reads them"
             .to_owned(),
-        Platform::Android => "observe has no stock path on Android: `adb` has no resident UiAutomation reader (`uiautomator dump` \
-                              is one window without displays, keys or diffs)"
-            .to_owned(),
+        Platform::Android => "observe's stock path on Android is `uiautomator dump`".to_owned(),
     }
+}
+
+/// Whether a reader's error says it couldn't start on the device (an API below its floor, no dex),
+/// so nothing was read or sent and Android's stock path may run instead (#2432).
+fn unstarted(e: &str) -> bool {
+    e.starts_with("unsupported: ") || e.starts_with("not_built: ")
 }
 
 /// How long `observe_stop` waits for the device's feed to let go of its reader.
@@ -681,20 +756,40 @@ fn call_with(
     match method {
         "observe" => {
             let automation = automation_arg(p, platform)?;
-            // One path, the resident reader (#2430): `backend: stock` is answered `unsupported`
-            // before anything runs, `auto` and `native` run it and say so (`backend_used`).
-            if Requested::parse(str_param(p, "backend"))? == Requested::Stock {
+            // The resident reader first (#2430). iOS has no stock path: `backend: stock` is
+            // answered `unsupported` before anything runs. Android's is `uiautomator dump`
+            // (#2432), which `auto` reads when the reader fails.
+            if platform == Platform::Ios && Requested::parse(str_param(p, "backend"))? == Requested::Stock {
                 return Err(coded(code::UNSUPPORTED, no_stock_path(platform)));
             }
-            let mut reader: &mut dyn Reader = reader;
+            // The reader's failure, unless it couldn't start here: `auto` reads stock only when
+            // the reader can't run on the device (a busy, an extract or a device that stopped
+            // would fail a dump too), and any other failure is answered as it was, with its code.
+            let mut ctx: (&mut dyn Reader, Option<String>) = (reader, None);
             crate::backend::run(
                 "observe",
                 platform,
                 p,
-                &mut reader,
+                &mut ctx,
                 |_| None,
-                (|_| Ok(()), |reader, ()| reader.observe(device, automation)),
-                (|_| Err(no_stock_path(platform)), |_, ()| Err(no_stock_path(platform))),
+                (
+                    |_| Ok(()),
+                    |(reader, failed), ()| {
+                        reader.observe(device, automation).inspect_err(|e| {
+                            if !unstarted(e) {
+                                *failed = Some(e.clone());
+                            }
+                        })
+                    },
+                ),
+                (
+                    |(_, failed)| match failed.take() {
+                        Some(e) => Err(e),
+                        None if platform == Platform::Android => Ok(()),
+                        None => Err(no_stock_path(platform)),
+                    },
+                    |(reader, _), ()| reader.observe_stock(device),
+                ),
             )
         }
         "watch" => {
@@ -767,12 +862,15 @@ fn call_with(
         }
         "act" => {
             reader.available()?;
-            // Only iOS has a choice of path (`ios::act_text`, #2434; `ios::act_node`, #2429).
-            crate::backend::refuse_on_bypass(
-                "act",
-                p,
-                &format!("on {} ({})", platform.label(), need_str(p, "action").unwrap_or("this action")),
-            )?;
+            // iOS's paths are `ios::act_text` (#2434) and `ios::act_node` (#2429); Android's run
+            // here: the reader, or `input` at the node's bounds (#2432).
+            if platform != Platform::Android {
+                crate::backend::refuse_on_bypass(
+                    "act",
+                    p,
+                    &format!("on {} ({})", platform.label(), need_str(p, "action").unwrap_or("this action")),
+                )?;
+            }
             if platform == Platform::Android && str_param(p, "action") == Some("append_text") {
                 return Err(coded(
                     code::UNSUPPORTED,
@@ -784,10 +882,34 @@ fn call_with(
             let action = need_str(p, "action")?;
             let act =
                 Act::new(window, key, action, p.get("args").unwrap_or(&Value::Null))?.expecting(p.get("expect").unwrap_or(&Value::Null))?;
-            let acted = reader.act(device, &act)?;
-            Ok(json!({
-                "accepted": acted.accepted, "offered": acted.offered, "window": window, "key": key, "action": action
-            }))
+            let answer = |acted: Acted| json!({"accepted": acted.accepted, "offered": acted.offered, "window": window, "key": key, "action": action});
+            if platform != Platform::Android {
+                return reader.act(device, &act).map(answer);
+            }
+            let mut reader: &mut dyn Reader = reader;
+            crate::backend::run(
+                "act",
+                platform,
+                p,
+                &mut reader,
+                |_| None,
+                (
+                    |_| Ok(()),
+                    // A reader that couldn't start here (too old an API, no dex) sent nothing, so
+                    // `auto` may act through input instead.
+                    |reader, ()| {
+                        reader.act(device, &act).map(answer).map_err(|e| if unstarted(&e) { sim_core::backend::refused(e) } else { e })
+                    },
+                ),
+                (
+                    |_| Ok(()),
+                    |reader, ()| {
+                        let mut out = answer(reader.act_stock(device, &act)?);
+                        out["via"] = json!("input");
+                        Ok(out)
+                    },
+                ),
+            )
         }
         "global_action" => {
             reader.available()?;

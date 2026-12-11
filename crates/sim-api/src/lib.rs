@@ -89,6 +89,7 @@ mod farm;
 mod finish;
 mod forward;
 pub mod frames;
+mod gym_check;
 mod highlight;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod icon_drag_shim;
@@ -1362,9 +1363,18 @@ mod tests {
     fn a_stale_socket_fails_at_once() {
         let path = transport::test_endpoint(&format!("simee-api-stale-{}.sock", std::process::id()));
         drop(Listener::bind(&path).expect("bind"));
-        let start = std::time::Instant::now();
-        assert!(Client::connect(&path).is_err(), "the listener is gone");
-        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        // A refusal comes back from the connect call itself, so a connect that blocks hangs the test
+        // rather than passing a clock bound. A child another test thread forked and hasn't yet
+        // exec'ed holds a copy of the dropped listener, so the socket accepts until that exec: ask
+        // again until it is refused.
+        let last = std::cell::Cell::new(std::time::Duration::ZERO);
+        wait_until("the dropped listener refuses", || {
+            let start = std::time::Instant::now();
+            let refused = Client::connect(&path).is_err();
+            last.set(start.elapsed());
+            refused
+        });
+        assert!(last.get() < Duration::from_secs(5), "the refusal came at once, not after {:?}", last.get());
         std::fs::remove_file(&path).ok();
     }
 

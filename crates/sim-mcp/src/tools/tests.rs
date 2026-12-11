@@ -646,8 +646,9 @@ fn the_record_toolset_is_not_in_core_and_a_call_to_it_names_the_toolset() {
     assert_eq!(by("record_start")["destructiveHint"], false);
 }
 
-/// A bare "iOS only" / "Android only" note is dropped when the `Parameters:` line lists the
-/// parameter under that platform, and kept when it doesn't (or says more than the platform).
+/// An "iOS only" / "Android only" note, bare or as the last part of a description, is dropped when
+/// the `Parameters:` line lists the parameter under that platform, and kept when it doesn't (or
+/// the note leads and more follows).
 #[test]
 fn a_platform_note_the_parameters_line_repeats_is_dropped() {
     let install = input("install");
@@ -658,6 +659,8 @@ fn a_platform_note_the_parameters_line_repeats_is_dropped() {
     // A note that adds to the platform stays.
     let create = input("create");
     assert!(create["properties"]["system_image"]["description"].as_str().is_some_and(|d| d.starts_with("Android only")), "{create}");
+    // `launch`'s backend is listed under Android: its shared note stays, the platform goes (#2439).
+    assert_eq!(input("launch")["properties"]["backend"]["description"], "auto prefers native");
 }
 
 /// The default toolset's `tools/list`, pinned: a change to a description, schema or annotation of

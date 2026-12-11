@@ -2,6 +2,9 @@
 //! The host's facts and what they mean are `sim-api`'s `doctor` and `sim_core::doctor`; this
 //! file only lays them out: a line per fact, a line per feature, then each finding with its fix.
 
+use std::io::Write;
+
+use anyhow::Result;
 use serde_json::{Value, json};
 
 fn s(v: &Value) -> String {
@@ -16,6 +19,71 @@ fn fix_text(fix: &Value) -> String {
         Some("doc") => format!("see {}", s(&fix["doc"])),
         _ => String::new(),
     }
+}
+
+/// How one fix went, as a line: each result's status with its reason, or the error.
+fn outcome(reply: &Result<Value>) -> String {
+    let reply = match reply {
+        Ok(v) => v,
+        Err(e) => return format!("failed: {e}"),
+    };
+    let results: Vec<String> = reply["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            let status = s(&r["status"]);
+            match r["reason"].as_str().or(r["note"].as_str()) {
+                Some(why) => format!("{status} ({why})"),
+                None => status,
+            }
+        })
+        .collect();
+    if reply["needs_confirmation"] == json!(true) {
+        return "not run: it still needs a person's yes".to_owned();
+    }
+    if results.is_empty() { format!("{} done", s(&reply["done"])) } else { format!("{} done: {}", s(&reply["done"]), results.join(", ")) }
+}
+
+/// `doctor --fix`: lists the fixes that need no sudo or Apple ID, asks once (`yes` answers; no
+/// terminal and no `yes` runs nothing and says so), runs each with `confirm`, and says how each
+/// went. A fix that fails doesn't stop the rest. Returns whether any ran, so the caller checks again.
+pub fn run_fixes(
+    report: &Value,
+    yes: bool,
+    ask: &mut dyn FnMut(&str) -> Result<Option<bool>>,
+    call: &mut dyn FnMut(&str, Value) -> Result<Value>,
+    err: &mut dyn Write,
+) -> Result<bool> {
+    let fixes = sim_core::doctor::unattended_fixes(report);
+    if fixes.is_empty() {
+        writeln!(err, "simee: nothing to fix without sudo or an Apple ID")?;
+        return Ok(false);
+    }
+    let id = |f: &Value| s(&f["id"]);
+    for f in &fixes {
+        writeln!(err, "simee: {}: {}", id(f), fix_text(&json!({"kind": "method", "method": f["method"], "params": f["params"]})))?;
+    }
+    if !yes {
+        match ask(&format!("run {} fix(es)?", fixes.len()))? {
+            Some(true) => {}
+            Some(false) => {
+                writeln!(err, "simee: nothing ran")?;
+                return Ok(false);
+            }
+            None => {
+                writeln!(err, "simee: nothing ran: there is no terminal to ask on; pass --yes to run the fixes above")?;
+                return Ok(false);
+            }
+        }
+    }
+    for f in &fixes {
+        let mut params = f["params"].clone();
+        params["confirm"] = json!(true);
+        let reply = call(f["method"].as_str().unwrap_or(""), params);
+        writeln!(err, "simee: {}: {}", id(f), outcome(&reply))?;
+    }
+    Ok(true)
 }
 
 /// The hypervisor line for the report's OS.
@@ -136,6 +204,67 @@ mod tests {
             ],
             "summary": {"ok": 1, "info": 0, "warn": 1, "fail": 2},
         })
+    }
+
+    fn report_with_fixes() -> Value {
+        let install =
+            json!({"kind": "method", "method": "tooling_install", "params": {"platform": "android", "items": ["platform-tools"]}});
+        json!({"findings": [{"area": "android", "id": "sdk", "status": "fail", "finding": "no SDK", "fix": install}]})
+    }
+
+    /// Runs `run_fixes` with a fake host: `answer` to the question, `reply` to each call.
+    fn fix_run(yes: bool, answer: Option<bool>, reply: Result<Value, &str>) -> (bool, Vec<(String, Value)>, String, usize) {
+        let (mut calls, mut err, mut asked) = (Vec::new(), Vec::new(), 0);
+        let ran = run_fixes(
+            &report_with_fixes(),
+            yes,
+            &mut |_| {
+                asked += 1;
+                Ok(answer)
+            },
+            &mut |m, p| {
+                calls.push((m.to_owned(), p));
+                reply.clone().map_err(|e| anyhow::anyhow!(e.to_owned()))
+            },
+            &mut err,
+        )
+        .expect("run_fixes");
+        (ran, calls, String::from_utf8(err).expect("utf8"), asked)
+    }
+
+    #[test]
+    fn fix_asks_once_then_runs_each_fix_with_confirm() {
+        let (ran, calls, err, asked) = fix_run(false, Some(true), Ok(json!({"done": 1, "results": [{"status": "installed"}]})));
+        assert!(ran && asked == 1, "{err}");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "tooling_install");
+        assert_eq!(calls[0].1["confirm"], json!(true));
+        assert!(err.contains("sdk: 1 done: installed"), "{err}");
+    }
+
+    #[test]
+    fn fix_with_yes_does_not_ask() {
+        let (ran, calls, _, asked) = fix_run(true, None, Ok(json!({"done": 1, "results": []})));
+        assert!(ran && asked == 0 && calls.len() == 1);
+    }
+
+    #[test]
+    fn fix_declined_or_without_a_terminal_runs_nothing_and_says_so() {
+        let (ran, calls, err, _) = fix_run(false, Some(false), Ok(json!({})));
+        assert!(!ran && calls.is_empty() && err.contains("nothing ran"), "{err}");
+        let (ran, calls, err, _) = fix_run(false, None, Ok(json!({})));
+        assert!(!ran && calls.is_empty() && err.contains("no terminal") && err.contains("--yes"), "{err}");
+    }
+
+    #[test]
+    fn a_refused_unconfirmed_or_failed_fix_says_why() {
+        let refused = json!({"done": 0, "results": [{"status": "refused", "reason": "not enough free space"}]});
+        let (_, _, err, _) = fix_run(true, None, Ok(refused));
+        assert!(err.contains("0 done: refused (not enough free space)"), "{err}");
+        let (_, _, err, _) = fix_run(true, None, Ok(json!({"needs_confirmation": true, "done": 0, "results": []})));
+        assert!(err.contains("not run: it still needs a person's yes"), "{err}");
+        let (ran, _, err, _) = fix_run(true, None, Err("offline"));
+        assert!(ran && err.contains("sdk: failed: offline"), "{err}");
     }
 
     #[test]

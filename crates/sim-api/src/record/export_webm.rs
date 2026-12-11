@@ -451,25 +451,43 @@ mod tests {
         let rig = Rig::new();
         let id = with_video(&rig, VideoState::Webm);
         let (bin, pid) = (rig.root.join("ffmpeg"), rig.root.join("grandchild.pid"));
-        // A child that outlives the script's own shell unless the whole group is killed.
-        sim_android::testing::write_script(&bin, &format!("sleep 300 &\necho $! > '{}'\nwait\n", pid.display()));
+        // A child that outlives the script's own shell unless the whole group is killed. The pid
+        // is named only once complete (renamed into place), so a file there is the grandchild's.
+        sim_android::testing::write_script(
+            &bin,
+            &format!("sleep 300 &\necho $! > '{p}.tmp'\nmv '{p}.tmp' '{p}'\nwait\n", p = pid.display()),
+        );
         use_ffmpeg(&bin);
-        TEST_TIMEOUT.with(|t| t.set(Some(Duration::from_millis(300))));
         let path = out(&rig, "hang.webm");
-        let started = Instant::now();
-        let e = call(&rig, &id, &path, json!({"range": {"from_ns": 3_000_000_000u64}}));
-        TEST_TIMEOUT.with(|t| t.set(None));
-        let e = e.unwrap_err();
-        assert!(e.contains("ran longer than") && started.elapsed() < Duration::from_secs(20), "{e}");
-        assert!(!path.exists());
+        // A loaded host may take longer than the timeout to start the script: that run proves nothing
+        // about its children, so it is run again until the grandchild had started when ffmpeg was killed.
+        let mut attempts = 0;
+        while !pid.exists() {
+            attempts += 1;
+            assert!(attempts <= 12, "the script never started within the timeout");
+            // Each run allows twice the last: a host this slow gets the time its script needs.
+            TEST_TIMEOUT.with(|t| t.set(Some(Duration::from_millis(300 << attempts.min(5)))));
+            let started = Instant::now();
+            let e = call(&rig, &id, &path, json!({"range": {"from_ns": 3_000_000_000u64}}));
+            TEST_TIMEOUT.with(|t| t.set(None));
+            let e = e.unwrap_err();
+            assert!(e.contains("ran longer than") && started.elapsed() < Duration::from_secs(20), "{e}");
+            assert!(!path.exists());
+        }
         // The grandchild was in the group: it is gone (or a zombie awaiting its reaper). Read from
         // /proc, so only Linux checks it; elsewhere the test covers the timeout and the cleanup.
         #[cfg(target_os = "linux")]
         {
             let child: i32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
-            std::thread::sleep(Duration::from_millis(200));
-            let stat = std::fs::read_to_string(format!("/proc/{child}/stat"));
-            assert!(stat.is_err() || stat.is_ok_and(|s| s.contains(") Z ")));
+            let until = Instant::now() + Duration::from_secs(20);
+            loop {
+                let stat = std::fs::read_to_string(format!("/proc/{child}/stat"));
+                if stat.is_err() || stat.is_ok_and(|s| s.contains(") Z ")) {
+                    break;
+                }
+                assert!(Instant::now() < until, "the grandchild {child} outlived its group's kill");
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
         #[cfg(not(target_os = "linux"))]
         let _ = pid;

@@ -30,6 +30,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "profile_vm",
     // Each tap takes about 0.4 s (a still screen, the touch, its frame, the lift): 20 samples are ~8 s, 500 minutes (#2521).
     "touch_latency",
+    // A cold `observe` starts the UI reader (up to ~35 s) and `db_query` reads run `sqlite3` in the guest (#2563).
+    "gym_check",
     "boot",
     "boot_many",
     // `memory_pressure` waits up to 120 s for the holder to fill its memory (#2514).
@@ -271,8 +273,8 @@ const WITHHELD: &[(&str, &str, &str)] = &[
         "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far \
          fewer bytes (scale (0-1] or max_size shrinks; JPEG quality 1-100). width and height are the full size; a \
          resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe \
-         take `screen`'s units: width and height, but on a folded Android foldable the guest's layout, not the \
-         scanned-out outer screen",
+         take `screen`'s units: width and height (a folded Android foldable: the guest's layout, not the outer \
+         screen)",
     ),
     (
         "recording_frame",
@@ -455,9 +457,10 @@ pub fn mark_confirming(tool: &mut Value) {
     }
 }
 
-/// Drops a parameter's bare "iOS only" / "Android only" note when the tool's `Parameters:` line already
-/// lists it under that platform (`iOS: set?`): the same words in the list are in every agent's
-/// context once per parameter otherwise (docs/mcp.md "Size budget").
+/// Drops a parameter's "iOS only" / "Android only" note (the whole description, or its last
+/// `; `-separated part) when the tool's `Parameters:` line already lists it under that platform
+/// (`iOS: set?`): the same words in the list are in every agent's context once per parameter
+/// otherwise (docs/mcp.md "Size budget").
 fn drop_platform_notes(method: &str, schema: &mut Value) {
     let Some((_, params, _)) = METHODS.iter().find(|(m, ..)| *m == method) else { return };
     let Some(properties) = schema["properties"].as_object_mut() else { return };
@@ -468,12 +471,18 @@ fn drop_platform_notes(method: &str, schema: &mut Value) {
             .flat_map(|names| names.split(','))
             .map(|name| name.trim().split(['?', '(']).next().unwrap_or(""))
             .collect();
+        let tail = format!("; {note}");
         for (name, prop) in properties.iter_mut() {
-            if prop["description"] == note
-                && listed.contains(&name.as_str())
-                && let Some(prop) = prop.as_object_mut()
-            {
+            if !listed.contains(&name.as_str()) {
+                continue;
+            }
+            let Some(prop) = prop.as_object_mut() else { continue };
+            let Some(text) = prop.get("description").and_then(Value::as_str) else { continue };
+            if text == note {
                 prop.remove("description");
+            } else if let Some(rest) = text.strip_suffix(tail.as_str()) {
+                let rest = rest.to_owned();
+                prop.insert("description".into(), rest.into());
             }
         }
     }
