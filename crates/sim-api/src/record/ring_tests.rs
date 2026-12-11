@@ -95,6 +95,15 @@ impl Rig {
         }
     }
 
+    /// Feeds an idle ring `seconds` of 30 fps video by hand (an IDR every second) and moves the
+    /// recorders' clock the same far, as if it had run that long.
+    fn run_for(&self, seconds: u64) {
+        for n in 0..seconds * 30 {
+            self.rec.ring_unit("pixel", numbered(n), n * 1_000_000_000 / 30).unwrap();
+        }
+        super::skip_ahead(seconds * 1_000_000_000);
+    }
+
     fn manifest(&self, id: &str) -> Manifest {
         serde_json::from_value(self.call("recording", json!({"id": id})).unwrap()).unwrap()
     }
@@ -207,15 +216,19 @@ fn a_save_without_a_ring_or_with_an_empty_one_says_so() {
 #[test]
 fn a_save_is_a_valid_recording_that_starts_at_an_idr_with_the_tracks_rebased() {
     let rig = Rig::new();
+    rig.rec.insert_idle_ring("pixel");
     rig.arm(5);
     // Before the window: it goes with the segments it belongs to.
-    let early = sim_hostclock::mono_ns();
+    let early = super::mono_ns_now();
     rig.rec.feed("pixel", "events", early, json!({"kind": "tap", "src": "api"}));
-    // Until a segment has been evicted after the early tap: the ring is full.
-    rig.wait_for("evicted", 2);
+    // Twelve seconds of video (an IDR every second), fed by hand with the clock moved to match,
+    // until segments have been evicted after the early tap: the ring is full.
+    rig.run_for(12);
+    let r = rig.call("record_ring", json!({"device": "pixel"})).unwrap();
+    assert!(r["evicted"].as_u64().unwrap() >= 2, "{r}");
     let mark = rig.call("record_mark", json!({"device": "pixel", "label": "bug"})).unwrap();
     assert!(mark["ring_t_ns"].as_u64().is_some(), "the ring keeps the marker: {mark}");
-    let now = sim_hostclock::mono_ns();
+    let now = super::mono_ns_now();
     rig.rec.feed("pixel", "events", now, json!({"kind": "tap", "src": "api"}));
     // A flow that opened with the early tap, before the window kept, and is still open in it. (Not
     // `now - 30 s`: a host's monotonic clock can be younger than that.)
@@ -408,7 +421,7 @@ fn real_units(ffmpeg: &std::path::Path, dir: &Path, seconds: u32) -> Option<Vec<
     let out = dir.join("units.h264");
     let made = std::process::Command::new(ffmpeg)
         .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i"])
-        .arg(format!("testsrc=size=320x240:rate=30:duration={seconds}"))
+        .arg(format!("testsrc=size=160x120:rate=30:duration={seconds}"))
         .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "30", "-bf", "0", "-x264-params", "repeat-headers=1:aud=1", "-f", "h264"])
         .arg(&out)
         .status();
@@ -466,11 +479,11 @@ fn a_ring_saves_webm_starts_at_zero_and_has_the_saves_duration() {
         return;
     };
     let rig = Rig::new();
-    let Some(units) = real_units(&report.path, &rig.root, 8) else {
+    let Some(units) = real_units(&report.path, &rig.root, 6) else {
         eprintln!("SKIP: this ffmpeg has no libx264 to make a source");
         return;
     };
-    assert_eq!(units.len(), 240, "eight seconds at 30 fps");
+    assert_eq!(units.len(), 180, "six seconds at 30 fps");
     rig.rec.insert_idle_ring("pixel");
     rig.call("record_ring", json!({"device": "pixel", "seconds": 5})).unwrap();
     const START: u64 = 600_000_000_000;

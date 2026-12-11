@@ -3729,7 +3729,17 @@ fn wait_options(p: &Value) -> Result<Wait, String> {
         None | Some(Value::Null) => Wait::DEFAULT_TIMEOUT,
         Some(v) => Duration::from_secs(v.as_u64().ok_or("admission_timeout_s must be a whole number of seconds")?),
     };
+    #[cfg(test)]
+    if let Some(poll) = TEST_ADMISSION_POLL.get() {
+        return Ok(Wait { timeout, poll });
+    }
     Ok(Wait { timeout, poll: Wait::POLL })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: how often a waiting boot on this thread asks the farm for its turn, in place of [`Wait::POLL`].
+    static TEST_ADMISSION_POLL: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
 /// The refusal `admission: "refuse"` fails with: the verdict and every reason.
@@ -7179,6 +7189,8 @@ pub(crate) mod tests {
         let waiter = {
             let (root, dir) = (root.to_path_buf(), dir.to_path_buf());
             std::thread::spawn(move || {
+                // Its turn comes when the first boot ends, not at the next of the 5 s polls.
+                TEST_ADMISSION_POLL.set(Some(Duration::from_millis(50)));
                 let mut w = android_session_at(&root);
                 w.fake_host = Some(fake_host(64, None));
                 w.fake_farm_dir = Some(dir);
