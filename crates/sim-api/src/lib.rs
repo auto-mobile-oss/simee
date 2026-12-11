@@ -170,6 +170,7 @@ mod touch_latency;
 mod transcode;
 mod transcribe;
 mod transport;
+mod wear;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 mod ios_memory;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

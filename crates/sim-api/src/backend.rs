@@ -77,6 +77,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // emu runs; Java has no call that lists every property).
     ("users", Platform::Android, Support::Since(30), Support::All),
     ("getprop", Platform::Android, Support::All, Support::All),
+    // `wear` (#2523). Stock: the power keys and `dumpsys power` for ambient, the Wear OS system's
+    // `DEBUG_SURFACE` broadcast for tiles, complications and watch faces. Native, the guest agent, is missing.
+    ("wear", Platform::Android, Support::Missing, Support::All),
     // A still screen (#2448). Native: emu's count of the frames the guest posts (console `frames`).
     // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). iOS has
     // one path (the display's frame callback) and refuses `backend`.

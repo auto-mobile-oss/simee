@@ -252,6 +252,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "settings" => Set,
         // Moves a task to a windowing mode and reads the dump back (#2483); asking for the mode it is in changes nothing.
         "window_mode" => Set,
+        // Ambient on or off and a surface put on the watch (#2523); repeating either changes nothing more.
+        "wear" => Set,
         // Android's connectivity toggles (#2445): reads back what it set; setting the same value again changes nothing more.
         "connectivity" => Set,
         // The cutout and navigation overlays, force dark (#2484): reads back what it set; repeating it changes nothing more.
@@ -597,7 +599,7 @@ pub fn group(method: &str) -> Option<Group> {
         "keyboard" | "ime_action" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
-        "app_info" | "tasks" | "window_mode" | "intent" | "app_links" => Apps,
+        "app_info" | "tasks" | "window_mode" | "wear" | "intent" | "app_links" => Apps,
         "app_state" | "wait_for_app_state" | "background_app" | "crash_app" => Apps,
         // Android's users and system properties (#2474).
         "users" | "getprop" => Settings,

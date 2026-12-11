@@ -665,6 +665,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "startup_time",
         "{kind: string, method: string, runs: number, median_ms: number, p90_ms: number, min_ms: number, max_ms: number, samples_ms: [number], discarded?: [string], activity?: string, os_transition_median_ms?: number}",
     ),
+    (
+        "wear",
+        r#"{ambient: {requested: "on"|"off"|null, wakefulness: string|null, reached: boolean|null},
+            surface?: {command: string, result: number, index?: number, shown?: boolean}, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
     ("apps", "[string]"),
     (
         "users",

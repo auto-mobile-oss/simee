@@ -136,6 +136,7 @@
 - `wav.rs` (a captured WAV read back: its level and strongest tone, and its channels averaged at another rate, low-passed first when going down: the 16 kHz mono a speech model takes, #2952)
 - `wear.rs` (Wear OS pairing: the `get-pairing-status` and `[EMULATOR_PAIRING:*]` parsers, companion choice, Play services gates, preflight, pair state)
 - `wear_direct.rs` (account-free Wear OS pairing on a rooted `google_apis` phone, #1230: the GMS flag broadcast, the connection-table SQL, the WearableService dump parser, the preflight)
+- `wear_surface.rs` (`wear`, #2523: a watch's ambient mode as the power keys read back from `dumpsys power`, and its tile, complication and watch face as `DEBUG_SURFACE` broadcasts with their `result=` answers; request checks keep the shell safe)
 - `wer.rs` (word error rate: transcripts normalized to words and the word-level edit distance, summed over a phrase set; `audio_transcribe`'s round-trip acceptance, #2952)
 - `whisper.rs` (`audio_transcribe`'s pure side, #2952: the Whisper models simee fetches, pinned by revision, size and SHA-256; a `tokenizer.json`'s byte-level BPE vocabulary and token ids decoded to text with no tokenizer library; the mel filter bank from `preprocessor_config.json`)
 - `window_mode.rs` (`window_mode`'s request checked and its stock commands per mode, #2483: freeform and fullscreen starts, `am task resize`, the WM Shell's split commands in both registrations, picture in picture through Home; refusals read from `am`'s output and whether a read-back task reached the mode)

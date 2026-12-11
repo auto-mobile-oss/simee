@@ -294,6 +294,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `tasks`
   - `window_mode`
   - `widgets`
+  - `wear`
   - `intent`
   - `app_links`
 - `input`

@@ -1301,6 +1301,34 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Android: a Wear OS watch's ambient mode and surfaces: `wear <device> --ambient on`, `wear
+    /// <device> --surface tile --id com.example.wear/.TileService`, `--surface watch_face --id
+    /// <component or package>`, or `--surface complication --id <provider> --slot 0 --type
+    /// short_text [--watch-face <face>]`.
+    Wear {
+        device: String,
+        /// on or off.
+        #[arg(long)]
+        ambient: Option<String>,
+        /// tile, complication or watch_face.
+        #[arg(long)]
+        surface: Option<String>,
+        /// The surface's component (pkg/cls); a watch face may be a bare package.
+        #[arg(long)]
+        id: Option<String>,
+        /// The face a complication goes on (a component or package); the current one when omitted.
+        #[arg(long)]
+        watch_face: Option<String>,
+        /// The complication's slot.
+        #[arg(long)]
+        slot: Option<u32>,
+        /// The complication's type: short_text, long_text, ranged_value, icon, small_image, large_image or a number.
+        #[arg(long = "type")]
+        kind: Option<String>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Android's do not disturb, animation scales, brightness and screen timeout: `system <device>
     /// --dnd alarms --animation-scale 0 --brightness 40 --screen-timeout-ms 1800000` sets each and
     /// reads it back; with none of them it prints the state.
@@ -3423,6 +3451,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             };
             let params = json!({"device": device, "mode": mode, "task": task, "bundle_id": bundle_id, "bounds": bounds, "side": side, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("window_mode", params)?)?)?
+        }
+        Cmd::Wear { device, ambient, surface, id, watch_face, slot, kind, backend } => {
+            let params = json!({"device": device, "ambient": ambient, "surface": surface, "id": id, "watch_face": watch_face, "slot": slot, "type": kind, "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("wear", params)?)?)?
         }
         Cmd::System { device, dnd, animation_scale, brightness, screen_timeout_ms, backend, json } => {
             let params = json!({"device": device, "dnd": dnd, "animation_scale": animation_scale, "brightness": brightness, "screen_timeout_ms": screen_timeout_ms, "backend": backend});
@@ -5730,6 +5762,7 @@ mod tests {
             "settings",
             "tasks",
             "window_mode",
+            "wear",
             "users",
             "widgets",
             "getprop",

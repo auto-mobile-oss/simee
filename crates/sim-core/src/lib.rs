@@ -221,6 +221,7 @@ pub mod wake_unlock;
 pub mod wav;
 pub mod wear;
 pub mod wear_direct;
+pub mod wear_surface;
 pub mod wer;
 pub mod whep;
 pub mod whisper;
