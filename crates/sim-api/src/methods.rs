@@ -3863,7 +3863,7 @@ struct Target {
 }
 
 fn target(s: &mut Session, query: &str, platform: Option<&Value>) -> Result<Target, String> {
-    let info = dispatch(s, "info", &json!({"device": query, "platform": platform}))?;
+    let info = dispatch(s, "info", &json!({"device": query, "platform": platform, "abis": false}))?;
     let d: DeviceInfo = serde_json::from_value(info["device"].clone()).map_err(|e| e.to_string())?;
     let running = matches!(d.state, DeviceState::Booted | DeviceState::Booting);
     Ok(Target { udid: d.udid, item: Item { platform: d.platform, form_factor: d.form_factor, profile: Profile::Default }, running })
