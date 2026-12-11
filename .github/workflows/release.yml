@@ -117,6 +117,16 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       - run: rustup target add ${{ matrix.target }}
       - run: cargo build --locked --profile dist -p simee -p simee-emu --target ${{ matrix.target }}
+      # The iOS camera shim, which `camera_link` on an iOS simulator looks for in `ios-camera/`
+      # beside simee (simee.app carries its own copy), built before signing so it is signed and
+      # notarized with simee. A shim that doesn't build ships without it, and only warns.
+      - name: Build the iOS camera shim (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          if ! shims/ios-camera/build.sh target/ios-camera; then
+            rm -rf target/ios-camera
+            echo "::warning::the iOS camera shim didn't build, so the archive goes out without ios-camera/"
+          fi
       # Without secrets this only prints a notice, and the steps below sign ad hoc or not at all.
       - name: Developer ID keychain (macOS)
         if: runner.os == 'macOS'
@@ -134,8 +144,13 @@ jobs:
         run: |
           scripts/release/macos-sign.sh emu "target/$TARGET/dist/emu"
           scripts/release/macos-sign.sh binary "target/$TARGET/dist/simee"
+          shim=()
+          if [ -f target/ios-camera/libsimee-camera.dylib ] && [ -f target/ios-camera/libsimee-camera-hooks.dylib ]; then
+            shim=(target/ios-camera/libsimee-camera.dylib target/ios-camera/libsimee-camera-hooks.dylib)
+            scripts/release/macos-sign.sh binary "${shim[@]}"
+          fi
           # Bare binaries can't carry a ticket: Gatekeeper looks it up online on first run.
-          scripts/release/macos-sign.sh notarize "target/$TARGET/dist/simee" "target/$TARGET/dist/emu"
+          scripts/release/macos-sign.sh notarize "target/$TARGET/dist/simee" "target/$TARGET/dist/emu" "${shim[@]}"
       - name: Remove the Developer ID keychain (macOS)
         if: always() && runner.os == 'macOS'
         run: scripts/release/macos-sign.sh cleanup
@@ -147,13 +162,6 @@ jobs:
           WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: scripts/release/windows-sign.sh "target/$TARGET/dist/simee.exe" "target/$TARGET/dist/emu.exe"
-      # The iOS camera shim, which `camera_link` on an iOS simulator looks for in `ios-camera/`
-      # beside simee (simee.app carries its own copy). A shim that doesn't build ships without it.
-      - name: Build the iOS camera shim (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          shims/ios-camera/build.sh target/ios-camera ||
-            echo "::warning::the iOS camera shim didn't build, so the archive goes out without ios-camera/"
       - name: Package
         if: runner.os != 'Windows'
         shell: bash
@@ -165,7 +173,7 @@ jobs:
           mkdir -p "dist/$name"
           cp LICENSE README.md CHANGELOG.md "dist/$name/"
           cp "target/$TARGET/dist/simee" "target/$TARGET/dist/emu" "dist/$name/"
-          if [ -f target/ios-camera/libsimee-camera.dylib ]; then
+          if [ -f target/ios-camera/libsimee-camera.dylib ] && [ -f target/ios-camera/libsimee-camera-hooks.dylib ]; then
             mkdir "dist/$name/ios-camera"
             cp target/ios-camera/libsimee-camera.dylib target/ios-camera/libsimee-camera-hooks.dylib "dist/$name/ios-camera/"
           fi
