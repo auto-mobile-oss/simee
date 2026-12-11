@@ -1261,3 +1261,123 @@ fn raw_keycodes_type_and_navigate_on_both_backends() {
     }
     assert!(sim(&["observe-stop", &avd]).status.success());
 }
+
+/// One `KeyEvent` of `dumpsys input`'s RecentQueue: what the guest's input dispatcher was handed.
+#[derive(Debug, PartialEq)]
+struct GuestKey {
+    action: String,
+    keycode: String,
+    meta: u32,
+    repeat: u32,
+}
+
+/// The key events the guest's dispatcher saw last (it keeps 10), oldest first. A press through
+/// either backend lands here whatever app is in front, so it observes keys no app reacts to.
+fn guest_keys(avd: &str) -> Vec<GuestKey> {
+    let field = |line: &str, name: &str| -> String {
+        let at = line.find(&format!("{name}=")).unwrap_or_else(|| panic!("no {name} in {line}")) + name.len() + 1;
+        // A value runs to the next comma; `APP_SWITCH(187)` keeps its parentheses, and the last
+        // field's closing one is the event's.
+        let value = line[at..].split(',').next().unwrap_or_default();
+        if name == "keyCode" { value } else { value.trim_end_matches(')') }.to_owned()
+    };
+    // Only the dispatcher's live RecentQueue: connection queues and an old ANR dump also print
+    // KeyEvent lines, which would make "the last two keys" someone else's.
+    let dump = ok(&["exec", avd, "dumpsys", "input"]);
+    let mut lines = dump.lines().skip_while(|l| !l.trim_start().starts_with("RecentQueue:"));
+    let header = lines.next().unwrap_or_else(|| panic!("no RecentQueue in dumpsys input:\n{dump}"));
+    let depth = header.len() - header.trim_start().len();
+    lines
+        .take_while(|l| l.len() - l.trim_start().len() > depth)
+        .filter(|l| l.trim_start().starts_with("KeyEvent(deviceId"))
+        .map(|l| GuestKey {
+            action: field(l, "action"),
+            keycode: field(l, "keyCode"),
+            meta: u32::from_str_radix(field(l, "metaState").trim_start_matches("0x"), 16).expect("metaState"),
+            repeat: field(l, "repeatCount").parse().expect("repeatCount"),
+        })
+        .collect()
+}
+
+/// Raw Android keycodes (#2437) by their effect on the guest's input dispatcher, on both backends:
+/// APP_SWITCH (by name) opens Overview, so the launcher takes the foreground from Settings;
+/// MEDIA_PLAY_PAUSE by name and by number (85) is one DOWN and one UP; CTRL+A is a combination, the
+/// A pressed with CTRL's meta state; a long press holds (repeat DOWNs, or Android's long-press
+/// flag) for `hold_ms` and returns after it; a plain press repeats nothing.
+#[test]
+#[ignore = "needs a running API 36 AVD; injects keys the other input tests share a queue with"]
+fn raw_keycodes_reach_the_guest_dispatcher_on_both_backends() {
+    let Some(avd) = avd() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    let settle = || std::thread::sleep(std::time::Duration::from_millis(600));
+    for backend in ["native", "stock"] {
+        // APP_SWITCH, by name: Settings in front, Overview afterwards (the launcher hosts it).
+        ok(&["launch", &avd, "com.android.settings"]);
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        assert_eq!(json(&["foreground", &avd, "--json"])["bundle_id"], "com.android.settings", "{backend}");
+        let r = json(&["key", &avd, "APP_SWITCH", "--backend", backend]);
+        assert_eq!(
+            (r["backend_used"].as_str(), &r["keycodes"], r["long_press"].as_bool()),
+            (Some(backend), &serde_json::json!([187]), Some(false))
+        );
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let front = json(&["foreground", &avd, "--json"])["bundle_id"].as_str().unwrap_or_default().to_owned();
+        assert!(front.contains("launcher"), "{backend}: APP_SWITCH opened Overview, but {front} is in front");
+        let seen = guest_keys(&avd);
+        assert_eq!(
+            seen.iter().rev().take(2).rev().map(|k| (k.keycode.as_str(), k.action.as_str())).collect::<Vec<_>>(),
+            [("APP_SWITCH(187)", "DOWN"), ("APP_SWITCH(187)", "UP")],
+            "{backend}: {seen:?}"
+        );
+        ok(&["key", &avd, "HOME", "--backend", backend]);
+        settle();
+
+        // MEDIA_PLAY_PAUSE by name, then by number with --keycode: one press each.
+        for key in ["MEDIA_PLAY_PAUSE", "85"] {
+            let mut args = vec!["key", avd.as_str(), key, "--backend", backend];
+            if key == "85" {
+                args.push("--keycode");
+            }
+            let r = json(&args);
+            assert_eq!((&r["keycodes"], r["backend_used"].as_str()), (&serde_json::json!([85]), Some(backend)), "{r}");
+            settle();
+            let seen = guest_keys(&avd);
+            let tail: Vec<_> = seen.iter().rev().take(2).rev().collect();
+            assert_eq!(
+                tail.iter().map(|k| (k.keycode.as_str(), k.action.as_str(), k.repeat)).collect::<Vec<_>>(),
+                [("MEDIA_PLAY_PAUSE(85)", "DOWN", 0), ("MEDIA_PLAY_PAUSE(85)", "UP", 0)],
+                "{backend} {key}: {seen:?}"
+            );
+        }
+
+        // A combination: the A carries CTRL's meta state (0x1000 CTRL_ON), CTRL goes down first.
+        let r = json(&["key", &avd, "CTRL+A", "--backend", backend]);
+        assert_eq!(r["keys"], serde_json::json!(["KEYCODE_CTRL_LEFT", "KEYCODE_A"]), "{r}");
+        settle();
+        let seen = guest_keys(&avd);
+        let ctrl_down = seen.iter().position(|k| k.keycode == "CTRL_LEFT(113)" && k.action == "DOWN").expect("CTRL down");
+        let a_down = seen.iter().position(|k| k.keycode == "A(29)" && k.action == "DOWN").expect("A down");
+        assert!(ctrl_down < a_down && seen[a_down].meta & 0x1000 != 0, "{backend}: {seen:?}");
+
+        // A long press: held for hold_ms (the call returns after it), repeating while held.
+        let started = std::time::Instant::now();
+        let r = json(&["key", &avd, "MEDIA_NEXT", "--long-press", "--hold", "1500", "--backend", backend]);
+        assert!(started.elapsed() >= std::time::Duration::from_millis(1400), "{backend}: returned after {:?}", started.elapsed());
+        assert_eq!(
+            (r["hold_ms"].as_u64(), r["long_press"].as_bool(), &r["keycodes"]),
+            (Some(1500), Some(true), &serde_json::json!([87])),
+            "{r}"
+        );
+        settle();
+        let seen = guest_keys(&avd);
+        let held = seen.iter().filter(|k| k.keycode == "MEDIA_NEXT(87)" && k.action == "DOWN").map(|k| k.repeat).max();
+        assert!(held.is_some_and(|n| n > 0), "{backend}: a long press repeats its DOWN: {seen:?}");
+        assert_eq!(seen.last().map(|k| (k.keycode.as_str(), k.action.as_str())), Some(("MEDIA_NEXT(87)", "UP")), "{backend}: {seen:?}");
+        let plain = json(&["key", &avd, "MEDIA_NEXT", "--backend", backend]);
+        assert_eq!(plain["long_press"], false, "{plain}");
+        settle();
+        let last = guest_keys(&avd);
+        assert!(last.len() >= 2, "{backend}: the plain press reached the queue: {}", last.len());
+        assert!(last.iter().rev().take(2).all(|k| k.repeat == 0), "{backend}: a plain press does not repeat");
+    }
+}
