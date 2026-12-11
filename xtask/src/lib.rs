@@ -143,12 +143,12 @@ pub struct Host {
     pub os: String,
     /// Running under GitHub Actions (`GITHUB_ACTIONS` set), where other jobs cover some steps (#2921).
     pub is_ci: bool,
-    /// [`NEUTRAL_ELSEWHERE_VAR`] is `1`: fmt and the desktop lockfile, which come out the same on
+    /// [`NEUTRAL_ELSEWHERE_VAR`] is `1`: fmt and both lockfile checks, which come out the same on
     /// every host, run in another job (windows.yml sets it; ci.yml's `checks` runs them).
     pub neutral_elsewhere: bool,
 }
 
-/// Set to `1` by a CI job whose workflow runs fmt and the desktop lockfile check in another job.
+/// Set to `1` by a CI job whose workflow runs fmt and both lockfile checks in another job.
 pub const NEUTRAL_ELSEWHERE_VAR: &str = "SIMEE_CHECK_NEUTRAL_ELSEWHERE";
 
 /// What a skipped platform-neutral step says.
@@ -159,9 +159,14 @@ impl Host {
         Host {
             os: std::env::consts::OS.to_owned(),
             is_ci: std::env::var_os("GITHUB_ACTIONS").is_some(),
-            neutral_elsewhere: std::env::var_os(NEUTRAL_ELSEWHERE_VAR).is_some_and(|v| v == "1"),
+            neutral_elsewhere: neutral_elsewhere(std::env::var_os(NEUTRAL_ELSEWHERE_VAR)),
         }
     }
+}
+
+/// Whether [`NEUTRAL_ELSEWHERE_VAR`]'s value turns the skip on: exactly `1`.
+fn neutral_elsewhere(v: Option<std::ffi::OsString>) -> bool {
+    v.is_some_and(|v| v == "1")
 }
 
 /// What is installed here, by the names `scripts/check.sh` branches on.
@@ -450,11 +455,12 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     }
     steps.push(step("fmt (desktop)", "rustfmt", &["--check", "--edition", "2024", "desktop/src/main.rs"]));
     // desktop/ and website/ are their own workspaces linking root crates: a dependency change there
-    // leaves their Cargo.lock stale though neither directory changed (#1636). Builds nothing. The
-    // website's is checked here only (1 s), the desktop's (40-60 s on Windows) in ci.yml's `checks` too.
+    // leaves their Cargo.lock stale though neither directory changed (#1636). Builds nothing. Both
+    // are checked in ci.yml's `checks` too; where `neutral_elsewhere` they are skipped here (the
+    // first one pays for fetching the crates outside the root workspace: ~50 s on Windows).
     for dir in ["desktop", "website"] {
         let manifest = format!("{dir}/Cargo.toml");
-        if dir == "desktop" && host.neutral_elsewhere {
+        if host.neutral_elsewhere {
             steps.push(skip(&format!("{dir} lockfile"), NEUTRAL_SKIP));
             continue;
         }
@@ -954,27 +960,36 @@ mod tests {
         }
     }
 
-    /// windows.yml sets SIMEE_CHECK_NEUTRAL_ELSEWHERE: fmt and the desktop lockfile (47-56 s of the
-    /// Windows job's serial path) are left to ci.yml's `checks`; the website lockfile stays.
     #[test]
-    fn neutral_elsewhere_skips_fmt_and_the_desktop_lockfile_only() {
+    fn neutral_elsewhere_var_is_on_only_for_1() {
+        use std::ffi::OsString;
+        assert!(!neutral_elsewhere(None));
+        assert!(!neutral_elsewhere(Some(OsString::new())));
+        assert!(!neutral_elsewhere(Some("0".into())));
+        assert!(neutral_elsewhere(Some("1".into())));
+    }
+
+    /// windows.yml sets SIMEE_CHECK_NEUTRAL_ELSEWHERE: fmt and both lockfile checks (about 14 s and
+    /// 50 s of the Windows job's serial path) are left to ci.yml's `checks`.
+    #[test]
+    fn neutral_elsewhere_skips_fmt_and_both_lockfiles_only() {
         let elsewhere = Host { neutral_elsewhere: true, ..in_ci("windows") };
         let steps = plan(Mode::All, &elsewhere, &all_tools(), &[]);
         let ran: Vec<&str> = steps.iter().filter_map(|s| if let Planned::Run(s) = s { Some(s.label.as_str()) } else { None }).collect();
-        for label in ["fmt", "desktop lockfile"] {
+        for label in ["fmt", "desktop lockfile", "website lockfile"] {
             assert!(!ran.contains(&label), "{label} ran");
             assert!(
                 steps.iter().any(|s| matches!(s, Planned::Skip { label: l, why } if l == label && why.contains("checks"))),
                 "{label} names its home"
             );
         }
-        for label in ["fmt (desktop)", "website lockfile", "clippy", "tests"] {
+        for label in ["fmt (desktop)", "clippy", "tests"] {
             assert!(ran.contains(&label), "{label} still runs");
         }
         let default_steps = plan(Mode::All, &in_ci("windows"), &all_tools(), &[]);
         let default_ran: Vec<&str> =
             default_steps.iter().filter_map(|s| if let Planned::Run(s) = s { Some(s.label.as_str()) } else { None }).collect();
-        for label in ["fmt", "desktop lockfile"] {
+        for label in ["fmt", "desktop lockfile", "website lockfile"] {
             assert!(default_ran.contains(&label), "without the variable {label} runs");
         }
     }

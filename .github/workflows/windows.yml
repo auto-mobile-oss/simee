@@ -87,7 +87,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: windows
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Inputs are empty on push, so main's pushes still save; a trial dispatch never does (it
+          # would install cargo-nextest or link with lld into main's entry).
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.nextest && !inputs.lld }}
+          # Same value in both jobs (cache paths are part of the cache version), and the nextest
+          # trial's cargo-nextest.exe stays out of the entry (docs/development.md "CI cache").
+          cache-bin: false
       # Trial (`lld` input): link with the toolchain's rust-lld (lld-link), no install. After
       # rust-cache, so the entry restored is main's (it keys on the `CARGO_*` variables it sees), and
       # in this job only: `from-source`, release.yml and the desktop workflows keep link.exe, so a
@@ -107,8 +112,9 @@ jobs:
       # `/bin/sh` or a hypervisor compiled out. No separate build first: `cargo build` leaves the
       # dev-dependencies' `testing` features off, so the test build recompiled most of what it built
       # (25 of 38 workspace crates); `windows-openh264` type-checks that feature set instead.
-      # SIMEE_CHECK_NEUTRAL_ELSEWHERE skips fmt and the desktop lockfile, which ci.yml's `checks`
-      # runs on every pull request (the website lockfile stays: 1 s, and checked nowhere else).
+      # SIMEE_CHECK_NEUTRAL_ELSEWHERE skips fmt and both lockfile checks, which ci.yml's `checks`
+      # runs on every pull request: about 14 s for fmt and 50 s for the lockfiles (the first
+      # `cargo metadata` outside the root workspace fetches what rust-cache pruned).
       # No debug info for the workspace's crates, like ci.yml's `ci` profile (dev's line tables
       # otherwise). Set on the step, not the job: rust-cache keys its entry on the job's `CARGO_*`.
       - run: cargo xtask check
@@ -158,6 +164,7 @@ jobs:
         with:
           shared-key: windows
           save-if: false
+          cache-bin: false
       # The workspace with the dev-dependencies' `testing` features off (no test targets), which
       # every other Windows build turns on: Windows code that calls a `#[cfg(any(test, feature =
       # "testing"))]` item fails here. `windows` built this before its checks until 2026-12-11.
@@ -185,7 +192,7 @@ jobs:
   # Not on pull requests (see the top): a dependency change that needs a new build tool shows up on
   # main's next run.
   from-source:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !inputs.nextest && !inputs.lld
     runs-on: windows-latest
     # A cold release build of simee and then emu, no cache (the release profile's dependencies
     # are in no entry here).

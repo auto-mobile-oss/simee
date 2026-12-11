@@ -235,10 +235,12 @@ equal to the script's. In CI on Windows (`GITHUB_ACTIONS` set) it skips the desk
 and tests with a note: the `desktop-windows` job runs them optimized and with a GPU, and a second cold,
 unoptimized run took 44 minutes of the `windows` job's 60 (#2921). A local Windows run keeps them.
 The `windows` job also sets `SIMEE_CHECK_NEUTRAL_ELSEWHERE=1`, which skips fmt and the desktop
-lockfile: they come out the same on every host, ci.yml's `checks` runs both on every pull request,
-and they were 47-56 s of the job's serial path. The website lockfile (1 s, checked nowhere else)
-stays. Two trials sit behind `windows.yml`'s `workflow_dispatch` inputs, off for pull requests until
-measured: `nextest` (the tests through cargo-nextest with the `ci` profile; emu-whpx's tests one at
+and website lockfile checks: they come out the same on every host, ci.yml's `checks` runs all three
+on every pull request, and they were about 14 s (fmt) and 50 s (the lockfiles) of the job's serial
+path. Skipping only the desktop's saves nothing: the first `cargo metadata` outside the root
+workspace fetches the crates rust-cache pruned, so the website's then costs the 47 s (it was 1 s
+after the desktop's). Two trials sit behind `windows.yml`'s `workflow_dispatch` inputs, off for
+pull requests until measured: `nextest` (the tests through cargo-nextest with the `ci` profile; emu-whpx's tests one at
 a time, `.config/nextest.toml`) and `lld` (link with rust-lld, [build.md](build.md#ci-linker)).
 
 Each step has a time budget (`xtask/src/bound.rs`): 45 min for `tests` and the desktop's steps, 30 min
