@@ -21,6 +21,7 @@ case $tool in
     gate_record xcrun "$@"
     gate_refuse "xcrun $tool"
     ;;
+  *) ;;
 esac
 PATH=$(gate_real_path)
 export PATH

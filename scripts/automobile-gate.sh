@@ -28,6 +28,7 @@ run() {
   local pair
   # shellcheck disable=SC2086 # the pairs are split on purpose
   for pair in ${SIMEE_GATE_ENV:-AUTOMOBILE_MANAGED_ADB_SERVER=0 AUTOMOBILE_CTRL_PROXY_MANAGED=0 AUTOMOBILE_DAEMON_MANAGED=0}; do
+    # shellcheck disable=SC2163 # NAME=VALUE pairs: exporting the pair itself is the point
     export "$pair"
   done
   echo "gate: log $SIMEE_GATE_LOG" >&2
