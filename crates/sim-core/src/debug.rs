@@ -104,19 +104,26 @@ pub fn siri_phrase(phrase: &str) -> Result<&str, String> {
 }
 
 /// What simee's in-device Siri tool answered (`native/siritool.m`): [`SiriReply::Sent`] once
-/// assistantd has the request; `Off` when Siri is turned off on the device; `Unavailable` when the
-/// runtime lacks the class or method the tool looks up. Each carries the tool's reason.
+/// assistantd has the request and Siri can take it; `Off` when Siri is turned off on the device;
+/// `Unavailable` when the runtime lacks the class or method the tool looks up; `Declined` when
+/// SpringBoard dismisses the request at once (Siri flashes "Siri Not Available"). Each carries the
+/// reason, ready to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SiriReply {
     Sent,
     Off(String),
     Unavailable(String),
+    Declined(String),
 }
 
+/// The most of the tool's stderr an error quotes, in bytes (its end, where a crash says why).
+const SIRI_STDERR_TAIL: usize = 400;
+
 impl SiriReply {
-    /// Reads the tool's stdout: its last non-empty line is `ok`, `off: <why>` or
-    /// `unavailable: <why>`; anything else is an error naming what came back.
-    pub fn parse(stdout: &str) -> Result<SiriReply, String> {
+    /// Reads the tool's output: the last non-empty line of `stdout` is `ok`, `off: <why>`,
+    /// `unavailable: <why>` or `declined: <code>`; anything else is an error naming what came back,
+    /// and one with no answer at all quotes the end of `stderr`.
+    pub fn parse(stdout: &str, stderr: &str) -> Result<SiriReply, String> {
         let line = stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("");
         if line == "ok" {
             Ok(SiriReply::Sent)
@@ -124,12 +131,42 @@ impl SiriReply {
             Ok(SiriReply::Off(why.to_owned()))
         } else if let Some(why) = line.strip_prefix("unavailable: ") {
             Ok(SiriReply::Unavailable(why.to_owned()))
+        } else if let Some(code) = line.strip_prefix("declined: ") {
+            Ok(SiriReply::Declined(siri_decline_reason(code.trim())))
         } else if line.is_empty() {
-            Err("the Siri tool exited without an answer".into())
+            let tail = stderr_tail(stderr);
+            Err(if tail.is_empty() {
+                "the Siri tool exited without an answer".into()
+            } else {
+                format!("the Siri tool exited without an answer; its stderr ends: {tail}")
+            })
         } else {
             Err(format!("the Siri tool answered `{line}`"))
         }
     }
+}
+
+/// Why SpringBoard dismissed a Siri request, from the tool's `declined:` code (the branch of
+/// `+[AFUISiriSession availabilityState]` that refused it).
+pub fn siri_decline_reason(code: &str) -> String {
+    match code {
+        "no-network" => "Siri dismissed the request at once (\"Siri Not Available: Data for using Siri is downloading\"): \
+             the device has no network path and this runtime has no on-device understanding for its language \
+             (iOS 26.5's simulator lacks it); Siri answers on iOS 27.2"
+            .into(),
+        "locked" => "Siri dismissed the request at once: the device hasn't been unlocked since it booted".into(),
+        other => format!("Siri dismissed the request at once (availability `{other}`)"),
+    }
+}
+
+/// The end of `stderr`, trimmed, at most [`SIRI_STDERR_TAIL`] bytes on a character boundary.
+fn stderr_tail(stderr: &str) -> &str {
+    let s = stderr.trim();
+    let mut start = s.len().saturating_sub(SIRI_STDERR_TAIL);
+    while !s.is_char_boundary(start) {
+        start += 1;
+    }
+    &s[start..]
 }
 
 #[cfg(test)]
@@ -173,11 +210,34 @@ mod tests {
 
     #[test]
     fn the_siri_tools_answers_are_read() {
-        assert_eq!(SiriReply::parse("ok\n"), Ok(SiriReply::Sent));
-        assert_eq!(SiriReply::parse("noise\nok\n\n"), Ok(SiriReply::Sent));
-        assert_eq!(SiriReply::parse("off: Siri is turned off\n"), Ok(SiriReply::Off("Siri is turned off".into())));
-        assert_eq!(SiriReply::parse("unavailable: no AFSettingsConnection"), Ok(SiriReply::Unavailable("no AFSettingsConnection".into())));
-        assert!(SiriReply::parse("").expect_err("nothing").contains("without an answer"));
-        assert!(SiriReply::parse("what").expect_err("other").contains("`what`"));
+        assert_eq!(SiriReply::parse("ok\n", ""), Ok(SiriReply::Sent));
+        assert_eq!(SiriReply::parse("noise\nok\n\n", ""), Ok(SiriReply::Sent));
+        assert_eq!(SiriReply::parse("off: Siri is turned off\n", ""), Ok(SiriReply::Off("Siri is turned off".into())));
+        assert_eq!(
+            SiriReply::parse("unavailable: no AFSettingsConnection", ""),
+            Ok(SiriReply::Unavailable("no AFSettingsConnection".into()))
+        );
+        assert!(SiriReply::parse("", "").expect_err("nothing").ends_with("without an answer"));
+        assert!(SiriReply::parse("what", "").expect_err("other").contains("`what`"));
+    }
+
+    #[test]
+    fn a_declined_request_says_why_siri_dismissed_it() {
+        let Ok(SiriReply::Declined(why)) = SiriReply::parse("declined: no-network\n", "") else { panic!("not declined") };
+        assert!(why.contains("Siri Not Available") && why.contains("on-device understanding"), "{why}");
+        let Ok(SiriReply::Declined(why)) = SiriReply::parse("declined: locked", "") else { panic!("not declined") };
+        assert!(why.contains("unlocked since it booted"), "{why}");
+        let Ok(SiriReply::Declined(why)) = SiriReply::parse("declined: 7", "") else { panic!("not declined") };
+        assert!(why.contains("`7`"), "{why}");
+    }
+
+    #[test]
+    fn no_answer_quotes_the_end_of_stderr() {
+        let why = SiriReply::parse("\n", "dyld: loading\nAbort trap: 6\n").expect_err("no answer");
+        assert!(why.ends_with("its stderr ends: dyld: loading\nAbort trap: 6"), "{why}");
+        let long = format!("{}é{}", "x".repeat(10), "y".repeat(SIRI_STDERR_TAIL - 1));
+        let why = SiriReply::parse("", &long).expect_err("no answer");
+        let tail = why.rsplit("ends: ").next().unwrap_or("");
+        assert!(tail.len() <= SIRI_STDERR_TAIL && tail.ends_with('y') && !tail.contains('x'), "{tail}");
     }
 }
