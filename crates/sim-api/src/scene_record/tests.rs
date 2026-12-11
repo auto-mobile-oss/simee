@@ -124,8 +124,11 @@ fn a_dry_run_answers_the_master_settings_it_would_use() {
     let out = plan(deep);
     assert_eq!((out["supersample"].as_u64(), out["png_depth"].as_u64()), (Some(4), Some(16)), "{out}");
     if offline::available() {
-        let out = plan(json!({"path": root.join("a.mp4"), "crf": 18}));
-        assert_eq!((out["codec"].as_str(), out["crf"].as_u64()), (Some("h264"), Some(18)), "{out}");
+        if !cfg!(target_os = "macos") {
+            // VideoToolbox has no crf: the dry run refuses it there (a_dry_run_refuses_a_crf_where_the_real_encode_would).
+            let out = plan(json!({"path": root.join("a.mp4"), "crf": 18}));
+            assert_eq!((out["codec"].as_str(), out["crf"].as_u64()), (Some("h264"), Some(18)), "{out}");
+        }
         let out = plan(json!({"path": root.join("a.mp4"), "bitrate": 50_000_000}));
         assert_eq!(out["bitrate"].as_u64(), Some(50_000_000), "{out}");
     }
