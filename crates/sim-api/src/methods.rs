@@ -319,12 +319,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, \
          settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; \
-         Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?(false), wipe_data?(false), gpu?, memory_mb?, cores?",
+         Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?",
         "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), \
-         ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon gives free memory \
-         back, balloon_mib MiB held once settled; cold (no snapshot), wipe_data (reset user data), gpu (renderer mode), memory_mb and cores \
-         are emu's `-no-snapshot`, `-wipe-data`, `-gpu`, `-memory` and `-cores` for this launch, so a running emulator refuses them (shut it down first); \
-         they have one path, emu's flags (the stock emulator takes the same flags), so `backend` doesn't apply. companions: linked too, phone first. admission refuse fails unless admitted; wait waits",
+         ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest \
+         memory, balloon_mib MiB held once settled; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too, phone first. admission: refuse fails unless admitted, wait waits",
     ),
     (
         "boot_many",

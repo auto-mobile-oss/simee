@@ -72,9 +72,9 @@ const DEFS: &[(&str, &str)] = &[
     ),
     (
         "admission",
-        r#"{verdict: "admit"|"hold"|"backoff", reasons: [string], predicted: {subject: string, devices: number, admissible: number,
-            costs: [object], boot_cpu_pct: number, idle_cpu_pct: number, boot_memory_bytes: number, idle_memory_bytes: number,
-            memory_used_pct: object|null, memory_available_bytes: object|null, load: object|null}, host_basis?: string}"#,
+        r#"{verdict: "admit"|"hold"|"backoff", reasons: [string], predicted: {subject?: string, devices?: number, admissible?: number,
+            costs?: [object], boot_cpu_pct?: number, idle_cpu_pct?: number, boot_memory_bytes?: number, idle_memory_bytes?: number,
+            memory_used_pct?: object|null, memory_available_bytes?: object|null, load?: object|null}, host_basis?: string}"#,
     ),
     (
         "scene_fields",
@@ -87,7 +87,7 @@ const DEFS: &[(&str, &str)] = &[
         r#"{device: string, at: [number], on_screen: boolean, scene_revision: number, uv?: [number], x?: number, y?: number,
             screen?: {width: number, height: number, display: "main"|"inner"|"outer"}}"#,
     ),
-    ("pacing", "{waited_s: number, timed_out: boolean, canceled: boolean, steps: [object]}"),
+    ("pacing", "{waited_s?: number, timed_out?: boolean, canceled?: boolean, steps?: [object]}"),
     ("rate", r#"{"1s": number|null, "1m": number|null}"#),
     (
         "usage",

@@ -838,6 +838,11 @@ fn settle_and_park_spares(
 /// told about each.
 pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn crate::progress::BootHook) -> Result<Value, String> {
     reject_ios_boot_params("boot_many", p)?;
+    for key in ["cold", "wipe_data", "gpu", "memory_mb", "cores"] {
+        if !matches!(p.get(key), None | Some(Value::Null | Value::Bool(false))) {
+            return Err(format!("`boot_many` doesn't take `{key}`: boot each device with `boot` to give it hardware options"));
+        }
+    }
     if udids.is_empty() {
         return Err("give `devices`: a list of AVD names".into());
     }
@@ -2185,6 +2190,20 @@ mod tests {
         );
         assert!(crate::android::reject_android_hw("create", &json!({"lcd": "720x1280"})).is_err());
         assert!(crate::android::reject_android_hw("boot", &json!({"cold": false, "gpu": null})).is_ok());
+    }
+
+    #[test]
+    fn a_running_emulator_refuses_launch_options_and_boot_many_refuses_them_too() {
+        let (mut s, root, _adb, _emulator) = session("hw-running");
+        for p in
+            [json!({"cold": true}), json!({"wipe_data": true}), json!({"gpu": "host"}), json!({"memory_mb": 2048}), json!({"cores": 2})]
+        {
+            let err = run(&mut s, "boot", p.clone()).expect_err("running");
+            assert!(err.contains("phone is running") && err.contains("`shutdown` it first"), "{p}: {err}");
+        }
+        let err = run(&mut s, "boot_many", json!({"devices": ["phone"], "cores": 2})).expect_err("boot_many");
+        assert!(err.contains("`boot_many` doesn't take `cores`"), "{err}");
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]

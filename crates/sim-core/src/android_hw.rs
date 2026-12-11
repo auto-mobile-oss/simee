@@ -6,8 +6,8 @@
 pub const GPU_MODES: &[&str] =
     &["auto", "host", "software", "lavapipe", "swiftshader", "swangle", "off", "none", "swiftshader_indirect", "angle_indirect", "guest"];
 
-/// CPU cores a guest may have.
-pub const CORES: std::ops::RangeInclusive<u32> = 1..=64;
+/// CPU cores a guest may have (emu reads at most 16).
+pub const CORES: std::ops::RangeInclusive<u32> = 1..=16;
 /// Guest RAM, in MiB (`memory_mb` at boot, `ram_mb` at creation).
 pub const RAM_MB: std::ops::RangeInclusive<u64> = 256..=32768;
 /// The Dalvik heap limit, in MiB (`vm.heapSize`).
@@ -170,7 +170,8 @@ mod tests {
         assert!(BootHw::new(false, false, Some("vulkan"), None, None).expect_err("refused").contains("unknown mode `vulkan`"));
         assert!(BootHw::new(false, false, None, Some(1), None).expect_err("refused").contains("memory_mb"));
         assert!(BootHw::new(false, false, None, None, Some(0)).expect_err("refused").contains("cores"));
-        assert!(BootHw::new(false, false, None, None, Some(65)).is_err());
+        assert!(BootHw::new(false, false, None, None, Some(17)).expect_err("too many").contains("1 to 16"));
+        assert!(BootHw::new(false, false, None, None, Some(16)).is_ok());
     }
 
     #[test]
