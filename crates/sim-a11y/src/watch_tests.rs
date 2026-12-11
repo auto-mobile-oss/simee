@@ -321,6 +321,10 @@ fn the_helpers_watch_frames_parse() {
             .expect_err("refused")
             .contains("AXObserverCreate")
     );
+    // A transient UI event (#3048) is passed on whole: `sim_core::ui_events::from_ios` reads it.
+    let announced = br#"{"t":"event","type":"announcement","text":"Saved","pid":42,"bundle":"a.b","ms":12.5}"#;
+    assert_eq!(parse_ios_watch(announced), Ok(IosWatchMessage::Event(serde_json::from_slice(announced).expect("json"))));
+    assert!(parse_ios_watch(br#"{"t":"event"}"#).is_err(), "an event says its type");
     assert!(parse_ios_watch(br#"{"t":"trigger"}"#).is_err());
     assert!(parse_ios_watch(br#"{"t":"later"}"#).is_err());
     assert!(parse_ios_watch(b"x").is_err());

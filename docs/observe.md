@@ -735,13 +735,13 @@ caller that polls after the toast went still reads it.
   happened on the device's clock (the clock of a frame's `device_uptime_ms`), `captured_ns` when simee
   received it (a frame's `captured_ns` clock). `sim_core::ui_events` is the normalization.
 
-| `kind` | Android source |
-|---|---|
-| `toast` | `TYPE_NOTIFICATION_STATE_CHANGED` whose class is `android.widget.Toast`, or that carries no `Notification`. Since API 30 SystemUI draws text toasts and raises the event with the posting app's package. |
-| `notification` | `TYPE_NOTIFICATION_STATE_CHANGED` carrying a `Notification` (a status bar notification posted). |
-| `announcement` | `TYPE_ANNOUNCEMENT` (`View.announceForAccessibility`). |
-| `snackbar` | A live region that appeared or changed what it says, holding a view whose resource id ends in `snackbar_text` (Material's `Snackbar`), or whose class is a snackbar's. |
-| `live_region` | Any other live region (`accessibilityLiveRegion`, Compose's `liveRegion`) that appeared or changed what it says: what TalkBack speaks without focus. A live region that empties says nothing and isn't sent. |
+| `kind` | Android source | iOS source |
+|---|---|---|
+| `toast` | `TYPE_NOTIFICATION_STATE_CHANGED` whose class is `android.widget.Toast`, or that carries no `Notification`. Since API 30 SystemUI draws text toasts and raises the event with the posting app's package. | None (iOS has no toasts). |
+| `notification` | `TYPE_NOTIFICATION_STATE_CHANGED` carrying a `Notification` (a status bar notification posted). | Not yet. |
+| `announcement` | `TYPE_ANNOUNCEMENT` (`View.announceForAccessibility`). | `UIAccessibility.post(notification: .announcement, argument:)`: the helper's observer gets notification 1008 with the text, VoiceOver off. `package` is the posting app's bundle id when the app is on screen. |
+| `snackbar` | A live region that appeared or changed what it says, holding a view whose resource id ends in `snackbar_text` (Material's `Snackbar`), or whose class is a snackbar's. | None. |
+| `live_region` | Any other live region (`accessibilityLiveRegion`, Compose's `liveRegion`) that appeared or changed what it says: what TalkBack speaks without focus. A live region that empties says nothing and isn't sent. | Not yet. |
 
 On Android the UiAutomation server sends events only while someone watches: a notification-state or
 announcement event goes out from its accessibility thread at once; a content change is read on the
@@ -751,9 +751,17 @@ and takes the region's text from its first 32 nodes. Checked on an API 36 emulat
 app's `Toast.makeText`, `announceForAccessibility` and a polite live region holding `snackbar_text`
 each came once, with its text and package.
 
-iOS sends no events yet: its accessibility helper's pid-0 observer doesn't register the announcement
-notification. `simee watch --events` prints events as JSON lines with `"frame": "event"`
-(`--kind` picks kinds).
+On iOS the accessibility helper's pid-0 observer (the one `watch` reads after) also registers the
+announcement notification, 1008, and sends each as an event frame with its text, never a trigger: an
+announcement changes nothing on screen, so it leads to no read, and a `watch` waiting for a change
+answers it at once. It arrives with VoiceOver off: once the helper has turned ApplicationAccessibility
+on, UIKit posts it to the system's accessibility observers, not only to the screen reader. Its
+`device_uptime_ms` is the helper's mach clock (a simulator's is the host's). Checked on iOS 27.2
+(iPhone 17, #3048) with `docs/research/announcements/` (a SwiftUI app that announces every 2 s, run
+before the watch started): `simee watch --events` printed every announcement after the first with its
+text and the app's bundle id, a median 3.4 ms (most 20.5 ms, 62 events) after the app posted it.
+
+`simee watch --events` prints events as JSON lines with `"frame": "event"` (`--kind` picks kinds).
 
 ## Debounce
 

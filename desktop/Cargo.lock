@@ -4585,6 +4585,7 @@ dependencies = [
  "simee-apple-tooling",
  "simee-bundle",
  "simee-core",
+ "simee-hostclock",
  "thiserror 2.0.21",
 ]
 

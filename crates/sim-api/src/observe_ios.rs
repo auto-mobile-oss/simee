@@ -34,7 +34,7 @@
 //! found as that read's frame keys it (`ios_wire::locate`), `expect` checked, and the action
 //! performed on the node's AX element from that read ([`act_on`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -48,6 +48,7 @@ use sim_a11y::watch::pokes;
 use sim_a11y::watch::{Cause, HeldCauses};
 use sim_a11y::wire::Frame;
 use sim_core::device::DeviceState;
+use sim_core::ui_events::UiEvent;
 use sim_coresim::{
     AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Context, Device, Error, Prefs, PrefsError, Watch, axserver,
 };
@@ -624,8 +625,9 @@ fn act_on(server: &mut AxServer, o: &Observation, act: &IosAct, screen: Screen, 
 }
 
 /// The device's watch as the feed's stream: each change the watch yields, as a diff from the frame
-/// before it. When the helper was restarted in place (its epoch moved), the watch starts again on
-/// the new one and the stream answers [`Change::Reset`] with its whole frame.
+/// before it, and each transient UI event (#3048: an announcement) as it comes, ahead of any read.
+/// When the helper was restarted in place (its epoch moved), the watch starts again on the new one
+/// and the stream answers [`Change::Reset`] with its whole frame.
 struct IosStream {
     // Dropped before `helper`: the trigger stream closes before the helper may stop.
     watch: Watch,
@@ -640,6 +642,8 @@ struct IosStream {
     held: HeldCauses,
     /// When an idle feed whose default gave way next asks for the mode ([`RETAKE_EVERY`]).
     next_retake: Instant,
+    /// The transient UI events taken from the watch and not yet answered, oldest first.
+    events: VecDeque<UiEvent>,
 }
 
 impl IosStream {
@@ -655,7 +659,7 @@ impl IosStream {
         };
         let automation = watch.current().automation;
         let next_retake = Instant::now() + RETAKE_EVERY;
-        Ok(IosStream { watch, helper, frame, automation, epoch, held: HeldCauses::default(), next_retake })
+        Ok(IosStream { watch, helper, frame, automation, epoch, held: HeldCauses::default(), next_retake, events: VecDeque::new() })
     }
 
     /// Whether the helper was restarted since the watch started.
@@ -665,10 +669,21 @@ impl IosStream {
 
     /// The watch started again on the restarted helper: the feed resets to its frame.
     fn resync(&mut self) -> Result<Option<Change>, String> {
-        let fresh = IosStream::start(self.helper.clone())?;
+        let mut fresh = IosStream::start(self.helper.clone())?;
+        // The events the old watch held still happened: they come after the reset.
+        self.events.extend(self.watch.take_events());
+        fresh.events = std::mem::take(&mut self.events);
         // The old watch (its trigger stream on the old helper) goes as it is replaced.
         *self = fresh;
         Ok(Some(Change::Reset))
+    }
+
+    /// The oldest transient UI event not yet answered, if any came.
+    fn event(&mut self) -> Option<Change> {
+        if self.events.is_empty() {
+            self.events.extend(self.watch.take_events());
+        }
+        self.events.pop_front().map(|e| Change::Event(Box::new(e)))
     }
 }
 
@@ -681,6 +696,9 @@ impl Stream for IosStream {
         if self.restarted() {
             return self.resync();
         }
+        if let Some(event) = self.event() {
+            return Ok(Some(event));
+        }
         let got = self.watch.next(Instant::now() + timeout);
         if got.is_err() {
             // The old helper's trigger stream ends as a restart stops it, before the new one is
@@ -692,6 +710,10 @@ impl Stream for IosStream {
             return self.resync();
         }
         let Some(change) = got.map_err(ios_error)? else {
+            // The wait ended on a transient UI event: it leads to no read.
+            if let Some(event) = self.event() {
+                return Ok(Some(event));
+            }
             // Idle: a default that gave way asks again now and then; the assert's poke brings the
             // change.
             let now = Instant::now();
