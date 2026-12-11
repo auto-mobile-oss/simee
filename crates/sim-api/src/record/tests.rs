@@ -1106,7 +1106,7 @@ mod real_encoder {
         assert!(shown + frame * 2 + SCHEDULING >= least, "the take spans {shown:?}, under the {least:?} between its start and the stop");
         assert!(shown <= most + frame * 2 + SCHEDULING, "the take spans {shown:?}, over the {most:?} the call took");
         // The encoder keeps the newest frame: one that falls behind skips the frames it missed rather than
-        // queueing them, so a loaded host records fewer samples than the display drew, never more (give
+        // queuing them, so a loaded host records fewer samples than the display drew, never more (give
         // or take the ends). A quarter of them is the floor: below it the encoder stalled rather than lagged.
         assert!(samples <= frames + 6, "{samples} samples for {frames} frames drawn: more than the display drew");
         assert!(samples * 4 >= frames, "{samples} samples for {frames} frames drawn: the encoder stalled");
