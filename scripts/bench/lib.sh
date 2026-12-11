@@ -445,12 +445,15 @@ image_dir() {
 # The AVD starts with no userdata, so its first boot is a real first boot: where emu's
 # -create-avd would otherwise start it from a settled golden userdata, -no-golden is passed.
 # AVD_MODE says which ran ("fresh, -no-golden", or "fresh" for an emu without golden userdata);
-# the scripts put it in their notes.
+# the scripts put it in their notes. AVD_GOLDEN=1 leaves -no-golden out: the AVD is a clone of the
+# image's golden, which the first create builds (minutes: a boot, a settle, a reboot, a settle).
 avd_create() {
   local name=$1 sysdir=$2 nog=()
   shift 2
   [ -e "$BENCH_AVD_HOME/$name.avd" ] && bench_die "AVD $name already exists; not touching it"
-  if grep -q -- '-no-golden' < <("$BENCH_EMU" -help 2>&1); then
+  if [ "${AVD_GOLDEN:-0}" = 1 ]; then
+    AVD_MODE="a clone of the image's golden (built on first use)"
+  elif grep -q -- '-no-golden' < <("$BENCH_EMU" -help 2>&1); then
     nog=(-no-golden)
     AVD_MODE="fresh, -no-golden"
   else AVD_MODE=fresh; fi
