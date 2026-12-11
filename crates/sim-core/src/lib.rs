@@ -178,6 +178,7 @@ pub mod plist;
 pub mod pointer;
 pub mod pointing;
 pub use sim_trace::profile;
+pub mod prototype_agent;
 pub mod r8;
 pub mod redact;
 pub mod redir;

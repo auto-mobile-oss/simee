@@ -24,6 +24,8 @@ pub const VIEW_TOOL: &str = "device_view";
 pub const LONG_RUNNING: &[&str] = &[
     // Waits up to 60 s for a crash after its cursor (#2469).
     "failures_watch",
+    // Launches the app, then waits up to 20 s for the prototype agent to listen and 5 s for its hello (#2528).
+    "prototype_launch",
     // Android presses a key every 5 ms after a console round trip: up to ~25 s at the 5,000-character cap (#1420).
     "type",
     // Dumps the app's native heap and reads it back: seconds, up to timeout_s.

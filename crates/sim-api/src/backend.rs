@@ -230,6 +230,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // (`startUIRequestWithText:`, XCUISiriService's) to assistantd. Stock: none; simctl has no Siri
     // button or assistant command, so `backend: stock` answers `unsupported`.
     ("siri", Platform::Ios, Support::All, Support::Missing),
+    // `prototype_launch` (#2528): AutoMobile's prototype agent inserted through CoreSimulator's
+    // launch (`DYLD_INSERT_LIBRARIES`) and its handshake checked. Stock: none; no stock tool
+    // builds, inserts or talks to the agent, so `backend: stock` answers `unsupported`.
+    ("prototype_launch", Platform::Ios, Support::All, Support::Missing),
     // `ctrlproxy` (#2458): CtrlProxy's XCTest runner. Native: CoreSimulator's install, installed
     // apps and terminate. Stock: `simctl install`, `get_app_container` and `terminate`. Both start
     // it with `xcodebuild test-without-building`, the one way an XCUITest runs (simee has no

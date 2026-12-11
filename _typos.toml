@@ -43,6 +43,9 @@ extend-exclude = [
   "ondevice/ios/control-proxy/Tests/",
   "ondevice/ios/sdk-wire/Sources/",
   "ondevice/ios/sdk-wire/Tests/",
+  # AutoMobile's iOS prototype agent, imported the same way (#2528).
+  "ondevice/ios/prototype-agent/Sources/",
+  "ondevice/ios/prototype-agent/Shaders/",
   "ondevice/test/",
   "ondevice/schemas/",
   "ondevice/samples/",

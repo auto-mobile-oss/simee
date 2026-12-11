@@ -111,6 +111,7 @@
 - `platform.rs` (Android vs iOS, Apple and Android sub-platforms)
 - `pointing.rs` (what a press on a drawn screen becomes per form factor: a touch, `vision pinch` on a Vision Pro, `xr hand` on Android XR; #1220)
 - privacy service names
+- `prototype_agent.rs` (`prototype_launch` on iOS, #2528: AutoMobile's prototype agent dylib's launch contract: the port and token environment, the `hello` frame and `hello_result` parse with its protocol version, the refusal of Apple's system apps, where the built dylib is looked for)
 - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames)
 - `redact.rs` (secret redaction: the MCP audit log's rules, shared with a recording's export; event and log rows, a `RULES` version)
 - `redir.rs` (the stock console's `redir add|del|list`, #3149: stock's parsing (C `strtol` ports), port checks, replies and list lines)

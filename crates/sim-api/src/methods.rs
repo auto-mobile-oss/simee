@@ -2817,6 +2817,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `simctl` has no Siri button or assistant command. Returns {backend_used}",
     ),
     (
+        "prototype_launch",
+        "device, bundle_id, args?, env?, backend?(auto|native|stock), set?",
+        "iOS simulator only: launch an app (terminating it first) with AutoMobile's prototype agent inserted, the dylib \
+         `scripts/ondevice-build.sh ios:prototype-agent` builds (SIMEE_PROTOTYPE_AGENT in the server's environment, else the \
+         newer of a copy beside simee and the checkout's ondevice/out), with its own loopback port and token, and check the agent's handshake. Apple's system \
+         apps are refused. Returns {pid, prototype: {port, token, agent_version, protocol_version, capabilities, \
+         app_instance_id?}, backend_used}: a client connects to 127.0.0.1:port and sends {type: \"hello\", token} first. \
+         simee's in-app shim is inserted before it when it applies (a mic source), as `launch` does; like `launch {ui_trace}`, \
+         the app's own library list replaces a boot-injected shaper's for the app. Up to about 25 s (20 s for the agent to \
+         listen, 5 s for its hello). Stock: unsupported, since no stock tool inserts or talks to the agent",
+    ),
+    (
         "ctrlproxy",
         "device, action?(install|start|status|stop), xctestrun?, port?, timeout_ms?, bundle_id?, backend?(auto|native|stock), set?",
         "iOS only: CtrlProxy's XCTest runner (ondevice/ios/control-proxy) on a simulator. xctestrun is the runner's .xctestrun \
