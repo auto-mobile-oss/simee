@@ -430,12 +430,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          OpenH264 on Linux and Windows builds with the `openh264` feature; without one the answer is `unsupported`), `frames_dir` a PNG \
          sequence (`frame-000001.png`, ...), either or both. Master output (#3004): `bitrate` is the video's average in bits per second (100000 to \
          240000000; without it, about a fifth of a bit per pixel per frame, 1 to 40 Mbit/s) and `crf` a constant quantizer instead (0, the best, to 51; \
-         OpenH264 holds the quantizer at that value, VideoToolbox has no such mode and answers `unsupported`); give one, with `path`. `supersample` is \
+         OpenH264 holds the quantizer at that value, VideoToolbox has no such mode and answers `unsupported`, a dry run too); give one, with `path`. `supersample` is \
          the samples a pixel takes along each axis at any size (a 4K take is drawn in bands, so it supersamples as a small one does; 4 is 16 samples a \
          pixel). `png_depth` 16 writes `frames_dir`'s PNGs at 16 bits a channel, the shading and the supersampled mean carried in floats (a live \
          screen's picture is 8-bit). `codec` is what `path` is coded as: `h264` (an .mp4, the default), `hevc_main10` (an .mp4) or `prores_4444` and \
-         `prores_4444_xq` (a .mov); a codec this build can't write answers `unsupported` and says what is missing (no HEVC Main 10 or ProRes encoder \
-         is wired in yet: give `frames_dir` with `png_depth` 16). `renderer` \"gpu\" isn't built yet. `source` is what the screen shows: \
+         `prores_4444_xq` (a .mov), and needs `path` (a PNG sequence has none); a codec this build can't write answers `unsupported` and says what is missing (no HEVC Main 10 or ProRes encoder \
+         is wired in yet: give `frames_dir` with `png_depth` 16). A take whose peak memory (the size, `supersample`, the frames drawn at once and the encoder, estimated) is over four fifths of what the host has available is refused before it starts, a dry run too, and the answer says what lowers it. `renderer` \"gpu\" isn't built yet. `source` is what the screen shows: \
          \"synthetic\" (dark glass, the default), \"live\" (the device's screen as it is when the take starts) or `{recording: <id>, from_ms?}` \
          (that recording's frames, each the one at or before its time: a recording of `device`). Steps for another device aren't drawn \
          (a warning says which). Answers `state` (`finished`, `stopped` or `planned`), `path`, `bytes`, `frames_dir`, `frames`, `rendered`, \

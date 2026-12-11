@@ -110,6 +110,27 @@ pub enum Rate {
     Crf(u8),
 }
 
+/// Whether this host's encoder can take `rate`: [`check_rate_on`] for this build, so a dry run
+/// refuses what the real encode would.
+pub fn check_rate(rate: Rate) -> Result<()> {
+    check_rate_on(rate, cfg!(target_os = "macos"))
+}
+
+/// [`check_rate`] for an encoder that is VideoToolbox (`videotoolbox`) or OpenH264: the former
+/// has no constant-quality mode. Pure, so every host can test both.
+pub fn check_rate_on(rate: Rate, videotoolbox: bool) -> Result<()> {
+    match rate {
+        Rate::Bitrate(bps) if !BITRATE_RANGE.contains(&bps) => {
+            Err(Error::InvalidInput(format!("a bitrate of {bps} bit/s is outside {} to {}", BITRATE_RANGE.start(), BITRATE_RANGE.end())))
+        }
+        Rate::Crf(q) if q > crate::MAX_CRF => Err(Error::InvalidInput(format!("crf {q} is outside 0 to {}", crate::MAX_CRF))),
+        Rate::Crf(_) if videotoolbox => Err(Error::Unsupported(
+            "VideoToolbox's H.264 has no constant-quality mode (OpenH264 on Linux and Windows has one): give `output.bitrate`".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// An encoder of RGBA pictures.
 pub struct RgbaEncoder(imp::Inner);
 
@@ -122,25 +143,7 @@ impl RgbaEncoder {
 
     /// [`RgbaEncoder::new`] at `rate`.
     pub fn with_rate(size: (u32, u32), fps: u32, keyframe_every: u32, rate: Rate) -> Result<RgbaEncoder> {
-        match rate {
-            Rate::Bitrate(bps) if !BITRATE_RANGE.contains(&bps) => {
-                return Err(Error::InvalidInput(format!(
-                    "a bitrate of {bps} bit/s is outside {} to {}",
-                    BITRATE_RANGE.start(),
-                    BITRATE_RANGE.end()
-                )));
-            }
-            Rate::Crf(q) if q > crate::MAX_CRF => {
-                return Err(Error::InvalidInput(format!("crf {q} is outside 0 to {}", crate::MAX_CRF)));
-            }
-            Rate::Crf(_) if cfg!(target_os = "macos") => {
-                return Err(Error::Unsupported(
-                    "VideoToolbox's H.264 has no constant-quality mode (OpenH264 on Linux and Windows has one): give `output.bitrate`"
-                        .into(),
-                ));
-            }
-            _ => {}
-        }
+        check_rate(rate)?;
         if !size.0.is_multiple_of(2) || !size.1.is_multiple_of(2) {
             return Err(Error::InvalidInput(format!("a {}x{} picture has an odd side", size.0, size.1)));
         }
@@ -266,6 +269,20 @@ mod tests {
         assert_eq!(bitrate_for((16, 16), 30), 1_000_000);
         assert_eq!(bitrate_for((1920, 1080), 30), 12_441_600);
         assert_eq!(bitrate_for((7680, 4320), 60), 40_000_000);
+    }
+
+    #[test]
+    fn crf_is_refused_where_the_encoder_has_no_quality_mode_and_only_there() {
+        let e = check_rate_on(Rate::Crf(20), true).expect_err("videotoolbox");
+        assert!(matches!(e, Error::Unsupported(_)) && e.to_string().contains("output.bitrate"), "{e}");
+        check_rate_on(Rate::Crf(20), false).expect("openh264");
+        for videotoolbox in [true, false] {
+            check_rate_on(Rate::Auto, videotoolbox).expect("auto");
+            check_rate_on(Rate::Bitrate(2_000_000), videotoolbox).expect("bitrate");
+            assert!(check_rate_on(Rate::Bitrate(1), videotoolbox).is_err());
+            assert!(check_rate_on(Rate::Crf(crate::MAX_CRF + 1), videotoolbox).is_err());
+        }
+        assert_eq!(check_rate(Rate::Crf(20)).is_err(), cfg!(target_os = "macos"));
     }
 
     #[test]
