@@ -486,7 +486,7 @@ in it, a private performance store; the desktop's tests do the same through `sta
 Android checks (Apple silicon): `cargo run -p simee-emu -- -avd <name> -show-kernel -verbose`, then
 `adb -s emulator-5554 shell getprop sys.boot_completed`;
 `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android`;
-both e2e suites are parallel-safe at the default thread count: the tests that drive the front app share one lock, so no `--test-threads=1` is needed;
+both e2e suites need no `--test-threads=1`: under `cargo test` the tests that drive the front app share one in-process lock (`FRONT_APP`), and under nextest, which runs each test in its own process so that lock serializes nothing, `.config/nextest.toml`'s `device-e2e` test group (`max-threads = 1`) runs `binary(e2e)` and `binary(e2e_android)` one test at a time;
 `scripts/automobile-harness-android.sh emulator-5554` (AutoMobile's tools against emu).
 
 Many devices of both platforms at once: `scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556`
@@ -1165,8 +1165,13 @@ checkout and at the end):
   when a job starts: rustdoc merges each run into cross-crate files there, and a run stopped
   mid-write left one truncated that failed every later `cargo doc` (#1507). They are shared by every job on that runner, which is fine while only the owner's pull
   requests run there: a job that wrote into them could change what later jobs build. A runner's
-  directory over `SIMEE_CI_TARGET_MAX_GB` (default 60) is emptied when a job starts and again
-  when one ends, so two runners stay near 120 GB between them. That `rm -rf` takes its path only
+  directory over `SIMEE_CI_TARGET_MAX_GB` (default 60) is cut back when a job starts and again
+  when one ends, so two runners stay near 120 GB between them. It measures after each step and
+  stops once under the cap: first the `target/*/ci/incremental/` entries no job has touched since
+  the last job started (an `incremental-stamp` file in the runner's directory marks that), then all
+  of `incremental/`, and only if the directory is still over, everything. Incremental state is
+  most of the bytes, and without it the next build recompiles only what changed, not a cold
+  build (a full wipe cost about 11 minutes in lint-test). Every `rm -rf` takes its path only
   from `RUNNER_WORKSPACE`, which Actions won't let a step overwrite, and refuses a directory that
   resolves anywhere else, so no step's `GITHUB_ENV` can point it at other files;
 - `HOME`, `TMPDIR`, `SIMEE_STATE_DIR` (the MCP audit log, token and certificate follow it),

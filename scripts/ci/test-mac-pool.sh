@@ -421,6 +421,45 @@ check "setup: refuses a job id that isn't a plain name" "$(is test "$status" -ne
 head -c 8192 /dev/zero >"$work/runner-work/simee-ci.noindex/target/lint-test/blob"
 mac SIMEE_CI_TARGET_MAX_GB=0 setup
 check "setup: a runner directory over its cap is emptied" "$(is test ! -e "$work/runner-work/simee-ci.noindex/target/lint-test/blob" -a -d "$work/runner-work/simee-ci.noindex/cargo-home")"
+# The cap's steps: stale incremental entries, then all of incremental/, then everything.
+inc="$work/runner-work/simee-ci.noindex/target/lint-test/ci/incremental"
+other="$work/runner-work/simee-ci.noindex/target/lint-test/ci/other"
+fill() { head -c "$2" /dev/zero >"$1"; }
+reset_inc() { # sizes in bytes: keep-entry stale-entry other-file
+  rm -rf "$work/runner-work/simee-ci.noindex/target"
+  mkdir -p "$inc/fresh" "$inc/stale"
+  fill "$inc/fresh/blob" "$1"
+  fill "$inc/stale/blob" "$2"
+  fill "$other" "$3"
+  touch -t 202001010000 "$inc/stale"
+  touch -t 202101010000 "$work/runner-work/simee-ci.noindex/incremental-stamp"
+}
+reset_inc 8192 262144 8192
+mac SIMEE_CI_TARGET_MAX_KB=128 setup
+check "setup: over the cap, only incremental entries older than the stamp go" "$(is test "$status" -eq 0 -a ! -e "$inc/stale" -a -f "$inc/fresh/blob" -a -f "$other")"
+check "setup: that step says it did not empty the directory" "$(is test -z "$(grep 'emptying it' <<<"$out")")"
+reset_inc 262144 8192 8192
+mac SIMEE_CI_TARGET_MAX_KB=128 setup
+check "setup: still over, all of incremental/ goes and the rest stays" "$(is test "$status" -eq 0 -a ! -e "$inc" -a -f "$other" -a -d "$work/runner-work/simee-ci.noindex/cargo-home")"
+reset_inc 8192 8192 262144
+mac SIMEE_CI_TARGET_MAX_KB=128 setup
+check "setup: still over without incremental/, the whole directory is emptied" "$(is test "$status" -eq 0 -a ! -e "$other" -a -n "$(grep 'emptying it' <<<"$out")")"
+# A symlinked target/<job> (or ci) pointing outside must not be followed by either removal step.
+outside="$work/outside-target"
+rm -rf "$outside" "$work/runner-work/simee-ci.noindex/target"
+mkdir -p "$outside/ci/incremental/stale" "$work/runner-work/simee-ci.noindex/target"
+fill "$outside/ci/incremental/stale/blob" 262144
+touch -t 202001010000 "$outside/ci/incremental/stale"
+ln -s "$outside" "$work/runner-work/simee-ci.noindex/target/lint-test"
+touch -t 202101010000 "$work/runner-work/simee-ci.noindex/incremental-stamp"
+fill "$work/runner-work/simee-ci.noindex/cargo-home/big" 262144
+mac SIMEE_CI_TARGET_MAX_KB=128 setup
+check "setup: a symlinked target/<job> is not followed by the incremental cleanup" "$(is test -f "$outside/ci/incremental/stale/blob")"
+rm -f "$work/runner-work/simee-ci.noindex/target/lint-test"
+mkdir -p "$work/runner-work/simee-ci.noindex/target/lint-test"
+ln -s "$outside/ci" "$work/runner-work/simee-ci.noindex/target/lint-test/ci"
+mac SIMEE_CI_TARGET_MAX_KB=128 setup
+check "setup: a symlinked ci dir is not followed either" "$(is test -f "$outside/ci/incremental/stale/blob")"
 mac SIMEE_CI_TARGET_MAX_GB=lots setup
 check "setup: a bad cap fails" "$(is test "$status" -ne 0)"
 

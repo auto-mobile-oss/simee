@@ -36,6 +36,7 @@ pub mod awake;
 pub mod backend;
 pub mod background_work;
 pub mod backoff;
+pub mod ble_peripheral;
 pub mod boot_ready;
 pub mod boot_watch;
 // Not on wasm (no threads there).
@@ -150,6 +151,7 @@ pub mod media;
 #[cfg(not(target_family = "wasm"))]
 pub mod mem_artifacts;
 pub mod multitouch;
+pub mod native_bridge;
 pub mod net;
 pub mod netsim;
 pub mod network;

@@ -1568,7 +1568,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          none: true; exactly one of the three. old is the credential in force now, which the framework needs to change or \
          clear a lock that is set. `locksettings` exits 0 on failure, so its output is read. A credential is a secret: it is \
          never logged or echoed, and `commands` shows it as ***. Returns {lock: pin|password|none, commands, backend_used}. \
-         backend: stock is `locksettings` over `adb shell`; native isn't built, so auto runs stock. Not on iOS",
+         backend: native runs `locksettings` over simee's own adb client (no `adb` binary), stock through the `adb` binary; the same words either way. Not on iOS",
     ),
     (
         "haptics",
@@ -3886,7 +3886,7 @@ struct Target {
 }
 
 fn target(s: &mut Session, query: &str, platform: Option<&Value>) -> Result<Target, String> {
-    let info = dispatch(s, "info", &json!({"device": query, "platform": platform}))?;
+    let info = dispatch(s, "info", &json!({"device": query, "platform": platform, "abis": false}))?;
     let d: DeviceInfo = serde_json::from_value(info["device"].clone()).map_err(|e| e.to_string())?;
     let running = matches!(d.state, DeviceState::Booted | DeviceState::Booting);
     Ok(Target { udid: d.udid, item: Item { platform: d.platform, form_factor: d.form_factor, profile: Profile::Default }, running })
