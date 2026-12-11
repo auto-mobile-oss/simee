@@ -234,7 +234,7 @@ fn run_step(step: &MappedStep, opts: &RunOptions, redactor: &Redactor, ports: &m
             };
             if rec.status == StepStatus::Failed && opts.screenshots_on_failure {
                 match port.call(opts.capture.method(), Value::Object(Map::new())) {
-                    Ok(v) => rec.capture = Some(v),
+                    Ok(v) => rec.capture = Some(redactor.value(&v)),
                     Err(e) => rec.capture_error = Some(redactor.text(e.message())),
                 }
             }
