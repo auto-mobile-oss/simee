@@ -1459,6 +1459,7 @@ fn raw_keycodes_reach_the_guest_dispatcher_on_both_backends() {
         assert!(last.len() >= 2, "{backend}: the plain press reached the queue: {}", last.len());
         assert!(last.iter().rev().take(2).all(|k| k.repeat == 0), "{backend}: a plain press does not repeat");
     }
+}
 
 /// `gym_check` (#2563) reliability: one device state, the same checks 20 times, must give the same
 /// verdicts every time (a disagreement rate of 0), and the checks must pass where the state is what

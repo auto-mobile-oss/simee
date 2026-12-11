@@ -75,7 +75,6 @@ crates/sim-api/carplay_shim.rs
 crates/sim-api/catalog.rs
 crates/sim-api/certs.rs
 crates/sim-api/contrast.rs
-crates/sim-api/db/
 crates/sim-api/duo.rs
 crates/sim-api/environment.rs
 crates/sim-api/farm.rs
