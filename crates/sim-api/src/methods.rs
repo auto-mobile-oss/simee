@@ -1425,8 +1425,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          timeout (screen_timeout_ms: 1 to 2147483647), each over `settings put` and read back (a reading that isn't what was set \
          is an error). With none of them it only reads. Returns {dnd, animation_scale (null when the three differ), \
          animation_scales: {window, transition, animator}, brightness, brightness_auto, screen_timeout_ms, commands}; null is a \
-         setting no one has set. backend: stock is adb's shell; native (the guest channel's settings call) isn't built yet, so \
-         auto runs stock. Not on iOS",
+         setting no one has set. backend: stock is adb's shell; native (API 30+) is simee's guest agent: the settings \
+         provider's calls and the notification service's own `set_dnd` command, with no shell; auto prefers native. Not on iOS",
     ),
     (
         "clock",
@@ -1434,8 +1434,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Read the guest's wall clock and time zone, or set it: time_s is Unix seconds, offset_s moves it by signed seconds from \
          what the guest reads now (not both). Returns {epoch_s, time_zone, utc_offset, utc_offset_s, host_epoch_s, skew_s, \
          commands}, read back after a set (it must be within 10 s of what was asked). Stock is `date` and `cmd alarm set-time` \
-         (`date -u` as root on an image without it); auto_time says whether automatic time is on, which may move a set clock back (`settings put global auto_time 0`); the time zone is `locale`'s time_zone. emu's console `clock` is the guest's \
-         timer rate and steps, not its wall time, so native isn't built yet and auto runs stock. Not on iOS",
+         (`date -u` as root on an image without it); auto_time says whether automatic time is on, which may move a set clock back (`settings put global auto_time 0`); the time zone is `locale`'s time_zone. Native (API 30+, which \
+         auto prefers) is simee's guest agent: it reads the clock and zone in the guest and sets the time through the alarm \
+         service's own `set-time` command, as stock does, with no shell (no emulator console sets a running guest's wall time; \
+         emu's console `clock` is its timer rate and steps). Not on iOS",
     ),
     (
         "ime",
@@ -7953,7 +7955,7 @@ pub(crate) mod tests {
             "install" => vec![("existing", json!("com.example.app"))],
             // Its native path is the guest agent, which the shared fake adb can't run, and it
             // requires nothing but one of a group, so only a call that works probes it.
-            "intent" | "ime" | "notification_policy" | "app_ops" | "users" => vec![("backend", json!("stock"))],
+            "intent" | "ime" | "notification_policy" | "app_ops" | "users" | "system" | "clock" => vec![("backend", json!("stock"))],
             // A URI the dummy string isn't.
             "content" => vec![("uri", json!("content://settings/system"))],
             // Its default needs a captured baseline; dropping none is a call that works.

@@ -21,7 +21,9 @@
 //! the input_method service's shell command, as `ime` makes them (`sim_core::device_ime`'s request).
 //! And `app_ops` and `notification_policy`'s (#2472): the appops, notification and package
 //! services' own shell commands and dumps, as `appops`, `cmd notification`, `pm` and `dumpsys` run
-//! them (`sim_core::app_ops::Command`'s request).
+//! them (`sim_core::app_ops::Command`'s request). And `system` and `clock`'s (#2661): `cmd
+//! notification set_dnd` and `cmd alarm set-time` the same way, and `{"op": "clock"}`, the guest's
+//! wall clock and zone.
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
