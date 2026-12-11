@@ -1,7 +1,7 @@
 //! Frames in, frames out: a guest (raw frames, or a smoltcp stack at 10.0.2.15) talks through
 //! the NAT to servers on the host's loopback.
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1224,4 +1224,173 @@ fn a_seeded_half_loss_drops_exactly_the_seeds_pattern() {
         n.transmit(f);
     }
     assert_eq!(received(&server, Duration::from_millis(500)), kept);
+}
+
+/// A host port nobody holds now (it can be taken again before it is used; tests retry nothing).
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port()
+}
+
+fn tcp_redir(host_port: u16, guest_port: u16) -> sim_core::redir::Redir {
+    sim_core::redir::Redir { proto: sim_core::redir::Proto::Tcp, host_port, guest_port }
+}
+
+/// `redir add`: a host client's connection reaches a guest listener, from the gateway, and data
+/// goes both ways; either side's close reaches the other; `redir del` closes the host port.
+#[test]
+fn a_redirected_host_port_reaches_the_guest_both_ways_and_del_closes_it() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let mut g = Guest::new(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    let s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; 65536]), tcp::SocketBuffer::new(vec![0; 65536]));
+    let h = g.sockets.add(s);
+    g.sock(h).listen(5000).expect("listen");
+    let port = free_port();
+    redirects.add(tcp_redir(port, 5000)).expect("add");
+    assert_eq!(redirects.list(), vec![tcp_redir(port, 5000)]);
+
+    let mut host = TcpStream::connect(("127.0.0.1", port)).expect("connect to the redirected port");
+    host.set_nonblocking(true).expect("nonblocking");
+    let client_port = host.local_addr().expect("addr").port();
+    g.until("the guest accepts", |g| g.sock(h).state() == tcp::State::Established);
+    let remote = g.sock(h).remote_endpoint().expect("remote");
+    assert_eq!(remote.addr, IpAddress::Ipv4(GW), "redirected connections come from the gateway");
+    assert_eq!(remote.port, client_port, "at the host client's port, as slirp shows it");
+
+    let upload: Vec<u8> = (0..300_000u32).map(|i| (i * 7) as u8).collect();
+    let download: Vec<u8> = (0..400_000u32).map(|i| (i * 13) as u8).collect();
+    let (mut sent_up, mut got_up, mut sent_down, mut got_down) = (0, Vec::new(), 0, Vec::new());
+    g.until("both directions", |g| {
+        if sent_up < upload.len()
+            && let Ok(n) = host.write(&upload[sent_up..])
+        {
+            sent_up += n;
+        }
+        let s = g.sock(h);
+        while s.can_recv() {
+            s.recv(|b| {
+                got_up.extend_from_slice(b);
+                (b.len(), ())
+            })
+            .expect("recv");
+        }
+        if s.can_send() && sent_down < download.len() {
+            sent_down += s.send_slice(&download[sent_down..]).expect("send");
+        }
+        let mut b = [0u8; 65536];
+        while let Ok(n @ 1..) = host.read(&mut b) {
+            got_down.extend_from_slice(&b[..n]);
+        }
+        got_up.len() == upload.len() && got_down.len() == download.len()
+    });
+    assert!(got_up == upload, "host to guest intact");
+    assert!(got_down == download, "guest to host intact");
+
+    // The host closes its half: the guest reads its FIN, then closes too, and the host reads EOF.
+    host.shutdown(std::net::Shutdown::Write).expect("shutdown");
+    g.until("the host's FIN at the guest", |g| !g.sock(h).may_recv());
+    g.sock(h).close();
+    let mut eof = false;
+    g.until("the guest's FIN at the host", |_| {
+        let mut b = [0u8; 16];
+        eof = matches!(host.read(&mut b), Ok(0));
+        eof
+    });
+    let start = Instant::now();
+    while g.nat.flows() != 0 {
+        g.pump();
+        deadline("the flow is reaped", start);
+    }
+
+    // `redir del`: the port closes once the NAT lets go of its listener.
+    assert!(redirects.del(sim_core::redir::Proto::Tcp, port));
+    assert!(!redirects.del(sim_core::redir::Proto::Tcp, port), "gone already");
+    assert!(redirects.list().is_empty());
+    let start = Instant::now();
+    while TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        g.pump();
+        deadline("the host port closes", start);
+    }
+}
+
+/// A redirected connection to a guest port nobody listens on: the guest resets it and the host
+/// client sees its connection closed, not hung.
+#[test]
+fn a_redirect_to_a_closed_guest_port_closes_the_host_client() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let mut g = Guest::new(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    let port = free_port();
+    redirects.add(tcp_redir(port, 5001)).expect("add");
+    let mut host = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    host.set_nonblocking(true).expect("nonblocking");
+    let mut closed = false;
+    g.until("the host client closed", |_| {
+        let mut b = [0u8; 16];
+        closed = match host.read(&mut b) {
+            Ok(0) => true,
+            Err(e) => e.kind() != std::io::ErrorKind::WouldBlock,
+            Ok(_) => false,
+        };
+        closed
+    });
+    let start = Instant::now();
+    while g.nat.flows() != 0 {
+        g.pump();
+        deadline("the flow is reaped", start);
+    }
+}
+
+/// A protocol and host port redirected once only (TCP and UDP apart); a host port in use is
+/// refused at once.
+#[test]
+fn a_redirect_is_refused_when_active_or_in_use() {
+    let redirects = redirect::Redirects::default();
+    let port = free_port();
+    redirects.add(tcp_redir(port, 5000)).expect("add");
+    assert!(matches!(redirects.add(tcp_redir(port, 6000)), Err(redirect::AddError::Active)));
+    let held = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let busy = held.local_addr().expect("addr").port();
+    assert!(matches!(redirects.add(tcp_redir(busy, 5000)), Err(redirect::AddError::Bind(_))));
+    let udp = sim_core::redir::Redir { proto: sim_core::redir::Proto::Udp, host_port: port, guest_port: 53 };
+    redirects.add(udp).expect("UDP on the same port number");
+    assert!(matches!(redirects.add(udp), Err(redirect::AddError::Active)));
+    let held = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    let busy = held.local_addr().expect("addr").port();
+    let udp_busy = sim_core::redir::Redir { proto: sim_core::redir::Proto::Udp, host_port: busy, guest_port: 53 };
+    assert!(matches!(redirects.add(udp_busy), Err(redirect::AddError::Bind(_))));
+    assert_eq!(redirects.list(), vec![tcp_redir(port, 5000), udp]);
+}
+
+/// `redir add udp:...`: a host client's datagram reaches the guest's port from the gateway at
+/// the client's port; the guest's reply to that address reaches the client from the host port;
+/// after `redir del` the host port takes nothing more.
+#[test]
+fn a_udp_redirection_carries_datagrams_both_ways_until_deleted() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let mut n = nat(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    n.transmit(&arp_request(GW)); // the NAT learns the guest's MAC
+    let _ = next_frame(&mut n, Duration::from_secs(5), is_arp_reply).expect("ARP reply");
+    let port = UdpSocket::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
+    let rule = sim_core::redir::Redir { proto: sim_core::redir::Proto::Udp, host_port: port, guest_port: 5353 };
+    redirects.add(rule).expect("add");
+    let client = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    client.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+    let client_port = client.local_addr().expect("addr").port();
+    client.send_to(b"ping", ("127.0.0.1", port)).expect("send");
+    let f = next_frame(&mut n, Duration::from_secs(5), |f| matches!(packet::parse(f), Frame::Udp { .. })).expect("to the guest");
+    let (from, to) = (SocketAddrV4::new(GW, client_port), SocketAddrV4::new(GUEST, 5353));
+    assert_eq!(packet::parse(&f), Frame::Udp { src: from, dst: to, payload: b"ping" });
+    let (_, l4) = ip_of(&f);
+    assert!(udp_checksum_ok(GW, GUEST, l4), "UDP checksum");
+
+    n.transmit(&udp_frame(to, from, b"pong"));
+    let mut b = [0u8; 16];
+    let (len, at) = client.recv_from(&mut b).expect("the guest's reply");
+    assert_eq!(&b[..len], b"pong");
+    assert_eq!(at, SocketAddr::from(([127, 0, 0, 1], port)), "from the redirection's host port");
+
+    assert!(redirects.del(sim_core::redir::Proto::Udp, port));
+    let start = Instant::now();
+    while UdpSocket::bind(("127.0.0.1", port)).is_err() {
+        deadline("the host port closes", start);
+    }
 }

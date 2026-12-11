@@ -170,6 +170,7 @@ pub mod pointing;
 pub use sim_trace::profile;
 pub mod r8;
 pub mod redact;
+pub mod redir;
 pub mod relaunch;
 pub mod resample;
 pub mod reuse;

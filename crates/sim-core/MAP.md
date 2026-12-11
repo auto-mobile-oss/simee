@@ -103,6 +103,7 @@
 - privacy service names
 - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames)
 - `redact.rs` (secret redaction: the MCP audit log's rules, shared with a recording's export; event and log rows, a `RULES` version)
+- `redir.rs` (the stock console's `redir add|del|list`, #3149: stock's parsing (C `strtol` ports), port checks, replies and list lines)
 - `relaunch.rs` (which of a running emulator's own flags a reboot simee makes carries over (never a `-qemu` tail), its advertised `cmdline` parsed, and the refusal when `emu -dry-run` rejects the relaunch line; #1265)
 - `resample.rs` (linear-interpolating rate conversion over stereo `f32` frames, moved from emu-vmm's audio for #2952: emu's sound card and `audio_transcribe`'s 16 kHz prep share it)
 - `root_access.rs` (`exec {root: true}`, #2474: whether adbd is root or `su 0` runs a command as it, the refusal for a user build, and the `su 0 sh -c` wrapper)

@@ -445,6 +445,8 @@ pub struct MachineConfig {
     pub network: Arc<Mutex<sim_core::network::Conditions>>,
     /// When each TCP connection through the guest's NATs started: the console's `network flows`.
     pub nat_flows: Arc<Mutex<sim_core::network::NatFlows>>,
+    /// The console's `redir` table: host ports eth0's NAT forwards to the guest (#3149).
+    pub redirects: Arc<crate::net::redirect::Redirects>,
     /// `net-segment` (#539): a second NIC, `eth1`, on a link subnet whose frames are relayed to
     /// the other members' emu processes. `None`: the guest has the NAT's `eth0` alone.
     pub net_segment: Option<emu_proto::segment::SegmentSpec>,
@@ -794,7 +796,15 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     let net: Box<dyn virtio::net::Backend> = if std::env::var("EMU_NET").is_ok_and(|v| v == "link") {
         Box::new(virtio::net::LinkOnly)
     } else {
-        nat(&cfg.network, &cfg.nat_flows, Some(cfg.telephony.data_gate()), cfg.wifi, "net", "the network is link only")
+        nat(
+            &cfg.network,
+            &cfg.nat_flows,
+            Some(cfg.telephony.data_gate()),
+            Some(cfg.redirects.clone()),
+            cfg.wifi,
+            "net",
+            "the network is link only",
+        )
     };
     slots[slots::NET as usize] = Some(Box::new(virtio::net::Net::new(net)));
     // Wi-Fi: the radio, its access point and the AP's own NAT, which gets the Wi-Fi network's
@@ -803,6 +813,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         slots[slots::WIFI as usize] = Some(Box::new(virtio::wifi::Wifi::new(nat(
             &cfg.network,
             &cfg.nat_flows,
+            None,
             None,
             true,
             "wifi",
@@ -1297,10 +1308,12 @@ fn hold_then_blank(display: &dyn crate::display::DisplaySink, hold: Option<(&cra
 
 /// A NAT for one of the guest's networks, sharing the console's conditions; link only if it
 /// can't start, recording its connections' starts in `flows`. With Wi-Fi there are two, each taking half the flows one would.
+/// `redirects`: the console's `redir` table, which eth0's serves.
 fn nat(
     network: &Arc<Mutex<sim_core::network::Conditions>>,
     flows: &Arc<Mutex<sim_core::network::NatFlows>>,
     data_off: Option<Arc<std::sync::atomic::AtomicBool>>,
+    redirects: Option<Arc<crate::net::redirect::Redirects>>,
     wifi: bool,
     what: &str,
     fallback: &str,
@@ -1311,6 +1324,7 @@ fn nat(
         flows: flows.clone(),
         limits,
         data_off,
+        redirects,
         ..Default::default()
     }) {
         Ok(n) => Box::new(n),
