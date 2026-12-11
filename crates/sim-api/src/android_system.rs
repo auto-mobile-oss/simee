@@ -1,23 +1,129 @@
 //! `system` and `clock` on Android (#2446): do not disturb, the animation scales, brightness, the
 //! screen-off timeout and the guest's wall clock, each set and read back. They sit on the
 //! settings provider (`android_settings_provider`, #2444: a put reads its key back) and on
-//! `cmd notification`, `cmd alarm` and `date` for what isn't a setting. Two backends (#2428): stock is
-//! adb's shell; native, the guest channel's calls, isn't built yet (`backend::DECLARED` says
-//! missing), so `auto` runs stock. The parameters, commands and the reading of their output are
-//! `sim_core::device_system`'s.
+//! `cmd notification set_dnd` and `cmd alarm set-time` for what isn't a setting. Two backends
+//! (#2428, #2661), one procedure over a [`Guest`]: stock is adb's shell (`settings`, `cmd`, `date`
+//! and `getprop`); native is simee's guest agent (`sim_android::settings_agent`, from API 30): the
+//! provider's own calls, the notification and alarm services' shell commands through
+//! `IBinder.shellCommand` (the same arguments, no shell), and the clock read in the agent. The
+//! wall clock is set the way stock sets it, through AlarmManagerService's `set-time`, not through
+//! the emulator: neither the stock emulator's console nor the goldfish RTC sets a running guest's
+//! wall time (the kernel reads the RTC once, at boot). The parameters, commands and the reading
+//! of their output are `sim_core::device_system`'s.
 
 use serde_json::{Value, json};
 use sim_core::awake::{self, Setting};
 use sim_core::device_system::{self as sys, ClockRequest, Dnd, SystemRequest};
 use sim_core::fault::refusal;
-use sim_core::settings_provider::{Namespace, Request};
+use sim_core::settings_provider::{self as provider, Namespace, Request};
 
 use crate::android_fault::Shell;
-use crate::android_settings_provider::{SettingsCmd, Stock, run as run_settings};
+use crate::android_ime::Agent;
+use crate::android_settings_provider::{Provider, SettingsCmd, Stock, run as run_settings};
 
-/// What `system` and `clock` need of a guest: its shell and its `settings` command.
-pub(crate) trait Guest: Shell + SettingsCmd {}
-impl<T: Shell + SettingsCmd> Guest for T {}
+/// The guest's wall clock and zone.
+#[derive(Debug, PartialEq)]
+pub(crate) struct WallClock {
+    pub epoch_s: i64,
+    pub zone: Option<String>,
+    pub utc_offset_s: Option<i64>,
+}
+
+/// What `system`, `clock` and `screen_awake` need of a guest: a command (a service's shell
+/// command, or on stock any shell command), the settings provider, and the wall clock.
+pub(crate) trait Guest: Shell {
+    /// One settings request on this path, as `settings` runs it (a put reads its key back).
+    fn setting(&self, req: &Request) -> Result<Value, String>;
+    fn wall_clock(&self) -> Result<WallClock, String>;
+}
+
+/// Stock: adb's shell.
+impl<T: Shell + SettingsCmd> Guest for T {
+    fn setting(&self, req: &Request) -> Result<Value, String> {
+        run_settings(&Stock(self), req)
+    }
+
+    fn wall_clock(&self) -> Result<WallClock, String> {
+        let read = |argv: &[String]| self.run(argv).map(|(out, _)| out);
+        let epoch_s = sys::parse_epoch(&read(&sys::read_args())?).ok_or("the guest's `date +%s` printed no time")?;
+        let utc_offset_s = sys::parse_utc_offset(&read(&sys::offset_args())?);
+        let (zone, code) = self.run(&["getprop".to_owned(), "persist.sys.timezone".to_owned()])?;
+        let zone = Some(zone.trim().to_owned()).filter(|z| code == Some(0) && !z.is_empty());
+        Ok(WallClock { epoch_s, zone, utc_offset_s })
+    }
+}
+
+/// Native (#2661): simee's guest agent. A command is a service's shell command (`cmd <service>
+/// <args>`), sent as its words; anything else isn't the agent's to run.
+pub(crate) struct Native<'a, A: Agent>(pub &'a A);
+
+impl<A: Agent> Shell for Native<'_, A> {
+    fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+        let line = argv.join(" ");
+        let (service, args) = match argv {
+            [cmd, service, args @ ..] if cmd == "cmd" && !args.is_empty() => (service, args),
+            _ => return Err(format!("simee's guest agent runs a service's command, not `{line}`")),
+        };
+        let reply = self.0.request(&json!({"op": "svc", "call": "shell", "service": service, "args": args}))?;
+        let output =
+            reply.get("output").and_then(Value::as_str).ok_or_else(|| format!("the agent's reply to `{line}` has no output: {reply}"))?;
+        // A result that trailed the reply past the agent's wait is null: the read back decides.
+        let code = match reply.get("code") {
+            None | Some(Value::Null) => Some(0),
+            Some(c) => {
+                Some(c.as_i64().and_then(|c| i32::try_from(c).ok()).ok_or_else(|| format!("the agent's reply to `{line}` has code {c}"))?)
+            }
+        };
+        Ok((output.to_owned(), code))
+    }
+}
+
+impl<A: Agent> Native<'_, A> {
+    fn provider_call(&self, req: &Request, op: &str, key: Option<&str>, value: Option<&str>) -> Result<Value, String> {
+        let mut r = json!({"op": op, "ns": req.namespace.as_str(), "user": provider::agent_user(req.user.as_ref())});
+        if let Some(k) = key {
+            r["key"] = json!(k);
+        }
+        if let Some(v) = value {
+            r["value"] = json!(v);
+        }
+        self.0.request(&r)
+    }
+}
+
+impl<A: Agent> Provider for Native<'_, A> {
+    fn get(&self, req: &Request, key: &str) -> Result<Option<String>, String> {
+        provider::agent_value(&self.provider_call(req, "get", Some(key), None)?).map_err(|e| e.to_string())
+    }
+
+    fn put(&self, req: &Request, key: &str, value: &str) -> Result<(), String> {
+        self.provider_call(req, "put", Some(key), Some(value)).map(|_| ())
+    }
+
+    fn delete(&self, req: &Request, key: &str) -> Result<Option<u64>, String> {
+        self.provider_call(req, "delete", Some(key), None).map(|r| provider::agent_deleted(&r))
+    }
+
+    fn list(&self, req: &Request) -> Result<std::collections::BTreeMap<String, Option<String>>, String> {
+        provider::agent_rows(&self.provider_call(req, "list", None, None)?).map_err(|e| e.to_string())
+    }
+}
+
+impl<A: Agent> Guest for Native<'_, A> {
+    fn setting(&self, req: &Request) -> Result<Value, String> {
+        run_settings(self, req)
+    }
+
+    fn wall_clock(&self) -> Result<WallClock, String> {
+        let r = self.0.request(&json!({"op": "clock"}))?;
+        let epoch_ms = r.get("epoch_ms").and_then(Value::as_i64).ok_or_else(|| format!("the agent's clock reply has no epoch_ms: {r}"))?;
+        Ok(WallClock {
+            epoch_s: epoch_ms.div_euclid(1000),
+            zone: r.get("time_zone").and_then(Value::as_str).filter(|z| !z.is_empty()).map(str::to_owned),
+            utc_offset_s: r.get("utc_offset_s").and_then(Value::as_i64),
+        })
+    }
+}
 
 /// Runs one command that changes something: its output, or why it failed.
 fn run(sh: &impl Shell, argv: &[String], ran: &mut Vec<String>) -> Result<String, String> {
@@ -34,10 +140,17 @@ fn run(sh: &impl Shell, argv: &[String], ran: &mut Vec<String>) -> Result<String
     }
 }
 
-/// `settings get` of one key.
-pub(crate) fn get(sh: &impl SettingsCmd, ns: Namespace, key: &str) -> Result<Option<String>, String> {
+/// One key's value.
+pub(crate) fn get(sh: &impl Guest, ns: Namespace, key: &str) -> Result<Option<String>, String> {
     let req = Request::parse("get", ns.as_str(), Some(key), None, None)?;
-    Ok(sim_core::settings_provider::parse_get(&sh.settings(&req.args())?))
+    Ok(sh.setting(&req)?.get("value").and_then(Value::as_str).map(str::to_owned))
+}
+
+/// Puts one key and reads it back.
+fn put(sh: &impl Guest, ns: Namespace, key: &str, value: &str, ran: &mut Vec<String>) -> Result<(), String> {
+    sh.setting(&SystemRequest::put_request(ns, key, value)?)?;
+    ran.push(format!("settings put {} {key} {value}", ns.as_str()));
+    Ok(())
 }
 
 /// Applies `req` (each change read back) and returns the state, whatever was asked.
@@ -51,8 +164,7 @@ pub(crate) fn system(sh: &impl Guest, req: &SystemRequest) -> Result<Value, Stri
         }
     }
     for (ns, key, value) in req.puts() {
-        run_settings(&Stock(sh), &SystemRequest::put_request(ns, key, &value)?)?;
-        ran.push(format!("settings put {} {key} {value}", ns.as_str()));
+        put(sh, ns, key, &value, &mut ran)?;
     }
     system_state(sh, ran)
 }
@@ -90,11 +202,7 @@ pub(crate) enum Awake {
 pub(crate) fn screen_awake(sh: &impl Guest, plan: &Awake) -> Result<(Value, Vec<(Setting, String)>), String> {
     let mut ran = Vec::new();
     let stay = || -> Result<u32, String> { Ok(awake::parse_stay_on(get(sh, Namespace::Global, awake::STAY_ON_KEY)?.as_deref())) };
-    let put = |ns: Namespace, key: &str, value: &str, ran: &mut Vec<String>| -> Result<(), String> {
-        run_settings(&Stock(sh), &SystemRequest::put_request(ns, key, value)?)?;
-        ran.push(format!("settings put {} {key} {value}", ns.as_str()));
-        Ok(())
-    };
+    let put = |ns: Namespace, key: &str, value: &str, ran: &mut Vec<String>| put(sh, ns, key, value, ran);
     let mut priors = Vec::new();
     let mut restored = Vec::new();
     match plan {
@@ -143,17 +251,13 @@ pub(crate) fn screen_awake(sh: &impl Guest, plan: &Awake) -> Result<(Value, Vec<
 
 /// The guest's wall clock and zone against the host's `host_s`.
 fn clock_state(sh: &impl Guest, host_s: i64, commands: Vec<String>) -> Result<Value, String> {
-    let read = |argv: &[String]| sh.run(argv).map(|(out, _)| out);
-    let epoch = sys::parse_epoch(&read(&sys::read_args())?).ok_or("the guest's `date +%s` printed no time")?;
-    let offset = sys::parse_utc_offset(&read(&sys::offset_args())?);
-    let (zone, code) = sh.run(&["getprop".to_owned(), "persist.sys.timezone".to_owned()])?;
-    let zone = if code == Some(0) { zone.trim() } else { "" };
+    let WallClock { epoch_s: epoch, zone, utc_offset_s: offset } = sh.wall_clock()?;
     // With automatic time on, the network or the host's NITZ may move a set clock back.
     let auto = get(sh, Namespace::Global, "auto_time")?.map(|v| v.trim() == "1");
     Ok(json!({
         "auto_time": auto,
         "epoch_s": epoch,
-        "time_zone": (!zone.is_empty()).then_some(zone),
+        "time_zone": zone,
         "utc_offset": offset.map(sys::offset_text),
         "utc_offset_s": offset,
         "host_epoch_s": host_s,
@@ -276,6 +380,129 @@ mod tests {
                 other => return Err(format!("fake guest: {other:?}")),
             })
         }
+    }
+
+    /// simee's guest agent on a fake guest (#2661), serving only what `SimeeSettings.java` serves
+    /// these methods: `svc` runs `cmd notification set_dnd` and `cmd alarm set-time` as the
+    /// service's own command, a provider get or put acts on the guest's rows (the system user's,
+    /// as `settings` with no `--user`), and `clock` reads the guest's clock. It keeps each request.
+    struct FakeAgent<'a> {
+        guest: &'a Fake,
+        asked: RefCell<Vec<Value>>,
+    }
+
+    impl Agent for FakeAgent<'_> {
+        fn request(&self, req: &Value) -> Result<Value, String> {
+            self.asked.borrow_mut().push(req.clone());
+            let g = self.guest;
+            let word = |k: &str| req[k].as_str().map(str::to_owned).ok_or_else(|| format!("no {k}: {req}"));
+            match req["op"].as_str() {
+                Some("svc") => {
+                    let args: Vec<String> =
+                        req["args"].as_array().expect("args").iter().map(|a| a.as_str().expect("word").to_owned()).collect();
+                    let served = matches!(
+                        (req["service"].as_str(), args.first().map(String::as_str)),
+                        (Some("notification"), Some("set_dnd")) | (Some("alarm"), Some("set-time"))
+                    );
+                    if req["call"] != "shell" || !served {
+                        return Err(format!("this agent doesn't serve {req}"));
+                    }
+                    let mut argv = vec!["cmd".to_owned(), word("service")?];
+                    argv.extend(args);
+                    let (output, code) = g.run(&argv)?;
+                    Ok(json!({"ok": true, "output": output, "code": code}))
+                }
+                Some(op @ ("get" | "put")) => {
+                    assert_eq!(req["user"], 0, "the system user's, as `settings` with no --user: {req}");
+                    let mut args = vec![op.to_owned(), word("ns")?, word("key")?];
+                    if op == "put" {
+                        args.push(word("value")?);
+                    }
+                    let out = g.settings(&args)?;
+                    Ok(if op == "get" { json!({"ok": true, "value": provider::parse_get(&out)}) } else { json!({"ok": true}) })
+                }
+                Some("clock") => Ok(
+                    json!({"ok": true, "epoch_ms": *g.epoch.borrow() * 1000 + 999, "time_zone": "America/Los_Angeles", "utc_offset_s": -28_800}),
+                ),
+                _ => Err(format!("fake agent: {req}")),
+            }
+        }
+    }
+
+    fn agent(guest: &Fake) -> FakeAgent<'_> {
+        FakeAgent { guest, asked: RefCell::default() }
+    }
+
+    /// `system`'s two paths (#2661) on alike guests: the same result, commands included, and the
+    /// same state after; native sent the service command's words and no shell line.
+    #[test]
+    fn system_by_the_agent_matches_stock() {
+        let (stock, native) = (fake(0), fake(0));
+        let a = agent(&native);
+        let req = SystemRequest::parse(&json!({"dnd": "priority", "animation_scale": 0.5, "brightness": 12, "screen_timeout_ms": 60000}))
+            .expect("req");
+        let (s, n) = (system(&stock, &req).expect("stock"), system(&Native(&a), &req).expect("native"));
+        assert_eq!(s, n);
+        assert_eq!(n["dnd"], "priority", "{n}");
+        assert_eq!(*stock.rows.borrow(), *native.rows.borrow(), "the same state after");
+        let read = |g: &Fake| system(g, &SystemRequest::default()).expect("read");
+        assert_eq!(read(&stock), system(&Native(&a), &SystemRequest::default()).expect("native read"));
+        let asked = a.asked.borrow().clone();
+        assert_eq!(asked[0], json!({"op": "svc", "call": "shell", "service": "notification", "args": ["set_dnd", "priority"]}));
+        assert!(asked.iter().all(|r| r["op"] != "svc" || r["service"] == "notification"), "{asked:?}");
+        assert!(
+            native.log.borrow().iter().all(|l| l.starts_with("settings ") || l.starts_with("cmd notification ")),
+            "{:?}",
+            native.log.borrow()
+        );
+        // A mode the service refuses is the same error on both paths.
+        let (s, n) = (run(&stock, &Dnd::Off.command(), &mut Vec::new()), run(&Native(&a), &Dnd::Off.command(), &mut Vec::new()));
+        assert_eq!(s, n);
+        let bad = ["cmd", "notification", "set_dnd", "quiet"].map(str::to_owned);
+        let (s, n) = (run(&stock, &bad, &mut Vec::new()), run(&Native(&a), &bad, &mut Vec::new()));
+        assert!(n.as_ref().is_err_and(|e| e.contains("Unknown dnd mode")) && s == n, "{s:?} {n:?}");
+    }
+
+    /// `clock`'s two paths (#2661): native reads the clock in the agent and sets it through the
+    /// alarm service's `set-time`, as stock's `cmd alarm set-time` does, with the same result.
+    #[test]
+    fn clock_by_the_agent_matches_stock() {
+        let (stock, native) = (fake(1_800_000_030), fake(1_800_000_030));
+        let a = agent(&native);
+        let host = 1_800_000_000;
+        assert_eq!(clock(&stock, ClockRequest::Read, host).expect("stock"), clock(&Native(&a), ClockRequest::Read, host).expect("native"));
+        for p in [json!({"time_s": 1_900_000_000}), json!({"offset_s": -3600})] {
+            let req = ClockRequest::parse(&p).expect("req");
+            let (s, n) = (clock(&stock, req, host).expect("stock"), clock(&Native(&a), req, host).expect("native"));
+            assert_eq!(s, n, "{p}");
+        }
+        assert_eq!(*native.epoch.borrow(), 1_899_996_400);
+        assert!(
+            a.asked
+                .borrow()
+                .iter()
+                .any(|r| *r == json!({"op": "svc", "call": "shell", "service": "alarm", "args": ["set-time", "1900000000000"]})),
+            "{:?}",
+            a.asked.borrow()
+        );
+        assert!(
+            !native.log.borrow().iter().any(|l| l.starts_with("date") || l.starts_with("getprop")),
+            "no shell: {:?}",
+            native.log.borrow()
+        );
+    }
+
+    /// The agent runs a service's command and nothing else: an image whose alarm service has no
+    /// `set-time` is an error naming both, not a `date` run some other way.
+    #[test]
+    fn the_agent_never_runs_a_shell_command() {
+        let g = Fake { no_alarm_set_time: true, ..fake(5) };
+        let a = agent(&g);
+        let e = clock(&Native(&a), ClockRequest::Set { epoch_ms: 1_800_000_000_000 }, 0).expect_err("no set-time");
+        assert!(e.contains("Unknown command: set-time") && e.contains("runs a service's command, not `date -u"), "{e}");
+        let frozen = Fake { frozen: true, ..fake(5) };
+        let e = clock(&Native(&agent(&frozen)), ClockRequest::Set { epoch_ms: 1_800_000_000_000 }, 0).expect_err("ignored");
+        assert_eq!(e, "the guest's clock reads 5 after setting 1800000000");
     }
 
     fn fake(epoch: i64) -> Fake {

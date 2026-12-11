@@ -12,6 +12,7 @@
 use super::camera::{Camera, Turn};
 use super::describe::camera_of;
 use super::motion::{DURATION, Ease, Lerp, Motion};
+use super::raster;
 use super::{Edit, Scene, Studio};
 
 /// Most frames one take renders.
@@ -30,6 +31,34 @@ pub fn frame_count(total_ms: u64, fps: u32) -> u64 {
 /// Where frame `index` is on the take's clock, milliseconds (rounded down).
 pub fn frame_ms(index: u64, fps: u32) -> u64 {
     index * 1000 / u64::from(fps.max(1))
+}
+
+/// What a take holds at its peak on top of the pictures (the scene, the mesh, the buffers around
+/// the encoder), bytes.
+const BASE_MEMORY: u64 = 64 << 20;
+/// The share of the host's available memory a take may plan to use: the rest is for the system
+/// and the processes already running.
+const MEMORY_SHARE: (u64, u64) = (4, 5);
+
+/// The bytes a take holds at its peak: `threads` frames drawn at once (each the draw's
+/// [`raster::working_bytes`] and its picture, 4 bytes a pixel, or 8 for a 16-bit one), and an
+/// encoder holding `encoder_pixel_bytes` per pixel (its input, its YUV copy and its references:
+/// none for a PNG sequence). A pure estimate from the settings, so it is the same on every host.
+pub fn peak_memory_bytes(size: (u32, u32), ss: Option<u32>, threads: usize, deep: bool, encoder_pixel_bytes: u64) -> u64 {
+    let (w, h) = raster::clamp_size(size);
+    let pixels = u64::from(w) * u64::from(h);
+    let picture = pixels * if deep { 8 } else { 4 };
+    let frame = raster::working_bytes(size, ss) + picture;
+    BASE_MEMORY + frame * threads.max(1) as u64 + pixels * encoder_pixel_bytes
+}
+
+/// Whether a take needing `peak` bytes fits in `available` (the host's, none if it can't be
+/// read: admitted, since nothing says otherwise); the error is the most it may need.
+pub fn fits_in_memory(peak: u64, available: Option<u64>) -> Result<(), u64> {
+    match available {
+        Some(a) if peak > a / MEMORY_SHARE.1 * MEMORY_SHARE.0 => Err(a / MEMORY_SHARE.1 * MEMORY_SHARE.0),
+        _ => Ok(()),
+    }
 }
 
 /// What a frame draws: the renderer's camera, the device's flip and spin, and its hinge.
@@ -161,6 +190,29 @@ impl Track {
 mod tests {
     use super::*;
     use crate::scene::StudioEdit;
+
+    #[test]
+    fn peak_memory_grows_with_the_picture_and_the_threads_but_not_with_supersampling_past_the_band() {
+        let big = (4096, 4096);
+        let one = peak_memory_bytes(big, Some(4), 1, true, 0);
+        // 16 MP: a 268 MB accumulator, a 71 MB band, a 134 MB 16-bit picture, and the base.
+        assert!((500 << 20..600 << 20).contains(&one), "{one}");
+        assert_eq!(peak_memory_bytes(big, Some(2), 1, true, 0), one, "a 4 MP band at 2 or 4 samples a side");
+        assert!(peak_memory_bytes(big, Some(4), 8, true, 0) > 7 * (one - BASE_MEMORY));
+        assert!(peak_memory_bytes(big, Some(4), 1, true, 16) > one + (16 << 20) * 16 - 1);
+        assert!(peak_memory_bytes(big, Some(4), 1, false, 0) < one, "8-bit pictures are smaller");
+        let small = peak_memory_bytes((160, 100), Some(4), 4, false, 8);
+        assert!((BASE_MEMORY..BASE_MEMORY + (32 << 20)).contains(&small), "{small}");
+        // Past the limits the size is clamped, as the renderer does.
+        assert_eq!(peak_memory_bytes((9000, 9000), None, 1, false, 0), peak_memory_bytes(big, None, 1, false, 0));
+    }
+
+    #[test]
+    fn a_take_fits_when_four_fifths_of_available_memory_holds_it() {
+        assert_eq!(fits_in_memory(800, Some(1000)), Ok(()));
+        assert_eq!(fits_in_memory(801, Some(1000)), Err(800));
+        assert_eq!(fits_in_memory(u64::MAX, None), Ok(()), "an unreadable host admits");
+    }
 
     fn dev() -> Option<String> {
         Some("D".into())

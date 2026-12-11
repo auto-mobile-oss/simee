@@ -163,6 +163,17 @@ impl Adb {
         self.run(&["shell", &stop_scan_command(t)], self.deadlines.query).map_or_else(|e| e, |(_, said)| said)
     }
 
+    /// `debuggerd -b <pid>` as root (adbd already root, else `su 0`): the native stack of every thread
+    /// of the process, which `mem_wedge::deadlocked` reads after a timed-out scan. A deadlocked app
+    /// answers too: `crash_dump` reads its threads with ptrace, the app runs no code for it.
+    pub fn native_stacks(&self, pid: i32) -> Result<String, String> {
+        let command = format!("if [ \"$(id -u)\" = 0 ]; then s=; else s='su 0'; fi; $s debuggerd -b {pid}");
+        match self.run(&["shell", &command], self.deadlines.query)? {
+            (true, text) if text.contains("sysTid=") => Ok(text),
+            (_, text) => Err(failure(&format!("debuggerd -b {pid}"), &text)),
+        }
+    }
+
     /// After `am dumpheap -n <pid>` ran past its deadline: stops the guest's `am` (`cmd activity
     /// dumpheap`) simee started, best effort, so no dump is left waiting on the app.
     pub fn stop_native_dump(&self, pid: i32) -> String {

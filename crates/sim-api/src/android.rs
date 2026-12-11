@@ -1229,16 +1229,23 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             out["settings_path"] = json!(if agent_ok { "agent" } else { "adb" });
             Ok(out)
         }
-        // Device-wide state (#2446): the same two backends, native missing.
+        // Device-wide state (#2446). Two backends (#2428): native is simee's guest agent (#2661,
+        // API 30+): the provider's calls and `cmd notification set_dnd` through the service's
+        // shell command; stock is adb's shell.
         "system" => crate::backend::run(
             "system",
             sim_core::platform::Platform::Android,
             p,
             &mut (),
-            |_| None,
+            |_| d.api_level(&android),
             (
-                |_: &mut ()| -> Result<(), String> { Err("no native system path yet".into()) },
-                |_: &mut (), ()| -> Result<Value, String> { Err("no native system path yet".into()) },
+                |_: &mut ()| {
+                    let req = sim_core::device_system::SystemRequest::parse(p)?;
+                    let adb = d.adb(&android)?;
+                    sim_android::settings_agent::available(&android)?;
+                    Ok((req, crate::android_ime::DeviceAgent { adb, android: &android }))
+                },
+                |_: &mut (), (req, agent)| crate::android_system::system(&crate::android_system::Native(&agent), &req),
             ),
             (
                 |_: &mut ()| {
@@ -1282,15 +1289,25 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             }
             result
         }
+        // The guest's wall clock (#2446). Native (#2661, API 30+): simee's guest agent reads it
+        // and sets it through the alarm service's `set-time`, as stock's `cmd alarm set-time` does;
+        // stock is adb's shell.
         "clock" => crate::backend::run(
             "clock",
             sim_core::platform::Platform::Android,
             p,
             &mut (),
-            |_| None,
+            |_| d.api_level(&android),
             (
-                |_: &mut ()| -> Result<(), String> { Err("no native clock path yet".into()) },
-                |_: &mut (), ()| -> Result<Value, String> { Err("no native clock path yet".into()) },
+                |_: &mut ()| {
+                    let req = sim_core::device_system::ClockRequest::parse(p)?;
+                    let adb = d.adb(&android)?;
+                    sim_android::settings_agent::available(&android)?;
+                    Ok((req, crate::android_ime::DeviceAgent { adb, android: &android }))
+                },
+                |_: &mut (), (req, agent)| {
+                    crate::android_system::clock(&crate::android_system::Native(&agent), req, crate::android_system::host_epoch_s())
+                },
             ),
             (
                 |_: &mut ()| {
@@ -2431,6 +2448,54 @@ mod tests {
         assert!(e.contains("bundle_id"), "{e}");
         let e = run(&mut s, "notification_policy", json!({"backend": "native"})).expect_err("no agent here");
         assert!(e.contains("settings agent"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `system` and `clock`'s native path (#2661) through the dispatcher on a fake guest agent: the
+    /// settings and do-not-disturb set and read back through the agent, `auto` running it; the
+    /// clock read alike by both paths of one fake guest (#2428's parity), and a change by either
+    /// path read back by the other. The agent is sent the alarm service's words, never `date`.
+    #[test]
+    fn system_and_clock_run_natively_and_agree_with_stock() {
+        let (mut s, root, _adb, _emulator, agent) = agent_session("sysclock-native");
+        let p = json!({"dnd": "alarms", "animation_scale": 0.5, "brightness": 30, "screen_timeout_ms": 60000, "backend": "native"});
+        let set = run(&mut s, "system", p).expect("set");
+        assert_eq!(
+            (&set["backend_used"], &set["dnd"], &set["animation_scale"], &set["brightness"], &set["screen_timeout_ms"]),
+            (&json!("native"), &json!("alarms"), &json!(0.5), &json!(30), &json!(60000)),
+            "{set}"
+        );
+        let read = run(&mut s, "system", json!({})).expect("read");
+        assert_eq!((&read["backend_used"], &read["dnd"], &read["commands"]), (&json!("native"), &json!("alarms"), &json!([])), "{read}");
+        let e = run(&mut s, "system", json!({"dnd": "quiet", "backend": "native"})).expect_err("unknown mode");
+        assert!(e.contains("dnd"), "{e}");
+
+        agent.shell_through(&root.join("sdk/platform-tools/adb"));
+        let both = |s: &mut Session, p: Value| {
+            let mut by = |backend: &str| {
+                let mut p = p.clone();
+                p["backend"] = json!(backend);
+                run(s, "clock", p).unwrap_or_else(|e| panic!("clock {backend}: {e}"))
+            };
+            let (native, stock) = (by("native"), by("stock"));
+            assert_eq!((native["backend_used"].as_str(), stock["backend_used"].as_str()), (Some("native"), Some("stock")));
+            let diffs = sim_core::backend::parity_diff(&native, &stock, crate::backend::parity_ignored("clock"));
+            assert!(diffs.is_empty(), "{diffs:?}\nnative {native}\nstock {stock}");
+            let skew = |v: &Value| v["skew_s"].as_i64().expect("skew");
+            assert!((skew(&native) - skew(&stock)).abs() <= 2, "native {native}\nstock {stock}");
+            native
+        };
+        let now = both(&mut s, json!({}));
+        assert!(now["skew_s"].as_i64().is_some_and(|k| k.abs() <= 2), "{now}");
+        let moved = run(&mut s, "clock", json!({"offset_s": 3600, "backend": "native"})).expect("offset");
+        assert!(moved["skew_s"].as_i64().is_some_and(|k| (k - 3600).abs() <= 2), "{moved}");
+        assert_eq!(moved["commands"].as_array().map(Vec::len), Some(1), "{moved}");
+        assert!(both(&mut s, json!({}))["skew_s"].as_i64().is_some_and(|k| (k - 3600).abs() <= 2), "stock reads native's change");
+        let back = run(&mut s, "clock", json!({"offset_s": -3600, "backend": "stock"})).expect("back");
+        assert!(back["skew_s"].as_i64().is_some_and(|k| k.abs() <= 2), "{back}");
+        assert!(both(&mut s, json!({}))["skew_s"].as_i64().is_some_and(|k| k.abs() <= 2), "native reads stock's change");
+        let asked = agent.requests.lock().expect("requests").clone();
+        assert!(asked.iter().any(|r| r["op"] == "svc" && r["service"] == "alarm" && r["args"][0] == "set-time"), "{asked:?}");
         let _ = std::fs::remove_dir_all(root);
     }
 

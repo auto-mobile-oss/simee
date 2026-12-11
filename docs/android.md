@@ -2567,6 +2567,46 @@ Each top job, and what was done:
 Reproduce: the per-process sampler and its run scripts are not in the repository; the probe is
 `sim_android::settle::PROBE`, and `settle {settle_trace: true}` gives the same window from the API.
 
+**What sets the tail's length, and three cuts tried in the golden (second pass).** Smoke numbers:
+2026-12-10, the same machine, release emu and flags plus `-verbose`, API 36 `google_apis`, 4 vCPUs
+and 2 GB. The host's 1-minute load was 11 to 51 when each boot queued, and the quiet gate wasn't
+run. Each arm's clones come from one user data that was booted once more from the golden and
+powered off, with or without that arm's step. So every arm is at the same boot count, and the arms
+ran interleaved.
+
+| Clone of a golden whose last boot also ran... | tail, median | guest CPU, median |
+|---|---|---|
+| nothing (the control), n=6 | 27.5 s (25.9-28.0) | 21.0 CPU-s |
+| `cmd package bg-dexopt-job`, the stock idle dexopt job (35 s), n=6 | 25.2 s (24.9-30.2) | 22.1 CPU-s |
+| `cmd package compile -m speed -f` on the 7 apps at the top of the table (73 s), n=3 | 26.9 s (26.9-27.1) | 19.8 CPU-s |
+| `pm disable-user com.google.android.apps.messaging`, n=3 | 23.8 s (22.8-24.0) | 20.9 CPU-s |
+
+- **Google Messages' deferred startup sets the tail's end.** `BugleStartup` (SIM state, RCS
+  provisioning, the MMS config) runs about 16 s after `boot_completed`, and the queued startup
+  actions (`FixupMessageStatusOnStartupAction`, `ProcessPendingMessagesAction`) run about 6 s after
+  that. Each is 0.25 to 0.33 CPU-s at once, with `system_server` answering it. The settle window
+  reads quiet about 10 s after the last one. Messages and `system_server` lead the last 15 s of
+  every control run. With Messages disabled the tail is 3.7 s shorter, and the guest's CPU doesn't
+  change. The launcher, SurfaceFlinger and the composer HAL then lead the last 15 s.
+  **Not taken: an owner decision.** Messages answers the console's `sms send`, so no profile
+  disables it (`crates/sim-android/src/profile.rs`). Turning off its chat features (RCS) instead
+  would change a stock app's own setting.
+- **The images ship no AOT code for the apps that run in the tail.** The launcher, SystemUI, Play
+  services and Messages are `verify` (`reason=prebuilt`). `dalvik.vm.systemuicompilerfilter` is
+  unset, and the images carry no profiles. So `speed-profile` (both `compile -m speed-profile -a` and
+  `bg-dexopt-job`) leaves them at `verify`. Compiling them `speed` saved about 1 CPU-s and no tail
+  time. It cost 1.27 GB more of `/data` (0.88 to 2.15 GB) and 73 s per golden, and `kswapd0` rose.
+  Not taken.
+- **`bg-dexopt-job` (inconclusive).** Its median is 2.3 s lower, but its spread covers the
+  control's, and its CPU didn't fall. It changed no top app's compile state, so there's no
+  mechanism yet. It needs a quiet-host run before the golden runs it.
+- **Host side.** In the trickle, `sample <emu pid> 5` shows the vCPU threads in `hv_trap` about 7%
+  of the time. `-verbose` counted 10^4 to 10^5 MMIO exits per vCPU for the whole run, so the host
+  isn't what holds the guest back. Two simee-side findings came out of this. `-logcat '*:I'`
+  dropped 0.3 to 3.8 MB a boot ("logcat bytes dropped (its output fell behind)"). And on this
+  host, clones booted to `boot_completed` in 3 s after the first two boots following the golden
+  build, against 11 to 12 s for those two.
+
 ### Fold and unfold frames (#3056)
 
 Measured 2026-12-10 on Apple silicon (a loaded host, 1-minute load about 50 on 16 cores; debug
@@ -2594,9 +2634,36 @@ ActivityTaskManager log.
   0.5 s after the command, with no extra turns.
 - **Limits.** A guest that logs no transitions (before API 34) is held up to 1 s after its new
   configuration; one whose log emu doesn't follow (API 29, 30) gets the view at once, as before,
-  and one whose size never arrives gets it after 3 s. Folded, the Pixel Fold image didn't rotate
-  at all on 4 `rotate`s (the dual-screen did); folded rotation against the stock emulator is
-  still open in #3056.
+  and one whose size never arrives gets it after 3 s.
+
+Rotation, measured 2026-12-10 the same way (loaded host, 1-minute load 50-120; debug `emu`), on
+a Pixel Fold AVD (API 36 `google_apis`) under emu and under the stock emulator 37.2.13, Settings
+in front, the keyguard dismissed after each fold, and auto-rotate on in both postures:
+
+- **Against stock.** Folded, both answered `wm size`'s 1080x2092 (stock as its physical size,
+  emu as an override of 2208x1840) and turned 270, 270, 90, 0 on four `rotate`s, the configuration
+  2092x1080 at `ROTATION_270` on both. Unfolded, both stayed 2208x1840; stock turned 270, 180, 90,
+  0 and emu 270, 270, 90, 0: the guest decides once whether it may turn upside down
+  (`mAllowAllRotations`) and only forgets it when its physical display changes, which stock's
+  second display does and `wm size` doesn't (#104). The earlier "folded, it didn't rotate" was
+  Android's per-posture auto-rotate (`device_state_rotation_lock`): auto-rotate turned on while
+  unfolded stays off folded, on stock too.
+- **Before.** The guest logs a turn about 200 ms before its rotation transition starts and
+  re-projects its display; emu turned its frames at the log line. The two frames after the
+  turn record were the old projection drawn upside down (or sideways), then two frames of the
+  guest's rotation animation, in the rotates checked frame by frame. A screenshot taken right after
+  `simee rotate` returned could be either.
+- **After.** On a guest that logs its transitions, a turn waits like a fold's view
+  (`sim_core::fold::ViewFollow`): its frames are held from the turn until its rotation's
+  `CHANGE` transition finishes, and the turn goes out with the new layout. It waits at most
+  1 s: a timer shows the turn then on a screen that draws nothing more, and a turn the guest
+  undoes before its transition releases the held frames at once. Over
+  four `rotate`s folded and four unfolded every streamed frame was upright, and `simee rotate`
+  returns once emu shows the turn, so the screenshot after it is the new layout (1840x949
+  folded). Left: a turn the guest makes inside another transition (the keyguard going away
+  after a fold, rotating to the sensor's side) is logged after its frames and still shows one
+  sideways frame, and the frame shown at the transition's end can be the animation's last,
+  slightly tilted one.
 
 ## Whole-system profiler (in progress, #186)
 

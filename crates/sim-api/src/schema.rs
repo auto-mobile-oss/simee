@@ -58,6 +58,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "from" | "to" if method == "drag_and_drop" => Obj,
         // iOS drag_and_drop (#1841): clear SpringBoard's icon-view pause so home-screen icons drag.
         "icon_drags" => Bool,
+        // mic_source (#2948): a tone's frequency in Hz and a source's gain, 0 to 1 of full scale.
+        "hz" | "gain" => Num,
         // appearance (#2463): the host's light or dark instead of a mode.
         "follow_host" => Bool,
         "distance_start" | "distance_end" | "rotation_degrees" | "finger_spacing" | "distance" => Num,
@@ -200,6 +202,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "mask_nodes" if method == "screenshot_compare" => Strings,
         "system_masks" | "keep_text" => Bool,
         "threshold" | "delta_e" if matches!(method, "screenshot_compare" | "screen_compare") => Num,
+        // audio_wait (#2951): what to wait for, the tone's frequency, the level that is sound and the hold time.
+        "until" if method == "audio_wait" => Str,
+        "tone_hz" | "threshold_dbfs" if method == "audio_wait" => Num,
+        "min_ms" if method == "audio_wait" => Int,
         "gap" if method == "screenshot_compare" => Int,
         "metric" if method == "screenshot_compare" => Str,
         // touch_latency (#2521): how many inputs to time.

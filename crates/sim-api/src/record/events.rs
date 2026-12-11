@@ -26,9 +26,8 @@ pub(crate) fn track_of(method: &str) -> Option<&'static str> {
         | "network_inspect" | "network_clear" | "status_bar" | "clear_status_bar" | "content_size" | "increase_contrast"
         | "dynamic_island" | "backlight" | "keyboard_language" | "keyboard_layout" | "locale" | "hardware_keyboard" | "battery"
         | "cellular" | "sensor" | "memory_warning" | "biometric" | "shake" | "phone_call" | "audio_event" | "sms" | "vehicle"
-        | "car_start" | "car_stop" | "carplay" | "audio_volume" | "audio_route" | "audio_mute" | "profile" | "privacy" | "erase" => {
-            "device"
-        }
+        | "car_start" | "car_stop" | "carplay" | "audio_volume" | "audio_route" | "audio_mute" | "mic_source" | "profile" | "privacy"
+        | "erase" => "device",
         // The console injects fingers, events, SMS and calls; its commands are content (redacted on the way out).
         "console" => "device",
         // A payload or extras delivered to an app: recorded, their content redacted on the way out.

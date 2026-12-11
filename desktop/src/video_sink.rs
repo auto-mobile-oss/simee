@@ -341,7 +341,8 @@ fn config(fps: f64, bitrate_bps: u32) -> sim_encode::EncoderConfig {
         max_size: None,
         deterministic: true,
         crf: None,
-        skip_frames: true,
+        // A file made frame by frame keeps every frame, whatever the rate: a skipped one is a hole in the take.
+        skip_frames: false,
     }
 }
 
@@ -355,6 +356,13 @@ mod tests {
 
     const NO_FFMPEG: Host = Host { ffmpeg_on_path: false, can_encode: true };
     const FFMPEG: Host = Host { ffmpeg_on_path: true, can_encode: true };
+
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "windows", all(target_os = "linux", feature = "openh264")))]
+    fn the_encoder_keeps_every_frame_of_a_deterministic_run() {
+        let c = config(30.0, 4_000_000);
+        assert!(c.deterministic && !c.skip_frames);
+    }
 
     #[test]
     fn auto_keeps_ffmpeg_where_it_is_installed_and_encodes_in_process_where_it_isnt() {

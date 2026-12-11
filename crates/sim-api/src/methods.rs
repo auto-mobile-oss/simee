@@ -430,12 +430,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          OpenH264 on Linux and Windows builds with the `openh264` feature; without one the answer is `unsupported`), `frames_dir` a PNG \
          sequence (`frame-000001.png`, ...), either or both. Master output (#3004): `bitrate` is the video's average in bits per second (100000 to \
          240000000; without it, about a fifth of a bit per pixel per frame, 1 to 40 Mbit/s) and `crf` a constant quantizer instead (0, the best, to 51; \
-         OpenH264 holds the quantizer at that value, VideoToolbox has no such mode and answers `unsupported`); give one, with `path`. `supersample` is \
+         OpenH264 holds the quantizer at that value, VideoToolbox has no such mode and answers `unsupported`, a dry run too); give one, with `path`. `supersample` is \
          the samples a pixel takes along each axis at any size (a 4K take is drawn in bands, so it supersamples as a small one does; 4 is 16 samples a \
          pixel). `png_depth` 16 writes `frames_dir`'s PNGs at 16 bits a channel, the shading and the supersampled mean carried in floats (a live \
          screen's picture is 8-bit). `codec` is what `path` is coded as: `h264` (an .mp4, the default), `hevc_main10` (an .mp4) or `prores_4444` and \
-         `prores_4444_xq` (a .mov); a codec this build can't write answers `unsupported` and says what is missing (no HEVC Main 10 or ProRes encoder \
-         is wired in yet: give `frames_dir` with `png_depth` 16). `renderer` \"gpu\" isn't built yet. `source` is what the screen shows: \
+         `prores_4444_xq` (a .mov), and needs `path` (a PNG sequence has none); a codec this build can't write answers `unsupported` and says what is missing (no HEVC Main 10 or ProRes encoder \
+         is wired in yet: give `frames_dir` with `png_depth` 16). A take whose peak memory (the size, `supersample`, the frames drawn at once and the encoder, estimated) is over four fifths of what the host has available is refused before it starts, a dry run too, and the answer says what lowers it. `renderer` \"gpu\" isn't built yet. `source` is what the screen shows: \
          \"synthetic\" (dark glass, the default), \"live\" (the device's screen as it is when the take starts) or `{recording: <id>, from_ms?}` \
          (that recording's frames, each the one at or before its time: a recording of `device`). Steps for another device aren't drawn \
          (a warning says which). Answers `state` (`finished`, `stopped` or `planned`), `path`, `bytes`, `frames_dir`, `frames`, `rendered`, \
@@ -1425,8 +1425,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          timeout (screen_timeout_ms: 1 to 2147483647), each over `settings put` and read back (a reading that isn't what was set \
          is an error). With none of them it only reads. Returns {dnd, animation_scale (null when the three differ), \
          animation_scales: {window, transition, animator}, brightness, brightness_auto, screen_timeout_ms, commands}; null is a \
-         setting no one has set. backend: stock is adb's shell; native (the guest channel's settings call) isn't built yet, so \
-         auto runs stock. Not on iOS",
+         setting no one has set. backend: stock is adb's shell; native (API 30+) is simee's guest agent: the settings \
+         provider's calls and the notification service's own `set_dnd` command, with no shell; auto prefers native. Not on iOS",
     ),
     (
         "clock",
@@ -1434,8 +1434,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Read the guest's wall clock and time zone, or set it: time_s is Unix seconds, offset_s moves it by signed seconds from \
          what the guest reads now (not both). Returns {epoch_s, time_zone, utc_offset, utc_offset_s, host_epoch_s, skew_s, \
          commands}, read back after a set (it must be within 10 s of what was asked). Stock is `date` and `cmd alarm set-time` \
-         (`date -u` as root on an image without it); auto_time says whether automatic time is on, which may move a set clock back (`settings put global auto_time 0`); the time zone is `locale`'s time_zone. emu's console `clock` is the guest's \
-         timer rate and steps, not its wall time, so native isn't built yet and auto runs stock. Not on iOS",
+         (`date -u` as root on an image without it); auto_time says whether automatic time is on, which may move a set clock back (`settings put global auto_time 0`); the time zone is `locale`'s time_zone. Native (API 30+, which \
+         auto prefers) is simee's guest agent: it reads the clock and zone in the guest and sets the time through the alarm \
+         service's own `set-time` command, as stock does, with no shell (no emulator console sets a running guest's wall time; \
+         emu's console `clock` is its timer rate and steps). Not on iOS",
     ),
     (
         "ime",
@@ -2473,6 +2475,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          unmute restores the volume it had",
     ),
     (
+        "mic_source",
+        "device, source(off|silence|tone|file), bundle_id?, hz?, gain?, path?, set?",
+        "What an app's microphone hears, without a driver or root (#2948): a tone (hz, default 440; gain 0-1 of full scale, \
+         default 0.5), a WAV file on the host (path, absolute; looped; gain default 1), silence, or off (the host's input \
+         again). For bundle_id's app, else every app on the device without its own. simee's in-app shim, which `launch` \
+         inserts into an app that has a source, hands the app's Core Audio input (AVAudioEngine, voice processing IO, \
+         AudioQueue) the source's samples; an app launched with it follows later changes within about 250 ms, one launched \
+         without needs a relaunch. Not covered: apps simee doesn't launch, and system processes (Siri, dictation)",
+    ),
+    (
         "audio_transcribe",
         "path(.wav), language?, model?",
         "Speech in a WAV file as text, offline (#2952): needs no device, so it takes a capture from audio_capture_stop {path} on \
@@ -2482,6 +2494,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          only); language: an ISO 639-1 code (`en`), checked against the model. Returns text, segments \
          [{start_ms, end_ms, text}], model, language, path, duration_ms, sample_rate and elapsed_ms. Needs a simee built with \
          `--features transcribe`: without it the call says so",
+    ),
+    (
+        "audio_wait",
+        "device, until(sound|silence|tone), tone_hz?, threshold_dbfs?, min_ms?, timeout_ms?; iOS: set?",
+        "Wait for the device's audio output to start (sound) or stop (silence) making sound, or to play a tone at tone_hz \
+         (#2951), on the tap audio_capture_start uses (iOS: a process tap; Android: emu's tee, simee's emu only). 20 ms windows \
+         are measured by RMS (a tone: its frequency's share by Goertzel, at least 40% of the window); a window at or above \
+         threshold_dbfs (default -50) is sound, and it takes one 6 dB lower to be quiet again. min_ms is how long the state \
+         must hold (default 500 for silence, 0 for sound and a tone); time with no audio from the tap is silence once it has delivered (or after 1 s of nothing), though an iOS tap rebuild can read as silence while it runs, and a tone_hz under 50 or at or above half the stream rate is refused; the answer can come a few seconds after timeout_ms while the tap stops. Answers at \
+         once when met, else at timeout_ms (default 10000, at most 600000): matched, waited_ms, at_ms and duration_ms (when \
+         the state that met it began, from the call's start, and how long it had held; null when not met), rms_dbfs (the \
+         last window), loudest_dbfs, peak, peak_dbfs and peak_hz (the strongest frequency in what was loud; null when \
+         nothing was)",
     ),
     // Device cameras (#323): host cameras, virtual cameras and synthetic sources (`sim-camera`).
     (
@@ -3091,6 +3116,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "audio_capture_stop",
     // Needs no device: a WAV file's speech as text (`transcribe.rs`, #2952).
     "audio_transcribe",
+    // Waits on the device's audio tap (iOS process tap, Android emu tee) for sound, silence or a tone (`audio_wait.rs`, #2951).
+    "audio_wait",
     // Two images or two observe frames compared on the host; a device only as a source of a fresh capture (`compare.rs`, #3044).
     "screenshot_compare",
     "screen_compare",
@@ -4893,6 +4920,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::perf::is_method(m) => crate::perf::call(m, p),
         // Needs no device: reads a WAV file on the host.
         m if crate::transcribe::is_method(m) => crate::transcribe::call(m, p),
+        // Resolves `device` itself, then reads its audio tap until the wait is met (#2951).
+        m if crate::audio_wait::is_method(m) => crate::audio_wait::call(s, p),
         // Reads two images or two observe frames on the host; `device` only as a source of a fresh capture (#3044).
         m if crate::compare::is_method(m) => crate::compare::call(s, m, p),
         // The device's own id keys its saved finish: resolved there.
@@ -7991,7 +8020,7 @@ pub(crate) mod tests {
             "install" => vec![("existing", json!("com.example.app"))],
             // Its native path is the guest agent, which the shared fake adb can't run, and it
             // requires nothing but one of a group, so only a call that works probes it.
-            "intent" | "ime" | "notification_policy" | "app_ops" | "users" => vec![("backend", json!("stock"))],
+            "intent" | "ime" | "notification_policy" | "app_ops" | "users" | "system" | "clock" => vec![("backend", json!("stock"))],
             // A URI the dummy string isn't.
             "content" => vec![("uri", json!("content://settings/system"))],
             // Its default needs a captured baseline; dropping none is a call that works.
