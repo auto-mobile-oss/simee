@@ -1733,6 +1733,32 @@ mod flows {
         assert_eq!((cut["entries"].as_u64(), cut["clipped"].as_u64()), (Some(1), Some(1)), "a range keeps the flow that overlaps it");
     }
 
+    /// The line written at the upgrade covers the handshake; the close adds one, with the same `seq`,
+    /// whose duration and byte totals cover the socket (#3307).
+    #[test]
+    fn a_websocket_that_closes_gets_a_line_spanning_its_lifetime() {
+        let rig = Rig::new();
+        let (px, _dir) = proxy(&rig, "pixel");
+        let id = id_of(&rig.start(json!({})));
+        let take = rig.rec.take(&id).unwrap();
+        let mut f = flow(&take, i128::from(take.now_ns()), 3, "wss://chat.test/socket");
+        f.status = Some(101);
+        f.ws_open = true;
+        f.bytes_down = 0;
+        px.record_flow(f);
+        let seq = px.flows()[0].seq;
+        let delta = sim_netshape::ws::Delta { keep: 1000, bytes_up: 70, bytes_down: 90, millis: 5000, closed: true, ..Default::default() };
+        px.record_ws_news(seq, delta);
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        let got = rows(&rig, &id);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!((got[0]["seq"].as_u64(), got[0].get("closed")), (Some(seq), None));
+        assert_eq!(got[0]["end"].as_u64().unwrap() - got[0]["t"].as_u64().unwrap(), 3_000_000, "the handshake");
+        assert_eq!((got[1]["seq"].as_u64(), got[1]["closed"].as_bool(), got[1]["t"].clone()), (Some(seq), Some(true), got[0]["t"].clone()));
+        assert_eq!(got[1]["end"].as_u64().unwrap() - got[1]["t"].as_u64().unwrap(), 5_000_000_000, "the socket's lifetime");
+        assert_eq!((got[1]["bytes_out"].as_u64(), got[1]["bytes_in"].as_u64()), (Some(70), Some(90)));
+    }
+
     #[test]
     fn a_flow_that_began_before_the_recording_is_clipped_to_zero_and_one_that_ended_before_it_is_not_written() {
         let rig = Rig::new();
