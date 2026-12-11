@@ -155,6 +155,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // and `settings` over adb. Both read the same output the same way.
     ("app_ops", Platform::Android, Support::Since(30), Support::All),
     ("notification_policy", Platform::Android, Support::Since(30), Support::All),
+    // `notifications` and `notification_post` (#2471) on Android: the same guest agent and `adb`
+    // paths, `dumpsys notification --noredact` read the same way and `cmd notification post`.
+    ("notifications", Platform::Android, Support::Since(30), Support::All),
+    ("notification_post", Platform::Android, Support::Since(30), Support::All),
     // An app's lifecycle (#2442). Android: the same `adb shell` reads, `input keyevent 3`, `am
     // kill` and signals over simee's own adb client (native) or the `adb` binary (stock). iOS:
     // native is libproc, `foreground`'s native read, the HID's Home and kill(2); stock is `simctl
