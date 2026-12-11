@@ -219,6 +219,15 @@ impl Phone {
         }
     }
 
+    /// One frame as given: encrypted when it says so, with whatever header the test wants.
+    fn send_frame(&mut self, mut f: Frame) {
+        if f.encrypted() {
+            self.tls.writer().write_all(&f.payload).unwrap();
+            f.payload = self.flush_tls();
+        }
+        self.io.write_all(&f.encode()).unwrap();
+    }
+
     fn recv(&mut self) -> Message {
         loop {
             let mut f = self.frame().expect("the head unit hung up");
@@ -381,4 +390,79 @@ fn credentials_load_from_the_files_the_environment_names() {
     std::fs::write(dir.join("empty.pem"), "").unwrap();
     assert!(Credentials::load(&Source { cert: dir.join("empty.pem"), key: source.key }).is_err());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ---- a hostile phone ------------------------------------------------------------------------
+
+/// Connects a head unit to a phone that, once the session is up, runs `hostile`; returns what the
+/// head unit's next `recv` said.
+fn hostile_phone(hostile: impl FnOnce(&mut Phone) + Send + 'static) -> Result<Message, Error> {
+    let pki = Pki::new();
+    let creds = pki.issue();
+    let (head_io, phone_io) = pipe();
+    let phone = std::thread::spawn(move || {
+        let mut phone = Phone::new(phone_io, &pki);
+        phone.accept(0).unwrap();
+        hostile(&mut phone);
+        // Dropping the phone ends the stream, so a head unit that kept reading would see it.
+    });
+    let mut head = Connection::connect(head_io, &creds, control::VERSION).expect("connect");
+    let got = head.recv();
+    phone.join().unwrap();
+    got
+}
+
+fn encrypted_frame(channel: u8, flags: u8, total: Option<u32>, payload: &[u8]) -> Frame {
+    Frame { channel, flags: flags | ENCRYPTED, total, payload: payload.to_vec() }
+}
+
+#[test]
+fn bytes_after_close_notify_end_the_session_instead_of_spinning() {
+    let got = hostile_phone(|phone| {
+        phone.tls.send_close_notify();
+        let alert = phone.flush_tls();
+        phone.io.write_all(&Frame { channel: 0, flags: 3 | ENCRYPTED, total: None, payload: alert }.encode()).unwrap();
+        // More encrypted-looking bytes after the close.
+        phone
+            .io
+            .write_all(&Frame { channel: 0, flags: 3 | ENCRYPTED, total: None, payload: vec![0x17, 3, 3, 0, 5, 1, 2, 3, 4, 5] }.encode())
+            .unwrap();
+    });
+    assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
+}
+
+#[test]
+fn a_bad_record_is_a_tls_error() {
+    let got = hostile_phone(|phone| {
+        let garbage = vec![0x17, 3, 3, 0, 20, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9];
+        phone.io.write_all(&Frame { channel: 0, flags: 3 | ENCRYPTED, total: None, payload: garbage }.encode()).unwrap();
+    });
+    assert!(matches!(got, Err(Error::Tls(_))), "{got:?}");
+}
+
+#[test]
+fn a_message_over_the_limit_is_refused() {
+    let got = hostile_phone(|phone| {
+        let total = simee_aap::frame::MAX_MESSAGE as u32 + 1;
+        phone.send_frame(encrypted_frame(3, 1, Some(total), &[0, 1, 2, 3]));
+    });
+    assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
+}
+
+#[test]
+fn a_plain_frame_after_the_handshake_is_refused() {
+    let got = hostile_phone(|phone| {
+        phone.io.write_all(&Frame { channel: 0, flags: 3, total: None, payload: vec![0, 0x0b, 0x08, 1] }.encode()).unwrap();
+    });
+    assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
+}
+
+#[test]
+fn a_plain_continuation_cannot_join_an_encrypted_message() {
+    let got = hostile_phone(|phone| {
+        phone.send_frame(encrypted_frame(3, 1, Some(10), &[0, 1, 2, 3]));
+        // The rest arrives plain: the head unit refuses the frame itself before it gets there.
+        phone.io.write_all(&Frame { channel: 3, flags: 2, total: None, payload: vec![4; 6] }.encode()).unwrap();
+    });
+    assert!(matches!(got, Err(Error::Protocol(_))), "{got:?}");
 }

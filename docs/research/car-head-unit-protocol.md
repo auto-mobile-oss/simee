@@ -64,7 +64,7 @@ Read only as protocol descriptions, to learn the wire format and field numbers:
 - An open phone-side project's certificate notes, cited in `car-head-unit-arm64.md`.
 
 No code, certificate or key from either was copied; `sim-aap` is written from the field numbers
-and layouts (facts about a wire format) and is Apache-2.0 like the rest of simee.
+and layouts (facts about a wire format) and is under the workspace license (Apache-2.0, the root `LICENSE`, which the crate's `LICENSE` links to).
 
 ## Not in this slice (`Part of #2244`)
 

@@ -21,6 +21,15 @@ pub struct Connection<T> {
     established: bool,
 }
 
+/// Gives rustls the next bytes of `input`. After a `close_notify` rustls takes nothing more (it
+/// returns `Ok(0)`), so bytes that follow one are an error, not something to retry.
+fn feed(tls: &mut ClientConnection, input: &mut &[u8]) -> Result<(), Error> {
+    if tls.read_tls(input)? == 0 {
+        return Err(protocol("bytes after the TLS connection was closed"));
+    }
+    Ok(())
+}
+
 const HUNG_UP: [std::io::ErrorKind; 4] = [
     std::io::ErrorKind::BrokenPipe,
     std::io::ErrorKind::ConnectionReset,
@@ -72,7 +81,7 @@ impl<T: Read + Write> Connection<T> {
             }
             let mut body = m.body();
             while !body.is_empty() {
-                self.tls.read_tls(&mut body)?;
+                feed(&mut self.tls, &mut body)?;
                 self.tls.process_new_packets().map_err(|e| Error::Tls(e.to_string()))?;
             }
         }
@@ -154,7 +163,7 @@ impl<T: Read + Write> Connection<T> {
     fn decrypt(&mut self, payload: &[u8]) -> Result<Vec<u8>, Error> {
         let mut rest = payload;
         while !rest.is_empty() {
-            self.tls.read_tls(&mut rest)?;
+            feed(&mut self.tls, &mut rest)?;
             self.tls.process_new_packets().map_err(|e| Error::Tls(e.to_string()))?;
         }
         let mut plain = Vec::new();
@@ -174,12 +183,15 @@ impl<T: Read + Write> Connection<T> {
     pub fn recv(&mut self) -> Result<Message, Error> {
         loop {
             let mut f = self.read_frame("a message")?;
-            if f.encrypted() {
-                f.payload = self.decrypt(&f.payload)?;
-                if f.payload.is_empty() {
-                    // A TLS record with no application data (a session ticket, say).
-                    continue;
-                }
+            // Past the handshake every frame is a TLS record: a plain one would let a peer splice
+            // unauthenticated bytes into a message.
+            if !f.encrypted() {
+                return Err(protocol("a plain frame after the handshake"));
+            }
+            f.payload = self.decrypt(&f.payload)?;
+            if f.payload.is_empty() {
+                // A TLS record with no application data (a session ticket, a close_notify).
+                continue;
             }
             if let Some(m) = self.assembler.push(f)? {
                 return Ok(m);

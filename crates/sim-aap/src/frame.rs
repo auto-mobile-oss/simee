@@ -20,6 +20,9 @@ pub const MAX_PAYLOAD: usize = 0x4000;
 /// The largest message put back together: refuses a peer that announces more (video frames are
 /// well under it).
 pub const MAX_MESSAGE: usize = 4 << 20;
+/// The most the unfinished messages of all channels may announce together (a peer can open 256
+/// channels, each under [`MAX_MESSAGE`]).
+pub const MAX_BUFFERED: usize = 8 << 20;
 
 /// One frame: a channel, its flags, and a payload (still encrypted if [`ENCRYPTED`] is set).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,6 +172,10 @@ impl Assembler {
                 if total > MAX_MESSAGE {
                     return Err(protocol(format!("a message of {total} bytes is over the {MAX_MESSAGE} limit")));
                 }
+                let announced: usize = self.partial.iter().map(|(_, _, t)| t).sum();
+                if announced + total > MAX_BUFFERED {
+                    return Err(protocol(format!("unfinished messages would hold over {MAX_BUFFERED} bytes")));
+                }
                 let mut payload = Vec::with_capacity(total.min(MAX_PAYLOAD * 4));
                 payload.extend_from_slice(&frame.payload);
                 if payload.len() > total {
@@ -179,6 +186,10 @@ impl Assembler {
             }
             (false, Some(i)) => {
                 let (_, message, total) = &mut self.partial[i];
+                if message.flags != message_flags {
+                    let (channel, ..) = self.partial.swap_remove(i);
+                    return Err(protocol(format!("a frame of channel {channel} changes the message's flags mid-message")));
+                }
                 message.payload.extend_from_slice(&frame.payload);
                 if message.payload.len() > *total || (last && message.payload.len() != *total) {
                     let (channel, ..) = self.partial.swap_remove(i);
@@ -285,6 +296,37 @@ mod tests {
         let mut no_total = big[0].clone();
         no_total.total = None;
         assert!(Assembler::default().push(no_total).is_err());
+    }
+
+    #[test]
+    fn continuation_flags_must_match_the_first_frame() {
+        let big = split(&Message::new(3, ENCRYPTED, 1, &vec![1; 20_000]));
+        let mut asm = Assembler::default();
+        asm.push(big[0].clone()).unwrap();
+        let mut plain = big[1].clone();
+        plain.flags &= !ENCRYPTED;
+        assert!(asm.push(plain).is_err(), "a plain frame spliced into an encrypted message");
+        // The partial message is gone: a fresh one starts cleanly.
+        assert!(asm.push(big[0].clone()).is_ok());
+    }
+
+    #[test]
+    fn unfinished_messages_share_one_budget() {
+        let mut asm = Assembler::default();
+        let first = |channel: u8| Frame { channel, flags: FIRST, total: Some(MAX_MESSAGE as u32), payload: vec![0; 10] };
+        let mut accepted = 0;
+        let mut refused = false;
+        for channel in 0..=255u8 {
+            match asm.push(first(channel)) {
+                Ok(_) => accepted += 1,
+                Err(_) => {
+                    refused = true;
+                    break;
+                }
+            }
+        }
+        assert!(refused, "256 channels must not each get a full message");
+        assert_eq!(accepted, MAX_BUFFERED / MAX_MESSAGE);
     }
 
     #[test]
