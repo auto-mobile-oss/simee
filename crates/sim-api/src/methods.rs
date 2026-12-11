@@ -2294,13 +2294,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "network_flows",
-        "device, since?, seq?, bodies?, reveal?; iOS: set?",
+        "device, since?, seq?, frames_after?, bodies?, reveal?; iOS: set?",
         "Connections through the device's proxy: host, bytes, duration, outcome (iOS: and the `process`/`pid` that opened it, when a listing came while its connection was open); with network_inspect on, one per request with \
          status, url, headers, protocol and body sizes. Each carries `proxy_id`, the same for every flow of one proxy start and new on a \
          restart (`seq` begins again then). Credential headers (Authorization, Cookie, Set-Cookie, API keys, \
          tokens) read [redacted] and bodies are left out unless reveal: true (in MCP, not a read: confirmed, and refused to a \
          read-only client). since: only flows after that seq. seq: that flow (its bodies with reveal). bodies: include them \
-         (needs reveal; Android: only while inspecting)",
+         (needs reveal; Android: only while inspecting). A WebSocket's flow is listed at its upgrade, `ws_open` while the socket is open, \
+         and gains `ws_frames` as they end: read them again with seq and frames_after (the `ws_next` of the last read) for only the new ones",
     ),
     (
         "network_mock",

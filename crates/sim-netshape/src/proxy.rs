@@ -135,13 +135,20 @@ pub struct Flow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breakpoint: Option<String>,
     /// The WebSocket frames of an upgraded connection (messages, with their fragments joined), in
-    /// order, the newest `MAX_FRAMES` at most. The flow is logged when the connection closes.
-    /// Payloads only in a listing that asks for bodies.
+    /// order, the newest `MAX_FRAMES` at most. The flow is logged at the `101` and gains frames
+    /// while the socket is open. Payloads only in a listing that asks for bodies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ws_frames: Vec<crate::ws::WsFrame>,
     /// Older frames dropped to keep the newest.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub ws_dropped: u64,
+    /// Whether the WebSocket this flow upgraded to is still open (more frames may come).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ws_open: bool,
+    /// Only in a listing: the frame number to ask for next (`ws_dropped` plus the frames the log
+    /// holds), the cursor of `network_flows`' `frames_after`.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub ws_next: u64,
     /// The client's own (device-side) port on its connection to this proxy (#650): what a
     /// `connections` socket's local port is joined on to name the process behind the flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -204,6 +211,8 @@ impl Flow {
             breakpoint: None,
             ws_frames: Vec::new(),
             ws_dropped: 0,
+            ws_open: false,
+            ws_next: 0,
             client_port: None,
             pid: None,
             process: None,
@@ -226,6 +235,16 @@ impl Flow {
     /// Bytes it holds of the log's budget: its bodies and its header lists.
     fn held(&self) -> usize {
         self.body_held() + self.headers_held()
+    }
+
+    /// Sets `ws_next` and keeps only the frames numbered `after` or more (frame `ws_dropped` is
+    /// the oldest the log holds, so `after` below it is a gap `ws_dropped` shows).
+    pub fn ws_cursor(&mut self, after: Option<u64>) {
+        self.ws_next = self.ws_dropped + self.ws_frames.len() as u64;
+        if let Some(after) = after {
+            let skip = after.saturating_sub(self.ws_dropped).min(self.ws_frames.len() as u64) as usize;
+            self.ws_frames.drain(..skip);
+        }
     }
 
     /// Leaves the frames' payloads out (their sizes stay).
@@ -429,10 +448,34 @@ impl Shared {
         self.record_at(flow, None);
     }
 
+    /// An open WebSocket's news: its frames join flow `seq` in the log (payloads were charged to
+    /// the budget as they were kept, so the log only counts them), its totals so far replace the
+    /// flow's, and a close marks it done. With the flow gone from the log, or inspection changed
+    /// since, the frames' budget goes back.
+    pub(crate) fn ws_append(&self, seq: u64, generation: u64, d: crate::ws::Delta) {
+        let Ok(mut log) = self.log.lock() else { return };
+        let log = &mut *log;
+        let flow = if generation == self.generation() { log.flows.iter_mut().rev().find(|f| f.seq == seq) } else { None };
+        let Some(flow) = flow else {
+            self.budget.give(d.held);
+            return;
+        };
+        let before = flow.held();
+        flow.ws_frames.extend(d.frames);
+        let (dropped, _) = crate::ws::trim(&mut flow.ws_frames, d.keep);
+        flow.ws_dropped += dropped;
+        (flow.bytes_up, flow.bytes_down, flow.millis) = (d.bytes_up, d.bytes_down, d.millis);
+        flow.ws_open = !d.closed;
+        // What the trimmed frames held goes back to the budget; what the log counts follows the flow.
+        let after = flow.held();
+        self.budget.give((before + d.held).saturating_sub(after));
+        log.held = (log.held + after).saturating_sub(before);
+    }
+
     /// Logs `flow`, unless it was captured under inspector `generation` and that has changed:
     /// the check is under the log's lock, so a flow can't land after turning inspection off
-    /// has purged the log.
-    pub(crate) fn record_at(&self, mut flow: Flow, generation: Option<u64>) {
+    /// has purged the log. The flow's `seq`, when it was logged.
+    pub(crate) fn record_at(&self, mut flow: Flow, generation: Option<u64>) -> Option<u64> {
         // The owner is copied from the connection before the observer and the log see the flow,
         // so a recording and an export carry it.
         if flow.pid.is_none()
@@ -443,6 +486,7 @@ impl Shared {
             (flow.pid, flow.process) = (Some(pid), Some(process));
         }
         flow.seq = self.flow_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let flow_seq = flow.seq;
         flow.proxy_id = self.id;
         // Asked and copied before the log's lock: the observer may look up an owner. The copy leaves the
         // bodies out (they would be copied under no lock either, and no observer reads them).
@@ -455,7 +499,7 @@ impl Shared {
         });
         if let Ok(mut log) = self.log.lock() {
             if generation.is_some_and(|g| g != self.generation()) {
-                return;
+                return None;
             }
             if log.flows.len() >= MAX_FLOWS
                 && let Some(old) = log.flows.pop_front()
@@ -476,6 +520,7 @@ impl Shared {
         if let Some((observer, flow)) = seen {
             observer.flow(&flow);
         }
+        Some(flow_seq)
     }
 
     /// Frees logged bodies, oldest first, until the budget has `need` bytes of room, and then
@@ -1079,6 +1124,8 @@ pub(crate) struct Watch {
     /// The client's port and the proxy's id for this connection (#650), put on every flow it logs.
     pub client_port: Option<u16>,
     pub conn: u64,
+    /// The `seq` of the open WebSocket's flow (0 when none): its frames join that flow.
+    ws_seq: AtomicU64,
 }
 
 impl Watch {
@@ -1092,6 +1139,25 @@ impl Watch {
             generation,
             client_port: None,
             conn: 0,
+            ws_seq: AtomicU64::new(0),
+        }
+    }
+
+    /// Logs the exchanges that finished and hands an open WebSocket's news (`ws`, from the watcher
+    /// under its lock) to its flow.
+    fn log(&self, s: &Shared, done: Vec<crate::capture::Exchange>, ws: Option<crate::ws::Delta>, now: Instant) {
+        for x in done {
+            let open = x.ws_open;
+            let seq = s.record_at(self.flow_of(x, now), Some(self.generation));
+            if open {
+                self.ws_seq.store(seq.unwrap_or(0), Ordering::Release);
+            }
+        }
+        if let Some(d) = ws {
+            match self.ws_seq.load(Ordering::Acquire) {
+                0 => s.budget.give(d.held),
+                seq => s.ws_append(seq, self.generation, d),
+            }
         }
     }
 
@@ -1116,12 +1182,11 @@ impl Watch {
         }
         let Ok(mut w) = self.watcher.lock() else { return 0 };
         let done = if up { w.client(data, now) } else { w.server(data, now) };
+        let ws = w.ws(now, false);
         drop(w);
         let n = done.len();
         self.logged.fetch_add(n as u64, Ordering::Relaxed);
-        for x in done {
-            s.record_at(self.flow_of(x, now), Some(self.generation));
-        }
+        self.log(s, done, ws, now);
         n
     }
 
@@ -1137,16 +1202,18 @@ impl Watch {
     pub fn finish(&self, s: &Shared, now: Instant) -> usize {
         let Ok(mut w) = self.watcher.lock() else { return 0 };
         let done = w.close(now);
+        let ws = w.ws(now, true);
         drop(w);
         if self.stale(s) {
             // Ended by turning inspection off: what it saw since isn't logged (nor is the
             // connection, which the caller checks with `stale`).
+            if let Some(d) = ws {
+                s.budget.give(d.held);
+            }
             return self.logged.load(Ordering::Relaxed) as usize;
         }
         let n = done.len();
-        for x in done {
-            s.record_at(self.flow_of(x, now), Some(self.generation));
-        }
+        self.log(s, done, ws, now);
         n + self.logged.load(Ordering::Relaxed) as usize
     }
 }
@@ -1834,6 +1901,72 @@ mod tests {
     /// Header lists are held against the same budget as bodies: the log counts them, gives up the
     /// oldest flows' bodies and then their headers to stay within it, and keeps the count true
     /// when a flow leaves the log.
+    fn ws_frame(n: u64, payload: &str) -> crate::ws::WsFrame {
+        let body = Body { size: payload.len() as u64, encoding: "utf8".into(), data: payload.into(), ..Body::default() };
+        crate::ws::WsFrame {
+            at_ms: n,
+            dir: "up".into(),
+            opcode: "text".into(),
+            size: payload.len() as u64,
+            body: Some(body),
+            ..Default::default()
+        }
+    }
+
+    /// The frames' payloads are charged as the session keeps them; `ws_append` is what the log does.
+    fn ws_news(proxy: &Proxy, seq: u64, frames: Vec<crate::ws::WsFrame>, keep: usize, closed: bool) {
+        let held: usize = frames.iter().map(crate::ws::WsFrame::held).sum();
+        proxy.shared.budget.add(held);
+        let d = crate::ws::Delta { frames, held, keep, bytes_up: 7, bytes_down: 9, millis: 11, closed };
+        proxy.shared.ws_append(seq, proxy.shared.generation(), d);
+    }
+
+    /// An open WebSocket's flow is in the log with its first frames, a read after a cursor returns
+    /// only the new ones, and the budget follows what the log keeps.
+    #[test]
+    fn an_open_websockets_frames_join_its_flow_while_it_is_open() {
+        let dir = std::env::temp_dir().join(format!("sim-netshape-ws-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let proxy = Proxy::start(dir.join("p.conf")).expect("proxy");
+        let mut flow = Flow::connection("GET", "chat.test", 443);
+        flow.status = Some(101);
+        flow.ws_open = true;
+        let seq = proxy.shared.record_at(flow, None).expect("logged");
+        let open = proxy.flows_since(0, true);
+        assert_eq!((open.len(), open[0].ws_open, open[0].ws_frames.len()), (1, true, 0), "listed at the upgrade");
+        ws_news(&proxy, seq, vec![ws_frame(1, "one"), ws_frame(2, "two")], 1000, false);
+        let mut read = proxy.flow(seq).expect("flow");
+        assert_eq!((read.ws_frames.len(), read.ws_open, read.bytes_up, read.bytes_down, read.millis), (2, true, 7, 9, 11));
+        assert_eq!(proxy.held_bytes(), 6);
+        read.ws_cursor(Some(0));
+        assert_eq!(read.ws_next, 2);
+        ws_news(&proxy, seq, vec![ws_frame(3, "three")], 1000, false);
+        let mut next = proxy.flow(seq).expect("flow");
+        next.ws_cursor(Some(read.ws_next));
+        assert_eq!((next.ws_frames.iter().map(|f| f.at_ms).collect::<Vec<_>>(), next.ws_next), (vec![3], 3), "only the new frame");
+        assert_eq!(next.ws_dropped, 0);
+        // A cursor past the end gives none; one from before the log's oldest gives all it holds.
+        let mut none = proxy.flow(seq).expect("flow");
+        none.ws_cursor(Some(9));
+        assert!(none.ws_frames.is_empty() && none.ws_next == 3);
+        // Over its limit the oldest frames go, counted, and their budget goes back.
+        ws_news(&proxy, seq, vec![ws_frame(4, "four")], 9, true);
+        let end = proxy.flow(seq).expect("flow");
+        assert_eq!((end.ws_frames.iter().map(|f| f.at_ms).collect::<Vec<_>>(), end.ws_dropped, end.ws_open), (vec![3, 4], 2, false));
+        assert_eq!(proxy.held_bytes(), 9, "five and four");
+        let mut gap = end.clone();
+        gap.ws_cursor(Some(1));
+        assert_eq!((gap.ws_frames.len(), gap.ws_dropped, gap.ws_next), (2, 2, 4), "after 1, from the oldest held: a gap ws_dropped shows");
+        // Leaving the log (or a flow that never was) gives the budget back.
+        ws_news(&proxy, seq + 99, vec![ws_frame(5, "lost")], 1000, false);
+        assert_eq!(proxy.held_bytes(), 9);
+        for _ in 0..MAX_FLOWS {
+            proxy.shared.record(Flow::connection("GET", "a.test", 443));
+        }
+        assert_eq!(proxy.held_bytes(), 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn the_log_counts_header_lists_in_its_budget() {
         let dir = std::env::temp_dir().join(format!("sim-netshape-hdr-{}", std::process::id()));
