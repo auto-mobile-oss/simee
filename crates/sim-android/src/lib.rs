@@ -3655,7 +3655,7 @@ mod tests {
         std::fs::create_dir_all(program.parent().expect("auto dir")).expect("auto dir");
         crate::testing::write_script(&program, "cat > /dev/null\n");
         let adb = apps::Adb::bound(f.android.adb().expect("adb"), "emulator-5556".into());
-        let options = dhu::Options { startup: Duration::from_millis(200), ..dhu::Options::default() };
+        let options = dhu::Options { startup: Duration::from_millis(200), redirect: false, ..dhu::Options::default() };
         let gone = |pid: u32| !Command::new("kill").args(["-0", &pid.to_string()]).status().expect("kill").success();
         for (name, deleted) in [("down", false), ("gone", true)] {
             f.android.create(name, "system-images;android-36;google_apis;arm64-v8a", None).expect("avd");

@@ -2764,9 +2764,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, input?(touch|rotary|hybrid), resolution?(800x480|1280x720|1920x1080), dpi?(160), headless?(false)",
         "Android Auto projection: run Google's Desktop Head Unit (installed by `emu -provision-dhu`) against a booted phone and supervise it \
          (its PID is kept in the AVD's simee directory). Needs Android Auto on the phone (6.0 or newer) with its head unit server running \
-         (developer mode, then \"Start head unit server\"); each phone gets its own adb forward to port 5277 and its own head unit. Then \
+         (developer mode, then \"Start head unit server\"); each phone gets its own host port, a redirect on that phone's console (`redir add`) to port 5277, and its own head unit; only a console that refuses `redir` falls back to `adb forward`, and then `redir_fallback` says why. Then \
          tap/swipe/screenshot with display=car, and `vehicle` sets speed, gear, night and parking-brake. Returns pid, serial, \
-         forward_port, resolution, dpi, input and headless. On Linux, `headless` with no DISPLAY or WAYLAND_DISPLAY \
+         forward_port, forward (console_redir or adb_forward), resolution, dpi, input and headless. On Linux, `headless` with no DISPLAY or WAYLAND_DISPLAY \
          runs the head unit under a private Xvfb with software rendering (stopped by car_stop), or refuses and names the package to \
          install when Xvfb is missing",
     ),
