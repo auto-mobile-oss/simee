@@ -2,3 +2,4 @@
 //! today, admission next (#3329).
 
 pub mod receipt;
+pub mod recovery;
