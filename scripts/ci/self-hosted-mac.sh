@@ -49,6 +49,17 @@ runner_root() {
   echo "${ws%/}/$runner_dir_name"
 }
 
+# Prints the resolved path of directory $1 if it is a real directory under the resolved runner
+# directory $2, else fails: a link anywhere in the path (target/<job>, ci, incremental) that leads
+# outside is skipped, so nothing outside the runner's directory is ever removed.
+inside_root() {
+  local real
+  [[ -d $1 && ! -L $1 ]] || return 1
+  real=$(cd -P -- "$1" && pwd -P) || return 1
+  [[ $real == "$2"/?* ]] || return 1
+  echo "$real"
+}
+
 # Brings the runner's directory back under SIMEE_CI_TARGET_MAX_GB, removing as little warm state as
 # it can, in steps, measuring after each: (1) the incremental/ entries no job has touched since the
 # last stamp (the stamp is the start of this job at cleanup, of the previous job at setup), (2) every
@@ -73,15 +84,16 @@ enforce_cap() { # when (for the notice)
   # Paths below are $root (checked above) plus a glob under it; a link is never followed.
   if [[ -f $root/$incremental_stamp && ! -L $root/$incremental_stamp ]]; then
     for inc in "$root"/target/*/ci/incremental; do
-      [[ -d $inc && ! -L $inc ]] &&
-        find "$inc" -mindepth 1 -maxdepth 1 ! -newer "$root/$incremental_stamp" -exec rm -rf -- {} +
+      inc=$(inside_root "$inc" "$real") || continue
+      find "$inc" -mindepth 1 -maxdepth 1 ! -newer "$root/$incremental_stamp" -exec rm -rf -- {} +
     done
     used_kb=$(du -sk "$root" | cut -f1)
     echo "$root: $((used_kb / 1048576)) GB after removing incremental state older than the last job"
     ((used_kb > max_kb)) || return 0
   fi
   for inc in "$root"/target/*/ci/incremental; do
-    [[ -d $inc && ! -L $inc ]] && rm -rf -- "$inc"
+    inc=$(inside_root "$inc" "$real") || continue
+    rm -rf -- "$inc"
   done
   used_kb=$(du -sk "$root" | cut -f1)
   echo "$root: $((used_kb / 1048576)) GB after removing all incremental state"
@@ -111,6 +123,7 @@ setup() {
   [[ ${GITHUB_JOB:-} =~ ^[A-Za-z0-9_-]+$ ]] || die "GITHUB_JOB is not a plain job id: '${GITHUB_JOB:-}'"
   enforce_cap "as this job starts"
   mkdir -p "$root/cargo-home" "$root/target/$GITHUB_JOB" "$root/sign-run-stamps"
+  # At cleanup, "older than the stamp" means unused by this job.
   touch "$root/$incremental_stamp"
   # Rustdoc's output starts fresh each job (#1507). Rustdoc merges every run into cross-crate
   # files under doc/ (trait.impl/, type.impl/, search indexes), and a run stopped mid-write
