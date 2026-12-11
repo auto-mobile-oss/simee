@@ -1,0 +1,7368 @@
+{
+ "meta": {
+  "date": "20261211T085016Z",
+  "simee_version": "simee 0.4.0",
+  "host": "arm64 Darwin 26.6.2",
+  "mode": "full",
+  "platforms": [
+   "ios",
+   "android"
+  ],
+  "fronts": [
+   "api",
+   "cli",
+   "desktop",
+   "mcp"
+  ],
+  "methods": 287,
+  "devices": {
+   "ios": {
+    "name": "simee-e2e-085016",
+    "boot_ms": 33767,
+    "detail": "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+   },
+   "android": {
+    "name": "simee_e2e_085016",
+    "boot_ms": 12004,
+    "detail": "system image 36"
+   }
+  },
+  "duration_s": 650,
+  "build_commit": "20d298243",
+  "harness_commit": "this PR",
+  "note": "The first report: a --profile dist build of main at 20d298243 (release.yml's build, ad-hoc signed, with the iOS camera shim beside it). cert_remove's three rows were verified after this run with a fixture fix (the CA's sha256 is the fingerprint) and pass in the baseline."
+ },
+ "results": [
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "create",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 100,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "create",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 4,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "boot#first",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 33767,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "boot#first",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 12004,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "install",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 3429,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "install",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 1319,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "launch",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 1408,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "launch",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 1245,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "launch#fixture",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 1611,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "install",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 10467,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "launch#fixture",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 1753,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "help",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 32,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "identity",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "host",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "launch",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 476,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "doctor",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 868,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "devices_usage",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 129,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "form_factors",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "devices",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 5,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "runtimes",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "device_types",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "tooling_inventory",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2226,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "tooling_check",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 249,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "launch#fixture",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 3551,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "help",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 321,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "identity",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 11,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "host",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 3,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "tooling_cleanup",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1538,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "tooling_policy",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 257,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "doctor",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1297,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "devices_usage",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 127,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "tooling_pin",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 161,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "form_factors",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "storage",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 331,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "reclaim",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 256,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "storage_mark",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 150,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "devices",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 884,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "runtimes",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "device_types",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "admission_check",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 62,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "farm_status",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 112,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "farm_ceiling",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 7,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "info",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 5,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "screen",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 6,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "safe_area",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 24,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "screenshot",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 17,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "screenshot",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 211,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "screenshot_compare",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 12,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "screenshot#jpeg",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 8,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "screenshot#jpeg",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 158,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "thumbnail",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 4,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "frames",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "frame_stats",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 36,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "tooling_inventory",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1723,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "wait_idle",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 556,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "tooling_check",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 644,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "wait_idle",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 355,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "apps",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 16,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "widgets",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 22,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "widgets",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 58,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "app_info",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 265,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "app_info",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 410,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "app_state",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 27,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "app_state",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 57,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "foreground",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 54,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "foreground",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 57,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "processes",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 22,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "connections",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 91,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "traffic",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 47,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "logs",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 161,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "logs",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 48,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "crash_reports",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 156,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "containers",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 24,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "ls",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 36,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "du",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 39,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "a11y_tree",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2085,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "a11y_element",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2085,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "hit_test",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 272,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "observe",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 228,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "tooling_cleanup",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 7365,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "observe",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 2003,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "a11y_tree#while_observing",
+   "backend": "-",
+   "result": "fail",
+   "duration_ms": 153,
+   "error": "uiautomator couldn't dump the screen (the dump has no <hierarchy>: uiautomator printed something else)"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "watch",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 110,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "observe_stop",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 545,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "screen_compare",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 302,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "contrast_check",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 43,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "getprop",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 15,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "getprop",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 41,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "users",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 54,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "users",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 157,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "tasks",
+   "backend": "native",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no native path on android yet"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "tasks",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 79,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "settings",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 22,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "settings",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 24,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "content",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 19,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "content",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 927,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "ime",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 12,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "ime",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 74,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "jobs",
+   "backend": "native",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no native path on android yet"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "tooling_setup_plan",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 4575,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "tooling_xcode",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 9,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "jobs",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 218,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "alarms",
+   "backend": "native",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no native path on android yet"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "alarms",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 189,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "clock",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 33,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "clock",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 82,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "app_ops",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 19,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "tooling_pin",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 548,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "app_ops",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 99,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "notification_policy",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 79,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "notification_policy",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 437,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "app_compat",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 46,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "app_compat",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 89,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "app_links",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 27,
+   "error": "expected error: DomainVerificationManager: com.android.settings declares no web domains: it has no app links"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "app_links",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 19,
+   "error": "expected error: pm get-app-links printed nothing"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "fault_state",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 75,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "connectivity",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 195,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "connectivity",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 541,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "display_profile",
+   "backend": "native",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no native path on android yet"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "display_profile",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 200,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "system",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 28,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "system",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 81,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "audio_state",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 18,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "network_state",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 13,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "inspect_ca",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "certs",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 543,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "camera_sources",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 76,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "camera_links",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "links",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 3,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "link_status",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 4,
+   "error": "expected error: simee_e2e_085016 is in no link"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "streams",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 5,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "recordings",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "perf_metrics",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "perf_baselines",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "perf_retention",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "mem_artifacts",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "scene_get",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "scene_describe",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 10,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "scene_render",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 28,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "scene_locate",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "scene_play",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "scene_record",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "device_finish",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "environment",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "device_lease",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "port_reverse",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 18,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "tooling_install",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "downloads into the host's Android SDK: host-wide, not a throwaway device's"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "tooling_stage",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "downloads a tooling update for the host: host-wide"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "tooling_apply",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "switches the host's tooling: host-wide"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "tooling_rollback",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "restores the host's tooling: host-wide"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "vehicle",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "Android Automotive only: an API 36 phone has no vehicle HAL"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "car_start",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "Android Auto's head unit needs an image with the car app host (a phone with Android Auto installed)"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "car_stop",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "pairs with car_start"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "xr",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "Android XR images only"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "fold",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "a foldable's hinge: the harness device is a phone (iPhone 17, a phone AVD)"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "rotary",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "a watch's Digital Crown (iOS) or a Wear OS rotary input: the harness device is a phone"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "touchpad",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "a ChromeOS or Android desktop touchpad: phone images have none"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "tap",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 12,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "tap",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 12,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "audio_wait",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 576,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "audio_event",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 7,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "touch_latency",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2734,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "storage",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 8158,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "touch_latency#swipe",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2846,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "haptics",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 39,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "haptics",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 75,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "add_files",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 50,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "reclaim",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2352,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "add_files",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 2054,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "swipe",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 323,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "swipe",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 332,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "scroll",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 456,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "pinch",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 322,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "multi_touch",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 51,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "storage_mark",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2389,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "drag_path",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 407,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "drag_and_drop",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1311,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "touch",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "stylus",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "button",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 11,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "button",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 18,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "global_action",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 217,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "key",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 33,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "key",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 13,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "type",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 33,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "select",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 346,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "keyboard",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 84,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "admission_check",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 48,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "farm_status",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 102,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "farm_ceiling",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "golden_list",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "info",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 4,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "screen",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 3,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "safe_area",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "screenshot",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 11,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "screenshot",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 486,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "screenshot_compare",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 17,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "memory_sample",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 13,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "screenshot#jpeg",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 4,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "screenshot#jpeg",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 419,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "thumbnail",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 4,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "frames",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1018,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "frame_stats",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 2023,
+   "error": "environment: no Core Animation commits from com.apple.Preferences in the last 2 s: the app isn't drawing, or the stream has run only 2.0 s"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "wait_idle",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 314,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "apps",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 13,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "app_info",
+   "backend": "native",
+   "result": "fail",
+   "duration_ms": 1,
+   "error": "`com.apple.Preferences` has no bundle container on this device (not installed, or a system app)"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "app_info",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 173,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "keyboard",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 7388,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "ime_action",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 41,
+   "error": "expected error: no software keyboard is shown, so no text field is being edited: focus one (tap it) first"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "ime_action",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 178,
+   "error": "expected error: no software keyboard is shown, so no text field is being edited: focus one (tap it) first"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "wake_and_unlock",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 53,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "wake_and_unlock",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 54,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "scene_tap",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 10,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "app_state",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 2913,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "act",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 5,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "app_state",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 993,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "foreground",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 75,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "foreground",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 516,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "processes",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 6,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "connections",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 3,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "traffic",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1249,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "act",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 2303,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "highlight",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "highlight",
+   "backend": "stock",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no stock path on android yet"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "open_url",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 32,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "intent",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 4,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "intent",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 16,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "notify",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 13,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "push",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 8,
+   "error": "environment: dev.jasonpearson.automobile.playground has no receiver for com.google.android.c2dm.intent.RECEIVE: it doesn't use Firebase Cloud Messaging (or isn't installed; `apps` lists what is)"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "memory_warning",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 11,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "launch#relaunch",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 198,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "launch#relaunch",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 202,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "wait_for_app_state",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 22,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "wait_for_app_state",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 36,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "startup_time",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 973,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "mem_leaks",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1001,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "mem_heap",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2103,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "mem_vmmap",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 80,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "mem_meminfo",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 82,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "mem_alloc_sites",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 1079,
+   "error": "environment: mem_alloc_sites on pid 6715: not a native heap dump (it starts `Native heap dump not available. To enable, run these commands (requires root):`). Android records allocation stacks only for an app started with malloc_debug backtraces on: launch it with `malloc_stack_logging` (needs a userdebug image) and run `mem_alloc_sites` again"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "mem_artifact",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 6,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "mem_artifact_delete",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 20,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "logs",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 11800,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "ui_updates",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2303,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "method_trace",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2090,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "perf_records",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "perf_record",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "perf_record_open",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 119,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "perf_record_delete",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 11,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "profile_vm",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2207,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "frame_stats#app",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 16,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "kill",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 24,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "launch#again",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 177,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "launch#again",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 189,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "background_app",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 107,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "background_app",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 232,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "crash_app",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 361,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "crash_app",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 503,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "terminate",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 42,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "exec",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 21,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "write",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 89,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "read",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 48,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "rm",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 30,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "push_file",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 21,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "push_file",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 63,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "pull_file",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 15,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "pull_file",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 20,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "add_media",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1936,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "clipboard_set",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 7,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "clipboard_get",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 21,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "prefs_stores",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 79,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "prefs_write",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 175,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "prefs_read",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 154,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "prefs_batch",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 184,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "prefs_delete",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 191,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "prefs_watch",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 74,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "db_list",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 50,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "db_tables",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 48,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "db_query",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 43,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "db_exec",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 65,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "clear_container",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 36,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "record_start",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 315,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "record_status",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 8,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "record_mark",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 17,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "record_stop",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 173,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "recording",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 6,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "recording_events",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "recording_frame",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 82,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "recording_attach",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 11,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "recording_export",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2030,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "recording_delete",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 3,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "record_ring",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 83,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "record_save",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 48,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "stream_start",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 143,
+   "error": "expected error: WHIP http://127.0.0.1:9/whip: Connection refused (os error 61)"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "stream_status",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 5,
+   "error": "expected error: no stream `e2e-none` (it was stopped, or its lease lapsed); `streams` lists the running ones"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "stream_stop",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 22,
+   "error": "expected error: no stream `e2e-none` (it was stopped, or its lease lapsed); `streams` lists the running ones"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "audio_capture_start",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 6,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "audio_capture_stop",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 26,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "audio_transcribe",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 18,
+   "error": "environment: audio_transcribe: this simee has no speech engine; build it with `cargo build -p simee --features transcribe` (Whisper tiny.en on candle; the model is fetched on first use)"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "audio_volume",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 40,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "audio_mute",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 53,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "camera_link",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 6,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "camera_unlink",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 7,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "perf_series",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 6,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "perf_baseline",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 3,
+   "error": "environment: no samples of any metric on `simee_e2e_085016` between 1796978556649 and 1796979156649: nothing to make a baseline of (perf_metrics lists what was recorded)"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "perf_check",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 13,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "reset#capture",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 26,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "logs",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 25058,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "crash_reports",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 30,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "containers",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 26,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "network_inspect",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 3052,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "network_flows",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "network_mocks",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "network_paused",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "network_shape",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 11,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "network_mock",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 38,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "network_breakpoints",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "network_release",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": "expected error: nothing is held as `e2e-none`: it was released, or timed out (network_paused lists what is held)"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "network_har",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 13,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "network_replay",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": "expected error: no flow 0 in the device's log (it keeps the newest 500; network_flows lists them)"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "containers",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 2112,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "ls",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "du",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 468,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "a11y_tree",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 72,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "a11y_tree",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 298,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "a11y_element",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 64,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "a11y_element",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 175,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "hit_test",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 114,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "observe",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 616,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "observe",
+   "backend": "stock",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no stock path on ios yet"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "a11y_tree#while_observing",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 69,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "a11y_tree#while_observing",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 108,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "watch",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 86,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "observe_stop",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 719,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "screen_compare",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 766,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "network_clear",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 5970,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "network_inspect#off",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 12,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "contrast_check",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 46,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "app_links",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 3,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "app_links",
+   "backend": "stock",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no stock path on ios yet"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "audio_state",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 95,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "network_state",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 53,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "network_env",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 14,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "inspect_ca",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "certs",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 4,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "certs",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 18,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "camera_sources",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 22,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "camera_links",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "links",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 21,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "link_status",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 3,
+   "error": "expected error: simee-e2e-085016 is in no link"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "streams",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 3,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "recordings",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "cert_install",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 514,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "cert_remove",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "needs ca_fp, which an earlier call didn't give"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "perf_metrics",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "perf_baselines",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "perf_retention",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "appearance",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 49,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "mem_artifacts",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "ca_debug_state",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "scene_get",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "screen_awake#on",
+   "backend": "native",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no native path on android yet"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "scene_describe",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 10,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "scene_render",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 36,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "scene_locate",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 24,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "scene_play",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 6,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "scene_record",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 13,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "device_finish",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 29,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "environment",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "device_lease",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "tooling_stage",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "downloads a tooling update for the host: host-wide"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "tooling_apply",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "switches the host's tooling: host-wide"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "tooling_setup",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "installs Xcode runtimes on the host: host-wide"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "golden_ensure",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "builds a golden simulator (a boot and settle of its own, minutes) shared by every lane on the host"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "fold",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "a foldable's hinge: the harness device is a phone (iPhone 17, a phone AVD)"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "rotary",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "a watch's Digital Crown (iOS) or a Wear OS rotary input: the harness device is a phone"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "watch_gesture",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "watchOS only"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "remote_swipe",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "tvOS only"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "vision",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "visionOS only"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "carplay",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "a CarPlay display: covered by docs/ios-versions.md's matrix (scripts/ios-matrix.sh), not this harness"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "tap",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 24,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "mic_source",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 7,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "screen_awake#on",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 1020,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "screen_awake",
+   "backend": "native",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no native path on android yet"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "screen_awake",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 18,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "screen_awake#off",
+   "backend": "native",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no native path on android yet"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "screen_awake#off",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 54,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "location",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "location_route",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "privacy",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 90,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "status_bar",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 29,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "audio_wait",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1076,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "clear_status_bar",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 12,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "add_files",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 23,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "add_files",
+   "backend": "stock",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no stock path on ios yet"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "content_size",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 47,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "display_density",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 115,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "swipe",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 325,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "increase_contrast",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 37,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "scroll",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 460,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "accessibility",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 425,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "pinch",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 322,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "multi_touch",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 57,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "drag_path",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 403,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "accessibility_reset",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 407,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "locale",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 58,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "hardware_keyboard",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 10,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "biometric",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "system#set",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 16,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "system#set",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 137,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "settings#put",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 3,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "settings#put",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 19,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "connectivity#set",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 161,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "connectivity#set",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 248,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "display_profile#set",
+   "backend": "native",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no native path on android yet"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "display_profile#set",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 119,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "screen_lock",
+   "backend": "native",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no native path on android yet"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "drag_and_drop",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1306,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "screen_lock",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 78,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "touch",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 3,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "stylus",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "Apple Pencil needs an iPad: the harness device is an iPhone"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "pointer",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "the iOS pointer needs an iPad: the harness device is an iPhone"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "clock#set",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 12,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "button",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 12,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "global_action",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 17,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "key",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 7,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "type",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 31,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "type",
+   "backend": "stock",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no stock path on ios yet"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "clock#set",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 152,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "select",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 14,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "window_mode",
+   "backend": "native",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no native path on android yet"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "select",
+   "backend": "stock",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no stock path on ios yet"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "window_mode",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 34,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "app_ops#set",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 4,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "app_ops#set",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 78,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "keyboard",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 740,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "keyboard",
+   "backend": "stock",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no stock path on ios yet"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "fault",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 148,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "ime_action",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 84,
+   "error": "expected error: no software keyboard is shown, so no text field is being edited: focus one (tap it) first (if a hide or a HID Return ran earlier, the simulator is in hardware-keyboard mode and keeps the software keyboard down: `hardware_keyboard {on: false}` brings it back)"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "ime_action",
+   "backend": "stock",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no stock path on ios yet"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "console",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "battery",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "cellular",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "phone_call",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "sms",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "memory",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 45,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "sensor",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "shake",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 341,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "motion_trace",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 504,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "rotate",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 78,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "port_reverse#add",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 72,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "device_lease#acquire",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 6,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "environment#set",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 4,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "device_finish#set",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "scene_set",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "profile",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 7758,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "repair_input",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 10802,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "wake_and_unlock",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 8,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "wake_and_unlock",
+   "backend": "stock",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no stock path on ios yet"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "scene_tap",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 293,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "act",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 271,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "act",
+   "backend": "stock",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no stock path on ios yet"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "highlight",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "highlight",
+   "backend": "stock",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no stock path on ios yet"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "open_url",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 79,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "notify",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 8,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "push",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 732,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "memory_warning",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 9,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "launch#relaunch",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1982,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "wait_for_app_state",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 8588,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "wait_for_app_state",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 1480,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "settle",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 10299,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "link",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "needs a second device of a companion form factor (a watch, a car unit): scripts/automobile-farm.sh and the link tests cover it"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "unlink",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 22,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "app_export",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 870,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "app_import",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 607,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "startup_time",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 10585,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "park",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 10342,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "unpark",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 5,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "reset#status",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 15,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "reset",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 57,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "reset#forget",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "uninstall",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 43,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "shutdown",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 135,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "thumbnail#off",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "rename",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "renaming an AVD renames its directory and its id, which the rest of the run names: covered by the e2e_android test"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "clone",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 18,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "delete",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 17,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "mem_leaks",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 4201,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "mem_heap",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 6282,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "mem_vmmap",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1092,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "mem_artifact",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "mem_artifact_delete",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 6,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "mem_history",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 434,
+   "error": "expected error: pid 13458 has no allocation stacks: launch the app with `malloc_stack_logging: true` and `restart: true` (the default; a running app keeps its old environment), then ask again"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "hang_watch",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "export",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 9597,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "ui_updates",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 5300,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "perf_records",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "perf_record",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "perf_record_open",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 86,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "perf_record_delete",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 18,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "frame_stats#app",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 2,
+   "error": "environment: no Core Animation commits from com.apple.Preferences in the last 3 s: the app isn't drawing, or the stream has run only 115.2 s"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "kill",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 3,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "launch#again",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 567,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "import",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 7593,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "erase",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 114,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "background_app",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 5261,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "background_app",
+   "backend": "stock",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "help: no stock path on ios yet"
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "boot",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 4144,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "android",
+   "method": "boot_many",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 156,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "crash_app",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 10075,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "crash_app",
+   "backend": "stock",
+   "result": "fail",
+   "duration_ms": 1414,
+   "error": "can't tell whether dev.simee.ondevice.placeholder is in front: the foreground read named no app"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "terminate",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 14,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "exec",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 47,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "write",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "read",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "rm",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "add_media",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 303,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "clipboard_set",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 346,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "clipboard_get",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 147,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "defaults_read",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "defaults_write",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "prefs_stores",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 4,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "prefs_write",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 187,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "prefs_read",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "prefs_batch",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 179,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "prefs_delete",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 179,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "prefs_watch",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 10,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "db_list",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "db_tables",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "needs db_path, which an earlier call didn't give"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "db_query",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "needs db_path, which an earlier call didn't give"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "db_exec",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "needs db_path, which an earlier call didn't give"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "clear_container",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "record_start",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 104,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "record_status",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "record_mark",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 10,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "record_stop",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 70,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "recording",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "recording_events",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "recording_frame",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 31,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "recording_attach",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 12,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "recording_export",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2016,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "recording_delete",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "record_ring",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 58,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "record_save",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 38,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "stream_start",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 143,
+   "error": "expected error: WHIP http://127.0.0.1:9/whip: Connection refused (os error 61)"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "stream_status",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": "expected error: no stream `e2e-none` (it was stopped, or its lease lapsed); `streams` lists the running ones"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "stream_stop",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": "expected error: no stream `e2e-none` (it was stopped, or its lease lapsed); `streams` lists the running ones"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "audio_capture_start",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 90,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "audio_capture_stop",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 6,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "audio_transcribe",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "environment: audio_transcribe: this simee has no speech engine; build it with `cargo build -p simee --features transcribe` (Whisper tiny.en on candle; the model is fetched on first use)"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "audio_volume",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "audio_mute",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 81,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "audio_route",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "camera_link",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 208,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "camera_unlink",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 17,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "perf_series",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "perf_baseline",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "environment: no samples of any metric on `D6367F33-E0E8-461F-B6C9-F282B8520FF4` between 1796978658875 and 1796979258875: nothing to make a baseline of (perf_metrics lists what was recorded)"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "perf_check",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "reset#capture",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 11,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "network_inspect",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 310,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "network_flows",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "network_mocks",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "network_paused",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "network_shape",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 177,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "network_mock",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 6,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "network_breakpoints",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "network_release",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": "expected error: nothing is held as `e2e-none`: it was released, or timed out (network_paused lists what is held)"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "network_har",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 6,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "network_replay",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": "expected error: no flow 0 in the device's log (it keeps the newest 500; network_flows lists them)"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "network_clear",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 399,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "network_inspect#off",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "cert_install",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 226,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "cert_remove",
+   "backend": "native",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "needs ca_fp, which an earlier call didn't give"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "cert_remove",
+   "backend": "stock",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "needs ca_fp, which an earlier call didn't give"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "appearance",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "screen_awake#on",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "screen_awake",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "screen_awake#off",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "location",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "location_route",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "privacy",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 103,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "status_bar",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 4,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "clear_status_bar",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "content_size",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "increase_contrast",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 3,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "accessibility",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "accessibility_reset",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "locale",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "hardware_keyboard",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "keyboard_language",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 53,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "keyboard_layout",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "dynamic_island",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 111,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "backlight",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "ca_debug",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "biometric",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "reset_keychain",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 10,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "shake",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "shake",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 262,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "rotate",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 3,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "device_lease#acquire",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "environment#set",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "device_finish#set",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 18,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "scene_set",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "profile",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 486,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "settle",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 13768,
+   "error": "",
+   "backend_used": "native"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "settle",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 10728,
+   "error": "",
+   "backend_used": "stock"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "link",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 0,
+   "error": "needs a second device of a companion form factor (a watch, a car unit): scripts/automobile-farm.sh and the link tests cover it"
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "unlink",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 14,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "app_export",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 13,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "app_import",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 158,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "park",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 11706,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "unpark",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2076,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "reset#status",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 12,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "reset",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 16,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "reset#forget",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "uninstall",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 66,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "shutdown",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 3301,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "thumbnail#off",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "rename",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 15,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "clone",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 4921,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "delete",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 79,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "export",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 8660,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "import",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 8271,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "erase",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 80,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "boot",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 21471,
+   "error": ""
+  },
+  {
+   "front": "api",
+   "platform": "ios",
+   "method": "boot_many",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 116249,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "host",
+   "method": "--version",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 27,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "host",
+   "method": "help",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 110,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "host",
+   "method": "doctor",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1575,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "host",
+   "method": "list",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1483,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "screenshot",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 257,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "thumbnail",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 40,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "apps",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 102,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "safe-area",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 61,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "settle",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 10255,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call help",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 124,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call identity",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 34,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call host",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 98,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call doctor",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 983,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call devices",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2618,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call info",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 47,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call screen",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 87,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call screenshot (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 118,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call screenshot (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2495,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call wait_idle",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 826,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call apps",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 36,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call app_info (native)",
+   "backend": "-",
+   "result": "fail",
+   "duration_ms": 40,
+   "error": "Error: `com.apple.Preferences` has no bundle container on this device (not installed, or a system app)"
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call app_info (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 982,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call app_state (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 46,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call app_state (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1140,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call foreground (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 4472,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call foreground (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1893,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call logs (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1057,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call logs (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1750,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call a11y_tree (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 259,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call a11y_tree (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2041,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call observe (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 946,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call tap",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 103,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call swipe",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 360,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call button",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 67,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call key",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 36,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call type (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 51,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call open_url",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 131,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call wait_for_app_state (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 15045,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call wait_for_app_state (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 15776,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call exec",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 79,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call clipboard_set",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1166,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "ios",
+   "method": "call clipboard_get",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1160,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "screenshot",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 39,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "thumbnail",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 32,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "apps",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 30,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "safe-area",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 41,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "settle",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 10249,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "getprop",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 19,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "users",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 224,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call help",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 13,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call identity",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 11,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call host",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 14,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call doctor",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 491,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call devices",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 37,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call info",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 17,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call screen",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 21,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call screenshot (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 31,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call screenshot (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 517,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call wait_idle (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 344,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call wait_idle (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 463,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call apps",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 31,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call app_info (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 250,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call app_info (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 347,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call app_state (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 36,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call app_state (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 61,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call foreground (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 73,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call foreground (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 112,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call logs (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 41,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call logs (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 48,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call a11y_tree",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1988,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call observe (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 203,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call observe (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1959,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call getprop (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 22,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call getprop (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 47,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call settings (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 18,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call settings (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 28,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call tap (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 26,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call tap (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 27,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call swipe (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 330,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call swipe (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 346,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call button (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 25,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call button (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 27,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call key (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 42,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call key (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 27,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call type",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 47,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call open_url",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 69,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call wait_for_app_state (native)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 15027,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call wait_for_app_state (stock)",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 15053,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call exec",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 26,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call clipboard_set",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 10,
+   "error": ""
+  },
+  {
+   "front": "cli",
+   "platform": "android",
+   "method": "call clipboard_get",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 11,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "host",
+   "method": "initialize",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 6,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "host",
+   "method": "tools/list",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 34,
+   "error": "288 tools"
+  },
+  {
+   "front": "mcp",
+   "platform": "host",
+   "method": "resources/list",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 390,
+   "error": "73 resources"
+  },
+  {
+   "front": "mcp",
+   "platform": "host",
+   "method": "prompts/list",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": "6 prompts"
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "help",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 7,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "help",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 4,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "identity",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "identity",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "host",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 17,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "host",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 0,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "doctor",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 421,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "doctor",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 356,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "devices",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 160,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "devices",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 6,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "info",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 6,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "info",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 5,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "screen",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 27,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "screen",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 2,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "screenshot",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 46,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "screenshot",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 1524,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "screenshot",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 39,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "screenshot",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 210,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "wait_idle",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 501,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "wait_idle",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 318,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "wait_idle",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 370,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "apps",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 16,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "apps",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 13,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "app_info",
+   "backend": "native",
+   "result": "fail",
+   "duration_ms": 2,
+   "error": "`com.apple.Preferences` has no bundle container on this device (not installed, or a system app)"
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "app_info",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 434,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "app_info",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 240,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "app_info",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 431,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "app_state",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 44,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "app_state",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 699,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "app_state",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 24,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "app_state",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 77,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "foreground",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 679,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "foreground",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 1440,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "foreground",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 41,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "foreground",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 83,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "logs",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 862,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "logs",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 1365,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "logs",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 24,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "logs",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 43,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "a11y_tree",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 107,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "a11y_tree",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 1786,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "a11y_tree",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 1972,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "observe",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 134,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "observe",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 197,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "observe",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 1961,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "getprop",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 9,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "getprop",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 22,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "settings",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 3,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "settings",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 10,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "tap",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 17,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "tap",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 11,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "tap",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 11,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "swipe",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 320,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "swipe",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 322,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "swipe",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 315,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "button",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 11,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "button",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 12,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "button",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 12,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "key",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 27,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "key",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 29,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "key",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 13,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "type",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 32,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "type",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 33,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "open_url",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 25,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "open_url",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 45,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "wait_for_app_state",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 15071,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "wait_for_app_state",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 15052,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "wait_for_app_state",
+   "backend": "native",
+   "result": "pass",
+   "duration_ms": 15027,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "wait_for_app_state",
+   "backend": "stock",
+   "result": "pass",
+   "duration_ms": 15114,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "exec",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 55,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "exec",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 21,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "clipboard_set",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 657,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "clipboard_set",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 5,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "ios",
+   "method": "clipboard_get",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 278,
+   "error": ""
+  },
+  {
+   "front": "mcp",
+   "platform": "android",
+   "method": "clipboard_get",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 3,
+   "error": ""
+  },
+  {
+   "front": "desk",
+   "platform": "host",
+   "method": "--list-environments",
+   "backend": "-",
+   "result": "pass",
+   "duration_ms": 31,
+   "error": ""
+  },
+  {
+   "front": "desk",
+   "platform": "host",
+   "method": "--snap",
+   "backend": "-",
+   "result": "skip",
+   "duration_ms": 24,
+   "error": "this desktop build has no headless tooling (a release build; pass a debug build with --desktop)"
+  }
+ ],
+ "regressions": [],
+ "lost": []
+}
