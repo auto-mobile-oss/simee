@@ -21,6 +21,7 @@
 pub mod camera;
 pub mod describe;
 pub mod ease;
+pub mod envmap;
 pub mod frame;
 pub mod motion;
 pub mod pick;
