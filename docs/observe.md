@@ -232,7 +232,7 @@ the window by its stock id and the node by its key, checks `expect`, and runs `i
 of the node inside its window: `click` and `focus` tap its center, `long_click` holds it 1 s
 (`input swipe` in place), `scroll_forward` and `scroll_backward` swipe across the middle half of it
 (across its width for a `Horizontal*` or `ViewPager` class, else its height), `set_text` and
-`clear_text` tap it, press `KEYCODE_MOVE_END` and one `KEYCODE_DEL` per character it shows, then
+`clear_text` tap it, press `KEYCODE_MOVE_END` and one `KEYCODE_DEL` per character it holds (none for a field showing its hint; a multi-line field adds as many `KEYCODE_FORWARD_DEL`), then
 type with `input text` (printable ASCII; `%s` is cut so it isn't typed as a space). Other actions
 answer `unsupported` before anything runs. The answer adds `via: "input"`, and `accepted` means
 the input was delivered: the stock tools can't say whether the app took it. The lines run on the

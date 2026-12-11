@@ -435,10 +435,15 @@ pub fn plan(frame: &ObserveFrame, act: &Act) -> Result<StockInput, String> {
                 ));
             }
             let mut lines = vec![tap];
-            // Emptied from its end: one Delete per character it holds now.
-            let held = node.value.as_deref().map_or(0, |v| v.chars().count());
+            // Emptied from its end: one Delete per character it holds now. A dump's `text` is the
+            // hint while the field is empty, so a value equal to the hint holds nothing. A
+            // multi-line field's End only reaches the end of the tapped line, so the same number
+            // of forward Deletes takes what follows it.
+            let shown = node.value.as_deref().filter(|v| node.hint.as_deref() != Some(*v));
+            let held = shown.map_or(0, |v| v.chars().count());
             if held > 0 {
-                lines.push(format!("input keyevent KEYCODE_MOVE_END{}", " KEYCODE_DEL".repeat(held)));
+                let forward = if shown.is_some_and(|v| v.contains('\n')) { " KEYCODE_FORWARD_DEL".repeat(held) } else { String::new() };
+                lines.push(format!("input keyevent KEYCODE_MOVE_END{}{forward}", " KEYCODE_DEL".repeat(held)));
             }
             lines.extend(text_chunks(text).into_iter().map(|chunk| format!("input text {}", quote(&chunk))));
             lines

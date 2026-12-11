@@ -80,15 +80,33 @@ impl Adb {
     }
 
     /// Runs a stock action's `input` lines (`uiautomator_wire::StockInput::script`) off the
-    /// host's command line, since they may type a secret. Once they were sent, a failure may have
-    /// left part of them done: the error says so (`ui::MAY_HAVE_RUN`) and never holds the lines.
+    /// host's command line, since they may type a secret. Once they were handed to the shell, any
+    /// failure (a nonzero exit, a timeout, a lost connection) may have left part of them done: the
+    /// error says so (`ui::MAY_HAVE_RUN`) and never holds the lines. Only a failure to start adb
+    /// at all, before anything was sent, is answered as it is.
     pub fn stock_input(&self, script: &str) -> Result<(), String> {
-        let (ok, text) = self.shell_unlisted(script, INPUT_LIMIT)?;
+        self.stock_input_within(script, INPUT_LIMIT)
+    }
+
+    fn stock_input_within(&self, script: &str, limit: Duration) -> Result<(), String> {
+        let hide = |text: &str| {
+            let mut out = text.replace(script, "***");
+            for line in script.split(" && ").filter(|l| !l.is_empty()) {
+                out = out.replace(line, "***");
+            }
+            out
+        };
+        let (ok, text) = match self.shell_unlisted(script, limit) {
+            Ok(r) => r,
+            Err(e) if e == crate::apps::NO_ADB || e.starts_with("couldn't run ") => return Err(e),
+            Err(e) => {
+                return Err(format!("{}: `input` failed partway ({})", crate::ui::MAY_HAVE_RUN, first_line(&hide(&e))));
+            }
+        };
         if ok {
             return Ok(());
         }
-        let said = first_line(&text.replace(script, "***")).to_owned();
-        Err(format!("{}: `input` failed partway ({said})", crate::ui::MAY_HAVE_RUN))
+        Err(format!("{}: `input` failed partway ({})", crate::ui::MAY_HAVE_RUN, first_line(&hide(&text))))
     }
 }
 
@@ -198,6 +216,21 @@ cat "$d/answer-$n"
         let why = adb.stock_input("input text 'secret'").expect_err("failed");
         assert!(why.starts_with(crate::ui::MAY_HAVE_RUN) && !why.contains("secret"), "{why}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stock_input_that_times_out_may_have_run() {
+        let (dir, mut adb) = rig("input-slow", &[""]);
+        write_script(&dir.join("adb"), "sleep 5");
+        adb.adb = dir.join("adb");
+        let why = adb.stock_input_within("input text 'secret'", Duration::from_millis(300)).expect_err("timed out");
+        assert!(why.starts_with(crate::ui::MAY_HAVE_RUN) && why.contains("timed out") && !why.contains("secret"), "{why}");
+        let (dir2, mut adb) = rig("input-nospawn", &[""]);
+        adb.adb = dir2.join("missing-adb");
+        let why = adb.stock_input("input tap 1 2").expect_err("not started");
+        assert!(!why.contains(crate::ui::MAY_HAVE_RUN), "nothing was sent: {why}");
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(dir2);
     }
 
     #[test]

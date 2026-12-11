@@ -239,25 +239,35 @@ fn set_text_taps_empties_and_types_and_clear_text_only_empties() {
     let f = ObserveFrame::from_value(&frame_of(SEARCH)).expect("typed");
     let key = key_of(&f, "com.google.android.settings.intelligence:id/open_search_view_edit_text");
     let set = plan(&f, &act(&f, &key, "set_text", json!({"text": "it's 100%sure"}))).expect("plan");
-    let dels = " KEYCODE_DEL".repeat("Search settings".len());
-    assert_eq!(
-        set.lines,
-        [
-            "input tap 408 120".to_owned(),
-            format!("input keyevent KEYCODE_MOVE_END{dels}"),
-            r"input text 'it'\''s 100%'".into(),
-            "input text 'sure'".into()
-        ]
-    );
+    assert_eq!(set.lines, ["input tap 408 120".to_owned(), r"input text 'it'\''s 100%'".into(), "input text 'sure'".into()]);
     assert!(set.offered);
     assert_eq!(set.script(), set.lines.join(" && "));
     let clear = plan(&f, &act(&f, &key, "clear_text", Value::Null)).expect("plan");
-    assert_eq!(clear.lines, ["input tap 408 120".to_owned(), format!("input keyevent KEYCODE_MOVE_END{dels}")]);
+    assert_eq!(clear.lines, ["input tap 408 120".to_owned()], "the field shows its hint: nothing to delete");
     assert!(clear.offered, "clear_text is set_text with no text");
     let e = plan(&f, &act(&f, &key, "set_text", json!({"text": "café"}))).expect_err("not ASCII");
     assert!(e.starts_with("unsupported: ") && !e.contains("café"), "the text is never echoed: {e}");
     let e = plan(&f, &act(&f, &key, "set_text", json!({"text": "a\nb"}))).expect_err("a control character");
     assert!(e.contains("control character"), "{e}");
+}
+
+#[test]
+fn set_text_deletes_what_a_field_holds_and_reaches_past_a_line_end() {
+    let id = "com.google.android.settings.intelligence:id/open_search_view_edit_text";
+    let with = |text: &str| {
+        let raw =
+            SEARCH.replace(&format!("text=\"Search settings\" resource-id=\"{id}\""), &format!("text=\"{text}\" resource-id=\"{id}\""));
+        ObserveFrame::from_value(&frame_of(&raw)).expect("typed")
+    };
+    let f = with("abc");
+    let held = plan(&f, &act(&f, &key_of(&f, id), "clear_text", Value::Null)).expect("plan");
+    assert_eq!(held.lines[1], "input keyevent KEYCODE_MOVE_END KEYCODE_DEL KEYCODE_DEL KEYCODE_DEL");
+    let f = with("a&#10;b");
+    let multi = plan(&f, &act(&f, &key_of(&f, id), "clear_text", Value::Null)).expect("plan");
+    assert_eq!(
+        multi.lines[1],
+        "input keyevent KEYCODE_MOVE_END KEYCODE_DEL KEYCODE_DEL KEYCODE_DEL KEYCODE_FORWARD_DEL KEYCODE_FORWARD_DEL KEYCODE_FORWARD_DEL"
+    );
 }
 
 #[test]
