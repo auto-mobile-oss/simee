@@ -287,13 +287,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "create",
-        "name, platform?(ios|android), form_factor?, boot?, admission?(ignore|refuse), created_by?, companion?, kind?; iOS: device_type, runtime?(default: the newest installed runtime of the device type's OS; `26.5` and `iOS 26` match), profile?(slim|automobile), set?; Android: system_image?(default: the newest installed image that fits the form factor, the host ABI first; an API level such as `36` takes the default tag and the host ABI; giving one implies platform android), install?, confirm?, device?(pixel_fold|surface_duo)",
+        "name, platform?(ios|android), form_factor?, boot?, admission?(ignore|refuse), created_by?, companion?, kind?; iOS: device_type, runtime?(default: the newest installed runtime of the device type's OS; `26.5` and `iOS 26` match), profile?(slim|automobile), set?; Android: lcd?(WxH[@DPI]), ram_mb?, heap_mb?, cores?, disk_mb?, system_image?(default: the newest installed image that fits the form factor, the host ABI first; an API level such as `36` takes the default tag and the host ABI; giving one implies platform android), install?, confirm?, device?(pixel_fold|surface_duo)",
         "Create a device. form_factor is checked against the device type (iOS) or the system image (Android) and shapes a new AVD. \
          iOS: profile writes that set of daemons off before the first boot (`automobile`: wallpaper, widgets and Live Activities, \
          as AutoMobile provisions a simulator; returned as `profile` with `applied` and `reason` on every runtime: `true` on iOS 18.6 and newer (measured to read the file), \
          `false` when nothing was written (iOS 18.0, whose launchd doesn't read that file, or a failed write, also `preset_error`) and `null` \
          on runtimes not measured (iOS 18.1 to 18.5, iOS 17 and older, tvOS, watchOS, xrOS), where the file is written but `boot` with \
          the profile applies it for certain). \
+         Android hardware (#2515): lcd (`WIDTHxHEIGHT` or `WIDTHxHEIGHT@DPI`), ram_mb, cores, heap_mb (`vm.heapSize`) and disk_mb \
+         (the data partition) replace the form factor's defaults in the new AVD's `config.ini`, each checked against a range first. \
          created_by tags the new device with who made it (`test`, `lane`: lowercase letters, digits, - and _), what \
          `reclaim {created_by}` selects (#1495): an AVD's `config.ini` `simee.created_by`, a simulator's `storage_mark` tag; \
          returned as `created_by`, and a tag that can't be written deletes the new device again. \
@@ -317,10 +319,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, \
          settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; \
-         Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?",
+         Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?",
         "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), \
-         ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon gives free memory \
-         back, balloon_mib MiB held once settled. companions: linked too, phone first. admission refuse fails unless admitted; wait waits",
+         ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest \
+         memory, balloon_mib MiB held once settled; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too, phone first. admission: refuse fails unless admitted, wait waits",
     ),
     (
         "boot_many",
@@ -5246,6 +5248,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                     }
                     let device = crate::params::str_param(p, "device");
                     let name = need_str(p, "name")?;
+                    let hw = crate::android::create_hw(p)?;
                     let (image, picked) = match str_param(p, "system_image") {
                         // A bare API level (`36`) is the default tag on this host's ABI (#2374).
                         Some(image) if sim_core::android_image::is_bare_api(image) => {
@@ -5268,7 +5271,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                     if let Some(why) = sim_android::Android::create_blocker(&image).filter(|_| s.android.checks_guest()) {
                         return Err(format!("{image} can't boot on this host: {why}"));
                     }
-                    let info = s.android.backend().create_device(name, &image, form_factor, device, created_by)?;
+                    let info = s.android.backend().create_device_with(name, &image, form_factor, device, created_by, &hw)?;
                     let mut made = serde_json::to_value(info).map_err(|e| e.to_string())?;
                     if picked {
                         made["system_image_picked"] =

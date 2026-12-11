@@ -202,7 +202,7 @@
         "readOnlyHint": false,
         "title": "boot"
       },
-      "description": "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon gives free memory back, balloon_mib MiB held once settled. companions: linked too, phone first. admission refuse fails unless admitted; wait waits. Acts on the device. Long-running: tasks-capable clients get a task.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?. Toolsets: core, lifecycle.",
+      "description": "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest memory, balloon_mib MiB held once settled; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too, phone first. admission: refuse fails unless admitted, wait waits. Acts on the device. Long-running: tasks-capable clients get a task.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "admission": {
@@ -233,9 +233,15 @@
           "camera_front": {
             "type": "string"
           },
+          "cold": {
+            "type": "boolean"
+          },
           "companions": {
             "default": false,
             "type": "boolean"
+          },
+          "cores": {
+            "type": "integer"
           },
           "device": {
             "description": "UDID, name or `booted`",
@@ -246,6 +252,12 @@
               "type": "string"
             },
             "type": "object"
+          },
+          "gpu": {
+            "type": "string"
+          },
+          "memory_mb": {
+            "type": "integer"
           },
           "platform": {
             "enum": [
@@ -296,6 +308,9 @@
           "timeout_s": {
             "description": "seconds",
             "type": "integer"
+          },
+          "wipe_data": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -359,19 +374,6 @@
                     "type": "string"
                   }
                 },
-                "required": [
-                  "subject",
-                  "devices",
-                  "admissible",
-                  "costs",
-                  "boot_cpu_pct",
-                  "idle_cpu_pct",
-                  "boot_memory_bytes",
-                  "idle_memory_bytes",
-                  "memory_used_pct",
-                  "memory_available_bytes",
-                  "load"
-                ],
                 "type": "object"
               },
               "reasons": {
@@ -444,12 +446,6 @@
                 "type": "number"
               }
             },
-            "required": [
-              "waited_s",
-              "timed_out",
-              "canceled",
-              "steps"
-            ],
             "type": "object"
           },
           "procs": {

@@ -302,6 +302,21 @@ enum Cmd {
         /// Boot the device once it is made and wait for it, as `simee boot` does.
         #[arg(long)]
         boot: bool,
+        /// Android: the screen, `WIDTHxHEIGHT` or `WIDTHxHEIGHT@DPI` (default: the form factor's).
+        #[arg(long, value_name = "WxH[@DPI]")]
+        lcd: Option<String>,
+        /// Android: guest RAM in MiB.
+        #[arg(long, value_name = "MIB")]
+        ram_mb: Option<u64>,
+        /// Android: the Dalvik heap limit in MiB (`vm.heapSize`).
+        #[arg(long, value_name = "MIB")]
+        heap_mb: Option<u64>,
+        /// Android: guest CPU cores.
+        #[arg(long)]
+        cores: Option<u64>,
+        /// Android: the user data partition in MiB.
+        #[arg(long, value_name = "MIB")]
+        disk_mb: Option<u64>,
     },
     /// Delete a device and its data, unlinking it from every device it is linked to first.
     Delete { device: String },
@@ -349,6 +364,21 @@ enum Cmd {
         /// Android: once the device settles, the balloon holds this many MiB (implies --balloon).
         #[arg(long, value_name = "MIB")]
         balloon_mib: Option<u64>,
+        /// Android: boot without loading a snapshot.
+        #[arg(long)]
+        cold: bool,
+        /// Android: reset the device's user data before booting.
+        #[arg(long)]
+        wipe_data: bool,
+        /// Android: the renderer (`auto`, `host`, `swiftshader_indirect`, `angle_indirect`, `guest`, ...).
+        #[arg(long)]
+        gpu: Option<String>,
+        /// Android: guest RAM in MiB for this boot.
+        #[arg(long, value_name = "MIB")]
+        memory_mb: Option<u64>,
+        /// Android: guest CPU cores for this boot.
+        #[arg(long)]
+        cores: Option<u64>,
         /// Also boot the devices it is linked to (`simee links`): its phone first, then its watches
         /// and headsets. A companion that fails to boot is reported, not fatal.
         #[arg(long)]
@@ -2632,6 +2662,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             install,
             yes,
             boot,
+            lcd,
+            ram_mb,
+            heap_mb,
+            cores,
+            disk_mb,
         } => {
             let mut params = json!({"name": name, "device_type": device_type, "runtime": runtime, "platform": platform,
                 "system_image": system_image, "form_factor": form_factor});
@@ -2651,6 +2686,16 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if boot {
                 params["boot"] = json!(true);
             }
+            set_hardware(
+                &mut params,
+                [
+                    ("lcd", json!(lcd)),
+                    ("ram_mb", json!(ram_mb)),
+                    ("heap_mb", json!(heap_mb)),
+                    ("cores", json!(cores)),
+                    ("disk_mb", json!(disk_mb)),
+                ],
+            );
             let d = create_cli::create(params, create_cli::Extras { install, yes }, &mut call, err, &mut ask_a_person)?;
             writeln!(out, "{}", text(&d["udid"]))?;
             if let Some(id) = d["link"]["id"].as_str() {
@@ -2690,6 +2735,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             camera_front,
             balloon,
             balloon_mib,
+            cold,
+            wipe_data,
+            gpu,
+            memory_mb,
+            cores,
             companions,
             admission,
             admission_timeout,
@@ -2716,6 +2766,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 params["audio"] = json!(true);
             }
             set_balloon(&mut params, balloon, balloon_mib);
+            if cold {
+                params["cold"] = json!(true);
+            }
+            if wipe_data {
+                params["wipe_data"] = json!(true);
+            }
+            set_hardware(&mut params, [("gpu", json!(gpu)), ("memory_mb", json!(memory_mb)), ("cores", json!(cores))]);
             if companions {
                 params["companions"] = json!(true);
             }
@@ -4237,6 +4294,13 @@ fn set_admission(params: &mut Value, mode: Option<AdmissionMode>, timeout: Optio
 
 /// `--balloon` and `--balloon-mib` as `boot`'s and `boot_many`'s parameters (#2719), each only when
 /// given: an iOS device rejects neither, and an Android one boots without the balloon by default.
+/// Each hardware option that was given, by name (null ones are left out, so the API's defaults stay).
+fn set_hardware<const N: usize>(params: &mut Value, options: [(&str, Value); N]) {
+    for (name, value) in options.into_iter().filter(|(_, v)| !v.is_null()) {
+        params[name] = value;
+    }
+}
+
 fn set_balloon(params: &mut Value, balloon: bool, mib: Option<u64>) {
     if balloon {
         params["balloon"] = json!(true);

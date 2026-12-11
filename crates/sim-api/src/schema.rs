@@ -437,6 +437,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // boot, boot_many and park on Android (#2719): a balloon, and what it holds.
         "balloon" => Bool,
         "balloon_mib" => Int,
+        // boot and create on Android (#2515): hardware options.
+        "cold" | "wipe_data" => Bool,
+        "gpu" | "lcd" => Str,
+        "memory_mb" | "ram_mb" | "heap_mb" | "cores" | "disk_mb" => Int,
         "intensity" => Num,
         // environment (#1378)
         "time_of_day" | "brightness" | "heading" | "cloud_cover" | "tilt" | "roll" => Num,
