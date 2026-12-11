@@ -249,6 +249,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // App ops and the notification policy (#2472): each reads back what it set; get reads
         // (`call_effect`), and setting the same value again changes nothing more.
         "app_ops" | "notification_policy" => Set,
+        // Android notifications (#2471): `notifications` only reads; a post adds one.
+        "notifications" => Read,
+        "notification_post" => Act,
         // Android's display density and size (#159): reads back what it set; reset puts both back.
         "display_density" => Set,
         // The settings provider (#2444): get and list read (`call_effect`); put and delete read back
@@ -633,7 +636,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "device_finish"
         | "location_route" => Settings,
         // Simulated conditions (#165).
-        "fault" | "fault_state" | "app_compat" | "app_ops" | "notification_policy" => Settings,
+        "fault" | "fault_state" | "app_compat" | "app_ops" | "notification_policy" | "notifications" | "notification_post" => Settings,
         "display_density" => Settings,
         "settings" | "system" | "clock" | "ime" => Settings,
         "screen_awake" => Settings,

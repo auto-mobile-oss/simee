@@ -251,6 +251,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "side" if method == "window_mode" => Str,
         // app_ops and notification_policy (#2472): the op's name and the listener's component; the on/off fields.
         "op" | "listener" => Str,
+        // notification_post (#2471): the notification's title.
+        "title" if method == "notification_post" => Str,
         "enabled" | "dnd_access" | "listener_access" => Bool,
         // getprop (#2474): the property names to read.
         "keys" if method == "getprop" => Strings,

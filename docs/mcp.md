@@ -392,6 +392,8 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `fault`
   - `app_ops`
   - `notification_policy`
+  - `notifications`
+  - `notification_post`
   - `app_compat`
   - `fault_state`
   - `environment`
