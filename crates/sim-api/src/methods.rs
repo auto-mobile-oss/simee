@@ -43,7 +43,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host \
          (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD \
          home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is \
-         named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's, free \
+         named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (when Xcode's can be read), free \
          disk for AVDs and simee's state, and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a \
          person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary \
          counts the findings by status. `simee doctor` renders it",

@@ -272,6 +272,11 @@ fn core_simulator_warns_only_when_older_than_xcodes() {
     assert_eq!(find(&findings(&f), "core_simulator").status, Level::Ok);
     f.apple = Some(versions(None, Some("1200.1")));
     assert!(findings(&f).iter().all(|r| r.id != "core_simulator"));
+    // An Xcode whose requirement can't be read says so, with nothing to fix, rather than going silent.
+    f.apple = Some(versions(Some("1200.1"), None));
+    let all = findings(&f);
+    let r = find(&all, "core_simulator");
+    assert!(r.status == Level::Info && r.fix.is_none() && r.finding.contains("can't be read"), "{r:?}");
 }
 
 /// `--fix` runs only an Android `tooling_install`, once per distinct call; commands (sudo) and

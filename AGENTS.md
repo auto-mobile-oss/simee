@@ -99,7 +99,7 @@ argue with measured numbers against the stock tools, so keep the numbers current
   warm, median of at least 3 runs. Say what was run (`scripts/android-bench.sh`, `hyperfine`, a
   `--ignored` bench). A number measured on a different machine (a Linux VM bench) is labeled so.
 - Never publish an estimate, a number from memory, or a comparison that wasn't run. An
-  unmeasured claim goes under "Not yet measured" in `docs/benchmarks.md` until it is.
+  unmeasured claim goes in `docs/benchmarks-pending.md` (one bullet, added anywhere; never edit a shared anchor) until it is.
 - Re-run the stock comparison when the README's headline rows are more than about a month old,
   or when the stock tools ship a new release, and update the date.
 - Lead with what a user feels (time to a usable device, memory per device, time per automation
