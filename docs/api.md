@@ -2533,6 +2533,11 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   cut to `t` 0 and has `clipped: true`; one that ended before it isn't written. The manifest's
   `tracks.network` has the `count`, `bodies: false` and `kind`: `inspect` once a decrypted
   request is in it, else `proxy` (connections and tunnels by host).
+  Each line has the flow's `seq`. A WebSocket is written twice: at its upgrade (the handshake's
+  duration) and, when it closes, again with the same `seq` and `t` and `closed: true`, whose `end`,
+  `bytes_in` and `bytes_out` span the socket. A HAR export keeps one entry per `seq`, the closed row;
+  `recording_events` and a bundle's `network/flows.jsonl` carry both rows (a bundle's `count` counts
+  them), so a reader that wants one per socket keeps the `closed` row.
 - **Logs track.** With `logs` (the default) a take reads each of the device's log sources
   (`logcat`, `unified-log`) on a thread of its own into a 4 MiB staging queue, and writes it once
   a second to `logs/<source>.jsonl`: `{t, src_t, lvl, tag, pid, msg}`, `t` the line's own stamp

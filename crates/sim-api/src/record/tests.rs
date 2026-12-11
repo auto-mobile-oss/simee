@@ -1760,6 +1760,50 @@ mod flows {
     }
 
     #[test]
+    fn a_har_export_lists_a_closed_websocket_once_spanning_the_socket() {
+        let rig = Rig::new();
+        let (px, _dir) = proxy(&rig, "pixel");
+        let id = id_of(&rig.start(json!({})));
+        let take = rig.rec.take(&id).unwrap();
+        let mut f = flow(&take, i128::from(take.now_ns()), 3, "wss://chat.test/socket");
+        f.status = Some(101);
+        f.ws_open = true;
+        px.record_flow(f);
+        px.record_flow(flow(&take, i128::from(take.now_ns()), 40, "https://api.test/plain"));
+        let seq = px.flows()[0].seq;
+        px.record_ws_news(seq, sim_netshape::ws::Delta { keep: 1000, millis: 5000, closed: true, ..Default::default() });
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        assert_eq!(rows(&rig, &id).len(), 3, "the track keeps both rows of the socket");
+        let har = rig.root.0.join("ws.har");
+        let out = rig.call("recording_export", json!({"id": id, "format": "har", "path": har.to_str().unwrap()})).unwrap();
+        assert_eq!(out["entries"].as_u64(), Some(2), "{out}");
+        let text = std::fs::read_to_string(&har).unwrap();
+        let har: Value = serde_json::from_str(&text).unwrap();
+        let ws: Vec<&Value> = har["log"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["request"]["url"].as_str() == Some("wss://chat.test/socket"))
+            .collect();
+        assert_eq!(ws.len(), 1, "{text}");
+        assert!(ws[0]["time"].as_f64().unwrap() >= 5000.0, "spans the socket: {}", ws[0]["time"]);
+    }
+
+    #[test]
+    fn rows_without_a_seq_pass_and_a_closed_row_replaces_its_open_one() {
+        use crate::record::export::one_row_per_seq;
+        let got = one_row_per_seq(vec![
+            json!({"url": "a"}),
+            json!({"seq": 1, "url": "ws"}),
+            json!({"seq": 2, "url": "b"}),
+            json!({"seq": 1, "url": "ws", "closed": true}),
+            json!({"url": "a"}),
+        ]);
+        assert_eq!(got.iter().map(|r| r["url"].as_str().unwrap()).collect::<Vec<_>>(), ["a", "ws", "b", "a"]);
+        assert_eq!(got[1]["closed"], json!(true));
+    }
+
+    #[test]
     fn a_flow_that_began_before_the_recording_is_clipped_to_zero_and_one_that_ended_before_it_is_not_written() {
         let rig = Rig::new();
         let (px, _dir) = proxy(&rig, "pixel");
