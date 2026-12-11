@@ -143,7 +143,7 @@ pub(crate) fn create_hw(p: &Value) -> Result<sim_core::android_hw::CreateHw, Str
 
 /// The hardware options an iOS `boot` or `create` was given: refused, not dropped (#2515).
 // Called by the iOS backend, which only macOS builds.
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn reject_android_hw(method: &str, p: &Value) -> Result<(), String> {
     let keys: &[&str] = if method == "boot" {
         &["cold", "wipe_data", "gpu", "memory_mb", "cores"]
