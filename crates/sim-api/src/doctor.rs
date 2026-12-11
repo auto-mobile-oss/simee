@@ -49,11 +49,20 @@ fn xcode(dir: &str) -> Option<(Version, Option<String>)> {
     support::xcode_version(&std::fs::read_to_string(Path::new(app).join("Contents/version.plist")).ok()?)
 }
 
-/// The CoreSimulator version the Xcode at `dir` ships (its own copy, which first launch installs system-wide).
+/// The CoreSimulator version the Xcode at `dir` needs: its framework's version plist, found at
+/// the first of the layouts Xcodes have used.
 fn xcode_core_simulator(dir: &str) -> Option<String> {
-    let app = support::xcode_app(dir)?;
-    let info = Path::new(app).join("Contents/Developer/Library/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/Info.plist");
-    sim_apple_tooling::xcode::bundle_version(&std::fs::read_to_string(info).ok()?)
+    core_simulator_in(Path::new(support::xcode_app(dir)?))
+}
+
+/// The version of the first CoreSimulator framework under `app` that has a readable plist.
+fn core_simulator_in(app: &Path) -> Option<String> {
+    core::XCODE_CORE_SIMULATOR_DIRS.iter().flat_map(|d| core::FRAMEWORK_VERSION_PLISTS.iter().map(move |p| app.join(d).join(p))).find_map(
+        |path| {
+            let v = sim_apple_tooling::xcode::bundle_version(&std::fs::read_to_string(path).ok()?)?;
+            Some(v)
+        },
+    )
 }
 
 /// Whether `emu` carries the hypervisor entitlement (`codesign -d --entitlements`); `None` when
@@ -292,6 +301,24 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xcodes_core_simulator_is_read_from_the_first_layout_that_has_one() {
+        let app = std::env::temp_dir().join(format!("simee-doctor-xcode-{}", std::process::id()));
+        let plist =
+            |v: &str| format!("<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>{v}</string></dict></plist>");
+        let put = |dir: &str, file: &str, v: &str| {
+            let p = app.join(dir).join(file);
+            std::fs::create_dir_all(p.parent().expect("a parent")).expect("mkdir");
+            std::fs::write(p, plist(v)).expect("write");
+        };
+        assert_eq!(core_simulator_in(&app), None, "no framework, no version");
+        put("Contents/SharedFrameworks/CoreSimulator.framework", "Versions/A/Resources/Info.plist", "1100.2");
+        assert_eq!(core_simulator_in(&app).as_deref(), Some("1100.2"));
+        put("Contents/Developer/Library/PrivateFrameworks/CoreSimulator.framework", "Versions/A/Resources/Info.plist", "1200.10");
+        assert_eq!(core_simulator_in(&app).as_deref(), Some("1200.10"), "the first layout wins");
+        let _ = std::fs::remove_dir_all(&app);
+    }
 
     #[test]
     fn the_entitlement_must_be_true() {

@@ -4,6 +4,8 @@
 //! support matrix's verdict per feature is [`support::evaluate`]. A `warn` or `fail` always carries
 //! a fix: a command to run, an API method with its parameters, or a doc to read.
 
+use std::cmp::Ordering;
+
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -396,19 +398,50 @@ fn apple(facts: &Facts, out: &mut Vec<Finding>) {
         )),
         None => {}
     }
-    match (&a.core_simulator, &a.xcode_core_simulator) {
-        (Some(sys), Some(xc)) if sys == xc => {
-            out.push(row("xcode", "core_simulator", Level::Ok, format!("CoreSimulator {sys} matches Xcode's"), None))
+    if let (Some(sys), Some(xc)) = (&a.core_simulator, &a.xcode_core_simulator) {
+        match compare_versions(sys, xc) {
+            Some(Ordering::Less) => out.push(row(
+                "xcode",
+                "core_simulator",
+                Level::Warn,
+                format!("CoreSimulator {sys} is installed but the selected Xcode needs {xc}: simulators may not start or lack APIs"),
+                command("sudo xcodebuild -runFirstLaunch"),
+            )),
+            // Newer is normal with several Xcodes installed: the newest one's first launch put it there.
+            Some(Ordering::Greater) => out.push(row(
+                "xcode",
+                "core_simulator",
+                Level::Info,
+                format!("CoreSimulator {sys} is newer than the {xc} the selected Xcode needs, which is fine"),
+                None,
+            )),
+            Some(Ordering::Equal) => {
+                out.push(row("xcode", "core_simulator", Level::Ok, format!("CoreSimulator {sys} matches Xcode's"), None))
+            }
+            None => {}
         }
-        (Some(sys), Some(xc)) => out.push(row(
-            "xcode",
-            "core_simulator",
-            Level::Warn,
-            format!("CoreSimulator {sys} is installed but the selected Xcode ships {xc}: simulators may not start or lack APIs"),
-            command("sudo xcodebuild -runFirstLaunch"),
-        )),
-        _ => {}
     }
+}
+
+/// Where an Xcode (relative to its `.app`) keeps the CoreSimulator it needs, newest layout first.
+pub const XCODE_CORE_SIMULATOR_DIRS: &[&str] = &[
+    "Contents/Developer/Library/PrivateFrameworks/CoreSimulator.framework",
+    "Contents/Developer/Library/Frameworks/CoreSimulator.framework",
+    "Contents/SharedFrameworks/CoreSimulator.framework",
+];
+
+/// A framework's plists that carry its version, in the order to read them.
+pub const FRAMEWORK_VERSION_PLISTS: &[&str] = &["Versions/A/Resources/version.plist", "Versions/A/Resources/Info.plist"];
+
+/// Dotted versions compared number by number (`1200.10` is newer than `1200.9`); `None` when
+/// either has a part that isn't a number.
+pub fn compare_versions(a: &str, b: &str) -> Option<Ordering> {
+    let parts = |v: &str| v.trim().split('.').map(|p| p.parse::<u64>().ok()).collect::<Option<Vec<_>>>();
+    let (mut x, mut y) = (parts(a)?, parts(b)?);
+    let n = x.len().max(y.len());
+    x.resize(n, 0);
+    y.resize(n, 0);
+    Some(x.cmp(&y))
 }
 
 /// The fixes `doctor --fix` may run on its own: an Android `tooling_install`, which needs no sudo

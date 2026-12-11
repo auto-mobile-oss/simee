@@ -2487,25 +2487,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Doctor { json, fix, yes } => {
             let mut r = call("doctor", json!({}))?;
             if fix {
-                let fixes = sim_core::doctor::unattended_fixes(&r);
-                if fixes.is_empty() {
-                    writeln!(err, "simee: nothing to fix without sudo or an Apple ID")?;
-                }
-                for f in &fixes {
-                    writeln!(
-                        err,
-                        "simee: {}: {}",
-                        f["id"].as_str().unwrap_or(""),
-                        doctor::fix_text(&json!({"kind": "method", "method": f["method"], "params": f["params"]}))
-                    )?;
-                }
-                if !fixes.is_empty() && (yes || ask_a_person(&format!("run {} fix(es)?", fixes.len()))?.unwrap_or(false)) {
-                    for f in &fixes {
-                        let mut params = f["params"].clone();
-                        params["confirm"] = json!(true);
-                        let done = call(f["method"].as_str().unwrap_or(""), params)?;
-                        writeln!(err, "simee: {}: {} done", f["id"].as_str().unwrap_or(""), done["done"])?;
-                    }
+                let mut ask = |q: &str| ask_a_person(q);
+                if doctor::run_fixes(&r, yes, &mut ask, &mut call, err)? {
                     r = call("doctor", json!({}))?;
                 }
             }

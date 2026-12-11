@@ -238,10 +238,20 @@ fn a_bad_renderer_override_fails_with_its_own_fix() {
     assert!(matches!(&r.fix, Some(Fix::Command { command }) if command == "emu -provision-renderer"), "{r:?}");
 }
 
-/// CoreSimulator older than the selected Xcode's warns with the first-launch fix; equal is ok;
-/// unreadable says nothing.
+/// Versions compare number by number, not as text; a part that isn't a number can't be compared.
 #[test]
-fn core_simulator_is_checked_against_xcodes() {
+fn versions_compare_numerically() {
+    use std::cmp::Ordering::*;
+    assert_eq!(compare_versions("1200.10", "1200.9"), Some(Greater));
+    assert_eq!(compare_versions("1174.21", "1200.1"), Some(Less));
+    assert_eq!(compare_versions("1200", "1200.0"), Some(Equal));
+    assert_eq!(compare_versions("1200.1", "1200.1.beta"), None);
+}
+
+/// A system CoreSimulator older than the Xcode's needs warns with the first-launch fix; newer is
+/// information with nothing to fix; equal is ok; an unreadable side says nothing.
+#[test]
+fn core_simulator_warns_only_when_older_than_xcodes() {
     let mut f = mac();
     let versions = |sys: Option<&str>, xc: Option<&str>| Apple {
         license_accepted: Some(true),
@@ -249,11 +259,15 @@ fn core_simulator_is_checked_against_xcodes() {
         core_simulator: sys.map(Into::into),
         xcode_core_simulator: xc.map(Into::into),
     };
-    f.apple = Some(versions(Some("1174.21"), Some("1200.1")));
+    f.apple = Some(versions(Some("1200.9"), Some("1200.10")));
     let all = findings(&f);
     let r = find(&all, "core_simulator");
-    assert!(r.status == Level::Warn && r.finding.contains("1174.21") && r.finding.contains("1200.1"), "{r:?}");
+    assert!(r.status == Level::Warn && r.finding.contains("1200.9") && r.finding.contains("1200.10"), "{r:?}");
     assert!(matches!(&r.fix, Some(Fix::Command { command }) if command == "sudo xcodebuild -runFirstLaunch"), "{r:?}");
+    f.apple = Some(versions(Some("1200.10"), Some("1200.9")));
+    let all = findings(&f);
+    let r = find(&all, "core_simulator");
+    assert!(r.status == Level::Info && r.fix.is_none(), "newer is not a problem: {r:?}");
     f.apple = Some(versions(Some("1200.1"), Some("1200.1")));
     assert_eq!(find(&findings(&f), "core_simulator").status, Level::Ok);
     f.apple = Some(versions(None, Some("1200.1")));
@@ -271,7 +285,7 @@ fn unattended_fixes_are_android_installs_only() {
         {"area": "android", "id": "images", "status": "ok", "fix": install},
         {"area": "xcode", "id": "license", "status": "fail", "fix": {"kind": "command", "command": "sudo xcodebuild -license accept"}},
         {"area": "disk", "id": "avd", "status": "warn", "fix": {"kind": "method", "method": "storage", "params": {}}},
-        {"area": "x", "id": "y", "status": "fail", "fix": {"kind": "doc", "doc": "docs/android.md"}},
+        {"area": "x", "id": "y", "status": "fail", "fix": {"kind": "doc", "doc": "docs/cli.md"}},
     ]});
     let fixes = unattended_fixes(&report);
     assert_eq!(fixes.len(), 1, "{fixes:?}");
