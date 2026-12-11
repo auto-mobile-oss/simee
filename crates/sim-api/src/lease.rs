@@ -602,4 +602,81 @@ mod tests {
         b.call("device_lease", &json!({"device": d, "action": "release", "owner": "ci"})).expect("release");
         std::fs::remove_file(path).ok();
     }
+
+    /// The multi-client run (#2461): three socket clients and an in-process session (what the
+    /// desktop and an in-process MCP server are) on one device share the process's one table: take,
+    /// renew, refuse, expire, force, and the turn a mutating call holds.
+    #[test]
+    fn many_clients_share_one_table_through_lease_renew_expiry_force_and_serialization() {
+        let d = udid(9);
+        let path = crate::transport::test_endpoint(&format!("simee-lease-e2e-{}.sock", std::process::id()));
+        crate::serve_in_background(path.clone()).expect("bind");
+        let (mut a, mut b, mut c) = (
+            crate::Client::connect(&path).expect("a"),
+            crate::Client::connect(&path).expect("b"),
+            crate::Client::connect(&path).expect("c"),
+        );
+        let mut local = Session::default();
+        let tap = json!({"device": d, "x": 1, "y": 1});
+        let refused = |e: &str, who: &str| e.starts_with("device_owned_by_other:") && e.contains(&format!("`{who}`"));
+
+        // A takes a short lease; every other client, socket or in-process, is refused naming A.
+        let got = a.call("device_lease", &json!({"device": d, "action": "acquire", "owner": "alice", "ttl_s": 0.4})).expect("acquire");
+        assert_eq!(got["holder"]["owner"], "alice");
+        let e = b.call("tap", &tap).expect_err("refused");
+        assert!(refused(&e, "alice"), "{e}");
+        let e = call(&mut local, "tap", &tap).expect_err("the in-process session is refused too");
+        assert!(refused(&e, "alice"), "{e}");
+        // The lease table is one: the in-process session reads the holder a socket client took.
+        let seen = call(&mut local, "device_lease", &json!({"device": d})).expect("status");
+        assert_eq!(seen["holder"]["owner"], "alice");
+        // Another owner can neither take, renew nor release it.
+        for action in ["acquire", "renew", "release"] {
+            let e = c.call("device_lease", &json!({"device": d, "action": action, "owner": "carol"})).expect_err(action);
+            assert!(refused(&e, "alice"), "{action}: {e}");
+        }
+        // A renews it for a long time, past the first ttl, so it is still A's.
+        a.call("device_lease", &json!({"device": d, "action": "renew", "owner": "alice", "ttl_s": 30})).expect("renew");
+        std::thread::sleep(Duration::from_millis(500));
+        let e = b.call("tap", &tap).expect_err("still leased");
+        assert!(refused(&e, "alice"), "{e}");
+
+        // B forces it over; A is refused, naming B.
+        let forced = b.call("device_lease", &json!({"device": d, "action": "force", "owner": "bob", "ttl_s": 0.3})).expect("force");
+        assert_eq!(forced["previous"]["owner"], "alice");
+        let e = a.call("tap", &tap).expect_err("refused");
+        assert!(refused(&e, "bob"), "{e}");
+        // B's lease lapses at its ttl with no timer: the next call finds the device free.
+        std::thread::sleep(Duration::from_millis(400));
+        let e = a.call("tap", &tap).expect_err("no simulator on this host");
+        assert!(!e.starts_with("device_"), "{e}");
+        let e = call(&mut local, "tap", &tap).expect_err("no simulator on this host");
+        assert!(!e.starts_with("device_"), "{e}");
+
+        // Serialization: while one call holds the device's turn, a tap from each of two clients
+        // waits (neither answers), and both run once it ends.
+        let mut s = Session::default();
+        let turn = admit(&mut s, "tap", &tap).expect("the first call's turn");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiters: Vec<_> = [a, b]
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut client)| {
+                let (tx, tap) = (tx.clone(), tap.clone());
+                std::thread::spawn(move || {
+                    let r = client.call("tap", &tap);
+                    tx.send(i).expect("send");
+                    r
+                })
+            })
+            .collect();
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "a tap ran while another held the device");
+        drop(turn);
+        for w in waiters {
+            let e = w.join().expect("thread").expect_err("no simulator on this host");
+            assert!(!e.starts_with("device_"), "{e}");
+        }
+        drop(c);
+        std::fs::remove_file(path).ok();
+    }
 }

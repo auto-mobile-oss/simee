@@ -1777,6 +1777,9 @@ pure server state: no stock tool does this, so `backend` doesn't apply, and a se
 - **When it ends besides the ttl.** A lease taken on a socket connection ends when that connection closes, unless
   `persist: true` (the CLI sends it: each command is its own connection). A session with no connection of its own
   (`simee --in-process`, MCP) holds by `owner` only, so its lease lasts until its ttl or a release.
+- **One table per process.** The table is the process's, not a client's: the desktop's own calls, an in-process MCP
+  server and every socket client of the server they run in (the desktop serves the socket too) read and change the same
+  leases. Two processes (a desktop and a separate `simee serve`) each have their own.
 - **Observers.** `observe` attaches the socket connection as a read-only observer of the device (at most 32 per
   device); while the device is leased, its mutating calls fail with `device_observer_read_only`, naming the holder.
   `unobserve` or closing the connection detaches it. Observers need a socket connection, so MCP has none.
