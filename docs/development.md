@@ -1090,7 +1090,8 @@ dependencies (#1768). The rules:
   entry only with room under 8 GB for it beside the others. For the same reason the website's
   wasm build (`website.yml`) has no `rust-cache` entry, and `software-mode.yml` and
   `bench-linux.yml` provision the Android SDK with `emu -provision` on every run instead of
-  caching it (#1977).
+  caching it (#1977). `windows-x86-boot.yml` caches only the image's `kernel-ranchu` and
+  `source.properties` (about 20 MB), not the 1.8 GB system image.
 - The `cache-usage` job of `ci.yml` runs on main's pushes once CI's saving jobs are done, with
   `actions: write` (which only it and `cache-prune.yml` have): `scripts/ci/cache-prune.sh`, then
   `scripts/ci/cache-usage.sh`, which prints the

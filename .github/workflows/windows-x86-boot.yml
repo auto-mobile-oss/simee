@@ -102,15 +102,17 @@ jobs:
         with:
           shared-key: windows-x86-boot
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The image is about 1.5 GB; only the kernel is read, but emu's provisioning verifies and
-      # installs the whole package, and the cache keeps the next run from downloading it again.
-      # Only main saves it (docs/development.md "CI cache"): a pull request's own 1.8 GB copy put
-      # the Actions cache over its budget.
+      # x86_boot reads only kernel-ranchu (about 20 MB); source.properties is used only for the
+      # revision line. The cache keeps those two files rather than the whole 1.8 GB image, whose
+      # saves made GitHub batch-evict other entries (#1977). Provisioning still runs on a miss,
+      # and only main saves (docs/development.md "CI cache").
       - id: image-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}\sdk\system-images\android-36\google_apis\x86_64
-          key: windows-sysimg-android-36-google_apis-x86_64-v1
+          path: |
+            ${{ runner.temp }}\sdk\system-images\android-36\google_apis\x86_64\kernel-ranchu
+            ${{ runner.temp }}\sdk\system-images\android-36\google_apis\x86_64\source.properties
+          key: windows-sysimg-android-36-google_apis-x86_64-kernel-v2
       - name: Provision the system image (emu -provision, no Java)
         if: steps.image-cache.outputs.cache-hit != 'true'
         shell: bash
@@ -121,8 +123,10 @@ jobs:
         if: steps.image-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}\sdk\system-images\android-36\google_apis\x86_64
-          key: windows-sysimg-android-36-google_apis-x86_64-v1
+          path: |
+            ${{ runner.temp }}\sdk\system-images\android-36\google_apis\x86_64\kernel-ranchu
+            ${{ runner.temp }}\sdk\system-images\android-36\google_apis\x86_64\source.properties
+          key: windows-sysimg-android-36-google_apis-x86_64-kernel-v2
       - name: Build x86_boot
         shell: bash
         run: cargo build --locked --release -p simee-emu-vmm --example x86_boot
