@@ -2682,8 +2682,10 @@ fold, the keyguard dismissed after each fold, and the guest's log read beside th
 - **After.** On a guest that logs its transitions, a fold's frames are held from the console
   command on, not from the guest's new size; a turn the guest makes once laid out at the new
   size makes the view wait for that turn's display change too, whichever order its lines
-  arrive in; and the view goes out 50 ms after the awaited change ends
-  (`sim_core::fold::FINISH_GRACE_NS`), so a turn logged in the same millisecond is seen first.
+  arrive in; and, for a fold or unfold made while turned, the view goes out 50 ms after the
+  awaited change ends (`sim_core::fold::FINISH_GRACE_NS`), so a turn logged in the same
+  millisecond is seen first. A turn alone and a fold made unturned have no grace (#3184), and a
+  guest that logs no transitions keeps its old settling time when it turns.
   Over 2 folds and 2 unfolds while turned on each AVD, plus 2 of each with the keyguard in front
   and a fold, 4 `rotate`s, unfold and 4 `rotate`s on the Pixel Fold, every frame at a new size was
   the guest's settled layout, upright, with its turn record. From the console command to that
@@ -2719,6 +2721,10 @@ in front, the keyguard dismissed after each fold, and auto-rotate on in both pos
   after a fold, rotating to the sensor's side) is logged after its frames and still shows one
   sideways frame, and the frame shown at the transition's end can be the animation's last,
   slightly tilted one.
+- **After #3184.** The rotation timings above stand: a plain `rotate` has no 50 ms grace (it
+  only applies to a fold made while turned), so its path is the one measured on 2026-12-10. They
+  were not re-measured for this change (no device was available); it is covered by unit tests
+  in `sim_core::fold`.
 
 ## Whole-system profiler (in progress, #186)
 
