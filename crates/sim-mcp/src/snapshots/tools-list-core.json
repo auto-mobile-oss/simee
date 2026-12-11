@@ -202,7 +202,7 @@
         "readOnlyHint": false,
         "title": "boot"
       },
-      "description": "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon gives free memory back, balloon_mib MiB held once settled. companions: linked too, phone first. admission refuse fails unless admitted; wait waits. Acts on the device. Can take a while: a tasks-capable client gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?. Toolsets: core, lifecycle.",
+      "description": "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon gives free memory back, balloon_mib MiB held once settled. companions: linked too, phone first. admission refuse fails unless admitted; wait waits. Acts on the device. Can take a while: a tasks-capable client polls a task.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "admission": {
@@ -486,7 +486,7 @@
         "readOnlyHint": false,
         "title": "shutdown"
       },
-      "description": "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true records that device's own launchd_sim and its process tree, asks the service whatever the state, then stops each recorded process still running, re-parented ones too (up to about 42 s); returns swept (processes stopped after the service's call) and killed (of those, the ones that needed SIGKILL). Destructive: deletes, stops or overwrites something; deleted data is not recovered. Can take a while: a tasks-capable client gets a task to poll. Needs the user's confirmation for a device this client didn't boot: a client that supports elicitation asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?, force?. Toolsets: core, lifecycle.",
+      "description": "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true records that device's own launchd_sim and its process tree, asks the service whatever the state, then stops each recorded process still running, re-parented ones too (up to about 42 s); returns swept (processes stopped after the service's call) and killed (of those, the ones that needed SIGKILL). Destructive: deletes, stops or overwrites something; deleted data is not recovered. Can take a while: a tasks-capable client polls a task. Needs the user's confirmation for a device this client didn't boot: a client that supports elicitation asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?, force?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "confirm": {
@@ -981,7 +981,7 @@
         "readOnlyHint": false,
         "title": "type"
       },
-      "description": "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, and a field that keeps text gets a `warning`; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only. Acts on the device. Can take a while: a tasks-capable client gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock). Toolsets: core, input.",
+      "description": "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, and a field that keeps text gets a `warning`; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only. Acts on the device. Can take a while: a tasks-capable client polls a task.\n\nPlatforms: Android, iOS. Parameters: device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock). Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -1214,7 +1214,7 @@
         "readOnlyHint": false,
         "title": "install"
       },
-      "description": "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed: skip an identical build ({skipped: true, reason}); reset_data: clear the app's data too. Acts on the device. Can take a while: a tasks-capable client gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
+      "description": "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed: skip an identical build ({skipped: true, reason}); reset_data: clear the app's data too. Acts on the device. Can take a while: a tasks-capable client polls a task.\n\nPlatforms: Android, iOS. Parameters: device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -2060,7 +2060,7 @@
         "readOnlyHint": false,
         "title": "rotate"
       },
-      "description": "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens, finding its hinge pose first (can take seconds). Android: lock or user_rotation (0-3 clockwise) sets the auto-rotate lock and the side it holds instead (see display_profile), read back as {locked, user_rotation}. Acts on the device. Can take a while: a tasks-capable client gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: set?. Toolsets: core, input.",
+      "description": "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens, finding its hinge pose first (can take seconds). Android: lock or user_rotation (0-3 clockwise) sets the auto-rotate lock and the side it holds instead (see display_profile), read back as {locked, user_rotation}. Acts on the device. Can take a while: a tasks-capable client polls a task.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: set?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
