@@ -1302,7 +1302,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "privacy",
-        "device, action(grant|revoke|deny|reset|read), service?, bundle_id; iOS: set?",
+        "device, action(grant|revoke|deny|reset|read), service?, bundle_id, backend?(auto|native|stock); iOS: set?",
         "Privacy permission (#2470): grant, revoke, deny (denied with no prompt), reset (not determined: the next request \
          prompts) or read (changes nothing; service defaults to all, the whole app); service is required for the rest. Every \
          action reads back and returns states: {name: {state: granted|denied|limited|not_determined, ...}}; a change that \
