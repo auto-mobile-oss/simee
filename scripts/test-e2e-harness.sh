@@ -70,6 +70,19 @@ regress, lost = h.compare(rows, base)
 eq([r["method"] for r in regress], ["kill"], "compare regressions")
 eq([r["method"] for r in lost], ["tap"], "compare lost")
 
+# the baseline: a full run replaces it; a partial run replaces only the methods it ran
+old = {"api|ios|kill|-": "fail", "api|ios|gone|-": "fail", "api|android|tap|-": "pass", "mcp|ios|kill|native": "pass"}
+run = [{"front": "api", "platform": "ios", "method": "kill", "backend": "-", "result": "pass"}]
+eq(h.updated_baseline(old, run, full=True), {"api|ios|kill|-": "pass"}, "baseline full")
+eq(h.updated_baseline(old, run, full=False), {"api|ios|gone|-": "fail", "api|android|tap|-": "pass", "mcp|ios|kill|native": "pass", "api|ios|kill|-": "pass"}, "baseline partial")
+
+# an unnamed method runs only when it names a device; one that doesn't may act on the whole host
+host_row = {"method": "prune_all", "params": "older_than?", "platforms": ["ios"]}
+why, _ = h.plan(h.Case({"method": "prune_all", "auto": True}, "ios", None, host_row), env)
+eq(why.startswith("no fixture"), True, "auto without a device")
+dev_row = {"method": "screen", "params": "device", "platforms": ["ios"]}
+eq(h.plan(h.Case({"method": "screen", "auto": True}, "ios", None, dev_row), env), (None, {"device": "emulator-5554"}), "auto with a device")
+
 # matrix.json: parses, and every entry names a method and a known phase
 m = json.loads((h.HERE / "matrix.json").read_text())
 for e in m["entries"]:

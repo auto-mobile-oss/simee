@@ -1,8 +1,8 @@
 # simee end-to-end report (20261211T085016Z)
 
-simee 0.4.0 built at `20d298243` (harness at `this PR`), arm64 Darwin 26.6.2, mode full, 650 s.
+simee 0.4.0 built at `20d298243` (harness: 730c6c1f2 with this PR's harness, uncommitted), arm64 Darwin 26.6.2, mode full, 650 s.
 
-The first report: a `--profile dist` build of main at 20d298243 (release.yml's build, ad-hoc signed, with the iOS camera shim beside it). `cert_remove`'s three rows were verified after this run with a fixture fix (the CA's `sha256` is the fingerprint) and pass in the baseline. The five failures are #3188.
+A curated report (kept reports carry a note on what was edited by hand). The first report: a `--profile dist` build of main at 20d298243 (release.yml's build, ad-hoc signed, with the iOS camera shim beside it). `cert_remove`'s three rows were verified after this run with a fixture fix (the CA's `sha256` is the fingerprint) and pass in the baseline. The five failures are #3188.
 - ios: `simee-e2e-085016` (com.apple.CoreSimulator.SimRuntime.iOS-27-2), booted in 33767 ms
 - android: `simee_e2e_085016` (system image 36), booted in 12004 ms
 

@@ -5,7 +5,7 @@
 # scriptable flags, deletes the devices, and writes report.json and report.md. Exits 1 on a
 # regression from scripts/e2e/baseline.json, 2 on a setup error.
 #
-#   scripts/e2e-harness.sh --smoke                       # a few minutes: the smoke set
+#   scripts/e2e-harness.sh --smoke                       # the smoke set (about 6 minutes)
 #   scripts/e2e-harness.sh                               # every method (about 11 minutes)
 #   scripts/e2e-harness.sh --simee dist/simee --platform android --only 'screenshot|tap'
 #   scripts/e2e-harness.sh --update-baseline             # record this run as the baseline

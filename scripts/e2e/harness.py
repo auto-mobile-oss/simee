@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 """The end-to-end method matrix (scripts/e2e-harness.sh runs this; docs/development.md "End-to-end harness").
 
 Creates its own iOS simulator and Android AVD, boots them, calls every method in `help` on each
@@ -25,6 +25,8 @@ import json
 import os
 import platform as host_platform
 import re
+import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -75,7 +77,11 @@ class Client:
             self.sock = None
 
     def call(self, method: str, params: dict, timeout: float) -> object:
-        s = self._connect()
+        try:
+            s = self._connect()
+        except OSError as e:
+            self.sock = None
+            raise CallError(f"no simee serve at {self.path}: {e}") from None
         self.n += 1
         s.settimeout(timeout)
         try:
@@ -89,7 +95,10 @@ class Client:
             self.close()  # the reply may still come: a new connection starts clean
             raise CallError(f"timeout after {timeout:.0f} s" if isinstance(e, socket.timeout) else str(e)) from None
         line, self.buf = self.buf.split(b"\n", 1)
-        reply = json.loads(line)
+        try:
+            reply = json.loads(line)
+        except json.JSONDecodeError as e:
+            raise CallError(f"a reply that isn't JSON: {e}") from None
         if not reply.get("ok"):
             err = reply.get("error")
             raise CallError(err if isinstance(err, str) else json.dumps(err))
@@ -342,6 +351,10 @@ def plan(c: Case, env: dict, front: str = "api", before_saves: set[str] | None =
         missing = [r for r in req if r not in AUTO_FILL]
         if missing:
             return "no fixture for " + ", ".join(missing), {}
+        # A method that names no device may act on the whole host (a prune, a reset of every
+        # device): it runs only once matrix.json names it.
+        if "device" not in req:
+            return "no fixture: names no device, so matrix.json must say how to call it", {}
         params = {r: AUTO_FILL[r] for r in req}
     # What a front can't pass (MCP answers a screenshot in its result, never to a path).
     params = {k: v for k, v in params.items() if k not in c.entry.get(f"{front}_drop", [])}
@@ -372,78 +385,85 @@ def run_platform(sock: str, plat: str, cases: list[Case], env: dict, results: Re
         if c.plat != plat:
             continue
         name = c.method + (f"#{c.variant}" if c.variant else "")
-        if c.full_only and env.get("_smoke"):
-            continue
-        if time.monotonic() > deadline:
-            results.add("api", plat, name, c.backend, "skip", 0, "the run's time budget ran out")
-            continue
-        if env.get("_gone"):
-            results.add("api", plat, name, c.backend, "skip", 0, f"the device stopped during {env['_gone']}")
-            continue
-        env["backend"] = c.backend or "auto"
-        # A variable a before call saves is the one the case uses: plan once to skip early, and
-        # again after those calls (an `act` on the window its own observe just named).
-        why, p = plan(c, env, before_saves={v for b in c.before for v in b.get("save", {})})
+        try:
+            run_case(client, plat, c, name, env, results, deadline)
+        except Exception as e:  # noqa: BLE001 - one broken case is a fail row, not a dead platform
+            results.add("api", plat, name, c.backend, "fail", 0, f"the harness failed on this case: {type(e).__name__}: {e}")
+    client.close()
+
+
+def run_case(client: "Client", plat: str, c: Case, name: str, env: dict, results: Results, deadline: float) -> None:
+    if c.full_only and env.get("_smoke"):
+        return
+    if time.monotonic() > deadline:
+        results.add("api", plat, name, c.backend, "skip", 0, "the run's time budget ran out")
+        return
+    if env.get("_gone"):
+        results.add("api", plat, name, c.backend, "skip", 0, f"the device stopped during {env['_gone']}")
+        return
+    env["backend"] = c.backend or "auto"
+    # A variable a before call saves is the one the case uses: plan once to skip early, and
+    # again after those calls (an `act` on the window its own observe just named).
+    why, p = plan(c, env, before_saves={v for b in c.before for v in b.get("save", {})})
+    if why:
+        results.add("api", plat, name, c.backend, "skip", 0, why)
+        return
+    for b in c.before:
+        for var in b.get("save", {}):
+            env.pop(var, None)
+    for b in c.before:
+        try:
+            got = client.call(b["method"], subst(b.get("params", {}), env), float(b.get("timeout", 60)))
+            for var, path in b.get("save", {}).items():
+                env[var] = dig(got, path)
+        except (CallError, KeyError, IndexError, TypeError) as e:
+            log(f"{name}: setup {b['method']} failed: {e}")
+    if c.before:
+        why, p = plan(c, env)
         if why:
             results.add("api", plat, name, c.backend, "skip", 0, why)
-            continue
-        for b in c.before:
-            for var in b.get("save", {}):
-                env.pop(var, None)
-        for b in c.before:
+            return
+    t0 = time.monotonic()
+    try:
+        while True:
             try:
-                got = client.call(b["method"], subst(b.get("params", {}), env), float(b.get("timeout", 60)))
-                for var, path in b.get("save", {}).items():
-                    env[var] = dig(got, path)
-            except (CallError, KeyError, IndexError, TypeError) as e:
-                log(f"{name}: setup {b['method']} failed: {e}")
-        if c.before:
-            why, p = plan(c, env)
-            if why:
-                results.add("api", plat, name, c.backend, "skip", 0, why)
-                continue
-        t0 = time.monotonic()
-        try:
-            while True:
+                res = client.call(c.method, p, c.timeout)
+                break
+            except CallError as e:
+                if not (c.retry_on and re.search(c.retry_on, str(e), re.I) and time.monotonic() - t0 < c.retry_s):
+                    raise
+                time.sleep(2)
+        ms = (time.monotonic() - t0) * 1000
+        dump(env, name, c.backend, res)
+        used = res.get("backend_used") if isinstance(res, dict) else None
+        if c.expect_error:
+            results.add("api", plat, name, c.backend, "fail", ms, f"expected an error matching {c.expect_error!r}, got a result")
+        elif c.backend and used and used != c.backend:
+            results.add("api", plat, name, c.backend, "fail", ms, f"asked for {c.backend}, ran {used}: {res.get('fallback_reason', '')}", backend_used=used)
+        else:
+            results.add("api", plat, name, c.backend, "pass", ms, backend_used=used)
+            for var, path in c.save.items():
                 try:
-                    res = client.call(c.method, p, c.timeout)
-                    break
-                except CallError as e:
-                    if not (c.retry_on and re.search(c.retry_on, str(e), re.I) and time.monotonic() - t0 < c.retry_s):
-                        raise
-                    time.sleep(2)
-            ms = (time.monotonic() - t0) * 1000
-            dump(env, name, c.backend, res)
-            used = res.get("backend_used") if isinstance(res, dict) else None
-            if c.expect_error:
-                results.add("api", plat, name, c.backend, "fail", ms, f"expected an error matching {c.expect_error!r}, got a result")
-            elif c.backend and used and used != c.backend:
-                results.add("api", plat, name, c.backend, "fail", ms, f"asked for {c.backend}, ran {used}: {res.get('fallback_reason', '')}", backend_used=used)
-            else:
-                results.add("api", plat, name, c.backend, "pass", ms, backend_used=used)
-                for var, path in c.save.items():
-                    try:
-                        env[var] = dig(res, path)
-                    except (KeyError, IndexError, TypeError):
-                        log(f"{name}: no {path} in the result for {var}")
-        except CallError as e:
-            ms = (time.monotonic() - t0) * 1000
-            msg = str(e)
-            if c.expect_error and re.search(c.expect_error, msg, re.I):
-                results.add("api", plat, name, c.backend, "pass", ms, f"expected error: {msg}")
-            elif any(re.search(x, msg, re.I) for x in c.skip_if_error):
-                results.add("api", plat, name, c.backend, "skip", ms, f"environment: {msg}")
-            elif DEVICE_GONE.search(msg) and not device_running(client, env["device"]) and c.method not in ("shutdown", "delete", "erase", "boot"):
-                results.add("api", plat, name, c.backend, "fail", ms, f"the device stopped during the run (files/{plat}/emu-logs may say why): {msg}")
-                env["_gone"] = name
-            else:
-                results.add("api", plat, name, c.backend, "fail", ms, msg)
-        for a in c.after:
-            try:
-                client.call(a["method"], subst(a.get("params", {}), env), float(a.get("timeout", 60)))
-            except (CallError, KeyError) as e:
-                log(f"{name}: cleanup {a['method']} failed: {e}")
-    client.close()
+                    env[var] = dig(res, path)
+                except (KeyError, IndexError, TypeError):
+                    log(f"{name}: no {path} in the result for {var}")
+    except CallError as e:
+        ms = (time.monotonic() - t0) * 1000
+        msg = str(e)
+        if c.expect_error and re.search(c.expect_error, msg, re.I):
+            results.add("api", plat, name, c.backend, "pass", ms, f"expected error: {msg}")
+        elif any(re.search(x, msg, re.I) for x in c.skip_if_error):
+            results.add("api", plat, name, c.backend, "skip", ms, f"environment: {msg}")
+        elif DEVICE_GONE.search(msg) and not device_running(client, env["device"]) and c.method not in ("shutdown", "delete", "erase", "boot"):
+            results.add("api", plat, name, c.backend, "fail", ms, f"the device stopped during the run (files/{plat}/emu-logs may say why): {msg}")
+            env["_gone"] = name
+        else:
+            results.add("api", plat, name, c.backend, "fail", ms, msg)
+    for a in c.after:
+        try:
+            client.call(a["method"], subst(a.get("params", {}), env), float(a.get("timeout", 60)))
+        except (CallError, KeyError) as e:
+            log(f"{name}: cleanup {a['method']} failed: {e}")
 
 
 def dump(env: dict, name: str, backend: str | None, res: object) -> None:
@@ -498,52 +518,75 @@ def run_cli(simee: str, envp: dict, devs: dict, results: Results, out: Path, cas
 
 
 class Mcp:
-    def __init__(self, simee: str, envp: dict) -> None:
-        self.p = subprocess.Popen([simee, "mcp", "--no-audit-log", "--admission", "ignore"], env=envp, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    """`simee mcp` over stdio. One reader thread files every reply by its id, so a call that timed
+    out can't take the next call's reply."""
+
+    def __init__(self, simee: str, envp: dict, admission: str) -> None:
+        # Its own session: a terminal's Ctrl-C reaches the harness, which cleans up, and not the server.
+        self.p = subprocess.Popen([simee, "mcp", "--no-audit-log", "--admission", admission], env=envp, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
         self.n = 0
+        self.replies: dict[int, dict] = {}
+        self.cv = threading.Condition()
+        self.done = False
+        threading.Thread(target=self._read, daemon=True).start()
 
     def rpc(self, method: str, params: dict, timeout: float = 120) -> dict:
         self.n += 1
-        assert self.p.stdin and self.p.stdout
-        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params}) + "\n")
-        self.p.stdin.flush()
-        box: list[str] = []
-        t = threading.Thread(target=lambda: box.append(self._read(self.n)), daemon=True)
-        t.start()
-        t.join(timeout)
-        if not box:
-            raise CallError(f"timeout after {timeout:.0f} s")
-        reply = json.loads(box[0])
+        want = self.n
+        assert self.p.stdin
+        try:
+            self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": want, "method": method, "params": params}) + "\n")
+            self.p.stdin.flush()
+        except OSError as e:
+            raise CallError(f"mcp server gone: {e}") from None
+        end = time.monotonic() + timeout
+        with self.cv:
+            while want not in self.replies and not self.done:
+                left = end - time.monotonic()
+                if left <= 0:
+                    raise CallError(f"timeout after {timeout:.0f} s")
+                self.cv.wait(left)
+            reply = self.replies.pop(want, None)
+        if reply is None:
+            raise CallError("mcp server exited")
         if "error" in reply:
             raise CallError(json.dumps(reply["error"]))
         return reply["result"]
 
-    def _read(self, want: int) -> str:
+    def _read(self) -> None:
         assert self.p.stdout
-        while True:
-            line = self.p.stdout.readline()
-            if not line:
-                return json.dumps({"error": "mcp server exited"})
+        for line in self.p.stdout:
             try:
                 msg = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if msg.get("id") == want:
-                return line
+            if isinstance(msg, dict) and isinstance(msg.get("id"), int):
+                with self.cv:
+                    self.replies[msg["id"]] = msg
+                    self.cv.notify_all()
+        with self.cv:
+            self.done = True
+            self.cv.notify_all()
 
     def close(self) -> None:
         if self.p.stdin:
-            self.p.stdin.close()
-        try:
-            self.p.wait(15)
-        except subprocess.TimeoutExpired:
-            self.p.send_signal(signal.SIGINT)
-            self.p.wait(10)
+            try:
+                self.p.stdin.close()
+            except OSError:
+                pass
+        for sig, wait in ((None, 15), (signal.SIGINT, 10), (signal.SIGKILL, 10)):
+            if sig is not None:
+                self.p.send_signal(sig)
+            try:
+                self.p.wait(wait)
+                return
+            except subprocess.TimeoutExpired:
+                continue
 
 
-def run_mcp(simee: str, envp: dict, help_rows: list[dict], results: Results, cases: list[Case], env_by_plat: dict) -> None:
+def run_mcp(simee: str, envp: dict, help_rows: list[dict], results: Results, cases: list[Case], env_by_plat: dict, admission: str) -> None:
     envp = {**envp, "SIMEE_MCP_TOOLSETS": "all"}
-    m = Mcp(simee, envp)
+    m = Mcp(simee, envp, admission)
     try:
         t0 = time.monotonic()
         try:
@@ -651,30 +694,62 @@ def find_fixture(args_path: str | None, pattern: str, root: Path) -> str | None:
     return str(hits[0]) if hits else None
 
 
-def make_devices(c: Client, plats: list[str], args: argparse.Namespace, run_id: str, results: Results) -> dict[str, dict]:
-    """Creates and boots one device per platform; returns {plat: {id, name, ...}}."""
-    made: dict[str, dict] = {}
+def create_admission(admission: str) -> str:
+    """create and clone take refuse or ignore; wait is for boots."""
+    return "ignore" if admission == "ignore" else "refuse"
+
+
+def boot_gate(args: argparse.Namespace) -> None:
+    """`$BOOT_PREFIX true` before each boot (e.g. `boot-slot.sh --`): a host gate admits the boot
+    and spaces boots apart. A gate that refuses ends the run as a setup error."""
+    prefix = os.environ.get("BOOT_PREFIX", "")
+    if not prefix:
+        return
+    cp = subprocess.run([*shlex.split(prefix), "true"], check=False)
+    if cp.returncode != 0:
+        raise CallError(f"the boot gate ({prefix}) refused: exit {cp.returncode}")
+
+
+def make_devices(c: Client, plats: list[str], args: argparse.Namespace, run_id: str, results: Results, made: dict[str, dict]) -> None:
+    """Creates and boots one device per platform into `made` ({plat: {id, name, ...}}), each one
+    as soon as it exists, so a failure part way leaves `made` naming every device to delete."""
     for plat in plats:
         name = f"simee-e2e-{run_id}" if plat == "ios" else f"simee_e2e_{run_id}"
-        p = {"name": name, "platform": plat, "created_by": "e2e", "admission": "ignore"}
+        p = {"name": name, "platform": plat, "created_by": "e2e", "admission": create_admission(args.admission)}
         if plat == "ios":
             p.update(device_type=args.ios_device_type, runtime=args.ios_runtime)
         else:
             p.update(system_image=args.android_image)
         log(f"creating {plat} device {name}")
         t0 = time.monotonic()
-        c.call("create", p, 300)
+        try:
+            # create takes no `wait`: under --admission wait, a hold is tried again, for up to 15
+            # minutes, as a boot's own wait would.
+            give_up = time.monotonic() + 900
+            while True:
+                try:
+                    c.call("create", p, 300)
+                    break
+                except CallError as e:
+                    if args.admission != "wait" or "admission hold" not in str(e) or time.monotonic() > give_up:
+                        raise
+                    log(f"{plat}: the host has no room yet; trying create again in 30 s ({str(e)[:120]})")
+                    time.sleep(30)
+        finally:
+            # Named even when create failed or timed out: it may have made the device anyway.
+            dev = next((d for d in c.call("devices", {"platform": plat}, 120) if d.get("name") == name), None)
+            if dev:
+                made[plat] = {"id": dev["udid"], "name": name}
         results.add("api", plat, "create", None, "pass", (time.monotonic() - t0) * 1000)
-        devs = c.call("devices", {"platform": plat}, 120)
-        dev = next(d for d in devs if d.get("name") == name)
-        made[plat] = {"id": dev["udid"], "name": name}
+        if plat not in made:
+            raise CallError(f"created {name}, but devices doesn't list it")
     for plat in plats:
         log(f"booting {plat} device {made[plat]['name']}")
+        boot_gate(args)
         t0 = time.monotonic()
-        c.call("boot", {"device": made[plat]["id"], "admission": "ignore"}, 900)
+        c.call("boot", {"device": made[plat]["id"], "admission": args.admission}, 900)
         made[plat]["boot_ms"] = round((time.monotonic() - t0) * 1000)
         results.add("api", plat, "boot#first", None, "pass", made[plat]["boot_ms"])
-    return made
 
 
 def run_before(sock: str, c: Case, env: dict) -> None:
@@ -760,6 +835,22 @@ def compare(rows: list[dict], baseline: dict) -> tuple[list[dict], list[dict]]:
     return regress, lost
 
 
+def updated_baseline(base: dict[str, str], rows: list[dict], full: bool) -> dict[str, str]:
+    """The baseline after a run: a full run replaces it; a partial one (--smoke, --only, one
+    platform or front) replaces the keys of the methods it ran on the fronts and platforms it ran,
+    so a key no run produces any more doesn't stay excused."""
+    new = {row_key(r): r["result"] for r in rows}
+    if full:
+        return new
+    scope = {(r["front"], r["platform"], r["method"].split("#")[0].split(" (")[0]) for r in rows}
+
+    def covered(k: str) -> bool:
+        front, plat, method, _ = k.split("|")
+        return (front, plat, method.split("#")[0].split(" (")[0]) in scope
+
+    return {**{k: v for k, v in base.items() if not covered(k)}, **new}
+
+
 def write_report(out: Path, meta: dict, rows: list[dict], regress: list[dict], lost: list[dict]) -> None:
     (out / "report.json").write_text(json.dumps({"meta": meta, "results": rows, "regressions": regress, "lost": lost}, indent=1) + "\n")
     count: dict[tuple, dict] = {}
@@ -793,7 +884,7 @@ def esc(s: str) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(prog="scripts/e2e-harness.sh", description=__doc__.split("\n\n")[0])
-    ap.add_argument("--smoke", action="store_true", help="only the matrix's smoke set (a few minutes)")
+    ap.add_argument("--smoke", action="store_true", help="only the matrix's smoke set (about 6 minutes)")
     ap.add_argument("--platform", choices=("ios", "android", "both"), default="both")
     ap.add_argument("--fronts", default="api,cli,mcp,desktop", help="comma list of api, cli, mcp, desktop")
     ap.add_argument("--simee", help="the simee binary (default: target/release/simee, else simee on PATH)")
@@ -804,6 +895,7 @@ def main() -> int:
     ap.add_argument("--no-compare", action="store_true", help="report only; never fail on regressions")
     ap.add_argument("--build-commit", help="the commit the simee under test was built from (default: this checkout's, when the simee is built in it)")
     ap.add_argument("--keep-devices", action="store_true", help="leave the devices for a look afterwards")
+    ap.add_argument("--admission", choices=("wait", "refuse", "ignore"), default="wait", help="the host admission gate for boots (default wait: boot when the host has room); create and clone refuse, or ignore with ignore")
     ap.add_argument("--ios-device-type", default="iPhone 17")
     ap.add_argument("--ios-runtime", default=os.environ.get("SIMEE_E2E_IOS_RUNTIME", ""), help="runtime identifier or version (default: the newest)")
     ap.add_argument("--android-image", default=os.environ.get("SIMEE_E2E_ANDROID_IMAGE", "36"), help="system image or API level (default 36)")
@@ -832,7 +924,9 @@ def main() -> int:
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out = Path(args.out or ROOT / "target/e2e" / stamp).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    run_id = stamp[-7:-1].lower()
+    # Unique across runs and hosts' lanes: the date, the time and a random suffix (the sweep deletes
+    # every device whose name starts with this run's).
+    run_id = f"{stamp[2:8]}{stamp[9:15]}{secrets.token_hex(2)}"
     # A short private directory for the socket (sockaddr_un holds about 103 bytes on macOS).
     tmp = Path(tempfile.mkdtemp(prefix="simee-e2e-"))
     sock = str(tmp / "s.sock")
@@ -840,7 +934,9 @@ def main() -> int:
     (out / "state").mkdir(exist_ok=True)
     (out / "files").mkdir(exist_ok=True)
     serve_log = open(out / "serve.log", "w")
-    serve = subprocess.Popen([simee, "serve"], env=envp, stdout=serve_log, stderr=subprocess.STDOUT)
+    # Its own session: a terminal's Ctrl-C reaches only the harness, which still needs the server
+    # to delete the devices.
+    serve = subprocess.Popen([simee, "serve"], env=envp, stdout=serve_log, stderr=subprocess.STDOUT, start_new_session=True)
     log(f"simee serve pid {serve.pid}, socket {sock}, reports in {out}")
     results = Results()
     made: dict[str, dict] = {}
@@ -856,6 +952,7 @@ def main() -> int:
         raise KeyboardInterrupt(signum)
 
     signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGHUP, on_signal)
     code = 0
     try:
         wait_socket(sock, 30)
@@ -873,7 +970,7 @@ def main() -> int:
             else:
                 best = max(rts, key=lambda r: [int(x) for x in re.findall(r"\d+", r["name"])])
                 args.ios_runtime = best["identifier"]
-        made = make_devices(c, plats, args, run_id, results)
+        make_devices(c, plats, args, run_id, results, made)
         meta["devices"] = {p: {"name": d["name"], "boot_ms": d.get("boot_ms"), "detail": args.ios_runtime if p == "ios" else f"system image {args.android_image}"} for p, d in made.items()}
         # Each platform's substitutions.
         env_by_plat: dict[str, dict] = {}
@@ -886,7 +983,7 @@ def main() -> int:
             e = {
                 "device": d["id"], "name": d["name"], "run": run_id, "out": str(out), "files": str(files),
                 "w": w, "h": h, "cx": w // 2, "cy": h // 2, "x1": w // 2, "y1": h * 3 // 4, "y2": h // 4,
-                "plat": plat, "_smoke": args.smoke,
+                "plat": plat, "_smoke": args.smoke, "admission": args.admission, "create_admission": create_admission(args.admission),
             }
             pem = throwaway_ca(files)
             if pem:
@@ -929,7 +1026,8 @@ def main() -> int:
                     if state is None:
                         live.pop(p)
                     elif state != "Booted":
-                        c.call("boot", {"device": d["id"], "admission": "ignore"}, 900)
+                        boot_gate(args)
+                        c.call("boot", {"device": d["id"], "admission": args.admission}, 900)
                 except CallError as e:
                     log(f"{p}: couldn't boot for the CLI and MCP fronts: {e}")
                     live.pop(p, None)
@@ -942,7 +1040,9 @@ def main() -> int:
             run_cli(simee, envp, live, results, out / "files", front_cases, env_by_plat)
         if "mcp" in fronts:
             stop_readers(sock, live)
-            run_mcp(simee, envp, help_rows, results, front_cases, env_by_plat)
+            # simee mcp's --admission takes refuse or ignore (an agent asks to wait per call); its
+            # smoke set boots nothing.
+            run_mcp(simee, envp, help_rows, results, front_cases, env_by_plat, create_admission(args.admission))
         if "desktop" in fronts:
             run_desktop(desktop, envp, results, out / "files")
     except KeyboardInterrupt:
@@ -972,9 +1072,10 @@ def main() -> int:
     write_report(out, meta, results.rows, regress, lost)
     n = {k: sum(1 for r in results.rows if r["result"] == k) for k in ("pass", "fail", "skip")}
     log(f"{n['pass']} pass, {n['fail']} fail, {n['skip']} skip; {len(regress)} regressions; report: {out / 'report.md'}")
-    if args.update_baseline:
-        base = baseline.get("results", {})
-        base.update({row_key(r): r["result"] for r in results.rows})
+    if args.update_baseline and code:
+        log("baseline not written: the run didn't finish (setup error or interrupted)")
+    elif args.update_baseline:
+        base = updated_baseline(baseline.get("results", {}), results.rows, full=not (args.smoke or args.only) and set(plats) == set(PLATFORMS) and fronts >= {"api", "cli", "mcp", "desktop"})
         Path(args.baseline).write_text(json.dumps({"updated": stamp, "build_commit": build, "harness_commit": commit, "results": dict(sorted(base.items()))}, indent=1) + "\n")
         log(f"baseline written: {args.baseline}")
     if code:

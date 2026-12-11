@@ -304,13 +304,13 @@
     {"method": "shutdown", "phase": "teardown", "smoke": true, "params": {"device": "{device}"}, "timeout": 300},
     {"method": "thumbnail", "variant": "off", "phase": "teardown", "params": {"device": "{device}", "path": "{files}/thumb-off.png"}},
     {"method": "rename", "phase": "teardown", "params": {"device": "{device}", "name": "{name}-renamed"}, "android": {"skip": "renaming an AVD renames its directory and its id, which the rest of the run names: covered by the e2e_android test"}, "after": [{"method": "rename", "params": {"device": "{device}", "name": "{name}"}}]},
-    {"method": "clone", "phase": "teardown", "params": {"device": "{device}", "name": "{name}-clone", "admission": "ignore"}, "timeout": 600, "save": {"clone_id": "udid"}},
+    {"method": "clone", "phase": "teardown", "params": {"device": "{device}", "name": "{name}-clone", "admission": "{create_admission}"}, "timeout": 600, "save": {"clone_id": "udid"}},
     {"method": "delete", "phase": "teardown", "params": {"device": "{clone_id}"}, "timeout": 300},
     {"method": "export", "phase": "teardown", "full_only": true, "params": {"device": "{device}", "to": "{files}/device-bundle.tar"}, "timeout": 900},
     {"method": "import", "phase": "teardown", "full_only": true, "params": {"from": "{files}/device-bundle.tar", "name": "{name}-imported", "created_by": "e2e"}, "timeout": 900, "save": {"imported_id": "device.udid"}, "after": [{"method": "delete", "params": {"device": "{imported_id}"}, "timeout": 300}]},
     {"method": "erase", "phase": "teardown", "params": {"device": "{device}"}, "timeout": 300},
-    {"method": "boot", "phase": "teardown", "params": {"device": "{device}", "admission": "ignore"}, "timeout": 900},
-    {"method": "boot_many", "phase": "teardown", "params": {"devices": ["{device}"], "admission": "ignore"}, "timeout": 900},
+    {"method": "boot", "phase": "teardown", "params": {"device": "{device}", "admission": "{admission}"}, "timeout": 900},
+    {"method": "boot_many", "phase": "teardown", "params": {"devices": ["{device}"], "admission": "{admission}"}, "timeout": 900},
     {"method": "create", "setup_row": true}
   ]
 }
