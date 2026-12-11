@@ -451,8 +451,9 @@ impl FrameStore {
     }
 
     /// The guest's log reported a window transition ([`GuestTransition`]): when it is the end of
-    /// the display change a view waits for, the view is shown [`sim_core::fold::FINISH_GRACE_NS`]
-    /// later (with the guest's next frame, or a tick then), unless the guest turns meanwhile and
+    /// the display change a view waits for, the view is shown (with the guest's next frame, or a
+    /// tick) at once, or, for a fold or unfold made while turned,
+    /// [`sim_core::fold::FINISH_GRACE_NS`] later, unless the guest turns meanwhile and
     /// the view waits for that turn's transition too.
     pub fn guest_transition(self: &Arc<Self>, transition: GuestTransition) {
         let due = self.follow_step(|follow, now| {
@@ -1932,7 +1933,7 @@ mod tests {
         store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(3));
         assert_eq!((red(&store), store.frames(), store.rotation()), ((4, 1), n, Rotation::Deg0), "held");
         store.guest_transition(GuestTransition::Finished { id: 2 });
-        advance(&store, sim_core::fold::FINISH_GRACE_NS);
+        advance(&store, 0);
         assert_eq!((red(&store), store.frames(), store.rotation()), ((4, 3), n + 1, Rotation::Deg90), "the new layout, turned");
         store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(4));
         assert_eq!(store.frames(), n + 2, "and frames count again");

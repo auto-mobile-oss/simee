@@ -491,7 +491,8 @@ pub enum FrameStep {
 /// transition it then sends ([`ViewFollow::transition_sent`]) finishes
 /// ([`ViewFollow::transition_finished`], at most [`SETTLE_NS`]; an app's transition finishing
 /// meanwhile, such as the one a Pixel Fold's hinge starts, doesn't count), and the view is shown
-/// with the turn it reported last, [`FINISH_GRACE_NS`] after it, with the next frame or a tick.
+/// with the turn it reported last, with the next frame or a tick: [`FINISH_GRACE_NS`] after it for
+/// a fold or unfold made while turned, at once otherwise.
 /// On a guest that logs its transitions its frames are held from the request on: its log
 /// reaches emu after its frames, and a frame drawn before emu read the new size can already be
 /// its transition's (unfolding while turned: its rotation animation, in the folded view). A turn
@@ -527,8 +528,8 @@ struct Pending {
     settling_until: Option<u64>,
     /// The `CHANGE` transition the guest sent once settling: the one whose end shows the view.
     change: Option<u32>,
-    /// That transition finished: the view goes out at `settling_until` ([`FINISH_GRACE_NS`]
-    /// later) unless the guest turns first.
+    /// That transition finished: the view goes out at `settling_until` (a fold or unfold made
+    /// while turned: [`FINISH_GRACE_NS`] later; otherwise at once) unless the guest turns first.
     finished: bool,
     /// A `CHANGE` transition the guest had sent when it turned before it finished: the turn
     /// plays in a later one, which is the one to wait for.
@@ -924,8 +925,8 @@ mod tests {
         assert_eq!(finished(&mut f, 13, 52), None);
         assert_eq!(finished(&mut f, 14, 53), None);
         assert_eq!(f.presented(55), FrameStep::Hold);
-        // ...until its display change finishes: the view then (a moment later, for a turn that
-        // may follow it), and the frames after it counted.
+        // ...until its display change finishes: the view then (an unturned fold has no grace),
+        // and the frames after it counted.
         f.transition_sent(15, true);
         assert_eq!(finished(&mut f, 15, 60), Some(Shown { view: FOLDED, rotation: Rotation::Deg0 }));
         assert!(!f.waiting());
@@ -1039,7 +1040,8 @@ mod tests {
         f.transition_finished(id, now_ns);
     }
 
-    /// [`finish`], then what a tick shows once [`FINISH_GRACE_NS`] has passed with no turn.
+    /// [`finish`], then what a tick shows once [`FINISH_GRACE_NS`] has passed with no turn (a
+    /// grace only a fold or unfold made while turned has).
     fn finished(f: &mut ViewFollow, id: u32, now_ns: u64) -> Option<Shown> {
         finish(f, id, now_ns);
         f.tick(now_ns + FINISH_GRACE_NS)
