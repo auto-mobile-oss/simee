@@ -390,6 +390,7 @@ pub mod testing {
         out
     }
 
+    #[cfg(not(target_family = "wasm"))]
     /// An APK whose manifest declares `package` and `android:versionName` `version`.
     pub fn apk(package: &str, version: &str) -> Vec<u8> {
         const NS: u32 = 0;
