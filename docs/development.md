@@ -1165,8 +1165,13 @@ checkout and at the end):
   when a job starts: rustdoc merges each run into cross-crate files there, and a run stopped
   mid-write left one truncated that failed every later `cargo doc` (#1507). They are shared by every job on that runner, which is fine while only the owner's pull
   requests run there: a job that wrote into them could change what later jobs build. A runner's
-  directory over `SIMEE_CI_TARGET_MAX_GB` (default 60) is emptied when a job starts and again
-  when one ends, so two runners stay near 120 GB between them. That `rm -rf` takes its path only
+  directory over `SIMEE_CI_TARGET_MAX_GB` (default 60) is cut back when a job starts and again
+  when one ends, so two runners stay near 120 GB between them. It measures after each step and
+  stops once under the cap: first the `target/*/ci/incremental/` entries no job has touched since
+  the last job started (an `incremental-stamp` file in the runner's directory marks that), then all
+  of `incremental/`, and only if the directory is still over, everything. Incremental state is
+  most of the bytes, and without it the next build recompiles only what changed, not a cold
+  build (a full wipe cost about 11 minutes in lint-test). Every `rm -rf` takes its path only
   from `RUNNER_WORKSPACE`, which Actions won't let a step overwrite, and refuses a directory that
   resolves anywhere else, so no step's `GITHUB_ENV` can point it at other files;
 - `HOME`, `TMPDIR`, `SIMEE_STATE_DIR` (the MCP audit log, token and certificate follow it),
