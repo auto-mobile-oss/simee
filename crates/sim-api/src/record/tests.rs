@@ -2388,7 +2388,7 @@ mod audio_tap {
 
     use std::sync::mpsc::{Sender, channel};
 
-    use sim_audio::stream::Buffer;
+    use sim_audio::stream::{Buffer, Item};
     use sim_recording::recording::audio::{self, IndexLine};
 
     use super::*;
@@ -2396,7 +2396,7 @@ mod audio_tap {
     const RATE: u32 = 48_000;
     const BUF: usize = 512;
 
-    type Feed = Arc<Mutex<Option<Sender<Buffer>>>>;
+    type Feed = Arc<Mutex<Option<Sender<Item>>>>;
 
     /// Gives every take a source fed through the returned sender; how many were started.
     fn fake_audio(rec: &Recorders) -> (Arc<AtomicUsize>, Feed) {
@@ -2434,9 +2434,9 @@ mod audio_tap {
             let guard = feed.lock().unwrap();
             let tx = guard.as_ref().unwrap();
             // Before the take: dropped. Then three buffers, one missing, two more.
-            tx.send(buffer(origin - 50_000_000, 9)).unwrap();
+            tx.send(buffer(origin - 50_000_000, 9).into()).unwrap();
             for i in [0u64, 1, 2, 4, 5] {
-                tx.send(buffer(t0 + i * step, 1000 + i as i16)).unwrap();
+                tx.send(buffer(t0 + i * step, 1000 + i as i16).into()).unwrap();
             }
         }
         wait_until("the first buffer to name the track", || rig.manifest(&id).audio.is_some());
@@ -2471,8 +2471,12 @@ mod audio_tap {
         {
             let guard = feed.lock().unwrap();
             let tx = guard.as_ref().unwrap();
-            tx.send(Buffer { t_mono_ns: origin + 100_000_000, sample_rate: RATE, pcm: vec![1; 480 * 2], discontinuity: false }).unwrap();
-            tx.send(Buffer { t_mono_ns: origin + 110_000_000, sample_rate: 44_100, pcm: vec![2; 441 * 2], discontinuity: true }).unwrap();
+            tx.send(Buffer { t_mono_ns: origin + 100_000_000, sample_rate: RATE, pcm: vec![1; 480 * 2], discontinuity: false }.into())
+                .unwrap();
+            // #3144: the rebuild's mark has no samples and writes nothing.
+            tx.send(Item::RebuildBegan { t_mono_ns: origin + 105_000_000 }).unwrap();
+            tx.send(Buffer { t_mono_ns: origin + 110_000_000, sample_rate: 44_100, pcm: vec![2; 441 * 2], discontinuity: true }.into())
+                .unwrap();
         }
         wait_until("the first buffer to name the track", || rig.manifest(&id).audio.is_some());
         let stopped: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
@@ -2564,7 +2568,7 @@ mod audio_tap {
                         origin.store(sim_hostclock::mono_ns(), Ordering::SeqCst);
                     }
                     match n.fetch_add(1, Ordering::SeqCst) {
-                        0 => Ok(Some(buffer(origin.load(Ordering::SeqCst), 7))),
+                        0 => Ok(Some(buffer(origin.load(Ordering::SeqCst), 7).into())),
                         _ => Err("the audio helper's stream ended in a record".into()),
                     }
                 }),

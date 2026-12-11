@@ -13,8 +13,11 @@
 //       as it runs, prints the started line (with the host timebase), then streams every buffer as
 //       a binary record on stdout: host ticks of its first sample (u64 LE, the IO proc's input
 //       AudioTimeStamp.mHostTime), frames (u32 LE), flags (u32 LE: 1 = the tap was rebuilt before
-//       it, 2 = the end), the sample rate of its tap (u32 LE: a rebuilt tap may run at another),
-//       then frames x 2 s16le samples. Ends with an end record and the stats line.
+//       it, 2 = the end, 4 = a rebuild began), the sample rate of its tap (u32 LE: a rebuilt tap
+//       may run at another), then frames x 2 s16le samples. A rebuild-began record (#3144) has no
+//       samples and carries the host time the running tap was stopped for a rebuild, after every
+//       buffer of that tap: until the next buffer (flagged 1) the device's audio is unknown. Ends
+//       with an end record and the stats line.
 import CoreAudio
 import Foundation
 
@@ -86,7 +89,7 @@ func devices() {
     })
 }
 
-let flagRebuilt: UInt32 = 1, flagEnd: UInt32 = 2
+let flagRebuilt: UInt32 = 1, flagEnd: UInt32 = 2, flagRebuilding: UInt32 = 4
 
 final class Capture: @unchecked Sendable {
     let lock = NSLock()
@@ -265,7 +268,13 @@ func tap(root: pid_t, out: String?, mute: Bool, stream: Bool) {
     while stop.wait(timeout: .now() + 0.5) == .timedOut {
         let now = Set(deviceClients(root: root))
         guard !now.isEmpty, now != current || !live else { continue }
+        // A running tap's stop is marked once (a retry of a failed rebuild has none to stop), after
+        // its last buffer: the time until the rebuilt tap's first buffer is unknown, not quiet.
+        let stoppedAt = mach_absolute_time()
         session.stop()
+        if stream && live {
+            capture.lock.lock(); capture.appendRecord(hostTime: stoppedAt, frames: 0, flags: flagRebuilding, rate: 0); capture.lock.unlock()
+        }
         live = false
         // Set before the new tap starts, so its first buffer carries it.
         capture.lock.lock(); capture.rebuilt = true; capture.lock.unlock()

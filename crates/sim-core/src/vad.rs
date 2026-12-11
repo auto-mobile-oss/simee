@@ -16,14 +16,11 @@
 //! delivered yet is not known to be quiet (the iOS helper takes a while to start, and again after
 //! a rebuild): idle time counts only once a buffer has arrived, or [`STARTUP_GRACE_NS`] has passed
 //! for a device that sends nothing at all, and the time before the first buffer never counts toward
-//! a hold. [`Detector::rebuilt`] skips a rebuild's gap, which is unknown, not quiet, and restarts
-//! the hold after it. [`arrival_start_ns`] places buffers by arrival for hosts whose stamps are on
-//! another process's clock.
-//!
-//! Limit: the iOS helper says a tap was rebuilt only on the first buffer after the rebuild, so
-//! while the rebuild runs, [`Detector::idle_until`] counts the gap as silence; a rebuild longer
-//! than [`IDLE_SLACK_NS`] plus the hold can meet a silence wait while sound plays. Closing it needs
-//! a "rebuild began" record from the helper.
+//! a hold. A rebuild is unknown time, not quiet: the iOS helper marks where it began
+//! ([`Detector::rebuild_began`], #3144), which stops idle accounting until the next buffer, and
+//! [`Detector::rebuilt`] (that buffer's discontinuity) skips the gap and restarts the hold after
+//! it. [`arrival_start_ns`] places buffers by arrival for hosts whose stamps are on another
+//! process's clock.
 
 /// The share of a window's energy (its channels averaged) a tone must carry to count as present.
 pub const TONE_SHARE: f64 = 0.4;
@@ -127,6 +124,8 @@ pub struct Detector {
     cursor_ns: u64,
     /// Whether idle time counts: a buffer has arrived, or the startup grace has passed.
     live: bool,
+    /// A tap rebuild began here and no buffer has come since: idle time past it is unknown.
+    rebuild_began_ns: Option<u64>,
     rate: u32,
     /// The current window: its start, sum of squares of every sample, sample count, frames.
     win_start_ns: u64,
@@ -151,6 +150,7 @@ impl Detector {
             origin_ns,
             cursor_ns: origin_ns,
             live: false,
+            rebuild_began_ns: None,
             rate: 0,
             win_start_ns: origin_ns,
             win_sum_sq: 0.0,
@@ -179,6 +179,8 @@ impl Detector {
         if rate == 0 || channels == 0 || pcm.len() < channels {
             return self.matched;
         }
+        // Any buffer ends a rebuild's unknown time.
+        self.rebuild_began_ns = None;
         if !self.live {
             // The time before the first buffer is unknown, not quiet: only the startup grace
             // (`idle_until`) may call a device that sends nothing silent.
@@ -224,7 +226,17 @@ impl Detector {
     /// unknown, so it is skipped rather than counted as quiet, and the hold starts again there.
     pub fn rebuilt(&mut self, t_ns: u64) {
         self.live = true;
+        self.rebuild_began_ns = None;
         self.skip_to(t_ns);
+    }
+
+    /// The tap stopped for a rebuild at `t_ns` (the iOS helper's rebuild mark, #3144): from there
+    /// until the next buffer, the device's audio is unknown, so [`Detector::idle_until`] counts
+    /// idle time as silence only up to the mark (less [`IDLE_SLACK_NS`], as for a running tap).
+    /// The next buffer ([`Detector::feed`], after [`Detector::rebuilt`] for one that says it
+    /// follows a rebuild) resumes idle accounting.
+    pub fn rebuild_began(&mut self, t_ns: u64) {
+        self.rebuild_began_ns = Some(self.rebuild_began_ns.map_or(t_ns, |t| t.min(t_ns)));
     }
 
     /// Skips the unknown time up to `t_ns`: it is neither quiet nor sound, so it counts toward no
@@ -250,13 +262,20 @@ impl Detector {
     /// tap is known to be live: a buffer has arrived, or [`STARTUP_GRACE_NS`] has passed since the
     /// origin.
     pub fn idle_until(&mut self, now_ns: u64) -> Option<Match> {
+        let mut until = now_ns.saturating_sub(IDLE_SLACK_NS);
+        if let Some(began) = self.rebuild_began_ns {
+            // Rebuilding: only the old tap's time is known, and only once it is live.
+            if !self.live {
+                return self.matched;
+            }
+            until = until.min(began.saturating_sub(IDLE_SLACK_NS));
+        }
         if !self.live {
             if now_ns.saturating_sub(self.origin_ns) < STARTUP_GRACE_NS {
                 return self.matched;
             }
             self.live = true;
         }
-        let until = now_ns.saturating_sub(IDLE_SLACK_NS);
         if until > self.cursor_ns {
             self.quiet_span(until);
         }
@@ -621,6 +640,73 @@ mod tests {
         assert_eq!(d.feed(t + 600 * MS, RATE, 2, &silence(0.02)), None);
         let m = feed_all(&mut d, t + 620 * MS, &silence(0.5)).0.expect("held 500 ms after the rebuild");
         assert!((700..=720).contains(&m.at_ms), "{m:?}");
+    }
+
+    /// #3144: a rebuild longer than the hold, marked as it begins, can't meet a silence wait
+    /// while sound plays on either side of it.
+    #[test]
+    fn a_marked_rebuild_is_unknown_time_not_silence() {
+        let mut d = detector(Until::Silence);
+        let (m, t) = feed_all(&mut d, T0, &tone_s16(440.0, RATE, 2, 0.3, 0.5));
+        assert_eq!(m, None, "sound is playing");
+        d.rebuild_began(t);
+        // 2 s with no buffers while the tap rebuilds: polled as `audio_wait` does.
+        for ms in (20..=2_000).step_by(20) {
+            assert_eq!(d.idle_until(t + ms * MS), None, "{ms} ms into the rebuild");
+        }
+        d.rebuilt(t + 2_000 * MS);
+        let (m, t) = feed_all(&mut d, t + 2_000 * MS, &tone_s16(440.0, RATE, 2, 0.3, 0.5));
+        assert_eq!(m, None, "sound after the rebuild too");
+        // The first buffer resumes idle accounting: a tap that then goes quiet meets the wait.
+        let m = d.idle_until(t + 800 * MS).expect("quiet after the rebuilt tap's last buffer");
+        assert!(m.at_ms >= 2_600, "{m:?}");
+    }
+
+    /// A mark before any buffer (a rebuild while the helper starts) holds off the startup grace
+    /// too, until a buffer comes.
+    #[test]
+    fn a_rebuild_mark_before_the_first_buffer_holds_off_the_grace() {
+        let mut d = detector(Until::Silence);
+        d.rebuild_began(T0 + 300 * MS);
+        assert_eq!(d.idle_until(T0 + 3_000 * MS), None, "past the grace, but rebuilding");
+        let (m, t) = feed_all(&mut d, T0 + 3_000 * MS, &tone_s16(440.0, RATE, 2, 0.2, 0.5));
+        assert_eq!(m, None);
+        assert!(d.idle_until(t + 800 * MS).is_some(), "a buffer ends the rebuild even without its flag");
+    }
+
+    /// The review of #3138: one detector fed 48 kHz, then 44.1 kHz (a tap rebuilt at another rate)
+    /// cuts its windows at the new rate and names the tone from the new rate's samples.
+    #[test]
+    fn a_sample_rate_change_mid_wait_keeps_measuring() {
+        let feed_at = |d: &mut Detector, t_ns: u64, rate: u32, pcm: &[i16]| {
+            let per = (rate / 100) as usize * 2;
+            let mut t = t_ns;
+            let mut first = None;
+            for chunk in pcm.chunks(per) {
+                first = first.or(d.feed(t, rate, 2, chunk));
+                t += (chunk.len() / 2) as u64 * 1_000_000_000 / u64::from(rate);
+            }
+            (first, t)
+        };
+        // A 1 kHz tone at 48 kHz, then a 2 kHz tone at 44.1 kHz: the tone wait for 2 kHz is met
+        // only after the change, where the 44.1 kHz audio starts.
+        let mut d = Detector::new(Config { min_ms: 100, ..Config::new(Until::Tone(2_000.0)) }, T0);
+        let (m, t) = feed_at(&mut d, T0, 48_000, &tone_s16(1_000.0, 48_000, 2, 0.3, 0.5));
+        assert_eq!(m, None, "no 2 kHz at 48 kHz");
+        let (m, _) = feed_at(&mut d, t, 44_100, &tone_s16(2_000.0, 44_100, 2, 0.3, 0.5));
+        let m = m.expect("2 kHz at 44.1 kHz");
+        assert!((300..=320).contains(&m.at_ms), "{m:?}");
+        assert!((100..=120).contains(&m.duration_ms), "{m:?}");
+        // The tail is the new rate's: the strongest frequency is 2 kHz, not one read at 48 kHz.
+        let hz = d.level().peak_hz.expect("a tone");
+        assert!((hz - 2_000.0).abs() < 10.0, "{hz}");
+        // A silence wait across the change: sound at 48 kHz, quiet at 44.1 kHz, held from the change.
+        let mut d = Detector::new(Config { min_ms: 300, ..Config::new(Until::Silence) }, T0);
+        let (_, t) = feed_at(&mut d, T0, 48_000, &tone_s16(440.0, 48_000, 2, 0.3, 0.5));
+        let (m, _) = feed_at(&mut d, t, 44_100, &vec![0; 44_100 / 2 * 2]);
+        let m = m.expect("quiet at 44.1 kHz");
+        assert!((300..=320).contains(&m.at_ms), "{m:?}");
+        assert!((300..=320).contains(&m.duration_ms), "{m:?}");
     }
 
     #[test]

@@ -48,6 +48,7 @@ fn main() -> std::process::ExitCode {
         uwb_serial: false,
         network: Arc::default(),
         nat_flows: Arc::default(),
+        redirects: Arc::default(),
         net_segment: None,
         wifi: false,
         car: None,

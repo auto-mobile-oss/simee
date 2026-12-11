@@ -18,9 +18,11 @@
 //!   `backtrace` heap dump (`am dumpheap -n`; the app launched with `malloc_stack_logging`), folded by
 //!   stack with its frames decoded to library and file offset. Android's answer to the question
 //!   `mem_history` asks of one address, which it can't answer: see [`UNSUPPORTED_WHY`].
-//! - On API 34 and older a `mem_leaks` scan that times out wedges an app launched with malloc_debug
-//!   (#2972): the error says so, the pid is remembered (`sim_android::mem_wedge`) and `mem_leaks` and
-//!   `mem_alloc_sites` on it fail at once until the app runs under a new pid.
+//! - On API 34 and older a `mem_leaks` scan of an app launched with malloc_debug can deadlock it in
+//!   malloc_debug (#2972, `sim_android::mem_wedge`). After a scan or native dump that timed out there,
+//!   simee reads the app's stacks and, when they show the deadlock, relaunches the app with
+//!   malloc_stack_logging (or force-stops it) and says so. A deadlock it couldn't clear is remembered
+//!   by pid, and `mem_leaks` and `mem_alloc_sites` on it fail at once until the app runs under a new pid.
 //! - `mem_history` stays iOS-only: see [`UNSUPPORTED_WHY`].
 //!
 //! Parameters one platform doesn't read are accepted, not refused, so a client sends the same call
@@ -32,7 +34,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use sim_android::mem::{Scan, Target};
-use sim_android::mem_wedge::{self, WedgeLog};
+use sim_android::mem_wedge::{self, Recovery, WedgeLog};
 use sim_android::{Android, Device};
 use sim_core::perf::record::{Manifest, Records};
 use sim_core::perf::store::{Store, wall_ms};
@@ -328,14 +330,10 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             let text = match adb.unreachable(t.pid)? {
                 Scan::Report(text) => text,
                 Scan::TimedOut { said, by_host } if wedges(android, d) => {
-                    // API 34: the app is wedged now; stop what the scan left and remember the pid.
+                    // API 34: the scan may have deadlocked the app; stop what it left and clear the deadlock.
                     adb.stop_scan(&t);
-                    // Best effort: a log that can't be written must not hide the wedge from the caller.
-                    if let Some(dir) = d.state_dir() {
-                        let _ = WedgeLog::at(&dir).record(&t);
-                    }
                     let said = if by_host { said } else { "the activity manager's 30 s ran out: Got IoException!".into() };
-                    return Err(mem_wedge::timed_out(&t, &said));
+                    return Err(after_timeout(d, &adb, "mem_leaks", &t, &format!("the leak scan timed out ({})", said.trim())));
                 }
                 Scan::TimedOut { said, by_host: true } => return Err(said),
                 Scan::TimedOut { said, by_host: false } => said,
@@ -357,11 +355,15 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             let adb = d.adb(android)?;
             let text = match adb.native_heap(t.pid, opts.timeout) {
                 Err(e) if sim_android::mem::timed_out(&e) && wedges(android, d) => {
+                    // A dump that doesn't finish on API 34: the app may be deadlocked (a scan another
+                    // client ran, #2972); stop the dump and clear the deadlock.
                     adb.stop_native_dump(t.pid);
-                    return Err(format!(
-                        "{e}. On API {} an app whose native heap dump doesn't finish is usually wedged (a leak scan that timed out \
-                         does that); stopped the dump; relaunch the app and call again",
-                        mem_wedge::LAST_WEDGING_API
+                    return Err(after_timeout(
+                        d,
+                        &adb,
+                        "mem_alloc_sites",
+                        &t,
+                        &format!("the native heap dump timed out ({e}); stopped it"),
                     ));
                 }
                 ran => ran?,
@@ -378,6 +380,25 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
 /// Whether `d`'s image is one where a timed-out leak scan wedges the app (#2972): API 34 and older.
 fn wedges(android: &Android, d: &Device) -> bool {
     mem_wedge::wedges(d.api_level(android))
+}
+
+/// `method`'s error after what it ran on `t` timed out (`said`) on an image whose scans can deadlock
+/// the app (#2972): a deadlocked app is relaunched (`Adb::recover`), and one simee couldn't clear is
+/// recorded so later calls on its pid fail at once.
+fn after_timeout(d: &Device, adb: &sim_android::apps::Adb, method: &str, t: &Target, said: &str) -> String {
+    let recovery = adb.recover(t);
+    // A `mem_alloc_sites` dump whose stacks couldn't be read is not known to be deadlocked: it
+    // records nothing, so a retry with a larger `timeout_s` runs (as it did before #2972).
+    let records = match recovery {
+        Recovery::Wedged { .. } => true,
+        Recovery::Unreadable { .. } => method == "mem_leaks",
+        _ => false,
+    };
+    if records && let Some(dir) = d.state_dir() {
+        // Best effort: a log that can't be written must not hide the deadlock from the caller.
+        let _ = WedgeLog::at(&dir).record(t);
+    }
+    mem_wedge::timed_out(method, t, said, &recovery)
 }
 
 /// `method`'s error, at once, when an earlier scan of `t` timed out and left it wedged; a record of

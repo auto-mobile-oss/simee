@@ -89,7 +89,7 @@ and run its tools one by one, fixing whatever breaks:
 
 - **Console commands:** `geo fix`, `sms send`, `gsm`, `sensor set|get`, `finger touch|remove`,
   `network speed|delay|status`, `power`, `rotate`/`fold`/`posture`, `avd snapshot save|load|del`,
-  `event send`, `redir`.
+  `event send`, ~~`redir`~~ (done for TCP and UDP, #3149; IPv6 not yet).
 - **Pipe services:** sensors, battery, camera, QemuMiscPipe (boot-complete signal).
 - **virtio devices:** virtio-console (logcat on `hvc1`, modem vport), virtio-snd, virtio-net or
   wifi with a user-mode NAT.

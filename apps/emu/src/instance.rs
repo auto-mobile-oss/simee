@@ -137,6 +137,9 @@ pub struct Instance {
     pub network: std::sync::Arc<std::sync::Mutex<sim_core::network::Conditions>>,
     /// When each TCP connection the guest opened through the NAT started (`network flows`).
     pub nat_flows: std::sync::Arc<std::sync::Mutex<sim_core::network::NatFlows>>,
+    /// The console's `redir` table (#3149): it lives as long as the process, so redirections
+    /// outlive a guest reboot and end when emu stops.
+    pub redirects: std::sync::Arc<emu_vmm::net::redirect::Redirects>,
     /// The tap on the sound card's playback, started and stopped by the console's `audio capture`.
     pub audio_tap: std::sync::Arc<emu_vmm::audio::tap::Tap>,
     /// What gRPC `injectAudio` feeds the card's capture (served on the hypervisor's boots).
@@ -404,6 +407,7 @@ impl Instance {
             bt_netsim,
             network: std::sync::Arc::new(std::sync::Mutex::new(opts.network)),
             nat_flows: std::sync::Arc::default(),
+            redirects: std::sync::Arc::default(),
             audio_tap: Default::default(),
             audio_inject: Default::default(),
             xr: is_xr(avd).then(Default::default),
@@ -510,6 +514,7 @@ impl Instance {
             uwb_serial: self.avd.uwb_serial_port(),
             network: self.network.clone(),
             nat_flows: self.nat_flows.clone(),
+            redirects: self.redirects.clone(),
             net_segment: opts.net_segment.clone(),
             wifi: plan.wifi,
             car: self.car.clone(),
@@ -628,6 +633,7 @@ impl Instance {
             uwb_serial: self.avd.uwb_serial_port(),
             network: self.network.clone(),
             nat_flows: self.nat_flows.clone(),
+            redirects: self.redirects.clone(),
             car: self.car.clone(),
             xr: self.xr.clone(),
             input: Some((w, h)),

@@ -13,6 +13,9 @@
 //!   the NAT's own addresses are answered here.
 //! - 10.0.2.2 is the host's loopback, as on stock; 10.0.2.3 is the host's resolver
 //!   (`/etc/resolv.conf`).
+//! - Inbound TCP and UDP, the console's `redir` ([`redirect`]): a host socket per redirection;
+//!   each TCP connection a smoltcp connection from the gateway to the guest, each UDP client's
+//!   datagrams sent from the gateway at the client's port.
 //!
 //! One thread per device runs it, blocked in `poll(2)` over the host sockets it is waiting on
 //! and a wakeup the device rings when the guest sends; its timeout is smoltcp's next timer or
@@ -31,6 +34,8 @@
 mod engine;
 mod host;
 pub(crate) mod packet;
+/// `redir`: host ports forwarded to the guest (#3149).
+pub mod redirect;
 /// `net-segment`: the second NIC's frames between linked emu processes (#539).
 #[cfg_attr(not(unix), allow(dead_code))]
 pub mod segment;
@@ -92,6 +97,9 @@ pub struct Config {
     /// answers), and its open flows stall until the gate opens. eth0's NAT reads it; Wi-Fi's
     /// has none. Read live, like `network`.
     pub data_off: Option<Arc<AtomicBool>>,
+    /// The console's `redir` table: host ports whose connections this NAT opens to the guest.
+    /// eth0's NAT serves it (the guest's 10.0.2.15); Wi-Fi's has none.
+    pub redirects: Option<Arc<redirect::Redirects>>,
 }
 
 /// Caps on the guest's flows. The guest is untrusted and every flow is a host file descriptor
@@ -161,6 +169,7 @@ impl Default for Config {
             flows: Arc::default(),
             loss_seed: None,
             data_off: None,
+            redirects: None,
         }
     }
 }
@@ -249,6 +258,9 @@ impl Nat {
             iterations: AtomicU64::new(0),
             flows: AtomicUsize::new(0),
         });
+        if let Some(r) = &cfg.redirects {
+            r.attach(&shared);
+        }
         Ok(Nat { shared, start: Some((wait, cfg)), thread: None })
     }
 

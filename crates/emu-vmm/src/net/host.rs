@@ -35,6 +35,16 @@ pub fn connect(addr: SocketAddr) -> io::Result<(TcpStream, bool)> {
     Ok((TcpStream::from(fd), done))
 }
 
+/// A connection a redirection's listener accepted, set up as [`connect`]'s are: non-blocking,
+/// no SIGPIPE, no Nagle.
+pub fn accepted(s: TcpStream) -> io::Result<TcpStream> {
+    s.set_nonblocking(true)?;
+    #[cfg(target_vendor = "apple")]
+    rustix::net::sockopt::set_socket_nosigpipe(&s, true)?;
+    s.set_nodelay(true)?;
+    Ok(s)
+}
+
 /// The outcome of a connect [`connect`] left in progress, once the socket polls writable.
 pub fn connect_result(s: &TcpStream) -> io::Result<()> {
     match rustix::net::sockopt::socket_error(s)? {

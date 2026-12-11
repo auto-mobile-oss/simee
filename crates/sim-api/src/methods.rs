@@ -1425,8 +1425,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          timeout (screen_timeout_ms: 1 to 2147483647), each over `settings put` and read back (a reading that isn't what was set \
          is an error). With none of them it only reads. Returns {dnd, animation_scale (null when the three differ), \
          animation_scales: {window, transition, animator}, brightness, brightness_auto, screen_timeout_ms, commands}; null is a \
-         setting no one has set. backend: stock is adb's shell; native (the guest channel's settings call) isn't built yet, so \
-         auto runs stock. Not on iOS",
+         setting no one has set. backend: stock is adb's shell; native (API 30+) is simee's guest agent: the settings \
+         provider's calls and the notification service's own `set_dnd` command, with no shell; auto prefers native. Not on iOS",
     ),
     (
         "clock",
@@ -1434,8 +1434,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Read the guest's wall clock and time zone, or set it: time_s is Unix seconds, offset_s moves it by signed seconds from \
          what the guest reads now (not both). Returns {epoch_s, time_zone, utc_offset, utc_offset_s, host_epoch_s, skew_s, \
          commands}, read back after a set (it must be within 10 s of what was asked). Stock is `date` and `cmd alarm set-time` \
-         (`date -u` as root on an image without it); auto_time says whether automatic time is on, which may move a set clock back (`settings put global auto_time 0`); the time zone is `locale`'s time_zone. emu's console `clock` is the guest's \
-         timer rate and steps, not its wall time, so native isn't built yet and auto runs stock. Not on iOS",
+         (`date -u` as root on an image without it); auto_time says whether automatic time is on, which may move a set clock back (`settings put global auto_time 0`); the time zone is `locale`'s time_zone. Native (API 30+, which \
+         auto prefers) is simee's guest agent: it reads the clock and zone in the guest and sets the time through the alarm \
+         service's own `set-time` command, as stock does, with no shell (no emulator console sets a running guest's wall time; \
+         emu's console `clock` is its timer rate and steps). Not on iOS",
     ),
     (
         "ime",
@@ -2473,6 +2475,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          unmute restores the volume it had",
     ),
     (
+        "mic_source",
+        "device, source(off|silence|tone|file), bundle_id?, hz?, gain?, path?, set?",
+        "What an app's microphone hears, without a driver or root (#2948): a tone (hz, default 440; gain 0-1 of full scale, \
+         default 0.5), a WAV file on the host (path, absolute; looped; gain default 1), silence, or off (the host's input \
+         again). For bundle_id's app, else every app on the device without its own. simee's in-app shim, which `launch` \
+         inserts into an app that has a source, hands the app's Core Audio input (AVAudioEngine, voice processing IO, \
+         AudioQueue) the source's samples; an app launched with it follows later changes within about 250 ms, one launched \
+         without needs a relaunch. Not covered: apps simee doesn't launch, and system processes (Siri, dictation)",
+    ),
+    (
         "audio_transcribe",
         "path(.wav), language?, model?",
         "Speech in a WAV file as text, offline (#2952): needs no device, so it takes a capture from audio_capture_stop {path} on \
@@ -2490,7 +2502,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (#2951), on the tap audio_capture_start uses (iOS: a process tap; Android: emu's tee, simee's emu only). 20 ms windows \
          are measured by RMS (a tone: its frequency's share by Goertzel, at least 40% of the window); a window at or above \
          threshold_dbfs (default -50) is sound, and it takes one 6 dB lower to be quiet again. min_ms is how long the state \
-         must hold (default 500 for silence, 0 for sound and a tone); time with no audio from the tap is silence once it has delivered (or after 1 s of nothing), though an iOS tap rebuild can read as silence while it runs, and a tone_hz under 50 or at or above half the stream rate is refused; the answer can come a few seconds after timeout_ms while the tap stops. Answers at \
+         must hold (default 500 for silence, 0 for sound and a tone); time with no audio from the tap is silence once it has delivered (or after 1 s of nothing), but never while an iOS tap rebuilds, and a tone_hz under 50 or at or above half the stream rate is refused; the answer can come a few seconds after timeout_ms while the tap stops. Answers at \
          once when met, else at timeout_ms (default 10000, at most 600000): matched, waited_ms, at_ms and duration_ms (when \
          the state that met it began, from the call's start, and how long it had held; null when not met), rms_dbfs (the \
          last window), loudest_dbfs, peak, peak_dbfs and peak_hz (the strongest frequency in what was loud; null when \
@@ -8008,7 +8020,7 @@ pub(crate) mod tests {
             "install" => vec![("existing", json!("com.example.app"))],
             // Its native path is the guest agent, which the shared fake adb can't run, and it
             // requires nothing but one of a group, so only a call that works probes it.
-            "intent" | "ime" | "notification_policy" | "app_ops" | "users" => vec![("backend", json!("stock"))],
+            "intent" | "ime" | "notification_policy" | "app_ops" | "users" | "system" | "clock" => vec![("backend", json!("stock"))],
             // A URI the dummy string isn't.
             "content" => vec![("uri", json!("content://settings/system"))],
             // Its default needs a captured baseline; dropping none is a call that works.
