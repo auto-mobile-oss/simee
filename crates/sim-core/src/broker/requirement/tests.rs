@@ -563,3 +563,84 @@ fn requirements_round_trip_through_json() {
     let back: Normalized = serde_json::from_value(serde_json::to_value(&n).unwrap()).unwrap();
     assert_eq!(back, n);
 }
+
+// AutoMobile's parsing.test.ts, case by case.
+
+#[test]
+fn parsing_test_forbidden_allocation_fields_and_android_selectors() {
+    let base = json!({"schemaVersion": 1, "platform": "ios", "hardware": {"kind": "exact-model", "model": {"namespace": "product-model", "value": "iPhone18,1"}}, "os": {"kind": "major", "major": 27}});
+    let parsed = v1(base.clone()).unwrap();
+    assert_eq!(parsed, req(json!({"platform": "ios", "hardware": {"exact": "iPhone18,1"}, "os": {"major": 27}})));
+    for forbidden in ["slot", "lane", "capacity", "priorDevice"] {
+        let mut bad = base.clone();
+        bad[forbidden] = json!("caller-owned");
+        assert_eq!(code(v1(bad)), Code::InvalidRequirement, "{forbidden}");
+    }
+    for hardware in [
+        json!({"kind": "exact-model", "model": {"namespace": "alias", "value": "pixel"}}),
+        json!({"kind": "model-type", "modelType": {"family": "iphone", "variant": "pro"}}),
+        json!({"kind": "archetype", "archetype": "duo"}),
+        json!({"kind": "archetype", "archetype": "watch"}),
+    ] {
+        let android = json!({"schemaVersion": 1, "platform": "android", "hardware": hardware, "os": {"kind": "omitted"}});
+        assert_eq!(code(v1(android)), Code::InvalidRequirement, "{hardware}");
+    }
+}
+
+#[test]
+fn parsing_test_malformed_releases() {
+    for version in ["27L", "27-QPR1", "API-35", " 27.0", "27.0 ", "27..1", "-27", "0"] {
+        assert_eq!(code(Version::parse(version, "os.version")), Code::InvalidRequirement, "{version:?}");
+    }
+}
+
+#[test]
+fn parsing_test_original_spelling_is_kept_until_normalization() {
+    for (kind, spec) in [("exact", OsSpec::Exact("027.0.0".into())), ("minimum", OsSpec::Minimum("027.0.0".into()))] {
+        let r =
+            v1(json!({"schemaVersion": 1, "platform": "ios", "hardware": {"kind": "omitted"}, "os": {"kind": kind, "version": "027.0.0"}}))
+                .unwrap();
+        assert_eq!(r.os.as_ref(), Some(&spec));
+        assert_eq!(normalize(&r, &defaults(), &catalog()).unwrap().os.canonical().unwrap(), spec.canonical().unwrap());
+    }
+}
+
+#[test]
+fn parsing_test_model_types_have_no_simee_spelling() {
+    // AutoMobile accepts each of these; simee names the device type (exact) or an archetype.
+    for model_type in [
+        json!({"family": "iphone", "variant": "pro"}),
+        json!({"family": "iphone", "variant": "pro-max"}),
+        json!({"family": "iphone", "variant": "air"}),
+        json!({"family": "ipad", "variant": "air", "sizeInches": "11"}),
+        json!({"family": "ipad", "variant": "air", "sizeInches": "13"}),
+        json!({"family": "duo", "variant": "duo"}),
+    ] {
+        let e = v1(json!({"schemaVersion": 1, "platform": "ios", "hardware": {"kind": "model-type", "modelType": model_type}, "os": {"kind": "omitted"}})).unwrap_err();
+        assert_eq!(e.code, Code::UnsupportedHardware, "{model_type}");
+    }
+}
+
+#[test]
+fn parsing_test_device_profile_is_refused_not_dropped() {
+    let android = json!({"schemaVersion": 1, "platform": "android", "hardware": {"kind": "omitted"}, "os": {"kind": "omitted"}});
+    let with = |profile: Value| {
+        let mut r = android.clone();
+        r["deviceProfile"] = profile;
+        r
+    };
+    // AutoMobile accepts the first; the rest it rejects. Simee refuses every one: an OEM profile never selects a device.
+    for profile in [
+        json!({"manufacturerProfile": "samsung-oneui", "requires": ["knox"]}),
+        json!({"manufacturerProfile": "unknown-oem-fixture"}),
+        json!({"manufacturerProfile": "samsung-oneui", "requires": ["dex"]}),
+        json!({"manufacturerProfile": "samsung-oneui", "skin": "galaxy"}),
+        json!("samsung-oneui"),
+    ] {
+        let e = v1(with(profile.clone())).unwrap_err();
+        assert_eq!((e.code, e.field.as_deref()), (Code::InvalidRequirement, Some("deviceProfile")), "{profile}");
+    }
+    let mut ios = with(json!({"manufacturerProfile": "pixel-baseline"}));
+    ios["platform"] = json!("ios");
+    assert!(v1(ios).unwrap_err().message.contains("deviceProfile"));
+}
