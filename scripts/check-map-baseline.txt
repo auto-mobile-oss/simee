@@ -301,7 +301,6 @@ scripts/check-merge.sh
 scripts/check-new-crates.sh
 scripts/check.sh
 scripts/ci-scope.py
-scripts/coverage-prune.sh
 scripts/golden-bench.sh
 scripts/install-hooks.sh
 scripts/ios-safe-areas.sh

@@ -174,7 +174,8 @@ sccache was not added. With rust-cache warm, a run recompiles only the workspace
 a pull request changes and sccache would miss on too; it would help only on a key change (a
 lockfile or toolchain bump), and its GitHub Actions backend stores each compiled unit as its own
 entry in the same 10 GB cache that rust-cache keeps near 8 GB (#1977), evicting rust-cache's
-entries. The coverage merge (about 160 s) is a larger target than either.
+entries. The coverage merge (about 160 s) is a larger target than either; the prune that ran before it
+now runs only after a failed report (#3233, 48-76 s a run).
 
 ## Caching the workspace crates (#2629)
 
