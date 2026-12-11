@@ -2,8 +2,9 @@
 //! local APIC's window, and this turns the pair into an [`Interrupt`] for [`Inject`].
 //!
 //! Address (Intel SDM vol. 3, "Message Address Register Format"): bits 31-20 are `0xfee`, bits
-//! 19-12 the destination ID, bit 3 the redirection hint (lowest priority) and bit 2 the
-//! destination mode (logical). Data: bits 7-0 the vector, 10-8 the delivery mode, bit 14 the level
+//! 19-12 the destination ID, bit 3 the redirection hint and bit 2 the
+//! destination mode (logical). The delivery mode is the data's alone: QEMU and KVM don't turn the
+//! hint into lowest-priority delivery, and neither does this. Data: bits 7-0 the vector, 10-8 the delivery mode, bit 14 the level
 //! and bit 15 the trigger mode (set: level).
 use std::sync::Arc;
 
@@ -19,8 +20,13 @@ pub fn decode(addr: u64, data: u32) -> Option<Interrupt> {
     if !(LAPIC_BASE..LAPIC_BASE + WINDOW).contains(&addr) {
         return None;
     }
-    let delivery = if addr & 0x8 != 0 { Delivery::LowestPriority } else { Delivery::from_bits((data >> 8) as u8) };
-    Some(Interrupt { vector: data as u8, dest: (addr >> 12) as u8, logical: addr & 0x4 != 0, delivery, level: data & (1 << 15) != 0 })
+    Some(Interrupt {
+        vector: data as u8,
+        dest: (addr >> 12) as u8,
+        logical: addr & 0x4 != 0,
+        delivery: Delivery::from_bits((data >> 8) as u8),
+        level: data & (1 << 15) != 0,
+    })
 }
 
 /// The [`MsiSink`] a PCI function raises into: messages go to the local APICs through `inject`.
@@ -47,9 +53,10 @@ mod tests {
 
     #[test]
     fn the_hint_and_mode_bits_and_the_trigger_decode() {
+        // The redirection hint doesn't change the delivery mode the data names.
         let irq = decode(0xfee0_0000 | 0xc, 0x8000 | 0x4000 | 0x31).expect("in the window");
-        assert_eq!((irq.logical, irq.delivery, irq.level, irq.vector), (true, Delivery::LowestPriority, true, 0x31));
-        // The delivery mode field counts when there is no redirection hint.
+        assert_eq!((irq.logical, irq.delivery, irq.level, irq.vector), (true, Delivery::Fixed, true, 0x31));
+        assert_eq!(decode(0xfee0_0008, 0x100 | 0x31).expect("hint").delivery, Delivery::LowestPriority);
         assert_eq!(decode(0xfee0_0000, 0x200 | 0x02).expect("smi").delivery, Delivery::Smi);
     }
 
