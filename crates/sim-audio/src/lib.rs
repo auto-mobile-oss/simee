@@ -139,7 +139,7 @@ pub fn available() -> Result<(), String> {
 
 /// Starts a streaming tap of the device whose `launchd_sim` is `launchd_pid` (a recording's own,
 /// independent of any [`Capture`]). Returns at once: the helper waits for the device's first
-/// audio client for as long as it runs, so the reader's first [`stream::StreamReader::next_buffer`]
+/// audio client for as long as it runs, so the reader's first [`stream::StreamReader::next_item`]
 /// blocks until then. With `mute`, the device is silent on the host meanwhile.
 pub fn start_stream(launchd_pid: i32, mute: bool) -> Result<(stream::StreamReader<BufReader<ChildStdout>>, StreamStop), String> {
     available()?;

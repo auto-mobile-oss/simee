@@ -12,7 +12,7 @@
 //! [`StreamReader`] reads that from any `BufRead` (the helper's stdout, a test's bytes) and turns
 //! ticks into `CLOCK_UPTIME_RAW` nanoseconds with the timebase, the clock a recording is on
 //! (`sim_hostclock::mono_ns`). [`StreamReader::next_item`] gives buffers and rebuild marks;
-//! [`StreamReader::next_buffer`] gives buffers only, so a recording never sees a mark.
+//! [`StreamReader::next_buffer`] gives buffers only. A recording reads `next_item` and passes over marks (`record::audio`), as `audio_wait` reads them.
 
 use std::io::{BufRead, Read};
 
