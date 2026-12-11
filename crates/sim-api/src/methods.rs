@@ -2817,6 +2817,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `simctl` has no Siri button or assistant command. Returns {backend_used}",
     ),
     (
+        "prototype_launch",
+        "device, bundle_id, args?, env?, backend?(auto|native|stock), set?",
+        "iOS simulator only: launch an app (terminating it first) with AutoMobile's prototype agent inserted, the dylib \
+         `scripts/ondevice-build.sh ios:prototype-agent` builds (found through SIMEE_PROTOTYPE_AGENT, else beside simee, else \
+         the checkout's ondevice/out), with its own loopback port and token, and check the agent's handshake. Apple's system \
+         apps are refused. Returns {pid, prototype: {port, token, agent_version, protocol_version, capabilities, \
+         app_instance_id?}, backend_used}: a client connects to 127.0.0.1:port and sends {type: \"hello\", token} first. \
+         Stock: unsupported, since no stock tool inserts or talks to the agent",
+    ),
+    (
         "motion_trace",
         "device, action(record|replay), sensors?, duration_ms?, interval_ms?, trace? | csv?, hold_last?",
         "Record or replay the emulator's motion sensors over time (#191, the console's `sensor get` and `sensor set`). record: \

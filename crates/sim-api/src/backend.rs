@@ -230,6 +230,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // (`startUIRequestWithText:`, XCUISiriService's) to assistantd. Stock: none; simctl has no Siri
     // button or assistant command, so `backend: stock` answers `unsupported`.
     ("siri", Platform::Ios, Support::All, Support::Missing),
+    // `prototype_launch` (#2528): AutoMobile's prototype agent inserted through CoreSimulator's
+    // launch (`DYLD_INSERT_LIBRARIES`) and its handshake checked. Stock: none; no stock tool
+    // builds, inserts or talks to the agent, so `backend: stock` answers `unsupported`.
+    ("prototype_launch", Platform::Ios, Support::All, Support::Missing),
     // `containers`, `certs` and `cert_remove` on iOS (#2743). Native: the in-process bplist reader
     // for each container's metadata and rusqlite on trustd's `TrustStore.sqlite3`, no host tool.
     // Stock: the host's `plutil` per container and the `sqlite3` CLI. Android's have one path (adb)

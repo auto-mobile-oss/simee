@@ -45,6 +45,7 @@ mod golden;
 mod park;
 mod paste;
 mod privacy;
+mod prototype;
 mod ready;
 mod shake;
 mod siri;
@@ -6049,6 +6050,31 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "shake" => shake::call(s, p),
         // A typed Siri request (#2486): simee's in-device tool asks assistantd; stock has none.
         "siri" => siri::call(s, p),
+        // AutoMobile's prototype agent inserted at launch (#2528): native only, stock `unsupported`.
+        "prototype_launch" => {
+            let d = s.device(p)?;
+            let bundle = need_str(p, "bundle_id")?.to_owned();
+            refuse_being_updated(&d, &bundle)?;
+            let (mut env, args) = (pairs(p, "env"), strings(p, "args"));
+            // An explicit stock path is refused by name, before the plan's generic refusal.
+            if str_param(p, "backend") == Some("stock") {
+                return Err(prototype::no_stock());
+            }
+            crate::backend::run(
+                "prototype_launch",
+                sim_core::platform::Platform::Ios,
+                p,
+                s,
+                |_| None,
+                (
+                    |_: &mut Session| prototype::check(&bundle),
+                    |_: &mut Session, ready| {
+                        prototype::launch(ready, &mut env, prototype::CONNECT_WITHIN, |env| launch_app(&d, &bundle, &args, env, true))
+                    },
+                ),
+                (|_: &mut Session| Err::<(), _>(prototype::no_stock()), |_: &mut Session, ()| Err(prototype::no_stock())),
+            )
+        }
         "exec" => {
             sim_core::root_access::refuse_on_ios(opt_bool(p, "root")?.unwrap_or(false))?;
             let out = s.device(p)?.exec(need_str(p, "program")?, &strings(p, "args"), &pairs(p, "env")).map_err(err)?;

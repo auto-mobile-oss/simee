@@ -1820,6 +1820,22 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// iOS simulator: launch an app with AutoMobile's prototype agent inserted (`scripts/ondevice-build.sh
+    /// ios:prototype-agent` builds it) and check its handshake; prints the result: the pid, and the
+    /// agent's port, token, version and capabilities
+    PrototypeLaunch {
+        device: String,
+        bundle_id: String,
+        /// Environment for the app, `KEY=VALUE` (repeatable).
+        #[arg(long = "env", value_name = "KEY=VALUE")]
+        env: Vec<String>,
+        /// auto (default) or native; stock is unsupported (no stock tool inserts the agent).
+        #[arg(long)]
+        backend: Option<String>,
+        /// Arguments for the app.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Wake the screen and dismiss the lock screen (Android: with the PIN when the lock is secure);
     /// prints the result: the steps it took and the screen's state after
     WakeAndUnlock {
@@ -3860,6 +3876,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Keyboard(a) => observe_cli::keyboard(a, &mut call, out)?,
         Cmd::ImeAction(a) => observe_cli::ime_action(a, &mut call, out)?,
+        Cmd::PrototypeLaunch { device, bundle_id, env, backend, args } => {
+            let r = call("prototype_launch", prototype_launch_params(&device, &bundle_id, &env, backend.as_deref(), &args))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        }
         Cmd::Siri { device, phrase, backend } => {
             let r = call("siri", json!({"device": device, "phrase": phrase, "backend": backend}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
@@ -4979,6 +4999,23 @@ fn key_params(
     }
     if let Some(h) = hold {
         params["hold_ms"] = json!(h);
+    }
+    if let Some(b) = backend {
+        params["backend"] = json!(b);
+    }
+    params
+}
+
+/// `simee prototype-launch`'s parameters: `env` as an object, and only what was given.
+fn prototype_launch_params(device: &str, bundle_id: &str, env: &[String], backend: Option<&str>, args: &[String]) -> Value {
+    let mut params = json!({"device": device, "bundle_id": bundle_id});
+    if !env.is_empty() {
+        let env: serde_json::Map<String, Value> =
+            env.iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_owned(), Value::from(v))).collect();
+        params["env"] = Value::Object(env);
+    }
+    if !args.is_empty() {
+        params["args"] = json!(args);
     }
     if let Some(b) = backend {
         params["backend"] = json!(b);
@@ -6628,6 +6665,29 @@ mod tests {
                 .is_ok(),
             "the server refuses this pair itself"
         );
+    }
+
+    /// #2528: `simee prototype-launch` sends only what was given, `env` as an object.
+    #[test]
+    fn prototype_launch_sends_its_parameters() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let Ok(Cmd::PrototypeLaunch { device, bundle_id, env, backend, args }) =
+            parse(&["prototype-launch", "d", "dev.example", "--env", "A=1", "--backend", "native", "--", "-flag", "x"])
+        else {
+            panic!("prototype-launch didn't parse");
+        };
+        assert_eq!(
+            prototype_launch_params(&device, &bundle_id, &env, backend.as_deref(), &args),
+            json!({"device": "d", "bundle_id": "dev.example", "env": {"A": "1"}, "backend": "native", "args": ["-flag", "x"]})
+        );
+        let Ok(Cmd::PrototypeLaunch { device, bundle_id, env, backend, args }) = parse(&["prototype-launch", "d", "dev.example"]) else {
+            panic!("bare prototype-launch didn't parse");
+        };
+        assert_eq!(
+            prototype_launch_params(&device, &bundle_id, &env, backend.as_deref(), &args),
+            json!({"device": "d", "bundle_id": "dev.example"})
+        );
+        assert!(parse(&["prototype-launch", "d"]).is_err(), "the bundle id is required");
     }
 
     #[test]

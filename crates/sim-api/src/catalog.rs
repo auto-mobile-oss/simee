@@ -328,6 +328,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // (answers, delays, rewrites), as `network_shape` does what they can reach.
         "exec"
         | "launch"
+        | "prototype_launch"
         | "startup_time"
         | "push"
         | "notify"
@@ -609,6 +610,8 @@ pub fn group(method: &str) -> Option<Group> {
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "app_info" | "tasks" | "window_mode" | "wear" | "intent" | "app_links" => Apps,
         "app_state" | "wait_for_app_state" | "background_app" | "crash_app" => Apps,
+        // AutoMobile's prototype agent inserted at launch (#2528).
+        "prototype_launch" => Apps,
         // Android's users and system properties (#2474).
         "users" | "getprop" => Settings,
         "widgets" => Apps,
