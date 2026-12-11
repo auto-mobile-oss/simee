@@ -218,7 +218,7 @@ mod tests {
         let first = watch(&rig.adb(SERIAL), None, &json!({}), none).expect("first");
         assert_eq!(first["failures"], json!([]));
         let cursor = first["cursor"].as_str().expect("cursor").to_owned();
-        assert_eq!(cursor, "f2|2026-11-29 10:16:00|system_app_crash");
+        assert_eq!(cursor, "f2|2026-11-29 10:16:00|system_app_crash:1");
         // Nothing new: an empty page and the same cursor, after the wait runs out.
         let quiet = watch(&rig.adb(SERIAL), None, &json!({"cursor": cursor, "wait_ms": 20}), none).expect("quiet");
         assert_eq!(quiet, json!({"cursor": cursor, "failures": []}));
