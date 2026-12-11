@@ -2634,9 +2634,36 @@ ActivityTaskManager log.
   0.5 s after the command, with no extra turns.
 - **Limits.** A guest that logs no transitions (before API 34) is held up to 1 s after its new
   configuration; one whose log emu doesn't follow (API 29, 30) gets the view at once, as before,
-  and one whose size never arrives gets it after 3 s. Folded, the Pixel Fold image didn't rotate
-  at all on 4 `rotate`s (the dual-screen did); folded rotation against the stock emulator is
-  still open in #3056.
+  and one whose size never arrives gets it after 3 s.
+
+Rotation, measured 2026-12-10 the same way (loaded host, 1-minute load 50-120; debug `emu`), on
+a Pixel Fold AVD (API 36 `google_apis`) under emu and under the stock emulator 37.2.13, Settings
+in front, the keyguard dismissed after each fold, and auto-rotate on in both postures:
+
+- **Against stock.** Folded, both answered `wm size`'s 1080x2092 (stock as its physical size,
+  emu as an override of 2208x1840) and turned 270, 270, 90, 0 on four `rotate`s, the configuration
+  2092x1080 at `ROTATION_270` on both. Unfolded, both stayed 2208x1840; stock turned 270, 180, 90,
+  0 and emu 270, 270, 90, 0: the guest decides once whether it may turn upside down
+  (`mAllowAllRotations`) and only forgets it when its physical display changes, which stock's
+  second display does and `wm size` doesn't (#104). The earlier "folded, it didn't rotate" was
+  Android's per-posture auto-rotate (`device_state_rotation_lock`): auto-rotate turned on while
+  unfolded stays off folded, on stock too.
+- **Before.** The guest logs a turn about 200 ms before its rotation transition starts and
+  re-projects its display; emu turned its frames at the log line. The two frames after the
+  turn record were the old projection drawn upside down (or sideways), then two frames of the
+  guest's rotation animation, in the rotates checked frame by frame. A screenshot taken right after
+  `simee rotate` returned could be either.
+- **After.** On a guest that logs its transitions, a turn waits like a fold's view
+  (`sim_core::fold::ViewFollow`): its frames are held from the turn until its rotation's
+  `CHANGE` transition finishes, and the turn goes out with the new layout. It waits at most
+  1 s: a timer shows the turn then on a screen that draws nothing more, and a turn the guest
+  undoes before its transition releases the held frames at once. Over
+  four `rotate`s folded and four unfolded every streamed frame was upright, and `simee rotate`
+  returns once emu shows the turn, so the screenshot after it is the new layout (1840x949
+  folded). Left: a turn the guest makes inside another transition (the keyguard going away
+  after a fold, rotating to the sensor's side) is logged after its frames and still shows one
+  sideways frame, and the frame shown at the transition's end can be the animation's last,
+  slightly tilted one.
 
 ## Whole-system profiler (in progress, #186)
 

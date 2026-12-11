@@ -2603,6 +2603,20 @@ impl Device {
         }
         // No read after the turn answered in time: the guest's rotation is unknown.
         let Some(last) = last else { return Ok(Rotated::default()) };
+        // emu shows a turn once the guest's rotation transition is over (#3056), a few hundred
+        // ms after its window manager reports it: wait for that too, within the same deadline,
+        // so a screenshot or tap right after this is in the new layout. Not under the stock
+        // emulator, nor an emu that doesn't follow the guest's turn (`rotation: unknown`).
+        let simee = self.running.as_ref().is_some_and(|r| r.simee);
+        if let Some(turn) = last.rotation.filter(|r| simee && Some(*r) != before.rotation) {
+            let behind = || {
+                self.console(&["rotation".into()])
+                    .is_ok_and(|lines| !lines.iter().any(|l| l.trim() == "rotation: unknown") && display_rotation(&lines) != turn)
+            };
+            while !deadline.saturating_duration_since(Instant::now()).is_zero() && behind() {
+                sleep(ROTATE_POLL.min(deadline.saturating_duration_since(Instant::now())));
+            }
+        }
         // What the guest had to turn in: from the turn, not from the read before it.
         let waited = deadline.saturating_duration_since(turned).as_secs_f64();
         Ok(Rotated { rotation: last.rotation, note: sim_core::window::stayed_note(&before, &last, waited) })
@@ -4290,12 +4304,46 @@ esac
 
         let f = fixture("rotsettings");
         f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
-        let _fake = fake_emulator(&f.android, "phone");
+        let fake = fake_emulator(&f.android, "phone");
         // The guest turns with its top to the right: ROTATION_270, a quarter turn clockwise.
         fake_dumpsys(&f, ("com.android.settings", ".Settings", -1, 0), ("com.android.settings", ".Settings", -1, 3));
+        *fake.rotation.lock().expect("rotation") = 90;
         let d = f.android.device("phone").expect("phone");
         let r = d.rotate_within(&f.android, Duration::from_secs(5)).expect("rotate");
         assert_eq!(r, Rotated { rotation: Some(Rotation::Deg90), note: None });
+    }
+
+    /// emu turns its frames only once the guest's rotation transition is over (#3056), a few
+    /// hundred ms after the guest's window manager reports the turn: `rotate` returns when emu
+    /// shows it too, so a screenshot right after it is the new layout, turned.
+    #[test]
+    fn rotate_returns_once_emu_shows_the_turn() {
+        let f = fixture("rotemu");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let fake = fake_emulator(&f.android, "phone");
+        fake_dumpsys(&f, ("com.android.settings", ".Settings", -1, 0), ("com.android.settings", ".Settings", -1, 3));
+        let turned = fake.rotation.clone();
+        let emu = std::thread::spawn(move || {
+            sleep(Duration::from_millis(1200));
+            *turned.lock().expect("rotation") = 90;
+        });
+        let d = f.android.device("phone").expect("phone");
+        let started = Instant::now();
+        let r = d.rotate_within(&f.android, Duration::from_secs(8)).expect("rotate");
+        assert!(started.elapsed() >= Duration::from_millis(1200), "returned before emu turned: {:?}", started.elapsed());
+        assert_eq!(r, Rotated { rotation: Some(Rotation::Deg90), note: None });
+        emu.join().expect("emu");
+
+        // The stock emulator has no `rotation` to wait for: back at the guest's turn.
+        let f = fixture("rotstock");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let _fake = crate::testing::fake_stock_emulator(&f.android, "phone");
+        fake_dumpsys(&f, ("com.android.settings", ".Settings", -1, 0), ("com.android.settings", ".Settings", -1, 3));
+        let d = f.android.device("phone").expect("phone");
+        let started = Instant::now();
+        let r = d.rotate_within(&f.android, Duration::from_secs(20)).expect("rotate");
+        assert_eq!(r, Rotated { rotation: Some(Rotation::Deg90), note: None });
+        assert!(started.elapsed() < Duration::from_secs(10), "not the whole wait: {:?}", started.elapsed());
     }
 
     #[test]
@@ -4349,8 +4397,10 @@ esac
         ] {
             let f = fixture(name);
             f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
-            let _fake = fake_emulator(&f.android, "phone");
+            let fake = fake_emulator(&f.android, "phone");
             fake_dumpsys_reads(&f, locked, &reads);
+            // emu has shown the turn by the time the guest's window manager reports it.
+            *fake.rotation.lock().expect("rotation") = turned.degrees();
             let d = f.android.device("phone").expect("phone");
             let started = Instant::now();
             let r = d.rotate_within(&f.android, Duration::from_secs(10)).expect("rotate");

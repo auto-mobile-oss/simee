@@ -379,36 +379,70 @@ impl FrameStore {
         self.show(shown, true);
     }
 
-    /// A view still waiting past [`VIEW_WAIT`] is shown now, on a screen that drew nothing since.
+    /// A view or turn still waiting past its deadline is shown now, on a screen that drew
+    /// nothing since.
     pub fn tick_view(&self) {
+        self.follow_step(|follow, now| follow.tick(now));
+    }
+
+    /// Runs `step` on the view follower (at the host's `now`) and shows what it says; a hold it
+    /// ends with nothing new to show (a turn undone before its transition) counts the frame held
+    /// last, so readers see it at once. The time a wait must now end by, when that changed.
+    fn follow_step(&self, step: impl FnOnce(&mut ViewFollow, u64) -> Option<Shown>) -> Option<u64> {
         let mut follow = lock(&self.follow);
-        let shown = follow.tick(frames::now_ns());
-        self.view_waiting.store(follow.waiting(), Ordering::SeqCst);
-        self.show(shown, true);
+        let (was, due) = (follow.waiting(), follow.due_ns());
+        let shown = step(&mut follow, frames::now_ns());
+        let waiting = follow.waiting();
+        self.view_waiting.store(waiting, Ordering::SeqCst);
+        if shown.is_none() && was && !waiting {
+            self.recount();
+        } else {
+            self.show(shown, true);
+        }
+        follow.due_ns().filter(|&d| Some(d) != due)
+    }
+
+    /// Ticks the view at `due_ns` (the host's clock), so a wait ends then on a screen that draws
+    /// nothing more: frames would end it too, but a still screen sends none.
+    fn tick_view_at(self: &Arc<Self>, due_ns: u64) {
+        let store = Arc::downgrade(self);
+        let _ = std::thread::Builder::new().name("view-tick".into()).spawn(move || {
+            loop {
+                let left = due_ns.saturating_sub(frames::now_ns());
+                if left == 0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_nanos(left));
+            }
+            if let Some(store) = store.upgrade() {
+                store.tick_view();
+            }
+        });
     }
 
     /// The guest's log reported its display's turn, and maybe the size it lays out at: the turn
-    /// is shown at once, or, while a view waits ([`FrameStore::request_view`]), with that view.
-    pub fn guest_layout(&self, layout: GuestLayout) {
-        let mut follow = lock(&self.follow);
-        let shown = follow.guest(layout.rotation, layout.bounds, frames::now_ns());
-        self.show(shown, true);
+    /// is shown at once, or, while a view waits ([`FrameStore::request_view`]), with that view;
+    /// on a guest that logs its transitions, once its rotation's transition is over, its frames
+    /// held until then (#3056, [`ViewFollow`]), and at most [`sim_core::fold::SETTLE_NS`]: a
+    /// tick then shows it on a screen that draws nothing more. A turn the guest undoes before
+    /// then releases its frames at once.
+    pub fn guest_layout(self: &Arc<Self>, layout: GuestLayout) {
+        if let Some(due) = self.follow_step(|follow, now| follow.guest(layout.rotation, layout.bounds, now)) {
+            self.tick_view_at(due);
+        }
     }
 
     /// The guest's log reported a window transition ([`GuestTransition`]): when it is the end of
     /// the display change a view waits for, the view is shown now, and the frame the guest
     /// presented last (held until now) is counted.
     pub fn guest_transition(&self, transition: GuestTransition) {
-        let mut follow = lock(&self.follow);
-        let shown = match transition {
+        self.follow_step(|follow, _| match transition {
             GuestTransition::Sent { id, change } => {
                 follow.transition_sent(id, change);
                 None
             }
             GuestTransition::Finished { id } => follow.transition_finished(id),
-        };
-        self.view_waiting.store(follow.waiting(), Ordering::SeqCst);
-        self.show(shown, true);
+        });
     }
 
     /// A new frame is about to be stored: a waiting view the guest is ready for (or out of time
@@ -451,7 +485,7 @@ impl FrameStore {
     /// The guest rotated its display by `rotation` (as its log reports it, not the
     /// accelerometer: the guest may not follow that), from the latest frame on: the frame is
     /// counted again, so streams on a static screen send it turned.
-    pub fn set_rotation(&self, rotation: Rotation) {
+    pub fn set_rotation(self: &Arc<Self>, rotation: Rotation) {
         self.guest_layout(GuestLayout { rotation, bounds: None });
     }
 
@@ -1811,7 +1845,7 @@ mod tests {
 
     #[test]
     fn a_requested_view_waits_for_the_guests_layout_and_its_transition() {
-        let store = FrameStore::default();
+        let store = Arc::new(FrameStore::default());
         // Each frame one color: what readers see says which frame it was.
         let frame = |red: u8| [red, 0, 0, 0xff].repeat(4 * 2);
         let red = |store: &FrameStore| store.latest(|c| (c.width, c.rgba[0])).expect("frame");
@@ -1849,6 +1883,78 @@ mod tests {
         assert_eq!(plain.geometry(), (2, 2, 2), "counted again at the new size");
     }
 
+    /// A guest that logs its transitions turns its frames only when its rotation's transition
+    /// is over (#3056): until then readers keep the last frame of the old projection, unturned.
+    #[test]
+    fn a_turn_on_a_guest_that_logs_transitions_waits_for_it() {
+        let store = Arc::new(FrameStore::default());
+        let frame = |red: u8| [red, 0, 0, 0xff].repeat(4 * 2);
+        let red = |store: &FrameStore| store.latest(|c| (c.width, c.rgba[0])).expect("frame");
+        store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(1));
+        store.follow_guest();
+        store.guest_layout(GuestLayout { rotation: Rotation::Deg0, bounds: Some((4, 2)) });
+        store.guest_transition(GuestTransition::Sent { id: 1, change: false });
+        store.guest_transition(GuestTransition::Finished { id: 1 });
+        let n = store.frames();
+        assert_eq!(red(&store), (4, 1));
+        store.guest_layout(GuestLayout { rotation: Rotation::Deg90, bounds: None });
+        assert_eq!((store.rotation(), store.frames()), (Rotation::Deg0, n), "not yet");
+        store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(2));
+        store.guest_transition(GuestTransition::Sent { id: 2, change: true });
+        store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(3));
+        assert_eq!((red(&store), store.frames(), store.rotation()), ((4, 1), n, Rotation::Deg0), "held");
+        store.guest_transition(GuestTransition::Finished { id: 2 });
+        assert_eq!((red(&store), store.frames(), store.rotation()), ((4, 3), n + 1, Rotation::Deg90), "the new layout, turned");
+        store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(4));
+        assert_eq!(store.frames(), n + 2, "and frames count again");
+    }
+
+    /// A store that follows a guest which logs its transitions, one frame presented: its frame
+    /// count and the frame's red byte tell readers what they see.
+    fn turning_store() -> (Arc<FrameStore>, u64) {
+        let store = Arc::new(FrameStore::default());
+        store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &[1, 0, 0, 0xff].repeat(4 * 2));
+        store.follow_guest();
+        store.guest_layout(GuestLayout { rotation: Rotation::Deg0, bounds: Some((4, 2)) });
+        store.guest_transition(GuestTransition::Sent { id: 1, change: false });
+        store.guest_transition(GuestTransition::Finished { id: 1 });
+        let n = store.frames();
+        (store, n)
+    }
+
+    /// A turn whose transition never comes, on a screen that draws nothing more (the guest logged
+    /// it after its frames, or the line was lost): it goes out at the cap all the same, not with
+    /// a frame that never comes (#3056).
+    #[test]
+    fn a_held_turn_goes_out_at_the_cap_on_a_still_screen() {
+        let (store, n) = turning_store();
+        let start = Instant::now();
+        store.guest_layout(GuestLayout { rotation: Rotation::Deg90, bounds: None });
+        let cap = Duration::from_nanos(sim_core::fold::SETTLE_NS);
+        while store.rotation() == Rotation::Deg0 && start.elapsed() < cap * 3 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let at = start.elapsed();
+        assert_eq!((store.rotation(), store.frames()), (Rotation::Deg90, n + 1), "turned and counted again, {at:?} after the turn");
+        assert!(at >= cap, "not before the cap: {at:?}");
+    }
+
+    /// A turn undone before its transition shows nothing new, so its frames aren't held: the
+    /// frame presented meanwhile is counted at once, not at the cap.
+    #[test]
+    fn a_turn_undone_releases_its_frames_at_once() {
+        let (store, n) = turning_store();
+        let red = |store: &FrameStore| store.latest(|c| c.rgba[0]).expect("frame");
+        assert_eq!(red(&store), 1);
+        store.guest_layout(GuestLayout { rotation: Rotation::Deg90, bounds: None });
+        store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &[2, 0, 0, 0xff].repeat(4 * 2));
+        assert_eq!((red(&store), store.frames()), (1, n), "held");
+        store.guest_layout(GuestLayout { rotation: Rotation::Deg0, bounds: None });
+        assert_eq!((red(&store), store.frames(), store.rotation()), (2, n + 1, Rotation::Deg0), "released");
+        store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &[3, 0, 0, 0xff].repeat(4 * 2));
+        assert_eq!((red(&store), store.frames()), (3, n + 2), "and frames count again");
+    }
+
     /// A `w` x `h` frame whose pixels hold their own index (little-endian, all four bytes).
     fn indexed(w: u32, h: u32) -> Vec<u8> {
         (0..w * h).flat_map(|i| i.to_le_bytes()).collect()
@@ -1861,7 +1967,7 @@ mod tests {
 
     #[test]
     fn an_unturned_device_reads_its_frames_unchanged_and_keeps_no_turned_copy() {
-        let store = FrameStore::default();
+        let store = Arc::new(FrameStore::default());
         store.present(6, 4, 24, PixelFormat::RGBA_VIRTIO, &indexed(6, 4));
         assert_eq!(store.rotation(), Rotation::Deg0);
         let plain = store.latest(|c| c.rgba.clone()).expect("frame");
@@ -1883,7 +1989,7 @@ mod tests {
     fn a_turned_device_shows_readers_its_frames_upright_turned_once_per_frame() {
         // A phone (portrait panel) and a tablet (landscape panel), scaled down.
         for (w, h) in [(6u32, 10u32), (10, 6)] {
-            let store = FrameStore::default();
+            let store = Arc::new(FrameStore::default());
             store.present(w, h, w * 4, PixelFormat::RGBA_VIRTIO, &indexed(w, h));
             for r in [Rotation::Deg90, Rotation::Deg180, Rotation::Deg270, Rotation::Deg0] {
                 let n = store.frames();
@@ -1920,7 +2026,7 @@ mod tests {
         let cases: [((u32, u32), Option<View>); 3] =
             [((1080, 2400), None), ((2560, 1600), None), ((2208, 1840), Some((629, 0, 949, 1840)))];
         for ((sw, sh), view) in cases {
-            let store = FrameStore::default();
+            let store = Arc::new(FrameStore::default());
             store.posted(sw, sh);
             store.set_view(view);
             let (ox, oy, vw, vh) = view.unwrap_or((0, 0, sw, sh));
@@ -1940,7 +2046,7 @@ mod tests {
 
     #[test]
     fn turned_buffers_go_with_the_rest_when_unread() {
-        let store = FrameStore::with_idle(Duration::from_millis(30));
+        let store = Arc::new(FrameStore::with_idle(Duration::from_millis(30)));
         store.present(8, 8, 32, PixelFormat::RGBA_VIRTIO, &indexed(8, 8));
         store.set_rotation(Rotation::Deg90);
         store.latest_upright(|_| ()).expect("frame");
