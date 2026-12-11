@@ -119,6 +119,25 @@ normalized form, the defaults version and catalog revision used, and which field
 AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`), so `session_open` accepts either,
 and AutoMobile's documented examples are its test fixtures.
 
+As built (#3325, `sim_core::broker::requirement`):
+
+- A request that names neither a form factor nor hardware takes the platform's default form factor;
+  a form factor alone means "any device of it". An exact `hardware` is a simulator device type
+  identifier, product model or alias (iOS), or an installed, classified AVD profile id (Android),
+  and normalization rewrites it to the canonical id, so `iPhone18,2` and its device type id are one
+  requirement. `sub_platform` is checked against the one `Kind::new` derives, so a tvOS foldable is
+  refused; every (platform, form factor) pair exists today, so `Kind::new` itself refuses none.
+- The digest is SHA-256 of the canonical JSON (sorted keys) of platform, form factor, sub-platform,
+  hardware, OS and `state`. Provenance is not in it (two spellings of one requirement share a pool),
+  and neither are `apps`, which are installed after acquisition and must not split a pool.
+- `from_automobile_v1` refuses what simee has no spelling for instead of dropping it: `model-type`
+  hardware (`unsupported_hardware`; name the device type or an archetype), `watchos` specs, and
+  `deviceProfile` (a simulated OEM effect that never selects a device). AutoMobile's `duo`
+  archetype is the foldable form factor. Per-profile `memoryMb` is not carried yet.
+- Refusals are `invalid_requirement`, `unsupported_hardware`, `missing_runtime` and
+  `runtime_incompatible`, never retryable. AutoMobile's `unsupported_version_precision` is
+  `missing_runtime` (the message says the image cannot prove the release).
+
 ### Lease
 
 Exclusive write access to one device by one holder. Fields: `id` (`lse-` and 12 hex digits), the
