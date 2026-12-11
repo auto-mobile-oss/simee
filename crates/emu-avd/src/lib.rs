@@ -377,7 +377,14 @@ pub fn port_lock_dir() -> Option<PathBuf> {
 /// for an instant when it's free, so an emu claiming that port at the same moment may see it
 /// taken: launchers that pass `-port` retry on another pair when emu exits with [`PORT_TAKEN`].
 pub fn port_claimed(dir: &Path, port: u16) -> bool {
-    std::fs::File::open(dir.join(format!("{port}.lock"))).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    std::fs::File::open(dir.join(format!("{port}.lock"))).is_ok_and(lock_held)
+}
+
+/// Whether another descriptor holds `file`'s lock. A free probe is unlocked before `file` is
+/// dropped (`Unlocking`), not left to the close: a forked copy of the descriptor would keep the lock held and make emu's
+/// single-try claim of a free port answer [`PORT_TAKEN`] (#3260).
+fn lock_held(file: std::fs::File) -> bool {
+    matches!(Unlocking(file).try_lock(), Err(std::fs::TryLockError::WouldBlock))
 }
 
 /// The environment variable that narrows the console ports simee's own boots pick from:
@@ -1657,6 +1664,19 @@ mod tests {
         drop(guard);
         let next = std::fs::File::create(&path).expect("open");
         assert!(next.try_lock().is_ok(), "freed by the guard, not by the copy's close");
+        drop(forked);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_free_port_probe_leaves_no_lock_though_a_forked_copy_of_the_descriptor_lives() {
+        let path = std::env::temp_dir().join(format!("emu-avd-probe-{}.lock", std::process::id()));
+        let probe = std::fs::File::create(&path).expect("create");
+        // What a child forked during the probe holds: another descriptor of the same open file.
+        let forked = probe.try_clone().expect("copy");
+        assert!(!lock_held(probe), "free");
+        let next = std::fs::File::create(&path).expect("open");
+        assert!(next.try_lock().is_ok(), "the probe left a phantom holder");
         drop(forked);
         std::fs::remove_file(&path).ok();
     }
