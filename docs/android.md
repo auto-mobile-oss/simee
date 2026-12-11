@@ -121,6 +121,21 @@ KVM host, run it natively with `scripts/kvm-smoke.sh --native`, or dispatch the 
 workflow on a self-hosted runner. Not yet verified: an Android boot on arm64 KVM hardware and
 numbers against stock on the same host ([benchmarks](benchmarks.md#not-yet-measured)).
 
+## ARM-only native libraries on x86_64 guests (#3046)
+
+An app that ships `arm64-v8a` libraries only needs a native bridge on an x86_64 image: the
+runtime loads the library named by `ro.dalvik.vm.native.bridge` (stock images from API 30 ship
+`libndk_translation.so`). The properties come from the image's own build.prop, which emu doesn't
+change, so emu should match stock; that is not yet checked. `info` on a running Android device
+reports `abis` (`ro.product.cpu.abilist`, with `native_bridge`, `bridge_library` and, when the
+device runs only x86 code with no bridge, a `note` saying why an arm64-only app can't load its
+libraries). `null` when the device isn't running or adb can't answer.
+
+Not yet done: the per-API-level table (API 30-37 `google_apis` x86_64: the three properties,
+`/system/lib64/libndk_translation.so`, `/proc/sys/fs/binfmt_misc/status`, an arm64-only APK that
+loads a JNI library, under emu and the stock emulator), `install`'s error naming the missing
+bridge, and the cost of translated code. They need a Linux host with `/dev/kvm`.
+
 ## Layout
 
 | Path | What |

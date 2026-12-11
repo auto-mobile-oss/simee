@@ -545,6 +545,28 @@ pub fn audio_capture_stop(s: &mut Session, p: &Value) -> Result<Value, String> {
 /// with the hinge as simee's emulator then has it (angle, posture, whether folded, the display
 /// size the guest lays out for), or, from one that doesn't say (the stock emulator), what was
 /// asked.
+/// A running device's ABIs and native bridge state (#3046), or `null` when it isn't running or
+/// adb can't be asked: `info` still answers without it.
+fn abis_of(d: &sim_android::Device, android: &sim_android::Android) -> Value {
+    if d.running.is_none() {
+        return Value::Null;
+    }
+    let read = || {
+        let adb = d.adb(android)?;
+        let limit = adb.deadlines.query;
+        adb.shell_output(sim_core::native_bridge::PROPS_COMMAND, limit)
+    };
+    match read() {
+        Ok((true, text)) => {
+            let abis = sim_core::native_bridge::Abis::from_props(&text);
+            let mut out = json!(abis);
+            out["note"] = json!(abis.arm_only_note());
+            out
+        }
+        _ => Value::Null,
+    }
+}
+
 fn fold(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
     const POSTURES: &str = "closed, half-opened, opened, flipped, tent";
     let asked = match (opt_bool(p, "folded")?, p.get("angle").and_then(Value::as_f64), str_param(p, "posture")) {
@@ -1760,6 +1782,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 "system_image": avd.map(|a| a.sysdir.display().to_string()),
                 "profile": d.profile().ok(),
                 "running": running,
+                "abis": abis_of(&d, &android),
             }))
         }
         "console" => {
