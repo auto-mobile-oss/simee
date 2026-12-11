@@ -173,6 +173,7 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `crates/sim-encode`: the H.264 encoder and its sources (VideoToolbox on macOS, OpenH264 on Linux); modules in [crates/sim-encode/MAP.md](crates/sim-encode/MAP.md).
 - `crates/sim-whep-tests`: not published; Chromium WHEP playback tests with a synthetic display; modules in [crates/sim-whep-tests/MAP.md](crates/sim-whep-tests/MAP.md).
 - `crates/sim-bundle`: portable device bundles and per-app bundles; modules in [crates/sim-bundle/MAP.md](crates/sim-bundle/MAP.md).
+- `crates/sim-aap`: Android Auto's head unit protocol (frames, TLS handshake with the user's certificate, discovery, control channel), no FFI, no bundled key material; modules in [crates/sim-aap/MAP.md](crates/sim-aap/MAP.md).
 - `crates/sim-android`: the Android backend client: AVDs, console, display socket, adb bridges, profilers; modules in [crates/sim-android/MAP.md](crates/sim-android/MAP.md).
 - `crates/emu-hvf`: Hypervisor.framework: `Vm`, `Vcpu`, guest RAM, shared maps; modules in [crates/emu-hvf/MAP.md](crates/emu-hvf/MAP.md).
 - `crates/emu-kvm`: Linux KVM on `kvm-ioctls`: memory slots, interrupts, vCPUs; modules in [crates/emu-kvm/MAP.md](crates/emu-kvm/MAP.md).
