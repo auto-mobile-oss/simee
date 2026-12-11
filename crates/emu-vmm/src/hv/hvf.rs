@@ -201,6 +201,7 @@ impl Hypervisor {
             dist_base: g.dist_base,
             dist_size: g.dist_size,
             redist_base: g.redist_base,
+            v2_cpu_iface: None,
             redist_region_size: g.redist_region_size,
             spi_base: g.spi_base,
             spi_count: g.spi_count,
