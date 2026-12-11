@@ -11,6 +11,7 @@ junit.xml
 # `screenshot_compare`'s fixture images (`SIMEE_BLESS=1` rewrites them).
 !crates/sim-api/tests/fixtures/compare/*.png
 !ondevice/android/**/*.png
+!ondevice/ios/**/*.png
 !ondevice/samples/**/*.png
 !ondevice/test/fixtures/**/*.png
 /desktop/target
@@ -27,6 +28,9 @@ __pycache__/
 /ondevice/android/**/build
 /ondevice/android/*/.gradle
 /ondevice/ios/*.xcodeproj
+/ondevice/ios/*/*.xcodeproj
+/ondevice/ios/*/.build
+/ondevice/ios/*/.swiftpm
 /ondevice/ios/DerivedData
 /ondevice/ios/build
 *.xcuserstate

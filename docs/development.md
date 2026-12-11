@@ -443,8 +443,9 @@ and group, which catches a starved host the 1-minute load rule (`load_starved`) 
 `ondevice/` holds what runs inside a device, built with the platform's own tools ([ondevice/MAP.md](../ondevice/MAP.md)):
 `ondevice/android` is a Gradle build and `ondevice/ios` an xcodegen project. Android holds CtrlProxy, imported from
 AutoMobile with its protocol, prototype renderer, saved prototypes, template app, ProtoViewer, SDK and JUnit runner (`ondevice/android/UPSTREAM.md`: the source
-commit and what changed, #2454); iOS holds one placeholder (`dev.simee.ondevice.placeholder`, a host app with an empty
-UI-test bundle) until #2455. AutoMobile's Android fixture apps (the playground and six others) are in `ondevice/android`
+commit and what changed, #2454); iOS holds CtrlProxy's XCTest runner in its iPhone, tvOS, visionOS and watchOS variants
+with the `sdk-wire` package it builds on (`ondevice/ios/UPSTREAM.md`, #2455), and a placeholder
+(`dev.simee.ondevice.placeholder`, a host app with an empty UI-test bundle) the e2e harness installs. AutoMobile's Android fixture apps (the playground and six others) are in `ondevice/android`
 too (#2487; origin and what each is in [ondevice/android/FIXTURES.md](../ondevice/android/FIXTURES.md)). Cargo does not build either.
 
 Prerequisites:
@@ -452,20 +453,31 @@ Prerequisites:
 - Android: a JDK 21 (`JAVA_HOME` or `java` on the `PATH`; Gradle's wrapper brings Gradle itself) and an Android SDK
   with platform 37.1 and its licenses accepted (`ANDROID_HOME` or `ANDROID_SDK_ROOT`; the script also finds Android
   Studio's `~/Library/Android/sdk` and `~/Android/Sdk`). Any host.
-- iOS: macOS with Xcode (`DEVELOPER_DIR`, else the `xcode-select` one when it works, else the newest `Xcode*.app`) and
-  `xcodegen` (`brew install xcodegen`).
+- iOS: macOS with Xcode 26.6 or 27.2 (`XCODE_SUPPORTED` in the script, which refuses another unless
+  `ONDEVICE_ANY_XCODE=1`; `DEVELOPER_DIR`, else the `xcode-select` one when it works, else the newest `Xcode*.app`), the
+  iOS, tvOS, visionOS and watchOS simulator platforms (Xcode > Settings > Components), and `xcodegen` (`brew install
+  xcodegen`; upstream pins 2.46.0). The runner builds unsigned for the simulator: no signing identity.
 
 ```bash
 scripts/ondevice-build.sh                       # android, plus ios on macOS, into ondevice/out
 scripts/ondevice-build.sh --out /tmp/od ios     # one platform, another directory
 scripts/ondevice-build.sh --test android        # the APKs, then the Android modules' unit tests
+scripts/ondevice-build.sh ios:iphone,watchos     # only those runner variants
 ```
 
 The script prints one `<kind> <path>` line per artifact: `android-apk`, `ios-app`, `ios-ui-test-runner` and
-`ios-xctestrun`. An Android APK is named for its module (`wear-fixture-debug.apk`), and one in a subdirectory for its
+`ios-xctestrun` (the placeholder), and `ctrlproxy-<variant>-app`, `-ui-test-runner` and `-xctestrun` for each runner
+variant (`iphone`, `tvos`, `visionos`, `watchos`). An Android APK is named for its module (`wear-fixture-debug.apk`), and one in a subdirectory for its
 path (`playground-app-debug.apk`). By hand: `cd ondevice/android && ./gradlew assembleDebug testDebugUnitTest :protocol:test`, and
 `cd ondevice/ios && xcodegen generate && xcodebuild -project OnDevice.xcodeproj -scheme Placeholder -destination 'generic/platform=iOS Simulator'
-build-for-testing`. Build output (`build/`, `.gradle/`, `OnDevice.xcodeproj`, derived data) is not tracked.
+build-for-testing`, and for the runner `cd ondevice/ios/control-proxy && xcodegen generate && xcodebuild -project
+CtrlProxy.xcodeproj -scheme AutoMobileTest -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
+build-for-testing` (`AutoMobileTVTest`, `AutoMobileVisionTest` and `CtrlProxyWatch` with their platforms) and `swift
+test --package-path ondevice/ios/control-proxy`. To run the iPhone runner on a booted simulator:
+`TEST_RUNNER_CTRL_PROXY_IOS_PORT=8765 xcodebuild test-without-building -xctestrun <the ctrlproxy-iphone-xctestrun>
+-destination id=<udid> -only-testing:CtrlProxyUITests/CtrlProxyUITests/testRunService`, then
+`curl http://127.0.0.1:8765/health` (`TEST_RUNNER_CTRL_PROXY_IOS_TIMEOUT=<s>` ends it). Build output (`build/`,
+`.gradle/`, `OnDevice.xcodeproj`, `CtrlProxy.xcodeproj`, SwiftPM's `.build`, derived data) is not tracked.
 
 CI (`ci.yml`): `scripts/ci-scope.py`'s `ondevice` scope is `ondevice/` and the script. When it is set, the Linux
 `ondevice-android` job (in `ci-ok`) builds the APKs, uploads them as the `ondevice-android-apks` artifact (14 days; debug-signed test builds, not releases), and runs the Android modules' unit tests (a pull request runs only the modules it changes and their dependents, `--changed-since origin/<base>`; main runs all), and the `lint-test` macOS job runs the iOS build as one of its
