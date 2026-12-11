@@ -51,13 +51,15 @@ modification time stands in. The JSON says which (`last_used_from`: `inventory`,
 `mtime`). A boot record that can't be read is a note, and last use comes from the tools alone.
 `bytes` is the allocated bytes per item. APFS clones (an AVD cloned from a golden, a
 simulator cloned from another) share blocks, so totals of `bytes` are an upper bound of what
-deleting frees. On macOS each item also has `private_bytes`: what deleting that item alone frees
+deleting frees. On macOS each device and golden also has `private_bytes`: what deleting that item alone frees
 (`getattrlist` `ATTR_CMNEXT_PRIVATESIZE`, which needs no root), summed per file under it, and
 `totals` and the plan's `reclaimable_bytes` use it. A file APFS compresses reads 0 there, so those
 count their allocated bytes. A family of clones all shares the same blocks, so each member's
 private bytes are near zero and their sum is a lower bound of what deleting them all frees; the
-exact figure is free space before and after. Runtimes, and every item off macOS, have no
-`private_bytes`, and `bytes` stand.
+exact figure is free space before and after. Images, runtimes and caches (deleted whole or by a tool), and every item off macOS, have no
+`private_bytes`, and `bytes` stand. A volume that doesn't report a private size (not APFS) counts
+allocated bytes per file, so there `private_bytes` equals `bytes`. `totals`' `reclaimable_bytes`
+uses it too, so `storage` and `reclaim` agree.
 
 ## Free it
 

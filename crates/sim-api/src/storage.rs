@@ -224,13 +224,13 @@ pub(crate) fn listing(items: &[Item], notes: &[String], now_unix: u64) -> Value 
     })
 }
 
-/// Sets each measured item's `private_bytes` (what deleting it alone frees, APFS clones
+/// Sets each measured device's and golden's `private_bytes` (what deleting it alone frees, APFS clones
 /// subtracted) where the host can tell; elsewhere they stay unset and `bytes` stand.
 fn set_private_bytes(items: &mut [Item]) {
     let paths: Vec<(usize, PathBuf)> = items
         .iter()
         .enumerate()
-        .filter(|(_, i)| i.bytes.is_some())
+        .filter(|(_, i)| i.bytes.is_some() && matches!(i.kind, Some(Kind::Device | Kind::Snapshot)))
         .filter_map(|(n, i)| i.path.as_ref().map(|p| (n, PathBuf::from(p))))
         .collect();
     for (n, private) in crate::tooling::measure_private(&paths.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>()).into_iter().enumerate() {

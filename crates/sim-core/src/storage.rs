@@ -553,7 +553,7 @@ pub fn totals(items: &[Item]) -> BTreeMap<&'static str, Total> {
         t.bytes += b;
         t.private_bytes += item.freed_bytes();
         if protection(item).is_none() {
-            t.reclaimable_bytes += b;
+            t.reclaimable_bytes += item.freed_bytes();
         }
     }
     out
@@ -1041,6 +1041,8 @@ mod tests {
         assert_eq!(items[udid].freed_bytes(), 1_000);
         let after = totals(&items)["device"];
         assert_eq!((after.bytes, after.private_bytes), (before.bytes, before.bytes - bytes + 1_000));
+        let (reclaimable, whole) = (after.reclaimable_bytes, before.reclaimable_bytes);
+        assert_eq!(reclaimable, whole - bytes + 1_000, "reclaimable totals count what a delete frees, as reclaim's plan does");
         items[udid].bytes = None;
         items[udid].private_bytes = None;
         assert_eq!(items[udid].freed_bytes(), 0, "unmeasured frees nothing in a total");
