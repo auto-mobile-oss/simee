@@ -2483,6 +2483,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          [{start_ms, end_ms, text}], model, language, path, duration_ms, sample_rate and elapsed_ms. Needs a simee built with \
          `--features transcribe`: without it the call says so",
     ),
+    (
+        "audio_wait",
+        "device, until(sound|silence|tone), tone_hz?, threshold_dbfs?, min_ms?, timeout_ms?; iOS: set?",
+        "Wait for the device's audio output to start (sound) or stop (silence) making sound, or to play a tone at tone_hz \
+         (#2951), on the tap audio_capture_start uses (iOS: a process tap; Android: emu's tee, simee's emu only). 20 ms windows \
+         are measured by RMS (a tone: its frequency's share by Goertzel, at least 40% of the window); a window at or above \
+         threshold_dbfs (default -50) is sound, and it takes one 6 dB lower to be quiet again. min_ms is how long the state \
+         must hold (default 500 for silence, 0 for sound and a tone); time with no audio from the tap is silence once it has delivered (or after 1 s of nothing), though an iOS tap rebuild can read as silence while it runs, and a tone_hz under 50 or at or above half the stream rate is refused; the answer can come a few seconds after timeout_ms while the tap stops. Answers at \
+         once when met, else at timeout_ms (default 10000, at most 600000): matched, waited_ms, at_ms and duration_ms (when \
+         the state that met it began, from the call's start, and how long it had held; null when not met), rms_dbfs (the \
+         last window), loudest_dbfs, peak, peak_dbfs and peak_hz (the strongest frequency in what was loud; null when \
+         nothing was)",
+    ),
     // Device cameras (#323): host cameras, virtual cameras and synthetic sources (`sim-camera`).
     (
         "camera_sources",
@@ -3091,6 +3104,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "audio_capture_stop",
     // Needs no device: a WAV file's speech as text (`transcribe.rs`, #2952).
     "audio_transcribe",
+    // Waits on the device's audio tap (iOS process tap, Android emu tee) for sound, silence or a tone (`audio_wait.rs`, #2951).
+    "audio_wait",
     // Two images or two observe frames compared on the host; a device only as a source of a fresh capture (`compare.rs`, #3044).
     "screenshot_compare",
     "screen_compare",
@@ -4893,6 +4908,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::perf::is_method(m) => crate::perf::call(m, p),
         // Needs no device: reads a WAV file on the host.
         m if crate::transcribe::is_method(m) => crate::transcribe::call(m, p),
+        // Resolves `device` itself, then reads its audio tap until the wait is met (#2951).
+        m if crate::audio_wait::is_method(m) => crate::audio_wait::call(s, p),
         // Reads two images or two observe frames on the host; `device` only as a source of a fresh capture (#3044).
         m if crate::compare::is_method(m) => crate::compare::call(s, m, p),
         // The device's own id keys its saved finish: resolved there.

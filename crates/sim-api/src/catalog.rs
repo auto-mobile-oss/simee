@@ -191,6 +191,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         }
         // Reads a WAV file on the host; the first call fetches the model into simee's state directory (#2952).
         "audio_transcribe" => Read,
+        // Listens to the device's audio tap until it hears what it waits for (#2951).
+        "audio_wait" => Read,
         // Reads two images or two saved observe frames on the host, and a device's screen only as a source (#3044).
         "screenshot_compare" | "screen_compare" => Read,
         // Replaces whatever host file is at the caller's path (like `export`); with bodies or reveal
@@ -661,7 +663,8 @@ pub fn group(method: &str) -> Option<Group> {
         | "audio_capture_start"
         | "audio_capture_stop"
         | "audio_mute"
-        | "audio_transcribe" => Audio,
+        | "audio_transcribe"
+        | "audio_wait" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,
         m if crate::perf::is_method(m) => Perf,
