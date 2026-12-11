@@ -1348,8 +1348,11 @@ keeps at most `body_limit` bytes (its `size` counts all), the flow the newest 10
 `body_limit` bytes of payload together (`ws_dropped` counts the older ones). A frame the decoder can't
 follow (a reserved bit, a control frame over 125 bytes or fragmented, a continuation with nothing to
 continue, bad deflate data, a message inflating past 32 MiB) ends the decoding of the connection
-with one `invalid` entry saying why; the relay goes on. A text frame that isn't UTF-8 has `error`
-and a `base64` body. WebSocket over HTTP/2 (RFC 8441) isn't decoded.
+with one `invalid` entry saying why; the relay goes on. An entry's `error` also notes a text frame that isn't UTF-8, a frame masked the
+wrong way for its direction (a client's must be, a server's must not), an invalid close code and a
+close reason that isn't UTF-8; the frame is still decoded. Payloads are charged to the proxy's
+memory budget as bodies are: when it has no room the payload is cut or missing and the entry has
+`payload_dropped: true`; a limit of 0 keeps the entries and no payloads. WebSocket over HTTP/2 (RFC 8441) isn't decoded.
 
 **Secrets are redacted unless revealed.** A listing replaces the value of every credential header
 with `[redacted]` (the name stays): `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`,

@@ -145,7 +145,7 @@ const DEFS: &[(&str, &str)] = &[
     (
         "ws_frame",
         r#"{at_ms: number, dir: "up"|"down", opcode: "text"|"binary"|"ping"|"pong"|"close"|"invalid", size: number, fragments: number,
-            compressed?: boolean, close_code?: number, error?: string, body?: @body}"#,
+            compressed?: boolean, close_code?: number, error?: string, payload_dropped?: boolean, body?: @body}"#,
     ),
     // A request or response body HTTPS inspection kept (#182): `data` is UTF-8 text or base64.
     ("body", r#"{content_type?: string, size: number, truncated: boolean, encoding: "utf8"|"base64", data: string, decoded?: string}"#),

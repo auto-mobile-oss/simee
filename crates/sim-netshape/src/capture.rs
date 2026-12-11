@@ -180,6 +180,11 @@ impl BodyBuf {
         self.kept.extend_from_slice(&data[..got]);
     }
 
+    /// Whether the budget, not the limit, cut what it kept.
+    pub fn starved(&self) -> bool {
+        self.starved
+    }
+
     /// Bytes kept now (what it holds of the budget).
     pub fn kept(&self) -> usize {
         self.kept.len()

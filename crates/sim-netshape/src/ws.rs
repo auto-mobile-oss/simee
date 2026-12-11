@@ -55,6 +55,9 @@ pub struct WsFrame {
     /// The payload as kept (a close frame's reason): only in a listing that asks for bodies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<Body>,
+    /// The proxy's memory budget was full, so the payload is cut short or not kept (the entry is).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub payload_dropped: bool,
 }
 
 impl WsFrame {
@@ -104,11 +107,14 @@ struct Inflater {
     d: Decompress,
     reset_each: bool,
     block: Vec<u8>,
+    /// A final block ended the stream and nothing has been read since: the sync tail's stored
+    /// block then carries its own header byte.
+    fresh: bool,
 }
 
 impl Inflater {
     fn new(reset_each: bool) -> Self {
-        Inflater { d: Decompress::new(false), reset_each, block: vec![0; BLOCK] }
+        Inflater { d: Decompress::new(false), reset_each, block: vec![0; BLOCK], fresh: false }
     }
 
     /// Inflates `input` (`last`: the message's end, with the stripped `00 00 ff ff` tail put
@@ -116,7 +122,9 @@ impl Inflater {
     fn feed(&mut self, input: &[u8], last: bool, body: &mut BodyBuf, made: &mut u64) -> Result<(), &'static str> {
         self.run(input, FlushDecompress::None, body, made)?;
         if last {
-            self.run(&[0, 0, 0xff, 0xff], FlushDecompress::Sync, body, made)?;
+            let tail: &[u8] = if self.fresh { &[0, 0, 0, 0xff, 0xff] } else { &[0, 0, 0xff, 0xff] };
+            self.run(tail, FlushDecompress::Sync, body, made)?;
+            self.fresh = false;
             if self.reset_each {
                 self.d.reset(false);
             }
@@ -131,12 +139,24 @@ impl Inflater {
             let used = (self.d.total_in() - before_in) as usize;
             let out = (self.d.total_out() - before_out) as usize;
             input = &input[used.min(input.len())..];
+            if used > 0 {
+                self.fresh = false;
+            }
             body.push(&self.block[..out]);
             *made += out as u64;
             if *made > MAX_INFLATED {
                 return Err("a deflated message is too large");
             }
-            if status == Status::StreamEnd || (used == 0 && out == 0) || (input.is_empty() && out < self.block.len()) {
+            if status == Status::StreamEnd {
+                // A final block (BFINAL) ends the deflate stream; the peer starts a new one.
+                self.d.reset(false);
+                self.fresh = true;
+                if input.is_empty() {
+                    return Ok(());
+                }
+                continue;
+            }
+            if (used == 0 && out == 0) || (input.is_empty() && out < self.block.len()) {
                 return Ok(());
             }
         }
@@ -170,6 +190,8 @@ pub struct Decoder {
     frame: Option<Frame>,
     message: Option<Message>,
     control: Vec<u8>,
+    /// A frame since the last entry was masked the wrong way for its direction.
+    wrong_mask: bool,
     dead: bool,
 }
 
@@ -187,6 +209,7 @@ impl Decoder {
             frame: None,
             message: None,
             control: Vec::new(),
+            wrong_mask: false,
             dead: false,
         }
     }
@@ -249,6 +272,8 @@ impl Decoder {
             n => (u64::from(n), 2),
         };
         let mask = masked.then(|| [h[at], h[at + 1], h[at + 2], h[at + 3]]);
+        // RFC 6455 5.1: a client's frames are masked, a server's are not.
+        self.wrong_mask |= masked != (self.dir == "up");
         let control = op >= 8;
         let compressed = rsv & 0x40 != 0;
         let bad = if rsv & 0x30 != 0 || (compressed && (self.inflater.is_none() || control || op == 0)) {
@@ -322,7 +347,9 @@ impl Decoder {
             return;
         }
         let (size, truncated) = (m.body.total(), m.body.total() > m.body.kept() as u64);
-        let body = m.body.finish(&[]);
+        let starved = m.body.starved();
+        let body = m.body.finish(&[]).filter(|b| !(starved && b.data.is_empty()));
+        let mask_note = self.mask_error();
         let bad_text = m.op == 1 && !truncated && body.as_ref().is_some_and(|b| b.encoding == "base64");
         out.push(WsFrame {
             at_ms,
@@ -331,13 +358,20 @@ impl Decoder {
             size,
             fragments: m.fragments,
             compressed: m.compressed,
-            error: bad_text.then(|| "a text frame that is not valid UTF-8".to_owned()),
+            error: bad_text.then(|| "a text frame that is not valid UTF-8".to_owned()).or(mask_note),
             body,
+            payload_dropped: starved,
             ..WsFrame::default()
         });
     }
 
-    fn control_frame(&self, op: u8, payload: &[u8], at_ms: u64) -> WsFrame {
+    /// Takes the note of a frame masked the wrong way, once.
+    fn mask_error(&mut self) -> Option<String> {
+        std::mem::take(&mut self.wrong_mask)
+            .then(|| if self.dir == "up" { "a client frame that isn't masked" } else { "a server frame that is masked" }.to_owned())
+    }
+
+    fn control_frame(&mut self, op: u8, payload: &[u8], at_ms: u64) -> WsFrame {
         let mut f = WsFrame { at_ms, dir: self.dir.into(), fragments: 1, ..WsFrame::default() };
         let mut data = payload;
         f.opcode = match op {
@@ -346,8 +380,15 @@ impl Decoder {
                     [] => {}
                     [_] => f.error = Some("a close payload of one byte".into()),
                     [hi, lo, rest @ ..] => {
-                        f.close_code = Some(u16::from_be_bytes([*hi, *lo]));
+                        let code = u16::from_be_bytes([*hi, *lo]);
+                        f.close_code = Some(code);
                         data = rest;
+                        // RFC 6455 7.4: the codes a peer may send, and a UTF-8 reason.
+                        if !matches!(code, 1000..=1003 | 1007..=1014 | 3000..=4999) {
+                            f.error = Some(format!("a close code that may not be sent ({code})"));
+                        } else if std::str::from_utf8(rest).is_err() {
+                            f.error = Some("a close reason that is not valid UTF-8".into());
+                        }
                     }
                 }
                 "close"
@@ -356,6 +397,7 @@ impl Decoder {
             _ => "pong",
         }
         .into();
+        f.error = f.error.take().or_else(|| self.mask_error());
         f.size = data.len() as u64;
         let mut b = BodyBuf::new(MAX_CONTROL);
         b.push(data);
@@ -407,10 +449,23 @@ impl Session {
         let mut out = Vec::new();
         if up { &mut self.up } else { &mut self.down }.feed(data, at_ms, &mut out);
         for f in out {
-            let held = f.held();
-            self.held += held;
-            if let Some(b) = &self.budget {
-                b.add(held);
+            let mut f = f;
+            // Charged as an HTTP body is: from the proxy's budget, which asks the log to free old
+            // bodies first. With no room the payload goes and the entry stays.
+            let want = f.held();
+            let got = match &self.budget {
+                Some(b) if want > 0 => b.take(want),
+                _ => want,
+            };
+            if got < want {
+                // A budget that filled between the body's last byte and here.
+                if let Some(b) = &self.budget {
+                    b.give(got);
+                }
+                f.body = None;
+                f.payload_dropped = true;
+            } else {
+                self.held += want;
             }
             self.frames.push_back(f);
             while self.frames.len() > MAX_FRAMES || (self.held > self.keep && self.frames.len() > 1) {
@@ -760,5 +815,88 @@ mod tests {
         assert_eq!(budget.used(), 4);
         drop(s);
         assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn frames_masked_the_wrong_way_are_flagged() {
+        let up = decode(true, None, 64, &frame(1, true, false, false, b"bare"));
+        assert_eq!(up[0].error.as_deref(), Some("a client frame that isn't masked"));
+        let down = decode(false, None, 64, &[frame(9, true, false, true, b"p"), frame(1, true, false, true, b"t")].concat());
+        assert!(down.iter().all(|f| f.error.as_deref() == Some("a server frame that is masked")), "{down:?}");
+        let fine = decode(true, None, 64, &frame(1, true, false, true, b"ok"));
+        assert_eq!(fine[0].error, None);
+    }
+
+    #[test]
+    fn close_codes_and_reasons_are_validated() {
+        let close =
+            |code: u16, reason: &[u8]| decode(false, None, 64, &frame(8, true, false, false, &[&code.to_be_bytes()[..], reason].concat()));
+        assert_eq!(close(1000, b"bye")[0].error, None);
+        assert_eq!(close(4001, b"")[0].error, None);
+        for code in [0u16, 999, 1004, 1005, 1006, 1015, 1016, 2999, 5000] {
+            assert!(close(code, b"")[0].error.as_deref().is_some_and(|e| e.contains("close code")), "{code}");
+        }
+        assert!(close(1000, &[0xff, 0xfe])[0].error.as_deref().is_some_and(|e| e.contains("reason")));
+    }
+
+    /// A message whose last deflate block is final (BFINAL) ends that deflate stream; the next
+    /// message must still come out, not empty.
+    #[test]
+    fn a_final_deflate_block_does_not_blank_later_messages() {
+        let mut c = Compress::new(Compression::default(), false);
+        let mut finished = Vec::with_capacity(256);
+        c.compress_vec(b"first, ended with BFINAL", &mut finished, FlushCompress::Finish).expect("finish");
+        let mut peer = Peer::new(false);
+        let second = peer.message(b"second message");
+        let mut wire = frame(1, true, true, true, &finished);
+        wire.extend(frame(1, true, true, true, &second));
+        let got = decode(true, Some(false), 1024, &wire);
+        assert_eq!(got.iter().map(text).collect::<Vec<_>>(), ["first, ended with BFINAL", "second message"]);
+    }
+
+    /// With no room in the budget a frame keeps its entry and loses its payload; room that frees
+    /// again keeps later payloads.
+    #[test]
+    fn a_full_budget_drops_payloads_and_keeps_entries() {
+        let budget = Budget::new(10);
+        let mut s = Session::new(1000, Some(budget.clone()), None);
+        s.feed(true, &frame(1, true, false, true, b"12345678"), 0);
+        s.feed(true, &frame(1, true, false, true, b"abcdefgh"), 1);
+        s.feed(true, &frame(1, true, false, true, b"ijklmnop"), 2);
+        assert_eq!(budget.used(), 10);
+        let (frames, _) = s.take();
+        assert_eq!(frames.len(), 3);
+        assert!(frames[0].body.is_some() && !frames[0].payload_dropped);
+        // Cut to the 2 bytes of room, then none.
+        assert_eq!((frames[1].body.as_ref().map(|b| b.data.as_str()), frames[1].payload_dropped), (Some("ab"), true));
+        assert!(frames[2].body.is_none() && frames[2].payload_dropped);
+        assert_eq!((frames[1].size, frames[2].size), (8, 8));
+        assert_eq!(budget.used(), 0);
+    }
+
+    /// Long-lived sockets can't hold the proxy's budget against HTTP bodies: what they keep is
+    /// capped and charged like a body, and a body that finds the budget spent still gets room
+    /// once the sockets have used what they may.
+    #[test]
+    fn open_sockets_leave_room_for_http_bodies() {
+        let budget = Budget::new(1000);
+        let mut sockets: Vec<Session> = (0..8).map(|_| Session::new(100, Some(budget.clone()), None)).collect();
+        for s in &mut sockets {
+            for i in 0..50u8 {
+                s.feed(false, &frame(2, true, false, false, &[i; 60]), u64::from(i));
+            }
+        }
+        assert!(budget.used() <= 1000, "{}", budget.used());
+        let mut http = BodyBuf::budgeted(1000, Some(budget.clone()));
+        http.push(&[1; 200]);
+        assert!(http.kept() > 0 || budget.used() == budget.max(), "sockets hold at most their caps ({} used)", budget.used());
+        assert!(sockets.iter().all(|s| s.held <= 100));
+    }
+
+    #[test]
+    fn a_zero_limit_keeps_the_entries_and_no_payloads() {
+        let got = decode(true, None, 0, &frame(1, true, false, true, b"secret"));
+        assert_eq!((got[0].opcode.as_str(), got[0].size), ("text", 6));
+        assert_eq!(got[0].held(), 0);
     }
 }

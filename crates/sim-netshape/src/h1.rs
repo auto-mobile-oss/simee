@@ -193,6 +193,8 @@ pub struct H1 {
     /// A WebSocket upgrade's decoders, and its exchange, held until the connection closes so the
     /// flow carries the frames.
     ws: Option<Box<Upgraded>>,
+    /// Whether a WebSocket's frames are decoded (the plain relay's own counting watcher: no).
+    frames: bool,
 }
 
 /// An upgraded WebSocket connection being decoded.
@@ -219,12 +221,19 @@ impl H1 {
             fed: 0,
             owed_until: 0,
             ws: None,
+            frames: true,
         }
     }
 
     /// The same, its bodies' bytes taken from the proxy's `budget`.
     pub fn with_budget(mut self, budget: Arc<Budget>) -> Self {
         self.budget = Some(budget);
+        self
+    }
+
+    /// A watcher that counts and doesn't decode WebSocket frames.
+    pub(crate) fn without_frames(mut self) -> Self {
+        self.frames = false;
         self
     }
 
@@ -357,7 +366,7 @@ impl H1 {
                     x.responded = Some(now);
                     let no_body = x.method.eq_ignore_ascii_case("HEAD") || status == 204 || status == 304 || status == 101;
                     let f = if no_body { Framing::None } else { framing(&head.headers, true)? };
-                    let websocket = status == 101 && self.limit > 0 && crate::ws::is_websocket(&head.headers);
+                    let websocket = status == 101 && self.frames && crate::ws::is_websocket(&head.headers);
                     let deflate = crate::ws::negotiated(&head.headers);
                     x.set_response_headers(head.headers);
                     if status == 101 {
