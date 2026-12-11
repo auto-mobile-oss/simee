@@ -408,6 +408,31 @@ pub(crate) enum Fed {
     NoRecorder,
 }
 
+/// The host's monotonic clock, which a test can move forward on its own thread ([`skip_ahead`]).
+fn host_mono_ns() -> u64 {
+    #[cfg(test)]
+    return sim_hostclock::mono_ns() + SKIPPED_NS.get();
+    #[cfg(not(test))]
+    sim_hostclock::mono_ns()
+}
+
+#[cfg(test)]
+thread_local! {
+    static SKIPPED_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: the recorders' clock reads `ns` later on this thread from now on, so a test can have a
+/// ring "run" for seconds it fed by hand without waiting them out.
+#[cfg(test)]
+fn skip_ahead(ns: u64) {
+    SKIPPED_NS.set(SKIPPED_NS.get() + ns);
+}
+
+#[cfg(test)]
+fn mono_ns_now() -> u64 {
+    host_mono_ns()
+}
+
 fn wall_ns() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
 }
@@ -440,7 +465,7 @@ impl Recorders {
             media,
             hubs,
             store: RecordingStore::new(root),
-            mono: sim_hostclock::mono_ns,
+            mono: host_mono_ns,
             wall: wall_ns,
             decode: Mutex::new(frame::decoder()),
             frames: Mutex::default(),

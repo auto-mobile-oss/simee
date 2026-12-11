@@ -2747,13 +2747,24 @@ enum Probe {
     },
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: how long the look for an "isn't responding" dialog waits on adb on this thread, in
+    /// place of [`ADB_PROBE_LIMIT`].
+    static TEST_ANR_LIMIT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
 /// The process of the "isn't responding" dialog listed on the booted instance `r`, shown or about
 /// to be ([`settle::ANR_DIALOG`]): `Some(None)` when none is, `None` when adb couldn't ask.
 fn anr_dialog(r: &Running, adb: &Path) -> Option<Option<String>> {
     let mut cmd = Command::new(adb);
     cmd.args(["-s", &r.serial(), "shell", settle::ANR_DIALOG]);
     // Time-limited like every boot probe: a hung adb must not hold the boot past its deadline.
-    let out = run_limited(cmd, ADB_PROBE_LIMIT).ok()?;
+    #[cfg(test)]
+    let limit = TEST_ANR_LIMIT.get().unwrap_or(ADB_PROBE_LIMIT);
+    #[cfg(not(test))]
+    let limit = ADB_PROBE_LIMIT;
+    let out = run_limited(cmd, limit).ok()?;
     out.success.then(|| sim_core::window::anr_dialog(&out.stdout))
 }
 
@@ -2766,6 +2777,11 @@ fn booted(r: &Running, adb: Option<&Path>) -> bool {
 /// Looks at a running instance: `sys.boot_completed` through `adb` (one probe at most `limit`) when
 /// given, else the display's frame count. An adb that fails says how.
 fn probe(r: &Running, adb: Option<&Path>, limit: Duration) -> Probe {
+    probe_within(r, adb, limit, CONSOLE_GRACE)
+}
+
+/// [`probe`] with how long a simee console may stay silent before the guest counts as not asked.
+fn probe_within(r: &Running, adb: Option<&Path>, limit: Duration, console_grace: Duration) -> Probe {
     let started = Instant::now();
     // Only simee's console is pinged here; for the stock emulator (whose console also wants its
     // auth token first) adb alone says whether it has booted.
@@ -2774,7 +2790,7 @@ fn probe(r: &Running, adb: Option<&Path>, limit: Duration) -> Probe {
             if console::send(r.console_port, &["ping".into()]).is_ok() {
                 break true;
             }
-            if started.elapsed() > CONSOLE_GRACE {
+            if started.elapsed() > console_grace {
                 break false;
             }
             sleep(Duration::from_millis(200));
@@ -3805,7 +3821,7 @@ mod tests {
         assert_eq!(adb.calls(), ["shell input keyevent 279"]);
         // Plain ASCII never touches the clipboard.
         assert_eq!(d.type_text(&f.android, "a", true, Duration::ZERO), Ok(false), "nothing pasted, nothing restored");
-        assert!(!wait_for(&fake.console, 6).last().expect("last").starts_with("clipboard"));
+        assert!(!wait_for(&fake.console, 4).last().expect("last").starts_with("clipboard"));
     }
 
     /// A control key between two pastes (`olé\nnaïve`) goes out in the text's order: the first
@@ -4018,7 +4034,7 @@ mod tests {
         let d = f.android.device("booted").expect("the running device is `booted`");
         d.console(&["clipboard set-hex 6869".into()]).expect("seed");
         assert_eq!(d.type_text(&f.android, "\u{e9}", true, Duration::ZERO), Ok(true));
-        let log = wait_for(&fake.console, 6);
+        let log = wait_for(&fake.console, 5);
         assert_eq!(log[1..], ["clipboard get-hex", "clipboard set-hex c3a9", "clipboard status", "clipboard set-hex 6869",]);
         assert_eq!(adb.calls(), ["shell input keyevent 279"], "pasted before the restore");
     }
@@ -4738,11 +4754,12 @@ esac
         r.simee = true;
         r.console_port = 1;
         let hang = broken_adb(&f, "sleep 30");
-        assert_eq!(probe(&r, Some(&hang), Duration::from_millis(300)), Probe::NotAsked);
+        let grace = Duration::from_millis(400);
+        assert_eq!(probe_within(&r, Some(&hang), Duration::from_millis(300), grace), Probe::NotAsked);
         // The loop leaves what adb last said alone for it.
         let mut seen = AdbSeen::default();
         seen.see(Some("adb server version mismatch".into()), true);
-        match probe(&r, Some(&hang), Duration::from_millis(300)) {
+        match probe_within(&r, Some(&hang), Duration::from_millis(300), grace) {
             Probe::NotAsked => {}
             _ => seen.see(None, false),
         }
@@ -5281,6 +5298,8 @@ esac
         broken_adb(&f, &format!("if [ -e {m} ]; then sleep 60; fi; touch {m}; echo 1", m = marker.display()));
         let d = f.android.device("phone").expect("stopped");
         let _fake = fake_emulator(&f.android, "phone");
+        // The look at the dialog is the call that hangs; it gives up after its limit, not 5 s.
+        TEST_ANR_LIMIT.set(Some(Duration::from_millis(500)));
         let t = Instant::now();
         d.boot_with(&f.android, Duration::from_secs(30), sh("echo 'emu: boot completed in 0.1s'; sleep 20")).expect("boots");
         assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());

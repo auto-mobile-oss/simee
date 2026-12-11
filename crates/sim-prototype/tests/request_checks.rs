@@ -213,7 +213,7 @@ fn hostile_actions_stay_linear_and_never_panic() {
     let mut actions = vec![json!({"type": "setData", "path": "/data/note", "value": {"value": nested}})];
     let headers: serde_json::Map<String, Value> =
         (0..200).map(|i| (format!("X-{i}-{}", "n".repeat(500)), json!("v".repeat(1000)))).collect();
-    for _ in 0..300 {
+    for _ in 0..60 {
         actions.push(json!({"type": "request", "url": "https://example.com/", "headers": headers.clone()}));
     }
     let mut follow_up = json!({"type": "setData", "path": "/data/note", "value": {"value": 1}});

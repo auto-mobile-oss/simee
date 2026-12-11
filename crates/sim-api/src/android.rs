@@ -2122,7 +2122,7 @@ mod tests {
             "push_file" | "pull_file" => json!({"host_path": "/tmp/x", "device_path": "/sdcard/x"}),
             "app_compat" => json!({"action": "list"}),
             "intent" => json!({"kind": "service", "component": "com.example.app/.Sync"}),
-            "launch" => json!({"bundle_id": "com.android.settings", "activity": ".Settings"}),
+            "launch" => json!({"bundle_id": "com.example.app"}),
             "app_links" => json!({"bundle_id": "com.example.app", "action": "get"}),
             "jobs" | "alarms" => json!({}),
             "highlight" => json!({}),
@@ -2295,10 +2295,12 @@ mod tests {
 
     /// Every method that declares two backends on Android answers through `backend::run`, with each
     /// path it declares: the result says which one ran (#2428).
-    #[test]
-    fn every_declared_android_method_says_which_backend_ran() {
-        let (mut s, root, _adb, _emulator, agent) = agent_session("backends");
-        for (method, platform, native, stock) in crate::backend::DECLARED {
+    ///
+    /// Each method's runs spawn a fake adb apiece (5 s of them in all), so the methods are dealt
+    /// out to [`BACKEND_SHARDS`] tests that nextest runs side by side: every method is in exactly one.
+    fn every_declared_android_method_says_which_backend_ran(shard: usize) {
+        let (mut s, root, _adb, _emulator, agent) = agent_session(&format!("backends{shard}"));
+        for (method, platform, native, stock) in crate::backend::DECLARED.iter().skip(shard).step_by(BACKEND_SHARDS) {
             // `app_ops` and `notification_policy` (#2472): the agent runs their service commands on
             // the fake guest; every other method's agent ops answer from its own tables.
             if matches!(*method, "app_ops" | "notification_policy") {
@@ -2367,6 +2369,29 @@ mod tests {
         let shot = run(&mut s, "screenshot", json!({"backend": "stock"})).expect("stock");
         assert_eq!((shot["width"].as_u64(), shot["height"].as_u64()), (Some(2), Some(1)), "{shot}");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// How many tests share [`every_declared_android_method_says_which_backend_ran`].
+    const BACKEND_SHARDS: usize = 4;
+
+    #[test]
+    fn every_declared_android_method_says_which_backend_ran_1_of_4() {
+        every_declared_android_method_says_which_backend_ran(0);
+    }
+
+    #[test]
+    fn every_declared_android_method_says_which_backend_ran_2_of_4() {
+        every_declared_android_method_says_which_backend_ran(1);
+    }
+
+    #[test]
+    fn every_declared_android_method_says_which_backend_ran_3_of_4() {
+        every_declared_android_method_says_which_backend_ran(2);
+    }
+
+    #[test]
+    fn every_declared_android_method_says_which_backend_ran_4_of_4() {
+        every_declared_android_method_says_which_backend_ran(3);
     }
 
     /// `app_ops` and `notification_policy` (#2472) over adb: reads, sets that read back, the
@@ -3260,6 +3285,9 @@ mod tests {
     /// the paths the guest refuses or ignores say so.
     #[test]
     fn tasks_and_window_mode_run_stock_and_read_the_dump_back() {
+        // The two commands that never take wait out the settle window: a short one still shows the
+        // fake's instant answer (it reads on the first poll) and the refusals.
+        crate::tasks::settle_for_test(Duration::from_millis(300));
         let (mut s, root, adb, _emulator) = session("windowmode");
         let tools = root.join("sdk/platform-tools");
         let out = run(&mut s, "tasks", json!({})).expect("tasks");
