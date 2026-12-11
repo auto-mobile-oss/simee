@@ -1360,6 +1360,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          backend: stock is adb; native isn't built yet, so auto runs stock. Release differences: docs/android.md \"Window \
          modes\". Not on iOS",
     ),
+    // An app's home-screen widgets (#3050).
+    (
+        "widgets",
+        "device, action?(list|bind|read|remove), bundle_id?, provider?, name?, id?, backend?(auto|native|stock)",
+        "Android's home-screen widgets (app widgets). list (the default) returns {count, providers: [{provider, package, \
+         user, min, min_resize ({width, height, unit}: dp from API 31, px before), update_period_ms, resize_mode, categories, \
+         zombie}], widgets: [{id, provider, user, host: {package, id}, simee_bound}]}, only bundle_id's (package's) when given. bind \
+         (provider: package/class from list) allocates an id under simee's own host and binds it, as the shell user after \
+         granting it the bind permission (`appwidget grantbind`): the provider sees an instance; nothing is on the home \
+         screen. read returns the widgets on screen {count, widgets: [{name, bounds, texts, class}]} from the accessibility \
+         tree (the launcher's AppWidgetHostView, labeled with the widget's name; name filters, case-insensitive; the \
+         picker's previews are left out). remove (id) deletes an id simee bound and reads the dump back; a launcher's \
+         widget is refused (only its host can delete it: on Launcher3, drag it to the Remove target). Placing on the home \
+         screen is the launcher's (Launcher3: observe's Home `custom:Widgets`, then `custom:Add to home screen` on the \
+         widget's cell). backend: list and read have both paths (stock: `dumpsys appwidget` and `uiautomator dump`; \
+         native: simee's guest agent's appwidget dump, API 30+, and observe's frame); bind and remove are native only. \
+         Not on iOS",
+    ),
     // Android's users and system properties (#2474).
     (
         "users",
@@ -3130,6 +3148,8 @@ const ANDROID_ONLY: &[&str] = &[
     // Users and system properties (#2474).
     "users",
     "getprop",
+    // Home-screen widgets (#3050).
+    "widgets",
     // Tasks and their windowing modes (#2483).
     "tasks",
     "window_mode",
@@ -5161,6 +5181,16 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                         .map_err(|e| crate::params::bundle_id_hint(e, &p))
                 }
             }
+        }
+        // Home-screen widgets (#3050): the guest agent and the UI reader, or adb.
+        m if crate::android_widgets::is_method(m) => {
+            let (platform, udid) = resolve(s, p)?;
+            if platform != Platform::Android {
+                ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
+                return Err(not_on_platform(platform, m));
+            }
+            let p = crate::params::package_alias(p)?;
+            crate::android_widgets::call(s, platform, &udid, &p)
         }
         // The software keyboard (#2436): the UI reader's frames, or Android's dumpsys over adb.
         m if crate::keyboard::is_method(m) => {
@@ -7991,7 +8021,7 @@ pub(crate) mod tests {
             "install" => vec![("existing", json!("com.example.app"))],
             // Its native path is the guest agent, which the shared fake adb can't run, and it
             // requires nothing but one of a group, so only a call that works probes it.
-            "intent" | "ime" | "notification_policy" | "app_ops" | "users" => vec![("backend", json!("stock"))],
+            "intent" | "ime" | "notification_policy" | "app_ops" | "users" | "widgets" => vec![("backend", json!("stock"))],
             // A URI the dummy string isn't.
             "content" => vec![("uri", json!("content://settings/system"))],
             // Its default needs a captured baseline; dropping none is a call that works.

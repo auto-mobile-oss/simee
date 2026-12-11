@@ -1489,6 +1489,8 @@ shell)
     # script (empty when absent); a job run prints what AOSP does: started, or why not.
     "dumpsys jobscheduler"*) if [ -e "$d/dumpsys.jobscheduler" ]; then cat "$d/dumpsys.jobscheduler"; fi;;
     "dumpsys alarm") if [ -e "$d/dumpsys.alarm" ]; then cat "$d/dumpsys.alarm"; fi;;
+    # Home-screen widgets (#3050): no provider installed, nothing bound.
+    "dumpsys appwidget") printf 'Providers:\n \nWidgets:\n \nHosts:\n \nGrants:\n';;
     "cmd jobscheduler run -f com.example.app "*) echo "Running job [FORCED]";;
     "cmd jobscheduler run com.example.app 7") echo "Running job";;
     "cmd jobscheduler run com.example.app "*) echo "Job not ready (constraints unsatisfied); use -f to force";;

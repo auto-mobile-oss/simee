@@ -14,6 +14,7 @@ pub mod android_image;
 pub mod android_install;
 pub mod android_settings;
 pub mod android_users;
+pub mod android_widgets;
 pub use sim_trace::androidmem;
 pub mod app_links;
 // Not on wasm: its metric names are the store's (perf), and the store is files on the host.

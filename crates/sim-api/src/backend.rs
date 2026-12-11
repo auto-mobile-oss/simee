@@ -215,6 +215,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // into the local File Provider's storage; simctl has no command for the Files app, so stock
     // is missing.
     ("add_files", Platform::Android, Support::Since(30), Support::All),
+    // `widgets` (#3050). Native: simee's guest agent from API 30 (the appwidget service's dump,
+    // and bind and delete as its own host) and observe's frame for `read`. Stock: `dumpsys
+    // appwidget` and `uiautomator dump` for `list` and `read`; no shell command binds or deletes a
+    // widget, so stock refuses `bind` and `remove` in its check.
+    ("widgets", Platform::Android, Support::Since(30), Support::All),
     ("add_files", Platform::Ios, Support::All, Support::Missing),
 ];
 
@@ -390,7 +395,8 @@ mod tests {
                         include_str!("android_transfer.rs"),
                         include_str!("android_wake_unlock.rs"),
                         include_str!("android_logs.rs"),
-                        include_str!("add_files.rs")
+                        include_str!("add_files.rs"),
+                        include_str!("android_widgets.rs")
                     )
                 }
             };

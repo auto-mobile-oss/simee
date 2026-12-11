@@ -293,6 +293,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `push`
   - `tasks`
   - `window_mode`
+  - `widgets`
   - `intent`
   - `app_links`
 - `input`

@@ -1236,6 +1236,29 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Android: home-screen widgets (app widgets) as JSON: `list` (the default) the providers and
+    /// bound ids, `bind --provider <package/class>` an id under simee's own host, `read` the widgets
+    /// on screen (bounds and texts), `remove --id <n>` an id simee bound.
+    Widgets {
+        device: String,
+        /// list (default), bind, read or remove.
+        action: Option<String>,
+        /// list: only this package's providers and ids.
+        #[arg(long)]
+        package: Option<String>,
+        /// bind: the provider's component, `package/class` as list prints it.
+        #[arg(long)]
+        provider: Option<String>,
+        /// read: only the widgets of this name (as the launcher labels them, e.g. Digital).
+        #[arg(long)]
+        name: Option<String>,
+        /// remove: the widget id.
+        #[arg(long)]
+        id: Option<i64>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Android: the users and the current one, as JSON; with `--table`, one line per user.
     Users {
         device: String,
@@ -3298,6 +3321,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             } else if action == "get" {
                 writeln!(out, "{}", r["value"].as_str().unwrap_or("null"))?;
             }
+        }
+        Cmd::Widgets { device, action, package, provider, name, id, backend } => {
+            let r = call(
+                "widgets",
+                json!({"device": device, "action": action, "package": package, "provider": provider, "name": name, "id": id, "backend": backend}),
+            )?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
         Cmd::Users { device, table, backend } => {
             let r = call("users", json!({"device": device, "backend": backend}))?;
@@ -5595,6 +5625,7 @@ mod tests {
             "tasks",
             "window_mode",
             "users",
+            "widgets",
             "getprop",
             "system",
             "clock",

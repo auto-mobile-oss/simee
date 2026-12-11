@@ -2248,6 +2248,8 @@ mod tests {
             // starts the UI reader the shared fake adb can't run: `observe/tests.rs` covers its
             // backends on a fake reader. `add_files` pushes host files and waits for the media
             // store: `add_files/tests.rs` drives both paths on a fake guest and a fake agent.
+            // `widgets` (#3050) reads with observe's reader on its native path:
+            // `android_widgets.rs` drives both paths on a fake agent and a fake guest.
             if *platform != sim_core::platform::Platform::Android
                 || matches!(
                     *method,
@@ -2263,6 +2265,7 @@ mod tests {
                         | "wake_and_unlock"
                         | "observe"
                         | "add_files"
+                        | "widgets"
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.

@@ -74,6 +74,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ttl_d" | "min_samples" => Int,
         "allow_inexact" => Bool,
         "replace" if method == "perf_baseline" => Bool,
+        // widgets (#3050): a widget id from `list`; the provider's component.
+        "id" if method == "widgets" => Int,
+        "provider" if method == "widgets" => Str,
         "id" | "app" => Str,
         // Android's alias of `bundle_id` (#802), added by `input_schema` where Android reads one.
         "package" => Str,
