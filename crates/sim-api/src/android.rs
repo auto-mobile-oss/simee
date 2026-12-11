@@ -4011,8 +4011,8 @@ mod tests {
 
     /// Two renames of different AVDs to one name, at the same moment, from threads that each hold
     /// their own backend (as two connections or two processes do): the home's lock makes exactly
-    /// one pass the duplicate check. The lock is a create-new file, so the test needs no
-    /// subprocess and no flock.
+    /// one pass the duplicate check. The lock is an flock on a file that stays, and each thread's
+    /// own descriptor contends for it as another process's would, so the test needs no subprocess.
     #[test]
     fn concurrent_renames_to_one_name_leave_one_winner() {
         let (mut s, root, _adb, _emulator) = session("rename-race");
@@ -4050,7 +4050,8 @@ mod tests {
                 }
             }
         }
-        assert!(!home.join("simee-rename.lock").exists(), "the lock is released");
+        // The file stays after a release, so a take that gets the lock at once proves it is free.
+        let _lock = sim_android::StateLock::take(&home, "simee-rename").expect("the lock is released");
         std::fs::remove_dir_all(root).ok();
     }
 
