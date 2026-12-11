@@ -2826,10 +2826,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          600000) for its /health on the host's 127.0.0.1:port to name this device: port is the one given, else the first free \
          one from 8765 (a simulator shares the host's network, so each device's runner needs its own); bundle_id is the app it \
          drives by default. A runner simee started that still serves is kept (adopted: true). status (the default) reads \
-         whether the runner is installed and serving; stop ends xcodebuild's process group and the runner. Native installs, \
+         whether the runner is installed and serving (starting while a start waits for it); stop ends xcodebuild's process group \
+         and the runner, a start still waiting included. Two devices' starts never share a port. Native installs, \
          lists and terminates through CoreSimulator; stock through `simctl install`, `get_app_container` and `terminate`. \
-         Returns {installed, running, port, ws_url, pid, device_id, runner_bundle_id, host_bundle_id, adopted, waited_ms, log, \
-         stopped, backend_used} as the action has them; xcodebuild's output is in log",
+         Returns {installed, running, starting, port, ws_url, pid, device_id, runner_bundle_id, host_bundle_id, adopted, waited_ms, \
+         log, stopped, was_starting, backend_used} as the action has them; xcodebuild's output is in log",
     ),
     (
         "motion_trace",

@@ -131,7 +131,7 @@ fn health_reads_the_runners_answer() {
     assert!(h.serves(UDID) && h.serves(&UDID.to_ascii_lowercase()));
     assert!(!h.serves("OTHER"), "another simulator's runner on this port");
     let bare = health("HTTP/1.1 200 OK\r\n\r\n{\"status\":\"ok\"}").expect("bare");
-    assert!(bare.serves(UDID), "a runner that names no device is taken at its word");
+    assert!(!bare.serves(UDID), "a runner that names no device is no device's");
     assert!(health("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n").expect_err("404").contains("404"));
     assert!(health("").is_err());
     assert!(health("HTTP/1.1 200 OK\r\n\r\nnot json").expect_err("body").contains("isn't JSON"));
@@ -140,11 +140,14 @@ fn health_reads_the_runners_answer() {
 
 #[test]
 fn a_port_is_the_one_asked_for_or_the_first_free_one() {
-    assert_eq!(pick_port(Some(9000), |_| false), Ok(9000), "asked for: not probed");
-    assert!(pick_port(Some(0), |_| true).is_err());
-    assert_eq!(pick_port(None, |_| true), Ok(FIRST_PORT));
-    assert_eq!(pick_port(None, |p| p >= FIRST_PORT + 2), Ok(FIRST_PORT + 2));
-    let e = pick_port(None, |_| false).expect_err("all held");
+    assert_eq!(pick_port(Some(9000), &[], |_| false), Ok(9000), "asked for: not probed");
+    assert!(pick_port(Some(0), &[], |_| true).is_err());
+    assert!(pick_port(Some(9000), &[9000], |_| true).expect_err("another device's").contains("another device"));
+    assert_eq!(pick_port(None, &[], |_| true), Ok(FIRST_PORT));
+    assert_eq!(pick_port(None, &[], |p| p >= FIRST_PORT + 2), Ok(FIRST_PORT + 2));
+    // Another device's runner that doesn't listen yet still has its port.
+    assert_eq!(pick_port(None, &[FIRST_PORT, FIRST_PORT + 1], |_| true), Ok(FIRST_PORT + 2));
+    let e = pick_port(None, &[], |_| false).expect_err("all held");
     assert!(e.contains("name one with `port`"), "{e}");
 }
 
@@ -158,9 +161,14 @@ fn a_record_round_trips_and_a_damaged_one_is_no_runner() {
         runner_bundle_id: "a.xctrunner".into(),
         host_bundle_id: Some("a".into()),
         started_ms: 1,
+        ready: true,
     };
-    assert_eq!(Record::parse(&r.to_json()), Some(r));
+    assert_eq!(Record::parse(&r.to_json()), Some(r.clone()));
     assert_eq!(Record::parse("{\"pid\": 1}"), None);
+    // A record from before `ready` existed is a start that hasn't answered.
+    let mut old: serde_json::Value = serde_json::from_str(&r.to_json()).expect("json");
+    old.as_object_mut().expect("object").remove("ready");
+    assert_eq!(Record::parse(&old.to_string()).map(|r| r.ready), Some(false));
     assert_eq!(Record::parse(""), None);
 }
 
@@ -169,4 +177,44 @@ fn a_log_tail_keeps_the_last_lines_with_text() {
     assert_eq!(log_tail("a\n\nb\nc\n\n", 2), "b\nc");
     assert_eq!(log_tail("a", 5), "a");
     assert_eq!(log_tail("", 5), "");
+}
+
+#[test]
+fn etime_reads_every_form_ps_prints() {
+    assert_eq!(etime_s("00:07"), Some(7));
+    assert_eq!(etime_s(" 12:34 "), Some(754));
+    assert_eq!(etime_s("01:00:00"), Some(3600));
+    assert_eq!(etime_s("2-03:04:05"), Some(2 * 86400 + 3 * 3600 + 4 * 60 + 5));
+    for bad in ["", "7", "1:2:3:4", "aa:bb", "00:60", "x-00:01"] {
+        assert_eq!(etime_s(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn only_the_recorded_xcodebuild_is_the_records_process() {
+    let rec = Record {
+        pid: 4242,
+        port: 8765,
+        xctestrun: "/b/Products/simee-ctrlproxy-U.xctestrun".into(),
+        log: "/s/U.log".into(),
+        runner_bundle_id: "r".into(),
+        host_bundle_id: None,
+        started_ms: 1_000_000,
+        ready: false,
+    };
+    let args = "/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -xctestrun /b/Products/simee-ctrlproxy-U.xctestrun -destination x";
+    // ps ran 65 s after the start: etime 01:05.
+    let now = 1_000_000 + 65_000;
+    assert!(is_recorded_process(&format!(" 4242 01:05 {args}"), &rec, now));
+    assert!(is_recorded_process(&format!("4242   01:04   {args}"), &rec, now), "a second's rounding");
+    // The pid reused by a later process: it began long after the record's start.
+    assert!(!is_recorded_process(&format!("4242 00:03 {args}"), &rec, now), "started later");
+    assert!(!is_recorded_process(&format!("4242 1-00:00:00 {args}"), &rec, now), "started earlier");
+    // The user's own xcodebuild, or a member of another group.
+    let own = "/usr/bin/xcodebuild -scheme App build";
+    assert!(!is_recorded_process(&format!("4242 01:05 {own}"), &rec, now), "not this .xctestrun");
+    assert!(!is_recorded_process(&format!("4000 01:05 {args}"), &rec, now), "not its group's leader");
+    assert!(!is_recorded_process(&format!("4242 01:05 /bin/zsh {}", rec.xctestrun), &rec, now), "not xcodebuild");
+    assert!(!is_recorded_process("", &rec, now));
+    assert!(!is_recorded_process("4242 01:05", &rec, now));
 }

@@ -229,9 +229,11 @@ pub struct Health {
 }
 
 impl Health {
-    /// Whether this is a serving runner on `udid` (a runner that names no device is taken at its word).
+    /// Whether this is a serving runner on `udid`. A runner that names no device is no device's:
+    /// simee sets the id on every start, and another device's runner (an older build, one some
+    /// other tool started) must never pass for this one's.
     pub fn serves(&self, udid: &str) -> bool {
-        self.status == "ok" && self.device_id.as_deref().is_none_or(|d| d.eq_ignore_ascii_case(udid))
+        self.status == "ok" && self.device_id.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(udid))
     }
 }
 
@@ -249,14 +251,22 @@ pub fn health(response: &str) -> Result<Health, String> {
     Ok(Health { status, port, device_id })
 }
 
-/// The port a start uses: `requested`, else the first port from [`FIRST_PORT`] that `free` says
-/// nothing holds.
-pub fn pick_port(requested: Option<u16>, mut free: impl FnMut(u16) -> bool) -> Result<u16, String> {
+/// The port a start uses: `requested`, else the first port from [`FIRST_PORT`] that no other
+/// device's live runner has (`taken`, read from their records: a runner listens only 20 to 60 s
+/// after its start) and that `free` says nothing holds now. A requested port another device's
+/// runner has is refused.
+pub fn pick_port(requested: Option<u16>, taken: &[u16], mut free: impl FnMut(u16) -> bool) -> Result<u16, String> {
     if let Some(p) = requested {
-        return if p == 0 { Err("port must be 1 to 65535".into()) } else { Ok(p) };
+        if p == 0 {
+            return Err("port must be 1 to 65535".into());
+        }
+        if taken.contains(&p) {
+            return Err(format!("port {p} is another device's runner's: name another with `port`"));
+        }
+        return Ok(p);
     }
     (FIRST_PORT..FIRST_PORT.saturating_add(PORT_SPAN))
-        .find(|p| free(*p))
+        .find(|p| !taken.contains(p) && free(*p))
         .ok_or_else(|| format!("no free port in {FIRST_PORT}..{}: name one with `port`", FIRST_PORT.saturating_add(PORT_SPAN) - 1))
 }
 
@@ -274,6 +284,9 @@ pub struct Record {
     pub host_bundle_id: Option<String>,
     /// When it started, milliseconds since the Unix epoch.
     pub started_ms: u64,
+    /// Whether its `/health` has answered; false while the start waits for it.
+    #[serde(default)]
+    pub ready: bool,
 }
 
 impl Record {
@@ -286,6 +299,50 @@ impl Record {
     pub fn parse(text: &str) -> Option<Record> {
         serde_json::from_str(text).ok()
     }
+}
+
+/// How far a process's start may be from its record's `started_ms` and still be that process:
+/// `ps` gives the elapsed time in whole seconds, and the record is written just after the spawn.
+pub const START_SLACK_MS: u64 = 5_000;
+
+/// `ps -o etime=`'s `[[dd-]hh:]mm:ss` in seconds.
+pub fn etime_s(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let (days, rest) = match text.split_once('-') {
+        Some((d, rest)) => (d.parse::<u64>().ok()?, rest),
+        None => (0, text),
+    };
+    let parts: Vec<u64> = rest.split(':').map(|p| p.parse::<u64>().ok()).collect::<Option<_>>()?;
+    let (h, m, s) = match parts.as_slice() {
+        [m, s] => (0, *m, *s),
+        [h, m, s] => (*h, *m, *s),
+        _ => return None,
+    };
+    if m > 59 || s > 59 {
+        return None;
+    }
+    Some(((days * 24 + h) * 60 + m) * 60 + s)
+}
+
+/// Whether `ps -o pgid=,etime=,args= -p <pid>`'s line is the `xcodebuild` `rec` names: the leader
+/// of its own group, running `xcodebuild` with the record's `.xctestrun` copy, and started within
+/// [`START_SLACK_MS`] of `started_ms` (`now_ms` is when `ps` ran). A pid reused since the record
+/// was written (after a restart or a reboot, by the user's own build) fails one of them.
+pub fn is_recorded_process(ps_line: &str, rec: &Record, now_ms: u64) -> bool {
+    let field = |text: &str| -> Option<(String, String)> {
+        let text = text.trim_start();
+        let end = text.find(char::is_whitespace)?;
+        Some((text[..end].to_owned(), text[end..].trim_start().to_owned()))
+    };
+    let Some((pgid, rest)) = field(ps_line) else { return false };
+    let Some((etime, args)) = field(&rest) else { return false };
+    let program = args.split_whitespace().next().unwrap_or_default();
+    let Some(elapsed_ms) = etime_s(&etime).map(|s| s * 1000) else { return false };
+    let began = now_ms.saturating_sub(elapsed_ms);
+    pgid.parse::<u32>().ok() == Some(rec.pid)
+        && program.ends_with("xcodebuild")
+        && args.contains(&rec.xctestrun)
+        && began.abs_diff(rec.started_ms) <= START_SLACK_MS + 1000
 }
 
 /// The last `lines` lines of `log`, for an error that names why a start failed.

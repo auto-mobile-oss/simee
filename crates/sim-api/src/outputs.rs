@@ -1245,7 +1245,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "ctrlproxy",
         r#"{backend_used: "native"|"stock", fallback_reason?: string, installed?: boolean|null|[string], running?: boolean,
             port?: number|null, ws_url?: string|null, pid?: number|null, device_id?: string|null, runner_bundle_id?: string|null,
-            host_bundle_id?: string|null, adopted?: boolean, waited_ms?: number, log?: string|null, stopped?: boolean}"#,
+            host_bundle_id?: string|null, adopted?: boolean, waited_ms?: number, log?: string|null, stopped?: boolean,
+            starting?: boolean, was_starting?: boolean}"#,
     ),
     (
         "motion_trace",
