@@ -229,7 +229,9 @@ on this target (#770).
 `scripts/check.sh` is bash and stays the macOS and Linux path. `cargo xtask check [--quick|--all]`
 (`xtask/`) runs the same steps with the same names on any host, with no bash: it is what the
 Windows job runs, and what a Windows contributor runs before pushing. A test keeps its step names
-equal to the script's.
+equal to the script's. In CI on Windows (`GITHUB_ACTIONS` set) it skips the desktop's clippy, rustdoc
+and tests with a note: the `desktop-windows` job runs them optimized and with a GPU, and a second cold,
+unoptimized run took 44 minutes of the `windows` job's 60 (#2921). A local Windows run keeps them.
 
 Each step has a time budget (`xtask/src/bound.rs`): 45 min for `tests` and the desktop's steps, 30 min
 for clippy and rustdoc, 15 min for the rest. A step past its budget is killed with everything it
