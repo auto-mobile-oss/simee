@@ -387,6 +387,24 @@ and `value` follow `a11y_tree`'s rules (a text field's text is its `value`), and
 also kept in `native`: `native.text` is `getText()` and `native.desc` is `getContentDescription()`,
 each when not empty. A client that needs both reads them there.
 
+### Roles of links and web content
+
+A node's `role` is `link` for a link the platform gives as a node of its own: on Android a web link
+(a node whose `native.web_role` is `link`, whatever its class: Chrome and the WebView give an `<a
+href>` as a `View` holding a `TextView` of its label, and the `View` is the link), on iOS an element
+with the link role or trait (web content's links, SwiftUI's `LinkElement`, a UIKit text view's link
+subelements). A link inside a text is also a range in that text's `native.links` (below). Android
+gives a `TextView`'s `ClickableSpan`s as ranges only, never as nodes, so no Android node of a native
+view is `link`; and `native.url` is null for a link that isn't web content.
+
+Web content (a WebView, Chrome, Safari, `SFSafariViewController`) is in the tree through the
+accessibility tree alone, with no script run in the page: on Android its nodes are the WebView's
+virtual descendants under the node whose role is `web` (Chromium's `rootWebArea`); on iOS they hang
+under the `AXRemoteElement` the web content process (`native.pid`) draws ([iOS native
+fields](#ios-native-fields)). Checked on an API 36 AVD (Chrome showing example.com) and an iPhone
+17 on iOS 27.2 (Safari, the same page): the page's text and its "Learn more" link, with its URL, on
+both. `observe`'s `backend: stock` is `unsupported`, so none of this has a stock path.
+
 ### Android native fields
 
 | `native` field | From |
@@ -394,6 +412,8 @@ each when not empty. A client that needs both reads them there.
 | `flags` | the set flag names: `clickable`, `long_clickable`, `focusable`, `focused`, `accessibility_focused`, `scrollable`, `checkable`, `checked`, `selected`, `enabled`, `password`, `editable`, `visible_to_user`, `heading`, `important`, `multi_line`, `content_invalid`, `dismissable`, `context_clickable`, `screen_reader_focusable`, `showing_hint`, `text_entry_key` |
 | `text` | `getText()` |
 | `links` | the links in the text (#2431): one `{start, end, text, url}` per `ClickableSpan` of `getText()`, `start` and `end` in UTF-16 units of `text`, `url` a `URLSpan`'s (left out for another span) |
+| `web_role` | web content's role as Chromium (Chrome and the WebView) names it in the node's extras (`AccessibilityNodeInfo.chromeRole`: `rootWebArea`, `paragraph`, `link`, `staticText`...), #2431 |
+| `url` | a web link's target (`AccessibilityNodeInfo.targetUrl` in the extras), #2431 |
 | `desc` | `getContentDescription()` |
 | `class` | `getClassName()` |
 | `resource-id` | `getViewIdResourceName()` |
@@ -427,14 +447,16 @@ spanning the view (the service's root, the share sheet's floating `Toolbar`) cov
 in another window context that observe couldn't place (no `remote_view`) is refused, nothing sent.
 
 `native.links` (#2431) has Android's shape, `{start, end, text, url}` with `start` and `end` in
-UTF-16 units, over the node's `label` (a text field's or text view's `value`). iOS gives a text's
+UTF-16 units, over the node's `label`, or its `value` when it is a text field or has no label (a
+UIKit text view's paragraph element holds its text in its value). iOS gives a text's
 inline links as child elements with the link role (SwiftUI's `LinkElement`; a UIKit text view's
-link subelements are read the same way but not yet checked on a device), not as ranges, so simee finds each child's label in the text, in order, each search
+`UIAccessibilityLinkSubelement`, a child of the view's paragraph element), not as ranges, so simee finds each child's label in the text, in order, each search
 starting after the last match; a link whose label isn't in the text is left out, and `url` is the
 child's own `url` when the helper read one (SwiftUI's links have none). The children stay in the
 tree. A link's own text isn't searched (web content gives a link a link child with its label).
 Seen on iPhone 17 simulators, iOS 26.5 and 27.2: Settings' Privacy & Security header, "Learn
-more…" at 106 to 117.
+more…" at 106 to 117; and on iOS 27.2 Safari's first-launch sheet, a UIKit text view whose
+paragraph has "About Safari & Privacy…" at 81 to 104.
 
 Actions are Android's names in snake case (`click`, `scroll_forward`, `set_text`). A custom action is
 `custom:<label>`, or `custom:<id>` with the action's numeric id when it has no label.
@@ -1165,7 +1187,8 @@ Where the code and this spec still differ, or the spec leaves a choice open.
 
 1. Window `kind` is never `status_bar` on Android: it can't come from the window type alone, and the
    rule is undecided. `alert` comes from the dialog's resource ids ([Windows](#windows)), so a
-   dialog drawn without them (a Compose `AlertDialog`) is still `app`. A window type a later Android
+   dialog drawn without them (a Compose `AlertDialog`, or Chrome's own first-run notifications
+dialog, `com.android.chrome:id/modal_dialog_view`, seen on API 36) is still `app`. A window type a later Android
    adds reads as `system`.
 2. An Android window's `pid` is always null: AccessibilityWindowInfo doesn't give one.
 3. Accessibility focus isn't in the envelope (`focus` is input focus); a node that has it lists
