@@ -580,6 +580,9 @@ pub struct Exchange {
     pub mocked: Option<String>,
     /// What a breakpoint did to it (#709).
     pub breakpoint: Option<String>,
+    /// The WebSocket frames after a `101`, and how many older ones the log dropped.
+    pub ws_frames: Vec<crate::ws::WsFrame>,
+    pub ws_dropped: u64,
     /// What its header lists hold of the budget.
     headers_held: HeaderHold,
 }
@@ -612,6 +615,8 @@ impl Exchange {
             error: None,
             mocked: None,
             breakpoint: None,
+            ws_frames: Vec::new(),
+            ws_dropped: 0,
             headers_held: HeaderHold { budget: budget.cloned(), held: 0, starved: false },
         }
     }
@@ -691,6 +696,8 @@ impl Exchange {
             inspect_note,
             mocked: self.mocked,
             breakpoint: self.breakpoint,
+            ws_frames: self.ws_frames,
+            ws_dropped: self.ws_dropped,
             client_port: None,
             pid: None,
             process: None,

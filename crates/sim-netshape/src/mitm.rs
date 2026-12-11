@@ -770,6 +770,9 @@ mod tests {
         IdleClose,
         /// As `Answer`, but HTTP/2's preface (SETTINGS) comes late, as from an origin far away.
         LatePreface,
+        /// A WebSocket: upgrades the first request, reads one frame and answers a text frame and a
+        /// close frame.
+        WebSocket,
     }
 
     /// [`serve`], with the origin behaving as `mode` says.
@@ -795,6 +798,8 @@ mod tests {
                         // Nothing to say: the close below is all the proxy hears, once the app's
                         // request is in.
                         std::thread::sleep(Duration::from_millis(150));
+                    } else if mode == Serve::WebSocket {
+                        ws_origin(&mut tls);
                     } else if tls.conn.alpn_protocol() == Some(b"h2") {
                         h2_origin(&mut tls, mode == Serve::LatePreface);
                     } else {
@@ -806,6 +811,35 @@ mod tests {
             }
         });
         port
+    }
+
+    /// What [`Serve::WebSocket`] sends after its `101`: a text frame and a close frame.
+    const WS_ANSWER: &[u8] = b"\x81\x07pong-me\x88\x02\x03\xe8";
+
+    fn ws_origin(tls: &mut impl ReadWrite) {
+        let mut got = Vec::new();
+        let mut b = [0u8; 4096];
+        while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+            match tls.read(&mut b) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => got.extend_from_slice(&b[..n]),
+            }
+        }
+        let head = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
+        if tls.write_all(head).and_then(|()| tls.flush()).is_err() {
+            return;
+        }
+        // One masked text frame of 7 bytes (13 on the wire), then the answer.
+        let mut frame = Vec::new();
+        while frame.len() < 13 {
+            match tls.read(&mut b) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => frame.extend_from_slice(&b[..n]),
+            }
+        }
+        let _ = tls.write_all(WS_ANSWER).and_then(|()| tls.flush());
+        // Until the app closes.
+        while matches!(tls.read(&mut b), Ok(n) if n > 0) {}
     }
 
     fn h1_origin(tls: &mut impl ReadWrite) {
@@ -1261,6 +1295,40 @@ mod tests {
         assert_eq!(flows.len(), 2);
         assert_eq!((flows[0].path.as_deref(), flows[0].inspect.as_deref(), flows[0].status), (Some("/a"), Some("plain"), Some(200)));
         assert_eq!(flows[1].url.as_deref(), Some(&*format!("http://127.0.0.1:{origin_port}/b")));
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// WebSocket frames over a decrypted tunnel (`wss://`): the app gets the origin's bytes as the
+    /// origin sent them, and the flow, logged when the connection closes, holds both ways' frames.
+    #[test]
+    fn websocket_frames_are_logged_over_a_decrypted_tunnel() {
+        let r = rig("wss", 1024, true);
+        let port = serve_with(&r.origin, &[b"http/1.1"], Serve::WebSocket);
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("tls");
+        let key = [9u8, 8, 7, 6];
+        let mut frame = vec![0x81, 0x87];
+        frame.extend(key);
+        frame.extend(b"ping-me".iter().enumerate().map(|(i, b)| b ^ key[i % 4]));
+        let request = b"GET /socket HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
+        tls.write_all(request).expect("upgrade");
+        let mut got = read_until(&mut tls, |g| has(g, b"\r\n\r\n"));
+        tls.write_all(&frame).expect("first frame");
+        got.extend(read_until(&mut tls, |g| g.ends_with(WS_ANSWER)));
+        let mut sent = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".to_vec();
+        sent.extend_from_slice(WS_ANSWER);
+        assert_eq!(got, sent, "the relay passes the origin's bytes through unchanged");
+        drop(tls);
+        let flows = finished(&r);
+        let f = flows.iter().find(|f| f.status == Some(101)).expect("the upgrade's flow");
+        let seen: Vec<(&str, &str, Option<&str>)> =
+            f.ws_frames.iter().map(|w| (w.dir.as_str(), w.opcode.as_str(), w.body.as_ref().map(|b| b.data.as_str()))).collect();
+        assert_eq!(seen, [("up", "text", Some("ping-me")), ("down", "text", Some("pong-me")), ("down", "close", None)]);
+        assert_eq!(f.ws_frames[2].close_code, Some(1000));
+        assert_eq!((f.path.as_deref(), f.inspect.as_deref()), (Some("/socket"), Some("decrypted")));
+        // A listing without bodies keeps the frames' shape and leaves their payloads out.
+        let listed = r.proxy.flows_since(0, false);
+        let l = listed.iter().find(|f| f.status == Some(101)).expect("listed");
+        assert!(l.ws_frames.len() == 3 && l.ws_frames.iter().all(|w| w.body.is_none()));
         std::fs::remove_dir_all(&r.dir).ok();
     }
 
