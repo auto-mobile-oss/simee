@@ -1177,7 +1177,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed skips an identical build \
          ({skipped: true, reason}); reset_data clears its data too",
     ),
-    ("uninstall", "device, bundle_id; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
+    (
+        "uninstall",
+        "device, bundle_id; Android: user?; iOS: set?",
+        "Uninstall an app (Android: the package name; `pm uninstall`; user: a user id, removing it for that user only)",
+    ),
     (
         "launch",
         "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?; Android: activity?, extras?, \
@@ -1186,7 +1190,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Android: activity (of the app), \
          extras, flags, user as intent's; wait_foreground: 30 s at most",
     ),
-    ("terminate", "device, bundle_id; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
+    (
+        "terminate",
+        "device, bundle_id; Android: user?; iOS: set?",
+        "Terminate an app (Android: `am force-stop`; user: an id, `current` or `all`)",
+    ),
     // An app's lifecycle (#2442): AutoMobile's AppStateWaiter, LaunchForegroundWait, AppLifecycle and CrashApp.
     (
         "app_state",
