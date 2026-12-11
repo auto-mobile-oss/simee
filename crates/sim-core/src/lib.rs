@@ -97,6 +97,7 @@ pub mod foreground;
 pub mod form_factor;
 pub mod frame;
 pub mod framebuffer;
+pub mod gym;
 pub use sim_trace::frames;
 pub mod fuzzy;
 pub mod generated;

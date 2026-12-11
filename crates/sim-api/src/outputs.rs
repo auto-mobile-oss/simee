@@ -1144,7 +1144,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "gym_check",
         r#"{pass: boolean, score: number, passed: number, failed: number, errors: number, total: number, judged: number,
-            which: "success"|"precondition", task: string|null, params: {*: string}, device?: string, platform?: "android"|"ios",
+            which: "success"|"precondition", task: string|null, reader_stopped?: boolean, warning?: string, params: {*: string}, device?: string, platform?: "android"|"ios",
             results: [{index: number, kind: string, status: "pass"|"fail"|"error"|"judge", passed: boolean, detail: string, observed?: any,
             via?: "root"}]}"#,
     ),

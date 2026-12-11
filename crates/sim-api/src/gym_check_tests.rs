@@ -6,6 +6,9 @@ use super::*;
 struct Fake<F: FnMut(&str, &Value) -> Result<Value, String>> {
     answer: F,
     asked: Vec<(String, Value)>,
+    /// Whether the UI reader is up before the call (`None`: can't be told) and how often it was stopped.
+    up: Option<bool>,
+    stopped: usize,
 }
 
 impl<F: FnMut(&str, &Value) -> Result<Value, String>> Reader for Fake<F> {
@@ -13,10 +16,19 @@ impl<F: FnMut(&str, &Value) -> Result<Value, String>> Reader for Fake<F> {
         self.asked.push((method.to_owned(), p.clone()));
         (self.answer)(method, p)
     }
+
+    fn ui_reader_running(&mut self, _: &Map<String, Value>) -> Option<bool> {
+        self.up
+    }
+
+    fn stop_ui_reader(&mut self, _: &Map<String, Value>) -> Result<(), String> {
+        self.stopped += 1;
+        Ok(())
+    }
 }
 
 fn fake<F: FnMut(&str, &Value) -> Result<Value, String>>(answer: F) -> Fake<F> {
-    Fake { answer, asked: Vec::new() }
+    Fake { answer, asked: Vec::new(), up: Some(true), stopped: 0 }
 }
 
 fn target(platform: Platform) -> Target {
@@ -253,4 +265,39 @@ fn a_path_may_not_leave_the_container() {
     assert!(join("C", "").is_err());
     let req = request(json!({"checks": [{"file": {"bundle_id": "com.msg", "path": "../x"}}]}));
     assert_eq!(statuses(&run(&mut fake(|_, _| Ok(json!({}))), Some(&target(Platform::Android)), &req)), ["error"]);
+}
+
+#[test]
+fn a_reader_the_call_started_is_stopped_and_one_already_up_is_not() {
+    let observed = |m: &str, _: &Value| match m {
+        "observe" => Ok(json!({"windows": [{"root": {"label": "Sent", "children": []}}]})),
+        other => Err(format!("unexpected {other}")),
+    };
+    let req = request(json!({"checks": [{"observe": {"text": "Sent"}}, {"observe": {"text": "Sent"}}]}));
+    let mut down = fake(observed);
+    down.up = Some(false);
+    let out = run(&mut down, Some(&target(Platform::Android)), &req);
+    assert_eq!((down.stopped, out["reader_stopped"].clone()), (1, json!(true)), "once, however many checks looked");
+    assert_eq!(statuses(&out), ["pass", "pass"]);
+
+    let mut up = fake(observed);
+    assert!(run(&mut up, Some(&target(Platform::Android)), &req).get("reader_stopped").is_none());
+    assert_eq!(up.stopped, 0, "a reader already up is left alone");
+
+    let mut unknown = fake(observed);
+    unknown.up = None;
+    run(&mut unknown, Some(&target(Platform::Android)), &req);
+    assert_eq!(unknown.stopped, 0, "a reader that can't be told is not stopped");
+
+    // No `observe` check: the reader is never asked about, let alone stopped.
+    let other = request(json!({"checks": [{"foreground": {"bundle_id": "a.b"}}]}));
+    let mut f = fake(|_, _| Ok(json!({"bundle_id": "a.b"})));
+    f.up = Some(false);
+    run(&mut f, Some(&target(Platform::Android)), &other);
+    assert_eq!(f.stopped, 0);
+    // A stopped reader is stopped even when the checks failed.
+    let mut failing = fake(|_, _| Err("boom".into()));
+    failing.up = Some(false);
+    let out = run(&mut failing, Some(&target(Platform::Android)), &req);
+    assert_eq!((statuses(&out), failing.stopped), (vec!["error", "error"], 1));
 }

@@ -879,6 +879,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `mem_alloc_sites`
 - `profile_vm`
 - `touch_latency`
+- `gym_check`
 - `boot`
 - `boot_many`
 - `fault`

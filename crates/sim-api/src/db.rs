@@ -171,10 +171,13 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             let android = s.android.backend();
             let d = android.device(&udid)?;
             let adb = d.adb(android)?;
-            answer(&mut AndroidGuest { adb, root }, method, &p).map_err(|e| crate::params::bundle_id_hint(e, &p))
+            answer(&mut AndroidGuest { adb, root, tmp: None }, method, &p).map_err(|e| crate::params::bundle_id_hint(e, &p))
         }
     }
 }
+
+/// Where a root read keeps its copy, before the random tag.
+const ROOT_TMP: &str = "/data/local/tmp/.simee-db-";
 
 /// `root` (#2563): read as root (adbd's own, else `su 0`; never `adb root`) for an app that isn't
 /// debuggable. Reads only: a write as root would leave files the app can't own again.
@@ -761,9 +764,19 @@ struct AndroidGuest {
     adb: sim_android::apps::Adb,
     /// Run as root, not as the app: for an app `run-as` refuses (#2563).
     root: bool,
+    /// The root read's copy of the database, removed again after every run that could have made it.
+    tmp: Option<String>,
 }
 
 impl AndroidGuest {
+    /// Removes the root read's copy (`/data/local/tmp/.simee-db-<tag>`), best effort: a missing one
+    /// is the normal case.
+    fn remove_root_copy(&self) {
+        let Some(dir) = self.tmp.as_deref().filter(|d| d.starts_with(ROOT_TMP)) else { return };
+        let limits = sim_android::procs::ExecLimits { timeout: Duration::from_secs(15), max_bytes: 4 << 10 };
+        let _ = self.adb.exec_root("rm", &["-rf".into(), dir.to_owned()], &[], limits);
+    }
+
     /// Runs `script` in the guest as `app`, in its data directory.
     fn as_app(&self, app: &str, script: &str) -> Result<Ran, String> {
         use sim_android::apps::shell_quote as q;
@@ -771,7 +784,11 @@ impl AndroidGuest {
         let inner = format!("cd /data/user/0/{app} || exit 1\n{script}");
         let limits = sim_android::procs::ExecLimits { timeout: RUN_TIMEOUT, max_bytes: OUTPUT_CAP };
         if self.root {
-            let ran = self.adb.exec_root("sh", &["-c".into(), inner], &[], limits).map_err(|e| format!("as root: {e}"))?;
+            let ran = self.adb.exec_root("sh", &["-c".into(), inner], &[], limits).map_err(|e| format!("as root: {e}"));
+            // The script removes its copy as it ends; a run that timed out or failed was killed
+            // before that, so the copy goes here, whatever the run did.
+            self.remove_root_copy();
+            let ran = ran?;
             return Ok(Ran { stdout: ran.stdout, stderr: ran.stderr, code: ran.exit_code, truncated: ran.truncated });
         }
         let line = format!("run-as {app} sh -c {}", q(&inner));
@@ -818,7 +835,12 @@ impl Target for AndroidGuest {
     fn snapshot_dir(&mut self) -> Result<String, String> {
         let tag = sim_core::entropy::hex(8).map_err(|e| e.to_string())?;
         // As root the copy goes where no app owns it, and the script removes it when it ends.
-        Ok(if self.root { format!("/data/local/tmp/.simee-db-{tag}") } else { format!("cache/.simee-db-{tag}") })
+        if self.root {
+            let dir = format!("{ROOT_TMP}{tag}");
+            self.tmp = Some(dir.clone());
+            return Ok(dir);
+        }
+        Ok(format!("cache/.simee-db-{tag}"))
     }
 
     fn before_write(&mut self, app: &str, stop: bool) -> Result<AppState, String> {

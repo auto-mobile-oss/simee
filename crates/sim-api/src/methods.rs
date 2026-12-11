@@ -1056,7 +1056,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "gym_check",
         "task | checks, seed?, params?, which?(success|precondition), answer?, since?, root?(true), device?; iOS: set?",
         "Runs an agent-gym task's checks against a device and scores them (#2563, docs/gym.md), read only: every check reads through an existing \
-         read method and nothing on the device changes. `task` or `checks` is required: `task` is a task file's absolute path (its `success` checks, or its `precondition` \
+         read method and writes nothing; the UI reader an `observe` check starts (it holds Android's one UiAutomation connection) is \
+         stopped when the call ends, and one already running is left alone (`reader_stopped`). `task` or `checks` is required: `task` is a task file's absolute path (its `success` checks, or its `precondition` \
          with `which`; `seed` draws its parameters as an episode does, or `params` replays the ones an episode recorded), or `checks` is a list of \
          `{kind: {…}}` objects (`params` renders their `{name}` placeholders). `db` reads `db_query` and compares `expect` (a scalar: the first \
          column of the first row; a list: the first row; a list of lists: every row; null: no rows); on Android, when the app is not debuggable \
@@ -3273,6 +3274,13 @@ pub fn platforms(method: &str) -> &'static [Platform] {
     } else {
         &[Platform::Ios]
     }
+}
+
+/// Whether the device's resident UI reader is up now (`observe`'s), without starting it; `None`
+/// when that can't be told. `gym_check` (#2563) stops a reader only when it started it.
+pub(crate) fn ui_reader_running(s: &mut Session, p: &Value) -> Option<bool> {
+    let (platform, udid) = resolve(s, p).ok()?;
+    s.observe.reader(platform).running(&udid).ok()
 }
 
 /// Resolves the `device` parameter to a platform and an exact id. With no Android devices around

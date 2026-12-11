@@ -1,7 +1,7 @@
 # Agent gym tasks
 
 A gym task is one YAML file: what the agent is asked, how the device starts, how long the agent has
-and how success is decided. `sim_plan::gym::task` parses and validates it with no device; every
+and how success is decided. `sim_core::gym::task` parses and validates it with no device; every
 error names the line and column it is about. Design and the reasons for the shape:
 [research/agent-gym.md](research/agent-gym.md) (epic #2567).
 
@@ -55,7 +55,11 @@ Unknown keys are errors. `requirements.form_factor` is a form factor name, check
 ### Running the checks: `gym_check`
 
 `gym_check` (#2563) runs a task's checks against a device and scores them. It is read only: each
-check reads through an existing read method, so it cannot change what it is judging.
+check reads through an existing read method, so it cannot change what it is judging. One thing it
+starts: an `observe` check starts the device's UI reader when it isn't up (a cold start takes up to
+about 35 s, and on Android the reader holds the device's one UiAutomation connection). `gym_check`
+stops a reader it started when the checks are done (`reader_stopped: true`) and leaves one that was
+already up. That is why it is a long-running method for MCP clients (a task, not an inline call).
 
 ```
 simee call gym_check '{"task": "/abs/sms_send_message.yaml", "seed": 7, "device": "emulator-5554", "since": 1765400000000}'

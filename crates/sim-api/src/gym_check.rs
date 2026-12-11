@@ -1,6 +1,6 @@
 //! `gym_check` (#2563): a gym task's checks run against a device, read only. Each check kind reads
 //! the state it names through an existing read method (`db_query`, `prefs_read`, `containers`
-//! and `read`, `observe`, `foreground`, `logs`, `network_flows`), and `sim_plan::gym::check` decides
+//! and `read`, `observe`, `foreground`, `logs`, `network_flows`), and `sim_core::gym::check` decides
 //! the verdict and scores the set. Nothing here writes to a device, and a call that reads the same
 //! state twice reads it once: `observe`, `foreground`, `network_flows` and `containers` are read at
 //! most once per call, so the checks of one call agree with each other.
@@ -11,11 +11,11 @@
 use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
-use sim_core::platform::Platform;
-use sim_plan::gym::check::{
+use sim_core::gym::check::{
     CheckResult, Score, Verdict, eval_answer, eval_db, eval_file, eval_foreground, eval_log, eval_network, eval_observe, eval_prefs,
 };
-use sim_plan::gym::task::{Check, MAX_CHECKS, Params, Task};
+use sim_core::gym::task::{Check, MAX_CHECKS, Params, Task};
+use sim_core::platform::Platform;
 
 use crate::methods::Session;
 use crate::params::{opt_bool, opt_u64, str_param};
@@ -35,6 +35,18 @@ pub(crate) const READS: &[&str] = &["db_query", "prefs_read", "containers", "rea
 /// What a device answers.
 pub(crate) trait Reader {
     fn read(&mut self, method: &str, p: &Value) -> Result<Value, String>;
+
+    /// Whether the device's UI reader is up before the call reads it; `None` when that can't be
+    /// told, which is as good as "up": nobody stops a reader it may not have started.
+    fn ui_reader_running(&mut self, _device: &Map<String, Value>) -> Option<bool> {
+        None
+    }
+
+    /// Stops the UI reader (`observe_stop`), giving back what it holds: on Android the device's one
+    /// UiAutomation connection.
+    fn stop_ui_reader(&mut self, _device: &Map<String, Value>) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 struct Live<'s>(&'s mut Session);
@@ -43,6 +55,14 @@ impl Reader for Live<'_> {
     fn read(&mut self, method: &str, p: &Value) -> Result<Value, String> {
         debug_assert!(READS.contains(&method), "{method} is not a read gym_check may make");
         crate::methods::call(self.0, method, p)
+    }
+
+    fn ui_reader_running(&mut self, device: &Map<String, Value>) -> Option<bool> {
+        crate::methods::ui_reader_running(self.0, &Value::Object(device.clone()))
+    }
+
+    fn stop_ui_reader(&mut self, device: &Map<String, Value>) -> Result<(), String> {
+        crate::methods::call(self.0, "observe_stop", &Value::Object(device.clone())).map(drop)
     }
 }
 
@@ -195,6 +215,14 @@ impl Reads {
 
 fn run(r: &mut dyn Reader, target: Option<&Target>, req: &Request) -> Value {
     let mut reads = Reads::default();
+    // An `observe` check starts the UI reader when it isn't up, and the reader holds the device's
+    // UiAutomation connection until it is stopped. A reader this call started is stopped when the
+    // checks are done, so the call leaves the device as it found it; one already up is left alone.
+    let looks = target.is_some() && req.checks.iter().any(|c| matches!(c, Check::Observe(_)));
+    let was_up = match target {
+        Some(t) if looks => r.ui_reader_running(&t.base).unwrap_or(true),
+        _ => true,
+    };
     let results: Vec<CheckResult> = req
         .checks
         .iter()
@@ -209,6 +237,10 @@ fn run(r: &mut dyn Reader, target: Option<&Target>, req: &Request) -> Value {
             },
         })
         .collect();
+    let mut released = None;
+    if let Some(t) = target.filter(|_| looks && !was_up) {
+        released = Some(r.stop_ui_reader(&t.base));
+    }
     let score = Score::of(&results);
     let mut out = json!({
         "pass": score.pass, "score": score.score, "passed": score.passed, "failed": score.failed, "errors": score.errors,
@@ -216,6 +248,11 @@ fn run(r: &mut dyn Reader, target: Option<&Target>, req: &Request) -> Value {
         "task": req.task.as_ref().map(|t| t.id.as_str()), "params": req.params.to_json(),
         "results": results.iter().map(CheckResult::to_json).collect::<Vec<_>>(),
     });
+    match released {
+        Some(Ok(())) => out["reader_stopped"] = true.into(),
+        Some(Err(e)) => out["warning"] = format!("the UI reader this call started could not be stopped: {e}").into(),
+        None => {}
+    }
     if let Some(t) = target {
         out["device"] = t.base["device"].clone();
         out["platform"] = t.platform.as_str().into();
