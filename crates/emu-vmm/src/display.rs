@@ -388,10 +388,13 @@ impl FrameStore {
     }
 
     /// The guest's log reported its display's turn, and maybe the size it lays out at: the turn
-    /// is shown at once, or, while a view waits ([`FrameStore::request_view`]), with that view.
+    /// is shown at once, or, while a view waits ([`FrameStore::request_view`]), with that view;
+    /// on a guest that logs its transitions, once its rotation's transition is over, its frames
+    /// held until then (#3056, [`ViewFollow`]).
     pub fn guest_layout(&self, layout: GuestLayout) {
         let mut follow = lock(&self.follow);
         let shown = follow.guest(layout.rotation, layout.bounds, frames::now_ns());
+        self.view_waiting.store(follow.waiting(), Ordering::SeqCst);
         self.show(shown, true);
     }
 
@@ -1847,6 +1850,32 @@ mod tests {
         plain.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(1));
         plain.request_view(Some((1, 0, 2, 2)), (1, 2));
         assert_eq!(plain.geometry(), (2, 2, 2), "counted again at the new size");
+    }
+
+    /// A guest that logs its transitions turns its frames only when its rotation's transition
+    /// is over (#3056): until then readers keep the last frame of the old projection, unturned.
+    #[test]
+    fn a_turn_on_a_guest_that_logs_transitions_waits_for_it() {
+        let store = FrameStore::default();
+        let frame = |red: u8| [red, 0, 0, 0xff].repeat(4 * 2);
+        let red = |store: &FrameStore| store.latest(|c| (c.width, c.rgba[0])).expect("frame");
+        store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(1));
+        store.follow_guest();
+        store.guest_layout(GuestLayout { rotation: Rotation::Deg0, bounds: Some((4, 2)) });
+        store.guest_transition(GuestTransition::Sent { id: 1, change: false });
+        store.guest_transition(GuestTransition::Finished { id: 1 });
+        let n = store.frames();
+        assert_eq!(red(&store), (4, 1));
+        store.guest_layout(GuestLayout { rotation: Rotation::Deg90, bounds: None });
+        assert_eq!((store.rotation(), store.frames()), (Rotation::Deg0, n), "not yet");
+        store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(2));
+        store.guest_transition(GuestTransition::Sent { id: 2, change: true });
+        store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(3));
+        assert_eq!((red(&store), store.frames(), store.rotation()), ((4, 1), n, Rotation::Deg0), "held");
+        store.guest_transition(GuestTransition::Finished { id: 2 });
+        assert_eq!((red(&store), store.frames(), store.rotation()), ((4, 3), n + 1, Rotation::Deg90), "the new layout, turned");
+        store.present(4, 2, 16, PixelFormat::RGBA_VIRTIO, &frame(4));
+        assert_eq!(store.frames(), n + 2, "and frames count again");
     }
 
     /// A `w` x `h` frame whose pixels hold their own index (little-endian, all four bytes).
