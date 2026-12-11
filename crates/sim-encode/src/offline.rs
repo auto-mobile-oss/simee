@@ -65,9 +65,19 @@ impl Codec {
         }
     }
 
-    /// Whether this build can write the codec, or what it lacks. Nothing here encodes the master
-    /// codecs yet: HEVC Main 10 needs a 10-bit encoder fed from the float scene target, and ProRes
-    /// needs Apple's encoder (or Rune's own capture keeping more than 8 bits, rune#5339).
+    /// The ProRes quantizer and sample description this codec is written with, or none for the
+    /// codecs that aren't ProRes.
+    pub fn prores(self) -> Option<(crate::prores::Quality, crate::mov::Profile)> {
+        match self {
+            Codec::ProRes4444 => Some((crate::prores::Quality::P4444, crate::mov::Profile::P4444)),
+            Codec::ProRes4444Xq => Some((crate::prores::Quality::XQ, crate::mov::Profile::Xq)),
+            Codec::H264 | Codec::Hevc10 => None,
+        }
+    }
+
+    /// Whether this build can write the codec, or what it lacks. ProRes is written in pure Rust
+    /// ([`crate::prores`]) on every host; HEVC Main 10 needs a 10-bit encoder fed from the float
+    /// scene target, which none here is.
     pub fn check(self) -> Result<()> {
         match self {
             Codec::H264 if available() => Ok(()),
@@ -79,11 +89,7 @@ impl Codec {
                  on macOS is the planned one; OpenH264 is H.264 only)",
                 host()
             ))),
-            Codec::ProRes4444 | Codec::ProRes4444Xq => Err(Error::Unsupported(format!(
-                "ProRes 4444 needs Apple's ProRes encoder (VideoToolbox on macOS) or Rune's capture keeping 10 bits (rune#5339), and {} \
-                 has neither wired in",
-                host()
-            ))),
+            Codec::ProRes4444 | Codec::ProRes4444Xq => Ok(()),
         }
     }
 }
@@ -324,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn codecs_parse_by_name_and_the_master_ones_say_what_this_host_lacks() {
+    fn codecs_parse_by_name_and_hevc_says_what_this_host_lacks() {
         for c in [Codec::H264, Codec::Hevc10, Codec::ProRes4444, Codec::ProRes4444Xq] {
             assert_eq!(Codec::parse(c.name()).expect("round trip"), c);
         }
@@ -333,10 +339,12 @@ mod tests {
         assert!(matches!(Codec::parse("av1"), Err(Error::InvalidInput(m)) if m.contains("prores_4444_xq")));
         let hevc = Codec::Hevc10.check().expect_err("no HEVC Main 10 encoder");
         assert!(matches!(&hevc, Error::Unsupported(m) if m.contains("HEVC Main 10") && m.contains("10-bit")), "{hevc}");
+        // ProRes is written in Rust, so every host can.
         for prores in [Codec::ProRes4444, Codec::ProRes4444Xq] {
-            let e = prores.check().expect_err("no ProRes encoder");
-            assert!(matches!(&e, Error::Unsupported(m) if m.contains("ProRes")), "{e}");
+            prores.check().expect("ProRes is written everywhere");
+            assert!(prores.prores().is_some());
         }
+        assert!(Codec::H264.prores().is_none() && Codec::Hevc10.prores().is_none());
         assert_eq!(Codec::H264.check().is_ok(), available());
     }
 

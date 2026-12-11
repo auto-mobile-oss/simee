@@ -63,6 +63,7 @@
 - `Frame` and PNG encoding
 - `framebuffer.rs` (which framebuffer port is an Apple device's main display)
 - `generated.rs` (generated blocks in hand-written docs, #1764: the text between `<!-- generated:NAME -->` and `<!-- /generated -->` spliced, read back and escaped for a table cell; pure text, the caller does the file I/O)
+- `gesture_classify.rs` (recorded touch samples classified into `tap`, `long_press`, `swipe`, `drag`, `pinch`, `two_finger_tap`, `two_finger_drag` and `multi_touch` gestures with timing, #2521: sessions run first down to last up by pointer id, a stationary touch is a tap or a long press, a moving one a swipe or drag by its speed over the last 80 ms, two pointers at once a pinch when their distance changed; the pure half of `input_record_stop`)
 - geometry
 - gesture planning
 - `getprop.rs` (`getprop`, #2474: the bare `getprop` listing as a map, multi-line values kept, and the caller's keys picked from it with the missing ones named)
@@ -95,6 +96,7 @@
 - `network.rs` (the stock console's `network speed|delay` presets, parsing and `network status` report)
 - `node_text.rs` (`act`'s `set_text`, `append_text` and `clear_text` on iOS, #2434: a frame node read as a text field (placeholder as empty, secure by type), the edit's steps (focus, empty, to the end, type), the Cmd+A/Delete, Cmd+Down and per-character Delete chords, the field found again by key or focus, and the read-back check (a secure field by bullet count); tests in `node_text_tests.rs`)
 - `notification_policy.rs` (Android's notification policy, #2472: listeners read from their secure setting and do-not-disturb access from `dumpsys notification`'s condition providers (#2932, fixtures `testdata/dnd-access/`, API 30 and 36), the shell-quoted `cmd notification allow_listener|allow_dnd` commands and their refusals, and an app's channels read from `dumpsys notification`)
+- `notifications.rs` (Android's active notifications, #2471: `dumpsys notification --noredact`'s `Notification List:` read into one `Notification` type (title, text, channel, actions, ongoing), and the checked arguments of `cmd notification post`)
 - `overlay.rs` (the desktop's dev overlays as geometry and color: grid steps, the screen model's keep-out, ruler readings and edge snapping, hex/RGB/HSL and WCAG labels).
 - `park_emu.rs` (parking an Android device on simee's emu, #2717: the record a `clock freeze` park leaves, the frozen time from `clock status`'s lead, which reads answer while parked)
 - `paste.rs` (`type_text`: which characters are typed and which pasted, and the hex form of the exact clipboard)

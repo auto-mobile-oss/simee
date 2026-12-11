@@ -58,6 +58,8 @@ pub struct GicInfo {
     pub dist_base: u64,
     pub dist_size: u64,
     pub redist_base: u64,
+    /// `Some((base, size))` for a GICv2 (no redistributors; `redist_*` are unused).
+    pub v2_cpu_iface: Option<(u64, u64)>,
     /// Size of the whole redistributor region the backend allows (all vCPUs).
     pub redist_region_size: u64,
     /// First valid SPI INTID and how many follow it.

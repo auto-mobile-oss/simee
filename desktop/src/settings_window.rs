@@ -712,6 +712,9 @@ pub struct Main {
     pub contrast: Option<rune::SystemContrast>,
     /// The host whose window frame a scene draws (`windows-main`, #2017); `None` is this build's.
     pub frame: Option<crate::host_terms::Host>,
+    /// The text scale a scene draws the Windows look at (`windows-text-150`, #2020); `None` reads
+    /// the system's.
+    pub text_scale: Option<f32>,
     /// `SIMEE_LAYOUT`, read once at start.
     pub layout_env: Option<String>,
     /// `SIMEE_EMU_PORTS`, and the range in use, read once at start ([`Main::read_env`]).
@@ -1034,6 +1037,8 @@ fn window_view(w: &Window, cx: &mut Cx<Window>) -> El {
     let f = &w.model.facts;
     let host = crate::host_look::HostLook::resolve(f.look, f.dark, f.contrast, crate::host_look::Sys::read(cx));
     crate::host_look::begin_frame(host);
+    // Windows' text size (#2020), as the main window follows it.
+    cx.zoom(crate::host_look::text_zoom(host.windows(), cx.system_text_scale(), None));
     crate::host_look::apply_focus_visual(cx);
     let t = host.theme();
     // The frame's facts (#2017): this build's host, and what the caption buttons take.

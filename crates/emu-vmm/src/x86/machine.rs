@@ -17,9 +17,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use emu_hvf::GuestRam;
+
 use crate::bus::Bus;
 use crate::devices::pci::PciBus;
 use crate::irq::IrqLine;
+use crate::virtio::VirtioDevice;
+use crate::virtio::pci::{VirtioPci, VirtioPciBars};
 use crate::x86::acpi::{AcpiConfig, AcpiError, build_for_board};
 use crate::x86::boot::{
     BootError, BootInfo, IDENTITY_GIB, LongModeState, cmdline_bytes, e820, entry_state, gdt_bytes, identity_page_tables, initrd_addr,
@@ -30,8 +34,9 @@ use crate::x86::inject::Inject;
 use crate::x86::ioapic::{IOAPIC_SIZE, Ioapic};
 use crate::x86::layout::{
     BOOT_PARAMS_ADDR, CMDLINE_ADDR, GDT_ADDR, HPET_BASE, IOAPIC_BASE, IOAPIC_GSIS, PAGE_TABLES_ADDR, PM_TMR, PM1A_CNT, PM1A_EVT,
-    RESET_PORT, SCI_IRQ,
+    RESET_PORT, SCI_IRQ, pci_intx_gsi, pci_slot_bars,
 };
+use crate::x86::msi::MsiInject;
 use crate::x86::pic::{ELCR, MASTER_CMD, Pic, SLAVE_CMD};
 use crate::x86::pio::{GuestNanos, PioBus, PioDevice, Waker, Widths};
 use crate::x86::pit::{PIT_BASE, PORT_B, Pit};
@@ -187,6 +192,8 @@ pub struct Board {
     pub pm: Arc<Pm>,
     pub uart: Arc<Uart>,
     pub pci: Arc<PciBus>,
+    /// Where PCI functions' MSI-X messages go: the same local APICs the IOAPIC injects into.
+    pub msi: Arc<MsiInject>,
 }
 
 impl Board {
@@ -194,7 +201,7 @@ impl Board {
     /// timers count `time`, the UART writes the guest console to `console`, and power-off and
     /// reset go to `power`.
     pub fn new(inject: Arc<dyn Inject>, time: Arc<dyn GuestNanos>, console: Box<dyn Write + Send>, power: PowerSignal) -> Board {
-        let ioapic = Arc::new(Ioapic::new(inject));
+        let ioapic = Arc::new(Ioapic::new(inject.clone()));
         let pic = Arc::new(Pic::new(Arc::new(PicOutput)));
         let isa = |irq: u8| -> Arc<dyn IrqLine> {
             let gsi = if irq == 0 { 2 } else { u32::from(irq) };
@@ -206,6 +213,7 @@ impl Board {
         let uart = Arc::new(Uart::new(isa(COM1_IRQ), console));
         let hpet = Arc::new(Hpet::new(time, (0..IOAPIC_GSIS).map(|n| ioapic.gsi(n)).collect()));
         let pci = Arc::new(PciBus::pc());
+        let msi = Arc::new(MsiInject(inject.clone()));
 
         let mut pio = PioBus::new();
         pio.insert(MASTER_CMD, 2, pic.clone());
@@ -227,7 +235,22 @@ impl Board {
         let mut mmio = Bus::new();
         mmio.insert(IOAPIC_BASE, IOAPIC_SIZE, ioapic.clone());
         mmio.insert(HPET_BASE, HPET_SIZE, hpet.clone());
-        Board { mmio, pio, ioapic, pic, pit, rtc, hpet, pm, uart, pci }
+        Board { mmio, pio, ioapic, pic, pit, rtc, hpet, pm, uart, pci, msi }
+    }
+
+    /// Puts `dev` behind a virtio-pci function at 00:`slot`.0: BARs in the slot's window of the PCI
+    /// hole ([`pci_slot_bars`]), INTx on the GSI the DSDT's `_PRT` routes INTA of `slot` to,
+    /// MSI-X to the local APICs. Before the guest runs: the buses move into the vCPUs' dispatch
+    /// after this.
+    pub fn add_virtio_pci(&mut self, slot: u8, dev: Box<dyn VirtioDevice>, mem: Arc<GuestRam>) -> Arc<VirtioPci> {
+        let (msix, cfg) = pci_slot_bars(slot);
+        let intx = self.ioapic.gsi(pci_intx_gsi(slot, 0));
+        let f = VirtioPci::new(dev, mem, intx, self.msi.clone(), VirtioPciBars { msix, cfg });
+        self.pci.add(slot, 0, f.clone());
+        for (base, len, region) in f.regions() {
+            self.mmio.insert(base, len, region);
+        }
+        f
     }
 
     /// The thread state that drives the PIT, the RTC and the HPET over `time` (the same clock the
@@ -477,6 +500,7 @@ mod tests {
     use crate::x86::layout::{ACPI_ADDR, KERNEL_MIN_ADDR, LOW_RAM_END};
     use crate::x86::pio::ManualNanos;
     use crate::x86::probe::{PROBE_LINE, initramfs};
+    use emu_hvf::GuestRam;
 
     /// A bzImage of `payload` bytes after a 2.15 setup header: 64-bit, relocatable at 16 MiB.
     fn bzimage(payload: usize) -> Vec<u8> {
@@ -707,5 +731,92 @@ mod tests {
         timers.stop();
         thread.join().expect("join");
         assert!(stopping.elapsed() < IDLE, "stop waits for no sleep");
+    }
+
+    /// A virtio-pci function added to the board answers the guest's config cycles on the port bus
+    /// with the BARs the VMM assigned, and its BARs answer on the MMIO bus at those addresses.
+    #[test]
+    fn a_virtio_pci_function_is_reachable_through_the_buses() {
+        let mut t = board();
+        let mem = Arc::new(GuestRam::new(0, 0x10_0000).expect("ram"));
+        t.board.add_virtio_pci(8, Box::new(crate::virtio::rng::Rng::new()), mem);
+        let cfg32 = |reg: u32| {
+            let b = &t.board;
+            assert!(b.pio.write(PCI_ADDRESS, &(0x8000_0000 | (8 << 11) | reg).to_le_bytes()));
+            let mut d = [0u8; 4];
+            assert!(b.pio.read(PCI_DATA, &mut d));
+            u32::from_le_bytes(d)
+        };
+        assert_eq!(cfg32(0), 0x1044_1af4, "virtio-rng's modern ID");
+        let (msix, cfg) = pci_slot_bars(8);
+        assert_eq!(cfg32(0x14), msix as u32, "BAR1 where the VMM put it");
+        assert_eq!(cfg32(0x20) & !0xf, cfg as u32, "BAR4 where the VMM put it");
+        let mut feature = [0u8; 4];
+        assert!(t.board.mmio.read_at(cfg + 4, &mut feature).is_some(), "the common config answers");
+        assert!(t.board.mmio.read_at(msix, &mut feature).is_some(), "the MSI-X table answers");
+    }
+
+    /// Adds virtio-rng at slot 8, brings it up through the buses as a driver would (its queue's MSI-X
+    /// vector `queue_vector`) and has it complete one request.
+    fn rng_request(b: &mut Board, queue_vector: u16, before_request: impl FnOnce(&Board)) {
+        use crate::virtio::queue::tests::Driver;
+        let ram = 0x4000_0000;
+        let mem = Arc::new(GuestRam::new(ram, 0x10_0000).expect("ram"));
+        let f = b.add_virtio_pci(8, Box::new(crate::virtio::rng::Rng::new()), mem.clone());
+        let (_, cfg) = pci_slot_bars(8);
+        let w = |b: &Board, off: u64, len: usize, v: u64| assert!(b.mmio.write_at(cfg + off, &v.to_le_bytes()[..len]).is_some());
+        w(b, 0x14, 1, 0);
+        w(b, 0x14, 1, 3);
+        w(b, 0x08, 4, 1);
+        w(b, 0x0c, 4, 1);
+        w(b, 0x14, 1, 0xb);
+        let mut drv = Driver::at(ram + 0x1000, 8);
+        w(b, 0x16, 2, 0);
+        w(b, 0x18, 2, 8);
+        w(b, 0x1a, 2, u64::from(queue_vector));
+        w(b, 0x20, 8, drv.cfg.desc);
+        w(b, 0x28, 8, drv.cfg.avail);
+        w(b, 0x30, 8, drv.cfg.used);
+        w(b, 0x1c, 2, 1);
+        w(b, 0x14, 1, 0xf);
+        before_request(b);
+        drv.push(&mem, &[(ram + 0x8000, 16, true)]);
+        assert!(b.mmio.write_at(f.notify_address(0), &0u16.to_le_bytes()).is_some());
+    }
+
+    /// Without MSI-X the device's INTA goes through the IOAPIC input the `_PRT` names.
+    #[test]
+    fn a_virtio_pci_interrupt_reaches_the_apic_through_intx() {
+        let mut t = board();
+        route(&t.board, pci_intx_gsi(8, 0), 0x33);
+        rng_request(&mut t.board, 0xffff, |_| {});
+        assert_eq!(t.inject.take(), [0x33]);
+    }
+
+    /// With MSI-X enabled the queue's table entry is the message, delivered as an APIC interrupt.
+    #[test]
+    fn a_virtio_pci_interrupt_reaches_the_apic_through_msi_x() {
+        let mut t = board();
+        rng_request(&mut t.board, 1, |b| {
+            let cfg32 = |reg: u32| {
+                assert!(b.pio.write(PCI_ADDRESS, &(0x8000_0000 | (8 << 11) | reg).to_le_bytes()));
+                let mut d = [0u8; 4];
+                assert!(b.pio.read(PCI_DATA, &mut d));
+                u32::from_le_bytes(d)
+            };
+            // Walk the capability list to MSI-X (ID 0x11) and enable it.
+            let mut at = cfg32(0x34) & 0xfc;
+            while cfg32(at) & 0xff != 0x11 {
+                at = (cfg32(at) >> 8) & 0xfc;
+            }
+            assert!(b.pio.write(PCI_ADDRESS, &(0x8000_0000 | (8 << 11) | at).to_le_bytes()));
+            assert!(b.pio.write(PCI_DATA + 2, &0x8000u16.to_le_bytes()));
+            // Entry 1: the local APIC's window, vector 0x42, unmasked.
+            let (msix, _) = pci_slot_bars(8);
+            for (off, v) in [(0u64, 0xfee0_0000u32), (4, 0), (8, 0x42), (12, 0)] {
+                assert!(b.mmio.write_at(msix + 16 + off, &v.to_le_bytes()).is_some());
+            }
+        });
+        assert_eq!(t.inject.take(), [0x42]);
     }
 }
