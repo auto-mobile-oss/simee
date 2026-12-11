@@ -2588,9 +2588,23 @@ ran interleaved.
   reads quiet about 10 s after the last one. Messages and `system_server` lead the last 15 s of
   every control run. With Messages disabled the tail is 3.7 s shorter, and the guest's CPU doesn't
   change. The launcher, SurfaceFlinger and the composer HAL then lead the last 15 s.
-  **Not taken: an owner decision.** Messages answers the console's `sms send`, so no profile
-  disables it (`crates/sim-android/src/profile.rs`). Turning off its chat features (RCS) instead
-  would change a stock app's own setting.
+  **Taken (owner decision 2026-12-11).** The golden's build turns Messages off for user 0 after
+  its first settle, before its reboot (`apps/emu/src/golden.rs`, `emu_avd::golden::OFF_IN_GOLDEN`),
+  so every AVD started from the golden has it off. simee's `sms` turns it back on at a device's
+  first SMS: one adb call before each SMS checks, and when Messages is off it is enabled and made
+  the SMS app again (turning it off took the role away, and turning it on doesn't give it back
+  at once), then the call waits up to 15 s for Messages' process after the SMS and returns
+  `messages_started: true`. The console's own `sms send` (`console`, `adb emu`) doesn't turn it on,
+  and a Messages that is off doesn't show what it delivers. Smoke numbers (2026-12-11, the same
+  machine, debug `emu`, 4 vCPUs and 2 GB, 1-minute load 5 to 7, no quiet gate, n=3 per arm,
+  interleaved, first boot of each clone): API 36 clones of a golden with Messages on settled
+  23.9 s after `boot_completed` (22.8-24.9) with 15.7 CPU-s; with it off 20.7 s (17.6-22.0) with
+  12.1 CPU-s. The first `sms` to such a clone took 0.57 s and reached Messages (inbox row,
+  notification, SMS role back); the second took 0.01 s. A golden built before this change keeps
+  Messages on until it is rebuilt. With Messages off, the top of the tail is Play services'
+  persistent process (1.6 CPU-s), `system_server` (1.5), `kswapd0` (1.2), the launcher (1.0),
+  Play services (0.9), SurfaceFlinger (0.8), TTS (0.7) and the dialer (0.6); none of them is
+  turned off without an owner decision.
 - **The images ship no AOT code for the apps that run in the tail.** The launcher, SystemUI, Play
   services and Messages are `verify` (`reason=prebuilt`). `dalvik.vm.systemuicompilerfilter` is
   unset, and the images carry no profiles. So `speed-profile` (both `compile -m speed-profile -a` and

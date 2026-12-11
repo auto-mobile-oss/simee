@@ -1465,6 +1465,15 @@ shell)
     "pm uninstall "*) echo "Success";;
     "pm list packages -3") printf 'package:com.example.app\npackage:com.example.zeta\n';;
     "pm list packages; echo @disabled; pm list packages -d") installed; echo @disabled; cat "$d/disabled" 2>/dev/null || true;;
+    # `sms`'s check before each SMS (controls::messages_on_line): Messages is off when `disabled`
+    # lists it; turning it on takes it out. The wait for its process after the SMS answers at once.
+    "p=com.google.android.apps.messaging; if pm list packages -d "*)
+      p=com.google.android.apps.messaging
+      if grep -qx "package:$p" "$d/disabled" 2>/dev/null; then
+        grep -vx "package:$p" "$d/disabled" > "$d/disabled.tmp"; mv "$d/disabled.tmp" "$d/disabled"
+        echo "Package $p new state: enabled"; echo @started
+      else echo @on; fi;;
+    "n=0; while [ \$n -lt 30 ]; do pidof com.google.android.apps.messaging"*) echo @up;;
     "pm disable-user "*|"pm enable "*)
       # The guest's flush suffix (profile::FLUSH) has semicolons of its own: it is cut off and
       # answered at the end, in order: `flush.stuck` beside the script (the file never changes:

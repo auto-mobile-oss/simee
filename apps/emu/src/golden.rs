@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use emu_avd::golden::{Outcome, Source};
+use emu_avd::golden::{OFF_IN_GOLDEN, Outcome, Source};
 use emu_avd::{Avd, Env, Error};
 
 use crate::args::Opts;
@@ -290,6 +290,12 @@ fn drive(
     match &adb {
         Some(adb) => {
             settle(adb, port, booted_at, say).map_err(|why| Error::Config(format!("{why}; see {}", log_path.display())))?;
+            // Google Messages' deferred startup sets when a clone's post-boot tail ends (#2720):
+            // the golden keeps it off, and `sms` turns it on at a device's first SMS. Before the
+            // reboot, so the second boot settles without it and the reboot keeps the change.
+            if adb_shell(adb, port, &turn_off_line(OFF_IN_GOLDEN), Duration::from_secs(60)).is_none() {
+                say("couldn't turn Google Messages off (adb failed); clones start with it on");
+            }
             // The second boot of a user data does one-time work of its own (#2720: a clone's first
             // boot spent 30 CPU-s in its tail, the clone's next boots 20 to 24). Booting the golden
             // twice pays it here, once per image, instead of in every clone.
@@ -308,6 +314,12 @@ fn drive(
             say(&format!("second boot completed after {:.0} s", rebooted.elapsed().as_secs_f64()));
             settle(adb, port, Instant::now(), say)
                 .map_err(|why| Error::Config(format!("{why} (second boot); see {}", log_path.display())))?;
+            let off = adb_shell(adb, port, "pm list packages -d", Duration::from_secs(60)).map(|l| off_in(&l, OFF_IN_GOLDEN));
+            match off {
+                Some(off) if !off.is_empty() => say(&format!("kept off in clones until their first `sms`: {}", off.join(", "))),
+                Some(_) => say("Google Messages isn't off (the image hasn't it, or the change didn't hold)"),
+                None => say("couldn't read which packages are off (adb failed)"),
+            }
         }
         None => {
             say(&format!(
@@ -435,6 +447,22 @@ fn settle(adb: &Path, port: u16, since: Instant, say: &mut dyn FnMut(&str)) -> R
     } else {
         format!("adb never answered within {} s of boot completed", SETTLE_LIMIT.as_secs())
     })
+}
+
+/// What the golden's guest runs once it has settled, before its reboot (#2720, owner decision
+/// 2026-12-11): turns each of `packages` ([`OFF_IN_GOLDEN`]) off for user 0, so every AVD started
+/// from the golden has them off. A package the image doesn't have fails alone and the line goes
+/// on. The package manager writes `package-restrictions.xml` about ten seconds after a change, so
+/// the line waits that out and syncs: the reboot then keeps the change.
+fn turn_off_line(packages: &[&str]) -> String {
+    let mut line: Vec<String> = packages.iter().map(|p| format!("pm disable-user --user 0 {p}")).collect();
+    line.push("sleep 12; sync".into());
+    line.join("; ")
+}
+
+/// Which of `packages` `pm list packages -d`'s output (`listed`) says are off.
+fn off_in<'a>(listed: &str, packages: &[&'a str]) -> Vec<&'a str> {
+    packages.iter().copied().filter(|p| listed.lines().any(|l| l.trim().strip_prefix("package:") == Some(*p))).collect()
 }
 
 /// `adb -s emulator-PORT shell CMD`'s stdout, None when it failed or took longer than `limit`.
@@ -737,5 +765,26 @@ mod tests {
         o.source = Source::Built;
         let r = report(&o);
         assert!(r.contains("built in") && r.contains("duplicated"), "{r}");
+    }
+
+    #[test]
+    fn the_golden_turns_messages_off_and_waits_for_the_package_manager_to_write_it() {
+        let line = turn_off_line(OFF_IN_GOLDEN);
+        assert!(line.starts_with("pm disable-user --user 0 com.google.android.apps.messaging; "), "{line}");
+        // The package manager's ten-second debounce is waited out and the write synced before the reboot.
+        assert!(line.ends_with("sleep 12; sync"), "{line}");
+        for p in OFF_IN_GOLDEN {
+            assert!(p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_'), "{p}: safe in a shell line");
+        }
+        assert_eq!(turn_off_line(&["a.one", "a.two"]), "pm disable-user --user 0 a.one; pm disable-user --user 0 a.two; sleep 12; sync");
+    }
+
+    #[test]
+    fn what_is_off_comes_from_pm_list_packages_d() {
+        let listed = "package:com.google.android.nfc\r\npackage:com.google.android.apps.messaging\r\n";
+        assert_eq!(off_in(listed, OFF_IN_GOLDEN), ["com.google.android.apps.messaging"]);
+        // A prefix of another package's name isn't the package.
+        assert!(off_in("package:com.google.android.apps.messaging.extra\n", OFF_IN_GOLDEN).is_empty());
+        assert!(off_in("", OFF_IN_GOLDEN).is_empty());
     }
 }

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_android::controls::{
-    Battery, BatteryChange, BatteryHealth, BatteryStatus, Call, CallAction, Cellular, CellularChange, Registration, Shake,
+    Battery, BatteryChange, BatteryHealth, BatteryStatus, Call, CallAction, Cellular, CellularChange, Registration, Shake, SmsSent,
 };
 use sim_android::{Android, Device};
 
@@ -40,7 +40,7 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             };
             d.phone_call(action).map(|calls| Value::Array(calls.iter().map(call_json).collect()))
         }
-        "sms" => d.sms(need_str(p, "from")?, need_str(p, "text")?).map(|()| Value::Null),
+        "sms" => d.sms(android, need_str(p, "from")?, need_str(p, "text")?).map(|s| sms_json(&s)),
         "sensor" => match (str_param(p, "name"), values(p)?) {
             (None, None) => d.sensors().map(|names| json!({"sensors": names})),
             (None, Some(_)) => Err("give the sensor's `name` to set its `values`".into()),
@@ -422,6 +422,16 @@ fn battery_change(p: &Value) -> Result<BatteryChange, String> {
     Ok(change)
 }
 
+/// `sms`'s result: `messages_started`, and `messages_unchecked` only when Messages' state
+/// couldn't be read.
+fn sms_json(s: &SmsSent) -> Value {
+    let mut v = json!({"messages_started": s.messages_started});
+    if let Some(why) = &s.messages_unchecked {
+        v["messages_unchecked"] = json!(why);
+    }
+    v
+}
+
 fn battery_json(b: &Battery) -> Value {
     json!({"level": b.level, "ac": b.ac, "status": b.status.name(), "health": b.health.name(), "present": b.present})
 }
@@ -639,7 +649,10 @@ mod tests {
     #[test]
     fn sms_delivers_one_line() {
         let mut f = fixture("sms");
-        assert_eq!(run(&mut f, "sms", json!({"from": "+15551234567", "text": "Your code is 1234"})), Ok(Value::Null));
+        // No adb here: the SMS still goes, and the result says Messages' state wasn't read.
+        let sent = run(&mut f, "sms", json!({"from": "+15551234567", "text": "Your code is 1234"})).expect("sent");
+        assert_eq!(sent["messages_started"], json!(false));
+        assert!(sent["messages_unchecked"].as_str().is_some_and(|w| w.contains("adb")), "{sent}");
         assert_eq!(console(&f), ["sms send +15551234567 Your code is 1234"]);
         for (p, says) in [
             (json!({"text": "hi"}), "missing string parameter `from`"),
@@ -651,6 +664,31 @@ mod tests {
             assert!(err.contains(says), "{p}: {err}");
         }
         assert!(console(&f).is_empty());
+    }
+
+    #[test]
+    fn the_first_sms_to_a_golden_clone_turns_messages_back_on_once() {
+        let mut f = fixture("smsgolden");
+        let adb = sim_android::testing::fake_adb(&Android::new(emu_avd::Env {
+            sdk_root: Some(f.root.join("sdk")),
+            avd_home: f.root.join("avd"),
+        }));
+        // A golden clone: Messages is off for user 0.
+        adb.put("disabled", format!("package:{}\n", emu_avd::golden::MESSAGES).as_bytes());
+        let first = run(&mut f, "sms", json!({"from": "+15551234567", "text": "Your code is 1234"})).expect("first");
+        assert_eq!(first, json!({"messages_started": true}));
+        assert_eq!(console(&f), ["sms send +15551234567 Your code is 1234"]);
+        let calls = adb.calls();
+        let on = calls.iter().position(|c| c.contains("pm enable --user 0 $p")).expect("turned on");
+        let up = calls.iter().position(|c| c.contains("pidof com.google.android.apps.messaging")).expect("waited for it");
+        assert!(on < up, "on before the SMS, the wait after: {calls:?}");
+        // Messages is on now: a second SMS changes nothing and waits for nothing.
+        let second = run(&mut f, "sms", json!({"from": "+15551234567", "text": "again"})).expect("second");
+        assert_eq!(second, json!({"messages_started": false}));
+        assert_eq!(console(&f), ["sms send +15551234567 again"]);
+        // Each SMS checks (one adb call); only the first found Messages off.
+        assert_eq!(adb.calls().iter().filter(|c| c.contains("pm enable")).count(), 2, "{:?}", adb.calls());
+        assert!(!adb.calls().iter().skip(calls.len()).any(|c| c.contains("pidof")), "no wait the second time");
     }
 
     #[test]

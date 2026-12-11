@@ -390,6 +390,57 @@ impl Call {
     }
 }
 
+/// What `sms` did besides delivering the SMS.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SmsSent {
+    /// Google Messages was off (a golden clone keeps it off until its first SMS,
+    /// [`emu_avd::golden::MESSAGES`]) and this call turned it back on, gave it back the SMS role,
+    /// and waited for its process to start cold after the SMS: why the call took longer.
+    pub messages_started: bool,
+    /// Why Messages' state couldn't be checked (no adb, adb failed): the SMS went to the console
+    /// anyway, and a Messages that is off doesn't show it.
+    pub messages_unchecked: Option<String>,
+}
+
+/// The guest line `sms` runs before each SMS: when Google Messages is off for user 0, turns it on
+/// and makes it the SMS app again (turning it off took the role away, and turning it on doesn't
+/// give it back at once: API 36, 2026-12-11), then prints `@started`; prints `@on` when it is on
+/// already or the image hasn't it. Only a golden clone's first SMS changes anything; each later
+/// one finds it on.
+pub fn messages_on_line() -> String {
+    let p = emu_avd::golden::MESSAGES;
+    format!(
+        "p={p}; if pm list packages -d $p | grep -qx package:$p; then pm enable --user 0 $p && \
+         cmd role add-role-holder --user 0 android.app.role.SMS $p && echo @started; else echo @on; fi"
+    )
+}
+
+/// What [`messages_on_line`] printed: `Ok(true)` when it turned Messages on, `Ok(false)` when it
+/// was on, Err with the output when it said neither (the package manager or the role failed).
+pub fn messages_turned_on(out: &str) -> Result<bool, String> {
+    let has = |t: &str| out.lines().any(|l| l.trim() == t);
+    if has("@started") {
+        Ok(true)
+    } else if has("@on") {
+        Ok(false)
+    } else {
+        Err(format!("couldn't turn Google Messages back on: {}", out.trim()))
+    }
+}
+
+/// The guest line that waits (at most 15 s) for Messages' process after the first SMS: `@up`, or
+/// `@down` when it never started.
+pub fn messages_up_line() -> String {
+    format!(
+        "n=0; while [ $n -lt 30 ]; do pidof {} >/dev/null && {{ echo @up; exit 0; }}; sleep 0.5; n=$((n+1)); done; echo @down",
+        emu_avd::golden::MESSAGES
+    )
+}
+
+/// The longest [`messages_on_line`] or [`messages_up_line`] may take on the host's side: the
+/// guest's own 15 s wait, and adb's.
+const MESSAGES_LIMIT: Duration = Duration::from_secs(30);
+
 /// `sms send <from> <text>`. The sender is a number (as [`check_number`], at most 20) or a name
 /// of at most 11 letters and digits (an alphanumeric sender, such as a bank's). The console reads
 /// a line, so the text has no line breaks, and its runs of spaces arrive as one space.
@@ -519,9 +570,28 @@ impl Device {
         Call::parse_list(&self.console(&commands)?)
     }
 
-    /// Delivers an SMS from `from` to the device.
-    pub fn sms(&self, from: &str, text: &str) -> Result<(), String> {
-        self.console(&[sms_command(from, text)?]).map(drop)
+    /// Delivers an SMS from `from` to the device. A golden clone keeps Google Messages off
+    /// ([`emu_avd::golden::MESSAGES`]): the first SMS turns it back on first (over `android`'s
+    /// adb), and waits for it to start cold after the SMS (see [`SmsSent`]).
+    pub fn sms(&self, android: &crate::Android, from: &str, text: &str) -> Result<SmsSent, String> {
+        let line = sms_command(from, text)?;
+        let adb = self.adb(android);
+        let checked = adb.as_ref().map_err(String::clone).and_then(|adb| {
+            let out = adb.run(&["shell", &messages_on_line()], MESSAGES_LIMIT)?.1;
+            messages_turned_on(&out).map(|on| (adb, on))
+        });
+        self.console(&[line])?;
+        match checked {
+            Ok((adb, started)) => {
+                if started {
+                    // The SMS starts Messages cold; whether it came up in time changes nothing for
+                    // the caller, which has its SMS either way.
+                    let _ = adb.run(&["shell", &messages_up_line()], MESSAGES_LIMIT);
+                }
+                Ok(SmsSent { messages_started: started, messages_unchecked: None })
+            }
+            Err(why) => Ok(SmsSent { messages_started: false, messages_unchecked: Some(why) }),
+        }
     }
 
     /// Sets sensor `name` to `values` (none: only reads) and reads it back.
@@ -748,5 +818,20 @@ mod tests {
             assert!(Shake { intensity, ..Shake::DEFAULT }.plan(rest).is_err(), "{intensity}");
         }
         assert!(Shake { duration: Duration::from_secs(61), ..Shake::DEFAULT }.plan(rest).expect_err("long").contains("60 s"));
+    }
+
+    #[test]
+    fn the_first_sms_turns_messages_on_and_gives_it_the_sms_role() {
+        let on = messages_on_line();
+        let p = emu_avd::golden::MESSAGES;
+        assert!(on.starts_with(&format!("p={p}; ")), "{on}");
+        assert!(on.contains("pm list packages -d $p | grep -qx package:$p"), "{on}");
+        assert!(on.contains("pm enable --user 0 $p && cmd role add-role-holder --user 0 android.app.role.SMS $p && echo @started"), "{on}");
+        assert_eq!(messages_turned_on("Package com.google.android.apps.messaging new state: enabled\n@started\n"), Ok(true));
+        assert_eq!(messages_turned_on("@on\n"), Ok(false));
+        let err = messages_turned_on("Error: java.lang.SecurityException: Shell cannot change component state\n").expect_err("neither");
+        assert!(err.contains("Google Messages") && err.contains("SecurityException"), "{err}");
+        let up = messages_up_line();
+        assert!(up.contains(&format!("pidof {p}")) && up.contains("@up") && up.contains("@down"), "{up}");
     }
 }
