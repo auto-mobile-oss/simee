@@ -3,7 +3,7 @@
 
     scripts/ci-scope.py macos-crates     # the crates that can behave differently on macOS, and why
     scripts/ci-scope.py check            # .config/macos-tests.txt names exactly those crates, and
-                                         # software-mode.yml's PR paths take what its build reads
+                                         # software-mode.yml's push paths take what its build reads
     scripts/ci-scope.py changes [--base <rev> | --base-tree <dir>] < files
                                          # which jobs a change list needs (key=value lines)
     scripts/ci-scope.py mac-filter [--explain] [crate...]
@@ -22,7 +22,7 @@ on macOS and depends (normal or dev) on a crate that is in. Code gated off on ma
 (`#[cfg(target_os = "linux")] mod soft;`, emu-kvm) doesn't count. `check` fails when a crate is
 missing from the list (or listed without reason), so the macOS test run can't silently drop one.
 `check` also derives what Software mode's `cargo build -p` compiles on Linux (`cargo metadata`,
-then the module trees) and fails when its pull_request paths skip a file that build reads, or
+then the module trees) and fails when its push paths skip a file that build reads, or
 name a crate it doesn't build. And it checks that desktop/Cargo.toml's `ci` profile builds every
 workspace crate the desktop depends on at opt-level 0 (its registry dependencies stay at 2).
 
@@ -55,7 +55,7 @@ reaches `mac` too. The cross-clippy for macOS (`mac-cross-lint`) and the `linux`
 of what `lint` stands for, so `lint-test` runs when `mac`, `desktop_mac`, `streaming_mac` or
 `ondevice` is set; pushes to main run no macOS job, and the nightly run scopes everything.
 A change to ci.yml itself scopes by job block against the --base tree: edits confined to the Linux
-jobs (`linux`, `linux-tls-off`, `linux-coverage`, `mediamtx`, `kvm-x86`, `kvm-arm64-smoke`, `checks` and the push-only ones) set only their own scopes, not the macOS ones. The
+jobs (`linux`, `linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`, `checks` and the push-only ones) set only their own scopes, not the macOS ones. The
 preamble before `jobs:` (env, triggers), `plan`, `mac-route`, `lint-test`,
 `ci-ok`, a job it doesn't know, a YAML anchor in a changed block, or no --base tree to compare, scope everything.
 Docs, Linux-only Rust files, scripts no CI job runs and other workflows affect none of them; a
@@ -895,7 +895,7 @@ def cmd_check():
     if "python3 scripts/ci-scope.py range" not in ci:
         errors.append(".github/workflows/ci.yml: the `plan` job doesn't scope by `scripts/ci-scope.py range`")
     # A renamed crate would leave its gate with nothing to match, and its job never running.
-    for name, user in ((KVM_CRATE, ".github/workflows/ci.yml"), (ARM64_SMOKE_CRATE, "scripts/kvm-smoke.sh")):
+    for name, user in ((KVM_CRATE, ".github/workflows/post-merge-kvm-x86.yml"), (ARM64_SMOKE_CRATE, "scripts/kvm-smoke.sh")):
         if name not in crates or "-p %s " % name not in read(user):
             errors.append("%s doesn't build `-p %s`, the crate scripts/ci-scope.py scopes its KVM job by: name the "
                           "crate it builds there" % (user, name))
@@ -914,7 +914,7 @@ def cmd_check():
         print("ci-scope: " + e, file=sys.stderr)
     if not errors:
         print("ci-scope: %s matches the %d crates that can behave differently on macOS" % (LIST, sum(1 for v in derived.values() if v)))
-        print("ci-scope: %s's pull_request paths take every file its build of %d crates reads on Linux"
+        print("ci-scope: %s's push paths take every file its build of %d crates reads on Linux"
               % (SOFTWARE, len(sw_crates)))
         print("ci-scope: %s's ci profile builds its %d path dependencies at opt-level 0" % (DESKTOP, len(local)))
     return 1 if errors else 0
@@ -935,7 +935,7 @@ def build_cfg_errors(crates):
     return errors
 
 
-# --- Software mode's pull_request paths ------------------------------------------------------
+# --- Software mode's push paths -------------------------------------------------------------
 
 SOFTWARE = ".github/workflows/software-mode.yml"
 # Files outside the crates that change what Software mode builds or how.
@@ -972,11 +972,14 @@ def filter_runs(patterns, path):
 
 
 def software_filter(text):
-    """(pull_request paths, packages its `cargo build -p` builds) from software-mode.yml."""
+    """(push paths, packages its `cargo build -p` builds) from software-mode.yml. It runs after
+    the merge (docs/development.md "What runs after a merge"), so its push filter is the one."""
     lines = text.splitlines()
-    at = next(i for i, ln in enumerate(lines) if re.match(r"\s+pull_request:\s*$", ln))
+    at = next(i for i, ln in enumerate(lines) if re.match(r"\s+push:\s*$", ln))
+    if re.match(r"\s+branches:", lines[at + 1]):
+        at += 1
     if not re.match(r"\s+paths:\s*$", lines[at + 1]):
-        raise ValueError("%s: pull_request has no paths list" % SOFTWARE)
+        raise ValueError("%s: push has no paths list" % SOFTWARE)
     patterns = []
     for ln in lines[at + 2:]:
         m = re.match(r'\s+-\s+"([^"]+)"\s*(?:#.*)?$', ln)
@@ -987,7 +990,7 @@ def software_filter(text):
     builds = re.findall(r"^\s*(?:-\s+run:\s+)?cargo build\b(.*)$", text, re.M)
     packages = sorted({p for b in builds for p in re.findall(r"-p\s+(\S+)", b)})
     if not patterns or not packages:
-        raise ValueError("%s: can't read its pull_request paths or its cargo build line" % SOFTWARE)
+        raise ValueError("%s: can't read its push paths or its cargo build line" % SOFTWARE)
     return patterns, packages
 
 
@@ -1071,20 +1074,20 @@ def software_inputs(crates, names):
 
 
 def software_errors(crates):
-    """(errors, built crates): software-mode.yml's pull_request paths must take every file its
+    """(errors, built crates): software-mode.yml's push paths must take every file its
     build reads on Linux, and name no crate it doesn't build."""
     patterns, packages = software_filter(read(SOFTWARE))
     names = linux_closure(packages)
     errors = []
     for f in sorted(software_inputs(crates, names)):
         if not filter_runs(patterns, f):
-            errors.append("%s: a pull request changing %s skips Software mode, but `cargo build -p %s` builds it on "
+            errors.append("%s: a merge changing %s skips Software mode, but `cargo build -p %s` builds it on "
                           "Linux: include it (or narrow the exclusion that drops it)" % (SOFTWARE, f, " -p ".join(packages)))
     dirs = {c.dir: n for n, c in crates.items()}
     for pat in patterns:
         m = re.match(r"((?:apps|crates)/[^/*]+)/\*\*$", pat)
         if m and m.group(1) in dirs and dirs[m.group(1)] not in names:
-            errors.append("%s: pull_request paths name %s, which its build doesn't compile on Linux: drop it" % (SOFTWARE, pat))
+            errors.append("%s: push paths name %s, which its build doesn't compile on Linux: drop it" % (SOFTWARE, pat))
     return errors, names
 
 
@@ -1161,8 +1164,8 @@ EVERYTHING = re.compile(r"^(\.github/workflows/ci\.yml|\.github/actions/|\.cargo
 # preamble before `jobs:`: triggers, env, permissions; `plan`, `mac-route`, `lint-test`,
 # `ci-ok`; the desktop, ondevice and mac-* jobs whose scopes also start `lint-test`; a job
 # this table doesn't know) scopes everything, as does a YAML anchor or alias in a changed block.
-LINUX_BLOCKS = {"linux": {"linux"}, "linux-tls-off": {"linux"}, "linux-coverage": {"linux"}, "mediamtx": {"streaming"},
-                "kvm-x86": {"kvm"}, "kvm-arm64-smoke": {"arm64"}, "checks": set(),
+LINUX_BLOCKS = {"linux": {"linux"}, "linux-tls-off": {"linux"}, "linux-coverage": {"linux"},
+                "kvm-arm64-smoke": {"arm64"}, "checks": set(),
                 # They run on pushes, the nightly run and manual runs only, which scope everything.
                 "cache-usage": set(), "lint-intel": set(), "emu-release": set()}
 CI_JOB = re.compile(r"^  ([\w-]+):\s*(?:#.*)?$")

@@ -254,7 +254,7 @@ long, and the run fails. Ctrl-C (SIGINT or SIGTERM) on unix kills the running st
 | `emu-whpx` | the Windows Hypervisor Platform behind safe types (partition, memory, vCPU), looked up at runtime so a host without the feature gets an `Unavailable` error; builds, and its probe test runs; no guest boots yet (the x86 machine model is [design/x86-machine-model.md](design/x86-machine-model.md)) | [#247](https://github.com/auto-mobile-oss/simee/issues/247) |
 | `emu-gfxstream` | builds, lints and tests: the loader (`LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` and `LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`, so neither the current directory nor `PATH` is searched), `pe.rs` (an import-table reader that orders the preloads; its tests, fuzz-style ones included, run on every host), `vulkan-1.dll` (the renderer's, else `System32`'s) and ANGLE on Direct3D 11. Not yet run against a real Windows renderer: the archive's layout (`DLOPENED`) and the MSVC-mangled `FrameBuffer` exports (readback, post callback) are unverified, so no guest draws through it yet | [#249](https://github.com/auto-mobile-oss/simee/issues/249) |
 | iOS crates (`sim-coresim`, `sim-netshape`, `sim-audio`) | macOS only, as before | |
-| `desktop/` | builds, lints, documents and runs its headless tests in CI's `desktop-windows` job (`ci.yml`, its own `rust-cache` entry saved by `main`), and `cargo xtask check` runs the same steps on Windows when `desktop/` changed; Inspect HTTPS is in (aws-lc builds on the MSVC runner as it does for `simee`); Ctrl+C and Ctrl+Break in its console quit it like ⌘Q (`desktop/src/signals.rs`), and a logoff or shutdown runs every window's quit through Rune's session window; the tests that need a Unix socket (a fake emulator's display socket) are unix only, and the window-drag tests are macOS only (the table above); the state directory is `%LOCALAPPDATA%\simee`, or `SIMEE_STATE_DIR`. Its headless scenes and the 3D view render on WARP (D3D12's software rasterizer, which Rune falls back to with no GPU) in the same job: `environment_snaps` and `sheet_snaps` with `SIMEE_REQUIRE_GPU` set, then `scripts/ci/windows-scenes.ps1` renders a fixed set of scenes (15 scenes at 800x870 points, 1600x1740 pixels: window scenes, settings, playback and four 3D scenes) and fails one that is blank, black or the wrong size, uploading the PNGs as the `desktop-windows-scenes` artifact; no per-host references (the tests compare regions, with wide bounds). The frame path from `emu` to `sim-android`'s client is in (above); no guest boots on Windows yet ([#247](https://github.com/auto-mobile-oss/simee/issues/247)), so no device shows | [#2009](https://github.com/auto-mobile-oss/simee/issues/2009), [#250](https://github.com/auto-mobile-oss/simee/issues/250) |
+| `desktop/` | builds, lints, documents and runs its headless tests in the `desktop-windows` job (`post-merge-desktop-windows.yml`, after each merge; its own `rust-cache` entry saved by `main`), and `cargo xtask check` runs the same steps on Windows when `desktop/` changed; Inspect HTTPS is in (aws-lc builds on the MSVC runner as it does for `simee`); Ctrl+C and Ctrl+Break in its console quit it like ⌘Q (`desktop/src/signals.rs`), and a logoff or shutdown runs every window's quit through Rune's session window; the tests that need a Unix socket (a fake emulator's display socket) are unix only, and the window-drag tests are macOS only (the table above); the state directory is `%LOCALAPPDATA%\simee`, or `SIMEE_STATE_DIR`. Its headless scenes and the 3D view render on WARP (D3D12's software rasterizer, which Rune falls back to with no GPU) in the same job: `environment_snaps` and `sheet_snaps` with `SIMEE_REQUIRE_GPU` set, then `scripts/ci/windows-scenes.ps1` renders a fixed set of scenes (15 scenes at 800x870 points, 1600x1740 pixels: window scenes, settings, playback and four 3D scenes) and fails one that is blank, black or the wrong size, uploading the PNGs as the `desktop-windows-scenes` artifact; no per-host references (the tests compare regions, with wide bounds). The frame path from `emu` to `sim-android`'s client is in (above); no guest boots on Windows yet ([#247](https://github.com/auto-mobile-oss/simee/issues/247)), so no device shows | [#2009](https://github.com/auto-mobile-oss/simee/issues/2009), [#250](https://github.com/auto-mobile-oss/simee/issues/250) |
 
 A file other processes rewrite by rename (the console's `.emulator_console_auth_token`) can fail to open on Windows with `Access is denied` while the rename lands, because the old file is pending deletion. Readers use `sim_core::hostfs::read_to_string_rewritten`, which retries that denial for about 100 ms on Windows ([#1747](https://github.com/auto-mobile-oss/simee/issues/1747)); `emu` also never replaces a token file over a read error other than a missing file, and refuses a console session when the file cannot be read (it fails closed, never to "no authentication").
 
@@ -570,7 +570,7 @@ one is):
 ## Rustdoc
 
 Doc comments build with warnings denied (#611): `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
-(and the same in `desktop/`). CI's `linux`, `lint-test` and `desktop-linux` jobs and `scripts/check.sh` run it,
+(and the same in `desktop/`). CI's `linux` and `lint-test` jobs, `desktop-linux` after a merge, and `scripts/check.sh` run it,
 on macOS too (#637).
 A link to a private item, or to one that exists only on another platform (the hypervisor's `Vm`,
 the encoder's `VtEncoder`), is a plain code span, not an intra-doc link; an index like `argv[0]` in
@@ -810,17 +810,26 @@ The Linux `mac-cross-lint` job (macOS clippy, rustdoc and the desktop's clippy c
 `plan`, `mac-route`, `checks` (the format checks and the script and docs linters) and `ci-ok` run on every change; pushes to main, the nightly run and manual
 runs run everything.
 
+On a pull request (and a merge queue group) the jobs are `plan`, `mac-route`, `checks`, `linux`,
+`linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`, `mac-cross-lint`, `ondevice-android`, the
+macOS `lint-test` (with `mac-runner-queue` beside it when it goes to the owner's Mac) and `ci-ok`,
+each when its scope says so, plus the path-filtered workflows that still run on pull requests
+(`windows.yml` and the other `windows-*.yml`, `adb-arm64.yml`, `website-media.yml`). The jobs
+listed in "What runs after a merge" below run only on main.
+
 **macOS coverage.** A pull request runs a selected macOS set: `lint-test` runs the tests of the
 crates the change can reach, and the desktop, WHEP and on-device steps only when their scope is
 true, and those scopes are narrower than the Linux jobs' scopes: `desktop_mac` (the desktop's clippy,
 rustdoc and tests) is true for a change under `desktop/`, to code the desktop's closure compiles
 only on macOS, or to what every job reads (the lockfile, `ci.yml`, the actions, scripts the jobs
-run); a shared file `desktop-linux` also builds doesn't reach it. `streaming_mac` (the Chromium
+run); a shared file `desktop-linux` also builds doesn't reach it (`desktop-linux` now runs after
+the merge, so on a pull request such a file is linted by `mac-cross-lint` and tested on main). `streaming_mac` (the Chromium
 WHEP tests) is true for the crates the tests are about (`sim-encode`, `sim-rtc`,
 `sim-whep-tests`), for the modules of the other crates in their closure that the tests name
 (`ci-scope.py` reads them from the test crate's sources: `sim_api::video`, `sim_mcp::http`,
 `sim_core::stream`), for code only macOS compiles there, for `tests/mediamtx/`, the MediaMTX and
-Chrome scripts and the lockfile; the Linux `mediamtx` job still follows the wider `streaming`.
+Chrome scripts and the lockfile; the Linux `mediamtx` job, which followed the wider `streaming`,
+now runs after every merge (`post-merge-mediamtx.yml`).
 The desktop's tests run under nextest with the `ci` profile (`desktop/.config/nextest.toml`, its
 own workspace's file), so a flaky test retries once instead of failing the job.
 Nothing runs on macOS for a push to main. The nightly run (`schedule`, 09:23 UTC) is the full
@@ -836,14 +845,14 @@ the owner's pull requests; forks and every other event stay hosted. Scoping fail
 fail-safe can't quietly become every pull request's scope again (a script's `$repo/target` read
 as `scripts/target` did that from late November to 2026-12-08).
 A `ci.yml` edit scopes by job block, diffed against the base: edits confined to the Linux jobs
-(`linux`, `linux-tls-off`, `linux-coverage`, `mediamtx`, `kvm-x86`, `kvm-arm64-smoke`, `checks`, and the push-only `cache-usage`, `lint-intel` and `emu-release`) set only those
+(`linux`, `linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`, `checks`, and the push-only `cache-usage`, `lint-intel` and `emu-release`) set only those
 jobs' scopes and skip the macOS `lint-test`. An edit to the preamble (triggers, `env`,
 permissions), `plan`, `mac-route`, `lint-test`, `ci-ok`, a desktop, on-device or `mac-*` job
 (their scopes also start `lint-test`), a job the table doesn't name, a YAML anchor or alias, or
 a run with no base to compare, scopes everything. Scripts and actions `lint-test` calls are
 scoped by their own paths, as before. `scripts/test-ci-scope.sh` pins
-the scope of representative paths. `windows.yml` and `software-mode.yml` scope themselves with
-`paths`/`paths-ignore`.
+the scope of representative paths. `windows.yml` scopes itself with `paths`/`paths-ignore`, and
+`software-mode.yml` its runs on main with `paths` (`ci-scope.py check` keeps them whole).
 
 **Skipping the Mac.** `lint-test` runs on a pull request only when `mac`, `desktop_mac`,
 `streaming_mac` or `ondevice` is true (`lint` alone no longer starts it). `mac` is `lint` minus the Rust
@@ -896,9 +905,10 @@ pull requests queued ahead put it more than a commit back), and the macOS `lint-
 pull request, always hosted (`mac-route` routes only the owner's pull requests to the Mac; a
 group's payload names no author to check). A group's run is never canceled by a newer one (the
 queue drops groups itself), saves no cache entry (its ref is the group's, not main) and starts no
-`cache-prune.yml` run. The other workflows keep their `paths` filters, which `merge_group` doesn't
-support, so they don't run on it; they run again on main after the merge, and none of them is a
-required check.
+`cache-prune.yml` run. The other workflows that run on pull requests keep their `paths` filters,
+which `merge_group` doesn't support, so they don't run on it; they run again on main after the
+merge, and none of them is a required check. Nor are the post-merge workflows ("What runs after
+a merge").
 
 `scripts/check.sh` (the pre-push hook) and `cargo xtask check` run the same way, fastest first:
 the linters, then the scripts' stub tests only when a script, a workflow or a hook changed
@@ -909,6 +919,48 @@ cargo, `test-release-changelog.sh` among them, which also checks the tree's `cha
 fragments, so a fragment-only pull request is still checked. Two are the exceptions:
 `test-check-new-crates.sh` asks cargo for the workspace's crates and runs in `linux`, and
 `test-windows-matrix-summary.sh` runs in `windows-matrix.yml`.
+
+## What runs after a merge
+
+Some jobs run only on main, after the merge, so a pull request doesn't wait for them
+(2026-12-11). First the ones that never failed on a pull request, then the ones over 5 minutes
+that failed on fewer than 5 % of pull request runs and can't be split into shorter Linux jobs
+(pull request runs from 2026-11-22 to 12-11):
+
+| Workflow | Job | Pull request record | Runs on |
+|---|---|---|---|
+| `post-merge-mediamtx.yml` | `mediamtx` (simee-rtc against MediaMTX, the Chromium WHEP tests) | 0 of 131 failed, 2-3 min | push to main, nightly |
+| `post-merge-kvm-x86.yml` | `kvm-x86` (the KVM notify-cost benchmark) | 0 of 65, under a minute | push to main, nightly |
+| `mcp-conformance.yml` | `conformance` (the `linux` job runs the same test on a pull request) | 0 of 131, 1-2 min | push to main |
+| `software-mode.yml` | `boot (kvm)`, `boot (tcg)` | KVM 0 of 124, 7-8 min; TCG 1 of 133, 5-6 min | push to main that reaches its build (`paths`) |
+| `website.yml` | `build` (then `deploy`) | 1 of 111, 2.5 min median, 12-17 min p90 | push to main that touches the site (`paths`) |
+| `post-merge-desktop-windows.yml` | `desktop-windows` | 2 of 73 (2.7 %), 15 min, Windows | push to main, nightly |
+| `post-merge-desktop-linux.yml` | `desktop-linux` (x86_64 and arm64) | 2 of 165 (about 1.5 %), about 6 min | push to main, nightly |
+
+`desktop-linux` was not sharded instead: its `cargo test` step is 3.5 to 5.5 of its minutes,
+mostly compiling the test binaries, which every shard would compile again, so neither a
+clippy/test split nor a test partition brings a leg under 5 minutes. A pull request still lints
+the desktop for macOS from Linux (`mac-cross-lint`) when it can reach it, and the Mac's desktop and
+WHEP steps keep their narrow scopes (`desktop_mac`, `streaming_mac`), so a shared file the Linux
+desktop or MediaMTX job used to cover on the pull request is now covered on main.
+
+None of these is in `ci-ok` or required, and none blocks a merge. Each workflow has its own
+`workflow_dispatch`, so one of them runs alone on any branch, from a local or a cloud worklane,
+without the rest:
+
+```sh
+gh workflow run post-merge-desktop-linux.yml --ref <branch>
+gh workflow run software-mode.yml --ref <branch> -f mode=tcg   # or kvm; both by default
+gh run list --workflow post-merge-desktop-linux.yml --branch <branch> --limit 1
+```
+
+Their runs on main never cancel each other (`cancel-in-progress: false`; ci.yml's pattern: one
+running and one pending run per ref, the nightly run in its own group), so every merge that gets
+a run is checked. A red post-merge run doesn't stop merging: one worklane takes it and fixes
+forward on a branch, running just that workflow there until it is green, while the other
+pull requests keep merging. Release only from a main SHA whose post-merge workflows are green:
+those that ran for it, and for the path-filtered ones (`software-mode.yml`, `website.yml`) that
+didn't, the latest run before it.
 
 ## CI cache
 
@@ -928,7 +980,8 @@ dependencies (#1768). The rules:
   created entry. Created, not last used: a pull request on the old lockfile restores the old
   entry, and keeping that one would delete the entry main has just saved. It has to run after
   the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and
-  `cache-prune.yml` runs after each finished run on main of `windows.yml` and `software-mode.yml`
+  `cache-prune.yml` runs after each finished run on main of `windows.yml`, `software-mode.yml` and
+  the post-merge desktop workflows (`post-merge-desktop-linux.yml`, `post-merge-desktop-windows.yml`)
   and after CI's nightly and manual runs (no `cache-usage` there); a push's CI run and a canceled
   run (a pending one a newer push replaced: it never started) start none, so a push gets two
   prunes, not one per completion (nine for one commit on 2026-12-08). (Run first thing in `cache-usage`, it deleted only the previous run's entries,
