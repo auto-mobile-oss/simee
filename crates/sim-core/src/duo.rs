@@ -572,45 +572,68 @@ pub fn fold_orientation(screen: Screen, given: Option<Orientation>, posture: Opt
     }
 }
 
-/// The last turn simee asked of an iPhone Duo's lit screen: what it showed then (`from`, `None`
-/// where it couldn't be read) and the orientation asked for.
+/// A `rotate` ask the app in front of an iPhone Duo's lit screen refused: what the screen showed
+/// then (`from`) and still shows, and the orientation asked for ([`refused_turn`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LastTurn {
     pub from: Option<Orientation>,
     pub asked: Orientation,
 }
 
-/// The last turn of `udid` in `kept`, [`turns_with`]'s lines (one per device, kept by simee
-/// across processes: each CLI call is one).
-pub fn last_turn(kept: &str, udid: &str) -> Option<LastTurn> {
+/// What simee keeps of a `rotate` that asked for `asked` on a screen that showed `from` and
+/// shows `after` once it is done: the ask where the screen didn't show it (the app in front
+/// refused it), else nothing, so a screen that turned and later came back to `from` on its own
+/// (Home, another app, a reboot) isn't read as a refusal ([`bare_step`]). An unread screen,
+/// before or after, says nothing either way.
+pub fn refused_turn(from: Option<Orientation>, asked: Orientation, after: Option<Orientation>) -> Option<LastTurn> {
+    match (from, after) {
+        (Some(from), Some(after)) if after != asked => Some(LastTurn { from: Some(from), asked }),
+        _ => None,
+    }
+}
+
+/// The refused turn kept for `key` in `kept`, [`turns_with`]'s lines (one per device, kept by
+/// simee across processes: each CLI call is one). A line for another SpringBoard of the device
+/// (a respring, a reboot, an erase) is no answer.
+pub fn last_turn(kept: &str, key: &KeptPose) -> Option<LastTurn> {
+    let want = key.fields();
     kept.lines().rev().find_map(|line| {
-        let [id, from, asked] = line.split('\t').collect::<Vec<_>>()[..] else { return None };
-        (id == udid).then_some(())?;
+        let [udid, pid, started, from, asked] = line.split('\t').collect::<Vec<_>>()[..] else { return None };
+        ([udid, pid, started] == want.each_ref().map(String::as_str)).then_some(())?;
         Some(LastTurn { from: Orientation::parse(from), asked: Orientation::parse(asked)? })
     })
 }
 
-/// `kept` with `udid`'s last turn replaced by `turn` (`None`: forgotten, a fold moved the hinge),
-/// at most [`KEPT_POSES`] lines.
-pub fn turns_with(kept: &str, udid: &str, turn: Option<LastTurn>) -> String {
+/// Whether `kept` holds a refused turn for `udid` under any SpringBoard.
+pub fn has_turn(kept: &str, udid: &str) -> bool {
+    kept.lines().any(|line| line.split('\t').next() == Some(udid))
+}
+
+/// `kept` with `udid`'s line dropped and, given `turn`, one for its SpringBoard (`turn`'s key)
+/// last, at most [`KEPT_POSES`] lines. `None` forgets the device: a turn that showed, or a fold
+/// that moved the hinge.
+pub fn turns_with(kept: &str, udid: &str, turn: Option<(&KeptPose, LastTurn)>) -> String {
     let mut lines: Vec<String> = kept
         .lines()
-        .filter(|line| line.split('\t').count() == 3 && line.split('\t').next().is_some_and(|id| !id.is_empty() && id != udid))
+        .filter(|line| line.split('\t').count() == 5 && line.split('\t').next().is_some_and(|id| !id.is_empty() && id != udid))
         .map(|line| format!("{line}\n"))
         .collect();
-    lines.extend(turn.map(|t| format!("{udid}\t{}\t{}\n", t.from.map_or("-", Orientation::as_str), t.asked.as_str())));
+    lines.extend(
+        turn.filter(|(key, _)| key.udid == udid)
+            .map(|(key, t)| format!("{}\t{}\t{}\n", key.fields().join("\t"), t.from.map_or("-", Orientation::as_str), t.asked.as_str())),
+    );
     let drop = lines.len().saturating_sub(KEPT_POSES);
     lines.drain(..drop);
     lines.concat()
 }
 
 /// The orientation a bare `rotate` of an iPhone Duo asks for: one step clockwise of what the lit
-/// screen shows (`shown`, [`shown_orientation`]), else of `cached` (what simee last set). Where
-/// the screen still shows what it showed before simee's `last` ask, the app in front refused that
-/// orientation (most phone apps have no upside-down; a portrait-only app or the home screen turns
-/// to none): one step on from the ask instead, so bare rotates go round rather than asking for
-/// the refused one again. A screen that shows something else was turned since, by the ask or by
-/// another tool: on from what it shows.
+/// screen shows (`shown`, [`shown_orientation`]), else of `cached` (what simee last set). `last`
+/// is the last ask the app in front refused ([`refused_turn`]: most phone apps have no
+/// upside-down; a portrait-only app or the home screen turns to none): where the screen still
+/// shows what it showed then, one step on from that ask instead, so bare rotates go round rather
+/// than asking for the refused one again. A screen that shows something else was turned since:
+/// on from what it shows.
 pub fn bare_step(shown: Option<Orientation>, last: Option<LastTurn>, cached: Option<Orientation>) -> Orientation {
     let from = match (shown, last) {
         (Some(s), Some(LastTurn { from: Some(f), asked })) if f == s && asked != s => asked,
@@ -1448,12 +1471,14 @@ mod tests {
         // landscape-right. Bare rotates from portrait go on to landscape-left and portrait, never
         // stuck asking for upside-down again (#3191 review).
         let refuses = |shown: Orientation, asked: Orientation| if asked == PortraitUpsideDown { shown } else { asked };
-        let (mut shown, mut last) = (Portrait, None);
+        // `duo_rotate` keeps only an ask the screen didn't show (`refused_turn`).
+        let (mut shown, mut last, mut cached) = (Portrait, None, None);
         let mut asked = Vec::new();
         for _ in 0..5 {
-            let next = bare_step(Some(shown), last, last.map(|l: LastTurn| l.asked));
-            last = Some(LastTurn { from: Some(shown), asked: next });
-            shown = refuses(shown, next);
+            let next = bare_step(Some(shown), last, cached);
+            let after = refuses(shown, next);
+            (last, cached) = (refused_turn(Some(shown), next, Some(after)), Some(next));
+            shown = after;
             asked.push(next);
         }
         assert_eq!(asked, [LandscapeRight, PortraitUpsideDown, LandscapeLeft, Portrait, LandscapeRight]);
@@ -1461,7 +1486,7 @@ mod tests {
         let (mut last, mut asked) = (None, Vec::new());
         for _ in 0..4 {
             let next = bare_step(Some(Portrait), last, None);
-            last = Some(LastTurn { from: Some(Portrait), asked: next });
+            last = refused_turn(Some(Portrait), next, Some(Portrait));
             asked.push(next);
         }
         assert_eq!(asked, [LandscapeRight, PortraitUpsideDown, LandscapeLeft, Portrait]);
@@ -1488,14 +1513,67 @@ mod tests {
     #[test]
     fn the_last_turn_is_kept_per_device_across_processes() {
         use Orientation::*;
+        let a = KeptPose { udid: "A", springboard: 41, started_s: 1_700_000_000 };
+        let b = KeptPose { udid: "B", springboard: 42, started_s: 1_700_000_000 };
         let turn = LastTurn { from: Some(LandscapeRight), asked: PortraitUpsideDown };
-        let kept = turns_with("", "A", Some(turn));
-        let kept = turns_with(&kept, "B", Some(LastTurn { from: None, asked: Portrait }));
-        assert_eq!(last_turn(&kept, "A"), Some(turn));
-        assert_eq!(last_turn(&kept, "B"), Some(LastTurn { from: None, asked: Portrait }));
+        let kept = turns_with("", "A", Some((&a, turn)));
+        let kept = turns_with(&kept, "B", Some((&b, LastTurn { from: None, asked: Portrait })));
+        assert_eq!(last_turn(&kept, &a), Some(turn));
+        assert_eq!(last_turn(&kept, &b), Some(LastTurn { from: None, asked: Portrait }));
+        assert!(has_turn(&kept, "A") && !has_turn(&kept, "C"));
         let kept = turns_with(&kept, "A", None);
-        assert_eq!((last_turn(&kept, "A"), last_turn(&kept, "B").is_some()), (None, true));
-        assert_eq!(last_turn("garbage\nA\tportrait\n", "A"), None);
+        assert_eq!((last_turn(&kept, &a), last_turn(&kept, &b).is_some()), (None, true));
+        assert!(!has_turn(&kept, "A"));
+        assert_eq!(last_turn("garbage\nA\t41\t1700000000\tportrait\n", &a), None);
+    }
+
+    #[test]
+    fn a_springboard_restart_forgets_the_refused_turn() {
+        use Orientation::*;
+        // A respring, a reboot or an erase is another SpringBoard: its screen owes nothing to
+        // the ask the last one refused (#3191 re-review).
+        let duo = KeptPose { udid: "1F20", springboard: 4242, started_s: 1_700_000_000 };
+        let refused = refused_turn(Some(Portrait), LandscapeRight, Some(Portrait)).expect("refused");
+        let kept = turns_with("", "1F20", Some((&duo, refused)));
+        assert_eq!(last_turn(&kept, &duo), Some(refused));
+        assert_eq!(last_turn(&kept, &KeptPose { springboard: 5000, ..duo }), None, "a respring or reboot");
+        assert_eq!(last_turn(&kept, &KeptPose { started_s: 1_700_000_100, ..duo }), None, "a reused pid");
+        let after = KeptPose { springboard: 5000, ..duo };
+        assert_eq!(bare_step(Some(Portrait), last_turn(&kept, &after), None), LandscapeRight);
+    }
+
+    #[test]
+    fn a_turn_that_showed_then_came_back_steps_plainly() {
+        use Orientation::*;
+        // Portrait to landscape-right shows; Home brings portrait back. The next bare rotate is
+        // the plain clockwise step, not the one past landscape-right (#3191 re-review).
+        let first = bare_step(Some(Portrait), None, None);
+        assert_eq!(first, LandscapeRight);
+        let last = refused_turn(Some(Portrait), first, Some(LandscapeRight));
+        assert_eq!(last, None, "a turn the screen showed isn't kept");
+        assert_eq!(bare_step(Some(Portrait), last, Some(LandscapeRight)), LandscapeRight);
+        // The same for an explicit orientation that showed, and nothing is said of an unread screen.
+        assert_eq!(refused_turn(Some(Portrait), LandscapeLeft, Some(LandscapeLeft)), None);
+        assert_eq!(refused_turn(Some(Portrait), LandscapeLeft, None), None);
+        assert_eq!(refused_turn(None, LandscapeLeft, Some(Portrait)), None);
+        assert_eq!(
+            refused_turn(Some(LandscapeRight), PortraitUpsideDown, Some(LandscapeRight)),
+            Some(LastTurn { from: Some(LandscapeRight), asked: PortraitUpsideDown })
+        );
+    }
+
+    #[test]
+    fn a_tent_is_hinge_level_in_its_own_screens_landscape() {
+        use Orientation::*;
+        // The hinge-level name: landscape-right on the inner screen, landscape-left on the cover.
+        // A tent from closed (the cover) given landscape-right stands the other way up: a 70° book.
+        let tent = target(None, None, Some("tent")).expect("tent");
+        let on = |screen: Screen, given: Orientation| tent.with_orientation(sweep_orientation(screen, given)).posture_at(TENT);
+        assert_eq!(sweep_orientation(Screen::Outer, LandscapeLeft), HINGE_LEVEL);
+        assert_eq!(on(Screen::Outer, LandscapeLeft), "tent");
+        assert_eq!(on(Screen::Outer, LandscapeRight), "half-opened");
+        assert_eq!(on(Screen::Inner, LandscapeRight), "tent");
+        assert_eq!(on(Screen::Inner, LandscapeLeft), "half-opened");
     }
 
     #[test]

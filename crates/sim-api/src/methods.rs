@@ -2734,7 +2734,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          swap, only from closed) and profile (default continuous, as the real device: the inner screen lights mid-fold; fade \
          cross-fades; default is SpringBoard's selected one). motion hand replays one whole sweep of SpringBoard's 100 Hz hand \
          recording of the real device to closed or opened, of a band's speed (default medium, about 0.6 s). orientation (iOS) names what the screen \
-         the fold leaves in use shows, as rotate's does (laptop and tent: the hinge on top). Returns angle (where SpringBoard left the hinge \
+         the fold leaves in use shows, as rotate's does (laptop and tent stand hinge-level, the hinge on top: \
+         landscape-right on the inner screen, landscape-left on the cover, where a tent from closed stands; the other landscape \
+         makes either the book). Returns angle (where SpringBoard left the hinge \
          when it says, named in angle_source, else the target), target, posture (Android: closed, half-opened, opened, flipped or tent, or unknown when the guest reports none of them; iOS: closed, half-opened, opened, and laptop and tent by name unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS posture by angle is SpringBoard's own boundaries: closed below 5°, opened from 176°, half-opened between; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of \
          the screen in use, named in display), and on iOS motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once \
          before the hinge moves and not in seconds; the 32 most recent sets are kept. iOS continuous (with angle alone, iOS 27.2) moves the hinge as \

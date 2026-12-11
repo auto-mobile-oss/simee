@@ -3860,8 +3860,8 @@ fn fold_continuous(s: &mut Session, p: &Value) -> Result<Value, String> {
     let udid = s.udid(p)?;
     // The hinge may swap screens: a bare rotate steps from the lit screen afresh. Read first, so
     // a slider's 30 sends a second take no lock.
-    if crate::duo::last_turn(&udid).is_some() {
-        crate::duo::remember_turn(&udid, None);
+    if crate::duo::has_turn(&udid) {
+        crate::duo::forget_turn(&udid);
     }
     let degrees = INPUT.run(&udid.clone(), move |input| {
         input.on_set(set, open);
@@ -4139,7 +4139,7 @@ fn duo_rotate(s: &mut Session, p: &Value, device: &Device) -> Result<Value, Stri
     let started = Instant::now();
     let shown = crate::duo::shown(device);
     let shown_o = shown.map(|(_, o)| o);
-    let next = wanted.unwrap_or_else(|| duo::bare_step(shown_o, crate::duo::last_turn(&info.udid), known_orientation(&info.udid)));
+    let next = wanted.unwrap_or_else(|| duo::bare_step(shown_o, crate::duo::last_turn(device), known_orientation(&info.udid)));
     let (set, open) = (s.set()?, s.opener());
     let udid = info.udid.clone();
     let relay = move |steps: Vec<duo::RelayStep>| -> Result<(), String> {
@@ -4154,7 +4154,9 @@ fn duo_rotate(s: &mut Session, p: &Value, device: &Device) -> Result<Value, Stri
     TURNS.fetch_add(1, Ordering::AcqRel);
     let turned = turned?;
     remember_orientation(&info.udid, next);
-    crate::duo::remember_turn(&info.udid, Some(duo::LastTurn { from: shown_o, asked: next }));
+    // Only an ask the screen didn't show: a turn that showed and later came back (Home, another
+    // app) is no refusal for the next bare rotate to step past.
+    crate::duo::remember_turn(device, duo::refused_turn(shown_o, next, turned.shown));
     let mut out = json!({
         "orientation": next.as_str(),
         "via": turned.path.as_str(),
@@ -5785,7 +5787,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             TURNS.fetch_add(1, Ordering::AcqRel);
             let folded = crate::duo::fold(&device, p);
             TURNS.fetch_add(1, Ordering::AcqRel);
-            crate::duo::remember_turn(&device.info().udid, None);
+            crate::duo::forget_turn(&device.info().udid);
             // A fold that told SpringBoard an orientation (laptop, tent, or one given) turned the
             // device: a bare `rotate` turns on from there.
             if let Some(o) = folded.as_ref().ok().and_then(|r| r["orientation"].as_str()).and_then(Orientation::parse) {

@@ -409,6 +409,9 @@ hinge slider streams angles that way on that runtime ([api.md](api.md), `fold`).
 - **Rotate.** `rotate` turns both screens without moving the hinge (#3055). A bare `rotate` steps
   clockwise from the orientation the lit screen shows (its `uiOrientation`, the inner screen's a
   quarter back), as the desktop's Rotate does; backboardd's orientation doesn't follow a Duo.
+  Where the app in front refused simee's last ask (the screen still shows what it did), the next
+  bare `rotate` steps on past it. simee keeps only a refused ask, per SpringBoard, so a turn that
+  showed and later came back (Home, another app) or a respring, reboot or erase starts afresh.
   `via` picks the path:
   - `relay`: the hinge relay's orientation picker (`orientation-picker-control`, iOS 27.2), in
     0.3-0.7 s from the CLI. It has no upside-down. After a sweep, SpringBoard ignores it for

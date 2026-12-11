@@ -299,20 +299,40 @@ impl<R: FnMut(Vec<duo::RelayStep>) -> Result<(), String>> TurnOps for OnDevice<'
     }
 }
 
-/// Where simee keeps each iPhone Duo's last `rotate` ask ([`duo::last_turn`]).
+/// Where simee keeps each iPhone Duo's last refused `rotate` ask ([`duo::last_turn`]).
 fn turns_path() -> PathBuf {
     sim_netshape::cache_dir().join("duo-turns")
 }
 
-/// The device `udid`'s last `rotate` ask, so a bare rotate walks past an orientation the app
-/// refused ([`duo::bare_step`]) from one CLI call to the next.
-pub fn last_turn(udid: &str) -> Option<duo::LastTurn> {
-    duo::last_turn(&std::fs::read_to_string(turns_path()).unwrap_or_default(), udid)
+/// The last `rotate` ask the app in front of `device` refused under its running SpringBoard, so
+/// a bare rotate walks past it ([`duo::bare_step`]) from one CLI call to the next.
+pub fn last_turn(device: &Device) -> Option<duo::LastTurn> {
+    let sb = springboard(device)?;
+    duo::last_turn(&std::fs::read_to_string(turns_path()).unwrap_or_default(), &sb.key())
 }
 
-/// Records `turn` as `udid`'s last ask, under the same kind of lock as [`remember_pose_in`]
-/// (`None` forgets it: a fold moved the hinge or swapped the screen).
-pub fn remember_turn(udid: &str, turn: Option<duo::LastTurn>) {
+/// Whether simee keeps a refused ask for `udid` (under any SpringBoard).
+pub fn has_turn(udid: &str) -> bool {
+    duo::has_turn(&std::fs::read_to_string(turns_path()).unwrap_or_default(), udid)
+}
+
+/// Records `turn` as the ask `device`'s running SpringBoard refused, under the same kind of lock
+/// as [`remember_pose_in`]. `None`, or no SpringBoard to key it by, forgets it
+/// ([`forget_turn`]).
+pub fn remember_turn(device: &Device, turn: Option<duo::LastTurn>) {
+    let udid = device.info().udid;
+    match (turn, turn.and_then(|_| springboard(device))) {
+        (Some(turn), Some(sb)) => update_turns(&udid, Some((&sb.key(), turn))),
+        _ => forget_turn(&udid),
+    }
+}
+
+/// Forgets `udid`'s refused ask: a turn showed, or a fold moved the hinge or swapped the screen.
+pub fn forget_turn(udid: &str) {
+    update_turns(udid, None);
+}
+
+fn update_turns(udid: &str, turn: Option<(&duo::KeptPose<'_>, duo::LastTurn)>) {
     let path = turns_path();
     let _guard =
         std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("lock")).ok().and_then(|f| {
