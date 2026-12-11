@@ -569,6 +569,25 @@ fn foreground_native_and_stock_agree_on_ios() {
     assert!(run.stock["bundle_id"].is_string(), "stock names the front app: {}", run.stock);
 }
 
+/// `foreground` both ways on a booted AVD (#2447): with Settings launched, the same resumed
+/// activity, pid, task, user, lock, screen and rotation from simee's own adb client and from the
+/// `adb` binary (both run one shell of dumpsys, so nothing is left out).
+#[test]
+#[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
+fn foreground_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    sim_api::call_method(&mut sim_api::Session::default(), "launch", &json!({"device": avd, "bundle_id": "com.android.settings"}))
+        .expect("launch Settings");
+    let run = parity("foreground", &json!({"device": avd}));
+    eprintln!("foreground parity on {avd}: native {} stock {}", run.native, run.stock);
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    assert_eq!(run.native["bundle_id"], "com.android.settings", "{}", run.native);
+    assert!(run.native["pid"].as_i64().is_some_and(|p| p > 0) && run.native["task_id"].is_i64(), "{}", run.native);
+}
+
 /// `wake_and_unlock` both ways from a locked, asleep screen (#2450): `KEYCODE_SLEEP` locks the
 /// AVD before each run, each path wakes and dismisses its swipe lock, and the two results agree
 /// (the same steps, and the same launcher in front after). A third, already unlocked, does nothing.
