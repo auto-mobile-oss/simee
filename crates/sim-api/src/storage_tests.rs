@@ -794,6 +794,25 @@ fn under(root: &Path, items: &Value) -> Vec<Value> {
 }
 
 #[test]
+fn private_bytes_follow_the_host_clone_support() {
+    let (mut s, root) = sized_session("private", 3);
+    let listed = crate::methods::call(&mut s, "storage", &json!({"platform": "android"})).expect("storage");
+    for i in under(&root, &listed["items"]) {
+        let path = Path::new(i["path"].as_str().expect("path"));
+        if cfg!(target_os = "macos") {
+            let private = i["private_bytes"].as_u64().expect("private bytes on macOS");
+            assert!(private <= i["bytes"].as_u64().expect("bytes"), "{i:#}");
+            assert_eq!(private, crate::tooling::private_allocated(path), "{i:#}");
+        } else {
+            assert!(i.get("private_bytes").is_none(), "no clone support off macOS: {i:#}");
+            assert_eq!(crate::tooling::private_allocated(path), crate::tooling::allocated(path));
+        }
+    }
+    assert!(listed["private_bytes"].as_u64() <= listed["bytes"].as_u64(), "{listed:#}");
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
 fn storage_sizes_are_each_paths_allocated_bytes_measured_in_parallel() {
     let (mut s, root) = sized_session("sized", 12);
     let listed = crate::methods::call(&mut s, "storage", &json!({"platform": "android"})).expect("storage");

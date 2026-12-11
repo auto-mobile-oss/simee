@@ -49,8 +49,15 @@ running is recorded in `<state dir>/storage/booted.json` (the newest 2000), beca
 `lastBootedAt` as never for most devices. Where there is neither, the item's directory
 modification time stands in. The JSON says which (`last_used_from`: `inventory`, `simee` or
 `mtime`). A boot record that can't be read is a note, and last use comes from the tools alone.
-Sizes are allocated bytes per item. APFS clones (an AVD cloned from a golden, a
-simulator cloned from another) share blocks, so totals are an upper bound of what deleting frees.
+`bytes` is the allocated bytes per item. APFS clones (an AVD cloned from a golden, a
+simulator cloned from another) share blocks, so totals of `bytes` are an upper bound of what
+deleting frees. On macOS each item also has `private_bytes`: what deleting that item alone frees
+(`getattrlist` `ATTR_CMNEXT_PRIVATESIZE`, which needs no root), summed per file under it, and
+`totals` and the plan's `reclaimable_bytes` use it. A file APFS compresses reads 0 there, so those
+count their allocated bytes. A family of clones all shares the same blocks, so each member's
+private bytes are near zero and their sum is a lower bound of what deleting them all frees; the
+exact figure is free space before and after. Runtimes, and every item off macOS, have no
+`private_bytes`, and `bytes` stand.
 
 ## Free it
 
@@ -229,5 +236,5 @@ until it is fixed, rather than forgetting what was kept.
 
 ## Not yet
 
-- Sizes don't subtract blocks APFS clones share.
+- `private_bytes` counts every file whose blocks are shared as shared, even when the clone it was shared with is gone (APFS keeps the flag), and doesn't group a clone family to count each shared block once.
 - Emulator snapshots inside an AVD count as part of that device; they aren't listed apart.
