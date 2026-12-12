@@ -4,6 +4,7 @@
 
 pub mod disposition;
 pub mod pool;
+pub mod pool_state;
 pub mod receipt;
 pub mod recovery;
 pub mod requirement;

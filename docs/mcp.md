@@ -539,6 +539,8 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `plan_run`
   - `plan_status`
   - `plan_cancel`
+  - `pools`
+  - `pool_run`
 - `perf`
   - `perf_series`
   - `perf_metrics`

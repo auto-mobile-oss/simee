@@ -1023,6 +1023,10 @@ enum Cmd {
     PlanStatus { run: String },
     /// Cancel a running plan: the step in progress finishes, then the run ends `canceled`.
     PlanCancel { run: String },
+    /// Each device pool's members and states, the host verdict and what the next pass plans, as JSON.
+    Pools { name: Option<String> },
+    /// One pass of the pool runner over each pool (or one): boots, parks, reaps and replaces members; prints what it did.
+    PoolRun { name: Option<String> },
     /// What an app's SDK declared over the SDK channel, as JSON (docs/design/sdk-channel.md).
     SdkCapabilities {
         device: String,
@@ -3542,6 +3546,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::PlanStatus { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_status", json!({"run": run}))?)?)?,
+        Cmd::Pools { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pools", json!({"name": name}))?)?)?,
+        Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
         Cmd::SdkCapabilities { device, bundle_id, process, backend } => {
             let params = json!({"device": device, "bundle_id": bundle_id, "process": process, "backend": backend});
