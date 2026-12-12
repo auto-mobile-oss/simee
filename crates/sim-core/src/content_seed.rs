@@ -3,10 +3,13 @@
 //!
 //! Every seeded row carries AutoMobile's namespace account ([`NAMESPACE`]: `account_name` and
 //! `account_type` on a raw contact, `subscription_component_name` on a call), so cleanup is one
-//! `content delete` filtered on it ([`cleanup`]). Contacts and SMS go through the on-device seeder
-//! (`SEED` to `SeedReceiver`): a contact needs a data row per field, and SMS needs the default SMS
-//! role ([`holds_sms_role`]). A call whose number `content` can't bind (`--bind` splits on `:`)
-//! goes through the seeder too. The `seed` method and the seeder itself stay in #2512.
+//! `content delete` filtered on it ([`cleanup`]). The on-device seeder (`SEED` to `SeedReceiver`,
+//! imported unchanged in #2512) reads the extras `kind` (`account|photo|calendar|sms|reset`),
+//! `namespace` ([`NAMESPACE_ID`]), `items` and `kinds`. A contact is a `kind=account` broadcast
+//! then a raw contact `content insert` in the account; the data rows (name, phone, email) need the
+//! inserted `_id` and stay with #2512's `seed` method. SMS is one `kind=sms` broadcast and needs
+//! the default SMS role ([`holds_sms_role`]). The seeder has no call log kind, so a number
+//! `content --bind` can't carry (it splits on `:`) is refused.
 
 use serde_json::{Map, Value, json};
 
@@ -15,6 +18,8 @@ use crate::intent::{Extra, Intent, Kind, parse_output};
 
 /// The account every seeded row carries.
 pub const NAMESPACE: &str = "automobile.ns1";
+/// The seeder's `namespace` extra; the row tag is `automobile.` and this.
+pub const NAMESPACE_ID: &str = "ns1";
 /// The seeder's package, which holds the SMS role while seeding.
 pub const SEEDER_PACKAGE: &str = "dev.jasonpearson.automobile.contentseeder";
 /// The seeder's broadcast action.
@@ -25,6 +30,8 @@ pub const SEED_COMPONENT: &str = "dev.jasonpearson.automobile.contentseeder/.See
 pub const MAX_RECORDS: usize = 100;
 
 const RAW_CONTACTS: &str = "content://com.android.contacts/raw_contacts";
+/// Deleting a raw contact outright, not marking it deleted, takes the sync adapter flag.
+const RAW_CONTACTS_SYNC: &str = "content://com.android.contacts/raw_contacts?caller_is_syncadapter=true";
 const CALL_LOG: &str = "content://call_log/calls";
 const SMS_INBOX: &str = "content://sms/inbox";
 
@@ -156,12 +163,11 @@ impl Plan {
                 None => return Err(format!("{at}.type is required (1..7)")),
                 Some(v) => v.as_u64().filter(|t| (1..=7).contains(t)).ok_or_else(|| format!("{at}.type must be 1..7, not {v}"))? as u8,
             };
-            plan.call_log.push(Call {
-                number: string(r, &at, "number", true)?.unwrap_or_default(),
-                call_type,
-                date_ms: count(r, &at, "date_ms")?,
-                duration_s: count(r, &at, "duration_s")?,
-            });
+            let number = string(r, &at, "number", true)?.unwrap_or_default();
+            if number.contains(':') {
+                return Err(format!("{at}.number can't contain `:` (content insert can't bind it, and the seeder has no call log kind)"));
+            }
+            plan.call_log.push(Call { number, call_type, date_ms: count(r, &at, "date_ms")?, duration_s: count(r, &at, "duration_s")? });
         }
         for (at, r) in records(p, "sms_inbox")? {
             only(r, &at, &["address", "body", "date_ms", "read"])?;
@@ -180,19 +186,22 @@ impl Plan {
         Ok(plan)
     }
 
-    /// The commands in order: one broadcast for all contacts, then each call, then each message.
+    /// The commands in order: for contacts the account broadcast then a raw contact insert each,
+    /// then each call, then one SMS broadcast.
     pub fn steps(&self) -> Vec<Step> {
         let mut steps = Vec::new();
         if !self.contacts.is_empty() {
-            let list: Vec<Value> = self.contacts.iter().map(|c| json!({"name": c.name, "phone": c.phone, "email": c.email})).collect();
-            steps.push(Step::Broadcast(seeder("contacts", Value::Array(list))));
+            steps.push(Step::Broadcast(seeder("account", &[])));
+            for _ in &self.contacts {
+                let values = vec![
+                    ("account_name".to_owned(), Typed::Str(NAMESPACE.to_owned())),
+                    ("account_type".to_owned(), Typed::Str(NAMESPACE.to_owned())),
+                ];
+                steps.push(Step::Content(Request { uri: RAW_CONTACTS.to_owned(), user: None, action: Action::Insert { values } }));
+            }
         }
         for c in &self.call_log {
-            steps.push(if c.number.contains(':') {
-                // `content --bind` splits on `:` and prints its usage text.
-                let rec = json!({"number": c.number, "type": c.call_type, "date_ms": c.date_ms, "duration_s": c.duration_s});
-                Step::Broadcast(seeder("call_log", rec))
-            } else {
+            steps.push({
                 let mut values = vec![
                     ("number".to_owned(), Typed::Str(c.number.clone())),
                     ("type".to_owned(), Typed::Int(c.call_type.into())),
@@ -207,15 +216,28 @@ impl Plan {
                 Step::Content(Request { uri: CALL_LOG.to_owned(), user: None, action: Action::Insert { values } })
             });
         }
-        for s in &self.sms_inbox {
-            let rec = json!({"address": s.address, "body": s.body, "date_ms": s.date_ms, "read": s.read});
-            steps.push(Step::Broadcast(seeder("sms", rec)));
+        if !self.sms_inbox.is_empty() {
+            let items: Vec<Value> = self
+                .sms_inbox
+                .iter()
+                .map(|s| {
+                    let mut m = json!({"address": s.address, "body": s.body, "read": s.read});
+                    if let Some(d) = s.date_ms {
+                        m["dateMillis"] = json!(d);
+                    }
+                    m
+                })
+                .collect();
+            steps.push(Step::Broadcast(seeder("sms", &[("items", Value::Array(items).to_string())])));
         }
         steps
     }
 }
 
-fn seeder(op: &str, records: Value) -> Intent {
+/// A broadcast to the seeder: its `kind` and `namespace` extras, then any more.
+fn seeder(kind: &str, more: &[(&str, String)]) -> Intent {
+    let mut extras = vec![("kind".to_owned(), Extra::Str(kind.to_owned())), ("namespace".to_owned(), Extra::Str(NAMESPACE_ID.to_owned()))];
+    extras.extend(more.iter().map(|(k, v)| ((*k).to_owned(), Extra::Str(v.clone()))));
     Intent {
         kind: Kind::Broadcast,
         action: Some(SEED_ACTION.to_owned()),
@@ -224,11 +246,7 @@ fn seeder(op: &str, records: Value) -> Intent {
         categories: Vec::new(),
         component: Some(SEED_COMPONENT.to_owned()),
         package: None,
-        extras: vec![
-            ("op".to_owned(), Extra::Str(op.to_owned())),
-            ("account".to_owned(), Extra::Str(NAMESPACE.to_owned())),
-            ("records".to_owned(), Extra::Str(records.to_string())),
-        ],
+        extras,
         flags: 0,
         user: None,
         wait: false,
@@ -271,7 +289,7 @@ pub fn sms_inbox_query() -> Request {
 }
 
 /// The deletes that remove what the plan seeded: raw contacts and calls by account, and a seeder
-/// broadcast for the messages.
+/// `reset` of the SMS kind for the messages.
 pub fn cleanup() -> Vec<Step> {
     let delete = |uri: &str, column: &str| {
         Step::Content(Request {
@@ -280,7 +298,11 @@ pub fn cleanup() -> Vec<Step> {
             action: Action::Delete { selection: Some(format!("{column}='{NAMESPACE}'")) },
         })
     };
-    vec![delete(RAW_CONTACTS, "account_name"), delete(CALL_LOG, "subscription_component_name"), Step::Broadcast(seeder("clear", json!([])))]
+    vec![
+        delete(RAW_CONTACTS_SYNC, "account_name"),
+        delete(CALL_LOG, "subscription_component_name"),
+        Step::Broadcast(seeder("reset", &[("kinds", "sms".to_owned())])),
+    ]
 }
 
 /// The rows a read-back query printed; an error if `content` failed (`No result found.` is none).
@@ -358,29 +380,25 @@ mod tests {
     #[test]
     fn content_seed_plan_builds_argv_and_extras() {
         let steps = plan().steps();
-        assert_eq!(steps.len(), 3);
-        let Step::Broadcast(contacts) = &steps[0] else { panic!("{:?}", steps[0]) };
+        assert_eq!(steps.len(), 4);
+        let head = ["am", "broadcast", "-a", SEED_ACTION, "-n", SEED_COMPONENT];
+        let Step::Broadcast(account) = &steps[0] else { panic!("{:?}", steps[0]) };
+        assert_eq!(account.argv(), [&head[..], &["--es", "kind", "account", "--es", "namespace", "ns1"]].concat());
+        let Step::Content(raw) = &steps[1] else { panic!("{:?}", steps[1]) };
         assert_eq!(
-            contacts.argv(),
+            raw.argv(),
             [
-                "am",
-                "broadcast",
-                "-a",
-                SEED_ACTION,
-                "-n",
-                SEED_COMPONENT,
-                "--es",
-                "op",
-                "contacts",
-                "--es",
-                "account",
-                NAMESPACE,
-                "--es",
-                "records",
-                r#"[{"email":null,"name":"Ada Lovelace","phone":"+15551230100"}]"#,
+                "content",
+                "insert",
+                "--uri",
+                RAW_CONTACTS,
+                "--bind",
+                "account_name:s:automobile.ns1",
+                "--bind",
+                "account_type:s:automobile.ns1",
             ]
         );
-        let Step::Content(call) = &steps[1] else { panic!("{:?}", steps[1]) };
+        let Step::Content(call) = &steps[2] else { panic!("{:?}", steps[2]) };
         assert_eq!(
             call.argv(),
             [
@@ -398,17 +416,15 @@ mod tests {
                 "date:l:1760000000000",
             ]
         );
-        let Step::Broadcast(sms) = &steps[2] else { panic!("{:?}", steps[2]) };
-        let words = sms.argv();
-        assert_eq!(&words[..6], ["am", "broadcast", "-a", SEED_ACTION, "-n", SEED_COMPONENT]);
-        assert!(words.contains(&"sms".to_owned()));
-        assert!(words.last().unwrap().contains(r#""body":"Your code is 123456""#));
+        let Step::Broadcast(sms) = &steps[3] else { panic!("{:?}", steps[3]) };
+        let items = r#"[{"address":"+15551230001","body":"Your code is 123456","dateMillis":1760000000000,"read":false}]"#;
+        assert_eq!(sms.argv(), [&head[..], &["--es", "kind", "sms", "--es", "namespace", "ns1", "--es", "items", items]].concat());
     }
 
     #[test]
-    fn content_seed_colon_number_goes_to_the_seeder() {
-        let p = Plan::parse(&json!({"call_log": [{"number": "sip:ada@example.com", "type": 1}]})).unwrap();
-        assert!(matches!(&p.steps()[0], Step::Broadcast(i) if i.argv().contains(&"call_log".to_owned())));
+    fn content_seed_refuses_a_colon_number() {
+        let err = Plan::parse(&json!({"call_log": [{"number": "sip:ada@example.com", "type": 1}]})).unwrap_err();
+        assert!(err.contains("call_log[0].number"), "{err}");
     }
 
     #[test]
@@ -461,7 +477,9 @@ mod tests {
     fn content_seed_cleanup_and_role() {
         let steps = cleanup();
         let Step::Content(c) = &steps[0] else { panic!() };
-        assert_eq!(c.argv(), ["content", "delete", "--uri", RAW_CONTACTS, "--where", "account_name='automobile.ns1'"]);
+        assert_eq!(c.argv(), ["content", "delete", "--uri", RAW_CONTACTS_SYNC, "--where", "account_name='automobile.ns1'"]);
+        let Step::Broadcast(reset) = &steps[2] else { panic!() };
+        assert!(reset.argv().join(" ").ends_with("--es kind reset --es namespace ns1 --es kinds sms"));
         assert_eq!(steps.len(), 3);
         assert!(holds_sms_role(ROLE));
         assert!(!holds_sms_role("com.google.android.apps.messaging\n"));
