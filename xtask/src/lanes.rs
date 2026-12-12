@@ -24,16 +24,25 @@ pub enum Gate {
     Lint,
 }
 
-/// The two scopes that gate steps, from `scripts/ci-scope.py changes`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The scopes that gate steps and the crates whose tests a change reaches, from
+/// `scripts/ci-scope.py changes`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scope {
     pub linux: bool,
     pub lint: bool,
+    /// The `tests=` crates (the changed ones and every crate that depends on them), or `None` for
+    /// the whole workspace: `all`, an empty list (a Linux-only crate's reach is invisible to
+    /// `cargo metadata` on another host, so the empty list isn't "no tests"), or a line that
+    /// doesn't parse.
+    pub tests: Option<Vec<String>>,
+    /// The same for a Linux host (`tests_linux=`): `tests` follows a change only when it reaches
+    /// `lint`, so a Linux-only crate beside another crate's change is `all` here.
+    pub tests_linux: Option<Vec<String>>,
 }
 
 impl Scope {
     /// What a change nobody could scope reaches: everything.
-    pub const EVERYTHING: Scope = Scope { linux: true, lint: true };
+    pub const EVERYTHING: Scope = Scope { linux: true, lint: true, tests: None, tests_linux: None };
 
     /// Reads `ci-scope.py changes`' `key=value` lines. `None` when either key is missing or isn't
     /// `true`/`false`: the caller then runs everything.
@@ -45,7 +54,20 @@ impl Scope {
                 _ => None,
             })
         };
-        Some(Scope { linux: value("linux")?, lint: value("lint")? })
+        Some(Scope {
+            linux: value("linux")?,
+            lint: value("lint")?,
+            tests: Scope::parse_tests(output, "tests"),
+            tests_linux: Scope::parse_tests(output, "tests_linux"),
+        })
+    }
+
+    /// The `tests=` (or `tests_linux=`) line as a crate list; `None` (the whole workspace) unless it names crates.
+    fn parse_tests(output: &str, key: &str) -> Option<Vec<String>> {
+        let list = output.lines().find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('=')))?;
+        let crates: Vec<String> = list.split_whitespace().map(str::to_owned).collect();
+        let name = |c: &String| c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
+        (!crates.is_empty() && crates.iter().all(|c| name(c) && c != "all")).then_some(crates)
     }
 
     /// Asks `scripts/ci-scope.py changes` what `changed` (since `base`) reaches. Everything when it
@@ -92,6 +114,27 @@ impl Scope {
         };
         (!open).then(|| format!("ci-scope: nothing the change touches reaches CI's {job} scope (CI skips it too)"))
     }
+}
+
+/// Set to run the whole workspace's tests whatever the change reaches (as `--all` does).
+pub const ALL_TESTS_VAR: &str = "SIMEE_CHECK_ALL_TESTS";
+
+/// The tests step's arguments narrowed to `crates`: `--workspace` (and the `--exclude xtask` that
+/// follows it on Windows) becomes `-p <crate>` for each, xtask left out where it was excluded.
+/// `None` when the arguments have no `--workspace` to replace.
+pub fn narrow_tests(args: &[String], crates: &[String]) -> Option<Vec<String>> {
+    let at = args.iter().position(|a| a == "--workspace")?;
+    let mut rest = args.to_vec();
+    let excluded_xtask = rest.get(at + 1).is_some_and(|a| a == "--exclude") && rest.get(at + 2).is_some_and(|a| a == "xtask");
+    let mut narrowed: Vec<String> = Vec::new();
+    for c in crates.iter().filter(|c| !(excluded_xtask && *c == "xtask")) {
+        narrowed.extend(["-p".to_owned(), c.clone()]);
+    }
+    if narrowed.is_empty() {
+        return None;
+    }
+    rest.splice(at..at + if excluded_xtask { 3 } else { 1 }, narrowed);
+    Some(rest)
 }
 
 /// Which thread runs a step.
@@ -196,8 +239,8 @@ impl<F: Fn() -> Scope> LazyScope<F> {
     }
 
     /// The scope: computed here when nobody has started, awaited when somebody has.
-    pub fn get(&self) -> Scope {
-        *self.cell.get_or_init(&self.compute)
+    pub fn get(&self) -> &Scope {
+        self.cell.get_or_init(&self.compute)
     }
 }
 
@@ -214,8 +257,8 @@ mod tests {
     #[test]
     fn scope_reads_the_two_keys_it_needs_and_nothing_else_is_a_scope() {
         let out = "lint=true\nmac=false\ndesktop=false\nlinux=false\nmacos=false\ntests=xtask\n";
-        assert_eq!(Scope::parse(out), Some(Scope { linux: false, lint: true }));
-        assert_eq!(Scope::parse("linux=true\nlint=false\n"), Some(Scope { linux: true, lint: false }));
+        assert_eq!(Scope::parse(out), Some(Scope { linux: false, lint: true, tests: Some(vec!["xtask".to_owned()]), tests_linux: None }));
+        assert_eq!(Scope::parse("linux=true\nlint=false\n"), Some(Scope { linux: true, lint: false, tests: None, tests_linux: None }));
         // A missing key, or a value that is neither word, is no answer: the caller runs everything.
         assert_eq!(Scope::parse("lint=true\n"), None);
         assert_eq!(Scope::parse("linux=maybe\nlint=true\n"), None);
@@ -226,7 +269,7 @@ mod tests {
 
     #[test]
     fn a_closed_gate_says_which_job_it_stands_for() {
-        let linux_only = Scope { linux: true, lint: false };
+        let linux_only = Scope { linux: true, lint: false, tests: None, tests_linux: None };
         assert_eq!(linux_only.closed(Gate::Linux), None);
         assert!(linux_only.closed(Gate::Lint).is_some_and(|w| w.contains("lint")));
         assert_eq!(Scope::EVERYTHING.closed(Gate::Linux), None);
@@ -350,7 +393,7 @@ mod tests {
         ];
         let ran = Mutex::new(Vec::new());
         let run = |s: &Step| ran.lock().expect("ran").push(s.label.clone());
-        let scope = Scope { linux: true, lint: false };
+        let scope = Scope { linux: true, lint: false, tests: None, tests_linux: None };
         let out = schedule(&steps, 1, &run, &|g| scope.closed(g), || {});
         assert_eq!(*ran.lock().expect("ran"), ["clippy", "fmt"]);
         assert!(matches!(out[0], Outcome::Ran(())));
@@ -360,12 +403,38 @@ mod tests {
     }
 
     #[test]
+    fn the_tests_line_narrows_only_when_it_names_crates() {
+        let tests = |line: &str| Scope::parse(&format!("linux=true\nlint=true\n{line}\n")).expect("scope").tests;
+        assert_eq!(tests("tests=simee-prototype"), Some(vec!["simee-prototype".to_owned()]));
+        assert_eq!(tests("tests=a b-c d_e").map(|t| t.len()), Some(3));
+        // The whole workspace: `all`, an empty list with the Linux scope open, a bad token, no line.
+        assert_eq!(tests("tests=all"), None);
+        assert_eq!(tests("tests="), None);
+        assert_eq!(tests("tests=a all"), None);
+        assert_eq!(tests("tests=a;rm"), None);
+        assert_eq!(Scope::parse("linux=true\nlint=true\n").expect("narrowed").tests, None);
+    }
+
+    #[test]
+    fn narrowing_swaps_workspace_for_packages() {
+        let args: Vec<String> = ["cargo", "nextest", "run", "--workspace", "--no-fail-fast"].map(String::from).to_vec();
+        let narrowed = narrow_tests(&args, &["a".into(), "b".into()]).expect("narrowed");
+        assert_eq!(narrowed, ["cargo", "nextest", "run", "-p", "a", "-p", "b", "--no-fail-fast"]);
+        // Windows leaves xtask out of the workspace run; a narrowed run leaves it out too.
+        let win: Vec<String> = ["cargo", "test", "--workspace", "--exclude", "xtask", "-q"].map(String::from).to_vec();
+        assert_eq!(narrow_tests(&win, &["a".into(), "xtask".into()]).expect("narrowed"), ["cargo", "test", "-p", "a", "-q"]);
+        // Nothing left to run, or nothing to replace: keep the step as planned.
+        assert_eq!(narrow_tests(&win, &["xtask".into()]), None);
+        assert_eq!(narrow_tests(&["cargo".to_owned()], &["a".into()]), None);
+    }
+
+    #[test]
     fn the_scope_is_computed_once_however_many_steps_ask() {
         let calls = AtomicUsize::new(0);
         let lazy = LazyScope::new(|| {
             calls.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(50));
-            Scope { linux: false, lint: true }
+            Scope { linux: false, lint: true, tests: None, tests_linux: None }
         });
         let steps = vec![run_step("clippy", "cargo", Some(Gate::Linux)), run_step("tests", "cargo", Some(Gate::Linux))];
         let out = schedule(&steps, 1, &|_: &Step| (), &|g| lazy.get().closed(g), || {
