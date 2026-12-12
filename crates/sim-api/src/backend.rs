@@ -146,6 +146,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("keyboard", Platform::Ios, Support::All, Support::Missing),
     ("ime_action", Platform::Android, Support::Since(30), Support::All),
     ("ime_action", Platform::Ios, Support::All, Support::Missing),
+    // `system_alert` (#3433), Android only. Native: the observe frame's alert window through the UI reader, pressed with
+    // `act click`. Stock: `uiautomator dump`'s frame, pressed with `input tap` at the node's bounds.
+    ("system_alert", Platform::Android, Support::All, Support::All),
     ("app_links", Platform::Android, Support::Since(31), Support::All),
     // `app_links` on iOS (#3052). Native: swcd's database (`swc.db`) read and written in process,
     // swcd stopped around a write. Stock is missing: simctl has no associated-domains command.
@@ -397,6 +400,8 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         // dumpsys names no keyboard window and no key label; each path says what it sent.
         "keyboard" => &["window", "return_label"],
         "ime_action" => &["via"],
+        // Each path presses its own way, and the stock dump gives no window title or ids the other lacks.
+        "system_alert" => &["via"],
         // How long each path took, and which report it found (the same one, read the same way).
         "wait_for_app_state" | "background_app" => &["waited_ms"],
         // A crash is of a new process each run: its pid and report differ.
@@ -471,7 +476,8 @@ mod tests {
                         include_str!("android_logs.rs"),
                         include_str!("add_files.rs"),
                         include_str!("android_widgets.rs"),
-                        include_str!("android_car_prepare.rs")
+                        include_str!("android_car_prepare.rs"),
+                        include_str!("system_alert.rs")
                     )
                 }
             };

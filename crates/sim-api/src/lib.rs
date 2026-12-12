@@ -174,6 +174,7 @@ mod storage_leftovers;
 mod storage_runtimes;
 mod storage_trim;
 mod stream;
+mod system_alert;
 mod tasks;
 mod thumbnail;
 mod tooling;

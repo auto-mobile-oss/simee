@@ -1867,6 +1867,10 @@ enum Cmd {
     /// Perform the focused text field's editor action (go, search, send, done, next), as its
     /// return key does; refused when no keyboard is shown or its return key is another action
     ImeAction(observe_cli::ImeActionArgs),
+    /// Android: the system alert on top of the screen (an ANR or crash dialog, a permission prompt)
+    /// as one JSON line, or `null`; `--press accept|deny|<label>` presses its button. An ANR of a
+    /// system process is only ever answered with Wait
+    SystemAlert(observe_cli::SystemAlertArgs),
     /// What is in front: the foreground app and pid, Android's resumed activity and task, whether
     /// the screen is on and the device locked, the rotation or orientation, and on iOS whether the
     /// App Switcher is up. Prints one `field: value` line per known field
@@ -4055,6 +4059,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Keyboard(a) => observe_cli::keyboard(a, &mut call, out)?,
         Cmd::ImeAction(a) => observe_cli::ime_action(a, &mut call, out)?,
+        Cmd::SystemAlert(a) => observe_cli::system_alert(a, &mut call, out)?,
         Cmd::PrototypeLaunch { device, bundle_id, env, backend, args } => {
             let r = call("prototype_launch", prototype_launch_params(&device, &bundle_id, &env, backend.as_deref(), &args))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;

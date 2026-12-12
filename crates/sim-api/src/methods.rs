@@ -2313,6 +2313,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          an ime_action refusal for a hidden keyboard says so); it has no stock path",
     ),
     (
+        "system_alert",
+        "device, press?(accept|deny|<label>), backend?(auto|native|stock)",
+        "Android: the system alert on top of the screen (an ANR or crash dialog, a runtime permission prompt, any AlertDialog), \
+         and with press the button that answers it. Without press: {alert: null | {kind(anr|crash|permission|location|other), \
+         title, message, buttons: [{label, kind(allow|allow_once|deny|other), window, key, id, bounds}], window, process, \
+         system_process}}. press is accept (the first allow button, else the first allow-once one), deny (the first deny one), or a \
+         button's label matched whole, ignoring case; the result adds {pressed: the button, via}. A crash dialog has only a \
+         close button, which accept and deny both press. An ANR of a system process (System UI, the launcher, the phone), or of one \
+         the frame doesn't name, is answered with Wait only: accept, deny and `Wait` press it, and a label that names Close app or \
+         App info is refused, so the method never kills a process the device needs. A press with no alert showing, or one that \
+         names no button, is refused before anything is sent (and doesn't fall back to the other path, which would read the same \
+         screen). Native reads the UI reader's frame and presses with `act click` on the button's node; stock reads `uiautomator \
+         dump` (about 2 s) and taps the node's bounds with `input tap`. Both report backend_used. iOS answers unsupported until \
+         its alerts land (#2449)",
+    ),
+    (
         "db_list",
         "device, bundle_id; iOS: set?",
         "An app's SQLite databases (Room, Core Data, GRDB, raw SQLite): {path, name, container, bytes, wal_bytes}, path as the file \
@@ -3424,6 +3440,8 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
+    // The system alert on top of the screen, and pressing its button (#3433).
+    "system_alert",
     // The crash feed over DropBox (#2469).
     "failures_watch",
     // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
@@ -5552,6 +5570,16 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             let result = crate::keyboard::call(s, platform, &udid, m, p);
             note_input(s, platform, &udid, m, result)
         }
+        // The system alert on top of the screen (#3433): the UI reader's frames, or `uiautomator dump`.
+        m if crate::system_alert::is_method(m) => {
+            let (platform, udid) = resolve(s, p)?;
+            if platform != Platform::Android {
+                ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
+                return Err(not_on_platform(platform, m));
+            }
+            let result = crate::system_alert::call(s, platform, &udid, p);
+            note_input(s, platform, &udid, m, result)
+        }
         // The device's resident UI reader (#2121); the feed `watch` polls outlives the call.
         m if crate::observe::is_method(m) => {
             let (platform, udid) = resolve(s, p)?;
@@ -5786,7 +5814,7 @@ pub(crate) mod tests {
         use crate::catalog::{Group, group};
         let mut s = Session::default();
         let inputs: Vec<&str> = METHODS.iter().map(|(m, ..)| *m).filter(|m| group(m) == Some(Group::Input)).collect();
-        for m in ["act", "global_action", "ime_action", "rotate", "fold", "wake_and_unlock", "touchpad", "xr", "keyboard"] {
+        for m in ["act", "global_action", "ime_action", "rotate", "fold", "wake_and_unlock", "touchpad", "xr", "keyboard", "system_alert"] {
             assert!(inputs.contains(&m), "{m} is in the catalog's input group");
         }
         for m in inputs.iter().filter(|m| **m != "repair_input") {
@@ -8547,6 +8575,10 @@ pub(crate) mod tests {
         (
             "keyboard",
             "reads through the device's UI reader or dumpsys, which the shared fake adb can't run: keyboard_tests.rs runs both paths on fakes",
+        ),
+        (
+            "system_alert",
+            "reads through the device's UI reader or `uiautomator dump`, which the shared fake adb can't run: system_alert_tests.rs runs both paths on a fake reader",
         ),
         (
             "ime_action",
