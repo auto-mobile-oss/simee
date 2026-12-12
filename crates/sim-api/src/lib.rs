@@ -161,6 +161,7 @@ mod scene_record;
 mod scene_view;
 mod schema;
 pub mod sdk_arm;
+pub mod sdk_arm_ios;
 pub mod sdk_events;
 pub mod sdk_host;
 pub mod settle;
