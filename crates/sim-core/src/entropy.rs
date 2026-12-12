@@ -20,6 +20,11 @@ pub fn hex(n: usize) -> io::Result<String> {
     }))
 }
 
+/// Whether two tokens are equal, in time that doesn't depend on where they first differ.
+pub fn same_token(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -31,6 +36,14 @@ mod tests {
         fill(&mut b).expect("fill");
         assert!(a.iter().any(|&x| x != 0), "not all zeros");
         assert_ne!(a, b, "two draws of 256 bits differ");
+    }
+
+    #[test]
+    fn same_token_compares_whole_tokens() {
+        assert!(same_token("abc", "abc"));
+        assert!(!same_token("abc", "xyz"));
+        assert!(!same_token("abc", "abcd"));
+        assert!(same_token("", ""));
     }
 
     #[test]

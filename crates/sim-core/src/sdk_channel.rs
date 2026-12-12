@@ -705,5 +705,8 @@ impl Known {
     }
 }
 
+pub mod conn;
+pub mod ring;
+
 #[cfg(test)]
 mod tests;

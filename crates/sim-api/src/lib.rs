@@ -155,6 +155,7 @@ mod scene_play;
 mod scene_record;
 mod scene_view;
 mod schema;
+pub mod sdk_host;
 pub mod settle;
 mod shrink;
 pub mod shutdown;
