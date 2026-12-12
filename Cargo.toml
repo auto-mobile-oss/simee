@@ -8,7 +8,7 @@ members = ["crates/*", "apps/simee", "apps/emu", "xtask"]
 exclude = ["desktop", "tear"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.1"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"
@@ -21,43 +21,43 @@ homepage = "https://github.com/auto-mobile-oss/simee"
 # The workspace crates, published to crates.io as `simee-*` (scripts/publish.sh), each library
 # named after its package (`simee_core`). The keys keep the old names, so dependents say
 # `sim_core::`; the `=` pins move with the workspace version (scripts/release.sh).
-sim-core = { package = "simee-core", path = "crates/sim-core", version = "=0.4.0" }
-sim-api-core = { package = "simee-api-core", path = "crates/sim-api-core", version = "=0.4.0" }
-sim-aap = { package = "simee-aap", path = "crates/sim-aap", version = "=0.4.0" }
-sim-a11y = { package = "simee-a11y", path = "crates/sim-a11y", version = "=0.4.0" }
-sim-prototype = { package = "simee-prototype", path = "crates/sim-prototype", version = "=0.4.0" }
-emu-proto = { package = "simee-emu-proto", path = "crates/emu-proto", version = "=0.4.0" }
-sim-apple-tooling = { package = "simee-apple-tooling", path = "crates/sim-apple-tooling", version = "=0.4.0" }
-sim-coresim = { package = "simee-coresim", path = "crates/sim-coresim", version = "=0.4.0" }
-sim-debug = { package = "simee-debug", path = "crates/sim-debug", version = "=0.4.0" }
-sim-api = { package = "simee-api", path = "crates/sim-api", version = "=0.4.0" }
-sim-mcp = { package = "simee-mcp", path = "crates/sim-mcp", version = "=0.4.0" }
-sim-netshape = { package = "simee-netshape", path = "crates/sim-netshape", version = "=0.4.0" }
-sim-host = { package = "simee-host", path = "crates/sim-host", version = "=0.4.0" }
-sim-audio = { package = "simee-audio", path = "crates/sim-audio", version = "=0.4.0" }
-sim-camera = { package = "simee-camera", path = "crates/sim-camera", version = "=0.4.0" }
-sim-android = { package = "simee-android", path = "crates/sim-android", version = "=0.4.0" }
-sim-body = { package = "simee-body", path = "crates/sim-body", version = "=0.4.0" }
-sim-plan = { package = "simee-plan", path = "crates/sim-plan", version = "=0.4.0" }
-sim-recording = { package = "simee-recording", path = "crates/sim-recording", version = "=0.4.0" }
-sim-bundle = { package = "simee-bundle", path = "crates/sim-bundle", version = "=0.4.0" }
-sim-rtc = { package = "simee-rtc", path = "crates/sim-rtc", version = "=0.4.0" }
-sim-encode = { package = "simee-encode", path = "crates/sim-encode", version = "=0.4.0" }
-emu-container = { package = "simee-emu-container", path = "crates/emu-container", version = "=0.4.0" }
-emu-avd = { package = "simee-emu-avd", path = "crates/emu-avd", version = "=0.4.0" }
-emu-gfxstream = { package = "simee-emu-gfxstream", path = "crates/emu-gfxstream", version = "=0.4.0" }
-emu-ext4 = { package = "simee-emu-ext4", path = "crates/emu-ext4", version = "=0.4.0" }
-emu-fdt = { package = "simee-emu-fdt", path = "crates/emu-fdt", version = "=0.4.0" }
-emu-hvf = { package = "simee-emu-hvf", path = "crates/emu-hvf", version = "=0.4.0" }
-emu-kvm = { package = "simee-emu-kvm", path = "crates/emu-kvm", version = "=0.4.0" }
-emu-whpx = { package = "simee-emu-whpx", path = "crates/emu-whpx", version = "=0.4.0" }
-emu-sparse = { package = "simee-emu-sparse", path = "crates/emu-sparse", version = "=0.4.0" }
-emu-sdk = { package = "simee-emu-sdk", path = "crates/emu-sdk", version = "=0.4.0" }
-emu-vmm = { package = "simee-emu-vmm", path = "crates/emu-vmm", version = "=0.4.0" }
-sim-trace = { package = "simee-trace", path = "crates/sim-trace", version = "=0.4.0" }
-sim-hostclock = { package = "simee-hostclock", path = "crates/sim-hostclock", version = "=0.4.0" }
+sim-core = { package = "simee-core", path = "crates/sim-core", version = "=0.5.1" }
+sim-aap = { package = "simee-aap", path = "crates/sim-aap", version = "=0.5.1" }
+sim-a11y = { package = "simee-a11y", path = "crates/sim-a11y", version = "=0.5.1" }
+sim-prototype = { package = "simee-prototype", path = "crates/sim-prototype", version = "=0.5.1" }
+emu-proto = { package = "simee-emu-proto", path = "crates/emu-proto", version = "=0.5.1" }
+sim-apple-tooling = { package = "simee-apple-tooling", path = "crates/sim-apple-tooling", version = "=0.5.1" }
+sim-coresim = { package = "simee-coresim", path = "crates/sim-coresim", version = "=0.5.1" }
+sim-debug = { package = "simee-debug", path = "crates/sim-debug", version = "=0.5.1" }
+sim-api-core = { package = "simee-api-core", path = "crates/sim-api-core", version = "=0.5.1" }
+sim-api = { package = "simee-api", path = "crates/sim-api", version = "=0.5.1" }
+sim-mcp = { package = "simee-mcp", path = "crates/sim-mcp", version = "=0.5.1" }
+sim-netshape = { package = "simee-netshape", path = "crates/sim-netshape", version = "=0.5.1" }
+sim-host = { package = "simee-host", path = "crates/sim-host", version = "=0.5.1" }
+sim-audio = { package = "simee-audio", path = "crates/sim-audio", version = "=0.5.1" }
+sim-camera = { package = "simee-camera", path = "crates/sim-camera", version = "=0.5.1" }
+sim-android = { package = "simee-android", path = "crates/sim-android", version = "=0.5.1" }
+sim-body = { package = "simee-body", path = "crates/sim-body", version = "=0.5.1" }
+sim-plan = { package = "simee-plan", path = "crates/sim-plan", version = "=0.5.1" }
+sim-recording = { package = "simee-recording", path = "crates/sim-recording", version = "=0.5.1" }
+sim-bundle = { package = "simee-bundle", path = "crates/sim-bundle", version = "=0.5.1" }
+sim-rtc = { package = "simee-rtc", path = "crates/sim-rtc", version = "=0.5.1" }
+sim-encode = { package = "simee-encode", path = "crates/sim-encode", version = "=0.5.1" }
+emu-container = { package = "simee-emu-container", path = "crates/emu-container", version = "=0.5.1" }
+emu-avd = { package = "simee-emu-avd", path = "crates/emu-avd", version = "=0.5.1" }
+emu-gfxstream = { package = "simee-emu-gfxstream", path = "crates/emu-gfxstream", version = "=0.5.1" }
+emu-ext4 = { package = "simee-emu-ext4", path = "crates/emu-ext4", version = "=0.5.1" }
+emu-fdt = { package = "simee-emu-fdt", path = "crates/emu-fdt", version = "=0.5.1" }
+emu-hvf = { package = "simee-emu-hvf", path = "crates/emu-hvf", version = "=0.5.1" }
+emu-kvm = { package = "simee-emu-kvm", path = "crates/emu-kvm", version = "=0.5.1" }
+emu-whpx = { package = "simee-emu-whpx", path = "crates/emu-whpx", version = "=0.5.1" }
+emu-sparse = { package = "simee-emu-sparse", path = "crates/emu-sparse", version = "=0.5.1" }
+emu-sdk = { package = "simee-emu-sdk", path = "crates/emu-sdk", version = "=0.5.1" }
+emu-vmm = { package = "simee-emu-vmm", path = "crates/emu-vmm", version = "=0.5.1" }
+sim-trace = { package = "simee-trace", path = "crates/sim-trace", version = "=0.5.1" }
+sim-hostclock = { package = "simee-hostclock", path = "crates/sim-hostclock", version = "=0.5.1" }
 # Without its `pipe` feature (and so without sim-core): the crates that use the pipes turn it on.
-sim-winpipe = { package = "simee-winpipe", path = "crates/sim-winpipe", version = "=0.4.0", default-features = false }
+sim-winpipe = { package = "simee-winpipe", path = "crates/sim-winpipe", version = "=0.5.1", default-features = false }
 # Not published: the synthetic device display and Chromium harness; `sim-api`'s record tests use its display.
 sim-whep-tests = { package = "simee-whep-tests", path = "crates/sim-whep-tests" }
 
@@ -196,9 +196,11 @@ rsa = { version = "0.10", default-features = false, features = ["std", "encoding
 # before decrypting; one it can't verify passes through untouched.
 webpki-roots = { version = "=1.0.12", default-features = false }
 # The iOS trust store (sim-api's `ios/trust_store.rs`, #2743): trustd's `TrustStore.sqlite3` read and
-# written in process instead of through the `sqlite3` CLI. macOS only, against the system's
-# libsqlite3 (no `bundled`: no C build), so nothing else compiles it.
-rusqlite = { version = "0.43", default-features = false }
+# written in process instead of through the `sqlite3` CLI. macOS only. `bundled` compiles SQLite in:
+# rusqlite calls `sqlite3_set_clientdata` (SQLite 3.44), which the system libsqlite3 lacks before
+# macOS 26, so against it simee wouldn't launch on macOS 15 or earlier and the macOS 15 SDK can't
+# link it (the x86_64 release build).
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 # Objective-C runtime bindings. Only sim-coresim may depend on these.
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError"] }

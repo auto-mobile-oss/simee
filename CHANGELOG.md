@@ -7,6 +7,71 @@ moves the fragments, and any entries already under `## [Unreleased]`, under the 
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-11
+
+### Fixed
+
+- simee builds and runs on macOS 15 and earlier again (#3105). 0.5.0 linked the system SQLite, but rusqlite needs SQLite 3.44, which macOS ships only from macOS 26. So `cargo install simee` 0.5.0 fails to link on older macOS, and its binary wouldn't launch there; 0.5.0 never got binary releases for that reason. SQLite is now compiled into simee.
+
+## [0.5.0] - 2026-12-11
+
+### Added
+
+- iOS goldens (#1100): `golden_ensure`, `golden_list` and `boot_many {clone_from}`; each boot slot clones its own device just before booting it, and a golden can take a launchd profile for its one boot so its clones inherit a cheaper device.
+- Desktop, Windows look (#2020): the Fluent UI System Icons (MIT) draw in place of the SF-style set, and the type is Segoe UI Variable with Cascadia Mono and the Fluent ramp (14-pt body, 12-pt caption). Set `SIMEE_LOOK=windows` to see it on macOS or Linux, where scenes use Selawik for Segoe UI's widths. The macOS look is unchanged.
+- `observe`, `watch`, `observe_stop` and `act` (#2121, #2118, #2429): every window on every display with its accessibility tree in one read by a resident reader on the device (Android: a UiAutomation server started with `app_process`, no APK; iOS: an in-device accessibility helper), diffs as the screen changes, and accessibility actions on a node, in wire format v1 (docs/observe.md).
+- Desktop headless video without ffmpeg (#2164): `--video out.mp4` encodes in process with simee's own H.264 encoder when ffmpeg isn't on the PATH (or with `--video-encoder simee`), each frame stamped with its virtual time; with ffmpeg present, runs behave as before.
+- Android devices that simee's emulator runs no longer need the `adb` binary for shell commands, push, pull and APK installs: simee speaks the adb protocol to the device itself, with the user's `~/.android/adbkey` (created if missing). `SIMEE_ADB=native|binary|auto` picks the transport; `auto`, the default, falls back to the binary for other emulators.
+- `simee devices` works as an alias of `simee list`, the name the API method and the MCP tool use; `simee --help` shows it.
+- `create {install, boot}` (#2374) installs a missing system image or runtime, creates and boots in one step, and `tooling_install` installs system images, platform-tools and the renderer.
+- `simee doctor --fix` runs the fixes that need no sudo or Apple ID after one confirmation, and `doctor` compares CoreSimulator's version with the selected Xcode's (#2382).
+- `doctor` is an API method and MCP tool on both platforms (#2382), with KVM and WHPX floors and a fix per finding; the desktop has a Health page built on it.
+- Two backends per device capability (#2428): the methods that have both a stock-tool path (`adb`, `xcrun simctl`) and simee's native path take `backend: auto|native|stock`, the result says which ran (`backend_used`, and `fallback_reason` after a fallback), and `help` lists each method's paths per platform, with `missing` where one isn't built yet.
+- `app_state`, `wait_for_app_state`, `background_app`, `crash_app`, `foreground`, `app_info`, `keyboard`, `ime_action` and `wake_and_unlock` on Android and iOS (#2442, #2443, #2436, #2447, #2450).
+- Android device methods (#2437-#2447, #2472-#2476, #2484, #2513, #2514, #2589): `settings`, `content`, `ime`, `intent`, `app_links`, `system`, `clock`, `connectivity`, `display_profile`, `screen_lock`, `users`, `getprop`, `jobs`, `alarms`, `app_ops`, `notification_policy`, `app_compat`, `push_file`, `pull_file` and more `fault` kinds, with raw keycodes, key combinations and long presses on `key`, and install options (`downgrade`, `grant_all`, `test`, `user`, splits, `existing`).
+- CtrlProxy, the Android accessibility service, IME and device admin app, and its protocol are imported from AutoMobile into `ondevice/android` (#2454): same package name and protocol, built by simee. CI builds its debug APK and runs the modules' unit tests. The Koog AI recovery agent in the JUnit runner is not imported (#2490).
+- `device_lease` (#2461): an owner leases a device for a time, and other owners' mutating calls on it are refused with `device_owned_by_other` while reads still work; requests to one device are serialized.
+- `screen_awake` and `appearance {follow_host}` (#2463), restored when a device lease ends.
+- `reset` (#2464) returns a booted device to a recorded baseline on Android and iOS, keeping AutoMobile's driver by default.
+- `shake` on iOS (#2486): the SimulatorShake notification through CoreSimulator, or simctl.
+- `highlight` (#2525): rectangles, circles, hand-drawn circles and labels kept per device and drawn over screenshots (`highlights: true`) and Linux streams; the device itself is untouched.
+- Prototype specs (#2526, #2781): `sim-prototype` validates a prototype contract (limits, capability gates, JSON-path errors), keeps revisions and applies patches, a Rust port of AutoMobile's validator with its corpus.
+- The prototype template app (`prototype-app-shell`) and ProtoViewer, the standalone app that opens saved prototypes, are imported from AutoMobile into `ondevice/android` (#2527), without ProtoViewer's agent. `scripts/ondevice-build.sh` builds their debug APKs and runs their unit tests. Opening a saved prototype on an AVD is not yet verified.
+- `park` and `unpark` on Android under emu (#2717): the guest clock freezes and steps forward on unpark; `boot_many {park_spare}` parks spares; a `virtio_balloon` gives memory back without root (`balloon`, `balloon_mib`).
+- `audio_transcribe` (#3012): Whisper speech to text of a captured WAV, behind a feature.
+- `watch` (#3048) carries transient Android UI as it shows: toasts, accessibility announcements and snackbars.
+- `install {if_changed}` skips an identical build (iOS 445 to 117 ms, Android 66 to 20 ms), and `reset_data` clears its data (#3051).
+- `memory_sample` and `simee memory-watch` on iOS (#3085): a device's phys_footprint peak, sampled.
+- `privacy` (#3090) denies, resets and reads a permission as well as granting and revoking, on Android and iOS.
+- `touch_latency` (#3091): touch-to-frame latency on Android, taps and swipes, measured from simee's input to the first frame that changed.
+- `screenshot_compare` and `screen_compare` (#3113): a perceptual diff of two screens (CIEDE2000 delta-E per pixel, regions mapped to tree nodes) and a same-screen score.
+- `haptics` on Android (#3131): record the vibration and haptic events apps ask for and read them back.
+- `add_files` (#3132) puts documents where the system file picker and the Files app find them, on Android and iOS.
+- iOS universal links on the simulator (#3133): `app_links` reads and overrides the associations, and `open_url {route: "app"}` opens an https link in its app without the domain's server.
+
+### Changed
+
+- Android `clipboard_set` (#1420): over 1,000,000 bytes it still sets the text and answers a `warning`. An app reads the clip in one binder transaction, and pasting 1 MiB killed the app on API 30, 35 and 36.
+- New library crates split out of `simee-core` (#2633, #2636, #2638): `simee-trace`, `simee-body`, `simee-plan`, `simee-recording`, `simee-a11y`, `simee-emu-proto`, `simee-apple-tooling` and `simee-prototype`; `simee-core` re-exports what moved below it.
+- `wait_idle` (#2738) waits for the first frame after simee's own input on iOS and Android, so it no longer answers early; `SIMEE_CALL_TRACE` traces each call's time.
+- On iOS, `a11y_tree` and `a11y_element` now read through simee's in-device accessibility helper (the one `observe` uses) instead of Apple's host-side AXPTranslator. Warm reads are faster on app screens, there is no 1 to 3 s translator load after a host boot, and the tree keeps the containers AXPTranslator folded away (more nodes, `source: "axserver"`, the application root has no label, some list items are `list_item` rather than `button`). `backend: "stock"` selects AXPTranslator, and `auto` falls back to it when the helper can't run.
+- simee is licensed Apache-2.0 (#2807); `ondevice/android`, imported from AutoMobile, carries its NOTICE.
+- `screenshot_compare` (#3146): on a dark-mode surface above black (CIELAB L* 10 to 18, such as iOS #1C1C1E) a region under one just-noticeable step is noise, so a faint tint there is the same screen; a card appearing on Android's dark surfaces (#121212 to #1E1E1E) is still a change. A luma pre-check keeps the color math off pixels far from black.
+
+### Fixed
+
+- Desktop headless captures (#2163): `--video`, `--frames`, `--out` and `--strip` wait for each frame's content before capturing it, so frame N of a recording's playback shows time N and two runs of the same script give identical frames.
+- `audio_volume` (#2304) with a `level` that isn't a whole number says it is invalid and takes 0 to 100, instead of calling it missing.
+- iOS CarPlay (#2304): `simee carplay <device> off` with CarPlay already off succeeds and no longer drives the session count negative; a device left with a negative count recovers on the next `on`.
+- `simee exec --help` (#2304) prints exec's help; `exec <device> <program> --help` still passes `--help` to the program.
+- MCP `shutdown`, `delete` and `erase` (#2304) of a device that doesn't exist report "no device matches" instead of asking for confirmation first.
+- MCP `perf_retention` (#2304) with no limit named only reads the settings and no longer asks for confirmation.
+- `simee thumbnail` (#2304) of a running device with no kept frame takes one instead of answering "no frame yet"; the result says whether the device is `running`.
+- An AVD with no `hw.camera.back` or `hw.camera.front` key (every one `emu -create-avd` makes) now gets stock's defaults, an `emulated` back camera and no front, so the Camera app no longer crashes at launch; an explicit `none` still turns a camera off.
+- iOS boot can't hang silently (#2380): the simulator service calls have a deadline, boot reports per-stage progress, and a timeout names the stage; a device stuck in Creating, Shutting Down or Unknown has a way out (#2381).
+- iOS `create` prefers the runtime that runs the device type (#2854): a bare `27.2` no longer picks the iPhone Duo runtime.
+- iOS `background_app {backend: native}` presses Home instead of failing with "`button` on iOS has one path"; iOS `kill {bundle_id}` signals the running app, as help says, instead of asking for `pid`; and the macOS release archives carry `ios-camera/`, so `camera_link` works on an iOS simulator from a downloaded simee (found by scripts/e2e-harness.sh).
+
 ## [0.4.0] - 2026-12-04
 
 ### Added

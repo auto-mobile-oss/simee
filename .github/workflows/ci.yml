@@ -543,7 +543,8 @@ jobs:
   # The macOS code type-checked and documented from Linux (docs/development.md "Linting macOS code
   # from Linux"), so a macOS compile error or a broken rustdoc link shows in minutes with no macOS
   # queue, and `lint-test` runs no rustdoc on a pull request. `--cfg simee_no_apple_sdk` swaps out
-  # the two dependencies that call Apple's tools (blake3's C, str0m's CryptoKit shim) and
+  # the two dependencies that call Apple's tools (blake3's C, str0m's CryptoKit shim),
+  # `LIBSQLITE3_SYS_USE_PKG_CONFIG` skips rusqlite's bundled SQLite C (a lint links nothing) and
   # `--no-default-features` leaves out aws-lc's C: `lint-test`'s native clippy still covers those
   # (three files combine `tls`/`inspect` with a macOS cfg), and the Mac runs the tests. The desktop
   # workspace needs clang to assemble psm's `.s` file. Pushes to main run it too, with
@@ -571,6 +572,7 @@ jobs:
         run: >-
           cargo clippy --locked --target aarch64-apple-darwin --no-default-features
           --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
+          --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"'
           --all-targets --profile ci -- -D warnings
       # The macOS-only crates' docs aren't built by `linux` (#637, #1386); the same flags as the clippy above.
       - if: needs.plan.outputs.lint == 'true'
@@ -579,12 +581,13 @@ jobs:
         run: >-
           cargo doc --locked --target aarch64-apple-darwin --no-default-features
           --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
+          --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"'
           --workspace --no-deps --profile ci
       - if: needs.plan.outputs.desktop == 'true'
         run: >-
           cd desktop && cargo clippy --locked --target aarch64-apple-darwin
           --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
-          --config 'env.CC_aarch64_apple_darwin="clang"' --all-targets --profile ci -- -D warnings
+          --config 'env.CC_aarch64_apple_darwin="clang"' --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"' --all-targets --profile ci -- -D warnings
 
   lint-test:
     needs: [plan, mac-route]
