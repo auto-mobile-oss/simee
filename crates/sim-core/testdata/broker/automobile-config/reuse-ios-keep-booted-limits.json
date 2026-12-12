@@ -1,0 +1,9 @@
+{
+  "reuse": { "ios": { "mode": "keep-booted", "maxUses": 10, "fallback": "erase" } },
+  "limits": {
+    "idlePoolCap": 2,
+    "totalDeviceCap": 10,
+    "sessionCap": 6,
+    "maxConcurrentResetBoots": 2
+  }
+}

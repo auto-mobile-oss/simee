@@ -3,6 +3,7 @@
 //! (#3340), the emulator-loss incident record and store (#3570), the device pool policy (#3328),
 //! device loss over sweeps (#3569); admission next (#3329).
 
+pub mod automobile_config;
 pub mod disposition;
 pub mod incident;
 pub mod loss;

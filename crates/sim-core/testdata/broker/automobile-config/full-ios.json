@@ -1,0 +1,25 @@
+{
+  "contractVersion": 1,
+  "limits": { "totalDeviceCap": 2, "sessionCap": 2, "idlePoolCap": 0 },
+  "defaults": {
+    "ios": {
+      "platform": "ios",
+      "policyVersion": "local-ios-27.2-v1",
+      "hardware": {
+        "omitted": "phone",
+        "archetypes": [
+          { "archetype": "phone", "modelType": { "family": "iphone", "variant": "pro" } }
+        ],
+        "modelTypes": [
+          {
+            "modelType": { "family": "iphone", "variant": "pro" },
+            "model": { "namespace": "product-model", "value": "iPhone18,1" }
+          }
+        ]
+      },
+      "os": { "selector": { "kind": "exact", "version": "27.2" }, "preferredVersion": "27.2" }
+    }
+  },
+  "reuseCleanDevices": false,
+  "reuseAndroidCleanDevices": false
+}
