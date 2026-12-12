@@ -6,10 +6,13 @@
 
 mod adb_wire;
 mod audio_tee;
+mod avcc_stream;
 mod clock_gate;
 mod flock;
 mod hpack;
 mod journal;
+mod recording_feed;
+mod recording_ring;
 mod redir;
 mod sdk_channel;
 mod signpost;
@@ -29,6 +32,9 @@ fn main() {
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(hpack::HpackTest),
+        Box::new(recording_ring::RecordingRingTest),
+        Box::new(recording_feed::RecordingFeedTest),
+        Box::new(avcc_stream::AvccStreamTest),
     ];
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");
