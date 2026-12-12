@@ -8,4 +8,5 @@ pub mod pool_state;
 pub mod receipt;
 pub mod recovery;
 pub mod requirement;
+pub mod restart_budget;
 pub mod verdict;
