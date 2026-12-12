@@ -772,7 +772,7 @@ fn device_queries(tool: &str, args: &Value) -> Vec<String> {
 /// camera hands the allowed device the forbidden one's screen.
 ///
 /// Returns the `device`s and, apart, the camera sources: sim-api resolves a source without the
-/// call's `platform` (`camera_device::describe`: a saved `android:` or `ios:` kind, else an
+/// call's `platform` (`simee_api_camera::device::describe`: a saved `android:` or `ios:` kind, else an
 /// exact-case AVD id first, otherwise the simulator, `booted` included), so the policy must too (`Guard::permit_source`).
 fn named_devices(tool: &str, args: &Value) -> (Vec<String>, Vec<String>) {
     let named = device_queries(tool, args);
@@ -1367,7 +1367,7 @@ impl Guard {
 
 impl Guard {
     /// Whether this client may touch the device a camera `source` shows, judged as sim-api's
-    /// `camera_device::describe` finds it: an AVD only when `query` is exactly an AVD's id
+    /// `simee_api_camera::device::describe` finds it: an AVD only when `query` is exactly an AVD's id
     /// (`Env::has_avd`: its UDID, not its display name; `booted`, another case and an adb serial
     /// are not), otherwise an iOS simulator. sim-api looks a simulator up in the default device
     /// set whatever the call's `set` says, so the policy does too.

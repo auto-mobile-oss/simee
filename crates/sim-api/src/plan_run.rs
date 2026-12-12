@@ -452,6 +452,9 @@ fn render(req: &Request, device: &str, started: u64, rec: &RunRecord) -> (Value,
                 "calls": s.calls.iter().map(|c| json!({"method": c.method, "args": c.args})).collect::<Vec<_>>(),
             });
             let o = v.as_object_mut().expect("an object");
+            if let Some(d) = &s.device {
+                o.insert("device".into(), json!(d));
+            }
             if let Some(l) = &s.label {
                 o.insert("label".into(), json!(l));
             }
@@ -479,6 +482,23 @@ fn render(req: &Request, device: &str, started: u64, rec: &RunRecord) -> (Value,
             }
             if let Some(e) = &s.capture_error {
                 o.insert("capture_error".into(), json!(e));
+            }
+            if let Some(sec) = &s.section {
+                let nested: Vec<Value> = sec
+                    .steps
+                    .iter()
+                    .map(|n| {
+                        let mut v = json!({"index": n.index, "tool": n.tool, "status": step_status_name(n.status), "attempts": n.attempts});
+                        if let Some(e) = &n.error {
+                            v["error"] = json!(e);
+                        }
+                        v
+                    })
+                    .collect();
+                o.insert(
+                    "section".into(),
+                    json!({"lock": sec.lock, "device_count": sec.device_count, "wait_ms": sec.wait_ms, "hold_ms": sec.hold_ms, "steps": nested}),
+                );
             }
             v
         })

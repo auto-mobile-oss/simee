@@ -363,6 +363,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `observe_stop`
   - `hit_test`
   - `foreground`
+  - `logs_watch`
   - `device_view`
 - `settings`
   - `appearance`
@@ -514,6 +515,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `memory_sample`
   - `tooling_inventory`
   - `tooling_check`
+  - `tooling_sdk`
   - `tooling_install`
   - `tooling_stage`
   - `tooling_apply`
@@ -542,6 +544,9 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `plan_cancel`
   - `pools`
   - `pool_run`
+  - `session_open`
+  - `session_close`
+  - `sessions`
 - `perf`
   - `perf_series`
   - `perf_metrics`
@@ -916,9 +921,11 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 
 <!-- generated:tasks -->
 - `car_start`
+- `session_open`
 - `car_prepare`
 - `prototype`
 - `failures_watch`
+- `logs_watch`
 - `prototype_launch`
 - `type`
 - `mem_alloc_sites`
@@ -1104,7 +1111,16 @@ simee mcp --http 0.0.0.0:8377 --tls-cert cert.pem --tls-key key.pem   # every in
 simee mcp --http 0.0.0.0:8377 --tls-self-signed --tls-name box.lan      # HTTPS, a development certificate
 simee mcp --http 0.0.0.0:8377 --insecure-remote   # every interface, plain HTTP (see Security)
 simee mcp --http --no-auth             # loopback, no token: any local user or process can connect
+simee mcp --http 127.0.0.1:8377-8387   # the first free port in the range (at most 64 ports)
 ```
+
+Given `HOST:FIRST-LAST`, the server tries each port in order and binds the first free one. Only a
+busy port moves on to the next; any other error fails at once, and a range with every port busy is
+refused, naming the range. The bound address is on stderr in one stable line, `simee mcp: listening
+on http://127.0.0.1:8379/mcp` (`https://` with TLS), so several private servers on one host (one per
+CI job) need no agreed ports. The TLS and non-loopback rules apply to every port in the range.
+`simee mcp install --http URL` writes one fixed URL, so a range there is refused: give it the URL
+the server printed.
 
 Every request carries `Authorization: Bearer <token>`. On its first run the server writes a random
 token to its default token file and prints the file's path (never the token); later runs reuse it.

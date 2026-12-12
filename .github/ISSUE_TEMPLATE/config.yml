@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: How issues and contributions work
+    url: https://github.com/auto-mobile-oss/simee/blob/main/CONTRIBUTING.md
+    about: We don't take pull requests. What makes an issue quick to act on, with an example for agents.
