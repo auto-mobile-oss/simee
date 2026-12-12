@@ -216,8 +216,9 @@ fn vars_are(launchctl: &mut Launchctl<'_>, vars: &[(&str, &str)]) -> Result<bool
     Ok(true)
 }
 
+/// A fake device launchd, for `simee-api`'s tests of the shims that insert libraries.
 #[cfg(any(test, feature = "testing"))]
-pub mod tests {
+pub mod testing {
     use super::*;
 
     /// A device launchd: its environment, each call, and the library dyld refuses (if any).
@@ -294,6 +295,12 @@ pub mod tests {
             self.calls.iter().filter(|c| c[0] == "setenv" || c[0] == "unsetenv").map(|c| c.join(" ")).collect()
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::Launchd;
+    use super::*;
 
     const CARPLAY: Library = Library { what: "the CarPlay shim", owned: Owned::Name("libsimee-carplay.dylib") };
     const CAMERA: Library = Library { what: "the iOS camera shim", owned: Owned::Name("libsimee-camera.dylib") };

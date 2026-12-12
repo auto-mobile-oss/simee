@@ -1697,6 +1697,7 @@ dependencies = [
  "serde_json",
  "simee-a11y",
  "simee-android",
+ "simee-api-camera",
  "simee-api-core",
  "simee-apple-tooling",
  "simee-audio",
@@ -1720,6 +1721,18 @@ dependencies = [
  "simee-rtc",
  "simee-trace",
  "simee-winpipe",
+]
+
+[[package]]
+name = "simee-api-camera"
+version = "0.5.1"
+dependencies = [
+ "serde_json",
+ "simee-android",
+ "simee-api-core",
+ "simee-camera",
+ "simee-core",
+ "simee-coresim",
 ]
 
 [[package]]

@@ -9,10 +9,10 @@ What exists today and what this builds on:
 
 | Mechanism | Where | What the link model takes from it |
 | --- | --- | --- |
-| Camera links saved with the device | `crates/sim-android/src/lib.rs` (`CAMERAS_FILE`, `save_cameras`, `update_cameras`), `crates/sim-api/src/camera.rs` | The file per device, its lock, temp-file-and-rename writes, bad lines skipped with a warning, reapplied on boot |
+| Camera links saved with the device | `crates/sim-android/src/lib.rs` (`CAMERAS_FILE`, `save_cameras`, `update_cameras`), `crates/sim-api-camera/src/lib.rs` | The file per device, its lock, temp-file-and-rename writes, bad lines skipped with a warning, reapplied on boot |
 | simee state beside an AVD | `crates/emu-avd/src/lib.rs` (`state_dir`: `<avd>/simee/`) | Where an Android device's links live |
-| simee state in a simulator | `crates/sim-api/src/camera.rs` (`<data>/simee/`, `ios_booted`, `ios_stopped`) | Where an iOS device's links live, and the boot and stop hooks |
-| A device feeding another (`device:` camera source, #325) | `crates/sim-api/src/camera_device.rs` | The precedent for one device depending on another that can shut down |
+| simee state in a simulator | `crates/sim-api-camera/src/lib.rs` (`<data>/simee/`, `ios_booted`, `ios_stopped`) | Where an iOS device's links live, and the boot and stop hooks |
+| A device feeding another (`device:` camera source, #325) | `crates/sim-api-camera/src/device.rs` | The precedent for one device depending on another that can shut down |
 | Admission on lifecycle calls | `crates/sim-api/src/methods.rs` (`admitted`, `judge_now`, `boot_many_admitted`) | Judging several devices as one request |
 | Portable bundles (#169/#170) | `crates/emu-avd/src/bundle.rs` (`allowed_path`), `crates/sim-bundle/` | What an export carries and leaves out |
 | Method table, effects, toolsets | `crates/sim-api/src/methods.rs` (`METHODS`), `crates/sim-api/src/catalog.rs` (`effect`, `Group`) | Link methods are API methods; CLI and MCP get them for free |
@@ -101,7 +101,7 @@ Each member keeps a copy of every link it is in, in a file beside its camera lin
 - Android: `<avd>/simee/links.json` (`emu_avd::state_dir`). It is simee's file, not stock's, as
   AGENTS.md requires.
 - iOS: `<data>/simee/links.json`, the simulator's data directory, as `cameras.ini` is
-  (`crates/sim-api/src/camera.rs`). For a watch pair CoreSimulator's own record
+  (`crates/sim-api-camera/src/lib.rs`). For a watch pair CoreSimulator's own record
   (`device_set.plist`, `DevicePairs`: pair UUID → `gizmo`, `companion`, `active`) is the truth;
   simee's copy adds the fields CoreSimulator doesn't have and is rewritten from it on read.
 
@@ -694,7 +694,7 @@ With fakes, in each PR:
   devices; admission refusing and waiting for a group as one unit (`Session.fake_host`).
 - Android against `crates/sim-android/src/testing.rs` (the fake emulator and fake `adb`): the
   forwards the `adb-forward` and `net-forward` adapters ask for, and their re-adding after a boot.
-- iOS against a fake behind a trait, as `camera.rs` does with `IosHost`: the CoreSimulator calls
+- iOS against a fake behind a trait, as `simee-api-camera` does with `IosHost`: the CoreSimulator calls
   the adapter makes, and a pair that already exists in the fake's set adopted as the link.
 - MCP: the tool list and toolsets, the resources and their subscriptions, `docs/mcp.md` in step.
 

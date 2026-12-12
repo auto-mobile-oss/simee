@@ -2,7 +2,7 @@
 
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
-- `launchd_env.rs` (the one way simee edits a simulator launchd's `DYLD_INSERT_LIBRARIES` (#1060): the device's lock, insert and remove of one library, staging a shim; the camera, CarPlay, icon drag and the shaper share it, so it sits below them; tests inline, `Launchd` is the fake device for `simee-api`'s)
+- `launchd_env.rs` (the one way simee edits a simulator launchd's `DYLD_INSERT_LIBRARIES` (#1060): the device's lock, insert and remove of one library, staging a shim; the camera, CarPlay, icon drag and the shaper share it, so it sits below them; tests inline, `testing::Launchd` is the fake device `simee-api`'s tests use)
 - `lib.rs` (the crate's seam, #3380: `Methods`, the method table as a method below `simee-api` sees it (`call` and `resolve`), which `simee-api`'s `Session` implements; the modules below, re-exported by `simee-api`)
 - `params.rs` (argument helpers every method reads its parameters with: typed getters, devices, points, gestures, keys, shapes, vehicle properties; tests inline)
 - `progress.rs` (call hooks: steps, notes and cancelation of a call in flight, relayed across threads, and `interruptible`'s job on a thread of its own)

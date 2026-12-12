@@ -67,12 +67,13 @@ mod app_state;
 mod audio_wait;
 mod awake;
 pub mod backend;
-mod camera;
+pub(crate) use sim_api_camera as camera;
+mod camera_host;
+#[cfg(all(test, unix))]
+mod camera_tests;
 // Only the iOS backend injects it; the injection is tested on every host.
 mod bounded;
 mod call_trace;
-#[cfg_attr(not(unix), allow(dead_code))]
-mod camera_device;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod carplay_shim;
 pub mod catalog;
@@ -214,7 +215,6 @@ use transport::{Listener, Stream};
 
 pub use android_logs::end_all as end_android_log_streams;
 pub use camera::{source_device, stop_feeds};
-pub use camera_device::source_kind;
 pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity, set_app};
 pub use ios::{flush_input, track_input};
 #[cfg(target_os = "macos")]
@@ -226,6 +226,7 @@ pub use record::{
     Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, VideoStream, as_source, host_codec, note_input, open_recording,
     set_log_sources,
 };
+pub use sim_api_camera::device::source_kind;
 pub use sim_camera::device::DeviceKind;
 
 /// A parameter any call may carry (`true`) to never unpark a device (#653): a read the host
