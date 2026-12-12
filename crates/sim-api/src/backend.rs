@@ -105,6 +105,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // install session committed (simee's emu). Stock: `adb install`, `install-multiple` and
     // `pm install-existing`. iOS has one path.
     ("install", Platform::Android, Support::All, Support::All),
+    // `car_prepare` (#3354) installs the splits it picked through `install`'s two paths.
+    ("car_prepare", Platform::Android, Support::All, Support::All),
     // `push_file` and `pull_file` (#2475). Native: simee's own adb client's sync push and pull, and
     // `pm path` through its shell (no `adb` binary or server; devices simee's emu runs). Stock: `adb
     // push`, `adb pull` and `adb shell` through the binary.
@@ -455,7 +457,8 @@ mod tests {
                         include_str!("android_wake_unlock.rs"),
                         include_str!("android_logs.rs"),
                         include_str!("add_files.rs"),
-                        include_str!("android_widgets.rs")
+                        include_str!("android_widgets.rs"),
+                        include_str!("android_car_prepare.rs")
                     )
                 }
             };

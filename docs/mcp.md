@@ -407,6 +407,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `audio_event`
   - `sms`
   - `car_start`
+  - `car_prepare`
   - `car_stop`
   - `vehicle`
   - `carplay`
@@ -889,6 +890,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 
 <!-- generated:tasks -->
 - `car_start`
+- `car_prepare`
 - `prototype`
 - `failures_watch`
 - `prototype_launch`

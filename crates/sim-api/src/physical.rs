@@ -68,6 +68,7 @@ pub(crate) const UNSUPPORTED: &[(&str, &str)] = &[
     ("touchpad", CONSOLE_ONLY),
     ("car_start", CONSOLE_ONLY),
     ("car_stop", CONSOLE_ONLY),
+    ("car_prepare", CONSOLE_ONLY),
     ("vehicle", CONSOLE_ONLY),
     ("biometric", CONSOLE_ONLY),
     ("camera_sources", VIRTUAL_DEVICE_ONLY),

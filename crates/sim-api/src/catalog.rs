@@ -320,7 +320,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         "create" | "boot" | "boot_many" | "clone" | "rename" | "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key"
         | "open_url" | "install" | "memory_warning" | "biometric" | "rotate" | "rotary" | "watch_gesture" | "remote_swipe" | "xr"
         | "touchpad" | "select" | "stylus" | "pointer" | "vision" | "vehicle" | "audio_capture_stop" | "contrast_check" | "import"
-        | "car_start" => Act,
+        | "car_start" | "car_prepare" => Act,
         // Several fingers at once, a drag along a path, and a drag and drop (#1176).
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Act,
         // Restarts backboardd and SpringBoard (#1177): the app in front goes to the background, as with home.
@@ -650,6 +650,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "vehicle"
         | "car_start"
         | "car_stop"
+        | "car_prepare"
         | "battery"
         | "phone_call"
         | "audio_event"
