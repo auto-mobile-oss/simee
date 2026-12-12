@@ -5,5 +5,5 @@
 Tear model tests, one binary serving every model to `tear test tear/Cargo.toml`:
 
 - `flock.rs` (`instance-lock`: an AVD's `instance.lock` across erase, clone, bundle import and golden, through the real `emu_avd::Unlocking` and `try_lock_settled`, with a forked child between take and let-go; emu's boot is refused only while a holder holds it; `--plant-bug` lets go by close, the code before #3260)
-- `redir.rs` (`redir`: the console's `redir` table against a real `Nat` whose thread runs; an add of a port the table doesn't list succeeds; a del then an immediate add is #3333, masked as a known bug)
+- `redir.rs` (`redir`: the console's `redir` table against a real `Nat` whose thread runs; an add of a port the table doesn't list succeeds; a del then an immediate add succeeds)
 - `state_lock.rs` (`state-lock`: `sim_android::StateLock` from three workers, two takes racing on real threads; never two holders; found #3261 against the lock-file design #3301 replaced)

@@ -68,6 +68,8 @@ pub struct Redirects {
     /// The deletions the NAT has let go of the listeners of, and its change.
     released: Mutex<u64>,
     released_cv: Condvar,
+    /// The NAT's engine has taken the table at least once: it is running, so it will pass.
+    running: AtomicBool,
 }
 
 /// Whether a NAT serves the table.
@@ -192,7 +194,9 @@ impl Redirects {
             Service::Attached(w) => w.strong_count() > 0,
             _ => false,
         };
-        if !serving {
+        // A NAT that exists but whose engine hasn't started (the machine is still coming up)
+        // holds no listener to wait for.
+        if !serving || !self.running.load(Ordering::Acquire) {
             return;
         }
         let released = lock(&self.released);
@@ -243,6 +247,7 @@ impl Redirects {
         if !self.changed.swap(false, Ordering::AcqRel) {
             return None;
         }
+        self.running.store(true, Ordering::Release);
         let table = lock(&self.table);
         let generation = *lock(&self.deleted);
         Some((table.iter().map(|e| Listener::new(e.rule.guest_port, e.sock.clone())).collect(), generation))

@@ -2181,9 +2181,14 @@ mod tests {
         panic!("no host port could be redirected in 20 tries");
     }
 
-    /// A NAT serving the console's `redir` table, as eth0's does; keep it for the test.
+    /// A NAT serving the console's `redir` table, as eth0's does (its engine running, as the
+    /// virtio-net device starts it); keep it for the test.
     fn nat_for(info: &ConsoleInfo) -> emu_vmm::net::Nat {
-        emu_vmm::net::Nat::new(emu_vmm::net::Config { redirects: Some(info.redirects.clone()), ..Default::default() }).expect("nat")
+        use emu_vmm::virtio::net::{Backend, RxReady};
+        let mut nat =
+            emu_vmm::net::Nat::new(emu_vmm::net::Config { redirects: Some(info.redirects.clone()), ..Default::default() }).expect("nat");
+        nat.attach(RxReady::new(std::sync::Arc::new(emu_vmm::virtio::Doorbell::default())));
+        nat
     }
 
     /// With no NAT (a guest with no eth0) `redir add` is a KO that says so, and adds nothing.
@@ -2235,7 +2240,7 @@ mod tests {
         serve_on(listener, info, None, Limits::default()).expect("serve");
         let (mut s, greeting) = greeted(console_port);
         assert!(greeting.ends_with("OK\r\n"), "{greeting}");
-        for round in 0..20 {
+        for round in 0..200 {
             let lines = format!("redir del tcp:{port}\r\nredir add tcp:{port}:{}\r\n", 5001 + round);
             s.write_all(lines.as_bytes()).expect("write");
             assert_eq!(read_until(&mut s, &["OK\r\nOK\r\n", "KO"]), "OK\r\nOK\r\n", "round {round}");
