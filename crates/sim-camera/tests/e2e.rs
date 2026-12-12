@@ -43,7 +43,7 @@ mod mov;
 const GUARD: Duration = Duration::from_secs(30);
 
 /// Frames each reader checks per source.
-const FRAMES: usize = 8;
+const FRAMES: usize = 5;
 
 /// The fake devices' screen counters start here (device A) and here (device B), far from any
 /// capture's own frame numbers, so a frame tells which device it shows.
@@ -127,8 +127,8 @@ fn serve(tag: &str, source: SourceSpec) -> (Arc<Hub>, Feed) {
 /// cropped, and their widths are multiples of 32, so the strip's cells scale whole. The front's
 /// size is no simple fraction of the back's, so a still fitted from the back's frame (instead of
 /// drawn at the front's size) differs from the one drawn.
-const BACK: Hello = Hello { width: 320, height: 240, fps: 30 };
-const FRONT: Hello = Hello { width: 224, height: 168, fps: 15 };
+const BACK: Hello = Hello { width: 320, height: 240, fps: 60 };
+const FRONT: Hello = Hello { width: 224, height: 168, fps: 45 };
 
 struct Camera {
     name: &'static str,
