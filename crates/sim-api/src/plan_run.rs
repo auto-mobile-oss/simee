@@ -9,6 +9,9 @@
 //!   (`step-<n>.capture.json`): the design's artifact path (docs/design/session-broker.md
 //!   "Storage"). When #2461's broker store lands, its `plan_runs` table replaces the in-memory
 //!   index; the files stay the artifacts.
+//! - `plan_cancel` reaches a run in another process through a `cancel` file beside its
+//!   `record.json`; the executor checks it between steps and inside a `waitFor`'s poll loop, which
+//!   ends the run `canceled` at once instead of polling to its timeout.
 //! - A record file whose run isn't live in this process reads as `interrupted`, and is never
 //!   resumed: plans aren't idempotent (the design's "Crash recovery"). Its status is written with
 //!   [`outcome_name`], the same names `sim_plan`'s [`Outcome`] has.
@@ -135,6 +138,49 @@ fn record_path(state: &Path, run: &str) -> PathBuf {
     plans_dir(state).join(run).join("record.json")
 }
 
+/// The request another process leaves to cancel the run.
+fn cancel_path(state: &Path, run: &str) -> PathBuf {
+    plans_dir(state).join(run).join("cancel")
+}
+
+/// A run's cancel request: the in-process flag, or the file another process left.
+struct CancelWatch {
+    flag: Arc<AtomicBool>,
+    file: PathBuf,
+}
+
+impl CancelWatch {
+    /// True once a cancel has been asked for (and latches the flag the executor reads).
+    fn poll(&self) -> bool {
+        if self.flag.load(Ordering::SeqCst) {
+            return true;
+        }
+        if self.file.exists() {
+            self.flag.store(true, Ordering::SeqCst);
+            return true;
+        }
+        false
+    }
+}
+
+/// The run's clock: reading it between steps picks up a cancel file, so the executor's flag check
+/// before the next step sees it.
+struct WatchedClock<'a> {
+    inner: SystemClock,
+    watch: &'a CancelWatch,
+}
+
+impl Clock for WatchedClock<'_> {
+    fn now_ms(&mut self) -> u64 {
+        self.watch.poll();
+        self.inner.now_ms()
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        self.inner.sleep_ms(ms);
+    }
+}
+
 /// The name a status carries: `Outcome`'s, as `sim_plan` has them.
 pub(crate) fn outcome_name(o: Outcome) -> &'static str {
     match o {
@@ -248,11 +294,7 @@ pub(crate) fn status(state: &Option<PathBuf>, p: &Value) -> Result<Value, String
     }
     match read_file(state, run)? {
         Some(mut rec) => {
-            let elsewhere = rec["pid"]
-                .as_u64()
-                .and_then(|p| i32::try_from(p).ok())
-                .is_some_and(|p| p > 0 && p as u32 != std::process::id() && emu_avd::pid_alive(p));
-            if rec["status"] == "running" && !elsewhere {
+            if rec["status"] == "running" && !running_elsewhere(&rec, std::process::id()) {
                 rec["status"] = json!(outcome_name(Outcome::Interrupted));
                 rec["error"] = json!("the process that ran it is gone; a run is never resumed");
             }
@@ -260,6 +302,11 @@ pub(crate) fn status(state: &Option<PathBuf>, p: &Value) -> Result<Value, String
         }
         None => Err(format!("no run `{run}`")),
     }
+}
+
+/// Whether the record's run belongs to another process (not `me`) that is still alive.
+fn running_elsewhere(rec: &Value, me: u32) -> bool {
+    rec["pid"].as_u64().and_then(|p| i32::try_from(p).ok()).is_some_and(|p| p > 0 && p as u32 != me && emu_avd::pid_alive(p))
 }
 
 fn read_file(state: &Option<PathBuf>, run: &str) -> Result<Option<Value>, String> {
@@ -272,15 +319,40 @@ fn read_file(state: &Option<PathBuf>, run: &str) -> Result<Option<Value>, String
     }
 }
 
-/// Sets a live run's cancel flag: the step in progress finishes, then the run ends `canceled`.
+/// Asks a running run to stop: the step in progress finishes (a `waitFor` stops polling), then the
+/// run ends `canceled`. A run of this process gets its flag set; a run of another live process gets
+/// a `cancel` file beside its record, which that process's executor checks.
 pub(crate) fn cancel(state: &Option<PathBuf>, p: &Value) -> Result<Value, String> {
+    cancel_as(state, p, std::process::id())
+}
+
+fn cancel_as(state: &Option<PathBuf>, p: &Value, me: u32) -> Result<Value, String> {
     let run = run_param(p)?;
     if let Some(flag) = table().live.get(run) {
         flag.store(true, Ordering::SeqCst);
         return Ok(json!({"run": run, "canceled": true, "status": "running"}));
     }
     let known = status(state, p)?;
+    if known["status"] == "running" && running_elsewhere(&known, me) {
+        return leave_cancel(state.as_deref().ok_or("no state directory")?, run, &known, || {});
+    }
     Err(format!("run `{run}` is not running ({})", known["status"].as_str().unwrap_or("finished")))
+}
+
+/// Leaves the cancel file for a run `known` says is running elsewhere. `between` runs after the
+/// file is written and before the record is read again (a test's window for the run to end).
+fn leave_cancel(state: &Path, run: &str, known: &Value, between: impl FnOnce()) -> Result<Value, String> {
+    let file = cancel_path(state, run);
+    write_atomic(&file, b"cancel")?;
+    between();
+    // The run may have ended since the record was read: nothing is left to check the file.
+    if let Some(now) = read_file(&Some(state.to_owned()), run)?
+        && now["status"] != "running"
+    {
+        let _ = std::fs::remove_file(&file);
+        return Err(format!("run `{run}` already finished ({})", now["status"].as_str().unwrap_or("finished")));
+    }
+    Ok(json!({"run": run, "canceled": true, "status": "running", "pid": known["pid"]}))
 }
 
 // ---- The run ----------------------------------------------------------------------------------
@@ -295,6 +367,21 @@ pub(crate) fn execute(
     device: &Value,
     owner: Option<&str>,
     req: Request,
+) -> Result<Value, String> {
+    execute_on(dispatch, state, perf, device_id, device, owner, req, &mut SystemClock(Instant::now()))
+}
+
+/// [`execute`] with the clock `waitFor` polls by, so a test needs no real waiting.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_on(
+    dispatch: &mut dyn Dispatch,
+    state: &Path,
+    perf: Option<&Store>,
+    device_id: &str,
+    device: &Value,
+    owner: Option<&str>,
+    req: Request,
+    wait_clock: &mut dyn Clock,
 ) -> Result<Value, String> {
     let platform = dispatch.platform();
     let steps = req.plan.map_for(Target { platform, ..Target::default() }).map_err(|e| format!("plan: {e}"))?;
@@ -318,10 +405,17 @@ pub(crate) fn execute(
         capture: Capture::Observe,
         retry_delay_ms: 500,
     };
-    let mut port = Port { dispatch, device: device.clone(), owner: owner.map(str::to_owned), clock: SystemClock(Instant::now()) };
+    let watch = CancelWatch { flag: cancel.clone(), file: cancel_path(state, &req.run) };
+    let mut port =
+        Port { dispatch, device: device.clone(), owner: owner.map(str::to_owned), clock: wait_clock, watch: &watch, stopped_wait: false };
     let mut ports = Ports { default: &mut port, devices: Default::default() };
-    let mut clock = SystemClock(Instant::now());
-    let record = run(&steps, &opts, &mut ports, &mut clock, &cancel);
+    let mut clock = WatchedClock { inner: SystemClock(Instant::now()), watch: &watch };
+    let mut record = run(&steps, &opts, &mut ports, &mut clock, &cancel);
+    // A cancel that stopped a `waitFor` ends the run `canceled`, not failed.
+    if port.stopped_wait {
+        record.outcome = Outcome::Canceled;
+        record.error = None;
+    }
 
     let (doc, captures) = render(&req, device_id, started, &record);
     let dir = plans_dir(state).join(&req.run);
@@ -331,6 +425,8 @@ pub(crate) fn execute(
     if let Err(e) = write_atomic(&record_path(state, &req.run), doc.to_string().as_bytes()) {
         eprintln!("simee: plan_run: {e}");
     }
+    // Nothing reads the request after the final record.
+    let _ = std::fs::remove_file(cancel_path(state, &req.run));
     if let Some(store) = perf {
         push_series(store, device_id, &req.run, started, &record);
     }
@@ -404,7 +500,10 @@ struct Port<'a> {
     dispatch: &'a mut dyn Dispatch,
     device: Value,
     owner: Option<String>,
-    clock: SystemClock,
+    clock: &'a mut dyn Clock,
+    watch: &'a CancelWatch,
+    /// A cancel ended a `waitFor` early.
+    stopped_wait: bool,
 }
 
 impl Port<'_> {
@@ -447,6 +546,10 @@ impl StepPort for Port<'_> {
             Resolve::Wait { selector, timeout_ms } => {
                 let start = self.clock.now_ms();
                 loop {
+                    if self.watch.poll() {
+                        self.stopped_wait = true;
+                        return Err(PortError::Interrupted("canceled while waiting".into()));
+                    }
                     let frame = self.observe()?;
                     if find(&frame, selector).is_some() {
                         return Ok(());
