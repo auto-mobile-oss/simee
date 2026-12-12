@@ -2,6 +2,7 @@
 //! requirement model (#3325), the release disposition ladder (#3326), crash-recovery decisions
 //! (#3340), the device pool policy (#3328); admission next (#3329).
 
+pub mod automobile_config;
 pub mod disposition;
 pub mod pool;
 pub mod pool_state;
