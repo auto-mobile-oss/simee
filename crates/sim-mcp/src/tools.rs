@@ -97,6 +97,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "wait_idle",
     // A long poll of up to 60 s (wait_ms); a feed's first call may start the device's UI reader (#2121).
     "watch",
+    // A long poll of up to 60 s (wait_ms) on the SDK channel's event log (#3337).
+    "sdk_events",
     // The first call on a device builds the UI reader (Android: javac and d8; iOS: the accessibility
     // helper, compiled for the runtime's SDK; seconds) and starts it (up to 20 s); a reader that
     // failed is started again, an iOS assert after a one-shot setter run.
