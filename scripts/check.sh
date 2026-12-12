@@ -153,8 +153,12 @@ test_scope_crates() {
   [[ -z ${SIMEE_CHECK_ALL_TESTS:-} || ${SIMEE_CHECK_ALL_TESTS} == 0 ]] || return 0
   [[ -f $tmp/scope.txt ]] || return 0
   local line crate
-  line=$(command grep -m1 '^tests=' "$tmp/scope.txt") || return 0
-  for crate in ${line#tests=}; do
+  # A Linux host reads `tests_linux=`: `tests=` follows a change only when it reaches `lint`, so a
+  # Linux-only crate (emu-kvm) beside another crate's change would drop out of it.
+  local key=tests
+  [[ $host_scope == linux ]] && key=tests_linux
+  line=$(command grep -m1 "^$key=" "$tmp/scope.txt") || return 0
+  for crate in ${line#"$key"=}; do
     [[ $crate =~ ^[A-Za-z0-9_-]+$ && $crate != all ]] || {
       test_scope=()
       return 0

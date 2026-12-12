@@ -869,7 +869,8 @@ fn scoped_tests(step: &Step, scope: &lanes::Scope) -> Option<Step> {
     if step.label != "tests" || step.gate.is_none() || std::env::var_os(lanes::ALL_TESTS_VAR).is_some_and(|v| !v.is_empty() && v != "0") {
         return None;
     }
-    let crates = scope.tests.as_deref()?;
+    // A Linux host's list also keeps the crates only Linux builds; a Mac's is `tests=`.
+    let crates = if step.gate == Some(lanes::Gate::Linux) { scope.tests_linux.as_deref()? } else { scope.tests.as_deref()? };
     // `bash scripts/check-tmp-leaks.sh -- cargo ...` or `cargo ...`: the cargo arguments are the same list.
     let args = lanes::narrow_tests(&step.args, crates)?;
     println!("check: {:<40}note: {} crates (ci-scope)", "tests", crates.len());
@@ -1196,7 +1197,7 @@ mod tests {
             (seen.into_inner().expect("seen"), skipped.into_iter().map(str::to_owned).collect::<Vec<_>>())
         };
         // A desktop change CI's linux job doesn't build (ci-scope: linux=false, lint=false).
-        let (ran_closed, skipped) = ran(Scope { linux: false, lint: false, tests: None });
+        let (ran_closed, skipped) = ran(Scope { linux: false, lint: false, tests: None, tests_linux: None });
         assert_eq!(skipped, ["clippy", "rustdoc", "clippy (aarch64-apple-darwin)", "clippy (x86_64-apple-darwin)", "tests"]);
         for label in ["fmt", "clippy (x86_64-pc-windows-msvc)", "desktop clippy", "desktop tests"] {
             assert!(ran_closed.iter().any(|l| l == label), "{label} must still run: {ran_closed:?}");
@@ -1538,37 +1539,49 @@ mod tests {
             .expect("a tests step")
     }
 
-    /// The same rows scripts/test-ci-scope.sh pins from ci-scope.py's side: what `tests=` says, and
-    /// what the tests step then runs.
+    /// The same rows scripts/test-ci-scope.sh pins from ci-scope.py's side: what `tests_linux=` says
+    /// (this is a Linux plan), and what the tests step then runs.
     #[test]
     fn the_tests_step_runs_what_ci_scope_says_the_change_reaches() {
         let step = scoped_tests_step();
-        let run = |out: &str| {
-            let scope = lanes::Scope::parse(out).expect("scope");
+        let run = |line: &str| {
+            let scope = lanes::Scope::parse(&format!("linux=true\nlint=true\n{line}\n")).expect("scope");
             scoped_tests(&step, &scope).map(|s| s.args)
         };
         let has = |args: &Option<Vec<String>>, a: &str| args.as_ref().is_some_and(|v| v.iter().any(|x| x == a));
         // crates/sim-prototype/src/contract.rs
-        let one = run("linux=true\nlint=true\ntests=simee-prototype\n");
+        let one = run("tests_linux=simee-prototype");
         assert!(has(&one, "simee-prototype") && has(&one, "-p") && !has(&one, "--workspace"), "{one:?}");
         // crates/sim-core/src/lib.rs: every crate listed, in order
-        let many = run("linux=true\nlint=true\ntests=simee simee-core simee-api\n").expect("narrowed");
+        let many = run("tests_linux=simee simee-core simee-api").expect("narrowed");
         let packages: Vec<&str> = many.iter().zip(many.iter().skip(1)).filter(|(a, _)| *a == "-p").map(|(_, b)| b.as_str()).collect();
         assert_eq!(packages, ["simee", "simee-core", "simee-api"]);
         assert!(many.iter().any(|a| a == "--no-fail-fast"), "the rest of the arguments stay: {many:?}");
-        // Cargo.lock, scripts/check.sh, .config/nextest.toml (`all`), emu-kvm, emu-whpx, sim-winpipe
-        // (an empty list with `linux` open), a missing or unparsable line: the whole workspace.
-        for out in ["tests=all\n", "tests=\n", "tests=a all\n", "tests=a;b\n", ""] {
-            assert_eq!(run(&format!("linux=true\nlint=true\n{out}")), None, "{out:?}");
+        // Cargo.lock, scripts/check.sh, .config/nextest.toml (`all`), a Linux-only crate beside another
+        // crate's change (emu-kvm + sim-prototype, sim-camera's v4l2.rs + sim-prototype: ci-scope says
+        // `all` for a Linux host though `tests=` lists neither), emu-kvm alone (empty with `linux`
+        // open), a missing or unparsable line: the whole workspace.
+        for line in ["tests_linux=all", "tests_linux=", "tests_linux=a all", "tests_linux=a;b", "tests=simee-prototype", ""] {
+            assert_eq!(run(line), None, "{line:?}");
         }
         // docs/build.md: `linux` is closed, so the tests step never runs (the gate, not this).
         let closed = lanes::Scope::parse("linux=false\nlint=false\ntests=\n").expect("scope");
         assert!(closed.closed(lanes::Gate::Linux).is_some());
     }
 
+    /// A Mac's plan gates its tests on `lint` and reads `tests=`: the Linux-only reach doesn't apply.
+    #[test]
+    fn a_mac_reads_tests_and_a_linux_host_reads_tests_linux() {
+        let scope = lanes::Scope::parse("linux=true\nlint=true\ntests=a\ntests_linux=all\n").expect("scope");
+        let linux_step = scoped_tests_step();
+        assert!(scoped_tests(&linux_step, &scope).is_none());
+        let mac_step = Step { gate: Some(lanes::Gate::Lint), ..linux_step };
+        assert!(scoped_tests(&mac_step, &scope).is_some_and(|s| s.args.iter().any(|a| a == "a")));
+    }
+
     #[test]
     fn only_a_scoped_tests_step_is_narrowed() {
-        let scope = lanes::Scope::parse("linux=true\nlint=true\ntests=simee-prototype\n").expect("scope");
+        let scope = lanes::Scope::parse("linux=true\nlint=true\ntests_linux=simee-prototype\n").expect("scope");
         let step = scoped_tests_step();
         assert!(scoped_tests(&step, &scope).is_some());
         // `--all` plans no gate, and runs everything.

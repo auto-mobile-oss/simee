@@ -11,7 +11,7 @@ command -v python3 >/dev/null 2>&1 || {
 }
 here="$(cd "$(dirname "$0")" && pwd)"
 SIMEE_CI_SCOPE="$here/ci-scope.py" python3 -I -B - <<'PY'
-import importlib.util, os, re, sys
+import importlib.util, os, re, subprocess, sys
 spec = importlib.util.spec_from_file_location("ci_scope", os.environ["SIMEE_CI_SCOPE"])
 cs = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cs)
@@ -274,31 +274,41 @@ with tempfile.TemporaryDirectory() as dest:
     tree = cs.extract("HEAD", dest)
     expect("extract: the tree at HEAD unpacks", os.path.isfile(os.path.join(tree, "Cargo.toml")))
 
-# The `tests=` line scripts/check.sh and `cargo xtask check` narrow the tests step by (xtask's
-# `Scope::parse`, `lanes::narrow_tests`): a crate list narrows; `all`, or an empty list while `linux`
-# is open (a Linux-only crate's reach isn't in cargo metadata: emu-kvm, emu-whpx, sim-winpipe), runs
-# the whole workspace; a closed `linux` runs no tests step at all.
+# The `tests_linux=` line scripts/check.sh and `cargo xtask check` narrow a Linux host's tests step by
+# (a Mac reads `tests=`; xtask's `Scope::parse`, `lanes::narrow_tests`): a crate list narrows; `all`, or an
+# empty list while `linux` is open, runs the whole workspace; a closed `linux` runs no tests step.
+# `tests=` follows a change only when it reaches `lint`, so a Linux-only crate (emu-kvm, sim-camera's
+# v4l2.rs) beside another crate's change would drop out of it: `tests_linux=` says `all` then.
+# (paths, linux=, tests_linux=); a trailing "+" lists crates that must be there (dependents come and go).
 tests_rows = [
-    ("docs/build.md", False, []),
-    ("crates/emu-kvm/src/lib.rs", True, []),
-    ("crates/emu-whpx/src/lib.rs", True, []),
-    ("crates/sim-winpipe/src/lib.rs", True, []),
-    ("scripts/check.sh", True, ["all"]),
-    (".config/nextest.toml", True, ["all"]),
-    ("Cargo.lock", True, ["all"]),
-    ("xtask/src/lib.rs", True, ["xtask"]),
-    ("crates/sim-prototype/src/contract.rs", True, ["simee-prototype", "+"]),  # and its dependents
+    (["docs/build.md"], False, []),
+    (["crates/emu-kvm/src/lib.rs"], True, ["all"]),
+    (["crates/emu-whpx/src/lib.rs"], True, ["all"]),
+    (["crates/sim-winpipe/src/lib.rs"], True, ["all"]),
+    (["scripts/check.sh"], True, ["all"]),
+    ([".config/nextest.toml"], True, ["all"]),
+    (["Cargo.lock"], True, ["all"]),
+    (["xtask/src/lib.rs"], True, ["xtask"]),
+    (["crates/sim-prototype/src/contract.rs"], True, ["simee-prototype", "+"]),
+    # A Linux-only change paired with another crate's: the pair must not select a short list.
+    (["crates/emu-kvm/src/lib.rs", "crates/sim-prototype/src/contract.rs"], True, ["all"]),
+    (["crates/sim-camera/src/v4l2.rs", "crates/sim-prototype/src/contract.rs"], True, ["all"]),
 ]
-for p, linux, want in tests_rows:
-    expect("%s exists" % p, os.path.lexists(os.path.join(cs.ROOT, p)))
-    got = cs.scopes([p])
-    seen = sorted(set(got[cs.TESTS]))
-    # A trailing "+" lists the crates that must be there; their dependents may come and go.
+for paths, linux, want in tests_rows:
+    for p in paths:
+        expect("%s exists" % p, os.path.lexists(os.path.join(cs.ROOT, p)))
+    got = cs.scopes(paths)
+    seen = [cs.ALL] if cs.ALL in got[cs.TESTS_LINUX] else sorted(set(got[cs.TESTS_LINUX]))  # `all` wins, as printed
     ok = set(want[:-1]) <= set(seen) and cs.ALL not in seen if want[-1:] == ["+"] else seen == want
-    expect("tests= for %s: %r, want %r" % (p, got[cs.TESTS], want), ok)
-    expect("linux= for %s is %s" % (p, linux), bool(got["linux"]) == linux)
-core = cs.scopes(["crates/sim-core/src/lib.rs"])[cs.TESTS]
+    expect("tests_linux= for %s: %r, want %r" % (paths, got[cs.TESTS_LINUX], want), ok)
+    expect("linux= for %s is %s" % (paths, linux), bool(got["linux"]) == linux)
+# The pair that `tests=` alone under-tests on Linux: it lists neither emu-kvm's nor sim-camera's crates.
+pair = cs.scopes(["crates/emu-kvm/src/lib.rs", "crates/sim-prototype/src/contract.rs"])
+expect("tests= is the short list for emu-kvm + sim-prototype (the Mac's): %r" % pair[cs.TESTS], cs.ALL not in pair[cs.TESTS])
+core = cs.scopes(["crates/sim-core/src/lib.rs"])[cs.TESTS_LINUX]
 expect("a sim-core change reaches its dependents (about two dozen), not all: %d" % len(core), cs.ALL not in core and 10 < len(set(core)) < len(cs.workspace()))
+out = subprocess.run(["python3", "-I", os.environ["SIMEE_CI_SCOPE"], "changes", "--all"], input="", capture_output=True, text=True).stdout
+expect("changes prints tests_linux=: %r" % out[-80:], re.search(r"^tests_linux=all$", out, re.M) is not None)
 
 for f in fails:
     print("test-ci-scope: FAIL: " + f, file=sys.stderr)

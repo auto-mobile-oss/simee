@@ -35,11 +35,14 @@ pub struct Scope {
     /// `cargo metadata` on another host, so the empty list isn't "no tests"), or a line that
     /// doesn't parse.
     pub tests: Option<Vec<String>>,
+    /// The same for a Linux host (`tests_linux=`): `tests` follows a change only when it reaches
+    /// `lint`, so a Linux-only crate beside another crate's change is `all` here.
+    pub tests_linux: Option<Vec<String>>,
 }
 
 impl Scope {
     /// What a change nobody could scope reaches: everything.
-    pub const EVERYTHING: Scope = Scope { linux: true, lint: true, tests: None };
+    pub const EVERYTHING: Scope = Scope { linux: true, lint: true, tests: None, tests_linux: None };
 
     /// Reads `ci-scope.py changes`' `key=value` lines. `None` when either key is missing or isn't
     /// `true`/`false`: the caller then runs everything.
@@ -51,12 +54,17 @@ impl Scope {
                 _ => None,
             })
         };
-        Some(Scope { linux: value("linux")?, lint: value("lint")?, tests: Scope::parse_tests(output) })
+        Some(Scope {
+            linux: value("linux")?,
+            lint: value("lint")?,
+            tests: Scope::parse_tests(output, "tests"),
+            tests_linux: Scope::parse_tests(output, "tests_linux"),
+        })
     }
 
-    /// The `tests=` line as a crate list; `None` (the whole workspace) unless it names crates.
-    fn parse_tests(output: &str) -> Option<Vec<String>> {
-        let list = output.lines().find_map(|l| l.strip_prefix("tests="))?;
+    /// The `tests=` (or `tests_linux=`) line as a crate list; `None` (the whole workspace) unless it names crates.
+    fn parse_tests(output: &str, key: &str) -> Option<Vec<String>> {
+        let list = output.lines().find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('=')))?;
         let crates: Vec<String> = list.split_whitespace().map(str::to_owned).collect();
         let name = |c: &String| c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
         (!crates.is_empty() && crates.iter().all(|c| name(c) && c != "all")).then_some(crates)
@@ -249,8 +257,8 @@ mod tests {
     #[test]
     fn scope_reads_the_two_keys_it_needs_and_nothing_else_is_a_scope() {
         let out = "lint=true\nmac=false\ndesktop=false\nlinux=false\nmacos=false\ntests=xtask\n";
-        assert_eq!(Scope::parse(out), Some(Scope { linux: false, lint: true, tests: Some(vec!["xtask".to_owned()]) }));
-        assert_eq!(Scope::parse("linux=true\nlint=false\n"), Some(Scope { linux: true, lint: false, tests: None }));
+        assert_eq!(Scope::parse(out), Some(Scope { linux: false, lint: true, tests: Some(vec!["xtask".to_owned()]), tests_linux: None }));
+        assert_eq!(Scope::parse("linux=true\nlint=false\n"), Some(Scope { linux: true, lint: false, tests: None, tests_linux: None }));
         // A missing key, or a value that is neither word, is no answer: the caller runs everything.
         assert_eq!(Scope::parse("lint=true\n"), None);
         assert_eq!(Scope::parse("linux=maybe\nlint=true\n"), None);
@@ -261,7 +269,7 @@ mod tests {
 
     #[test]
     fn a_closed_gate_says_which_job_it_stands_for() {
-        let linux_only = Scope { linux: true, lint: false, tests: None };
+        let linux_only = Scope { linux: true, lint: false, tests: None, tests_linux: None };
         assert_eq!(linux_only.closed(Gate::Linux), None);
         assert!(linux_only.closed(Gate::Lint).is_some_and(|w| w.contains("lint")));
         assert_eq!(Scope::EVERYTHING.closed(Gate::Linux), None);
@@ -385,7 +393,7 @@ mod tests {
         ];
         let ran = Mutex::new(Vec::new());
         let run = |s: &Step| ran.lock().expect("ran").push(s.label.clone());
-        let scope = Scope { linux: true, lint: false, tests: None };
+        let scope = Scope { linux: true, lint: false, tests: None, tests_linux: None };
         let out = schedule(&steps, 1, &run, &|g| scope.closed(g), || {});
         assert_eq!(*ran.lock().expect("ran"), ["clippy", "fmt"]);
         assert!(matches!(out[0], Outcome::Ran(())));
@@ -426,7 +434,7 @@ mod tests {
         let lazy = LazyScope::new(|| {
             calls.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(50));
-            Scope { linux: false, lint: true, tests: None }
+            Scope { linux: false, lint: true, tests: None, tests_linux: None }
         });
         let steps = vec![run_step("clippy", "cargo", Some(Gate::Linux)), run_step("tests", "cargo", Some(Gate::Linux))];
         let out = schedule(&steps, 1, &|_: &Step| (), &|g| lazy.get().closed(g), || {
