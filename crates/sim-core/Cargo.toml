@@ -34,7 +34,7 @@ serde.workspace = true
 # `perf`: record manifests, their index and the retention file. `float_roundtrip`: `a11y::wire`
 # hashes the binary64 a number's text means (docs/observe.md "Hashing"), so a float must parse to
 # the nearest value, not within one ULP of it.
-serde_json = { workspace = true, features = ["float_roundtrip"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 # `xctrace` and `plist`: an exported table and a property list are small read-only XML trees.
 roxmltree.workspace = true
 # `paste`: grapheme clusters, so typed and pasted runs never split one.

@@ -21,6 +21,7 @@ pub mod compose_trace;
 pub mod console;
 pub mod controls;
 pub mod ctrlproxy;
+pub mod ctrlproxy_apk;
 pub mod dhu;
 pub mod display;
 pub mod files;

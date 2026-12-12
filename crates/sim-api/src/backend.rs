@@ -120,6 +120,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `haptics` (#2954). Both run the guest's `date` and `dumpsys vibrator_manager` (API 30:
     // `dumpsys vibrator`): native over simee's own adb client, stock over the `adb` binary.
     ("haptics", Platform::Android, Support::All, Support::All),
+    // `prototype` (#3330). Native: CtrlProxy's WebSocket (`show_prototype`, `patch_prototype`,
+    // `dismiss_prototype`, `inspect_prototypes`) over an `adb forward`. Stock: none; adb has no
+    // command that shows or patches a prototype, so `backend: stock` answers `unsupported`.
+    ("prototype", Platform::Android, Support::All, Support::Missing),
     // `intent` and `app_links` (#2440). Native (#2617): simee's guest agent (the settings agent):
     // the intent's binder calls (`am`'s own: startActivityAsUser, broadcastIntent, startService)
     // from API 30, the agent's floor; `DomainVerificationManager` from API 31, where it starts
@@ -440,6 +444,7 @@ mod tests {
                         include_str!("android_background.rs"),
                         include_str!("android_screen_lock.rs"),
                         include_str!("android_haptics.rs"),
+                        include_str!("android_prototype.rs"),
                         include_str!("android_transfer.rs"),
                         include_str!("android_wake_unlock.rs"),
                         include_str!("android_logs.rs"),

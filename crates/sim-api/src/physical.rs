@@ -94,6 +94,7 @@ pub(crate) const UNSUPPORTED: &[(&str, &str)] = &[
 
 /// The other methods that reach Android: they work on a physical device.
 pub(crate) const SUPPORTED: &[&str] = &[
+    "prototype",
     "help",
     "identity",
     "host",
