@@ -36,8 +36,8 @@ struct State {
     version: u64,
 }
 
-/// How often an open pipe repeats the current fix.
-const REPEAT: Duration = Duration::from_secs(1);
+/// How often an open pipe repeats the current fix (stock's rate).
+pub const REPEAT: Duration = Duration::from_secs(1);
 
 impl Gps {
     pub fn set_fix(&self, fix: Fix) {
@@ -129,6 +129,15 @@ fn now_secs() -> u64 {
 
 pub struct GpsService {
     pub gps: Arc<Gps>,
+    /// How often an open pipe repeats the current fix: [`REPEAT`] outside tests.
+    pub repeat: Duration,
+}
+
+impl GpsService {
+    /// The service at stock's repeat rate.
+    pub fn new(gps: Arc<Gps>) -> Self {
+        Self { gps, repeat: REPEAT }
+    }
 }
 
 impl PipeService for GpsService {
@@ -137,7 +146,7 @@ impl PipeService for GpsService {
             return None;
         }
         let stop = Arc::new(AtomicBool::new(false));
-        let (gps, s) = (self.gps.clone(), stop.clone());
+        let (gps, s, repeat) = (self.gps.clone(), stop.clone(), self.repeat);
         let _ = std::thread::Builder::new().name(format!("gps-{}", ctx.conn)).spawn(move || {
             crate::device_thread();
             // A new fix goes out right away; the current one is repeated every second. In
@@ -156,7 +165,7 @@ impl PipeService for GpsService {
                 }
                 seen = version;
                 // No fix yet: nothing to repeat, so sleep until one is set.
-                due = Instant::now() + if fix.is_some() { REPEAT } else { Duration::from_secs(3600) };
+                due = Instant::now() + if fix.is_some() { repeat } else { Duration::from_secs(3600) };
             }
         });
         Some(Box::new(GpsPipe { stop, gps: self.gps.clone() }))
@@ -201,11 +210,11 @@ mod tests {
     }
 
     /// `geo fix` to the pipe's sentences: how long a new fix takes to go out, and how many
-    /// sentences an unchanged fix sends in `idle`.
-    fn fix_latency(runs: usize, idle: Duration) -> (f64, usize) {
+    /// sentences an unchanged fix sends in `idle`, repeating every `repeat`.
+    fn fix_latency(runs: usize, repeat: Duration, idle: Duration) -> (f64, usize) {
         let gps = Arc::new(Gps::default());
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut pipe = GpsService { gps: gps.clone() }.open("qemud:gps", PipeCtx { conn: 1, events: tx }).expect("open");
+        let mut pipe = GpsService { gps: gps.clone(), repeat }.open("qemud:gps", PipeCtx { conn: 1, events: tx }).expect("open");
         let mut lat = Vec::new();
         for i in 0..runs {
             // Off the poll grid, as a console command lands.
@@ -235,15 +244,16 @@ mod tests {
 
     #[test]
     fn a_new_fix_goes_out_and_the_current_one_repeats() {
-        let (latency, repeats) = fix_latency(2, Duration::from_millis(2300));
-        assert!((1..=3).contains(&repeats), "about one a second: {repeats}");
+        // A tenth of stock's repeat, so the idle that counts them is short.
+        let (latency, repeats) = fix_latency(2, REPEAT / 10, Duration::from_millis(230));
+        assert!((1..=3).contains(&repeats), "about one a repeat: {repeats}");
         assert!(latency < 50.0, "a new fix doesn't wait for a poll: {latency:.1} ms");
     }
 
     #[test]
     fn a_closed_pipe_stops_at_once_and_spares_the_others() {
         let gps = Arc::new(Gps::default());
-        let svc = GpsService { gps: gps.clone() };
+        let svc = GpsService::new(gps.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         let mut a = svc.open("qemud:gps", PipeCtx { conn: 1, events: tx }).expect("open");
         let (tx, other) = std::sync::mpsc::channel();
@@ -265,7 +275,7 @@ mod tests {
     #[test]
     #[ignore = "benchmark"]
     fn gps_fix_latency() {
-        let (median, repeats) = fix_latency(21, Duration::from_secs(5));
+        let (median, repeats) = fix_latency(21, REPEAT, Duration::from_secs(5));
         println!("gps: new fix -> sentences {median:.2} ms (median of 21); unchanged fix: {repeats} sends in 5 s");
     }
 

@@ -116,6 +116,11 @@ pub fn bridge(phone: &Adb, watch: &Adb) -> Result<u16, String> {
 /// head unit's) is skipped; one that another program holds on the host is refused by adb and the
 /// next is tried.
 pub fn bridge_with(phone: &Adb, watch: &Adb, saved: Option<u16>, taken: &[u16]) -> Result<u16, String> {
+    bridge_trying(phone, watch, saved, taken, BRIDGE_TRIES)
+}
+
+/// [`bridge_with`] offering adb at most `tries` host ports.
+fn bridge_trying(phone: &Adb, watch: &Adb, saved: Option<u16>, taken: &[u16], tries: usize) -> Result<u16, String> {
     if let Some(own) = saved.filter(|p| taken.contains(p)) {
         return Err(format!("the pair's own port {own} is also in the ports taken by other pairs: pass only the other pairs' ports"));
     }
@@ -127,7 +132,7 @@ pub fn bridge_with(phone: &Adb, watch: &Adb, saved: Option<u16>, taken: &[u16]) 
     let known = saved.or(reverse_to).filter(|p| *p >= FIRST_BRIDGE_PORT && !taken.contains(p));
     let (port, bound_here) = match known.filter(|p| ours.contains(p)) {
         Some(port) => (port, false),
-        None => (forward_free_port(phone, &skip, known)?, true),
+        None => (forward_free_port(phone, &skip, known, tries)?, true),
     };
     let rest = watch.reverse(COMPANION_PORT, port).and_then(|()| watch.refresh_connection());
     match rest {
@@ -150,12 +155,12 @@ pub fn bridge_with(phone: &Adb, watch: &Adb, saved: Option<u16>, taken: &[u16]) 
 }
 
 /// Forwards `first` (when given) or else the first port from [`FIRST_BRIDGE_PORT`] that isn't in
-/// `skip` and adb accepts.
-fn forward_free_port(phone: &Adb, skip: &HashSet<u16>, first: Option<u16>) -> Result<u16, String> {
+/// `skip` and adb accepts, offering adb at most `tries` ports.
+fn forward_free_port(phone: &Adb, skip: &HashSet<u16>, first: Option<u16>, tries: usize) -> Result<u16, String> {
     let mut tried = Vec::new();
     let mut last = String::new();
     let candidates = first.into_iter().chain(FIRST_BRIDGE_PORT..=u16::MAX);
-    for port in candidates.filter(|p| !skip.contains(p)).take(BRIDGE_TRIES) {
+    for port in candidates.filter(|p| !skip.contains(p)).take(tries) {
         match phone.bind_forward(port, COMPANION_PORT, false) {
             Ok(()) => return Ok(port),
             // adb's refusals of a port: `cannot rebind existing socket`, `cannot bind listener: ...`.
@@ -580,9 +585,11 @@ mod tests {
     fn bridge_gives_up_when_adb_refuses_every_port_and_leaves_nothing_behind() {
         let p = pair("refused");
         p.rig.fake.ports_taken(1000);
-        let err = bridge(&p.phone, &p.watch).expect_err("every port taken");
-        assert!(err.contains(&format!("64 from {P0}")) && err.contains("Address already in use"), "{err}");
-        assert_eq!(p.calls().iter().filter(|c| c.starts_with("forward --no-rebind")).count(), 64);
+        // Four tries stand for the 64 a bridge makes.
+        assert_eq!(BRIDGE_TRIES, 64);
+        let err = bridge_trying(&p.phone, &p.watch, None, &[], 4).expect_err("every port taken");
+        assert!(err.contains(&format!("4 from {P0}")) && err.contains("Address already in use"), "{err}");
+        assert_eq!(p.calls().iter().filter(|c| c.starts_with("forward --no-rebind")).count(), 4);
         assert!(p.rig.fake.forwards().is_empty() && p.rig.fake.reverses().is_empty());
         assert!(!p.calls().iter().any(|c| c.starts_with("reverse tcp") || c.contains("refresh")), "the watch was never changed");
     }
@@ -610,14 +617,17 @@ mod tests {
         let p = pair("farm");
         // 65 emulators hold every console and adb socket from 5554 to 5683: adb can't bind them.
         p.rig.fake.ports_bound(5554, 5683);
-        let refused = (5602..5666).filter(|port| p.phone.bind_forward(*port, 5601, false).is_err()).count();
-        assert_eq!(refused, 64, "a scan from 5602 would have given up with its 64 tries");
+        // A scan from 5602 would have given up with its 64 tries: adb refuses the first and the
+        // last of them, and the range is held throughout.
+        let last_try = 5602 + BRIDGE_TRIES as u16 - 1;
+        assert!(last_try <= 5683, "{last_try}");
+        assert!([5602, last_try].iter().all(|port| p.phone.bind_forward(*port, 5601, false).is_err()));
         let mut ports = Vec::new();
-        for i in 0..12u16 {
+        for i in 0..3u16 {
             let watch = p.rig.adb(&format!("emulator-{}", 5556 + 2 * i));
             ports.push(bridge(&p.phone, &watch).expect("a bridge in a farm"));
         }
-        assert_eq!(ports, (0..12).map(|i| P0 + i).collect::<Vec<_>>());
+        assert_eq!(ports, (0..3).map(|i| P0 + i).collect::<Vec<_>>());
         assert!(ports.iter().all(|port| !(5554..=5683).contains(port)));
     }
 

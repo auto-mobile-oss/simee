@@ -83,12 +83,22 @@ pub struct DeviceInfo {
     /// running and for iOS.
     #[serde(default)]
     pub runner: Option<Runner>,
+    /// A real phone or tablet, not an emulator or simulator. No backend sets it yet (the physical
+    /// device kind is #2502's); `physical` in sim-api's table is what a call on one is checked
+    /// against.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub physical: bool,
 }
 
 impl DeviceInfo {
     /// The validated platform and form factor, when known.
     pub fn kind(&self) -> Option<Kind> {
-        Some(Kind { platform: self.platform, form_factor: self.form_factor?, sub_platform: self.sub_platform? })
+        Some(Kind {
+            platform: self.platform,
+            form_factor: self.form_factor?,
+            sub_platform: self.sub_platform?,
+            hardware: Default::default(),
+        })
     }
 
     /// Sets the form factor and sub-platform from `kind` (the platform stays).
@@ -997,6 +1007,7 @@ mod tests {
             form_factor: None,
             sub_platform: None,
             runner: None,
+            physical: false,
         }
     }
 

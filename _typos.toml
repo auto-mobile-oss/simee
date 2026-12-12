@@ -136,3 +136,5 @@ nnot = "nnot"
 agai = "agai"
 rror = "rror"
 hom = "hom"
+# A prefix of "Allow" that the system-alert tests type on purpose: a near miss that must not pick the button.
+allo = "allo"

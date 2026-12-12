@@ -59,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "qemud:fingerprintlisten",
         Box::new(simee_emu_vmm::pipe::fingerprint::FingerprintService { fingerprint: Arc::default() }),
     );
-    registry.register("qemud:gps", Box::new(simee_emu_vmm::pipe::gps::GpsService { gps: Arc::default() }));
+    registry.register("qemud:gps", Box::new(simee_emu_vmm::pipe::gps::GpsService::new(Arc::default())));
     registry.register("multidisplay", Box::new(simee_emu_vmm::pipe::misc::Silent("multidisplay")));
     registry.register("qemud:camera", Box::new(simee_emu_vmm::pipe::camera::CameraService::new(None)));
     registry.register("GLProcessPipe", Box::new(GlProcess::default()));

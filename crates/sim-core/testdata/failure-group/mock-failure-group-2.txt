@@ -1,0 +1,19 @@
+========================================
+2026-11-29 10:20:00 data_app_anr (text, 800 bytes)
+Process: com.example.app
+PID: 4242
+Package: com.example.app v241 (2.4.1-debug)
+Subject: Application Not Responding: Main thread blocked for 5+ seconds during database query
+
+----- pid 4242 at 2026-11-29 10:20:00 -----
+Cmd line: com.example.app
+
+"main" prio=5 tid=1 Blocked
+  | group="main" sCount=1
+  at com.example.app.data.UserDao.getAllUsers(UserDao.kt:23)
+  at com.example.app.HomeViewModel.loadUsers(HomeViewModel.kt:45)
+  at com.example.app.HomeFragment.onResume(HomeFragment.kt:31)
+  at androidx.fragment.app.Fragment.performResume(Fragment.java:3135)
+
+"Binder:4242_1" prio=5 tid=7 Native
+  at android.os.BinderProxy.transactNative(Native Method)

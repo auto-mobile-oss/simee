@@ -1542,6 +1542,7 @@ fn listed_device(platform: Platform, ty: &str, state: sim_core::device::DeviceSt
         form_factor: Some(FormFactor::Phone),
         sub_platform: Some(sub),
         runner: None,
+        physical: false,
     }
 }
 
@@ -1648,6 +1649,7 @@ fn the_model_answers_where_no_report_can_be_read() {
         form_factor: Some(FormFactor::Phone),
         sub_platform: Some(SubPlatform::Apple(AppleOs::Ios)),
         runner: None,
+        physical: false,
     };
     let m = safe_area_model(&info, (1206, 2622), Rotation::Deg0, None).expect("a body");
     assert_eq!((m.source, m.size, m.rotation), (SafeSource::Model, (1206, 2622), Rotation::Deg0));
