@@ -88,6 +88,7 @@ mod keyboard_follow;
 mod keys;
 mod layout_pane;
 mod layouts;
+mod lease_notice;
 mod link_control;
 mod list;
 mod logs;
@@ -418,6 +419,8 @@ pub struct State {
     pub shortcuts: shortcuts::Ui,
     /// The check before a boot and its warning sheet ([`admission`]).
     pub admission: admission::Gate,
+    /// Who holds the selected device's lease ([`lease_notice`]).
+    pub lease: lease_notice::Watch,
     /// The grid's thumbnails and their capture worker ([`thumbs`], #1351).
     pub thumbs: thumbs::Thumbs,
     /// The New device sheet and its calls ([`new_device`]).
@@ -948,6 +951,7 @@ fn init() -> State {
         settings_ui: settings_window::Main::default(),
         shortcuts: shortcuts::Ui::default(),
         admission: admission::Gate::default(),
+        lease: lease_notice::Watch::default(),
         thumbs: thumbs::Thumbs::default(),
         new_device: new_device::NewDevice::default(),
         sidebar: sidebar::Live::default(),
@@ -1524,6 +1528,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= new_device::poll(s);
     changed |= device_menu::poll(s, tx);
     changed |= link_control::poll(s);
+    changed |= lease_notice::poll(s, tx);
     if let Some(note) = s.car.take_ended() {
         s.status = Some(note.into());
         changed = true;
@@ -2423,6 +2428,10 @@ pub fn live_point_of(turn: Rotation, raw: Option<(u32, u32)>, p: (f32, f32), edg
 
 /// Sends one touch or keystroke input to the device on screen.
 fn apply(s: &State, input: Input) {
+    // Another owner holds the device's lease: its input is theirs ([`lease_notice`]).
+    if !lease_notice::allow_input(s) {
+        return;
+    }
     if let Some(udid) = s.selected.as_deref().filter(|u| s.car.shows(u)) {
         return car_touch(s, udid, input);
     }
@@ -2562,6 +2571,7 @@ scene_sets![
     host_look::SCENES,
     hud::SCENES,
     layouts::SCENES,
+    lease_notice::SCENES,
     list::SCENES,
     logs::SCENES,
     look::SCENES,
