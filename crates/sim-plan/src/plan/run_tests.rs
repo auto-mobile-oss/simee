@@ -33,6 +33,10 @@ struct FakePort {
     fail: Vec<(&'static str, u32, PortError)>,
     results: BTreeMap<&'static str, Value>,
     cancel_at: Option<(usize, Rc<AtomicBool>)>,
+    /// Selectors a wait never finds: the wait takes its whole timeout, then fails.
+    missing: Vec<Value>,
+    /// What every wait answers instead, when set.
+    wait_error: Option<PortError>,
 }
 
 impl FakePort {
@@ -44,11 +48,25 @@ impl FakePort {
             fail: Vec::new(),
             results: BTreeMap::new(),
             cancel_at: None,
+            missing: Vec::new(),
+            wait_error: None,
         }
     }
 }
 
 impl StepPort for FakePort {
+    fn resolve(&mut self, resolve: &Resolve, _args: &mut Map<String, Value>) -> Result<(), PortError> {
+        let Resolve::Wait { selector, timeout_ms } = resolve else { return Ok(()) };
+        if let Some(e) = &self.wait_error {
+            return Err(e.clone());
+        }
+        if self.missing.contains(&Value::Object(selector.clone())) {
+            self.clock.0.set(self.clock.0.get() + timeout_ms);
+            return Err(failed("no match"));
+        }
+        Ok(())
+    }
+
     fn call(&mut self, method: &str, args: Value) -> Result<Value, PortError> {
         self.clock.0.set(self.clock.0.get() + 10);
         self.log.borrow_mut().push((method.to_string(), args));
@@ -376,4 +394,130 @@ fn a_secret_visible_in_a_failure_capture_is_redacted() {
     assert_eq!(rec.outcome, Outcome::Failed);
     assert_eq!(rec.steps[1].capture, Some(json!({"fields": [{"text": REDACTED}]})));
     assert!(!format!("{rec:?}").contains("hunter2"));
+}
+
+const VISIBLE: &str = "  - tool: homeScreen\n    expectations:\n      - type: elementVisible\n        selector:\n          testTag: done\n";
+
+#[test]
+fn a_visible_element_passes_its_expectation() {
+    let s = steps(VISIBLE);
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Passed);
+    let e = &rec.steps[0].expectations;
+    assert_eq!((e.len(), e[0].passed, e[0].label.as_str()), (1, true, "elementVisible testTag=\"done\""));
+}
+
+#[test]
+fn a_missing_element_fails_after_its_timeout_on_the_clock() {
+    let s = steps(VISIBLE);
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.missing.push(json!({"testTag": "done"}));
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Failed);
+    // The call took 10 ms, the wait its default timeout.
+    assert_eq!(rec.steps[0].end_ms, 10 + DEFAULT_EXPECTATION_TIMEOUT_MS);
+    assert!(!rec.steps[0].expectations[0].passed);
+    let err = rec.error.unwrap();
+    assert!(err.contains("expectation 1/1") && err.contains("elementVisible") && err.contains("5000ms"), "{err}");
+}
+
+#[test]
+fn an_expectation_takes_its_own_timeout() {
+    let s = steps(&VISIBLE.replace(
+        "    expectations:\n",
+        "    expectations:\n      - type: elementVisible\n        timeoutMs: 300\n        selector:\n          text: a\n",
+    ));
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.missing.push(json!({"text": "a"}));
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!((rec.outcome, rec.steps[0].end_ms), (Outcome::Failed, 310));
+}
+
+#[test]
+fn an_unknown_or_unsupported_expectation_type_fails_by_name() {
+    for (kind, want) in
+        [("bogus", "unknown expectation type `bogus`"), ("hasAccessibilityIssues", "`hasAccessibilityIssues` is unsupported")]
+    {
+        let s = steps(&format!("  - tool: homeScreen\n    expectations:\n      - type: {kind}\n"));
+        let (clock, log) = fixtures();
+        let mut port = FakePort::new(&clock, &log);
+        let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+        assert_eq!(rec.outcome, Outcome::Failed);
+        assert!(rec.error.unwrap().contains(want), "{kind}");
+    }
+}
+
+#[test]
+fn expectation_fail_inverts_a_failure_and_a_pass() {
+    let s = steps("  - tool: homeScreen\n    expectation: fail\n  - tool: homeScreen\n");
+    assert!(s[0].expect_fail && s[0].ignored.is_empty());
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.fail.push(("button", 1, failed("blocked")));
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Passed);
+    assert!(rec.steps[0].expected_failure && rec.steps[0].error.as_deref() == Some("blocked"));
+    assert!(!rec.steps[1].expected_failure);
+
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    let rec = exec(&s[..1], &RunOptions::default(), &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Failed);
+    assert!(rec.error.unwrap().contains("expected to fail but passed"));
+}
+
+#[test]
+fn expectation_fail_inverts_after_the_retries() {
+    let s = steps("  - tool: homeScreen\n    expectation: fail\n    retries: 1\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.fail.push(("button", 0, failed("blocked")));
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!((rec.outcome, rec.steps[0].attempts), (Outcome::Passed, 2));
+}
+
+#[test]
+fn an_interrupted_step_stays_interrupted_under_expectation_fail() {
+    let s = steps("  - tool: homeScreen\n    expectation: fail\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.fail.push(("button", 0, PortError::Interrupted("gone".into())));
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Interrupted);
+    assert!(!rec.steps[0].expected_failure);
+}
+
+#[test]
+fn an_interrupted_wait_interrupts_the_run() {
+    let s = steps(VISIBLE);
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.wait_error = Some(PortError::Interrupted("lease lost".into()));
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Interrupted);
+}
+
+#[test]
+fn a_secret_in_an_expectation_selector_is_redacted() {
+    let s = steps(&VISIBLE.replace("done", "${PW}"));
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.missing.push(json!({"testTag": "hunter2"}));
+    let opts = RunOptions {
+        params: BTreeMap::from([("PW".to_string(), "hunter2".to_string())]),
+        secret_parameters: vec!["PW".to_string()],
+        ..RunOptions::default()
+    };
+    let rec = exec(&s, &opts, &mut port, &clock);
+    let text = format!("{rec:?}");
+    assert!(!text.contains("hunter2") && text.contains(REDACTED), "{text}");
+}
+
+#[test]
+fn an_unknown_expectation_value_is_a_parse_error() {
+    assert!(Plan::parse("name: t\nsteps:\n  - tool: homeScreen\n    expectation: maybe\n").is_err());
 }
