@@ -15,39 +15,18 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 | `audio-tee` | `sim_core::audio_tee`: a `Writer` and a `Reader` over one `MemFile`, the writer's pushes scheduled between the reader's positional reads and the reader's between the writer's writes | `never-torn`, `accounting`, `discontinuity-after-loss` | none yet |
 | `signpost` | `sim_api::frames::signposts`: `frame_stats`, `join`, `stop_all`, the idle watchdog | `join-fed` | #3412 (fixed) |
 | `transcode` | `sim_api`'s transcode queue: two processes' workers, the host lock, a shutdown | `drained-once`, `no-job-under-owner`, `shutdown-prompt` | #3413 (open, masked) |
+| `journal` | `sim_core::journal::Journal`, carried out as `sim-api`'s `revert_one` and `settle_where` do, against a fake device: setters, outside writes, lease hand-overs, settles, reverts, failing writes and reads | `restore`, `never-overwrite-foreign`, `first-prior-wins`, `backoff`, `prune-keeps-open` | #3746 (open, masked) |
+| `adb-wire` | `emu_proto::adb_wire`'s `Decoder`, `Handshake` and `Stream` as `sim-android`'s native transport composes them, against a fake adbd; bytes split anywhere, streams one after another on a connection | `split-invariant`, `auth-order`, `data-in-order`, `ack-each`, `flow-control` | none yet |
+| `hpack` | `emu_proto::grpc::hpack` and `sim_netshape::hpack`, block after block, against a reference RFC 7541 dynamic table | `same-fields`, `no-panic` | none yet |
 
-## Running
+## Running and writing models
 
-Install the CLI once (it builds from source; Tear needs a Rust with edition 2024, such as the repository's pinned toolchain):
-
-```bash
-git clone https://github.com/anomalyco/tear /tmp/tear && cargo install --locked --path /tmp/tear/crates/tear-cli
-```
-
-Then, from the repository root:
-
-```bash
-tear test tear/Cargo.toml --runs 200                      # every model; known bugs are masked
-tear test tear/Cargo.toml --test redir --masks run        # fail on a known bug instead
-tear test tear/Cargo.toml --test instance-lock --plant-bug  # the planted bug: must fail
-tear test tear/Cargo.toml --test <id> --replay tpbt1_...  # one failure, exactly (add --twice)
-```
+[docs/tear.md](../docs/tear.md): installing the CLI, running through `scripts/tear.sh` (which
+rebuilds first, so a change in a path dependency is never tested on a stale binary), writing a
+model, Tear's limits, and the nightly CI job.
 
 `signpost` and `transcode` reach private code through `simee-api`'s `tear` feature (a seam only the models turn on): the signpost stream's idle limit and watchdog tick, and the transcode queue with its job replaced by a counting function. `transcode` waits real seconds (a shutdown's 5 s) when it hits its known bug.
 
 `clock-gate` runs real threads: its `--plant-bug` (a rejoin with a reused `Seen`) fails within 100 runs, but a replay of its token reproduces the failure about a third of the time (the gate loses track of the worker only until its guest section ends).
 
-`audio-tee` runs no threads: its interleavings are in the actions (a `MemFile` that counts calls and runs the other end after the one an action names), so a replay of its token is exact. Its `--plant-bug` (a reader without the second seq check) fails and replays every time.
-
-Exit codes: 0 pass, 1 a failure, 2 inconclusive, 3 a build or usage error.
-
-## Writing a model
-
-Follow Tear's skill (`tear skill`): one target, two to four actions, one or two named invariants,
-`max_steps` around 10. Keep state only for what the code can't show (`observe` is the code's own
-view). Prove each model fails: plant a bug in the code under test, see the shrunk failure and its
-token, replay it, revert. A real bug the model finds gets an issue with the trace, then a
-`Failure::known_bug(name).with_issue("#N")` so runs keep exploring past it; the fix removes the mask.
-
-Races between real OS threads aren't scheduled by Tear: a replay of one reproduces it only
-sometimes, and `--twice` may diverge. Say so in the issue, with the rate measured.
+`audio-tee`, `journal`, `adb-wire` and `hpack` run no threads: their interleavings are in the actions, so a replay of a token is exact.
