@@ -40,6 +40,11 @@ pub enum ToolingCmd {
     /// `DEVELOPER_DIR`, with no `sudo` and no change to `xcode-select`. An explicit `DEVELOPER_DIR`
     /// still wins. `--unpin` releases the pin.
     Xcode(XcodeArgs),
+    /// The Android SDK location every front end shares. With no path it prints the saved folder,
+    /// the SDK in use and what chose it. A path (an existing directory) saves it: `ANDROID_HOME`
+    /// and `ANDROID_SDK_ROOT` still win, and the standard location is the fallback. `--clear`
+    /// removes the setting.
+    Sdk(SdkArgs),
     /// Install what the SDK lacks, from nothing: a system image (`--api 36`, with `--tag` and
     /// `--abi` defaulting to google_apis and this host's), platform-tools and the renderer. What
     /// is installed is left alone (`stage` and `apply` update it). Goes through the policy's
@@ -322,6 +327,18 @@ pub struct XcodeArgs {
     pub json: bool,
 }
 
+/// `simee tooling sdk`'s arguments.
+#[derive(clap::Args)]
+pub struct SdkArgs {
+    /// The SDK folder to save (absolute, an existing directory).
+    pub path: Option<String>,
+    /// Remove the saved folder.
+    #[arg(long, conflicts_with = "path")]
+    pub clear: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
 /// Asks a person a yes/no question; `None` when nobody can be asked (stdin isn't a terminal).
 pub type Ask<'a> = &'a mut dyn FnMut(&str) -> Result<Option<bool>>;
 
@@ -388,6 +405,14 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             } else {
                 print_xcode(&r, path.is_some() || unpin, out)?;
+            }
+        }
+        ToolingCmd::Sdk(SdkArgs { path, clear, json }) => {
+            let r = call("tooling_sdk", json!({"path": path, "clear": clear}))?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                print_sdk(&r, path.is_some() || clear, out)?;
             }
         }
         ToolingCmd::Install(InstallArgs { items, api, tag, abi, channel, dry_run, yes, accept_android_sdk_license, json }) => {
@@ -942,6 +967,32 @@ fn print_apple_inventory(r: &Value, out: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
+fn print_sdk(r: &Value, changed_asked: bool, out: &mut dyn Write) -> Result<()> {
+    if changed_asked {
+        let verb = if r["setting"].is_object() { "saved" } else { "cleared" };
+        let what = if r["changed"] == true { verb.to_owned() } else { format!("already {verb}; nothing changed") };
+        writeln!(out, "{what}")?;
+    }
+    match r["setting"]["path"].as_str() {
+        Some(dir) => writeln!(out, "setting {dir}{}", if r["setting"]["exists"] == true { "" } else { " (missing: passed over)" })?,
+        None => writeln!(out, "setting none")?,
+    }
+    if let Some(why) = r["unreadable"].as_str() {
+        writeln!(out, "         unreadable: {why}")?;
+    }
+    match r["sdk_root"].as_str() {
+        Some(dir) => writeln!(out, "in use  {dir} ({})", text(&r["source"]))?,
+        None => writeln!(out, "in use  none")?,
+    }
+    for w in r["warnings"].as_array().into_iter().flatten() {
+        writeln!(out, "warning: {}", text(w))?;
+    }
+    if let Some(note) = r["note"].as_str() {
+        writeln!(out, "note: {note}")?;
+    }
+    Ok(())
+}
+
 fn print_xcode(r: &Value, changed_asked: bool, out: &mut dyn Write) -> Result<()> {
     if changed_asked {
         let verb = if r["pin"].is_object() { "pinned" } else { "unpinned" };
@@ -1461,6 +1512,19 @@ mod tests {
         let reply = json!({"pin": null, "in_use": {"error": "no Xcode"}, "installed": [], "changed": false});
         let (out, _) = printed(ToolingCmd::Xcode(XcodeArgs { path: None, unpin: true, json: false }), reply);
         assert_eq!(out, "already unpinned; nothing changed\npin     none\nin use  none: no Xcode\n");
+    }
+
+    #[test]
+    fn sdk_prints_the_setting_the_sdk_in_use_and_what_changed() {
+        let reply = json!({"setting": {"path": "/sdk", "exists": true}, "sdk_root": "/sdk", "source": "simee's SDK location setting",
+            "warnings": [], "state_file": "/s/android-sdk.json", "changed": true});
+        let cmd = ToolingCmd::Sdk(SdkArgs { path: Some("/sdk".into()), clear: false, json: false });
+        let (out, calls) = printed(cmd, reply);
+        assert_eq!(out, "saved\nsetting /sdk\nin use  /sdk (simee's SDK location setting)\n");
+        assert_eq!(calls, [("tooling_sdk".to_owned(), json!({"path": "/sdk", "clear": false}))]);
+        let reply = json!({"setting": null, "sdk_root": null, "source": "the standard location", "warnings": ["w"], "changed": false});
+        let (out, _) = printed(ToolingCmd::Sdk(SdkArgs { path: None, clear: true, json: false }), reply);
+        assert_eq!(out, "already cleared; nothing changed\nsetting none\nin use  none\nwarning: w\n");
     }
 
     #[test]
