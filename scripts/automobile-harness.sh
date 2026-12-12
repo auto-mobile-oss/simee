@@ -3,10 +3,21 @@
 # (scripts/automobile-daemon.sh): its own one, or the shared one AM_DAEMON_ENV names
 # (scripts/automobile-farm.sh), so no other AutoMobile daemon on the machine is touched.
 #
-# Usage: scripts/automobile-harness.sh <udid> [auto-mobile checkout]
+# Usage: scripts/automobile-harness.sh [--gate] <udid> [auto-mobile checkout]
 # The checkout is the argument, else $AUTO_MOBILE_DIR, else ../auto-mobile. It runs from source (bun src/index.ts), so a stale dist/
 # build never matters.
 set -euo pipefail
+# --gate: run the whole harness under the no-adb/no-simctl gate (scripts/automobile-gate.sh, #3346)
+# and fail if any call escaped to adb, simctl, devicectl or xctrace. Off by default until #2489 passes.
+if [ "${1:-}" = --gate ]; then
+  shift
+  gate=$(cd "$(dirname "$0")" && pwd)/automobile-gate.sh
+  export SIMEE_GATE_LOG=${SIMEE_GATE_LOG:-$(mktemp "${TMPDIR:-/tmp}/simee-gate.XXXXXX")}
+  rc=0
+  "$gate" run -- "$0" "$@" || rc=$?
+  "$gate" report "$SIMEE_GATE_LOG" || rc=$?
+  exit "$rc"
+fi
 udid=${1:?usage: scripts/automobile-harness.sh <udid> [auto-mobile checkout]}
 repo=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=am-checkout.sh

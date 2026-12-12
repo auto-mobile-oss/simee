@@ -43,6 +43,9 @@ extend-exclude = [
   "ondevice/ios/control-proxy/Tests/",
   "ondevice/ios/sdk-wire/Sources/",
   "ondevice/ios/sdk-wire/Tests/",
+  # AutoMobile's iOS prototype agent, imported the same way (#2528).
+  "ondevice/ios/prototype-agent/Sources/",
+  "ondevice/ios/prototype-agent/Shaders/",
   "ondevice/test/",
   "ondevice/schemas/",
   "ondevice/samples/",
@@ -133,3 +136,5 @@ nnot = "nnot"
 agai = "agai"
 rror = "rror"
 hom = "hom"
+# A prefix of "Allow" that the system-alert tests type on purpose: a near miss that must not pick the button.
+allo = "allo"

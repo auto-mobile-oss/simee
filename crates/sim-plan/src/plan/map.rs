@@ -53,6 +53,10 @@ pub struct MappedStep {
     pub tool: String,
     pub label: Option<String>,
     pub optional: bool,
+    /// Extra attempts after a failure.
+    pub retries: u32,
+    /// Literal checks on the step's output, as the plan wrote them.
+    pub expect: Option<super::Expect>,
     pub device: Option<String>,
     pub calls: Vec<Call>,
     /// Parameters of the step no call uses.
@@ -177,6 +181,8 @@ impl<'a> Params<'a> {
             tool: s.tool.clone(),
             label: s.label.clone(),
             optional: s.optional,
+            retries: s.retries,
+            expect: s.expect.clone(),
             device: s.device.clone(),
             calls,
             ignored: self.left.keys().cloned().chain(self.extra).collect(),

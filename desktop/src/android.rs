@@ -573,6 +573,7 @@ mod tests {
                 form_factor: None,
                 sub_platform: None,
                 runner: None,
+                physical: false,
             };
             Ok(sim_android::Device { info, avd: None, load_error: None, running: None })
         });

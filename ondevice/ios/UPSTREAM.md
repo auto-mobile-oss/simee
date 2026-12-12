@@ -30,6 +30,32 @@ merger pairs), `ios-contract/` (`runner-responses.json`, `sdk-multi-scene-http.j
 `observe-output/ios-prototype-sheet/` and `watchos-xcuitest/`. Only the fixtures the tests read are
 here.
 
+## The prototype agent
+
+`prototype-agent` is AutoMobile's injectable simulator prototype agent (#2528), imported from
+`ios/prototype-agent` at the same commit, `c3d9a7e29f26e7e1395431c38a91af09bd82b7b8` (unchanged at
+upstream's `main` of 2026-12-11). Only what the dylib is built from is here, unchanged:
+
+| Path | Role |
+| --- | --- |
+| `Sources/AutoMobilePrototypeAgent` | the UIKit and SwiftUI half and `Loader.c`, the load-time constructor that starts the agent |
+| `Sources/AutoMobilePrototypeAgentCore` | the UIKit-free core: spec decoding, conditions, the session, the wire protocol and its handshake |
+| `Sources/PrivacyInfo.xcprivacy` | the privacy manifest |
+| `Shaders/PrototypeEffects.metal` | the effect presets, compiled to a metallib and embedded in the dylib as base64 |
+
+`scripts/ondevice-build.sh ios:prototype-agent` builds it as upstream's
+`scripts/ios/prototype-agent-build.sh` and `prototype-effects-metallib.sh` do: one Swift module for
+this host's architecture and the iOS 17 simulator, `-warnings-as-errors`, ad-hoc signed, at
+`ondevice/out/ios/prototype-agent/AutoMobilePrototypeAgent.dylib`. `prototype_launch`
+(`crates/sim-api/src/ios/prototype.rs`) inserts it with `DYLD_INSERT_LIBRARIES` and hands it
+`AUTOMOBILE_PROTOTYPE_PORT` and `AUTOMOBILE_PROTOTYPE_TOKEN`, as AutoMobile's
+`prototypeAgentInjection.ts` does through `SIMCTL_CHILD_` variables.
+
+Not imported: `Package.swift` and `Tests/` (the SwiftPM core's unit tests read fixtures from
+AutoMobile's repository root, `test/fixtures/prototype-spec` and `schemas/`, which are not here),
+`Goldens/`, the viewers (`ProtoViewer/`, `Viewer/`), `Sources/AutoMobilePrototypeSPM`, `Fixtures/`,
+`api/` and `ICON-SYMBOLS.md`.
+
 ## Licensing
 
 As for `ondevice/android` (its `UPSTREAM.md`): AutoMobile is Apache-2.0 and has outside

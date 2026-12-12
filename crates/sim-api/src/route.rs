@@ -702,6 +702,7 @@ mod tests {
             form_factor: None,
             sub_platform: None,
             runner: None,
+            physical: false,
         }
     }
 

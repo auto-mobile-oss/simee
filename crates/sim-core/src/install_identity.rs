@@ -152,6 +152,15 @@ const MAX_MANIFEST: u64 = 4 << 20;
 /// The package name the APK `apk` (its whole bytes) declares: its `AndroidManifest.xml` found
 /// through the central directory, inflated, and read as binary XML. `None` when any of that fails.
 pub fn apk_package(apk: &[u8]) -> Option<String> {
+    apk_manifest_attr(apk, "package")
+}
+
+/// The `android:versionName` the APK `apk` declares, read the way [`apk_package`] reads the package.
+pub fn apk_version_name(apk: &[u8]) -> Option<String> {
+    apk_manifest_attr(apk, "versionName")
+}
+
+fn apk_manifest_attr(apk: &[u8], attr: &str) -> Option<String> {
     let tail = &apk[apk.len().saturating_sub(crate::apk_sign::TAIL_LEN as usize)..];
     let (cd_at, cd_len) = crate::apk_sign::end_record(tail)?;
     let cd = apk.get(usize::try_from(cd_at).ok()?..usize::try_from(cd_at.checked_add(cd_len)?).ok()?)?;
@@ -165,7 +174,7 @@ pub fn apk_package(apk: &[u8]) -> Option<String> {
         8 => inflate(data, size)?,
         _ => return None,
     };
-    manifest_package(&xml)
+    manifest_attr(&xml, attr)
 }
 
 /// The `AndroidManifest.xml` entry in the central directory `cd`: its local header's offset, method
@@ -217,6 +226,12 @@ fn u32_at(b: &[u8], at: usize) -> Option<u32> {
 
 /// The `package` attribute of the first element (`<manifest>`) of a binary XML document.
 pub fn manifest_package(xml: &[u8]) -> Option<String> {
+    manifest_attr(xml, "package")
+}
+
+/// The attribute `attr` of the first element (`<manifest>`) of a binary XML document. `package`
+/// has no namespace; the others (`versionName`) are `android:` ones, matched by local name.
+fn manifest_attr(xml: &[u8], attr: &str) -> Option<String> {
     if u16_at(xml, 0)? != RES_XML {
         return None;
     }
@@ -246,7 +261,7 @@ pub fn manifest_package(xml: &[u8]) -> Option<String> {
                 return (0..count).find_map(|i| {
                     let a = attr_start.checked_add(i.checked_mul(attr_size)?)?;
                     let (ns, name, raw) = (u32_at(chunk, a)?, u32_at(chunk, a + 4)?, u32_at(chunk, a + 8)?);
-                    if ns != u32::MAX || string(strings, name)? != "package" {
+                    if (ns != u32::MAX) != (attr != "package") || string(strings, name)? != attr {
                         return None;
                     }
                     let index = if raw != u32::MAX {
@@ -306,14 +321,14 @@ fn string(pool: &[u8], index: u32) -> Option<String> {
     String::from_utf16(&raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()).ok()
 }
 
-#[cfg(test)]
-mod tests {
+/// Builders of small APKs for tests (here and in the crates that fetch one).
+pub mod testing {
     use super::*;
 
     /// A binary XML document: a string pool of `strings` (UTF-8 or UTF-16) and one start element
     /// `element` with `attrs` (namespace index or none, name index, raw value index or none, typed
     /// string index).
-    fn axml(strings: &[&str], utf8: bool, element: u32, attrs: &[(Option<u32>, u32, Option<u32>, u32)]) -> Vec<u8> {
+    pub fn axml(strings: &[&str], utf8: bool, element: u32, attrs: &[(Option<u32>, u32, Option<u32>, u32)]) -> Vec<u8> {
         let mut data = Vec::new();
         let mut offsets = Vec::new();
         for s in strings {
@@ -375,6 +390,22 @@ mod tests {
         out
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    /// An APK whose manifest declares `package` and `android:versionName` `version`.
+    pub fn apk(package: &str, version: &str) -> Vec<u8> {
+        const NS: u32 = 0;
+        let strings = ["http://schemas.android.com/apk/res/android", "manifest", "package", "versionName", package, version];
+        let attrs = [(None, 2, Some(4), 4), (Some(NS), 3, Some(5), 5)];
+        let xml = axml(&strings, true, 1, &attrs);
+        crate::apk_sign::testing::zip(&[("classes.dex", b"dex", false), ("AndroidManifest.xml", &xml, true)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::axml;
+    use super::*;
+
     const STRINGS: &[&str] = &["versionCode", "android", "manifest", "package", "com.example.app"];
 
     #[test]
@@ -409,6 +440,17 @@ mod tests {
         }
         assert_eq!(apk_package(&crate::apk_sign::testing::zip(&[("classes.dex", b"dex", false)])), None);
         assert_eq!(apk_package(b"PK"), None);
+    }
+
+    #[test]
+    fn an_apks_version_name_is_its_android_attribute() {
+        let apk = testing::apk("dev.simee.ctrlproxy", "0.4.0");
+        assert_eq!(apk_version_name(&apk).as_deref(), Some("0.4.0"));
+        assert_eq!(apk_package(&apk).as_deref(), Some("dev.simee.ctrlproxy"));
+        // `package` is not namespaced, so it is never taken for `versionName`, nor the reverse.
+        let xml = axml(STRINGS, true, 2, &[(None, 3, Some(4), 4)]);
+        assert_eq!(manifest_attr(&xml, "versionName"), None);
+        assert_eq!(apk_version_name(b"PK"), None);
     }
 
     #[test]

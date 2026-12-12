@@ -53,6 +53,7 @@ simee stylus iPad 400 1300 --to 1400 1700    # an Apple Pencil stroke (or X Y [t
 simee fold Duo unfold                        # an iPhone Duo (iOS 27.1 on): the inner screen; `fold`, a posture, 0-180
 simee launch Phone com.example.app --ui-trace # with the SwiftUI tracer inserted, then:
 simee ui-updates Phone com.example.app       # its view body evaluations over 5 s (--source instruments, --duration, --top)
+simee prototype-launch Phone com.example.app # AutoMobile's prototype agent inserted: prints its port and token
 simee fold Duo closed --motion hand          # a replay of SpringBoard's hand recording (--band); --duration, --profile, --orientation
 simee tap Duo 1132 557                       # the screen in use; --display outer|inner names one
 ```

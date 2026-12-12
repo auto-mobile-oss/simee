@@ -7,6 +7,7 @@
 - `android-jank.sh` (frame pacing under launcher swipes)
 - `arm64-kvm-run.sh` (one run on an arm64 Linux KVM host, once per host kind: host record, `kvm-smoke.sh --native`, headless Android boots per API through `bench/android-boot.sh`) (#2240)
 - `automobile-farm.sh` (every device through one private AutoMobile daemon; `automobile-daemon.sh` starts, joins and stops it, and the harnesses join it through `AM_DAEMON_ENV`)
+- `automobile-gate.sh` (the no-adb/no-simctl gate, #3346: `run -- <cmd>` puts the `automobile-gate/` shims first on PATH, `report <log>` lists the escaped calls and exits 1 if any; `automobile-gate/` holds the `adb` and `xcrun` shims and their `gate-lib.sh`; `test-automobile-gate.sh` tests it)
 - `automobile-harness-android.sh`
 - `automobile-harness.sh`
 - `bench/android-balloon.sh` (a memory balloon target per Android device, #2719: the emu process's `footprint` a set time after boot with no balloon, free page reporting alone and `memory {target_mib}`, plus lowmemorykiller kills, the guest's available memory and the first app launch after the inflate; clones of the image's golden, one at a time)
@@ -42,7 +43,7 @@
 - `mediamtx-fetch.sh` (the pinned, SHA-256-checked MediaMTX release: version and hashes live there; CI's `mediamtx` and macOS `lint-test` jobs run `simee-rtc`'s tests against it)
 - `mediamtx.sh` (MediaMTX on free ports by hand)
 - `net-bench.sh` (idle CPU with the NAT and link only, throughput through the NAT)
-- `ondevice-build.sh` (builds `ondevice/android` (Gradle, a debug APK) and `ondevice/ios` (xcodegen, `xcodebuild build-for-testing`: the placeholder and CtrlProxy's XCTest runner in its iPhone, tvOS, visionOS and watchOS variants, unsigned, with the supported Xcode versions pinned in `XCODE_SUPPORTED`; `ios:<variant>,...` builds some) into one out directory and prints the artifact paths; `--test` adds the unit tests (Gradle's, and the runner's SwiftPM ones); `ci.yml`'s `ondevice-android` job and `lint-test` run it) (#2453, #2455)
+- `ondevice-build.sh` (builds `ondevice/android` (Gradle, a debug APK) and `ondevice/ios` (xcodegen, `xcodebuild build-for-testing`: the placeholder and CtrlProxy's XCTest runner in its iPhone, tvOS, visionOS and watchOS variants, unsigned, with the supported Xcode versions pinned in `XCODE_SUPPORTED`; `ios:<variant>,...` builds some; `ios:prototype-agent`, only by name, builds AutoMobile's prototype agent, an ad-hoc signed simulator dylib, without xcodegen, #2528) into one out directory and prints the artifact paths; `--test` adds the unit tests (Gradle's, and the runner's SwiftPM ones); `ci.yml`'s `ondevice-android` job and `lint-test` run it) (#2453, #2455)
 - `parity.sh`
 - `pf-shape.sh` (pf/dummynet, needs sudo); Android: `sign-run.sh` (the cargo runner: hypervisor entitlement)
 - `release/` (release.yml's packaging: `make-dmg.sh`, `simee.app` in a `.dmg` with an Applications link; `macos-sign.sh`, Developer ID signing and notarization; `windows-msi.sh`, the per-user MSI with WiX (release.yml, windows-install.yml); `windows-sign.sh`, Authenticode; each signing step skipped without its secrets, docs/release-packages.md)

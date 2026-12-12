@@ -454,7 +454,8 @@ pub fn emu_ports() -> std::result::Result<std::ops::RangeInclusive<u16>, String>
 pub const PORT_TAKEN: &str = "is taken by another simee instance";
 
 /// How long a lock is waited for while a forked child that hasn't yet `exec`ed may hold a copy of it.
-const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+/// Tests shorten it: a phantom holder in them lets go after 100 ms.
+const SETTLE: std::time::Duration = if cfg!(test) { std::time::Duration::from_millis(300) } else { std::time::Duration::from_secs(2) };
 
 /// A held lock file that lets go with `unlock()` before it closes. A `flock` belongs to the open
 /// file description, so a child another thread forked and hasn't yet `exec`ed holds a copy of it:

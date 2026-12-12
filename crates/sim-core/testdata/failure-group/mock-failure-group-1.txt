@@ -1,0 +1,11 @@
+========================================
+2026-11-29 10:15:42 data_app_crash (text, 600 bytes)
+Process: com.example.app
+PID: 4242
+Package: com.example.app v241 (2.4.1-debug)
+
+java.lang.NullPointerException: Attempt to invoke virtual method 'String com.example.User.getName()' on a null object reference
+	at com.example.app.LoginViewModel.validateUser(LoginViewModel.kt:42)
+	at com.example.app.LoginViewModel.onLoginClicked(LoginViewModel.kt:28)
+	at com.example.app.LoginFragment.onClick(LoginFragment.kt:67)
+	at android.view.View.performClick(View.java:7448)

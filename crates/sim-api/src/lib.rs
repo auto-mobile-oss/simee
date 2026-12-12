@@ -46,6 +46,7 @@ mod android_method_trace;
 mod android_net;
 mod android_notify;
 mod android_park;
+mod android_prototype;
 mod android_screen_lock;
 mod android_settings;
 mod android_settings_provider;
@@ -141,6 +142,7 @@ mod app_series;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod park;
 mod perf;
+pub mod physical;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod pointer_mark;
 pub mod prefs;

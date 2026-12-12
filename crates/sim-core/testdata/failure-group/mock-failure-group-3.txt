@@ -1,0 +1,7 @@
+========================================
+2026-11-29 10:30:00 data_app_crash (text, 200 bytes)
+Process: com.example.app
+PID: 4242
+
+tapOn failed: Element not found
+Element with text not found within timeout. Check element visibility and timing.

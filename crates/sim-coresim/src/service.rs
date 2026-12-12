@@ -847,6 +847,7 @@ impl Device {
             form_factor: None,
             sub_platform: None,
             runner: None,
+            physical: false,
         }
     }
 
@@ -869,6 +870,7 @@ impl Device {
             form_factor: None,
             sub_platform: None,
             runner: None,
+            physical: false,
         }
         .with_kind(kind)
     }

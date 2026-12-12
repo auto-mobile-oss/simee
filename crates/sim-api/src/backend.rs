@@ -120,6 +120,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `haptics` (#2954). Both run the guest's `date` and `dumpsys vibrator_manager` (API 30:
     // `dumpsys vibrator`): native over simee's own adb client, stock over the `adb` binary.
     ("haptics", Platform::Android, Support::All, Support::All),
+    // `prototype` (#3330). Native: CtrlProxy's WebSocket (`show_prototype`, `patch_prototype`,
+    // `dismiss_prototype`, `inspect_prototypes`) over an `adb forward`. Stock: none; adb has no
+    // command that shows or patches a prototype, so `backend: stock` answers `unsupported`.
+    ("prototype", Platform::Android, Support::All, Support::Missing),
     // `intent` and `app_links` (#2440). Native (#2617): simee's guest agent (the settings agent):
     // the intent's binder calls (`am`'s own: startActivityAsUser, broadcastIntent, startService)
     // from API 30, the agent's floor; `DomainVerificationManager` from API 31, where it starts
@@ -230,6 +234,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // (`startUIRequestWithText:`, XCUISiriService's) to assistantd. Stock: none; simctl has no Siri
     // button or assistant command, so `backend: stock` answers `unsupported`.
     ("siri", Platform::Ios, Support::All, Support::Missing),
+    // `prototype_launch` (#2528): AutoMobile's prototype agent inserted through CoreSimulator's
+    // launch (`DYLD_INSERT_LIBRARIES`) and its handshake checked. Stock: none; no stock tool
+    // builds, inserts or talks to the agent, so `backend: stock` answers `unsupported`.
+    ("prototype_launch", Platform::Ios, Support::All, Support::Missing),
     // `ctrlproxy` (#2458): CtrlProxy's XCTest runner. Native: CoreSimulator's install, installed
     // apps and terminate. Stock: `simctl install`, `get_app_container` and `terminate`. Both start
     // it with `xcodebuild test-without-building`, the one way an XCUITest runs (simee has no
@@ -436,6 +444,7 @@ mod tests {
                         include_str!("android_background.rs"),
                         include_str!("android_screen_lock.rs"),
                         include_str!("android_haptics.rs"),
+                        include_str!("android_prototype.rs"),
                         include_str!("android_transfer.rs"),
                         include_str!("android_wake_unlock.rs"),
                         include_str!("android_logs.rs"),

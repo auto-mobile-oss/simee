@@ -211,6 +211,8 @@ stub_lane() {
   # The bench partial results and round budget (lib.sh), on a run killed between rounds.
   step "bench checkpoint test" bash scripts/bench/test-checkpoint.sh
   step "release-changelog test" bash scripts/test-release-changelog.sh
+  # The no-adb/no-simctl gate (#3346): shims that record and fail, and its escape report.
+  step "automobile-gate test" bash scripts/test-automobile-gate.sh
   step "check-new-crates test" bash scripts/test-check-new-crates.sh
   # The crate maps checker, on a fixture tree (needs python3 like the step below).
   step "crate maps test" bash scripts/test-check-map.sh

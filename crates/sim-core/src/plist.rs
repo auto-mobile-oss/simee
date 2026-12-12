@@ -2,6 +2,9 @@
 //! the simulator's small settings files (a device's `audiosettings.plist`). Read and rewritten in
 //! process, so a settings change spawns no `plutil`.
 
+pub mod archive;
+pub mod binary;
+
 /// One value of a flat dictionary.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Scalar {

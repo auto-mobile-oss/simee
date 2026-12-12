@@ -188,6 +188,10 @@ struct Shared {
     /// Whether the engine holds a shaper at all, as the engine sees it (for tests).
     #[cfg(test)]
     shaper_built: AtomicBool,
+    /// How many more full-size frames the shaper's download queue takes, as of the engine's
+    /// last pass (for tests: `usize::MAX` with no rate).
+    #[cfg(test)]
+    down_room: AtomicUsize,
     ready: Mutex<Option<RxReady>>,
     /// The net thread stopped taking smoltcp's frames because `to_guest` was full: the worker
     /// wakes it once the guest has taken half.
@@ -250,6 +254,8 @@ impl Nat {
             shaped: AtomicBool::new(false),
             #[cfg(test)]
             shaper_built: AtomicBool::new(false),
+            #[cfg(test)]
+            down_room: AtomicUsize::new(usize::MAX),
             ready: Mutex::new(None),
             guest_full: AtomicBool::new(false),
             stop: AtomicBool::new(false),
@@ -278,6 +284,14 @@ impl Nat {
     #[cfg(test)]
     fn shaper_built(&self) -> bool {
         self.shared.shaper_built.load(Ordering::Relaxed)
+    }
+
+    /// How many more full-size frames the shaped download queue takes, as of the engine's last
+    /// pass; none when the engine holds no shaper.
+    #[cfg(test)]
+    fn download_room(&self) -> Option<usize> {
+        let room = self.shared.down_room.load(Ordering::Relaxed);
+        self.shaper_built().then_some(room)
     }
 
     #[cfg(test)]

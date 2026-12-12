@@ -218,7 +218,7 @@ const DEFS: &[(&str, &str)] = &[
 
 /// (method, what a successful call returns). `null` is a call with nothing to report.
 pub const OUTPUTS: &[(&str, &str)] = &[
-    ("help", "[{method: string, params: string, doc: string, platforms: [string]}]"),
+    ("help", "[{method: string, params: string, doc: string, platforms: [string], physical?: {supported: boolean, reason?: string}}]"),
     ("identity", "{build: string, exe: string|null, env: string}"),
     (
         "doctor",
@@ -797,6 +797,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             source: string, limits: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "prototype",
+        r#"{id: string, revision: number, device?: object, device_revision?: number|null, dismissed?: [string],
+            event?: {sequence: number, kind: string, name: string|null, payload: any}|null, timed_out?: boolean, waited_ms?: number,
+            connected?: boolean, supported_commands?: [string]|null,
+            prototypes?: [{id: string, shown: boolean, revision: number|null, revisions: [{revision: number, operation: "show"|"patch",
+            device_revision: number|null, time_ms: number, bytes: number}], events: {pending: number, last_sequence: number|null, dropped: number}|null}]|object,
+            backend_used: "native"}"#,
+    ),
+    (
         "push_file",
         r#"{host_path: string, device_path: string, bytes: number, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
@@ -1241,6 +1250,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("sensor", "{name: string, values: [number]} | {sensors: [string]}"),
     ("shake", r#"null|{backend_used: "native"|"stock", fallback_reason?: string}"#),
     ("siri", r#"{backend_used: "native"}"#),
+    ("prototype_launch", "{pid: number, prototype: {port: number, token: string, agent_version: string, protocol_version: number, capabilities: [string], app_instance_id?: string}, backend_used: string}"),
     (
         "ctrlproxy",
         r#"{backend_used: "native"|"stock", fallback_reason?: string, installed?: boolean|null|[string], running?: boolean,

@@ -776,8 +776,9 @@ fn recordings_page_newest_first_and_keep_is_set_through_recording() {
         let id = id_of(&rig.start(json!({})));
         rig.call("record_stop", json!({"id": id})).unwrap();
         ids.push(id);
-        // Ids are named from the second: the next take starts in the next one.
-        std::thread::sleep(ms(1100));
+        // Ids are named from the second: the next take starts in the next one (the recorders'
+        // clocks move on this thread without waiting it out).
+        super::skip_ahead(1_100_000_000);
     }
     let all = rig.call("recordings", json!({})).unwrap();
     let listed: Vec<&str> = all["recordings"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
