@@ -94,16 +94,27 @@ fn table_1_has_measures_as_rows_and_a_source_icon_per_platform() {
     assert_eq!(cells, ["Measure", "simee, Android / iOS", "Android emulator (QEMU)", "Simulator.app", "Source"]);
     // Each source is an icon whose tooltip names the platform, host and date, not file names in
     // the cell.
+    // The Performance section's prose below the table has links too; only the table's carry a
+    // platform and a date.
+    let table: String = perf.lines().filter(|l| l.starts_with('|')).map(|l| format!("{l}\n")).collect();
+    let table_links: Vec<String> = Parser::new_ext(&resolve_links(&table, ""), Options::ENABLE_TABLES)
+        .filter_map(|event| match event {
+            Event::Start(Tag::Link { dest_url, .. }) => Some(dest_url.into_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(!table_links.is_empty(), "Table 1 has no links");
     let rt = page(Route::Home, 1400.0);
-    let in_table = |e: &rune::ElementInfo| !e.exiting && e.path.contains("t1-md");
-    let sources: Vec<_> = rt.elements().into_iter().filter(|e| in_table(e) && e.role == "link").collect();
+    let in_table = |e: &rune::ElementInfo| {
+        !e.exiting && e.path.contains("t1-md") && e.role == "link" && e.key.as_ref().is_some_and(|k| table_links.iter().any(|l| l == k))
+    };
+    let sources: Vec<_> = rt.elements().into_iter().filter(in_table).collect();
     assert!(sources.len() >= 2, "Table 1 has no source links");
     for e in &sources {
         let help = e.help.as_deref().unwrap_or_else(|| panic!("{:?} has no tooltip", e.key));
         assert!(help.contains("2026-") && (help.starts_with("Android") || help.starts_with("iOS")), "{help}");
     }
     assert!(sources.iter().any(|e| e.help.as_deref().is_some_and(|h| h.starts_with("iOS"))), "no iOS source");
-    let table: String = perf.lines().filter(|l| l.starts_with('|')).map(|l| format!("{l}\n")).collect();
     for event in Parser::new_ext(&table, Options::ENABLE_TABLES) {
         if let Event::Text(t) | Event::Code(t) = event {
             assert!(!t.contains("scripts/") && !t.contains(".md"), "a file name shows in Table 1: {t}");
