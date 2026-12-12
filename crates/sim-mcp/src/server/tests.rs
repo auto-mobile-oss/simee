@@ -1272,6 +1272,7 @@ fn tools_list_overhead() {
     println!("is_tool: {:.3} µs per lookup ({} names)", lookup / names.len() as f64, names.len());
 }
 
+mod by_name;
 mod drain;
 mod safety;
 

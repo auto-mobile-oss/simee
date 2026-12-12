@@ -913,5 +913,103 @@ fn read_log(reader: Box<dyn Read + Send>, tail: &SharedTail, clock: &(dyn Fn() -
     t.end();
 }
 
+/// The longest one `logs_watch` call waits.
+const WATCH_MAX_WAIT: Duration = Duration::from_secs(60);
+
+/// How often a waiting `logs_watch` reads logcat again.
+const WATCH_POLL: Duration = Duration::from_millis(500);
+
+/// The most lines one `logs_watch` answer holds; a full answer says `more`.
+const WATCH_LINES: usize = 2_000;
+
+/// How many of the newest lines the first `logs_watch` call reads to find where the log stands.
+const WATCH_START: usize = 200;
+
+/// `logs_watch` for the running device `d` (#3574): the log lines after `cursor`, waiting up to
+/// `wait_ms` for one. Stock path only: every poll is one `logcat -d -T` over adb, so it reads the
+/// same log with or without a live `stream` and the cursor is the same for both.
+pub(crate) fn logs_watch(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    if d.running.is_none() {
+        return Err(format!("{} isn't running: logs_watch reads the running device's logcat", d.info.name));
+    }
+    let adb = d.adb(android)?;
+    adb.binary()?;
+    watch(&adb, p, WATCH_POLL)
+}
+
+fn watch(sh: &impl Shell, p: &Value, poll: Duration) -> Result<Value, String> {
+    use sim_core::log_feed::{Cursor, page};
+    let cursor = str_param(p, "cursor").map(Cursor::parse).transpose()?;
+    let wait = match p.get("wait_ms") {
+        None | Some(Value::Null) => Duration::ZERO,
+        Some(v) => Duration::from_millis(v.as_u64().ok_or_else(|| format!("`wait_ms` must be a whole number of milliseconds, not {v}"))?),
+    }
+    .min(WATCH_MAX_WAIT);
+    let filters = options(p)?.filters;
+    let deadline = Instant::now() + wait;
+    let (year, now) = guest_now(sh)?;
+    let today = (year, month_day(&now).0, month_day(&now).1);
+    let mut from = cursor;
+    loop {
+        let got = page(&watch_read(sh, &filters, from.as_ref(), today)?, from.as_ref(), WATCH_LINES);
+        // Without a cursor the first call only says where the log stands; a wait there would watch for nothing.
+        let started = from.is_none();
+        let at = Instant::now();
+        if started || !got.lines.is_empty() || at >= deadline {
+            // An empty log has no stamp to stand at: the guest's clock is where it stands.
+            let cursor = got.cursor.or(from).unwrap_or(Cursor { time: now, seen: 0 });
+            let more = got.lines.len() == WATCH_LINES;
+            let mut out = json!({"cursor": cursor.encode(), "lines": got.lines});
+            if more {
+                out["more"] = Value::Bool(true);
+            }
+            return Ok(out);
+        }
+        from = got.cursor;
+        sleep(poll.min(deadline - at));
+    }
+}
+
+/// The guest's year and its clock as a logcat stamp (`MM-DD HH:MM:SS.000`).
+fn guest_now(sh: &impl Shell) -> Result<(u32, String), String> {
+    let out = sh.run("date", &["+%Y %m-%d %H:%M:%S".to_owned()])?;
+    let bad = || format!("the guest's `date` printed {:?}, not `<year> <MM-DD> <HH:MM:SS>`", out.trim());
+    let (year, rest) = out.trim().split_once(' ').ok_or_else(bad)?;
+    Ok((year.parse().map_err(|_| bad())?, format!("{rest}.000")))
+}
+
+fn month_day(stamp: &str) -> (u32, u32) {
+    let n = |r: std::ops::Range<usize>| stamp.get(r).and_then(|s| s.parse().ok()).unwrap_or(0);
+    (n(0..2), n(3..5))
+}
+
+/// One `logcat -d` in the guest: from the cursor's time (`-T`, which repeats the lines at it), or
+/// the newest [`WATCH_START`] lines without one. Filtered as `logs` filters (an app by uid, or on
+/// API 30 by the uid column).
+fn watch_read(
+    sh: &impl Shell,
+    filters: &Filters,
+    from: Option<&sim_core::log_feed::Cursor>,
+    today: (u32, u32, u32),
+) -> Result<Vec<String>, String> {
+    let mut args = match from {
+        Some(c) => vec![
+            "-c".to_owned(),
+            r#"t=$1; shift; exec logcat -d -v threadtime -T "$t" "$@""#.to_owned(),
+            "sh".to_owned(),
+            c.since_arg(today),
+        ],
+        None => vec!["-c".to_owned(), r#"exec logcat -d -v threadtime -t "$@""#.to_owned(), "sh".to_owned(), WATCH_START.to_string()],
+    };
+    let app = filters.app.as_deref().map(|app| app_filter(sh, app, &mut args)).transpose()?.unwrap_or(AppKeep::Guest);
+    args.extend(filters.spec());
+    let out = sh.run("sh", &args)?;
+    let (all, pids) = app_lines(out.lines(), &app);
+    Ok(keep(all.iter().map(String::as_str), filters, pids, usize::MAX))
+}
+
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod watch_tests;
