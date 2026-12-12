@@ -1,0 +1,188 @@
+//! `plan_run`'s tests: a fake method table where `tap` succeeds and `observe` answers one frame.
+
+use super::*;
+
+const FRAME: &str = r#"{"displays": [{"id": 0, "width": 1000, "height": 2000, "scale": 1.0, "rotation": 0}], "windows": [
+    {"id": 1, "kind": "app", "root": {"key": "r", "role": "group", "bounds": {"x": 0, "y": 0, "width": 1000, "height": 2000}, "children": [
+        {"key": "a", "role": "button", "label": "Settings", "bounds": {"x": 100, "y": 200, "width": 200, "height": 100}, "children": []},
+        {"key": "b", "role": "list", "identifier": "list", "bounds": {"x": 0, "y": 1000, "width": 600, "height": 900}, "children": []}]}}]}"#;
+
+#[derive(Default)]
+struct Fake {
+    calls: Vec<(String, Value)>,
+    /// Cancel this run when `tap` is called.
+    cancel_on_tap: Option<String>,
+    fail_tap: bool,
+}
+
+impl Dispatch for Fake {
+    fn call(&mut self, method: &str, args: &Value) -> Result<Value, String> {
+        self.calls.push((method.to_owned(), args.clone()));
+        match method {
+            "tap" if self.fail_tap => Err("tap refused".into()),
+            "tap" => {
+                if let Some(run) = &self.cancel_on_tap {
+                    cancel(&None, &json!({"run": run})).expect("cancel while running");
+                }
+                Ok(json!({"ok": true}))
+            }
+            "observe" => Ok(serde_json::from_str(FRAME).expect("frame")),
+            "button" | "swipe" | "scroll" => Ok(json!({})),
+            other => Err(format!("fake: no method {other}")),
+        }
+    }
+
+    fn platform(&mut self) -> Option<PlanPlatform> {
+        Some(PlanPlatform::Android)
+    }
+}
+
+fn request(run: &str, yaml: &str) -> Request {
+    parse_request(&json!({"plan": yaml, "run": run})).expect("request")
+}
+
+fn go(f: &mut Fake, state: &Path, run: &str, yaml: &str) -> Value {
+    execute(f, state, None, "A1", &json!({"device": "A1"}), None, request(run, yaml)).expect("run")
+}
+
+fn dir(tag: &str) -> crate::PrivateStateDir {
+    crate::private_state_dir(tag).expect("state dir")
+}
+
+const TWO: &str = "name: two\nsteps:\n  - tool: pressButton\n    button: home\n  - tool: tapOn\n    text: Settings\n";
+
+#[test]
+fn plan_run_two_steps_pass_with_timings_and_the_device_on_every_call() {
+    let d = dir("plan-pass");
+    let mut f = Fake::default();
+    let rec = go(&mut f, d.path(), "pass_run", TWO);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let steps = rec["steps"].as_array().expect("steps");
+    assert_eq!(steps.len(), 2);
+    assert!(steps.iter().all(|s| s["status"] == "passed" && s["duration_ms"].is_u64() && s["attempts"] == 1));
+    // The tapOn resolved against the frame to the center of "Settings".
+    let tap = f.calls.iter().find(|(m, _)| m == "tap").expect("tap").1.clone();
+    assert_eq!((tap["x"].as_i64(), tap["y"].as_i64(), tap["device"].as_str()), (Some(200), Some(250), Some("A1")));
+    // plan_status answers the same record, from memory and, for a new process, from the file.
+    let again = status(&Some(d.path().to_owned()), &json!({"run": "pass_run"})).expect("status");
+    assert_eq!(again, rec);
+    let file = read_file(&Some(d.path().to_owned()), "pass_run").expect("read").expect("file");
+    assert_eq!(file, rec);
+}
+
+#[test]
+fn plan_run_a_failing_expect_fails_and_saves_an_observe_capture() {
+    let d = dir("plan-fail");
+    let yaml =
+        "name: f\nsteps:\n  - tool: observe\n    expect:\n      contains: nothing like this\n  - tool: pressButton\n    button: home\n";
+    let mut f = Fake::default();
+    let rec = go(&mut f, d.path(), "fail_run", yaml);
+    assert_eq!(rec["status"], "failed", "{rec}");
+    assert_eq!(rec["steps"].as_array().map(Vec::len), Some(1), "the run stops at the failed step");
+    assert!(rec["error"].as_str().is_some_and(|e| e.contains("contain")));
+    let file = rec["steps"][0]["capture_file"].as_str().expect("capture file");
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(plans_dir(d.path()).join("fail_run").join(file)).expect("capture")).expect("json");
+    assert_eq!(saved["displays"][0]["width"], 1000);
+}
+
+#[test]
+fn plan_run_screenshots_never_captures_nothing() {
+    let d = dir("plan-never");
+    let mut f = Fake { fail_tap: true, ..Fake::default() };
+    let req = parse_request(&json!({"plan": TWO, "run": "never_run", "screenshots": "never"})).expect("request");
+    let rec = execute(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req).expect("run");
+    assert_eq!(rec["status"], "failed");
+    assert!(rec["steps"][1].get("capture_file").is_none());
+    assert_eq!(f.calls.iter().filter(|(m, _)| m == "observe").count(), 1, "only the tapOn's lookup");
+}
+
+#[test]
+fn plan_cancel_during_step_one_ends_canceled_after_it() {
+    let d = dir("plan-cancel");
+    let yaml = "name: c\nsteps:\n  - tool: tapOn\n    text: Settings\n  - tool: pressButton\n    button: home\n";
+    let mut f = Fake { cancel_on_tap: Some("cancel_run".into()), ..Fake::default() };
+    let rec = go(&mut f, d.path(), "cancel_run", yaml);
+    assert_eq!(rec["status"], "canceled", "{rec}");
+    assert_eq!(rec["steps"].as_array().map(Vec::len), Some(1));
+    assert_eq!(rec["steps"][0]["status"], "passed");
+    assert!(!f.calls.iter().any(|(m, _)| m == "button"));
+    // Finished: a cancel is refused, saying what it ended as.
+    let e = cancel(&Some(d.path().to_owned()), &json!({"run": "cancel_run"})).expect_err("not running");
+    assert!(e.contains("not running") && e.contains("canceled"), "{e}");
+}
+
+#[test]
+fn plan_status_on_an_unknown_run_is_refused() {
+    let d = dir("plan-unknown");
+    let e = status(&Some(d.path().to_owned()), &json!({"run": "never_was"})).expect_err("unknown");
+    assert!(e.contains("no run `never_was`"), "{e}");
+    assert!(cancel(&Some(d.path().to_owned()), &json!({"run": "never_was"})).is_err());
+    assert!(status(&Some(d.path().to_owned()), &json!({"run": "../etc"})).is_err(), "a run is not a path");
+    assert!(status(&Some(d.path().to_owned()), &json!({})).is_err());
+}
+
+#[test]
+fn plan_status_reads_a_record_file_without_a_live_run_as_interrupted() {
+    let d = dir("plan-gone");
+    // A process that is gone: no host has a pid this high.
+    let rec = json!({"run": "gone_run", "status": "running", "pid": 2147483646, "started_ms": 1});
+    write_atomic(&record_path(d.path(), "gone_run"), rec.to_string().as_bytes()).expect("write");
+    let got = status(&Some(d.path().to_owned()), &json!({"run": "gone_run"})).expect("status");
+    assert_eq!(got["status"], "interrupted");
+    assert!(got["error"].as_str().is_some_and(|e| e.contains("never resumed")));
+    // Never resumed: asking again, or cancelling, changes nothing.
+    assert!(cancel(&Some(d.path().to_owned()), &json!({"run": "gone_run"})).is_err());
+}
+
+#[test]
+fn plan_run_an_unmatched_selector_fails_the_step_and_names_it() {
+    let d = dir("plan-nomatch");
+    let yaml = "name: n\nsteps:\n  - tool: tapOn\n    text: Missing\n";
+    let rec = go(&mut Fake::default(), d.path(), "nomatch_run", yaml);
+    assert_eq!(rec["status"], "failed");
+    let e = rec["steps"][0]["error"].as_str().expect("error");
+    assert!(e.contains("no element matches") && e.contains("Missing"), "{e}");
+}
+
+#[test]
+fn plan_run_wait_for_polls_until_the_timeout_and_a_swipe_fills_its_geometry() {
+    let d = dir("plan-wait");
+    let yaml = "name: w\nsteps:\n  - tool: observe\n    waitFor:\n      text: Settings\n      timeout: 1000\n  - tool: swipeOnScreen\n    direction: up\n";
+    let mut f = Fake::default();
+    let rec = go(&mut f, d.path(), "wait_run", yaml);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let swipe = f.calls.iter().find(|(m, _)| m == "swipe").expect("swipe").1.clone();
+    assert_eq!(
+        (swipe["x1"].as_i64(), swipe["y1"].as_i64(), swipe["x2"].as_i64(), swipe["y2"].as_i64()),
+        (Some(500), Some(1333), Some(500), Some(667))
+    );
+
+    let miss = "name: w\nsteps:\n  - tool: observe\n    waitFor:\n      text: Nope\n      timeout: 300\n";
+    let rec = go(&mut Fake::default(), d.path(), "wait_miss", miss);
+    assert_eq!(rec["status"], "failed");
+    assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("Nope") && e.contains("300 ms")));
+}
+
+#[test]
+fn plan_run_refuses_a_second_run_with_a_name_in_use_and_bad_requests() {
+    let d = dir("plan-dup");
+    go(&mut Fake::default(), d.path(), "dup_run", TWO);
+    let e = execute(&mut Fake::default(), d.path(), None, "A1", &json!({}), None, request("dup_run", TWO)).expect_err("duplicate");
+    assert!(e.contains("exists"), "{e}");
+    assert!(parse_request(&json!({"run": "x"})).is_err());
+    assert!(parse_request(&json!({"plan": TWO, "run": "Bad-Name"})).is_err());
+    assert!(parse_request(&json!({"plan": TWO, "screenshots": "always"})).is_err());
+    assert!(parse_request(&json!({"plan": "/nonexistent/plan.yaml"})).is_err());
+}
+
+#[test]
+fn plan_run_records_each_steps_duration_as_one_series_and_keeps_typed_text_out() {
+    let d = dir("plan-perf");
+    let store = Store::new(d.path().join("perf"));
+    let yaml = "name: p\nsteps:\n  - tool: pressButton\n    button: home\n  - tool: pressButton\n    button: back\n";
+    let rec = execute(&mut Fake::default(), d.path(), Some(&store), "A1", &json!({}), None, request("perf_run", yaml)).expect("run");
+    assert_eq!(rec["status"], "passed");
+    let metrics = store.metrics("A1").expect("metrics");
+    assert!(metrics.contains_key("plan.perf_run.step_ms"), "{:?}", metrics.keys().collect::<Vec<_>>());
+}

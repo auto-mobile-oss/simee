@@ -1004,6 +1004,25 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Run an AutoMobile plan (a file, or `-` for stdin) on a device and print its record as JSON; exits
+    /// non-zero unless it passed. Each step is a call to the method table (docs/plans.md).
+    PlanRun {
+        device: String,
+        plan: String,
+        /// A value for the plan's `${name}` placeholders: `name=value`, repeatable.
+        #[arg(long = "param", value_name = "NAME=VALUE")]
+        params: Vec<String>,
+        /// Capture nothing when a step fails.
+        #[arg(long)]
+        no_screenshots: bool,
+        /// Name the run, so `plan-cancel` can stop it from another terminal.
+        #[arg(long)]
+        run: Option<String>,
+    },
+    /// A plan run's record as JSON: `running`, `passed`, `failed`, `canceled` or `interrupted`.
+    PlanStatus { run: String },
+    /// Cancel a running plan: the step in progress finishes, then the run ends `canceled`.
+    PlanCancel { run: String },
     /// Android: an app's scheduled jobs as JSON (all apps' without --bundle-id); with --run `<id>`
     /// (and --bundle-id), start that job now.
     Jobs {
@@ -3439,6 +3458,35 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             writeln!(out, "{}", serde_json::to_string_pretty(&call("app_info", params)?)?)?
         }
+        Cmd::PlanRun { device, plan, params, no_screenshots, run } => {
+            let mut values = serde_json::Map::new();
+            for kv in &params {
+                let (k, v) = kv.split_once('=').ok_or_else(|| anyhow::anyhow!("--param is NAME=VALUE, not `{kv}`"))?;
+                values.insert(k.to_owned(), json!(v));
+            }
+            let plan = if plan == "-" {
+                let mut text = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
+                // A plan with no newline would read as a path.
+                if text.contains('\n') { text } else { format!("{text}\n") }
+            } else {
+                std::fs::canonicalize(&plan).map_err(|e| anyhow::anyhow!("{plan}: {e}"))?.to_string_lossy().into_owned()
+            };
+            let mut p = json!({"device": device, "plan": plan, "params": values});
+            if no_screenshots {
+                p["screenshots"] = json!("never");
+            }
+            if let Some(run) = run {
+                p["run"] = json!(run);
+            }
+            let r = call("plan_run", p)?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            if r["status"] != json!("passed") {
+                anyhow::bail!("the plan {}", text(&r["status"]));
+            }
+        }
+        Cmd::PlanStatus { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_status", json!({"run": run}))?)?)?,
+        Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
         Cmd::AppState { device, bundle_id, backend } => {
             let r = call("app_state", json!({"device": device, "bundle_id": bundle_id, "backend": backend}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?

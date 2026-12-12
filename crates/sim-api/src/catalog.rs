@@ -200,6 +200,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         "screenshot_compare" | "screen_compare" => Read,
         // Every check reads through a read method; nothing is written (#2563).
         "gym_check" => Read,
+        // Runs any method its plan's steps name; the record methods read or flip a flag (#3339).
+        "plan_run" => Danger,
+        "plan_status" => Read,
+        "plan_cancel" => Set,
         // Replaces whatever host file is at the caller's path (like `export`); with bodies or reveal
         // it writes secrets too (`call_effect`).
         "network_har" => Danger,
@@ -609,6 +613,7 @@ pub fn group(method: &str) -> Option<Group> {
         "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs"
         | "ui_updates" | "a11y_tree" | "a11y_element" | "method_trace" | "observe" | "watch" | "observe_stop" | "profile_vm"
         | "hit_test" | "foreground" | "highlight" | "screenshot_compare" | "screen_compare" | "gym_check" => Observe,
+        "plan_run" | "plan_status" | "plan_cancel" => Host,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
         | "repair_input" | "siri" => Input,
