@@ -348,6 +348,50 @@ mod tests {
         assert_eq!(read_at(src, 100 << 20, 6), b"SOURCE");
     }
 
+    /// Asserts `dst` holds the same bytes as `src` without reading either whole: the data extents
+    /// of `src` are compared in 1 MiB chunks (the first difference names its offset), the holes
+    /// between them are sampled in `dst`, and `dst` holds no data where `src` has a hole. A file
+    /// system without `SEEK_DATA` has both files compared whole, in chunks.
+    fn assert_same_content(src: &Path, dst: &Path, what: &str) {
+        use rustix::fs::{SeekFrom, seek};
+        const CHUNK: u64 = 1 << 20;
+        let (s, d) = (File::open(src).expect("src"), File::open(dst).expect("dst"));
+        let len = s.metadata().expect("src meta").len();
+        assert_eq!(d.metadata().expect("dst meta").len(), len, "{what}: length");
+        let compare = |from: u64, to: u64| {
+            let (mut a, mut b) = (vec![0u8; CHUNK as usize], vec![0u8; CHUNK as usize]);
+            let mut at = from;
+            while at < to {
+                let n = (to - at).min(CHUNK) as usize;
+                s.read_exact_at(&mut a[..n], at).expect("read src");
+                d.read_exact_at(&mut b[..n], at).expect("read dst");
+                if let Some(i) = (0..n).find(|&i| a[i] != b[i]) {
+                    panic!("{what}: the copy differs at offset {}: {:#x} != {:#x}", at + i as u64, a[i], b[i]);
+                }
+                at += n as u64;
+            }
+        };
+        let mut pos = 0;
+        while pos < len {
+            let Ok(data) = seek(&s, SeekFrom::Data(pos)) else {
+                compare(pos, len);
+                return;
+            };
+            let end = seek(&s, SeekFrom::Hole(data)).map_or(len, |h| h.min(len));
+            if data > pos {
+                // A hole: sampled at both ends and the middle, and nothing of `dst` is data there.
+                for at in [pos, pos + (data - pos) / 2, data - 1] {
+                    assert_eq!(read_at(dst, at, 1), [0u8], "{what}: a hole of the source holds data at {at}");
+                }
+                if let Ok(found) = seek(&d, SeekFrom::Data(pos)) {
+                    assert!(found >= data, "{what}: the copy has data at {found} inside the source's hole {pos}..{data}");
+                }
+            }
+            compare(data, end);
+            pos = end;
+        }
+    }
+
     fn fs_type(dir: &Path) -> String {
         #[cfg(target_vendor = "apple")]
         {
@@ -370,7 +414,7 @@ mod tests {
         if fs_type(&dir) == "apfs" {
             assert_eq!(kind, CloneKind::Reflink, "APFS clones with clonefile");
         }
-        assert_eq!(std::fs::read(&src).expect("src"), std::fs::read(&dst).expect("dst"));
+        assert_same_content(&src, &dst, "copy");
         assert_independent(&src, &dst);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -386,7 +430,7 @@ mod tests {
             assert_eq!(clone_with(&src, &dst, attempt, copy_data, copy_metadata).expect("copy"), CloneKind::Sparse, "{name}");
             let meta = std::fs::metadata(&dst).expect("meta");
             assert_eq!(meta.len(), 256 << 20, "{name}");
-            assert_eq!(std::fs::read(&src).expect("src"), std::fs::read(&dst).expect("dst"), "{name}");
+            assert_same_content(&src, &dst, name);
             assert!(meta.blocks() * 512 < 8 << 20, "{name}: the copy took {} bytes of a 256 MiB hole", meta.blocks() * 512);
             assert_eq!(meta.permissions().mode() & 0o7777, 0o640, "{name}: mode kept");
             if has_xattr {
@@ -598,7 +642,7 @@ mod tests {
         let kind = clone_file(&src, &dst).expect("clone");
         assert_eq!(kind, if reflinks { CloneKind::Reflink } else { CloneKind::Sparse });
         assert_eq!(std::fs::metadata(&dst).expect("meta").permissions().mode() & 0o7777, 0o640);
-        assert_eq!(std::fs::read(&src).expect("src"), std::fs::read(&dst).expect("dst"));
+        assert_same_content(&src, &dst, "copy");
         assert_independent(&src, &dst);
         // A pre-existing destination: refused up front, and the real `reflink` (a racing creator)
         // doesn't touch it either.
@@ -632,7 +676,7 @@ mod tests {
         let (src, dst) = (a.join("src.img"), b.join("dst.img"));
         sparse_image(&src);
         assert_eq!(clone_file(&src, &dst).expect("copy"), CloneKind::Sparse);
-        assert_eq!(std::fs::read(&src).expect("src"), std::fs::read(&dst).expect("dst"));
+        assert_same_content(&src, &dst, "cross volume");
         let _ = std::fs::remove_dir_all(a);
         let _ = std::fs::remove_dir_all(b);
     }
@@ -647,7 +691,7 @@ mod tests {
         clone_file_atomic(&src, &dst).expect("clone");
         assert!(!leftover.exists(), "the old fixed temporary name is cleared");
         assert!(partials(&dir).is_empty(), "no temporary name is left behind");
-        assert_eq!(std::fs::read(&src).expect("src"), std::fs::read(&dst).expect("dst"));
+        assert_same_content(&src, &dst, "copy");
         let _ = std::fs::remove_dir_all(dir);
     }
 
