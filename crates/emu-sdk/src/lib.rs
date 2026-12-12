@@ -2,7 +2,7 @@
 //!
 //! Packages (platform-tools, system images) are resolved from Google's repository manifests,
 //! downloaded with macOS's own `/usr/bin/curl` (resumable, into `<sdk>/.downloads`), checked
-//! against the manifest's size and sha1, unpacked in-process ([`archive`], the `zip` crate) into a
+//! against the manifest's size and sha1, unpacked in-process (`archive`, the `zip` crate) into a
 //! temporary directory under the SDK and renamed into the standard layout. Shelling out to the
 //! system's curl keeps a TLS stack out of the binary; unpacking in-process works the same on every
 //! host, Windows included, which ships curl but no `unzip` (#3671). The host renderer is unpacked
