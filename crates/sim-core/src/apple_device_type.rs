@@ -205,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn unparseable_models_rank_last_and_order_by_identifier() {
+    fn unparsable_models_rank_last_and_order_by_identifier() {
         let types = [device_type("t.z", "z", "iPhone", "invalid"), device_type("t.a", "a", "iPhone", "")];
         let mut reversed = types.clone();
         reversed.reverse();
