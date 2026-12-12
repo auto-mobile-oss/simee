@@ -1853,7 +1853,7 @@ start (#275), from `simee-host`'s `admission`. `admission_check` asks the same q
 - **Cost per device**, by platform and form factor: CPU (percent of one core) and memory while it
   boots and once it is idle. Until this process has seen idle devices of the kind (three
   observations at least), the numbers are docs/benchmarks.md's, except iOS memory: Android (emu, API 36) boots at 250% of a core and 3764 MB and idles at 5.9%
-  and 2.8 GB; iOS (iPhone 17, default profile) boots at 280% and idles at 10% (the settle limit,
+  and 2.8 GB (a seed value from an undated farm run, not a current measurement); iOS (iPhone 17, default profile) boots at 280% and idles at 10% (the settle limit,
   not a measurement), 2900 MB idle and 3500 MB booting (smoke numbers from `footprint` on a loaded host, reported on #1101; not in docs/benchmarks.md until measured on a quiet host). Only phones are measured: other form factors take their
   platform's phone numbers, and `source` says so. A device under 50% of a core over a minute in
   `devices_usage` refines its kind's idle CPU and memory: a rolling average that starts at the
