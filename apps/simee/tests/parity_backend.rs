@@ -633,6 +633,58 @@ impl Drop for RestoreLockScreen {
     }
 }
 
+/// `screen_lock` both ways (#2473): each path sets a PIN, the guest accepts it (`locksettings
+/// verify`), and each clears it with `old`; the two results agree. The guard leaves the AVD with no
+/// lock credential even when the test fails part way.
+#[test]
+#[ignore = "needs a booted AVD with no secure lock in SIMEE_E2E_AVD"]
+fn screen_lock_native_and_stock_agree_on_android() {
+    const PIN: &str = "4821";
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let mut session = sim_api::Session::default();
+    let _clear = ClearLockCredential { avd: avd.clone(), pin: PIN };
+    let mut round = |backend: &str| {
+        let call = |session: &mut sim_api::Session, extra: Value| {
+            let mut p = json!({"device": avd, "backend": backend});
+            p.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+            sim_api::call_method(session, "screen_lock", &p).unwrap_or_else(|e| panic!("screen_lock with backend {backend}: {e}"))
+        };
+        let set = call(&mut session, json!({"pin": PIN}));
+        assert_eq!(set["backend_used"], backend, "{set}");
+        assert_eq!(set["lock"], "pin", "{set}");
+        let verified = locksettings(&mut session, &avd, &["verify", "--old", PIN]);
+        assert!(verified.to_lowercase().contains("verified successfully"), "{backend}: the PIN reads back: {verified}");
+        let cleared = call(&mut session, json!({"none": true, "old": PIN}));
+        assert_eq!(cleared["backend_used"], backend, "{cleared}");
+        assert_eq!(cleared["lock"], "none", "{cleared}");
+        (set, cleared)
+    };
+    let (native, stock) = (round("native"), round("stock"));
+    for (name, n, s) in [("set", &native.0, &stock.0), ("clear", &native.1, &stock.1)] {
+        let diffs = sim_core::backend::parity_diff(n, s, sim_api::backend::parity_ignored("screen_lock"));
+        assert!(diffs.is_empty(), "{name}: native and stock disagree: {diffs:?}\nnative {n}\nstock {s}");
+    }
+    eprintln!("screen_lock parity on {avd}: native {} / {}, stock {} / {}", native.0, native.1, stock.0, stock.1);
+}
+
+/// Clears the lock credential when dropped (with the test's PIN as `old`, then with none), so a
+/// failed test leaves the AVD with no secure lock.
+struct ClearLockCredential {
+    avd: String,
+    pin: &'static str,
+}
+
+impl Drop for ClearLockCredential {
+    fn drop(&mut self) {
+        let mut session = sim_api::Session::default();
+        locksettings(&mut session, &self.avd, &["clear", "--old", self.pin]);
+        locksettings(&mut session, &self.avd, &["clear"]);
+    }
+}
+
 /// `locksettings <args>` in the guest; its output.
 fn locksettings(session: &mut sim_api::Session, avd: &str, args: &[&str]) -> String {
     let r = sim_api::call_method(session, "exec", &json!({"device": avd, "program": "locksettings", "args": args})).expect("locksettings");
