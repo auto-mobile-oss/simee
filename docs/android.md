@@ -1584,7 +1584,8 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   HUD show only the ends (fps, jank, a frame reaching `display.sock`). With
   `SIMEE_FRAME_TRACE=<prefix>` set, `emu` and the desktop each keep a ring of the last 4096 frames'
   stage times (host monotonic clock, `CLOCK_UPTIME_RAW` on macOS, comparable across processes;
-  `sim_core::frame_trace`) and write `<prefix>-<process>-<pid>.jsonl` about once a second. Off
+  `sim_core::frame_trace`) and write `<prefix>-<process>-<pid>.jsonl` about once a second
+  (`SIMEE_FRAME_TRACE_PERIOD_MS` changes that; tests use it). Off
   (the default) a mark is one load and a branch: 2.1 ns per call in a release build on a Linux
   x86_64 VM (`cargo test --release -p simee-core --test frame_trace_off -- --nocapture`; a debug
   build 24 ns); on, it is the clock read and a few atomic stores, with no allocation or lock.
