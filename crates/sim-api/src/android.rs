@@ -4562,6 +4562,7 @@ mod tests {
     #[test]
     fn logs_with_a_stream_fall_back_to_the_files_when_adb_stays_silent() {
         let _one = streaming();
+        crate::android_logs::first_line_for_test(Duration::from_millis(50));
         let (mut s, root, _adb, _emulator) = session("logssilent");
         let (dir, _) = phone_logs(&mut s);
         std::fs::write(dir.join("logcat.txt"), "11-29 09:00:00.000 1 1 I file: kept\n").expect("logcat");
