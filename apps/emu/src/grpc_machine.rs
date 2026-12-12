@@ -2,6 +2,7 @@
 //! guest's virtio input devices, the display's frame store and the run state. Touch and key events
 //! go to the devices the console's `event` and `text` commands use.
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use emu_proto::grpc::controller::{Failure, KeyCodeType, KeyEventType, KeyboardEvent, RunState, TouchEvent};
@@ -127,15 +128,14 @@ impl Frames for Display {
 }
 
 /// The run state: the VMM runs from `run` until it stops and has no pause or reset control, so
-/// RUNNING is the one state that can be set. `booted` is true while a boot's input devices exist
-/// (the VM is up); it doesn't wait for the guest's `sys.boot_completed`.
+/// RUNNING is the one state that can be set. `booted` is the guest's `bootcomplete` event.
 pub struct Machine {
-    pub inputs: Arc<Mutex<Option<emu_vmm::Inputs>>>,
+    pub booted: Arc<AtomicBool>,
 }
 
 impl Run for Machine {
     fn booted(&self) -> bool {
-        self.inputs.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        self.booted.load(Ordering::Acquire)
     }
 
     fn set(&self, state: RunState) -> Result<(), Failure> {
@@ -173,8 +173,10 @@ mod tests {
         let d = Devices::new(Arc::new(Mutex::new(None)));
         assert_eq!(d.touch(&TouchEvent::default()).expect_err("no devices").code, status::UNAVAILABLE);
         assert_eq!(d.key(&key("Enter")).expect_err("no devices").code, status::UNAVAILABLE);
-        let m = Machine { inputs: Arc::new(Mutex::new(None)) };
-        assert!(!m.booted() && m.set(RunState::Running).is_ok());
+        let m = Machine { booted: Arc::new(AtomicBool::new(false)) };
+        assert!(!m.booted(), "not before the guest's bootcomplete");
+        m.booted.store(true, Ordering::Release);
+        assert!(m.booted() && m.set(RunState::Running).is_ok());
         assert_eq!(m.set(RunState::Paused).expect_err("no pause").code, status::UNIMPLEMENTED);
     }
 }

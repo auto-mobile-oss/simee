@@ -619,7 +619,7 @@ fn grpc_services(inst: &instance::Instance, opts: &args::Opts) -> grpc::Services
         inst.audio_inject.clone(),
         std::sync::Arc::new(grpc_machine::Devices::new(inst.inputs.clone())),
         std::sync::Arc::new(grpc_machine::Display(inst.display.clone())),
-        std::sync::Arc::new(grpc_machine::Machine { inputs: inst.inputs.clone() }),
+        std::sync::Arc::new(grpc_machine::Machine { booted: inst.booted.clone() }),
     );
     let hypervisor_type = if cfg!(target_os = "macos") {
         4
@@ -889,6 +889,7 @@ fn boot(
                 if let Some(display) = &inst.display {
                     display.set_rotation(sim_core::rotation::Rotation::Deg0);
                 }
+                inst.booted.store(false, Ordering::Release);
                 cfg = inst.machine_config(opts, launched)?;
                 announce_fold_at_boot(&mut cfg, fold.clone());
             }

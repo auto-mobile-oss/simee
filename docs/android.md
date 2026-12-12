@@ -1363,11 +1363,11 @@ The five unary methods AndroidEnv calls are served too (#3445), each on its own 
 `emu_proto::grpc::controller`'s messages: `getStatus` (version, uptime, VM configuration, the
 display's `hw.lcd.*` keys, a heartbeat that counts calls), `sendTouch` (fingers by identifier, to
 the multi-touch screen), `sendKey` (Linux or USB key codes, DOM `key` names and characters, or
-`text`), `getScreenshot` (PNG, RGBA8888 or RGB888 at the asked size, nearest-neighbor; a zero side
-keeps the aspect; display 0 only; `rotation` is echoed, the frame is already upright) and
+`text`), `getScreenshot` (PNG, RGBA8888 or RGB888 fitted inside the asked width and height as a
+maximum, aspect kept, nearest-neighbor (a zero side means the display's own size); display 0 only; `rotation` is echoed, the frame is already upright) and
 `setVmState`. Limits: the VMM has no pause or reset control, so `setVmState` accepts RUNNING
-and answers `UNIMPLEMENTED` for PAUSED, RESET and the rest; `booted` means the VM's input devices
-exist, not `sys.boot_completed`. Tests run each method over loopback with fake input, frames and
+and answers `UNIMPLEMENTED` for PAUSED, RESET and the rest; `booted` is set by the guest's `bootcomplete`
+event and cleared when it resets. Tests run each method over loopback with fake input, frames and
 run state (`grpc::tests`). Every other method answers `UNIMPLEMENTED`.
 
 - Off by default, as stock. `-grpc <port>` turns it on for one launch; `SIMEE_EMU_GRPC=1`

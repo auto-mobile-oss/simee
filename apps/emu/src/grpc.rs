@@ -228,9 +228,8 @@ impl Controller for Services {
         self.input.key(event)
     }
 
-    /// The latest frame in the format and size asked for: a zero side keeps the display's
-    /// aspect (both zero, its own size); PNG, RGBA8888 or RGB888. Frames are upright, so
-    /// `rotation` is echoed, not applied.
+    /// The latest frame in the format asked for (PNG, RGBA8888 or RGB888), at the size
+    /// [`shot_size`] fits it to. Frames are upright, so `rotation` is echoed, not applied.
     fn screenshot(&self, format: &ImageFormat) -> Result<Image, Failure> {
         let invalid = |m: String| Failure::new(status::INVALID_ARGUMENT, m);
         if format.display != 0 {
@@ -272,20 +271,20 @@ impl Controller for Services {
     }
 }
 
-/// The size a screenshot is made at: the asked side, the other following the display's aspect
-/// when it is 0, the display's own size when both are.
+/// The size a screenshot is made at. The asked width and height are a maximum, as stock's: the
+/// display's own size when either is 0, else the display's size scaled to fit inside them with its
+/// aspect kept (rounded, at least 1 a side), bounded by [`MAX_SHOT_SIDE`] and [`MAX_SHOT_PIXELS`].
 fn shot_size(format: &ImageFormat, (w, h): (u32, u32)) -> Result<(u32, u32), String> {
-    let scale = |side: u32, asked: u32, other: u32| (u64::from(asked) * u64::from(other)).div_ceil(u64::from(side.max(1))).max(1) as u32;
-    let (tw, th) = match (format.width, format.height) {
-        (0, 0) => (w, h),
-        (tw, 0) => (tw, scale(w, tw, h)),
-        (0, th) => (scale(h, th, w), th),
-        (tw, th) => (tw, th),
-    };
-    if tw > MAX_SHOT_SIDE || th > MAX_SHOT_SIDE || u64::from(tw) * u64::from(th) > MAX_SHOT_PIXELS {
+    if format.width == 0 || format.height == 0 || w == 0 || h == 0 {
+        return Ok((w, h));
+    }
+    let fit = (f64::from(format.width) / f64::from(w)).min(f64::from(format.height) / f64::from(h));
+    let side = |n: u32| (f64::from(n) * fit).round().max(1.0);
+    let (tw, th) = (side(w), side(h));
+    if tw > f64::from(MAX_SHOT_SIDE) || th > f64::from(MAX_SHOT_SIDE) || tw * th > MAX_SHOT_PIXELS as f64 {
         return Err(format!("{tw}x{th} is larger than a screenshot may be ({MAX_SHOT_SIDE} a side, {MAX_SHOT_PIXELS} pixels)"));
     }
-    Ok((tw, th))
+    Ok((tw as u32, th as u32))
 }
 
 /// A running server: where it listens and the token its calls must carry.
@@ -1516,14 +1515,20 @@ mod tests {
         assert_eq!((own.format.format, own.format.width), (ImgFormat::Rgba8888, 4));
         let (_, rgb) = shot(ImageFormat { format: ImgFormat::Rgb888, width: 2, height: 1, ..Default::default() });
         assert_eq!((rgb.width, rgb.height, rgb.image.clone()), (2, 1, vec![0, 0, 0, 2, 4, 6]));
-        let (_, aspect) = shot(ImageFormat { format: ImgFormat::Rgb888, width: 2, ..Default::default() });
-        assert_eq!((aspect.width, aspect.height), (2, 1), "the missing side follows the display's aspect");
-        assert_ne!(aspect.seq, rgb.seq);
+        let (_, zero) = shot(ImageFormat { format: ImgFormat::Rgb888, width: 2, ..Default::default() });
+        assert_eq!((zero.width, zero.height), (4, 2), "a zero side means the display's own size");
+        let (_, fit) = shot(ImageFormat { format: ImgFormat::Rgb888, width: 4, height: 4, ..Default::default() });
+        assert_eq!(
+            (fit.width, fit.height, fit.format.width, fit.format.height),
+            (4, 2, 4, 2),
+            "a maximum, aspect kept, actual size reported"
+        );
+        assert_ne!(fit.seq, rgb.seq);
         let (_, png) = shot(ImageFormat { width: 8, height: 4, ..Default::default() });
         assert_eq!(sim_core::frame::png_size(&png.image), Some((8, 4)));
         assert_eq!((png.width, png.height), (8, 4));
         assert_eq!(unary(&srv, "getScreenshot", &ImageFormat { display: 3, ..Default::default() }.encode()).0, "3");
-        assert_eq!(unary(&srv, "getScreenshot", &ImageFormat { width: 100_000, height: 1, ..Default::default() }.encode()).0, "3");
+        assert_eq!(unary(&srv, "getScreenshot", &ImageFormat { width: 100_000, height: 100_000, ..Default::default() }.encode()).0, "3");
         frames.none.store(true, Ordering::Relaxed);
         assert_eq!(unary(&srv, "getScreenshot", &[]).0, "14", "UNAVAILABLE before a frame");
     }
