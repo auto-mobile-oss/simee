@@ -84,24 +84,28 @@ impl Codec {
             Codec::H264 => Err(Error::Unsupported(
                 "no H.264 encoder in this build (macOS has VideoToolbox; Linux and Windows need the `openh264` feature)".into(),
             )),
-            Codec::Hevc10 => Err(Error::Unsupported(format!(
-                "HEVC Main 10 needs a 10-bit HEVC encoder, and {} has none wired to the scene's float target (VideoToolbox's HEVC Main 10 \
-                 on macOS is the planned one; OpenH264 is H.264 only)",
-                host()
-            ))),
+            Codec::Hevc10 => Err(Error::Unsupported(hevc_missing(host_os()))),
             Codec::ProRes4444 | Codec::ProRes4444Xq => Ok(()),
         }
     }
 }
 
-fn host() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "this build"
-    } else if cfg!(target_os = "windows") {
-        "Windows"
-    } else {
-        "this host"
-    }
+fn host_os() -> &'static str {
+    std::env::consts::OS
+}
+
+/// Why `os` (a [`std::env::consts::OS`] name) can't write HEVC Main 10, naming the encoder it
+/// would take. Pure, so every host tests every message (#3658).
+fn hevc_missing(os: &str) -> String {
+    let (host, encoder) = match os {
+        "macos" => ("this build", "VideoToolbox's HEVC Main 10 session is the planned one"),
+        "windows" => ("Windows", "Media Foundation's HEVC encoder MFT is the planned one"),
+        _ => ("this host", "VA-API or an ffmpeg handoff (libx265) is the planned one"),
+    };
+    format!(
+        "HEVC Main 10 needs a 10-bit HEVC encoder, and {host} has none wired to the scene's float target ({encoder}; OpenH264 is H.264 only). \
+         Use codec h264, prores_4444 or prores_4444_xq, which every host writes"
+    )
 }
 
 /// How a take's bitrate is set.
@@ -327,6 +331,16 @@ mod tests {
         assert!(a.1.is_some(), "a keyframe is out");
         assert_eq!(a.1, b.1, "parameter sets");
         assert!(a.0 == b.0, "access units");
+    }
+
+    #[test]
+    fn hevc_refusal_names_each_hosts_missing_encoder() {
+        assert!(hevc_missing("windows").contains("Media Foundation"));
+        assert!(hevc_missing("linux").contains("VA-API") && hevc_missing("linux").contains("libx265"));
+        assert!(hevc_missing("macos").contains("VideoToolbox"));
+        for os in ["windows", "linux", "macos"] {
+            assert!(hevc_missing(os).contains("prores_4444"), "{os} names what it can write");
+        }
     }
 
     #[test]
