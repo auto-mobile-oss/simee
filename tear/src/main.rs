@@ -9,6 +9,7 @@ mod adb_wire;
 mod android_park;
 mod audio_ring;
 mod audio_tee;
+mod bundle;
 mod clock_gate;
 mod ext4_image;
 mod device_queue;
@@ -56,6 +57,7 @@ fn main() {
         Box::new(sparse::SparseTest),
         Box::new(farm::FarmTest { ceiling: false }),
         Box::new(farm::FarmTest { ceiling: true }),
+        Box::new(bundle::BundleTest),
     ];
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");

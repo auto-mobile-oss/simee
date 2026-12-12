@@ -2114,6 +2114,7 @@ dependencies = [
  "simee-aap",
  "simee-android",
  "simee-api",
+ "simee-bundle",
  "simee-core",
  "simee-emu-avd",
  "simee-emu-ext4",
