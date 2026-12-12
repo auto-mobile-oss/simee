@@ -643,6 +643,40 @@ serve_start() {
   done
   bench_die "simee serve didn't open $2"
 }
+# ios_tree_cpu UDID PS_FILE: the simulator's launchd_sim tree in a `ps -Ao pid=,ppid=,time=,args=`
+# snapshot, one "pid cpu-s" line per process; status 1 when the simulator has no launchd_sim.
+ios_tree_cpu() {
+  awk -v udid="/$1/" '
+    function secs(t,   p, n, s, i, d) { d = 0; if (index(t, "-")) { split(t, p, "-"); d = p[1]; t = p[2] }
+      n = split(t, p, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + p[i]; return d * 86400 + s }
+    { pid = $1; parent[pid] = $2; cpu[pid] = secs($3); pids[++np] = pid
+      if (($4 == "launchd_sim" || $4 ~ /\/launchd_sim$/) && index($0, udid)) root = pid }
+    END {
+      if (root == "") exit 1
+      member[root] = 1; grown = 1
+      while (grown) { grown = 0; for (i = 1; i <= np; i++) { p = pids[i]; if (!(p in member) && (parent[p] in member)) { member[p] = 1; grown = 1 } } }
+      for (p in member) printf "%s %.2f\n", p, cpu[p]
+    }' "$2"
+}
+# ios_idle UDID SECONDS: the simulator's process tree over the next SECONDS, printed as
+# "<CPU, % of a core> <footprint, MB> <processes>" (footprint: `footprint`'s summary over the tree's
+# processes at the end, dirty memory with shared pages once; "none" when it printed none); status 1
+# when the simulator has no launchd_sim.
+ios_idle() {
+  local a="$BENCH_WORK/ios-idle-a" b="$BENCH_WORK/ios-idle-b" pct fp n pids
+  ps -Ao pid=,ppid=,time=,args= >"$a"
+  sleep "$2"
+  ps -Ao pid=,ppid=,time=,args= >"$b"
+  ios_tree_cpu "$1" "$b" >"$b.tree" || return 1
+  ios_tree_cpu "$1" "$a" >"$a.tree" || : >"$a.tree"
+  pct=$(awk -v s="$2" 'FNR == NR { before[$1] = $2; next } { d = $2 - ((($1) in before) ? before[$1] : 0); if (d > 0) t += d }
+    END { printf "%.1f\n", 100 * t / s }' "$a.tree" "$b.tree")
+  n=$(wc -l <"$b.tree" | tr -d ' ')
+  pids=$(awk '{ printf "%s ", $1 }' "$b.tree")
+  # shellcheck disable=SC2086 # one argument per PID
+  fp=$(footprint --noCategories $pids 2>/dev/null | awk '/Summary Footprint:/ { v = $3; if ($4 == "GB") v *= 1024; if ($4 == "KB") v /= 1024; printf "%d\n", v }')
+  echo "$pct ${fp:-none} $n"
+}
 # SOCK_DIR: a short directory for unix sockets (the 104-byte sun_path limit rules out a long
 # TMPDIR), removed on exit.
 sock_dir() {
