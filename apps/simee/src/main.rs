@@ -1033,6 +1033,15 @@ enum Cmd {
     Pools { name: Option<String> },
     /// One pass of the pool runner over each pool (or one): boots, parks, reaps and replaces members; prints what it did.
     PoolRun { name: Option<String> },
+    /// Open a broker session on a device matching a requirement (JSON), as JSON.
+    SessionOpen { requirements: String, ttl_s: Option<u64> },
+    /// Reset a broker session's device and release its lease.
+    SessionClose { session: String },
+    /// The broker's open sessions (or all of them), as JSON.
+    Sessions {
+        #[arg(long)]
+        all: bool,
+    },
     /// What an app's SDK declared over the SDK channel, as JSON (docs/design/sdk-channel.md).
     SdkCapabilities {
         device: String,
@@ -3603,6 +3612,18 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Pools { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pools", json!({"name": name}))?)?)?,
         Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
+        Cmd::SessionOpen { requirements, ttl_s } => {
+            let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
+            writeln!(
+                out,
+                "{}",
+                serde_json::to_string_pretty(&call("session_open", json!({"requirements": requirements, "ttl_s": ttl_s}))?)?
+            )?
+        }
+        Cmd::SessionClose { session } => {
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("session_close", json!({"session": session}))?)?)?
+        }
+        Cmd::Sessions { all } => writeln!(out, "{}", serde_json::to_string_pretty(&call("sessions", json!({"all": all}))?)?)?,
         Cmd::SdkCapabilities { device, bundle_id, process, backend } => {
             let params = json!({"device": device, "bundle_id": bundle_id, "process": process, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("sdk_capabilities", params)?)?)?
