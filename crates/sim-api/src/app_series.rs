@@ -361,6 +361,49 @@ mod tests {
         assert!(stream_command(&native_only).is_err(), "simee's own client alone has no resident shell");
     }
 
+    /// A booted AVD whose adb is the shared fake: the sampler reads its apps from one resident
+    /// `adb shell`, run once however many passes it takes, and no one-shot call.
+    #[cfg(unix)]
+    #[test]
+    fn a_booted_avd_is_sampled_through_one_resident_adb_shell() {
+        use std::io::Write;
+        let root = sim_core::scratch::Scratch::short("sa-app-series");
+        let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        android.running_dir = Some(root.join("running"));
+        android.create("phone", "system-images;android-36;google_apis;x86_64", None).expect("create");
+        let adb = sim_android::testing::fake_adb(&android);
+        let _emulator = sim_android::testing::fake_emulator(&android, "phone");
+        let mut s = Session::with_android(android);
+        let (mut sampler, sink) = (Sampler::default(), Fake::default());
+        let start = Instant::now();
+        let mut written = 0;
+        for _ in 0..3 {
+            loop {
+                let n = sampler.record_android(&mut s, 1, Instant::now(), &sink);
+                if n > 0 {
+                    written += n;
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(10), "no pass arrived: {:?}", adb.calls());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // The guest's loop waits on its input: the next pass comes when the fake reads a line.
+            let g = sampler.android.values().next().expect("the phone's sampler");
+            writeln!(g.stream.as_ref().expect("the resident sampler")._input.as_ref().expect("its input"), "next").expect("next pass");
+        }
+        assert_eq!(written, 3, "one row a pass");
+        let named = sink.named.lock().expect("lock");
+        let mem = named.iter().flat_map(|r| &r.2).find(|(m, _)| m == "app.com.example.app.mem.footprint");
+        assert_eq!(mem.map(|m| m.1), Some(30000.0 * 4096.0), "{named:?}");
+        let calls = adb.calls();
+        assert_eq!(calls.iter().filter(|c| c.contains("while :; do ps -A")).count(), 1, "one resident shell: {calls:?}");
+        assert!(!calls.iter().any(|c| c.contains("shell ps -A -o PID,PPID,NAME; echo @stat")), "no one-shot call: {calls:?}");
+    }
+
     #[test]
     fn android_apps_write_nothing_for_an_empty_guest() {
         let sink = Fake::default();
