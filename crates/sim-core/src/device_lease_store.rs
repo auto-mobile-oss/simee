@@ -117,6 +117,9 @@ impl Store {
         if held.contains_key(&self.dir) {
             return Ok(());
         }
+        // Under the table's lock, as every check of a liveness file is: another process's sweep
+        // can't remove this file between its creation and its lock.
+        let _table = self.lock()?;
         let procs = self.dir.join(PROCS);
         fs::create_dir_all(&procs)?;
         let own = proc_name(process_id());
@@ -319,6 +322,69 @@ mod tests {
         }
         assert!(matches!(r, Err(UpdateError::Unwritten(_))), "{r:?}");
         assert!(s.is_vacant());
+    }
+
+    /// Processes of `registrants_racing_each_others_sweeps_all_end_up_registered`.
+    #[test]
+    fn registrant_child() {
+        let (Ok(dir), Ok(n)) = (std::env::var("SIMEE_LEASE_REG_DIR"), std::env::var("SIMEE_LEASE_REG_N")) else { return };
+        let dir = Path::new(&dir);
+        while !dir.join("go").exists() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let result = match Store::new(dir).register() {
+            Ok(()) => "ok".to_owned(),
+            Err(e) => format!("err {e}"),
+        };
+        fs::write(dir.join(format!("reg-{n}")), result).expect("result");
+        while !dir.join("done").exists() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Many processes register at once, each sweeping the others' files as it goes: every one ends
+    /// with its liveness file in place and locked, none loses it to another's sweep.
+    #[test]
+    fn registrants_racing_each_others_sweeps_all_end_up_registered() {
+        if std::env::var_os("SIMEE_LEASE_REG_DIR").is_some() {
+            return;
+        }
+        let dir = Scratch::new("lease-store-8");
+        let exe = std::env::current_exe().expect("exe");
+        let mut children: Vec<_> = (0..12)
+            .map(|n| {
+                std::process::Command::new(&exe)
+                    .args(["--exact", "device_lease_store::tests::registrant_child", "--test-threads=1"])
+                    .env("SIMEE_LEASE_REG_DIR", dir.path())
+                    .env("SIMEE_LEASE_REG_N", n.to_string())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .expect("spawn")
+            })
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        fs::write(dir.path().join("go"), "").expect("go");
+        for n in 0..12 {
+            let f = dir.path().join(format!("reg-{n}"));
+            for _ in 0..4000 {
+                if f.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(fs::read_to_string(&f).expect("a child never answered"), "ok");
+        }
+        let locked = fs::read_dir(dir.path().join(PROCS))
+            .expect("procs")
+            .flatten()
+            .filter(|e| matches!(File::open(e.path()).expect("open").try_lock(), Err(TryLockError::WouldBlock)))
+            .count();
+        fs::write(dir.path().join("done"), "").expect("done");
+        for c in &mut children {
+            assert!(c.wait().expect("wait").success());
+        }
+        assert_eq!(locked, 12, "a registered process lost its liveness file");
     }
 
     /// Child processes of the contention test: each runs this test binary again and tries to take

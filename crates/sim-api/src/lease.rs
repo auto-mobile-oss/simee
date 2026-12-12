@@ -90,9 +90,10 @@ impl Conn {
     pub(crate) fn bind(&mut self) {
         static NEXT: AtomicU32 = AtomicU32::new(1);
         // Registered before the connection can be in the table: a process that never binds one
-        // (the CLI, an MCP call) leaves no liveness file.
-        if let Some(store) = store() {
-            let _ = store.register();
+        // (the CLI, an MCP call) leaves no liveness file. When it can't register, the session stays
+        // unbound, holding by `owner` only: it never claims a lease other processes would drop.
+        if store().is_some_and(|s| s.register().is_err()) {
+            return;
         }
         self.0 = Some(sim_core::device_lease_store::connection(NEXT.fetch_add(1, Ordering::Relaxed)));
     }
