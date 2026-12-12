@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_android::files::fake::{FakeFiles, Root, fake_files_adb};
-use sim_android::testing::{FakeEmulator, fake_emulator};
+use sim_android::testing::{FakeEmulator, fake_emulator, fake_stock_emulator};
 use sim_android::{Android, Device};
 use sim_core::scratch::Scratch;
 use sim_core::sdk_channel::ChannelFile;
@@ -29,6 +29,10 @@ struct Fixture {
 }
 
 fn fixture(tag: &str, root: Root) -> Fixture {
+    fixture_as(tag, root, false)
+}
+
+fn fixture_as(tag: &str, root: Root, stock: bool) -> Fixture {
     let dir = Scratch::short(&format!("sa-arm-{tag}"));
     let image = dir.join("sdk/system-images/android-34/google_apis/x86_64");
     std::fs::create_dir_all(&image).unwrap();
@@ -38,13 +42,18 @@ fn fixture(tag: &str, root: Root) -> Fixture {
     android.running_dir = Some(dir.join("running"));
     android.create("phone", "system-images;android-34;google_apis;x86_64", None).unwrap();
     let fake = fake_files_adb(&android, root);
-    let _emulator = fake_emulator(&android, "phone");
+    let _emulator = if stock { fake_stock_emulator(&android, "phone") } else { fake_emulator(&android, "phone") };
     Fixture { android, fake, _dir: dir, _emulator }
 }
 
 impl Fixture {
     fn device(&self) -> Device {
         self.android.device("phone").unwrap()
+    }
+
+    /// `<avd>/simee/sdk.sock`, emu's native endpoint.
+    fn sock(&self) -> std::path::PathBuf {
+        emu_avd::sdk_socket(&self.device().avd.unwrap().dir)
     }
 
     fn serial(&self) -> String {
@@ -206,4 +215,67 @@ fn sdk_arm_two_first_arms_at_once_share_one_host_and_both_apps_get_welcome() {
     assert_eq!(hello(host_port, OTHER, &b.token)["t"], "welcome");
     f.disarm(APP).unwrap();
     f.disarm(OTHER).unwrap();
+}
+
+/// What a device's SDK does with emu's native endpoint: dial the Unix socket and say hello.
+fn hello_unix(path: &Path, bundle: &str, token: &str) -> Value {
+    let stream = std::os::unix::net::UnixStream::connect(path).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut hello = golden("msg-hello.jsonl");
+    hello["token"] = json!(token);
+    hello["bundle_id"] = json!(bundle);
+    writeln!(&stream, "{hello}").unwrap();
+    let mut line = String::new();
+    BufReader::new(&stream).read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+#[test]
+fn sdk_arm_on_emu_serves_the_native_socket_until_the_last_disarm() {
+    let f = fixture("native", Root::None);
+    let file = f.arm(APP).unwrap();
+    let sock = f.sock();
+    assert_eq!(hello_unix(&sock, APP, &file.token)["t"], "welcome");
+    f.fake.debuggable(OTHER);
+    let other = f.arm(OTHER).unwrap();
+    f.disarm(APP).unwrap();
+    assert_eq!(hello_unix(&sock, OTHER, &other.token)["t"], "welcome", "an app is still armed");
+    f.disarm(OTHER).unwrap();
+    assert!(!sock.exists());
+    assert!(std::os::unix::net::UnixStream::connect(&sock).is_err());
+}
+
+#[test]
+fn sdk_arm_replaces_a_stale_native_socket_file() {
+    let f = fixture("stale", Root::None);
+    let sock = f.sock();
+    // What a crashed simee leaves: a socket file nobody listens on.
+    std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+    assert!(sock.exists());
+    let file = f.arm(APP).unwrap();
+    assert_eq!(hello_unix(&sock, APP, &file.token)["t"], "welcome");
+    f.disarm(APP).unwrap();
+}
+
+#[test]
+fn sdk_arm_names_the_native_socket_another_process_serves() {
+    let f = fixture("live", Root::None);
+    let sock = f.sock();
+    std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
+    let _other = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let err = f.arm(APP).unwrap_err();
+    assert!(err.contains(&sock.display().to_string()), "{err}");
+    assert!(f.fake.reverses().is_empty());
+    assert!(sock.exists(), "the other process's socket stays");
+}
+
+#[test]
+fn sdk_arm_on_a_stock_emulator_listens_on_no_unix_socket() {
+    let f = fixture_as("stock", Root::None, true);
+    let file = f.arm(APP).unwrap();
+    assert!(!f.sock().exists());
+    let hosts: Vec<_> = file.endpoints.iter().map(|e| (e.host.as_str(), e.port)).collect();
+    assert_eq!(hosts, [("127.0.0.1", 41001)]);
+    f.disarm(APP).unwrap();
 }
