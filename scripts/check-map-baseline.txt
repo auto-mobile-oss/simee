@@ -265,7 +265,6 @@ desktop/bezel.rs
 desktop/data.rs
 desktop/disk_use.rs
 desktop/hud.rs
-desktop/jobs.rs
 desktop/link_control.rs
 desktop/list.rs
 desktop/look.rs
