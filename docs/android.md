@@ -493,8 +493,11 @@ debuggable build of the app, or a userdebug or eng system image (`google_apis`, 
 
 `tasks` lists the device's tasks (id, package, windowing mode, bounds, the activity stack from root
 to top, which task is resumed) and `window_mode` moves one between fullscreen, freeform, split
-screen and picture in picture. Both run over adb; their native path (ActivityTaskManager from an
-`app_process` server) isn't built. The parser reads `dumpsys activity activities` in each layout of
+screen and picture in picture. Both run over adb. `tasks` also has a native path from API 30:
+simee's guest agent (the `app_process` server behind `settings`) asks the activity service for the
+same `activities` dump through its binder, with no shell, and the same parser reads it, so both
+paths answer alike. `window_mode`'s native path (ActivityTaskManager's calls from the agent) isn't
+built. The parser reads `dumpsys activity activities` in each layout of
 API 24-36: the task header's `mode=` (API 30+), else the enclosing `Stack #N:` or `RootTask #N:`
 header's (API 28-31), else the top activity's `mWindowingMode`; bounds from the resolved
 `bounds=[l,t][r,b]` (API 30+), the task's `mBounds=Rect(...)`, its root task's, or the top
@@ -625,9 +628,9 @@ reading it back to punch holes) on a Linux VM, against a 40 s floor for inflatin
 (`~/Library/Android/sdk` on macOS, `~/Android/Sdk` on Linux). `SDK_TEST_BASE_URL` (the variable sdkmanager honors) points provisioning at another repository,
 a mirror or a `file://` copy. An API level a tag publishes only
 at extension levels (Automotive's API 34 and 35) resolves to the newest of them. Provisioning
-works on Linux too, for preparing images and AVDs; there `-provision` skips the renderer, since
-only Apple silicon boots guests so far, and `-provision-renderer` installs the Linux one (267 MB
-on disk from a 350 MB archive, 37.3.10).
+works on Linux too: on x86_64 `-provision` installs the renderer (software mode renders with it), on
+hosts that render no guests yet (arm64 Linux) it skips it, and `-provision-renderer` installs it
+anyway (267 MB on disk from a 350 MB archive, 37.3.10).
 
 **The renderer** comes out of the SDK's `emulator` package, fetched on demand: the archive
 (420.6 MB for 37.3.10) is verified like any other, but only `emulator/lib64/**` minus
@@ -659,6 +662,30 @@ the Vulkan image instead (byte-exact, 1.3 ms for 720×1280 on lavapipe; with GL 
 wrong pixels and took 7 ms), so Linux runs the Vulkan-only renderer too. To check an install
 without a VM: `cargo run -p simee-emu-gfxstream --example renderer_caps -- [-vulkan-only] <lib64>
 [moltenvk|lavapipe|swiftshader]` prints capsets 3, 8, 9 and checks a 720×1280 readback.
+
+### The fork's renderer release (#3098)
+
+simee releases `libgfxstream_backend` from its own fork, [auto-mobile-oss/gfxstream](https://github.com/auto-mobile-oss/gfxstream)
+(first tag `simee-2026.12.12`: upstream's pin, unpatched; macOS arm64, Linux x86_64 and arm64).
+`crates/emu-sdk/renderer-pin.txt` pins the tag and, per host, the archive's size and SHA-256
+(the values are the release's `SHA256SUMS`, checked against `sha256sum` of the downloaded
+assets); `emu_sdk::fork` installs it with the verified download (a differing archive is deleted,
+never unpacked) as an overlay: a copy of Google's `lib64` (hard links where the volume allows)
+with only `libgfxstream_backend` replaced, in `$ANDROID_HOME/simee/renderer-fork/<tag>/` with a
+`fork.properties` marker naming the tag, asset and base. ANGLE, SwiftShader, the Vulkan loader
+and the ICDs keep coming from Google. It lives beside `simee/renderer/`, never in it: that
+directory's names are SDK revisions, and a fork tag would be ignored or win by number. The
+newest two tags are kept; `Sdk::prune` removes older ones.
+
+Which loads: `SIMEE_RENDERER_SOURCE=prebuilt|fork`, else Google's prebuilt, except on arm64
+Linux (Google ships none), which defaults to the fork. A preferred source that isn't installed
+falls back to the other, and `Choice::skipped` says so; so does an invalid value (ignored for the default). Only the pinned tag loads as the fork, so pinning back to an older installed tag rolls a bad release back; `prune` keeps the pinned tag. `SIMEE_RENDERER` still wins over both.
+`SIMEE_GFXSTREAM_BASE_URL` points the download at a mirror (the pin still checks it).
+`fork.rs` is the library side; not yet wired: `emu -provision-renderer` calling it, and
+`tooling_inventory` naming the source. The fork's `simee/exports.txt` is checked in as
+`crates/emu-gfxstream/exports.txt` and a test keeps it equal to the `stream_renderer_*` names
+`emu-gfxstream` looks up. Booting API 36 on the fork's build and comparing it with Google's is
+#2102.
 
 AVD defaults favor cheap, fast boots: 720×1280 screen, 2 GB RAM, 4 vCPU, 4 GB data.
 Benchmarks of the stock emulator found that smaller screens boot markedly faster and that RAM
