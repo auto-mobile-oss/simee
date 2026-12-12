@@ -1,10 +1,11 @@
 //! `tasks` and `window_mode` on Android (#2483): the task list with its activity stacks and
 //! windowing modes, and moving a task between fullscreen, freeform, split screen and picture in
 //! picture. Two backends (#2428): stock is adb (`dumpsys activity activities`, `am`, the WM
-//! Shell); native, ActivityTaskManager's calls from an `app_process` server, isn't built, so
-//! `backend::DECLARED` says missing and `auto` runs stock. The parsing and the commands are
-//! `sim_core::tasks`'s and `sim_core::window_mode`'s; this runs them, reading the dump back after
-//! each command until the task shows the mode.
+//! Shell). Native reads `tasks` through simee's guest agent (`sim_android::settings_agent`, the
+//! app_process server, from API 30), which asks the activity service for the same dump with no
+//! shell; `window_mode`'s native path isn't built, so `backend::DECLARED` says missing and `auto`
+//! runs stock. The parsing and the commands are `sim_core::tasks`'s and `sim_core::window_mode`'s;
+//! this runs them, reading the dump back after each command until the task shows the mode.
 
 use std::time::{Duration, Instant};
 
@@ -12,11 +13,25 @@ use serde_json::{Value, json};
 use sim_core::tasks::Tasks;
 use sim_core::window_mode::{self, FREEFORM_SETTINGS, Mode, Request, Target};
 
+use crate::android_ime::{Agent, DeviceAgent};
 use crate::params::{app_param, str_param};
 
-/// Why Android has no native path yet: what `backend: native` answers.
+/// Why `window_mode` has no native path yet: what `backend: native` answers.
 pub(crate) const NATIVE_MISSING: &str =
     "this has no native path yet (ActivityTaskManager's calls from an app_process server); use backend stock or auto";
+
+/// `tasks`' native check: the device has adb and this host can supply the agent. Touches no device.
+pub(crate) fn native_agent<'a>(d: &sim_android::Device, android: &'a sim_android::Android) -> Result<DeviceAgent<'a>, String> {
+    let adb = d.adb(android)?;
+    sim_android::settings_agent::available(android)?;
+    Ok(DeviceAgent { adb, android })
+}
+
+/// `tasks`' native path: the agent's dump of the activity service, parsed as stock's is.
+pub(crate) fn tasks_native(agent: &impl Agent) -> Result<Value, String> {
+    let reply = agent.request(&sim_core::tasks::agent_request()).map_err(|e| format!("tasks: {e}"))?;
+    Ok(sim_core::tasks::from_agent(&reply)?.to_json())
+}
 
 /// How long each command gets to show in the dump, and how often the dump is read.
 const SETTLE: Duration = Duration::from_secs(3);

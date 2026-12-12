@@ -103,6 +103,10 @@
 // again. Replies {"ok":true,"id":<id>,"bound":<bool>}. A delete is deleteAppWidgetId as that host
 // (the service ignores an id the caller doesn't host); replies {"ok":true}.
 //
+// And `tasks`' native path (#2483): the activity service's own dump through `svc` (as above,
+// `dumpsys activity activities`, and only that section), which ActivityTaskManagerService prints;
+// the host parses it as it parses the stock command's.
+//
 // And `users`' native path (#2474), the users as `pm list users` and `am get-current-user` read them:
 //   {"v","op":"users"}
 // IUserManager's getUsers (pre-created users left out, as `pm list users` does), each user's
@@ -1534,10 +1538,14 @@ public final class SimeeSettings {
             return out;
         }
 
-        /** The service commands and dumps `app_ops`, `notification_policy`, `system` and `clock` make, and no others. */
+        /**
+         * The service commands and dumps `app_ops`, `notification_policy`, `system`, `clock`, `widgets`
+         * and `tasks` make, and no others.
+         */
         static boolean served(String call, String service, String[] args) {
             if (call.equals("dump")) {
-                return service.equals("notification") || service.equals("package") || service.equals("appwidget");
+                return service.equals("notification") || service.equals("package") || service.equals("appwidget")
+                        || (service.equals("activity") && args.length == 1 && args[0].equals("activities"));
             }
             if (!call.equals("shell") || args.length == 0) {
                 return false;

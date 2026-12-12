@@ -2,6 +2,8 @@
 //! means on iOS (the bundle's `Info.plist`) and Android 17 (`ACCESS_LOCAL_NETWORK`). Pure logic:
 //! the callers supply flow endpoints and the plist as JSON.
 
+pub mod egress;
+
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde_json::Value;

@@ -716,6 +716,12 @@ impl Sdk {
                 removed.push(r.dir);
             }
         }
+        for r in crate::fork::expired(&self.root) {
+            if std::fs::remove_dir_all(&r.dir).is_ok() {
+                self.say(&format!("removed gfxstream release {}", r.marker.release));
+                removed.push(r.dir);
+            }
+        }
         removed
     }
 

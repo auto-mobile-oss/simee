@@ -392,7 +392,7 @@ mod bench {
 
         fn settings(consumers: usize) -> Settings {
             let args: Vec<String> =
-                ["--encoder", "fake", "--size", "64x64", "--seconds", "1", "--fps", "30", "--consumers", &consumers.to_string()]
+                ["--encoder", "fake", "--size", "64x64", "--seconds", "0.25", "--fps", "30", "--consumers", &consumers.to_string()]
                     .iter()
                     .map(ToString::to_string)
                     .collect();

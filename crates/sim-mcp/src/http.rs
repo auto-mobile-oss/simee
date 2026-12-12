@@ -100,6 +100,11 @@ pub struct Limits {
     pub session_idle: Duration,
     /// The longest one write to a video viewer may block before the viewer is dropped.
     pub stall: Duration,
+    /// How often an open video stream checks that the credential it was opened under still holds.
+    pub recheck: Duration,
+    /// How long a closing connection keeps reading and dropping input after it stops writing, so
+    /// the client can still read the last response (a 413 written before its body).
+    pub linger: Duration,
 }
 
 impl Default for Limits {
@@ -116,6 +121,8 @@ impl Default for Limits {
             ping: Duration::from_secs(15),
             session_idle: Duration::from_secs(3600),
             stall: viewer::STALL,
+            recheck: viewer::RECHECK,
+            linger: Duration::from_millis(500),
         }
     }
 }
@@ -1498,7 +1505,7 @@ fn connection(shared: &Arc<Shared>, slot: &mut Slot, stream: TcpStream, accepted
     let first = accepted + limits.request_timeout;
     let conn = match &shared.tls {
         None => Conn::plain(stream),
-        Some(tls) => match tls.accept(stream, first) {
+        Some(tls) => match tls.accept(stream, first, limits.linger) {
             Ok(conn) => conn,
             // The handshake failed and its connection is closed.
             Err(_) => return,
@@ -1531,7 +1538,7 @@ fn connection(shared: &Arc<Shared>, slot: &mut Slot, stream: TcpStream, accepted
         }
         when = HeadDeadline::FirstByteBy(Instant::now() + limits.keep_alive);
     }
-    reader.get_ref().close();
+    reader.get_ref().close(limits.linger);
 }
 
 /// One request on a connection. Each method returns whether the connection can carry another.
@@ -1713,7 +1720,7 @@ impl Exchange<'_> {
             if now >= expires {
                 return Some("the stream ticket's lifetime ended: `device_view` gives a new one");
             }
-            if now.saturating_duration_since(checked.get()) >= viewer::RECHECK {
+            if now.saturating_duration_since(checked.get()) >= self.shared.config.limits.recheck {
                 checked.set(now);
                 if credential.as_deref().is_some_and(|c| !valid(c)) {
                     return Some("the credential this stream was opened under is no longer valid");

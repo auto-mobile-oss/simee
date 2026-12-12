@@ -79,6 +79,34 @@ The installer and the programs are not yet code-signed, so SmartScreen stops the
 Scoop installs the same programs from the zip; don't install both ways, or two `simee` folders
 end up on `PATH`.
 
+## Linux: Android in software mode
+
+On Linux, `emu` runs x86_64 Android images: in QEMU on KVM where `/dev/kvm` is usable, in QEMU's
+software translation (TCG) where it isn't. arm64 AVDs are refused in software mode, and
+`emu -provision` picks `x86_64` on its own there. This needs **QEMU 11.1 or newer** as
+`qemu-system-x86_64`. Distro packages are older (6.2 panics this guest), so build one with the
+script in the simee source tree: it downloads the pinned release (SHA-256 checked), applies
+simee's patches and prints the binary's path.
+
+```sh
+sudo apt install build-essential ninja-build python3-venv python3-tomli pkg-config \
+  libglib2.0-dev libpixman-1-dev libslirp-dev          # Debian and Ubuntu
+git clone https://github.com/auto-mobile-oss/simee && cd simee
+export EMU_QEMU=$(scripts/qemu-build.sh)               # cached under ~/.cache/simee/qemu
+emu -accel-check                                       # says which QEMU runs the guest, and on what
+emu -provision 36 -tag google_apis                     # platform-tools, the x86_64 image, the renderer
+simee create Pixel --platform android --system-image 36
+simee boot Pixel --timeout 900                         # TCG boots take minutes; the default wait is 120 s
+adb -s emulator-5554 shell
+```
+
+Without a QEMU that is new enough, `emu -avd` and `emu -accel-check` stop with a message that
+names this build script, or that says which QEMU it found and that 11.1 is the minimum. TCG is
+slow (a boot to `sys.boot_completed` took 168 s on a 4-vCPU Xeon VM, 2026-11-26, and frames are drawn on
+the CPU): numbers in
+[benchmarks.md](benchmarks.md#android-software-mode-linux-without-kvm), design in
+[android.md](android.md#software-mode-linux-without-kvm).
+
 ## Linux: the desktop
 
 Extract `simee-desktop` and run it. It needs Vulkan and xkbcommon at run time (Debian and

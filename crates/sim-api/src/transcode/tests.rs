@@ -16,7 +16,7 @@ impl Temp {
 
 /// A fake `ffmpeg`: logs each call (its niceness and arguments), and for the last pass writes
 /// `$0.out` to the output, and keeps a copy of an `audio.pcm` input as `$0.pcm`. `$0.fail` makes it exit 1; `$0.gate` makes it wait for `$0.go` after
-/// reporting half its progress and writing `$0.pid`, with `$0.waiting` saying it is there; `$0.slow` holds each call for that many tenths of a second.
+/// reporting half its progress and writing `$0.pid`, with `$0.waiting` saying it is there; `$0.slow` holds each call for 20 ms.
 /// [`sim_android::testing::write_script`] adds the `#!/bin/sh` line.
 const FAKE: &str = r#"me="$0"
 for last; do :; done
@@ -28,7 +28,7 @@ if [ -f "$me.gate" ]; then
   touch "$me.waiting"
   while [ ! -f "$me.go" ]; do sleep 0.05; done
 fi
-[ -f "$me.slow" ] && sleep 0.3
+[ -f "$me.slow" ] && sleep 0.02
 if [ -f "$me.die" ]; then kill -KILL $$; fi
 echo "pgid=$(ps -o pgid= -p $$ | tr -d " ") ppgid=$(ps -o pgid= -p $PPID | tr -d " ")" > "$me.pg"
 if [ -f "$me.fail" ]; then echo "boom: no space left" >&2; exit 1; fi
@@ -69,6 +69,7 @@ impl Rig {
             },
             wrappers: Vec::new(),
             busy: || false,
+            busy_poll: Duration::from_millis(10),
             sync: |_| Ok(()),
             verify: accept,
             stop: || false,
@@ -492,7 +493,7 @@ fn a_busy_host_makes_the_job_wait() {
     let id = rig.recording("dev", VideoState::Segments);
     std::thread::scope(|scope| {
         let worker = scope.spawn(|| run_job(&rig.store, &rig.env, "dev", &id).unwrap());
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(100));
         assert!(rig.log().is_empty());
         assert_eq!(rig.manifest("dev", &id).video.unwrap().state, VideoState::Segments);
         BUSY.store(false, Ordering::SeqCst);
@@ -535,7 +536,15 @@ fn the_real_ffmpeg_makes_a_webm_the_check_accepts() {
     fs::write(dir.join("video/index.jsonl"), "{\"seq\":0}\n").unwrap();
     fs::write(dir.join("video/seg-000000.m4s"), b"").unwrap();
     rig.store.update("dev", &id, |m| m.span.t1_ns = 2_000_000_000).unwrap();
-    let env = Env { ffmpeg: report.clone(), wrappers: Vec::new(), busy: || false, sync: sync_path, verify, stop: || false };
+    let env = Env {
+        ffmpeg: report.clone(),
+        wrappers: Vec::new(),
+        busy: || false,
+        busy_poll: Duration::from_millis(10),
+        sync: sync_path,
+        verify,
+        stop: || false,
+    };
     assert_eq!(run_job(&rig.store, &env, "dev", &id).unwrap(), Outcome::Committed, "{:?}", rig.manifest("dev", &id).warnings);
 }
 
@@ -592,7 +601,15 @@ fn a_still_tail_is_held_to_the_end_of_the_span() {
     // The clip's last frame is at 1.967 s; the take went on, still, to 3.5 s.
     rig.store.update("dev", &id, |m| m.span.t1_ns = 3_500_000_000).unwrap();
     assert_eq!(source_times(&dir.join("video")), Some((0, 1_966_666_666)));
-    let env = Env { ffmpeg: report.clone(), wrappers: Vec::new(), busy: || false, sync: sync_path, verify, stop: || false };
+    let env = Env {
+        ffmpeg: report.clone(),
+        wrappers: Vec::new(),
+        busy: || false,
+        busy_poll: Duration::from_millis(10),
+        sync: sync_path,
+        verify,
+        stop: || false,
+    };
     assert_eq!(run_job(&rig.store, &env, "dev", &id).unwrap(), Outcome::Committed, "{:?}", rig.manifest("dev", &id).warnings);
     let info = webm::parse(BufReader::new(File::open(dir.join(WEBM)).unwrap())).unwrap();
     assert_eq!(info.last_pts_ns, Some(3_500_000_000), "the last frame is held to the span's end");
@@ -619,7 +636,15 @@ fn a_slow_take_keeps_each_frames_time_and_its_hold_lands_on_the_end() {
     // Frames at 0, 0.5, 1 and 1.5 s; the take went on, still, to 2.7 s (not on the 500 ms grid).
     rig.store.update("dev", &id, |m| m.span.t1_ns = 2_700_000_000).unwrap();
     assert_eq!(source_times(&dir.join("video")), Some((0, 1_500_000_000)));
-    let env = Env { ffmpeg: report.clone(), wrappers: Vec::new(), busy: || false, sync: sync_path, verify, stop: || false };
+    let env = Env {
+        ffmpeg: report.clone(),
+        wrappers: Vec::new(),
+        busy: || false,
+        busy_poll: Duration::from_millis(10),
+        sync: sync_path,
+        verify,
+        stop: || false,
+    };
     assert_eq!(run_job(&rig.store, &env, "dev", &id).unwrap(), Outcome::Committed, "{:?}", rig.manifest("dev", &id).warnings);
     let info = webm::parse(BufReader::new(File::open(dir.join(WEBM)).unwrap())).unwrap();
     assert_eq!(info.last_pts_ns, Some(2_700_000_000), "the last frame is held to the span's end");

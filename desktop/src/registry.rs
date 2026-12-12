@@ -103,6 +103,9 @@ pub fn about(pane: PaneId) -> &'static str {
         PaneId::Events => "The playing recording's input, device, app and marker events, following its playhead",
         PaneId::Performance => "The device's recorded frame rate, jank and CPU, with its budget's breaches marked and a pass/fail line",
         PaneId::CameraSources => "The host's cameras and patterns with live previews, the camera permission, and which devices use each",
+        PaneId::Failures => {
+            "Crashes, ANRs and native crashes from watched devices, grouped by cause, with each group's timeline and report"
+        }
         PaneId::Health => "What `doctor` found on this host, by area, with a fix button for each finding that has one",
     }
 }

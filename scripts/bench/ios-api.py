@@ -36,6 +36,10 @@ Suites (what docs/benchmarks.md and the docs it links publish):
                  later ones, at targets spread over the screen with Settings in front (an iPad
                  device type is used)    "iPad pointer click" (timings only; placement needs the
                  test app)
+  gestures       tap and a 300 ms swipe beside pinch (300 ms), multi_touch tap with 2 and 5 fingers
+                 and a 2-finger swipe, a 3-point drag_path (200 ms a segment) and drag_and_drop
+                 (its defaults: 600 ms press, 500 ms drag, 200 ms pause), with Settings in front
+                 (#1176; timings only: the effect is checked on a device by hand)
 
 --device UDID uses that booted simulator instead of creating one (a lane that claimed and booted it);
 it is neither shut down nor deleted.
@@ -53,7 +57,7 @@ summarize = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(summarize)
 
 SETTINGS = 'com.apple.Preferences'
-SUITES = ['lookup', 'introspection', 'launch', 'input', 'prefs', 'prefs-app', 'defaults', 'mem', 'pointer']
+SUITES = ['lookup', 'introspection', 'launch', 'input', 'prefs', 'prefs-app', 'defaults', 'mem', 'pointer', 'gestures']
 PROBE = 'dev.simee.prefsprobe'
 # prefs_write of each type the iOS backend holds, as (type, value); a round writes each with a new value.
 PROBE_WRITES = [
@@ -256,6 +260,36 @@ def run_suite(c, suite, dev, n, bundle):
         yield 'first click (homes), ms', timed(lambda: c.call('pointer', device=dev, x=x, y=y, action='click'))
         later = [timed(lambda t=t: c.call('pointer', device=dev, x=t[0], y=t[1], action='click')) for t in targets[1:1 + max(3, n // 3)]]
         yield 'later click, ms', statistics.median(later)
+    elif suite == 'gestures':
+        yield from gestures(c, dev, n)
+
+
+def gestures(c, dev, n):
+    """Per-call times of the multi-touch methods next to tap and swipe (one round). Points are
+    fractions of the screen, so any iPhone or iPad works; Settings is relaunched between methods
+    so a drag or pinch that changed its screen doesn't carry over."""
+    size = c.call('screen', device=dev)
+    w, h = size.get('width', 1206), size.get('height', 2622)
+
+    def at(fx, fy):
+        return {'x': int(w * fx), 'y': int(h * fy)}
+
+    calls = [
+        ('tap (default hold)', lambda: c.call('tap', device=dev, **at(0.5, 0.95))),
+        ('swipe, duration_ms 300', lambda: c.call('swipe', device=dev, x1=int(w * 0.5), y1=int(h * 0.7),
+                                                  x2=int(w * 0.5), y2=int(h * 0.5), duration_ms=300)),
+        ('pinch, duration_ms 300', lambda: c.call('pinch', device=dev, direction='out', **at(0.5, 0.5))),
+        ('multi_touch tap, 2 fingers', lambda: c.call('multi_touch', device=dev, action='tap', fingers=2, **at(0.5, 0.95))),
+        ('multi_touch tap, 5 fingers', lambda: c.call('multi_touch', device=dev, action='tap', fingers=5, **at(0.5, 0.95))),
+        ('multi_touch swipe, 2 fingers', lambda: c.call('multi_touch', device=dev, action='swipe', fingers=2,
+                                                        direction='up', **at(0.5, 0.6))),
+        ('drag_path, 3 points', lambda: c.call('drag_path', device=dev, points=[at(0.3, 0.6), at(0.5, 0.5), at(0.7, 0.6)])),
+        ('drag_and_drop (defaults)', lambda: c.call('drag_and_drop', device=dev, **{'from': at(0.5, 0.6), 'to': at(0.5, 0.4)})),
+    ]
+    for name, call in calls:
+        c.call('launch', device=dev, bundle_id=SETTINGS)
+        time.sleep(1)
+        yield f'{name}, ms', med(call, n)
 
 
 probe_logs = {}
