@@ -154,7 +154,7 @@ correct, not that it is fast. GitHub's hosted arm64 runners don't expose `/dev/k
 logs `kvm: HYP mode not available`), so CI runs the emulated smoke test on x86_64. On an arm64
 KVM host, run it natively with `scripts/kvm-smoke.sh --native`, or dispatch the `kvm-arm64`
 workflow on a self-hosted runner. Not yet verified: an Android boot on arm64 KVM hardware and
-numbers against stock on the same host ([benchmarks](benchmarks.md#not-yet-measured)).
+numbers against stock on the same host ([benchmarks](benchmarks-pending.md)).
 
 ## ARM-only native libraries on x86_64 guests (#3046)
 
@@ -1190,7 +1190,7 @@ What this shows:
   revisions whose window-ops table is known to match (37.2.13 and 37.3.10, read from
   `Pkg.Revision` beside the renderer's `lib64`); with any other renderer emu says why and
   composes with Vulkan. The API 29 and 30 boot and idle rows await a quiet-host re-run under
-  GL composition ([benchmarks](benchmarks.md#not-yet-measured)).
+  GL composition ([benchmarks](benchmarks-pending.md)).
 - **google-xr 34's abort is in the guest's import of a YV12 buffer.** Its RenderEngine is
   `skiaglthreaded` on ANGLE over the guest's Vulkan (not Skia on Vulkan), and it aborts the first
   time the decoder's buffer reaches it, with the cache on; offering stock's
@@ -1836,10 +1836,15 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   `-verbose` now also marks the orderly exit's own steps (flushing the logs, removing the
   advertisement, removing the display socket), so a slow one is printed by name, and a stop
   that overruns names it.
-- **Plain `fsync` for guest flushes.** `std`'s `sync_data` is `F_FULLFSYNC` on macOS, which
-  drains the drive cache. It was 75% of the userdata disk thread's time, and APEX
-  decompression on first boot took more than 270 s; with plain `fsync` it takes about 70 s.
-  Writes already sit in the host page cache, so an emulator crash loses nothing either way.
+- **Plain `fsync` for guest flushes, and `-disk-cache unsafe` by default.** `std`'s `sync_data`
+  is `F_FULLFSYNC` on macOS, which drains the drive cache. It was 75% of the userdata disk
+  thread's time, and APEX decompression on first boot took more than 270 s; with plain `fsync`
+  it takes about 70 s. That is the cost of `-disk-cache fsync`, where every guest flush reaches
+  the host as an `fsync`. The default is `-disk-cache unsafe` (`apps/emu/src/args.rs`; software
+  mode's QEMU gets `cache=unsafe` too): guest flushes stay in the host page cache and a
+  persistent disk syncs once when the machine stops. Writes sit in the host page cache either
+  way, so an emulator crash loses nothing; a host crash or power loss can lose what the guest
+  believed was flushed. Whether the default should change, and its measurement, are #3273.
 - **Zero-copy disk I/O.** `pread`/`pwrite` go straight between the image and guest RAM, one
   worker thread per disk, so the vCPU that kicked a queue goes back to the guest at once.
 - **One syscall per block request, no kicks while draining.** Linux sends a 128 KiB request as
@@ -1928,7 +1933,8 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   a Vulkan readback, then `glTexSubImage2D`, which Apple's driver retiles on the CPU
   (`agxsTwiddleAddressCommon` was a fifth of a core in `sample` while a tablet animated). Two
   full-frame copies per frame, so the cost grows with the screen: 16 MB each on a 2560×1600
-  tablet, whose launcher missed 37% of its frames. The guest's GLES runs on ANGLE over its own
+  tablet, whose launcher missed 9.5% of its frames with GL (the "emu with GL" row in
+  [benchmarks](benchmarks.md#frame-pacing); an earlier 37% reading is not in a table, #3270). The guest's GLES runs on ANGLE over its own
   Vulkan, so nothing reads the GL side, and emu starts the renderer without GL (gfxstream's
   `GuestVulkanOnly`): no GL texture, no copy. Frame pacing then beats stock on the phone and the
   tablet ([benchmarks](benchmarks.md#frame-pacing)). Two things change with it. gfxstream's post

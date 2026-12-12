@@ -793,7 +793,7 @@ a used or moved tree), a donor of another repository, and the donor itself. Off 
 different toolchain or `Cargo.lock` is safe: cargo rebuilds what no longer matches. The test is
 `scripts/test-worktree-init.sh` (fake `uname`, `cp` and `cargo`, so it runs on any host with bash);
 it isn't wired into CI or `scripts/check.sh` yet. Timings are smoke runs only, listed under
-[not yet measured](benchmarks.md#not-yet-measured).
+[not yet measured](benchmarks-pending.md).
 
 ## Shared sccache
 

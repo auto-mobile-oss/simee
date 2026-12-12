@@ -234,8 +234,10 @@ still rendered black on slim. That is too much farm density for a wallpaper, so 
 PosterBoard off.
 
 Where the disables live: `launchd_sim` keeps its `launchctl disable`/`enable` overrides on the
-host, in `/private/var/tmp/com.apple.CoreSimulator.SimDevice.<UDID>/disabled.plist` (an XML
-plist of label → bool, one file for all of the device's domains, read when it starts), not in
+host, in `/private/var/tmp/com.apple.CoreSimulator.SimDevice.<UDID>/disabled.plist` (a plist
+of label → bool, one file for all of the device's domains, read when it starts; simee reads and
+rewrites only an XML plist, and leaves a binary one, such as the one AutoMobile's writer makes, untouched
+and unmerged: `sim_core::launchd` answers `None` for it), not in
 the device's data directory. That is why a clone, a new UDID, starts with none. `boot --profile`
 of a shut-down device writes the profile's labels into that file before the boot
 (`sim_core::launchd`, keeping the file's other overrides; the result's `profile.preset` counts the

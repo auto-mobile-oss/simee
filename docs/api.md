@@ -296,6 +296,12 @@ build and the other usual `pm` failures say what to pass; a stalled install says
 simee's own adb client (simee's emu); `auto` falls back to the adb binary otherwise and `fallback_reason` says why. Not run on a
 device yet: the native session against a real guest's `pm` (the unit tests drive it against a fake device).
 
+Coverage (counted from the method table below on 2026-12-12; recount with
+`git grep -c 'backend?' docs/api.md`, which also counts prose lines): 63 of the 301 methods take
+`backend?`. The rest have one path today, so "two backends per capability" is the rule for new
+methods and a coverage that is still growing, not a statement about every method. `help`'s
+`backends` lists, per method and platform, which path exists and which is `"missing"`.
+
 The stock screenshot shows the main display only; `simctl` and `screencap` each get 30 s. A method's two paths are checked against each
 other by `apps/simee/tests/parity_backend.rs`, which runs it both ways on one device and compares
 the results, leaving out the fields that legitimately differ (`sim_api::backend::parity_ignored`).
