@@ -684,11 +684,12 @@ pub fn fake_adb(android: &Android) -> FakeAdb {
     FakeAdb { log: dir.join("adb.log") }
 }
 
-/// The guest's `date`: reads the host's time plus the offset `cmd alarm set-time` left beside it.
-/// Setting it the `date -u` way isn't faked and fails loudly, as does any other form.
+/// The guest's `date`: reads the host's time plus the offset `cmd alarm set-time` left beside it,
+/// in whole seconds (`+%s.%N` prints no fraction: the host's `date` has no `%N`). Setting it the `date -u` way isn't faked and fails loudly, as does any other form.
 const FAKE_DATE: &str = r#"off=$(cat "$(dirname "$0")/clock.offset" 2>/dev/null || echo 0)
 case "$*" in
   "+%s") echo $(( $(/bin/date +%s) + off ));;
+  "+%s.%N") echo "$(( $(/bin/date +%s) + off )).000000000";;
   "+%z") /bin/date +%z;;
   *) echo "fake date: unhandled: $*" >&2; exit 2;;
 esac
