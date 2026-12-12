@@ -188,8 +188,9 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
 - `emu` doesn't implement some of the SDK emulator's flags: `-snapshot`, `-dns-server`, `-http-proxy`,
   `-timezone`, `-ports`, `-feature`, `-selinux`, `-wifi-*`, and the ones that change what boots
   (`-kernel`, `-ramdisk`, `-system`, `-vendor`, `-data`, `-initdata`, `-sdcard`, `-partition-size`,
-  `-cache`, `-datadir`, `-encryption-key`, `-writable-system`). It ignores them with a warning on
-  stderr naming each; `-strict-flags` refuses them instead
+  `-cache`, `-datadir`, `-encryption-key`, `-writable-system`). It refuses the ones that change
+  what boots, naming each (`-simee-lenient-flags` ignores them with a warning instead), and ignores
+  the rest with a warning on stderr; `-strict-flags` refuses all of them
   ([the table](docs/android.md#sdk-emulator-flags-3274)). Its gRPC service (`-grpc`) carries audio
   only; Android Studio's Running Devices needs other methods.
 - Under emu's defaults, played video shows solid green in simee's frame and streams on API 30 and 33 images, and on API 35 google_apis video playback restarts SurfaceFlinger ([#1542](https://github.com/auto-mobile-oss/simee/issues/1542)).
