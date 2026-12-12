@@ -1,0 +1,11 @@
+ACCESSIBILITY MANAGER (dumpsys accessibility)
+
+User state[attributes:{id=0, currentUser=true, visibleBgUserId=-1, touchExplorationEnabled=false, serviceHandlesDoubleTap=false, requestMultiFingerGestures=false, requestTwoFingerPassthrough=false, displayMagnificationEnabled=false, autoclickEnabled=false, nonInteractiveUiTimeout=0, interactiveUiTimeout=0, installedServiceCount=3, magnificationCapabilities=1, magnificationMode=1, magnificationLinkedToFullScreen=false}
+         services:{{com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService=Service[label=TalkBack, feedbackType[FEEDBACK_SPOKEN, FEEDBACK_HAPTIC], capabilities=7, eventTypes=TYPES_ALL_MASK, notificationTimeout=0]}
+         , {dev.jasonpearson.automobile.ctrlproxy/dev.jasonpearson.automobile.ctrlproxy.CtrlProxy=Service[label=CtrlProxy, feedbackType[FEEDBACK_GENERIC], capabilities=11, eventTypes=TYPES_ALL_MASK, notificationTimeout=0]}}
+         Bound services:{}
+         Enabled services:{{dev.jasonpearson.automobile.ctrlproxy/dev.jasonpearson.automobile.ctrlproxy.CtrlProxy}}
+         Binding services:{}
+         Crashed services:{}
+         Touch Explorer Event Handler: null
+         Display Magnification: not available

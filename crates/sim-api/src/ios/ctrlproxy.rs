@@ -674,16 +674,19 @@ mod tests {
     }
 
     #[test]
-    fn ctrlproxy_has_both_paths_on_ios_only() {
-        assert_eq!(crate::methods::platforms("ctrlproxy"), &[Platform::Ios]);
-        assert_eq!(crate::backend::help("ctrlproxy"), Some(json!({"ios": {"native": "all", "stock": "all"}})));
+    fn ctrlproxy_has_both_paths_on_android_and_ios() {
+        assert_eq!(crate::methods::platforms("ctrlproxy"), &[Platform::Android, Platform::Ios]);
+        assert_eq!(
+            crate::backend::help("ctrlproxy"),
+            Some(json!({"android": {"native": "all", "stock": "all"}, "ios": {"native": "all", "stock": "all"}}))
+        );
     }
 
     /// The paths agree on what they read: only the pid, the time waited and the log differ.
     #[test]
     fn parity_leaves_out_only_what_each_run_makes_anew() {
         let ignored = crate::backend::parity_ignored("ctrlproxy");
-        for f in ["pid", "waited_ms", "log"] {
+        for f in ["pid", "waited_ms", "log", "probe_port"] {
             assert!(ignored.contains(&f), "{f}");
         }
         for f in ["running", "port", "installed", "device_id", "runner_bundle_id", "adopted"] {

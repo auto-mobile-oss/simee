@@ -31,6 +31,7 @@ mod android_connectivity;
 mod android_content;
 mod android_controls;
 mod android_crash;
+mod android_ctrlproxy;
 mod android_display_profile;
 mod android_fault;
 mod android_files;

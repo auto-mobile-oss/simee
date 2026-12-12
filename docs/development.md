@@ -508,6 +508,12 @@ test --package-path ondevice/ios/control-proxy`. To run the iPhone runner on a b
 `curl http://127.0.0.1:8765/health` (`TEST_RUNNER_CTRL_PROXY_IOS_TIMEOUT=<s>` ends it). Build output (`build/`,
 `.gradle/`, `OnDevice.xcodeproj`, `CtrlProxy.xcodeproj`, SwiftPM's `.build`, derived data) is not tracked.
 
+On Android, CtrlProxy is the `control-proxy` module's APK (`control-proxy-debug.apk`). `simee ctrlproxy <device> install --apk
+ondevice/out/android/control-proxy-debug.apk` installs it, `enable` adds its accessibility service to
+`enabled_accessibility_services` after the services already there, `status` reads whether it is installed, enabled, bound and
+answering `connected` on its WebSocket port, and `remove` takes the service out and uninstalls (#3324). The Linux tests run these
+steps against a fake adb; the device check, a real APK on an emu AVD, is #2456's.
+
 CI (`ci.yml`): `scripts/ci-scope.py`'s `ondevice` scope is `ondevice/` and the script. When it is set, the Linux
 `ondevice-android` job (in `ci-ok`) builds the APKs, uploads them as the `ondevice-android-apks` artifact (14 days; debug-signed test builds, not releases), and runs the Android modules' unit tests (a pull request runs only the modules it changes and their dependents, `--changed-since origin/<base>`; main runs all), and the `lint-test` macOS job runs the iOS build as one of its
 steps (it also starts for an `ondevice`-only change, with its Rust steps skipped), so a pull request still runs one

@@ -2876,8 +2876,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "ctrlproxy",
-        "device, action?(install|start|status|stop), xctestrun?, port?, timeout_ms?, bundle_id?, backend?(auto|native|stock), set?",
-        "iOS only: CtrlProxy's XCTest runner (ondevice/ios/control-proxy) on a simulator. xctestrun is the runner's .xctestrun \
+        "device, port?, backend?(auto|native|stock); iOS: action?(install|start|status|stop), xctestrun?, timeout_ms?, bundle_id?, set?; Android: action?(install|enable|status|remove), apk?, version?",
+        "CtrlProxy on a device. Android: the APK (`scripts/ondevice-build.sh android`) and its accessibility service, over adb. install is `adb install -r` of apk; enable adds the service to enabled_accessibility_services after the services already there (twice changes nothing) and turns accessibility on; status reads whether it is installed (version_name, version_mismatch against version), enabled, bound by the system and answering `connected` on its WebSocket port (forwarded to a free host port, or port); remove takes the service out, leaving the other services as they were, and uninstalls. Native runs adb over simee's own client (a device simee's emu runs); stock through the `adb` binary, which the status probe's port forward needs on both. Returns {state, installed, version_name, version_code, version_mismatch, enabled, bound, answering, services, probe_port, supported_commands, probe_error, changed, services_before, disabled, uninstalled, apk, backend_used} as the action has them. iOS: CtrlProxy's XCTest runner (ondevice/ios/control-proxy) on a simulator. xctestrun is the runner's .xctestrun \
          from `scripts/ondevice-build.sh ios` (its `ctrlproxy-iphone-xctestrun` line), needed by install and start. install puts \
          the runner and its host app on the device; start installs what is missing, runs the runner's service test with \
          `xcodebuild test-without-building` (in the default device set only) and waits up to timeout_ms (180000; at most \
@@ -3175,6 +3175,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "clipboard_set",
     // Language, locale, an app's language, time zone and right-to-left (#164).
     "locale",
+    // CtrlProxy's APK on Android (#3324) and its XCTest runner on iOS (#2458).
+    "ctrlproxy",
     // Photos and videos into the device's library (#163).
     "add_media",
     // Documents where the system file picker and Files app see them (#3047).
@@ -8516,6 +8518,10 @@ pub(crate) mod tests {
         (
             "haptics",
             "runs the guest's `date` and `dumpsys vibrator_manager`, which the shared fake adb's host sh lacks: android_haptics.rs runs it on a fake guest",
+        ),
+        (
+            "ctrlproxy",
+            "its status reads `dumpsys` and `settings` in the guest, which the shared fake adb's host sh lacks: android_ctrlproxy.rs runs it on a fake guest",
         ),
         (
             "screen_lock",

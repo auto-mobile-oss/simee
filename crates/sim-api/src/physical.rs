@@ -227,6 +227,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "pull_file",
     "display_profile",
     "screen_lock",
+    "ctrlproxy",
     "haptics",
     "locale",
     "add_media",

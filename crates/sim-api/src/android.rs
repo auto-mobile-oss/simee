@@ -1837,6 +1837,8 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             ),
         ),
         m if crate::android_clipboard::METHODS.contains(&m) => crate::android_clipboard::call(&d, m, p),
+        // CtrlProxy's APK and accessibility service (#3324); the row is the iOS runner's (#2458).
+        "ctrlproxy" => crate::android_ctrlproxy::call(&android, &d, p),
         m if crate::android_locale::METHODS.contains(&m) => crate::android_locale::call(&android, &d, m, p),
         m if crate::android_media::METHODS.contains(&m) => crate::android_media::call(&android, &d, m, p),
         m if crate::add_files::METHODS.contains(&m) => crate::add_files::call(&android, &d, m, p),
@@ -2616,6 +2618,8 @@ mod tests {
                         | "act"
                         | "add_files"
                         | "widgets"
+                        // `android_ctrlproxy.rs` runs its stock path on a fake guest; its native one is simee's adb client.
+                        | "ctrlproxy"
                         | "privacy"
                         // A watch's only (#3265): this session's device is a phone;
                         // `wear_runs_stock_and_reads_the_answers` drives it on a watch.

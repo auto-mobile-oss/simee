@@ -2190,6 +2190,52 @@ case "$1 $2" in
 esac
 "#;
 
+/// A guest with CtrlProxy's APK to put on and take off ([`FAKE_CTRLPROXY_ADB`]): `install -r` and
+/// `pm uninstall` of its package, `pm list packages -3`, `pm clear`, `settings get|put|delete|list` on the two accessibility rows, and
+/// the package and accessibility dumps, in the layout the Android 16 images print. State is files beside
+/// the script: `installed` (the version name), `services`, `a11y`, and the flags `unbound` (the system
+/// never binds the service) and `broken` (`install` refuses). `forward` is accepted and logged.
+pub const FAKE_CTRLPROXY_ADB: &str = r#"d="$(dirname "$0")"
+echo "$*" >> "$d/adb.log"
+[ "$1" = "-s" ] && shift 2
+P=dev.jasonpearson.automobile.ctrlproxy
+S=$P/$P.CtrlProxy
+case "$1" in
+  install)
+    if [ -e "$d/broken" ]; then echo "Failure [INSTALL_FAILED_OLDER_SDK]"; exit 1; fi
+    echo 0.0.1 > "$d/installed"; echo "Performing Streamed Install"; echo "Success"; exit 0;;
+  forward) exit 0;;
+  shell) ;;
+  *) echo "fake adb: unhandled: $*" >&2; exit 2;;
+esac
+set -- $(echo "$2" | tr -d "'")
+case "$1 $2 $3 $4" in
+  "settings get secure enabled_accessibility_services") cat "$d/services" 2>/dev/null || echo null;;
+  "settings get secure accessibility_enabled") cat "$d/a11y" 2>/dev/null || echo null;;
+  "settings list secure ")
+    echo "user_setup_complete=1"
+    if [ -e "$d/services" ]; then echo "enabled_accessibility_services=$(cat "$d/services")"; fi
+    if [ -e "$d/a11y" ]; then echo "accessibility_enabled=$(cat "$d/a11y")"; fi;;
+  "settings list system ") echo "font_scale=1.0";;
+  "settings list global ") echo "airplane_mode_on=0";;
+  "pm list packages -3") if [ -e "$d/installed" ]; then echo "package:$P"; fi;;
+  "pm clear $P ") echo Success;;
+  "settings put secure enabled_accessibility_services") echo "$5" > "$d/services";;
+  "settings put secure accessibility_enabled") echo "$5" > "$d/a11y";;
+  "settings delete secure enabled_accessibility_services") rm -f "$d/services"; echo "Deleted 1 rows";;
+  "dumpsys package $P ")
+    if [ -e "$d/installed" ]; then
+      printf 'Packages:\n  Package [%s] (1f3c9a7):\n    userId=10152\n    versionCode=1 minSdk=26 targetSdk=35\n    versionName=%s\n    User 0: ceDataInode=164233 installed=true hidden=false\n\nShared users:\n' "$P" "$(cat "$d/installed")"
+    fi;;
+  "dumpsys accessibility  ")
+    bound="{}"
+    if [ -e "$d/installed" ] && [ ! -e "$d/unbound" ] && grep -q "$S" "$d/services" 2>/dev/null; then bound="{Service[label=CtrlProxy, id=$S]}"; fi
+    printf 'ACCESSIBILITY MANAGER (dumpsys accessibility)\n\nUser state[attributes:{id=0, currentUser=true}\n         services:{{%s=Service[label=CtrlProxy]}}\n         Bound services:%s\n         Enabled services:{{%s}}\n         Binding services:{}\n' "$S" "$bound" "$(cat "$d/services" 2>/dev/null)";;
+  "pm uninstall $P ") if [ -e "$d/installed" ]; then rm -f "$d/installed"; echo Success; else echo "Failure [DELETE_FAILED_INTERNAL_ERROR]"; fi;;
+  *) echo "fake adb: unhandled shell: $*" >&2; exit 2;;
+esac
+"#;
+
 const COMPOSE_START: &str =
     "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nend\n";
 const COMPOSE_STOP: &str = "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nwindow_ns 2000000000\nevents 7\ncallback_ns 9000\ndropped 0\nlambda_unresolved 0\nnode fn 5 2 12 Lcom/example/MainKt; Counter (ILandroidx/compose/runtime/Composer;I)V Main.kt\nend\n";
