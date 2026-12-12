@@ -2122,6 +2122,7 @@ dependencies = [
  "simee-emu-vmm",
  "simee-mcp",
  "simee-host",
+ "simee-encode",
  "simee-netshape",
  "simee-recording",
  "tear-host",

@@ -16,6 +16,7 @@ mod farm;
 mod flock;
 mod guest_time;
 mod hpack;
+mod hub;
 mod journal;
 mod lease;
 mod log_ring;
@@ -48,6 +49,7 @@ fn main() {
         Box::new(device_queue::DeviceQueueTest),
         Box::new(mcp_tasks::TasksTest),
         Box::new(guest_time::GuestTimeTest),
+        Box::new(hub::HubTest),
         Box::new(perf_store::PerfStoreTest),
         Box::new(log_ring::LogRingTest),
         Box::new(ext4_image::Ext4ImageTest),
