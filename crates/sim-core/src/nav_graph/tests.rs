@@ -69,6 +69,8 @@ fn back_is_explicit_or_the_screen_beneath() {
     g.apply(&nav(2, "b", None));
     g.apply(&nav(3, "a", None));
     assert_eq!(edge(&g, "b", "a", Kind::Back).unwrap().count, 1);
+    assert_eq!(edge(&g, "a", "b", Kind::Forward).unwrap().count, 1);
+    assert_eq!(g.edges.len(), 2);
     g.apply(&nav(4, "c", Some(&[("direction", "Pop")])));
     assert!(edge(&g, "a", "c", Kind::Back).is_some());
     assert!(edge(&g, "a", "c", Kind::Forward).is_none());
@@ -132,13 +134,13 @@ fn json_round_trips_and_merge_adds_counts() {
     let mut a = Graph::default();
     a.apply(&nav(1, "a", None));
     a.apply(&nav(2, "b", None));
-    assert_eq!(Graph::parse(&a.to_json()).unwrap(), Graph { stack: vec!["b".into()], ..a.clone() });
+    assert_eq!(Graph::parse(&a.to_json()).unwrap(), Graph { current: None, stack: vec![], ..a.clone() });
     let mut b = Graph::default();
     b.apply(&nav(5, "a", None));
     b.apply(&nav(6, "b", None));
     b.apply(&nav(7, "c", None));
-    let mut m = Graph::parse(&a.to_json()).unwrap();
-    m.merge(&Graph::parse(&b.to_json()).unwrap());
+    let mut m = a.clone();
+    m.merge(&b);
     assert_eq!(m.nodes["a"].visits, 2);
     assert_eq!((m.nodes["a"].first_seen, m.nodes["a"].last_seen), (1, 5));
     let e = edge(&m, "a", "b", Kind::Forward).unwrap();
@@ -152,4 +154,22 @@ fn parse_rejects_other_versions() {
     let g = Graph { version: 9, ..Graph::default() };
     assert!(matches!(Graph::parse(&g.to_json()), Err(ParseError::Version(9))));
     assert!(matches!(Graph::parse("{"), Err(ParseError::Json(_))));
+}
+
+#[test]
+fn restart_keeps_counts_and_starts_the_path_afresh() {
+    let mut g = Graph::default();
+    for (t, d) in [(1, "a"), (2, "b"), (3, "a")] {
+        g.apply(&nav(t, d, None));
+    }
+    let before = g.edges.clone();
+    g.restart();
+    assert_eq!(g.current, None);
+    g.apply(&nav(100, "b", None));
+    assert_eq!(g.edges, before);
+    assert_eq!(g.nodes["b"].visits, 2);
+    // A reload sees the same: the first event after it adds no edge.
+    let mut h = Graph::parse(&g.to_json()).unwrap();
+    h.apply(&nav(200, "a", None));
+    assert_eq!(h.edges, before);
 }

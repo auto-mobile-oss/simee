@@ -22,6 +22,8 @@
 //!
 //! **Files.** [`Graph::to_json`] / [`Graph::parse`] are the form kept per app at
 //! `<state dir>/nav/<bundle>.json`; [`Graph::merge`] adds a loaded file's counts to this one's.
+//! A loaded graph has no current screen and an empty stack: callers call [`Graph::restart`] on a
+//! new SDK session or app launch, which keeps the counts and starts the path afresh.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -260,10 +262,19 @@ impl Graph {
         for e in &other.edges {
             self.bump_edge(e.from.clone(), e.to.clone(), e.kind, e.count, e.last_seen);
         }
-        if other.updated > self.updated || self.current.is_none() {
+        if other.current.is_some() && (other.updated > self.updated || self.current.is_none()) {
             self.current.clone_from(&other.current);
+            self.stack.clone_from(&other.stack);
             self.updated = other.updated;
         }
+    }
+
+    /// A new SDK session or app launch: forget the current screen and the back stack, keep the
+    /// nodes, edges and counts. Without it the next launch's first event would record an edge
+    /// from the last session's final screen.
+    pub fn restart(&mut self) {
+        self.current = None;
+        self.stack.clear();
     }
 
     pub fn to_json(&self) -> String {
@@ -276,9 +287,7 @@ impl Graph {
             return Err(ParseError::Version(g.version));
         }
         g.edges.sort_by(|a, b| (&a.from, &a.to, a.kind).cmp(&(&b.from, &b.to, b.kind)));
-        if let Some(c) = &g.current {
-            g.stack = vec![c.clone()];
-        }
+        g.restart();
         Ok(g)
     }
 
