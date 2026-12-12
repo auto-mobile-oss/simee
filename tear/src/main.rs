@@ -23,6 +23,7 @@ mod journal;
 mod lease;
 mod log_ring;
 mod mcp_tasks;
+mod loss;
 mod perf_store;
 mod recording_feed;
 mod recording_ring;
@@ -59,6 +60,7 @@ fn main() {
         Box::new(avcc_stream::AvccStreamTest),
         Box::new(perf_store::PerfStoreTest),
         Box::new(log_ring::LogRingTest),
+        Box::new(loss::LossTest),
         Box::new(ext4_image::Ext4ImageTest),
         Box::new(sparse::SparseTest),
         Box::new(farm::FarmTest { ceiling: false }),
