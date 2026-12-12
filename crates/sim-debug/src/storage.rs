@@ -126,6 +126,13 @@ pub fn apps(root: &Path, sizes: bool, container_id: impl Fn(&Path) -> Option<Str
     apps
 }
 
+/// Whether `name` is a finished crash report's file: an `.ips` or `.crash`, not the hidden
+/// `.<name>.ips` ReportCrash writes first and renames when done (#3188: `crash_app` named one that
+/// was gone a moment later).
+fn is_report_name(name: &str) -> bool {
+    !name.starts_with('.') && (name.ends_with(".ips") || name.ends_with(".crash"))
+}
+
 /// Crash reports on the host that belong to the device, newest first.
 pub fn crash_reports(udid: &str) -> Vec<String> {
     let Some(home) = std::env::var_os("HOME") else { return Vec::new() };
@@ -133,7 +140,7 @@ pub fn crash_reports(udid: &str) -> Vec<String> {
     let mut found: Vec<(std::time::SystemTime, String)> = fs::read_dir(&dir)
         .map(|it| {
             it.flatten()
-                .filter(|e| e.path().extension().is_some_and(|x| x == "ips" || x == "crash"))
+                .filter(|e| is_report_name(&e.file_name().to_string_lossy()))
                 .filter(|e| fs::read_to_string(e.path()).is_ok_and(|t| t.contains(udid)))
                 .map(|e| {
                     (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path().to_string_lossy().into_owned())
@@ -148,6 +155,15 @@ pub fn crash_reports(udid: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_finished_reports_are_listed() {
+        assert!(is_report_name("Maps-2026-12-11-234427.ips"));
+        assert!(is_report_name("Demo_2026-12-11-101010_host.crash"));
+        assert!(!is_report_name(".Maps-2026-12-11-234427.ips"), "ReportCrash's file in progress");
+        assert!(!is_report_name("Maps.ips.tmp"));
+        assert!(!is_report_name("ips"));
+    }
 
     #[test]
     fn confine_rejects_escapes() {

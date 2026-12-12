@@ -1317,7 +1317,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, bundle_id, signal?(SIGABRT|SIGSEGV|SIGBUS|SIGILL|SIGFPE|SIGTRAP), timeout_ms?(60000, at most 180000), \
          backend?(auto|native|stock); iOS: set?",
         "Crash a running app with a signal (default SIGABRT) and wait for its crash report: {bundle_id, pid, signal, crashed \
-         (the process went, or the system started another), state, report, waited_ms}; report is the one naming the \
+         (the process went, or the system started another), state (`running` when a process of the app is still there \
+         and its front can't be told), report, waited_ms}; report is the one naming the \
          crashed pid (Android: the DropBox report's text, as crash_reports gives it; iOS: the .ips path on the host), null \
          with a note when none came within timeout_ms (the host's ReportCrash can take a minute on a loaded Mac). An app that isn't running is an error. The signal goes only to a pid \
          still the app's: Android checks it with pidof and signals in the same `adb shell`, as the shell user, else as \
@@ -1358,7 +1359,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          executable, minimum_os, sdk, URL schemes), its executable's signature (identifier, team_id, SHA-256 cdhash, kind \
          adhoc|certificate|unsigned) and entitlements (a simulator build's `__entitlements` section first), associated \
          domains, debuggable as get-task-allow, the bundle's modification time as install_time, and deep links (`scheme://`, \
-         `https://` per applinks domain); native finds the bundle container on the host (not a system app's), stock asks \
+         `https://` per applinks domain); native finds the bundle container on the host, or a system app's bundle in the runtime root (its `Applications` or `System/Library/CoreServices`), stock asks \
          `simctl get_app_container` (a booted device)",
     ),
     (

@@ -23,6 +23,12 @@ pub(crate) type Read = (State, Option<i32>, Option<bool>);
 pub(crate) trait Lifecycle: Clock {
     /// One read of the app's state.
     fn read(&mut self) -> Result<Read, String>;
+    /// The pid of the app's running process (`None`: not running), read without asking which app
+    /// is in front: `crash_app` needs only a pid (#3188). A full [`Lifecycle::read`] by default.
+    fn running_pid(&mut self) -> Result<Option<i32>, String> {
+        let (state, pid, _) = self.read()?;
+        Ok(pid.filter(|_| state.running()))
+    }
     /// Presses Home.
     fn home(&mut self) -> Result<(), String>;
     /// Kills the app's process, now that it is in the background (Android: `am kill`; iOS: SIGKILL).
@@ -122,17 +128,22 @@ fn background(l: &mut impl Lifecycle, bundle_id: &str, kill: bool) -> Result<Val
 
 /// `crash_app`: `signal` to the app's process, a wait for it to go, then for the crash report
 /// naming its pid, all within `limit`. An app that isn't running is an error; a report that
-/// didn't come answers `report: null` with a note.
+/// didn't come answers `report: null` with a note. Only pids are read until the end (#3188): an
+/// app whose process is still there (or was started again) is read in full once, and answers
+/// `state: "running"` when that read can't tell whether it is in front.
 fn crash(l: &mut impl Lifecycle, bundle_id: &str, signal: CrashSignal, limit: Duration) -> Result<Value, String> {
     let started = l.now();
-    let (before, pid, _) = l.read()?;
-    let Some(pid) = pid.filter(|_| before.running()) else {
+    let Some(pid) = l.running_pid()? else {
         return Err(format!("{bundle_id} isn't running; launch it first"));
     };
     l.signal(pid, signal)?;
     // A new process of the app (started again by the system) has another pid: the crashed one is gone.
-    let gone = |r: &Read| r.0 == State::Terminated || r.1.is_some_and(|p| p != pid);
-    let ((state, _, _), crashed, _) = poll(l, limit, gone)?;
+    let gone = |now: &Option<i32>| now.is_none_or(|p| p != pid);
+    let (now, crashed, _) = app::wait(l, Poll { limit, interval: app::INTERVAL }, |l| l.running_pid(), gone)?;
+    let state = match now {
+        None => State::Terminated.as_str(),
+        Some(_) => l.read().map_or("running", |r| r.0.as_str()),
+    };
     let left = limit.saturating_sub(l.now() - started);
     let (report, _, _) = app::wait(l, Poll { limit: left, interval: app::REPORT_INTERVAL }, |l| l.report_of(pid), Option::is_some)?;
     let mut answer = json!({
@@ -140,7 +151,7 @@ fn crash(l: &mut impl Lifecycle, bundle_id: &str, signal: CrashSignal, limit: Du
         "pid": pid,
         "signal": signal.name(),
         "crashed": crashed,
-        "state": state.as_str(),
+        "state": state,
         "report": report,
         "waited_ms": (l.now() - started).as_millis() as u64,
     });
@@ -161,6 +172,8 @@ mod tests {
     struct Fake {
         reads: Vec<Read>,
         at: usize,
+        /// Whether a full read fails (iOS: the front app can't be told), pid reads still answering.
+        front_fails: bool,
         log: Vec<String>,
         reports: Vec<Option<String>>,
         t0: Instant,
@@ -169,7 +182,7 @@ mod tests {
 
     impl Fake {
         fn new(reads: Vec<Read>) -> Fake {
-            Fake { reads, at: 0, log: Vec::new(), reports: Vec::new(), t0: Instant::now(), elapsed: Duration::ZERO }
+            Fake { reads, at: 0, front_fails: false, log: Vec::new(), reports: Vec::new(), t0: Instant::now(), elapsed: Duration::ZERO }
         }
     }
 
@@ -177,7 +190,15 @@ mod tests {
         fn read(&mut self) -> Result<Read, String> {
             let r = self.reads[self.at.min(self.reads.len() - 1)];
             self.at += 1;
+            if self.front_fails && r.0.running() && r.2 != Some(true) {
+                return Err("can't tell whether com.example.app is in front".into());
+            }
             Ok(r)
+        }
+        fn running_pid(&mut self) -> Result<Option<i32>, String> {
+            let r = self.reads[self.at.min(self.reads.len() - 1)];
+            self.at += 1;
+            Ok(r.1.filter(|_| r.0.running()))
         }
         fn home(&mut self) -> Result<(), String> {
             self.log.push("home".into());
@@ -314,5 +335,28 @@ mod tests {
         assert!(got["note"].as_str().expect("note").contains("pid 42"));
         let mut l = Fake::new(vec![GONE]);
         assert!(run("crash_app", json!({}), &mut l).expect_err("not running").contains("isn't running"));
+    }
+
+    #[test]
+    fn crash_needs_no_front_read() {
+        // Right after a launch, iOS can't always tell which app is in front: a crash still goes.
+        let mut l = Fake::new(vec![FG, FG, GONE]);
+        l.front_fails = true;
+        l.reports = vec![None, Some("/host/DiagnosticReports/App-2026-12-11.ips".into())];
+        assert!(l.read().is_err(), "a full read fails");
+        l.at = 0;
+        let got = run("crash_app", json!({}), &mut l).expect("crash");
+        assert_eq!(l.log, ["SIGABRT 42"]);
+        assert_eq!((&got["crashed"], &got["state"], &got["pid"]), (&json!(true), &json!("terminated"), &json!(42)));
+        assert!(got["report"].as_str().is_some());
+        // Started again under another pid: crashed, and running when the front can't be told.
+        let mut l = Fake::new(vec![BG, (State::Background, Some(77), Some(false))]);
+        l.front_fails = true;
+        let got = run("crash_app", json!({"timeout_ms": 500}), &mut l).expect("crash");
+        assert_eq!((&got["crashed"], &got["state"]), (&json!(true), &json!("running")));
+        // A process that outlives the signal is not crashed, its state read in full when it can be.
+        let mut l = Fake::new(vec![BG]);
+        let got = run("crash_app", json!({"timeout_ms": 300}), &mut l).expect("crash");
+        assert_eq!((&got["crashed"], &got["state"]), (&json!(false), &json!("background")));
     }
 }
