@@ -105,6 +105,15 @@ impl Archive {
         #[cfg(windows)]
         for (out, target) in &links {
             let src = out.parent().unwrap_or(dest).join(target);
+            // A copy stands in for a link, and only a file's: a link to a directory (`..` included)
+            // would need a real symlink.
+            if !src.is_file() {
+                return Err(Error::Command(format!(
+                    "{} holds the link '{}' -> '{target}', which isn't to a file in the archive: Windows unpacks a link as a copy of its file",
+                    self.path.display(),
+                    out.strip_prefix(dest).unwrap_or(out).display()
+                )));
+            }
             std::fs::copy(&src, out).map_err(io(&src))?;
         }
         // Each link resolved through every other: one that lands outside, by any chain, is refused.
