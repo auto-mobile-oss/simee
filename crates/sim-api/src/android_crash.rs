@@ -17,29 +17,33 @@ const DUMP: sim_android::procs::ExecLimits = sim_android::procs::ExecLimits { ti
 /// `crash_reports` for the running device `d`: every crash report, or `bundle_id`'s app's.
 pub(crate) fn crash_reports(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
     let app = str_param(p, "bundle_id").map(sim_android::apps::package_name).transpose()?;
-    reports(&d.adb(android)?, app)
+    reports(&d.adb(android)?, app, DUMP)
 }
 
 /// The device's crash reports over `adb`, newest first; `app`'s alone when given. Each DropBox
 /// tag is read by its own `dumpsys`, so one tag's large entries (an ANR's stacks) can't push the
 /// others past [`DUMP`]'s cap. A tag whose dump was cut there (DropBox prints oldest first, so
 /// its newest entries are the ones missing) puts a line starting `incomplete:` first in the list.
-fn reports(adb: &sim_android::apps::Adb, app: Option<&str>) -> Result<Value, String> {
-    let (mut entries, cut) = entries(adb, app)?;
+fn reports(adb: &sim_android::apps::Adb, app: Option<&str>, limits: sim_android::procs::ExecLimits) -> Result<Value, String> {
+    let (mut entries, cut) = entries(adb, app, limits)?;
     // Newest first across tags, as one dump of every tag would sort them.
     entries.sort_by(|a, b| b.time.cmp(&a.time));
-    let note = (!cut.is_empty()).then(|| Value::String(incomplete(&cut)));
+    let note = (!cut.is_empty()).then(|| Value::String(incomplete(&cut, limits)));
     let reports = entries.into_iter().map(|e| Value::String(e.report()));
     Ok(Value::Array(note.into_iter().chain(reports).collect()))
 }
 
 /// Every crash entry DropBox holds (`app`'s alone when given), in no order, and the tags whose
 /// dumps reached [`DUMP`]'s cap.
-fn entries(adb: &sim_android::apps::Adb, app: Option<&str>) -> Result<(Vec<sim_core::dropbox::Entry>, Vec<&'static str>), String> {
+fn entries(
+    adb: &sim_android::apps::Adb,
+    app: Option<&str>,
+    limits: sim_android::procs::ExecLimits,
+) -> Result<(Vec<sim_core::dropbox::Entry>, Vec<&'static str>), String> {
     let mut cut = Vec::new();
     let mut entries = Vec::new();
     for tag in sim_core::dropbox::TAGS {
-        let ran = adb.exec("dumpsys", &["dropbox", "--print", tag].map(str::to_owned), &[], DUMP)?;
+        let ran = adb.exec("dumpsys", &["dropbox", "--print", tag].map(str::to_owned), &[], limits)?;
         if ran.exit_code.is_some_and(|c| c != 0) && ran.stdout.trim().is_empty() {
             return Err(format!("dumpsys dropbox --print {tag} failed: {}", ran.stderr.trim()));
         }
@@ -76,7 +80,7 @@ fn watch(adb: &sim_android::apps::Adb, app: Option<&str>, p: &Value, poll: Durat
     let deadline = Instant::now() + wait;
     let mut from = cursor;
     loop {
-        let (all, cut) = entries(adb, app)?;
+        let (all, cut) = entries(adb, app, DUMP)?;
         let got = page(all, from.as_ref());
         // Without a cursor the first call only starts the feed; a wait there would watch for nothing.
         let started = from.is_none();
@@ -91,7 +95,7 @@ fn watch(adb: &sim_android::apps::Adb, app: Option<&str>, p: &Value, poll: Durat
                 out["incomplete"] = Value::String(format!(
                     "{} Failures of {} after the cursor may be missing and the feed can't read past the cap: read the app's logcat \
                      (`logs`) for them",
-                    incomplete(&cut),
+                    incomplete(&cut, DUMP),
                     if cut.len() == 1 { "that tag" } else { "those tags" }
                 ));
             }
@@ -113,11 +117,18 @@ fn failure(e: &sim_core::dropbox::Entry) -> Value {
     json!({"at": e.time, "kind": kind, "tag": e.tag, "process": e.process, "pid": e.pid, "package": e.package, "summary": e.summary, "report": e.report()})
 }
 
-/// The note a list whose `cut` tags' dumps reached [`DUMP`]'s cap starts with.
-fn incomplete(cut: &[&str]) -> String {
+/// The note a list whose `cut` tags' dumps reached `limits`' cap starts with.
+fn incomplete(cut: &[&str], limits: sim_android::procs::ExecLimits) -> String {
+    let cap = limits.max_bytes;
+    let size = if cap >> 20 << 20 == cap {
+        format!("{} MiB", cap >> 20)
+    } else if cap >> 10 << 10 == cap {
+        format!("{} KiB", cap >> 10)
+    } else {
+        format!("{cap} bytes")
+    };
     format!(
-        "incomplete: `dumpsys dropbox --print` printed more than {} MiB for {}, so the newest reports of {} are missing",
-        DUMP.max_bytes >> 20,
+        "incomplete: `dumpsys dropbox --print` printed more than {size} for {}, so the newest reports of {} are missing",
         cut.join(", "),
         if cut.len() == 1 { "that tag" } else { "those tags" }
     )
@@ -131,6 +142,9 @@ mod tests {
     use crate::android_logs::tests::GuestRig;
 
     const SERIAL: &str = "emulator-5554";
+
+    /// A cap the cut test passes instead of building a dump past [`DUMP`]'s 16 MiB.
+    const CUT: sim_android::procs::ExecLimits = sim_android::procs::ExecLimits { timeout: Duration::from_secs(30), max_bytes: 64 << 10 };
 
     /// One app crash per tag the loop asks for, as each `dumpsys dropbox --print <tag>` prints it.
     fn dropbox(rig: &GuestRig) {
@@ -157,7 +171,7 @@ mod tests {
     fn every_crash_comes_back_newest_first_as_a_report() {
         let rig = GuestRig::new("crash-all");
         dropbox(&rig);
-        let got = reports(&rig.adb(SERIAL), None).expect("reports");
+        let got = reports(&rig.adb(SERIAL), None, DUMP).expect("reports");
         let firsts: Vec<&str> =
             got.as_array().expect("list").iter().map(|r| r.as_str().expect("string").lines().next().unwrap_or("")).collect();
         assert_eq!(
@@ -182,32 +196,32 @@ mod tests {
         dropbox(&rig);
         // An ANR dump past the cap: its own tag is cut, the crashes after it in TAGS are whole.
         let anr = "========================================\n2026-11-29 09:00:00 data_app_anr (text, 100 bytes)\nProcess: com.example.app\nPID: 4000\nSubject: Input dispatching timed out\n\n";
-        let stack = "  at a.b.C.d(C.kt:1)\n".repeat(DUMP.max_bytes / 20 + 10);
+        let stack = "  at a.b.C.d(C.kt:1)\n".repeat(CUT.max_bytes / 20 + 10);
         rig.guest_file("dropbox.data_app_anr", &format!("{anr}{stack}"));
-        let got = reports(&rig.adb(SERIAL), None).expect("reports");
+        let got = reports(&rig.adb(SERIAL), None, CUT).expect("reports");
         let list = got.as_array().expect("list");
         assert_eq!(
             list[0].as_str(),
             Some(
-                "incomplete: `dumpsys dropbox --print` printed more than 16 MiB for data_app_anr, so the newest reports of that tag are missing"
+                "incomplete: `dumpsys dropbox --print` printed more than 64 KiB for data_app_anr, so the newest reports of that tag are missing"
             )
         );
         assert!(list.iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("2026-11-29 10:16:00 system_app_crash "))), "a later tag");
         // An app's list keeps the note: what it misses may be the app's.
-        let mine = reports(&rig.adb(SERIAL), Some("com.android.systemui")).expect("mine");
+        let mine = reports(&rig.adb(SERIAL), Some("com.android.systemui"), CUT).expect("mine");
         assert!(mine[0].as_str().is_some_and(|n| n.starts_with("incomplete: ")), "{}", mine[0]);
-        assert_eq!(incomplete(&["a", "b"]).rsplit(" of ").next(), Some("those tags are missing"));
+        assert_eq!(incomplete(&["a", "b"], CUT).rsplit(" of ").next(), Some("those tags are missing"));
     }
 
     #[test]
     fn an_app_gets_its_own_crashes_and_a_device_with_none_an_empty_list() {
         let rig = GuestRig::new("crash-app");
         dropbox(&rig);
-        let mine = reports(&rig.adb(SERIAL), Some("com.example.app")).expect("reports");
+        let mine = reports(&rig.adb(SERIAL), Some("com.example.app"), DUMP).expect("reports");
         assert_eq!(mine.as_array().map(Vec::len), Some(2), "{mine}");
         assert!(mine.as_array().expect("list").iter().all(|r| r.as_str().is_some_and(|r| r.contains(" com.example.app pid "))), "{mine}");
         let empty = GuestRig::new("crash-none");
-        assert_eq!(reports(&empty.adb(SERIAL), None), Ok(json!([])));
+        assert_eq!(reports(&empty.adb(SERIAL), None, DUMP), Ok(json!([])));
     }
 
     #[test]
