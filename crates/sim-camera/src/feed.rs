@@ -455,6 +455,8 @@ struct Shared {
     link: Mutex<Link>,
     stop: AtomicBool,
     readers: Mutex<Vec<Reader>>,
+    /// The first wait before a failed source is opened again ([`RETRY_MIN`] outside tests).
+    retry_min: Duration,
 }
 
 /// A connected reader: a handle on its socket (to cut it off when the feed stops) and its thread.
@@ -489,6 +491,18 @@ impl Feed {
         default_spec: FrameSpec,
         surfaces: Option<Arc<dyn SurfaceLink>>,
     ) -> Result<Feed> {
+        Feed::serve_retrying(hub, path, source, default_spec, surfaces, RETRY_MIN)
+    }
+
+    /// [`Feed::serve_with`], waiting `retry_min` (not [`RETRY_MIN`]) before the first retry.
+    fn serve_retrying(
+        hub: Arc<Hub>,
+        path: impl Into<PathBuf>,
+        source: SourceSpec,
+        default_spec: FrameSpec,
+        surfaces: Option<Arc<dyn SurfaceLink>>,
+        retry_min: Duration,
+    ) -> Result<Feed> {
         let path = path.into();
         let listener = bind(&path)?;
         let shared = Arc::new(Shared {
@@ -498,6 +512,7 @@ impl Feed {
             link: Mutex::new(Link { source, generation: 0 }),
             stop: AtomicBool::new(false),
             readers: Mutex::new(Vec::new()),
+            retry_min,
         });
         let run = shared.clone();
         let accept = thread::Builder::new()
@@ -660,7 +675,8 @@ fn serve(shared: &Shared, stream: &mut Stream) {
             out = Out::Surfaces(sink);
         }
     }
-    let mut backoff = RETRY_MIN;
+    let retry_min = shared.retry_min;
+    let mut backoff = retry_min;
     while !shared.stop.load(Ordering::SeqCst) {
         let (source, generation) = {
             let link = lock(&shared.link);
@@ -668,16 +684,16 @@ fn serve(shared: &Shared, stream: &mut Stream) {
         };
         match stream_source(shared, stream, &mut out, &source, generation, spec) {
             // Relinked: subscribe to the new source.
-            Ok(Streamed::Relinked) => backoff = RETRY_MIN,
+            Ok(Streamed::Relinked) => backoff = retry_min,
             // The source didn't open, or its capture ended: try again after the backoff (at once
             // on a relink).
             Ok(Streamed::Failed { delivered }) => {
                 if delivered {
-                    backoff = RETRY_MIN;
+                    backoff = retry_min;
                 }
                 match wait_for_retry(shared, stream, generation, backoff) {
                     Retry::Gone => return,
-                    Retry::Relinked => backoff = RETRY_MIN,
+                    Retry::Relinked => backoff = retry_min,
                     Retry::Again => backoff = (backoff * 2).min(RETRY_MAX),
                 }
             }
@@ -1427,12 +1443,17 @@ mod tests {
 
     #[test]
     fn a_source_that_keeps_failing_is_retried_with_a_doubling_wait() {
-        let (feed, opened) = feed("backoff", SourceSpec::Solid("red".into()), 30);
+        let opened = Arc::new(AtomicUsize::new(0));
+        let hub = Arc::new(Hub::new(Fake { opened: opened.clone() }));
+        let spec = FrameSpec::new(64, 48, 30).unwrap_or_default();
+        let source = SourceSpec::Solid("red".into());
+        let feed =
+            Feed::serve_retrying(hub, sock("backoff"), source, spec, None, Duration::from_millis(50)).unwrap_or_else(|e| panic!("{e}"));
         let _r = reader(&feed, DEFAULT);
-        // Opens at 0, 0.5 s, 1.5 s, 3.5 s: three in 2.2 s (a flat 250 ms retry would make nine).
-        thread::sleep(Duration::from_millis(2200));
+        // Opens at 0, 50 ms, 150 ms, 350 ms: three in 220 ms (a flat 25 ms retry would make nine).
+        thread::sleep(Duration::from_millis(220));
         let n = opened.load(Ordering::SeqCst);
-        assert!((2..=3).contains(&n), "{n} opens in 2.2 s");
+        assert!((2..=3).contains(&n), "{n} opens in 220 ms");
     }
 
     #[test]

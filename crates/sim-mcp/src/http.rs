@@ -98,6 +98,8 @@ pub struct Limits {
     /// A session with no request for this long is closed, its `GET` stream with it (the stream's
     /// pings are not activity).
     pub session_idle: Duration,
+    /// The longest one write to a video viewer may block before the viewer is dropped.
+    pub stall: Duration,
 }
 
 impl Default for Limits {
@@ -113,6 +115,7 @@ impl Default for Limits {
             write_timeout: Duration::from_secs(30),
             ping: Duration::from_secs(15),
             session_idle: Duration::from_secs(3600),
+            stall: viewer::STALL,
         }
     }
 }
@@ -1695,7 +1698,9 @@ impl Exchange<'_> {
             sim_recording::avcc_stream::CONTENT_TYPE
         );
         let mut out = conn;
-        if conn.set_write_timeout(viewer::STALL).is_err() || out.write_all(start.as_bytes()).and_then(|()| out.flush()).is_err() {
+        if conn.set_write_timeout(self.shared.config.limits.stall).is_err()
+            || out.write_all(start.as_bytes()).and_then(|()| out.flush()).is_err()
+        {
             return false;
         }
         // Each credential check is a token-file stat or a signature check: not on every unit.
