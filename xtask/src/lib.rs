@@ -352,7 +352,7 @@ pub const SHARED_LABELS: [&str; 39] = [
     "fmt (desktop)",
     "desktop lockfile",
     "website lockfile",
-    "sim-core (wasm32-unknown-unknown)",
+    "sim-core, sim-body (wasm32-unknown-unknown)",
     "clippy",
     "rustdoc",
     "macOS test list",
@@ -492,9 +492,9 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     // The website builds sim-core for wasm (#1604): a module not gated off it breaks only that
     // build. One crate, seconds warm, so before the workspace's clippy.
     if mode != Mode::Quick {
-        let label = format!("sim-core ({WASM_TARGET})");
+        let label = format!("sim-core, sim-body ({WASM_TARGET})");
         if have.targets.iter().any(|t| t == WASM_TARGET) {
-            steps.push(step(&label, "cargo", &["check", "-p", "simee-core", "--target", WASM_TARGET, "--quiet"]));
+            steps.push(step(&label, "cargo", &["check", "-p", "simee-core", "-p", "simee-body", "--target", WASM_TARGET, "--quiet"]));
         } else {
             steps.push(skip(&label, &format!("rustup target add {WASM_TARGET}")));
         }
@@ -731,7 +731,7 @@ fn gate_steps(steps: &mut [Planned], host: &Host) {
 /// `fix_hint` prints the same text (a test keeps them equal).
 pub fn fix_hint(label: &str) -> Option<&'static str> {
     match label {
-        "sim-core (wasm32-unknown-unknown)" => Some(WASM_FIX),
+        "sim-core, sim-body (wasm32-unknown-unknown)" => Some(WASM_FIX),
         "desktop lockfile" => Some(LOCK_FIX_DESKTOP),
         "website lockfile" => Some(LOCK_FIX_WEBSITE),
         _ => None,
@@ -743,7 +743,7 @@ const LOCK_FIX_DESKTOP: &str = "a root crate's dependencies changed and desktop/
 const LOCK_FIX_WEBSITE: &str = "a root crate's dependencies changed and website/Cargo.lock didn't follow: run 'cargo update --workspace --manifest-path website/Cargo.toml' (or any cargo build there) and commit the lock; CI's --locked jobs fail on it";
 
 /// [`fix_hint`] for sim-core's wasm check (#1604).
-const WASM_FIX: &str = "the website builds sim-core for wasm: gate a module that needs threads, files, processes or OS entropy with cfg(not(target_family = \"wasm\")) on its mod line in crates/sim-core/src/lib.rs, as recording is, and so the modules that use it";
+const WASM_FIX: &str = "the website builds sim-core and sim-body for wasm (the 3D device view, #3655): gate a module that needs threads, files, processes or OS entropy with cfg(not(target_family = \"wasm\")) on its mod line in the crate's lib.rs (crates/sim-core, crates/sim-body), as recording is, and so the modules that use it";
 
 /// The labels in `plan`'s output, in order (for tests and for `--list`-style output).
 pub fn labels(steps: &[Planned]) -> Vec<&str> {
@@ -1485,13 +1485,13 @@ mod tests {
     /// from every host; without the target it says what to install.
     #[test]
     fn sim_core_is_checked_for_the_websites_wasm_target() {
-        let label = format!("sim-core ({WASM_TARGET})");
+        let label = format!("sim-core, sim-body ({WASM_TARGET})");
         let planned = |mode, host: &Host, have: &Tools| plan(mode, host, have, &files(&["crates/sim-core/src/lib.rs"]));
         for host in [linux(), windows(), mac_host()] {
             let steps = planned(Mode::Changed, &host, &all_tools());
             assert!(
                 steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == label
-                    && s.program == "cargo" && s.args == ["check", "-p", "simee-core", "--target", WASM_TARGET, "--quiet"])),
+                    && s.program == "cargo" && s.args == ["check", "-p", "simee-core", "-p", "simee-body", "--target", WASM_TARGET, "--quiet"])),
                 "{:?}",
                 labels(&steps)
             );
