@@ -68,7 +68,6 @@ pub(crate) const UNSUPPORTED: &[(&str, &str)] = &[
     ("touchpad", CONSOLE_ONLY),
     ("car_start", CONSOLE_ONLY),
     ("car_stop", CONSOLE_ONLY),
-    ("car_prepare", CONSOLE_ONLY),
     ("vehicle", CONSOLE_ONLY),
     ("biometric", CONSOLE_ONLY),
     ("camera_sources", VIRTUAL_DEVICE_ONLY),
@@ -314,6 +313,8 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "device_finish",
     "rotate",
     "select",
+    // Only adb: getprop, dumpsys, the signing ranges and `adb install-multiple` (simee's own client is absent, so auto falls back to stock).
+    "car_prepare",
 ];
 
 /// How `method` fares on a physical Android device; `None` for a method Android devices don't have.
