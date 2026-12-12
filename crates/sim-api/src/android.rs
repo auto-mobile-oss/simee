@@ -1229,6 +1229,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             let mut flags: Vec<String> = balloon.flags().iter().map(|f| (*f).to_owned()).collect();
             flags.extend(hw.flags());
             let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+            if d.running.is_none() && hw.wipe_data {
+                // A wiped userdata has no lock: forget the credential this serve session remembered.
+                crate::android_screen_lock::forget(&d);
+            }
             let note = d.boot_asking_with(&android, timeout, audio, &flags, &crate::progress::launching)?;
             // adbd forgot its reverses when the device stopped: put back the recorded ones (#168).
             // `port_reverse list` shows any that didn't take as inactive.

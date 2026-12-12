@@ -111,11 +111,25 @@ fn run_remembering(
     req: Request,
     run: impl FnOnce(&Request) -> Result<Value, String>,
 ) -> Result<Value, String> {
+    let explicit_old = req.old.is_some();
     let req = match serial {
         Some(s) => with_remembered_old(req, s, udid),
         None => req,
     };
-    let out = run(&req)?;
+    let used_remembered = serial.is_some() && !explicit_old && req.old.is_some();
+    let out = match run(&req) {
+        Ok(out) => out,
+        Err(e) if used_remembered => {
+            // The lock may have changed outside simee: a stale entry must not fail every later call.
+            if let Some(s) = serial {
+                with_store(|m| m.remove(s));
+            }
+            return Err(format!(
+                "{e}; the remembered credential was dropped (the lock may have changed outside simee): pass `old` if there is one, or call again for none"
+            ));
+        }
+        Err(e) => return Err(e),
+    };
     if let Some(s) = serial {
         remember(s, udid, &req.lock);
     }
@@ -205,6 +219,19 @@ mod tests {
         assert!(recalled_pin("emulator-9005", "avd-other").is_none());
         set(&g, "emulator-9005", json!({"password": "hunter22"})).expect("password");
         assert!(recalled_pin("emulator-9005", "avd-x").is_none());
+    }
+
+    #[test]
+    fn a_failed_call_with_a_remembered_old_drops_the_stale_entry() {
+        let ok = guest("Pin set to x\nLock credential cleared\n", Some(0));
+        set(&ok, "emulator-9009", json!({"pin": "4821"})).expect("set");
+        let bad = guest("Error: Lock credential verification failed\n", Some(0));
+        let err = set(&bad, "emulator-9009", json!({"none": true})).expect_err("stale");
+        assert_eq!(bad.seen.borrow()[0], ["locksettings", "clear", "--old", "4821"]);
+        assert!(err.contains("remembered credential was dropped") && !err.contains("4821"), "{err}");
+        assert!(recall("emulator-9009", "avd-x").is_none());
+        set(&ok, "emulator-9009", json!({"none": true})).expect("retry without old");
+        assert_eq!(ok.seen.borrow()[1], ["locksettings", "clear"]);
     }
 
     #[test]
