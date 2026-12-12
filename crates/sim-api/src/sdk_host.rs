@@ -179,6 +179,12 @@ impl SdkHost {
         Ok(token)
     }
 
+    /// Take back `bundle_id`'s token: a `hello` carrying it is refused from now on. Its log and
+    /// the connections already welcomed stay.
+    pub fn disarm(&self, bundle_id: &str) {
+        self.state().armed.retain(|a| a.bundle_id != bundle_id);
+    }
+
     /// Events of `bundle_id` from `cursor` (0 for the oldest kept); `None` if it was never armed.
     pub fn events(&self, bundle_id: &str, cursor: u64, limit: usize) -> Option<ring::Read> {
         self.state().logs.get(bundle_id).map(|r| r.read(cursor, limit))

@@ -2794,6 +2794,14 @@ in front, the keyguard dismissed after each fold, and auto-rotate on in both pos
   only applies to a fold made while turned), so its path is the one measured on 2026-12-10. They
   were not re-measured for this change (no device was available); it is covered by unit tests
   in `sim_core::fold`.
+- **`fold` waits for the layout (2026-12-11).** `fold`, `unfold`, a posture and a hinge angle
+  used to return on the console's OK, in 15-24 ms, while emu still held the old view, so a
+  screenshot right after showed the old layout. emu's `fold status` now says `view: waiting`
+  while a fold's view or a turn waits for the guest, and `fold` polls it (every 50 ms, up to
+  5 s, then an error naming the size the guest didn't reach). On `pixel_fold_37.0` (API 37,
+  release emu, Apple silicon), fold and unfold x4 each took 0.5-1.2 s, and every screenshot
+  right after was the new layout (949x1840 folded, 2208x1840 unfolded). Rotate x4 folded and
+  fold or unfold while turned matched the guest's `cur=` size every time.
 
 ## Whole-system profiler (in progress, #186)
 

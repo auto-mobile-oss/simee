@@ -384,6 +384,12 @@ impl FrameStore {
         self.show(shown, true);
     }
 
+    /// Whether a requested view or a turn still waits for the guest ([`FrameStore::request_view`],
+    /// [`FrameStore::guest_layout`]): readers are shown the layout before it until it goes out.
+    pub fn view_waiting(&self) -> bool {
+        self.view_waiting.load(Ordering::SeqCst)
+    }
+
     /// A view or turn still waiting past its deadline is shown now, on a screen that drew
     /// nothing since.
     pub fn tick_view(&self) {

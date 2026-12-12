@@ -177,8 +177,9 @@ The console takes stock's `fold` (to the AVD's fold posture,
 back), `unfold` (flat) and `posture <id>` (1 closed, 2 half-open, 3 open, 4 flipped, 5 tent), with
 stock's replies (`KO: Device is not foldable`, `KO: Posture 4 not supported`); `sensor set
 hinge-angle0` moves the posture too, and `fold status` (simee) reports the angle, posture, whether
-folded and the display size. `simee fold`, the API's `fold` and the desktop's Fold / Half open /
-Unfold buttons go through them.
+folded, the display size and whether readers see the new layout yet (`view: shown|waiting`).
+`simee fold`, the API's `fold` and the desktop's Fold / Half open / Unfold buttons go through
+them, and under simee return once the new layout is on screen (up to 5 s, then an error).
 
 What the guest sees, as stock gives it:
 

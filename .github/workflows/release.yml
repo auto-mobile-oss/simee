@@ -5,7 +5,11 @@ name: Release
 # (`simee` and every `simee-*` crate) to crates.io and creates the GitHub release (which creates
 # the tag). Pushing a `vX.Y.Z` tag by hand does the same for that tag. Run it by hand
 # (workflow_dispatch) for a dry run on any branch: binaries are built and the crates are packaged
-# and verified, but nothing is uploaded.
+# and verified, but nothing is uploaded. A release PR (a `release/` branch, as scripts/release.sh
+# opens) runs the same dry run, as does a PR that changes this workflow or scripts/release/, so a
+# target that can't build or launch fails on the PR instead of after the merge (v0.5.0's
+# x86_64-apple-darwin link and its arm64 binary that needed macOS 26 both showed only after its
+# tag). Other PRs that touch Cargo.toml start the run and skip at `version`.
 #
 # Every step is safe to rerun: scripts/publish.sh skips crates already on crates.io, and an
 # existing GitHub release gets its assets replaced.
@@ -14,11 +18,15 @@ on:
     branches: [main]
     paths: [Cargo.toml]
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  pull_request:
+    branches: [main]
+    paths: [Cargo.toml, .github/workflows/release.yml, "scripts/release/**"]
   workflow_dispatch:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  # A new push to a PR replaces its dry run; a release is never cut short.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -41,17 +49,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A PR's merge commit and its base, for the files the PR changes.
+          fetch-depth: 2
       - id: v
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
+          HEAD_REF: ${{ github.head_ref }}
         run: |
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if [ "$EVENT" = workflow_dispatch ]; then
             mode=dry-run
+          elif [ "$EVENT" = pull_request ]; then
+            # Every target, before the merge publishes: a release PR, or a change to how releases
+            # are built. Any other PR touching Cargo.toml has nothing to check here.
+            if [[ "$HEAD_REF" == release/* ]] ||
+              grep -qE '^(\.github/workflows/release\.yml|scripts/release/)' <<<"$(git diff --name-only HEAD^1 HEAD)"; then
+              mode=dry-run
+            else
+              echo "not a release PR and the release build is unchanged: no dry run"
+              mode=skip
+            fi
           elif [ "$REF_TYPE" = tag ]; then
             if [ "$REF_NAME" != "v$version" ]; then
               echo "::error::tag $REF_NAME does not match workspace version $version"
@@ -381,10 +402,43 @@ jobs:
       # Members with publish = false (simee-whep-tests, xtask) are never packaged.
       - run: cargo package --locked --workspace --exclude simee-whep-tests --exclude xtask
 
+  # Each macOS archive launches on the oldest macOS simee supports (15: docs/development.md
+  # "Support matrix"), not only where it was built: a binary built against a newer SDK can import
+  # a symbol the older system lacks, and dyld then refuses to start it (v0.5.0's arm64 simee
+  # needed `sqlite3_set_clientdata`, which only macOS 26's libsqlite3 has). Publishing waits for
+  # it.
+  launch:
+    needs: [version, build]
+    if: needs.version.outputs.mode != 'skip'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: aarch64-apple-darwin, os: macos-15}
+          - {target: x86_64-apple-darwin, os: macos-15-intel}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist
+      - name: simee and emu start
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          sw_vers
+          tar xzf "dist/simee-v$VERSION-$TARGET.tar.gz"
+          dir="simee-v$VERSION-$TARGET"
+          "$dir/simee" --version
+          "$dir/emu" -version
+          "$dir/emulator/emu" -version
+
   # crates.io trusted publishing (OIDC): each crate's trusted publisher on crates.io is
   # repository auto-mobile-oss/simee, workflow release.yml, environment crates-io.
   publish:
-    needs: [version, build, package]
+    needs: [version, build, launch, package]
     if: needs.version.outputs.mode == 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 60

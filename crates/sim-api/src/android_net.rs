@@ -205,7 +205,7 @@ fn reverse_path(d: &Device) -> Result<std::path::PathBuf, String> {
 
 /// The recorded mappings, sorted by device port; none when nothing was recorded. A record that
 /// can't be read is an error, never taken for an empty one (an `add` would overwrite it).
-fn read_reverses(d: &Device) -> Result<Vec<Reverse>, String> {
+pub(crate) fn read_reverses(d: &Device) -> Result<Vec<Reverse>, String> {
     let path = reverse_path(d)?;
     match std::fs::read(&path) {
         Ok(bytes) => {
