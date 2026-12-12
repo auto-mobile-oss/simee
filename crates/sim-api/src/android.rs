@@ -578,7 +578,7 @@ pub fn audio_capture_stop(s: &mut Session, p: &Value) -> Result<Value, String> {
     let id = need_str(p, "capture_id")?;
     let avd = id.strip_prefix(sim_android::audio::CAPTURE_ID_PREFIX).ok_or_else(|| format!("no capture `{id}`"))?;
     let android = s.backend().clone();
-    let d = android.device(avd).map_err(|e| format!("capture `{id}`: {e}"))?;
+    let d = android.avd_device(avd).map_err(|e| format!("capture `{id}`: {e}"))?;
     let c = d.audio_capture_stop()?;
     let mut out = json!({
         "frames": c.stats.frames,
