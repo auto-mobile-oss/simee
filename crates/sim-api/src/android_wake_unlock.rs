@@ -74,12 +74,20 @@ impl Guest for Adb {
 
 /// Runs the plan on `g`.
 pub(crate) fn unlock(g: &impl Guest, plan: &Plan) -> Result<Value, String> {
-    wake_unlock::run(&mut OverShell { g, start: Instant::now() }, plan).map(|o| o.to_json())
+    wake_unlock::run(&mut OverShell { g, clock: Clock::Real(Instant::now()) }, plan).map(|o| o.to_json())
+}
+
+/// What [`OverShell`] pauses and reads the elapsed time on.
+enum Clock {
+    Real(Instant),
+    /// A test's: `pause` adds to the time instead of sleeping.
+    #[cfg(test)]
+    Virtual(Duration),
 }
 
 struct OverShell<'a, G> {
     g: &'a G,
-    start: Instant,
+    clock: Clock,
 }
 
 impl<G: Guest> OverShell<'_, G> {
@@ -125,11 +133,19 @@ impl<G: Guest> Unlock for OverShell<'_, G> {
     }
 
     fn pause(&mut self, d: Duration) {
-        std::thread::sleep(d);
+        match &mut self.clock {
+            Clock::Real(_) => std::thread::sleep(d),
+            #[cfg(test)]
+            Clock::Virtual(t) => *t += d,
+        }
     }
 
     fn elapsed(&self) -> Duration {
-        self.start.elapsed()
+        match &self.clock {
+            Clock::Real(start) => start.elapsed(),
+            #[cfg(test)]
+            Clock::Virtual(t) => *t,
+        }
     }
 }
 
@@ -219,9 +235,14 @@ mod tests {
         }
     }
 
+    /// [`unlock`] on a virtual clock: the waits add up without being slept.
+    fn unlock_virtual(g: &Phone, plan: &Plan) -> Result<Value, String> {
+        wake_unlock::run(&mut OverShell { g, clock: Clock::Virtual(Duration::ZERO) }, plan).map(|o| o.to_json())
+    }
+
     #[test]
     fn the_guest_reads_parse_as_foreground_reads_them() {
-        let f = OverShell { g: &Phone::new(false, true, Some("4821")), start: Instant::now() }.read().expect("read");
+        let f = OverShell { g: &Phone::new(false, true, Some("4821")), clock: Clock::Real(Instant::now()) }.read().expect("read");
         assert_eq!((f.screen_on, f.keyguard_showing, f.locked, f.secure), (Some(false), Some(true), Some(true), Some(true)));
     }
 
@@ -247,7 +268,7 @@ mod tests {
         let g = Phone::new(true, true, Some("4821"));
         *g.late.borrow_mut() = 6;
         let plan = plan(Platform::Android, &json!({"pin": "4821"})).expect("plan");
-        let out = unlock(&g, &plan).expect("unlocked");
+        let out = unlock_virtual(&g, &plan).expect("unlocked");
         assert_eq!(out["steps"], json!(["dismiss", "enter_pin"]));
         let seen = g.seen.borrow();
         let typed = seen.iter().position(|l| l.starts_with("unlisted input text")).expect("typed");
@@ -259,7 +280,7 @@ mod tests {
         let g = Phone::new(true, true, Some("4821"));
         *g.late.borrow_mut() = u32::MAX;
         let plan = plan(Platform::Android, &json!({"pin": "4821", "timeout_s": 2})).expect("plan");
-        let err = unlock(&g, &plan).expect_err("no bouncer");
+        let err = unlock_virtual(&g, &plan).expect_err("no bouncer");
         assert!(err.contains("wasn't entered") && !err.contains("4821"), "{err}");
         assert_eq!(g.acts(), ["wm dismiss-keyguard"]);
     }
@@ -285,7 +306,8 @@ mod tests {
                 Err(format!("`adb shell` (input) {line}: timed out"))
             }
         }
-        let err = OverShell { g: &Broken, start: Instant::now() }.enter(&Pin::parse("4821").expect("pin")).expect_err("broken");
+        let err =
+            OverShell { g: &Broken, clock: Clock::Real(Instant::now()) }.enter(&Pin::parse("4821").expect("pin")).expect_err("broken");
         assert!(!err.contains("4821") && err.contains("input text ***"), "{err}");
     }
 

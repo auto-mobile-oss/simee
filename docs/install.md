@@ -79,6 +79,35 @@ The installer and the programs are not yet code-signed, so SmartScreen stops the
 Scoop installs the same programs from the zip; don't install both ways, or two `simee` folders
 end up on `PATH`.
 
+## Windows: the hypervisor
+
+Installing needs no administrator; the Windows Hypervisor Platform does, once. It is the only
+hypervisor Android emulators use on Windows now: Google retires AEHD on 2026-12-31 and the stock
+emulator has not used HAXM since 36.2. `simee doctor` asks the platform itself, without
+elevation, and reports one of four states (`hypervisor.whpx_state`):
+
+| State | What it means | What to do |
+| --- | --- | --- |
+| `enabled` | a partition was created and deleted: a guest can run | nothing |
+| `feature_off` | the optional feature is off | `simee tooling setup --platform android` |
+| `restart_pending` | the feature is on, and the hypervisor starts at the next restart | restart, then run setup again |
+| `firmware_off` | CPU virtualization is off in the firmware (UEFI or BIOS) | turn on Intel VT-x ("Intel Virtualization Technology") or AMD-V ("SVM Mode") in the firmware settings; in a VM, enable nested virtualization on its host. Windows can't change this |
+
+`simee tooling setup --platform android` plans what the host lacks and asks once. When the
+feature is off the plan has exactly one elevated step,
+`Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All -NoRestart`, run
+behind one UAC prompt that you approve (simee never elevates silently; declining stops the run
+and changes nothing). The downloads (platform-tools and the x86_64 system image, API 36
+google_apis unless `--api` and `--tag` say otherwise) run right after it, without waiting for the
+restart. The run then stops with `needs_restart`: simee never restarts the machine. After you
+restart, run the same command (or `tooling_setup` with the same `plan_token`): what is left runs
+and what ran reads `already_done`.
+
+Booting an Android guest on Windows isn't supported yet
+([#2250](https://github.com/auto-mobile-oss/simee/issues/2250)): setup installs the packages, and
+the boot follows. On arm64 Windows setup provisions nothing and says why: simee ships no arm64
+Windows build of `emu` yet.
+
 ## Linux: Android in software mode
 
 On Linux, `emu` runs x86_64 Android images: in QEMU on KVM where `/dev/kvm` is usable, in QEMU's

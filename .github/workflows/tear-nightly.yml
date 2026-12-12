@@ -1,0 +1,104 @@
+name: Tear nightly
+
+# simee's Tear models (tear/, docs/tear.md), outside pull request CI (owner decision 2026-12-11 on
+# #3362: nightly only, not in `ci-ok`, nothing waits for it). The nightly run tries every model at a
+# fixed seed with a time budget, then checks that each model's planted bug still fails (a model
+# that can't fail proves nothing). `workflow_dispatch` runs it on any branch: one model, another
+# seed or more runs, or a replay token from a failure:
+#   gh workflow run tear-nightly.yml --ref "$BRANCH" -f test=journal -f replay=tpbt1_...
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Trials per model
+        default: "2000"
+      seed:
+        description: The 64-bit seed (fixed, so a night's run can be repeated exactly)
+        default: "1"
+      test:
+        description: One model's id (empty runs every model)
+        default: ""
+      replay:
+        description: A tpbt1_ token to replay (needs `test`)
+        default: ""
+
+concurrency:
+  group: tear-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+  RUSTUP_MAX_RETRIES: 10
+
+jobs:
+  tear:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RUNS: ${{ inputs.runs || '2000' }}
+      SEED: ${{ inputs.seed || '1' }}
+      TEST: ${{ inputs.test }}
+      REPLAY: ${{ inputs.replay }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      # The tear CLI at the rev tear-host is pinned to (scripts/tear.sh install), a few MB cached by
+      # that rev. The models' own build isn't cached: the repository's Actions cache is full, and a
+      # cold debug build of tear/ is a few minutes of a nightly run.
+      - id: rev
+        run: echo "rev=$(sed -n 's/^tear-host = .*rev = "\([0-9a-f]*\)".*/\1/p' tear/Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - id: cli
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/tear
+          key: tear-cli-${{ runner.os }}-${{ steps.rev.outputs.rev }}
+      - if: steps.cli.outputs.cache-hit != 'true'
+        run: scripts/tear.sh install
+      - name: Check the inputs
+        run: |
+          [[ $RUNS =~ ^[0-9]+$ && $SEED =~ ^[0-9]+$ ]] || { echo "runs and seed must be numbers"; exit 1; }
+          [[ -z $TEST || $TEST =~ ^[a-z0-9-]+$ ]] || { echo "test must be a model id"; exit 1; }
+          [[ -z $REPLAY || ($REPLAY =~ ^tpbt1_[A-Za-z0-9_-]+$ && -n $TEST) ]] || { echo "replay needs a tpbt1_ token and a test"; exit 1; }
+      # Builds first (scripts/tear.sh: tear's own freshness check can run a stale binary,
+      # anomalyco/tear#7), then the run; the log keeps every failure's trace and replay token.
+      - name: Models
+        run: |
+          set -o pipefail
+          args=()
+          [[ -z $TEST ]] || args+=(--test "$TEST")
+          if [[ -n $REPLAY ]]; then
+            args+=(--replay "$REPLAY")
+          else
+            args+=(--runs "$RUNS" --seed "$SEED" --time 25m --keep-going)
+          fi
+          scripts/tear.sh test "${args[@]}" --out "$RUNNER_TEMP/tear-report.json" 2>&1 | tee "$RUNNER_TEMP/tear.log"
+      - name: Planted bugs
+        if: ${{ !cancelled() && inputs.replay == '' }}
+        run: |
+          set -o pipefail
+          args=()
+          [[ -z $TEST ]] || args+=(--test "$TEST")
+          scripts/tear.sh plant "${args[@]}" --runs 300 --seed "$SEED" 2>&1 | tee "$RUNNER_TEMP/tear-plant.log"
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          [[ ! -f $RUNNER_TEMP/tear.log ]] || scripts/tear.sh summary "$RUNNER_TEMP/tear.log" >> "$GITHUB_STEP_SUMMARY"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tear-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/tear.log
+            ${{ runner.temp }}/tear-plant.log
+            ${{ runner.temp }}/tear-report.json
+          if-no-files-found: ignore

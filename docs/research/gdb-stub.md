@@ -108,9 +108,12 @@ the items that need one are under "Not yet measured".
   sampler"). A debugger needs the same shape, extended to writes.
 - **Registers wrapped.** `emu_hvf::Vcpu::{reg, set_reg, sys_reg, set_sys_reg}` cover x0-x30,
   PC, CPSR, FPCR, FPSR and a handful of `SysReg`s (`MPIDR_EL1`, `SCTLR_EL1`, `TTBR0/1_EL1`,
-  `TCR_EL1`, the vtimer's). Not wrapped: the 32 SIMD&FP `Q` registers
-  (`hv_vcpu_get_simd_fp_reg` in the SDK's `hv_vcpu.h`), `SP_EL0`/`SP_EL1`, `ELR_EL1`,
-  `SPSR_EL1`, and the debug registers. On KVM, `emu_kvm::Vcpu::{core_reg, set_core_reg}` cover
+  `TCR_EL1`, the vtimer's), now also `SP_EL0/1`, `ELR_EL1`, `SPSR_EL1`, `MDSCR_EL1`,
+  `ID_AA64DFR0_EL1` and `SysReg::{dbgbvr, dbgbcr, dbgwvr, dbgwcr}(n)`, with
+  `Vcpu::{simd_fp_reg, set_simd_fp_reg}` for the 32 `Q` registers and
+  `Vcpu::{set_trap_debug_exceptions, set_trap_debug_reg_accesses}` (#2568). The SIMD setter takes
+  its vector in `v0`, which stable Rust can't declare in an `extern` signature, so `ffi.rs` calls
+  it through a small `asm!` shim. On KVM, `emu_kvm::Vcpu::{core_reg, set_core_reg}` cover
   x0-x30, SP, PC and PSTATE (`crates/emu-kvm/src/vcpu.rs`).
 - **Exits.** `emu_hvf::Exit::Exception` carries `syndrome`, `virtual_address` and `ipa`
   (`crates/emu-hvf/src/hv.rs`); `VcpuThread::exception` handles data aborts, HVC/SMC, WFx and

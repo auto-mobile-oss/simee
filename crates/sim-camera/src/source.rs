@@ -49,6 +49,8 @@ type CameraList = dyn Fn() -> Result<Vec<HostCamera>> + Send + Sync;
 pub struct HostOpener {
     authorizer: Arc<dyn Authorizer>,
     cameras: Box<CameraList>,
+    /// How long a feed may send nothing before the test card stands in.
+    stall: std::time::Duration,
 }
 
 impl HostOpener {
@@ -58,7 +60,12 @@ impl HostOpener {
 
     /// An opener with its permission status and camera list supplied (fakes in tests).
     pub fn with(authorizer: Arc<dyn Authorizer>, cameras: Box<CameraList>) -> HostOpener {
-        HostOpener { authorizer, cameras }
+        HostOpener { authorizer, cameras, stall: crate::feed::STALL }
+    }
+
+    /// The same opener with feeds stalling after `stall` (a short one in tests).
+    pub fn with_stall(self, stall: std::time::Duration) -> HostOpener {
+        HostOpener { stall, ..self }
     }
 }
 
@@ -84,7 +91,7 @@ impl Opener for HostOpener {
             SourceSpec::Webcam(query) => query,
             SourceSpec::Device(device) => return Err(crate::device::served_by_simee(device)),
             // A feed needs no camera permission: whoever serves it captured the source.
-            SourceSpec::Feed(path) => return open_feed(path, spec),
+            SourceSpec::Feed(path) => return crate::feed::open_with(path, spec, self.stall),
             other => return synth::open(other),
         };
         // The permission first: a capture without it would deliver black frames, or none.
@@ -93,10 +100,6 @@ impl Opener for HostOpener {
         let camera = resolve_webcam(query, &cameras)?;
         open_webcam(camera, spec)
     }
-}
-
-fn open_feed(path: &std::path::Path, spec: FrameSpec) -> Result<Box<dyn Source>> {
-    crate::feed::open(path, spec)
 }
 
 #[cfg(target_os = "macos")]

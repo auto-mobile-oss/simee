@@ -20,7 +20,7 @@ pub(super) use absent::{Server, Session};
 mod absent {
     use std::io;
     use std::net::{IpAddr, TcpStream};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use crate::http::conn::Conn;
     use crate::http::{Peer, Tls};
@@ -46,7 +46,7 @@ mod absent {
             match *self {}
         }
 
-        pub(in crate::http) fn accept(&self, _: TcpStream, _: Instant) -> io::Result<Conn> {
+        pub(in crate::http) fn accept(&self, _: TcpStream, _: Instant, _: Duration) -> io::Result<Conn> {
             match *self {}
         }
     }
@@ -163,13 +163,13 @@ mod real {
 
         /// Takes the TLS handshake of a new connection, which must be done by `deadline`. A client
         /// that speaks HTTP in the clear to this port is answered (in the clear) that this is a TLS
-        /// port and closed.
-        pub(in crate::http) fn accept(&self, tcp: TcpStream, deadline: Instant) -> io::Result<Conn> {
+        /// port and closed, lingering up to `linger`.
+        pub(in crate::http) fn accept(&self, tcp: TcpStream, deadline: Instant, linger_for: Duration) -> io::Result<Conn> {
             match self.handshake(&tcp, deadline) {
                 Ok(session) => Ok(Conn::secure(tcp, session)),
                 Err(e) => {
                     self.report(&tcp, &e);
-                    linger(&tcp);
+                    linger(&tcp, linger_for);
                     Err(e)
                 }
             }

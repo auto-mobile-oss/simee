@@ -8,6 +8,12 @@
 //! its main thread 60 ms every 500 ms, commit gaps were 16.7 ms normally and 83 ms at each stall
 //! (5 frames, 4 missed): the cadence is the ground truth (docs/research/ios-app-frames.md).
 //!
+//! On iOS 27.2 (checked 2026-12-12 on the janky test app, `docs/research/ios-app-frames/`) both
+//! are `event` signposts, not begin/end pairs: the message starts with the interval's begin time
+//! in mach ticks (`%{signpost.description:begin_time}llu`), and the line's `machTimestamp` is its
+//! end. An `UpdateSequence`'s length is that difference, which needs the host's mach timebase
+//! ([`Tap::with_timebase`]). Begin/end pairs (by `signpostID`) are taken too.
+//!
 //! A frame here is the interval between two consecutive commits. Commits happen only when
 //! something changed, so an interval of [`IDLE_GAP_NS`] or more is an idle app, not a hitch: it is
 //! counted in [`Hitches::idle_gaps`] and left out of the frames. The rules are AutoMobile's and
@@ -24,6 +30,7 @@ use serde_json::Value;
 
 use crate::frames::{AppFrameStats, DEFAULT_VSYNC_HZ};
 use crate::logline::parse_unified_wall;
+use crate::signpost::Timebase;
 
 /// The subsystem of the `Commit` signpost.
 pub const COMMIT_SUBSYSTEM: &str = "com.apple.coreanimation";
@@ -83,6 +90,9 @@ pub struct Signpost {
     pub id: u64,
     /// Wall time, Unix ns (the line's `timestamp`, microsecond resolution).
     pub t_ns: u64,
+    /// An `event`'s length in mach ticks: its `machTimestamp` less the begin time its message
+    /// starts with. `None` for begin and end lines and for an event without a begin time.
+    pub span_ticks: Option<u64>,
 }
 
 /// One `log stream --style ndjson` line as a [`Signpost`]; `None` for everything else (other
@@ -107,7 +117,18 @@ pub fn parse(line: &str) -> Option<Signpost> {
     };
     let pid = u32::try_from(o.get("processID")?.as_u64()?).ok()?;
     let id = o.get("signpostID").and_then(Value::as_u64).unwrap_or(0);
-    Some(Signpost { pid, kind, phase, id, t_ns: parse_unified_wall(o.get("timestamp")?.as_str()?)? })
+    let span_ticks = match phase {
+        Phase::Event => event_span(text("eventMessage"), o.get("machTimestamp").and_then(Value::as_u64)),
+        Phase::Begin | Phase::End => None,
+    };
+    Some(Signpost { pid, kind, phase, id, t_ns: parse_unified_wall(o.get("timestamp")?.as_str()?)?, span_ticks })
+}
+
+/// An event's length in ticks from its message's leading begin time and its `machTimestamp`;
+/// `None` when the message doesn't start with a number or the begin is after the end.
+fn event_span(message: &str, mach: Option<u64>) -> Option<u64> {
+    let begin: u64 = message.split_whitespace().next()?.parse().ok()?;
+    mach?.checked_sub(begin)
 }
 
 /// One process's signposts.
@@ -132,12 +153,22 @@ fn keep<T>(q: &mut VecDeque<T>, item: T) {
 #[derive(Debug, Default)]
 pub struct Tap {
     procs: HashMap<u32, Proc>,
+    /// The host's mach timebase, which turns an `UpdateSequence` event's ticks into time. Without
+    /// one, those events count nothing (begin/end pairs still do).
+    timebase: Option<Timebase>,
 }
 
 impl Tap {
+    /// A tap that measures `UpdateSequence` events with `timebase` (the host's: simulator
+    /// processes are host processes, `sim_hostclock::mach_timebase`).
+    pub fn with_timebase(timebase: Timebase) -> Self {
+        Self { timebase: Some(timebase), ..Self::default() }
+    }
+
     /// Takes one signpost in. A commit counts at its `begin` (or its `event`, where it has no
     /// interval); its `end` adds nothing.
     pub fn push(&mut self, s: Signpost) {
+        let timebase = self.timebase;
         if !self.procs.contains_key(&s.pid) && self.procs.len() == MAX_PIDS {
             let oldest = self.procs.iter().min_by_key(|(_, p)| p.commits.back().copied().unwrap_or(0)).map(|(&pid, _)| pid);
             if let Some(pid) = oldest {
@@ -159,7 +190,12 @@ impl Tap {
                     keep(&mut p.sequences, (begin, s.t_ns.saturating_sub(begin)));
                 }
             }
-            (Kind::UpdateSequence, Phase::Event) => {}
+            (Kind::UpdateSequence, Phase::Event) => {
+                if let (Some(ticks), Some(tb)) = (s.span_ticks, timebase) {
+                    let ns = (tb.seconds(ticks) * 1e9) as u64;
+                    keep(&mut p.sequences, (s.t_ns.saturating_sub(ns), ns));
+                }
+            }
         }
     }
 
@@ -341,20 +377,80 @@ mod tests {
         assert!(all.stats.total_frames > 40);
         let mut tap = Tap::default();
         for i in 0..(KEEP as u64 + 10) {
-            tap.push(Signpost { pid: 7, kind: Kind::Commit, phase: Phase::Event, id: 0, t_ns: i * MS });
+            tap.push(Signpost { pid: 7, kind: Kind::Commit, phase: Phase::Event, id: 0, t_ns: i * MS, span_ticks: None });
         }
         assert_eq!(tap.procs[&7].commits.len(), KEEP);
         for pid in 0..(MAX_PIDS as u32 + 5) {
-            tap.push(Signpost { pid: 100 + pid, kind: Kind::Commit, phase: Phase::Event, id: 0, t_ns: 1_000_000 * MS + u64::from(pid) });
+            tap.push(Signpost {
+                pid: 100 + pid,
+                kind: Kind::Commit,
+                phase: Phase::Event,
+                id: 0,
+                t_ns: 1_000_000 * MS + u64::from(pid),
+                span_ticks: None,
+            });
         }
         assert_eq!(tap.procs.len(), MAX_PIDS);
+    }
+
+    /// Recorded on iOS 27.2 (iPhone 17 simulator, 2026-12-12): 1.1 s of the janky test app
+    /// (`docs/research/ios-app-frames/`, pid 67045) stalling its main thread 62 ms every 500 ms,
+    /// with a few other processes' lines. Only `backtrace` and `senderImagePath` were dropped and
+    /// the user's home renamed. The app logged two stalls in it, at 09:46:35.955879 and
+    /// 09:46:36.456382 (-0600).
+    const RECORDED: &str = include_str!("../testdata/hitches-commit-stall-ios27.ndjson");
+    /// Apple silicon's mach timebase (24 MHz), the host the fixture was recorded on.
+    const APPLE_SILICON: Timebase = Timebase { numer: 125, denom: 3 };
+
+    #[test]
+    fn a_recorded_stall_app_shows_each_logged_stall_as_one_janky_frame() {
+        let mut tap = Tap::with_timebase(APPLE_SILICON);
+        RECORDED.lines().for_each(|l| {
+            tap.push_line(l);
+        });
+        // iOS 27.2's commits and update sequences are events, with the begin time in the message.
+        let first = RECORDED.lines().find_map(|l| parse(l).filter(|s| s.pid == 67045)).expect("app line");
+        assert_eq!(first.phase, Phase::Event);
+        let h = tap.hitches(67045, "dev.simee.research.stall", NOW, 1e9, 60.0).expect("frames");
+        // 61 commits: 60 frames, two of them the logged stalls (83.3 and 81.8 ms, 4 missed each).
+        assert_eq!((h.stats.total_frames, h.stats.janky_frames, h.stats.missed_vsync, h.idle_gaps), (60, 2, 8, 0));
+        assert!((h.worst_ms - 83.3).abs() < 0.5, "{}", h.worst_ms);
+        assert!((h.stats.p50_ms.expect("p50") - 16.7).abs() < 0.5);
+        assert!((h.covered_s - 1.133).abs() < 0.01, "{}", h.covered_s);
+        // The stalls are in a timer, not in UIKit's update sequences (each well under 1 ms).
+        assert_eq!(h.stats.slow_ui_thread, 0);
+        assert_eq!(tap.procs[&67045].sequences.len(), 61, "every update sequence measured");
+        // The backboardd and SpringBoard lines are other processes'; ImageQueueSample isn't counted.
+        assert_eq!(tap.pids().len(), 1, "{:?}", tap.pids());
+    }
+
+    #[test]
+    fn an_update_sequence_event_is_measured_from_its_begin_time_with_the_timebase() {
+        let line = RECORDED.lines().find(|l| l.contains("\"UpdateSequence\"") && l.contains("\"processID\":67045")).expect("sequence");
+        let mut v: Value = serde_json::from_str(line).expect("json");
+        let mach = v["machTimestamp"].as_u64().expect("mach");
+        // 20 ms before its end (480,000 ticks at 24 MHz): longer than a 60 Hz period.
+        v["eventMessage"] = Value::from(format!("{} instructionCountDelta=1", mach - 480_000));
+        let long = v.to_string();
+        assert_eq!(parse(&long).and_then(|s| s.span_ticks), Some(480_000));
+        let mut tap = Tap::with_timebase(APPLE_SILICON);
+        tap.push_line(&long);
+        assert_eq!(tap.procs[&67045].sequences.front().map(|&(_, d)| d), Some(20_000_000));
+        // Without a timebase the event can't be measured, and counts nothing.
+        let mut tap = Tap::default();
+        tap.push_line(&long);
+        assert!(tap.procs[&67045].sequences.is_empty());
+        // A message that doesn't start with a begin time, or one after the end, has no span.
+        assert_eq!(event_span("instructionCountDelta=1", Some(5)), None);
+        assert_eq!(event_span("9 x", Some(5)), None);
+        assert_eq!(event_span("5 x", None), None);
     }
 
     #[test]
     fn a_commit_with_an_end_counts_once() {
         let mut tap = Tap::default();
         for (phase, t) in [(Phase::Begin, 0), (Phase::End, 2 * MS), (Phase::Begin, 17 * MS), (Phase::End, 19 * MS)] {
-            tap.push(Signpost { pid: 1, kind: Kind::Commit, phase, id: 1, t_ns: t });
+            tap.push(Signpost { pid: 1, kind: Kind::Commit, phase, id: 1, t_ns: t, span_ticks: None });
         }
         assert_eq!(tap.hitches(1, "a", 20 * MS, 1.0, 60.0).expect("frames").stats.total_frames, 1);
     }
