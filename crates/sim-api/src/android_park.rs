@@ -219,12 +219,14 @@ fn park_in(
         why
     };
     let _parking = BOARD.begin_park(|f| names(android, f, &avd)).map_err(|e| deflate(format!("{} is {e}", d.info.name)))?;
-    let wall_skew_s = guest_skew_s(android, d);
-    let lock = records.lock(&avd)?;
+    let lock = records.lock(&avd).map_err(|e| deflate(format!("{} wasn't parked: another park or unpark holds it: {e}", d.info.name)))?;
     // Another process may have parked it while this one settled: checked again under the lock.
     if already_parked(records, d, &avd, pid)? {
         return Ok(already_parked_answer(&avd));
     }
+    // Read under the lock: an unpark holds it until it has stepped the clock, so this never
+    // records the lag of the freeze it is undoing (#3685).
+    let wall_skew_s = guest_skew_s(android, d);
     let started = Instant::now();
     let status = clock(d, "freeze").map_err(deflate)?;
     let stop_ms = ms(started);
@@ -279,7 +281,10 @@ pub(crate) fn unpark(android: &Android, d: &Device, p: &Value) -> Result<Value, 
 
 fn unpark_device(records: &Records, android: &Android, d: &Device, wait: bool, timeout: Duration) -> Result<Value, String> {
     let avd = d.info.udid.clone();
-    let lock = records.lock(&avd)?;
+    // Held until the clock is stepped (dropped on return), not just while the record is read and
+    // dropped: a park that read the guest's clock before then would record the freeze's lag as its
+    // skew (#3685).
+    let _lock = records.lock(&avd)?;
     // An unparsable record is reported and dropped (its guest is continued if frozen), not fatal.
     let (record, unreadable) = match records.read(&avd) {
         Ok(record) => (record, None),
@@ -299,7 +304,6 @@ fn unpark_device(records: &Records, android: &Android, d: &Device, wait: bool, t
     if record.is_some() || unreadable.is_some() {
         records.remove(&avd)?;
     }
-    drop(lock);
     let frozen_ms = trusted.zip(resumed).map(|(r, s)| r.frozen_ms(s.lead_ns));
     let mut r = json!({
         "device": avd,
@@ -623,6 +627,48 @@ mod tests {
         let u = unpark_device(&records, &android, &d, false, Duration::from_secs(5)).expect("unpark");
         assert_eq!((&u["parked"], &u["frozen_ms"], &u["clock_stepped_ms"]), (&json!(true), &json!(123_100), &json!(123_100)), "{u}");
         assert!(u.get("clock_error").is_none() && u.get("ready").is_none() && u["answer_ms"].is_number(), "{u}");
+    }
+
+    /// #3685: a park that starts while an unpark is between dropping the record and stepping the
+    /// guest's clock waits for the step, so it records the corrected skew, not the freeze's lag,
+    /// and the next unpark leaves the guest's clock on the host's.
+    #[test]
+    #[cfg(unix)]
+    fn a_park_right_after_an_unpark_records_the_stepped_clock() {
+        let (android, _root, records) = rig("race");
+        let n = "pk-race";
+        let emu = fake_emulator(&android, n);
+        let d = android.device(n).expect(n);
+        let parked_at = crate::android_system::host_epoch_s();
+        park_unbusy(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
+        // Frozen 30 s: the guest's wall clock lags the host's by as much until the unpark steps it.
+        emu.clock.lock().expect("clock").1 = -30_000_000_000;
+        fake_adb(&android).guest_clock_offset(-30);
+        let reparked = std::thread::scope(|s| {
+            let park = s.spawn(|| {
+                // Parks as soon as the unpark has dropped the record, before its readiness wait.
+                let until = Instant::now() + Duration::from_secs(30);
+                while records.read(n).expect("read").is_some() && Instant::now() < until {
+                    std::thread::yield_now();
+                }
+                park_unbusy(&records, &android, &d, &json!({"force": true}), unsettled)
+            });
+            let u = unpark_device(&records, &android, &d, true, Duration::from_secs(10)).expect("unpark");
+            assert_eq!(u["clock_stepped_ms"], json!(30_000), "{u}");
+            park.join().expect("park thread")
+        });
+        assert_eq!(reparked.expect("park")["frozen"], json!(true));
+        // Within a loaded host's seconds of 0, as the auto-unpark test allows; never near -30.
+        let slack = crate::android_system::host_epoch_s() - parked_at + 1;
+        let record = records.read(n).expect("read").expect("parked again");
+        assert!(record.wall_skew_s.is_some_and(|s| (-1..=slack).contains(&s)), "the lag was recorded: {record:?}");
+        // Frozen another 30 s: the unpark sets host time plus that skew.
+        emu.clock.lock().expect("clock").1 = -60_000_000_000;
+        fake_adb(&android).guest_clock_offset(-30);
+        let u = unpark_device(&records, &android, &d, true, Duration::from_secs(10)).expect("unpark");
+        assert_eq!(u["clock_stepped_ms"], json!(30_000), "{u}");
+        let skew = guest_skew_s(&android, &d);
+        assert!(skew.is_some_and(|s| (-1..=slack + 1).contains(&s)), "the guest's clock was left behind: {skew:?}");
     }
 
     #[test]

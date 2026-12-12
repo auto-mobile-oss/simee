@@ -1494,7 +1494,9 @@ fn a_linked_token_file_or_a_directory_others_can_write_is_refused() {
 
 #[test]
 fn a_client_that_half_closes_still_gets_its_response() {
-    let rig = Rig::new();
+    // A short ping: the wait below still spans several of the server's checks on its client.
+    let ping = Duration::from_millis(20);
+    let rig = Rig::with(|c| c.limits.ping = ping);
     let addr = rig.running.addr();
     for accept in ["application/json", "application/json, text/event-stream"] {
         let gate = rig.fake.gate("boot");
@@ -1505,7 +1507,7 @@ fn a_client_that_half_closes_still_gets_its_response() {
         client.write_request("POST", &[("Accept", accept)], body.as_bytes());
         // Done sending (`nc -N`, HTTP/1.0-style clients); still reading.
         client.reader.get_ref().tcp().shutdown(Shutdown::Write).expect("half-close");
-        std::thread::sleep(limits().ping * 5);
+        std::thread::sleep(ping * 5);
         gate.release();
         let reply = client.read_reply();
         assert_eq!(reply.status, 200, "{accept}: {reply:?}");
@@ -1517,6 +1519,15 @@ fn a_client_that_half_closes_still_gets_its_response() {
         assert_eq!(response["result"]["structuredContent"]["boot_s"], 1, "{accept}: {response}");
         rig.fake.gates.lock().expect("gates").clear();
     }
+}
+
+#[test]
+fn the_default_recheck_and_linger_are_a_second_and_half_a_second() {
+    // Tests shorten both; a server keeps these.
+    let limits = Limits::default();
+    assert_eq!(limits.recheck, Duration::from_secs(1));
+    assert_eq!(limits.recheck, crate::viewer::RECHECK);
+    assert_eq!(limits.linger, Duration::from_millis(500));
 }
 
 /// Per-call cost of a `tools/call` of `identity` with `sim-api`'s real method: over stdio (the
