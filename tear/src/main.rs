@@ -10,6 +10,7 @@ mod clock_gate;
 mod ext4_image;
 mod flock;
 mod hpack;
+mod image_caches;
 mod journal;
 mod log_ring;
 mod perf_store;
@@ -37,6 +38,7 @@ fn main() {
         Box::new(log_ring::LogRingTest),
         Box::new(ext4_image::Ext4ImageTest),
         Box::new(sparse::SparseTest),
+        Box::new(image_caches::ImageCachesTest),
     ];
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");
