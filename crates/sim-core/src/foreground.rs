@@ -779,10 +779,13 @@ mod tests {
             assert_eq!(springboard_shows_switcher_on(root.clone(), form_factor), own, "{name} on its device");
             // The runner reads some iPhone switchers' cards with no value; the answer holds
             // without them there.
+            let mut bare = root;
+            each_card(&mut bare, &mut |c| c.value = None);
+            if !name.contains("parked") {
+                assert_eq!(springboard_shows_switcher(bare.clone()), unknown, "{name} without card values");
+            }
             if form_factor == phone {
-                let mut bare = root;
-                each_card(&mut bare, &mut |c| c.value = None);
-                assert_eq!(springboard_shows_switcher_on(bare, phone), own, "{name} without card values");
+                assert_eq!(springboard_shows_switcher_on(bare, phone), own, "{name} without card values on its device");
             }
         }
     }
