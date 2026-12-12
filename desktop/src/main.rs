@@ -71,6 +71,7 @@ mod data;
 mod database;
 mod debug;
 mod device;
+mod device_links;
 mod device_menu;
 mod disk_use;
 mod empty_state;
