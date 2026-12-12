@@ -21,15 +21,16 @@ use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::redact::{REDACTED, clip, is_secret_key, scrub_string};
+use crate::redact::{REDACTED, is_secret_key, scrub_string};
 
 /// Events the ring keeps: the oldest go first.
 pub const CAPACITY: usize = 5_000;
 
-/// The longest message kept, in characters.
+/// The longest message kept, in bytes (cut at a character boundary). With the fields below, one
+/// event holds at most about 13 KB of text, so a full ring is bounded near 65 MB.
 pub const MAX_MESSAGE: usize = 4_096;
 
-/// Fields kept per event, and the longest value of one, in characters.
+/// Fields kept per event, and the longest value of one, in bytes.
 pub const MAX_FIELDS: usize = 16;
 pub const MAX_FIELD_VALUE: usize = 512;
 
@@ -153,16 +154,16 @@ impl Ring {
             .iter()
             .take(MAX_FIELDS)
             .map(|(name, value)| Field {
-                name: clip(name, 64),
-                value: if is_secret_key(name) { REDACTED.to_owned() } else { clip(&redact_text(value), MAX_FIELD_VALUE) },
+                name: clip_bytes(name, 64),
+                value: if is_secret_key(name) { REDACTED.to_owned() } else { clip_bytes(&redact_text(value), MAX_FIELD_VALUE) },
             })
             .collect();
         let event = Event {
             seq: self.next_seq,
             at_ms,
             level,
-            target: clip(target, 128),
-            message: clip(&redact_text(message), MAX_MESSAGE),
+            target: clip_bytes(target, 128),
+            message: clip_bytes(&redact_text(message), MAX_MESSAGE),
             fields,
         };
         self.next_seq += 1;
@@ -202,6 +203,18 @@ impl Ring {
     }
 }
 
+/// `text` cut to at most `max` bytes at a character boundary, saying how long it was.
+fn clip_bytes(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…[{} bytes]", &text[..end], text.len())
+}
+
 // ----- redaction --------------------------------------------------------------------------------
 
 /// Runs of letters, digits and `_` this long that mix both are token-shaped; a UUID (its dashes
@@ -235,7 +248,10 @@ pub fn redact_text(text: &str) -> String {
             let run = &m[0];
             // All letters or all digits is a word or a number, not a token.
             let mixed = run.bytes().any(|b| b.is_ascii_digit()) && run.bytes().any(|b| b.is_ascii_alphabetic());
-            if mixed { REDACTED.to_owned() } else { run.to_owned() }
+            // A run of only lowercase hex is a digest (SHA-256, blake3 in a cache path), which logs
+            // legitimately carry. The trade-off: a token that happens to be lowercase hex passes.
+            let digest = run.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            if mixed && !digest { REDACTED.to_owned() } else { run.to_owned() }
         })
         .into_owned()
 }

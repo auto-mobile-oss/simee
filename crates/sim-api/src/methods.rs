@@ -38,7 +38,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "devtools",
         "panel?, min_level?(trace|debug|info|warn|error), target?, find?, regex?, case?, limit?",
         "A panel of the desktop's DevTools host (#3862), as its JSON snapshot: the host docks in simee's own window in a desktop built \
-         with the `devtools` feature (debug builds; release builds don't contain it) and publishes its panels under `<state dir>/devtools/` \
+         with the `devtools` feature (`--features devtools`; release builds don't contain it) and publishes its panels under `<state dir>/devtools/` \
          (private files) while it runs. With no `panel`, lists them (`console`: simee's own log) with the host's pid and the age of what \
          it published. `console` returns its event ring from launch: ring {capacity, len, dropped, next_seq}, the filter applied, `shown` \
          and the newest `limit` (default 200, at most 1000) events {seq, at_ms, level, target, message, fields}; `min_level` shows that level and \

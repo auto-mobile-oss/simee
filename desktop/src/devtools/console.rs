@@ -78,14 +78,12 @@ fn flip_level(s: &mut State, level: Level) {
 }
 
 fn pause_or_resume(s: &mut State) {
-    let r = ring().clone();
     let c = &mut s.devtools.console.console;
-    if c.is_paused() { c.resume() } else { c.pause(&r) }
+    if c.is_paused() { c.resume() } else { c.pause(&ring()) }
 }
 
 fn clear(s: &mut State) {
-    let r = ring().clone();
-    s.devtools.console.console.clear(&r);
+    s.devtools.console.console.clear(&ring());
 }
 
 /// Return in the command line runs it.
@@ -94,8 +92,7 @@ fn command_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let line = std::mem::take(&mut s.devtools.console.command).text.clone();
-    let r = ring().clone();
-    if let Some(text) = apply(&mut s.devtools.console, &line, &r) {
+    if let Some(text) = apply(&mut s.devtools.console, &line, &ring()) {
         tx.copy(text);
     }
     tx.request_poll();

@@ -49,7 +49,7 @@ fn a_token_shaped_string_never_reaches_the_ring() {
         fake("xoxb-"),
         format!("AKIA{}", "Q7".repeat(8)),
         format!("eyJ{}.{}.{}", "abcd1234", "efgh5678", "ijkl9012"),
-        "a1b2c3d4".repeat(5),
+        "a1b2g3h4".repeat(5),
     ];
     for token in &tokens {
         let mut ring = Ring::default();
@@ -86,6 +86,8 @@ fn ordinary_text_is_not_mistaken_for_a_token() {
         "/Users/someone/Library/Application Support/simee/desktop.json",
         "pneumonoultramicroscopicsilicovolcanoconiosis_is_a_long_word",
         &"1234567890".repeat(4),
+        // A lowercase hex digest (SHA-256) is kept.
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     ] {
         assert_eq!(redact_text(keep), keep);
     }
@@ -239,4 +241,13 @@ fn the_panel_registry_names_the_console_and_sizes_are_kept_sane() {
     assert_eq!(clamp_size(5.0, Dock::Bottom), 120.0);
     assert_eq!(clamp_size(5_000.0, Dock::Right), 900.0);
     assert_eq!(serde_json::to_string(&Dock::Right).ok().as_deref(), Some("\"right\""));
+}
+
+#[test]
+fn text_is_cut_by_bytes_at_a_character_boundary() {
+    let mut ring = Ring::default();
+    ring.push(0, Level::Info, "t", &"é".repeat(MAX_MESSAGE), &[]);
+    let e = ring.iter().next().expect("event");
+    assert!(e.message.len() <= MAX_MESSAGE + 40, "{}", e.message.len());
+    assert!(e.message.contains("bytes]"));
 }
