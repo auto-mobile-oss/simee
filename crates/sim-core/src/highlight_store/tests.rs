@@ -64,3 +64,15 @@ fn draw_blends_live_shapes_over_the_canvas() {
     assert!(!w.draw(&mut canvas(&mut px), 500, None), "ended");
     assert!(px.iter().all(|&b| b == 0), "nothing drawn after the end");
 }
+
+#[test]
+fn a_watcher_says_when_its_shapes_end() {
+    let (_dir, st) = temp("expiry");
+    let mut w = Watcher::new(st.clone(), "A1");
+    assert_eq!(w.expires_in_ms(0), None, "nothing shows");
+    st.write("A1", &Active { shapes: vec![rect()], expires_at_ms: 2_000 }).expect("write");
+    assert_eq!(w.shapes(500).len(), 1);
+    assert_eq!(w.expires_in_ms(500), Some(1_500));
+    assert!(w.shapes(2_000).is_empty());
+    assert_eq!(w.expires_in_ms(2_000), None, "ended");
+}

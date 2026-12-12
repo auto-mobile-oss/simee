@@ -78,6 +78,7 @@ mod empty_state;
 mod events;
 mod failures_pane;
 mod health;
+mod highlights;
 mod host_look;
 mod host_terms;
 mod hud;
