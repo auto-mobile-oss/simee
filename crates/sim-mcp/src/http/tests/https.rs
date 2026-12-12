@@ -264,9 +264,16 @@ fn the_connection_limits_hold_over_tls() {
     assert_eq!(client.call("server/discover", json!({}))["result"]["supportedVersions"][0], MODERN);
 }
 
+/// A 300 ms deadline, and a short linger after each cut-off: a trickle keeps a lingering server
+/// reading until its linger ends.
+fn cut_off_soon(c: &mut Config) {
+    c.limits.request_timeout = Duration::from_millis(300);
+    c.limits.linger = Duration::from_millis(50);
+}
+
 #[test]
 fn a_silent_connection_and_a_trickled_handshake_are_cut_off_at_the_deadline() {
-    let secure = Secure::with("tls-handshake", |c| c.limits.request_timeout = Duration::from_millis(300));
+    let secure = Secure::with("tls-handshake", cut_off_soon);
     // Says nothing: closed by the server (a read ends with EOF, not with our own timeout).
     let mut silent = TcpStream::connect(secure.addr()).expect("connect");
     silent.set_read_timeout(Some(WAIT)).expect("timeout");
@@ -288,7 +295,7 @@ fn a_silent_connection_and_a_trickled_handshake_are_cut_off_at_the_deadline() {
 
 #[test]
 fn a_request_trickled_over_tls_is_cut_off_whether_in_many_records_or_one() {
-    let secure = Secure::with("tls-slowloris", |c| c.limits.request_timeout = Duration::from_millis(300));
+    let secure = Secure::with("tls-slowloris", cut_off_soon);
     let addr = secure.addr();
     let request = discover_request(addr, &format!("Content-Length: {}\r\nConnection: close", discover_body().len()), &discover_body());
     // Many records: the head a byte per record.
@@ -317,7 +324,7 @@ fn a_request_trickled_over_tls_is_cut_off_whether_in_many_records_or_one() {
 
 #[test]
 fn a_body_trickled_over_tls_is_cut_off() {
-    let secure = Secure::with("tls-slow-body", |c| c.limits.request_timeout = Duration::from_millis(300));
+    let secure = Secure::with("tls-slow-body", cut_off_soon);
     let mut wire = secure.wire();
     let head =
         format!("POST {ENDPOINT} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n", secure.addr());
@@ -389,7 +396,9 @@ fn bounds(secure: &Secure) {
 
 #[test]
 fn a_client_that_ends_its_tls_session_still_gets_its_response() {
-    let secure = Secure::new("tls-half-close");
+    // A short ping: the wait below still spans several of the server's checks on its client.
+    let ping = Duration::from_millis(20);
+    let secure = Secure::with("tls-half-close", |c| c.limits.ping = ping);
     for accept in ["application/json", "application/json, text/event-stream"] {
         let gate = secure.rig.fake.gate("boot");
         secure.rig.fake.answer("boot", Ok(json!({"boot_s": 1})));
@@ -404,7 +413,7 @@ fn a_client_that_ends_its_tls_session_still_gets_its_response() {
         session.sock.shutdown(Shutdown::Write).expect("half-close");
         // The server sees that the client has finished, which is not the client being gone: a
         // client that takes an event stream is pinged to find out.
-        std::thread::sleep(limits().ping * 5);
+        std::thread::sleep(ping * 5);
         gate.release();
         let reply = client.read_reply();
         assert_eq!(reply.status, 200, "{accept}: {reply:?}");

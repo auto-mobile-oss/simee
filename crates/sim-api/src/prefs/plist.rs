@@ -72,8 +72,24 @@ pub fn is_binary(bytes: &[u8]) -> bool {
     bytes.starts_with(b"bplist00")
 }
 
+/// The budgets a read stops at: nodes decoded and bytes materialized. Production reads use
+/// [`Limits::PRODUCTION`]; a test passes small ones so a bomb is refused quickly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Limits {
+    nodes: usize,
+    bytes: usize,
+}
+
+impl Limits {
+    const PRODUCTION: Limits = Limits { nodes: MAX_NODES, bytes: MAX_DECODED_BYTES };
+}
+
 /// Reads a binary property list.
 pub fn decode(bytes: &[u8]) -> Result<Plist, String> {
+    decode_within(bytes, Limits::PRODUCTION)
+}
+
+fn decode_within(bytes: &[u8], limits: Limits) -> Result<Plist, String> {
     if !is_binary(bytes) || bytes.len() < 8 + 32 {
         return Err("not a binary property list (bplist00)".into());
     }
@@ -102,6 +118,7 @@ pub fn decode(bytes: &[u8]) -> Result<Plist, String> {
         table: table as usize,
         nodes: 0,
         decoded: 0,
+        limits,
         stack: Vec::new(),
     };
     reader.object(top)
@@ -120,6 +137,7 @@ struct Reader<'a> {
     nodes: usize,
     /// Bytes decoded so far, against [`MAX_DECODED_BYTES`].
     decoded: usize,
+    limits: Limits,
     /// The objects being read, outermost first: a reference back to one is a cycle.
     stack: Vec<u64>,
 }
@@ -169,15 +187,15 @@ impl Reader<'_> {
     /// Charges `bytes` of decoded value to the budget, before they are allocated.
     fn charge(&mut self, bytes: usize) -> Result<(), String> {
         self.decoded = self.decoded.saturating_add(bytes);
-        if self.decoded > MAX_DECODED_BYTES {
-            return Err(format!("binary property list decodes to more than {} MiB", MAX_DECODED_BYTES >> 20));
+        if self.decoded > self.limits.bytes {
+            return Err(format!("binary property list decodes to more than {} MiB", self.limits.bytes >> 20));
         }
         Ok(())
     }
 
     fn object(&mut self, object: u64) -> Result<Plist, String> {
         self.nodes += 1;
-        if self.nodes > MAX_NODES || self.stack.len() >= MAX_DEPTH {
+        if self.nodes > self.limits.nodes || self.stack.len() >= MAX_DEPTH {
             return Err("binary property list too large or too deep".into());
         }
         if self.stack.contains(&object) {
@@ -659,8 +677,10 @@ mod tests {
         b.extend_from_slice(&41u64.to_be_bytes());
         b.extend_from_slice(&0u64.to_be_bytes());
         b.extend_from_slice(&table.to_be_bytes());
-        let err = decode(&b).expect_err("bomb");
+        let err = decode_within(&b, Limits { nodes: 4_096, bytes: 64 << 10 }).expect_err("bomb");
         assert!(err.starts_with("binary property list"), "{err}");
+        // The production limits are what `decode` applies.
+        assert_eq!(Limits::PRODUCTION, Limits { nodes: MAX_NODES, bytes: MAX_DECODED_BYTES });
     }
 
     #[test]

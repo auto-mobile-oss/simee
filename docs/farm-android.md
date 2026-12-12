@@ -166,6 +166,32 @@ down cleanly now, so the AVDs cloned from it boot about 30 s sooner than from th
   issue's "faster on HVF/KVM too" is expected from the same first-boot work (formatting,
   encryption, apexd, dexopt) but no number is claimed.
 
+## One download cache for N hosts (#3673)
+
+Every host that provisions fetches each archive again: google_apis 36 arm64 is 1,872,691,175
+bytes, so a farm of N hosts pulls it N times. Point every host at one directory and it is fetched
+once:
+
+```bash
+export SIMEE_SDK_CACHE=/mnt/farm/sdk-cache     # a network share, or a CI cache path
+emu -provision 36                              # first host downloads, then writes the archive back
+```
+
+- The cache holds archives named by their sha1. An install looks there first and checks the size
+  and sha1 of what it finds; a bad entry is removed and the archive is downloaded and stored
+  again. Nothing unverified is ever used.
+- A host stores an archive through a temporary file and a rename, so hosts writing the same
+  archive at once never expose a partial entry. Each host's per-package lock still serializes
+  installs into its own SDK.
+- A cache that can't be written (a read-only share) costs the next host a download, never this
+  install.
+- A caching HTTP mirror is the alternative: point `SDK_TEST_BASE_URL` at the farm's cache. Use the
+  directory when hosts share a file system, the mirror when they only share a network.
+
+Not built yet (#3673): the project file `simee.toml` with its `simee.lock`
+(`simee_core::android_project` parses both and keys a CI cache on the lock; no method reads it
+yet), `tooling_images`, and the measured cache saving in docs/benchmarks.md.
+
 ## Settled, and the benchmark
 
 Settled = `sys.boot_completed=1`, then the emu process using under 60% of one host core over 5 s
@@ -287,7 +313,7 @@ device was listed, gone right after the server restarted, and listed again withi
 
 ## Not done here: balloon and snapshots
 
-- virtio-balloon with free page reporting (#197) is in emu behind `-balloon`, off by default: the
+- virtio-balloon with free page reporting (#197) is in emu behind `-balloon`, off by default (opt-in; about 150 MB, 7%, lower `footprint` on one smoke run, not published until #2719 is): the
   stock board has no balloon, so it sits in virtio-mmio slot 14, which stock leaves empty. Each
   range the guest reports free is given back with `GuestRam::discard` (`hv_vm_unmap`, fresh
   pages, `hv_vm_map`, whole 16 KiB granules) and reads as zeroes when the guest reuses it. The
