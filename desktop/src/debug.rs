@@ -68,6 +68,8 @@ pub enum Tag {
     Mem,
     /// `certs`: the device's trusted CAs.
     Certs,
+    /// `failures_watch`: the crashes and ANRs since the device's cursor, for the Failures pane.
+    Failures,
     /// `cert_install` or `cert_remove`: the Certificates pane reports it.
     CertChange,
     RecordStarted,
@@ -196,6 +198,10 @@ pub struct Debug {
     pub camera: crate::camera_tool::Model,
     /// The Certificates pane ([`crate::data`]).
     pub certs: crate::data::Certs,
+    /// The Failures pane ([`crate::failures_pane`]): every watched device's failures, grouped.
+    pub failures: crate::failures_pane::FailuresPane,
+    /// Each device's `failures_watch` cursor, so a reload reads only what came after.
+    failures_cursors: std::collections::HashMap<String, String>,
     /// The Recordings pane ([`crate::recordings`]).
     pub recordings: crate::recordings::Model,
     /// `connections` listings submitted and not yet back: the stream asks for no more meanwhile.
@@ -309,6 +315,7 @@ impl Tag {
             Tag::Apps | Tag::Prefs | Tag::PrefsWatch | Tag::PrefsStop | Tag::PrefsStores | Tag::PrefsChange(_) => "Preferences",
             Tag::Mem => "Memory",
             Tag::Certs | Tag::CertChange => "Certificates",
+            Tag::Failures => "Failures",
             Tag::CameraSources | Tag::CameraLinks | Tag::CameraDone => "Camera",
             Tag::CameraAllLinks => "Camera sources",
             Tag::RecordStarted => "recording",
@@ -361,6 +368,7 @@ impl Tag {
             | Tag::PrefsStores
             | Tag::CameraSources
             | Tag::Certs
+            | Tag::Failures
             // Every `db_*` call, a write included: Android's are adb round trips, and one lane
             // keeps a write ahead of the reads that follow it.
             | Tag::Db(_) => Lane::Slow,
@@ -547,6 +555,9 @@ impl Debug {
     fn load(&mut self, udid: &str) {
         // This is the retry a not-ready device was waiting for.
         self.retry = None;
+        if self.page == Some(PaneId::Failures) {
+            self.load_failures(udid);
+        }
         let Some(pane) = self.pane else { return };
         match pane {
             PaneId::Tools if !self.android => self.submit(udid, Tag::CaState, "ca_debug_state", json!({})),
@@ -580,8 +591,21 @@ impl Debug {
             PaneId::CameraSources => self.reload_camera_host(),
             // The Performance pane reads on its own worker ([`crate::perf_pane`]).
             // The Events pane reads the playing recording through its session ([`crate::events`]).
-            PaneId::Memory | PaneId::Tooling | PaneId::Performance | PaneId::Events | PaneId::Storyboard | PaneId::Health => {}
+            PaneId::Memory
+            | PaneId::Tooling
+            | PaneId::Performance
+            | PaneId::Events
+            | PaneId::Storyboard
+            | PaneId::Health
+            | PaneId::Failures => {}
         }
+    }
+
+    /// Reads the Failures page's feed for `udid`: the failures after that device's cursor, all of them
+    /// the first time.
+    fn load_failures(&mut self, udid: &str) {
+        let params = self.failures_cursors.get(udid).map_or_else(|| json!({}), |c| json!({"cursor": c}));
+        self.submit(udid, Tag::Failures, "failures_watch", params);
     }
 
     /// Reads the recordings again: the Recordings pane's listing, for every device on the host.
@@ -617,6 +641,11 @@ impl Debug {
         // The Camera sources page lists with its first due refresh ([`Debug::due_host`]).
         if page == Some(PaneId::Recordings) {
             self.list_recordings();
+        }
+        if page == Some(PaneId::Failures)
+            && let Some(udid) = self.for_udid.clone()
+        {
+            self.load_failures(&udid);
         }
         if page != Some(PaneId::CameraSources) {
             self.camera.show(self.camera.showing(), false);
@@ -1379,6 +1408,12 @@ impl Debug {
                 Tag::BreakpointSet => self.requests.breakpoint_rules.applied(&value),
                 Tag::Release => self.requests.paused.released(&value),
                 Tag::Certs => self.certs.listed(&value),
+                Tag::Failures => {
+                    if let Some(cursor) = value["cursor"].as_str() {
+                        self.failures_cursors.insert(device.clone(), cursor.to_owned());
+                    }
+                    self.failures.push_watch(&device, &value);
+                }
                 Tag::CertChange => {
                     let what = if value.get("removed").is_some() {
                         "removed"
@@ -2806,6 +2841,38 @@ mod tests {
         d.perform("B", DebugAction::Showing(Some(PaneId::Logs)));
         wait_idle(&mut d);
         assert_eq!(take(), ["logs"]);
+    }
+
+    static FAILURE_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+    /// A stand-in for `failures_watch`: one crash and a cursor.
+    fn failure_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        FAILURE_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
+        Ok(json!({"cursor": "c1", "failures": [{"at": "2026-12-12 09:15:42", "tag": "data_app_crash", "process": "com.example.app",
+            "pid": 1, "package": "com.example.app", "summary": "boom",
+            "report": "x\njava.lang.IllegalStateException: boom\n\tat com.example.app.Main.run(Main.kt:1)\n"}]}))
+    }
+
+    /// #3495: the Failures page reads `failures_watch` for the device on the stage when it opens,
+    /// again after the cursor the first answer left, and puts the answer in its model.
+    #[test]
+    fn the_failures_page_reads_the_feed_from_its_cursor() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), failure_call);
+        d.aim("A", true);
+        let take = || std::mem::take(&mut *FAILURE_CALLS.lock().expect("calls"));
+        d.set_page(Some(PaneId::Failures));
+        wait_idle(&mut d);
+        assert_eq!(take(), [("failures_watch".to_owned(), json!({"device": "A"}))]);
+        assert_eq!(d.failures.rows().len(), 1);
+        d.reload("A");
+        wait_idle(&mut d);
+        assert_eq!(take(), [("failures_watch".to_owned(), json!({"device": "A", "cursor": "c1"}))]);
+        assert_eq!(d.failures.rows()[0].count, 1, "a re-delivered failure is counted once");
+        d.set_page(None);
+        d.reload("A");
+        wait_idle(&mut d);
+        assert!(take().iter().all(|(m, _)| m != "failures_watch"), "a closed page reads nothing");
     }
 
     static CERT_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());

@@ -523,6 +523,7 @@ fn a_ring_saves_webm_starts_at_zero_and_has_the_saves_duration() {
         ffmpeg: report.clone(),
         wrappers: Vec::new(),
         busy: || false,
+        busy_poll: std::time::Duration::from_millis(10),
         sync: crate::transcode::sync_path,
         verify: crate::transcode::verify,
         stop: || false,
