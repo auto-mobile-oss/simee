@@ -21,7 +21,7 @@
 //! handed to a running server, and a boot (re)starts the feeds of its saved `device:` links before
 //! emu needs them; until a feed is served, emu shows the test card and tries again, backing off.
 //!
-//! iOS ([`ios_link`]): the same file under the simulator's data directory
+//! iOS (`ios_link`): the same file under the simulator's data directory
 //! (`<data>/simee/cameras.ini`). Each linked camera of a booted simulator is a `sim_camera::feed::Feed`
 //! this process serves, the back camera on `<data>/cam.sock` and the front on `<data>/cam-front.sock`
 //! (#691: the shim reads the socket of the camera an app has open, so the two link independently,
@@ -271,7 +271,7 @@ fn device_source_in_environment_set(s: &dyn Ctx, source: &str) -> Result<(), Str
 
 /// `boot`'s `camera_back` / `camera_front`: linked (and saved) before the boot, so the boot
 /// passes them to emu (Android) or reapplies them ([`ios_booted`]). Then, on Android, the feeds of
-/// the saved `device:` links are served before emu needs them ([`serve_saved_feeds`]).
+/// the saved `device:` links are served before emu needs them (`serve_saved_feeds`).
 pub fn before_boot(s: &mut dyn Ctx, p: &Value) -> Result<(), String> {
     resume_feeds(s);
     let asked: Vec<(&str, &str)> =
@@ -299,7 +299,7 @@ pub fn before_boot(s: &mut dyn Ctx, p: &Value) -> Result<(), String> {
 }
 
 /// `boot_many`'s Android devices (`udids`): the feeds of their saved `device:` links served before
-/// emu needs them, by the helper `boot` uses ([`serve_saved_feeds`]); a device that can't be read
+/// emu needs them, by the helper `boot` uses (`serve_saved_feeds`); a device that can't be read
 /// is left to the boot to report.
 pub fn before_boot_many(s: &mut dyn Ctx, udids: &[String]) {
     resume_feeds(s);

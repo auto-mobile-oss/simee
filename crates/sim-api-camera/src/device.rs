@@ -12,12 +12,12 @@
 //!   callback, then one copy out of the locked surface (`sim_coresim::Display::capture`) when its
 //!   seed says the contents changed, at most at the camera's rate.
 //!
-//! [`DeviceOpener`] is the server's camera opener: `device:` here, everything else through
+//! `DeviceOpener` is the server's camera opener: `device:` here, everything else through
 //! `sim_camera::HostOpener`. An iOS simulator's feed reads it directly; an Android device's camera
 //! reads it through a feed the server serves its emu (`feed:<socket>`, the crate root). emu links
 //! `sim-camera` only, so it never links this.
 //!
-//! [`describe`] resolves a `device:` name for `camera_link` (`booted` included, so a self-link
+//! `describe` resolves a `device:` name for `camera_link` (`booted` included, so a self-link
 //! can't hide behind it) and reads the source's screen size now, so a region off the screen is
 //! refused when it is linked.
 
