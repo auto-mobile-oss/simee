@@ -32,9 +32,9 @@ const PASTE_TABLE: &str = include_str!("../testdata/uikitcore-paste-strings.tsv"
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
-    /// "<App> isn't responding".
+    /// "`<App>` isn't responding".
     Anr,
-    /// "<App> keeps stopping".
+    /// "`<App>` keeps stopping".
     Crash,
     /// A runtime permission other than location.
     Permission,
