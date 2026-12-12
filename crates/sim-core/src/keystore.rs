@@ -1,7 +1,7 @@
 //! CtrlProxy's keystore requests and their replies (#3575), from AutoMobile's `CtrlProxyStorage`:
 //! `reset_keystore` (the outcome, reason and `deletedCount` of a reset), `discover_keystore` (the
 //! scopes an app declares) and `export_attestation` (the base64 certificate chain, which
-//! [`attestation::parse_base64`] reads). Requests are built with [`ctrlproxy::Request::new`], so
+//! [`attestation::parse_base64`] reads). Requests are built with [`Request::new`], so
 //! `ctrlproxy/spec.rs` checks them.
 //!
 //! This covers only CtrlProxy's side. Resetting an app-declared scope goes through `sdk_request`'s
