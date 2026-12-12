@@ -98,13 +98,18 @@ impl AdbKey {
     /// created with mode 0600 and never replaces one another process wrote meanwhile; its
     /// `adbkey.pub` is written too when absent.
     pub fn load_or_create(dir: &Path) -> Result<AdbKey, String> {
+        AdbKey::load_or_create_with(dir, AdbKey::generate)
+    }
+
+    /// [`AdbKey::load_or_create`] with the key maker passed in, so a test can skip the prime search.
+    fn load_or_create_with(dir: &Path, make: impl FnOnce() -> Result<AdbKey, String>) -> Result<AdbKey, String> {
         let path = dir.join("adbkey");
         match std::fs::read_to_string(&path) {
             Ok(pem) => return AdbKey::from_pem(&pem).map_err(|e| format!("{}: {e}", path.display())),
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", path.display())),
             Err(_) => {}
         }
-        let key = AdbKey::generate()?;
+        let key = make()?;
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         if let Err(e) = write_new(&path, key.to_pem()?.as_bytes(), 0o600) {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
@@ -169,6 +174,9 @@ fn write_new(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// A committed key: the tests of file handling don't need a freshly made one.
+    const PEM: &str = include_str!("../../sim-android/testdata/adb-testkey.pem");
+
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("emu-avd-adbkey-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -190,17 +198,17 @@ mod tests {
     fn a_key_still_being_written_is_waited_for() {
         let dir = scratch("settle");
         std::fs::create_dir_all(&dir).expect("dir");
-        let pem = AdbKey::generate().expect("key").to_pem().expect("pem");
+        let pem = AdbKey::from_pem(PEM).expect("key").to_pem().expect("pem");
         let path = dir.join("adbkey");
         std::fs::write(&path, "").expect("empty");
         let writer = {
             let (path, pem) = (path.clone(), pem.clone());
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(60));
                 std::fs::write(path, pem).expect("write");
             })
         };
-        let key = read_key_settling(&path, 10, Duration::from_millis(50)).expect("settled");
+        let key = read_key_settling(&path, 10, Duration::from_millis(20)).expect("settled");
         assert_eq!(key.to_pem().expect("pem"), pem);
         writer.join().expect("writer");
         std::fs::write(&path, "").expect("empty again");
@@ -211,7 +219,7 @@ mod tests {
     #[test]
     fn a_new_keys_public_half_is_0644() {
         let dir = scratch("modes");
-        let _ = AdbKey::load_or_create(&dir).expect("make");
+        let _ = AdbKey::load_or_create_with(&dir, || AdbKey::from_pem(PEM)).expect("make");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

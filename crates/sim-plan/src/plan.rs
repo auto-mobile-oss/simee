@@ -132,6 +132,8 @@ pub struct Step {
     pub expect: Option<Expect>,
     /// `expectations`: assertions on the screen after the step, kept as written for the runner.
     pub expectations: Vec<Value>,
+    /// `expectation: fail`: the step is expected to fail, so the runner inverts its outcome.
+    pub expect_fail: bool,
 }
 
 /// A step's literal output checks.
@@ -178,8 +180,20 @@ struct Raw {
 }
 
 /// The keys every step may carry; the rest are the tool's own parameters.
-const STEP_KEYS: &[&str] =
-    &["tool", "command", "params", "device", "label", "optional", "retries", "description", "expect", "expectations", "geometry"];
+const STEP_KEYS: &[&str] = &[
+    "tool",
+    "command",
+    "params",
+    "device",
+    "label",
+    "optional",
+    "retries",
+    "description",
+    "expect",
+    "expectations",
+    "expectation",
+    "geometry",
+];
 
 impl Plan {
     /// Parse and validate a plan file.
@@ -392,7 +406,13 @@ fn parse_step(node: &Node, devices: &[PlanDevice]) -> Result<Step, PlanError> {
         Some(Value::Array(a)) => a.clone(),
         Some(_) => return Err(invalid(at, format!("step `{tool}`: `expectations` is a list"))),
     };
-    Ok(Step { at, tool, label, optional, retries, device, params, expect, expectations })
+    let expect_fail = match m.get("expectation") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(s)) if s == "fail" => true,
+        Some(Value::String(s)) if s == "pass" => false,
+        Some(_) => return Err(invalid(at, format!("step `{tool}`: `expectation` is `fail` or `pass`"))),
+    };
+    Ok(Step { at, tool, label, optional, retries, device, params, expect, expectations, expect_fail })
 }
 
 #[cfg(test)]

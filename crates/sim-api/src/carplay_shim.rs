@@ -165,7 +165,12 @@ pub(crate) fn uninject(launchctl: &mut Launchctl<'_>) -> Result<(), String> {
 /// ([`uninject`]). Both run; the first error is returned. The caller holds the device's
 /// [`crate::launchd_env::hold`].
 pub(crate) fn detached(launchctl: &mut Launchctl<'_>) -> Result<(), String> {
-    let stopped = stop_app(launchctl).map(|_| ());
+    detached_within(launchctl, KILL_WAIT)
+}
+
+/// [`detached`] with `wait` for the kill to take ([`stop_app_within`]): tests pass zero.
+fn detached_within(launchctl: &mut Launchctl<'_>, wait: Duration) -> Result<(), String> {
+    let stopped = stop_app_within(launchctl, wait).map(|_| ());
     let removed = uninject(launchctl);
     stopped.and(removed)
 }
@@ -269,7 +274,7 @@ mod tests {
         assert!(e.contains("still running") && e.contains("pid 7") && e.contains("Operation not permitted"), "{e}");
         // `carplay off` still takes the shim out, and says the app is still running.
         let mut d = Launchd { app_running: true, refuses_kill: true, ..Launchd::with_dyld(SHIM) };
-        let e = detached(&mut run(&mut d)).expect_err("refused");
+        let e = detached_within(&mut run(&mut d), Duration::ZERO).expect_err("refused");
         assert!(e.contains("still running"), "{e}");
         assert_eq!(d.dyld(), "");
         // A kill that works is Ok whether the job stays down or launchd's keep-alive starts a new process.
