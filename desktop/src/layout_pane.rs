@@ -367,18 +367,27 @@ impl LayoutPane {
         Some(n)
     }
 
-    /// The key of the node at the point, on the frame's first display: in the window `hit_test`
-    /// finds there, the smallest visible box holding the point (the later one of equal size).
-    /// Not `hit_test`'s own node: iOS trees list full-size containers after the rows they hold
-    /// (a scroll view's chrome), and its later-sibling-on-top rule would take the container
-    /// (#671, seen in Settings on iOS 27.2).
+    /// The key of the node at the point, on the frame's first display: `hit_test`'s node, which
+    /// keeps the drawing order (a tab bar's button over the row scrolled under it). Only when that
+    /// node is an unnamed container (no label, value, identifier or action) does Pick take the
+    /// smallest visible box holding the point in its window instead (the later one of equal
+    /// size): iOS trees list full-size containers after the rows they hold (a scroll view's
+    /// chrome), and the later-sibling-on-top rule alone would take the container (#671, seen in
+    /// Settings on iOS 27.2).
     fn key_at(&self, x: i32, y: i32) -> Option<String> {
         let frame = self.frame.as_ref()?;
         let display = frame.displays.first().map_or(0, |d| d.id);
-        let (window, _) = act::hit_test(frame, display, x, y)?;
+        let (window, hit) = act::hit_test(frame, display, x, y)?;
         let win = frame.windows.iter().position(|w| std::ptr::eq(w, window))?;
         let shown = self.overlays();
         let visible: HashSet<&str> = shown.iter().map(|(k, _)| k.as_str()).collect();
+        let named = hit.label.is_some() || hit.value.is_some() || hit.identifier.is_some() || !hit.actions.is_empty();
+        if named {
+            let found = self.items.iter().find(|it| it.win == win && self.node(it).is_some_and(|n| std::ptr::eq(n, hit)));
+            if let Some(item) = found.filter(|it| visible.contains(it.key.as_str())) {
+                return Some(item.key.clone());
+            }
+        }
         let mut best: Option<(i64, usize)> = None;
         for (i, item) in self.items.iter().enumerate().filter(|(_, it)| it.win == win) {
             let Some(b) = self.node(item).and_then(|n| n.bounds) else { continue };
@@ -881,6 +890,34 @@ mod tests {
         p.set_frame(frame(1, node("k1", "0", "application", None, None, [0, 0, 100, 200], vec![list, chrome])));
         let key = p.pick(50, 120).expect("a node");
         assert_eq!(p.breadcrumbs().last().map(|c| c.text.as_str()), Some("button \"Camera\""), "{key}");
+    }
+
+    /// A bar drawn over a scrolled list (a tab bar over table cells, an Android bottom bar over
+    /// edge-to-edge content): Pick takes the bar's button, not the smaller label under it.
+    #[test]
+    fn pick_takes_a_tab_bar_button_over_a_label_under_it() {
+        let label = node("k3", "0.0.0", "text", Some("Row under the bar"), None, [0, 160, 60, 20], vec![]);
+        let list = node("k2", "0.0", "list", None, None, [0, 0, 100, 200], vec![label]);
+        let home = node("k5", "0.1.0", "button", Some("Home"), None, [0, 150, 50, 50], vec![]);
+        let bar = node("k4", "0.1", "group", None, None, [0, 150, 100, 50], vec![home]);
+        let mut p = LayoutPane::new();
+        p.set_frame(frame(1, node("k1", "0", "application", None, None, [0, 0, 100, 200], vec![list, bar])));
+        let key = p.pick(20, 170).expect("a node");
+        assert_eq!(p.breadcrumbs().last().map(|c| c.text.as_str()), Some("button \"Home\""), "{key}");
+    }
+
+    /// An iOS full-size unnamed container listed after the rows still yields the row, with the
+    /// list and the container both larger than it and the container last (the #671 case).
+    #[test]
+    fn pick_takes_the_row_under_a_later_unnamed_full_size_container() {
+        let general = node("k3", "0.0.0", "button", Some("General"), None, [0, 60, 100, 40], vec![]);
+        let camera = node("k4", "0.0.1", "button", Some("Camera"), Some("camera"), [0, 100, 100, 40], vec![]);
+        let list = node("k2", "0.0", "list", None, None, [0, 0, 100, 200], vec![general, camera]);
+        let chrome = node("k5", "0.1", "group", None, None, [0, 0, 100, 200], vec![]);
+        let mut p = LayoutPane::new();
+        p.set_frame(frame(1, node("k1", "0", "application", None, None, [0, 0, 100, 200], vec![list, chrome])));
+        let key = p.pick(50, 70).expect("a node");
+        assert_eq!(p.breadcrumbs().last().map(|c| c.text.as_str()), Some("button \"General\""), "{key}");
     }
 
     #[test]

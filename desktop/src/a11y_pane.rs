@@ -43,6 +43,8 @@ pub struct Inspector {
     pub device: Option<String>,
     /// The last read's failure, cleared by the next frame.
     pub error: Option<String>,
+    /// The device the failed read was for: the pane shows the error only on that device.
+    pub error_for: Option<String>,
     /// A read is out.
     pub reading: bool,
 }
@@ -65,15 +67,26 @@ impl Inspector {
                 self.model.set_frame(frame);
                 self.device = Some(device.to_owned());
                 self.error = None;
+                self.error_for = None;
                 self.sync_query();
             }
-            Err(e) => self.error = Some(e),
+            Err(e) => {
+                self.error = Some(e);
+                self.error_for = Some(device.to_owned());
+            }
         }
     }
 
-    pub fn failed(&mut self, error: String) {
+    /// A read for `device` failed (or never reached the worker).
+    pub fn failed(&mut self, device: &str, error: String) {
         self.reading = false;
         self.error = Some(error);
+        self.error_for = Some(device.to_owned());
+    }
+
+    /// The error to show while `device` is on the stage: only one from that device's read.
+    pub fn error_on(&self, device: Option<&str>) -> Option<&str> {
+        self.error.as_deref().filter(|_| device.is_some() && self.error_for.as_deref() == device)
     }
 
     /// The model's query follows the search box.
@@ -327,13 +340,13 @@ pub fn body(s: &State, t: Theme) -> El {
     trailing.extend(crate::debug::view_trailing::<State>(&s.debug, t));
     let mut c = col().key("panel-accessibility").w_full().gap(8.0).child(header(PaneId::Accessibility, trailing, t));
     c = c.child(search_box(i, t));
-    if let Some(e) = &i.error {
+    let error = i.error_on(s.selected.as_deref());
+    if let Some(e) = error {
         c = c.child(text(format!("Couldn't read the tree: {e}")).key("a11y-error").font(type_::LABEL).color(tok::accent(2, true)).wrap());
     }
     let fresh = i.device.is_some() && i.device == s.selected;
     if !fresh || i.model.frame().is_none() {
-        let word =
-            if i.reading || i.error.is_none() { "Reading the accessibility tree…" } else { "No tree read yet: Reload to try again." };
+        let word = if i.reading { "Reading the accessibility tree…" } else { "No tree read yet: Reload to try again." };
         return c.child(text(word).key("a11y-empty").font(type_::BODY).color(t.text_secondary));
     }
     if let Some(line) = i.summary() {

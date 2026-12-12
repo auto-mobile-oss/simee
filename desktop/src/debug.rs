@@ -598,8 +598,11 @@ impl Debug {
             PaneId::Recordings => self.list_recordings(),
             PaneId::CameraSources => self.reload_camera_host(),
             PaneId::Accessibility => {
-                self.a11y.reading = true;
-                self.submit(udid, Tag::Observe, "observe", crate::a11y_pane::read_params());
+                // Reading only while a read is out: one that never reached a lane says so.
+                self.a11y.reading = self.try_submit(udid, Tag::Observe, "observe", crate::a11y_pane::read_params());
+                if !self.a11y.reading {
+                    self.a11y.failed(udid, "the debug worker isn't running".into());
+                }
             }
             // The Performance pane reads on its own worker ([`crate::perf_pane`]).
             // The Events pane reads the playing recording through its session ([`crate::events`]).
@@ -1262,9 +1265,11 @@ impl Debug {
                     self.certs.error = Some(e);
                     continue;
                 }
-                // The Accessibility pane says so itself.
+                // The Accessibility pane says so itself; only the stage device's, like an answer.
                 Err(e) if tag == Tag::Observe => {
-                    self.a11y.failed(e);
+                    if self.for_udid.as_deref().is_none_or(|u| u == device) {
+                        self.a11y.failed(&device, e);
+                    }
                     continue;
                 }
                 Err(e) if tag == Tag::Mem => {
@@ -2978,6 +2983,39 @@ mod tests {
     }
 
     /// Drains `d` until `done`, failing after 5 s.
+    /// The Accessibility pane's read: on the slow lane; a failure for a device no longer on the
+    /// stage is dropped, the stage device's is shown, and a read with no worker says so (#671).
+    #[test]
+    fn a11y_read_errors_are_the_stage_devices_and_an_unqueued_read_fails() {
+        fn call(_: &mut Session, method: &str, _: &Value) -> Result<Value, String> {
+            match method {
+                "observe" => Err("observe: timed out".into()),
+                _ => Ok(json!({})),
+            }
+        }
+        assert_eq!(Tag::Observe.lane(), Lane::Slow);
+        // No worker: the read never goes out.
+        let mut d = Debug { pane: Some(PaneId::Accessibility), ..Debug::default() };
+        d.load("A");
+        assert!(!d.a11y.reading);
+        assert_eq!(d.a11y.error_on(Some("A")), Some("the debug worker isn't running"));
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        d.pane = Some(PaneId::Accessibility);
+        d.for_udid = Some("B".into());
+        // A's read fails after the switch to B: dropped.
+        d.load("A");
+        assert!(d.a11y.reading);
+        drain_until(&mut d, "A's read settles", |d| d.busy == 0);
+        assert_eq!(d.a11y.error, None, "another device's failure");
+        // B's own failure shows, on B only.
+        d.load("B");
+        drain_until(&mut d, "B's read settles", |d| d.busy == 0);
+        assert!(!d.a11y.reading);
+        assert_eq!(d.a11y.error_on(Some("B")), Some("observe: timed out"));
+        assert_eq!(d.a11y.error_on(Some("A")), None);
+    }
+
     fn drain_until(d: &mut Debug, what: &str, done: impl Fn(&Debug) -> bool) {
         let start = std::time::Instant::now();
         while !done(d) {

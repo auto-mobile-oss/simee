@@ -160,7 +160,7 @@ fn reading_asks_observe_and_drops_another_devices_answer() {
     assert!(i.model.selected().is_some());
     i.took("B", &frame("B"));
     assert!(i.model.selected().is_none());
-    i.failed("observe: unsupported".into());
+    i.failed("B", "observe: unsupported".into());
     assert_eq!(i.error.as_deref(), Some("observe: unsupported"));
     i.took("B", &json!({"not": "a frame"}));
     assert!(i.error.as_deref().is_some_and(|e| e.contains("can't read")), "{:?}", i.error);
@@ -176,10 +176,49 @@ fn an_error_says_so_in_the_pane() {
     let rt = window(|s| {
         ios(s);
         s.debug.a11y.clear();
-        s.debug.a11y.failed("observe: the accessibility helper isn't running".into());
+        let udid = s.selected.clone().unwrap();
+        s.debug.a11y.failed(&udid, "observe: the accessibility helper isn't running".into());
     });
     assert!(texts(&rt, "a11y-error").contains("isn't running"));
     assert_eq!(texts(&rt, "a11y-empty"), "No tree read yet: Reload to try again.");
+}
+
+/// A read that never reaches the worker's lane says so, rather than "Reading…" with nothing out.
+#[test]
+fn a_read_that_is_never_queued_says_so_not_reading_forever() {
+    let rt = window(|s| {
+        ios(s);
+        s.debug.a11y.clear();
+        let udid = s.selected.clone().unwrap();
+        s.debug.reload(&udid);
+    });
+    assert!(!rt.state.debug.a11y.reading, "no read is out");
+    assert!(texts(&rt, "a11y-error").contains("isn't running"), "{}", texts(&rt, "a11y-error"));
+    assert_eq!(texts(&rt, "a11y-empty"), "No tree read yet: Reload to try again.");
+}
+
+/// No read out and no error: the pane doesn't claim to be reading.
+#[test]
+fn with_no_read_out_the_pane_does_not_say_reading() {
+    let rt = window(|s| {
+        ios(s);
+        s.debug.a11y.clear();
+    });
+    assert_eq!(texts(&rt, "a11y-empty"), "No tree read yet: Reload to try again.");
+}
+
+/// Another device's failed read never shows on the stage device's pane.
+#[test]
+fn another_devices_error_does_not_show_on_this_device() {
+    let rt = window(|s| {
+        ios(s);
+        s.debug.a11y.clear();
+        s.debug.a11y.reading = true;
+        s.debug.a11y.failed("an-earlier-device", "observe: timed out".into());
+        s.debug.a11y.reading = true;
+    });
+    assert!(info(&rt, "a11y-error").is_none(), "{}", texts(&rt, "a11y-error"));
+    assert_eq!(texts(&rt, "a11y-empty"), "Reading the accessibility tree…");
 }
 
 #[test]
