@@ -14,6 +14,7 @@ pub use sim_trace::agtrace;
 pub mod android_hw;
 pub mod android_image;
 pub mod android_install;
+pub mod android_project;
 pub mod android_settings;
 pub mod android_users;
 pub mod android_widgets;
