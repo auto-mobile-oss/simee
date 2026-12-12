@@ -63,8 +63,29 @@ recent images set most names as `vendor.NAME`, so it can't change the image's ow
 ramdisk with the userdebug SELinux policy of the `google_apis` image of the same API level, and
 `androidboot.verifiedbootstate=orange`; refused, with the `emu -provision` line, when that image
 isn't installed; what it changes is measured in
-[device-links.md](design/device-links.md#play-store-phones-424)). The rest of the SDK emulator's
-flags are accepted and ignored for now.
+[device-links.md](design/device-links.md#play-store-phones-424)). What emu does with every other
+SDK emulator flag is in [SDK emulator flags](#sdk-emulator-flags-3274).
+
+## SDK emulator flags (#3274)
+
+A script that passes a flag emu doesn't implement must find out when it starts, not from what the
+device does. Every flag of stock's `emulator -help-all` is in one of four classes
+(`apps/emu/src/stock_flags.rs` holds the tables, a test checks no flag is in two):
+
+| Class | Flags | What emu does |
+|---|---|---|
+| Implemented | `-avd`/`@name`, `-port`, `-cores`, `-memory`, `-read-only`, `-wipe-data`, `-show-kernel`, `-verbose`/`-debug-init`, `-logcat`, `-logcat-output`, `-no-boot-anim`, `-no-window`, `-no-audio`, `-audio none`, `-allow-host-audio`, `-gpu`, `-grpc`, `-netspeed`, `-netdelay`, `-netfast`, `-camera-back`, `-camera-front`, `-prop`, `-accel`/`-no-accel` (software mode only), `-list-avds`, `-version`, `-help` | acts on it |
+| Harmless | `-skin`, `-skindir`, `-no-skin`, `-scale`, `-window-size`, `-dpi-device`, `-keyset`, `-no-hidpi-scaling`, `-no-mouse-reposition`, `-no-location-ui`, `-qt-hide-window`, `-no-metrics`, `-metrics-to-file`, `-metrics-to-console`, `-metrics-collection`, `-grpc-use-token`, `-grpc-use-jwt`, `-grpc-tls-*`, `-grpc-allowlist`, `-idle-grpc-timeout`, `-no-jni`, `-use-system-libs`, `-restart-when-stalled`, `-engine`, `-ranchu`, `-no-cache`, `-no-snapshot`, `-no-snapshot-load`, `-no-snapshot-save`, `-no-snapshot-update-time` (every boot is a full boot), `-debug <tags>`, `-debug-<tag>`, `-help-<option>`, `-skip-adb-auth`, `-noaudio`, `-crash-report`, `-waterfall`, `-accel` outside software mode | ignored; one stderr line, `emu: no effect here, ignored: ...` |
+| Unsupported | `-snapshot`, `-snapstorage`, `-snapshot-list`, `-check-snapshot-loadable`, `-dns-server`, `-http-proxy`, `-timezone`, `-ports`, `-feature`, `-selinux`, `-radio`, `-gsm-modem`, `-phone-number`, `-change-language`, `-change-country`, `-change-locale`, `-wifi-*`, `-tcpdump`, `-report-console`, `-shell`, `-shell-serial`, `-screen`, `-id`, `-cache-size`, `-virtualscene-poster`, `-packet-streamer-endpoint`, `-icc-profile`, `-acpi-config`, `-bootchart`, `-no-passive-gps`, `-no-sim`, `-webcam-list`, `-delay-adb`, `-quit-after-boot`, `-camera-delay-adjust`, `-qemu ...` | ignored; one stderr line, `emu: not implemented, ignored: ...`; `-strict-flags` refuses it |
+| Refused | `-kernel`, `-ramdisk`, `-system`, `-vendor`, `-data`, `-initdata`, `-sdcard`, `-partition-size`, `-cache`, `-datadir`, `-encryption-key`, `-writable-system` | exit 1 naming the flag: stock boots other images or disks with them, so ignoring one boots the wrong device. `-allow-ignored-flags` ignores them with the warning |
+
+A name that is in none of these (a typo, or a flag newer than the table) is refused by name, with
+or without a value after it; `-allow-ignored-flags` doesn't cover it. `-strict-flags` turns every
+warning into a refusal (it contradicts `-allow-ignored-flags`). `-ports` is listed once, as
+unsupported: emu takes `-port`. This table is the record of what a script can rely on; an
+unsupported flag you need is an issue. The gRPC service stock Android Studio talks to is partly there
+(`-grpc`: `streamAudio` and `injectAudio` only); every other method answers
+UNIMPLEMENTED.
 
 ## Linux hosts with KVM
 
