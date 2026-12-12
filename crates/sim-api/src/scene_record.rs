@@ -140,11 +140,13 @@ fn encoder_pixel_bytes(codec: Codec) -> u64 {
 
 /// Whether the take fits in `available` bytes of the host's memory (none if unreadable): refused
 /// before a frame is drawn, with what it needs and what lowers it.
-fn admit_memory_on(out: &Output, available: Option<u64>) -> Result<(), String> {
+fn admit_memory_on(out: &Output, available: Option<u64>, gpu: bool) -> Result<(), String> {
+    // The GPU renderer draws one frame at a time and doesn't supersample.
+    let (threads, supersample) = if gpu { (1, Some(1)) } else { (render_threads(), out.supersample) };
     let video = if out.path.is_some() { encoder_pixel_bytes(out.codec) } else { 0 };
-    let peak = record::peak_memory_bytes(out.size, out.supersample, render_threads(), out.png_depth == 16, video);
+    let peak = record::peak_memory_bytes(out.size, supersample, threads, out.png_depth == 16, video);
     let pixels = u64::from(out.size.0) * u64::from(out.size.1);
-    let ss = u64::from(out.supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE));
+    let ss = u64::from(supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE));
     // Past one band of samples (4 MP) supersampling no longer adds memory, so lowering it won't help.
     let lever = if pixels * ss * ss < raster::BAND_SAMPLES {
         "`output.supersample`, `output.width` and `output.height`"
@@ -158,8 +160,8 @@ fn admit_memory_on(out: &Output, available: Option<u64>) -> Result<(), String> {
             peak >> 20,
             out.size.0,
             out.size.1,
-            out.supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE),
-            render_threads(),
+            supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE),
+            threads,
             most >> 20
         )
     })
@@ -328,7 +330,11 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     if let Some(dir) = &out.frames_dir {
         dir_ready(dir)?;
     }
-    admit_memory_on(&out, sim_host::sample().memory.and_then(|m| m.available_bytes.or(free_of(&m))))?;
+    let available = sim_host::sample().memory.and_then(|m| m.available_bytes.or(free_of(&m)));
+    // A take that may run on the GPU is admitted once the renderer is chosen (it needs less).
+    if out.renderer == Request::Software {
+        admit_memory_on(&out, available, false)?;
+    }
     if out.path.is_some() {
         // Before the dry run's return: it must refuse what the real encode would.
         offline::check_rate(out.rate).map_err(|e| format!("`output.crf`: {e}"))?;
@@ -340,6 +346,12 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     }
     let mut warnings = Vec::new();
     let mut take = Take::new(s, p, platform, &device, &plan, &source, out.size, &mut warnings)?;
+    // Software refuses these before anything else of the take is worked out, as it always has.
+    if out.renderer == Request::Software
+        && let Some(refused) = take.unsupported.first()
+    {
+        return Err(refused.clone());
+    }
     take.poses = poses_of(&mut take, out.fps, frames)?;
     let needs = Needs { f_number: take.poses.iter().any(|pose| pose.camera.aperture > 0.0), other: None };
     let (pick, note) = match renderer::choose(out.renderer, &scene_renderer::have(), needs)? {
@@ -357,10 +369,14 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     {
         return Err(refused.clone());
     }
+    if out.renderer != Request::Software {
+        admit_memory_on(&out, available, pick == Pick::Gpu)?;
+    }
+    let supersample = if pick == Pick::Gpu { 1 } else { out.supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE) };
     let mut answer = json!({
         "device": device, "name": plan.name, "steps": plan.steps, "frames": frames, "fps": out.fps, "duration_ms": plan.total_ms,
         "width": out.size.0, "height": out.size.1, "renderer": pick.name(), "source": source.name(),
-        "supersample": out.supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE),
+        "supersample": supersample,
     });
     if let Some(n) = note {
         answer["renderer_note"] = json!(n);

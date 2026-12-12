@@ -138,6 +138,10 @@ pub(crate) fn hand_off(method: &str, p: &Value) -> Result<Value, String> {
     if crate::forward::is_desktop() {
         return Err("`renderer` \"gpu\": the desktop window has no GPU renderer registered".into());
     }
+    // A test never reaches a desktop that happens to be running.
+    #[cfg(test)]
+    let socket = std::env::temp_dir().join("simee-test-no-desktop").join("desktop.sock");
+    #[cfg(not(test))]
     let socket = crate::desktop_socket();
     if crate::forward::serves_on(&socket) {
         return Err(refusal("this process serves the desktop's socket"));

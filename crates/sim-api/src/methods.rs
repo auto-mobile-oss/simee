@@ -459,7 +459,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "scene_record",
         "script?|demo?(phone_tour|foldable_tour|dual_screen|row), device, devices?, output, source?, dry_run?, stop?, status?",
-        "Renders a scene timeline to a video in software, with no window and no GPU (docs/research/3d-capture.md, gap 4): `scene_play`'s \
+        "Renders a scene timeline to a video, in software with no window and no GPU by default (docs/research/3d-capture.md, gap 4) or on the desktop's GPU renderer (`output.renderer`): `scene_play`'s \
          `script` or `demo`, on the take's own clock, so frame `i` is at `i / fps` and a take is the same on any host and any run, down to the MP4's bytes where OpenH264 encodes it (one encoder thread, so the host's core count can't change the slices; VideoToolbox's bytes are its own). Each step \
          is applied at its planned time over its own duration and ease, starting from the scene `scene_set` keeps (which a take leaves as it \
          is); each frame is `scene_render`'s picture of `device` at that moment (studio light, no environment). `output` is `{path?, \
@@ -479,7 +479,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (a warning says which). Answers `state` (`finished`, `stopped` or `planned`), `path`, `bytes`, `frames_dir`, `frames`, `rendered`, \
          `fps`, `width`, `height`, `duration_ms`, `renderer` (the one that ran), `renderer_note` (why `auto` fell back), `supersample`, `codec`, `bitrate` or `crf` (as asked, with `path`), `png_depth` (with `frames_dir`) and `warnings`. `dry_run` plans without rendering; `status` \
          says how far the take is, and `stop` ends it at its next batch of frames, keeping the PNGs written. A take moves as the desktop window does: a motion restarts only when its target changes, so overlapping steps land at the same times in both (#2309). \
-         One take at a time \
+         `status` and `stop` act on the take this process runs: a take handed to the desktop (`answer.handed_off`) is read and stopped on the desktop's own socket. One take at a time \
          per process",
     ),
     (

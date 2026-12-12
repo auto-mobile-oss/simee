@@ -674,14 +674,14 @@ fn a_render_the_host_cannot_hold_is_refused_before_it_starts() {
     let (mut s, root) = session("rec-memory");
     let output = json!({"frames_dir": root.join("f"), "width": 4096, "height": 4096, "supersample": 4, "png_depth": 16});
     // 1 MiB free: nothing at 4096 x 4096 fits.
-    let e = super::admit_memory_on(&output_for_test(&output), Some(1 << 20)).expect_err("too big");
+    let e = super::admit_memory_on(&output_for_test(&output), Some(1 << 20), false).expect_err("too big");
     assert!(e.contains("needs about") && e.contains("lower `output.width`") && !e.contains("output.supersample` and"), "{e}");
     // Under one band of samples, supersampling is a lever too.
     let small = json!({"frames_dir": root.join("f"), "width": 1000, "height": 1000, "supersample": 2});
-    let e = super::admit_memory_on(&output_for_test(&small), Some(1 << 20)).expect_err("too big");
+    let e = super::admit_memory_on(&output_for_test(&small), Some(1 << 20), false).expect_err("too big");
     assert!(e.contains("lower `output.supersample`, `output.width`"), "{e}");
-    super::admit_memory_on(&output_for_test(&output), Some(1 << 40)).expect("fits");
-    super::admit_memory_on(&output_for_test(&output), None).expect("an unreadable host admits");
+    super::admit_memory_on(&output_for_test(&output), Some(1 << 40), false).expect("fits");
+    super::admit_memory_on(&output_for_test(&output), None, false).expect("an unreadable host admits");
     // The call itself is admitted on a host that can hold a small take.
     call_with(
         &mut s,
@@ -784,6 +784,7 @@ fn gpu_runs_the_registered_renderer_frame_by_frame_and_draws_the_steps_software_
         assert_eq!((out["renderer"].as_str(), out["state"].as_str()), (Some("gpu"), Some("finished")), "{renderer}: {out}");
         assert!(out.get("renderer_note").is_none(), "{out}");
         assert_eq!(out["warnings"], json!([]));
+        assert_eq!(out["supersample"], 1, "the GPU renderer doesn't supersample: {out}");
         let log = log.lock().expect("log").clone();
         assert!(log[0].starts_with("open p 160x100 env="), "{log:?}");
         let frames: Vec<_> = log.iter().filter(|l| l.starts_with("frame")).collect();
@@ -949,5 +950,32 @@ fn scene_render_defaults_to_software_and_takes_the_same_renderer_choice() {
     assert!(auto["renderer_note"].as_str().expect("note").contains("`transparent`"), "{auto}");
     let e = dispatch(&mut s, "scene_render", &ask(json!({"renderer": "metal"}))).expect_err("unknown");
     assert!(e.contains("auto, gpu or software"), "{e}");
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// FNV-1a over every frame's length and bytes.
+fn fnv(frames: &[Vec<u8>]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for f in frames {
+        for b in (f.len() as u64).to_le_bytes().iter().chain(f) {
+            h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
+}
+
+/// The hash of this take's PNGs as the software renderer drew them before the renderer seam
+/// (#3888), computed on main at 677ec9d9.
+const SOFTWARE_TAKE_BEFORE_THE_SEAM: u64 = 0x5b11_6e44_425c_8db7;
+
+#[test]
+fn a_software_take_is_byte_identical_to_the_one_before_the_renderer_seam() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-pinned");
+    let script = json!([{"view": "front"}, {"yaw": 90, "pitch": 20, "duration_ms": 300}]);
+    let dir = root.join("pinned");
+    call_with(&mut s, json!({"script": script, "output": small(&dir)})).expect("record");
+    let got = fnv(&take_pngs(&dir));
+    assert_eq!(got, SOFTWARE_TAKE_BEFORE_THE_SEAM, "{got:#x}");
     std::fs::remove_dir_all(root).ok();
 }
