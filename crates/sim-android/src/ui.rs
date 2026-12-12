@@ -268,6 +268,20 @@ fn probe_script() -> String {
     )
 }
 
+/// How many times [`stop_wait_script`] looks for the server before it gives up: [`STOP_LIMIT`].
+const STOP_POLLS: u32 = (STOP_LIMIT.as_millis() / POLL.as_millis()) as u32;
+
+/// The guest-side wait for the server `pid` to exit: `gone` (and the pid file removed) once no
+/// `SimeeUi` process has that pid, `alive` after `polls` looks [`POLL`] apart that all found it.
+fn stop_wait_script(pid: u32, polls: u32) -> String {
+    format!(
+        "i=0; while [ -d /proc/{pid} ] && tr '\\0' ' ' < /proc/{pid}/cmdline 2>/dev/null | grep -q {CLASS}; do \
+         i=$((i+1)); if [ $i -ge {polls} ]; then echo alive; exit 0; fi; sleep {poll}; done; \
+         rm -f {PID_FILE}; echo gone",
+        poll = POLL.as_secs_f32()
+    )
+}
+
 fn parse_probe(out: &str) -> Probe {
     let mut probe = Probe::default();
     let mut pid = None;
@@ -493,17 +507,21 @@ impl Adb {
         if !released {
             self.shell(&format!("tr '\\0' ' ' < /proc/{pid}/cmdline 2>/dev/null | grep -q {CLASS} && kill {pid}; true"), query)?;
         }
-        let deadline = Instant::now() + STOP_LIMIT;
-        while Instant::now() < deadline {
-            let alive = self
-                .shell(&format!("[ -d /proc/{pid} ] && tr '\\0' ' ' < /proc/{pid}/cmdline | grep -q {CLASS} && echo alive; true"), query)?;
-            if !alive.contains("alive") {
-                let _ = self.shell(&format!("rm -f {PID_FILE}"), query);
-                return Ok(true);
+        // The guest waits for the exit, so a loaded host spawns one adb call, not one per poll; a
+        // call the host was too loaded to finish is asked again until `deadline` (#2104).
+        let script = stop_wait_script(pid, STOP_POLLS);
+        let deadline = Instant::now() + STOP_LIMIT + query * 2;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.shell(&script, left.min(STOP_LIMIT + query)) {
+                Ok(out) if out.contains("gone") => return Ok(true),
+                Ok(_) => return Err(format!("the UI server (pid {pid}) didn't exit within {STOP_LIMIT:?}")),
+                Err(e) if Instant::now() >= deadline => {
+                    return Err(format!("couldn't tell whether the UI server (pid {pid}) exited: {e}"));
+                }
+                Err(_) => std::thread::sleep(POLL),
             }
-            std::thread::sleep(POLL);
         }
-        Err(format!("the UI server (pid {pid}) didn't exit within {STOP_LIMIT:?}"))
     }
 
     /// Connects to a running UI server through a fresh `adb forward`, removed when the client drops.
