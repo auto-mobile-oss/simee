@@ -597,10 +597,10 @@ jobs:
           SIMEE_VERSION: ${{ needs.version.outputs.version }}
         run: |
           Copy-Item -Recurse dist bad
-          $sum = "bad/simee-v$env:SIMEE_VERSION-$env:TARGET.zip.sha256"
-          $text = Get-Content -Raw $sum
+          $sum = (Resolve-Path "bad/simee-v$env:SIMEE_VERSION-$env:TARGET.zip.sha256").Path
+          $text = [IO.File]::ReadAllText($sum)
           $d = if ($text[0] -eq '0') { '1' } else { '0' }
-          Set-Content -NoNewline $sum ($d + $text.Substring(1))
+          [IO.File]::WriteAllText($sum, $d + $text.Substring(1))
           $env:SIMEE_RELEASE_URL = (Resolve-Path bad).Path
           $prefix = Join-Path $env:RUNNER_TEMP 'simee-bad'
           pwsh -NoProfile -File scripts/release/install.ps1 -NoSetup -NoModifyPath -Prefix $prefix
