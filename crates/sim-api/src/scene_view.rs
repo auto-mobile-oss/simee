@@ -12,6 +12,7 @@ use sim_body::scene::describe::{self, Ask};
 use sim_body::scene::pick;
 use sim_core::frame::Frame;
 use sim_core::platform::Platform;
+use sim_core::renderer::{self, Pick, Request};
 
 use crate::methods::Session;
 use crate::params::{need_f64, opt_bool, opt_u64, png_result};
@@ -30,6 +31,8 @@ pub(crate) struct Options {
     hinge: Option<f64>,
     transparent: bool,
     frame: bool,
+    /// `scene_render`'s renderer: software unless the call asks.
+    renderer: Request,
 }
 
 /// Reads [`Options`]: what the schema's defaults say for each key a call leaves out.
@@ -43,6 +46,11 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
         hinge,
         transparent: opt_bool(p, "transparent")?.unwrap_or(false),
         frame: opt_bool(p, "frame")?.unwrap_or(true),
+        renderer: match p.get("renderer") {
+            None | Some(Value::Null) => Request::Software,
+            Some(Value::String(name)) => Request::parse(name).map_err(|e| e.replace("renderer", "`renderer`"))?,
+            Some(v) => return Err(format!("`renderer` must be auto, gpu or software, not {v}")),
+        },
     })
 }
 
@@ -95,12 +103,33 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 }
             }
             let solved = describe::solve(&a)?;
-            let picture = describe::render(&a, &solved, screen.as_ref(), o.transparent);
+            let needs = sim_core::renderer::Needs {
+                f_number: a.pose.f_number.is_some(),
+                other: if o.transparent {
+                    Some("`transparent` isn't drawn on the GPU yet")
+                } else if moment.is_some() {
+                    Some("`at_ms` isn't drawn on the GPU yet")
+                } else {
+                    None
+                },
+            };
+            let (pick, note) = match renderer::choose(o.renderer, &crate::scene_renderer::have(), needs)? {
+                renderer::Choice::Run { pick, note, .. } => (pick, note),
+                renderer::Choice::HandOff => return crate::scene_renderer::hand_off("scene_render", p),
+            };
+            let picture = match pick {
+                Pick::Software => describe::render(&a, &solved, screen.as_ref(), o.transparent),
+                Pick::Gpu => gpu_picture(s, &a, &scene, &device, platform, screen.as_ref())?,
+            };
             let png = sim_core::frame::encode_png(&picture)?;
             let mut out = png_result(picture.width, picture.height, png, p)?;
             out["device"] = json!(device);
             out["body"] = json!(body.id);
             out["frame"] = json!(screen.is_some());
+            out["renderer"] = json!(pick.name());
+            if let Some(n) = note {
+                out["renderer_note"] = json!(n);
+            }
             if let Some(e) = frame_error {
                 out["frame_error"] = json!(e);
             }
@@ -148,6 +177,30 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         }
         other => Err(format!("unknown scene method `{other}`")),
     }
+}
+
+/// One picture from the registered GPU renderer: the scene as it is now (a take of one frame at 0 s).
+fn gpu_picture(
+    s: &mut Session,
+    a: &Ask,
+    scene: &sim_body::scene::Scene,
+    device: &str,
+    platform: Platform,
+    screen: Option<&Frame>,
+) -> Result<Frame, String> {
+    let renderer = crate::scene_renderer::current().ok_or("the GPU renderer went away")?;
+    let rest = if a.body.fold.is_some() { Some(describe::solve(a)?.placement.hinge) } else { None };
+    let mut pose = sim_body::scene::record::Track::new(scene.clone(), device, rest).pose(0.0);
+    pose.hinge = a.hinge.or(pose.hinge);
+    let on = json!({"device": device, "platform": platform});
+    let environment = crate::methods::dispatch(s, "environment", &on).unwrap_or(Value::Null);
+    let spec = crate::scene_renderer::TakeSpec { ask: a.clone(), device: device.to_owned(), environment };
+    let mut take = renderer.open(&spec).map_err(|e| format!("the GPU renderer couldn't open the picture: {e}"))?;
+    let master = take.frame(&pose, 0.0, screen).map_err(|e| e.to_string())?;
+    if (master.width, master.height) != a.size {
+        return Err(format!("the GPU renderer drew {}x{}, not {}x{}", master.width, master.height, a.size.0, a.size.1));
+    }
+    Ok(master.to_8bit())
 }
 
 /// The frame's size as the device shows it (a folded foldable's cover screen, a landscape frame):
@@ -248,9 +301,9 @@ mod tests {
     #[test]
     fn options_default_and_say_what_is_wrong() {
         let o = options(&json!({})).expect("defaults");
-        assert_eq!(o, Options { size: describe::DEFAULT_SIZE, hinge: None, transparent: false, frame: true });
+        assert_eq!(o, Options { size: describe::DEFAULT_SIZE, hinge: None, transparent: false, frame: true, renderer: Request::Software });
         let o = options(&json!({"width": 320, "height": 240, "hinge": 90, "transparent": true, "frame": false})).expect("given");
-        assert_eq!(o, Options { size: (320, 240), hinge: Some(90.0), transparent: true, frame: false });
+        assert_eq!(o, Options { size: (320, 240), hinge: Some(90.0), transparent: true, frame: false, renderer: Request::Software });
         assert!(options(&json!({"hinge": "half"})).expect_err("hinge").contains("`hinge` must be a number"));
         assert!(options(&json!({"width": 2})).expect_err("width").contains("`width`"));
         assert!(options(&json!({"transparent": "yes"})).is_err());

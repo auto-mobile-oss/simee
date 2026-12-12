@@ -434,7 +434,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "scene_render",
-        "{width: number, height: number, png?: string, path?: string, device: string, body: string, frame: boolean, frame_error?: string, scene_revision: number, progress?: number}",
+        "{width: number, height: number, png?: string, path?: string, device: string, body: string, frame: boolean, frame_error?: string, renderer: string, renderer_note?: string, handed_off?: string, scene_revision: number, progress?: number}",
     ),
     (
         "scene_play",
@@ -445,7 +445,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "scene_record",
         r#"{state?: "planned"|"finished"|"stopped", device?: string, name?: string, steps?: number, frames?: number, rendered?: number,
-            fps?: number, width?: number, height?: number, duration_ms?: number, renderer?: "software", source?: "synthetic"|"live"|"recording",
+            fps?: number, width?: number, height?: number, duration_ms?: number, renderer?: "software"|"gpu", renderer_note?: string, handed_off?: string, source?: "synthetic"|"live"|"recording",
             path?: string, bytes?: number, frames_dir?: string, encoder?: boolean, warnings?: [string], running?: boolean, done?: number,
             stopping?: boolean, stopped?: boolean}"#,
     ),
