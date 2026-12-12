@@ -167,6 +167,7 @@ pub mod launchctl_helper;
 pub mod launchd;
 pub use sim_trace::launchd_profiles;
 pub mod link;
+pub mod lmk;
 pub mod local_network;
 pub mod locale;
 pub mod log_feed;
