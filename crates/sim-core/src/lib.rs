@@ -63,6 +63,7 @@ pub use sim_trace::compose_trace;
 pub mod connectivity;
 pub mod console;
 pub mod content_provider;
+pub mod content_seed;
 pub mod contrast;
 pub mod coresim_leftovers;
 pub mod ctrlproxy;
