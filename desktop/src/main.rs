@@ -132,6 +132,7 @@ mod thumbs;
 mod timeline;
 mod tooling_pane;
 mod tools;
+mod tray;
 mod two_fingers;
 mod type_ramp;
 mod video_sink;
