@@ -10,7 +10,7 @@
 //! never set and nothing here changes a call on an emulator. iOS physical support (#2426) will use
 //! the same field.
 //!
-//! iOS has its own tables ([`IOS_UNSUPPORTED`], [`IOS_SUPPORTED`], [`physical_ios`]) because a method
+//! iOS has its own tables (`IOS_UNSUPPORTED`, `IOS_SUPPORTED`, [`physical_ios`]) because a method
 //! on both platforms (`boot`) can differ: on an iPhone, `devicectl` or the runner covers the app,
 //! process, log and file methods, and what only CoreSimulator, the simulator framebuffer and HID,
 //! the injected shaper or a `simctl` override can do is refused with its reason (#3484).
