@@ -23,6 +23,15 @@ simee plan-cancel <run>
   `<state dir>/broker/plans/<run>/record.json`, with each failure capture beside it
   (`step-<n>.capture.json`). A record file whose process is gone reads as `interrupted` and is never
   resumed. Each step's duration is the perf series `plan.<run>.step_ms`.
+- `criticalSection` (#3536) is mapped and run by `sim-plan`'s runner, which splits a plan into one
+  track per device: the devices that reach a section with the same `lock` wait at a barrier of
+  `deviceCount` (or fail at its `timeout`, 30 s by default), then each runs the section's `steps`
+  holding the lock, one at a time in arrival order. The tracks take turns on one thread, so a
+  section never overlaps another and the plan's step order is kept where nothing waits. A step
+  that fails inside a section lets the lock go and ends that device's track; the other tracks go on
+  and the run ends `failed`. A section is not retried. The record's `section` has `wait_ms` and
+  `hold_ms`. Until `plan_run` drives more than one device (below), a section with a `deviceCount`
+  above 1 times out there.
 
 Not yet: a step naming a plan `device` label (a plan runs on the one device the call names),
 `lookFor` in a swipe or scroll, and `{session}` (#2465).

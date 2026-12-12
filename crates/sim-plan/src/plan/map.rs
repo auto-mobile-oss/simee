@@ -66,9 +66,30 @@ pub struct MappedStep {
     pub expect_fail: bool,
     pub device: Option<String>,
     pub calls: Vec<Call>,
+    /// A `criticalSection`: what it waits for and the steps it runs under the lock (no `calls`).
+    pub section: Option<Section>,
     /// Parameters of the step no call uses.
     pub ignored: Vec<String>,
 }
+
+/// AutoMobile's `criticalSection`, mapped: the devices that reach a section with the same `lock`
+/// meet at a barrier of `device_count`, then each device runs its `steps` holding the lock, one
+/// device at a time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Section {
+    pub lock: String,
+    pub device_count: u32,
+    /// How long a device waits at the barrier before it fails.
+    pub timeout_ms: u64,
+    /// The nested steps, mapped like the top level; their `index` is the position in the section.
+    pub steps: Vec<MappedStep>,
+}
+
+/// How long a device waits at a barrier without a `timeout`: AutoMobile's `BARRIER_TIMEOUT_MS`.
+pub const DEFAULT_BARRIER_TIMEOUT_MS: u64 = 30_000;
+
+/// The longest `timeout` AutoMobile accepts: the largest delay `setTimeout` honors.
+const MAX_BARRIER_TIMEOUT_MS: u64 = 2_147_483_647;
 
 fn call(method: &'static str, args: Map<String, Value>) -> Call {
     Call { method, args, resolve: None }
@@ -194,6 +215,7 @@ impl<'a> Params<'a> {
             expect_fail: s.expect_fail,
             device: s.device.clone(),
             calls,
+            section: None,
             ignored: self.left.keys().cloned().chain(self.extra).collect(),
         }
     }
@@ -206,7 +228,6 @@ const DIRECTIONS: &[&str] = &["up", "down", "left", "right"];
 
 /// Tools with no simee method, and why.
 const UNSUPPORTED: &[(&str, &str)] = &[
-    ("criticalSection", "simee has no cross-device lock: a plan synchronizes devices in the runner"),
     ("barrier", "simee has no cross-device barrier: a plan synchronizes devices in the runner"),
     ("getDeviceState", "no single method reads AutoMobile's device state bundle"),
     ("setNotificationPolicy", "simee has no notification policy method"),
@@ -219,6 +240,12 @@ const UNSUPPORTED: &[(&str, &str)] = &[
 /// Map one step.
 pub(super) fn map_step(plan: &Plan, target: Target, index: usize, step: &Step) -> Result<MappedStep, PlanError> {
     let mut p = Params::new(step);
+    if step.tool == "criticalSection" {
+        let section = critical_section(plan, target, &mut p)?;
+        let mut mapped = p.finish(Vec::new(), index);
+        mapped.section = Some(section);
+        return Ok(mapped);
+    }
     let calls = match step.tool.as_str() {
         "launchApp" => launch(plan, target, &mut p)?,
         "terminateApp" => {
@@ -263,6 +290,30 @@ pub(super) fn map_step(plan: &Plan, target: Target, index: usize, step: &Step) -
         }
     };
     Ok(p.finish(calls, index))
+}
+
+/// AutoMobile's `criticalSection` (`criticalSectionTools.ts`, commit `c3d9a7e29f`): `lock`, a
+/// `deviceCount` of at least 1, an optional `timeout` and the nested `steps` (parsed with the plan).
+fn critical_section(plan: &Plan, target: Target, p: &mut Params) -> Result<Section, PlanError> {
+    let whole = |p: &Params, key: &str, v: &Value, min: u64, max: u64| -> Result<u64, PlanError> {
+        v.as_u64().filter(|n| (min..=max).contains(n)).ok_or_else(|| p.bad(format!("`{key}` is a whole number from {min} to {max}")))
+    };
+    let lock = p.need_text(&["lock"])?;
+    let count = p.take(&["deviceCount"]).ok_or_else(|| p.bad("needs `deviceCount`"))?;
+    let device_count = whole(p, "deviceCount", &count, 1, u64::from(u32::MAX))? as u32;
+    let timeout_ms = match p.take(&["timeout"]) {
+        None => DEFAULT_BARRIER_TIMEOUT_MS,
+        Some(t) => whole(p, "timeout", &t, 1, MAX_BARRIER_TIMEOUT_MS)?,
+    };
+    if p.step.retries > 0 {
+        return Err(p.bad("is not retried: a second arrival at the lock would never meet the other devices"));
+    }
+    p.take(&["steps"]);
+    if let Some(e) = &p.step.nested_error {
+        return Err(e.clone());
+    }
+    let steps = p.step.nested.iter().enumerate().map(|(i, s)| map_step(plan, target, i, s)).collect::<Result<_, _>>()?;
+    Ok(Section { lock, device_count, timeout_ms, steps })
 }
 
 /// AutoMobile's `setDeviceState` with `deviceCondition.vehicle.motion`: the properties it sets, in
