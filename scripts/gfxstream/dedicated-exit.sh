@@ -43,6 +43,8 @@ alive() {
 }
 for ((r = 1; r <= rounds; r++)); do
   adb shell /data/local/tmp/simee-dedicated-exit "$mode" >/dev/null || {
+    sleep 1
+    alive "$r" "a process exited with unbound dedicated memory"
     echo "round $r: dedicated-exit failed to run on the device (no Vulkan, wrong ABI or a failed allocation)" >&2
     exit 2
   }
