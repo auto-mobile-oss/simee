@@ -18,6 +18,8 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 | `journal` | `sim_core::journal::Journal`, carried out as `sim-api`'s `revert_one` and `settle_where` do, against a fake device: setters, outside writes, lease hand-overs, settles, reverts, failing writes and reads | `restore`, `never-overwrite-foreign`, `first-prior-wins`, `backoff`, `prune-keeps-open` | #3746 (open, masked) |
 | `adb-wire` | `emu_proto::adb_wire`'s `Decoder`, `Handshake` and `Stream` as `sim-android`'s native transport composes them, against a fake adbd; bytes split anywhere, streams one after another on a connection | `split-invariant`, `auth-order`, `data-in-order`, `ack-each`, `flow-control` | none yet |
 | `hpack` | `emu_proto::grpc::hpack` and `sim_netshape::hpack`, block after block, against a reference RFC 7541 dynamic table | `same-fields`, `no-panic` | none yet |
+| `ws` | `sim_netshape::ws::Session`: frames both ways built field by field (masks, fragments, ping and pong between them, 16- and 64-bit lengths), permessage-deflate with or without context takeover, bytes split anywhere, junk | `round-trip`, `no-panic`, `invalid-once` | none yet |
+| `breakpoint` | `sim_netshape::breakpoint::Registry`: holds opened, released (edited or not), polled and closed; a due hold stands for a passed deadline (the registry reads the real clock; its `Condvar` wait isn't driven, anomalyco/tear#76) | `ends-once`, `no-late-release` | none yet |
 
 ## Running and writing models
 
@@ -29,4 +31,6 @@ model, Tear's limits, and the nightly CI job.
 
 `clock-gate` runs real threads: its `--plant-bug` (a rejoin with a reused `Seen`) fails within 100 runs, but a replay of its token reproduces the failure about a third of the time (the gate loses track of the worker only until its guest section ends).
 
-`audio-tee`, `journal`, `adb-wire` and `hpack` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+`audio-tee`, `journal`, `adb-wire`, `hpack`, `ws` and `breakpoint` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+
+`ws` takes about 0.4 s a run (Tear's cost per step grows with the number of choices a model offers): `--runs 2000` is about fifteen minutes. `breakpoint` drives a hold's end through `poll`, never `wait`: the `Condvar` side is for Tear to schedule once it records thread order (anomalyco/tear#76).

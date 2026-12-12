@@ -6,6 +6,7 @@
 
 mod adb_wire;
 mod audio_tee;
+mod breakpoint;
 mod clock_gate;
 mod flock;
 mod hpack;
@@ -15,6 +16,7 @@ mod sdk_channel;
 mod signpost;
 mod state_lock;
 mod transcode;
+mod ws;
 
 fn main() {
     let tests: Vec<Box<dyn tear_host::ErasedTest>> = vec![
@@ -29,6 +31,8 @@ fn main() {
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(hpack::HpackTest),
+        Box::new(ws::WsTest),
+        Box::new(breakpoint::BreakpointTest),
     ];
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");
