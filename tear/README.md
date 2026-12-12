@@ -20,6 +20,8 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 | `hpack` | `emu_proto::grpc::hpack` and `sim_netshape::hpack`, block after block, against a reference RFC 7541 dynamic table | `same-fields`, `no-panic` | none yet |
 | `ws` | `sim_netshape::ws::Session`: frames both ways built field by field (masks, fragments, ping and pong between them, 16- and 64-bit lengths), permessage-deflate with or without context takeover, bytes split anywhere, junk | `round-trip`, `no-panic`, `invalid-once` | none yet |
 | `breakpoint` | `sim_netshape::breakpoint::Registry`: holds opened, released (edited or not), polled and closed; a due hold stands for a passed deadline (the registry reads the real clock; its `Condvar` wait isn't driven, anomalyco/tear#76) | `ends-once`, `no-late-release` | a release after the deadline, before the relay polled, was accepted (fixed in this model's PR) |
+| `perf-store` | `sim_core::perf::Store`'s raw segments: writes, flushes, hour rolls, clock ticks, prunes, reopens and crashes with a torn tail, on an injected clock | `no-garbage`, `durable`, `prune-bounds` | none yet |
+| `log-ring` | `sim_core::log_stream::Ring`: stamped and continuation lines past a byte budget, windows of the last 5 s to 10 min | `budget`, `no-gap-no-repeat`, `evicted-counted` | none yet |
 
 ## Running and writing models
 
@@ -31,6 +33,6 @@ model, Tear's limits, and the nightly CI job.
 
 `clock-gate` runs real threads: its `--plant-bug` (a rejoin with a reused `Seen`) fails within 100 runs, but a replay of its token reproduces the failure about a third of the time (the gate loses track of the worker only until its guest section ends).
 
-`audio-tee`, `journal`, `adb-wire`, `hpack`, `ws` and `breakpoint` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+`audio-tee`, `journal`, `adb-wire`, `hpack`, `perf-store`, `log-ring`, `ws` and `breakpoint` run no threads: their interleavings are in the actions, so a replay of a token is exact.
 
 `ws` takes about 0.4 s a run (Tear's cost per step grows with the number of choices a model offers): `--runs 2000` is about fifteen minutes. `breakpoint` drives a hold's end through `poll`, never `wait`: the `Condvar` side is for Tear to schedule once it records thread order (anomalyco/tear#76).

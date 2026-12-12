@@ -262,7 +262,7 @@ fn android(facts: &Facts, out: &mut Vec<Finding>) {
             "android",
             "sdk",
             Level::Fail,
-            "no Android SDK: ANDROID_HOME and ANDROID_SDK_ROOT are unset and none is at the standard location",
+            "no Android SDK: ANDROID_HOME and ANDROID_SDK_ROOT are unset, no SDK location is saved and none is at the standard location",
             install(json!(["platform-tools", "simee-renderer"])),
         )),
     }
