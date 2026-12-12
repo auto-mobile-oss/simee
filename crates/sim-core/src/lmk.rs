@@ -7,8 +7,8 @@
 pub const OVERSHOOT_MB: u64 = 128;
 /// The smallest payload; less available memory than this minus the overshoot is an error.
 pub const MIN_MB: u64 = 256;
-/// The largest payload.
-pub const MAX_MB: u64 = 16384;
+/// The largest payload: the most `memory_start` accepts (AutoMobile caps at 16384).
+pub const MAX_MB: u64 = crate::fault::MEMORY_MAX_MB as u64;
 
 /// One `lowmemorykiller: Kill` line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,10 +146,10 @@ mod tests {
     fn floor_and_cap() {
         assert_eq!(pressure_mb(128 * 1024), Ok(256));
         assert_eq!(pressure_mb(129 * 1024 - 1), Ok(256));
-        assert_eq!(pressure_mb((16384 - 128) * 1024 - 1), Ok(16383));
-        assert_eq!(pressure_mb((16384 - 128) * 1024), Ok(16384));
-        assert_eq!(pressure_mb((16384 - 128 + 1) * 1024), Ok(16384));
-        assert_eq!(pressure_mb(99_000_000), Ok(16384));
+        assert_eq!(pressure_mb((8192 - 128) * 1024 - 1), Ok(8191));
+        assert_eq!(pressure_mb((8192 - 128) * 1024), Ok(8192));
+        assert_eq!(pressure_mb((8192 - 128 + 1) * 1024), Ok(8192));
+        assert_eq!(pressure_mb(99_000_000), Ok(8192));
         for kb in [0, 128 * 1024 - 1] {
             assert!(pressure_mb(kb).is_err_and(|e| e.contains("not enough available memory")));
         }
