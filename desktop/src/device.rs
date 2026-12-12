@@ -539,6 +539,7 @@ mod unavailable {
     use sim_core::hid::{Button, Direction, KeyStroke};
 
     use super::Shared;
+    use crate::scan::{ScanCause, ScanError};
 
     const REASON: &str = "iOS simulator devices need a macOS host with Xcode";
 
@@ -546,8 +547,8 @@ mod unavailable {
     pub struct Context(Infallible);
 
     impl Context {
-        pub fn new() -> Result<Self, String> {
-            Err(REASON.into())
+        pub fn new() -> Result<Self, ScanError> {
+            Err(ScanError::new(ScanCause::NoIos, REASON))
         }
     }
 
@@ -613,11 +614,11 @@ mod unavailable {
         }
     }
 
-    pub fn open_context() -> Result<Context, String> {
+    pub fn open_context() -> Result<Context, ScanError> {
         Context::new()
     }
 
-    pub fn list(ctx: &Context) -> Result<Vec<DeviceInfo>, String> {
+    pub fn list(ctx: &Context) -> Result<Vec<DeviceInfo>, ScanError> {
         match ctx.0 {}
     }
 
