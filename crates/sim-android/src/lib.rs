@@ -1413,6 +1413,12 @@ pub const ROTATE_SETTLE: Duration = Duration::from_secs(3);
 const ROTATE_POLL: Duration = Duration::from_millis(200);
 /// The most the read before the turn may take (within [`ROTATE_SETTLE`]): it delays the turn itself.
 const ROTATE_BEFORE: Duration = Duration::from_secs(1);
+/// The longest a fold waits for emu to show the guest's new layout (`Device::fold_shown`): emu's
+/// own wait for the guest's new size (`VIEW_WAIT`, 3 s, after which it shows the view anyway),
+/// then the guest's display change (at most 1 s, `sim_core::fold::SETTLE_NS`), and a second more.
+pub const FOLD_SETTLE: Duration = Duration::from_secs(5);
+/// How often a fold asks emu whether the new layout is on screen: one console round trip.
+const FOLD_POLL: Duration = Duration::from_millis(50);
 /// emu's flag for a virtio-balloon (#2719): free page reporting from boot, its driver loaded at
 /// first stage from the image's own modules (no root), and `memory` able to inflate it.
 pub const BALLOON_FLAG: &str = "-balloon";
@@ -2675,27 +2681,70 @@ impl Device {
     }
 
     /// Sets a foldable's hinge angle (0 closed, 180 flat; a dual-screen turns on to 360, folded
-    /// back). The emulator checks it against the AVD's hinge range. Foldables only.
+    /// back). The emulator checks it against the AVD's hinge range. Foldables only. Under simee
+    /// it returns once the new layout is on screen (`Device::fold_shown`).
     pub fn fold(&self, angle: f32) -> Result<(), String> {
         self.require(InputMethod::Hinge, "folding")?;
         if !(0.0..=360.0).contains(&angle) {
             return Err(format!("hinge angle {angle} is outside 0-360"));
         }
-        self.console(&[format!("sensor set hinge-angle0 {angle}")]).map(drop)
+        let command = format!("sensor set hinge-angle0 {angle}");
+        self.console(std::slice::from_ref(&command))?;
+        self.fold_shown(&command, FOLD_SETTLE)
     }
 
     /// Moves a foldable's hinge to `posture` (the console's `posture <id>`, as stock's). Foldables
-    /// only; the emulator refuses a posture the AVD's hinge doesn't have.
+    /// only; the emulator refuses a posture the AVD's hinge doesn't have. Under simee it returns
+    /// once the new layout is on screen (`Device::fold_shown`).
     pub fn posture(&self, posture: sim_core::fold::StockPosture) -> Result<(), String> {
         self.require(InputMethod::Hinge, "folding")?;
-        self.console(&[format!("posture {}", posture.id())]).map(drop)
+        let command = format!("posture {}", posture.id());
+        self.console(std::slice::from_ref(&command))?;
+        self.fold_shown(&command, FOLD_SETTLE)
     }
 
     /// Folds a foldable to its folded screen (the console's `fold`: a fold-in shut, a dual-screen
-    /// folded back), or unfolds it flat (`unfold`). Foldables only.
+    /// folded back), or unfolds it flat (`unfold`). Foldables only. Under simee it returns once
+    /// the new layout is on screen (`Device::fold_shown`).
     pub fn fold_display(&self, folded: bool) -> Result<(), String> {
         self.require(InputMethod::Hinge, "folding")?;
-        self.console(&[if folded { "fold" } else { "unfold" }.to_owned()]).map(drop)
+        let command = if folded { "fold" } else { "unfold" }.to_owned();
+        self.console(std::slice::from_ref(&command))?;
+        self.fold_shown(&command, FOLD_SETTLE)
+    }
+
+    /// Waits, after `command` moved the hinge, until emu shows the guest's new layout (#3056):
+    /// emu keeps showing the old one until the guest has laid out at the new size (its `wm size`
+    /// goes over adb) and finished its display change, and its `fold status` says
+    /// `view: waiting` meanwhile. So a screenshot or tap right after a fold is in the new
+    /// layout, as after [`Device::rotate`]. Polled within `settle`; still waiting then is an
+    /// error. At once under the stock emulator or an emu that doesn't say (no `view:` line).
+    fn fold_shown(&self, command: &str, settle: Duration) -> Result<(), String> {
+        if !self.running()?.simee {
+            return Ok(());
+        }
+        let start = crate::clock::now(crate::clock::Scope::Wait);
+        let deadline = start + settle;
+        loop {
+            let lines = self.console(&["fold status".into()])?;
+            let Some(state) = sim_core::fold::FoldState::parse(&lines).filter(sim_core::fold::FoldState::waiting) else {
+                return Ok(());
+            };
+            let now = crate::clock::now(crate::clock::Scope::Wait);
+            if now >= deadline {
+                crate::clock::expired();
+                return Err(format!(
+                    "`{command}` on {}: the emulator still showed the layout from before it {:.1} s later; the guest \
+                     hasn't laid out at {}x{} (its `wm size` goes over adb: check `adb -s emulator-{} shell wm size`)",
+                    self.info.name,
+                    settle.as_secs_f64(),
+                    state.width,
+                    state.height,
+                    self.running()?.console_port,
+                ));
+            }
+            sleep(FOLD_POLL.min(deadline - now));
+        }
     }
 
     /// A foldable's hinge as the emulator has it (simee's `fold status`); None from an emulator
@@ -4275,7 +4324,7 @@ mod tests {
         assert_eq!(d.rotate_within(&f.android, Duration::ZERO), Ok(Rotated::default()), "no adb: nothing to report");
         d.fold(90.0).expect("fold");
         assert_eq!(
-            wait_for(&fake.console, 10)[2..],
+            wait_for(&fake.console, 11)[2..],
             [
                 "event send EV_KEY:42:1 EV_KEY:35:1 EV_KEY:35:0 EV_KEY:42:0",
                 "event send EV_KEY:23:1 EV_KEY:23:0",
@@ -4285,6 +4334,7 @@ mod tests {
                 "geo fix -122.25 37.5",
                 "rotate",
                 "sensor set hinge-angle0 90",
+                "fold status",
             ]
         );
         let shot = d.screenshot().expect("screenshot");
@@ -5505,6 +5555,60 @@ esac
         d.play(&sim_core::gesture::tap(sim_core::geometry::Point::new(7.0, 9.0), Duration::ZERO)).expect("tap");
         assert_eq!(wait_for(&fake.display, 3), ["touch 1000 2000 down", "touch 7 9 down", "touch 7 9 up"]);
         assert!(fake.console.lock().expect("console").is_empty(), "no console round trip for a phone's touch");
+    }
+
+    /// `fold`, `unfold` and a posture return once emu shows the guest's new layout (#3056): its
+    /// `fold status` says `view: waiting` until then, and a view that never goes out is an error
+    /// within the wait.
+    #[test]
+    fn a_fold_returns_once_the_new_layout_is_on_screen() {
+        const FOLDED: &str =
+            "angle: 0\r\nposture: closed (1)\r\nfolded: true\r\nvisible: 949x1840+629+0\r\nsize: 1080x2092\r\npostures: 1,2,3";
+        let f = fixture("foldwait");
+        f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let fake = fake_emulator(&f.android, "fold");
+        let d = f.android.device("fold").expect("running");
+        let statuses =
+            |fake: &crate::testing::FakeEmulator| fake.console.lock().expect("console").iter().filter(|c| *c == "fold status").count();
+        // The view waits for the guest: asked until it is shown.
+        *fake.fold_status.lock().expect("status") = Some(format!("{FOLDED}\r\nview: waiting"));
+        let (status, console) = (fake.fold_status.clone(), fake.console.clone());
+        let shows = std::thread::spawn(move || {
+            while console.lock().expect("console").iter().filter(|c| *c == "fold status").count() < 2 {
+                sleep(Duration::from_millis(5));
+            }
+            *status.lock().expect("status") = Some(format!("{FOLDED}\r\nview: shown"));
+        });
+        d.fold_display(true).expect("fold");
+        shows.join().expect("joined");
+        let asked = statuses(&fake);
+        assert!(asked >= 3, "asked until shown: {asked}");
+        assert_eq!(fake.console.lock().expect("console")[0], "fold");
+        // Shown already, or an emu that doesn't say: one look.
+        for status in [format!("{FOLDED}\r\nview: shown"), FOLDED.to_owned()] {
+            *fake.fold_status.lock().expect("status") = Some(status);
+            fake.console.lock().expect("console").clear();
+            d.posture(sim_core::fold::StockPosture::HalfOpen).expect("posture");
+            d.fold(10.0).expect("angle");
+            assert_eq!(*fake.console.lock().expect("console"), ["posture 2", "fold status", "sensor set hinge-angle0 10", "fold status"]);
+        }
+        // Still waiting at the end of the wait: an error that says what didn't happen.
+        *fake.fold_status.lock().expect("status") = Some(format!("{FOLDED}\r\nview: waiting"));
+        let console = fake.console.clone();
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, move || {
+            console.lock().expect("console").iter().filter(|c| *c == "fold status").count() >= 2
+        });
+        fake.console.lock().expect("console").clear();
+        let e = d.fold_display(false).expect_err("never shown");
+        assert!(e.starts_with("`unfold` on fold: the emulator still showed the layout from before it 5.0 s later"), "{e}");
+        assert!(e.contains("1080x2092"), "{e}");
+        // The stock emulator isn't asked.
+        let f = fixture("foldstock");
+        f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let fake = fake_stock_emulator(&f.android, "fold");
+        let d = f.android.device("fold").expect("running");
+        d.fold_display(true).expect("fold");
+        assert_eq!(*fake.console.lock().expect("console"), ["fold"]);
     }
 
     /// The layout and touches follow the guest's display rotation as emu reports it (`rotation`),

@@ -298,11 +298,46 @@ pub struct FoldState {
     pub height: u32,
     /// The postures the device has.
     pub postures: Vec<StockPosture>,
+    /// What readers of the screen are shown (`view: shown|waiting`, #3056): the guest's layout
+    /// for this state, or still the one before it while the guest catches up (a fold's view
+    /// waits for the guest to lay out at the new size and finish its display change). None from
+    /// an emulator that doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<ViewState>,
+}
+
+/// Whether readers see a fold's new layout yet ([`FoldState::view`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ViewState {
+    /// The guest's layout for the hinge as it is now.
+    Shown,
+    /// The layout before the last fold or turn, until the guest has applied it.
+    Waiting,
+}
+
+impl ViewState {
+    /// The console's word for it.
+    pub fn name(self) -> &'static str {
+        match self {
+            ViewState::Shown => "shown",
+            ViewState::Waiting => "waiting",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<ViewState> {
+        match s {
+            "shown" => Some(ViewState::Shown),
+            "waiting" => Some(ViewState::Waiting),
+            _ => None,
+        }
+    }
 }
 
 impl FoldState {
     /// The console's reply lines (`angle: 0`, `posture: closed (1)`, `folded: true`,
-    /// `visible: 949x1840+629+0`, `size: 1080x2092`, `postures: 1,2,3`); None if any is missing.
+    /// `visible: 949x1840+629+0`, `size: 1080x2092`, `postures: 1,2,3`, and from newer emus
+    /// `view: shown`); None if any but `view` is missing.
     pub fn parse(lines: &[String]) -> Option<FoldState> {
         let field = |name: &str| lines.iter().find_map(|l| l.strip_prefix(name)?.strip_prefix(": ").map(str::trim));
         let size = |s: &str| {
@@ -323,7 +358,15 @@ impl FoldState {
             width: w,
             height: h,
             postures: field("postures")?.split(',').filter_map(|p| p.trim().parse::<u8>().ok().and_then(StockPosture::from_id)).collect(),
+            view: field("view").and_then(ViewState::parse),
         })
+    }
+
+    /// Whether readers still see the layout before a fold or turn (`view: waiting`): a fold
+    /// returns once this is false, so a screenshot or tap right after it is in the new layout.
+    /// False from an emulator that doesn't say.
+    pub fn waiting(&self) -> bool {
+        self.view == Some(ViewState::Waiting)
     }
 
     /// A point in the guest's layout (what the API's `screen` reports and `tap` takes: a folded
@@ -853,6 +896,18 @@ mod tests {
         assert_eq!(s.postures.len(), 3);
         assert_eq!(FoldState::parse(&[]), None, "an emulator that doesn't report it");
         assert_eq!(FoldState::parse(&lines[..4]), None);
+        assert_eq!(s.view, None, "an emu from before `view` says nothing about it");
+        assert!(!s.waiting(), "so nothing is waited for");
+        for (word, view, waiting) in
+            [("waiting", Some(ViewState::Waiting), true), ("shown", Some(ViewState::Shown), false), ("odd", None, false)]
+        {
+            let mut with = lines.clone();
+            with.push(format!("view: {word}"));
+            let s = FoldState::parse(&with).expect("state");
+            assert_eq!((s.view, s.waiting()), (view, waiting), "{word}");
+        }
+        assert_eq!(ViewState::parse(ViewState::Waiting.name()), Some(ViewState::Waiting));
+        assert_eq!(ViewState::parse(ViewState::Shown.name()), Some(ViewState::Shown));
     }
 
     #[test]

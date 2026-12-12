@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use emu_vmm::display::FrameStore;
-use sim_core::fold::{Hinge, Rect, StockPosture};
+use sim_core::fold::{Hinge, Rect, StockPosture, ViewState};
 
 /// Runs shell commands in the guest, in order (stock's `AdbInterface`), without waiting: the
 /// receiver says, once they have run, whether every one succeeded.
@@ -243,6 +243,12 @@ impl Foldable {
         }
     }
 
+    /// Whether readers see the layout for the hinge as it is now, or still the one before the
+    /// last fold or turn while the guest catches up ([`FrameStore::view_waiting`]).
+    pub fn view_state(&self) -> ViewState {
+        if self.display.as_ref().is_some_and(|d| d.view_waiting()) { ViewState::Waiting } else { ViewState::Shown }
+    }
+
     /// Where readers' view of the scanout is at `angle`: the folded screen's region, or all of it.
     fn view_at(&self, angle: f32) -> Option<emu_vmm::display::View> {
         let r = self.hinge.visible(angle, self.screen);
@@ -301,12 +307,14 @@ pub fn console(fold: Option<&Foldable>, words: &[&str]) -> String {
     }
 }
 
-/// `fold status` (simee): the hinge angle, the posture, whether folded and the region shown.
+/// `fold status` (simee): the hinge angle, the posture, whether folded, the region shown, and
+/// whether readers see it yet (`view: waiting` while a fold's view or a turn waits for the guest,
+/// #3056: what the API's `fold` waits out before it returns).
 pub fn status(fold: Option<&Foldable>) -> String {
     let Some(fold) = fold else { return "KO: Device is not foldable".into() };
     let r = fold.visible();
     format!(
-        "angle: {}\r\nposture: {} ({})\r\nfolded: {}\r\nvisible: {}x{}+{}+{}\r\nsize: {}x{}\r\npostures: {}\r\nOK",
+        "angle: {}\r\nposture: {} ({})\r\nfolded: {}\r\nvisible: {}x{}+{}+{}\r\nsize: {}x{}\r\npostures: {}\r\nview: {}\r\nOK",
         fold.angle(),
         fold.posture().name(),
         fold.posture().id(),
@@ -317,7 +325,8 @@ pub fn status(fold: Option<&Foldable>) -> String {
         r.y,
         fold.logical_size().0,
         fold.logical_size().1,
-        fold.hinge().posture_list().iter().map(|p| p.id().to_string()).collect::<Vec<_>>().join(",")
+        fold.hinge().posture_list().iter().map(|p| p.id().to_string()).collect::<Vec<_>>().join(","),
+        fold.view_state().name(),
     )
 }
 
@@ -451,6 +460,30 @@ mod tests {
         assert_eq!(console(Some(&fold), &["unfold"]), "OK");
         assert_eq!(fold.visible(), Rect { x: 0, y: 0, width: 2208, height: 1840 });
         assert!(status(Some(&fold)).starts_with("angle: 180\r\nposture: opened (3)\r\nfolded: false\r\nvisible: 2208x1840+0+0"));
+    }
+
+    #[test]
+    fn fold_status_says_while_the_view_waits_for_the_guest() {
+        let display = Arc::new(FrameStore::default());
+        let pixels = vec![0u8; 2208 * 1840 * 4];
+        emu_vmm::display::DisplaySink::present(&*display, 2208, 1840, 2208 * 4, 1, &pixels);
+        let fold = Foldable::new(pixel_fold().hinge, (2208, 1840), sensors(), true).with_display(Some(display.clone()));
+        assert!(status(Some(&fold)).ends_with("view: shown\r\nOK"));
+        // No guest followed: the view goes out at the fold, nothing to wait for.
+        assert_eq!(console(Some(&fold), &["fold"]), "OK");
+        assert!(status(Some(&fold)).contains("view: shown"));
+        assert_eq!(console(Some(&fold), &["unfold"]), "OK");
+        // A followed guest: the view waits until it lays out at the new size (#3056), and the
+        // status says so, which the API's `fold` waits out.
+        display.follow_guest();
+        assert_eq!(console(Some(&fold), &["fold"]), "OK");
+        let lines: Vec<String> = status(Some(&fold)).split("\r\n").map(String::from).collect();
+        let state = sim_core::fold::FoldState::parse(&lines).expect("parses");
+        assert!(state.folded && state.waiting(), "{lines:?}");
+        assert_eq!(display.geometry().0, 2208, "readers still see the unfolded layout");
+        display.set_view(Some((629, 0, 949, 1840)));
+        assert!(status(Some(&fold)).contains("view: shown"));
+        assert_eq!(status(None), "KO: Device is not foldable");
     }
 
     #[test]
