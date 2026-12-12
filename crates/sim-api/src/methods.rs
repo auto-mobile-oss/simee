@@ -3012,6 +3012,9 @@ pub struct Session {
     /// `ps` (`tooling::host_processes`); `Some(None)`: they can't be listed.
     #[cfg(test)]
     pub(crate) fake_processes: Option<Option<Vec<(i32, String)>>>,
+    /// Android devices (by UDID) to treat as physical: no backend lists one yet.
+    #[cfg(test)]
+    pub(crate) fake_physical: Vec<String>,
 }
 
 /// Under test every session is private: the process's own state directory (park ledgers, farm,
@@ -3034,6 +3037,7 @@ impl Default for Session {
             fake_running: None,
             fake_state_dir: None,
             fake_processes: None,
+            fake_physical: Vec::new(),
         }
     }
 }
@@ -3555,6 +3559,10 @@ fn help_table() -> &'static Value {
             .map(|(m, params, doc)| {
                 let platforms: Vec<&str> = platforms(m).iter().map(|p| p.as_str()).collect();
                 let mut entry = json!({"method": m, "params": params, "doc": doc, "platforms": platforms});
+                // What a physical Android device can do of it, stated by every method that reaches Android (#3347).
+                if let Some(physical) = crate::physical::help(m) {
+                    entry["physical"] = physical;
+                }
                 // Two backends (#2428): each platform's native and stock paths, `missing` where one isn't yet.
                 if let Some(backends) = crate::backend::help(m) {
                     entry["backends"] = backends;
@@ -3624,6 +3632,8 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     let p = p.as_ref();
     // A `backend` that isn't one, or one given to a method with one path, runs nothing (#2428).
     crate::backend::check_param(method, p)?;
+    // A method a physical Android device can't do is refused with its reason (#3347).
+    crate::physical::refuse(s, method, p)?;
     // A mutating call on a device another owner has leased is refused; the rest take their turn, one
     // at a time per device (#2461). Held until the call ends.
     let _turn = crate::lease::admit(s, method, p)?;

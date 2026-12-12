@@ -597,6 +597,7 @@ impl Android {
             form_factor: None,
             sub_platform: None,
             runner: running.as_ref().map(|r| if r.simee { Runner::Simee } else { Runner::Stock }),
+            physical: false,
         };
         let loaded = dir.map(|dir| self.env.load_in(name, dir.to_path_buf()));
         let (avd, load_error) = match loaded {

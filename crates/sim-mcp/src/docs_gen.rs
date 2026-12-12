@@ -13,10 +13,17 @@ use crate::tools::{CORE, LONG_RUNNING, Toolsets, VIEW_TOOL};
 /// `docs/api.md`'s method table, a row per method in `METHODS`' order.
 fn methods_table() -> String {
     // The header is inside the block: a marker line in the middle of a table ends it.
-    let mut rows = vec!["| Method | Platforms | Parameters | Description |".to_owned(), "| --- | --- | --- | --- |".to_owned()];
+    let mut rows =
+        vec!["| Method | Platforms | Physical | Parameters | Description |".to_owned(), "| --- | --- | --- | --- | --- |".to_owned()];
     for (method, params, doc) in METHODS {
         let labels: Vec<&str> = platforms(method).iter().map(|p| p.label()).collect();
-        rows.push(format!("| `{method}` | {} | {} | {} |", labels.join(", "), cell(params), cell(doc)));
+        rows.push(format!(
+            "| `{method}` | {} | {} | {} | {} |",
+            labels.join(", "),
+            cell(&sim_api::physical::cell(method)),
+            cell(params),
+            cell(doc)
+        ));
     }
     rows.join("\n")
 }
