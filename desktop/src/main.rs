@@ -75,6 +75,7 @@ mod device_menu;
 mod disk_use;
 mod empty_state;
 mod events;
+mod failures_pane;
 mod health;
 mod host_look;
 mod host_terms;
