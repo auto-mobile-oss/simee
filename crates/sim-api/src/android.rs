@@ -2630,6 +2630,10 @@ mod tests {
                         // A watch's only (#3265): this session's device is a phone;
                         // `wear_runs_stock_and_reads_the_answers` drives it on a watch.
                         | "wear"
+                        // Start an encoder on the device's frames or `screenrecord` in the guest, which the shared fake adb's host sh lacks:
+                        // `record/stock_tests.rs` runs the stock path on a fake adb and `record/tests.rs` the native one.
+                        | "record_start"
+                        | "record_stop"
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.

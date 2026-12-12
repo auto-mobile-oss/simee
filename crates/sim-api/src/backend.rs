@@ -150,6 +150,12 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `system_alert` (#3433), Android only. Native: the observe frame's alert window through the UI reader, pressed with
     // `act click`. Stock: `uiautomator dump`'s frame, pressed with `input tap` at the node's bounds.
     ("system_alert", Platform::Android, Support::All, Support::All),
+    // `record_start` and `record_stop` (#3436). Native: emu's display socket through the shared encoder (a
+    // stock emulator has none, so `auto` falls back). Stock: `adb shell screenrecord` chained past its
+    // 180 s limit, its files pulled and cut into the same 2 s fMP4 segments with the host's ffmpeg. A
+    // recording is stopped on the path that made it.
+    ("record_start", Platform::Android, Support::All, Support::All),
+    ("record_stop", Platform::Android, Support::All, Support::All),
     ("app_links", Platform::Android, Support::Since(31), Support::All),
     // `app_links` on iOS (#3052). Native: swcd's database (`swc.db`) read and written in process,
     // swcd stopped around a write. Stock is missing: simctl has no associated-domains command.
@@ -403,6 +409,14 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "ime_action" => &["via"],
         // Each path presses its own way, and the stock dump gives no window title or ids the other lacks.
         "system_alert" => &["via"],
+        // Frame times are each encoder's own: the bytes, segments and the span differ between the paths, and so do the
+        // ids, the directory and what only the native path has (a lease and a shared encoder).
+        "record_start" => {
+            &["id", "dir", "lease_token", "lease_s", "shared_encoder", "fps", "max_size", "size", "segment_s", "screen_note", "reason"]
+        }
+        "record_stop" => {
+            &["id", "dir", "bytes", "span", "video", "clock", "tracks", "warnings", "origin", "created", "updated", "keep", "markers"]
+        }
         // How long each path took, and which report it found (the same one, read the same way).
         "wait_for_app_state" | "background_app" => &["waited_ms"],
         // A crash is of a new process each run: its pid and report differ.
@@ -478,7 +492,8 @@ mod tests {
                         include_str!("add_files.rs"),
                         include_str!("android_widgets.rs"),
                         include_str!("android_car_prepare.rs"),
-                        include_str!("system_alert.rs")
+                        include_str!("system_alert.rs"),
+                        include_str!("record/mod.rs")
                     )
                 }
             };
