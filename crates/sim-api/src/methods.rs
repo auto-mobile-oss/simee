@@ -6546,7 +6546,10 @@ pub(crate) mod tests {
         assert_eq!(saved["width"], 2);
         assert!(std::fs::read(&path).expect("written by the emulator").starts_with(b"\x89PNG"));
 
-        let console = wait_for(&fake.console, 13);
+        // Every call above has logged its console lines: 21 (the fake logs on its own reader threads, so a
+        // call returns before its line lands). Waiting for fewer let the `before` count below race a
+        // line still in flight (#284).
+        let console = wait_for(&fake.console, 21);
         for want in
             ["event send EV_KEY:KEY_HOME:1", "event send EV_KEY:KEY_HOME:0", "event send EV_KEY:28:1", "geo fix -122.25 37.5", "rotate"]
         {
