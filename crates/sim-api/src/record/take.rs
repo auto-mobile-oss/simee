@@ -238,7 +238,7 @@ impl Take {
 
     /// Whether `token` is the one `record_start` answered with.
     pub fn token_matches(&self, token: &str) -> bool {
-        sim_core::entropy::same_token(&self.token, token)
+        sim_core::token::same_token(&self.token, token)
     }
 
     /// Counts `n` flows lost on the way here; the warning (`gap:network`) says how many so far.

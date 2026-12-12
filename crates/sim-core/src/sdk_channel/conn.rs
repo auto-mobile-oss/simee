@@ -188,7 +188,7 @@ impl Conn {
         let Some(armed) = self.armed.iter().find(|a| a.bundle_id == hello.bundle_id) else {
             return self.refuse("unknown_bundle");
         };
-        if !crate::entropy::same_token(&armed.token, &hello.token) {
+        if !crate::token::same_token(&armed.token, &hello.token) {
             return self.refuse("bad_token");
         }
         if !hello.v.contains(&VERSION) {
