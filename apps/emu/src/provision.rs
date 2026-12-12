@@ -50,7 +50,7 @@ fn license_gate(
 ) -> Result<()> {
     use emu_sdk::license::{self, Consent, Via};
     let mut consent = Consent { flag, env, how: "-accept-licenses", ask };
-    if consent.ask.is_none() && !flag && !env && !license::is_remembered(root, &terms.key()) {
+    if consent.ask.is_none() && !flag && !env && !license::is_remembered(root, terms) {
         eprintln!("emu: license: {}", terms.line());
     }
     match license::require(root, terms, &mut consent)? {
@@ -658,7 +658,7 @@ mod tests {
             id: "android-sdk-preview-license".into(),
             name: "Android SDK Preview License".into(),
             url: "https://dl.google.com/android/repository/sys-img/google_apis/sys-img2-3.xml".into(),
-            digest: None,
+            hash: None,
         };
         let err = license_gate(&dir, &preview, false, false, None).expect_err("another license").to_string();
         assert!(err.contains("android-sdk-preview-license") && err.contains("Android SDK Preview License"), "{err}");

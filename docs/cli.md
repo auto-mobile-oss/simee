@@ -89,14 +89,15 @@ See docs/api.md "Device leases and ordering".
 
 ## Android
 
-**The Android SDK License (#3029).** `simee tooling install`, `simee create --install` and `emu -provision` download
-packages that are under the Android Software Development Kit License (<https://developer.android.com/studio/terms>); a
+**The Android SDK License (#3029, #3622).** `simee tooling install`, `simee create --install` and `emu -provision` download
+packages that are under the [Android Software Development Kit License](https://developer.android.com/studio/terms); a
 preview or vendor package names its own license the same way. Before the first download simee prints the license's name
 and URL. At a terminal it asks once; with no terminal, with `--yes` (which answers the policy's prompt, not the license),
 or over the API and MCP it downloads nothing and says what to do. Accept it with `--accept-android-sdk-license` (`emu`:
 `-accept-licenses`; API and MCP: `accept_android_sdk_license: true`) or `SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1` in
-scripts and CI. An acceptance is remembered per SDK root, per license, in `<sdk>/simee/accepted-licenses`; simee
-writes no file the stock tools own.
+scripts and CI. An acceptance is recorded where `sdkmanager --licenses` records it, `<sdk>/licenses/<license id>` (the
+SHA-1 of the license text, one a line), so an SDK whose license was accepted through `sdkmanager` or Android Studio needs
+no flag, and an acceptance given to simee is one the stock tools see too.
 
 ```bash
 emu -provision 36 -tag google_apis            # platform-tools, the image and the renderer

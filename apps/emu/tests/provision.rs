@@ -143,7 +143,7 @@ fn provisions_an_image_into_an_empty_sdk_and_plans_its_avd() {
     let out =
         m.ok(&["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer", "-create-avd", "TV", "-accept-licenses"]);
     assert!(out.contains("created TV") && out.contains("license: Android Software Development Kit License Agreement"), "{out}");
-    assert!(m.sdk("simee/accepted-licenses").is_file(), "the acceptance is remembered in simee's own state");
+    assert!(m.sdk("licenses/android-sdk-license").is_file(), "the acceptance is recorded where sdkmanager records it");
     assert!(m.sdk("platform-tools/adb").is_file());
     let sysdir = m.sdk("system-images/android-34/android-tv/arm64-v8a");
     let system = std::fs::read(sysdir.join("system.img")).expect("system.img");

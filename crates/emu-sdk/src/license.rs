@@ -1,13 +1,18 @@
-//! The one check every SDK package download goes through (#3029): the license the package is
-//! under is named (its title and where to read it), and the download waits for a yes.
+//! The one check every SDK package download goes through (#3029, #3622): the license the package
+//! is under is named (its title and where to read it), and the download waits for a yes.
 //!
-//! A yes comes from, in this order: an acceptance remembered for the SDK root (`<sdk>/simee/
-//! accepted-licenses`, one license id a line; simee's own file, never one of the stock tools'),
-//! the front end's flag (`--accept-android-sdk-license`, `accept_android_sdk_license: true`,
-//! `-accept-licenses`), the [`ENV`] variable, or a person at a terminal who is asked once. A run
-//! with none of these (no terminal, `--yes`, the API, MCP) is refused with [`Error::LicenseRequired`],
-//! which names the next action. The package's own license is named, so a preview package names the
-//! preview license and not the Android SDK License.
+//! A yes comes from, in this order: an acceptance already recorded in the SDK's `licenses/`
+//! directory (by `sdkmanager --licenses`, Android Studio or an earlier simee run), the front end's
+//! flag (`--accept-android-sdk-license`, `accept_android_sdk_license: true`, `-accept-licenses`),
+//! the [`ENV`] variable, or a person at a terminal who is asked once. A run with none of these (no
+//! terminal, `--yes`, the API, MCP) is refused with [`Error::LicenseRequired`], which names the
+//! next action. The package's own license is named, so a preview package names the preview
+//! license and not the Android SDK License.
+//!
+//! An acceptance is recorded the way the stock tools record it, so they and simee agree:
+//! `<sdk>/licenses/<license id>` holds one hash a line, the SHA-1 of the license text after
+//! `sdkmanager`'s whitespace normalization ([`stock_text`]). A revised text has another hash and
+//! asks again.
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -22,8 +27,15 @@ pub const SDK_LICENSE: &str = crate::dhu::SDK_LICENSE;
 pub const SDK_LICENSE_URL: &str = "https://developer.android.com/studio/terms";
 /// The title of the license an id of [`SDK_LICENSE`] names.
 const SDK_LICENSE_NAME: &str = "Android Software Development Kit License Agreement";
-/// Under `<sdk>/simee/`: the license ids a person accepted for this SDK root.
-const REMEMBERED: &str = "accepted-licenses";
+/// The Android SDK Preview License's id in the repository manifests.
+pub const PREVIEW_LICENSE: &str = "android-sdk-preview-license";
+/// The [`stock_hash`] of the Android SDK License's text as Google's manifests publish it (dated
+/// January 16, 2019): what `sdkmanager --licenses` writes. Used when no manifest can be read.
+pub const SDK_LICENSE_HASH: &str = "24333f8a63b6825ea9c5514f83c2829b004d1fee";
+/// The name [`PREVIEW_LICENSE`] is shown by.
+const PREVIEW_LICENSE_NAME: &str = "Android SDK Preview License Agreement";
+/// Under the SDK root: one file per accepted license, named by its id.
+const LICENSES_DIR: &str = "licenses";
 
 /// A license a package is under, as shown to the person who accepts it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,44 +43,71 @@ pub struct Terms {
     pub id: String,
     pub name: String,
     pub url: String,
-    /// SHA-256 of the license text the manifest published, so a revised text asks again; `None`
-    /// when no text is known.
-    pub digest: Option<String>,
+    /// The [`stock_hash`] of the license text the manifest published, what an acceptance is
+    /// recorded under; `None` when no text is known, and then an acceptance can't be recorded.
+    pub hash: Option<String>,
 }
 
 impl Terms {
-    /// What an acceptance is remembered under: the id, and the text's hash when there is one.
-    pub fn key(&self) -> String {
-        match &self.digest {
-            Some(d) => format!("{}:{d}", self.id),
-            None => self.id.clone(),
-        }
-    }
-
     /// The Android SDK License, which a package that names no license is under.
     pub fn android_sdk() -> Terms {
-        Terms { id: SDK_LICENSE.to_owned(), name: SDK_LICENSE_NAME.to_owned(), url: SDK_LICENSE_URL.to_owned(), digest: None }
+        Terms {
+            id: SDK_LICENSE.to_owned(),
+            name: SDK_LICENSE_NAME.to_owned(),
+            url: SDK_LICENSE_URL.to_owned(),
+            hash: Some(SDK_LICENSE_HASH.to_owned()),
+        }
     }
 
-    /// The terms of the manifest's `license`: the Android SDK License by its page, any other (the
-    /// preview license, a vendor's) by the title line of the text the repository publishes and the
-    /// manifest it is published in.
+    /// The terms of the manifest's `license`: the Android SDK License by its page, the preview
+    /// license by its name, any other (a vendor's) by the title line of the text the repository
+    /// publishes; both of those with the manifest they are published in.
     pub fn of(license: &License, manifest_url: &str) -> Terms {
-        let digest = Some(license.text.trim()).filter(|t| !t.is_empty()).map(|t| {
-            use sha2::Digest;
-            sha2::Sha256::digest(t.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>()
-        });
+        let hash = Some(stock_text(&license.text)).filter(|t| !t.is_empty()).map(|t| stock_hash(&t));
         if license.id == SDK_LICENSE {
-            return Terms { digest, ..Terms::android_sdk() };
+            return Terms { hash, ..Terms::android_sdk() };
         }
+        // The preview license's text starts with a sentence, not a title: name it by what it is.
         let title = license.text.lines().map(str::trim).find(|l| !l.is_empty()).filter(|l| l.len() <= 120);
-        Terms { id: license.id.clone(), name: title.unwrap_or(&license.id).to_owned(), url: manifest_url.to_owned(), digest }
+        let name = if license.id == PREVIEW_LICENSE { PREVIEW_LICENSE_NAME } else { title.unwrap_or(&license.id) };
+        Terms { id: license.id.clone(), name: name.to_owned(), url: manifest_url.to_owned(), hash }
     }
 
     /// `name (id): url`, the line printed before a download.
     pub fn line(&self) -> String {
         format!("{} ({}): {}", self.name, self.id, self.url)
     }
+}
+
+/// A license text as `sdkmanager` reads it from a manifest (its `TrimStringAdapter`): spaces and
+/// tabs after any whitespace dropped, a lone newline made a space (a blank line stays), runs of
+/// spaces made one, and the ends trimmed of control characters and spaces.
+pub fn stock_text(text: &str) -> String {
+    // Java's `\s`: space, tab, newline, vertical tab, form feed, carriage return.
+    let java_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r');
+    let mut dropped = String::with_capacity(text.len());
+    let mut prev = None;
+    for c in text.chars() {
+        if !(matches!(c, ' ' | '\t') && prev.is_some_and(java_space)) {
+            dropped.push(c);
+        }
+        prev = Some(c);
+    }
+    let chars: Vec<char> = dropped.chars().collect();
+    let mut out = String::with_capacity(chars.len());
+    for (i, &c) in chars.iter().enumerate() {
+        let lone = c == '\n' && (i == 0 || chars[i - 1] != '\n') && chars.get(i + 1) != Some(&'\n');
+        let c = if lone { ' ' } else { c };
+        if !(c == ' ' && out.ends_with(' ')) {
+            out.push(c);
+        }
+    }
+    out.trim_matches(|c: char| c <= ' ').to_owned()
+}
+
+/// The hash `sdkmanager` records an acceptance of `text` under: the SHA-1 of its normalized form.
+pub fn stock_hash(normalized: &str) -> String {
+    sha1_smol::Sha1::from(normalized.as_bytes()).digest().to_string()
 }
 
 /// What a front end offers for accepting a license.
@@ -119,34 +158,33 @@ impl<'a> Consent<'a> {
     }
 }
 
-fn remembered_file(root: &Path) -> PathBuf {
-    root.join("simee").join(REMEMBERED)
+fn license_file(root: &Path, id: &str) -> PathBuf {
+    root.join(LICENSES_DIR).join(id)
 }
 
-/// Whether a person accepted the license under `key` ([`Terms::key`]) for the SDK at `root`.
-pub fn is_remembered(root: &Path, key: &str) -> bool {
-    std::fs::read_to_string(remembered_file(root)).is_ok_and(|t| t.lines().any(|l| l.trim() == key))
+/// Whether the SDK at `root` holds an acceptance of `terms`: a line of `<root>/licenses/<id>` is
+/// its hash, whoever wrote it (`sdkmanager`, Android Studio, simee).
+pub fn is_remembered(root: &Path, terms: &Terms) -> bool {
+    let Some(hash) = terms.hash.as_deref() else { return false };
+    std::fs::read_to_string(license_file(root, &terms.id)).is_ok_and(|t| t.lines().any(|l| l.trim() == hash))
 }
 
-/// Records the acceptance under `key` for the SDK at `root`. Best effort: a read-only SDK root asks again next time.
-fn remember(root: &Path, key: &str) {
-    if is_remembered(root, key) {
+/// Records the acceptance of `terms` the way `sdkmanager` does: its hash appended on a new line of
+/// `<root>/licenses/<id>`. Best effort: a read-only SDK root, or terms with no known text, ask again next time.
+fn remember(root: &Path, terms: &Terms) {
+    let Some(hash) = terms.hash.as_deref() else { return };
+    if is_remembered(root, terms) || std::fs::create_dir_all(root.join(LICENSES_DIR)).is_err() {
         return;
     }
-    let file = remembered_file(root);
-    let Some(dir) = file.parent() else { return };
-    if std::fs::create_dir_all(dir).is_err() {
-        return;
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
-        let _ = writeln!(f, "{key}");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(license_file(root, &terms.id)) {
+        let _ = write!(f, "\n{hash}");
     }
 }
 
 /// Lets the download of a package under `terms` into the SDK at `root` go ahead, or says what to
-/// do. An acceptance given by the flag, [`ENV`] or a person is remembered for `root`.
+/// do. An acceptance given by the flag, [`ENV`] or a person is recorded in `root`'s `licenses/`.
 pub fn require(root: &Path, terms: &Terms, consent: &mut Consent) -> Result<Via> {
-    if is_remembered(root, &terms.key()) {
+    if is_remembered(root, terms) {
         return Ok(Via::Remembered);
     }
     let via = if consent.flag {
@@ -164,7 +202,7 @@ pub fn require(root: &Path, terms: &Terms, consent: &mut Consent) -> Result<Via>
             None => return Err(Error::LicenseRequired { terms: terms.line(), how: consent.how.to_owned() }),
         }
     };
-    remember(root, &terms.key());
+    remember(root, terms);
     Ok(via)
 }
 
@@ -241,7 +279,7 @@ mod tests {
     fn a_preview_license_names_itself_not_the_sdk_license() {
         let t = preview();
         assert_eq!(t.id, "android-sdk-preview-license");
-        assert_eq!(t.name, "Android Software Development Kit Preview License");
+        assert_eq!(t.name, "Android SDK Preview License Agreement");
         assert!(t.url.ends_with("repository2-3.xml"), "{}", t.url);
         assert!(!t.line().contains("developer.android.com/studio/terms"));
     }
@@ -254,7 +292,7 @@ mod tests {
         let url = "https://example.com/m.xml";
         let (t1, t2) = (Terms::of(&v1, url), Terms::of(&v2, url));
         assert_eq!(t1.name, Terms::android_sdk().name, "still the SDK License by name");
-        assert_ne!(t1.key(), t2.key());
+        assert_ne!(t1.hash, t2.hash);
         require(&dir, &t1, &mut consent(true, false, None)).expect("v1");
         require(&dir, &t1, &mut consent(false, false, None)).expect("v1 remembered");
         assert!(require(&dir, &t2, &mut consent(false, false, None)).is_err(), "the revised text isn't the one accepted");
@@ -273,14 +311,17 @@ mod tests {
         let text = e.to_string();
         assert!(text.contains("--accept-android-sdk-license") && text.contains(ENV), "{text}");
         assert!(text.contains("Android Software Development Kit License") && text.contains("developer.android.com/studio/terms"), "{text}");
-        assert!(!is_remembered(&dir, SDK_LICENSE), "a refusal remembers nothing");
+        assert!(!is_remembered(&dir, &Terms::android_sdk()), "a refusal remembers nothing");
+        assert!(!dir.join("licenses").exists());
     }
 
     #[test]
     fn the_flag_accepts_and_is_remembered() {
         let dir = scratch("flag");
         assert_eq!(require(&dir, &Terms::android_sdk(), &mut consent(true, false, None)).expect("flag"), Via::Flag);
-        assert!(is_remembered(&dir, SDK_LICENSE));
+        assert!(is_remembered(&dir, &Terms::android_sdk()));
+        let file = std::fs::read_to_string(dir.join("licenses").join(SDK_LICENSE)).expect("the stock tools' file");
+        assert_eq!(file, format!("\n{SDK_LICENSE_HASH}"), "written the way sdkmanager writes it");
     }
 
     #[test]
@@ -305,7 +346,9 @@ terms</license>
 <channel id="channel-0">Stable</channel></sdk:sdk-repository>"#;
         let m = crate::Manifest::parse(xml, crate::REPO_URL).expect("parse");
         let t = Terms::of(m.license_of("platform-tools").expect("license"), "https://example.com/m.xml");
-        assert_eq!((t.id.as_str(), t.name.as_str()), ("android-sdk-preview-license", "Preview License Agreement"));
+        assert_eq!((t.id.as_str(), t.name.as_str()), ("android-sdk-preview-license", "Android SDK Preview License Agreement"));
+        let vendor = crate::License { id: "vendor-license".into(), text: "\n  Vendor Terms\n\nterms".into() };
+        assert_eq!(Terms::of(&vendor, "https://example.com/m.xml").name, "Vendor Terms", "any other license by its title line");
     }
 
     #[test]
@@ -328,7 +371,7 @@ terms</license>
         let mut no = |_: &Terms| false;
         let e = require(&dir, &Terms::android_sdk(), &mut consent(false, false, Some(&mut no))).expect_err("declined");
         assert!(matches!(e, Error::LicenseDeclined(_)), "{e}");
-        assert!(!is_remembered(&dir, SDK_LICENSE));
+        assert!(!is_remembered(&dir, &Terms::android_sdk()));
     }
 
     #[test]
@@ -338,9 +381,63 @@ terms</license>
         let e = require(&dir, &preview(), &mut consent(false, false, None)).expect_err("the preview license is not the sdk license");
         assert!(e.to_string().contains("android-sdk-preview-license"), "{e}");
         require(&dir, &preview(), &mut consent(true, false, None)).expect("preview");
-        assert!(is_remembered(&dir, SDK_LICENSE) && is_remembered(&dir, &preview().key()));
-        let file = std::fs::read_to_string(dir.join("simee").join(REMEMBERED)).expect("file");
-        assert_eq!(file.lines().count(), 2);
+        assert!(is_remembered(&dir, &Terms::android_sdk()) && is_remembered(&dir, &preview()));
+        let files = std::fs::read_dir(dir.join("licenses")).expect("licenses").count();
+        assert_eq!(files, 2, "one file per license");
+    }
+
+    #[test]
+    fn an_acceptance_sdkmanager_recorded_needs_no_flag() {
+        let dir = scratch("stock");
+        std::fs::create_dir_all(dir.join("licenses")).expect("dir");
+        // What `sdkmanager --licenses` leaves: older hashes first, the current one on its own line.
+        let stock = format!("\n8933bad161af4178b1185d1a37fbf41ea5269c55\r\n{SDK_LICENSE_HASH}");
+        std::fs::write(dir.join("licenses").join(SDK_LICENSE), stock).expect("write");
+        assert_eq!(require(&dir, &Terms::android_sdk(), &mut consent(false, false, None)).expect("stock"), Via::Remembered);
+        let file = std::fs::read_to_string(dir.join("licenses").join(SDK_LICENSE)).expect("file");
+        assert_eq!(file.matches(SDK_LICENSE_HASH).count(), 1, "a recorded hash isn't written again");
+    }
+
+    #[test]
+    fn an_older_hash_alone_is_not_this_texts_acceptance() {
+        let dir = scratch("stale");
+        std::fs::create_dir_all(dir.join("licenses")).expect("dir");
+        std::fs::write(dir.join("licenses").join(SDK_LICENSE), "\nd56f5187479451eabf01fb78af6dfcb131a6481e").expect("write");
+        assert!(require(&dir, &Terms::android_sdk(), &mut consent(false, false, None)).is_err());
+        require(&dir, &Terms::android_sdk(), &mut consent(true, false, None)).expect("flag");
+        let file = std::fs::read_to_string(dir.join("licenses").join(SDK_LICENSE)).expect("file");
+        assert_eq!(file, format!("\nd56f5187479451eabf01fb78af6dfcb131a6481e\n{SDK_LICENSE_HASH}"), "appended, the older line kept");
+    }
+
+    #[test]
+    fn terms_with_no_known_text_are_never_recorded() {
+        let dir = scratch("no-text");
+        let t = Terms { hash: None, ..preview() };
+        require(&dir, &t, &mut consent(true, false, None)).expect("flag");
+        assert!(!dir.join("licenses").exists());
+        assert!(require(&dir, &t, &mut consent(false, false, None)).is_err(), "asked again");
+    }
+
+    #[test]
+    fn the_text_is_normalized_the_way_sdkmanager_reads_it() {
+        // Spaces after whitespace go, a lone newline is a space, a blank line stays, ends are trimmed.
+        assert_eq!(
+            stock_text("\n  Terms and Conditions\n\nThis is the\n   License   Agreement.\n\n\nJanuary 16, 2019\n"),
+            "Terms and Conditions\n\nThis is the License Agreement.\n\n\nJanuary 16, 2019"
+        );
+        assert_eq!(stock_text("a\t \tb"), "a\tb", "a tab after a letter stays, what follows it goes");
+        assert_eq!(stock_text(" \r\n x"), "x");
+        assert_eq!(stock_text(""), "");
+        // SHA-1 of the normalized bytes, lowercase hex.
+        assert_eq!(stock_hash("abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+    }
+
+    #[test]
+    fn a_manifests_license_is_recorded_under_the_hash_of_its_normalized_text() {
+        let t = Terms::of(&License { id: SDK_LICENSE.into(), text: "\n Terms\n v1 \n".into() }, "https://example.com/m.xml");
+        assert_eq!(t.hash.as_deref(), Some(stock_hash("Terms v1").as_str()));
+        let blank = Terms::of(&License { id: "vendor".into(), text: " \n ".into() }, "https://example.com/m.xml");
+        assert_eq!(blank.hash, None);
     }
 
     #[test]

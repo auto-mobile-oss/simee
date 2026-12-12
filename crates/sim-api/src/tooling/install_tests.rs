@@ -153,7 +153,7 @@ fn a_download_without_the_license_is_refused_naming_the_license_and_the_param() 
     assert_eq!(item["license"]["id"], "android-sdk-license");
     assert_eq!(item["license"]["url"], "https://developer.android.com/studio/terms");
     assert!(out["license_note"].as_str().is_some_and(|n| n.contains("SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1")));
-    assert!(!emu_sdk::license::is_remembered(sdk.root(), "android-sdk-license"));
+    assert!(!emu_sdk::license::is_remembered(sdk.root(), &Terms::android_sdk()));
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn the_param_the_variable_and_a_remembered_acceptance_each_let_the_download_star
     with_param["accept_android_sdk_license"] = json!(true);
     assert!(reached_the_download(&run(&v, &opts(with_param)).expect("param")));
     // Remembered for this SDK root: the same call without the param goes on.
-    assert!(emu_sdk::license::is_remembered(sdk.root(), "android-sdk-license"));
+    assert!(emu_sdk::license::is_remembered(sdk.root(), &Terms::android_sdk()));
     assert!(reached_the_download(&run(&v, &opts(items.clone())).expect("remembered")));
 
     let other = Sdk::new(dir.path().join("other-sdk")).expect("sdk");
@@ -191,7 +191,7 @@ fn a_package_under_another_license_names_that_license() {
         id: "android-sdk-preview-license".into(),
         name: "Preview License Agreement".into(),
         url: "https://example.com/sys-img.xml".into(),
-        digest: None,
+        hash: None,
     };
     v.terms = &preview;
     let accepted_the_sdk_one = {
