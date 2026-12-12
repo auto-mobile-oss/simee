@@ -527,3 +527,227 @@ fn a_secret_in_an_expectation_selector_is_redacted() {
 fn an_unknown_expectation_value_is_a_parse_error() {
     assert!(Plan::parse("name: t\nsteps:\n  - tool: homeScreen\n    expectation: maybe\n").is_err());
 }
+
+// ---- criticalSection ----
+
+/// Three ports on one clock and log: the default one and one per device.
+struct Rig {
+    clock: FakeClock,
+    log: Log,
+    default: FakePort,
+    a: FakePort,
+    b: FakePort,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let (clock, log) = fixtures();
+        Rig { default: FakePort::new(&clock, &log), a: FakePort::new(&clock, &log), b: FakePort::new(&clock, &log), clock, log }
+    }
+
+    fn run(&mut self, yaml: &str) -> RunRecord {
+        let plan = Plan::parse(&format!("name: t\ndevices: [A, B]\nsteps:\n{yaml}")).unwrap();
+        let mapped = plan.map(None).unwrap();
+        let devices =
+            BTreeMap::from([("A".to_string(), &mut self.a as &mut dyn StepPort), ("B".to_string(), &mut self.b as &mut dyn StepPort)]);
+        let mut ports = Ports { default: &mut self.default, devices };
+        run(&mapped, &RunOptions::default(), &mut ports, &mut self.clock.clone(), &AtomicBool::new(false))
+    }
+
+    /// The `url` of every `open_url` call, in order.
+    fn urls(&self) -> Vec<String> {
+        self.log.borrow().iter().filter(|(m, _)| m == "open_url").map(|(_, a)| a["url"].as_str().unwrap().to_string()).collect()
+    }
+}
+
+/// A step that opens `url` on `device`: one 10 ms call.
+fn open(device: &str, url: &str) -> String {
+    format!("{{tool: openLink, device: {device}, url: {url}}}")
+}
+
+fn section(device: &str, lock: &str, count: u32, extra: &str, steps: &[String]) -> String {
+    format!(
+        "  - tool: criticalSection\n    device: {device}\n    params: {{lock: {lock}, deviceCount: {count}, {extra} steps: [{}]}}\n",
+        steps.join(", ")
+    )
+}
+
+fn plain(device: &str, url: &str) -> String {
+    format!("  - {}\n", open(device, url))
+}
+
+fn sec(rec: &StepRecord) -> &SectionRecord {
+    rec.section.as_ref().unwrap()
+}
+
+#[test]
+fn a_section_waits_at_the_barrier_for_device_count_devices() {
+    let mut rig = Rig::new();
+    // A reaches the lock first in plan order, then B does other work, then B arrives.
+    let plan =
+        [section("A", "L", 2, "", &[open("A", "a-in")]), plain("B", "b-before"), section("B", "L", 2, "", &[open("B", "b-in")])].concat();
+    let rec = rig.run(&plan);
+    assert_eq!(rec.outcome, Outcome::Passed, "{:?}", rec.error);
+    // A's section did not start until B arrived.
+    assert_eq!(rig.urls(), ["b-before", "a-in", "b-in"]);
+    let a = rec.steps.iter().find(|s| s.device.as_deref() == Some("A")).unwrap();
+    // A arrived at 0; B's step took until 10; the lock came to A at once.
+    assert_eq!((a.start_ms, sec(a).wait_ms, sec(a).hold_ms, sec(a).device_count), (0, 10, 10, 2));
+    // B arrived at 10, waited for A's section to end.
+    let b = rec.steps.iter().rev().find(|s| s.device.as_deref() == Some("B")).unwrap();
+    assert_eq!((b.start_ms, sec(b).wait_ms, sec(b).hold_ms), (10, 10, 10));
+    assert_eq!(sec(b).steps[0].calls[0].args["url"], "b-in");
+}
+
+#[test]
+fn the_lock_admits_one_device_at_a_time_in_arrival_order() {
+    let yaml = format!(
+        "name: t\ndevices: [A, B, C]\nsteps:\n{}{}{}",
+        section("B", "L", 3, "", &[open("B", "b1"), open("B", "b2")]),
+        section("A", "L", 3, "", &[open("A", "a1"), open("A", "a2")]),
+        section("C", "L", 3, "", &[open("C", "c1"), open("C", "c2")])
+    );
+    let mapped = Plan::parse(&yaml).unwrap().map(None).unwrap();
+    let (clock, log) = fixtures();
+    let (mut d, mut a, mut b, mut c) =
+        (FakePort::new(&clock, &log), FakePort::new(&clock, &log), FakePort::new(&clock, &log), FakePort::new(&clock, &log));
+    let devices = BTreeMap::from([
+        ("A".to_string(), &mut a as &mut dyn StepPort),
+        ("B".to_string(), &mut b as &mut dyn StepPort),
+        ("C".to_string(), &mut c as &mut dyn StepPort),
+    ]);
+    let rec = run(&mapped, &RunOptions::default(), &mut Ports { default: &mut d, devices }, &mut clock.clone(), &AtomicBool::new(false));
+    assert_eq!(rec.outcome, Outcome::Passed, "{:?}", rec.error);
+    let urls: Vec<String> = log.borrow().iter().map(|(_, a)| a["url"].as_str().unwrap().to_string()).collect();
+    // Arrival order B, A, C; each holder's steps are contiguous.
+    assert_eq!(urls, ["b1", "b2", "a1", "a2", "c1", "c2"]);
+    // The holds don't overlap: each device is admitted at or after the last one let go.
+    let mut free_at = 0;
+    for s in &rec.steps {
+        let admitted = s.start_ms + sec(s).wait_ms;
+        assert!(admitted >= free_at, "{s:?}");
+        free_at = s.end_ms;
+    }
+}
+
+#[test]
+fn a_device_that_never_arrives_fails_the_waiting_track_at_its_timeout() {
+    let mut rig = Rig::new();
+    let plan = [plain("B", "b-only"), section("A", "L", 2, "timeout: 500,", &[open("A", "a-in")]), plain("A", "a-after")].concat();
+    let rec = rig.run(&plan);
+    assert_eq!(rec.outcome, Outcome::Failed);
+    assert_eq!(rig.urls(), ["b-only"], "the section's steps never ran, and A's track ended");
+    let a = rec.steps.iter().find(|s| s.tool == "criticalSection").unwrap();
+    assert_eq!((a.status, sec(a).wait_ms, sec(a).hold_ms, sec(a).steps.len()), (StepStatus::Failed, 500, 0, 0));
+    let error = a.error.as_deref().unwrap();
+    assert!(error.contains("timed out") && error.contains("1/2") && error.contains("500ms"), "{error}");
+    assert!(rec.error.as_deref().unwrap().starts_with("step 2 `criticalSection`"), "{:?}", rec.error);
+}
+
+#[test]
+fn the_default_timeout_is_thirty_seconds() {
+    let mut rig = Rig::new();
+    let rec = rig.run(&section("A", "L", 2, "", &[open("A", "a-in")]));
+    let a = &rec.steps[0];
+    assert_eq!((rec.outcome, sec(a).wait_ms), (Outcome::Failed, 30_000));
+    assert_eq!(rec.end_ms, 30_000);
+}
+
+#[test]
+fn a_failure_inside_a_section_releases_the_lock_and_fails_only_that_track() {
+    let mut rig = Rig::new();
+    rig.a.fail.push(("open_url", 2, failed("device A is stuck")));
+    let plan = [
+        section("A", "L", 2, "", &[open("A", "a1"), open("A", "a2"), open("A", "a3")]),
+        section("B", "L", 2, "", &[open("B", "b1")]),
+        plain("A", "a-after"),
+        plain("B", "b-after"),
+    ]
+    .concat();
+    let rec = rig.run(&plan);
+    assert_eq!(rec.outcome, Outcome::Failed);
+    // a3 and A's later step never ran; B got the lock and went on.
+    assert_eq!(rig.urls(), ["a1", "a2", "b1", "b-after"]);
+    let a = &rec.steps[0];
+    assert_eq!(a.status, StepStatus::Failed);
+    assert_eq!(sec(a).steps.len(), 2, "the nested steps that ran");
+    let error = a.error.as_deref().unwrap();
+    assert!(error.contains("steps[2]") && error.contains("device A is stuck"), "{error}");
+    let b = rec.steps.iter().find(|s| s.device.as_deref() == Some("B") && s.tool == "criticalSection").unwrap();
+    assert_eq!(b.status, StepStatus::Passed);
+    assert!(rec.error.as_deref().unwrap().contains("device A is stuck"), "{:?}", rec.error);
+}
+
+#[test]
+fn an_optional_section_that_fails_is_skipped_and_the_track_goes_on() {
+    let mut rig = Rig::new();
+    rig.a.fail.push(("open_url", 1, failed("nope")));
+    let plan = format!(
+        "  - tool: criticalSection\n    device: A\n    optional: true\n    params: {{lock: L, deviceCount: 1, steps: [{}]}}\n{}",
+        open("A", "a1"),
+        plain("A", "a-after")
+    );
+    let rec = rig.run(&plan);
+    assert_eq!(rec.outcome, Outcome::Passed, "{:?}", rec.error);
+    assert_eq!((rec.steps[0].status, rig.urls()), (StepStatus::Skipped, vec!["a1".to_string(), "a-after".to_string()]));
+}
+
+#[test]
+fn an_interruption_inside_a_section_ends_the_run() {
+    let mut rig = Rig::new();
+    rig.a.fail.push(("open_url", 1, PortError::Interrupted("device gone".into())));
+    let plan = [section("A", "L", 2, "", &[open("A", "a1")]), section("B", "L", 2, "", &[open("B", "b1")])].concat();
+    let rec = rig.run(&plan);
+    assert_eq!(rec.outcome, Outcome::Interrupted);
+    assert_eq!(rig.urls(), ["a1"]);
+}
+
+#[test]
+fn a_lock_is_used_again_by_the_next_generation() {
+    let mut rig = Rig::new();
+    let plan = [
+        section("A", "L", 2, "", &[open("A", "a1")]),
+        section("B", "L", 2, "", &[open("B", "b1")]),
+        section("A", "L", 2, "", &[open("A", "a2")]),
+        section("B", "L", 2, "", &[open("B", "b2")]),
+    ]
+    .concat();
+    let rec = rig.run(&plan);
+    assert_eq!(rec.outcome, Outcome::Passed, "{:?}", rec.error);
+    assert_eq!(rig.urls(), ["a1", "b1", "a2", "b2"]);
+}
+
+#[test]
+fn a_cancel_before_a_turn_ends_a_waiting_run() {
+    let mut rig = Rig::new();
+    let plan = section("A", "L", 2, "", &[open("A", "a1")]);
+    let mapped = Plan::parse(&format!("name: t\ndevices: [A, B]\nsteps:\n{plan}")).unwrap().map(None).unwrap();
+    let devices = BTreeMap::from([("A".to_string(), &mut rig.a as &mut dyn StepPort), ("B".to_string(), &mut rig.b as &mut dyn StepPort)]);
+    let cancel = AtomicBool::new(true);
+    let rec = run(&mapped, &RunOptions::default(), &mut Ports { default: &mut rig.default, devices }, &mut rig.clock.clone(), &cancel);
+    assert_eq!(rec.outcome, Outcome::Canceled);
+    assert!(rec.steps.is_empty());
+}
+
+#[test]
+fn the_corpus_section_plans_run() {
+    for name in ["ios-corpus-dual-device-critical-section.yaml", "res-yaml-anchors-test.yaml"] {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/plan_corpus").join(name);
+        let plan = Plan::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mapped = plan.map(Some(crate::plan::PlanPlatform::Ios)).unwrap();
+        let (clock, log) = fixtures();
+        let mut default = FakePort::new(&clock, &log);
+        let mut device_ports: Vec<(String, FakePort)> =
+            plan.devices.iter().map(|d| (d.label.clone(), FakePort::new(&clock, &log))).collect();
+        let devices = device_ports.iter_mut().map(|(l, p)| (l.clone(), p as &mut dyn StepPort)).collect();
+        let rec = run(
+            &mapped,
+            &RunOptions::default(),
+            &mut Ports { default: &mut default, devices },
+            &mut clock.clone(),
+            &AtomicBool::new(false),
+        );
+        assert_eq!(rec.outcome, Outcome::Passed, "{name}: {:?}", rec.error);
+        assert!(rec.steps.iter().any(|s| s.section.is_some()), "{name}");
+    }
+}

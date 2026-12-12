@@ -170,7 +170,7 @@ fn text_buttons_links_and_gestures() {
 
 #[test]
 fn unsupported_steps_are_named_with_their_line() {
-    for (tool, line) in [("criticalSection", 3), ("fooBar", 3)] {
+    for (tool, line) in [("barrier", 3), ("fooBar", 3)] {
         let e = Plan::parse(&format!("name: t\nsteps:\n  - tool: {tool}\n")).unwrap().map(None).unwrap_err();
         assert_eq!((e.line, &e.kind), (line, &ErrorKind::Unsupported { tool: tool.into() }), "{e}");
         assert!(e.message.contains(tool), "{e}");
@@ -246,8 +246,6 @@ fn unsupported_in_corpus() -> Vec<String> {
     [
         "ios-corpus-accessibility-combined-a11y-audit.yaml: auditAccessibility",
         "ios-corpus-accessibility-tap-targets-audit.yaml: auditAccessibility",
-        "ios-corpus-dual-device-critical-section.yaml: criticalSection",
-        "res-yaml-anchors-test.yaml: criticalSection",
     ]
     .map(String::from)
     .to_vec()
@@ -465,4 +463,62 @@ fn highlight_by_shape_needs_no_resolve_and_one_of_the_two() {
     ] {
         assert_eq!(map_err(&format!("name: t\nsteps:\n  - {step}\n")).kind, ErrorKind::Invalid, "{step}");
     }
+}
+
+fn section_plan(body: &str) -> String {
+    format!("name: t\ndevices: [A, B]\nsteps:\n{body}")
+}
+
+#[test]
+fn a_critical_section_maps_its_lock_count_timeout_and_nested_steps() {
+    let plan = Plan::parse(&section_plan(
+        "  - tool: criticalSection\n    device: A\n    params:\n      lock: L\n      deviceCount: 2\n      timeout: 500\n      steps:\n        - tool: openLink\n          device: A\n          url: x\n        - tool: homeScreen\n          params: {device: A}\n  - tool: criticalSection\n    params: {device: B, lock: L, deviceCount: 2, steps: [{tool: observe, device: B}]}\n",
+    ))
+    .unwrap();
+    // The nested steps keep their own lines.
+    assert_eq!((plan.steps[0].nested[0].at.line, plan.steps[0].nested[1].at.line), (11, 14));
+    let m = plan.map(None).unwrap();
+    let s = m[0].section.as_ref().unwrap();
+    assert_eq!((s.lock.as_str(), s.device_count, s.timeout_ms, s.steps.len()), ("L", 2, 500, 2));
+    assert_eq!(s.steps[0].calls[0].method, "open_url");
+    assert!(m[0].calls.is_empty() && m[0].ignored.is_empty(), "{:?}", m[0].ignored);
+    let s = m[1].section.as_ref().unwrap();
+    assert_eq!((s.timeout_ms, s.steps[0].calls[0].method), (30_000, "observe"));
+}
+
+#[test]
+fn a_bad_critical_section_is_invalid_at_the_line_that_is_wrong() {
+    let step = |params: &str| section_plan(&format!("  - tool: criticalSection\n    device: A\n    params:\n{params}"));
+    let ok = "      lock: L\n      deviceCount: 1\n";
+    let nested = |s: &str| step(&format!("{ok}      steps:\n        - tool: homeScreen\n          device: A\n{s}"));
+    for (yaml, what) in [
+        (step("      deviceCount: 1\n      steps: [{tool: homeScreen, device: A}]\n"), "lock"),
+        (step("      lock: L\n      steps: [{tool: homeScreen, device: A}]\n"), "deviceCount"),
+        (step("      lock: L\n      deviceCount: 0\n      steps: [{tool: homeScreen, device: A}]\n"), "deviceCount"),
+        (step(&format!("{ok}      timeout: 0\n      steps: [{{tool: homeScreen, device: A}}]\n")), "timeout"),
+        (step(ok), "steps"),
+        (step(&format!("{ok}      steps: []\n")), "at least one"),
+        (nested("        - tool: criticalSection\n          device: A\n"), "nested"),
+        (nested("        - tool: barrier\n          device: A\n"), "nested"),
+        (nested("        - tool: homeScreen\n          device: B\n"), "differs"),
+        (nested("        - tool: homeScreen\n"), "needs a `device`"),
+        (
+            section_plan("  - tool: criticalSection\n    params: {lock: L, deviceCount: 1, steps: [{tool: homeScreen, device: A}]}\n"),
+            "needs a `device`",
+        ),
+    ] {
+        let e = map_err(&yaml);
+        assert_eq!(e.kind, ErrorKind::Invalid, "{what}: {e}");
+        assert!(e.message.contains(what), "{what}: {e}");
+    }
+    // A nested step is reported on its own line, not the section's.
+    let e = map_err(&nested("        - tool: criticalSection\n          device: A\n"));
+    assert_eq!(e.line, 12, "{e}");
+    let e = map_err(&nested("        - tool: homeScreen\n          device: B\n"));
+    assert_eq!(e.line, 12, "{e}");
+    // A section is not retried.
+    let e = map_err(&section_plan(&format!(
+        "  - tool: criticalSection\n    device: A\n    retries: 1\n    params:\n{ok}      steps: [{{tool: homeScreen, device: A}}]\n"
+    )));
+    assert!(e.message.contains("retried"), "{e}");
 }

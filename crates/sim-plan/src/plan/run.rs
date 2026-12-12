@@ -23,6 +23,8 @@
 //!   the run `interrupted` with no retry. A run is never resumed: plans aren't idempotent.
 //! - `${name}` in a call's strings is replaced from [`RunOptions::params`]; an unknown name stays
 //!   as written. A call's [`Resolve`] is the port's to fill ([`StepPort::resolve`]).
+//! - A `criticalSection` makes the run a set of per-device tracks (below); a plan without one runs
+//!   its steps in order as before.
 //! - The record never holds typed text (a `type` call's `text` reads `[redacted]`) or the value of a
 //!   secret parameter, in an argument or an error. A secret named by a placeholder (`${KEY}`) that
 //!   no parameter answers redacts every parameter value, so a name that can't be read fails safe.
@@ -31,6 +33,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Map, Value};
+
+use std::collections::VecDeque;
 
 use super::{Call, MappedStep, Resolve};
 
@@ -166,6 +170,21 @@ pub struct StepRecord {
     /// What the failure capture answered.
     pub capture: Option<Value>,
     pub capture_error: Option<String>,
+    /// A `criticalSection`'s wait, hold and nested steps.
+    pub section: Option<SectionRecord>,
+}
+
+/// One device's pass through a `criticalSection`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SectionRecord {
+    pub lock: String,
+    pub device_count: u32,
+    /// From arriving at the barrier to holding the lock; the whole `timeout` when it ran out.
+    pub wait_ms: u64,
+    /// From holding the lock to letting it go.
+    pub hold_ms: u64,
+    /// The nested steps that ran, in order; `index` is the position in the section.
+    pub steps: Vec<StepRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -181,6 +200,9 @@ pub struct RunRecord {
 /// Run `steps` to the end, the first required failure, a cancel or an interruption.
 pub fn run(steps: &[MappedStep], opts: &RunOptions, ports: &mut Ports<'_>, clock: &mut dyn Clock, cancel: &AtomicBool) -> RunRecord {
     let redactor = Redactor::new(opts);
+    if steps.iter().any(|s| s.section.is_some()) {
+        return run_tracks(steps, opts, &redactor, ports, clock, cancel);
+    }
     let start_ms = clock.now_ms();
     let mut record = RunRecord { outcome: Outcome::Passed, start_ms, end_ms: start_ms, steps: Vec::new(), error: None };
     for step in steps {
@@ -211,9 +233,233 @@ pub fn run(steps: &[MappedStep], opts: &RunOptions, ports: &mut Ports<'_>, clock
     record
 }
 
-fn run_step(step: &MappedStep, opts: &RunOptions, redactor: &Redactor, ports: &mut Ports<'_>, clock: &mut dyn Clock) -> StepRecord {
+/// Where a device's track stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrackState {
+    Ready,
+    /// At a section's barrier, until `deadline_ms`.
+    Waiting {
+        deadline_ms: u64,
+    },
+    /// Past the barrier, in line for the lock.
+    Queued,
+    Done,
+}
+
+struct Track<'a> {
+    device: Option<String>,
+    steps: Vec<&'a MappedStep>,
+    next: usize,
+    state: TrackState,
+    /// When the track reached its section.
+    arrived_ms: u64,
+}
+
+/// The run of a plan with `criticalSection` steps (AutoMobile's coordinator, `c3d9a7e29f`): each
+/// device's steps are a track. A track that reaches a section waits until `deviceCount` tracks
+/// have reached a section with that lock, or its `timeout` fails it; the lock then admits one
+/// track at a time, in arrival order, and the track runs the section's steps while it holds it.
+///
+/// This runs on one thread: a port is `&mut` and not `Send`, so tracks take turns instead. Of the
+/// tracks that can go on, the one whose next step is first in the plan runs it, so a plan
+/// without waiting runs in plan order, and a track that waits lets the others pass. A section runs
+/// to its end once admitted (nothing else can use its lock meanwhile), so a holder never overlaps
+/// another. When every track waits or is done, the clock moves to the earliest deadline.
+///
+/// A failed track ends alone: its lock is released, and the other tracks go on and the run ends
+/// `failed`. A cancel, read before each turn, and an interruption end the whole run.
+fn run_tracks(
+    steps: &[MappedStep],
+    opts: &RunOptions,
+    redactor: &Redactor,
+    ports: &mut Ports<'_>,
+    clock: &mut dyn Clock,
+    cancel: &AtomicBool,
+) -> RunRecord {
     let start_ms = clock.now_ms();
-    let mut rec = StepRecord {
+    let mut record = RunRecord { outcome: Outcome::Passed, start_ms, end_ms: start_ms, steps: Vec::new(), error: None };
+    let mut tracks: Vec<Track> = Vec::new();
+    for step in steps {
+        match tracks.iter_mut().find(|t| t.device == step.device) {
+            Some(t) => t.steps.push(step),
+            None => tracks.push(Track { device: step.device.clone(), steps: vec![step], next: 0, state: TrackState::Ready, arrived_ms: 0 }),
+        }
+    }
+    // The tracks at each lock's barrier, in arrival order, and those past it waiting for the lock.
+    let mut arrived: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    let mut canceled = false;
+    loop {
+        if tracks.iter().all(|t| t.state == TrackState::Done) {
+            break;
+        }
+        if cancel.load(Ordering::SeqCst) {
+            canceled = true;
+            break;
+        }
+        let now = clock.now_ms();
+        // A track whose wait ran out fails and leaves the barrier.
+        let timed_out: Vec<usize> =
+            (0..tracks.len()).filter(|&i| matches!(tracks[i].state, TrackState::Waiting { deadline_ms } if deadline_ms <= now)).collect();
+        for &i in &timed_out {
+            let step = tracks[i].steps[tracks[i].next];
+            let section = step.section.as_ref().expect("a waiting track is at a section");
+            let at_lock = arrived.get_mut(&section.lock).expect("a waiting track has arrived");
+            let count = at_lock.len();
+            at_lock.retain(|&t| t != i);
+            let error = format!(
+                "timed out waiting for criticalSection `{}`: {count}/{} devices arrived after {}ms; the missing devices may have failed or never reached it",
+                section.lock, section.device_count, section.timeout_ms
+            );
+            let mut rec = new_record(step, tracks[i].arrived_ms);
+            rec.error = Some(error);
+            rec.end_ms = now;
+            rec.section = Some(SectionRecord {
+                lock: section.lock.clone(),
+                device_count: section.device_count,
+                wait_ms: now - tracks[i].arrived_ms,
+                hold_ms: 0,
+                steps: Vec::new(),
+            });
+            tracks[i].state = TrackState::Done;
+            note_failure(&mut record, step, &rec);
+            record.steps.push(rec);
+        }
+        if !timed_out.is_empty() {
+            continue;
+        }
+        if let Some(i) = queue.pop_front() {
+            let step = tracks[i].steps[tracks[i].next];
+            let rec = run_section(step, tracks[i].arrived_ms, opts, redactor, ports, clock);
+            let status = rec.status;
+            if matches!(status, StepStatus::Failed | StepStatus::Interrupted) {
+                note_failure(&mut record, step, &rec);
+            }
+            record.steps.push(rec);
+            match status {
+                StepStatus::Interrupted => {
+                    record.outcome = Outcome::Interrupted;
+                    break;
+                }
+                StepStatus::Failed => tracks[i].state = TrackState::Done,
+                StepStatus::Passed | StepStatus::Skipped => advance(&mut tracks[i]),
+            }
+            continue;
+        }
+        let ready =
+            (0..tracks.len()).filter(|&i| tracks[i].state == TrackState::Ready).min_by_key(|&i| tracks[i].steps[tracks[i].next].index);
+        let Some(i) = ready else {
+            // Everything left waits at a barrier: nothing can arrive, so time must run out.
+            let next_deadline = tracks
+                .iter()
+                .filter_map(|t| if let TrackState::Waiting { deadline_ms } = t.state { Some(deadline_ms) } else { None })
+                .min();
+            match next_deadline {
+                Some(d) => clock.sleep_ms(d.saturating_sub(now).max(1)),
+                None => break,
+            }
+            continue;
+        };
+        let step = tracks[i].steps[tracks[i].next];
+        if let Some(section) = &step.section {
+            tracks[i].arrived_ms = now;
+            let at_lock = arrived.entry(section.lock.clone()).or_default();
+            at_lock.push(i);
+            if at_lock.len() as u64 >= u64::from(section.device_count) {
+                for t in std::mem::take(at_lock) {
+                    tracks[t].state = TrackState::Queued;
+                    queue.push_back(t);
+                }
+            } else {
+                tracks[i].state = TrackState::Waiting { deadline_ms: now.saturating_add(section.timeout_ms) };
+            }
+            continue;
+        }
+        let rec = run_step(step, opts, redactor, ports, clock);
+        let status = rec.status;
+        if matches!(status, StepStatus::Failed | StepStatus::Interrupted) {
+            note_failure(&mut record, step, &rec);
+        }
+        record.steps.push(rec);
+        match status {
+            StepStatus::Interrupted => {
+                record.outcome = Outcome::Interrupted;
+                break;
+            }
+            StepStatus::Failed => tracks[i].state = TrackState::Done,
+            StepStatus::Passed | StepStatus::Skipped => advance(&mut tracks[i]),
+        }
+    }
+    if record.outcome == Outcome::Passed {
+        if canceled {
+            record.outcome = Outcome::Canceled;
+        } else if record.steps.iter().any(|s| s.status == StepStatus::Failed) {
+            record.outcome = Outcome::Failed;
+        }
+    }
+    record.end_ms = clock.now_ms();
+    record
+}
+
+fn advance(t: &mut Track) {
+    t.next += 1;
+    t.state = if t.next < t.steps.len() { TrackState::Ready } else { TrackState::Done };
+}
+
+/// The run's error is the first failure's.
+fn note_failure(record: &mut RunRecord, step: &MappedStep, rec: &StepRecord) {
+    if record.error.is_none() {
+        record.error = rec.error.as_ref().map(|e| format!("step {} `{}`: {e}", step.index + 1, step.tool));
+    }
+}
+
+/// A section's steps, run while its track holds the lock. The first required failure ends the
+/// section and releases the lock (the track fails); an interruption ends it too.
+fn run_section(
+    step: &MappedStep,
+    arrived_ms: u64,
+    opts: &RunOptions,
+    redactor: &Redactor,
+    ports: &mut Ports<'_>,
+    clock: &mut dyn Clock,
+) -> StepRecord {
+    let section = step.section.as_ref().expect("a section step");
+    let admitted_ms = clock.now_ms();
+    let mut rec = new_record(step, arrived_ms);
+    rec.attempts = 1;
+    let mut status = StepStatus::Passed;
+    let mut nested = Vec::new();
+    for sub in &section.steps {
+        let r = run_step(sub, opts, redactor, ports, clock);
+        let s = r.status;
+        if matches!(s, StepStatus::Failed | StepStatus::Interrupted) {
+            rec.error =
+                r.error.as_ref().map(|e| format!("steps[{}] `{}` in criticalSection `{}`: {e}", sub.index + 1, sub.tool, section.lock));
+            status = s;
+        }
+        nested.push(r);
+        if status != StepStatus::Passed {
+            break;
+        }
+    }
+    let end_ms = clock.now_ms();
+    rec.status = match status {
+        StepStatus::Failed if step.optional => StepStatus::Skipped,
+        other => other,
+    };
+    rec.end_ms = end_ms;
+    rec.section = Some(SectionRecord {
+        lock: section.lock.clone(),
+        device_count: section.device_count,
+        wait_ms: admitted_ms - arrived_ms,
+        hold_ms: end_ms - admitted_ms,
+        steps: nested,
+    });
+    rec
+}
+
+fn new_record(step: &MappedStep, start_ms: u64) -> StepRecord {
+    StepRecord {
         index: step.index,
         tool: step.tool.clone(),
         label: step.label.clone(),
@@ -228,7 +474,13 @@ fn run_step(step: &MappedStep, opts: &RunOptions, redactor: &Redactor, ports: &m
         error: None,
         capture: None,
         capture_error: None,
-    };
+        section: None,
+    }
+}
+
+fn run_step(step: &MappedStep, opts: &RunOptions, redactor: &Redactor, ports: &mut Ports<'_>, clock: &mut dyn Clock) -> StepRecord {
+    let start_ms = clock.now_ms();
+    let mut rec = new_record(step, start_ms);
     let Some(port) = port_for(ports, step.device.as_deref()) else {
         rec.error = Some(format!("no port for device `{}`", step.device.as_deref().unwrap_or_default()));
         rec.end_ms = clock.now_ms();
