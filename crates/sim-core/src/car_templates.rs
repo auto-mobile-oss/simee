@@ -173,13 +173,12 @@ pub enum Read {
 
 /// Reads `content call`'s output: `Result: Bundle[{result=<json>}]`.
 pub fn parse(output: &str) -> Read {
-    let lower = output.to_ascii_lowercase();
-    if lower.contains("could not find provider") || lower.contains("unknown authority") {
-        return Read::Absent;
-    }
     let Some(start) = output.find("result=") else {
-        // `Result: null`: the provider exists but doesn't answer the method.
-        return if output.trim().eq_ignore_ascii_case("result: null") {
+        // No bundle: a missing provider's error, or `Result: null` (the provider exists but
+        // doesn't answer the method). Only here, so a document's own text can't read as either.
+        let lower = output.to_ascii_lowercase();
+        let missing = lower.contains("could not find provider") || lower.contains("unknown authority");
+        return if missing || output.trim().eq_ignore_ascii_case("result: null") {
             Read::Absent
         } else {
             Read::Malformed("no result= in the output".into())
@@ -261,6 +260,12 @@ mod tests {
             panic!("disabled");
         };
         assert!(!d.enabled && d.sessions.is_empty());
+    }
+
+    #[test]
+    fn a_document_naming_a_missing_provider_is_still_a_snapshot() {
+        let doc = r#"Result: Bundle[{result={"schemaVersion":1,"enabled":true,"sessions":[{"id":"s","screens":[{"id":"s/0","screenClass":"C","top":true,"marker":"Could not find provider"}]}]}}]"#;
+        assert!(matches!(parse(doc), Read::Enabled(_)));
     }
 
     #[test]
