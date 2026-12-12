@@ -44,10 +44,11 @@ opt-level = 3
 [profile.dev.package.lz4_flex]
 opt-level = 3
 
+# The bundle and WebSocket models want the model itself optimized (3, as the bundle model was timed).
 # The WebSocket model builds, masks, deflates and decodes messages up to 70 KB thousands of times:
 # unoptimized, 2000 runs take half an hour.
 [profile.dev.package.simee-tear]
-opt-level = 2
+opt-level = 3
 
 [profile.dev.package.simee-netshape]
 opt-level = 2
