@@ -3612,6 +3612,13 @@ pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), 
         }
     };
     if !any && only != Some(Platform::Android) {
+        // A host with no AVDs can still have a phone on adb: a serial (no space, unlike most
+        // simulator names) is asked of adb's list before the query goes to iOS.
+        if only.is_none()
+            && let Some(serial) = physical_serial(s, query)
+        {
+            return Ok((Platform::Android, serial));
+        }
         return Ok((Platform::Ios, query.to_owned()));
     }
     // Only what `select` reads of each simulator (UDID, name, state); the iOS backend reads the
@@ -3620,9 +3627,26 @@ pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), 
     all.extend(android);
     match select(&all, query) {
         Selection::One(i) => Ok((all[i].platform, all[i].udid.clone())),
+        // No AVD or simulator matched: an adb serial names a device simee doesn't run (#2116).
+        Selection::None if only != Some(Platform::Ios) => {
+            physical_serial(s, query).map(|serial| (Platform::Android, serial)).ok_or_else(|| format!("no device matches `{query}`"))
+        }
         Selection::None => Err(format!("no device matches `{query}`")),
         Selection::Ambiguous => Err(format!("`{query}` matches several devices; use a UDID or `platform`")),
     }
+}
+
+/// The adb serial of a physical device `query` names exactly (#2116): adb's list is asked only for
+/// a query that could be one (not `booted`, no space), so a miss on a simulator's name costs nothing.
+fn physical_serial(s: &mut Session, query: &str) -> Option<String> {
+    #[cfg(test)]
+    if let Some(serial) = s.fake_physical.iter().find(|u| u.eq_ignore_ascii_case(query)) {
+        return Some(serial.clone());
+    }
+    if query.eq_ignore_ascii_case("booted") || query.is_empty() || query.contains(char::is_whitespace) {
+        return None;
+    }
+    s.android.backend().physical_serial(query)
 }
 
 /// The UDID a `scene_set` that turns a device names: `device` resolved like any method's (a name
@@ -6475,6 +6499,27 @@ pub(crate) mod tests {
         let _a = sim_android::testing::fake_emulator(&android, "a");
         assert_eq!(resolve(&mut s, &booted), Ok((Platform::Android, "a".into())));
         assert_eq!(resolve(&mut s, &json!({"device": "c", "platform": "android"})), Ok((Platform::Android, "c".into())));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #2116: an adb serial no AVD or simulator has names a device simee doesn't run (a phone),
+    /// with or without AVDs on the host; `booted`, a name with a space and `platform: ios` never ask adb.
+    #[test]
+    fn an_adb_serial_resolves_to_the_physical_device_it_names() {
+        let (mut s, root) = android_session("adb-serial");
+        s.fake_physical.push("R58M123ABC".into());
+        // No AVD on the host: the serial is asked of adb before the query goes to iOS.
+        assert_eq!(resolve(&mut s, &json!({"device": "r58m123abc"})), Ok((Platform::Android, "R58M123ABC".into())));
+        assert_eq!(resolve(&mut s, &json!({"device": "iPhone 16"})), Ok((Platform::Ios, "iPhone 16".into())));
+        assert_eq!(resolve(&mut s, &json!({"device": "R58M123ABC", "platform": "ios"})), Ok((Platform::Ios, "R58M123ABC".into())));
+        // With AVDs: after no AVD matched.
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        call(&mut s, "create", &json!({"platform": "android", "name": "phone", "system_image": mobile})).expect("phone");
+        let android = json!({"device": "R58M123ABC", "platform": "android"});
+        assert_eq!(resolve(&mut s, &android), Ok((Platform::Android, "R58M123ABC".into())));
+        assert_eq!(resolve(&mut s, &json!({"device": "phone", "platform": "android"})), Ok((Platform::Android, "phone".into())));
+        assert_eq!(resolve(&mut s, &json!({"device": "NOPE", "platform": "android"})), Err("no device matches `NOPE`".into()));
+        assert_eq!(physical_serial(&mut s, "booted"), None);
         std::fs::remove_dir_all(root).ok();
     }
 

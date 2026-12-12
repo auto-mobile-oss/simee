@@ -462,11 +462,12 @@ impl AndroidReader {
 
     /// adb for a running `device` and the SDK: `not_booted` says why not. The reader's dex isn't
     /// built here: `ui_start` builds it only when the device lacks the current server, so a host
-    /// with no JDK can read a device that already runs it.
+    /// with no JDK can read a device that already runs it. Any adb device works (#2116): an AVD
+    /// simee's emu or the stock emulator runs, or a physical device by its adb serial.
     fn ready(&mut self, device: &str) -> Result<(sim_android::apps::Adb, Option<PathBuf>), String> {
         let android = self.android.get_or_insert_with(crate::host_android);
         let d = android.device(device)?;
-        if d.running.is_none() {
+        if d.running.is_none() && !d.info.physical {
             return Err(coded(code::NOT_BOOTED, format!("{} isn't running; boot it first", d.info.name)));
         }
         let adb = d.adb(android).map_err(|e| coded(code::NOT_BOOTED, e))?;
