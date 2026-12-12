@@ -363,6 +363,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `observe_stop`
   - `hit_test`
   - `foreground`
+  - `logs_watch`
   - `device_view`
 - `settings`
   - `appearance`
@@ -919,6 +920,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `car_prepare`
 - `prototype`
 - `failures_watch`
+- `logs_watch`
 - `prototype_launch`
 - `type`
 - `mem_alloc_sites`

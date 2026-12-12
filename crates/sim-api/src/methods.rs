@@ -2411,6 +2411,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          {at, kind(crash|anr|native_crash), tag, process, pid, package, summary, report}; bundle_id keeps one app's; missed_possible: true says the cursor is older than every entry DropBox still holds, so some may have rotated out unread; incomplete says a \
          tag's dump was cut (as in crash_reports) and its newest failures may be missing: read `logs` for them. Android only, one path (adb, as crash_reports); iOS has no feed yet",
     ),
+    (
+        "logs_watch",
+        "device, cursor?, wait_ms?, bundle_id?, tag?, min_level?",
+        "Logcat as a feed, a long poll like `failures_watch` that keeps no state on the host: without a cursor it answers {cursor, lines: []} \
+         (where the log stands now; `logs` has the past); with the cursor, the lines logged after it, oldest first, as `logs` prints them, \
+         waiting up to wait_ms (at most 60000) for one, and the next cursor (at most 2000 lines an answer; more: true says call again). \
+         bundle_id, tag and min_level (default info) filter as in `logs`. The cursor is the newest timestamp seen and how many lines carry it, \
+         across New Year's Eve too. Android only, one path (`adb logcat -T`; no native path yet), and it reads the guest's log, never a kept `logs` stream",
+    ),
     ("info", "device; iOS: set?", "Paths and identity, with the device's links"),
     (
         "network_shape",
@@ -3486,6 +3495,8 @@ const ANDROID_ONLY: &[&str] = &[
     "system_alert",
     // The crash feed over DropBox (#2469).
     "failures_watch",
+    // logcat as a feed (#3574).
+    "logs_watch",
     // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
     "journal",
     "journal_revert",
@@ -8693,6 +8704,10 @@ pub(crate) mod tests {
         (
             "failures_watch",
             "runs `dumpsys dropbox` in the guest, which the shared fake adb's host sh lacks: android_crash.rs runs it on a fake guest",
+        ),
+        (
+            "logs_watch",
+            "runs `logcat -T` in the guest, which the shared fake adb's host sh lacks: android_logs/watch_tests.rs runs it on a fake guest",
         ),
         (
             "record_start",

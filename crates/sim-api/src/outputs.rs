@@ -1067,6 +1067,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             through: "sqlite_locking", note: string}"#,
     ),
     ("crash_reports", "[string]"),
+    ("logs_watch", "{cursor: string, lines: [string], more?: boolean}"),
     (
         "failures_watch",
         "{cursor: string, failures: [{at: string, kind: \"crash\"|\"anr\"|\"native_crash\", tag: string, process: string|null, pid: number|null,
