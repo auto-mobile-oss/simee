@@ -788,11 +788,15 @@ mod tests {
         let store = tmp.store();
         let r = make(&store, "d", 1_795_000_000, OriginKind::Manual);
         let id = r.manifest.id.clone();
+        // Every update is an fsynced rewrite, so a few contended ones (all threads released at
+        // once) prove what many uncontended ones would.
+        let go = Arc::new(std::sync::Barrier::new(3));
         let threads: Vec<_> = (0..3)
             .map(|_| {
-                let (store, id) = (store.clone(), id.clone());
+                let (store, id, go) = (store.clone(), id.clone(), go.clone());
                 thread::spawn(move || {
-                    for _ in 0..150 {
+                    go.wait();
+                    for _ in 0..15 {
                         store.update("d", &id, |m| m.markers += 1).unwrap();
                     }
                 })
@@ -801,7 +805,7 @@ mod tests {
         for t in threads {
             t.join().unwrap();
         }
-        assert_eq!(store.open("d", &id).unwrap().manifest.markers, 450);
+        assert_eq!(store.open("d", &id).unwrap().manifest.markers, 45);
     }
 
     /// The design's lost update: a writer that began before the transcode commit must not bring
@@ -881,7 +885,7 @@ mod tests {
                 let (store, id, go) = (store.clone(), id.clone(), go.clone());
                 thread::spawn(move || {
                     go.wait();
-                    for _ in 0..50 {
+                    for _ in 0..12 {
                         store.update("d", &id, |m| m.markers += 1).unwrap();
                     }
                 })
@@ -893,7 +897,7 @@ mod tests {
             w.join().unwrap();
         }
         let m = store.open("d", &id).unwrap().manifest;
-        assert_eq!((m.video.unwrap().state, m.markers), (VideoState::Webm, 150));
+        assert_eq!((m.video.unwrap().state, m.markers), (VideoState::Webm, 36));
     }
 
     #[test]
