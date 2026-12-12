@@ -110,6 +110,9 @@ pub fn fake_files_adb(android: &Android, root: Root) -> FakeFiles {
         "no-sha256sum",
         "chown-fails",
         "install-as",
+        "settings.system",
+        "settings.secure",
+        "settings.global",
     ] {
         let _ = std::fs::remove_file(tools.join(state));
     }
@@ -127,6 +130,7 @@ pub fn fake_files_adb(android: &Android, root: Root) -> FakeFiles {
     write_script(&bin.join("mkdir"), FAKE_MKDIR);
     write_script(&bin.join("id"), FAKE_ID);
     write_script(&bin.join("pidof"), FAKE_PIDOF);
+    write_script(&bin.join("settings"), FAKE_SETTINGS);
     write_script(&tools.join("adb"), FAKE_ADB);
     FakeFiles { tools, device, outside }
 }
@@ -135,6 +139,17 @@ impl FakeFiles {
     /// The reverses the device holds, `<serial> tcp:<device> tcp:<host>` per line.
     pub fn reverses(&self) -> Vec<String> {
         std::fs::read_to_string(self.tools.join("reverses")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    /// Sets the device's `namespace` settings table to `rows` (`key=value` lines), as `settings
+    /// list` prints it; `put` and `delete` change it.
+    pub fn set_settings(&self, namespace: &str, rows: &str) {
+        std::fs::write(self.tools.join(format!("settings.{namespace}")), rows).expect("settings");
+    }
+
+    /// The device's `namespace` settings table as `settings list` prints it now.
+    pub fn settings_rows(&self, namespace: &str) -> String {
+        std::fs::read_to_string(self.tools.join(format!("settings.{namespace}"))).unwrap_or_default()
     }
 
     /// Each invocation's arguments, in order, without the leading `-s <serial>`.
@@ -317,6 +332,20 @@ PATH=${PATH#*fakebin:} exec id "$@"
 /// The host's `cat`, failing to write in what `exec-in` runs after [`FakeFiles::fail_upload`].
 /// toybox's `pidof`: no app has a process here, so it exits 1 as toybox's does (macOS has no
 /// `pidof` at all, which reads as an error, not as "not running").
+/// `settings list|put|delete <namespace>` over `settings.<namespace>` beside the adb script (one
+/// `key=value` row per line); a namespace with no file is refused as the guest refuses a bad one.
+const FAKE_SETTINGS: &str = r#"t=$(dirname "$0")/..
+[ "$1" = --user ] && shift 2
+f="$t/settings.$2"
+[ -f "$f" ] || { echo "Invalid namespace '$2'"; exit 255; }
+case "$1" in
+list) cat "$f";;
+put) awk -F= -v k="$3" '$1 != k' "$f" > "$f.new"; echo "$3=$4" >> "$f.new"; mv "$f.new" "$f";;
+delete) awk -F= -v k="$3" '$1 != k' "$f" > "$f.new"; mv "$f.new" "$f";;
+*) echo "Invalid command: $1"; exit 255;;
+esac
+"#;
+
 const FAKE_PIDOF: &str = "exit 1\n";
 
 /// toybox's `sha256sum`, or none at all after [`FakeFiles::no_sha256sum`] (an old toybox).
