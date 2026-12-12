@@ -161,10 +161,14 @@ Android, with no Android Studio and no Java:
 
 ```bash
 emu -provision 36 -tag google_apis            # platform-tools, the system image, the renderer
-simee create Pixel --platform android --system-image "system-images;android-36;google_apis;arm64-v8a"
+simee create Pixel --platform android --system-image 36   # API 36, google_apis, this host's ABI
 simee boot Pixel
 adb -s emulator-5554 shell                    # an ordinary emulator to every tool
 ```
+
+On Linux the image is x86_64 and the guest runs in software mode, which needs QEMU 11.1 or newer
+first (distro packages are older), and `simee boot Pixel --timeout 900` without `/dev/kvm`:
+[docs/install.md](docs/install.md#linux-android-in-software-mode).
 
 To put emu behind tools that launch `emulator` themselves: `make shim`, then
 `export ANDROID_HOME=~/.simee/sdk`.

@@ -619,9 +619,9 @@ reading it back to punch holes) on a Linux VM, against a 40 s floor for inflatin
 (`~/Library/Android/sdk` on macOS, `~/Android/Sdk` on Linux). `SDK_TEST_BASE_URL` (the variable sdkmanager honors) points provisioning at another repository,
 a mirror or a `file://` copy. An API level a tag publishes only
 at extension levels (Automotive's API 34 and 35) resolves to the newest of them. Provisioning
-works on Linux too, for preparing images and AVDs; there `-provision` skips the renderer, since
-only Apple silicon boots guests so far, and `-provision-renderer` installs the Linux one (267 MB
-on disk from a 350 MB archive, 37.3.10).
+works on Linux too: on x86_64 `-provision` installs the renderer (software mode renders with it), on
+hosts that render no guests yet (arm64 Linux) it skips it, and `-provision-renderer` installs it
+anyway (267 MB on disk from a 350 MB archive, 37.3.10).
 
 **The renderer** comes out of the SDK's `emulator` package, fetched on demand: the archive
 (420.6 MB for 37.3.10) is verified like any other, but only `emulator/lib64/**` minus
