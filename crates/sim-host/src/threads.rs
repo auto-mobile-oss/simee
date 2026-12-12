@@ -325,16 +325,19 @@ mod tests {
     #[test]
     fn reads_its_own_threads() {
         use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
         use std::time::Duration;
 
         let stop = Arc::new(AtomicBool::new(false));
         let st = stop.clone();
+        let iterations = Arc::new(AtomicU64::new(0));
+        let iters = iterations.clone();
         let sleeper = std::thread::Builder::new()
             .name("t-sleeper".into())
             .spawn(move || {
                 while !st.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(10));
+                    iters.fetch_add(1, Ordering::Relaxed);
                 }
             })
             .expect("ok");
@@ -349,10 +352,19 @@ mod tests {
         let pid = i32::try_from(std::process::id()).expect("ok");
         let mut reader = Reader::new();
         let mut tr = Tracker::new();
+        // The loop's own iterations over the window bound what the sleeper can be asked to show:
+        // on an oversubscribed host it doesn't get a CPU every 10 ms.
+        let mut first = None;
+        let mut last = None;
         for _ in 0..=10 {
             tr.push(reader.read(pid).expect("/proc"));
+            let now = (std::time::Instant::now(), iterations.load(Ordering::Relaxed));
+            first.get_or_insert(now);
+            last = Some(now);
             std::thread::sleep(Duration::from_millis(50));
         }
+        let ((t0, n0), (t1, n1)) = (first.expect("read"), last.expect("read"));
+        let iterations_per_s = (n1 - n0) as f64 / (t1 - t0).as_secs_f64();
         let r = tr.rates();
         stop.store(true, Ordering::Relaxed);
         drop(tx);
@@ -360,7 +372,7 @@ mod tests {
         parked.join().expect("ok");
 
         let rate = |n: &str| r.iter().find(|r| r.name == n).unwrap_or_else(|| panic!("no {n} in {r:?}")).wakeups_per_s;
-        assert!(rate("t-sleeper") >= 30.0, "{r:?}");
+        assert!(rate("t-sleeper") >= 30.0_f64.min(0.8 * iterations_per_s), "{r:?} at {iterations_per_s:.1} iterations/s");
         assert!(rate("t-parked") < 2.0, "{r:?}");
     }
 }
