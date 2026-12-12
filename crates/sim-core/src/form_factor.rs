@@ -108,12 +108,55 @@ pub struct Kind {
     pub platform: Platform,
     pub form_factor: FormFactor,
     pub sub_platform: SubPlatform,
+    /// Whether the device is simulated or a phone on a cable; omitted from JSON when virtual.
+    #[serde(default, skip_serializing_if = "Hardware::is_virtual")]
+    pub hardware: Hardware,
+}
+
+/// What runs a device: a simulator or emulator, or real hardware.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Hardware {
+    #[default]
+    Virtual,
+    /// A real device reached over adb (USB or Wi-Fi).
+    Physical,
+}
+
+impl Hardware {
+    /// `virtual` or `physical`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Virtual => "virtual",
+            Self::Physical => "physical",
+        }
+    }
+
+    fn is_virtual(&self) -> bool {
+        *self == Self::Virtual
+    }
 }
 
 impl Kind {
-    /// Validates the pair.
+    /// Validates the pair; the device is virtual.
     pub fn new(platform: Platform, form_factor: FormFactor) -> Result<Kind, Unsupported> {
-        Ok(Kind { platform, form_factor, sub_platform: sub_platform(platform, form_factor)? })
+        Ok(Kind { platform, form_factor, sub_platform: sub_platform(platform, form_factor)?, hardware: Hardware::Virtual })
+    }
+
+    /// Validates a physical device's pair. Physical devices are Android phones, tablets and
+    /// foldables (adb's transport); the other pairs are refused with the reason.
+    pub fn physical(platform: Platform, form_factor: FormFactor) -> Result<Kind, Unsupported> {
+        let refuse = |reason| Unsupported { platform, form_factor, reason };
+        if platform != Platform::Android {
+            return Err(refuse("physical devices are reached over adb, so only Android has them (an iPhone on a cable is another path)"));
+        }
+        match form_factor {
+            FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable => {
+                Ok(Kind { hardware: Hardware::Physical, ..Kind::new(platform, form_factor)? })
+            }
+            FormFactor::Tv => Err(refuse("a physical TV is not supported: adb discovery lists phones, tablets and foldables")),
+            _ => Err(refuse("physical watches, cars and headsets are not supported: adb discovery lists phones, tablets and foldables")),
+        }
     }
 
     /// `iPadOS · Tablet`, `Wear OS · Watch`, `Android · Foldable`.
@@ -437,6 +480,7 @@ pub fn android_profile(get: impl Fn(&str) -> Option<String>) -> Profile {
     let kind = Kind::new(Platform::Android, form_factor).unwrap_or(Kind {
         platform: Platform::Android,
         form_factor: FormFactor::Phone,
+        hardware: Hardware::Virtual,
         sub_platform: SubPlatform::Android(AndroidOs::Mobile),
     });
     let mut profile = kind.profile().with_screen(w, h, Density::Dpi(dpi));
@@ -539,6 +583,29 @@ pub fn runtime_order(platform: Platform, a: &str, b: &str, host_abi: &str) -> st
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn physical_kinds_validate() {
+        for f in [FormFactor::Phone, FormFactor::Tablet, FormFactor::Foldable] {
+            let k = Kind::physical(Platform::Android, f).expect("physical");
+            assert_eq!((k.hardware, k.form_factor), (Hardware::Physical, f));
+            assert_eq!(Kind::new(Platform::Android, f).expect("virtual").hardware, Hardware::Virtual);
+        }
+        let tv = Kind::physical(Platform::Android, FormFactor::Tv).expect_err("tv");
+        assert!(tv.reason.contains("TV"), "{tv}");
+        assert!(Kind::physical(Platform::Android, FormFactor::Watch).is_err());
+        assert!(Kind::physical(Platform::Ios, FormFactor::Phone).is_err());
+    }
+
+    #[test]
+    fn hardware_serializes_only_when_physical() {
+        let virt = serde_json::to_value(Kind::new(Platform::Android, FormFactor::Phone).expect("ok")).expect("ok");
+        assert!(virt.get("hardware").is_none());
+        let phys = serde_json::to_value(Kind::physical(Platform::Android, FormFactor::Phone).expect("ok")).expect("ok");
+        assert_eq!(phys["hardware"], "physical");
+        let back: Kind = serde_json::from_value(virt).expect("ok");
+        assert_eq!(back.hardware, Hardware::Virtual);
+    }
 
     #[test]
     fn a_density_scales_dp_and_points_to_pixels() {
