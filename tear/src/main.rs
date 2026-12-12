@@ -4,6 +4,7 @@
 //! discipline the cited lines use) through seeded sequences of actions and checks one or two named
 //! invariants at quiet.
 
+mod aap_frames;
 mod adb_wire;
 mod audio_tee;
 mod clock_gate;
@@ -28,6 +29,7 @@ fn main() {
         Box::new(audio_tee::AudioTeeTest),
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
+        Box::new(aap_frames::AapFramesTest),
         Box::new(hpack::HpackTest),
     ];
     if let Err(err) = tear_host::serve_tests(tests) {
