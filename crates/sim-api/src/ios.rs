@@ -5662,8 +5662,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "import" => import(s, p),
         "app_export" | "app_import" => app_bundle(s, method, p),
-        // Two backends (#2428, #2443): native finds the bundle container on the host, stock asks
-        // `simctl get_app_container`; both read the same bundle.
+        // Two backends (#2428, #2443): native finds the bundle container on the host (a system
+        // app's bundle in the runtime root, #3188), stock asks `simctl get_app_container`; both
+        // read the same bundle.
         "app_info" => crate::backend::run(
             "app_info",
             sim_core::platform::Platform::Ios,
@@ -5673,8 +5674,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             (
                 |s: &mut Session| {
                     need_str(p, "bundle_id")?;
-                    let data = s.device(p)?.data_path();
-                    crate::app_info::ios_native_find(Path::new(&data), p)
+                    let d = s.device(p)?;
+                    let root = d.runtime_root().ok().map(std::path::PathBuf::from);
+                    crate::app_info::ios_app_find(Path::new(&d.data_path()), root.as_deref(), p)
                 },
                 |_: &mut Session, app: std::path::PathBuf| crate::app_info::ios_bundle(&app, need_str(p, "bundle_id")?),
             ),

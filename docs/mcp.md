@@ -322,6 +322,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `wake_and_unlock`
   - `keyboard`
   - `ime_action`
+  - `system_alert`
   - `sensor`
   - `shake`
   - `siri`

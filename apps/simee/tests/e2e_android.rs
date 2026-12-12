@@ -644,7 +644,18 @@ fn logs_buffers_since_and_clear_by_either_backend() {
     let Some(avd) = avd() else { return };
     let mut session = sim_api::Session::default();
     let mut call = |p: serde_json::Value| sim_api::call_method(&mut session, "logs", &p);
-    let now_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_millis() as i64;
+    // The guest's clock, to the second: a `since` from the host's drops the marker when the guest
+    // runs a few seconds behind (#3449).
+    let now_ms = || {
+        let r = sim_api::call_method(
+            &mut sim_api::Session::default(),
+            "exec",
+            &serde_json::json!({"device": avd, "program": "date", "args": ["+%s"]}),
+        )
+        .expect("date");
+        let s = r["stdout"].as_str().unwrap_or_default().trim().to_owned();
+        s.parse::<i64>().unwrap_or_else(|e| panic!("the guest's date {s:?}: {e}")) * 1000
+    };
     let lines = |v: &serde_json::Value| -> Vec<String> {
         v["lines"].as_array().expect("lines").iter().map(|l| l.as_str().expect("a line").to_owned()).collect()
     };
@@ -789,15 +800,24 @@ fn observe_and_watch_read_every_window() {
     std::thread::sleep(Duration::from_secs(1));
     let mut watch = adb.ui_connect().expect("connect").watch().expect("watch");
     while watch.next(Duration::from_millis(500)).expect("settle").is_some() {}
-    // An app icon on the home screen: a clickable launcher node with a label.
+    // An app icon on the home screen: a clickable launcher node with a label and no resource id,
+    // Messages' where it is there. Not the first such node: on API 36 that is At a Glance's date
+    // (`nexuslauncher:id/date`), which opens Calendar and, with no account, Google's sign-in over
+    // it, left in front of the tests that follow (#3449).
     let home = watch.frame().observe().expect("typed");
-    let icon = home
+    let icons: Vec<_> = home
         .windows
         .iter()
         .filter(|w| w.app.as_deref().is_some_and(|p| p.contains("launcher")))
         .filter_map(|w| w.root.as_ref())
         .flat_map(|r| r.walk())
-        .find(|n| n.actions.iter().any(|a| a == "click") && n.label.is_some())
+        .filter(|n| n.actions.iter().any(|a| a == "click") && n.label.is_some() && n.identifier.is_none())
+        .cloned()
+        .collect();
+    let icon = icons
+        .iter()
+        .find(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Messages")))
+        .or_else(|| icons.first())
         .cloned()
         .expect("an app icon on the home screen");
     let (x, y) = icon.bounds.expect("bounds").center();
@@ -832,6 +852,15 @@ fn observe_and_watch_read_every_window() {
     drop(again);
     drop(client);
     assert!(adb.ui_stop().expect("stop"), "the server was running");
+    // Close what the tap opened, so the next test starts from the home screen.
+    let front = sim_api::call_method(&mut sim_api::Session::default(), "foreground", &serde_json::json!({"device": avd}))
+        .ok()
+        .and_then(|f| f["bundle_id"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    if !front.is_empty() && !front.contains("launcher") {
+        shell(&format!("am force-stop {front}"));
+    }
+    shell("input keyevent KEYCODE_HOME");
 }
 
 /// Node and global actions (#2115): Settings driven by node actions alone, through the simee CLI.
@@ -1058,6 +1087,8 @@ fn intents_and_app_links_reach_the_guest() {
     let Some(avd) = avd() else { return };
     let _front = front_app();
     let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    // The apps the VIEW intents brought up, closed at the end (#3449).
+    let mut browsers = Vec::new();
     // Each path (#2440 stock, #2617 native, the guest agent from API 30): the same answers.
     // From API 34 a broadcast's result can't be read natively: native refuses, auto runs stock.
     let auto = json(&["intent", &avd, "--kind", "broadcast", "--action", "com.example.simee.PING"]);
@@ -1093,6 +1124,7 @@ fn intents_and_app_links_reach_the_guest() {
         let view =
             json(&["intent", &avd, "--action", "android.intent.action.VIEW", "--data", "https://example.com/", "--backend", backend]);
         assert!(view["intent"].as_str().is_some_and(|i| i.contains("example.com")), "{view}");
+        browsers.push(settled_front(&avd));
         let refused = sim(&["intent", &avd, "--kind", "service", "--component", "com.example.nope/.Gone", "--backend", backend]);
         assert!(!refused.status.success(), "a service that doesn't exist is an error");
         assert!(String::from_utf8_lossy(&refused.stderr).contains("no service started"), "{refused:?}");
@@ -1113,6 +1145,33 @@ fn intents_and_app_links_reach_the_guest() {
         assert_eq!(sel["backend_used"], "stock", "a user's selection is pm's alone: {sel}");
         assert!(sel["fallback_reason"].as_str().is_some_and(|r| r.contains("UPDATE_DOMAIN_VERIFICATION_USER_SELECTION")), "{sel}");
     }
+    browsers.sort();
+    browsers.dedup();
+    for app in browsers.iter().filter(|a| !a.is_empty() && !a.contains("launcher") && *a != "com.android.settings") {
+        sim(&["terminate", &avd, app]);
+    }
+}
+
+/// The app in front once its activity has stayed in front for a second (up to 10 s). A VIEW of a
+/// web URL goes through Chrome's `IntentDispatcher`, which starts the browser's own activity a
+/// moment after the intent returns: unwaited, that start landed on top of the next test's launch,
+/// whose `am start -W` then waited out its 30 s (#3449).
+fn settled_front(avd: &str) -> String {
+    let front = || {
+        let f: serde_json::Value = serde_json::from_str(&ok(&["foreground", avd, "--json"])).expect("json");
+        (f["bundle_id"].as_str().unwrap_or_default().to_owned(), f["activity"].as_str().unwrap_or_default().to_owned())
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut last = front();
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let now = front();
+        if now == last {
+            break;
+        }
+        last = now;
+    }
+    last.0
 }
 
 /// `screen_lock` and `biometric` `enroll` (#2473): a PIN set makes the lock secure (asleep and
@@ -1514,7 +1573,9 @@ fn park_freezes_the_guest_and_unpark_steps_its_clock_back() {
 
 /// `gym_check` (#2563) reliability: one device state, the same checks 20 times, must give the same
 /// verdicts every time (a disagreement rate of 0), and the checks must pass where the state is what
-/// they say and fail where it is not. Settings is in front with its title on screen; the `db`
+/// they say and fail where it is not. Settings' home is in front, started afresh, with its first
+/// entry ("Network & internet", on API 34 and 36 alike) on screen: API 36's home has no node whose
+/// text is "Settings" (#3449), only "Search Settings"; the `db`
 /// check reads Settings' own database as root when the image has it, or reports an `error` that
 /// says why (a Play Store image has neither run-as for Settings nor root).
 ///
@@ -1523,11 +1584,16 @@ fn park_freezes_the_guest_and_unpark_steps_its_clock_back() {
 #[ignore = "needs a running AVD; holds UiAutomation while it runs"]
 fn gym_check_gives_one_verdict_for_one_state_20_times() {
     let Some(avd) = avd() else { return };
-    ok(&["launch", &avd, "com.android.settings"]);
     let mut session = sim_api::Session::default();
+    for app in ["com.google.android.settings.intelligence", "com.android.settings"] {
+        sim_api::call_method(&mut session, "terminate", &serde_json::json!({"device": avd, "bundle_id": app})).ok();
+    }
+    ok(&["launch", &avd, "com.android.settings"]);
+    sim_api::call_method(&mut session, "wait_idle", &serde_json::json!({"device": avd, "quiet_ms": 1000, "timeout_ms": 20000}))
+        .expect("settled");
     let checks = serde_json::json!([
         {"foreground": {"bundle_id": "com.android.settings"}},
-        {"observe": {"text": "Settings"}},
+        {"observe": {"text": "Network & internet"}},
         {"foreground": {"bundle_id": "com.android.settings", "activity": "NoSuchActivity"}},
         {"observe": {"text": "no such text anywhere on this screen"}},
         {"answer": {"equals": "done"}},

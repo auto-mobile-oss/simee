@@ -164,7 +164,8 @@ pub fn layer(device: El, s: &State) -> El {
 /// go nowhere. On Android each is one `touches` line: `touches <phase> x1 y1 x2 y2`.
 pub fn flush(s: &mut State) {
     let queue = coalesce(std::mem::take(&mut s.fingers.queue));
-    if s.offline {
+    // Offline, or another owner holds the device's lease: the touches go nowhere.
+    if s.offline || !crate::lease_notice::allow_input(s) {
         return;
     }
     for (points, phase) in queue {

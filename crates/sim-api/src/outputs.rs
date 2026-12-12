@@ -1031,6 +1031,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{action: "go"|"search"|"send"|"done"|"next", return_key: string|null, via: string, backend_used: "native"|"stock",
             fallback_reason?: string}"#,
     ),
+    (
+        "system_alert",
+        r#"{alert: null|{kind: "anr"|"crash"|"permission"|"location"|"other", title: string|null, message: string|null,
+            buttons: [{window: number, key: string, label: string|null, kind: "allow"|"allow_once"|"deny"|"other", id?: string,
+            bounds: object|null}], window: number|null, process?: string, system_process: boolean},
+            pressed?: {window: number, key: string, label: string|null, kind: string, id?: string, bounds: object|null}, via?: string,
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
     ("hit_test", "{hit: boolean, window: number|null, key: string|null, node: object|null, seq: number}"),
     (
         "foreground",
