@@ -55,7 +55,7 @@ failed_steps=()
 # What to do when a step fails, where its own output doesn't say (xtask's `fix_hint`, kept equal by a test).
 fix_hint() {
   case $1 in
-    "sim-core (wasm32-unknown-unknown)") echo 'the website builds sim-core for wasm: gate a module that needs threads, files, processes or OS entropy with cfg(not(target_family = "wasm")) on its mod line in crates/sim-core/src/lib.rs, as recording is, and so the modules that use it' ;;
+    "sim-core, sim-body (wasm32-unknown-unknown)") echo 'the website builds sim-core and sim-body for wasm (the 3D device view, #3655): gate a module that needs threads, files, processes or OS entropy with cfg(not(target_family = "wasm")) on its mod line in the lib.rs of crates/sim-core, crates/sim-body), as recording is, and so the modules that use it' ;;
     "desktop lockfile") echo 'a root crate'"'"'s dependencies changed and desktop/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path desktop/Cargo.toml'"'"' (or any cargo build there) and commit the lock; CI'"'"'s --locked jobs fail on it' ;;
     "website lockfile") echo 'a root crate'"'"'s dependencies changed and website/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path website/Cargo.toml'"'"' (or any cargo build there) and commit the lock; CI'"'"'s --locked jobs fail on it' ;;
     *) ;;
@@ -329,9 +329,9 @@ step "website lockfile" cargo metadata --locked --format-version 1 --manifest-pa
 # One crate, seconds warm, so before the workspace's clippy.
 if [[ $mode != quick ]]; then
   if installed_target wasm32-unknown-unknown; then
-    step "sim-core (wasm32-unknown-unknown)" cargo check -p simee-core --target wasm32-unknown-unknown --quiet
+    step "sim-core, sim-body (wasm32-unknown-unknown)" cargo check -p simee-core -p simee-body --target wasm32-unknown-unknown --quiet
   else
-    printf 'check: %-40sskipped: rustup target add %s\n' "sim-core (wasm32-unknown-unknown)" wasm32-unknown-unknown
+    printf 'check: %-40sskipped: rustup target add %s\n' "sim-core, sim-body (wasm32-unknown-unknown)" wasm32-unknown-unknown
   fi
 fi
 if scope_open "$host_scope" clippy; then
