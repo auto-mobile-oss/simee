@@ -15,6 +15,7 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 | `audio-tee` | `sim_core::audio_tee`: a `Writer` and a `Reader` over one `MemFile`, the writer's pushes scheduled between the reader's positional reads and the reader's between the writer's writes | `never-torn`, `accounting`, `discontinuity-after-loss` | none yet |
 | `signpost` | `sim_api::frames::signposts`: `frame_stats`, `join`, `stop_all`, the idle watchdog | `join-fed` | #3412 (fixed) |
 | `transcode` | `sim_api`'s transcode queue: two processes' workers, the host lock, a shutdown | `drained-once`, `no-job-under-owner`, `shutdown-prompt` | #3413 (fixed by #3457) |
+| `hub` | `sim_encode::hub::Hub`: viewers joining, leaving and falling behind on one shared encoder, its loop driven one unit at a time through a `Runner` | `key-first`, `in-order`, `loss-counted`, `last-out-closes`, `loop-never-waits` | none yet |
 | `journal` | `sim_core::journal::Journal`, carried out as `sim-api`'s `revert_one` and `settle_where` do, against a fake device: setters, outside writes, lease hand-overs, settles, reverts, failing writes and reads | `restore`, `never-overwrite-foreign`, `first-prior-wins`, `backoff`, `prune-keeps-open` | #3746 (open, masked) |
 | `adb-wire` | `emu_proto::adb_wire`'s `Decoder`, `Handshake` and `Stream` as `sim-android`'s native transport composes them, against a fake adbd; bytes split anywhere, streams one after another on a connection | `split-invariant`, `auth-order`, `data-in-order`, `ack-each`, `flow-control` | none yet |
 | `hpack` | `emu_proto::grpc::hpack` and `sim_netshape::hpack`, block after block, against a reference RFC 7541 dynamic table | `same-fields`, `no-panic` | none yet |
@@ -29,4 +30,4 @@ model, Tear's limits, and the nightly CI job.
 
 `clock-gate` runs real threads: its `--plant-bug` (a rejoin with a reused `Seen`) fails within 100 runs, but a replay of its token reproduces the failure about a third of the time (the gate loses track of the worker only until its guest section ends).
 
-`audio-tee`, `journal`, `adb-wire` and `hpack` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+`audio-tee`, `hub`, `journal`, `adb-wire` and `hpack` run no model threads (`hub`'s encode loop runs on the hub's own thread, but each action finishes its unit before the next): their interleavings are in the actions, so a replay of a token is exact.
