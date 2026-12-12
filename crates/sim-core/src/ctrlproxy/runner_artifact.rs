@@ -13,8 +13,20 @@
 use std::path::{Path, PathBuf};
 
 use super::artifact::{DIR, fetched_dir};
-pub use super::artifact::{ITEM, approval, check_version};
+pub use super::artifact::{ITEM, approval};
 pub use crate::desktop_fetch::{RELEASES, parse_sha256, sha256_hex};
+
+/// Refuses a runner bundle whose version (`found`, `None` when it can't be read) isn't simee's
+/// `version`: the runner and the host would speak different protocols.
+pub fn check_version(runner: &Path, found: Option<&str>, version: &str) -> Result<(), String> {
+    match found {
+        Some(v) if v == version => Ok(()),
+        Some(v) => {
+            Err(format!("{} is CtrlProxy {v}, not this simee's {version}: build or fetch the matching runner bundle", runner.display()))
+        }
+        None => Err(format!("{}'s version can't be read (this simee is {version}): not a CtrlProxy runner, or damaged", runner.display())),
+    }
+}
 
 /// A runner variant: the platform's simulator build of CtrlProxy's XCTest runner, as
 /// `scripts/ondevice-build.sh` names them (`CTRLPROXY_VARIANTS`).

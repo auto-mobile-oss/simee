@@ -140,7 +140,10 @@ fn a_bundle_of_another_version_is_refused() {
     let p = Path::new("/x/Runner.app");
     assert_eq!(check_version(p, Some("0.4.0"), "0.4.0"), Ok(()));
     assert!(check_version(p, Some("0.3.9"), "0.4.0").expect_err("refused").contains("0.3.9"));
-    assert!(check_version(p, None, "0.4.0").expect_err("refused").contains("can't be read"));
+    let e = check_version(p, Some("0.3.9"), "0.4.0").expect_err("refused");
+    assert!(e.contains("runner bundle") && !e.contains("APK") && !e.contains("versionName"), "{e}");
+    let e = check_version(p, None, "0.4.0").expect_err("refused");
+    assert!(e.contains("can't be read") && !e.contains("APK") && !e.contains("versionName"), "{e}");
 }
 
 #[test]
