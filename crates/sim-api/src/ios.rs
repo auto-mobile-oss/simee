@@ -6748,6 +6748,7 @@ mod tests {
             form_factor: Some(form_factor),
             sub_platform: Some(SubPlatform::Apple(os)),
             runner: None,
+            physical: false,
         };
         let ipad = device(FormFactor::Tablet, AppleOs::IpadOs, "iOS-27-2");
         let e = super::carplay_needs_shim(&ipad, true).expect_err("an iPad");

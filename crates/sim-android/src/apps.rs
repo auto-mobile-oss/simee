@@ -598,6 +598,13 @@ pub(crate) fn output_within(command: &mut Command, limit: Duration, what: &str) 
 /// How long [`capture`] waits, after the command has exited, for a process it left holding its pipes.
 const PIPE_GRACE: Duration = Duration::from_secs(1);
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: how long [`capture`] waits on this thread for a process left holding its pipes, in
+    /// place of [`PIPE_GRACE`].
+    pub(crate) static TEST_PIPE_GRACE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
 /// The most bytes `screencap -p` may print: a 4K RGBA screen's PNG is well under it.
 const SCREENCAP_CAP: usize = 128 << 20;
 /// How long one `screencap -p` may take on a loaded guest.
@@ -775,7 +782,11 @@ pub(crate) fn capture(
     // process it left holding the pipes gets a moment, not the deadline. The moment is long enough
     // for readers a loaded host hasn't run yet to hand over what the pipes hold: a command whose
     // pipes all close is done at once, so only a process that keeps them pays it.
-    let grace = Instant::now() + PIPE_GRACE;
+    #[cfg(test)]
+    let pipe_grace = TEST_PIPE_GRACE.get().unwrap_or(PIPE_GRACE);
+    #[cfg(not(test))]
+    let pipe_grace = PIPE_GRACE;
+    let grace = Instant::now() + pipe_grace;
     while open > 0 {
         match rx.recv_timeout(grace.saturating_duration_since(Instant::now())) {
             Ok((i, Some(bytes))) => ran.truncated |= keep(&mut out, i, &bytes),

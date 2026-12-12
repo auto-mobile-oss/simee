@@ -820,6 +820,14 @@ impl Recorders {
         }
     }
 
+    /// Tests: moves the lines `device`'s log sources printed into its ring, as its worker's tick does.
+    #[cfg(all(test, unix))]
+    pub(super) fn drain_ring_logs(&self, device: &str) {
+        if let Some(r) = self.ring_of(device) {
+            r.drain_logs();
+        }
+    }
+
     /// Tests: how many log sources `device`'s ring reads.
     #[cfg(all(test, unix))]
     pub(super) fn ring_taps(&self, device: &str) -> usize {

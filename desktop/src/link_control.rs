@@ -360,6 +360,7 @@ mod tests {
             form_factor: Some(form_factor),
             sub_platform: None,
             runner: None,
+            physical: false,
         }
     }
 

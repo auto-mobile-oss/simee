@@ -193,6 +193,7 @@ mod tests {
             form_factor: None,
             sub_platform: None,
             runner: None,
+            physical: false,
         }
         .with_kind(Kind::new(platform, form_factor).ok())
     }
