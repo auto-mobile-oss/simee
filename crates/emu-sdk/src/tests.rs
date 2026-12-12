@@ -1656,7 +1656,7 @@ fn a_canceled_stage_stops_the_download_and_leaves_the_install_alone() {
     };
     // A "curl" that outlives the test unless it is killed.
     let slow = work.join("slow-curl");
-    sim_core::script::write_script(&slow, "sleep 30\n");
+    sim_core::script::write_script(&slow, "exec sleep 30\n");
     sdk.curl = slow;
     let d = platform_tools(&work, "37.0.3");
     let flag = Arc::clone(&stop);
