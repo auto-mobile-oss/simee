@@ -74,3 +74,77 @@ fn answers_are_read() {
     assert!(Answer::check("Error: nope", "x").is_err());
     assert_eq!(Answer::parse("result=1").expect("ok").index(), None);
 }
+
+const COMPLICATION_REPLIES: &str = include_str!("../../testdata/wear-surface/complication-replies.txt");
+const ROUNDTRIP: &str = include_str!("../../testdata/wear-surface/watchface-roundtrip.txt");
+const FAILURES: &str = include_str!("../../testdata/wear-surface/watchface-failures.txt");
+
+/// The reply of the `command -> reply` line in `complication-replies.txt` for `command`.
+fn arrow(command: &str) -> &'static str {
+    COMPLICATION_REPLIES
+        .lines()
+        .find_map(|l| l.split_once(" -> ").filter(|(c, _)| c.trim() == command).map(|(_, r)| r))
+        .unwrap_or_else(|| panic!("no capture for {command}"))
+}
+
+/// The first reply line under a `== label` heading.
+fn section<'a>(file: &'a str, label: &str) -> &'a str {
+    let heading = format!("== {label}");
+    let mut lines = file.lines().skip_while(|l| *l != heading);
+    lines.nth(1).unwrap_or_else(|| panic!("no section {label}"))
+}
+
+#[test]
+fn captured_replies_read_as_automobile_reads_them() {
+    for (command, result, data) in [
+        ("set-complication", 3, "A complication provider component name is required."),
+        ("set-complication ... --ei slot 0", 3, "A complication type is required."),
+        ("unset-complication --ecn component <provider>", 1, "Favorite Id=[1]"),
+        ("unset-watchface", 1, "Favorite Id=[1] Runtime=[2]"),
+    ] {
+        let a = Answer::parse(arrow(command)).expect("parsed");
+        assert_eq!((a.result, a.data.as_deref()), (result, Some(data)), "{command}");
+    }
+    let fallback = Answer::parse(arrow("set-complication ... --ei slot 0 --ei type 3 (fallback face)")).expect("parsed");
+    assert_eq!(fallback.result, 2);
+    assert!(fallback.data.expect("data").contains("Fallback watch face does not support complications"));
+    let second = Answer::check(arrow("unset-watchface (second call)"), "unset").expect_err("refused");
+    assert!(second.contains("result=2") && second.contains("Switched watch face is not set"), "{second}");
+    let missing = Answer::check(arrow("set-complication"), "set").expect_err("refused");
+    assert!(missing.contains("result=3") && missing.contains("provider component name is required"), "{missing}");
+}
+
+#[test]
+fn captured_watchface_successes_name_their_favorite() {
+    let a = Answer::check(section(ROUNDTRIP, "com.google.wear.superficial"), "set").expect("accepted");
+    assert_eq!((a.result, a.data.as_deref()), (1, Some("Favorite Id=[2] Runtime=[2]")));
+    let a = Answer::check(section(ROUNDTRIP, "set offhand"), "set").expect("accepted");
+    assert_eq!(a.data.as_deref(), Some("Favorite Id=[1] Runtime=[2]"));
+    let a = Answer::check(section(ROUNDTRIP, "set-complication slot 11 battery type 5 on offhand"), "set").expect("accepted");
+    assert_eq!(a.data.as_deref(), Some("Favorite Id=[1]"));
+    // The probe that is no surface operation still answers result=1, with the version as data.
+    assert_eq!(Answer::parse(section(FAILURES, "version")).expect("parsed").data.as_deref(), Some("4"));
+}
+
+#[test]
+fn captured_watchface_failures_are_refused_with_the_watch_s_reason() {
+    for (label, result, reason) in [
+        ("uninstalled package", 2, "Watch face package is not installed"),
+        ("no key", 3, "Either component name or watchface id are required"),
+        ("both component and id", 3, "Both component name and watchface id are specified"),
+        ("slot 99", 2, "Complication slot is out of range"),
+        ("set on non-active face (superficial has no slots)", 2, "Complication slot is out of range"),
+    ] {
+        let e = Answer::check(section(FAILURES, label), "x").expect_err(label);
+        assert!(e.contains(&format!("result={result}")) && e.contains(reason), "{label}: {e}");
+    }
+    for (label, reason) in [
+        ("com.google.wear.superficial/_placeholder_", "Class name cannot be a placeholder"),
+        ("com.google.wear.superficial,null", "Watch face package is not installed"),
+        ("WatchFaceId[com.google.wear.superficial,null]", "Watch face package is not installed"),
+        ("com.google.wear.superficial:2", "Watch face package is not installed"),
+    ] {
+        let e = Answer::check(section(ROUNDTRIP, label), "x").expect_err(label);
+        assert!(e.contains("the watch refused it") && e.contains(reason), "{label}: {e}");
+    }
+}

@@ -7,6 +7,12 @@
 //! - A step runs its calls in order; the first failure ends the attempt. `retries: n` allows `n`
 //!   more attempts, `retry_delay_ms` apart. A step's `expect` is checked against the text of the
 //!   attempt's results (their compact JSON, one per call, joined by newlines); a miss is a failure.
+//! - A step's `expectations` are checked after its calls and `expect`, in order, through the port:
+//!   `elementVisible` is a [`Resolve::Wait`] (`timeoutMs`, else [`DEFAULT_EXPECTATION_TIMEOUT_MS`]).
+//!   An unsupported or unknown `type` fails the step by name. Each result is recorded beside the
+//!   step's calls.
+//! - `expectation: fail` inverts the step's outcome after its retries: a failure passes (recorded
+//!   as `expected_failure`) and a pass fails. An interrupted step stays interrupted.
 //! - An `optional` step that still fails is recorded `skipped` and the run goes on.
 //! - A required step that fails ends the run `failed`. With `screenshots_on_failure`, one capture
 //!   (`screenshot`, or `observe`) goes through the step's port first; a failed capture is recorded
@@ -27,6 +33,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::{Map, Value};
 
 use super::{Call, MappedStep, Resolve};
+
+/// How long an `elementVisible` expectation waits without a `timeoutMs`: AutoMobile's default for
+/// `observe`'s `waitFor`, which it runs an expectation through.
+pub const DEFAULT_EXPECTATION_TIMEOUT_MS: u64 = 5000;
 
 /// What redaction leaves in place of a value.
 pub const REDACTED: &str = "[redacted]";
@@ -127,6 +137,15 @@ pub struct CallRecord {
     pub args: Value,
 }
 
+/// One expectation's result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExpectationRecord {
+    /// A short description: the type and its selector.
+    pub label: String,
+    pub passed: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct StepRecord {
     pub index: usize,
@@ -139,6 +158,10 @@ pub struct StepRecord {
     pub end_ms: u64,
     /// The last attempt's calls.
     pub calls: Vec<CallRecord>,
+    /// The last attempt's expectations, up to the first that failed.
+    pub expectations: Vec<ExpectationRecord>,
+    /// The step had `expectation: fail` and failed, so it passed.
+    pub expected_failure: bool,
     pub error: Option<String>,
     /// What the failure capture answered.
     pub capture: Option<Value>,
@@ -200,6 +223,8 @@ fn run_step(step: &MappedStep, opts: &RunOptions, redactor: &Redactor, ports: &m
         start_ms,
         end_ms: start_ms,
         calls: Vec::new(),
+        expectations: Vec::new(),
+        expected_failure: false,
         error: None,
         capture: None,
         capture_error: None,
@@ -216,12 +241,25 @@ fn run_step(step: &MappedStep, opts: &RunOptions, redactor: &Redactor, ports: &m
         }
         rec.attempts = attempt + 1;
         rec.calls.clear();
-        last = attempt_once(step, opts, redactor, port, &mut rec.calls);
+        rec.expectations.clear();
+        last = attempt_once(step, opts, redactor, port, &mut rec.calls, &mut rec.expectations);
         match &last {
             Ok(()) => break,
             Err(PortError::Interrupted(_)) => break,
             Err(PortError::Failed(_)) => {}
         }
+    }
+    if step.expect_fail {
+        last = match last {
+            Ok(()) => Err(PortError::Failed("the step was expected to fail but passed".to_string())),
+            Err(PortError::Failed(m)) => {
+                // The failure that was expected stays on the record, beside a passed status.
+                rec.expected_failure = true;
+                rec.error = Some(redactor.text(&m));
+                Ok(())
+            }
+            interrupted => interrupted,
+        };
     }
     match last {
         Ok(()) => rec.status = StepStatus::Passed,
@@ -251,13 +289,14 @@ fn port_for<'p, 'a>(ports: &'p mut Ports<'a>, device: Option<&str>) -> Option<&'
     }
 }
 
-/// One pass over a step's calls, then its `expect`.
+/// One pass over a step's calls, then its `expect` and its `expectations`.
 fn attempt_once(
     step: &MappedStep,
     opts: &RunOptions,
     redactor: &Redactor,
     port: &mut dyn StepPort,
     calls: &mut Vec<CallRecord>,
+    results: &mut Vec<ExpectationRecord>,
 ) -> Result<(), PortError> {
     let mut output = Vec::new();
     for c in &step.calls {
@@ -278,7 +317,86 @@ fn attempt_once(
             return Err(PortError::Failed(format!("expected the output not to contain `{}`", redactor.text(not))));
         }
     }
+    for expectation in &step.expectations {
+        let value = substitute(expectation, &opts.params);
+        let label = describe(&value);
+        let outcome = check_expectation(&value, port);
+        let error = match &outcome {
+            Ok(()) => None,
+            Err(e) => Some(redactor.text(&e.to_string_with(&label))),
+        };
+        results.push(ExpectationRecord { label: redactor.text(&label), passed: outcome.is_ok(), error });
+        match outcome {
+            Ok(()) => {}
+            Err(ExpectationError::Unmet(_) | ExpectationError::Invalid(_)) => {
+                let n = results.len();
+                let msg = results[n - 1].error.clone().unwrap_or_default();
+                return Err(PortError::Failed(format!("expectation {}/{} {msg}", n, step.expectations.len())));
+            }
+            Err(ExpectationError::Port(e)) => return Err(e),
+        }
+    }
     Ok(())
+}
+
+enum ExpectationError {
+    /// The device doesn't show what the expectation wants.
+    Unmet(String),
+    /// The expectation can't be checked: malformed, unknown or unsupported.
+    Invalid(String),
+    /// The port failed for a reason that ends the run.
+    Port(PortError),
+}
+
+impl ExpectationError {
+    fn to_string_with(&self, label: &str) -> String {
+        match self {
+            ExpectationError::Unmet(m) => format!("(`{label}`) failed: {m}"),
+            ExpectationError::Invalid(m) => format!("(`{label}`) can't be checked: {m}"),
+            ExpectationError::Port(e) => format!("(`{label}`) failed: {}", e.message()),
+        }
+    }
+}
+
+/// `type` and the selector's pairs, for the record and its messages.
+fn describe(v: &Value) -> String {
+    let Some(o) = v.as_object() else { return v.to_string() };
+    let mut out = o.get("type").and_then(Value::as_str).unwrap_or("(no type)").to_string();
+    if let Some(sel) = o.get("selector").and_then(Value::as_object) {
+        for (k, v) in sel {
+            out.push_str(&format!(" {k}={v}"));
+        }
+    }
+    out
+}
+
+/// Check one expectation through the port.
+fn check_expectation(v: &Value, port: &mut dyn StepPort) -> Result<(), ExpectationError> {
+    let Some(o) = v.as_object() else { return Err(ExpectationError::Invalid("an expectation is a mapping with a `type`".into())) };
+    let Some(kind) = o.get("type").and_then(Value::as_str) else {
+        return Err(ExpectationError::Invalid("an expectation needs a string `type`".into()));
+    };
+    match kind {
+        "elementVisible" => {
+            let selector = match o.get("selector") {
+                Some(Value::Object(m)) if !m.is_empty() => m.clone(),
+                _ => return Err(ExpectationError::Invalid("`elementVisible` needs a `selector` mapping".into())),
+            };
+            let timeout_ms = match o.get("timeoutMs") {
+                None => DEFAULT_EXPECTATION_TIMEOUT_MS,
+                Some(t) => t.as_u64().ok_or_else(|| ExpectationError::Invalid("`timeoutMs` is a number of milliseconds".into()))?,
+            };
+            match port.resolve(&Resolve::Wait { selector, timeout_ms }, &mut Map::new()) {
+                Ok(()) => Ok(()),
+                Err(PortError::Failed(m)) => Err(ExpectationError::Unmet(format!("not visible after {timeout_ms}ms: {m}"))),
+                Err(e @ PortError::Interrupted(_)) => Err(ExpectationError::Port(e)),
+            }
+        }
+        "hasAccessibilityIssues" => {
+            Err(ExpectationError::Invalid("`hasAccessibilityIssues` is unsupported: simee has no accessibility audit yet".into()))
+        }
+        other => Err(ExpectationError::Invalid(format!("unknown expectation type `{other}`"))),
+    }
 }
 
 /// The arguments a call goes out with: placeholders filled, then the port's resolution.

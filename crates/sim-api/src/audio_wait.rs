@@ -230,7 +230,7 @@ fn round4(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use sim_audio::stream::Buffer;
     use sim_core::wav::tone_s16;
@@ -362,13 +362,26 @@ mod tests {
         assert_eq!(Stamps::of(Platform::Android) == Stamps::Arrival, cfg!(windows));
     }
 
+    /// [`a_marked_rebuild_is_not_silence`]'s virtual clock, in ns: the source moves it to each
+    /// item's due time, and only once `run` has read it since the item before, so `run` never
+    /// reads a time past audio it hasn't been handed yet by more than one item.
+    static VIRTUAL_NS: AtomicU64 = AtomicU64::new(1_000_000_000);
+    /// How many times `run` has read [`VIRTUAL_NS`].
+    static VIRTUAL_READS: AtomicU64 = AtomicU64::new(0);
+
+    fn virtual_clock() -> u64 {
+        VIRTUAL_READS.fetch_add(1, Ordering::AcqRel);
+        VIRTUAL_NS.load(Ordering::Acquire)
+    }
+
     /// #3144: a tap rebuild of 1 s, marked as it begins, while a tone plays on either side: a
-    /// silence wait isn't met in the gap, only once the rebuilt tap's tone ends.
+    /// silence wait isn't met in the gap, only once the rebuilt tap's tone ends. Paced on
+    /// [`virtual_clock`] (#3373), so the 2.8 s it covers take a fraction of that.
     #[test]
     fn a_marked_rebuild_is_not_silence() {
         let stopped = Arc::new(AtomicBool::new(false));
         let tone = tone_s16(440.0, 48_000, 2, 1.0, 0.5);
-        // (due ms after the first call, the item at that time on the host clock)
+        // (due ms after the first call, the item at that time on the clock)
         let mut script: Vec<(u64, Option<Vec<i16>>, bool)> = Vec::new();
         for (i, pcm) in tone.chunks(960).take(30).enumerate() {
             script.push((i as u64 * 10, Some(pcm.to_vec()), false));
@@ -378,28 +391,38 @@ mod tests {
             script.push((1_300 + i as u64 * 10, Some(pcm.to_vec()), i == 0));
         }
         script.reverse();
-        let mut t0 = None;
+        let t0 = VIRTUAL_NS.load(Ordering::Acquire);
+        // `run`'s reads when the last item was handed over: the next waits for one more.
+        let mut handed = None;
         let flag = stopped.clone();
         let next = move || {
-            let t0 = *t0.get_or_insert_with(sim_hostclock::mono_ns);
             loop {
                 if flag.load(Ordering::Acquire) {
                     return Ok(None);
                 }
-                if let Some((due, pcm, rebuilt)) = script.pop_if(|(due, _, _)| sim_hostclock::mono_ns() >= t0 + *due * 1_000_000) {
-                    let t = t0 + due * 1_000_000;
-                    return Ok(Some(match pcm {
-                        Some(pcm) => Item::Buffer(Buffer { t_mono_ns: t, sample_rate: 48_000, pcm, discontinuity: rebuilt }),
-                        None => Item::RebuildBegan { t_mono_ns: t },
-                    }));
+                if handed.is_some_and(|r| VIRTUAL_READS.load(Ordering::Acquire) <= r) {
+                    std::thread::sleep(Duration::from_micros(200));
+                    continue;
                 }
-                std::thread::sleep(Duration::from_millis(2));
+                let Some((due, pcm, rebuilt)) = script.pop() else {
+                    // The script is done: time runs on (10 ms a step) for the silence to show.
+                    VIRTUAL_NS.fetch_add(10_000_000, Ordering::AcqRel);
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                };
+                let t = t0 + due * 1_000_000;
+                VIRTUAL_NS.fetch_max(t, Ordering::AcqRel);
+                handed = Some(VIRTUAL_READS.load(Ordering::Acquire));
+                return Ok(Some(match pcm {
+                    Some(pcm) => Item::Buffer(Buffer { t_mono_ns: t, sample_rate: 48_000, pcm, discontinuity: rebuilt }),
+                    None => Item::RebuildBegan { t_mono_ns: t },
+                }));
             }
         };
         let flag = stopped.clone();
         let source = AudioSource { next: Box::new(next), stop: Box::new(move || flag.store(true, Ordering::Release)) };
         let req = request(json!({"until": "silence", "min_ms": 500, "timeout_ms": 8000}));
-        let out = run(source, req, sim_hostclock::mono_ns, Stamps::Host).expect("run");
+        let out = run(source, req, virtual_clock, Stamps::Host).expect("run");
         assert_eq!(out["matched"], true, "quiet after the rebuilt tap's tone: {out}");
         // The tone after the rebuild ends 2.3 s in; the gap at 0.3-1.3 s is not the silence.
         assert!(out["at_ms"].as_u64().expect("at") >= 2_200, "{out}");

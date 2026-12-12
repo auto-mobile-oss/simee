@@ -2310,7 +2310,12 @@ mod tests {
     /// (links and the list to link from, no thumbnails), on both platforms' devices.
     #[test]
     fn the_page_holds_the_catalog_and_the_pane_the_devices_links() {
-        let rt = runtime(page_scene);
+        let mut rt = runtime(page_scene);
+        // The five pages fold under a disclosure (Failures, #3495): unfold it to see the entry.
+        rt.update(|s, _| s.layouts.pages_open = true);
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
         assert!(rt.find("fleet-page-title").is_some() && rt.find("panel-camera-sources").is_some(), "the page");
         assert!(rt.find("camera-sources-toggle").is_some(), "its entry in the left pane's bottom group");
         assert!(rt.find("sidebar-tab-camera-sources").is_none(), "not an inspector tab under `placed`");

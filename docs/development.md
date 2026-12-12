@@ -533,7 +533,7 @@ simulator APIs and is the reference for behavior. Three layers check simee again
 | `cargo t` | pure logic: selection, gestures, key maps, pixel conversion |
 | `SIMEE_E2E_UDID=<udid> cargo nextest run -p simee --test e2e` | simee commands on a real device; identity matches `simctl` |
 | `scripts/parity.sh <udid>` | identity, screenshot size and pixels, and app list match `simctl` |
-| `scripts/automobile-harness.sh <udid>` | auto-mobile acquires, observes and drives a simee-booted device (private daemon; touches no other daemon) |
+| `scripts/automobile-harness.sh [--gestures] <udid>` | auto-mobile acquires, observes and drives a simee-booted device (private daemon; touches no other daemon); `--gestures` adds its `pinchOn`, `multiTouch`, `dragPath` and `dragAndDrop` in Settings, timed |
 | `scripts/e2e-harness.sh` | every API method on both platforms and backends, the CLI, MCP and desktop fronts, against a baseline ([End-to-end harness](#end-to-end-harness)) |
 
 Unit tests never read or write the developer's state, and run on a host with no `HOME` (some CI
@@ -1099,6 +1099,10 @@ clippy/test split nor a test partition brings a leg under 5 minutes. A pull requ
 the desktop for macOS from Linux (`mac-cross-lint`) when it can reach it, and the Mac's desktop and
 WHEP steps keep their narrow scopes (`desktop_mac`, `streaming_mac`), so a shared file the Linux
 desktop or MediaMTX job used to cover on the pull request is now covered on main.
+
+The Tear models (`tear/`) run nightly only, in `tear-nightly.yml` (owner decision 2026-12-11):
+every model at a fixed seed, then every model's planted bug, which must fail. Run them on the pull
+request that changes modeled code; [tear.md](tear.md) has the commands.
 
 None of these is in `ci-ok` or required, and none blocks a merge. Each workflow has its own
 `workflow_dispatch`, so one of them runs alone on any branch, from a local or a cloud worklane,

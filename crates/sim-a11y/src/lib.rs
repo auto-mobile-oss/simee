@@ -26,6 +26,7 @@ pub mod uiautomator;
 pub mod uiautomator_wire;
 pub mod watch;
 pub mod wire;
+pub mod xcui_debug;
 
 /// A box in `screen` pixels, the space `tap` takes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

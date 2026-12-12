@@ -7,7 +7,7 @@ use super::{BundleCode as C, BundleError, MAX_ID_UTF16, Result, fail, require};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
-pub(super) const SHADER_MEDIA_TYPE: &str = "application/vnd.automobile.agsl";
+pub(crate) const SHADER_MEDIA_TYPE: &str = "application/vnd.automobile.agsl";
 const MEDIA_ID_PREFIX: &str = "media:";
 
 pub(super) struct Record {
@@ -24,7 +24,7 @@ pub(super) struct Manifest {
     pub requires: Vec<String>,
 }
 
-fn extension(media_type: &str) -> Option<&'static str> {
+pub(crate) fn extension(media_type: &str) -> Option<&'static str> {
     Some(match media_type {
         "image/png" => "png",
         "image/jpeg" => "jpg",
@@ -35,7 +35,7 @@ fn extension(media_type: &str) -> Option<&'static str> {
     })
 }
 
-pub(super) fn is_media_id(id: &str) -> bool {
+pub(crate) fn is_media_id(id: &str) -> bool {
     id.starts_with(MEDIA_ID_PREFIX)
 }
 
@@ -114,13 +114,13 @@ fn record(value: &Value) -> Result<Record> {
     }
 }
 
-fn file_name(media_type: &str, hash: &str) -> String {
+pub(crate) fn file_name(media_type: &str, hash: &str) -> String {
     let folder = if media_type.starts_with("font/") { "fonts" } else { "assets" };
     format!("{folder}/{hash}.{}", extension(media_type).unwrap_or_default())
 }
 
 /// Whether `bytes` start with the magic of `media_type`.
-pub(super) fn type_matches(media_type: &str, bytes: &[u8]) -> bool {
+pub(crate) fn type_matches(media_type: &str, bytes: &[u8]) -> bool {
     match media_type {
         "image/png" => bytes.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]),
         "image/jpeg" => bytes.starts_with(&[255, 216, 255]),

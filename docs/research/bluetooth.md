@@ -179,9 +179,11 @@ peripheral the guest can scan and connect to.
   Chosen: (2).
 - **Layers.** The description, the advertising and scan-response data, and the GATT server (ATT
   requests in, responses and notifications out) are pure and live in `sim_core::ble_peripheral`.
-  What remains: the netsimd client that joins as a peripheral and speaks the link layer (HCI
-  events for advertising reports, a connection, ACL framing of ATT), the `ble_peripheral` API
-  method and its `backend` selection (`stock` answers `unsupported`: no stock tool can do this),
+  The link layer is `emu-vmm`'s `bt/peripheral.rs` (#3580): the device is the HCI host of its own
+  virtual controller on netsimd's stream: it sends the advertising commands, takes LE Connection
+  Complete, reassembles ACL into L2CAP, serves ATT and notifications, and advertises again after a
+  disconnect. What remains: the `ble_peripheral` API
+  method, wiring it to this link, and its `backend` selection (`stock` answers `unsupported`: no stock tool can do this),
   and an AVD check with a fixture app that scans, connects and reads a characteristic.
 - **Not yet verified on a device.** The ATT subset follows the Bluetooth Core spec's PDU formats
   and is covered by unit tests only.

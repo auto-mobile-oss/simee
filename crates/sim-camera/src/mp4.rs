@@ -118,22 +118,59 @@ impl Track {
 
 /// An open movie: its track and the file the frames are read from.
 pub(crate) struct Movie {
-    file: File,
+    file: Source,
     pub track: Track,
+}
+
+/// Where a movie's bytes are read from: a file, or a slice already in memory.
+enum Source {
+    File(File),
+    #[cfg(test)]
+    Bytes(Vec<u8>),
+}
+
+impl Source {
+    fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+        match self {
+            Source::File(f) => f.read_exact_at(buf, offset),
+            #[cfg(test)]
+            Source::Bytes(b) => {
+                let end = usize::try_from(offset).ok().and_then(|o| o.checked_add(buf.len()).map(|e| (o, e)));
+                match end.and_then(|(o, e)| b.get(o..e)) {
+                    Some(src) => {
+                        buf.copy_from_slice(src);
+                        Ok(())
+                    }
+                    None => Err(std::io::ErrorKind::UnexpectedEof.into()),
+                }
+            }
+        }
+    }
 }
 
 impl Movie {
     pub(crate) fn open(path: &Path) -> Result<Movie> {
-        let name = path.display();
+        let name = path.display().to_string();
         let file = File::open(path).map_err(|e| Error::Io(format!("{name}: {e}")))?;
         let len = file.metadata().map_err(|e| Error::Io(format!("{name}: {e}")))?.len();
+        Movie::from_source(Source::File(file), len, &name)
+    }
+
+    /// A movie parsed from bytes in memory, for tests that would otherwise write a file each.
+    #[cfg(test)]
+    pub(crate) fn from_bytes(bytes: Vec<u8>) -> Result<Movie> {
+        let len = bytes.len() as u64;
+        Movie::from_source(Source::Bytes(bytes), len, "memory")
+    }
+
+    fn from_source(file: Source, len: u64, name: &str) -> Result<Movie> {
         let mut magic = [0u8; 12];
         let take = usize::try_from(len).unwrap_or(12).min(12);
         file.read_exact_at(&mut magic[..take], 0).map_err(|e| Error::Io(format!("{name}: {e}")))?;
         if let Some(why) = other_container(&magic) {
             return Err(Error::Unsupported(format!("{name}: {why}")));
         }
-        let (moov, fragments) = headers(&file, len, &name.to_string())?;
+        let (moov, fragments) = headers(&file, len, name)?;
         let track = parse_moov(&moov, &fragments, len).map_err(|e| match e {
             Error::Invalid(m) => Error::Invalid(format!("{name}: {m}")),
             Error::Unsupported(m) => Error::Unsupported(format!("{name}: {m}")),
@@ -187,7 +224,7 @@ struct TopBox {
 
 /// The top-level boxes, by their headers, up to the end of the file or the first that doesn't
 /// parse.
-fn top_level(file: &File, len: u64, name: &str) -> Result<Vec<TopBox>> {
+fn top_level(file: &Source, len: u64, name: &str) -> Result<Vec<TopBox>> {
     let mut out = Vec::new();
     let mut at = 0u64;
     while at + 8 <= len {
@@ -217,7 +254,7 @@ type Fragment = (u64, Vec<u8>);
 /// The body of `moov` and, when it says the movie is fragmented (`mvex`), the body of each movie
 /// fragment (`moof`) with where the fragment starts in the file. A fragment cut short by the end
 /// of the file is left out with the ones after it: the frames before it still play.
-fn headers(file: &File, len: u64, name: &str) -> Result<(Vec<u8>, Vec<Fragment>)> {
+fn headers(file: &Source, len: u64, name: &str) -> Result<(Vec<u8>, Vec<Fragment>)> {
     let top = top_level(file, len, name)?;
     let read = |b: &TopBox| -> Result<Vec<u8>> {
         let mut body = vec![0; usize::try_from(b.size - b.header).unwrap_or(0)];
@@ -1403,6 +1440,16 @@ mod tests {
     }
 
     #[test]
+    fn a_file_and_the_same_bytes_in_memory_open_alike() {
+        let b = Build::new(b"raw ", 64, 48, frames(4));
+        let by_path = ok(open(&b, "by-path"));
+        let from_memory = ok(Movie::from_bytes(b.bytes()));
+        assert_eq!(pts(&by_path), pts(&from_memory));
+        assert_eq!(by_path.read(2).ok(), from_memory.read(2).ok());
+        assert!(Movie::from_bytes(b.bytes()[..20].to_vec()).is_err());
+    }
+
+    #[test]
     fn mutated_files_never_panic() {
         // Whole files, fragmented or not, with edit lists and B-frame offsets, and every
         // checked-in clip: bytes flipped, 32-bit fields and 64-bit fields set to extremes
@@ -1430,7 +1477,6 @@ mod tests {
                 seeds.push(std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())));
             }
         }
-        let clip = super::build::Clip(std::env::temp_dir().join(format!("simee-mutated-{}.mp4", std::process::id())));
         for seed in &seeds {
             for _ in 0..500 {
                 let mut bytes = seed.clone();
@@ -1452,8 +1498,7 @@ mod tests {
                         _ => bytes[at] = next() as u8,
                     }
                 }
-                std::fs::write(&clip.0, &bytes).unwrap_or_else(|e| panic!("{e}"));
-                if let Ok(m) = Movie::open(&clip.0) {
+                if let Ok(m) = Movie::from_bytes(bytes) {
                     for (i, f) in m.track.frames.iter().enumerate() {
                         let _ = m.read(i);
                         let _ = m.track.time(f.pts);

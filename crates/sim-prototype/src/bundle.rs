@@ -4,7 +4,7 @@
 //! The zip layout is parsed by hand: a general zip crate accepts what the corpus refuses.
 
 mod json;
-mod manifest;
+pub(crate) mod manifest;
 mod refs;
 mod zip;
 

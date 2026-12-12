@@ -60,6 +60,10 @@ pub struct MappedStep {
     pub retries: u32,
     /// Literal checks on the step's output, as the plan wrote them.
     pub expect: Option<super::Expect>,
+    /// `expectations`: checks on the screen after the calls, as the plan wrote them.
+    pub expectations: Vec<Value>,
+    /// `expectation: fail`: the step's outcome is inverted.
+    pub expect_fail: bool,
     pub device: Option<String>,
     pub calls: Vec<Call>,
     /// Parameters of the step no call uses.
@@ -186,6 +190,8 @@ impl<'a> Params<'a> {
             optional: s.optional,
             retries: s.retries,
             expect: s.expect.clone(),
+            expectations: s.expectations.clone(),
+            expect_fail: s.expect_fail,
             device: s.device.clone(),
             calls,
             ignored: self.left.keys().cloned().chain(self.extra).collect(),

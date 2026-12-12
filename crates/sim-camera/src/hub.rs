@@ -27,8 +27,22 @@ use crate::source::{Opener, Source};
 /// capture never waits for a subscriber).
 const QUEUE: usize = 2;
 
-/// How often the hot-plug watch checks, with no signals, whether anyone still listens.
-const IDLE: Duration = Duration::from_millis(250);
+/// The hot-plug watch's clocks: tests shorten them, everything else uses the defaults.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Timings {
+    /// How long the signals must stop before the cameras are listed again.
+    pub quiet: Duration,
+    /// The longest a steady stream of signals can hold a listing back.
+    pub max_delay: Duration,
+    /// How often the watch checks, with no signals, whether anyone still listens.
+    pub idle: Duration,
+}
+
+impl Default for Timings {
+    fn default() -> Timings {
+        Timings { quiet: QUIET, max_delay: MAX_DELAY, idle: Duration::from_millis(250) }
+    }
+}
 
 /// The captures running now, keyed by canonical source id.
 pub struct Hub {
@@ -39,6 +53,7 @@ struct Inner {
     opener: Box<dyn Opener>,
     captures: Mutex<HashMap<String, Entry>>,
     hotplug: Box<dyn HotPlug>,
+    timings: Timings,
     watch: Mutex<Watch>,
 }
 
@@ -139,11 +154,17 @@ impl Hub {
 
     /// A hub whose hot-plug events come from `hotplug` (fakes in tests).
     pub fn with_hotplug(opener: impl Opener + 'static, hotplug: impl HotPlug + 'static) -> Hub {
+        Hub::with_hotplug_timings(opener, hotplug, Timings::default())
+    }
+
+    /// `with_hotplug` with the watch's clocks given.
+    pub(crate) fn with_hotplug_timings(opener: impl Opener + 'static, hotplug: impl HotPlug + 'static, timings: Timings) -> Hub {
         Hub {
             inner: Arc::new(Inner {
                 opener: Box::new(opener),
                 captures: Mutex::new(HashMap::new()),
                 hotplug: Box::new(hotplug),
+                timings,
                 watch: Mutex::new(Watch::default()),
             }),
         }
@@ -159,9 +180,10 @@ impl Hub {
             let signals = self.inner.hotplug.watch()?;
             let known = self.inner.hotplug.cameras()?;
             let weak = Arc::downgrade(&self.inner);
+            let timings = self.inner.timings;
             thread::Builder::new()
                 .name("camera hot-plug".into())
-                .spawn(move || run_watch(weak, signals, known))
+                .spawn(move || run_watch(weak, signals, known, timings))
                 .map_err(|e| Error::Capture(format!("can't start the hot-plug thread: {e}")))?;
             watch.running = true;
             watch.cause = Cause::default();
@@ -249,11 +271,11 @@ fn broadcast(inner: &Inner, event: &Event) {
 }
 
 /// The hot-plug thread: debounced host signals, each burst a fresh listing diffed against the
-/// last. Ends when the last stream goes (checked every `IDLE`) or the host watch fails.
-fn run_watch(hub: Weak<Inner>, mut signals: Box<dyn Signals>, mut known: Vec<HostCamera>) {
-    let mut debounce = Debounce::new(QUIET, MAX_DELAY);
+/// last. Ends when the last stream goes (checked every `timings.idle`) or the host watch fails.
+fn run_watch(hub: Weak<Inner>, mut signals: Box<dyn Signals>, mut known: Vec<HostCamera>, timings: Timings) {
+    let mut debounce = Debounce::new(timings.quiet, timings.max_delay);
     loop {
-        let signaled = signals.wait(debounce.timeout(Instant::now(), IDLE));
+        let signaled = signals.wait(debounce.timeout(Instant::now(), timings.idle));
         let Some(inner) = hub.upgrade() else { return };
         match signaled {
             Ok(true) => debounce.signal(Instant::now()),
@@ -1062,9 +1084,14 @@ mod tests {
         }
     }
 
+    /// Short clocks, so the hot-plug tests don't wait out the real debounce.
+    const FAST: Timings =
+        Timings { quiet: Duration::from_millis(30), max_delay: Duration::from_millis(200), idle: Duration::from_millis(25) };
+
     fn plugged(fail_after: Option<usize>) -> (Hub, Plug) {
         let plug = Plug::default();
-        (Hub::with_hotplug(Fake { counts: Counts::default(), fail_after }, plug.clone()), plug)
+        let hub = Hub::with_hotplug_timings(Fake { counts: Counts::default(), fail_after }, plug.clone(), FAST);
+        (hub, plug)
     }
 
     fn next_event(events: &Events) -> Event {
@@ -1086,7 +1113,7 @@ mod tests {
             plug.signal(Ok(()));
         }
         assert_eq!(next_event(&events), Event::Added(b.clone()));
-        assert_eq!(events.recv_timeout(QUIET * 2), Ok(None), "one listing, one change");
+        assert_eq!(events.recv_timeout(FAST.quiet * 2), Ok(None), "one listing, one change");
         assert_eq!(plug.listings.load(Ordering::SeqCst), 2);
 
         let second = hub.events().unwrap_or_else(|e| panic!("{e}"));
@@ -1102,7 +1129,7 @@ mod tests {
         let (hub, plug) = plugged(None);
         let (one, two) = (hub.events().unwrap_or_else(|e| panic!("{e}")), hub.events().unwrap_or_else(|e| panic!("{e}")));
         drop(one);
-        thread::sleep(IDLE * 2);
+        thread::sleep(FAST.idle * 2);
         assert_eq!(plug.stopped.load(Ordering::SeqCst), 0, "one stream left");
         drop(two);
         wait_until("the watch to stop", || plug.stopped.load(Ordering::SeqCst) == 1);
