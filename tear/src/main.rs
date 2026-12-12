@@ -7,6 +7,7 @@
 mod adb_wire;
 mod audio_tee;
 mod clock_gate;
+mod ext4_image;
 mod flock;
 mod hpack;
 mod journal;
@@ -15,6 +16,7 @@ mod perf_store;
 mod redir;
 mod sdk_channel;
 mod signpost;
+mod sparse;
 mod state_lock;
 mod transcode;
 
@@ -33,6 +35,8 @@ fn main() {
         Box::new(hpack::HpackTest),
         Box::new(perf_store::PerfStoreTest),
         Box::new(log_ring::LogRingTest),
+        Box::new(ext4_image::Ext4ImageTest),
+        Box::new(sparse::SparseTest),
     ];
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");
