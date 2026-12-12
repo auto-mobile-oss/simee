@@ -15,8 +15,6 @@
 //! - **Diff mode** compares the current frame with the one before it using
 //!   `sim_core::diff::tree` and marks rows added, changed or moved; a removed node, which the
 //!   current frame no longer has, is a row after its window's rows.
-//! - **Copy selector** takes the selector function as a parameter until `selector::for_node`
-//!   lands (#3341); the pane never invents selector text of its own.
 
 #![cfg_attr(not(test), allow(dead_code))]
 
@@ -24,9 +22,10 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use serde_json::Value;
-use sim_core::a11y::Bounds;
 use sim_core::a11y::wire::{Node, ObserveFrame, Window};
+use sim_core::a11y::{Bounds, act};
 use sim_core::diff::tree::{self as tree_diff, TreeDiff};
+use sim_core::selector;
 
 /// A row's mark in diff mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,9 +229,48 @@ impl LayoutPane {
         out
     }
 
-    /// The text to copy for the selected node, from `selector` (`selector::for_node`).
-    pub fn copy_selector(&self, selector: impl Fn(&Node) -> String) -> Option<String> {
-        self.selected.as_deref().and_then(|k| self.node_of(k)).map(selector)
+    /// The text to copy for the selected node: `selector::for_node`'s selector as compact JSON.
+    /// `None` without a selection, or when nothing about the node tells it apart on screen.
+    pub fn copy_selector(&self) -> Option<String> {
+        let frame = self.frame.as_ref()?;
+        let node = self.selected.as_deref().and_then(|k| self.node_of(k))?;
+        selector::for_node(frame, node).map(|s| s.to_json().to_string())
+    }
+
+    /// Select the deepest visible node at the device pixel (`x`, `y`); a point no window holds
+    /// clears the selection. Returns the key selected.
+    pub fn pick(&mut self, x: i32, y: i32) -> Option<String> {
+        self.selected = self.key_at(x, y);
+        self.selected.clone()
+    }
+
+    /// Hover the deepest visible node at the device pixel (`x`, `y`), leaving the selection; a
+    /// point no window holds clears the hover. Returns the key hovered.
+    pub fn hover_at(&mut self, x: i32, y: i32) -> Option<String> {
+        self.hover = self.key_at(x, y);
+        self.hover.clone()
+    }
+
+    /// Every visible node's key and box, in tree order, for the bounds-overlay mode. A node Android
+    /// says isn't visible to the user is left out with its subtree, as in [`act::hit_test`].
+    pub fn overlays(&self) -> Vec<(String, Bounds)> {
+        let mut out = Vec::new();
+        let mut hidden_below: Option<usize> = None;
+        for item in &self.items {
+            if hidden_below.is_some_and(|d| item.depth > d) {
+                continue;
+            }
+            hidden_below = None;
+            let Some(n) = self.node(item) else { continue };
+            if !is_visible(n) {
+                hidden_below = Some(item.depth);
+                continue;
+            }
+            if let Some(b) = n.bounds {
+                out.push((item.key.clone(), b));
+            }
+        }
+        out
     }
 
     /// The rows to draw, top to bottom.
@@ -322,6 +360,15 @@ impl LayoutPane {
             n = n.children.get(c)?;
         }
         Some(n)
+    }
+
+    /// The key of the node `hit_test` finds at the point, on the frame's first display.
+    fn key_at(&self, x: i32, y: i32) -> Option<String> {
+        let frame = self.frame.as_ref()?;
+        let display = frame.displays.first().map_or(0, |d| d.id);
+        let (_, hit) = act::hit_test(frame, display, x, y)?;
+        let i = self.items.iter().position(|it| self.node(it).is_some_and(|n| std::ptr::eq(n, hit)))?;
+        Some(self.items[i].key.clone())
     }
 
     fn node_of(&self, key: &str) -> Option<&Node> {
@@ -543,6 +590,11 @@ fn title_of(n: &Node) -> String {
     t
 }
 
+/// Whether Android says the node is visible to the user; a node without flags (iOS) is.
+fn is_visible(n: &Node) -> bool {
+    n.native.get("flags").and_then(Value::as_array).is_none_or(|f| f.iter().any(|f| f == "visible_to_user"))
+}
+
 fn native_text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -718,15 +770,135 @@ mod tests {
         assert!(!props.contains_key("hint"));
     }
 
+    fn fixture(name: &str) -> ObserveFrame {
+        let path = format!("{}/../crates/sim-core/testdata/observe/{name}", env!("CARGO_MANIFEST_DIR"));
+        ObserveFrame::from_value(&serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()).unwrap()
+    }
+
     #[test]
-    fn copy_selector_is_the_selector_functions_text() {
+    fn copy_selector_is_the_compact_json_of_for_node() {
         let mut p = LayoutPane::new();
         p.set_frame(base(false, 60));
-        assert_eq!(p.copy_selector(|_| String::new()), None);
+        assert_eq!(p.copy_selector(), None, "nothing selected");
         let key = p.rows().iter().find(|r| r.title.contains("Wi-Fi")).unwrap().key.clone();
         p.select(Some(&key));
-        let pick = |n: &Node| format!("id={}", n.identifier.clone().unwrap_or_default());
-        assert_eq!(p.copy_selector(pick).as_deref(), Some("id=wifi"));
+        assert_eq!(p.copy_selector().as_deref(), Some(r#"{"elementId":"wifi"}"#));
+    }
+
+    #[test]
+    fn copied_selector_finds_exactly_the_selected_android_node() {
+        let frame = fixture("android-settings-api36.json");
+        let mut p = LayoutPane::new();
+        p.set_frame(frame.clone());
+        let mut copied = 0;
+        for row in p.rows() {
+            p.select(Some(&row.key));
+            let node = p.node_of(&row.key).unwrap();
+            let Some(text) = p.copy_selector() else { continue };
+            copied += 1;
+            let frame = p.frame.as_ref().unwrap();
+            let sel = selector::for_node(frame, node).unwrap();
+            assert_eq!(text, sel.to_json().to_string());
+            assert!(!text.contains('\n') && !text.contains(": "), "compact: {text}");
+            let found = sel.matches(frame);
+            assert!(found.len() == 1 && found[0].id == node.id, "{text} selects {} nodes", found.len());
+        }
+        assert!(copied > 5, "{copied}");
+    }
+
+    /// Strip the platform class from the first node with no id, label or value, and say its id.
+    fn strip_bare(n: &mut Node) -> Option<String> {
+        let blank = |s: &Option<String>| s.as_deref().is_none_or(str::is_empty);
+        if blank(&n.identifier) && blank(&n.label) && blank(&n.value) && n.bounds.is_some() {
+            n.native.remove("class");
+            return Some(n.id.clone());
+        }
+        n.children.iter_mut().find_map(strip_bare)
+    }
+
+    #[test]
+    fn an_ios_node_with_nothing_to_tell_it_apart_copies_none() {
+        let mut frame = fixture("ios-settings-26.5.json");
+        let mut p = LayoutPane::new();
+        p.set_frame(frame.clone());
+        // With its class it is still selectable (by class and index).
+        let bare =
+            p.rows().into_iter().find(|r| p.node_of(&r.key).unwrap().identifier.is_none() && p.node_of(&r.key).unwrap().label.is_none());
+        p.select(Some(&bare.unwrap().key));
+        assert!(p.copy_selector().is_some_and(|s| s.contains("className")));
+        // Without it nothing is left to say.
+        let id = frame.windows.iter_mut().find_map(|w| w.root.as_mut().and_then(strip_bare)).unwrap();
+        p.set_frame(frame);
+        let key = p.rows().into_iter().map(|r| r.key).find(|k| p.node_of(k).unwrap().id == id).unwrap();
+        p.select(Some(&key));
+        assert_eq!(p.copy_selector(), None);
+    }
+
+    #[test]
+    fn pick_selects_the_deepest_node_at_a_point() {
+        let mut p = LayoutPane::new();
+        p.set_frame(base(false, 60));
+        let wifi = p.rows().iter().find(|r| r.title.contains("Wi-Fi")).unwrap().key.clone();
+        assert_eq!(p.pick(50, 80), Some(wifi.clone()), "center of the Wi-Fi row");
+        assert_eq!(p.selected(), Some(wifi.as_str()));
+        // Outside the window: nothing, and the selection clears.
+        assert_eq!(p.pick(500, 500), None);
+        assert_eq!(p.selected(), None);
+        // Inside the window but off the header and the list: the application node.
+        let app = p.rows()[0].key.clone();
+        assert_eq!(p.pick(50, 40), Some(app));
+    }
+
+    #[test]
+    fn pick_skips_nodes_android_says_are_not_visible() {
+        let mut hidden = base(false, 60);
+        let wifi = hidden.windows[0].root.as_mut().unwrap().children[1].children.remove(0);
+        let mut wifi = wifi;
+        wifi.native.insert("flags".into(), json!(["enabled"]));
+        hidden.windows[0].root.as_mut().unwrap().children[1].children.insert(0, wifi);
+        let mut p = LayoutPane::new();
+        p.set_frame(hidden);
+        let list = p.rows().iter().find(|r| r.title.ends_with("#list")).unwrap().key.clone();
+        assert_eq!(p.pick(50, 80), Some(list), "falls through to the list");
+        assert!(p.overlays().iter().all(|(k, _)| !k.contains("wifi")));
+    }
+
+    #[test]
+    fn hover_at_moves_the_highlight_not_the_selection() {
+        let mut p = LayoutPane::new();
+        p.set_frame(base(false, 60));
+        let app = p.rows()[0].key.clone();
+        p.select(Some(&app));
+        assert_eq!(p.highlight(), Some(Bounds { x: 0, y: 0, width: 100, height: 200 }));
+        let bt = p.hover_at(50, 120).unwrap();
+        assert!(bt.contains("bt"));
+        assert_eq!(p.highlight(), Some(Bounds { x: 0, y: 100, width: 100, height: 40 }));
+        assert_eq!(p.selected(), Some(app.as_str()));
+        assert_eq!(p.hover_at(500, 500), None);
+        assert_eq!(p.highlight(), Some(Bounds { x: 0, y: 0, width: 100, height: 200 }), "back to the selection");
+    }
+
+    #[test]
+    fn overlays_list_every_visible_node_once() {
+        let mut p = LayoutPane::new();
+        assert!(p.overlays().is_empty());
+        p.set_frame(base(false, 60));
+        let o = p.overlays();
+        assert_eq!(o.len(), 6);
+        let keys: Vec<_> = p.rows().into_iter().map(|r| r.key).collect();
+        assert_eq!(o.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), keys);
+        assert_eq!(o[0].1, Bounds { x: 0, y: 0, width: 100, height: 200 });
+    }
+
+    #[test]
+    fn real_android_pick_at_a_rows_center_selects_that_row() {
+        let frame = fixture("android-settings-api36.json");
+        let mut p = LayoutPane::new();
+        p.set_frame(frame);
+        let (key, b) =
+            p.overlays().into_iter().find(|(k, _)| p.node_of(k).is_some_and(|n| n.label.as_deref() == Some("Network & internet"))).unwrap();
+        assert_eq!(p.pick(b.x + b.width / 2, b.y + b.height / 2).as_deref(), Some(key.as_str()));
+        assert_eq!(p.pick(-5, -5), None);
     }
 
     #[test]
