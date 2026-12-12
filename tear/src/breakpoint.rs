@@ -12,11 +12,14 @@
 //! - `ends-once`: every hold ends exactly once: by a release (its note says so, and says "edited"
 //!   for an edit), or, when due, by its deadline; `poll` gives that end once and then nothing; a
 //!   live hold accepts a release; after a drain, nothing is listed.
-//! - `no-late-release`: a release after the hold ended (its outcome taken, or closed) is refused
-//!   and changes nothing; the registry lists exactly the holds not closed.
+//! - `no-late-release`: a release after the hold ended (its outcome taken, closed, or its deadline
+//!   passed before the relay polled) is refused and changes nothing; the registry lists exactly the holds not closed.
 //!
-//! `--plant-bug` has the relay end a due hold from `ended()` without taking its outcome through
-//! `poll`: the hold stays open in the registry, so a later release ends it a second time.
+//! `--plant-bug` has the relay forget a due hold (`close`) without taking its outcome through
+//! `poll`: the hold never ends, and the drain finds it.
+//!
+//! Found: a release on a hold past its deadline that the relay hadn't polled yet was accepted
+//! and edited the exchange after its timeout; `Registry::release` now refuses it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,7 +30,7 @@ use sim_netshape::breakpoint::{Edit, Hold, Pause, Registry, Stage};
 use sim_netshape::mock::Respond;
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World};
 
-const BUG: &str = "end-without-taking";
+const BUG: &str = "forget-due-hold";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Act {
@@ -75,7 +78,9 @@ impl Bench {
     fn release(&mut self, k: usize, with_edit: bool) -> Result<Value, Failure> {
         let m = &mut self.holds[k];
         let id = m.hold.id.clone();
-        let live = !m.closed && !m.taken && m.released.is_none();
+        // A due hold is past its deadline: a release before the relay polls is refused too (the hold
+        // ends by its timeout).
+        let live = !m.closed && !m.taken && m.released.is_none() && !m.due;
         match self.reg.release(&id, with_edit.then(edit)) {
             Ok(_) if !live => {
                 Err(breach("no-late-release", format!("`{id}` was released after it ended (taken {}, closed {})", m.taken, m.closed)))
@@ -94,12 +99,10 @@ impl Bench {
         let m = &mut self.holds[k];
         let id = m.hold.id.clone();
         if planted && m.due && m.released.is_none() && !m.taken {
-            // The relay sees the deadline pass and moves on without taking the outcome.
-            if !m.hold.ended() {
-                return Err(breach("ends-once", format!("a due hold `{id}` is not ended")));
-            }
-            m.taken = true;
-            return Ok(json!({ "ended": id, "taken": false }));
+            // The relay sees the deadline pass and forgets the hold without taking its outcome.
+            self.reg.close(&m.hold);
+            m.closed = true;
+            return Ok(json!({ "forgot": id }));
         }
         let Some(o) = m.hold.poll() else {
             if m.released.is_some() && !m.taken {
@@ -201,6 +204,9 @@ impl Host for BreakpointHost {
             },
             Act::Drain => {
                 for k in 0..b.holds.len() {
+                    if b.holds[k].closed && !b.holds[k].taken {
+                        return Err(breach("ends-once", format!("`{}` was forgotten without ending", b.holds[k].hold.id)));
+                    }
                     if b.holds[k].closed {
                         continue;
                     }

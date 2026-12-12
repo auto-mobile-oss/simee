@@ -19,7 +19,7 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 | `adb-wire` | `emu_proto::adb_wire`'s `Decoder`, `Handshake` and `Stream` as `sim-android`'s native transport composes them, against a fake adbd; bytes split anywhere, streams one after another on a connection | `split-invariant`, `auth-order`, `data-in-order`, `ack-each`, `flow-control` | none yet |
 | `hpack` | `emu_proto::grpc::hpack` and `sim_netshape::hpack`, block after block, against a reference RFC 7541 dynamic table | `same-fields`, `no-panic` | none yet |
 | `ws` | `sim_netshape::ws::Session`: frames both ways built field by field (masks, fragments, ping and pong between them, 16- and 64-bit lengths), permessage-deflate with or without context takeover, bytes split anywhere, junk | `round-trip`, `no-panic`, `invalid-once` | none yet |
-| `breakpoint` | `sim_netshape::breakpoint::Registry`: holds opened, released (edited or not), polled and closed; a due hold stands for a passed deadline (the registry reads the real clock; its `Condvar` wait isn't driven, anomalyco/tear#76) | `ends-once`, `no-late-release` | none yet |
+| `breakpoint` | `sim_netshape::breakpoint::Registry`: holds opened, released (edited or not), polled and closed; a due hold stands for a passed deadline (the registry reads the real clock; its `Condvar` wait isn't driven, anomalyco/tear#76) | `ends-once`, `no-late-release` | a release after the deadline, before the relay polled, was accepted (fixed in this model's PR) |
 
 ## Running and writing models
 
