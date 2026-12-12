@@ -11,7 +11,8 @@
 //! - UDP: one connected host socket per guest (source, destination) pair, dropped when idle.
 //! - ICMP echo: one unprivileged ICMP datagram socket per (destination, identifier); echoes to
 //!   the NAT's own addresses are answered here.
-//! - 10.0.2.2 is the host's loopback, as on stock; 10.0.2.3 is the host's resolver
+//! - 10.0.2.2 is the host's loopback, as on stock, except port 41000 when [`Config::sdk_socket`] is
+//!   set: that is the SDK channel's Unix socket; 10.0.2.3 is the host's resolver
 //!   (`/etc/resolv.conf`).
 //! - Inbound TCP and UDP, the console's `redir` ([`redirect`]): a host socket per redirection;
 //!   each TCP connection a smoltcp connection from the gateway to the guest, each UDP client's
@@ -68,6 +69,11 @@ pub enum Dns {
     Fixed(SocketAddr),
 }
 
+/// The port on the gateway (10.0.2.2) the SDK channel's native endpoint listens on; with
+/// [`Config::sdk_socket`] set, the NAT sends the guest's connections to it there instead of the
+/// host's loopback (docs/design/sdk-channel.md "Arming and discovery").
+pub const SDK_PORT: u16 = 41000;
+
 /// Frames held for the guest. Past this smoltcp holds its segments (and retries) instead.
 const TO_GUEST: usize = 256;
 /// Frames from the guest waiting for the net thread; past this they drop, as on a full link.
@@ -100,6 +106,10 @@ pub struct Config {
     /// The console's `redir` table: host ports whose connections this NAT opens to the guest.
     /// eth0's NAT serves it (the guest's 10.0.2.15); Wi-Fi's has none.
     pub redirects: Option<Arc<redirect::Redirects>>,
+    /// The Unix socket (`<avd>/simee/sdk.sock`) a guest TCP connection to `gateway:`[`SDK_PORT`]
+    /// reaches; `None`: that port is the host's loopback like any other. Nothing listening
+    /// answers RST, as a closed host port does.
+    pub sdk_socket: Option<std::path::PathBuf>,
 }
 
 /// Caps on the guest's flows. The guest is untrusted and every flow is a host file descriptor
@@ -170,6 +180,7 @@ impl Default for Config {
             loss_seed: None,
             data_off: None,
             redirects: None,
+            sdk_socket: None,
         }
     }
 }

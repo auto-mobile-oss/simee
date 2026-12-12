@@ -59,6 +59,24 @@ pub fn lists(lines: &[String], host_port: u16, guest_port: u16) -> bool {
     })
 }
 
+/// The host ports of the TCP redirects `redir list`'s lines show to `guest_port`, in list order.
+pub fn host_ports(lines: &[String], guest_port: u16) -> Vec<u16> {
+    lines
+        .iter()
+        .filter_map(|l| {
+            let mut words = l.split_whitespace().skip_while(|w| w.starts_with("ipv"));
+            let (Some(from), Some("=>"), Some(to)) = (words.next(), words.next(), words.next()) else { return None };
+            (to.parse() == Ok(guest_port)).then(|| from.strip_prefix("tcp:")?.parse().ok()).flatten()
+        })
+        .collect()
+}
+
+/// A console's refusal as the reason a redirect wasn't made: names the console unless the reason
+/// already does (an I/O error from the console client starts `console <port>:`).
+pub fn unavailable_reason(console: u16, reason: &str) -> String {
+    if reason.starts_with("console ") { reason.to_owned() } else { format!("console {console}: {reason}") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,11 +120,9 @@ mod tests {
 
     #[test]
     fn a_console_without_redir_or_out_of_reach_falls_back() {
-        for reason in [
-            "unknown command, try 'help'",
-            "console 5554: Connection refused (os error 61)",
-            "bad redirection format, try (tcp|udp):hostport:guestport",
-        ] {
+        for reason in
+            ["unknown command, try 'help'", "Connection refused (os error 61)", "bad redirection format, try (tcp|udp):hostport:guestport"]
+        {
             assert_eq!(read_add(&Err(reason.to_owned())), AddOutcome::Unavailable(reason.to_owned()), "{reason}");
         }
     }
@@ -123,5 +139,19 @@ mod tests {
         // A port that merely starts with the same digits.
         assert!(!lists(&lines("ipv4 tcp:410001 => 5277"), 41000, 5277));
         assert!(!lists(&lines("ipv4 tcp:41000 => 52770"), 41000, 5277));
+    }
+
+    #[test]
+    fn the_head_unit_redirects_are_the_tcp_ones_to_its_port() {
+        let list =
+            lines("ipv4 tcp:41000 => 5277 \nipv4 udp:5353  => 53   \nipv4 tcp:41002 => 5278\ntcp:41003  => 5277\nipv4 udp:41004 => 5277");
+        assert_eq!(host_ports(&list, 5277), [41000, 41003]);
+        assert!(host_ports(&lines("no active redirections"), 5277).is_empty());
+    }
+
+    #[test]
+    fn a_reason_names_the_console_once() {
+        assert_eq!(unavailable_reason(5554, "unknown command, try 'help'"), "console 5554: unknown command, try 'help'");
+        assert_eq!(unavailable_reason(5554, "console 5554: Connection refused"), "console 5554: Connection refused");
     }
 }

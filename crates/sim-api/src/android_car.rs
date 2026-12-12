@@ -1,8 +1,8 @@
 //! Android Auto projection on an Android phone (#437), through `sim_android::dhu`:
 //!
 //! - `car_start {device, input?, resolution?, dpi?, headless?}`: runs Google's Desktop Head Unit
-//!   against the phone (an adb forward to the head unit server in its Android Auto app) and
-//!   supervises it; `car_stop` ends it and removes the forward.
+//!   against the phone (a console redirect to the head unit server in its Android Auto app) and
+//!   supervises it; `car_stop` ends it and removes the redirect.
 //! - `display: "car"` (or `"carplay"`, the name CarPlay's display has on iOS) on `screen`,
 //!   `screenshot`, `tap` and `swipe`: the head unit's screen, in its pixels. The DHU's console has
 //!   no hold or duration, so `hold_ms`, `duration_ms` and `settle` are ignored there.

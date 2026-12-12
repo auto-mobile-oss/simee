@@ -215,6 +215,8 @@ pub struct Config {
     pub nat_flows: Arc<Mutex<sim_core::network::NatFlows>>,
     /// The console's `redir` table: host ports the NAT forwards to the guest (#3149).
     pub redirects: Arc<crate::net::redirect::Redirects>,
+    /// The Unix socket the NAT sends the guest's `10.0.2.2:41000` to ([`crate::net::Config::sdk_socket`]).
+    pub sdk_socket: Option<std::path::PathBuf>,
     pub car: Option<Arc<pipe::car::Car>>,
     pub xr: Option<Arc<pipe::xr::Xr>>,
     /// Touchscreen size; enables the touchscreen, keyboard and rotary devices.
@@ -591,6 +593,7 @@ fn net(cfg: &Config) -> Box<dyn virtio::net::Backend> {
         network: cfg.network.clone(),
         flows: cfg.nat_flows.clone(),
         redirects: Some(cfg.redirects.clone()),
+        sdk_socket: cfg.sdk_socket.clone(),
         data_off: Some(cfg.telephony.data_gate()),
         ..Default::default()
     }) {

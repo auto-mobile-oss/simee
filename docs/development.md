@@ -709,11 +709,10 @@ CI's `linux-coverage` job runs the tests once, instrumented, beside the `linux` 
 (raise it with coverage, never lower it); pull requests run only the instrumented tests, since the
 report never failed on its own (#2789) and a drop under the floor is forward-fixed on main. The step is `scripts/ci/coverage-report.sh`: one
 `cargo llvm-cov report`, and only when it fails, `scripts/coverage-prune.sh` drops any `.profraw`
-that `llvm-profdata` can't read (#758), checking them in parallel, one job per CPU (a workspace
-run leaves about 9600), and the report runs once more; the second report's status is the step's.
-A child killed while its profile runtime writes at exit leaves one truncated, and one bad file
-fails the whole merge. Each dropped file is named in the log (its name holds the writer's PID and
-binary signature) and listed in the job summary with a warning, so the test behind it can be found.
+that `llvm-profdata` can't read (#758), checking them in parallel, one job per CPU, and the report
+runs once more; the second report's status is the step's. A child killed while its profile runtime
+writes at exit leaves one truncated, and one bad file fails the whole merge. Each dropped file is
+named in the log and listed in the job summary with a warning.
 Pruning first cost 48-76 s a run and dropped nothing in 7 sampled runs (#3233). Only a report that
 never printed its `TOTAL` row retries: one that printed it and failed is under the floor, every
 profile merged, and pruning and merging again would only repeat the minutes (#3426). Their tests are
@@ -724,10 +723,17 @@ already uses every core (4, 8 and 16 threads on a 4-CPU host: 51, 55 and 60 s), 
 report` over the same data takes 2.5 s (#3426). On a 4-CPU Linux host (2026-12-12, `cargo llvm-cov
 nextest --no-report -p simee-core -p simee-a11y`, then `cargo llvm-cov report --summary-only`,
 three runs each), one profile per process (2754 files, 8.2 GB) took 54, 56 and 57 s (median 56 s)
-and a `%8m` merge pool (`LLVM_PROFILE_FILE=<dir>/simee-%8m.profraw`, 16 files, 31 MB) took 3.3, 3.3
+and a `%8m` merge pool (`simee-%8m.profraw`, 16 files, 31 MB) took 3.3, 3.3
 and 3.6 s (median 3.3 s) with the same 87.85% line total, and the tests ran in 20 s instead of 28 s.
-The pool is set where the tests run, in the workflow, so the change is proposed there, not made in
-the script.
+So the job writes its profiles to those merge pools (#3426): `LLVM_PROFILE_FILE_NAME:
+simee-%8m.profraw` in its env (cargo-llvm-cov sets `LLVM_PROFILE_FILE` itself and takes only the
+name), eight files per test binary that every process of that binary merges into at exit, instead
+of cargo-llvm-cov's one file per process (about 9600 a workspace run). On CI the report step went
+from 68-90 s to 13 s with the same 92.25% line total. Only a pool's first write can leave it
+truncated, since later writes resize it to full size first. But a truncated pool refuses every later
+merge (each such process prints "Profile Merging of file ... failed" on its stderr), so a dropped
+pool loses the counters of every process that wrote or tried to write there. It is named by its
+binary signature and pool slot, not a PID.
 
 ## Generated docs
 

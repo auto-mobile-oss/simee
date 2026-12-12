@@ -1325,6 +1325,12 @@ pub fn state_dir(avd_dir: &Path) -> PathBuf {
     avd_dir.join(STATE_DIR)
 }
 
+/// The SDK channel's native endpoint (`<avd>/simee/sdk.sock`): emu sends the guest's connections to
+/// `10.0.2.2:41000` there (docs/design/sdk-channel.md "Arming and discovery").
+pub fn sdk_socket(avd_dir: &Path) -> PathBuf {
+    state_dir(avd_dir).join("sdk.sock")
+}
+
 /// The simee disks a clone gets from its golden AVD (`<avd>/simee/`): user data, the cache
 /// partition and the metadata partition that holds user data's encryption key, so the three stay
 /// consistent.
