@@ -203,7 +203,6 @@ crates/sim-core/support.rs
 crates/sim-core/thumbnail.rs
 crates/sim-core/vision.rs
 crates/sim-core/whep.rs
-crates/sim-core/window.rs
 crates/sim-core/worker.rs
 crates/sim-core/yuv.rs
 crates/sim-coresim/ax.rs
