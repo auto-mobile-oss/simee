@@ -235,6 +235,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "run" if matches!(method, "plan_run" | "plan_status" | "plan_cancel") => Str,
         // pools, pool_run (#3435): a pool's name.
         "name" if matches!(method, "pools" | "pool_run") => Str,
+        // session_open, session_close, sessions (#3434): the requirement, the lease's seconds, a session's id, closed ones too.
+        "requirements" if method == "session_open" => Obj,
+        "ttl_s" if method == "session_open" => Int,
+        "session" if method == "session_close" => Str,
+        "all" if method == "sessions" => Bool,
         // sdk_request (#3338): its object payload, a deadline in ms, one of the app's processes.
         "payload" if method == "sdk_request" => Obj,
         "timeout_ms" if method == "sdk_request" => Int,

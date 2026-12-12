@@ -516,6 +516,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `memory_sample`
   - `tooling_inventory`
   - `tooling_check`
+  - `tooling_sdk`
   - `tooling_install`
   - `tooling_stage`
   - `tooling_apply`
@@ -544,6 +545,9 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `plan_cancel`
   - `pools`
   - `pool_run`
+  - `session_open`
+  - `session_close`
+  - `sessions`
 - `perf`
   - `perf_series`
   - `perf_metrics`
@@ -918,6 +922,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 
 <!-- generated:tasks -->
 - `car_start`
+- `session_open`
 - `car_prepare`
 - `prototype`
 - `failures_watch`

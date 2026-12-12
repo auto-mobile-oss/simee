@@ -82,6 +82,9 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     // Pool files in the state directory and calls through the table (#3435).
     "pools",
     "pool_run",
+    "session_open",
+    "session_close",
+    "sessions",
     // The host's inspection CA: simee's state directory (#1372).
     "inspect_ca",
     "audio_capture_stop",
@@ -161,7 +164,7 @@ mod tests {
         assert_eq!(
             problems("NO_SERVICE", &appended),
             [
-                "NO_SERVICE must follow METHODS' order (methods.rs), the order the macOS tests meet the methods in: move `inspect_ca` to just after `pool_run`"
+                "NO_SERVICE must follow METHODS' order (methods.rs), the order the macOS tests meet the methods in: move `inspect_ca` to just after `sessions`"
             ]
         );
         assert_eq!(

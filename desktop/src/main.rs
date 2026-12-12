@@ -618,7 +618,7 @@ impl State {
             self.prefs.current.prune_popouts(|u| devices.iter().any(|d| d.udid == u) || open.iter().any(|o| o == u));
         }
         if let Some(e) = scan.error {
-            self.status = Some(e);
+            self.status = Some(e.message);
         }
         if std::mem::take(&mut self.scan.resolve_pending) {
             // The refresh asked for this scan.
@@ -731,7 +731,7 @@ impl State {
             Platform::Ios => {
                 self.screen = None;
                 if self.ctx.is_none() {
-                    self.ctx = Some(device::open_context());
+                    self.ctx = Some(device::open_context().map_err(|e| e.message));
                 }
                 let (Some(Ok(ctx)), Some(waker)) = (&self.ctx, self.waker.clone()) else { return };
                 if self.live.as_ref().is_some_and(|l| l.udid == info.udid) {

@@ -684,11 +684,12 @@ pub fn fake_adb(android: &Android) -> FakeAdb {
     FakeAdb { log: dir.join("adb.log") }
 }
 
-/// The guest's `date`: reads the host's time plus the offset `cmd alarm set-time` left beside it.
-/// Setting it the `date -u` way isn't faked and fails loudly, as does any other form.
+/// The guest's `date`: reads the host's time plus the offset `cmd alarm set-time` left beside it,
+/// in whole seconds (`+%s.%N` prints no fraction: the host's `date` has no `%N`). Setting it the `date -u` way isn't faked and fails loudly, as does any other form.
 const FAKE_DATE: &str = r#"off=$(cat "$(dirname "$0")/clock.offset" 2>/dev/null || echo 0)
 case "$*" in
   "+%s") echo $(( $(/bin/date +%s) + off ));;
+  "+%s.%N") echo "$(( $(/bin/date +%s) + off )).000000000";;
   "+%z") /bin/date +%z;;
   *) echo "fake date: unhandled: $*" >&2; exit 2;;
 esac
@@ -1004,6 +1005,13 @@ impl FakeAdb {
         t.push_str(source);
         t.push('\n');
         std::fs::write(path, t).expect("apex mounts");
+    }
+
+    /// The next removals that take simee's mounts each find them still in the processes of one
+    /// line of `pids` afterwards (a process forked from one still holding the bind).
+    pub fn ca_stuck(&self, pids: &[&str]) {
+        let t: String = pids.iter().map(|p| format!("{p}\n")).collect();
+        std::fs::write(self.log.with_file_name("ca.stuck"), t).expect("stuck");
     }
 
     /// Unmounts the top mount over the fake guest's APEX store (another tool's going away).
@@ -2086,6 +2094,14 @@ case "$2" in
                     { grep -vqx simee-ca "$m" 2>/dev/null || [ -s "$sys" ]; } && echo @simee-ca:foreign
                     grep -qx simee-ca "$m" 2>/dev/null && echo @simee-ca:covered && fail=1;;
                   *) rm -f "$m";;
+                esac
+                # `ca.stuck`: lines of pids that still had simee's bind after the unmounts, one
+                # line taken per removal (a process that forked from one holding it, #3188).
+                case "$cmd" in *'@simee-ca:stuck'*)
+                  if [ -s "$d/ca.stuck" ]; then
+                    echo "@simee-ca:stuck $(head -n 1 "$d/ca.stuck")"; fail=1
+                    tail -n +2 "$d/ca.stuck" > "$d/ca.stuck.n"; mv "$d/ca.stuck.n" "$d/ca.stuck"
+                  fi;;
                 esac
               fi
               fi
