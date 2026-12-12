@@ -335,7 +335,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_section_or_unparseable_output_is_none() {
+    fn missing_section_or_unparsable_output_is_none() {
         let no_active: String = EXCERPT.lines().filter(|l| !l.starts_with("activeWatchFaceComponent=")).collect::<Vec<_>>().join("\n");
         for text in [
             "",
