@@ -1,6 +1,6 @@
 //! The SDK emulator's flags emu doesn't act on: which of them is harmless, which changes what a
 //! script gets, and which changes what boots (the table is in docs/android.md "SDK emulator
-//! flags"). Flags emu implements are matched in `args::parse` and never reach here.
+//! flags", and a test keeps the two in step). Flags emu implements are matched in `args::parse` and never reach here.
 
 /// What ignoring a flag costs the script that passed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9,9 +9,9 @@ pub enum Class {
     Harmless,
     /// The guest or a client sees different behavior (snapshots, DNS, proxy, time zone, ...).
     Unsupported,
-    /// Stock would boot other images or disks: ignoring it boots the wrong device, so emu refuses
-    /// it unless `-allow-ignored-flags`.
-    Refused,
+    /// Stock would boot other images or disks: ignoring it boots a different device, so the
+    /// warning says so.
+    Boot,
 }
 
 /// A flag stock accepts that emu doesn't implement: its class, and whether it takes a value.
@@ -20,12 +20,11 @@ pub struct Stock {
     pub takes_value: bool,
 }
 
-const HARMLESS_VALUE: &[&str] = &[
+pub(crate) const HARMLESS_VALUE: &[&str] = &[
     "skin",
     "skindir",
     "keyset",
     "scale",
-    "window-size",
     "dpi-device",
     "metrics-to-file",
     "metrics-collection",
@@ -36,11 +35,31 @@ const HARMLESS_VALUE: &[&str] = &[
     "grpc-allowlist",
     "engine",
     "debug",
-    "accel",
+    "charmap",
+    "studio-params",
+    "audio-in",
+    "audio-out",
+    "cpu-delay",
+    "onion",
+    "onion-alpha",
+    "onion-rotation",
+    "trace",
+    "code-profile",
+    "shared-net-id",
+    "nand-limits",
+    "image",
+    "gps",
     "waterfall",
+    "stdouterr-file",
+    "sim-access-rules-file",
+    "rootcanal-default-commands-file",
+    "rootcanal-controller-properties-file",
+    "icc-profile",
+    "help-keyset-file",
+    "accel",
 ];
 
-const HARMLESS_SWITCH: &[&str] = &[
+pub(crate) const HARMLESS_SWITCH: &[&str] = &[
     "qt-hide-window",
     "grpc-use-token",
     "grpc-use-jwt",
@@ -63,12 +82,18 @@ const HARMLESS_SWITCH: &[&str] = &[
     "no-snapshot-save",
     "no-snapshot-update-time",
     "skip-adb-auth",
+    "is-restart",
+    "dynamic_skin",
+    "enable-kvm",
+    "raw-keys",
+    "useaudio",
+    "fixed-scale",
+    "no-nested-warnings",
+    "detect-image-hang",
     "no-accel",
-    "noaudio",
-    "crash-report",
 ];
 
-const UNSUPPORTED_VALUE: &[&str] = &[
+pub(crate) const UNSUPPORTED_VALUE: &[&str] = &[
     "ports",
     "packet-streamer-endpoint",
     "feature",
@@ -91,32 +116,35 @@ const UNSUPPORTED_VALUE: &[&str] = &[
     "wifi-client-port",
     "wifi-server-port",
     "wifi-tap",
+    "wifi-tap-script-up",
+    "wifi-tap-script-down",
     "wifi-user-mode-options",
     "tcpdump",
     "report-console",
-    "icc-profile",
     "acpi-config",
     "bootchart",
     "screen",
     "check-snapshot-loadable",
     "quit-after-boot",
     "camera-delay-adjust",
+    "netsim-args",
 ];
 
-const UNSUPPORTED_SWITCH: &[&str] = &["shell", "snapshot-list", "no-passive-gps", "no-sim", "webcam-list", "delay-adb"];
+pub(crate) const UNSUPPORTED_SWITCH: &[&str] =
+    &["shell", "snapshot-list", "no-passive-gps", "no-sim", "webcam-list", "delay-adb", "force-snapshot-load", "netsim", "no-netsim"];
 
-const REFUSED_VALUE: &[&str] =
-    &["kernel", "ramdisk", "system", "vendor", "data", "initdata", "sdcard", "partition-size", "cache", "encryption-key", "datadir"];
+pub(crate) const BOOT_VALUE: &[&str] =
+    &["kernel", "ramdisk", "system", "vendor", "data", "initdata", "sdcard", "partition-size", "cache", "datadir", "encryption-key"];
 
-const REFUSED_SWITCH: &[&str] = &["writable-system"];
+pub(crate) const BOOT_SWITCH: &[&str] = &["writable-system"];
 
 /// `flag` (without its dashes) as stock's `emulator -help-all` lists it, or None for a name stock
 /// doesn't have: a typo, or a newer flag than this table.
 pub fn lookup(flag: &str) -> Option<Stock> {
     let of = |class, takes_value| Some(Stock { class, takes_value });
     let tables: [(&[&str], Class, bool); 6] = [
-        (REFUSED_VALUE, Class::Refused, true),
-        (REFUSED_SWITCH, Class::Refused, false),
+        (BOOT_VALUE, Class::Boot, true),
+        (BOOT_SWITCH, Class::Boot, false),
         (UNSUPPORTED_VALUE, Class::Unsupported, true),
         (UNSUPPORTED_SWITCH, Class::Unsupported, false),
         (HARMLESS_VALUE, Class::Harmless, true),
@@ -127,8 +155,8 @@ pub fn lookup(flag: &str) -> Option<Stock> {
             return of(class, takes_value);
         }
     }
-    // `-debug-<tag>`, `-no-debug-<tag>` (log tags) and `-help-<option>` (usage text).
-    if flag.starts_with("debug-") || flag.starts_with("no-debug-") || flag.starts_with("help-") {
+    // `-debug-<tag>`, `-debug-no-<tag>` (log tags) and `-help-<option>` (usage text).
+    if flag.starts_with("debug-") || flag.starts_with("debug-no-") || flag.starts_with("help-") {
         return of(Class::Harmless, false);
     }
     None
@@ -150,7 +178,7 @@ mod tests {
 
     #[test]
     fn a_flag_is_in_one_table_only() {
-        let all = [HARMLESS_VALUE, HARMLESS_SWITCH, UNSUPPORTED_VALUE, UNSUPPORTED_SWITCH, REFUSED_VALUE, REFUSED_SWITCH].concat();
+        let all = [HARMLESS_VALUE, HARMLESS_SWITCH, UNSUPPORTED_VALUE, UNSUPPORTED_SWITCH, BOOT_VALUE, BOOT_SWITCH].concat();
         let mut seen = std::collections::HashSet::new();
         for f in all {
             assert!(seen.insert(f), "-{f} is listed twice");
@@ -160,9 +188,9 @@ mod tests {
     #[test]
     fn lookup_classifies_each_kind() {
         let s = lookup("kernel").expect("kernel");
-        assert_eq!((s.class, s.takes_value), (Class::Refused, true));
+        assert_eq!((s.class, s.takes_value), (Class::Boot, true));
         let s = lookup("writable-system").expect("writable-system");
-        assert_eq!((s.class, s.takes_value), (Class::Refused, false));
+        assert_eq!((s.class, s.takes_value), (Class::Boot, false));
         let s = lookup("dns-server").expect("dns-server");
         assert_eq!((s.class, s.takes_value), (Class::Unsupported, true));
         let s = lookup("no-snapshot").expect("no-snapshot");
@@ -175,7 +203,7 @@ mod tests {
     fn entries_are_classified_by_their_flag() {
         assert_eq!(class_of_entry("-timezone Europe/Paris"), Class::Unsupported);
         assert_eq!(class_of_entry("-no-skin"), Class::Harmless);
-        assert_eq!(class_of_entry("-kernel /k"), Class::Refused);
+        assert_eq!(class_of_entry("-kernel /k"), Class::Boot);
         assert_eq!(class_of_entry("-qemu -m 2048"), Class::Unsupported);
     }
 }

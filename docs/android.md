@@ -69,23 +69,29 @@ SDK emulator flag is in [SDK emulator flags](#sdk-emulator-flags-3274).
 ## SDK emulator flags (#3274)
 
 A script that passes a flag emu doesn't implement must find out when it starts, not from what the
-device does. Every flag of stock's `emulator -help-all` is in one of four classes
-(`apps/emu/src/stock_flags.rs` holds the tables, a test checks no flag is in two):
+device does. Every flag emu doesn't act on is classed in `apps/emu/src/stock_flags.rs`, and each
+prints a stderr line naming it, without `-verbose`. Nothing is refused by default, so a script
+written for stock keeps starting; `-strict-flags` refuses every flag emu doesn't act on, and every
+flag it doesn't know, naming each.
+
+The inventory is stock's documented options
+([command-line reference](https://developer.android.com/studio/run/emulator-commandline), its
+deprecated list included) plus the options Android Studio and the SDK's `-help-all` show; a flag in
+none of the lists is "unknown": warned about the same way, and a reason to file an issue. Tests
+check that each flag below reaches the ignored list (none is shadowed by a handled flag) and that
+this table names every flag of the code's tables.
 
 | Class | Flags | What emu does |
 |---|---|---|
-| Implemented | `-avd`/`@name`, `-port`, `-cores`, `-memory`, `-read-only`, `-wipe-data`, `-show-kernel`, `-verbose`/`-debug-init`, `-logcat`, `-logcat-output`, `-no-boot-anim`, `-no-window`, `-no-audio`, `-audio none`, `-allow-host-audio`, `-gpu`, `-grpc`, `-netspeed`, `-netdelay`, `-netfast`, `-camera-back`, `-camera-front`, `-prop`, `-accel`/`-no-accel` (software mode only), `-list-avds`, `-version`, `-help` | acts on it |
-| Harmless | `-skin`, `-skindir`, `-no-skin`, `-scale`, `-window-size`, `-dpi-device`, `-keyset`, `-no-hidpi-scaling`, `-no-mouse-reposition`, `-no-location-ui`, `-qt-hide-window`, `-no-metrics`, `-metrics-to-file`, `-metrics-to-console`, `-metrics-collection`, `-grpc-use-token`, `-grpc-use-jwt`, `-grpc-tls-*`, `-grpc-allowlist`, `-idle-grpc-timeout`, `-no-jni`, `-use-system-libs`, `-restart-when-stalled`, `-engine`, `-ranchu`, `-no-cache`, `-no-snapshot`, `-no-snapshot-load`, `-no-snapshot-save`, `-no-snapshot-update-time` (every boot is a full boot), `-debug <tags>`, `-debug-<tag>`, `-help-<option>`, `-skip-adb-auth`, `-noaudio`, `-crash-report`, `-waterfall`, `-accel` outside software mode | ignored; one stderr line, `emu: no effect here, ignored: ...` |
-| Unsupported | `-snapshot`, `-snapstorage`, `-snapshot-list`, `-check-snapshot-loadable`, `-dns-server`, `-http-proxy`, `-timezone`, `-ports`, `-feature`, `-selinux`, `-radio`, `-gsm-modem`, `-phone-number`, `-change-language`, `-change-country`, `-change-locale`, `-wifi-*`, `-tcpdump`, `-report-console`, `-shell`, `-shell-serial`, `-screen`, `-id`, `-cache-size`, `-virtualscene-poster`, `-packet-streamer-endpoint`, `-icc-profile`, `-acpi-config`, `-bootchart`, `-no-passive-gps`, `-no-sim`, `-webcam-list`, `-delay-adb`, `-quit-after-boot`, `-camera-delay-adjust`, `-qemu ...` | ignored; one stderr line, `emu: not implemented, ignored: ...`; `-strict-flags` refuses it |
-| Refused | `-kernel`, `-ramdisk`, `-system`, `-vendor`, `-data`, `-initdata`, `-sdcard`, `-partition-size`, `-cache`, `-datadir`, `-encryption-key`, `-writable-system` | exit 1 naming the flag: stock boots other images or disks with them, so ignoring one boots the wrong device. `-allow-ignored-flags` ignores them with the warning |
+| Implemented | `-avd`/`@name`, `-port`, `-cores`, `-memory`, `-read-only`, `-wipe-data`, `-show-kernel`, `-verbose`/`-debug-init`, `-logcat`, `-logcat-output`, `-no-boot-anim`, `-no-window`, `-no-audio`/`-noaudio`, `-audio none`, `-allow-host-audio`, `-gpu`, `-grpc`, `-netspeed`, `-netdelay`, `-netfast`, `-camera-back`, `-camera-front`, `-prop`, `-sysdir`, `-accel`/`-no-accel` (software mode only), `-accel-check`, `-list-avds`, `-version`, `-help` | acts on it |
+| Harmless | `-skin`, `-skindir`, `-keyset`, `-scale`, `-dpi-device`, `-metrics-to-file`, `-metrics-collection`, `-idle-grpc-timeout`, `-grpc-tls-key`, `-grpc-tls-cert`, `-grpc-tls-ca`, `-grpc-allowlist`, `-engine`, `-debug`, `-charmap`, `-studio-params`, `-audio-in`, `-audio-out`, `-cpu-delay`, `-onion`, `-onion-alpha`, `-onion-rotation`, `-trace`, `-code-profile`, `-shared-net-id`, `-nand-limits`, `-image`, `-gps`, `-waterfall`, `-stdouterr-file`, `-sim-access-rules-file`, `-rootcanal-default-commands-file`, `-rootcanal-controller-properties-file`, `-icc-profile`, `-help-keyset-file`, `-accel`, `-qt-hide-window`, `-grpc-use-token`, `-grpc-use-jwt`, `-no-skin`, `-noskin`, `-no-jni`, `-nojni`, `-use-system-libs`, `-no-hidpi-scaling`, `-no-mouse-reposition`, `-no-location-ui`, `-no-metrics`, `-metrics-to-console`, `-restart-when-stalled`, `-ranchu`, `-no-cache`, `-nocache`, `-no-snapshot`, `-no-snapshot-load`, `-no-snapshot-save`, `-no-snapshot-update-time`, `-skip-adb-auth`, `-is-restart`, `-dynamic_skin`, `-enable-kvm`, `-raw-keys`, `-useaudio`, `-fixed-scale`, `-no-nested-warnings`, `-detect-image-hang`, `-no-accel`, `-debug-<tag>`, `-debug-no-<tag>`, `-help-<option>` | no effect on the guest here; `emu: no effect here, ignored: ...` (`-no-snapshot*` and `-no-cache` match emu: every boot is a full boot) |
+| Unsupported | `-ports`, `-packet-streamer-endpoint`, `-feature`, `-virtualscene-poster`, `-dns-server`, `-http-proxy`, `-timezone`, `-shell-serial`, `-snapshot`, `-snapstorage`, `-id`, `-selinux`, `-radio`, `-cache-size`, `-gsm-modem`, `-phone-number`, `-change-language`, `-change-country`, `-change-locale`, `-wifi-client-port`, `-wifi-server-port`, `-wifi-tap`, `-wifi-tap-script-up`, `-wifi-tap-script-down`, `-wifi-user-mode-options`, `-tcpdump`, `-report-console`, `-acpi-config`, `-bootchart`, `-screen`, `-check-snapshot-loadable`, `-quit-after-boot`, `-camera-delay-adjust`, `-netsim-args`, `-shell`, `-snapshot-list`, `-no-passive-gps`, `-no-sim`, `-webcam-list`, `-delay-adb`, `-force-snapshot-load`, `-netsim`, `-no-netsim`, `-qemu ...` | the guest or a client behaves differently from stock; `emu: not implemented, ignored: ...` |
+| Boot-changing | `-kernel`, `-ramdisk`, `-system`, `-vendor`, `-data`, `-initdata`, `-sdcard`, `-partition-size`, `-cache`, `-datadir`, `-encryption-key`, `-writable-system` | stock boots other images, disks or a writable system with them, so ignoring one boots a different device; `emu: not implemented, ignored (stock boots something else with it): ...` |
+| Unknown | any other name | `emu: unknown flag, ignored: ...`; a value after it stays with it |
 
-A name that is in none of these (a typo, or a flag newer than the table) is refused by name, with
-or without a value after it; `-allow-ignored-flags` doesn't cover it. `-strict-flags` turns every
-warning into a refusal (it contradicts `-allow-ignored-flags`). `-ports` is listed once, as
-unsupported: emu takes `-port`. This table is the record of what a script can rely on; an
-unsupported flag you need is an issue. The gRPC service stock Android Studio talks to is partly there
-(`-grpc`: `streamAudio` and `injectAudio` only); every other method answers
-UNIMPLEMENTED.
+`-strict-flags` turns every line but the first into an error (exit 1, all offenders named). The
+gRPC service Android Studio's Running Devices talks to is partly there (`-grpc`: `streamAudio` and
+`injectAudio` only); every other method answers UNIMPLEMENTED.
 
 ## Linux hosts with KVM
 
