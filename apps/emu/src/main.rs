@@ -21,6 +21,9 @@ mod golden;
 // Builds and tests everywhere; only a boot on the hypervisor serves it.
 #[cfg_attr(not(hv), allow(dead_code))]
 mod grpc;
+// Builds and tests everywhere; only a boot on the hypervisor serves it.
+#[cfg_attr(not(hv), allow(dead_code))]
+mod grpc_machine;
 #[cfg(windows)]
 mod host_windows;
 mod instance;
@@ -606,6 +609,36 @@ fn boot(_: &emu_avd::Env, name: &str, _: &args::Opts, _: std::sync::mpsc::Receiv
     anyhow::bail!("cannot boot {name}: {NO_BOOT}{INTEL_MAC}")
 }
 
+/// What the gRPC service reaches: the audio taps, and the unary methods' input devices, frame
+/// store and run state.
+#[cfg(hv)]
+fn grpc_services(inst: &instance::Instance, opts: &args::Opts) -> grpc::Services {
+    let plan = inst.plan(opts);
+    let mut services = grpc::Services::new(
+        inst.audio_tap.clone(),
+        inst.audio_inject.clone(),
+        std::sync::Arc::new(grpc_machine::Devices::new(inst.inputs.clone())),
+        std::sync::Arc::new(grpc_machine::Display(inst.display.clone())),
+        std::sync::Arc::new(grpc_machine::Machine { inputs: inst.inputs.clone() }),
+    );
+    let hypervisor_type = if cfg!(target_os = "macos") {
+        4
+    } else if cfg!(windows) {
+        5
+    } else {
+        2
+    };
+    services.vm_config =
+        emu_proto::grpc::controller::VmConfiguration { hypervisor_type, cpu_cores: plan.cpus, ram_size_bytes: plan.ram_bytes };
+    let (w, h, dpi) = plan.screen;
+    services.hardware_config = std::sync::Arc::new(vec![
+        ("hw.lcd.width".into(), w.to_string()),
+        ("hw.lcd.height".into(), h.to_string()),
+        ("hw.lcd.density".into(), dpi.to_string()),
+    ]);
+    services
+}
+
 /// Once the guest has booted, a foldable tells it its posture (stock sends it after boot).
 #[cfg(hv)]
 fn announce_fold_at_boot(cfg: &mut emu_vmm::MachineConfig, fold: Option<std::sync::Arc<fold::Foldable>>) {
@@ -790,7 +823,7 @@ fn boot(
     let grpc_lines = match grpc::wanted(opts.grpc, env.as_deref()) {
         Ok(None) => String::new(),
         Ok(Some(port)) => {
-            let services = grpc::Services { tap: inst.audio_tap.clone(), inject: inst.audio_inject.clone() };
+            let services = grpc_services(&inst, opts);
             match grpc::start(port, services) {
                 Ok(server) => {
                     if opts.verbose {

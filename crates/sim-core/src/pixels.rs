@@ -304,9 +304,56 @@ pub fn hello_width_for((width, height): (u32, u32), max_size: u32) -> u32 {
     width.div_ceil(factor).max(1)
 }
 
+/// Tightly packed RGBA resized to `to_width` x `to_height` by nearest neighbor: what a client's
+/// requested screenshot size asks for. A zero size is an empty image; `rgba` must hold
+/// `width * height` pixels, else the result is None.
+pub fn resize_nearest(width: u32, height: u32, rgba: &[u8], to_width: u32, to_height: u32) -> Option<Vec<u8>> {
+    if rgba.len() != width as usize * height as usize * 4 {
+        return None;
+    }
+    if (width, height) == (to_width, to_height) {
+        return Some(rgba.to_vec());
+    }
+    if width == 0 || height == 0 {
+        return (to_width == 0 || to_height == 0).then(Vec::new);
+    }
+    let mut out = Vec::with_capacity(to_width as usize * to_height as usize * 4);
+    for y in 0..u64::from(to_height) {
+        let sy = (y * u64::from(height) / u64::from(to_height)) as usize;
+        let row = &rgba[sy * width as usize * 4..][..width as usize * 4];
+        for x in 0..u64::from(to_width) {
+            let sx = (x * u64::from(width) / u64::from(to_width)) as usize;
+            out.extend_from_slice(&row[sx * 4..sx * 4 + 4]);
+        }
+    }
+    Some(out)
+}
+
+/// Drops the alpha byte of every pixel: packed RGB888 rows.
+pub fn rgba_to_rgb(rgba: &[u8]) -> Vec<u8> {
+    rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resize_nearest_samples_the_source_pixel_under_each_target_pixel() {
+        // 2x2: red green / blue white.
+        let src = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
+        assert_eq!(resize_nearest(2, 2, &src, 2, 2).as_deref(), Some(&src[..]));
+        assert_eq!(resize_nearest(2, 2, &src, 1, 1).as_deref(), Some(&src[..4]));
+        let up = resize_nearest(2, 2, &src, 4, 2).expect("up");
+        assert_eq!(&up[..16], &[255, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255]);
+        assert_eq!(resize_nearest(2, 2, &src[..8], 2, 2), None, "short buffer");
+        assert_eq!(resize_nearest(2, 2, &src, 0, 5).as_deref(), Some(&[][..]));
+    }
+
+    #[test]
+    fn rgba_to_rgb_drops_alpha() {
+        assert_eq!(rgba_to_rgb(&[1, 2, 3, 4, 5, 6, 7, 8]), [1, 2, 3, 5, 6, 7]);
+    }
 
     /// The box filter `downscale` replaced, kept as the reference.
     fn naive(width: u32, height: u32, rgba: &[u8], factor: u32) -> Vec<u8> {
