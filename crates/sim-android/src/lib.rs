@@ -112,6 +112,9 @@ pub struct Android {
     /// The settings agent's dex to push (`settings_agent`), in place of the one built and cached
     /// on this host.
     pub settings_agent_dex: Option<PathBuf>,
+    /// The pause between two of `settle`'s probes, in place of a second. A test's fake guest moves
+    /// its uptime on per probe, so its probes needn't be a second apart.
+    pub settle_every: Option<Duration>,
 }
 
 impl Default for Android {
@@ -355,7 +358,7 @@ impl Android {
     /// [`Android::new`] sharing `stock`, the stock-emulator lookups' memory, with whoever else
     /// holds it (every `Android` of [`Android::new`] shares the process's one).
     pub fn with_stock(env: Env, stock: std::sync::Arc<listing::StockCache>) -> Self {
-        Android { env, running_dir: emu_avd::running_dir(), xserver: None, stock, settings_agent_dex: None }
+        Android { env, running_dir: emu_avd::running_dir(), xserver: None, stock, settings_agent_dex: None, settle_every: None }
     }
 
     /// [`Android::new`] asking `host` about processes instead of the kernel.
@@ -366,6 +369,7 @@ impl Android {
             xserver: None,
             stock: std::sync::Arc::new(listing::StockCache::new(host)),
             settings_agent_dex: None,
+            settle_every: None,
         }
     }
 

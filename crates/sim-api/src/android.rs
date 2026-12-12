@@ -1006,22 +1006,6 @@ fn settle_tree(sample: &sim_android::settle::CpuSample) -> crate::settle::Tree {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    /// [`settle_every`] on this thread when set: a test's fake guest moves its uptime on per probe,
-    /// not per second, so its probes needn't be a second apart (#3373).
-    static SETTLE_EVERY: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
-}
-
-/// The pause between two of `settle`'s probes: a second.
-fn settle_every() -> Duration {
-    #[cfg(test)]
-    if let Some(every) = SETTLE_EVERY.get() {
-        return every;
-    }
-    Duration::from_secs(1)
-}
-
 /// `settle` on a running AVD: iOS's rule, parameters and result, over the guest's own process
 /// table (one adb probe a second, timed on the guest's clock), so it measures the device and not
 /// the emulator around it. A guest that settled with an "Application Not Responding" dialog in
@@ -1034,7 +1018,7 @@ fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value
     }
     let traced = crate::params::opt_bool(p, "settle_trace")?.unwrap_or(false);
     let adb = d.adb(android)?;
-    let mut clock = crate::settle::Host { start: std::time::Instant::now(), every: settle_every() };
+    let mut clock = crate::settle::Host { start: std::time::Instant::now(), every: android.settle_every.unwrap_or(Duration::from_secs(1)) };
     let sample = || adb.cpu_sample().ok().map(|s| (s.uptime_s, settle_tree(&s)));
     let settler = crate::settle::settler(rule, false, traced);
     let crate::settle::Settled { at, settler } = crate::settle::wait(settler, timeout, sample, &mut clock, || crate::settle::Gate::Open);
@@ -5081,8 +5065,7 @@ mod tests {
 
     #[test]
     fn settle_waits_for_a_quiet_guest_and_answers_in_the_ios_shape() {
-        let (mut s, root, adb, _emulator) = session("settle");
-        quick_settle_probes();
+        let (mut s, root, adb, _emulator) = quick_settle_session("settle");
         // The fake guest: system_server at 60% of a core over the first second, 2% after.
         let r = run(&mut s, "settle", json!({"window_s": 1, "cpu_pct": 10, "timeout_s": 30})).expect("settled");
         let mut keys: Vec<&str> = r.as_object().expect("object").keys().map(String::as_str).collect();
@@ -5099,9 +5082,10 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    /// `settle`'s probes on this thread back to back: the fake guest's uptime moves 1 s per probe.
-    fn quick_settle_probes() {
-        super::SETTLE_EVERY.set(Some(Duration::from_millis(10)));
+    /// [`session`] whose `settle` probes follow each other at once: the fake guest's uptime moves
+    /// 1 s per probe (#3373).
+    fn quick_settle_session(tag: &str) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator) {
+        session_with(tag, |android, _| android.settle_every = Some(Duration::from_millis(10)))
     }
 
     /// The session's fake adb, with `adb shell <line>` answering `out` (the rest still the
@@ -5123,8 +5107,7 @@ mod tests {
 
     #[test]
     fn a_quiet_guest_with_an_anr_dialog_in_front_is_not_settled_and_says_whose() {
-        let (mut s, root, _adb, _emulator) = session("settleanr");
-        quick_settle_probes();
+        let (mut s, root, _adb, _emulator) = quick_settle_session("settleanr");
         focus_is(
             &root,
             "  Display: mDisplayId=0 rootTasks=2\n  mCurrentFocus=Window{8f1c2a3 u0 Application Not Responding: com.android.systemui}\n",
@@ -5137,8 +5120,7 @@ mod tests {
 
     #[test]
     fn a_quiet_guest_with_the_launcher_in_front_still_settles() {
-        let (mut s, root, _adb, _emulator) = session("settlefocus");
-        quick_settle_probes();
+        let (mut s, root, _adb, _emulator) = quick_settle_session("settlefocus");
         focus_is(
             &root,
             "  Display: mDisplayId=0 rootTasks=2\n  mCurrentFocus=Window{4c2d1e0 u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}\n",
