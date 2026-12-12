@@ -3015,7 +3015,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "car_stop",
         "device",
-        "Stop the phone's Desktop Head Unit (and its private Xvfb) and remove its adb forward; a head unit that already exited just has its record cleared",
+        "Stop the phone's Desktop Head Unit (and its private Xvfb) and remove its console redirect (or the adb forward that stood in for it); a head unit that already exited just has its record cleared",
     ),
     (
         "rotary",
