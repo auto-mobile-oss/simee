@@ -677,7 +677,7 @@ build waits for (10.5 s and 21 s on the Mac in the epic; not measured on this VM
 | `ios` (macOS only; Linux builds `ios_unavailable.rs`) | 10,100 | 19 | 13 |
 | `prefs` | 6,300 | 3: `ios`, `methods`, `params` | 6 |
 | `links` (with `links/wear`) | 5,000 | 5 | 4 |
-| `camera`, `camera_device` | 4,800 | 7: `forward`, `ios`, `launchd_env`, `methods`, `params`, `shutdown`, `transport` | 2 (`ios`, `methods`) |
+| `camera`, `camera_device` (moved in step 2a) | 4,800 | 7: `forward`, `ios`, `launchd_env`, `methods`, `params`, `shutdown`, `transport` (and, found in step 2a, `lib.rs`'s `serving`, `default_socket`, `desktop_socket` and `Client`) | 2 (`ios`, `methods`) |
 | `stream` | 3,200 | 4 | 5 |
 
 The coupling is one hub, not a layered tree. Nearly every module reaches back into two files:
@@ -747,3 +747,48 @@ The bar for this step is no regression, and it holds. The lib and test units tog
 before and 91 s after, one run each, which is inside what this VM varies by; the payoff is
 step 2's, as planned. The clean `--workspace` critical path was not remeasured: the VM's 11 GB of disk does
 not fit a whole-workspace test build.
+
+### Split step 2a: `sim-api-camera` (#3423)
+
+`camera` and `camera_device` (4,763 lines with their tests) moved to a crate below `sim-api`
+(`simee-api-camera`; `camera` is its `lib.rs`, `camera_device` its `device`). `sim-api` re-exports
+it as `camera`, so no path in it or in a caller changed. The first leaf showed what a leaf needs
+of the rest, which the table above undercounted:
+
+- `launchd_env` (451 lines, pure) moved down into `sim-api-core`: the CarPlay and icon-drag shims,
+  the shaper and `ios` use it too.
+- `forward` could not move (the recorder uses it, and it names `Client` and the table). What the
+  camera takes from `forward` and `lib.rs` (`serving`, `is_desktop`, `serves_on`, the two sockets,
+  the handshake with another server, a simulator's surfaces) is one trait, `Process`, that
+  `sim-api` implements in `camera_host.rs`; `Peer` is a connection after the handshake.
+- The `Session` it read (`s.android`, `s.ios`, `s.camera`, the device sets) is another,
+  `Ctx: Methods`, whose `camera_and_ios` hands out the two borrows together. The iOS backend is
+  an `IosHost` the camera already had a trait for; `Backend`, which wraps it, moved to `camera_host.rs`.
+  `Session` itself stays in `sim-api`: step 2's question was whether it becomes generic, and for a leaf
+  that is a trait object, not a type parameter.
+- The feeds live in a static, so they hold the `&'static dyn Process` they were first made with.
+- Tests: 55 stay with the module and run through `testing::TestCtx`, a session without the table
+  (an AVD's name or a simulator's UDID resolves, nothing else), over the module's fakes (`testing`,
+  behind the `testing` feature so `sim-api`'s tests share them). 14 need the real table or this
+  process and are `sim-api`'s `camera_tests.rs`: `boot`'s camera flags, the schema and docs check,
+  and the real handshake rules; `camera_host.rs` keeps the one test of a Windows-only helper. The
+  tests of a call to another server run in the crate against `TestProcess`, which speaks JSON
+  lines with no handshake; `camera_tests.rs` has their real-handshake counterparts.
+
+`cargo test -p simee-api --no-run -j 4 --timings`, a clean target dir (dependencies fetched first),
+a 4-CPU, 7 GB Linux VM, 2026-12-12, no incremental output and no debug info (`scripts/low-disk.sh env`),
+one clean run each, before at `origin/main` (`82b4d5ad`) and after in a separate target dir (not
+the quiet-host protocol: a development log, the same VM and hour for both rows). The edit rebuild
+appends one comment line to `crates/sim-api/src/lib.rs`, then the same command, three runs:
+
+| Measurement | Before (`82b4d5ad`) | After | Change |
+|---|---|---|---|
+| Clean `simee-api` test build, wall | 150 s | 141 s | -6% (one run each; the VM's spread is about this size) |
+| `simee-api` lib unit | 24.1 s | 21.8 s | -2.3 s |
+| `simee-api` test unit | 59.0 s | 54.6 s | -4.4 s |
+| `simee-api-camera` lib unit | | 1.3 s | |
+| `simee-api` edit rebuild, 3 runs | 81.8, 85.8, 99.9 s (median 85.8) | 75.2, 79.1, 76.7 s (median 76.7) | -11% median |
+
+The edit rebuild is the number that decides whether leaf extraction pays: its median drops 9 s
+(the lib and test units together lose 6.7 s of 83 s), about the share of the unit that left. With
+three rebuilds a side on a shared VM that is a direction, not a result.

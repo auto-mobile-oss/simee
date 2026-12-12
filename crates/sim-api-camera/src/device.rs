@@ -12,12 +12,12 @@
 //!   callback, then one copy out of the locked surface (`sim_coresim::Display::capture`) when its
 //!   seed says the contents changed, at most at the camera's rate.
 //!
-//! [`DeviceOpener`] is the server's camera opener: `device:` here, everything else through
+//! `DeviceOpener` is the server's camera opener: `device:` here, everything else through
 //! `sim_camera::HostOpener`. An iOS simulator's feed reads it directly; an Android device's camera
-//! reads it through a feed the server serves its emu (`feed:<socket>`, `crate::camera`). emu links
+//! reads it through a feed the server serves its emu (`feed:<socket>`, the crate root). emu links
 //! `sim-camera` only, so it never links this.
 //!
-//! [`describe`] resolves a `device:` name for `camera_link` (`booted` included, so a self-link
+//! `describe` resolves a `device:` name for `camera_link` (`booted` included, so a self-link
 //! can't hide behind it) and reads the source's screen size now, so a region off the screen is
 //! refused when it is linked.
 
@@ -148,7 +148,7 @@ fn ios(name: &str, saved_kind: bool, _screen: Arc<Screen>, _spec: FrameSpec) -> 
 /// names a feedback check compares (an AVD's id; a simulator's UDID and name; `booted` resolved)
 /// and its screen size now, when it is running.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SourceDevice {
+pub struct SourceDevice {
     pub names: Vec<String>,
     pub screen: Option<(u32, u32)>,
 }
@@ -211,7 +211,7 @@ fn classify(
 fn ios_describe(query: &str) -> std::result::Result<Option<SourceDevice>, String> {
     use sim_core::device::DeviceState;
     sim_coresim::autoreleasepool(|| {
-        let Ok(set) = crate::params::device_set(&serde_json::Value::Null) else { return Ok(None) };
+        let Ok(set) = sim_api_core::params::device_set(&serde_json::Value::Null) else { return Ok(None) };
         let Ok(context) = sim_coresim::Context::open(set.as_deref()) else { return Ok(None) };
         let Ok(device) = context.device(query) else { return Ok(None) };
         let info = device.selection_info();
@@ -450,7 +450,7 @@ mod ios {
 
     fn open(name: &str, presented: &Arc<Presented>) -> Result<(Context, Device, Display, FrameWatch)> {
         // A device a camera follows is in the environment's device set (#409), as the link outlives the call.
-        let set = crate::params::device_set(&serde_json::Value::Null).map_err(|e| Error::Invalid(format!("device:{name}: {e}")))?;
+        let set = sim_api_core::params::device_set(&serde_json::Value::Null).map_err(|e| Error::Invalid(format!("device:{name}: {e}")))?;
         let context =
             Context::open(set.as_deref()).map_err(|e| Error::Unavailable(format!("device:{name}: the simulator service: {e}")))?;
         let device =

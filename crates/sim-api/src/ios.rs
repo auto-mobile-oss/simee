@@ -5533,7 +5533,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             plan.charged = called.elapsed();
             let mut timed = boot_device(&d, &plan, &crate::progress::launching)?;
             // The device's saved camera links (#323): its feed and the device-wide injection.
-            crate::camera::ios_booted(s, &d.info().udid);
+            crate::camera::ios_booted(&mut crate::camera_host::Backend(s), &crate::camera_host::PROCESS, &d.info().udid);
             // `ready: "ui"` (#2485): then SpringBoard's screen readable, before the boot's deadline
             // (after the settle wait, when there is one): `settle {ready: "ui"}`'s wait, on `auto`
             // (`boot` takes no `backend`). A UI that isn't readable in time leaves the boot's

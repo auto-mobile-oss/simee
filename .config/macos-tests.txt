@@ -10,6 +10,7 @@
 simee
 simee-android
 simee-api
+simee-api-camera
 simee-api-core
 simee-apple-tooling
 simee-audio
