@@ -215,6 +215,7 @@ pub mod r8;
 pub mod redact;
 pub mod redir;
 pub mod relaunch;
+pub mod renderer;
 pub mod resample;
 pub mod reuse;
 pub mod root_access;
