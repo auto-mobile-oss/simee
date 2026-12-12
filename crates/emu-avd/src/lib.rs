@@ -34,6 +34,7 @@ pub use bootconfig::BootConfig;
 pub use ini::parse_ini;
 use sim_core::exe::{self, Os};
 use sim_core::form_factor::{ANDROID_GLASSES_SCREEN, Density, FormFactor, Profile, Shape, android_profile};
+use sim_core::sdk_setting::{self, SdkSetting};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -93,10 +94,26 @@ pub enum SdkSource {
     AndroidSdkRoot,
     /// An [`Env`] built with an explicit root, not read from the variables.
     Given,
+    /// The folder saved in simee's own config ([`sim_core::sdk_setting`]), used when neither
+    /// variable is set.
+    Setting,
     /// The platform's standard location ([`default_sdk`]), installed.
     Default,
     /// Nothing set and no SDK at the standard location.
     None,
+}
+
+impl SdkSource {
+    /// What chose the root, as `doctor` and `tooling_sdk` name it.
+    pub fn label(self) -> &'static str {
+        match self {
+            SdkSource::AndroidHome => "ANDROID_HOME",
+            SdkSource::AndroidSdkRoot => "ANDROID_SDK_ROOT",
+            SdkSource::Given => "an explicit root",
+            SdkSource::Setting => "simee's SDK location setting",
+            SdkSource::Default | SdkSource::None => "the standard location",
+        }
+    }
 }
 
 /// The SDK root and why: the variable (or default) that chose it, and warnings about the
@@ -114,13 +131,27 @@ pub struct SdkChoice {
 impl SdkChoice {
     /// The choice for the process's environment.
     pub fn from_env() -> SdkChoice {
-        let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let home = home_dir(&var, Os::HOST).or_else(std::env::home_dir).unwrap_or_else(|| PathBuf::from("."));
-        SdkChoice::resolve(&var, &home, Os::HOST, &|p: &Path| p.is_dir())
+        SdkChoice::from_env_with(&sdk_setting::read_current())
     }
 
-    /// The choice over the variables `var` reads, with `is_dir` saying what exists.
-    pub fn resolve(var: &dyn Fn(&str) -> Option<PathBuf>, home: &Path, os: Os, is_dir: &dyn Fn(&Path) -> bool) -> SdkChoice {
+    /// [`SdkChoice::from_env`] with the saved SDK location `setting` given, not read from the
+    /// process's state directory.
+    pub fn from_env_with(setting: &SdkSetting) -> SdkChoice {
+        let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let home = home_dir(&var, Os::HOST).or_else(std::env::home_dir).unwrap_or_else(|| PathBuf::from("."));
+        SdkChoice::resolve(&var, &home, Os::HOST, &|p: &Path| p.is_dir(), setting)
+    }
+
+    /// The choice over the variables `var` reads, with `is_dir` saying what exists. `setting` is
+    /// the saved SDK location, weighed after both variables and before the standard location; it
+    /// is an argument so tests never read the user's file.
+    pub fn resolve(
+        var: &dyn Fn(&str) -> Option<PathBuf>,
+        home: &Path,
+        os: Os,
+        is_dir: &dyn Fn(&Path) -> bool,
+        setting: &SdkSetting,
+    ) -> SdkChoice {
         let set: Vec<(&'static str, SdkSource, PathBuf)> =
             [("ANDROID_HOME", SdkSource::AndroidHome), ("ANDROID_SDK_ROOT", SdkSource::AndroidSdkRoot)]
                 .into_iter()
@@ -145,6 +176,14 @@ impl SdkChoice {
             }
             return SdkChoice { root: Some(p.clone()), source: *src, warnings };
         }
+        match setting {
+            SdkSetting::Unset => {}
+            SdkSetting::Unreadable(why) => warnings.push(format!("the SDK location setting couldn't be read: {why}")),
+            SdkSetting::Folder(p) if is_dir(p) => return SdkChoice { root: Some(p.clone()), source: SdkSource::Setting, warnings },
+            SdkSetting::Folder(p) => {
+                warnings.push(format!("the SDK location setting is {}, which isn't a directory; using the standard location", p.display()))
+            }
+        }
         let p = default_sdk(var, home, os);
         if is_dir(&p) {
             SdkChoice { root: Some(p), source: SdkSource::Default, warnings }
@@ -160,8 +199,9 @@ impl SdkChoice {
             (Some(r), SdkSource::AndroidHome) => format!("SDK root {} (from ANDROID_HOME)", r.display()),
             (Some(r), SdkSource::AndroidSdkRoot) => format!("SDK root {} (from ANDROID_SDK_ROOT)", r.display()),
             (Some(r), SdkSource::Given) => format!("SDK root {} (given)", r.display()),
+            (Some(r), SdkSource::Setting) => format!("SDK root {} (from simee's SDK location setting)", r.display()),
             (Some(r), _) => format!("SDK root {} (the default location)", r.display()),
-            (None, _) => "no SDK root (ANDROID_HOME and ANDROID_SDK_ROOT are unset and the default location isn't installed)".to_owned(),
+            (None, _) => "no SDK root (ANDROID_HOME and ANDROID_SDK_ROOT are unset, no SDK location is saved and the default location isn't installed)".to_owned(),
         }
     }
 }
@@ -199,14 +239,20 @@ impl Env {
     /// the OS reports it; only a host that has neither falls back to the current directory.
     pub fn from_env() -> Env {
         let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-        Env::resolve(&var, Os::HOST, std::env::home_dir(), &|p: &Path| p.is_dir())
+        Env::resolve(&var, Os::HOST, std::env::home_dir(), &|p: &Path| p.is_dir(), &sdk_setting::read_current())
     }
 
     /// [`Env::from_env`] over the variables `var` reads, for `os`'s rules: `fallback_home` is the
     /// home when the variables name none, `is_dir` says whether the default SDK is installed.
-    pub fn resolve(var: &dyn Fn(&str) -> Option<PathBuf>, os: Os, fallback_home: Option<PathBuf>, is_dir: &dyn Fn(&Path) -> bool) -> Env {
+    pub fn resolve(
+        var: &dyn Fn(&str) -> Option<PathBuf>,
+        os: Os,
+        fallback_home: Option<PathBuf>,
+        is_dir: &dyn Fn(&Path) -> bool,
+        setting: &SdkSetting,
+    ) -> Env {
         let home = home_dir(var, os).or(fallback_home).unwrap_or_else(|| PathBuf::from("."));
-        let sdk_root = SdkChoice::resolve(var, &home, os, is_dir).root;
+        let sdk_root = SdkChoice::resolve(var, &home, os, is_dir, setting).root;
         let avd_home = var("ANDROID_AVD_HOME")
             .or_else(|| var("ANDROID_EMULATOR_HOME").map(|p| p.join("avd")))
             .or_else(|| var("ANDROID_USER_HOME").map(|p| p.join("avd")))
@@ -1846,7 +1892,7 @@ mod tests {
     fn windows_finds_the_sdk_and_avds_where_android_studio_puts_them() {
         let installed = |p: &Path| p == Path::new(r"C:\Users\u\AppData\Local").join("Android").join("Sdk");
         let v = vars(&[("USERPROFILE", r"C:\Users\u"), ("LOCALAPPDATA", r"C:\Users\u\AppData\Local")]);
-        let env = Env::resolve(&v, Os::Windows, None, &installed);
+        let env = Env::resolve(&v, Os::Windows, None, &installed, &SdkSetting::Unset);
         assert_eq!(env.sdk_root, Some(Path::new(r"C:\Users\u\AppData\Local").join("Android").join("Sdk")));
         assert_eq!(env.avd_home, Path::new(r"C:\Users\u").join(".android").join("avd"));
 
@@ -1855,7 +1901,7 @@ mod tests {
         let want = Path::new(r"C:\Users\u").join("AppData").join("Local").join("Android").join("Sdk");
         assert_eq!(default_sdk(&v, Path::new(r"C:\Users\u"), Os::Windows), want);
         // Not installed: no SDK, and HOME (unset here) is not what Windows reads.
-        assert_eq!(Env::resolve(&v, Os::Windows, None, &|_| false).sdk_root, None);
+        assert_eq!(Env::resolve(&v, Os::Windows, None, &|_| false, &SdkSetting::Unset).sdk_root, None);
         let git_bash = vars(&[("HOME", "/c/Users/u")]);
         assert_eq!(home_dir(&git_bash, Os::Windows), Some(PathBuf::from("/c/Users/u")), "HOME when USERPROFILE is unset");
         assert_eq!(home_dir(&vars(&[("USERPROFILE", "p"), ("HOME", "h")]), Os::Windows), Some(PathBuf::from("p")));
@@ -1867,17 +1913,72 @@ mod tests {
         let base = [("USERPROFILE", r"C:\Users\u")];
         let with = |extra: &[(&str, &str)]| {
             let all: Vec<(&str, &str)> = base.iter().chain(extra).copied().collect();
-            Env::resolve(&vars(&all), Os::Windows, None, &|_| false).avd_home
+            Env::resolve(&vars(&all), Os::Windows, None, &|_| false, &SdkSetting::Unset).avd_home
         };
         assert_eq!(with(&[("ANDROID_USER_HOME", r"D:\android")]), Path::new(r"D:\android").join("avd"));
         assert_eq!(with(&[("ANDROID_USER_HOME", r"D:\android"), ("ANDROID_EMULATOR_HOME", r"E:\emu")]), Path::new(r"E:\emu").join("avd"));
         assert_eq!(with(&[("ANDROID_EMULATOR_HOME", r"E:\emu"), ("ANDROID_AVD_HOME", r"F:\avds")]), PathBuf::from(r"F:\avds"));
-        let env = Env::resolve(&vars(&[("ANDROID_SDK_ROOT", r"S:\sdk"), ("ANDROID_HOME", r"T:\sdk")]), Os::Windows, None, &|_| true);
+        let env = Env::resolve(
+            &vars(&[("ANDROID_SDK_ROOT", r"S:\sdk"), ("ANDROID_HOME", r"T:\sdk")]),
+            Os::Windows,
+            None,
+            &|_| true,
+            &SdkSetting::Unset,
+        );
         assert_eq!(env.sdk_root, Some(PathBuf::from(r"T:\sdk")), "ANDROID_HOME (stock's preference), then ANDROID_SDK_ROOT");
     }
 
     fn choice(vars_: &[(&str, &str)], exist: &'static [&str]) -> SdkChoice {
-        SdkChoice::resolve(&vars(vars_), Path::new("/home/u"), Os::Unix, &|p| exist.iter().any(|e| Path::new(e) == p))
+        SdkChoice::resolve(&vars(vars_), Path::new("/home/u"), Os::Unix, &|p| exist.iter().any(|e| Path::new(e) == p), &SdkSetting::Unset)
+    }
+
+    fn with_setting(vars_: &[(&str, &str)], exist: &'static [&str], setting: &SdkSetting) -> SdkChoice {
+        SdkChoice::resolve(&vars(vars_), Path::new("/home/u"), Os::Unix, &|p| exist.iter().any(|e| Path::new(e) == p), setting)
+    }
+
+    #[test]
+    fn the_setting_comes_after_both_variables_and_before_the_standard_location() {
+        let std_sdk = Path::new("/home/u").join(DEFAULT_SDK).display().to_string();
+        let std_sdk: &'static str = Box::leak(std_sdk.into_boxed_str());
+        let set = SdkSetting::Folder(PathBuf::from("/saved"));
+        let exist: &'static [&str] = Box::leak(vec!["/saved", "/home-var", "/root-var", std_sdk].into_boxed_slice());
+        let c = with_setting(&[("ANDROID_HOME", "/home-var"), ("ANDROID_SDK_ROOT", "/root-var")], exist, &set);
+        assert_eq!((c.root.as_deref(), c.source), (Some(Path::new("/home-var")), SdkSource::AndroidHome));
+        let c = with_setting(&[("ANDROID_SDK_ROOT", "/root-var")], exist, &set);
+        assert_eq!((c.root.as_deref(), c.source), (Some(Path::new("/root-var")), SdkSource::AndroidSdkRoot));
+        let c = with_setting(&[], exist, &set);
+        assert_eq!((c.root.as_deref(), c.source), (Some(Path::new("/saved")), SdkSource::Setting));
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        assert!(c.describe().contains("/saved") && c.describe().contains("setting"), "{}", c.describe());
+        let c = with_setting(&[], exist, &SdkSetting::Unset);
+        assert_eq!((c.root.as_deref(), c.source), (Some(Path::new(std_sdk)), SdkSource::Default));
+        // A variable still wins when it names a missing directory (the stock tools' rule; its warning says so).
+        let c = with_setting(&[("ANDROID_HOME", "/gone")], exist, &set);
+        assert_eq!((c.root.as_deref(), c.source), (Some(Path::new("/gone")), SdkSource::AndroidHome));
+        assert!(c.warnings.iter().any(|w| w.contains("ANDROID_HOME is /gone")), "{:?}", c.warnings);
+    }
+
+    #[test]
+    fn a_saved_folder_that_is_gone_warns_and_falls_to_the_standard_location() {
+        let std_sdk = Path::new("/home/u").join(DEFAULT_SDK).display().to_string();
+        let std_sdk: &'static str = Box::leak(std_sdk.into_boxed_str());
+        let exist: &'static [&str] = Box::leak(vec![std_sdk].into_boxed_slice());
+        let c = with_setting(&[], exist, &SdkSetting::Folder(PathBuf::from("/saved")));
+        assert_eq!((c.root.as_deref(), c.source), (Some(Path::new(std_sdk)), SdkSource::Default));
+        assert!(c.warnings.iter().any(|w| w.contains("/saved") && w.contains("isn't a directory")), "{:?}", c.warnings);
+        let c = with_setting(&[], &[], &SdkSetting::Folder(PathBuf::from("/saved")));
+        assert_eq!((c.root, c.source), (None, SdkSource::None));
+        assert_eq!(c.warnings.len(), 1);
+    }
+
+    #[test]
+    fn an_unreadable_setting_is_a_warning_not_a_failure() {
+        let c = with_setting(&[("ANDROID_HOME", "/sdk")], &["/sdk"], &SdkSetting::Unreadable("android-sdk.json: not valid JSON".into()));
+        assert_eq!((c.root.as_deref(), c.source), (Some(Path::new("/sdk")), SdkSource::AndroidHome));
+        assert!(c.warnings.is_empty(), "a variable chose: the setting wasn't consulted {:?}", c.warnings);
+        let c = with_setting(&[], &[], &SdkSetting::Unreadable("android-sdk.json: not valid JSON".into()));
+        assert_eq!(c.source, SdkSource::None);
+        assert!(c.warnings.iter().any(|w| w.contains("couldn't be read") && w.contains("not valid JSON")), "{:?}", c.warnings);
     }
 
     #[test]
@@ -1948,11 +2049,17 @@ mod tests {
 
     #[test]
     fn no_home_variable_falls_back_to_the_accounts_home_not_the_working_directory() {
-        let env = Env::resolve(&vars(&[]), Os::Windows, Some(PathBuf::from(r"C:\Users\u")), &|_| false);
+        let env = Env::resolve(&vars(&[]), Os::Windows, Some(PathBuf::from(r"C:\Users\u")), &|_| false, &SdkSetting::Unset);
         assert_eq!(env.avd_home, Path::new(r"C:\Users\u").join(".android").join("avd"));
-        let env = Env::resolve(&vars(&[]), Os::Unix, Some(PathBuf::from("/home/u")), &|_| false);
+        let env = Env::resolve(&vars(&[]), Os::Unix, Some(PathBuf::from("/home/u")), &|_| false, &SdkSetting::Unset);
         assert_eq!(env.avd_home, Path::new("/home/u/.android/avd"));
-        let mac_or_linux = Env::resolve(&vars(&[("HOME", "/home/u")]), Os::Unix, None, &|p| p == Path::new("/home/u").join(DEFAULT_SDK));
+        let mac_or_linux = Env::resolve(
+            &vars(&[("HOME", "/home/u")]),
+            Os::Unix,
+            None,
+            &|p| p == Path::new("/home/u").join(DEFAULT_SDK),
+            &SdkSetting::Unset,
+        );
         assert_eq!(mac_or_linux.sdk_root, Some(Path::new("/home/u").join(DEFAULT_SDK)));
     }
 

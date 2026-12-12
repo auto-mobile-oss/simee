@@ -1,0 +1,61 @@
+name: Bug report
+description: Something simee does wrong, or differently from the stock tools
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Title it `area: what happens`, for example `emu: adb shows the device offline after a snapshot restore`.
+
+        This repository is public. Remove tokens, home folder paths, device identifiers and anything private from logs and screenshots.
+  - type: textarea
+    id: what-happens
+    attributes:
+      label: What happens
+      description: Numbered steps from a fresh start, then what you expected and what you got. Include the exact command and error.
+      placeholder: |
+        1.
+        2.
+
+        Expected:
+        Actual:
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Device platform
+      options:
+        - Android
+        - iOS, iPadOS, tvOS, watchOS or visionOS
+        - Both
+        - Not about a device
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: The output of `simee --version`, your OS and chip, the Android system image or Apple runtime, and any warning or failure from `simee doctor`.
+    validations:
+      required: true
+  - type: textarea
+    id: stock
+    attributes:
+      label: The same steps in the stock tool
+      description: What the SDK's `emulator`, `adb`, Simulator.app or `simctl` does, with its version. Write "not tried" if you didn't check.
+  - type: textarea
+    id: where
+    attributes:
+      label: Where
+      description: If you or your agent read the source, link the lines at a commit (press `y` on GitHub for a permalink).
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Measured or read
+      description: Which of this you saw happen, and which you only inferred from the source. Add logs, numbers or a screenshot.
+  - type: textarea
+    id: done-when
+    attributes:
+      label: Done when
+      description: One sentence that says how to tell it's fixed.

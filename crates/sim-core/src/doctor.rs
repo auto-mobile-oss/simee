@@ -224,9 +224,16 @@ fn feature_fix(id: &str, os: HostOs, facts: &Facts) -> Option<Fix> {
             Some(_) => command("sudo usermod -aG kvm $USER   # then log out and in again"),
             None => doc("docs/android.md#linux-hosts-with-kvm"),
         },
-        (HostOs::Windows, "android") => {
-            command("Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform   # as administrator, then restart")
-        }
+        (HostOs::Windows, "android") => match host.whpx_state.as_ref().map(|r| r.state) {
+            Some(crate::whpx::State::RestartPending) => {
+                command("Restart-Computer   # when you're ready, then run `simee tooling setup --platform android` again")
+            }
+            Some(crate::whpx::State::FirmwareOff) => doc("docs/install.md#windows-the-hypervisor"),
+            // One elevated step (one UAC prompt), planned and run by setup.
+            _ => command(
+                "simee tooling setup --platform android   # one UAC prompt turns on the Windows Hypervisor Platform (HypervisorPlatform), then restart",
+            ),
+        },
         (HostOs::MacOs, "ios") if host.xcode.is_none() => match &host.installed_xcode {
             Some(app) => command(format!("simee tooling xcode {app}")),
             None => command("simee tooling setup"),
@@ -255,7 +262,7 @@ fn android(facts: &Facts, out: &mut Vec<Finding>) {
             "android",
             "sdk",
             Level::Fail,
-            "no Android SDK: ANDROID_HOME and ANDROID_SDK_ROOT are unset and none is at the standard location",
+            "no Android SDK: ANDROID_HOME and ANDROID_SDK_ROOT are unset, no SDK location is saved and none is at the standard location",
             install(json!(["platform-tools", "simee-renderer"])),
         )),
     }

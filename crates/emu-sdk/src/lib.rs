@@ -2,14 +2,16 @@
 //!
 //! Packages (platform-tools, system images) are resolved from Google's repository manifests,
 //! downloaded with macOS's own `/usr/bin/curl` (resumable, into `<sdk>/.downloads`), checked
-//! against the manifest's size and sha1, unpacked with `/usr/bin/unzip` into a temporary
-//! directory under the SDK and renamed into the standard layout. Shelling out to the system's
-//! curl and unzip keeps a TLS stack and a zip implementation out of the binary. The host
-//! renderer is unpacked out of the `emulator` package the same way, into simee's own directory
-//! (see [`renderer`]). Other hosts (Linux, for preparing images and AVDs) use the `curl` and
-//! `unzip` on their `PATH`.
+//! against the manifest's size and sha1, unpacked in-process (`archive`, the `zip` crate) into a
+//! temporary directory under the SDK and renamed into the standard layout. Shelling out to the
+//! system's curl keeps a TLS stack out of the binary; unpacking in-process works the same on every
+//! host, Windows included, which ships curl but no `unzip` (#3671). The host renderer is unpacked
+//! out of the `emulator` package the same way, into simee's own directory (see [`renderer`]).
+//! Windows runs System32's `curl.exe` and other hosts (Linux, for preparing images and AVDs) the
+//! `curl` on their `PATH`.
 
 pub mod adb;
+mod archive;
 pub mod cache;
 pub mod dhu;
 pub mod fork;
@@ -22,7 +24,6 @@ pub mod stage;
 pub mod tracing;
 pub mod update;
 
-use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -201,10 +202,17 @@ impl Drop for TempDir {
     }
 }
 
-/// A system tool: macOS's own copy in `/usr/bin` (never a `PATH` lookup there), else `name` as
-/// found on the `PATH`.
+/// A system tool: macOS's own copy in `/usr/bin` and Windows' in `%SystemRoot%\System32` (never a
+/// `PATH` lookup there), else `name` as found on the `PATH`.
 fn host_tool(name: &str) -> PathBuf {
-    if cfg!(target_os = "macos") { Path::new("/usr/bin").join(name) } else { PathBuf::from(name) }
+    if cfg!(target_os = "macos") {
+        Path::new("/usr/bin").join(name)
+    } else if cfg!(windows) {
+        let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        root.join("System32").join(format!("{name}.exe"))
+    } else {
+        PathBuf::from(name)
+    }
 }
 
 /// What a caller that watches a long operation hands the [`Sdk`]: whether it gave up, polled while
@@ -236,7 +244,6 @@ pub struct Sdk {
     /// Silence curl's progress meter and our own progress lines.
     pub quiet: bool,
     pub curl: PathBuf,
-    pub unzip: PathBuf,
     /// Where applies and rollbacks are recorded, one JSON object per line
     /// ([`stage::HistoryEntry`]). `<sdk>/simee/tooling/history.jsonl` unless the caller (the API,
     /// with its own state directory) points it elsewhere.
@@ -271,7 +278,6 @@ impl Sdk {
             manifest_max_age: Duration::from_secs(24 * 3600),
             quiet: false,
             curl: host_tool("curl"),
-            unzip: host_tool("unzip"),
             history,
             offline: false,
             refresh: false,
@@ -500,21 +506,14 @@ impl Sdk {
         let part = self.fetch_verified(d)?;
         self.check_canceled()?;
         // Disk images stream out of the archive into sparse files: most of a system image is
-        // zeros (8.1 of TV 34's 8.6 GB), which unzip would write out in full. Everything else
-        // unzips as usual.
-        let images: Vec<String> = self.archive_members(&part)?.into_iter().filter(|m| m.ends_with(".img")).collect();
-        let tmp = self.unpack(d, false, |dest| {
-            let mut args: Vec<OsString> = vec!["-q".into(), part.clone().into(), "-d".into(), dest.into()];
-            if !images.is_empty() {
-                args.push("-x".into());
-                args.extend(images.iter().map(OsString::from));
-            }
-            args
-        })?;
+        // zeros (8.1 of TV 34's 8.6 GB), which a plain unpack would write out in full. Everything
+        // else unpacks as usual.
+        let mut zip = archive::Archive::open(&part)?;
+        let images: Vec<String> = zip.members()?.into_iter().filter(|m| m.ends_with(".img")).collect();
+        let tmp = self.unpack(d, &mut zip, &|m| !images.iter().any(|i| i == m))?;
         for member in &images {
             self.check_canceled()?;
-            let out = tmp.0.join(member);
-            let (len, data) = self.unzip_sparse(&part, member, &out)?;
+            let (len, data) = zip.extract_sparse(member, &tmp.0, &|| self.check_canceled())?;
             if len > data {
                 self.say(&format!("{member}: {} written, {} of zeros left as holes", format_size(data), format_size(len - data)));
             }
@@ -561,7 +560,7 @@ impl Sdk {
     fn install_renderer_locked(&self, d: &Download) -> Result<renderer::Installed> {
         let part = self.fetch_verified(d)?;
         // LICENSE or NOTICE.txt may be missing from some revision; the backend may not.
-        let tmp = self.unpack(d, true, |dest| renderer::unzip_args(&part, dest))?;
+        let tmp = self.unpack(d, &mut archive::Archive::open(&part)?, &renderer::wanted)?;
         let top = tmp.0.join("emulator");
         if !top.join("lib64").join(renderer::BACKEND).is_file() {
             let _ = std::fs::remove_file(&part);
@@ -701,54 +700,13 @@ impl Sdk {
         }
     }
 
-    /// The archive's member paths (`unzip -Z1`), directories excluded.
-    fn archive_members(&self, archive: &Path) -> Result<Vec<String>> {
-        let out = Command::new(&self.unzip).arg("-Z1").arg(archive).output().map_err(|e| self.tool_error(&self.unzip, e))?;
-        if !out.status.success() {
-            return Err(Error::Command(format!("listing {} failed ({})", archive.display(), out.status)));
-        }
-        let names: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.is_empty()).map(str::to_owned).collect();
-        if let Some(bad) = names.iter().find(|n| unsafe_member(n)) {
-            return Err(Error::Command(format!("{} holds the member '{bad}', which would leave the install directory", archive.display())));
-        }
-        Ok(names.into_iter().filter(|l| !l.ends_with('/')).collect())
-    }
-
-    /// Unzips one member to `out` (`unzip -p`), writing only its non-zero 4 KiB blocks: zero runs
-    /// stay holes, which read back as zeros. Returns the file's length and the bytes written.
-    fn unzip_sparse(&self, archive: &Path, member: &str, out: &Path) -> Result<(u64, u64)> {
-        if let Some(dir) = out.parent() {
-            std::fs::create_dir_all(dir).map_err(io(dir))?;
-        }
-        let mut child = Command::new(&self.unzip)
-            .arg("-p")
-            .arg(archive)
-            .arg(member)
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| self.tool_error(&self.unzip, e))?;
-        let stdout = child.stdout.take().ok_or_else(|| Error::Command("unzip gave no output pipe".into()))?;
-        let file = std::fs::File::create(out).map_err(io(out))?;
-        let written = write_sparse(stdout, &file).map_err(io(out));
-        let status = child.wait().map_err(io(out))?;
-        let (len, data) = written?;
-        if !status.success() {
-            return Err(Error::Command(format!("unzip of {member} from {} failed ({status})", archive.display())));
-        }
-        Ok((len, data))
-    }
-
-    /// Runs unzip with the arguments `args` builds for a fresh temporary directory under the
-    /// download cache, and returns that directory. Exit status 11 (a pattern matched nothing) is
-    /// accepted when `allow_unmatched`; the caller then checks for the files it needs.
-    fn unpack(&self, d: &Download, allow_unmatched: bool, args: impl FnOnce(&Path) -> Vec<OsString>) -> Result<TempDir> {
+    /// Unpacks the members of `zip` that `keep` accepts into a fresh temporary directory under the
+    /// download cache, and returns that directory.
+    fn unpack(&self, d: &Download, zip: &mut archive::Archive, keep: &dyn Fn(&str) -> bool) -> Result<TempDir> {
         self.say(&format!("unpacking {}", d.file_name()));
         let tmp = TempDir(self.downloads().join(format!("unpack-{}", stage::unique())));
         std::fs::create_dir_all(&tmp.0).map_err(io(&tmp.0))?;
-        let status = self.run(Command::new(&self.unzip).args(args(&tmp.0)))?;
-        if !status.success() && !(allow_unmatched && status.code() == Some(11)) {
-            return Err(Error::Command(format!("unzip of {} failed ({status})", d.file_name())));
-        }
+        zip.extract(&tmp.0, keep, &|| self.check_canceled())?;
         Ok(tmp)
     }
 
@@ -946,7 +904,8 @@ fn flush_fragment(frag: &mut Vec<u8>, out: &mut impl std::io::Write, last: &mut 
 ///
 /// ext4 leaves skipped ranges as holes by itself; APFS allocates them (zero-filled) whether the
 /// file grows by a write past its end or by truncating, so on macOS each zero run is punched out
-/// explicitly. A filesystem without holes keeps the file dense.
+/// explicitly, and NTFS keeps a file dense until it is marked sparse, which a punch does on
+/// Windows. A filesystem without holes keeps the file dense.
 pub fn write_sparse(mut src: impl std::io::Read, dst: &std::fs::File) -> std::io::Result<(u64, u64)> {
     use sim_core::hostfs::FileExt;
     const BLOCK: usize = 4096;
@@ -955,9 +914,10 @@ pub fn write_sparse(mut src: impl std::io::Read, dst: &std::fs::File) -> std::io
     // Where the current zero run started (file offset), across chunks.
     let mut zeros: Option<u64> = None;
     // Best effort: the range already reads as zeros either way. Linux filesystems leave skipped
-    // ranges as holes by themselves, and each punch is a journal transaction there, so only APFS.
+    // ranges as holes by themselves, and each punch is a journal transaction there, so only APFS
+    // and NTFS.
     let punch = |start: u64, end: u64| {
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", windows)) {
             let _ = emu_sparse::punch_hole(dst, start, end - start);
         }
     };

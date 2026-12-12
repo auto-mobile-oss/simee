@@ -4,6 +4,7 @@
 //! device loss over sweeps (#3569), admission (#3329).
 
 pub mod admission;
+pub mod automobile_config;
 pub mod disposition;
 pub mod incident;
 pub mod loss;

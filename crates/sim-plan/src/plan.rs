@@ -24,7 +24,7 @@ use serde_saphyr::Spanned;
 pub mod map;
 pub mod run;
 
-pub use map::{Call, MappedStep, Resolve, Target};
+pub use map::{Call, MappedStep, Resolve, Section, Target};
 
 /// The most steps and devices a plan may have. A plan is data from outside; these keep one file
 /// from making validation or mapping allocate without bound.
@@ -134,6 +134,12 @@ pub struct Step {
     pub expectations: Vec<Value>,
     /// `expectation: fail`: the step is expected to fail, so the runner inverts its outcome.
     pub expect_fail: bool,
+    /// A `criticalSection`'s nested `params.steps`, parsed like the top level (empty for any
+    /// other tool).
+    pub nested: Vec<Step>,
+    /// Why `nested` is not a valid section body. Reading a plan stays lenient about a section's
+    /// parameters (`coordination::check` words those errors as AutoMobile does); mapping reports it.
+    pub nested_error: Option<PlanError>,
 }
 
 /// A step's literal output checks.
@@ -179,6 +185,30 @@ struct Raw {
     metadata: Option<Value>,
 }
 
+/// A second reading of the plan for the positions of a `criticalSection`'s nested steps: the list
+/// under `params.steps`, else beside `tool`. Anything else in a step is ignored here.
+#[derive(Deserialize)]
+struct Probe {
+    steps: Vec<ProbeStep>,
+}
+
+#[derive(Deserialize)]
+struct ProbeStep {
+    params: Option<ProbeParams>,
+    steps: Option<Vec<Node>>,
+}
+
+#[derive(Deserialize)]
+struct ProbeParams {
+    steps: Option<Vec<Node>>,
+}
+
+impl ProbeStep {
+    fn into_nested(self) -> Vec<Node> {
+        self.params.and_then(|p| p.steps).or(self.steps).unwrap_or_default()
+    }
+}
+
 /// The keys every step may carry; the rest are the tool's own parameters.
 const STEP_KEYS: &[&str] = &[
     "tool",
@@ -202,7 +232,10 @@ impl Plan {
             let (line, column) = e.location().map_or((0, 0), |l| (l.line() as u32, l.column() as u32));
             invalid(Pos { line, column }, strip_position(&e.to_string()))
         })?;
-        raw.finish()
+        // A step's own parameters are values without positions; the nested steps of a
+        // `criticalSection` are read a second time, with theirs.
+        let nested = serde_saphyr::from_str::<Probe>(yaml).map(|p| p.steps).unwrap_or_default();
+        raw.finish(nested)
     }
 
     /// Map every step to simee method calls, or fail at the first step that has none. `platform`
@@ -228,7 +261,7 @@ fn strip_position(s: &str) -> String {
 }
 
 impl Raw {
-    fn finish(self) -> Result<Plan, PlanError> {
+    fn finish(self, nested: Vec<ProbeStep>) -> Result<Plan, PlanError> {
         let at = Pos::of(&self.name);
         if self.name.value.trim().is_empty() {
             return Err(invalid(at, "`name` is empty"));
@@ -258,7 +291,9 @@ impl Raw {
         if self.steps.value.len() > MAX_STEPS {
             return Err(invalid(Pos::of(&self.steps), format!("a plan has at most {MAX_STEPS} steps")));
         }
-        let steps = self.steps.value.iter().map(|n| parse_step(n, &devices)).collect::<Result<Vec<_>, _>>()?;
+        let mut nested = nested.into_iter().map(ProbeStep::into_nested).collect::<Vec<_>>();
+        nested.resize_with(self.steps.value.len(), Vec::new);
+        let steps = self.steps.value.iter().zip(&nested).map(|(n, sub)| parse_step(n, sub, &devices)).collect::<Result<Vec<_>, _>>()?;
         Ok(Plan {
             name: self.name.value,
             description: self.description,
@@ -319,7 +354,7 @@ fn parse_devices(list: &Spanned<Vec<Spanned<Value>>>) -> Result<Vec<PlanDevice>,
     Ok(out)
 }
 
-fn parse_step(node: &Node, devices: &[PlanDevice]) -> Result<Step, PlanError> {
+fn parse_step(node: &Node, nested_nodes: &[Node], devices: &[PlanDevice]) -> Result<Step, PlanError> {
     let at = Pos::of(node);
     let m = &node.value;
     // `command` is AutoMobile's older name for `tool`.
@@ -412,7 +447,77 @@ fn parse_step(node: &Node, devices: &[PlanDevice]) -> Result<Step, PlanError> {
         Some(Value::String(s)) if s == "pass" => false,
         Some(_) => return Err(invalid(at, format!("step `{tool}`: `expectation` is `fail` or `pass`"))),
     };
-    Ok(Step { at, tool, label, optional, retries, device, params, expect, expectations, expect_fail })
+    let (nested, nested_error) = if tool == "criticalSection" {
+        match parse_section_steps(at, device.as_deref(), params.get("steps"), nested_nodes, devices) {
+            Ok(steps) => (steps, None),
+            Err(e) => (Vec::new(), Some(e)),
+        }
+    } else {
+        (Vec::new(), None)
+    };
+    Ok(Step { at, tool, label, optional, retries, device, params, expect, expectations, expect_fail, nested, nested_error })
+}
+
+/// A `criticalSection`'s `steps`: a non-empty list, each step parsed like a top-level one. AutoMobile
+/// (`criticalSectionTools.ts`, commit `c3d9a7e29f`) refuses a nested `criticalSection` or `barrier`
+/// (the holder would wait for peers that cannot enter until it lets go) and a step on another
+/// device, and asks for the device on every nested step.
+fn parse_section_steps(
+    at: Pos,
+    owner: Option<&str>,
+    raw: Option<&Value>,
+    nodes: &[Node],
+    devices: &[PlanDevice],
+) -> Result<Vec<Step>, PlanError> {
+    let Some(owner) = owner else {
+        return Err(invalid(at, "step `criticalSection`: needs a `device`: a section runs on one device"));
+    };
+    match raw {
+        Some(Value::Array(a)) if !a.is_empty() => {}
+        Some(Value::Array(_)) => return Err(invalid(at, "step `criticalSection`: `steps` is empty: a section has at least one step")),
+        Some(Value::Null) | None => return Err(invalid(at, "step `criticalSection`: needs `steps`")),
+        Some(_) => return Err(invalid(at, "step `criticalSection`: `steps` is a list")),
+    }
+    if nodes.len() != raw.and_then(Value::as_array).map_or(0, Vec::len) {
+        return Err(invalid(at, "step `criticalSection`: `steps` is a list of mappings, each with a `tool`"));
+    }
+    if nodes.len() > MAX_STEPS {
+        return Err(invalid(at, format!("a section has at most {MAX_STEPS} steps")));
+    }
+    let mut out = Vec::with_capacity(nodes.len());
+    for (i, node) in nodes.iter().enumerate() {
+        let n = i + 1;
+        let tool = node.value.get("tool").or_else(|| node.value.get("command")).and_then(Value::as_str).unwrap_or_default();
+        if tool == "criticalSection" || tool == "barrier" {
+            return Err(invalid(
+                Pos::of(node),
+                format!(
+                    "steps[{n}] (`{tool}`): nested critical sections are not supported: a section's holder would wait for peers that cannot enter"
+                ),
+            ));
+        }
+        let step = parse_step(node, &[], devices)?;
+        match step.device.as_deref() {
+            None => {
+                return Err(invalid(
+                    step.at,
+                    format!("steps[{n}] (`{}`): every step in a criticalSection needs a `device`, `{owner}`", step.tool),
+                ));
+            }
+            Some(d) if d != owner => {
+                return Err(invalid(
+                    step.at,
+                    format!(
+                        "steps[{n}] (`{}`): device `{d}` differs from the criticalSection's device `{owner}`: put it in a step of its own",
+                        step.tool
+                    ),
+                ));
+            }
+            Some(_) => {}
+        }
+        out.push(step);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
