@@ -86,6 +86,7 @@ pub mod doctor;
 pub mod documents;
 pub mod dropbox;
 pub mod dtuhidd;
+pub mod dtx;
 pub mod duo;
 pub mod dyld;
 pub mod emu_help;
