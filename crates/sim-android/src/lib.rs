@@ -40,6 +40,7 @@ pub mod mem_wedge;
 pub mod method_trace;
 pub mod net;
 pub mod notify;
+pub mod physical;
 pub mod procs;
 pub mod profile;
 pub mod settings;
@@ -521,7 +522,7 @@ impl Android {
         let infos: Vec<DeviceInfo> = devices.iter().map(|d| d.info.clone()).collect();
         match select(&infos, query) {
             Selection::One(i) => devices.into_iter().nth(i).ok_or_else(|| format!("no device matches `{query}`")),
-            Selection::None => Err(format!("no device matches `{query}`")),
+            Selection::None => self.physical_device(query).ok_or_else(|| format!("no device matches `{query}`")),
             Selection::Ambiguous => Err(format!("`{query}` matches several devices; use a UDID")),
         }
     }
