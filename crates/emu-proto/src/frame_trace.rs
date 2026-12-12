@@ -337,9 +337,9 @@ pub fn client_lane() -> u16 {
     CLIENT_LANES.next()
 }
 
-/// Window frames a [`Presenter`] holds between their draw and their presentation report: more
-/// than a window keeps in flight (a few) and the toolkit's own bound.
-pub const PENDING: usize = 16;
+/// Window frames a [`Presenter`] holds between their draw and their presentation report: as many
+/// as the toolkit keeps waiting for a report (64), so a late report never finds its frame evicted.
+pub const PENDING: usize = 64;
 
 /// Says which device frame each window frame put on the display, for [`Stage::Presented`].
 ///
@@ -572,8 +572,9 @@ pub struct Report {
     /// The device each named client lane was, over all the traces.
     pub lanes: BTreeMap<u16, String>,
     /// How many frames reached each stage, in stage order, for the stages any frame reached:
-    /// `sent` against `handed` against `presented` says where frames went missing. Counted
-    /// whatever the stage times say, so a frame left out of the intervals still counts here.
+    /// `sent` against `handed` against `presented` says where frames went missing. A frame
+    /// left out of the intervals still counts here; a stage two lanes stamped for one frame is
+    /// cleared before counting, so it counts for neither.
     pub reached: Vec<(Stage, usize)>,
 }
 

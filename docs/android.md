@@ -1707,8 +1707,8 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   `Pixels`), `shown` (the window's view was built with the frame; a build is not a draw, so
   don't count frames by it) and `presented` (a main-window frame that drew it reached the
   display, from Rune's `on_frame_presented`, Metal's presented handler on macOS; stamped once, at
-  the first presentation, #3858) in the desktop. The report's first line counts the frames
-  reaching each stage, so `sent` against `handed` against `presented` says where frames went
+  the first presentation, #3858) in the desktop. After the frame count and the lane names, the report counts the
+  frames reaching each stage, so `sent` against `handed` against `presented` says where frames went
   missing. To capture on the Mac:
 
   ```bash
