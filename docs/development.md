@@ -709,11 +709,16 @@ CI's `linux-coverage` job runs the tests once, instrumented, beside the `linux` 
 (raise it with coverage, never lower it); pull requests run only the instrumented tests, since the
 report never failed on its own (#2789) and a drop under the floor is forward-fixed on main. The step is `scripts/ci/coverage-report.sh`: one
 `cargo llvm-cov report`, and only when it fails, `scripts/coverage-prune.sh` drops any `.profraw`
-that `llvm-profdata` can't read (#758), checking them in parallel, one job per CPU (a workspace
-run leaves about 9600), and the report runs once more; the second report's status is the step's.
-A child killed while its profile runtime writes at exit leaves one truncated, and one bad file
-fails the whole merge. Each dropped file is named in the log (its name holds the writer's PID and
-binary signature) and listed in the job summary with a warning, so the test behind it can be found.
+that `llvm-profdata` can't read (#758), checking them in parallel, one job per CPU, and the report
+runs once more; the second report's status is the step's. A child killed while its profile runtime
+writes at exit leaves one truncated, and one bad file fails the whole merge. Each dropped file is
+named in the log and listed in the job summary with a warning.
+The job writes its profiles to merge pools (`LLVM_PROFILE_FILE_NAME=simee-%8m.profraw`, #3426):
+eight files per test binary that every process of that binary merges into at exit, instead of
+cargo-llvm-cov's one file per process (about 9600 a workspace run). On the same tests the merge
+took 3 s instead of 56 s and the files were 31 MB instead of 8.2 GB, with the same line total. A
+dropped file is therefore named by its binary signature, not a PID, and takes with it the counters
+of every process that merged into it.
 Pruning first cost 48-76 s a run and dropped nothing in 7 sampled runs (#3233). Their tests are
 `scripts/test-coverage-prune.sh` and `scripts/test-coverage-report.sh`.
 
