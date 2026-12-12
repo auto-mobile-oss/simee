@@ -5,7 +5,10 @@ use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpStream, UdpSocket};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use rustix::fd::AsFd;
+#[cfg(windows)]
+use rustix::fd::AsSocket;
 #[cfg(unix)]
 use rustix::net::ipproto;
 use rustix::net::{AddressFamily, SocketType};
@@ -80,12 +83,22 @@ impl io::Write for &Stream {
     }
 }
 
+#[cfg(unix)]
 impl AsFd for Stream {
     fn as_fd(&self) -> rustix::fd::BorrowedFd<'_> {
         match self {
             Stream::Tcp(s) => s.as_fd(),
-            #[cfg(unix)]
             Stream::Unix(s) => s.as_fd(),
+        }
+    }
+}
+
+/// WinSock sockets are `AsSocket`, which rustix's `AsFd` stands for there.
+#[cfg(windows)]
+impl rustix::fd::AsSocket for Stream {
+    fn as_socket(&self) -> rustix::fd::BorrowedSocket<'_> {
+        match self {
+            Stream::Tcp(s) => s.as_socket(),
         }
     }
 }

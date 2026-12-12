@@ -1693,7 +1693,7 @@ fn sdk_connection_with_no_listener_is_reset() {
 /// Only port 41000 is special: 10.0.2.2:41001 is still the host's loopback, even with a socket set.
 #[cfg(unix)]
 #[test]
-fn sdk_neighbouring_port_still_reaches_the_host_loopback() {
+fn sdk_adjacent_port_still_reaches_the_host_loopback() {
     let dir = sdk_dir("next");
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
