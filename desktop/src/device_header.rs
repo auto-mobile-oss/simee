@@ -118,6 +118,8 @@ pub fn poll(s: &mut State, tx: &mut Tx, now_ms: u64) -> bool {
     if s.foreground.device != selected {
         s.foreground.device = selected;
         s.foreground.header.reset();
+        // The last device's touch ripples don't ring on the next one's screen.
+        s.ripple.clear();
         changed = true;
     }
     let Some(device) = s.foreground.device.clone() else { return changed };
