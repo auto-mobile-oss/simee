@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="7" skipped="0" failures="0" errors="0" uuid="1ee6d674-0c78-40ce-b819-92eb81aaaa7b" timestamp="2026-12-12T05:05:20.411+00:00" time="0.039">
+    <testsuite name="simee-emu-fdt" tests="3" skipped="0" errors="0" failures="0">
+        <testcase name="tests::dedups_strings" classname="simee-emu-fdt" timestamp="2026-12-12T05:05:20.413+00:00" time="0.016"/>
+        <testcase name="tests::rejects_unbalanced" classname="simee-emu-fdt" timestamp="2026-12-12T05:05:20.413+00:00" time="0.016"/>
+        <testcase name="tests::header_and_layout" classname="simee-emu-fdt" timestamp="2026-12-12T05:05:20.413+00:00" time="0.018"/>
+    </testsuite>
+    <testsuite name="simee-hostclock" tests="4" skipped="0" errors="0" failures="0">
+        <testcase name="tests::mono_ns_never_goes_back" classname="simee-hostclock" timestamp="2026-12-12T05:05:20.430+00:00" time="0.017"/>
+        <testcase name="tests::the_continuous_clock_is_ahead_by_a_steady_offset" classname="simee-hostclock" timestamp="2026-12-12T05:05:20.430+00:00" time="0.018"/>
+        <testcase name="tests::mono_ns_advances_with_real_time" classname="simee-hostclock" timestamp="2026-12-12T05:05:20.413+00:00" time="0.036"/>
+        <testcase name="tests::the_timebase_is_a_ratio_and_known_on_this_host" classname="simee-hostclock" timestamp="2026-12-12T05:05:20.432+00:00" time="0.019"/>
+    </testsuite>
+</testsuites>
