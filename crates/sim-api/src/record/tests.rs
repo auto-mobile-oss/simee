@@ -513,9 +513,20 @@ fn a_take_that_cannot_write_its_manifest_finishes_as_partial_and_can_be_deleted(
         rig.media.consumed.store(units, Ordering::SeqCst);
         units > 0
     });
+    // The producer runs LEAD units past what the take was last seen to read, then waits on it, as
+    // it does whenever a slow host's tick comes late.
+    let (pushed, consumed) = (&rig.media.pushed, &rig.media.consumed);
+    wait_until("the producer to wait on the take", || {
+        pushed.load(Ordering::SeqCst).saturating_sub(consumed.load(Ordering::SeqCst)) >= LEAD
+    });
     // The next tick's write fails, as on a full disk.
     take.fail_tick.store(true, Ordering::SeqCst);
-    wait_until("the take to give up", || take.progress().ended);
+    // The take reads no more once its write fails, and the last one out joins the encode loop, so
+    // the producer is let on (or the loop never sees the stop, and the take never ends).
+    wait_until("the take to give up", || {
+        consumed.store(pushed.load(Ordering::SeqCst), Ordering::SeqCst);
+        take.progress().ended
+    });
     let status = rig.call("record_status", json!({"id": id})).unwrap();
     assert_eq!(status["state"], "finalizing", "the worker is over but nobody has stopped it: {status}");
     assert!(status["error"].as_str().is_some_and(|e| e.contains("injected write failure")), "{status}");
