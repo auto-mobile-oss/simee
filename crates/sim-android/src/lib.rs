@@ -45,6 +45,7 @@ pub mod profile;
 pub mod settings;
 pub mod settings_agent;
 pub mod settle;
+pub mod snapshot;
 pub mod state;
 pub mod tasks;
 /// A fake emulator and adb for tests (a Unix socket per device and `/bin/sh` scripts): unix only.
