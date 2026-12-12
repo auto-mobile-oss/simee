@@ -88,6 +88,7 @@ pub mod device_system;
 pub mod device_trim;
 pub mod devicectl;
 pub mod diff;
+pub mod display_inventory;
 pub mod display_profile;
 pub mod dns;
 pub mod doctor;
