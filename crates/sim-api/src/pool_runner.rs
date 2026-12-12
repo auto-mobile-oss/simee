@@ -13,8 +13,8 @@
 //!   host refuses as a whole counts against no member; a device that fails to boot is retried
 //!   on later passes and quarantined after `quarantine_after` failures in a row. A quarantined
 //!   member keeps its slot against `max` and is left alone.
-//! - Nothing here locks: one process at a time should run passes (the maintainer's job in the
-//!   design); `pool_run` is what it calls.
+//! - `pool_run` takes the pool's pass lock (`try_lock`): a second caller answers busy. A device
+//!   leased by another owner is never booted, parked or shut down by the runner.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -130,11 +130,21 @@ fn refresh(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, now: u64, 
 /// Boots every member still `Creating` in one `boot_many`; a device that fails counts toward its
 /// quarantine.
 fn boot_creating(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, now: u64, pass: &mut Pass) {
-    let ids: Vec<String> = book.members.iter().filter(|r| r.member.state == MemberState::Creating).map(|r| r.member.id.clone()).collect();
+    let creating: Vec<String> =
+        book.members.iter().filter(|r| r.member.state == MemberState::Creating).map(|r| r.member.id.clone()).collect();
+    // A device someone leased since it was added stays `Creating`, unbooted, until the lease ends.
+    let mut ids = Vec::new();
+    for id in creating {
+        match leased_by_other(t, &config.pool.name, &id) {
+            None => ids.push(id),
+            Some(holder) => pass.errors.push(format!("{id} is leased by {holder}: not booted")),
+        }
+    }
     if ids.is_empty() {
         return;
     }
-    let params = json!({"devices": ids, "admission": "refuse", "platform": platform_name(config.platform)});
+    let params =
+        json!({"devices": ids, "admission": "refuse", "platform": platform_name(config.platform), "owner": owner_name(&config.pool.name)});
     let result = match t.call("boot_many", &params) {
         Ok(v) => v,
         Err(e) => {
@@ -176,9 +186,17 @@ pub(crate) fn run_pass(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book
     pass.held_by = host.held_by.clone();
     let actions = plan(&config.pool, &book.snapshot(), host.verdict, waiting, now);
     let mut room = host.room.unwrap_or(usize::MAX);
+    let owner = owner_name(&config.pool.name);
     for action in &actions {
+        // A member someone else leased is theirs for now: leave it be.
+        if let Action::Park { id } | Action::Unpark { id } | Action::Shutdown { id, .. } | Action::Retire { id, .. } = action
+            && let Some(holder) = leased_by_other(t, &config.pool.name, id)
+        {
+            pass.errors.push(format!("{id} is leased by {holder}: left alone"));
+            continue;
+        }
         match action {
-            Action::Park { id } => match t.call("park", &json!({"device": id})) {
+            Action::Park { id } => match t.call("park", &json!({"device": id, "owner": owner})) {
                 Ok(_) => {
                     if let Some(r) = book.get_mut(id) {
                         r.member.parked = true;
@@ -186,7 +204,7 @@ pub(crate) fn run_pass(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book
                 }
                 Err(e) => pass.errors.push(format!("park {id}: {e}")),
             },
-            Action::Unpark { id } => match t.call("unpark", &json!({"device": id})) {
+            Action::Unpark { id } => match t.call("unpark", &json!({"device": id, "owner": owner})) {
                 Ok(_) => {
                     if let Some(r) = book.get_mut(id) {
                         r.member.parked = false;
@@ -194,7 +212,7 @@ pub(crate) fn run_pass(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book
                 }
                 Err(e) => pass.errors.push(format!("unpark {id}: {e}")),
             },
-            Action::Shutdown { id, .. } | Action::Retire { id, .. } => match t.call("shutdown", &json!({"device": id})) {
+            Action::Shutdown { id, .. } | Action::Retire { id, .. } => match t.call("shutdown", &json!({"device": id, "owner": owner})) {
                 Ok(_) => {
                     book.remove(id);
                     pass.removed.push(id.clone());
@@ -212,11 +230,11 @@ pub(crate) fn run_pass(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book
             Action::Replace { id } => {
                 book.remove(id);
                 pass.removed.push(id.clone());
-                add_next(book, config, &mut room, &mut pass);
+                add_next(t, book, config, &mut room, &mut pass);
             }
             Action::Boot { count } => {
                 for _ in 0..*count {
-                    add_next(book, config, &mut room, &mut pass);
+                    add_next(t, book, config, &mut room, &mut pass);
                 }
             }
         }
@@ -229,18 +247,44 @@ pub(crate) fn run_pass(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book
     pass
 }
 
-/// Adds the next candidate as a member to boot, while the ceiling has room.
-fn add_next(book: &mut Book, config: &PoolConfig, room: &mut usize, pass: &mut Pass) {
+/// The holder of `id`'s lease when it isn't this pool's. A lease that can't be read counts as held
+/// by someone: the runner never boots or claims a device it can't show is free.
+fn leased_by_other(t: &mut dyn Methods, pool: &str, id: &str) -> Option<String> {
+    match t.call("device_lease", &json!({"device": id, "action": "status"})) {
+        Ok(v) if v["held"] == true => {
+            let owner = v["holder"]["owner"].as_str().unwrap_or("another holder");
+            (owner != owner_name(pool)).then(|| owner.to_owned())
+        }
+        Ok(_) => None,
+        Err(e) => Some(format!("lease unreadable: {e}")),
+    }
+}
+
+/// The owner the pool's calls carry.
+fn owner_name(pool: &str) -> String {
+    format!("pool:{pool}")
+}
+
+/// Adds the next candidate no one leases as a member to boot, while the ceiling has room. A
+/// candidate leased by another owner is skipped, so the pool holds rather than boots it.
+fn add_next(t: &mut dyn Methods, book: &mut Book, config: &PoolConfig, room: &mut usize, pass: &mut Pass) {
     if *room == 0 {
         return;
     }
-    match book.free_candidate(config) {
-        Some(c) => {
-            let c = c.to_owned();
-            book.add(&c, config.platform);
-            *room = room.saturating_sub(1);
+    let free: Vec<String> = book.free_candidates(config).into_iter().map(str::to_owned).collect();
+    if free.is_empty() {
+        pass.errors.push(format!("pool `{}` has no candidate left to boot", config.pool.name));
+        return;
+    }
+    for c in free {
+        match leased_by_other(t, &config.pool.name, &c) {
+            None => {
+                book.add(&c, config.platform);
+                *room = room.saturating_sub(1);
+                return;
+            }
+            Some(holder) => pass.errors.push(format!("{c} is leased by {holder}: not booted")),
         }
-        None => pass.errors.push(format!("pool `{}` has no candidate left to boot", config.pool.name)),
     }
 }
 
@@ -250,6 +294,25 @@ fn pools_dir(state: &Path) -> PathBuf {
 
 fn book_path(state: &Path, name: &str) -> PathBuf {
     state.join("broker").join("pool-members").join(format!("{name}.json"))
+}
+
+/// The pool's pass lock: `<state dir>/broker/pool-members/<name>.lock`, never deleted. A second
+/// caller is told the pool is busy instead of waiting.
+fn lock_pool(state: &Path, name: &str) -> Result<std::fs::File, String> {
+    let path = book_path(state, name).with_extension("lock");
+    let dir = path.parent().ok_or("no directory for the pool's lock")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("can't open {}: {e}", path.display()))?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => Err(format!("pool `{name}` is busy: another pool_run holds {}", path.display())),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("can't lock {}: {e}", path.display())),
+    }
 }
 
 fn load_config(state: &Path, name: &str) -> Result<PoolConfig, String> {
@@ -271,7 +334,8 @@ fn save_book(state: &Path, name: &str, book: &Book) -> Result<(), String> {
     let path = book_path(state, name);
     let dir = path.parent().ok_or("no directory for the pool's members")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
-    let tmp = path.with_extension("json.tmp");
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = path.with_extension(format!("json.{}-{}.tmp", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let text = serde_json::to_vec_pretty(book).map_err(|e| e.to_string())?;
     std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| format!("can't write {}: {e}", path.display()))
 }
@@ -336,6 +400,8 @@ pub(crate) fn run(t: &mut dyn Methods, state: &Path, only: Option<&str>, now: u6
     let mut out = Vec::new();
     for name in names(state, only)? {
         let pass = load_config(state, &name).and_then(|config| {
+            // One pass per pool at a time, across processes: held until `_held` drops.
+            let _held = lock_pool(state, &name)?;
             let mut book = load_book(state, &name)?;
             let pass = run_pass(t, &config, &mut book, 0, now);
             save_book(state, &name, &book)?;
@@ -379,6 +445,8 @@ mod tests {
         devices: BTreeMap<String, &'static str>,
         /// Devices whose boot fails.
         broken: BTreeSet<String>,
+        /// Device id to the owner of its lease.
+        leases: BTreeMap<String, String>,
         verdict: &'static str,
         ceiling: Option<u64>,
         calls: Vec<(String, Value)>,
@@ -386,7 +454,14 @@ mod tests {
 
     impl Fake {
         fn new() -> Self {
-            Fake { devices: BTreeMap::new(), broken: BTreeSet::new(), verdict: "admit", ceiling: None, calls: Vec::new() }
+            Fake {
+                devices: BTreeMap::new(),
+                broken: BTreeSet::new(),
+                leases: BTreeMap::new(),
+                verdict: "admit",
+                ceiling: None,
+                calls: Vec::new(),
+            }
         }
 
         fn called(&self, method: &str) -> Vec<&Value> {
@@ -417,6 +492,10 @@ mod tests {
                 "shutdown" => {
                     self.devices.remove(params["device"].as_str().expect("device"));
                     Ok(Value::Null)
+                }
+                "device_lease" => {
+                    let holder = self.leases.get(params["device"].as_str().expect("device"));
+                    Ok(json!({"held": holder.is_some(), "holder": holder.map(|o| json!({"owner": o}))}))
                 }
                 "park" | "unpark" => Ok(json!({})),
                 other => Err(format!("unknown method `{other}`")),
@@ -528,6 +607,63 @@ mod tests {
         assert!(pass.held_by.as_deref().is_some_and(|h| h.starts_with("farm_ceiling")), "{pass:?}");
         assert!(t.called("boot_many").is_empty());
         assert!(book.members.is_empty());
+    }
+
+    #[test]
+    fn pool_runner_never_boots_a_device_another_owner_leases() {
+        let c = config(THREE);
+        let (mut t, mut book) = (Fake::new(), Book::default());
+        t.leases.insert("a".into(), "someone".into());
+        let pass = run_pass(&mut t, &c, &mut book, 0, 0);
+        assert_eq!(pass.booted, ["b", "c"], "a is skipped, the next candidate takes its place");
+        assert!(pass.errors.iter().any(|e| e.contains("a is leased by someone")), "{pass:?}");
+        assert!(!t.devices.contains_key("a"));
+        // Only a is on offer: the pool holds instead of booting it.
+        let one = config(r#"{"platform":"android","warm_min":1,"candidates":["a"]}"#);
+        let (mut t, mut book) = (Fake::new(), Book::default());
+        t.leases.insert("a".into(), "someone".into());
+        run_pass(&mut t, &one, &mut book, 0, 0);
+        assert!(t.called("boot_many").is_empty() && book.members.is_empty());
+        // A lease the pool holds itself doesn't stop it, and its calls carry its owner.
+        t.leases.insert("a".into(), "pool:p".into());
+        let pass = run_pass(&mut t, &one, &mut book, 0, 1);
+        assert_eq!(pass.booted, ["a"]);
+        assert_eq!(t.called("boot_many")[0]["owner"], "pool:p");
+    }
+
+    #[test]
+    fn pool_runner_leaves_a_leased_member_alone() {
+        let c = config(r#"{"platform":"android","warm_min":0,"idle_ttl_s":10,"candidates":["a"]}"#);
+        let (mut t, mut book) = (Fake::new(), Book::default());
+        t.devices.insert("a".into(), "Booted");
+        book.add("a", Platform::Android);
+        book.get_mut("a").expect("a").member.state = MemberState::Idle;
+        t.leases.insert("a".into(), "someone".into());
+        run_pass(&mut t, &c, &mut book, 0, 100);
+        assert!(t.called("shutdown").is_empty() && book.members.len() == 1);
+        t.leases.clear();
+        run_pass(&mut t, &c, &mut book, 0, 101);
+        assert_eq!(t.called("shutdown").len(), 1);
+    }
+
+    #[test]
+    fn pool_runner_overlapping_runs_answer_busy() {
+        let dir = std::env::temp_dir().join(format!("simee-pools-{}-{}", std::process::id(), line!()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(pools_dir(&dir)).expect("dir");
+        std::fs::write(pools_dir(&dir).join("p.json"), THREE).expect("write");
+        let held = lock_pool(&dir, "p").expect("first caller");
+        let err = run(&mut Fake::new(), &dir, Some("p"), 0).expect_err("second caller");
+        assert!(err.contains("is busy"), "{err}");
+        // Listed with no name, the busy pool is reported and the call still answers.
+        let all = run(&mut Fake::new(), &dir, None, 0).expect("run");
+        assert!(all["passes"][0]["error"].as_str().is_some_and(|e| e.contains("is busy")), "{all}");
+        drop(held);
+        assert_eq!(run(&mut Fake::new(), &dir, Some("p"), 0).expect("free again")["passes"][0]["booted"], json!(["a", "b"]));
+        // Two writers never share a temp path.
+        save_book(&dir, "p", &Book::default()).expect("one");
+        save_book(&dir, "p", &Book::default()).expect("two");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

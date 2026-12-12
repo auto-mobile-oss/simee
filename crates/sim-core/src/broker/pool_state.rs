@@ -122,9 +122,9 @@ impl Book {
         self.members.retain(|r| r.member.id != id);
     }
 
-    /// The first candidate no member holds, if any.
-    pub fn free_candidate<'a>(&self, config: &'a PoolConfig) -> Option<&'a str> {
-        config.candidates.iter().map(String::as_str).find(|c| self.members.iter().all(|r| r.member.id != *c))
+    /// The candidates no member holds, in the order the pool takes them.
+    pub fn free_candidates<'a>(&self, config: &'a PoolConfig) -> Vec<&'a str> {
+        config.candidates.iter().map(String::as_str).filter(|c| self.members.iter().all(|r| r.member.id != *c)).collect()
     }
 
     /// A new member, not yet booted.
@@ -195,13 +195,13 @@ mod tests {
     fn candidates_are_taken_in_order_and_once() {
         let c = PoolConfig::parse("p", r#"{"platform":"android","candidates":["a","b"]}"#).expect("parses");
         let mut b = Book::default();
-        assert_eq!(b.free_candidate(&c), Some("a"));
+        assert_eq!(b.free_candidates(&c), ["a", "b"]);
         b.add("a", Platform::Android);
-        assert_eq!(b.free_candidate(&c), Some("b"));
+        assert_eq!(b.free_candidates(&c), ["b"]);
         b.add("b", Platform::Android);
-        assert_eq!(b.free_candidate(&c), None);
+        assert!(b.free_candidates(&c).is_empty());
         b.remove("a");
-        assert_eq!(b.free_candidate(&c), Some("a"));
+        assert_eq!(b.free_candidates(&c), ["a"]);
     }
 
     #[test]
