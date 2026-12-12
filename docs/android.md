@@ -63,8 +63,35 @@ recent images set most names as `vendor.NAME`, so it can't change the image's ow
 ramdisk with the userdebug SELinux policy of the `google_apis` image of the same API level, and
 `androidboot.verifiedbootstate=orange`; refused, with the `emu -provision` line, when that image
 isn't installed; what it changes is measured in
-[device-links.md](design/device-links.md#play-store-phones-424)). The rest of the SDK emulator's
-flags are accepted and ignored for now.
+[device-links.md](design/device-links.md#play-store-phones-424)). What emu does with every other
+SDK emulator flag is in [SDK emulator flags](#sdk-emulator-flags-3274).
+
+## SDK emulator flags (#3274)
+
+A script that passes a flag emu doesn't implement must find out when it starts, not from what the
+device does. Every flag emu doesn't act on is classed in `apps/emu/src/stock_flags.rs`, and each
+prints a stderr line naming it, without `-verbose`. Nothing is refused by default, so a script
+written for stock keeps starting; `-strict-flags` refuses every flag emu doesn't act on, and every
+flag it doesn't know, naming each.
+
+The inventory is every name `emulator -help-all` prints in SDK emulator 37.2.13 (stored in
+`apps/emu/testdata/help-all-37.2.13.txt`; the help cuts a few long names short and lists the
+`-debug-`, `-debug-no-` and `-help-` families by prefix). A test parses each of them and fails
+for one that is neither implemented nor classed, and another checks that this table names every
+flag of the code's tables. A flag in none of the lists is "unknown": warned about the same way,
+and a reason to file an issue (a newer emulator may add flags; the fixture is then replaced).
+
+| Class | Flags | What emu does |
+|---|---|---|
+| Implemented | `-avd`/`@name`, `-port`, `-cores`, `-memory`, `-read-only`, `-wipe-data`, `-show-kernel`, `-verbose`/`-debug-init`, `-logcat`, `-logcat-output`, `-no-boot-anim`, `-no-window`, `-no-audio`/`-noaudio`, `-audio none`, `-allow-host-audio`, `-gpu`, `-grpc`, `-netspeed`, `-netdelay`, `-netfast`, `-camera-back`, `-camera-front`, `-prop`, `-sysdir`, `-accel`/`-no-accel` (software mode only), `-accel-check`, `-list-avds`, `-version`, `-help` | acts on it |
+| Harmless | `-skin`, `-skindir`, `-keyset`, `-scale`, `-dpi-device`, `-metrics-to-file`, `-metrics-collection`, `-idle-grpc-timeout`, `-grpc-tls-key`, `-grpc-tls-cert`, `-grpc-tls-ca`, `-grpc-allowlist`, `-engine`, `-debug`, `-charmap`, `-studio-params`, `-audio-in`, `-audio-out`, `-cpu-delay`, `-onion`, `-onion-alpha`, `-onion-rotation`, `-trace`, `-code-profile`, `-shared-net-id`, `-nand-limits`, `-gps`, `-waterfall`, `-stdouterr-file`, `-sim-access-rules-file`, `-rootcanal-default-commands-file`, `-rootcanal-controller-properties-file`, `-icc-profile`, `-help-keyset-file`, `-accel`, `-window-size`, `-lcd-scaling-factor`, `-display-modality`, `-crash-report-mode`, `-perf-stat`, `-google-maps-key`, `-adb-path`, `-monitor-adb`, `-vulkan-validation-exclude-filter`, `-vulkan-validation-include-filter`, `-qt-hide-window`, `-grpc-use-token`, `-grpc-use-jwt`, `-no-skin`, `-noskin`, `-no-jni`, `-nojni`, `-use-system-libs`, `-no-hidpi-scaling`, `-no-mouse-reposition`, `-no-location-ui`, `-no-metrics`, `-metrics-to-console`, `-restart-when-stalled`, `-ranchu`, `-no-cache`, `-nocache`, `-no-snapshot`, `-no-snapshot-load`, `-no-snapshot-save`, `-no-snapshot-update-time`, `-skip-adb-auth`, `-is-restart`, `-dynamic_skin`, `-enable-kvm`, `-raw-keys`, `-useaudio`, `-fixed-scale`, `-no-nested-warnings`, `-detect-image-hang`, `-no-accel`, `-log-detailed`, `-log-nofilter`, `-grpc-ui`, `-hands-in-space`, `-no-display-layout`, `-no-snapstorage`, `-use-keycode-forwarding`, `-vulkan-validation`, `-debug-<tag>`, `-debug-no-<tag>`, `-help-<option>` | no effect on the guest here; `emu: no effect here, ignored: ...` (`-no-snapshot*` and `-no-cache` match emu: every boot is a full boot) |
+| Unsupported | `-ports`, `-packet-streamer-endpoint`, `-feature`, `-virtualscene-poster`, `-dns-server`, `-http-proxy`, `-timezone`, `-shell-serial`, `-snapshot`, `-snapstorage`, `-id`, `-selinux`, `-radio`, `-cache-size`, `-gsm-modem`, `-phone-number`, `-change-language`, `-change-country`, `-change-locale`, `-wifi-client-port`, `-wifi-server-port`, `-wifi-tap`, `-wifi-tap-script-up`, `-wifi-tap-script-down`, `-wifi-user-mode-options`, `-tcpdump`, `-report-console`, `-acpi-config`, `-bootchart`, `-screen`, `-check-snapshot-loadable`, `-quit-after-boot`, `-camera-delay-adjust`, `-netsim-args`, `-record-session`, `-save-path`, `-ui-only`, `-systemui-renderer`, `-vsync-rate`, `-gnss-file-path`, `-gnss-grpc-port`, `-multidisplay`, `-android-serialno`, `-append-userspace-opt`, `-avd-arch`, `-modem-simulator-port`, `-net-socket`, `-net-tap`, `-net-tap-script-up`, `-net-tap-script-down`, `-network-user-mode-options`, `-vmnet-bridged`, `-vmnet-end-address`, `-vmnet-start-address`, `-vmnet-subnet-mask`, `-virtio-console`, `-usb-passthrough`, `-unix-pipe`, `-wifi-mac-address`, `-wifi-socket`, `-qemu-top-dir`, `-shell`, `-snapshot-list`, `-no-passive-gps`, `-no-sim`, `-webcam-list`, `-delay-adb`, `-force-snapshot-load`, `-netsim`, `-no-netsim`, `-lowram`, `-wait-for-debugger`, `-xts`, `-google`, `-fishtank`, `-hotplug-multi-display`, `-no-direct-adb`, `-camera-hq-edge`, `-dalvik-vm-checkjni`, `-legacy-fake-camera`, `-no-ethernet`, `-vmnet-isolated`, `-vmnet-shared`, `-qcow2-for-userdata`, `-share-vid`, `-qemu ...` | the guest or a client behaves differently from stock; `emu: not implemented, ignored: ...` |
+| Boot-changing | `-kernel`, `-ramdisk`, `-system`, `-vendor`, `-data`, `-initdata`, `-sdcard`, `-partition-size`, `-cache`, `-datadir`, `-encryption-key`, `-image`, `-init-data`, `-writable-system`, `-fuchsia` | stock boots other images, disks, a writable system or another OS with them (`-image` is the old name of `-system`), so ignoring one boots a different device; `emu: not implemented, ignored (stock boots something else with it): ...` |
+| Unknown | any other name | `emu: unknown flag, ignored: ...`; a value after it stays with it |
+
+`-strict-flags` turns every line but the first into an error (exit 1, all offenders named). The
+gRPC service Android Studio's Running Devices talks to is partly there (`-grpc`: `streamAudio` and
+`injectAudio` only); every other method answers UNIMPLEMENTED.
 
 ## Linux hosts with KVM
 

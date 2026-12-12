@@ -12,3 +12,4 @@ the Android emulator binary, a drop-in for the SDK's `emulator`: `args.rs` (SDK 
 - `provision.rs` (`-provision`, `-list-images`)
 - `sdk_root.rs` (the SDK root `build.rs` bakes into rpaths, in the runtime's order: `ANDROID_HOME` when a directory, else `ANDROID_SDK_ROOT`; #2557)
 - `software.rs` (software mode's boot on x86_64 Linux: QEMU's TCG with emu's devices). Boots on Apple silicon, and x86_64 images on x86_64 Linux in software mode; elsewhere it lists, creates and provisions AVDs.
+- `stock_flags.rs` (the SDK emulator flags emu does not act on, classed harmless, unsupported or refused; docs/android.md "SDK emulator flags"; #3274)

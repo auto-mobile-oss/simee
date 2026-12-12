@@ -184,6 +184,13 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
   arm64 KVM hardware yet, and KVM boots have no host graphics yet
   ([#54](https://github.com/auto-mobile-oss/simee/issues/54)).
 - No Android snapshots, so every boot is a full boot.
+- `emu` doesn't implement some of the SDK emulator's flags: `-snapshot`, `-dns-server`, `-http-proxy`,
+  `-timezone`, `-ports`, `-feature`, `-selinux`, `-wifi-*`, and the ones that change what boots
+  (`-kernel`, `-ramdisk`, `-system`, `-vendor`, `-data`, `-initdata`, `-sdcard`, `-partition-size`,
+  `-cache`, `-datadir`, `-encryption-key`, `-writable-system`). It ignores them with a warning on
+  stderr naming each; `-strict-flags` refuses them instead
+  ([the table](docs/android.md#sdk-emulator-flags-3274)). Its gRPC service (`-grpc`) carries audio
+  only; Android Studio's Running Devices needs other methods.
 - Under emu's defaults, played video shows solid green in simee's frame and streams on API 30 and 33 images, and on API 35 google_apis video playback restarts SurfaceFlinger ([#1542](https://github.com/auto-mobile-oss/simee/issues/1542)).
 - AutoMobile's Android harness: 38 of 41 tools pass (2026-11-24). Open: network shaping and VM
   snapshots.

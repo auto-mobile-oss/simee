@@ -34,6 +34,7 @@ mod provision;
 mod sdk_root;
 #[cfg(soft)]
 mod software;
+mod stock_flags;
 #[cfg(hv_hvf)]
 mod vkprobe;
 
@@ -668,9 +669,7 @@ fn boot(
         anyhow::bail!(why);
     }
     instance::refuse_without_renderer(&avd, opts)?;
-    if opts.verbose && !opts.ignored.is_empty() {
-        eprintln!("emu: accepted but not implemented yet: {}", opts.ignored.join(" "));
-    }
+    opts.warn_ignored();
     if opts.verbose {
         eprintln!("emu: {}", qos_profile_line(emu_hvf::host::farm_profile()));
     }

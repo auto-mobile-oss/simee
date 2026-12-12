@@ -111,10 +111,8 @@ pub fn boot(
             (Accel::Tcg, why) => format!("TCG ({})", why.unwrap_or_default()),
         };
         eprintln!("emu: software mode: QEMU {major}.{minor} at {}, guest CPU on {on}", qemu.display());
-        if !opts.ignored.is_empty() {
-            eprintln!("emu: accepted but not implemented yet: {}", opts.ignored.join(" "));
-        }
     }
+    opts.warn_ignored();
 
     let stop = Arc::new(AtomicBool::new(false));
     let held = Arc::new(crate::Held::default());
