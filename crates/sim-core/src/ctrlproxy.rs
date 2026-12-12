@@ -11,6 +11,7 @@ pub mod android;
 pub mod artifact;
 pub mod ime;
 pub mod ios;
+pub mod ios_launch;
 pub mod runner_artifact;
 mod spec;
 
