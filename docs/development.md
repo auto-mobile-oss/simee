@@ -714,8 +714,20 @@ run leaves about 9600), and the report runs once more; the second report's statu
 A child killed while its profile runtime writes at exit leaves one truncated, and one bad file
 fails the whole merge. Each dropped file is named in the log (its name holds the writer's PID and
 binary signature) and listed in the job summary with a warning, so the test behind it can be found.
-Pruning first cost 48-76 s a run and dropped nothing in 7 sampled runs (#3233). Their tests are
+Pruning first cost 48-76 s a run and dropped nothing in 7 sampled runs (#3233). Only a report that
+never printed its `TOTAL` row retries: one that printed it and failed is under the floor, every
+profile merged, and pruning and merging again would only repeat the minutes (#3426). Their tests are
 `scripts/test-coverage-prune.sh` and `scripts/test-coverage-report.sh`.
+
+The report's time is the merge, and the merge is bound by the number of profiles: `llvm-profdata`
+already uses every core (4, 8 and 16 threads on a 4-CPU host: 51, 55 and 60 s), and `llvm-cov
+report` over the same data takes 2.5 s (#3426). On a 4-CPU Linux host (2026-12-12, `cargo llvm-cov
+nextest --no-report -p simee-core -p simee-a11y`, then `cargo llvm-cov report --summary-only`,
+three runs each), one profile per process (2754 files, 8.2 GB) took 54, 56 and 57 s (median 56 s)
+and a `%8m` merge pool (`LLVM_PROFILE_FILE=<dir>/simee-%8m.profraw`, 16 files, 31 MB) took 3.3, 3.3
+and 3.6 s (median 3.3 s) with the same 87.85% line total, and the tests ran in 20 s instead of 28 s.
+The pool is set where the tests run, in the workflow, so the change is proposed there, not made in
+the script.
 
 ## Generated docs
 

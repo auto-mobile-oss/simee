@@ -9,7 +9,7 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 |---|---|---|---|
 | `instance-lock` | `emu_avd::Unlocking`, `try_lock_settled`, emu's boot take | `refused-only-while-held`, `exclusive` | #3260 (fixed by #3302) |
 | `state-lock` | `sim_android::StateLock` | `one-holder` | #3261 (fixed by #3301) |
-| `redir` | `emu_vmm::net::redirect::Redirects` with a running `Nat` | `add-free-port`, `del-listed`, `no-nat-only-if-none` | #3421 (open, masked); #3333 fixed |
+| `redir` | `emu_vmm::net::redirect::Redirects` with a running `Nat` | `add-free-port`, `del-listed`, `no-nat-only-if-none` | #3333, #3421 fixed |
 | `sdk-channel` | `sim_api::sdk_host::SdkHost` over sockets; `sim_core::sdk_channel::conn` and `ring` | `stored-once`, `batch-whole`, `cursor-monotonic`, `dropped-counts-evicted`, `ring-capped`, `window-of-4`, `urgent-first`, `max-requests`, `late-res-dropped`, `token-binds-bundle` | none yet |
 | `signpost` | `sim_api::frames::signposts`: `frame_stats`, `join`, `stop_all`, the idle watchdog | `join-fed` | #3412 (fixed) |
 | `transcode` | `sim_api`'s transcode queue: two processes' workers, the host lock, a shutdown | `drained-once`, `no-job-under-owner`, `shutdown-prompt` | #3413 (open, masked) |

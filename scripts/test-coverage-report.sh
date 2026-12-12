@@ -94,8 +94,19 @@ mkdir -p "$under"
 echo good >"$under/simee-4-1_0.profraw"
 STUB_UNDER_FLOOR=1 run "$under"
 check "a run under the floor still fails with the second report's status" "$(is test "$status" -eq 1)"
-check "that run pruned and reported again before failing" "$(is test "$(grep -c '^cargo' "$log")" -eq 2 -a "$(grep -c '^prune' "$log")" -eq 1)"
-check "a clean prune adds no dropped-file warning" "$(is bash -c '! grep -q "Coverage: the first report failed" "$1"' _ "$summary")"
+check "that run neither pruned nor reported again: its profiles all merged (#3426)" "$(is test "$(grep -c '^cargo' "$log")" -eq 1 -a "$(grep -c '^prune' "$log")" -eq 0)"
+check "that run's summary has the table and no dropped-file warning" \
+  "$(is bash -c 'grep -q "TOTAL 90.00%" "$1" && ! grep -q "Coverage: the first report failed" "$1"' _ "$summary")"
+
+# A truncated profile and a run under the floor at once: the merge fails first, the prune drops the
+# file, and the second report's floor failure is still the step's status.
+both="$work/both"
+mkdir -p "$both"
+echo good >"$both/simee-5-1_0.profraw"
+printf 'trunc' >"$both/simee-6-2_1.profraw"
+STUB_UNDER_FLOOR=1 run "$both"
+check "a truncated profile under the floor prunes, reports again and fails" \
+  "$(is test "$status" -eq 1 -a "$(grep -c '^cargo' "$log")" -eq 2 -a "$(grep -c '^prune' "$log")" -eq 1)"
 
 if [ "$fails" -gt 0 ]; then
   echo "test-coverage-report: $fails failed"

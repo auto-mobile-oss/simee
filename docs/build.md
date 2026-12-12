@@ -373,10 +373,16 @@ change to CI's build:
 1. Take the three green `push` runs of `ci.yml` on main before the merge and the first three after
    the run that saved the new cache entries (warm against warm). A pull request's own runs are
    cold when the change moves rust-cache's key; compare those only against cold main runs.
-2. Per job, per run: `gh run view <id> --repo auto-mobile-oss/simee --json jobs` gives `startedAt` and
-   `completedAt`; per step, `gh api repos/auto-mobile-oss/simee/actions/runs/<id>/jobs` gives the steps'
-   `started_at` and `completed_at`; `gh run view --job <job id> --log | grep 'Finished'` splits a
-   step into compiling and running.
+2. Per job and run, for pull-request runs: `python3 -I scripts/ci/pr-wall-time.py --since <date>`
+   (`--runs N` for the last N; `--json` for the machine form; `--from <dir>` reads saved responses)
+   prints each run's wall time, the job that finished last, and every job's queue wait and run time
+   with the median and p90. It uses the definitions above: wall time runs from the run's first job
+   created to `ci-ok` completed, skipped jobs are left out, and `plan`, `mac-route`, `checks`,
+   `mac-runner-*` and `ci-ok` are never named last or longest. It reads `pull_request` runs only: for
+   a main `push` run, `gh run view <id> --repo auto-mobile-oss/simee --json jobs` gives each job's
+   `startedAt` and `completedAt`. Per step, `gh api repos/auto-mobile-oss/simee/actions/runs/<id>/jobs`
+   gives `started_at` and `completed_at`, and `gh run view --job <job id> --log | grep 'Finished'`
+   splits a step into compiling and running.
 3. Report the median of the three per job, before and after, with the run ids, labeled "GitHub
    runner, not quiet-host". Runner load varies by 20% between runs (`linux` above: 619-753 s), so a
    change smaller than that needs more runs before it is called a win.

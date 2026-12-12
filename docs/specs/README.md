@@ -20,6 +20,14 @@ Not modeled yet: host-key stacks, the release's reread-and-retry ("Lock order"),
 real time. The proptest conformance test that drives `sim_core::broker` through the spec's actions
 (#2461) is not here: that module is not on `main`.
 
+The file-backed table (#3334) needs no change to this model. Each table operation (acquire, renew,
+release, force, a gate check) runs under one exclusive file lock after dead processes' connection
+leases are dropped, so operations from different processes serialize exactly as the model's atomic
+lease transitions do; a holder's process dying is the model's `crash` (its connection lease goes, a
+`persist` lease stays to its expiry). What the spec doesn't cover is the file's own failure modes
+(an unreadable table, a clock step), which fall back to a per-process table and are tested in
+`sim_core::device_lease_store` and `sim_api::lease`.
+
 ### Invariants and properties
 
 | Name | Kind | Says |

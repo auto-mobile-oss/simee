@@ -25,6 +25,9 @@ extend-exclude = [
   "crates/sim-a11y/testdata/a11y-observe-*.jsonl",
   # An API 36 guest's settings tables as `settings list` prints them (Android's own key names).
   "crates/sim-core/testdata/settings-list-*.txt",
+  # The Actions API's answers that scripts/test-pr-wall-time.sh reads, saved as they came: GitHub's node
+  # IDs are random base64, not words. The README beside them is still checked.
+  "scripts/ci/testdata/pr-wall-time/*.json",
   # AutoMobile's prototype contract and shared corpus, copied unchanged (the fixtures spell "colour" and
   # name misspelled keys on purpose): both projects must run the same bytes.
   "crates/sim-prototype/contract/",
