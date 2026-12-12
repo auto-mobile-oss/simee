@@ -188,6 +188,7 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `crates/sim-a11y`: the accessibility tree: the observe wire format, Android and iOS readers, actions, watch triggers; below `sim-core`, which re-exports it; modules in [crates/sim-a11y/MAP.md](crates/sim-a11y/MAP.md).
 - `crates/emu-proto`: the emulator side's protocols and formats (vhal, gRPC, guest clock, frame trace, adb wire, memory); below `sim-core`, which re-exports them; modules in [crates/emu-proto/MAP.md](crates/emu-proto/MAP.md).
 - `crates/sim-hostclock`: `mono_ns()`, the host's raw monotonic clock; modules in [crates/sim-hostclock/MAP.md](crates/sim-hostclock/MAP.md).
+- `crates/sim-seqlock`: the frame ring's seqlock steps, shared by writer, reader and a loom model (docs/verification.md); modules in [crates/sim-seqlock/MAP.md](crates/sim-seqlock/MAP.md).
 - `crates/emu-sparse`: hole punching and zero-run compaction for sparse images; modules in [crates/emu-sparse/MAP.md](crates/emu-sparse/MAP.md).
 - `crates/emu-gfxstream`: `stream_renderer_*` FFI to the gfxstream renderer; modules in [crates/emu-gfxstream/MAP.md](crates/emu-gfxstream/MAP.md).
 - `crates/emu-fdt`: the flattened device tree writer; modules in [crates/emu-fdt/MAP.md](crates/emu-fdt/MAP.md).

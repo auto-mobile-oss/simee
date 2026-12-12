@@ -45,6 +45,7 @@ emu-proto.workspace = true
 sim-core.workspace = true
 sim-trace.workspace = true
 sim-hostclock.workspace = true
+sim-seqlock.workspace = true
 
 # Linux KVM: software mode runs the guest on it when the host's /dev/kvm is usable.
 [target.'cfg(target_os = "linux")'.dependencies]

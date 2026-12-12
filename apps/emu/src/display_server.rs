@@ -812,10 +812,8 @@ impl Ring {
         let slot = self.next;
         self.next = (slot + 1) % self.layout.slots;
         let at = self.layout.slot_header_offset(slot) as usize;
-        let seq = self.map.load_u64(at) | 1;
-        self.map.store_u64(at, seq);
         // The odd sequence number is visible before any byte of the new frame.
-        std::sync::atomic::fence(Ordering::SeqCst);
+        let seq = sim_seqlock::begin_write(&mut SeqAt { map: &mut self.map, at });
         let data = self.layout.slot_data_offset(slot) as usize;
         let bytes = self.map.as_mut_slice();
         fill(&mut bytes[data..data + header.len as usize]);
@@ -830,8 +828,23 @@ impl Ring {
         };
         bytes[at + 8..at + ring::SLOT_HEADER_LEN].copy_from_slice(&meta.encode()[8..]);
         // Release: the pixels and the header before the even sequence number.
-        self.map.store_u64(at, seq + 1);
+        sim_seqlock::end_write(&mut SeqAt { map: &mut self.map, at }, seq);
         slot
+    }
+}
+
+/// A slot's sequence number in the mapping: `SharedMap`'s u64 accesses are acquire and release.
+struct SeqAt<'a> {
+    map: &'a mut SharedMap,
+    at: usize,
+}
+
+impl sim_seqlock::SeqWord for SeqAt<'_> {
+    fn load_acquire(&mut self) -> u64 {
+        self.map.load_u64(self.at)
+    }
+    fn store_release(&mut self, value: u64) {
+        self.map.store_u64(self.at, value);
     }
 }
 
