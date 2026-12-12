@@ -399,6 +399,15 @@ jobs:
     timeout-minutes: 25
     env:
       SIMEE_REQUIRE_FFMPEG: "1"
+      # The profile file name under target/llvm-cov-target (cargo-llvm-cov sets LLVM_PROFILE_FILE
+      # itself and only takes the name from here). A pool of 8 files per test binary that every
+      # process merges into at exit (`%8m`, no `%p`), instead of cargo-llvm-cov's one file per
+      # process (`simee-%p-%4m`, about 9,600 a run): the report's `llvm-profdata merge` went from
+      # 56 s to 3 s on the same tests, the files from 8.2 GB to 31 MB, line coverage unchanged
+      # (#3426). The cost: only a pool's first write can leave it truncated (later writes resize
+      # it to full size first), but a truncated pool also refuses every later merge into it, so the
+      # report step's drop loses the counters of every process that wrote or tried to write there.
+      LLVM_PROFILE_FILE_NAME: "simee-%8m.profraw"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -439,9 +448,10 @@ jobs:
       # emu-kvm's tests that drive real KVM guests (ignored where there is no KVM).
       - uses: ./.github/actions/enable-kvm
       - run: cargo llvm-cov nextest --locked -p simee-emu-kvm --cargo-profile ci --no-report --hide-progress-bar --run-ignored only -E 'not test(notify_cost)'
-      # One report: each `cargo llvm-cov report` merges every profile (9653 on 2026-12-11, about
-      # 60 s), so the summary table and the floor come from the same pass. A child killed while its
-      # profile runtime writes at exit leaves a truncated .profraw, and one unreadable profile fails
+      # One report: each `cargo llvm-cov report` merges every profile (the job's merge pools, above;
+      # 9653 per-process files and about 60 s before them), so the summary table and the floor come
+      # from the same pass. A child killed while its profile runtime writes a pool's first copy at
+      # exit leaves a truncated .profraw, and one unreadable profile fails
       # the merge after every test passed (#758): only when the report fails, the script drops and
       # names those, then reports once more, and the second report's status is the step's. The
       # always-on prune cost 48-76 s a run and dropped nothing in 7 sampled runs (#3233).
