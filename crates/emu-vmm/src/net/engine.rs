@@ -543,6 +543,8 @@ impl Engine {
         self.flush();
         #[cfg(test)]
         self.shared.shaper_built.store(self.shaping.is_some(), Ordering::Relaxed);
+        #[cfg(test)]
+        self.shared.down_room.store(self.shaping.as_ref().map_or(usize::MAX, |s| s.down.room()), Ordering::Relaxed);
         self.shared.flows.store(self.tcp.len() + self.udp.len() + self.ping.len() + self.inbound_udp.len(), Ordering::Relaxed);
     }
 
