@@ -418,7 +418,7 @@ mod tests {
         let err = crate::call_method(&mut s, "console", &json!({"device": "pixel-usb", "command": "help"})).expect_err("refused");
         assert!(err.starts_with("unsupported: `console` isn't available on the physical device `pixel-usb`: "), "{err}");
         assert!(err.contains(CONSOLE_ONLY), "{err}");
-        // Neighbouring behavior: a supported method is not refused here, and an emulator isn't a physical device.
+        // Neighboring behavior: a supported method is not refused here, and an emulator isn't a physical device.
         assert_eq!(refuse(&mut s, "tap", &json!({"device": "pixel-usb"})), Ok(()));
         assert_eq!(refuse(&mut s, "console", &json!({"device": "emulator-5554"})), Ok(()));
         assert_eq!(refuse(&mut s, "console", &json!({})), Ok(()));
