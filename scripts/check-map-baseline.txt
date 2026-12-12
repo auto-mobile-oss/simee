@@ -165,7 +165,6 @@ crates/sim-core/frame.rs
 crates/sim-core/frames.rs
 crates/sim-core/fuzzy.rs
 crates/sim-core/geometry.rs
-crates/sim-core/gesture.rs
 crates/sim-core/hang.rs
 crates/sim-core/hid.rs
 crates/sim-core/hinge_relay.rs
