@@ -1201,7 +1201,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{run: string, device: string, plan: string, status: "passed"|"failed"|"canceled"|"interrupted", error?: string, started_ms: number,
             ended_ms: number, duration_ms: number, pid: number, steps: [{index: number, tool: string, label?: string,
             status: "passed"|"skipped"|"failed"|"interrupted", attempts: number, start_ms: number, end_ms: number, duration_ms: number,
-            calls: [{method: string, args: object}], error?: string, capture_file?: string, capture_error?: string}]}"#,
+            calls: [{method: string, args: object}], error?: string, expected_failure?: boolean,
+            expectations?: [{label: string, passed: boolean, error?: string}], capture_file?: string, capture_error?: string}]}"#,
     ),
     (
         "plan_status",

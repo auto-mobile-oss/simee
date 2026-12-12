@@ -299,3 +299,28 @@ fn plan_cancel_refuses_a_run_whose_process_is_gone_without_contradicting_itself(
     assert!(!e.contains("(running)"), "{e}");
     assert!(!cancel_path(d.path(), "dead_run").exists());
 }
+
+#[test]
+fn plan_run_reports_each_expectation_and_an_expected_failure() {
+    let d = dir("plan-expect");
+    let yaml = "name: e\nsteps:\n  - tool: tapOn\n    text: Settings\n    expectations:\n      - type: elementVisible\n        selector:\n          text: Settings\n";
+    let rec = go(&mut Fake::default(), d.path(), "expect_ok", yaml);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(rec["steps"][0]["expectations"], json!([{"label": "elementVisible text=\"Settings\"", "passed": true}]));
+    assert!(rec["steps"][0].get("expected_failure").is_none());
+
+    let miss = yaml.replace("          text: Settings\n", "          text: Nope\n");
+    let miss = format!("{miss}        timeoutMs: 200\n");
+    let rec = go(&mut Fake::default(), d.path(), "expect_miss", &miss);
+    assert_eq!(rec["status"], "failed", "{rec}");
+    assert_eq!(rec["steps"][0]["expectations"][0]["passed"], false);
+    assert!(rec["steps"][0]["expectations"][0]["error"].as_str().is_some_and(|e| e.contains("Nope")));
+
+    let fail = "name: f\nsteps:\n  - tool: tapOn\n    text: Settings\n    expectation: fail\n";
+    let mut f = Fake { fail_tap: true, ..Fake::default() };
+    let rec = go(&mut f, d.path(), "expect_fail", fail);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(rec["steps"][0]["status"], "passed");
+    assert_eq!(rec["steps"][0]["expected_failure"], true);
+    assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("tap refused")));
+}
