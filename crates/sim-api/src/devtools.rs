@@ -1,0 +1,118 @@
+//! `devtools` (#3862, part of #3842): a panel of the desktop's DevTools host, as the JSON its
+//! `snapshot` gives. The host is a debug-build feature of the desktop window (a different process
+//! from this server), so it publishes its panels to `<state dir>/devtools/host.json`
+//! (`sim_core::devtools_store`) and this reads them back. A machine with no host running, which
+//! includes every release build of the desktop, gets an error that says so and how to start one.
+//!
+//! No device and no stock tool is involved: there is one path, so `backend` doesn't apply.
+
+use serde_json::{Value, json};
+use sim_core::devtools::{self, Level, PANELS};
+use sim_core::devtools_store::{self, ConsoleQuery};
+use sim_core::highlight_store::now_ms;
+
+use crate::params::{opt_bool, opt_u64, str_param};
+
+pub const METHODS: &[&str] = &["devtools"];
+
+pub fn is_method(method: &str) -> bool {
+    METHODS.contains(&method)
+}
+
+pub(crate) fn call(p: &Value) -> Result<Value, String> {
+    let state = crate::state_dir().ok_or_else(|| "no state directory: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR".to_owned())?;
+    run(&devtools_store::dir_in(&state), now_ms(), p)
+}
+
+/// One call against the host's folder at `now_ms`.
+pub(crate) fn run(dir: &std::path::Path, now_ms: u64, p: &Value) -> Result<Value, String> {
+    let query = query(p)?;
+    let panel = str_param(p, "panel").filter(|s| !s.is_empty());
+    if let Some(id) = panel
+        && !PANELS.iter().any(|i| i.id == id)
+    {
+        return Err(format!("no panel `{id}`: the host has {}", PANELS.iter().map(|i| i.id).collect::<Vec<_>>().join(", ")));
+    }
+    let host = devtools_store::read(dir, now_ms)?;
+    let Some(id) = panel else {
+        let panels: Vec<Value> = PANELS
+            .iter()
+            .map(|i| json!({"id": i.id, "name": i.name, "summary": i.summary, "published": host.panels.contains_key(i.id)}))
+            .collect();
+        return Ok(json!({"host": {"pid": host.pid, "age_ms": host.age_ms, "version": devtools::SNAPSHOT_VERSION}, "panels": panels}));
+    };
+    let snapshot = host.panels.get(id).ok_or_else(|| format!("the host hasn't published `{id}` yet"))?;
+    let out = match id {
+        "console" => devtools_store::console_view(snapshot, &query)?,
+        _ => snapshot.clone(),
+    };
+    Ok(json!({"panel": id, "host": {"pid": host.pid, "age_ms": host.age_ms}, "snapshot": out}))
+}
+
+fn query(p: &Value) -> Result<ConsoleQuery, String> {
+    let level = match str_param(p, "min_level").filter(|s| !s.is_empty()) {
+        Some(l) => Some(Level::parse(l).ok_or_else(|| format!("min_level: `{l}` is not a level (trace, debug, info, warn, error)"))?),
+        None => None,
+    };
+    Ok(ConsoleQuery {
+        level,
+        target: str_param(p, "target").filter(|s| !s.is_empty()).map(str::to_owned),
+        find: str_param(p, "find").filter(|s| !s.is_empty()).map(str::to_owned),
+        regex: opt_bool(p, "regex")?.unwrap_or(false),
+        case: opt_bool(p, "case")?.unwrap_or(false),
+        limit: opt_u64(p, "limit").map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim_core::devtools::Ring;
+
+    fn dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("simee-devtools-api-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    fn publish(d: &std::path::Path, now: u64) {
+        let mut ring = Ring::default();
+        ring.push(1, Level::Info, "simee_desktop::boot", "started", &[]);
+        ring.push(2, Level::Error, "simee_desktop::health", "doctor failed", &[("token", "hunter2")]);
+        devtools_store::publish(d, 99, now, &[("console", devtools_store::console_snapshot(&ring))]).expect("publish");
+    }
+
+    #[test]
+    fn a_build_without_the_host_answers_a_clear_error() {
+        let d = dir("none");
+        let e = run(&d, 0, &json!({"panel": "console"})).expect_err("an error");
+        assert!(e.contains("no DevTools host is running") && e.contains("release builds"), "{e}");
+        assert_eq!(run(&d, 0, &json!({})).expect_err("an error"), e, "listing the panels needs a host too");
+    }
+
+    #[test]
+    fn returns_the_consoles_snapshot_filtered_and_redacted() {
+        let d = dir("console");
+        publish(&d, 1_000);
+        let all = run(&d, 2_000, &json!({"panel": "console"})).expect("console");
+        assert_eq!(all["snapshot"]["shown"], 2);
+        assert_eq!((all["host"]["pid"].as_u64(), all["host"]["age_ms"].as_u64()), (Some(99), Some(1_000)));
+        let errors = run(&d, 2_000, &json!({"panel": "console", "min_level": "error", "find": "doctor"})).expect("filtered");
+        assert_eq!(errors["snapshot"]["events"].as_array().map(Vec::len), Some(1));
+        assert!(!all.to_string().contains("hunter2"), "a secret field never leaves the host: {all}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn lists_the_panels_and_refuses_a_bad_call() {
+        let d = dir("list");
+        publish(&d, 1_000);
+        let list = run(&d, 1_500, &json!({})).expect("list");
+        assert_eq!(list["panels"][0]["id"], "console");
+        assert_eq!(list["panels"][0]["published"], true);
+        assert!(run(&d, 1_500, &json!({"panel": "network"})).expect_err("an error").contains("no panel `network`"));
+        assert!(run(&d, 1_500, &json!({"panel": "console", "min_level": "loud"})).expect_err("an error").contains("not a level"));
+        assert!(run(&d, 1_500, &json!({"panel": "console", "find": "(", "regex": true})).expect_err("an error").starts_with("find: "));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

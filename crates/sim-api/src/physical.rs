@@ -111,6 +111,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "identity",
     "host",
     "doctor",
+    "devtools",
     "devices_usage",
     "form_factors",
     "devices",
@@ -485,6 +486,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "identity",
     "host",
     "doctor",
+    "devtools",
     "devices_usage",
     "form_factors",
     "devices",
@@ -837,6 +839,7 @@ mod tests {
     const EMU_MENTIONED_ONLY_AS_OPTIONAL: &[&str] = &[
         // Host-side: report on this machine and its devices.
         "doctor",
+        "devtools",
         "devices",
         "devices_usage",
         "link",

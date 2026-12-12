@@ -322,7 +322,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 42] = [
+pub const SHARED_LABELS: [&str; 43] = [
     "xcode-env test",
     "mac pool test",
     "nightly red issue test",
@@ -334,6 +334,7 @@ pub const SHARED_LABELS: [&str; 42] = [
     "automobile-gate test",
     "check-new-crates test",
     "crate maps test",
+    "devtools-absent test",
     "e2e harness test",
     "sim-core modules test",
     "qemu-build test",
@@ -368,7 +369,7 @@ pub const SHARED_LABELS: [&str; 42] = [
 ];
 
 /// How many of [`SHARED_LABELS`], from the first, are the stub tests of the scripts.
-const STUB_TESTS: usize = 26;
+const STUB_TESTS: usize = 27;
 
 /// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
@@ -447,6 +448,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("check-new-crates test", "bash", &["scripts/test-check-new-crates.sh"]));
         // Needs python3 too: with none it says it skipped and passes.
         steps.push(step("crate maps test", "bash", &["scripts/test-check-map.sh"]));
+        steps.push(step("devtools-absent test", "bash", &["scripts/test-check-devtools-absent.sh"]));
         // Needs python3 too: with none it says it skipped and passes.
         steps.push(step("e2e harness test", "bash", &["scripts/test-e2e-harness.sh"]));
         // Needs python3 too: with none it says it skipped and passes.
@@ -1135,6 +1137,7 @@ mod tests {
                 "automobile-gate test",
                 "check-new-crates test",
                 "crate maps test",
+                "devtools-absent test",
                 "e2e harness test",
                 "sim-core modules test",
                 "qemu-build test",

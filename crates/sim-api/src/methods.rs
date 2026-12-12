@@ -35,6 +35,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and a known one holds the verdict as `host_daemon:<name>` (Linux; `hogs_unavailable` says why not on macOS yet)",
     ),
     (
+        "devtools",
+        "panel?, min_level?(trace|debug|info|warn|error), target?, find?, regex?, case?, limit?",
+        "A panel of the desktop's DevTools host (#3862), as its JSON snapshot: the host docks in simee's own window in a desktop built \
+         with the `devtools` feature (`--features devtools`; release builds don't contain it) and publishes its panels under `<state dir>/devtools/` \
+         (private files) while it runs. With no `panel`, lists them (`console`: simee's own log) with the host's pid and the age of what \
+         it published. `console` returns its event ring from launch: ring {capacity, len, dropped, next_seq}, the filter applied, `shown` \
+         and the newest `limit` (default 200, at most 1000) events {seq, at_ms, level, target, message, fields}; `min_level` shows that level and \
+         worse, `target` (comma separated) only targets containing one of the texts, `find` only events containing the text (`regex: true`: \
+         matching the pattern; `case: true`: case sensitive). Events were redacted as they entered the ring: credential-shaped fields and \
+         token-shaped strings are masked, so no snapshot carries one. With no host running, or none for 15 s, it fails and says how to \
+         start one. Read only; one path (the host's own files): no stock tool has one, so `backend` does not apply",
+    ),
+    (
         "doctor",
         "",
         "This host against the support matrix and the setup both platforms need (#2382): read only, nothing changes and nothing touches \
@@ -459,11 +472,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "scene_record",
         "script?|demo?(phone_tour|foldable_tour|dual_screen|row), device, devices?, output, source?, dry_run?, stop?, status?",
-        "Renders a scene timeline to a video in software, with no window and no GPU (docs/research/3d-capture.md, gap 4): `scene_play`'s \
+        "Renders a scene timeline to a video, in software with no window and no GPU by default (docs/research/3d-capture.md, gap 4) or on the desktop's GPU renderer (`output.renderer`): `scene_play`'s \
          `script` or `demo`, on the take's own clock, so frame `i` is at `i / fps` and a take is the same on any host and any run, down to the MP4's bytes where OpenH264 encodes it (one encoder thread, so the host's core count can't change the slices; VideoToolbox's bytes are its own). Each step \
          is applied at its planned time over its own duration and ease, starting from the scene `scene_set` keeps (which a take leaves as it \
          is); each frame is `scene_render`'s picture of `device` at that moment (studio light, no environment). `output` is `{path?, \
-         frames_dir?, fps?(30, at most 60), width?(1280), height?(800), renderer?(auto|software), codec?(h264|hevc_main10|prores_4444|prores_4444_xq), \
+         frames_dir?, fps?(30, at most 60), width?(1280), height?(800), renderer?(auto|gpu|software), codec?(h264|hevc_main10|prores_4444|prores_4444_xq), \
          bitrate?, crf?, supersample?(1 to 4, 2), png_depth?(8|16)}`: `path` an H.264 .mp4 (VideoToolbox on macOS, \
          OpenH264 on Linux and Windows builds with the `openh264` feature; without one the answer is `unsupported`), `frames_dir` a PNG \
          sequence (`frame-000001.png`, ...), either or both. Master output (#3004): `bitrate` is the video's average in bits per second (100000 to \
@@ -473,13 +486,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          pixel). `png_depth` 16 writes `frames_dir`'s PNGs at 16 bits a channel, the shading and the supersampled mean carried in floats (a live \
          screen's picture is 8-bit). `codec` is what `path` is coded as: `h264` (an .mp4, the default), `hevc_main10` (an .mp4) or `prores_4444` and \
          `prores_4444_xq` (a .mov), and needs `path` (a PNG sequence has none); ProRes is 12-bit 4:4:4 from the 16-bit picture, with no `bitrate` or `crf`; `hevc_main10` has no encoder yet and answers `unsupported` \
-         (give `frames_dir` with `png_depth` 16). A take whose peak memory (the size, `supersample`, the frames drawn at once and the encoder, estimated) is over four fifths of what the host has available is refused before it starts, a dry run too, and the answer says what lowers it. `renderer` \"gpu\" isn't built yet. `source` is what the screen shows: \
+         (give `frames_dir` with `png_depth` 16). A take whose peak memory (the size, `supersample`, the frames drawn at once and the encoder, estimated) is over four fifths of what the host has available is refused before it starts, a dry run too, and the answer says what lowers it. `renderer` (#3888) is `auto` (the default: the GPU renderer this process has registered, which the desktop window does, when it is ready and the take needs nothing it lacks, else software, with a warning and `renderer_note` saying why; a process with none, such as the CLI, just notes it), `gpu` (that renderer, else the call goes to a running desktop's socket with its paths made absolute (the answer says `handed_off`), else it is refused) or `software` (the picture as before, byte for byte). The GPU renderer draws one frame at a time in order, draws `studio`, `environment` and `device_finish` steps (the software renderer refuses them) from the device's saved environment read when the take starts, and a device lost partway fails the take under `gpu` and `auto` alike, never switching renderers mid-video. Depth of field (`f_number`, #3003) isn't on the GPU yet: `auto` renders such a take in software and says so, `gpu` refuses it. `source` is what the screen shows: \
          \"synthetic\" (dark glass, the default), \"live\" (the device's screen as it is when the take starts) or `{recording: <id>, from_ms?}` \
          (that recording's frames, each the one at or before its time: a recording of `device`). Steps for another device aren't drawn \
          (a warning says which). Answers `state` (`finished`, `stopped` or `planned`), `path`, `bytes`, `frames_dir`, `frames`, `rendered`, \
-         `fps`, `width`, `height`, `duration_ms`, `renderer` (the one that ran), `supersample`, `codec`, `bitrate` or `crf` (as asked, with `path`), `png_depth` (with `frames_dir`) and `warnings`. `dry_run` plans without rendering; `status` \
+         `fps`, `width`, `height`, `duration_ms`, `renderer` (the one that ran), `renderer_note` (why `auto` fell back), `supersample`, `codec`, `bitrate` or `crf` (as asked, with `path`), `png_depth` (with `frames_dir`) and `warnings`. `dry_run` plans without rendering; `status` \
          says how far the take is, and `stop` ends it at its next batch of frames, keeping the PNGs written. A take moves as the desktop window does: a motion restarts only when its target changes, so overlapping steps land at the same times in both (#2309). \
-         One take at a time \
+         `status` and `stop` act on the take this process runs: a take handed to the desktop (`answer.handed_off`) is read and stopped on the desktop's own socket. One take at a time \
          per process",
     ),
     (
@@ -498,15 +511,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "scene_render",
-        "device, width?(1280), height?(800), hinge?, transparent?, frame?(true), at_ms?, path?; iOS: set?",
+        "device, width?(1280), height?(800), hinge?, transparent?, frame?(true), at_ms?, path?, renderer?(software|auto|gpu); iOS: set?",
         "A software render of `scene_describe`'s scene as PNG (#156): the device's body in its finish under the scene's camera \
          and turn, with the device's screenshot on its screen while it runs (`frame` false, or a device that isn't running: dark \
          glass, and `frame_error` says why). On the stage's color, or `transparent`. PNG to `path`, else base64 in `png`, as \
          `screenshot`; returns `body`, `frame` (whether the screen shows the device's) and `scene_revision`. `at_ms` draws the \
          scene's last change that long after it set off, along its `ease` over its `duration_ms` (the window's in-out over 250 \
          ms for none) from where the scene rested before it, and returns `progress` (0 to 1, eased); without it, where the \
-         change ends. Studio light \
-         only: none of `environment`'s glare or weather, and not the desktop's GPU pixels. Needs no window or GPU",
+         change ends. `renderer` (#3888) is `software` (the default: studio light only, none of `environment`'s glare or weather, byte for byte \
+         what it always drew; needs no window or GPU), `gpu` (the GPU renderer the desktop window registers: its environments, studio and case \
+         color; from a process with none it goes to a running desktop's socket, else is refused) or `auto` (the GPU renderer when this process has one \
+         that is ready, else software, with `renderer_note` saying why; never another process). `gpu` refuses `transparent`, `at_ms` and an open lens's \
+         depth of field (#3003), which `auto` draws in software. Answers `renderer`, the one that ran",
     ),
     (
         "scene_locate",
@@ -3282,6 +3298,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "identity",
     "host",
     "doctor",
+    "devtools",
     "devices_usage",
     "form_factors",
     "devices",
@@ -5432,6 +5449,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         "identity" => Ok(crate::identity().clone()),
         m if m == crate::certs::HOST_METHOD => crate::certs::host_report(),
         "doctor" => crate::doctor::call(s, p),
+        m if crate::devtools::is_method(m) => crate::devtools::call(p),
         "host" => serde_json::to_value(sim_host::global().report(sim_host::Thresholds::default())).map_err(|e| e.to_string()),
         "devices_usage" => crate::usage::devices_usage(s),
         m if crate::ios_memory::is_method(m) => crate::ios_memory::call(m, p),
@@ -8782,6 +8800,10 @@ pub(crate) mod tests {
         ),
         ("record_save", "needs an armed ring, which starts an encoder: record/ring_tests.rs runs it on fakes"),
         ("farm_ceiling", "writes the host's farm state: the farm tests run it on a directory of their own"),
+        (
+            "devtools",
+            "reads the desktop host's published file, which a test machine has none of: devtools.rs runs it on a directory of its own",
+        ),
         ("boot", "starts or stops emulators: the fake's advertisement names this process"),
         ("boot_many", "starts emulators"),
         (

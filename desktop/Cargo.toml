@@ -96,6 +96,11 @@ tooling = ["rune/tooling"]
 # process without ffmpeg (`src/video_sink.rs`, #2164). Windows has it always (above); macOS uses
 # VideoToolbox.
 openh264 = ["sim-encode/openh264"]
+# The DevTools host (`src/devtools.rs`, #3862): a panel registry docked in the window, starting with
+# a Console over simee's own log, and its snapshots for the API's `devtools`. Off for release builds
+# (`scripts/check-devtools-absent.sh` proves the binary has none of it); tests build it either way.
+# `cargo run --features devtools`.
+devtools = []
 
 # Rune doesn't propagate its patches; apps must repeat them at the same rev. Bump all of these
 # together with `rune` and `rune-kit` above.
