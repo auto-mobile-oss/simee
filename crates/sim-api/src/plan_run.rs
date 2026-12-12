@@ -334,11 +334,25 @@ fn cancel_as(state: &Option<PathBuf>, p: &Value, me: u32) -> Result<Value, Strin
     }
     let known = status(state, p)?;
     if known["status"] == "running" && running_elsewhere(&known, me) {
-        let state = state.as_deref().ok_or("no state directory")?;
-        write_atomic(&cancel_path(state, run), b"cancel")?;
-        return Ok(json!({"run": run, "canceled": true, "status": "running", "pid": known["pid"]}));
+        return leave_cancel(state.as_deref().ok_or("no state directory")?, run, &known, || {});
     }
     Err(format!("run `{run}` is not running ({})", known["status"].as_str().unwrap_or("finished")))
+}
+
+/// Leaves the cancel file for a run `known` says is running elsewhere. `between` runs after the
+/// file is written and before the record is read again (a test's window for the run to end).
+fn leave_cancel(state: &Path, run: &str, known: &Value, between: impl FnOnce()) -> Result<Value, String> {
+    let file = cancel_path(state, run);
+    write_atomic(&file, b"cancel")?;
+    between();
+    // The run may have ended since the record was read: nothing is left to check the file.
+    if let Some(now) = read_file(&Some(state.to_owned()), run)?
+        && now["status"] != "running"
+    {
+        let _ = std::fs::remove_file(&file);
+        return Err(format!("run `{run}` already finished ({})", now["status"].as_str().unwrap_or("finished")));
+    }
+    Ok(json!({"run": run, "canceled": true, "status": "running", "pid": known["pid"]}))
 }
 
 // ---- The run ----------------------------------------------------------------------------------
@@ -411,6 +425,8 @@ pub(crate) fn execute_on(
     if let Err(e) = write_atomic(&record_path(state, &req.run), doc.to_string().as_bytes()) {
         eprintln!("simee: plan_run: {e}");
     }
+    // Nothing reads the request after the final record.
+    let _ = std::fs::remove_file(cancel_path(state, &req.run));
     if let Some(store) = perf {
         push_series(store, device_id, &req.run, started, &record);
     }

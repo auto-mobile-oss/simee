@@ -229,8 +229,41 @@ fn plan_cancel_from_another_process_stops_a_wait_for_and_ends_canceled() {
     assert!(rec.get("error").is_none_or(Value::is_null), "{rec}");
     assert_eq!(clock.1, 3, "the cancel left during the third poll stops the fourth, not the 15 s timeout");
     assert!(!f.calls.iter().any(|(m, _)| m == "button"), "no step after the cancel");
+    assert!(!cancel_path(d.path(), "file_run").exists(), "the request is removed with the final record");
 }
 
+#[test]
+fn plan_run_removes_a_cancel_file_when_the_run_ends() {
+    let d = dir("plan-cancel-late");
+    let run = "late_run";
+    let yaml = "name: p\nsteps:\n  - tool: pressButton\n    button: home\n";
+    write_atomic(&cancel_path(d.path(), run), b"cancel").expect("write");
+    // A request already there ends the run canceled; the file goes with the final record.
+    let rec = go(&mut Fake::default(), d.path(), run, yaml);
+    assert_ne!(rec["status"], "running");
+    assert!(!cancel_path(d.path(), run).exists());
+}
+
+#[test]
+fn plan_cancel_that_loses_the_race_with_the_run_ending_says_it_finished_and_leaves_no_file() {
+    let d = dir("plan-cancel-race");
+    let run = "race_run";
+    let known = json!({"run": run, "status": "running", "pid": 7, "started_ms": 1});
+    write_atomic(&record_path(d.path(), run), known.to_string().as_bytes()).expect("write");
+    // The run ends after the cancel file is written and before the record is read again.
+    let e = leave_cancel(d.path(), run, &known, || {
+        let done = json!({"run": run, "status": "passed", "pid": 7, "started_ms": 1});
+        write_atomic(&record_path(d.path(), run), done.to_string().as_bytes()).expect("finish");
+    })
+    .expect_err("finished");
+    assert!(e.contains("already finished (passed)"), "{e}");
+    assert!(!cancel_path(d.path(), run).exists());
+    // Still running at the re-read: the request stands.
+    write_atomic(&record_path(d.path(), "other_run"), known.to_string().as_bytes()).expect("write");
+    let ok = leave_cancel(d.path(), "other_run", &known, || {}).expect("still running");
+    assert_eq!(ok["canceled"], true);
+    assert!(cancel_path(d.path(), "other_run").exists());
+}
 #[test]
 fn plan_cancel_file_between_steps_ends_the_run_before_the_next_step() {
     let d = dir("plan-cancel-between");
