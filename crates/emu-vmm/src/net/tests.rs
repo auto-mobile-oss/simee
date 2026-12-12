@@ -1426,6 +1426,20 @@ fn a_redirect_survives_a_guest_reset() {
     }
 }
 
+/// `redir del` returns with the port free: an `add` of it right after succeeds, as stock's
+/// does (#3333). The NAT thread runs, so the del has to wait for it to let go of the listener.
+#[test]
+fn a_deleted_redirect_port_can_be_added_at_once() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let _n = nat(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    let port = free_port();
+    redirects.add(tcp_redir(port, 5000)).expect("add");
+    for round in 0..200 {
+        assert!(redirects.del(sim_core::redir::Proto::Tcp, port), "round {round}");
+        redirects.add(tcp_redir(port, 5001 + round)).unwrap_or_else(|e| panic!("round {round}: {e:?}"));
+    }
+}
+
 /// `redir add` on a machine with no NAT (no eth0) is refused, not accepted into a table
 /// nothing reads; so is one whose NAT is gone.
 #[test]

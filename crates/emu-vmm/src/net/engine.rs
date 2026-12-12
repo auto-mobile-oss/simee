@@ -482,9 +482,14 @@ impl Engine {
         }
         self.apply_conditions();
         if let Some(l) = self.redirects.as_ref().and_then(|r| r.take_changed()) {
+            let (l, generation) = l;
             // A deleted UDP redirection's clients go with it, so its host port closes now.
             self.inbound_udp.retain(|_, f| l.iter().any(|l| matches!(&l.sock, Sock::Udp(u) if Arc::ptr_eq(u, &f.sock))));
             self.listeners = l;
+            // The deleted listeners are closed now: `redir del` is waiting on it.
+            if let Some(r) = &self.redirects {
+                r.release(generation);
+            }
         }
         // Held back by the upload bucket, `inbox` can be nonempty here; unshaped it never is.
         let held_back = !self.inbox.is_empty();

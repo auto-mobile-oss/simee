@@ -2223,6 +2223,27 @@ mod tests {
         assert_eq!(run(&info, "redir add-ipv6 tcp:1:2"), "KO: IPv6 redirection is not implemented in simee yet (its NAT has no IPv6)");
     }
 
+    /// A client that pipelines `redir del` and `redir add` of one port in a single write gets
+    /// `OK` twice (#3333): `del` returns once the NAT has closed the listener, as stock's does.
+    #[test]
+    fn redir_del_then_add_of_one_port_in_one_write_answers_ok_twice() {
+        let info = console(FormFactor::Phone);
+        let _nat = nat_for(&info);
+        let port = redir_on_free_port(&info, &[("tcp", 5000)]);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let console_port = listener.local_addr().expect("addr").port();
+        serve_on(listener, info, None, Limits::default()).expect("serve");
+        let (mut s, greeting) = greeted(console_port);
+        assert!(greeting.ends_with("OK\r\n"), "{greeting}");
+        for round in 0..20 {
+            let lines = format!("redir del tcp:{port}\r\nredir add tcp:{port}:{}\r\n", 5001 + round);
+            s.write_all(lines.as_bytes()).expect("write");
+            assert_eq!(read_until(&mut s, &["OK\r\nOK\r\n", "KO"]), "OK\r\nOK\r\n", "round {round}");
+        }
+        s.write_all(format!("redir del tcp:{port}\r\n").as_bytes()).expect("write");
+        assert_eq!(read_until(&mut s, &["OK\r\n", "KO"]), "OK\r\n");
+    }
+
     /// Malformed arguments, a host port in use and a port no socket can have: stock's KOs.
     #[test]
     fn redir_refuses_what_stock_refuses() {
