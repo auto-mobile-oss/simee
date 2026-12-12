@@ -40,6 +40,11 @@ pub enum ToolingCmd {
     /// `DEVELOPER_DIR`, with no `sudo` and no change to `xcode-select`. An explicit `DEVELOPER_DIR`
     /// still wins. `--unpin` releases the pin.
     Xcode(XcodeArgs),
+    /// The Android SDK location every front end shares. With no path it prints the saved folder,
+    /// the SDK in use and what chose it. A path (an existing directory) saves it: `ANDROID_HOME`
+    /// and `ANDROID_SDK_ROOT` still win, and the standard location is the fallback. `--clear`
+    /// removes the setting.
+    Sdk(SdkArgs),
     /// Install what the SDK lacks, from nothing: a system image (`--api 36`, with `--tag` and
     /// `--abi` defaulting to google_apis and this host's), platform-tools and the renderer. What
     /// is installed is left alone (`stage` and `apply` update it). Goes through the policy's
@@ -75,7 +80,10 @@ pub enum ToolingCmd {
     /// installer and `brew install xcodes aria2` when an Xcode is to be installed, `xcodes install`,
     /// `sudo xcodebuild -license accept` and `-runFirstLaunch`, `xcodebuild -downloadPlatform`.
     /// A sudo password or an Apple ID sign-in stops the run and names the command for your
-    /// terminal; run it, then `setup` again finishes the plan.
+    /// terminal; run it, then `setup` again finishes the plan. `--platform android` sets up Android
+    /// on any host: the SDK packages it lacks, and on Windows the Hypervisor Platform behind one UAC
+    /// prompt you approve; the run stops for a restart (simee never restarts), and `setup` again
+    /// with the same token finishes it.
     Setup(SetupArgs),
 }
 
@@ -91,6 +99,21 @@ pub struct SetupArgs {
     /// Also point xcode-select at that Xcode (sudo).
     #[arg(long)]
     pub select: bool,
+    /// `android`: set up Android instead (the SDK packages; on Windows the Hypervisor Platform,
+    /// with one UAC prompt and a restart). Default `ios`.
+    #[arg(long)]
+    pub platform: Option<String>,
+    /// Android: the system image's API level (default 36).
+    #[arg(long, requires = "platform")]
+    pub api: Option<String>,
+    /// Android: the system image's tag (default google_apis).
+    #[arg(long, requires = "platform")]
+    pub tag: Option<String>,
+    /// Android: accept the license of what is downloaded (the Android Software Development Kit
+    /// License for most packages); without it a download stops with `needs_license`.
+    /// `SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1` does the same.
+    #[arg(long, requires = "platform")]
+    pub accept_android_sdk_license: bool,
     /// Only print the plan and its token (with `--json`, the plan as JSON).
     #[arg(long, conflicts_with = "plan_token")]
     pub plan: bool,
@@ -304,6 +327,18 @@ pub struct XcodeArgs {
     pub json: bool,
 }
 
+/// `simee tooling sdk`'s arguments.
+#[derive(clap::Args)]
+pub struct SdkArgs {
+    /// The SDK folder to save (absolute, an existing directory).
+    pub path: Option<String>,
+    /// Remove the saved folder.
+    #[arg(long, conflicts_with = "path")]
+    pub clear: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
 /// Asks a person a yes/no question; `None` when nobody can be asked (stdin isn't a terminal).
 pub type Ask<'a> = &'a mut dyn FnMut(&str) -> Result<Option<bool>>;
 
@@ -370,6 +405,14 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             } else {
                 print_xcode(&r, path.is_some() || unpin, out)?;
+            }
+        }
+        ToolingCmd::Sdk(SdkArgs { path, clear, json }) => {
+            let r = call("tooling_sdk", json!({"path": path, "clear": clear}))?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                print_sdk(&r, path.is_some() || clear, out)?;
             }
         }
         ToolingCmd::Install(InstallArgs { items, api, tag, abi, channel, dry_run, yes, accept_android_sdk_license, json }) => {
@@ -492,8 +535,21 @@ fn clean(a: CleanArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: 
 
 /// `tooling setup`: the plan, one yes for all of it, then the run.
 fn setup(a: SetupArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
-    let SetupArgs { xcode, runtimes, select, plan, plan_token, json } = a;
-    let mut params = json!({"xcode": xcode, "select": select});
+    let SetupArgs { xcode, runtimes, select, platform, api, tag, accept_android_sdk_license, plan, plan_token, json } = a;
+    let mut params = if platform.as_deref() == Some("android") {
+        if xcode.is_some() || !runtimes.is_empty() || select {
+            anyhow::bail!("`--xcode`, `--runtime` and `--select` are Apple's: Android's setup takes `--api` and `--tag`");
+        }
+        let mut p = json!({"platform": "android", "api": api, "tag": tag});
+        crate::license_cli::param(&mut p, accept_android_sdk_license);
+        p
+    } else {
+        let mut p = json!({"xcode": xcode, "select": select});
+        if let Some(platform) = platform {
+            p["platform"] = json!(platform);
+        }
+        p
+    };
     if !runtimes.is_empty() {
         params["runtimes"] = json!(runtimes);
     }
@@ -521,7 +577,12 @@ fn setup(a: SetupArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: 
             let licenses: Vec<String> = r["licenses"].as_array().into_iter().flatten().map(|l| text(&l["name"])).collect();
             let accept = if licenses.is_empty() { String::new() } else { format!(" and accept the {}", licenses.join(", ")) };
             let what = if steps == 1 { "this command".to_owned() } else { format!("these {steps} commands") };
-            agree(ask, &format!("Run {what}{accept}?"), "this setup")?;
+            let prompts = match r["prompts"].as_u64() {
+                Some(1) => " (one UAC prompt you approve)".to_owned(),
+                Some(n) if n > 1 => format!(" ({n} UAC prompts you approve)"),
+                _ => String::new(),
+            };
+            agree(ask, &format!("Run {what}{prompts}{accept}?"), "this setup")?;
             text(&r["plan_token"])
         }
     };
@@ -550,6 +611,9 @@ fn setup(a: SetupArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: 
             text(&l["xcode"])
         )?;
     }
+    if let Some(why) = r["stopped"].as_str() {
+        writeln!(out, "stopped ({}): {why}", r["status"].as_str().unwrap_or("stopped"))?;
+    }
     writeln!(out, "log: {}", text(&r["log"]))?;
     Ok(())
 }
@@ -562,6 +626,9 @@ fn print_setup_plan(r: &Value, out: &mut dyn Write) -> Result<()> {
             _ => "not installed".to_owned(),
         };
         writeln!(out, "{:<7} {found}  ({})", text(&h["name"]), text(&h["for"]))?;
+    }
+    if let Some(h) = r["whpx"].as_object() {
+        writeln!(out, "hypervisor  {}: {}", h["state"].as_str().unwrap_or("?"), h["reason"].as_str().unwrap_or(""))?;
     }
     if let Some(t) = r["target"].as_object() {
         writeln!(out, "Xcode   {}  ({})", t["app"].as_str().unwrap_or("?"), t["why"].as_str().unwrap_or(""))?;
@@ -900,6 +967,32 @@ fn print_apple_inventory(r: &Value, out: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
+fn print_sdk(r: &Value, changed_asked: bool, out: &mut dyn Write) -> Result<()> {
+    if changed_asked {
+        let verb = if r["setting"].is_object() { "saved" } else { "cleared" };
+        let what = if r["changed"] == true { verb.to_owned() } else { format!("already {verb}; nothing changed") };
+        writeln!(out, "{what}")?;
+    }
+    match r["setting"]["path"].as_str() {
+        Some(dir) => writeln!(out, "setting {dir}{}", if r["setting"]["exists"] == true { "" } else { " (missing: passed over)" })?,
+        None => writeln!(out, "setting none")?,
+    }
+    if let Some(why) = r["unreadable"].as_str() {
+        writeln!(out, "         unreadable: {why}")?;
+    }
+    match r["sdk_root"].as_str() {
+        Some(dir) => writeln!(out, "in use  {dir} ({})", text(&r["source"]))?,
+        None => writeln!(out, "in use  none")?,
+    }
+    for w in r["warnings"].as_array().into_iter().flatten() {
+        writeln!(out, "warning: {}", text(w))?;
+    }
+    if let Some(note) = r["note"].as_str() {
+        writeln!(out, "note: {note}")?;
+    }
+    Ok(())
+}
+
 fn print_xcode(r: &Value, changed_asked: bool, out: &mut dyn Write) -> Result<()> {
     if changed_asked {
         let verb = if r["pin"].is_object() { "pinned" } else { "unpinned" };
@@ -1095,7 +1188,18 @@ mod tests {
         let mut calls = Vec::new();
         let mut asked = Vec::new();
         let mut out = Vec::new();
-        let args = SetupArgs { xcode: None, runtimes: vec!["tvOS".into()], select: false, plan: false, plan_token: None, json: false };
+        let args = SetupArgs {
+            xcode: None,
+            runtimes: vec!["tvOS".into()],
+            select: false,
+            platform: None,
+            api: None,
+            tag: None,
+            accept_android_sdk_license: false,
+            plan: false,
+            plan_token: None,
+            json: false,
+        };
         run(
             ToolingCmd::Setup(args),
             &mut |m, p| {
@@ -1126,21 +1230,102 @@ mod tests {
 
     #[test]
     fn setup_json_without_plan_or_token_is_refused_before_anything_is_asked() {
-        let args = SetupArgs { xcode: None, runtimes: Vec::new(), select: false, plan: false, plan_token: None, json: true };
+        let args = SetupArgs {
+            xcode: None,
+            runtimes: Vec::new(),
+            select: false,
+            platform: None,
+            api: None,
+            tag: None,
+            accept_android_sdk_license: false,
+            plan: false,
+            plan_token: None,
+            json: true,
+        };
         let e =
             run(ToolingCmd::Setup(args), &mut |m, _| panic!("{m} called"), &mut Vec::new(), &mut |_| panic!("asked")).expect_err("refused");
         assert!(e.to_string().contains("`--json` needs `--plan`"), "{e}");
         // `--json --plan` prints the plan and asks nothing.
-        let args = SetupArgs { xcode: None, runtimes: Vec::new(), select: false, plan: true, plan_token: None, json: true };
+        let args = SetupArgs {
+            xcode: None,
+            runtimes: Vec::new(),
+            select: false,
+            platform: None,
+            api: None,
+            tag: None,
+            accept_android_sdk_license: false,
+            plan: true,
+            plan_token: None,
+            json: true,
+        };
         let (text, calls) = printed(ToolingCmd::Setup(args), setup_plan_reply());
         assert_eq!(calls.len(), 1);
         assert!(text.contains("\"plan_token\": \"0123456789abcdef\""), "{text}");
     }
 
+    /// `--platform android` plans Android's setup, asks once naming the UAC prompt, and prints the
+    /// restart stop the run ends on.
+    #[test]
+    fn android_setup_names_the_prompt_and_the_restart() {
+        let mut calls = Vec::new();
+        let mut asked = Vec::new();
+        let mut out = Vec::new();
+        let args = SetupArgs {
+            xcode: None,
+            runtimes: Vec::new(),
+            select: false,
+            platform: Some("android".into()),
+            api: Some("36".into()),
+            tag: None,
+            accept_android_sdk_license: false,
+            plan: false,
+            plan_token: None,
+            json: false,
+        };
+        run(
+            ToolingCmd::Setup(args),
+            &mut |m, p| {
+                calls.push((m.to_owned(), p));
+                Ok(if m == "tooling_setup_plan" {
+                    json!({"platform": "android", "plan_token": "0123456789abcdef", "notes": [], "prompts": 1,
+                        "whpx": {"state": "feature_off", "reason": "the Windows Hypervisor Platform is off"},
+                        "steps": [{"id": "enable_hypervisor_platform", "what": "turn it on", "command": "Enable-WindowsOptionalFeature ..."},
+                                  {"id": "restart", "what": "restart", "command": "restart Windows"}]})
+                } else {
+                    json!({"status": "needs_restart", "stopped": "restart Windows, then repeat", "log": "/s/log.jsonl",
+                        "results": [{"command": "Enable-WindowsOptionalFeature ...", "status": "done"}, {"command": "restart Windows", "status": "needs_restart"}]})
+                })
+            },
+            &mut out,
+            &mut |q| {
+                asked.push(q.to_owned());
+                Ok(Some(true))
+            },
+        )
+        .expect("run");
+        assert_eq!(asked, ["Run these 2 commands (one UAC prompt you approve)?"]);
+        assert_eq!(calls[0], ("tooling_setup_plan".to_owned(), json!({"platform": "android", "api": "36", "tag": null})));
+        assert_eq!(calls[1].1["plan_token"], "0123456789abcdef");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("hypervisor  feature_off"), "{text}");
+        assert!(text.contains("stopped (needs_restart): restart Windows, then repeat"), "{text}");
+    }
+
     #[test]
     fn setup_without_a_yes_runs_nothing() {
         let mut calls = Vec::new();
-        let args = SetupArgs { xcode: None, runtimes: Vec::new(), select: false, plan: false, plan_token: None, json: false };
+        let args = SetupArgs {
+            xcode: None,
+            runtimes: Vec::new(),
+            select: false,
+            platform: None,
+            api: None,
+            tag: None,
+            accept_android_sdk_license: false,
+            plan: false,
+            plan_token: None,
+            json: false,
+        };
         let r = run(
             ToolingCmd::Setup(args),
             &mut |m, p| {
@@ -1327,6 +1512,19 @@ mod tests {
         let reply = json!({"pin": null, "in_use": {"error": "no Xcode"}, "installed": [], "changed": false});
         let (out, _) = printed(ToolingCmd::Xcode(XcodeArgs { path: None, unpin: true, json: false }), reply);
         assert_eq!(out, "already unpinned; nothing changed\npin     none\nin use  none: no Xcode\n");
+    }
+
+    #[test]
+    fn sdk_prints_the_setting_the_sdk_in_use_and_what_changed() {
+        let reply = json!({"setting": {"path": "/sdk", "exists": true}, "sdk_root": "/sdk", "source": "simee's SDK location setting",
+            "warnings": [], "state_file": "/s/android-sdk.json", "changed": true});
+        let cmd = ToolingCmd::Sdk(SdkArgs { path: Some("/sdk".into()), clear: false, json: false });
+        let (out, calls) = printed(cmd, reply);
+        assert_eq!(out, "saved\nsetting /sdk\nin use  /sdk (simee's SDK location setting)\n");
+        assert_eq!(calls, [("tooling_sdk".to_owned(), json!({"path": "/sdk", "clear": false}))]);
+        let reply = json!({"setting": null, "sdk_root": null, "source": "the standard location", "warnings": ["w"], "changed": false});
+        let (out, _) = printed(ToolingCmd::Sdk(SdkArgs { path: None, clear: true, json: false }), reply);
+        assert_eq!(out, "already cleared; nothing changed\nsetting none\nin use  none\nwarning: w\n");
     }
 
     #[test]
