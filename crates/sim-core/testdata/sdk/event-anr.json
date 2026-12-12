@@ -1,0 +1,1 @@
+{"type":"anr","timestamp":1700000000400,"applicationId":"com.example.app","pid":4242,"processName":"com.example.app","importance":"FOREGROUND","trace":null,"reason":"input dispatching timed out","appVersion":"1.2.3","deviceInfo":null}
