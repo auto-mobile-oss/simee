@@ -189,6 +189,14 @@ pub fn boot(
             profile_dir: emu_avd::private::private_state_dir(&avd.dir).ok(),
         },
     )?;
+    // Software mode's guest has no boot-completed event to emu yet.
+    if opts.quit_after_boot.is_some() {
+        eprintln!("emu: not implemented in software mode, ignored: -quit-after-boot");
+    }
+    // `-report-console`: the bound port to the script that asked, before the guest starts.
+    if let Some(spec) = &opts.report_console {
+        crate::report_console::report(spec, inst.console_port).map_err(anyhow::Error::msg)?;
+    }
     // The stop watcher holds `held` for the life of the process: an early return removes the
     // advertisement through the guard.
     let _advert_guard = crate::AdvertGuard(&held);

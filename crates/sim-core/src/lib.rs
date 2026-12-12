@@ -5,7 +5,7 @@
 /// Fake executables for other crates' tests (`write_script`); on with the `testing` feature.
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub use emu_proto::script;
-pub use emu_proto::{adb_wire, frame_trace, grpc, guest_time, memory, segment, vhal};
+pub use emu_proto::{adb_wire, frame_trace, grpc, guest_time, memory, report_console, segment, vhal};
 pub use sim_a11y as a11y;
 pub mod accessibility;
 pub mod adb_devices;
