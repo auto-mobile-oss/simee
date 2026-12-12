@@ -27,6 +27,7 @@ sim-core.workspace = true
 # `tooling_apply::space_needed`: the disk-space estimate a stage checks.
 sim-apple-tooling.workspace = true
 thiserror.workspace = true
+zip.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
