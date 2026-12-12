@@ -221,7 +221,8 @@ cat "$d/answer-$n"
     #[test]
     fn stock_input_that_times_out_may_have_run() {
         let (dir, mut adb) = rig("input-slow", &[""]);
-        write_script(&dir.join("adb"), "sleep 5");
+        crate::apps::TEST_PIPE_GRACE.set(Some(Duration::from_millis(100)));
+        write_script(&dir.join("adb"), "exec sleep 5");
         adb.adb = dir.join("adb");
         let why = adb.stock_input_within("input text 'secret'", Duration::from_millis(300)).expect_err("timed out");
         assert!(why.starts_with(crate::ui::MAY_HAVE_RUN) && why.contains("timed out") && !why.contains("secret"), "{why}");
