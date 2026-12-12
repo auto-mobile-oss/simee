@@ -4663,7 +4663,10 @@ mod tests {
         assert_eq!(emulator.console.lock().expect("console").len(), before, "nothing sent");
         let err = call(&mut s, "audio_capture_stop", &json!({"capture_id": "android-nope"})).expect_err("no such AVD");
         assert!(err.starts_with("capture `android-nope`: "), "{err}");
-        assert!(adb.calls().is_empty(), "the tap needs no adb: {:?}", adb.calls());
+        // The unknown id misses every AVD, so device lookup asks adb's list for a physical phone of
+        // that name (#3485); the tap itself runs no adb command.
+        let calls = adb.calls();
+        assert!(calls.iter().all(|c| c.starts_with("devices -l")), "the tap needs no adb: {calls:?}");
         std::fs::remove_dir_all(root).ok();
     }
 
