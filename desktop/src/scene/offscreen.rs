@@ -68,6 +68,8 @@ pub struct Offscreen {
     gpu: Gpu,
     /// The largest side a target may have on this device.
     max_side: u32,
+    /// The largest buffer it can make: a readback is one.
+    max_buffer: u64,
 }
 
 impl Offscreen {
@@ -93,7 +95,8 @@ impl Offscreen {
         .map_err(|e| format!("no GPU device: {e}"))?;
         let max_side = device.limits().max_texture_dimension_2d;
         let gpu = Gpu::new(&device, None, COLOR, true);
-        Ok(Offscreen { device, queue, gpu, max_side })
+        let max_buffer = device.limits().max_buffer_size;
+        Ok(Offscreen { device, queue, gpu, max_side, max_buffer })
     }
 
     /// The largest side a take may have on this device.
@@ -103,19 +106,16 @@ impl Offscreen {
 
     /// Draws `take` and reads it back.
     pub fn draw(&mut self, take: &Take<'_>) -> Result<Picture, String> {
-        check_size(take.size, self.max_side)?;
         let job = job_of(take)?;
         let glass = dark();
         let frame = take.frame.unwrap_or(&glass);
         let (picture, view) = upload(&self.device, &self.queue, frame, self.max_side)?;
-        let (w, h) = take.size;
-        let [x, y, sw, sh] = flat_screen(&job, take.size, frame);
         let stage = Stage {
             size: take.size,
             screen: &view,
             rect: [0.0, 0.0, picture.width() as f32, picture.height() as f32],
             mate_rect: None,
-            flat: [x + sw / 2.0 - w as f32 / 2.0, y + sh / 2.0 - h as f32 / 2.0, sh],
+            flat: flat_center(flat_screen(&job, take.size, frame), take.size),
             // The texture's own format decodes: the sampler hands the shader linear values.
             srgb: false,
         };
@@ -154,15 +154,28 @@ impl Offscreen {
         texture.create_view(&Default::default())
     }
 
+    /// `draw_stage` on the window's own `Gpu` (its 8-bit sRGB target, as the window draws): the
+    /// picture's RGBA bytes.
+    #[cfg(test)]
+    fn draw_window(&self, window: &mut Gpu, stage: &Stage<'_>, job: &Job, env: Option<&Draw>) -> Result<Vec<u8>, String> {
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("simee scene window") });
+        window.draw(&self.device, &self.queue, &mut encoder, stage, job, (env, false));
+        let Some(targets) = &window.targets else { return Err("the scene drew nothing".into()) };
+        let readback = Readback::copy(&self.device, &mut encoder, targets.resolve.texture(), stage.size, 4);
+        self.queue.submit([encoder.finish()]);
+        readback.rows(&self.device)
+    }
+
     /// Draws `job` into a target `stage` describes and reads it back.
     fn draw_stage(&mut self, stage: &Stage<'_>, job: &Job, env: Option<&Draw>) -> Result<Picture, String> {
         check_size(stage.size, self.max_side)?;
+        check_readback(stage.size, RGBA16F_BYTES, self.max_buffer)?;
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("simee scene offscreen") });
         self.gpu.draw(&self.device, &self.queue, &mut encoder, stage, job, (env, false));
         let Some(targets) = &self.gpu.targets else { return Err("the scene drew nothing".into()) };
-        let readback = Readback::copy(&self.device, &mut encoder, targets.resolve.texture(), stage.size);
+        let readback = Readback::copy(&self.device, &mut encoder, targets.resolve.texture(), stage.size, RGBA16F_BYTES);
         self.queue.submit([encoder.finish()]);
-        readback.read(&self.device)
+        Ok(Picture::of_halves(stage.size, &readback.rows(&self.device)?))
     }
 }
 
@@ -176,6 +189,27 @@ pub fn check_size((w, h): (u32, u32), max_side: u32) -> Result<(), String> {
         return Err(format!("a {w}x{h} target is over this device's {max_side} pixel limit (max_texture_dimension_2d)"));
     }
     Ok(())
+}
+
+/// Bytes a pixel of the target takes: four half floats.
+const RGBA16F_BYTES: u32 = 8;
+
+/// A readback of `size` at `bytes` a pixel fits the device's largest buffer, with the limit in the
+/// message: its rows are padded to 256 bytes, so 8192x8192 half floats are over the 256 MiB default.
+pub fn check_readback((w, h): (u32, u32), bytes: u32, max_buffer: u64) -> Result<(), String> {
+    let needed = u64::from((w * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)) * u64::from(h);
+    if needed > max_buffer {
+        return Err(format!(
+            "reading a {w}x{h} target back takes {needed} bytes, over this device's {max_buffer} byte buffer limit (max_buffer_size)"
+        ));
+    }
+    Ok(())
+}
+
+/// Where the flat screen `rect` (`[x, y, w, h]`) lies in a target of `size`, as the camera frames
+/// it: its center off the target's center, and its height.
+fn flat_center([x, y, w, h]: [f32; 4], size: (u32, u32)) -> [f32; 3] {
+    [x + w / 2.0 - size.0 as f32 / 2.0, y + h / 2.0 - size.1 as f32 / 2.0, h]
 }
 
 /// The picture dark glass shows: one black texel.
@@ -277,12 +311,14 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, max_side: u
 struct Readback {
     buffer: wgpu::Buffer,
     size: (u32, u32),
-    row: u32,
+    /// Bytes a pixel, and a row with its padding.
+    bytes: usize,
+    row: usize,
 }
 
 impl Readback {
-    fn copy(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture, size: (u32, u32)) -> Readback {
-        let row = (size.0 * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    fn copy(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture, size: (u32, u32), bytes: u32) -> Readback {
+        let row = (size.0 * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("simee scene offscreen readback"),
             size: u64::from(row) * u64::from(size.1),
@@ -297,11 +333,11 @@ impl Readback {
             },
             wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
         );
-        Readback { buffer, size, row }
+        Readback { buffer, size, bytes: bytes as usize, row: row as usize }
     }
 
-    /// Waits for the copy and converts it: linear floats, and sRGB bytes by `raster::to_srgb`.
-    fn read(self, device: &wgpu::Device) -> Result<Picture, String> {
+    /// Waits for the copy and returns the pixels' bytes, rows tightly packed, top row first.
+    fn rows(self, device: &wgpu::Device) -> Result<Vec<u8>, String> {
         let (tx, rx) = std::sync::mpsc::channel();
         self.buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
@@ -309,21 +345,30 @@ impl Readback {
         device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("the GPU didn't finish: {e}"))?;
         rx.recv().map_err(|e| format!("the readback was dropped: {e}"))?.map_err(|e| format!("the readback failed: {e}"))?;
         let mapped = self.buffer.slice(..).get_mapped_range().map_err(|e| format!("the readback can't be read: {e}"))?;
-        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
-        let mut linear = Vec::with_capacity(w * h * 4);
-        let mut srgb = Vec::with_capacity(w * h * 4);
-        for y in 0..h {
-            let row = &mapped[y * self.row as usize..][..w * 8];
-            for px in row.as_chunks::<8>().0 {
-                let c: [f32; 4] = std::array::from_fn(|k| f16_to_f32(u16::from_le_bytes([px[2 * k], px[2 * k + 1]])));
-                linear.extend(c);
-                srgb.extend(raster::to_srgb([c[0], c[1], c[2]]));
-                srgb.push(255);
-            }
+        let across = self.size.0 as usize * self.bytes;
+        let mut out = Vec::with_capacity(across * self.size.1 as usize);
+        for y in 0..self.size.1 as usize {
+            out.extend_from_slice(&mapped[y * self.row..][..across]);
         }
         drop(mapped);
         self.buffer.unmap();
-        Ok(Picture { size: self.size, linear, srgb })
+        Ok(out)
+    }
+}
+
+impl Picture {
+    /// The picture of `size` whose pixels are four little-endian half floats each, in `bytes`:
+    /// linear floats, and sRGB bytes by `raster::to_srgb`.
+    fn of_halves(size: (u32, u32), bytes: &[u8]) -> Picture {
+        let mut linear = Vec::with_capacity(bytes.len() / 2);
+        let mut srgb = Vec::with_capacity(bytes.len() / 2);
+        for px in bytes.as_chunks::<8>().0 {
+            let c: [f32; 4] = std::array::from_fn(|k| f16_to_f32(u16::from_le_bytes([px[2 * k], px[2 * k + 1]])));
+            linear.extend(c);
+            srgb.extend(raster::to_srgb([c[0], c[1], c[2]]));
+            srgb.push(255);
+        }
+        Picture { size, linear, srgb }
     }
 }
 
@@ -373,6 +418,18 @@ mod tests {
             assert_eq!(f16_to_f32(bits), value, "{bits:#06x}");
         }
         assert!(f16_to_f32(0x7c00).is_infinite() && f16_to_f32(0x7e00).is_nan());
+    }
+
+    #[test]
+    fn a_readback_over_the_devices_buffer_limit_is_refused_with_the_limit() {
+        let default = 256 << 20;
+        assert!(check_readback((4096, 4096), 8, default).is_ok(), "128 MiB fits");
+        // 8192x8192 half floats are 512 MiB: under the texture limit, over the buffer's.
+        assert!(check_size((8192, 8192), 8192).is_ok());
+        let e = check_readback((8192, 8192), 8, default).unwrap_err();
+        assert!(e.contains(&default.to_string()) && e.contains("8192x8192"), "{e}");
+        // The padding of a row counts: 1 pixel is a 256-byte row.
+        assert!(check_readback((1, 1000), 8, 255_999).is_err() && check_readback((1, 1000), 8, 256_000).is_ok());
     }
 
     #[test]
@@ -476,7 +533,8 @@ mod tests {
         assert!(e.contains(&gpu.max_side().to_string()), "{e}");
     }
 
-    /// The window's flat screen and the offscreen one's: the same picture, stage size, pose and
+    /// The window's renderer (a `Gpu` of the window's 8-bit sRGB target, drawing a `Stage::slot`)
+    /// and the offscreen one's: the same picture, stage size, pose and
     /// environment, the window's stage laid out as its slot does (`Stage::slot`, on a backdrop
     /// that holds the picture at the flat screen's rect) and the take's from the frame itself.
     /// Outside the screen's edge pixels (a window's backdrop has other pixels past the rect, which
@@ -484,6 +542,7 @@ mod tests {
     #[test]
     fn the_window_and_a_take_draw_the_same_picture_from_the_same_screen() {
         let Some(mut gpu) = gpu() else { return };
+        let mut window = Gpu::new(&gpu.device, None, super::super::COLOR, true);
         let size = (400, 640);
         let frame = picture((220, 478));
         let city = night_city();
@@ -504,29 +563,32 @@ mod tests {
                 let backdrop = gpu.backdrop(&frame, size, at, srgb);
                 let mut stage = Stage::slot([0.0, 0.0, w, h], 1.0, data, [0.0, 0.0], srgb, &backdrop, &job);
                 stage.rect = [at[0] as f32, at[1] as f32, frame.width as f32, frame.height as f32];
-                let from_window = gpu.draw_stage(&stage, &job, env).unwrap();
+                let from_window = gpu.draw_window(&mut window, &stage, &job, env).unwrap();
                 let corners = job.solve(size, stage.flat).screen.expect("the screen faces the camera");
-                let (mut worst, mut compared, mut total) = (0u8, 0usize, 0u64);
-                for (i, (a, b)) in from_frame.srgb.chunks(4).zip(from_window.srgb.chunks(4)).enumerate() {
+                let (mut worst, mut compared, mut total, mut apart_n) = (0u8, 0usize, 0u64, 0usize);
+                for (i, (a, b)) in from_frame.srgb.chunks(4).zip(from_window.chunks(4)).enumerate() {
                     let at = [(i % size.0 as usize) as f32 + 0.5, (i / size.0 as usize) as f32 + 0.5];
                     if near_edge(at, &corners, 3.0) {
                         continue;
                     }
+                    let apart = (0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap_or(0);
                     compared += 1;
-                    worst = worst.max((0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap_or(0));
+                    worst = worst.max(apart);
+                    apart_n += usize::from(apart > 1);
                     total += (0..3).map(|k| u64::from(a[k].abs_diff(b[k]))).sum::<u64>();
                 }
                 assert!(compared > 100_000, "most of the picture is compared: {compared}");
-                // A backdrop of an sRGB format is filtered in linear light, as the take's texture
-                // is: they agree to 1 of 255. One that holds encoded values (a surface that blends
-                // in sRGB space) is filtered in the encoded space, where a stripe's edge mixes
-                // differently: 47 of 255 at the worst pixel, 0.35 on average (measured on lavapipe,
-                // 2026-12-12). That one is bounded by its mean.
-                let (worst_max, mean_max) = if srgb { (64, 1.0) } else { (1, 0.01) };
                 let mean = total as f64 / (3.0 * compared as f64);
+                // The window's target is 8-bit sRGB and the take's half floats, so a pixel where
+                // geometry meets the stage (mostly the body's silhouette) resolves its MSAA samples
+                // a little differently: 340 of 245,180 pixels differ by more than 1 of 255, by 30 at
+                // the worst, 0.12 on average (lavapipe, 2026-12-12). Everywhere else they agree.
+                // A backdrop that holds encoded values is also filtered in the encoded space, where
+                // a stripe's edge mixes differently: 6,737 pixels, 47 at the worst, 0.44 on average.
+                let (worst_max, mean_max, apart_max) = if srgb { (64, 1.0, 0.04) } else { (32, 0.2, 0.003) };
                 assert!(
-                    worst <= worst_max && mean <= mean_max,
-                    "env {} srgb {srgb}: differ by {worst} of 255 at most, {mean:.4} on average",
+                    worst <= worst_max && mean <= mean_max && apart_n as f64 <= apart_max * compared as f64,
+                    "env {} srgb {srgb}: worst {worst} mean {mean:.4}, {apart_n} of {compared} pixels differ by more than 1",
                     env.is_some()
                 );
             }
@@ -561,8 +623,7 @@ mod tests {
         ] {
             let job = job_of(&t).unwrap();
             let frame = t.frame.unwrap();
-            let [x, y, w, h] = flat_screen(&job, size, frame);
-            let ours = job.solve(size, [x + w / 2.0 - size.0 as f32 / 2.0, y + h / 2.0 - size.1 as f32 / 2.0, h]).screen;
+            let ours = job.solve(size, flat_center(flat_screen(&job, size, frame), size)).screen;
             let ask = Ask {
                 body: t.body.clone(),
                 finish: t.body.finish,

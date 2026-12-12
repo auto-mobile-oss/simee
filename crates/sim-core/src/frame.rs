@@ -215,10 +215,15 @@ pub fn from_i420_bt709(width: u32, height: u32, y: &[u8], u: &[u8], v: &[u8]) ->
     Some(Frame { width, height, rgba })
 }
 
-/// sRGB-encoded 8-bit level to linear light.
-fn srgb_to_linear(level: u8) -> f32 {
-    let c = f32::from(level) / 255.0;
-    if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+/// Linear light of each sRGB-encoded 8-bit level.
+fn srgb_table() -> &'static [f32; 256] {
+    static TABLE: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        std::array::from_fn(|level| {
+            let c = level as f32 / 255.0;
+            if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        })
+    })
 }
 
 /// Linear light to an sRGB-encoded 8-bit level, rounded.
@@ -229,11 +234,16 @@ fn linear_to_srgb(c: f32) -> u8 {
 }
 
 /// The frame's mip chain, level 0 (the frame itself) down to 1x1: each level halves the one above
-/// (rounding down, at least 1) by averaging each 2x2 block in linear light, as a GPU's sRGB texture filters, so a
+/// (rounding down, at least 1: an odd side's last row or column is not
+/// averaged in, as a GPU's box filter drops it) by averaging each 2x2 block in linear light, as a GPU's sRGB texture filters, so a
 /// picture drawn far smaller than itself is sampled from a level near its size and its text doesn't
 /// shimmer as the view moves. Alpha averages as it is. Deterministic: no GPU or clock.
 pub fn mip_chain(frame: &Frame) -> Vec<Frame> {
     let mut chain = vec![frame.clone()];
+    if frame.width == 0 || frame.height == 0 {
+        return chain;
+    }
+    let table = srgb_table();
     while let Some(top) = chain.last().filter(|f| f.width > 1 || f.height > 1) {
         let (w, h) = ((top.width / 2).max(1), (top.height / 2).max(1));
         let at = |x: u32, y: u32, k: usize| {
@@ -245,7 +255,7 @@ pub fn mip_chain(frame: &Frame) -> Vec<Frame> {
             for x in 0..w {
                 let block = [(2 * x, 2 * y), (2 * x + 1, 2 * y), (2 * x, 2 * y + 1), (2 * x + 1, 2 * y + 1)];
                 for k in 0..3 {
-                    rgba.push(linear_to_srgb(block.iter().map(|&(bx, by)| srgb_to_linear(at(bx, by, k))).sum::<f32>() / 4.0));
+                    rgba.push(linear_to_srgb(block.iter().map(|&(bx, by)| table[usize::from(at(bx, by, k))]).sum::<f32>() / 4.0));
                 }
                 rgba.push((block.iter().map(|&(bx, by)| u32::from(at(bx, by, 3))).sum::<u32>() as f32 / 4.0).round() as u8);
             }
@@ -285,6 +295,8 @@ mod tests {
         let flat = Frame { width: 4, height: 4, rgba: [10, 120, 250, 255].repeat(16) };
         assert!(mip_chain(&flat).iter().all(|f| f.rgba.chunks(4).all(|p| p == [10, 120, 250, 255])));
         assert_eq!(mip_chain(&flat), mip_chain(&flat));
+        // A frame with a side of 0 has no levels below it, and doesn't underflow.
+        assert_eq!(mip_chain(&Frame { width: 0, height: 4, rgba: Vec::new() }).len(), 1);
     }
 
     #[test]
