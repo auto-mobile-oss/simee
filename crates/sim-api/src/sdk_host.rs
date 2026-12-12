@@ -132,7 +132,7 @@ impl SdkHost {
         Self { inner: Arc::new(inner) }
     }
 
-    /// The host of `device` in this process, if one was installed with [`install`].
+    /// The host of `device` in this process, if one was installed with [`install`](Self::install).
     pub fn of(device: &str) -> Option<Self> {
         HOSTS.lock().unwrap_or_else(|e| e.into_inner()).get(device).cloned()
     }
