@@ -421,8 +421,8 @@ thread_local! {
     static SKIPPED_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Tests: the recorders' clock reads `ns` later on this thread from now on, so a test can have a
-/// ring "run" for seconds it fed by hand without waiting them out.
+/// Tests: the recorders' clocks (monotonic and wall) read `ns` later on this thread from now on, so
+/// a test can have a ring "run" for seconds it fed by hand without waiting them out.
 #[cfg(test)]
 fn skip_ahead(ns: u64) {
     SKIPPED_NS.set(SKIPPED_NS.get() + ns);
@@ -433,8 +433,14 @@ fn mono_ns_now() -> u64 {
     host_mono_ns()
 }
 
+/// The host's wall clock, which moves with [`skip_ahead`] in a test like the monotonic one.
 fn wall_ns() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+    let now =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+    #[cfg(test)]
+    return now.saturating_add(SKIPPED_NS.get());
+    #[cfg(not(test))]
+    now
 }
 
 impl Recorders {

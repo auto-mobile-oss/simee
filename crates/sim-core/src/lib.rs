@@ -86,10 +86,12 @@ pub mod doctor;
 pub mod documents;
 pub mod dropbox;
 pub mod dtuhidd;
+pub mod dtx;
 pub mod duo;
 pub mod dyld;
 pub mod emu_help;
 pub mod failure_feed;
+pub mod failure_group;
 pub mod stock_store;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
 #[cfg(not(target_family = "wasm"))]
@@ -220,6 +222,7 @@ pub mod stream;
 pub mod stylus;
 pub mod support;
 pub mod swc;
+pub mod system_alert;
 pub use sim_trace::swift_symbols;
 pub mod tasks;
 pub mod textedit;

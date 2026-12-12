@@ -18,6 +18,8 @@ use crate::stream::Target;
 struct Rig {
     rec: Arc<Recorders>,
     root: sim_core::scratch::Scratch,
+    /// The units [`Rig::run_for`] has fed the ring so far.
+    fed: AtomicU64,
 }
 
 impl Drop for Rig {
@@ -54,7 +56,7 @@ impl Rig {
             Arc::new(Hubs::new()),
             Arc::new(devices),
         );
-        Rig { rec, root }
+        Rig { rec, root, fed: AtomicU64::new(0) }
     }
 
     #[cfg(unix)]
@@ -81,27 +83,34 @@ impl Rig {
         self.call("record_ring", json!({"device": "pixel", "seconds": seconds, "logs": true})).expect("record_ring")
     }
 
-    /// Waits until the ring holds `n` sealed segments.
-    fn wait_segments(&self, n: u64) {
-        self.wait_for("segments", n);
+    /// An idle ring on `pixel` (no encoder, no worker) armed with `p`: what the test feeds by hand
+    /// is all it takes.
+    fn arm_idle(&self, p: Value) -> Value {
+        self.rec.insert_idle_ring("pixel");
+        let mut p = p;
+        p["device"] = json!("pixel");
+        self.call("record_ring", p).expect("record_ring")
     }
 
-    /// Waits until the ring's `key` in `record_ring`'s answer reaches `n`.
-    fn wait_for(&self, key: &str, n: u64) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while self.call("record_ring", json!({"device": "pixel"})).unwrap()[key].as_u64().unwrap_or(0) < n {
-            assert!(Instant::now() < deadline, "timed out waiting for {n} {key}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    /// Feeds an idle ring `seconds` of 30 fps video by hand (an IDR every second) and moves the
-    /// recorders' clock the same far, as if it had run that long.
+    /// Feeds the ring `seconds` of 30 fps video by hand (an IDR every second), going on from what
+    /// it was fed before, and moves the recorders' clock the same far, as if it had run that long.
     fn run_for(&self, seconds: u64) {
-        for n in 0..seconds * 30 {
+        let start = self.fed.fetch_add(seconds * 30, Ordering::SeqCst);
+        for n in start..start + seconds * 30 {
             self.rec.ring_unit("pixel", numbered(n), n * 1_000_000_000 / 30).unwrap();
         }
         super::skip_ahead(seconds * 1_000_000_000);
+    }
+
+    /// Feeds the ring second by second (as [`Rig::run_for`]) until it holds `n` sealed segments.
+    fn run_until_segments(&self, n: u64) {
+        for _ in 0..60 {
+            if self.call("record_ring", json!({"device": "pixel"})).unwrap()["segments"].as_u64().unwrap_or(0) >= n {
+                return;
+            }
+            self.run_for(1);
+        }
+        panic!("no {n} segments after a minute of video");
     }
 
     fn manifest(&self, id: &str) -> Manifest {
@@ -268,8 +277,8 @@ fn a_save_is_a_valid_recording_that_starts_at_an_idr_with_the_tracks_rebased() {
 #[test]
 fn two_saves_share_no_files_and_keep_is_asked_for() {
     let rig = Rig::new();
-    rig.arm(10);
-    rig.wait_segments(2);
+    rig.arm_idle(json!({"seconds": 10}));
+    rig.run_until_segments(2);
     let a = rig.call("record_save", json!({"device": "pixel"})).unwrap();
     let b = rig.call("record_save", json!({"device": "pixel", "seconds": 1, "keep": true})).unwrap();
     assert_ne!(a["id"], b["id"]);
@@ -287,22 +296,37 @@ fn two_saves_share_no_files_and_keep_is_asked_for() {
 #[test]
 fn saves_while_the_ring_is_written_are_each_consistent() {
     let rig = Rig::new();
-    rig.arm(5);
-    rig.wait_segments(1);
-    // A fixed number of saves, each after the ring has taken units since the one before: the
-    // count doesn't depend on how fast the host saves, and every save meets a ring being written.
+    rig.arm_idle(json!({"seconds": 5}));
+    rig.run_until_segments(1);
+    // A writer feeds the ring as its worker would, 30 fps on the ring's clock, for as long as the
+    // saves run. A fixed number of saves, each after the ring has taken units since the one
+    // before: the count doesn't depend on how fast the host saves, and every save meets a ring
+    // being written.
     let units = || rig.call("record_ring", json!({"device": "pixel"})).unwrap()["video"]["units"].as_u64().unwrap();
     const SAVES: u64 = 10;
-    for _ in 0..SAVES {
-        let before = units();
-        let s = rig.call("record_save", json!({"device": "pixel"})).unwrap();
-        check_saved(&rig, &s);
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while units() <= before {
-            assert!(Instant::now() < deadline, "the ring took no unit after unit {before}");
-            std::thread::sleep(Duration::from_millis(20));
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let mut n = rig.fed.load(Ordering::SeqCst);
+            while !done.load(Ordering::SeqCst) {
+                rig.rec.ring_unit("pixel", numbered(n), n * 1_000_000_000 / 30).unwrap();
+                n += 1;
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        });
+        for _ in 0..SAVES {
+            let before = units();
+            let s = rig.call("record_save", json!({"device": "pixel"})).unwrap();
+            check_saved(&rig, &s);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while units() <= before {
+                assert!(Instant::now() < deadline, "the ring took no unit after unit {before}");
+                assert!(!writer.is_finished(), "the writer stopped");
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
-    }
+        done.store(true, Ordering::SeqCst);
+    });
     assert_eq!(rig.call("record_ring", json!({"device": "pixel"})).unwrap()["saves"], SAVES);
 }
 
@@ -335,8 +359,8 @@ fn a_take_and_the_ring_share_one_encode() {
 fn admission_counts_the_rings_budget() {
     let rig = Rig::new();
     assert_eq!(rig.rec.ring_usage(), ring::RingUsage::default());
-    rig.call("record_ring", json!({"device": "pixel", "seconds": 10, "bytes": 8 << 20})).unwrap();
-    rig.wait_segments(1);
+    rig.arm_idle(json!({"seconds": 10, "bytes": 8 << 20}));
+    rig.run_until_segments(1);
     let usage = rig.rec.ring_usage();
     assert_eq!((usage.devices, usage.budget), (1, 8 << 20));
     assert!(usage.resident > 0 && usage.resident < usage.budget);
@@ -347,8 +371,8 @@ fn admission_counts_the_rings_budget() {
 #[test]
 fn a_ring_in_one_process_is_read_marked_and_saved_from_another() {
     let rig = Rig::new();
-    rig.arm(10);
-    rig.wait_segments(1);
+    rig.arm_idle(json!({"seconds": 10}));
+    rig.run_until_segments(1);
     let other = rig.other();
     let call = |method: &str, p: Value| other.call(method, &p, &mut devices);
     assert_eq!(call("record_status", json!({"device": "pixel"})).unwrap()["ring"]["armed"], true);
@@ -526,7 +550,7 @@ impl Rig {
             Arc::new(devices),
             Ok(limits),
         );
-        Rig { rec, root }
+        Rig { rec, root, fed: AtomicU64::new(0) }
     }
 
     /// The recording directories of `pixel` on disk.
@@ -558,8 +582,8 @@ impl Rig {
 #[test]
 fn a_save_over_the_quota_is_refused_with_the_numbers_and_leaves_no_recording() {
     let rig = Rig::with_limits(sim_recording::recording::queue::Limits { quota: 2_048, backlog: 1 << 30 });
-    rig.arm(10);
-    rig.wait_segments(1);
+    rig.arm_idle(json!({"seconds": 10}));
+    rig.run_until_segments(1);
     // Kept, so nothing can be pruned to make room.
     rig.seed(3_072, VideoState::Webm);
     let before = rig.recording_dirs();
@@ -572,8 +596,8 @@ fn a_save_over_the_quota_is_refused_with_the_numbers_and_leaves_no_recording() {
 #[test]
 fn a_save_over_the_transcode_backlog_is_refused_and_leaves_no_recording() {
     let rig = Rig::with_limits(sim_recording::recording::queue::Limits { quota: 1 << 30, backlog: 4_096 });
-    rig.arm(10);
-    rig.wait_segments(1);
+    rig.arm_idle(json!({"seconds": 10}));
+    rig.run_until_segments(1);
     rig.seed(3_000, VideoState::Segments);
     rig.seed(3_000, VideoState::Transcoding);
     let before = rig.recording_dirs();
@@ -590,10 +614,10 @@ fn a_save_over_the_transcode_backlog_is_refused_and_leaves_no_recording() {
 fn a_ring_without_logs_starts_no_source_and_one_with_logs_saves_its_lines_rebased() {
     let rig = Rig::new();
     let (started, fake) = super::tests::fake_sources(&rig.rec);
-    let armed = rig.call("record_ring", json!({"device": "pixel", "seconds": 10, "logs": false})).unwrap();
+    let armed = rig.arm_idle(json!({"seconds": 10, "logs": false}));
     assert_eq!(started.load(Ordering::SeqCst), 0, "logs: false starts no source");
     assert!(!armed["note"].as_str().unwrap_or("").contains("logs"), "{armed}");
-    rig.wait_segments(1);
+    rig.run_until_segments(1);
     // Turning logs on in a resize starts the device's source.
     rig.call("record_ring", json!({"device": "pixel", "seconds": 10, "logs": true})).unwrap();
     assert_eq!(started.load(Ordering::SeqCst), 1);
@@ -676,12 +700,17 @@ fn a_ring_whose_guest_pair_cannot_be_read_says_so_and_a_pair_is_read_when_logs_s
 
 #[cfg(unix)]
 impl Rig {
-    /// Waits until the ring holds `n` lines of `track`.
+    /// Waits until the ring holds `n` lines of `track`, draining its log sources into it as the
+    /// worker's 1 s tick would (an idle ring has no worker).
     fn wait_for_lines(&self, track: &str, n: u64) {
         let deadline = Instant::now() + Duration::from_secs(30);
-        while self.call("record_ring", json!({"device": "pixel"})).unwrap()["lines"][track].as_u64().unwrap_or(0) < n {
+        loop {
+            self.rec.drain_ring_logs("pixel");
+            if self.call("record_ring", json!({"device": "pixel"})).unwrap()["lines"][track].as_u64().unwrap_or(0) >= n {
+                return;
+            }
             assert!(Instant::now() < deadline, "timed out waiting for {n} {track} lines");
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 }

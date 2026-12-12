@@ -103,17 +103,7 @@ impl Entry {
     }
 }
 
-/// The object `{"CF$UID": n}` refers to.
-fn deref<'a>(objects: &'a [Value], v: &'a Value) -> &'a Value {
-    match v.get("CF$UID").and_then(Value::as_u64) {
-        Some(n) => objects.get(n as usize).unwrap_or(&Value::Null),
-        None => v,
-    }
-}
-
-fn uid(v: &Value) -> Option<usize> {
-    v.get("CF$UID").and_then(Value::as_u64).map(|n| n as usize)
-}
+use crate::plist::archive::{json_deref as deref, json_uid as uid};
 
 /// The archive's `$objects` and its root object.
 fn root(archive: &Value) -> Result<(&[Value], &Value), String> {
@@ -540,6 +530,17 @@ mod tests {
         assert!(app_matches("ZL6BUSYGB3.com.apple.news", "com.apple.news"));
         assert!(!app_matches("X.com.apple.news", "com.apple.news"), "a team id has ten characters");
         assert!(!app_matches("ZL6BUSYGB3.com.apple.newsy", "com.apple.news"));
+    }
+
+    #[test]
+    fn the_shared_decoder_reads_the_fixtures_the_entries_come_from() {
+        use crate::plist::archive::{Obj, decode_json};
+        for xml in [OVERRIDDEN, UNVERIFIED] {
+            let root = decode_json(&archive(xml)).expect("decoded");
+            assert!(matches!(&root, Obj::Object { .. }), "{root:?}");
+            let entries = root.get("entries").expect("entries");
+            assert!(matches!(entries, Obj::Array(a) if !a.is_empty()), "{entries:?}");
+        }
     }
 
     #[test]

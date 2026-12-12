@@ -83,6 +83,11 @@ pub struct DeviceInfo {
     /// running and for iOS.
     #[serde(default)]
     pub runner: Option<Runner>,
+    /// A real phone or tablet, not an emulator or simulator. No backend sets it yet (the physical
+    /// device kind is #2502's); `physical` in sim-api's table is what a call on one is checked
+    /// against.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub physical: bool,
 }
 
 impl DeviceInfo {
@@ -997,6 +1002,7 @@ mod tests {
             form_factor: None,
             sub_platform: None,
             runner: None,
+            physical: false,
         }
     }
 
