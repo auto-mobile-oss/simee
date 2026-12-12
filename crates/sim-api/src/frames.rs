@@ -606,9 +606,15 @@ pub mod signposts {
     impl Ctl {
         /// Marks the stream dead and stops it, once.
         fn stop(&self) {
+            self.stop_locked(&mut lock(&self.joined));
+        }
+
+        /// [`Ctl::stop`] for a caller that holds the `joined` lock: it can decide and stop without
+        /// a `join` landing in between (#3412).
+        fn stop_locked(&self, joined: &mut Vec<(u64, mpsc::Sender<String>)>) {
             self.alive.store(false, Ordering::Relaxed);
             // Their readers end with the stream.
-            lock(&self.joined).clear();
+            joined.clear();
             if !self.stopped.swap(true, Ordering::AcqRel) {
                 (self.stop)();
             }
@@ -677,13 +683,18 @@ pub mod signposts {
         expire_if_idle_between(ctl, idle, || {});
     }
 
-    /// [`expire_if_idle`], running `between` after the check and before the stop: the window a
-    /// `join` can land in. Only the Tear model passes anything else.
+    /// [`expire_if_idle`], running `between` after the idle check and before the decision: where a
+    /// `join` can land. The decision and the stop happen under the `joined` lock, so a join that
+    /// lands there is seen and one that comes after finds the stream dead (#3412). Only the Tear
+    /// model passes anything else.
     fn expire_if_idle_between(ctl: &Ctl, idle: Duration, between: impl FnOnce()) {
-        // A consumer that joined is reading it: not idle.
-        if ctl.idle_for() >= idle && lock(&ctl.joined).is_empty() {
+        if ctl.idle_for() >= idle {
             between();
-            ctl.stop();
+            let mut joined = lock(&ctl.joined);
+            // A consumer that joined is reading it: not idle.
+            if joined.is_empty() {
+                ctl.stop_locked(&mut joined);
+            }
         }
     }
 
@@ -1016,19 +1027,32 @@ pub mod signposts {
         }
 
         #[test]
-        fn the_watchdog_leaves_a_stream_with_a_joiner_and_runs_its_gap_only_when_it_will_stop() {
+        fn the_watchdog_leaves_a_stream_with_a_joiner_and_stops_one_without() {
             let stopped = Arc::new(AtomicBool::new(false));
             let flag = stopped.clone();
             let _ =
                 frame_stats_with("udid-tick", 1, "dev.x", 1.0, 60.0, IDLE, Duration::ZERO, move || Ok(held_noting(String::new(), flag)));
             let joined = join("udid-tick").expect("a stream runs");
-            let gap = std::cell::Cell::new(false);
             let ctl = lock(watches()).get("udid-tick").map(|w| w.ctl.clone()).expect("watched");
-            expire_if_idle_between(&ctl, Duration::ZERO, || gap.set(true));
-            assert!(!gap.get() && !stopped.load(Ordering::SeqCst), "a joined stream isn't idle");
+            expire_if_idle_between(&ctl, Duration::ZERO, || {});
+            assert!(!stopped.load(Ordering::SeqCst), "a joined stream isn't idle");
             (joined.stop)();
-            expire_if_idle_between(&ctl, Duration::ZERO, || gap.set(true));
-            assert!(gap.get() && wait_for(&stopped), "without a joiner it is stopped, after the gap");
+            expire_if_idle_between(&ctl, Duration::ZERO, || {});
+            assert!(wait_for(&stopped), "without a joiner it is stopped");
+        }
+
+        #[test]
+        fn a_join_landing_after_the_idle_check_is_not_stopped_under_the_joiner() {
+            let stopped = Arc::new(AtomicBool::new(false));
+            let flag = stopped.clone();
+            let _ =
+                frame_stats_with("udid-race", 1, "dev.x", 1.0, 60.0, IDLE, Duration::ZERO, move || Ok(held_noting(String::new(), flag)));
+            let ctl = lock(watches()).get("udid-race").map(|w| w.ctl.clone()).expect("watched");
+            let mut joined = None;
+            expire_if_idle_between(&ctl, Duration::ZERO, || joined = join("udid-race"));
+            let joined = joined.expect("the join landed in the watchdog's window");
+            assert!(!stopped.load(Ordering::SeqCst) && ctl.alive.load(Ordering::Relaxed), "the stream the join got keeps running");
+            (joined.stop)();
         }
 
         #[test]

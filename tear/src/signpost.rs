@@ -12,8 +12,8 @@
 //! it or the device's `log` exits (or the server stops every stream). A stream stopped under a
 //! joiner for any other reason ends the joiner's reader: `ui_updates` then reports `frames: null`.
 //!
-//! `TickJoin` finds that today: `expire_if_idle` looks, drops the lock and stops. The failure is
-//! masked as a known bug (the issue has the trace). `--plant-bug` (`watchdog-ignores-joiners`)
+//! `TickJoin` found #3412: `expire_if_idle` looked, dropped the lock and stopped. It now decides
+//! and stops under the `joined` lock. `--plant-bug` (`watchdog-ignores-joiners`)
 //! makes the tick stop the stream without looking at the joiners; it fails on a plain `Tick`.
 
 use std::collections::BTreeMap;
@@ -286,9 +286,10 @@ impl Test for SignpostTest {
     fn reply(&self, _w: &mut World<'_, ()>, sent: &Sent, reply: Value) -> Result<(), Failure> {
         let status = &reply["status"];
         if reply["race"] == json!(true) {
-            let mut f = Failure::known_bug("join-lost-to-watchdog").with_issue("#3412");
-            f.message = "a join that landed between the watchdog's look and its stop got a stream that was then stopped".into();
-            return Err(f);
+            return Err(Failure::assert(
+                "join-fed",
+                "a join that landed in the watchdog's window got a stream that was then stopped",
+            ));
         }
         let joiners = status["joiners"].as_u64().unwrap_or(0);
         if joiners > 0 && status["stopped"] == json!(true) && status["ended"] != json!(true) {
