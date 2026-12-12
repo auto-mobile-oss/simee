@@ -203,13 +203,7 @@ fn android_facts(emu_entitled: Option<bool>) -> (core::Android, Option<PathBuf>)
         .map(|p| sim_core::emu_help::sign_hint(sim_core::state_dir::state_dir().as_deref(), p));
     let facts = core::Android {
         sdk_root: root.as_ref().map(|p| p.display().to_string()),
-        sdk_source: match choice.source {
-            emu_avd::SdkSource::AndroidHome => "ANDROID_HOME",
-            emu_avd::SdkSource::AndroidSdkRoot => "ANDROID_SDK_ROOT",
-            emu_avd::SdkSource::Given => "an explicit root",
-            emu_avd::SdkSource::Default | emu_avd::SdkSource::None => "the standard location",
-        }
-        .to_owned(),
+        sdk_source: choice.source.label().to_owned(),
         sdk_warnings: choice.warnings,
         avd_home: env.avd_home.display().to_string(),
         avd_home_exists: env.avd_home.is_dir(),
