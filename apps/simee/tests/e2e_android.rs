@@ -12,7 +12,8 @@ use std::process::{Command, Output};
 // app, press home or keys, or read what is in front, so they would race on the one screen:
 // `foreground_names_the_resumed_activity`, `launch_starts_a_named_activity_with_extras_and_waits_for_it`,
 // `input_commands_succeed`, `wait_idle_returns_on_a_still_screen_and_waits_out_a_fling`,
-// `intents_and_app_links_reach_the_guest` and `park_freezes_the_guest_and_unpark_steps_its_clock_back`.
+// `intents_and_app_links_reach_the_guest`, `tasks_list_two_apps_back_stacks_and_window_modes` and
+// `park_freezes_the_guest_and_unpark_steps_its_clock_back`.
 // The ignored UI tests are run one at a time by name. A panicking test poisons the lock; the next ignores it.
 static FRONT_APP: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -79,6 +80,64 @@ fn foreground_names_the_resumed_activity() {
     ok(&["button", &avd, "home"]);
     let home = json(&["foreground", &avd, "--json"]);
     assert_ne!(home["bundle_id"], f["bundle_id"], "the launcher is in front: {home}");
+}
+
+/// `tasks` and `window_mode` (#2483): two apps opened, Settings with a second Wi-Fi activity on
+/// its back stack, read the same on both paths (native, the guest agent's dump of the activity service, API
+/// 30+; stock, `adb shell dumpsys activity activities`): each app is its own task, Settings' stack
+/// runs root to top, and the app opened last is resumed. Then `window_mode` moves Settings to
+/// freeform and back, and `tasks` reads each mode back.
+#[test]
+fn tasks_list_two_apps_back_stacks_and_window_modes() {
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    const SECOND: &str = "com.google.android.deskclock";
+    for app in ["com.android.settings", SECOND] {
+        ok(&["terminate", &avd, app]);
+    }
+    // `launch` starts a task afresh; a second start of the same activity through `intent` (as `am
+    // start -n`, FLAG_ACTIVITY_NEW_TASK only) lands on top of it: a back stack two deep.
+    let wifi = "com.android.settings/.Settings$WifiSettingsActivity";
+    ok(&["launch", &avd, "com.android.settings", "--activity", wifi, "--wait-foreground"]);
+    ok(&["intent", &avd, "--component", wifi, "--flag", "FLAG_ACTIVITY_NEW_TASK", "--wait"]);
+    ok(&["launch", &avd, SECOND, "--wait-foreground"]);
+    let read = |backend: &str| {
+        let mut t = json(&["tasks", &avd, "--backend", backend]);
+        assert_eq!(t["backend_used"], backend, "{t}");
+        t.as_object_mut().expect("object").remove("backend_used");
+        t
+    };
+    let (native, stock) = (read("native"), read("stock"));
+    assert_eq!(native, stock, "both paths read the same tasks");
+    let tasks = native["tasks"].as_array().expect("tasks").clone();
+    let of = |package: &str| tasks.iter().find(|t| t["package"] == package).unwrap_or_else(|| panic!("no {package} task: {native}"));
+    let (settings, second) = (of("com.android.settings"), of(SECOND));
+    assert_ne!(settings["id"], second["id"], "two tasks: {native}");
+    assert_eq!((native["resumed_task"].clone(), second["resumed"].clone()), (second["id"].clone(), serde_json::json!(true)), "{native}");
+    let stack: Vec<&str> = settings["activities"].as_array().expect("stack").iter().filter_map(|a| a["component"].as_str()).collect();
+    assert_eq!(stack, [wifi, wifi], "Settings' back stack, root first");
+    assert_eq!(settings["top_activity"].as_str(), stack.last().copied(), "{settings}");
+
+    let id = settings["id"].to_string();
+    let moved = json(&["window-mode", &avd, "freeform", "--task", &id, "--bounds", "100,200,900,1000"]);
+    assert_eq!(moved["windowing_mode"], "freeform", "{moved}");
+    let now = json(&["tasks", &avd, "--backend", "native"]);
+    let task = now["tasks"].as_array().expect("tasks").iter().find(|t| t["id"] == settings["id"]).cloned().expect("still there");
+    assert_eq!((&task["mode"], &task["bounds"]), (&serde_json::json!("freeform"), &moved["bounds"]), "{now}");
+    let back = json(&["window-mode", &avd, "fullscreen", "--task", &id]);
+    assert_eq!(back["windowing_mode"], "fullscreen", "{back}");
+    // Leave the shared AVD's freeform settings as they were: window_mode returns, not applies, them.
+    for call in moved["restore"].as_array().into_iter().flatten() {
+        let (ns, key) = (call["namespace"].as_str().expect("namespace"), call["key"].as_str().expect("key"));
+        match call["value"].as_str() {
+            Some(v) if call["action"] == "put" => ok(&["settings", &avd, "put", ns, key, v]),
+            _ => ok(&["settings", &avd, "delete", ns, key]),
+        };
+    }
+    for app in ["com.android.settings", SECOND] {
+        ok(&["terminate", &avd, app]);
+    }
 }
 
 /// `launch` with a component, an extra, a flag, a user and `wait_foreground` (#2439): Settings'

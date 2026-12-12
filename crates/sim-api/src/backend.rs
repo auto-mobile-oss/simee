@@ -73,9 +73,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // read the same bundle.
     ("app_info", Platform::Ios, Support::All, Support::All),
     // `tasks` and `window_mode` (#2483). Stock: `dumpsys activity activities`, `am start
-    // --windowingMode`, `am task resize` and the WM Shell. Native, ActivityTaskManager's calls
-    // from an app_process server, is missing.
-    ("tasks", Platform::Android, Support::Missing, Support::All),
+    // --windowingMode`, `am task resize` and the WM Shell. Native `tasks`: simee's guest agent
+    // asks the activity service for the same dump (from API 30, the agent's floor). Native
+    // `window_mode`, ActivityTaskManager's calls from the agent, is missing.
+    ("tasks", Platform::Android, Support::Since(30), Support::All),
     ("window_mode", Platform::Android, Support::Missing, Support::All),
     // `users` and `getprop` (#2474). Stock: `pm list users`, `am get-current-user` and `getprop`
     // over the `adb` binary. Native: simee's guest agent's IUserManager and ActivityManager calls
