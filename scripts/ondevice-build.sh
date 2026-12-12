@@ -151,7 +151,10 @@ build_android() {
   # versionName is simee's own version, so a checkout's APK passes `ctrlproxy_apk`'s version check (#3332).
   local version
   version=$(awk '/^\[workspace.package\]/ {in_pkg = 1; next} /^\[/ {in_pkg = 0} in_pkg && /^version *=/ {gsub(/[" ]/, "", $3); print $3; exit}' "$root/Cargo.toml")
-  [[ -n $version ]] || { echo "android: no version in Cargo.toml's [workspace.package]" >&2; return 1; }
+  [[ -n $version ]] || {
+    echo "android: no version in Cargo.toml's [workspace.package]" >&2
+    return 1
+  }
   (cd "$root/ondevice/android" && ./gradlew --no-daemon --console=plain "-PVERSION_NAME=$version" "${tasks[@]}") >&2
   mkdir -p "$out/android"
   # A module in a subdirectory is named for its path with / as -, so `playground/app` is
