@@ -16,6 +16,7 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 | `signpost` | `sim_api::frames::signposts`: `frame_stats`, `join`, `stop_all`, the idle watchdog | `join-fed` | #3412 (fixed) |
 | `transcode` | `sim_api`'s transcode queue: two processes' workers, the host lock, a shutdown | `drained-once`, `no-job-under-owner`, `shutdown-prompt` | #3413 (fixed by #3457) |
 | `journal` | `sim_core::journal::Journal`, carried out as `sim-api`'s `revert_one` and `settle_where` do, against a fake device: setters, outside writes, lease hand-overs, settles, reverts, failing writes and reads | `restore`, `never-overwrite-foreign`, `first-prior-wins`, `backoff`, `prune-keeps-open` | #3746 (open, masked) |
+| `device-queue` | `sim_api::device_queue`'s `take`, `ready` and `leave` (the steps `enter` is built from): four callers entering, being admitted, leaving and timing out; not the `Condvar` wake-up | `fifo`, `one-in`, `no-stall` | none |
 | `adb-wire` | `emu_proto::adb_wire`'s `Decoder`, `Handshake` and `Stream` as `sim-android`'s native transport composes them, against a fake adbd; bytes split anywhere, streams one after another on a connection | `split-invariant`, `auth-order`, `data-in-order`, `ack-each`, `flow-control` | none yet |
 | `hpack` | `emu_proto::grpc::hpack` and `sim_netshape::hpack`, block after block, against a reference RFC 7541 dynamic table | `same-fields`, `no-panic` | none yet |
 
@@ -25,8 +26,8 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 rebuilds first, so a change in a path dependency is never tested on a stale binary), writing a
 model, Tear's limits, and the nightly CI job.
 
-`signpost` and `transcode` reach private code through `simee-api`'s `tear` feature (a seam only the models turn on): the signpost stream's idle limit and watchdog tick, and the transcode queue with its job replaced by a counting function. `transcode` waits real seconds (a shutdown's 5 s) when it hits its known bug.
+`signpost`, `transcode` and `device-queue` reach private code through `simee-api`'s `tear` feature (a seam only the models turn on): the signpost stream's idle limit and watchdog tick, and the transcode queue with its job replaced by a counting function. `transcode` waits real seconds (a shutdown's 5 s) when it hits its known bug.
 
 `clock-gate` runs real threads: its `--plant-bug` (a rejoin with a reused `Seen`) fails within 100 runs, but a replay of its token reproduces the failure about a third of the time (the gate loses track of the worker only until its guest section ends).
 
-`audio-tee`, `journal`, `adb-wire` and `hpack` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+`audio-tee`, `journal`, `device-queue`, `adb-wire` and `hpack` run no threads: their interleavings are in the actions, so a replay of a token is exact.

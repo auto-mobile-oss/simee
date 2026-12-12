@@ -7,6 +7,7 @@
 mod adb_wire;
 mod audio_tee;
 mod clock_gate;
+mod device_queue;
 mod flock;
 mod hpack;
 mod journal;
@@ -29,6 +30,7 @@ fn main() {
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(hpack::HpackTest),
+        Box::new(device_queue::DeviceQueueTest),
     ];
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");
