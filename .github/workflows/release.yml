@@ -501,7 +501,7 @@ jobs:
                 exit 1
               fi
             done
-            codesign -d --entitlements - "$bin/emu" 2>/dev/null | grep -q com.apple.security.hypervisor
+            grep -q com.apple.security.hypervisor <<<"$(codesign -d --entitlements - "$bin/emu" 2>/dev/null)"
           fi
           echo "| $TARGET | install.sh | $seconds s |" >> "$GITHUB_STEP_SUMMARY"
       - name: A tampered .sha256 installs nothing (macOS, Linux)

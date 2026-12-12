@@ -133,7 +133,7 @@ check "a release without setup still installs (exit 0)" "$(is test "$rc" -eq 0)"
 check "says the release has no setup yet" "$(is contains "$out" "no setup command yet")"
 
 # A tampered or empty .sha256, or a missing archive: nothing is unpacked or installed.
-cp -r "$work/r1" "$work/bad"
+cp -R "$work/r1" "$work/bad"
 f=$work/bad/simee-v1.0.0-$linux.tar.gz.sha256
 # The first hex digit changed, the rest kept: still a well-formed SHA-256 line.
 first=$(head -c1 "$f")
