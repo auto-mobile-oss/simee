@@ -31,7 +31,7 @@ pub(crate) fn track_of(method: &str) -> Option<&'static str> {
         // The console injects fingers, events, SMS and calls; its commands are content (redacted on the way out).
         "console" => "device",
         // A payload or extras delivered to an app: recorded, their content redacted on the way out.
-        "launch" | "terminate" | "install" | "uninstall" | "open_url" | "kill" | "push" | "notify" => "app",
+        "launch" | "terminate" | "install" | "car_prepare" | "uninstall" | "open_url" | "kill" | "push" | "notify" => "app",
         _ => return None,
     })
 }

@@ -42,8 +42,9 @@ Android's idle CPU is API 30's; on API 29 it is 2.9% against 5.4%. On the Pixel 
 frames were janky against 5.6%: emu drew about 530 frames to stock's 1350, and on the phone both
 drew about 790. The Linux row ran on a 4-vCPU Xeon VM with the stock emulator under `-accel off`,
 where 1 of 3 boots never finished in 40 minutes. Every other row ran on an M3 Max: Android
-2026-11-24 to 26, iOS 2026-11-27. `scripts/bench/run-all.sh --list` names every benchmark behind
-the numbers on this page.
+2026-11-24 to 26, iOS 2026-11-27. `scripts/bench/run-all.sh --list` names the scripted benchmarks behind
+the numbers on this page; the iOS boot, memory and idle rows have no script yet. The Android
+comparison below is from SDK emulator 37.2.13.0 and is due a rerun ([#3271](https://github.com/auto-mobile-oss/simee/issues/3271)).
 
 ## Compared with the stock tools
 

@@ -329,6 +329,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "simulate" => Str,
         "severity" => Num,
         "input" if method == "car_start" => Str,
+        // car_prepare (#3354): the directory of Android Auto's APKs, the languages wanted and the phone's density.
+        "dir" | "density" if method == "car_prepare" => Str,
+        "locales" if method == "car_prepare" => Strings,
         "input" | "own_encoder" => Bool,
         // car_start (#437)
         "resolution" => Str,

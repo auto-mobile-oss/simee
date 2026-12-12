@@ -60,7 +60,9 @@ pub fn method(kind: Kind, method: &str) -> Option<&'static str> {
         "xr" => android("For Android XR").or(kind.only(&[Vision], "For Android XR devices")),
         "touchpad" => android("For Android XR").or(kind.only(&[Vision], "For Android XR display glasses (`hw.touchpad0`)")),
         "vehicle" => android("For Android Automotive").or(kind.only(&[Auto], "For Android Automotive devices (the vehicle HAL)")),
-        "car_start" | "car_stop" => android("For Android Auto").or(kind.only(&[Phone, Foldable], "Projects Android Auto from a phone")),
+        "car_start" | "car_stop" | "car_prepare" => {
+            android("For Android Auto").or(kind.only(&[Phone, Foldable], "Projects Android Auto from a phone"))
+        }
         "carplay" => ios("CarPlay attaches to an iPhone").or(kind.only(&[Phone], "CarPlay attaches to an iPhone")),
         "dynamic_island" => ios("For iPhones").or(kind.only(&[Phone], "For iPhones with a Dynamic Island")),
         "biometric" => kind.never(&[Watch, Tv], NO_BIOMETRICS),

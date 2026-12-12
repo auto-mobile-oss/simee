@@ -2989,6 +2989,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          install when Xvfb is missing",
     ),
     (
+        "car_prepare",
+        "device, dir, abi?, locales?, density?, backend?(auto|native|stock)",
+        "Android Auto's APKs onto a phone, from a directory you supply (nothing is downloaded): picks base.apk and the ABI, language and \
+         density splits the phone needs (`locales` default to en-US; abi and density default to the phone's own; missing ones are listed in `missing`, and a missing base or ABI split is an error), \
+         checks that the installed Android Auto's key (a stub's, on a Play image) signed them all and refuses otherwise, naming both certificate digests, \
+         then installs them together. `steps` lists each step as applied or already-done, so a second run changes nothing. Android only; \
+         developer mode and the head unit server are still set on the phone",
+    ),
+    (
         "car_stop",
         "device",
         "Stop the phone's Desktop Head Unit (and its private Xvfb) and remove its adb forward; a head unit that already exited just has its record cleared",
@@ -3467,6 +3476,7 @@ const ANDROID_ONLY: &[&str] = &[
     "touchpad",
     "car_start",
     "car_stop",
+    "car_prepare",
     "mem_meminfo",
     "mem_alloc_sites",
     // Which updates need a person, and what is held back (#863).
@@ -8603,6 +8613,7 @@ pub(crate) mod tests {
             "every parameter is optional (read by `start_options`), and the call needs the DHU, Android Auto and its server: android_car.rs runs it on a fake DHU",
         ),
         ("car_stop", "it takes only `device` and needs a head unit: android_car.rs runs it on a fake DHU"),
+        ("car_prepare", "it needs `dir`, a directory of Android Auto's APKs: android_car_prepare.rs runs its plan on a fake phone"),
         ("kill", "the probe's pid is 1, init, which kill refuses without force (its own tests read its parameters)"),
         ("link", "takes `devices`, not `device`, and a headset-phone pair: links.rs runs it on its fakes"),
         ("link_status", "refuses a device in no link before it reads more: links.rs runs it on its fakes"),

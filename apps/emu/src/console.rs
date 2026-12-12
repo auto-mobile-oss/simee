@@ -2181,9 +2181,14 @@ mod tests {
         panic!("no host port could be redirected in 20 tries");
     }
 
-    /// A NAT serving the console's `redir` table, as eth0's does; keep it for the test.
+    /// A NAT serving the console's `redir` table, as eth0's does (its engine running, as the
+    /// virtio-net device starts it); keep it for the test.
     fn nat_for(info: &ConsoleInfo) -> emu_vmm::net::Nat {
-        emu_vmm::net::Nat::new(emu_vmm::net::Config { redirects: Some(info.redirects.clone()), ..Default::default() }).expect("nat")
+        use emu_vmm::virtio::net::{Backend, RxReady};
+        let mut nat =
+            emu_vmm::net::Nat::new(emu_vmm::net::Config { redirects: Some(info.redirects.clone()), ..Default::default() }).expect("nat");
+        nat.attach(RxReady::new(std::sync::Arc::new(emu_vmm::virtio::Doorbell::default())));
+        nat
     }
 
     /// With no NAT (a guest with no eth0) `redir add` is a KO that says so, and adds nothing.
@@ -2221,6 +2226,27 @@ mod tests {
         assert_eq!(run(&info, &format!("redir del udp:{c}")), "OK");
         assert_eq!(run(&info, &format!("redir del tcp:{c}")), "OK");
         assert_eq!(run(&info, "redir add-ipv6 tcp:1:2"), "KO: IPv6 redirection is not implemented in simee yet (its NAT has no IPv6)");
+    }
+
+    /// A client that pipelines `redir del` and `redir add` of one port in a single write gets
+    /// `OK` twice (#3333): `del` returns once the NAT has closed the listener, as stock's does.
+    #[test]
+    fn redir_del_then_add_of_one_port_in_one_write_answers_ok_twice() {
+        let info = console(FormFactor::Phone);
+        let _nat = nat_for(&info);
+        let port = redir_on_free_port(&info, &[("tcp", 5000)]);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let console_port = listener.local_addr().expect("addr").port();
+        serve_on(listener, info, None, Limits::default()).expect("serve");
+        let (mut s, greeting) = greeted(console_port);
+        assert!(greeting.ends_with("OK\r\n"), "{greeting}");
+        for round in 0..200 {
+            let lines = format!("redir del tcp:{port}\r\nredir add tcp:{port}:{}\r\n", 5001 + round);
+            s.write_all(lines.as_bytes()).expect("write");
+            assert_eq!(read_until(&mut s, &["OK\r\nOK\r\n", "KO"]), "OK\r\nOK\r\n", "round {round}");
+        }
+        s.write_all(format!("redir del tcp:{port}\r\n").as_bytes()).expect("write");
+        assert_eq!(read_until(&mut s, &["OK\r\n", "KO"]), "OK\r\n");
     }
 
     /// Malformed arguments, a host port in use and a port no socket can have: stock's KOs.

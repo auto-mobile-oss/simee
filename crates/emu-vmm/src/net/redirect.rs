@@ -15,7 +15,7 @@
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use sim_core::redir::{Proto, Redir};
@@ -40,6 +40,9 @@ pub enum AddError {
 /// How long a listener whose `accept` fails for lack of descriptors is left alone.
 pub(super) const ACCEPT_BACKOFF: Duration = Duration::from_millis(250);
 
+/// How long `del` waits for the NAT to let go of the deleted listener.
+const RELEASE_WAIT: Duration = Duration::from_millis(100);
+
 /// A redirection's host socket (shared with the NAT thread while it polls it).
 #[derive(Clone)]
 pub(super) enum Sock {
@@ -60,6 +63,13 @@ pub struct Redirects {
     changed: AtomicBool,
     /// The NAT that serves them, rung on a change.
     nat: Mutex<Service>,
+    /// Counts deletions (bumped under the table's lock).
+    deleted: Mutex<u64>,
+    /// The deletions the NAT has let go of the listeners of, and its change.
+    released: Mutex<u64>,
+    released_cv: Condvar,
+    /// The NAT's engine has taken the table at least once: it is running, so it will pass.
+    running: AtomicBool,
 }
 
 /// Whether a NAT serves the table.
@@ -157,18 +167,50 @@ impl Redirects {
         Ok(())
     }
 
-    /// Removes the redirection of `proto` from `host_port`; false when there is none. Its
-    /// listener closes once the NAT lets go of it, at its next pass (it is rung now).
+    /// Removes the redirection of `proto` from `host_port`; false when there is none. The NAT
+    /// lets go of its listener at its next pass (it is rung now) and this waits for that, up to
+    /// 100 ms, so the port is free when it returns, as stock's `del` closes the socket itself.
     pub fn del(&self, proto: Proto, host_port: u16) -> bool {
         let mut table = lock(&self.table);
         let before = table.len();
         table.retain(|e| !(e.rule.proto == proto && e.rule.host_port == host_port));
         let removed = table.len() != before;
+        let generation = removed.then(|| {
+            let mut d = lock(&self.deleted);
+            *d += 1;
+            *d
+        });
         drop(table);
-        if removed {
+        if let Some(g) = generation {
             self.ring();
+            self.await_release(g);
         }
         removed
+    }
+
+    /// Waits until the NAT has passed deletion `generation`, when one serves the table.
+    fn await_release(&self, generation: u64) {
+        let serving = match &*lock(&self.nat) {
+            Service::Attached(w) => w.strong_count() > 0,
+            _ => false,
+        };
+        // A NAT that exists but whose engine hasn't started (the machine is still coming up)
+        // holds no listener to wait for.
+        if !serving || !self.running.load(Ordering::Acquire) {
+            return;
+        }
+        let released = lock(&self.released);
+        // A timeout leaves the port busy a little longer: the add that follows answers as before.
+        let _ = self.released_cv.wait_timeout_while(released, RELEASE_WAIT, |r| *r < generation);
+    }
+
+    /// The NAT dropped the listeners of deletions up to `generation` (from `take_changed`).
+    pub(super) fn release(&self, generation: u64) {
+        let mut r = lock(&self.released);
+        if generation > *r {
+            *r = generation;
+            self.released_cv.notify_all();
+        }
     }
 
     /// No NAT serves these, nor will one: the machine has none, or the one it had is gone. Not
@@ -199,11 +241,16 @@ impl Redirects {
 
     /// The listeners to poll, when the table changed since the last call (one atomic read
     /// when it didn't).
-    pub(super) fn take_changed(&self) -> Option<Vec<Listener>> {
+    /// With the deletions it reflects: pass them to [`Redirects::release`] once the old
+    /// listeners are dropped.
+    pub(super) fn take_changed(&self) -> Option<(Vec<Listener>, u64)> {
         if !self.changed.swap(false, Ordering::AcqRel) {
             return None;
         }
-        Some(lock(&self.table).iter().map(|e| Listener::new(e.rule.guest_port, e.sock.clone())).collect())
+        self.running.store(true, Ordering::Release);
+        let table = lock(&self.table);
+        let generation = *lock(&self.deleted);
+        Some((table.iter().map(|e| Listener::new(e.rule.guest_port, e.sock.clone())).collect(), generation))
     }
 
     fn ring(&self) {

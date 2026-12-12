@@ -25,6 +25,7 @@ mod android_app_state;
 mod android_audio_event;
 mod android_background;
 mod android_car;
+mod android_car_prepare;
 mod android_clipboard;
 mod android_compat;
 mod android_connectivity;

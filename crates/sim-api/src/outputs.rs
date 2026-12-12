@@ -1318,6 +1318,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("vision", "{yaw: number, pitch: number, position: [number], pinching: boolean}"),
     ("carplay", "null|{display: string, width: number, height: number}"),
     ("car_start", "{pid: number, serial: string, forward_port: number, forward: string, redir_fallback?: string, resolution: string, dpi: number, input: string, headless: boolean, handshake: string, server_restarted: boolean, steps: [string]}"),
+    ("car_prepare", "{package: string, version: string, files: [string], missing: [{kind: string, wanted: string}], steps: [{step: string, status: string, detail: string}], backend_used?: string, fallback_reason?: string}"),
     ("car_stop", "{pid: number, was_running: boolean, forward_removed: boolean}"),
 ];
 

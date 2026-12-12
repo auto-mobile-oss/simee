@@ -235,7 +235,10 @@ PosterBoard off.
 
 Where the disables live: `launchd_sim` keeps its `launchctl disable`/`enable` overrides on the
 host, in `/private/var/tmp/com.apple.CoreSimulator.SimDevice.<UDID>/disabled.plist` (an XML
-plist of label → bool, one file for all of the device's domains, read when it starts), not in
+plist of label → bool, as launchd_sim writes it: 1819 of the 1820 simulator `disabled.plist` files
+on one Mac were XML; one file for all of the device's domains, read when it starts; simee reads and
+rewrites only XML, and leaves a binary one, such as the one AutoMobile's writer makes, untouched
+and unmerged: `sim_core::launchd` answers `None` for it), not in
 the device's data directory. That is why a clone, a new UDID, starts with none. `boot --profile`
 of a shut-down device writes the profile's labels into that file before the boot
 (`sim_core::launchd`, keeping the file's other overrides; the result's `profile.preset` counts the
