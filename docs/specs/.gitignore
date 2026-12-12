@@ -1,2 +1,3 @@
 # TLC writes a trace spec here when a check fails
 *_TTrace_*
+tla2tools.jar
