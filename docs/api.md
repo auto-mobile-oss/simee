@@ -1749,7 +1749,8 @@ core over 120 s, and `adb shell echo ok` answered 29-62 ms after the resume. It 
   unbound, #2571) and nothing is frozen.
 - **The record.** `<simee state>/parked/android/<avd>.json`: emu's PID, the park time, and the
   clock's `lead_ns` right after the freeze, and the guest's wall clock minus the host's
-  (`wall_skew_s`, when adb answered). A record whose PID isn't the emu running the AVD now
+  (`wall_skew_ms`, read with `date +%s.%N` against the host's milliseconds, when adb answered;
+  a record an older simee wrote has `wall_skew_s`, whole seconds, which is still read). A record whose PID isn't the emu running the AVD now
   (it shut down or rebooted) is stale: dropped, and nothing is resumed. A record that can't be
   parsed is never ignored: `park` and the reads that can't unpark refuse naming the file, and an
   `unpark` (or a method that unparks first) continues the guest if it is frozen, drops the file and
@@ -1761,7 +1762,8 @@ core over 120 s, and `adb shell echo ok` answered 29-62 ms after the resume. It 
 - **The wall clock.** Frozen, the guest's wall clock falls behind by the time it stood still and
   nothing in the guest corrects it (`auto_time=1` included). `unpark` reads the clock's lead from
   `clock resume`, says `frozen_ms`, and once adb's shell answers sets the wall clock to the host's
-  time plus the skew recorded at the park (to the second; a freeze under 1 s is left alone), so a
+  time plus the skew recorded at the park (to the millisecond through `cmd alarm set-time`, to the
+  second through `date -u`; a freeze under 1 s is left alone), so a
   guest whose clock Android corrected meanwhile isn't carried ahead; a record with no skew adds
   `frozen_ms` as `clock {offset_ms}` does. `clock_stepped_ms`, or `clock_error` when it couldn't.
   A method that unparks first puts the same failures (a clock not stepped, a readiness wait that
