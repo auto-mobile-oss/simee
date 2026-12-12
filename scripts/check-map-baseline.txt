@@ -68,8 +68,6 @@ crates/sim-api/android_notify.rs
 crates/sim-api/android_settings.rs
 crates/sim-api/android_state.rs
 crates/sim-api/app_series.rs
-crates/sim-api/camera.rs
-crates/sim-api/camera_device.rs
 crates/sim-api/carplay_shim.rs
 crates/sim-api/catalog.rs
 crates/sim-api/certs.rs

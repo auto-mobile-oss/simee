@@ -51,6 +51,8 @@ sim-core.workspace = true
 sim-api-core.workspace = true
 # `prefs_*` and the link methods: app preferences and device links, below the table (#3424).
 sim-prefs-links.workspace = true
+# `camera_sources`, `camera_link`, `camera_unlink` and `camera_links` (`simee-api-camera`, #3423).
+sim-api-camera.workspace = true
 sim-plan.workspace = true
 sim-trace.workspace = true
 sim-recording.workspace = true
@@ -99,6 +101,7 @@ sim-winpipe = { workspace = true, features = ["testing"] }
 [dev-dependencies]
 sim-api-core = { workspace = true, features = ["testing"] }
 sim-prefs-links = { workspace = true, features = ["testing"] }
+sim-api-camera = { workspace = true, features = ["testing"] }
 sim-android = { workspace = true, features = ["testing"] }
 # `prototype`'s tests: a fake CtrlProxy on a loopback socket.
 tungstenite.workspace = true
