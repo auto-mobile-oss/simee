@@ -21,6 +21,7 @@ pub use sim_trace::androidmem;
 pub mod app_links;
 // Not on wasm: its metric names are the store's (perf), and the store is files on the host.
 pub mod apk_sign;
+pub mod apk_splits;
 #[cfg(not(target_family = "wasm"))]
 pub mod app_usage;
 // Not on wasm (as when its install time came from the HAR writer, now `clock::iso8601`).

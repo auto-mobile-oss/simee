@@ -1738,6 +1738,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "audio_state" | "audio_volume" | "audio_mute" => audio(&android, &d, method, p),
         "audio_capture_start" => audio_capture_start(&d, p),
         m if crate::android_car::METHODS.contains(&m) => crate::android_car::call(&android, &d, m, p),
+        "car_prepare" => crate::android_car_prepare::call(&android, &d, p),
         m if crate::android_notify::METHODS.contains(&m) => crate::android_notify::call(&android, &d, m, p),
         m if crate::android_controls::METHODS.contains(&m) => crate::android_controls::call(&android, &d, m, p),
         "network_shape"
@@ -2607,6 +2608,8 @@ mod tests {
                         | "display_profile"
                         | "screen_lock"
                         | "haptics"
+                        // Needs a directory of APKs: `android_car_prepare.rs` runs it on a fake phone and through the fake adb.
+                        | "car_prepare"
                         // Native only, over CtrlProxy's WebSocket: `android_prototype/tests.rs` drives it on a fake CtrlProxy.
                         | "prototype"
                         | "push_file"
