@@ -2431,7 +2431,7 @@ impl FakeSettingsAgent {
 
     /// The `svc` op (#2472): the service's shell command or dump, as the stock command line it is
     /// (`appops get 'pkg' 'OP'`, `cmd notification allow_dnd 'pkg'`, `pm grant 'pkg' 'perm'`,
-    /// `dumpsys notification --noredact`), run on the guest. A shell command's exit status is its
+    /// `dumpsys notification --noredact`, `dumpsys activity activities`), run on the guest. A shell command's exit status is its
     /// result code; a dump that fails is the agent's error, as the binder lookup's would be.
     /// Anything about `com.example.guarded` is refused with a SecurityException, as a service that
     /// lets stock's caller through but not the agent's.
@@ -2454,6 +2454,7 @@ impl FakeSettingsAgent {
             ("shell", "alarm", ["set-time", ms]) => format!("cmd alarm set-time {ms}"),
             ("dump", "notification", args) => format!("dumpsys notification {}", args.join(" ")),
             ("dump", "package", args) => format!("dumpsys package {}", quoted(args)),
+            ("dump", "activity", ["activities"]) => "dumpsys activity activities".to_owned(),
             _ => return json!({"ok": false, "code": "bad", "error": format!("this agent doesn't serve `{label}`")}),
         };
         // The alarm service's `set-time` (#2661) moves the fake guest's clock, as its `cmd` shim does.

@@ -113,6 +113,9 @@ pub struct Android {
     /// The settings agent's dex to push (`settings_agent`), in place of the one built and cached
     /// on this host.
     pub settings_agent_dex: Option<PathBuf>,
+    /// The pause between two of `settle`'s probes, in place of a second. A test's fake guest moves
+    /// its uptime on per probe, so its probes needn't be a second apart.
+    pub settle_every: Option<Duration>,
     /// The deadlines of the adb this hands out ([`Device::adb`], [`Device::adb_stock`]); production
     /// keeps the defaults, a test shortens the waits it would otherwise sit through.
     pub adb_deadlines: apps::Deadlines,
@@ -365,6 +368,7 @@ impl Android {
             xserver: None,
             stock,
             settings_agent_dex: None,
+            settle_every: None,
             adb_deadlines: apps::Deadlines::default(),
         }
     }
@@ -377,6 +381,7 @@ impl Android {
             xserver: None,
             stock: std::sync::Arc::new(listing::StockCache::new(host)),
             settings_agent_dex: None,
+            settle_every: None,
             adb_deadlines: apps::Deadlines::default(),
         }
     }

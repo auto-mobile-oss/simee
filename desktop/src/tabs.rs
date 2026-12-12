@@ -785,7 +785,10 @@ mod tests {
     /// inspector tab or inside a group's tab.
     #[test]
     fn the_hosts_tooling_is_a_page_not_a_tab() {
-        let rt = window(tabs_tooling);
+        let mut rt = window(tabs_tooling);
+        // Five pages fold under a disclosure (Failures, #3495): unfold it to see the entry.
+        rt.update(|s, _| s.layouts.pages_open = true);
+        settle(&mut rt);
         assert!(rect(&rt, "fleet-page-title").is_some(), "the page in the stage's place");
         assert!(rect(&rt, "tooling-toggle").is_some(), "its entry beside Resources and API");
         assert!(rect(&rt, "sidebar-tab-tooling").is_none(), "no Tooling tab in the inspector");
