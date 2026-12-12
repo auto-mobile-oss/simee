@@ -153,7 +153,20 @@ fn system_alert_a_crash_dialog_is_closed_either_way() {
     }
     // With no title, the ids alone tell a crash from an ANR.
     assert_eq!(detect(&aerr_frame("", false)).expect("crash").kind, Kind::Crash);
-    assert_eq!(detect(&aerr_frame("", true)).expect("anr").kind, Kind::Anr);
+    let anr = detect(&aerr_frame("", true)).expect("anr");
+    assert_eq!((anr.kind, anr.system_process), (Kind::Anr, true), "an unnamed process is waited out");
+    assert_eq!(pick(&anr, &Press::Deny).expect("wait").label.as_deref(), Some("Wait"));
+}
+
+#[test]
+fn system_alert_an_anr_titled_by_its_visible_title_is_wait_only() {
+    // Observe's window title is the accessibility one, with no WindowManager prefix.
+    let a = detect(&aerr_frame("System UI isn't responding", true)).expect("anr");
+    assert_eq!((a.kind, a.process.as_deref(), a.system_process), (Kind::Anr, None, true));
+    for press in [Press::Accept, Press::Deny, Press::parse("wait")] {
+        assert_eq!(pick(&a, &press).expect("wait").label.as_deref(), Some("Wait"), "{press:?}");
+    }
+    assert!(pick(&a, &Press::parse("Close app")).is_err());
 }
 
 #[test]

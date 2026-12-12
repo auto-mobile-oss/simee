@@ -13,7 +13,7 @@
 //!   is matched whole, never by substring: an unknown label is `other`, so a deny action can't be
 //!   taken for an allow.
 //!
-//! An ANR of a system process (System UI, the launcher, the phone) is always answered with "Wait":
+//! An ANR of a system process (System UI, the launcher, the phone), or of one the frame doesn't name, is always answered with "Wait":
 //! closing it kills a process the device needs, so [`pick`] never returns its close button, for
 //! `accept`, `deny` or a label.
 
@@ -207,7 +207,9 @@ fn detect_android(w: &Window) -> Option<Alert> {
     if buttons.is_empty() && kind == Kind::Other {
         return None;
     }
-    let system_process = process.as_deref().is_some_and(is_system_process) && kind == Kind::Anr;
+    // An observe window's title is the dialog's visible one ("System UI isn't responding"), not the
+    // WindowManager's, so the process is often unknown: then the ANR is Wait-only, the safe side.
+    let system_process = kind == Kind::Anr && process.as_deref().is_none_or(is_system_process);
     Some(Alert { kind, title: title_text, message, buttons, window: Some(w.id), process, system_process })
 }
 
