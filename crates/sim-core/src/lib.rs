@@ -230,6 +230,7 @@ pub use sim_trace::swift_symbols;
 pub mod tasks;
 pub mod textedit;
 pub mod thumbnail;
+pub mod token;
 pub mod tooling_cleanup;
 pub mod tooling_policy;
 pub mod touch_latency;

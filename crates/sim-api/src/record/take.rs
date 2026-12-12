@@ -150,11 +150,6 @@ pub(super) fn has_live_owner(dir: &Path) -> bool {
     true
 }
 
-/// Compares in time that doesn't depend on where the tokens first differ.
-fn same_token(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
-}
-
 /// `head` (an open object whose last key is its last field) followed by `body`'s fields.
 pub(super) fn splice(head: &str, body: &serde_json::Value) -> Result<String, String> {
     let rest = serde_json::to_string(body).map_err(|e| e.to_string())?;
@@ -243,7 +238,7 @@ impl Take {
 
     /// Whether `token` is the one `record_start` answered with.
     pub fn token_matches(&self, token: &str) -> bool {
-        same_token(&self.token, token)
+        sim_core::token::same_token(&self.token, token)
     }
 
     /// Counts `n` flows lost on the way here; the warning (`gap:network`) says how many so far.
