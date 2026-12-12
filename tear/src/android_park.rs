@@ -97,7 +97,7 @@ impl Phone {
             && let (Some(b), Ok(v)) = (balloon, &r)
             && v["note"] == json!("already parked")
         {
-            // The park before #3685's fix: its inflation stayed on the balloon.
+            // The park before the lost-race fix (#3363): its inflation stayed on the balloon.
             let _ = self.device().memory(&self.android, Some(b));
         }
         reply(r)
