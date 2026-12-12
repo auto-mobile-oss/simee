@@ -60,6 +60,16 @@ fn bound_means_the_bound_services_block_names_the_service() {
 }
 
 #[test]
+fn api27_lists_the_bound_service_by_label_in_the_user_state() {
+    assert!(parse_bound(&fixture("accessibility-api27-bound.txt")));
+    assert!(!parse_bound(&fixture("accessibility-api27-unbound.txt")));
+    let other = "User state[attributes:{id=0}\n           services:{Service[label=Not AutoMobile CtrlProxy Helper, feedbackType[FEEDBACK_GENERIC]]}]\n";
+    assert!(!parse_bound(other));
+    let keyboard = "User state[attributes:{id=0}\n           services:{Service[label=AutoMobile CtrlProxy Keyboard, feedbackType[FEEDBACK_GENERIC]]}]\n";
+    assert!(!parse_bound(keyboard));
+}
+
+#[test]
 fn the_services_setting_parses_unset_empty_and_listed() {
     assert!(parse_services(&fixture("services-unset.txt")).is_empty());
     assert!(parse_services("").is_empty());
