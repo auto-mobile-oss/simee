@@ -13,7 +13,7 @@ pub struct Host {
     _private: (),
 }
 
-/// Records nothing: [`dlog!`](crate::dlog) only prints.
+/// Records nothing: `dlog!` only prints.
 #[inline]
 pub fn record(_target: &str, _line: &str) {}
 
