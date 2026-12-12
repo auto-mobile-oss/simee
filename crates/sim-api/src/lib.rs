@@ -177,6 +177,9 @@ mod thumbnail;
 mod tooling;
 mod touch_latency;
 mod transcode;
+/// The transcode queue's pieces for the Tear models (`tear/`).
+#[cfg(feature = "tear")]
+pub use transcode::tear as tear_transcode;
 mod transcribe;
 pub(crate) use sim_api_core::transport;
 mod wear;

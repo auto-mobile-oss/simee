@@ -211,6 +211,13 @@ pub(crate) fn has_live_owner(store: &RecordingStore, device: &str, id: &str) -> 
     store.dir(device, id).map_or(true, |dir| take::has_live_owner(&dir))
 }
 
+/// Holds the live lock of a recording's directory, as the process writing it does.
+#[cfg(feature = "tear")]
+pub(crate) fn hold_live(store: &RecordingStore, device: &str, id: &str) -> std::io::Result<std::fs::File> {
+    let dir = store.dir(device, id)?;
+    take::hold_live(&dir)
+}
+
 fn global() -> Result<&'static Arc<Recorders>, String> {
     if let Some(recorders) = GLOBAL.get() {
         return Ok(recorders);
