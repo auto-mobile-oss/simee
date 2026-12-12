@@ -135,7 +135,7 @@ pub fn concurrency(p: &Value) -> Result<usize, String> {
     match opt_u64(p, "concurrency") {
         Some(0) => Err("concurrency must be at least 1".into()),
         Some(k) => Ok(k as usize),
-        None => Ok(crate::settle::default_concurrency(std::thread::available_parallelism().map_or(4, usize::from))),
+        None => Ok(sim_core::settle::default_concurrency(std::thread::available_parallelism().map_or(4, usize::from))),
     }
 }
 
@@ -818,7 +818,7 @@ fn bytes_field(bytes: Cow<'_, [u8]>) -> Value {
 /// passes any size check and never ends. The path is checked before it is opened, so a FIFO isn't
 /// opened (which would wait for a writer); the opened handle is checked again, and the read is
 /// bounded whatever its metadata says. `who` names the method in the refusals.
-pub(crate) fn read_capped(path: &str, cap: u64, who: &str) -> Result<Vec<u8>, String> {
+pub fn read_capped(path: &str, cap: u64, who: &str) -> Result<Vec<u8>, String> {
     use std::io::Read;
 
     if !std::path::Path::new(path).is_absolute() {

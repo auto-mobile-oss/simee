@@ -43,6 +43,9 @@ emu-proto.workspace = true
 sim-a11y.workspace = true
 sim-body.workspace = true
 sim-core.workspace = true
+# Below this crate: argument parsing, call progress, the transport and the signal shutdown, and the
+# seam a method reaches the table through (`simee-api-core`, #3380).
+sim-api-core.workspace = true
 sim-trace.workspace = true
 sim-recording.workspace = true
 sim-apple-tooling.workspace = true
@@ -70,8 +73,6 @@ sim-encode.workspace = true
 sim-rtc.workspace = true
 # Recordings (`record_*`): the host's monotonic clock, the recording clock's source.
 sim-hostclock.workspace = true
-# SIGINT/SIGTERM: the servers shut down in order (`src/shutdown.rs`).
-signal-hook.workspace = true
 # `serve`'s accept loop waits on its listener and its shutdown's own fd at once (`poll`).
 rustix.workspace = true
 
@@ -83,12 +84,11 @@ rusqlite.workspace = true
 # The API's transport on Windows: a named pipe only its owner can open (`src/transport.rs`).
 sim-winpipe = { workspace = true, features = ["pipe"] }
 
-# The transport's tests have a pipe's server impersonate its client.
 [target.'cfg(windows)'.dev-dependencies]
-interprocess.workspace = true
 sim-winpipe = { workspace = true, features = ["testing"] }
 
 [dev-dependencies]
+sim-api-core = { workspace = true, features = ["testing"] }
 sim-android = { workspace = true, features = ["testing"] }
 # `prototype`'s tests: a fake CtrlProxy on a loopback socket.
 tungstenite.workspace = true

@@ -69,6 +69,22 @@ rc=$?
 check "an unreachable index fails a strict (release) check" "$(is test $rc -ne 0)"
 check "the strict failure says the index couldn't be asked" "$(is grep -q '^error: could not ask' <<<"$out")"
 
+# The new-crate checklist (#3380): every publishable crate has its MAP.md and a line in AGENTS.md's
+# map (scripts/check-map.py). `.config/macos-tests.txt` is `scripts/ci-scope.py check`'s. `cargo publish` orders a multi-crate publish by dependency, so
+# there is no list to add a crate to.
+root="$here/.."
+while read -r n; do
+  [ -n "$n" ] || continue
+  dir=$(cd "$root" && cargo metadata --no-deps --format-version 1 --locked | python3 -c '
+import json, sys, os
+for p in json.load(sys.stdin)["packages"]:
+    if p["name"] == sys.argv[1]:
+        print(os.path.relpath(os.path.dirname(p["manifest_path"]), sys.argv[2]))' "$n" "$(cd "$root" && pwd)")
+  case "$dir" in crates/*) ;; *) continue ;; esac
+  check "$n has a MAP.md" "$(is test -f "$root/$dir/MAP.md")"
+  check "$n is in AGENTS.md's map" "$(is grep -q "^- \`$dir\`:" "$root/AGENTS.md")"
+done <<<"$names"
+
 if [ "$fails" -gt 0 ]; then
   echo "test-check-new-crates: $fails failed"
   exit 1

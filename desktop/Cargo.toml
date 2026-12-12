@@ -155,6 +155,8 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-api]
 opt-level = 0
+[profile.ci.package.simee-api-core]
+opt-level = 0
 [profile.ci.package.simee-apple-tooling]
 opt-level = 0
 [profile.ci.package.simee-audio]
