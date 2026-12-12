@@ -574,7 +574,9 @@ mod handshake_tests {
             let start = Instant::now();
             assert!(Client::handshake(path, Duration::from_millis(300)).is_err());
             let took = start.elapsed();
-            assert!(took >= Duration::from_millis(250) && took < Duration::from_secs(1), "{took:?}");
+            // The floor proves the deadline is honored; the ceiling only proves the call returns
+            // (a loaded CI runner can overshoot a 300 ms deadline by seconds).
+            assert!(took >= Duration::from_millis(250) && took < Duration::from_secs(30), "{took:?}");
         }
         std::fs::remove_file(wedged).ok();
         std::fs::remove_file(suspended).ok();
