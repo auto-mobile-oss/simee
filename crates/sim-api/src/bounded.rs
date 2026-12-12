@@ -73,9 +73,12 @@ mod tests {
         assert_eq!(passes(sh("exit 3"), limit), Some(false));
         assert_eq!(stdout(sh("echo hi"), limit).as_deref(), Some("hi\n"));
         assert_eq!(stdout(sh("echo no; exit 1"), limit), None);
+        // The hung tools wait out their whole limit, so it is short; the answering cases above keep
+        // the long one so a slow fork on a loaded runner still answers.
+        let hung = Duration::from_millis(100);
         let t = Instant::now();
-        assert_eq!(passes(sh("sleep 30"), limit), None, "a hung tool is killed");
-        assert_eq!(stdout(sh("echo started; sleep 30"), limit), None);
+        assert_eq!(passes(sh("sleep 30"), hung), None, "a hung tool is killed");
+        assert_eq!(stdout(sh("echo started; sleep 30"), hung), None);
         assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
         assert_eq!(passes(Command::new("/no/such/tool"), limit), None);
     }

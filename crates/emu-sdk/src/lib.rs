@@ -12,6 +12,7 @@
 
 pub mod adb;
 mod archive;
+pub mod cache;
 pub mod dhu;
 pub mod fork;
 pub mod license;
@@ -254,6 +255,9 @@ pub struct Sdk {
     pub refresh: bool,
     /// Cancellation and progress for the caller of a long operation ([`Sdk::stage`], [`Sdk::install`]).
     pub hooks: Hooks,
+    /// A shared download cache ([`cache`]): archives keyed by sha1, looked at before a download
+    /// and written after one. `SIMEE_SDK_CACHE` unless the caller points it elsewhere.
+    pub cache: Option<PathBuf>,
 }
 
 impl Sdk {
@@ -278,6 +282,7 @@ impl Sdk {
             offline: false,
             refresh: false,
             hooks: Hooks::default(),
+            cache: cache::from_env(),
         }
     }
 
@@ -645,6 +650,10 @@ impl Sdk {
         let dl = self.downloads();
         std::fs::create_dir_all(&dl).map_err(io(&dl))?;
         let part = dl.join(format!("{}.part", d.file_name()));
+        if let Some(path) = self.cache_hit(d) {
+            std::fs::copy(&path, &part).map_err(io(&part))?;
+            return Ok(part);
+        }
         let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0).min(d.size);
         check_free_space(free_bytes(&dl), d, have, self.root())?;
         self.fetch_archive(d, &part)?;
@@ -660,7 +669,35 @@ impl Sdk {
             let _ = std::fs::remove_file(&part);
             return Err(Error::Verify { path: part, what: "sha1", expected: d.sha1.clone(), got: sha });
         }
+        if let Some(cache) = &self.cache {
+            // A cache nobody can write (a read-only share) costs the next host a download, not this install.
+            match cache::store(cache, &d.sha1, &part) {
+                Ok(()) => self.say(&format!("cached {} in {}", d.file_name(), cache.display())),
+                Err(e) => self.say(&format!("not cached: {e}")),
+            }
+        }
         Ok(part)
+    }
+
+    /// The verified archive for `d` in the shared cache, if there is one. A bad entry is evicted
+    /// and reads as a miss; an unreadable cache is a miss too.
+    fn cache_hit(&self, d: &Download) -> Option<PathBuf> {
+        let cache = self.cache.as_deref()?;
+        match cache::lookup(cache, &d.sha1, d.size) {
+            Ok(cache::Lookup::Hit(path)) => {
+                self.say(&format!("{} found in the cache; nothing to download", d.file_name()));
+                Some(path)
+            }
+            Ok(cache::Lookup::Evicted) => {
+                self.say(&format!("the cached {} failed its sha1 check and was removed", d.file_name()));
+                None
+            }
+            Ok(cache::Lookup::Miss) => None,
+            Err(e) => {
+                self.say(&format!("the cache can't be read: {e}"));
+                None
+            }
+        }
     }
 
     /// Unpacks the members of `zip` that `keep` accepts into a fresh temporary directory under the
