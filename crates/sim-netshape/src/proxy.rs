@@ -350,9 +350,14 @@ impl Drop for OpenConn<'_> {
     }
 }
 
+/// A profile file's mtime and length: what [`Shared::profile`] compares to see a rewrite.
+type FileStamp = (SystemTime, u64);
+
 pub(crate) struct Shared {
     profile_path: std::path::PathBuf,
-    profile: Mutex<(Arc<Profile>, Option<SystemTime>, Instant)>,
+    profile: Mutex<(Arc<Profile>, Option<FileStamp>, Instant)>,
+    /// How often [`Shared::profile`] looks at the file, in milliseconds. 0 re-reads on every call.
+    recheck_ms: AtomicU64,
     up_free_at: Mutex<Instant>,
     down_free_at: Mutex<Instant>,
     log: Mutex<Log>,
@@ -400,16 +405,19 @@ impl Drop for Live<'_> {
 }
 
 impl Shared {
-    /// The current profile, re-read at most every 250 ms when the file changed.
+    /// The current profile, re-read at most every [`Shared::recheck_ms`] (250 ms) when the file
+    /// changed (its mtime or length, so two writes inside one mtime tick still reload).
     /// Shared, not copied: flows ask for every chunk they move.
     pub(crate) fn profile(&self) -> Arc<Profile> {
         let Ok(mut guard) = self.profile.lock() else { return Arc::default() };
         let (profile, mtime, checked) = &mut *guard;
-        if checked.elapsed() >= Duration::from_millis(250) {
+        let recheck = self.recheck_ms.load(Ordering::Relaxed);
+        if checked.elapsed() >= Duration::from_millis(recheck) {
             *checked = Instant::now();
-            let modified = std::fs::metadata(&self.profile_path).and_then(|m| m.modified()).ok();
-            if modified != *mtime {
-                *mtime = modified;
+            let stamp = std::fs::metadata(&self.profile_path).and_then(|m| Ok((m.modified()?, m.len()))).ok();
+            // With no throttle the file is read every time: a same-length rewrite in one mtime tick is seen.
+            if recheck == 0 || stamp != *mtime {
+                *mtime = stamp;
                 *profile = Arc::new(std::fs::read_to_string(&self.profile_path).map(|t| Profile::from_conf(&t)).unwrap_or_default());
             }
         }
@@ -688,6 +696,7 @@ impl Proxy {
         let shared = Arc::new(Shared {
             profile_path,
             profile: Mutex::new((Arc::default(), None, now.checked_sub(Duration::from_secs(1)).unwrap_or(now))),
+            recheck_ms: AtomicU64::new(250),
             up_free_at: Mutex::new(now),
             down_free_at: Mutex::new(now),
             log: Mutex::new(Log::default()),
@@ -2215,15 +2224,14 @@ mod tests {
             c.read_to_end(&mut body)?;
             Ok((body.len(), t.elapsed()))
         };
+        // Reload on every profile read, so a write is seen by the next flow without waiting out the throttle.
+        proxy.shared.recheck_ms.store(0, Ordering::Relaxed);
         assert_eq!(fetch().expect("plain").0, 20_000);
-        std::thread::sleep(Duration::from_millis(300));
         std::fs::write(&conf, Profile { latency_ms: 300, ..Profile::default() }.to_conf()).expect("conf");
-        std::thread::sleep(Duration::from_millis(300));
         let (n, took) = fetch().expect("slow");
         assert_eq!(n, 20_000);
         assert!(took >= Duration::from_millis(550), "{took:?}");
         std::fs::write(&conf, Profile { offline: true, ..Profile::default() }.to_conf()).expect("conf");
-        std::thread::sleep(Duration::from_millis(300));
         assert!(fetch().is_err());
         // SOCKS5 CONNECT to the same origin, by address, with a per-host offline rule for another name.
         std::fs::write(
@@ -2235,7 +2243,6 @@ mod tests {
             .to_conf(),
         )
         .expect("conf");
-        std::thread::sleep(Duration::from_millis(300));
         let mut c = TcpStream::connect(("127.0.0.1", proxy.port)).expect("socks");
         c.write_all(&[5, 1, 0]).expect("greet");
         let mut g = [0u8; 2];

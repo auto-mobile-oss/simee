@@ -233,6 +233,48 @@ pub fn parse_mdns_services(text: &str) -> Vec<MdnsService> {
         .collect()
 }
 
+/// The one `getprop` shell that describes a phone: its API level, model and characteristics, one
+/// per line, in that order ([`parse_props`] reads the answer).
+pub const PROPS_COMMAND: &str = "getprop ro.build.version.sdk; getprop ro.product.model; getprop ro.build.characteristics";
+
+/// What [`PROPS_COMMAND`] reads from a phone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Props {
+    pub api_level: Option<u32>,
+    pub model: Option<String>,
+    /// `ro.build.characteristics`, comma separated (`tablet,nosdcard`).
+    pub characteristics: Vec<String>,
+}
+
+impl Props {
+    /// The form factor the characteristics name: `tablet`, `watch` and `tv` are what they say,
+    /// anything else (`default`, `nosdcard`, empty) a phone.
+    pub fn form_factor(&self) -> crate::form_factor::FormFactor {
+        use crate::form_factor::FormFactor;
+        let has = |word: &str| self.characteristics.iter().any(|c| c == word);
+        if has("tablet") {
+            FormFactor::Tablet
+        } else if has("watch") {
+            FormFactor::Watch
+        } else if has("tv") {
+            FormFactor::Tv
+        } else {
+            FormFactor::Phone
+        }
+    }
+}
+
+/// Parses [`PROPS_COMMAND`]'s output: three lines, an empty one for a property the phone doesn't
+/// set. Carriage returns are dropped.
+pub fn parse_props(text: &str) -> Props {
+    let mut lines = text.lines().map(|l| l.trim_end_matches('\r').trim());
+    let mut next = || lines.next().filter(|l| !l.is_empty());
+    let api_level = next().and_then(|l| l.parse().ok());
+    let model = next().map(str::to_owned);
+    let characteristics = next().map(|l| l.split(',').map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()).collect()).unwrap_or_default();
+    Props { api_level, model, characteristics }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,5 +401,24 @@ legacy _adb._tcp 10.0.0.9:5555\n\n";
         assert_eq!(rows[2].device_serial(), None);
         assert_eq!(Transport::of(&rows[0].mdns_serial()), Transport::Mdns);
         assert!(parse_mdns_services("List of discovered mdns services\n").is_empty());
+    }
+
+    #[test]
+    fn props_read_three_lines() {
+        let p = parse_props("34\nPixel 8\nnosdcard\n");
+        assert_eq!((p.api_level, p.model.as_deref()), (Some(34), Some("Pixel 8")));
+        assert_eq!(p.form_factor(), crate::form_factor::FormFactor::Phone);
+        let t = parse_props("34\r\nPixel Tablet\r\ntablet,nosdcard\r\n");
+        assert_eq!(t.characteristics, ["tablet", "nosdcard"]);
+        assert_eq!(t.form_factor(), crate::form_factor::FormFactor::Tablet);
+    }
+
+    #[test]
+    fn props_missing_lines_are_none() {
+        assert_eq!(parse_props(""), Props::default());
+        let p = parse_props("\n\ntablet\n");
+        assert_eq!((p.api_level, p.model.as_deref()), (None, None));
+        assert_eq!(p.form_factor(), crate::form_factor::FormFactor::Tablet);
+        assert_eq!(parse_props("x\nM\n").api_level, None);
     }
 }

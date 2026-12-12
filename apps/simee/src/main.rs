@@ -2516,6 +2516,8 @@ struct Transport {
     autostart: Option<Starter>,
     /// Auto-start was asked for and failed: a method that could go to a server fails, saying why.
     start_failed: bool,
+    /// How long the handshake waits for an answer (a test sets a short one).
+    handshake: Duration,
 }
 
 impl Transport {
@@ -2531,6 +2533,7 @@ impl Transport {
             owner: None,
             autostart: None,
             start_failed: false,
+            handshake: sim_api::HANDSHAKE_TIMEOUT,
         }
     }
 
@@ -2551,7 +2554,7 @@ impl Transport {
     /// Whether methods that may be forwarded go to a server (handshaking first if not yet tried).
     fn connected(&mut self) -> bool {
         if let Some(socket) = self.socket.take() {
-            match sim_api::Client::handshake(&socket, sim_api::HANDSHAKE_TIMEOUT) {
+            match sim_api::Client::handshake(&socket, self.handshake) {
                 Ok(client) => self.server = Some(client),
                 Err(e) if e.starts_with(sim_api::NO_SERVER) => match self.autostart.as_mut().map(|start| start.start(&socket)) {
                     None => self.unused = Some(e),
@@ -7155,9 +7158,9 @@ mod tests {
         let mut local = Transport::local();
         let expected = outputs(&mut local, &["form-factors"]);
         let start = std::time::Instant::now();
-        let mut transport = Transport::open(&socket);
+        let mut transport = Transport { handshake: Duration::from_millis(100), ..Transport::open(&socket) };
         assert_eq!(outputs(&mut transport, &["form-factors"]), expected);
-        assert!(start.elapsed() < Duration::from_millis(1500), "{:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_millis(600), "{:?}", start.elapsed());
         assert!(!transport.connected());
         assert_eq!(*seen.lock().expect("lock"), ["identity"], "only the handshake reached it");
         std::fs::remove_dir_all(root).ok();

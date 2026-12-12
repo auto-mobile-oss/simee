@@ -71,6 +71,7 @@ the JSON-lines unix socket API:
   - `segments.rs` the 2 s fMP4 segments (`Cutter` in memory, shared with the ring), `init.mp4` and `index.jsonl`;
   - `ring.rs` `record_ring` and `record_save` (#1049: the ring's worker in the owner, saves rebased through `tfdt_base_ns`, admission's reservation);
   - `status.rs`;
+  - `stock.rs` the stock path of `record_start` and `record_stop` on Android, #3436 (`adb shell screenrecord` chained past its 180 s limit, the files pulled and cut into the same segments with the host's ffmpeg; `stock_tests.rs` on a fake adb);
   - tests on fake media everywhere unix and, with `--features openh264`, on the real encoder and `simee-whep-tests`' synthetic display),
 - server and client (`lib.rs`)
 - the performance store's `perf_*` (`perf.rs`)
@@ -81,6 +82,7 @@ the JSON-lines unix socket API:
 - the `tooling_*` methods (`tooling.rs`, `tooling/`; Apple's half in `apple.rs`)
 - `scene_record/` (`scene_record`, #2155: a scene timeline rendered to an MP4 and/or PNG sequence in software on the take's own clock, `scene_record/tests.rs`; `scene_record.rs` is the method)
 - `sdk_arm.rs` (arming the SDK channel for one app on one Android device, #3430: a fresh token from `sdk_host`, a device port in 41001-41999 `port_reverse`d to a loopback listener the device's apps share, and `files/simee/sdk-channel.json` written through `run-as` or root with `sim_android::files`; not an API method, `sdk_events`, `sdk_request` and `launch` call it; `sdk_arm/tests.rs` runs it against the files fake adb, unix only)
+- `sdk_arm_ios.rs` (arming the SDK channel for one app on one iOS simulator, #3432: a fresh token from `sdk_host`, a loopback listener on an ephemeral port the simulator's apps share, and `Library/Application Support/simee/sdk-channel.json` written 0600 (temp, then rename) into the data container path the caller in `ios.rs` resolves; nothing macOS-only; `sdk_arm_ios/tests.rs` runs against a temporary directory, unix only)
 - `sdk_events.rs` (`sdk_events`, #3337: the SDK channel's event log as a cursor feed, a long poll over `sdk_host`'s logs merged by `sim_core::sdk_channel::feed`, on an injected clock; `sdk_events/tests.rs` drives it with a fake SDK over a Unix socket, unix only)
 - `sdk_host.rs` (the SDK channel's host end, #3323: a thread per accepted stream (Unix socket or loopback TCP) running `sim_core::sdk_channel::conn` over it, per-bundle event logs from `sim_core::sdk_channel::ring`, arming with a fresh token, requests to a connected app; installed per device for `sdk_events` (#3337), `sdk_request` (#2482) calls it; `sdk_host/tests.rs` drives it with a fake SDK over a Unix socket, unix only)
 - `sdk_request.rs` (`sdk_request` and `sdk_capabilities`, #3338: the app's newest connection on the device's installed `sdk_host`; `sim_core::sdk_channel::capability` refuses a bad kind or payload and an undeclared capability before a `req` is sent, errors lead with their code, one path so `backend: stock` answers `unsupported`; `sdk_request/tests.rs` drives it against a fake SDK from the golden lines on an injected clock, unix only)

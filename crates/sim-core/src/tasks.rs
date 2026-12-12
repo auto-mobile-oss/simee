@@ -295,6 +295,18 @@ pub fn parse(dump: &str) -> Tasks {
     Tasks { tasks }
 }
 
+/// The native path's request to simee's guest agent (its `svc` op, #2483): the activity service's
+/// own dump of its `activities` section, the text `dumpsys activity activities` prints.
+pub fn agent_request() -> Value {
+    json!({"op": "svc", "call": "dump", "service": "activity", "args": ["activities"]})
+}
+
+/// The tasks in the agent's reply to [`agent_request`]: its dump, read as the stock dump is.
+pub fn from_agent(reply: &Value) -> Result<Tasks, String> {
+    let text = reply["output"].as_str().ok_or_else(|| format!("the guest agent's activity dump has no output: {reply}"))?;
+    Ok(parse(text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,5 +424,33 @@ Display #0 (activities from top to bottom):
         let json = parse(API34).to_json();
         assert_eq!((json["count"].as_u64(), json["resumed_task"].as_u64()), (Some(2), Some(12)));
         assert_eq!(json["tasks"][0]["top_activity"], "com.example.app/.DetailActivity");
+    }
+
+    /// A real API 36 tablet (simee's emu): Clock in freeform and resumed, Settings with the same
+    /// activity twice on its back stack, the launcher; the containers (the home root task, the
+    /// split organizer and its stages) and the Z-ordered repeats are no tasks.
+    #[test]
+    fn a_real_api_36_tablet_dump_has_a_freeform_task_and_a_back_stack() {
+        let tasks = parse(include_str!("../testdata/tasks/activities-api36-freeform-tablet.txt"));
+        assert_eq!(tasks.tasks.iter().map(|t| t.id).collect::<Vec<_>>(), [17, 16, 6]);
+        let clock = tasks.get(17).expect("clock");
+        assert_eq!((clock.mode.as_deref(), clock.resumed), (Some("freeform"), true));
+        assert_eq!(clock.bounds, Some(Bounds { left: 200, top: 200, right: 1200, bottom: 1000 }));
+        assert_eq!(clock.package(), Some("com.google.android.deskclock"));
+        let settings = tasks.get(16).expect("settings");
+        let wifi = "com.android.settings/.Settings$WifiSettingsActivity";
+        assert_eq!(settings.activities.iter().map(|a| (a.index, a.component.as_str())).collect::<Vec<_>>(), [(0, wifi), (1, wifi)]);
+        assert_eq!((settings.mode.as_deref(), settings.resumed), (Some("fullscreen"), false));
+        assert_eq!(settings.bounds, Some(Bounds { left: 0, top: 0, right: 2560, bottom: 1600 }));
+        assert_eq!(tasks.resumed().map(|t| t.id), Some(17));
+    }
+
+    #[test]
+    fn the_agents_dump_reads_as_the_stock_one() {
+        assert_eq!(agent_request(), json!({"op": "svc", "call": "dump", "service": "activity", "args": ["activities"]}));
+        let reply = json!({"ok": true, "output": API34, "code": null});
+        assert_eq!(from_agent(&reply), Ok(parse(API34)));
+        let e = from_agent(&json!({"ok": true})).expect_err("no output");
+        assert!(e.contains("no output"), "{e}");
     }
 }

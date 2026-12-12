@@ -458,6 +458,20 @@ fn render(req: &Request, device: &str, started: u64, rec: &RunRecord) -> (Value,
             if let Some(e) = &s.error {
                 o.insert("error".into(), json!(e));
             }
+            if s.expected_failure {
+                o.insert("expected_failure".into(), json!(true));
+            }
+            if !s.expectations.is_empty() {
+                let list: Vec<Value> = s
+                    .expectations
+                    .iter()
+                    .map(|e| match &e.error {
+                        Some(err) => json!({"label": e.label, "passed": e.passed, "error": err}),
+                        None => json!({"label": e.label, "passed": e.passed}),
+                    })
+                    .collect();
+                o.insert("expectations".into(), json!(list));
+            }
             if let Some(c) = &s.capture {
                 let name = format!("step-{}.capture.json", s.index);
                 o.insert("capture_file".into(), json!(name));
@@ -559,6 +573,15 @@ impl StepPort for Port<'_> {
                     }
                     self.clock.sleep_ms(POLL_MS);
                 }
+            }
+            Resolve::ShapeBounds { selector } => {
+                let frame = self.observe()?;
+                let (x, y, width, height) = bounds_of(&frame, selector).ok_or_else(|| not_found(selector))?;
+                let shape = args.get_mut("shapes").and_then(|s| s.get_mut(0)).and_then(Value::as_object_mut);
+                shape
+                    .ok_or_else(|| PortError::Failed("the call has no shape to fill".into()))?
+                    .insert("bounds".into(), json!({"x": x, "y": y, "width": width, "height": height}));
+                Ok(())
             }
             Resolve::Gesture { direction, container, look_for, .. } => {
                 if look_for.is_some() {
