@@ -89,7 +89,7 @@ struct Inner {
 /// Where the host reads time from: the real clock, or a test's, advanced by hand.
 enum Clock {
     Real(Instant),
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     Manual(Arc<AtomicU64>),
 }
 
@@ -123,7 +123,7 @@ impl SdkHost {
     }
 
     /// A host whose time is `millis`, which a test advances: every deadline is measured on it.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn with_manual_clock(device: &str, millis: Arc<AtomicU64>) -> Self {
         Self::with_clock(device, Clock::Manual(millis))
     }
@@ -249,7 +249,7 @@ impl SdkHost {
     fn now(&self) -> Duration {
         match &self.inner.clock {
             Clock::Real(start) => start.elapsed(),
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             Clock::Manual(millis) => Duration::from_millis(millis.load(Ordering::SeqCst)),
         }
     }
