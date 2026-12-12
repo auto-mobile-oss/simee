@@ -1934,6 +1934,9 @@ pub(crate) mod tests {
     /// doesn't wait out the real [`INPUT_JOIN`].
     const FIXTURE_INPUT_JOIN: Duration = Duration::from_millis(100);
 
+    /// The gap the fixture's hubs wait between requested IDRs, not the real [`sim_encode::hub::KEYFRAME_GAP`].
+    const FIXTURE_KEYFRAME_GAP: Duration = Duration::from_millis(100);
+
     fn fixture_with(whip: FakeWhip, media: FakeMedia) -> Fixture {
         let clock = Arc::new(FakeClock(Mutex::new(Instant::now())));
         let whip = Arc::new(FakeWhip { clock: Some(clock.clone()), ..whip });
@@ -1948,7 +1951,9 @@ pub(crate) mod tests {
         let make: MakeInput = Arc::new(move || {
             Box::new(FakeInput { calls: tx.clone(), screen: size.clone(), slow: pace.clone(), slow_turns: turns.clone() })
         });
-        let streams = Streams::new(clock.clone(), media.clone(), whip.clone(), make).with_input_join(FIXTURE_INPUT_JOIN);
+        let streams = Streams::new(clock.clone(), media.clone(), whip.clone(), make)
+            .with_input_join(FIXTURE_INPUT_JOIN)
+            .with_hubs(Arc::new(Hubs::with_keyframe_gap(FIXTURE_KEYFRAME_GAP)));
         Fixture { streams, clock, whip, media, calls, screen, slow, slow_turns }
     }
 
