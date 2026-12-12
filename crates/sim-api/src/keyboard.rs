@@ -23,6 +23,21 @@ use sim_a11y::keyboard::Keyboard;
 use sim_core::platform::Platform;
 use sim_core::soft_keyboard::{self as soft, Editor, HIDE_WITHIN, ImeAction, POLL};
 
+#[cfg(test)]
+thread_local! {
+    /// A test's shorter [`HIDE_WITHIN`], so a keyboard that stays isn't waited out for 2 s.
+    static TEST_HIDE_WITHIN: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// [`HIDE_WITHIN`], or a test's shorter one.
+fn hide_within() -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(d) = TEST_HIDE_WITHIN.get() {
+        return d;
+    }
+    HIDE_WITHIN
+}
+
 use crate::observe::{Automation, Reader};
 use crate::params::{opt_bool, str_param};
 
@@ -178,14 +193,15 @@ fn state_json(k: &Keyboard) -> Value {
 /// Reads `read` again until it says the keyboard is gone or [`HIDE_WITHIN`] passes after `sent`
 /// (named in the error): the last state.
 fn wait_hidden<K>(mut read: impl FnMut() -> Result<K, String>, shown: impl Fn(&K) -> bool, sent: &str) -> Result<K, String> {
-    let deadline = Instant::now() + HIDE_WITHIN;
+    let within = hide_within();
+    let deadline = Instant::now() + within;
     loop {
         let now = read()?;
         if !shown(&now) {
             return Ok(now);
         }
         if Instant::now() >= deadline {
-            return Err(format!("the keyboard is still shown {} ms after {sent}", HIDE_WITHIN.as_millis()));
+            return Err(format!("the keyboard is still shown {} ms after {sent}", within.as_millis()));
         }
         std::thread::sleep(POLL);
     }

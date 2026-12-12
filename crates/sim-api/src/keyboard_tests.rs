@@ -160,11 +160,14 @@ fn native_hide_sends_back_and_waits_for_the_keyboard_to_go() {
 
 #[test]
 fn a_keyboard_that_stays_is_an_error_after_the_wait() {
+    let within = std::time::Duration::from_millis(150);
+    TEST_HIDE_WITHIN.set(Some(within));
     let mut r = FakeReader::new(vec![frame(true, Some("done"))]);
     let started = std::time::Instant::now();
     let e = native(&mut r, None, Platform::Android, "phone", Request::State { hide: true }).expect_err("stays");
     assert!(e.contains("still shown") && e.contains("global Back"), "{e}");
-    assert!(started.elapsed() >= HIDE_WITHIN, "waited out the hide");
+    assert!(e.contains("150 ms"), "{e}");
+    assert!(started.elapsed() >= within, "waited out the hide");
 }
 
 #[test]
