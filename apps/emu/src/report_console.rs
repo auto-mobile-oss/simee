@@ -3,9 +3,11 @@
 //! stock's texts). Builds and tests on any host; `unix:` is refused on Windows when parsed.
 use std::io::Write;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
 use std::time::Duration;
 
 use emu_proto::report_console::{self as spec, Spec, Target};
+use sim_core::hostfs::MetadataExt;
 use sim_core::net::{UnixListener, UnixStream};
 
 /// The pause between client attempts, stock's `sleep_ms(1000)`.
@@ -64,6 +66,9 @@ fn accept(spec: &Spec) -> Result<Box<dyn Write>, String> {
         }
         Target::Unix(path) => {
             let listener = UnixListener::bind(path).map_err(bind_failed)?;
+            // The socket file goes once the report is out (or the accept failed), so the same
+            // command runs again; the connection stays open after the unlink.
+            let _bound = BoundSocket::new(path);
             for _ in 0..ACCEPT_TRIES {
                 match listener.accept() {
                     Ok((s, _)) => return Ok(Box::new(s)),
@@ -73,6 +78,31 @@ fn accept(spec: &Spec) -> Result<Box<dyn Write>, String> {
         }
     }
     Err(spec::accept_failed(&last.map(|e| e.to_string()).unwrap_or_default()))
+}
+
+/// The socket file a `unix:...,server` report bound, removed on drop only while the path still
+/// names that same file (its device and inode), so a file another process put there since is left.
+struct BoundSocket<'a> {
+    path: &'a Path,
+    id: Option<(u64, u64)>,
+}
+
+impl<'a> BoundSocket<'a> {
+    fn new(path: &'a Path) -> Self {
+        Self { path, id: file_id(path) }
+    }
+}
+
+impl Drop for BoundSocket<'_> {
+    fn drop(&mut self) {
+        if self.id.is_some() && file_id(self.path) == self.id {
+            let _ = std::fs::remove_file(self.path);
+        }
+    }
+}
+
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    std::fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
 #[cfg(test)]
@@ -128,6 +158,43 @@ mod tests {
         stream.read_to_string(&mut got).expect("read");
         sender.join().expect("sender").expect("reported");
         assert_eq!(got, "5560");
+    }
+
+    /// `unix:...,server`: the socket file emu bound is gone once the report is out, so the same
+    /// command can run again; a file that replaced it in the meantime is left alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_unix_server_removes_its_socket_after_reporting() {
+        let dir = std::env::temp_dir().join(format!("emu-rc-srv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("s.sock");
+        for round in 0..2 {
+            let s = parse(&format!("unix:{},server", path.display()));
+            let sender = std::thread::spawn(move || report_with(&s, 5554 + round, Duration::ZERO));
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let mut stream = loop {
+                match UnixStream::connect(&path) {
+                    Ok(s) => break s,
+                    Err(e) if std::time::Instant::now() >= deadline => panic!("no server: {e}"),
+                    Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                }
+            };
+            let mut got = String::new();
+            stream.read_to_string(&mut got).expect("read");
+            sender.join().expect("sender").expect("reported");
+            assert_eq!(got, (5554 + round).to_string());
+            assert!(!path.exists(), "round {round}: the socket file is still there");
+        }
+        // Someone else's file at the path since the bind: kept.
+        let other = dir.join("o.sock");
+        std::fs::write(&other, b"x").expect("write");
+        let guard = BoundSocket::new(&other);
+        // Moved aside, not removed, so the new file can't reuse its inode.
+        std::fs::rename(&other, dir.join("moved")).expect("move");
+        std::fs::write(&other, b"someone else's").expect("rewrite");
+        drop(guard);
+        assert!(other.exists(), "a file that replaced the bound one was removed");
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[cfg(unix)]

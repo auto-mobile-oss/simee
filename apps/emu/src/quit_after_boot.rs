@@ -30,6 +30,24 @@ pub fn parse(value: &str) -> Result<u32, String> {
     value.parse::<u32>().ok().filter(|&s| s > 0).ok_or_else(|| BAD_VALUE.to_string())
 }
 
+/// Software mode's guest has no boot-completed event to emu yet, so the flag can't be honored
+/// there: `Ok` after a line on stderr, or with `-strict-flags` an error, since booting anyway would
+/// leave the script that asked waiting on a guest that never exits.
+#[cfg_attr(not(soft), allow(dead_code))]
+pub fn in_software_mode(asked: bool, strict: bool) -> Result<(), String> {
+    match (asked, strict) {
+        (false, _) => Ok(()),
+        (true, true) => Err(SOFTWARE_STRICT.to_string()),
+        (true, false) => {
+            eprintln!("emu: not implemented in software mode, ignored: -quit-after-boot");
+            Ok(())
+        }
+    }
+}
+
+/// The `-strict-flags` refusal in software mode.
+const SOFTWARE_STRICT: &str = "-strict-flags: emu doesn't implement -quit-after-boot in software mode (docs/android.md, SDK emulator flags; without -strict-flags it is ignored with a warning)";
+
 /// What ended the wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -79,6 +97,16 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+
+    /// Software mode can't honor the flag: `-strict-flags` refuses it rather than booting a guest
+    /// that never exits; without it the flag is ignored.
+    #[test]
+    fn strict_flags_refuses_it_in_software_mode() {
+        assert_eq!(in_software_mode(true, true), Err(SOFTWARE_STRICT.to_string()));
+        assert!(SOFTWARE_STRICT.starts_with("-strict-flags: emu doesn't implement -quit-after-boot"));
+        assert_eq!(in_software_mode(true, false), Ok(()));
+        assert_eq!(in_software_mode(false, true), Ok(()));
+    }
 
     /// Stock 37.2.13 refused `0` (and `abc`) with this text and status 1.
     #[test]

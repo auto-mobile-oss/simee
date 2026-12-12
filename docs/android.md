@@ -107,6 +107,19 @@ reports boot completed. Stock's help says "or after timeout in seconds", but wit
 its boots (19.6 s, 28.5 s) still ran to boot completed and exited 0, so emu's timeout doesn't end a
 boot early either.
 
+Where emu differs from stock on purpose:
+
+- A failed report (nothing listening, a bind or send error) exits 1 before the guest starts; stock's
+  launcher prints the error and exits 0.
+- The report's options must be spelled in full (`server`, `ipv6`, `max=<n>`); stock also accepts
+  a prefix of each.
+- A TCP port above 65535 is refused; stock truncates it to 16 bits.
+- Software mode ignores `-quit-after-boot` with a warning (its guest has no boot-completed event to
+  emu yet), and `-strict-flags` refuses it there so a CI run can't boot a guest that never exits.
+
+A `unix:<path>,server` report removes the socket file it bound once it has served (or its accept
+failed), so the same command can run again.
+
 ## Linux hosts with KVM
 
 `emu` also runs the stock board on arm64 Linux under KVM
