@@ -113,6 +113,9 @@ pub struct Android {
     /// The settings agent's dex to push (`settings_agent`), in place of the one built and cached
     /// on this host.
     pub settings_agent_dex: Option<PathBuf>,
+    /// The deadlines of the adb this hands out ([`Device::adb`], [`Device::adb_stock`]); production
+    /// keeps the defaults, a test shortens the waits it would otherwise sit through.
+    pub adb_deadlines: apps::Deadlines,
 }
 
 impl Default for Android {
@@ -356,7 +359,14 @@ impl Android {
     /// [`Android::new`] sharing `stock`, the stock-emulator lookups' memory, with whoever else
     /// holds it (every `Android` of [`Android::new`] shares the process's one).
     pub fn with_stock(env: Env, stock: std::sync::Arc<listing::StockCache>) -> Self {
-        Android { env, running_dir: emu_avd::running_dir(), xserver: None, stock, settings_agent_dex: None }
+        Android {
+            env,
+            running_dir: emu_avd::running_dir(),
+            xserver: None,
+            stock,
+            settings_agent_dex: None,
+            adb_deadlines: apps::Deadlines::default(),
+        }
     }
 
     /// [`Android::new`] asking `host` about processes instead of the kernel.
@@ -367,6 +377,7 @@ impl Android {
             xserver: None,
             stock: std::sync::Arc::new(listing::StockCache::new(host)),
             settings_agent_dex: None,
+            adb_deadlines: apps::Deadlines::default(),
         }
     }
 

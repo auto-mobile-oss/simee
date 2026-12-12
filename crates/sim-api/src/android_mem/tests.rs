@@ -31,6 +31,8 @@ fn session_at(tag: &str, api: u32) -> (Session, PathBuf, FakeAdb, FakeEmulator) 
         .expect("props");
     let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
     android.running_dir = Some(root.join("running"));
+    // The stability rule stays (2 or 4 equal reads); only the interval between reads is short.
+    android.adb_deadlines.dump_poll = std::time::Duration::from_millis(20);
     android.create(&name, &format!("system-images;android-{api};google_apis;x86_64"), None).expect("create");
     let adb = fake_adb(&android);
     let emulator = fake_emulator(&android, &name);
