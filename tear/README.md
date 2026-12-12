@@ -50,33 +50,16 @@ model, Tear's limits, and the nightly CI job.
 
 `android-park` and `lease` reach `sim-api` through `tear_seams` (the `tear` feature): the park functions at a records directory of the model's own, the guest's skew reading, and `table_action` on a table the model holds. `android-park` needs `simee-android`'s `testing` feature (the fake emulator and adb) and runs its two-park round without threads (the first park's settle check runs the second), but its unpark-and-park round is two real threads, so a token for a race there (#3685 was one) reproduces it most of the time, not every time. `lease`'s round is two clients' threads on one table; the order they took its lock in is the order the model checks. Their `--plant-bug`s (`lost-park-keeps-balloon`, `release-skips-holder`) are the model's own copy of the pre-fix or missing behavior, since the code under test is fixed or never had the bug; each fails and replays.
 
-`clock-gate` runs real threads: its `--plant-bug` (a rejoin with a reused `Seen`) fails within 100 runs, but a replay of its token reproduces the failure about a third of the time (the gate loses track of the worker only until its guest section ends).
-
-`audio-tee`, `journal`, `adb-wire`, `hpack`, `perf-store`, `log-ring`, `ext4-image` and `sparse` run no threads: their interleavings are in the actions, so a replay of a token is exact.
-`audio-tee`, `journal`, `device-queue`, `adb-wire`, `hpack`, `perf-store` and `log-ring` run no threads: their interleavings are in the actions, so a replay of a token is exact.
 `mcp-tasks` runs `Tasks`' own threads, one per call, but holds each call at a gate the model opens, so its order is in the actions and a replay is exact. Its planted bug goes through `simee-mcp`'s `tear` feature (`tasks::plant`).
-
-`audio-tee`, `journal`, `adb-wire` and `hpack` run no threads: their interleavings are in the actions, so a replay of a token is exact.
-`audio-tee`, `journal`, `adb-wire`, `hpack`, `perf-store` and `log-ring` run no threads: their interleavings are in the actions, so a replay of a token is exact.
-`farm` reaches a crash (a lock dropped, its text left) and the planted sweep by age through `simee-host`'s `tear` feature, and runs no threads. `audio-tee`, `journal`, `adb-wire`, `hpack`, `perf-store`, `log-ring`, `ext4-image` and `sparse` run no threads: their interleavings are in the actions, so a replay of a token is exact.
-`audio-ring` reaches the ring's two stores through `emu-vmm`'s `tear` feature (`Ring::push_split`).
-
-`signpost` and `transcode` reach private code through `simee-api`'s `tear` feature (a seam only the models turn on): the signpost stream's idle limit and watchdog tick, and the transcode queue with its job replaced by a counting function. `transcode` waits real seconds (a shutdown's 5 s) when it hits its known bug.
+`farm` reaches a crash (a lock dropped, its text left) and the planted sweep by age through `simee-host`'s `tear` feature, and runs no threads. `audio-ring` reaches the ring's two stores through `emu-vmm`'s `tear` feature (`Ring::push_split`).
 
 `clock-gate` runs real threads: its `--plant-bug` (a rejoin with a reused `Seen`) fails within 100 runs, but a replay of its token reproduces the failure about a third of the time (the gate loses track of the worker only until its guest section ends).
 
-`audio-ring`, `audio-tee`, `journal`, `adb-wire`, `hpack`, `perf-store`, `log-ring`, `ext4-image` and `sparse` run no threads: their interleavings are in the actions, so a replay of a token is exact.
-`audio-tee`, `journal`, `adb-wire`, `hpack`, `guest-time`, `perf-store`, `log-ring`, `ext4-image` and `sparse` run no threads: their interleavings are in the actions, so a replay of a token is exact.
-`audio-tee`, `journal`, `adb-wire`, `aap-frames`, `hpack`, `perf-store` and `log-ring` run no threads: their interleavings are in the actions, so a replay of a token is exact.
-`audio-tee`, `hub`, `journal`, `adb-wire`, `hpack`, `perf-store`, `log-ring`, `ext4-image` and `sparse` run no model threads (`hub`'s encode loop runs on the hub's own thread, but each action finishes its unit before the next): their interleavings are in the actions, so a replay of a token is exact.
-`audio-tee`, `journal`, `adb-wire`, `hpack`, `perf-store`, `log-ring`, `ext4-image`, `sparse` and `bundle-roundtrip` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+`aap-frames`, `adb-wire`, `audio-ring`, `audio-tee`, `avcc-stream`, `breakpoint`, `bundle-roundtrip`, `device-queue`, `ext4-image`, `guest-time`, `hpack`, `hub`, `image-caches`, `journal`, `log-ring`, `loss`, `perf-store`, `recording-feed`, `recording-ring`, `sparse` and `ws` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+`hub`'s encode loop runs on the hub's own thread, but each action finishes its unit before the next, so it runs no model threads.
 
 `bundle-roundtrip` writes megabytes per step into a temp directory, so the dev profile builds `simee-bundle`, `blake3`, `lz4_flex` and the model optimized (tear/Cargo.toml); 2000 runs take about 8 minutes.
-`audio-tee`, `journal`, `adb-wire`, `hpack`, `perf-store`, `log-ring`, `ext4-image`, `sparse`, `recording-ring`, `recording-feed` and `avcc-stream` run no threads: their interleavings are in the actions, so a replay of a token is exact.
 
 The planted bugs of `recording-ring`, `recording-feed` and `avcc-stream` are modeled in the host (the real code is correct, so the model does what the buggy code would: skip `Ring::resize`, drop the newest line on a full queue, put the framer back to its state before the loss).
-`audio-tee`, `journal`, `loss`, `adb-wire`, `hpack`, `perf-store`, `log-ring`, `ext4-image` and `sparse` run no threads: their interleavings are in the actions, so a replay of a token is exact.
-`audio-tee`, `journal`, `adb-wire`, `hpack`, `perf-store`, `log-ring`, `ext4-image`, `sparse`, `ws` and `breakpoint` run no threads: their interleavings are in the actions, so a replay of a token is exact.
 
 `ws` takes about 0.4 s a run (Tear's cost per step grows with the number of choices a model offers): `--runs 2000` is about fifteen minutes. `breakpoint` drives a hold's end through `poll`, never `wait`: the `Condvar` side is for Tear to schedule once it records thread order (anomalyco/tear#76).
-`audio-tee`, `journal`, `adb-wire`, `hpack`, `perf-store`, `log-ring`, `ext4-image`, `sparse` and `image-caches` run no threads: their interleavings are in the actions, so a replay of a token is exact.

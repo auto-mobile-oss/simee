@@ -1,17 +1,6 @@
 [package]
 name = "simee-tear"
-description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate, the audio tee ring, the mutation journal, the adb wire protocol and the two HPACK decoders, the performance store's segments across crashes, the log stream's ring and the ext4 image editor, driven against the real code."
-description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate, the audio tee ring, Android park and unpark, the session broker's leases, the mutation journal, the adb wire protocol and the two HPACK decoders, the performance store's segments across crashes, and the log stream's ring, driven against the real code."
-description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate, the audio tee ring, the mutation journal, the adb wire protocol and the two HPACK decoders, the performance store's segments across crashes, the log stream's ring and the MCP tasks' lifecycle, driven against the real code."
-description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate, the audio tee ring, the boot queue, the mutation journal, the adb wire protocol and the two HPACK decoders, the performance store's segments across crashes, the log stream's ring and the ext4 image editor, driven against the real code."
-description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate, the audio tee ring, the emulator's audio ring, the mutation journal, the adb wire protocol and the two HPACK decoders, the performance store's segments across crashes, the log stream's ring and the ext4 image editor, driven against the real code."
-description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate, the audio tee ring, the mutation journal, the adb wire protocol and the two HPACK decoders, the guest clock, the performance store's segments across crashes, the log stream's ring and the ext4 image editor, driven against the real code."
-description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate, the audio tee ring, the mutation journal, the adb wire protocol, the two HPACK decoders, the Android Auto frame layer, the performance store's segments across crashes, and the log stream's ring, driven against the real code."
-description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate, the audio tee ring, the encoder hub's subscribers, the mutation journal, the adb wire protocol and the two HPACK decoders, the performance store's segments across crashes, the log stream's ring and the ext4 image editor, driven against the real code."
-description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate, the audio tee ring, the mutation journal, the adb wire protocol and the two HPACK decoders, the performance store's segments across crashes, the log stream's ring, the ext4 image editor and the device bundle export and import, driven against the real code."
-description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate, the audio tee ring, the mutation journal, the broker's loss detector, the adb wire protocol and the two HPACK decoders, the performance store's segments across crashes, the log stream's ring and the ext4 image editor, driven against the real code."
-description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate, the audio tee ring, the mutation journal, the adb wire protocol and the two HPACK decoders, the performance store's segments across crashes, the log stream's ring the ext4 image editor, the WebSocket decoder and the breakpoint registry's holds, driven against the real code."
-description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate, the audio tee ring, the mutation journal, the adb wire protocol and the two HPACK decoders and the thumbnail and shot caches, the performance store's segments across crashes, the log stream's ring and the ext4 image editor, driven against the real code."
+description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate and its GuestTime, the audio tee ring and the emulator's audio ring, Android park and unpark, the session broker's leases and loss detector, the per-device call queue, the MCP tasks' lifecycle, the boot queue, the mutation journal, the adb wire protocol, the Android Auto frame layer, the two HPACK decoders, the encoder hub, the recording ring and feed, the WebSocket decoder and the breakpoint holds, the thumbnail and shot caches, the performance store's segments across crashes, the log stream's ring, the ext4 image editor and sparse compaction, and device bundle export and import, driven against the real code."
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
@@ -35,7 +24,6 @@ emu-avd = { package = "simee-emu-avd", path = "../crates/emu-avd" }
 emu-ext4 = { package = "simee-emu-ext4", path = "../crates/emu-ext4" }
 emu-sparse = { package = "simee-emu-sparse", path = "../crates/emu-sparse" }
 emu-proto = { package = "simee-emu-proto", path = "../crates/emu-proto" }
-emu-vmm = { package = "simee-emu-vmm", path = "../crates/emu-vmm" }
 sim-mcp = { package = "simee-mcp", path = "../crates/sim-mcp", features = ["tear"] }
 emu-vmm = { package = "simee-emu-vmm", path = "../crates/emu-vmm", features = ["tear"] }
 sim-aap = { package = "simee-aap", path = "../crates/sim-aap", default-features = false }
@@ -47,8 +35,6 @@ sim-core = { package = "simee-core", path = "../crates/sim-core" }
 sim-netshape = { package = "simee-netshape", path = "../crates/sim-netshape" }
 sim-host = { package = "simee-host", path = "../crates/sim-host", features = ["tear"] }
 sim-bundle = { package = "simee-bundle", path = "../crates/sim-bundle" }
-sim-core = { package = "simee-core", path = "../crates/sim-core" }
-sim-netshape = { package = "simee-netshape", path = "../crates/sim-netshape" }
 
 # The bundle model hashes and compresses megabytes per step: optimized, those are ten times faster.
 [profile.dev.package.simee-bundle]
@@ -57,7 +43,6 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.lz4_flex]
 opt-level = 3
-[profile.dev.package.simee-tear]
 
 # The WebSocket model builds, masks, deflates and decodes messages up to 70 KB thousands of times:
 # unoptimized, 2000 runs take half an hour.

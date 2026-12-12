@@ -181,7 +181,10 @@ impl Phone {
         }
         let skew = tear_seams::guest_skew_ms(&self.android, &d).unwrap_or(0);
         if skew.abs() > 2000 {
-            return Some(("clock-restored", format!("not parked, and the guest's clock is {} s from the host's, not within 2", skew / 1000)));
+            return Some((
+                "clock-restored",
+                format!("not parked, and the guest's clock is {} s from the host's, not within 2", skew / 1000),
+            ));
         }
         None
     }
