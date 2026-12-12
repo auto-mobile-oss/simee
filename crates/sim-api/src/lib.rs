@@ -126,7 +126,7 @@ mod launchctl_helper;
 // The helper's slot logic; only the macOS glue calls it outside tests.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod launchctl_slot;
-mod launchd_env;
+pub(crate) use sim_api_core::launchd_env;
 mod links;
 mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
