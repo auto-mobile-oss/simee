@@ -690,3 +690,41 @@ rows above; if the two units together are under about 20 s at `-j 4`, the extra 
 cost more than they save, as the clean build above shows. This is a recommendation, not a filed
 epic: the issue asks for one only "if the numbers say so", and the numbers say the first step is a
 prerequisite whose payoff is unmeasured.
+
+### Split step 1: `sim-api-core` (#3380)
+
+Step 1 of the plan above: `params`, `progress`, `transport` and `shutdown` moved to a crate below
+`sim-api` (`simee-api-core`, 2,361 lines with their tests), and `Methods`, a trait with the table's
+`call` and `resolve`, which `Session` implements, is the seam. `sim-api` re-exports the moved
+modules, so no path in it or in a caller changed.
+
+Two choices differ from the plan's wording:
+
+- `Session` stays in `sim-api`. Its fields are each backend's own session (`ios`, `android`,
+  `prefs`, `observe`, `camera`, `lease`), types of modules that are still there; moving it would
+  move them. A crate below `sim-api` takes `&mut dyn Methods` for the calls it makes through the
+  table, and keeps its own session state. Whether `Session` itself becomes generic is step 2's
+  question, once the first leaf shows what it needs.
+- The one thing `shutdown` reached up for, stopping the setup step on a second signal
+  (`tooling::setup::signal_active_group`), is a hook (`on_hard_exit`) that `sim-api`'s `watch`
+  fills in; the end-to-end shutdown tests, which run the real method table in a child process,
+  stay in `sim-api` (`shutdown_tests.rs`).
+
+`cargo test -p simee-api --no-run -j 4 --timings`, a clean target dir (dependencies fetched
+first), a 4-CPU, 7 GB Linux VM, 2026-12-12, no incremental output and no debug info
+(`scripts/low-disk.sh env`), one clean run each (not the quiet-host protocol: a development log,
+the same VM and day for both rows). The edit rebuild appends one comment line to
+`crates/sim-api/src/lib.rs`, then the same command, three runs:
+
+| Measurement | Before (`eb11fe3b`) | After | Change |
+|---|---|---|---|
+| Clean `simee-api` test build, wall | 180 s | 153 s | none claimed (one run each; the VM's spread is larger) |
+| `simee-api` lib unit | 31.3 s | 26.2 s | |
+| `simee-api` test unit | 71.0 s | 64.6 s | |
+| `simee-api-core` lib unit | | 0.7 s | |
+| `simee-api` edit rebuild, 3 runs | 93.4, 89.4, 88.3 s (median 89.4) | 85.9, 91.3, 96.8 s (median 91.3) | none (within spread) |
+
+The bar for this step is no regression, and it holds. The lib and test units together are 102 s
+before and 91 s after, one run each, which is inside what this VM varies by; the payoff is
+step 2's, as planned. The clean `--workspace` critical path was not remeasured: the VM's 11 GB of disk does
+not fit a whole-workspace test build.

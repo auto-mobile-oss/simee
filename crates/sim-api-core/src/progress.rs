@@ -48,7 +48,7 @@ pub fn with_call_hooks<R>(hooks: CallHooks, f: impl FnOnce() -> R) -> R {
 }
 
 /// Whether a caller watches the call on this thread (it can cancel it and hears its steps).
-pub(crate) fn has_call_hooks() -> bool {
+pub fn has_call_hooks() -> bool {
     HOOKS.with(|h| h.borrow().is_some())
 }
 
@@ -83,7 +83,7 @@ thread_local! {
 /// step it reports sent to `tx`, for the watching thread to [`relay`] to its caller (#2380: a
 /// watched `boot`'s stages). Unlike [`with_call_hooks`] it makes the thread no watched one: the
 /// call runs as an unwatched call would, and can't be canceled from here.
-pub(crate) fn with_relay<R>(tx: Sender<Progress>, f: impl FnOnce() -> R) -> R {
+pub fn with_relay<R>(tx: Sender<Progress>, f: impl FnOnce() -> R) -> R {
     struct Restore(Option<Sender<Progress>>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -96,7 +96,7 @@ pub(crate) fn with_relay<R>(tx: Sender<Progress>, f: impl FnOnce() -> R) -> R {
 
 /// Tells the caller of the call on this thread a step that the call's work reported on another
 /// thread ([`with_relay`]).
-pub(crate) fn relay(p: &Progress) {
+pub fn relay(p: &Progress) {
     report(p);
 }
 
@@ -113,7 +113,7 @@ pub fn call_step(phase: &str, done: u64, total: u64, message: impl Into<String>)
 /// What a backend's boot window (`boot_many`: at most `concurrency` devices booting at once, the
 /// next started as soon as any finishes) tells and asks its caller about each device, from the
 /// window's own threads (#297). `i` is the device's place in the call's `devices`.
-pub(crate) trait BootHook: Sync {
+pub trait BootHook: Sync {
     /// Asked before device `i` starts: `Err(why)` starts no more (each device not started gets
     /// `why` as its error).
     fn start(&self, i: usize) -> Result<(), String>;
@@ -135,7 +135,7 @@ pub(crate) trait BootHook: Sync {
 }
 
 /// The hook of a backend `boot_many` called directly: every device starts, nothing is told.
-pub(crate) struct Unwatched;
+pub struct Unwatched;
 
 impl BootHook for Unwatched {
     fn start(&self, _: usize) -> Result<(), String> {
@@ -158,7 +158,7 @@ thread_local! {
 
 /// Runs `f` (a single `boot` on this thread) with `hook` as what [`launching`] asks; the previous
 /// one comes back after.
-pub(crate) fn with_launch_hook<R>(hook: impl Fn() -> Result<(), String> + 'static, f: impl FnOnce() -> R) -> R {
+pub fn with_launch_hook<R>(hook: impl Fn() -> Result<(), String> + 'static, f: impl FnOnce() -> R) -> R {
     struct Restore(Option<LaunchHook>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -172,7 +172,7 @@ pub(crate) fn with_launch_hook<R>(hook: impl Fn() -> Result<(), String> + 'stati
 /// What a single `boot` on this thread asks just before the backend boots its device, which is
 /// off at that instant, as [`BootHook::launching`] does for a `boot_many`'s: `Err(why)` boots it
 /// not. Without a hook (an unwatched boot) it boots.
-pub(crate) fn launching() -> Result<(), String> {
+pub fn launching() -> Result<(), String> {
     LAUNCH.with(|h| h.borrow().as_ref().map_or(Ok(()), |hook| hook()))
 }
 
@@ -185,7 +185,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// How an [`interruptible_watching`] job hands its result back: to the caller, or, once the caller has let
 /// go of it, back to the job, which undoes it.
-pub(crate) struct Handoff<T> {
+pub struct Handoff<T> {
     gone: Mutex<bool>,
     tx: Sender<T>,
 }
@@ -198,7 +198,7 @@ impl<T> Handoff<T> {
 
     /// Hands `result` to the caller; `Some(result)` back when the caller has gone (canceled), for
     /// the job to undo. Sent under the lock the caller takes to leave, so it is one or the other.
-    pub(crate) fn give(&self, result: T) -> Option<T> {
+    pub fn give(&self, result: T) -> Option<T> {
         let gone = lock(&self.gone);
         if *gone {
             return Some(result);
@@ -216,7 +216,7 @@ impl<T> Handoff<T> {
 
 /// [`interruptible_watching`] with nothing to report while it waits.
 #[cfg(test)]
-pub(crate) fn interruptible<T: Send + 'static>(name: &str, job: impl FnOnce(&Handoff<T>) + Send + 'static) -> Result<Option<T>, String> {
+pub fn interruptible<T: Send + 'static>(name: &str, job: impl FnOnce(&Handoff<T>) + Send + 'static) -> Result<Option<T>, String> {
     interruptible_watching(name, job, || ())
 }
 
@@ -226,7 +226,7 @@ pub(crate) fn interruptible<T: Send + 'static>(name: &str, job: impl FnOnce(&Han
 /// (nothing can cancel), runs `job` here. Calls `watch` on this thread each time it looks at the
 /// cancel flag (every 20 ms while the job runs elsewhere), so the call can report what its job has
 /// done so far: the progress hooks belong to this thread. Without hooks it is never called.
-pub(crate) fn interruptible_watching<T: Send + 'static>(
+pub fn interruptible_watching<T: Send + 'static>(
     name: &str,
     job: impl FnOnce(&Handoff<T>) + Send + 'static,
     mut watch: impl FnMut(),

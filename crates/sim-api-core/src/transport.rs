@@ -83,8 +83,8 @@ pub fn check_socket_path(_: &std::path::Path) -> std::io::Result<()> {
 /// An endpoint for a test: a socket path under the temp dir when it fits a `sockaddr_un` (104
 /// bytes on macOS), else under `/tmp`, since build wrappers point `TMPDIR` at long private
 /// directories; a pipe name on Windows. Nothing serves it yet.
-#[cfg(test)]
-pub(crate) fn test_endpoint(name: &str) -> std::path::PathBuf {
+#[cfg(any(test, feature = "testing"))]
+pub fn test_endpoint(name: &str) -> std::path::PathBuf {
     #[cfg(unix)]
     {
         let path = std::env::temp_dir().join(name);
@@ -99,8 +99,8 @@ pub(crate) fn test_endpoint(name: &str) -> std::path::PathBuf {
 }
 
 /// Two connected streams, as a socket pair is.
-#[cfg(test)]
-pub(crate) fn pair() -> (Stream, Stream) {
+#[cfg(any(test, feature = "testing"))]
+pub fn pair() -> (Stream, Stream) {
     #[cfg(unix)]
     {
         Stream::pair().expect("pair")

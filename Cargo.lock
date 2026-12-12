@@ -3268,14 +3268,13 @@ dependencies = [
  "candle-core",
  "candle-nn",
  "candle-transformers",
- "interprocess",
  "rusqlite",
  "rustix",
  "serde",
  "serde_json",
- "signal-hook",
  "simee-a11y",
  "simee-android",
+ "simee-api-core",
  "simee-apple-tooling",
  "simee-audio",
  "simee-body",
@@ -3300,6 +3299,20 @@ dependencies = [
  "simee-whep-tests",
  "simee-winpipe",
  "tungstenite",
+]
+
+[[package]]
+name = "simee-api-core"
+version = "0.5.1"
+dependencies = [
+ "base64 0.23.1",
+ "interprocess",
+ "serde_json",
+ "signal-hook",
+ "simee-core",
+ "simee-emu-proto",
+ "simee-netshape",
+ "simee-winpipe",
 ]
 
 [[package]]

@@ -135,7 +135,7 @@ mod observe;
 #[cfg(target_os = "macos")]
 mod observe_ios;
 mod outputs;
-mod params;
+pub(crate) use sim_api_core::params;
 // The ledgers are written and read by the iOS backend only: elsewhere only the check remains.
 mod android_users;
 mod android_widgets;
@@ -148,7 +148,7 @@ pub mod physical;
 mod pointer_mark;
 pub mod prefs;
 mod procgroup;
-mod progress;
+pub(crate) use sim_api_core::progress;
 mod record;
 mod route;
 pub mod scene;
@@ -160,6 +160,8 @@ pub mod sdk_host;
 pub mod settle;
 mod shrink;
 pub mod shutdown;
+#[cfg(all(test, unix))]
+mod shutdown_tests;
 mod sizer;
 mod startup;
 mod storage;
@@ -174,7 +176,7 @@ mod tooling;
 mod touch_latency;
 mod transcode;
 mod transcribe;
-mod transport;
+pub(crate) use sim_api_core::transport;
 mod wear;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 mod ios_memory;
@@ -864,7 +866,7 @@ fn serve_until_signal(path: &Path, make: MakeSession, drain: Duration, ready: im
 #[cfg(unix)]
 fn shut_down(drain: Duration) {
     if !shutdown::drain(drain) {
-        shutdown::say!("simee: calls still running after {} s: stopping anyway", drain.as_secs());
+        sim_api_core::say!("simee: calls still running after {} s: stopping anyway", drain.as_secs());
     }
     stop_streams();
     shutdown::remove_sockets();

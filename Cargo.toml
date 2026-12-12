@@ -29,6 +29,7 @@ emu-proto = { package = "simee-emu-proto", path = "crates/emu-proto", version = 
 sim-apple-tooling = { package = "simee-apple-tooling", path = "crates/sim-apple-tooling", version = "=0.5.1" }
 sim-coresim = { package = "simee-coresim", path = "crates/sim-coresim", version = "=0.5.1" }
 sim-debug = { package = "simee-debug", path = "crates/sim-debug", version = "=0.5.1" }
+sim-api-core = { package = "simee-api-core", path = "crates/sim-api-core", version = "=0.5.1" }
 sim-api = { package = "simee-api", path = "crates/sim-api", version = "=0.5.1" }
 sim-mcp = { package = "simee-mcp", path = "crates/sim-mcp", version = "=0.5.1" }
 sim-netshape = { package = "simee-netshape", path = "crates/sim-netshape", version = "=0.5.1" }

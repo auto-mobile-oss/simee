@@ -3086,6 +3086,17 @@ impl Session {
     }
 }
 
+/// The table as `simee-api-core` names it, for the methods that leave this crate (#3380).
+impl sim_api_core::Methods for Session {
+    fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
+        call(self, method, params)
+    }
+
+    fn resolve(&mut self, params: &Value) -> Result<(Platform, String), String> {
+        resolve(self, params)
+    }
+}
+
 /// Methods that work on every platform's devices (or need no device).
 const ALL_PLATFORMS: &[&str] = &[
     // The host's tools: Android's SDK, AVD homes and goldens (#859), Apple's Xcodes, runtimes and
@@ -5610,6 +5621,21 @@ fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::progress::Boot
 pub(crate) mod tests {
     use super::*;
     use crate::progress::{CallHooks, with_call_hooks};
+
+    #[test]
+    fn the_session_is_the_table_a_crate_below_reaches_through_the_seam() {
+        use sim_api_core::Methods as _;
+        let mut s = Session::default();
+        let seam = s.call("form_factors", &json!({}));
+        assert!(seam.is_ok(), "{seam:?}");
+        assert_eq!(seam, call(&mut s, "form_factors", &json!({})));
+        let missing = s.call("no_such_method", &json!({})).expect_err("unknown");
+        assert!(missing.contains("no_such_method"), "{missing}");
+        // `resolve` is the table's own: the same answer, the same refusal.
+        let p = json!({"device": "no-such-device-3380", "platform": "android"});
+        assert_eq!(s.resolve(&p), resolve(&mut s, &p));
+        assert!(s.resolve(&p).is_err());
+    }
 
     #[test]
     fn an_ios_audio_event_names_the_shim_it_waits_for() {

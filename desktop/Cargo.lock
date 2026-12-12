@@ -4489,9 +4489,9 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_json",
- "signal-hook",
  "simee-a11y",
  "simee-android",
+ "simee-api-core",
  "simee-apple-tooling",
  "simee-audio",
  "simee-body",
@@ -4513,6 +4513,19 @@ dependencies = [
  "simee-recording",
  "simee-rtc",
  "simee-trace",
+ "simee-winpipe",
+]
+
+[[package]]
+name = "simee-api-core"
+version = "0.5.1"
+dependencies = [
+ "base64 0.23.1",
+ "serde_json",
+ "signal-hook",
+ "simee-core",
+ "simee-emu-proto",
+ "simee-netshape",
  "simee-winpipe",
 ]
 
