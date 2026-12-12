@@ -79,6 +79,7 @@ pub mod device_ime;
 pub mod device_lease;
 pub mod device_lease_store;
 pub mod device_path;
+pub mod device_resources;
 pub mod device_snapshot;
 pub mod device_stuck;
 pub mod device_system;

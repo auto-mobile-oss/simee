@@ -431,6 +431,19 @@ pub struct LaunchdApps {
     pub springboard: Option<i32>,
 }
 
+/// Every job of `launchctl list`: its label and pid (`None` for `-`, loaded and not running).
+pub fn launchd_jobs(out: &str) -> Vec<(String, Option<i32>)> {
+    out.lines()
+        .filter_map(|line| {
+            let mut cols = line.split('\t');
+            let (pid, _, label) = (cols.next()?, cols.next()?, cols.next()?);
+            let pid = pid.trim();
+            let pid = if pid == "-" { None } else { Some(pid.parse().ok()?) };
+            Some((label.trim().to_owned(), pid))
+        })
+        .collect()
+}
+
 /// Reads `launchctl list`; a job with no pid (`-`) isn't running and is left out.
 pub fn launchd_apps(out: &str) -> LaunchdApps {
     let mut found = LaunchdApps::default();
