@@ -1413,7 +1413,7 @@ pub const ROTATE_SETTLE: Duration = Duration::from_secs(3);
 const ROTATE_POLL: Duration = Duration::from_millis(200);
 /// The most the read before the turn may take (within [`ROTATE_SETTLE`]): it delays the turn itself.
 const ROTATE_BEFORE: Duration = Duration::from_secs(1);
-/// The longest a fold waits for emu to show the guest's new layout ([`Device::fold_shown`]): emu's
+/// The longest a fold waits for emu to show the guest's new layout (`Device::fold_shown`): emu's
 /// own wait for the guest's new size (`VIEW_WAIT`, 3 s, after which it shows the view anyway),
 /// then the guest's display change (at most 1 s, `sim_core::fold::SETTLE_NS`), and a second more.
 pub const FOLD_SETTLE: Duration = Duration::from_secs(5);
@@ -2682,7 +2682,7 @@ impl Device {
 
     /// Sets a foldable's hinge angle (0 closed, 180 flat; a dual-screen turns on to 360, folded
     /// back). The emulator checks it against the AVD's hinge range. Foldables only. Under simee
-    /// it returns once the new layout is on screen ([`Device::fold_shown`]).
+    /// it returns once the new layout is on screen (`Device::fold_shown`).
     pub fn fold(&self, angle: f32) -> Result<(), String> {
         self.require(InputMethod::Hinge, "folding")?;
         if !(0.0..=360.0).contains(&angle) {
@@ -2695,7 +2695,7 @@ impl Device {
 
     /// Moves a foldable's hinge to `posture` (the console's `posture <id>`, as stock's). Foldables
     /// only; the emulator refuses a posture the AVD's hinge doesn't have. Under simee it returns
-    /// once the new layout is on screen ([`Device::fold_shown`]).
+    /// once the new layout is on screen (`Device::fold_shown`).
     pub fn posture(&self, posture: sim_core::fold::StockPosture) -> Result<(), String> {
         self.require(InputMethod::Hinge, "folding")?;
         let command = format!("posture {}", posture.id());
@@ -2705,7 +2705,7 @@ impl Device {
 
     /// Folds a foldable to its folded screen (the console's `fold`: a fold-in shut, a dual-screen
     /// folded back), or unfolds it flat (`unfold`). Foldables only. Under simee it returns once
-    /// the new layout is on screen ([`Device::fold_shown`]).
+    /// the new layout is on screen (`Device::fold_shown`).
     pub fn fold_display(&self, folded: bool) -> Result<(), String> {
         self.require(InputMethod::Hinge, "folding")?;
         let command = if folded { "fold" } else { "unfold" }.to_owned();
