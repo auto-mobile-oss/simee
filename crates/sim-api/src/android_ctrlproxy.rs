@@ -87,7 +87,8 @@ fn status_json(r: &Report, expected: Option<&str>) -> Value {
         "bound": r.status.bound,
         "answering": r.status.answering,
         "services": r.services,
-        "port": r.port,
+        // The probe's own forward: a free host port each run, so parity leaves it out.
+        "probe_port": r.port,
         "supported_commands": r.supported_commands,
         "probe_error": r.probe_error,
     })
@@ -111,6 +112,8 @@ mod tests {
         s: Session,
         root: sim_core::scratch::Scratch,
         adb: FakeAdb,
+        /// adb bound to the device, for the reset target.
+        device_adb: sim_android::apps::Adb,
         _emulator: FakeEmulator,
     }
 
@@ -127,7 +130,10 @@ mod tests {
         let adb = fake_adb(&android);
         write_script(&root.join("sdk/platform-tools/adb"), FAKE_CTRLPROXY_ADB);
         let emulator = if stock { fake_stock_emulator(&android, "phone") } else { fake_emulator(&android, "phone") };
-        Fixture { s: Session::with_android(android), root, adb, _emulator: emulator }
+        let mut again = Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        again.running_dir = Some(root.join("running"));
+        let device_adb = again.device("phone").expect("device").adb(&again).expect("adb");
+        Fixture { s: Session::with_android(android), root, adb, device_adb, _emulator: emulator }
     }
 
     impl Fixture {
@@ -265,7 +271,7 @@ mod tests {
             "{r}"
         );
         assert_eq!(r["services"], json!([TALKBACK]));
-        assert_eq!(r["port"], Value::Null);
+        assert_eq!(r["probe_port"], Value::Null);
         assert!(f.adb.calls().iter().all(|c| !c.contains("forward") && !c.contains("dumpsys accessibility")), "{:?}", f.adb.calls());
     }
 
@@ -300,7 +306,7 @@ mod tests {
         });
         let r = f.run(json!({"action": "status", "port": port})).expect("status");
         assert_eq!(
-            (r["state"].clone(), r["answering"].clone(), r["supported_commands"].clone(), r["port"].clone()),
+            (r["state"].clone(), r["answering"].clone(), r["supported_commands"].clone(), r["probe_port"].clone()),
             (json!("answering"), json!(true), json!(2), json!(port)),
             "{r}"
         );
@@ -382,6 +388,27 @@ mod tests {
         assert!(e.contains("stock emulator"), "{e}");
         let e = f.run(json!({"backend": "fast"})).expect_err("unknown");
         assert!(e.contains("backend"), "{e}");
+    }
+
+    #[test]
+    fn reset_to_baseline_keeps_the_driver_enabled_and_bound() {
+        let mut f = fixture("reset", true);
+        let dir = sim_core::scratch::Scratch::short("sa-ctrl-reset-dir");
+        let apk = f.apk();
+        let reset = |f: &Fixture, action: &str| {
+            let settings = crate::android_settings_provider::Stock(&f.device_adb);
+            let target = crate::device_reset::AndroidTarget { adb: &f.device_adb, settings };
+            crate::device_reset::run(&target, "android", "phone", &dir, &json!({"action": action}))
+        };
+        // The baseline is a device without CtrlProxy; installing and enabling it comes after.
+        reset(&f, "capture").expect("capture");
+        f.run(json!({"action": "install", "apk": apk})).expect("install");
+        f.run(json!({"action": "enable"})).expect("enable");
+        let out = reset(&f, "apply").expect("reset");
+        assert_eq!(out["kept"], json!(["dev.jasonpearson.automobile.ctrlproxy"]), "{out}");
+        let r = f.run(json!({"action": "status", "port": 1})).expect("status");
+        assert_eq!((r["enabled"].clone(), r["bound"].clone(), r["state"].clone()), (json!(true), json!(true), json!("bound")), "{r}");
+        assert_eq!(r["services"], json!([SERVICE]));
     }
 
     #[test]

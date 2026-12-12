@@ -390,7 +390,7 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "crash_app" => &["waited_ms", "pid", "report"],
         // Each start is a new xcodebuild with its own pid, wait and log file (#2458); a status
         // probe forwards a free host port of its own (#3324).
-        "ctrlproxy" => &["pid", "waited_ms", "log", "port"],
+        "ctrlproxy" => &["pid", "waited_ms", "log", "probe_port"],
         _ => &[],
     }
 }

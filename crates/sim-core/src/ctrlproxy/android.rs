@@ -144,7 +144,7 @@ pub fn parse_services(raw: &str) -> Vec<String> {
     if raw == "null" {
         return Vec::new();
     }
-    raw.split(':').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
+    crate::device_baseline::split_components(raw).into_iter().map(str::to_owned).collect()
 }
 
 /// A list as the setting holds it.

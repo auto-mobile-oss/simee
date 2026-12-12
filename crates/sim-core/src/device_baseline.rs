@@ -170,9 +170,14 @@ fn is_component_list(namespace: &str, key: &str) -> bool {
     ANDROID_COMPONENT_LISTS.iter().any(|(n, k)| *n == namespace && *k == key)
 }
 
+/// The components of a `:`-separated list row's value, empty ones left out.
+pub fn split_components(value: &str) -> Vec<&str> {
+    value.split(':').filter(|c| !c.is_empty()).collect()
+}
+
 /// A row's components, empty for a missing or null row.
 fn components(value: Option<&Option<String>>) -> Vec<&str> {
-    value.and_then(Option::as_deref).map(|v| v.split(':').filter(|c| !c.is_empty()).collect()).unwrap_or_default()
+    value.and_then(Option::as_deref).map(split_components).unwrap_or_default()
 }
 
 /// A row's kept apps' components now (`is`) that it didn't hold at the capture (`was`).

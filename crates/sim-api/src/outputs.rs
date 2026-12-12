@@ -1259,7 +1259,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             starting?: boolean, was_starting?: boolean, action?: "install"|"enable"|"status"|"remove",
             state?: "missing"|"installed"|"enabled"|"bound"|"answering"|"version_mismatch", version_name?: string|null,
             version_code?: number|null, version_mismatch?: boolean, enabled?: boolean, bound?: boolean, answering?: boolean,
-            services?: [string], services_before?: [string], supported_commands?: number|null, probe_error?: string|null,
+            services?: [string], services_before?: [string], probe_port?: number|null, supported_commands?: number|null, probe_error?: string|null,
             changed?: boolean, disabled?: boolean, uninstalled?: boolean, apk?: string}"#,
     ),
     (

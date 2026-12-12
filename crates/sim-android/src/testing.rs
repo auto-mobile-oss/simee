@@ -2191,7 +2191,7 @@ esac
 "#;
 
 /// A guest with CtrlProxy's APK to put on and take off ([`FAKE_CTRLPROXY_ADB`]): `install -r` and
-/// `pm uninstall` of its package, `settings get|put|delete secure` on the two accessibility rows, and
+/// `pm uninstall` of its package, `pm list packages -3`, `pm clear`, `settings get|put|delete|list` on the two accessibility rows, and
 /// the package and accessibility dumps, in the layout the Android 16 images print. State is files beside
 /// the script: `installed` (the version name), `services`, `a11y`, and the flags `unbound` (the system
 /// never binds the service) and `broken` (`install` refuses). `forward` is accepted and logged.
@@ -2208,10 +2208,18 @@ case "$1" in
   shell) ;;
   *) echo "fake adb: unhandled: $*" >&2; exit 2;;
 esac
-set -- $2
+set -- $(echo "$2" | tr -d "'")
 case "$1 $2 $3 $4" in
   "settings get secure enabled_accessibility_services") cat "$d/services" 2>/dev/null || echo null;;
   "settings get secure accessibility_enabled") cat "$d/a11y" 2>/dev/null || echo null;;
+  "settings list secure ")
+    echo "user_setup_complete=1"
+    if [ -e "$d/services" ]; then echo "enabled_accessibility_services=$(cat "$d/services")"; fi
+    if [ -e "$d/a11y" ]; then echo "accessibility_enabled=$(cat "$d/a11y")"; fi;;
+  "settings list system ") echo "font_scale=1.0";;
+  "settings list global ") echo "airplane_mode_on=0";;
+  "pm list packages -3") if [ -e "$d/installed" ]; then echo "package:$P"; fi;;
+  "pm clear $P ") echo Success;;
   "settings put secure enabled_accessibility_services") echo "$5" > "$d/services";;
   "settings put secure accessibility_enabled") echo "$5" > "$d/a11y";;
   "settings delete secure enabled_accessibility_services") rm -f "$d/services"; echo "Deleted 1 rows";;
