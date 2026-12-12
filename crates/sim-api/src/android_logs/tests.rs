@@ -537,6 +537,7 @@ mod adb {
             let e = streams.lines(A, 1, DAY, 10, &source).expect_err("nothing printed yet");
             assert!(e.contains("nothing yet"), "call {call}: {e}");
         }
+        wait_for("adb started", || rig.fake.logcat_pid(A).is_some());
         let pid = rig.fake.logcat_pid(A).expect("started");
         assert!(alive(pid), "the stream stays for the next call");
         rig.fake.logcat(A, &["11-29 10:00:00.000   1   1 I tag: late"]);
