@@ -579,7 +579,8 @@ jobs:
             $code = $LASTEXITCODE
             $out
             if ($code -eq 0) { throw 'install.ps1 replaced files while a program ran from the folder' }
-            if ($out -notmatch "hold \(pid $($p.Id)\)") { throw 'the error does not name the running process' }
+            # pwsh's error view wraps long messages behind a `|` gutter: match with both removed.
+            if (($out -replace '[\s|]+', '') -notmatch "hold\(pid$($p.Id)\)") { throw 'the error does not name the running process' }
             if ((Get-FileHash "$dir\emulator\emu.exe").Hash -ne $before) { throw 'emulator\emu.exe changed' }
             if (Get-ChildItem $dir -Filter '.simee-old-*' -Force) { throw 'a backup folder was left behind' }
           } finally {
