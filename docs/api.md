@@ -3297,6 +3297,10 @@ and no APK (`sim_android::ui`); iOS's is simee's accessibility helper in the sim
   ([observe.md "Actions"](observe.md#actions)). `tap`, `swipe` and `type` keep working on
   coordinates.
 
+## System alerts (`system_alert`)
+
+`system_alert {device, press?, backend?}` (Android; iOS answers `unsupported` until #2449) reads the alert on top of the screen: an ANR or crash dialog, a runtime permission prompt, or any `AlertDialog`. It answers `{alert, backend_used}`, where `alert` is `null` when none is showing, else its `kind`, `title`, `message`, `buttons` (each with the `window` and `key` that `act` takes), `process` and `system_process`. With `press` (`accept`, `deny` or a button's label) it also presses the button that `sim_core::system_alert::pick` chooses and adds `pressed` and `via`. Native reads the UI reader's frame and presses with `act click` on the button's node. Stock reads `uiautomator dump` and taps the node's bounds with `input tap`. A press with no alert showing, or naming no button, is refused before anything is sent. An ANR of a system process (or of one the frame doesn't name) is answered with Wait only: `accept`, `deny` and `Wait` press it, and a label naming `Close app` or `App info` is refused, so the method never closes a process the device needs. No design doc covers it beyond #2449's body: this paragraph and the method's `help` are the reference.
+
 ## Accessibility tree (`a11y_tree`, `a11y_element`)
 
 One schema for both platforms (`sim_core::a11y::A11yNode`). What fills each field:
