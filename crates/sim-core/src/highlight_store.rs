@@ -160,6 +160,12 @@ impl Watcher {
         if self.active.expires_at_ms > now_ms { &self.active.shapes } else { &[] }
     }
 
+    /// Milliseconds until the shapes [`Watcher::shapes`] last returned end; `None` when none show
+    /// (call it after `shapes`, which reads the file).
+    pub fn expires_in_ms(&self, now_ms: u64) -> Option<u64> {
+        (self.active.expires_at_ms > now_ms).then(|| self.active.expires_in_ms(now_ms))
+    }
+
     fn refresh(&mut self, now_ms: u64) {
         if self.checked_at_ms.is_some_and(|t| now_ms >= t && now_ms - t < RECHECK_MS) {
             return;
