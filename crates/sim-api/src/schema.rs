@@ -225,6 +225,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "seed" if method == "gym_check" => Int,
         "params" if method == "gym_check" => Obj,
         "which" | "answer" if method == "gym_check" => Str,
+        // plan_run (#3339): a plan's file or YAML, values for its placeholders, whether a failure captures; the run's id.
+        "plan" if method == "plan_run" => Str,
+        "params" if method == "plan_run" => Obj,
+        "screenshots" if method == "plan_run" => Str,
+        "run" if matches!(method, "plan_run" | "plan_status" | "plan_cancel") => Str,
         // touch_latency (#2521): how many inputs to time.
         "samples" if method == "touch_latency" => Int,
         "bytes" if method == "record_ring" => Int,

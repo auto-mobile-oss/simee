@@ -71,6 +71,9 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "recording_attach",
     "recording_export",
     "recording_delete",
+    // Plan run records: files in the state directory (#3339).
+    "plan_status",
+    "plan_cancel",
     // The host's inspection CA: simee's state directory (#1372).
     "inspect_ca",
     "audio_capture_stop",
@@ -150,7 +153,7 @@ mod tests {
         assert_eq!(
             problems("NO_SERVICE", &appended),
             [
-                "NO_SERVICE must follow METHODS' order (methods.rs), the order the macOS tests meet the methods in: move `inspect_ca` to just after `recording_delete`"
+                "NO_SERVICE must follow METHODS' order (methods.rs), the order the macOS tests meet the methods in: move `inspect_ca` to just after `plan_cancel`"
             ]
         );
         assert_eq!(

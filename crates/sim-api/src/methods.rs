@@ -1098,6 +1098,32 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `answer` or a `judge`",
     ),
     (
+        "plan_run",
+        "device, plan, params?, screenshots?(on_failure|never), run?, owner?; iOS: set?",
+        "Runs an AutoMobile plan on one device (#3339, docs/plans.md), step by step through the method table, so each step is a call as a client would make it \
+         (the device lease applies, `owner` goes with each). `plan` is a plan file's absolute path, or the YAML itself (a value with a newline). `params` fills the \
+         plan's `${name}` placeholders; a `secretParameters` value never reaches the record. A step that names an element (`tapOn`, `waitFor`, a swipe's \
+         container) is resolved against a fresh `observe`: exact `text`, `textAny`, `id` or `contentDescription`, then the center of the node found, \
+         else the step fails naming the selector. `retries` and `optional` are the step's own; `expect` is checked against the step's answers. With \
+         `screenshots: on_failure` (the default) a failed step captures an `observe`, saved beside the record. It blocks until the run ends; `run` \
+         names it (lowercase letters, digits and `_`) so another connection can `plan_cancel` it meanwhile. Answers the record, as `plan_status` does: \
+         {run, device, plan, status: passed|failed|canceled|interrupted, error?, duration_ms, steps: [{index, tool, status: passed|skipped|failed|interrupted, \
+         attempts, duration_ms, calls, error?, capture_file?}]}. Kept under `<state dir>/broker/plans/<run>/`; each step's duration is the series \
+         `plan.<run>.step_ms` in the perf store. Not yet: a step naming a plan `device` label, and `lookFor` in a swipe or scroll, fail the step",
+    ),
+    (
+        "plan_status",
+        "run",
+        "The record of a plan run (#3339): its status (`running`, `passed`, `failed`, `canceled` or `interrupted`) and its steps. A run whose process is gone \
+         reads as `interrupted` and is never resumed. An unknown run is refused. Needs no device",
+    ),
+    (
+        "plan_cancel",
+        "run",
+        "Cancels a running plan (#3339): the step in progress finishes and is recorded, then the run ends `canceled`. Refused for a run that is not running. \
+         Needs no device",
+    ),
+    (
         "a11y_tree",
         "device, display?(main), flat?(false), interactive_only?(false), max_nodes?(2000), app?; iOS: set?, backend?(auto|native|stock)",
         "The screen's accessibility tree (#671; iOS: through observe's in-device helper, or with backend stock Apple's host-side AXPTranslator, #2746; Android: from the host, no agent in the device): each element has id (its path, `0.2.1`), \
@@ -3314,6 +3340,10 @@ const ALL_PLATFORMS: &[&str] = &[
     "screen_compare",
     // An agent-gym task's checks read through existing read methods and scored (`gym_check.rs`, #2563).
     "gym_check",
+    // An AutoMobile plan run through the method table, and its record (`plan_run.rs`, #3339).
+    "plan_run",
+    "plan_status",
+    "plan_cancel",
     // Device links: iOS watch pairs through CoreSimulator, headset-phone links on both (#535).
     "link",
     "unlink",
@@ -5159,6 +5189,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::compare::is_method(m) => crate::compare::call(s, m, p),
         // Reads a device through existing read methods; no device when every check is an answer (#2563).
         m if crate::gym_check::is_method(m) => crate::gym_check::call(s, m, p),
+        // Runs its steps through this table, each on the device the call names; the record methods need none (#3339).
+        m if crate::plan_run::is_method(m) => crate::plan_run::call(s, m, p),
         // The device's own id keys its saved finish: resolved there.
         m if crate::finish::is_method(m) => crate::finish::call(s, m, p),
         // The device's own id keys its saved environment: resolved there.
@@ -8303,6 +8335,9 @@ pub(crate) mod tests {
             "reset" => vec![("action", json!("forget"))],
             // `task | checks`: a check of the agent's answer, which reads no device; a dummy task is no file.
             "gym_check" => vec![("checks", json!([{"answer": {"equals": "x"}}]))],
+            // `plan`: a plan's YAML; the run id is the one `plan_status` and `plan_cancel` need.
+            "plan_run" => vec![("plan", json!("name: t\nsteps:\n  - tool: pressButton\n    button: home\n"))],
+            "plan_status" | "plan_cancel" => vec![("run", json!("nosuchrun"))],
             // `mode | follow_host`: none is required alone, and the host's appearance is macOS's only.
             "appearance" => vec![("mode", json!("dark"))],
             _ => Vec::new(),
