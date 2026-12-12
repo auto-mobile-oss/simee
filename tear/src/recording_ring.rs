@@ -179,7 +179,7 @@ impl Host for RingHost {
                     // Not yet before the newest segment; nothing to refuse.
                     return Ok(json!({ "skip": true }));
                 }
-                let dur = (u64::from(dur_ms) % 2_000 + 1) * MS;
+                let dur = (u64::from(dur_ms).clamp(1, 2_000)) * MS;
                 let (t_ns, idr) = match kind {
                     Kind::Key => (b.next_ns, vec![b.next_ns]),
                     Kind::Delta => (b.next_ns, vec![]),
