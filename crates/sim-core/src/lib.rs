@@ -50,6 +50,7 @@ pub mod bounded;
 pub mod ca_image;
 pub mod ca_trust;
 pub mod car_handshake;
+pub mod car_projection;
 pub mod car_redir;
 pub mod car_state;
 pub mod car_templates;
