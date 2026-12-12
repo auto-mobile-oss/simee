@@ -1644,14 +1644,15 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             (|_: &mut ()| key_native_check(p), |_: &mut (), (key, scans)| key_native(&d, &key, &scans)),
             (|_: &mut ()| key_stock_check(&d, &android, p), |_: &mut (), (adb, key)| key_stock(&adb, &key)),
         ),
-        // Tasks and their windowing modes (#2483): adb's path only so far.
+        // Tasks and their windowing modes (#2483): the list through the guest agent or adb; a mode
+        // change through adb only so far.
         "tasks" => crate::backend::run(
             "tasks",
             sim_core::platform::Platform::Android,
             p,
             &mut (),
-            |_| None,
-            (|_: &mut ()| Err(crate::tasks::NATIVE_MISSING.to_owned()), |_: &mut (), ()| Err(crate::tasks::NATIVE_MISSING.to_owned())),
+            |_| d.api_level(&android),
+            (|_: &mut ()| crate::tasks::native_agent(&d, &android), |_: &mut (), agent| crate::tasks::tasks_native(&agent)),
             (|_: &mut ()| crate::tasks::stock_adb(&d, &android), |_: &mut (), adb| crate::tasks::tasks_stock(&adb)),
         ),
         // A watch's ambient mode and surfaces (#2523): adb's path only so far.
@@ -2578,9 +2579,10 @@ mod tests {
     fn every_declared_android_method_says_which_backend_ran(shard: usize) {
         let (mut s, root, _adb, _emulator, agent) = agent_session(&format!("backends{shard}"));
         for (method, platform, native, stock) in crate::backend::DECLARED.iter().skip(shard).step_by(BACKEND_SHARDS) {
-            // `app_ops` and `notification_policy` (#2472): the agent runs their service commands on
-            // the fake guest; every other method's agent ops answer from its own tables.
-            if matches!(*method, "app_ops" | "notification_policy" | "notifications" | "notification_post") {
+            // `app_ops` and `notification_policy` (#2472), and `tasks`' dump (#2483): the agent runs
+            // their service commands on the fake guest; every other method's agent ops answer from
+            // its own tables.
+            if matches!(*method, "app_ops" | "notification_policy" | "notifications" | "notification_post" | "tasks") {
                 agent.shell_through(&root.join("sdk/platform-tools/adb"));
             } else {
                 agent.shell_off();
@@ -3741,6 +3743,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// `tasks` (#2483) on both paths: the guest agent's dump of the activity service reads as the
+    /// stock dump does, so native and stock answer alike, and `auto` takes native.
+    #[test]
+    fn tasks_read_the_same_list_through_the_agent_and_adb() {
+        let (mut s, root, _adb, _emulator, agent) = agent_session("tasks-native");
+        agent.shell_through(&root.join("sdk/platform-tools/adb"));
+        let by = |s: &mut Session, backend: &str| {
+            let mut out = run(s, "tasks", json!({"backend": backend})).unwrap_or_else(|e| panic!("tasks {backend}: {e}"));
+            assert_eq!(out["backend_used"], backend, "{out}");
+            out.as_object_mut().expect("object").remove("backend_used");
+            out
+        };
+        let (native, stock) = (by(&mut s, "native"), by(&mut s, "stock"));
+        assert_eq!(native, stock);
+        assert_eq!((native["count"].as_u64(), native["resumed_task"].as_u64()), (Some(2), Some(12)), "{native}");
+        let auto = run(&mut s, "tasks", json!({})).expect("auto");
+        assert_eq!(auto["backend_used"], "native", "{auto}");
+        let asked = agent.requests.lock().expect("requests").clone();
+        assert!(asked.iter().any(|r| r["op"] == "svc" && r["service"] == "activity" && r["args"] == json!(["activities"])), "{asked:?}");
+        // The agent's failure is native's error, and auto falls back to adb for a read.
+        agent.shell_off();
+        let e = run(&mut s, "tasks", json!({"backend": "native"})).expect_err("no guest");
+        assert!(e.starts_with("tasks: ") && e.contains("dumpsys activity"), "{e}");
+        let auto = run(&mut s, "tasks", json!({})).expect("auto falls back");
+        assert_eq!((&auto["backend_used"], &auto["count"]), (&json!("stock"), &json!(2)), "{auto}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// `tasks` and `window_mode` (#2483) over adb: the list parses, a mode change reads back, and
     /// the paths the guest refuses or ignores say so.
     #[test]
@@ -3757,8 +3787,6 @@ mod tests {
             "{out}"
         );
         assert_eq!(out["tasks"][0]["activities"][0]["component"], "com.example.app/.MainActivity");
-        let e = run(&mut s, "tasks", json!({"backend": "native"})).expect_err("no native");
-        assert!(e.contains("native"), "{e}");
 
         // Freeform: the settings go on, the start takes, the resize shows.
         std::fs::write(tools.join("activities.mode5"), dump_with("freeform", "[0,0][1080,2400]")).expect("mode5");

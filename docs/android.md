@@ -489,8 +489,11 @@ debuggable build of the app, or a userdebug or eng system image (`google_apis`, 
 
 `tasks` lists the device's tasks (id, package, windowing mode, bounds, the activity stack from root
 to top, which task is resumed) and `window_mode` moves one between fullscreen, freeform, split
-screen and picture in picture. Both run over adb; their native path (ActivityTaskManager from an
-`app_process` server) isn't built. The parser reads `dumpsys activity activities` in each layout of
+screen and picture in picture. Both run over adb. `tasks` also has a native path from API 30:
+simee's guest agent (the `app_process` server behind `settings`) asks the activity service for the
+same `activities` dump through its binder, with no shell, and the same parser reads it, so both
+paths answer alike. `window_mode`'s native path (ActivityTaskManager's calls from the agent) isn't
+built. The parser reads `dumpsys activity activities` in each layout of
 API 24-36: the task header's `mode=` (API 30+), else the enclosing `Stack #N:` or `RootTask #N:`
 header's (API 28-31), else the top activity's `mWindowingMode`; bounds from the resolved
 `bounds=[l,t][r,b]` (API 30+), the task's `mBounds=Rect(...)`, its root task's, or the top
