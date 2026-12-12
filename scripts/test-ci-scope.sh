@@ -274,6 +274,32 @@ with tempfile.TemporaryDirectory() as dest:
     tree = cs.extract("HEAD", dest)
     expect("extract: the tree at HEAD unpacks", os.path.isfile(os.path.join(tree, "Cargo.toml")))
 
+# The `tests=` line scripts/check.sh and `cargo xtask check` narrow the tests step by (xtask's
+# `Scope::parse`, `lanes::narrow_tests`): a crate list narrows; `all`, or an empty list while `linux`
+# is open (a Linux-only crate's reach isn't in cargo metadata: emu-kvm, emu-whpx, sim-winpipe), runs
+# the whole workspace; a closed `linux` runs no tests step at all.
+tests_rows = [
+    ("docs/build.md", False, []),
+    ("crates/emu-kvm/src/lib.rs", True, []),
+    ("crates/emu-whpx/src/lib.rs", True, []),
+    ("crates/sim-winpipe/src/lib.rs", True, []),
+    ("scripts/check.sh", True, ["all"]),
+    (".config/nextest.toml", True, ["all"]),
+    ("Cargo.lock", True, ["all"]),
+    ("xtask/src/lib.rs", True, ["xtask"]),
+    ("crates/sim-prototype/src/contract.rs", True, ["simee-prototype", "+"]),  # and its dependents
+]
+for p, linux, want in tests_rows:
+    expect("%s exists" % p, os.path.lexists(os.path.join(cs.ROOT, p)))
+    got = cs.scopes([p])
+    seen = sorted(set(got[cs.TESTS]))
+    # A trailing "+" lists the crates that must be there; their dependents may come and go.
+    ok = set(want[:-1]) <= set(seen) and cs.ALL not in seen if want[-1:] == ["+"] else seen == want
+    expect("tests= for %s: %r, want %r" % (p, got[cs.TESTS], want), ok)
+    expect("linux= for %s is %s" % (p, linux), bool(got["linux"]) == linux)
+core = cs.scopes(["crates/sim-core/src/lib.rs"])[cs.TESTS]
+expect("a sim-core change reaches its dependents (about two dozen), not all: %d" % len(core), cs.ALL not in core and 10 < len(set(core)) < len(cs.workspace()))
+
 for f in fails:
     print("test-ci-scope: FAIL: " + f, file=sys.stderr)
 if fails:

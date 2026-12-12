@@ -821,7 +821,10 @@ fn execute(root: &Path, steps: &[Planned], scope: &lanes::LazyScope<impl Fn() ->
     let outcomes = lanes::schedule(
         steps,
         lanes::light_workers(cpus),
-        &|step: &Step| run_step(root, step),
+        &|step: &Step| match scoped_tests(step, scope.get()) {
+            Some(narrowed) => run_step(root, &narrowed),
+            None => run_step(root, step),
+        },
         &|gate| scope.get().closed(gate),
         // The scope takes a while to work out (a python pass over the tree): start it now, so the
         // first gated step finds it done.
@@ -857,6 +860,20 @@ fn execute(root: &Path, steps: &[Planned], scope: &lanes::LazyScope<impl Fn() ->
     }
     println!("check: all passed in {}s", total.elapsed().as_secs());
     Ok(())
+}
+
+/// The tests step narrowed to the crates `ci-scope.py` says the change reaches, or `None` to run
+/// it as planned: not a scoped (`Mode::Changed`) run, no list (`all`, empty, unparsable), or
+/// `SIMEE_CHECK_ALL_TESTS` set. CI's `linux` job keeps testing the whole workspace.
+fn scoped_tests(step: &Step, scope: &lanes::Scope) -> Option<Step> {
+    if step.label != "tests" || step.gate.is_none() || std::env::var_os(lanes::ALL_TESTS_VAR).is_some_and(|v| !v.is_empty() && v != "0") {
+        return None;
+    }
+    let crates = scope.tests.as_deref()?;
+    // `bash scripts/check-tmp-leaks.sh -- cargo ...` or `cargo ...`: the cargo arguments are the same list.
+    let args = lanes::narrow_tests(&step.args, crates)?;
+    println!("check: {:<40}note: {} crates (ci-scope)", "tests", crates.len());
+    Some(Step { args, ..step.clone() })
 }
 
 fn rerun(step: &Step) -> String {
@@ -1179,7 +1196,7 @@ mod tests {
             (seen.into_inner().expect("seen"), skipped.into_iter().map(str::to_owned).collect::<Vec<_>>())
         };
         // A desktop change CI's linux job doesn't build (ci-scope: linux=false, lint=false).
-        let (ran_closed, skipped) = ran(Scope { linux: false, lint: false });
+        let (ran_closed, skipped) = ran(Scope { linux: false, lint: false, tests: None });
         assert_eq!(skipped, ["clippy", "rustdoc", "clippy (aarch64-apple-darwin)", "clippy (x86_64-apple-darwin)", "tests"]);
         for label in ["fmt", "clippy (x86_64-pc-windows-msvc)", "desktop clippy", "desktop tests"] {
             assert!(ran_closed.iter().any(|l| l == label), "{label} must still run: {ran_closed:?}");
@@ -1507,6 +1524,63 @@ mod tests {
         let steps = plan(Mode::All, &linux(), &all_tools(), &[]);
         assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "clippy (transcribe)"
             && s.args.windows(2).any(|w| w == ["--features", "transcribe"]))));
+    }
+
+    /// The tests step as `plan` makes it in a scoped (`Mode::Changed`) run on Linux.
+    fn scoped_tests_step() -> Step {
+        let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["crates/sim-core/src/lib.rs"]));
+        steps
+            .into_iter()
+            .find_map(|p| match p {
+                Planned::Run(s) if s.label == "tests" => Some(s),
+                _ => None,
+            })
+            .expect("a tests step")
+    }
+
+    /// The same rows scripts/test-ci-scope.sh pins from ci-scope.py's side: what `tests=` says, and
+    /// what the tests step then runs.
+    #[test]
+    fn the_tests_step_runs_what_ci_scope_says_the_change_reaches() {
+        let step = scoped_tests_step();
+        let run = |out: &str| {
+            let scope = lanes::Scope::parse(out).expect("scope");
+            scoped_tests(&step, &scope).map(|s| s.args)
+        };
+        let has = |args: &Option<Vec<String>>, a: &str| args.as_ref().is_some_and(|v| v.iter().any(|x| x == a));
+        // crates/sim-prototype/src/contract.rs
+        let one = run("linux=true\nlint=true\ntests=simee-prototype\n");
+        assert!(has(&one, "simee-prototype") && has(&one, "-p") && !has(&one, "--workspace"), "{one:?}");
+        // crates/sim-core/src/lib.rs: every crate listed, in order
+        let many = run("linux=true\nlint=true\ntests=simee simee-core simee-api\n").expect("narrowed");
+        let packages: Vec<&str> = many.iter().zip(many.iter().skip(1)).filter(|(a, _)| *a == "-p").map(|(_, b)| b.as_str()).collect();
+        assert_eq!(packages, ["simee", "simee-core", "simee-api"]);
+        assert!(many.iter().any(|a| a == "--no-fail-fast"), "the rest of the arguments stay: {many:?}");
+        // Cargo.lock, scripts/check.sh, .config/nextest.toml (`all`), emu-kvm, emu-whpx, sim-winpipe
+        // (an empty list with `linux` open), a missing or unparsable line: the whole workspace.
+        for out in ["tests=all\n", "tests=\n", "tests=a all\n", "tests=a;b\n", ""] {
+            assert_eq!(run(&format!("linux=true\nlint=true\n{out}")), None, "{out:?}");
+        }
+        // docs/build.md: `linux` is closed, so the tests step never runs (the gate, not this).
+        let closed = lanes::Scope::parse("linux=false\nlint=false\ntests=\n").expect("scope");
+        assert!(closed.closed(lanes::Gate::Linux).is_some());
+    }
+
+    #[test]
+    fn only_a_scoped_tests_step_is_narrowed() {
+        let scope = lanes::Scope::parse("linux=true\nlint=true\ntests=simee-prototype\n").expect("scope");
+        let step = scoped_tests_step();
+        assert!(scoped_tests(&step, &scope).is_some());
+        // `--all` plans no gate, and runs everything.
+        let all = plan(Mode::All, &linux(), &all_tools(), &[]);
+        let all_step = all.iter().find_map(|p| match p {
+            Planned::Run(s) if s.label == "tests" => Some(s),
+            _ => None,
+        });
+        assert!(all_step.is_some_and(|s| scoped_tests(s, &scope).is_none()));
+        // Another step's `--workspace` is none of this function's business.
+        let clippy = Step { label: "clippy".into(), ..step };
+        assert!(scoped_tests(&clippy, &scope).is_none());
     }
 
     #[test]

@@ -243,6 +243,20 @@ after the desktop's). Two trials sit behind `windows.yml`'s `workflow_dispatch` 
 pull requests until measured: `nextest` (the tests through cargo-nextest with the `ci` profile; emu-whpx's tests one at
 a time, `.config/nextest.toml`) and `lld` (link with rust-lld, [build.md](build.md#ci-linker)).
 
+The tests step runs the crates the change can reach, not the whole workspace: `scripts/ci-scope.py
+changes` prints `tests=<crates>` (the changed crates and every crate that depends on one,
+dev-dependencies included), and `scripts/check.sh` and `cargo xtask check` pass `-p <crate>` for each
+and print `check: tests  note: N crates (ci-scope)`. The whole workspace runs for `--all` and
+`--quick`, with `SIMEE_CHECK_ALL_TESTS=1`, when the scope can't be computed (no base, no python, a
+failed script), and when `tests=` is `all` (a lockfile, `.config/`, a script CI runs) or empty while the
+`linux` scope is open: a crate only another host builds (`emu-kvm`, `emu-whpx`, `sim-winpipe`) has no
+dependents in this host's `cargo metadata`, so an empty list is never read as "no tests". A change
+that reaches no CI scope (docs only) skips the step, as before. Windows, which has no gate, runs the
+whole workspace. CI's `linux` and `linux-coverage` jobs still test every crate on every change that
+reaches them. `scripts/test-ci-scope.sh` pins the `tests=` and `linux=` lines for nine sample changes,
+and xtask's tests (`the_tests_step_runs_what_ci_scope_says_the_change_reaches`) the same rows from the
+planning side.
+
 Each step has a time budget (`xtask/src/bound.rs`): 45 min for `tests` and the desktop's steps, 30 min
 for clippy and rustdoc, 15 min for the rest. A step past its budget is killed with everything it
 started (a process group on unix, a Job Object on Windows), the log says which step hung and for how
