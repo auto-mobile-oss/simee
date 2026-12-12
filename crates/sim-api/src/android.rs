@@ -578,7 +578,7 @@ pub fn audio_capture_stop(s: &mut Session, p: &Value) -> Result<Value, String> {
     let id = need_str(p, "capture_id")?;
     let avd = id.strip_prefix(sim_android::audio::CAPTURE_ID_PREFIX).ok_or_else(|| format!("no capture `{id}`"))?;
     let android = s.backend().clone();
-    let d = android.device(avd).map_err(|e| format!("capture `{id}`: {e}"))?;
+    let d = android.avd_device(avd).map_err(|e| format!("capture `{id}`: {e}"))?;
     let c = d.audio_capture_stop()?;
     let mut out = json!({
         "frames": c.stats.frames,
@@ -4663,10 +4663,7 @@ mod tests {
         assert_eq!(emulator.console.lock().expect("console").len(), before, "nothing sent");
         let err = call(&mut s, "audio_capture_stop", &json!({"capture_id": "android-nope"})).expect_err("no such AVD");
         assert!(err.starts_with("capture `android-nope`: "), "{err}");
-        // The unknown id misses every AVD, so device lookup asks adb's list for a physical phone of
-        // that name (#3485); the tap itself runs no adb command.
-        let calls = adb.calls();
-        assert!(calls.iter().all(|c| c.starts_with("devices -l")), "the tap needs no adb: {calls:?}");
+        assert!(adb.calls().is_empty(), "the tap needs no adb: {:?}", adb.calls());
         std::fs::remove_dir_all(root).ok();
     }
 
