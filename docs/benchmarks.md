@@ -6,7 +6,11 @@ says what was run, on what, and when. The rules for keeping it current are in
 
 ## Reproducing a number
 
-Every benchmark below names the script that reproduces it, under `scripts/bench/`. Each one:
+Most benchmarks below name the script that reproduces it, under `scripts/bench/`. Rows marked "no
+script" have none, and so do these, which no script can rerun today: the iOS site measures
+([research](research/ios-site-measures.md), #945), the "emu with GL" frame pacing rows (they need a
+build from before the Vulkan-only renderer), and the Metal cold-cache and no-network-device idle
+measures (see their sections for the commands used). Each script:
 
 - takes `--help`, `--rounds N` (default 3; the tables report medians), `--quick` (one short round:
   a smoke test, not a number to publish) and `--out DIR`;
@@ -55,7 +59,7 @@ recoverable from what was recorded, or they need something the repository doesn'
 | [iOS farm, default and slim](#ios-simee-against-simctl) | slim: 8 of 8 in 392 s, 1158 MB | simee default profile: 5 of 8, 2176 MB | M3 Max, 2026-11-24 | `scripts/bench/ios-farm.sh` |
 | [iOS settle, slim profile](#ios-simee-against-simctl) | 4 clones in 43 s | simee before: 229 s | M3 Max, 2026-11-26/27 | `scripts/bench/ios-settle.sh`, `ios-farm.sh` |
 | [iOS slim profile, 62 or 74 jobs](#ios-the-slim-profiles-jobs-62-against-74) | 20.1 s settled | simee, 62-job profile: 33.2 s | M3 Max, 2026-11-27 | `scripts/bench/ios-settle.sh --baseline …` |
-| [Time per automation step](#ios-simee-against-simctl) | tap 63.4 ms, screenshot 24.5 ms | simee before: 137.5, 99.7 ms | M3 Max, 2026-11-26 | `scripts/bench/api-steps.sh` |
+| [Time per automation step](#ios-simee-against-simctl) | tap 63.4 ms (60 ms hold, the old default; 12.6 ms in the next input row), screenshot 24.5 ms | simee before: 137.5, 99.7 ms | M3 Max, 2026-11-26 | `scripts/bench/api-steps.sh` |
 | [Screenshot as a command](#ios-simee-against-simctl) | 36 ms via `simee serve` | `simctl io screenshot` 601 ms | M3 Max, 2026-11-26 | `scripts/bench/ios-command.sh` |
 | [Screenshot as a command, Android](#screenshot-as-a-command-android) | 20.1 ms via `simee serve`, 18.3 ms in its own process | SDK emulator `adb exec-out screencap` 562.7 ms | M3 Max, 2026-12-07 | `scripts/bench/android-command.sh --rounds 5 --calls 10` |
 | [Frame pacing, iOS](#frame-pacing-ios) | 7.5% janky (home-screen swipes, iPhone 17, iOS 27.2) | none: Xcode 27 ships no Simulator.app | M3 Max, 2026-12-07 | `scripts/bench/ios-frames.sh --rounds 5 --runs 3 --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-2` |
@@ -78,10 +82,13 @@ recoverable from what was recorded, or they need something the repository doesn'
 ## Android: emu against the SDK emulator
 
 One API 36 `google_apis` arm64 AVD (4 vCPU, 2 GB) on an M3 Max (macOS 26.6.2), 2026-11-24, SDK
-emulator 37.2.13.0. Medians of 3 boots of each kind; host load average 3–5 during the boots.
+emulator 37.2.13.0. This is the boot table's AVD only: the idle CPU rows use API 29 and 30 AVDs at
+720x1280, and frame pacing uses its own phone and tablet AVDs (each section says which). Medians of 3 boots of each kind; host load average 3–5 during the boots.
 These runs predate emu's Vulkan-only renderer (2026-11-25), which shortened a phone's warm boot
 and lowered its peak memory on another AVD ([internals](#emulator-internals)); this table is due
-a rerun with it.
+a rerun with it. It is also older than a month on 2026-12-24 (AGENTS.md's rerun rule) and than the
+stock release now in use on Linux (37.3.10); the rerun is #3271, and nothing here is re-dated until
+it runs.
 
 - **Cold:** a new AVD's first boot (no userdata yet: emu formats and encrypts `/data`).
 - **Warm:** a later boot of the same AVD. The SDK emulator runs with `-no-snapshot-load`; emu
@@ -893,7 +900,7 @@ host also held 48 AVDs and 100 simulators):
 
 | Measure | before | after |
 | --- | --- | --- |
-| tap (holds 60 ms) | 137.5 ms | 63.4 ms |
+| tap (holds 60 ms, the default then; [iOS input defaults](#ios-input-defaults) has the current 12.6 ms) | 137.5 ms | 63.4 ms |
 | screenshot, PNG written to a file | 99.7 ms | 24.5 ms |
 | screenshot, base64 in the reply | 107.8 ms | 34.8 ms |
 | tap, then screenshot to a file | 241.2 ms | 88.9 ms |
