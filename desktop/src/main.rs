@@ -122,6 +122,7 @@ mod shortcuts;
 mod shot_preview;
 mod sidebar;
 mod signals;
+mod snapshots_pane;
 mod split;
 mod split_view;
 mod state_dir;
