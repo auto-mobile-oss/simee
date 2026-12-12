@@ -119,6 +119,7 @@ pub mod frame;
 pub mod framebuffer;
 pub mod gym;
 pub use sim_trace::frames;
+pub mod fully_drawn;
 pub mod fuzzy;
 pub mod generated;
 pub mod geometry;
