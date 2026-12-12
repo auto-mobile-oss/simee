@@ -157,7 +157,8 @@ fn a_page_can_start_from_the_playhead_either_way() {
 fn a_search_over_a_long_track_stops_at_the_scan_limit_and_goes_on_from_its_cursor() {
     let rig = Rig::new();
     let (id, dir) = rig.make();
-    let total = super::read::MAX_SCAN + 10;
+    // Past one read batch (256 rows), so the limit is hit in the middle of the second.
+    let (max_scan, total) = (300, 310);
     let rows: Vec<Value> = (0..total).map(|i| event(i as i64, if i == total - 1 { "needle" } else { "tap" }, json!({}))).collect();
     write_track(&dir.join("events.jsonl"), &rows);
     for reverse in [false, true] {
@@ -167,7 +168,8 @@ fn a_search_over_a_long_track_stops_at_the_scan_limit_and_goes_on_from_its_curso
         }
         let (mut found, mut cursor, mut calls) = (Vec::new(), None, 0);
         loop {
-            let page = rig.events(json!({"id": id, "track": "events", "q": "needle", "reverse": reverse, "cursor": cursor}));
+            let p = json!({"id": id, "track": "events", "q": "needle", "reverse": reverse, "cursor": cursor});
+            let page = rig.rec.events_scanning(&p, max_scan).unwrap();
             calls += 1;
             found.extend(rows_of(&page));
             match page["next_cursor"].as_str() {
