@@ -4,7 +4,7 @@
 //! the companion package; the bridge and the pairing live in the adb server and the guests
 //! (`sim_android::wear`), and the state is derived from what they say now, never stored.
 //!
-//! [`link`] pairs two running devices (bridge, then the companion's handshake; a consent screen
+//! [`fn@link`] pairs two running devices (bridge, then the companion's handshake; a consent screen
 //! leaves the link `pending` with what to do). [`reconcile_all`] rebuilds a saved pair's bridge
 //! when both devices run and it is gone, with the saved port, which runs at server start, after a
 //! boot and from `link_status`. [`unlink`] takes the bridge down on the devices that run and
@@ -159,7 +159,7 @@ fn rebuild_on(host: &mut dyn RecordHost, phone: &Dev) -> Vec<String> {
         .collect()
 }
 
-/// [`link`] under the members' link locks; `rebooted` is set to the phone once its setup has
+/// [`fn@link`] under the members' link locks; `rebooted` is set to the phone once its setup has
 /// rebooted it.
 fn link_held(host: &mut dyn RecordHost, devs: &[Dev], roles: &[Role], p: &Value, rebooted: &mut Option<Dev>) -> Result<Value, String> {
     // Wear OS has no "active watch": every linked watch is.

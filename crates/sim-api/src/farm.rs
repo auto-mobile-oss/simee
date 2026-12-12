@@ -1,6 +1,6 @@
 //! The farm (#207): `farm_status` and `farm_ceiling`, the ceiling every admission applies, and the
 //! queue `admission: "wait"` boots take turns in. The state is `simee-host`'s
-//! [`Farm`](sim_host::farm::Farm), kept in `<state dir>/farm`, so every simee process of one user
+//! [`Farm`], kept in `<state dir>/farm`, so every simee process of one user
 //! (a server, the CLI, `simee mcp`, the desktop) shares one queue and one ceiling.
 
 use serde_json::{Value, json};

@@ -4,7 +4,7 @@
 //! steering wheel's spoke, a pillar, a seam's tube). Each is closed and faces out, whichever way
 //! its sections run.
 //!
-//! The mesh draws every sculpt of one role as one part ([`super::mesh`]), so a cabin of a
+//! The mesh draws every sculpt of one role as one part ([`fn@super::mesh`]), so a cabin of a
 //! thousand pieces is a few dozen draws. Each vertex carries an occlusion term ([`super::Mesh::ao`])
 //! the sculpt authors: darker where a part meets what it sits on, or in a crease of its own.
 //!

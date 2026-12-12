@@ -25,7 +25,7 @@ pub struct MachTimebaseInfo {
 
 /// `HV_GIC_REDISTRIBUTOR_REG_GICR_ISPENDR0`.
 pub const GICR_ISPENDR0: u32 = 0x10200;
-/// `HV_GIC_DISTRIBUTOR_REG_GICD_IROUTER32`; IROUTER<n> follows at 8-byte steps (register offsets).
+/// `HV_GIC_DISTRIBUTOR_REG_GICD_IROUTER32`; `IROUTER<n>` follows at 8-byte steps (register offsets).
 pub const GICD_IROUTER32: u16 = 0x6100;
 /// `HV_IPA_GRANULE_4KB`.
 pub const IPA_GRANULE_4KB: u32 = 0;

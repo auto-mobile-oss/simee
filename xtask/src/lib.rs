@@ -503,7 +503,11 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     if host.os == "windows" {
         steps.push(skip("rustdoc", "CI documents the workspace on Linux; Windows builds Android devices only"));
     } else {
-        steps.push(step("rustdoc", "cargo", &["--config", DENY_DOC_WARNINGS, "doc", "--workspace", "--no-deps", "--quiet"]));
+        steps.push(step(
+            "rustdoc",
+            "cargo",
+            &["--config", DENY_DOC_WARNINGS, "doc", "--workspace", "--no-deps", "--document-private-items", "--quiet"],
+        ));
     }
     if have.python {
         steps.push(step("macOS test list", "python3", &["scripts/ci-scope.py", "check"]));
@@ -679,7 +683,10 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             }
         }
         if !desktop_elsewhere {
-            steps.push(desktop("desktop rustdoc", &["--config", DENY_DOC_WARNINGS, "doc", "--no-deps", "--quiet"]));
+            steps.push(desktop(
+                "desktop rustdoc",
+                &["--config", DENY_DOC_WARNINGS, "doc", "--no-deps", "--document-private-items", "--quiet"],
+            ));
             steps.push(desktop("desktop tests", &["test", "--quiet"]));
         }
         if host.os != "macos" && !desktop_elsewhere {
@@ -1358,10 +1365,13 @@ mod tests {
         let docs = |host: &Host, changed: &[&str]| plan(Mode::Changed, host, &all_tools(), &files(changed));
         let steps = docs(&linux(), &["a.rs"]);
         assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "rustdoc"
-            && s.args == ["--config", DENY_DOC_WARNINGS, "doc", "--workspace", "--no-deps", "--quiet"])));
+            && s.args == ["--config", DENY_DOC_WARNINGS, "doc", "--workspace", "--no-deps", "--document-private-items", "--quiet"])));
         assert!(!labels(&steps).contains(&"desktop rustdoc"), "the desktop is documented only when it changed");
         let desktop = docs(&linux(), &["desktop/src/main.rs"]);
         assert!(desktop.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "desktop rustdoc" && s.dir == Some("desktop"))));
+        assert!(desktop.iter().any(
+            |s| matches!(s, Planned::Run(s) if s.label == "desktop rustdoc" && s.args.iter().any(|a| a == "--document-private-items"))
+        ));
         assert!(docs(&windows(), &["a.rs"]).iter().any(|s| matches!(s, Planned::Skip { label, .. } if label == "rustdoc")));
     }
 

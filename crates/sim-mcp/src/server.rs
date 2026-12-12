@@ -345,7 +345,7 @@ fn heartbeat_with(sink: Sink, token: Value, tool: String, every: Duration, befor
     heartbeat_noting(sink, token, tool, every, Ctl::default(), before_send)
 }
 
-/// [`heartbeat_with`], saying what the call last said (its note in `ctl`) after the time.
+/// `heartbeat_with`, saying what the call last said (its note in `ctl`) after the time.
 fn heartbeat_noting(
     sink: Sink,
     token: Value,
@@ -625,7 +625,7 @@ impl Inner {
         self.offload_with(id, ctx, None, |inner, _| work(inner));
     }
 
-    /// [`Server::offload`], with the request's [`Ctl`] for the work: its cancel flag is the one
+    /// `Server::offload`, with the request's [`Ctl`] for the work: its cancel flag is the one
     /// `notifications/cancelled` sets.
     /// A `held` call is counted by the drain until its answer is sent.
     fn offload_with(

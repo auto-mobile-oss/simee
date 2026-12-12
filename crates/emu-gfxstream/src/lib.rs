@@ -1549,7 +1549,7 @@ type ReadColorBufferVk = unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, u
 /// listed there, at unslid addresses, slid by the same amount as the exported `getFB`), and the
 /// `VkEmulation` it's called on through the two loads of the exported
 /// `FrameBuffer::hasEmulationVk()`, which is decoded and used only if it is exactly that
-/// accessor ([`macho::pointer_test_offsets`]).
+/// accessor (`macho::pointer_test_offsets`).
 struct VkRead {
     emulation: *mut c_void,
     read: ReadColorBufferVk,

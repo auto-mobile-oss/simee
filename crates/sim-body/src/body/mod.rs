@@ -1,5 +1,5 @@
 //! Device bodies for the desktop's 3D view (#151): what each device type looks like from the
-//! outside, as plain data, and the mesh generated from it ([`mesh`], cached by [`cached_mesh`]).
+//! outside, as plain data, and the mesh generated from it ([`fn@mesh`], cached by [`cached_mesh`]).
 //!
 //! A [`Body`] is in millimeters, in a right-handed frame with its origin at the body's center: x
 //! to the right and y up as the screen faces you in the device's natural orientation (portrait for

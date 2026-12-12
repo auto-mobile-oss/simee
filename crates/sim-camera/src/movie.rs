@@ -4,9 +4,9 @@
 //!
 //! What plays: uncompressed 24-bit RGB (`raw `) and Motion JPEG (`jpeg`) always (the JPEG decoder is
 //! already a dependency, for webcams); H.264 (`avc1`, `avc3`) in a build with the `openh264`
-//! feature, which brings Cisco's decoder ([`crate::avc`]); HEVC (`hvc1`, `hev1`), VP9 (`vp09`)
+//! feature, which brings Cisco's decoder (`crate::avc`); HEVC (`hvc1`, `hev1`), VP9 (`vp09`)
 //! and AV1 (`av01`) in a build with the `hevc`, `vp9` and `av1` features, each a pure-Rust decoder
-//! ([`crate::hevc`], [`crate::vp9`], [`crate::av1`]). A coded format without its feature is
+//! (`crate::hevc`, `crate::vp9`, `crate::av1`). A coded format without its feature is
 //! refused at open, naming the feature; anything else (ProRes, VP8, MPEG-4 Part 2) is refused
 //! naming the codec and what plays.
 //!

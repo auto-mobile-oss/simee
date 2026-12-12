@@ -1,7 +1,7 @@
 //! What each method returns, as a JSON Schema, for front ends that describe a method's result (the
 //! MCP server's output schemas).
 //!
-//! [`OUTPUTS`] writes each result in a short type grammar, the way [`METHODS`](crate::METHODS)
+//! [`OUTPUTS`] writes each result in a short type grammar, the way [`METHODS`]
 //! writes parameters:
 //!
 //! ```text

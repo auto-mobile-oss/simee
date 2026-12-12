@@ -336,7 +336,7 @@ if scope_open "$host_scope" clippy; then
   step clippy cargo clippy --all-targets --quiet -- -D warnings
 fi
 if scope_open "$host_scope" rustdoc; then
-  step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --quiet
+  step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --quiet
 fi
 # `audio_transcribe`'s Whisper engine (candle) is behind sim-api's off-by-default `transcribe`
 # feature, so the clippy above never compiles it (#2952). A heavy first build: run with --all, or
@@ -432,7 +432,7 @@ if [[ $mode != quick ]] && touches '^desktop/'; then
         --config 'env.CC_aarch64_apple_darwin="clang"' --config "$no_bundled_sqlite" --all-targets --quiet -- -D warnings
     fi
   fi
-  step "desktop rustdoc" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --quiet'
+  step "desktop rustdoc" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items --quiet'
   step "desktop tests" bash -c 'cd desktop && cargo test --quiet'
   if [[ $(uname -s) != Darwin ]]; then
     printf 'check: %-40snote: its macOS-only tests (the window'"'"'s own drag) did not run here: CI'"'"'s lint-test runs them\n' "desktop tests"

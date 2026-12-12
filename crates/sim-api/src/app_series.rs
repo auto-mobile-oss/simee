@@ -7,7 +7,7 @@
 //!   nothing more. A row that isn't a store device id (`<avd> #2`, `launchd_sim pid 7`) is skipped.
 //! - **iOS apps**: the rows under each simulator's `apps`, from the same pass, under
 //!   `app.<bundle id>.<metric>` ([`sim_core::app_usage::metric`]; `perf_series {app}` reads them).
-//! - **Android apps**: one adb call per device ([`sim_android::Adb::app_snapshot`]), at most every
+//! - **Android apps**: one adb call per device (`sim_android::Adb::app_snapshot`), at most every
 //!   [`ANDROID_EVERY`] and over the time it spans: `cpu.pct` from the guest's CPU ticks and
 //!   `mem.footprint` as the guest's resident memory (shared pages counted in each process that
 //!   maps them: it is not PSS). A call that fails (the device is shutting down, adb is missing)

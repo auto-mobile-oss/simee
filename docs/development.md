@@ -1068,7 +1068,7 @@ a merge").
 
 `scripts/check.sh` (the pre-push hook) and `cargo xtask check` run the same way, fastest first:
 the linters, then the scripts' stub tests only when a script, a workflow or a hook changed
-(about 45 s), then the docs-only exit, then fmt, clippy, rustdoc with CI's `-D warnings`, the
+(about 45 s), then the docs-only exit, then fmt, clippy, rustdoc with `-D warnings` and `--document-private-items` (CI's step has no private-items flag yet), the
 cross-clippies and the tests. CI runs those stub tests on every pull request, whatever changed:
 `checks` runs them: the ci-scope and crate maps tests, and the rest that need no
 cargo, `test-release-changelog.sh` among them, which also checks the tree's `changelog.d`

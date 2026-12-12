@@ -3,7 +3,7 @@
 //!
 //! A scene of several devices (an iPhone and the head unit showing its CarPlay screen, the
 //! pairing #427 describes) draws every body at its real size, in millimeters, the way
-//! [`super::mesh`] builds it: no body is scaled to match another, so a phone beside a head unit
+//! [`fn@super::mesh`] builds it: no body is scaled to match another, so a phone beside a head unit
 //! is as much smaller as the real ones are. A box is `(center, half extents)`, world mm, of a
 //! body as the scene lays it (rolled to read upright).
 

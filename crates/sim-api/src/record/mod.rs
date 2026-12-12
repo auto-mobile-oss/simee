@@ -415,7 +415,7 @@ pub(crate) enum Fed {
     NoRecorder,
 }
 
-/// The host's monotonic clock, which a test can move forward on its own thread ([`skip_ahead`]).
+/// The host's monotonic clock, which a test can move forward on its own thread (`skip_ahead`).
 fn host_mono_ns() -> u64 {
     #[cfg(test)]
     return sim_hostclock::mono_ns() + SKIPPED_NS.get();
@@ -440,7 +440,7 @@ fn mono_ns_now() -> u64 {
     host_mono_ns()
 }
 
-/// The host's wall clock, which moves with [`skip_ahead`] in a test like the monotonic one.
+/// The host's wall clock, which moves with `skip_ahead` in a test like the monotonic one.
 fn wall_ns() -> u64 {
     let now =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
