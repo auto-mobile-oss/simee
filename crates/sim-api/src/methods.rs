@@ -1099,7 +1099,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "plan_run",
-        "device, plan, params?, screenshots?(on_failure|never), run?, owner?; iOS: set?",
+        "device, plan, params?, screenshots?(on_failure|never), run?, owner?",
         "Runs an AutoMobile plan on one device (#3339, docs/plans.md), step by step through the method table, so each step is a call as a client would make it \
          (the device lease applies, `owner` goes with each). `plan` is a plan file's absolute path, or the YAML itself (a value with a newline). `params` fills the \
          plan's `${name}` placeholders; a `secretParameters` value never reaches the record. A step that names an element (`tapOn`, `waitFor`, a swipe's \

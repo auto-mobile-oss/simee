@@ -72,6 +72,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "recording_export",
     "recording_delete",
     // Plan run records: files in the state directory (#3339).
+    "plan_run",
     "plan_status",
     "plan_cancel",
     // The host's inspection CA: simee's state directory (#1372).
