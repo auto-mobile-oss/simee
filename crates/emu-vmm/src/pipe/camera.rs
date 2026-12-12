@@ -1067,7 +1067,7 @@ mod tests {
     fn a_feed_link_reads_the_feed_the_server_serves_once_it_is_there() {
         let path = std::path::PathBuf::from("/tmp").join(format!("emu-cam-feed-{}.sock", std::process::id()));
         std::fs::remove_file(&path).ok();
-        let c = Arc::new(Cameras::with_opener(HostOpener::new(), Duration::from_millis(40)));
+        let c = Arc::new(Cameras::with_opener(HostOpener::new().with_stall(STALL), Duration::from_millis(40)));
         c.link(Facing::Back, parse_link(&format!("feed:{}", path.display())).expect("feed link"));
         let mut s = Session::new(Some(Facing::Back), c, None);
         assert_eq!(payload(&s.handle(&format!("start dim=176x144 pix={}", nv21()))), b"ok\0");
@@ -1125,11 +1125,15 @@ mod tests {
         }
     }
 
+    /// The stall a test feed takes (production: a second).
+    #[cfg(unix)]
+    const STALL: Duration = Duration::from_millis(100);
+
     #[cfg(unix)]
     fn feed_session(tag: &str) -> (std::path::PathBuf, Session) {
         let path = std::path::PathBuf::from("/tmp").join(format!("emu-cam-{tag}-{}.sock", std::process::id()));
         std::fs::remove_file(&path).ok();
-        let c = Arc::new(Cameras::with_opener(HostOpener::new(), Duration::from_millis(40)));
+        let c = Arc::new(Cameras::with_opener(HostOpener::new().with_stall(STALL), Duration::from_millis(40)));
         c.link(Facing::Back, parse_link(&format!("feed:{}", path.display())).expect("feed link"));
         let mut s = Session::new(Some(Facing::Back), c, None);
         assert_eq!(payload(&s.handle(&format!("start dim=176x144 pix={}", nv21()))), b"ok\0");
@@ -1138,7 +1142,7 @@ mod tests {
 
     #[cfg(unix)]
     /// B booted before A: the server serves B's feed, but A isn't there to fill it. The camera
-    /// shows the test card within a second, not black, and A's frames once it is up.
+    /// shows the test card within its stall, not black, and A's frames once it is up.
     #[test]
     fn a_feed_that_is_served_but_sends_nothing_shows_the_test_card_until_it_does() {
         let (path, mut s) = feed_session("unfed");
@@ -1147,11 +1151,12 @@ mod tests {
         let feed =
             sim_camera::feed::Feed::serve(hub, &path, SourceSpec::parse("device:A").expect("A"), FrameSpec::default()).expect("serve");
         let t = Instant::now();
-        while t.elapsed() < Duration::from_millis(1500) && !card(&s.handle("frame video=38016 preview=0")) {
+        while t.elapsed() < STALL * 3 && !card(&s.handle("frame video=38016 preview=0")) {
             thread::sleep(Duration::from_millis(10));
         }
-        assert!(t.elapsed() < Duration::from_millis(1500), "the test card within a second, not black");
-        for _ in 0..50 {
+        assert!(t.elapsed() < STALL * 3, "the test card within the stall plus a margin, not black");
+        let stays = Instant::now();
+        while stays.elapsed() < STALL * 2 {
             assert!(card(&s.handle("frame video=38016 preview=0")), "the test card stays");
             thread::sleep(Duration::from_millis(10));
         }
@@ -1166,7 +1171,7 @@ mod tests {
 
     #[cfg(unix)]
     /// A shuts down mid-stream: the server's feed stays up but goes silent. The camera shows the
-    /// test card within a second (not A's last frame), and A's frames again when they resume.
+    /// test card within its stall (not A's last frame), and A's frames again when they resume.
     #[test]
     fn a_feed_that_goes_silent_mid_stream_shows_the_test_card_then_the_frames_again() {
         let (path, mut s) = feed_session("silent");
@@ -1181,12 +1186,12 @@ mod tests {
         // A shuts down.
         down.store(true, Ordering::SeqCst);
         let stopped = Instant::now();
-        while stopped.elapsed() < Duration::from_millis(1500) && !card(&s.handle("frame video=38016 preview=0")) {
+        while stopped.elapsed() < STALL * 3 && !card(&s.handle("frame video=38016 preview=0")) {
             thread::sleep(Duration::from_millis(10));
         }
-        assert!(stopped.elapsed() < Duration::from_millis(1500), "the test card within a second of A's last frame, not A's frame");
+        assert!(stopped.elapsed() < STALL * 3, "the test card within the stall plus a margin of A's last frame, not A's frame");
         let t = Instant::now();
-        while t.elapsed() < Duration::from_secs(1) {
+        while t.elapsed() < STALL * 2 {
             assert!(card(&s.handle("frame video=38016 preview=0")), "the test card, never A's last frame, while A is down");
             thread::sleep(Duration::from_millis(20));
         }

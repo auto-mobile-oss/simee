@@ -193,7 +193,8 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `crates/emu-fdt`: the flattened device tree writer; modules in [crates/emu-fdt/MAP.md](crates/emu-fdt/MAP.md).
 - `crates/emu-ext4`: the ext4 formatter, reader and editor, an EROFS editor, and the device tree writer; modules in [crates/emu-ext4/MAP.md](crates/emu-ext4/MAP.md).
 - `crates/sim-winpipe`: Windows only: the `unsafe` behind the pipe transport and Job Objects; modules in [crates/sim-winpipe/MAP.md](crates/sim-winpipe/MAP.md).
-- `crates/sim-api-core`: below `sim-api`: argument parsing, call progress, the transport, the signal shutdown and the `Methods` seam a method calls the table through (#3380); `sim-api` re-exports it; modules in [crates/sim-api-core/MAP.md](crates/sim-api-core/MAP.md).
+- `crates/sim-api-core`: below `sim-api`: argument parsing, call progress, the transport, the signal shutdown, a simulator launchd's inserted libraries and the `Methods` seam a method calls the table through (#3380); `sim-api` re-exports it; modules in [crates/sim-api-core/MAP.md](crates/sim-api-core/MAP.md).
+- `crates/sim-api-camera`: below `sim-api`: `camera_sources`, `camera_link`, `camera_unlink` and `camera_links`, their feeds and `device:` sources (#3423); `sim-api` fills in the `Ctx`, `Process` and `IosHost` traits and re-exports it; modules in [crates/sim-api-camera/MAP.md](crates/sim-api-camera/MAP.md).
 - `crates/sim-api`: the JSON-lines socket API: method table, dispatcher and every backend method; modules in [crates/sim-api/MAP.md](crates/sim-api/MAP.md).
 - `crates/sim-mcp`: the MCP server behind `simee mcp` (stdio and Streamable HTTP); modules in [crates/sim-mcp/MAP.md](crates/sim-mcp/MAP.md).
 - `apps/simee`: the CLI, a thin front over `sim-api`'s method table; modules in [apps/simee/MAP.md](apps/simee/MAP.md).

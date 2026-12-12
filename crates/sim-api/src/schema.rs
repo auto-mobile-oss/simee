@@ -1134,6 +1134,9 @@ mod tests {
                 }
                 p
             })),
+            (_, "tooling_setup_plan" | "tooling_setup") if crate::tooling::android_setup::is_android(p) => {
+                text(crate::tooling::android_setup::options(p))
+            }
             (_, "tooling_setup_plan") => text(crate::tooling::setup::options(p)),
             (_, "tooling_setup") => text(crate::tooling::setup::options(p)),
             // It needs the package to read the rest.
