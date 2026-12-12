@@ -65,24 +65,25 @@ impl Conn {
     /// Closes the connection without losing the last response: a close with unread input in the
     /// socket resets it, and the client may never read what was written (a 413 sent before the
     /// body is read). So: end the TLS session, stop writing, read and drop what is still arriving
-    /// for a moment, then close.
-    pub(super) fn close(&self) {
+    /// for up to `wait`, then close.
+    pub(super) fn close(&self, wait: Duration) {
         if let Some(session) = &self.session {
             let _ = self.tcp.set_write_timeout(Some(Duration::from_secs(1)));
             session.close_notify(&self.tcp);
         }
-        linger(&self.tcp);
+        linger(&self.tcp, wait);
     }
 }
 
-/// Stops writing on a socket, then reads and drops what is still arriving for a moment.
-pub(super) fn linger(mut tcp: &TcpStream) {
+/// Stops writing on a socket, then reads and drops what is still arriving for up to `wait`.
+pub(super) fn linger(mut tcp: &TcpStream, wait: Duration) {
     let _ = tcp.shutdown(Shutdown::Write);
-    let _ = tcp.set_read_timeout(Some(Duration::from_millis(200)));
+    // A zero timeout is an error, which leaves the last one set: read at least a millisecond.
+    let _ = tcp.set_read_timeout(Some(Duration::from_millis(200).min(wait).max(Duration::from_millis(1))));
     let start = Instant::now();
     let mut scratch = [0u8; 8192];
     let mut total = 0;
-    while total < (1 << 20) && start.elapsed() < Duration::from_millis(500) {
+    while total < (1 << 20) && start.elapsed() < wait {
         match tcp.read(&mut scratch) {
             Ok(0) | Err(_) => break,
             Ok(n) => total += n,
