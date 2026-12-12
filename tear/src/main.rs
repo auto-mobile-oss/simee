@@ -4,9 +4,12 @@
 //! discipline the cited lines use) through seeded sequences of actions and checks one or two named
 //! invariants at quiet.
 
+mod adb_wire;
 mod audio_tee;
 mod clock_gate;
 mod flock;
+mod hpack;
+mod journal;
 mod redir;
 mod sdk_channel;
 mod signpost;
@@ -23,6 +26,9 @@ fn main() {
         Box::new(sdk_channel::SdkChannelTest),
         Box::new(clock_gate::ClockGateTest),
         Box::new(audio_tee::AudioTeeTest),
+        Box::new(journal::JournalTest),
+        Box::new(adb_wire::AdbWireTest),
+        Box::new(hpack::HpackTest),
     ];
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");

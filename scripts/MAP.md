@@ -52,6 +52,7 @@
 - `sim-core-modules.py`: sim-core's module coupling (#2634): per module its lines, what it uses, what uses it, the crates outside, the cycles and the leaves; `--json`, `--detail`; each step of the split (#2633) reruns it
 - `sdk-shim.sh` (SDK overlay whose `emulator` is simee)
 - `tcg-bench.py` (an image under plain QEMU TCG with stock's disk layout: the software-mode CPU spike, no KVM or GPU needed).
+- `tear.sh` (runs the Tear models in `tear/` on a binary built from this checkout: `test`, `plant` (every planted bug must fail), `build`, `install` (the CLI at `tear-host`'s pinned rev) and `summary` (a run's log as markdown for a job summary); docs/tear.md; `test-tear.sh` tests it with stub cargo and tear)
 
 - `test-check-map.sh`: `check-map.py` on a fixture tree
 - `test-pr-wall-time.sh`: `ci/pr-wall-time.py` on saved Actions runs and a synthetic run with skipped jobs: wall time, the last and longest job, queue and run medians and p90
