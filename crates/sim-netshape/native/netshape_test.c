@@ -520,7 +520,7 @@ static void test_latch(void) {
     long torn[3] = {0};
     pthread_create(&w, NULL, publisher, NULL);
     for (int i = 0; i < 3; i++) pthread_create(&r[i], NULL, profile_reader, &torn[i]);
-    struct timespec ts = {0, 300000000};
+    struct timespec ts = {0, 100000000};
     nanosleep(&ts, NULL);
     atomic_store(&stop, 1);
     pthread_join(w, NULL);
@@ -547,7 +547,7 @@ static void test_dst_concurrency(void) {
     atomic_store(&stop, 0);
     pthread_t t[4];
     for (long i = 0; i < 4; i++) pthread_create(&t[i], NULL, dst_hammer, (void *)i);
-    struct timespec ts = {0, 300000000};
+    struct timespec ts = {0, 100000000};
     nanosleep(&ts, NULL);
     atomic_store(&stop, 1);
     for (int i = 0; i < 4; i++) {

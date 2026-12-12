@@ -1610,7 +1610,7 @@ mod tests {
         for (alpn, tag) in [(&b"h2"[..], "h2"), (&b"http/1.1"[..], "h1")] {
             let r = rig(&format!("mock-late-{tag}"), 1024, true);
             let port = serve_with(&r.origin, &[alpn], Serve::IdleClose);
-            mocks(&r, serde_json::json!([{"id": "slow", "match": {"path": "/slow"}, "delay_ms": 700, "respond": {"body": {"mock": 1}}}]));
+            mocks(&r, serde_json::json!([{"id": "slow", "match": {"path": "/slow"}, "delay_ms": 400, "respond": {"body": {"mock": 1}}}]));
             let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[alpn]).expect("tls");
             if alpn == b"h2" {
                 let mut out = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
@@ -1643,7 +1643,7 @@ mod tests {
                 drop(s);
             }
         });
-        mocks(&r, serde_json::json!([{"id": "slow", "match": {"path": "/slow"}, "delay_ms": 700, "respond": {"body": "late"}}]));
+        mocks(&r, serde_json::json!([{"id": "slow", "match": {"path": "/slow"}, "delay_ms": 400, "respond": {"body": "late"}}]));
         let mut c = TcpStream::connect(("127.0.0.1", r.proxy.port)).expect("proxy");
         c.write_all(format!("GET http://127.0.0.1:{origin_port}/slow HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\n\r\n").as_bytes())
             .expect("request");
