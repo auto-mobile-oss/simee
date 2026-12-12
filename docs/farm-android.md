@@ -287,7 +287,7 @@ device was listed, gone right after the server restarted, and listed again withi
 
 ## Not done here: balloon and snapshots
 
-- virtio-balloon with free page reporting (#197) is in emu behind `-balloon`, off by default: the
+- virtio-balloon with free page reporting (#197) is in emu behind `-balloon`, off by default (opt-in; about 150 MB, 7%, lower `footprint` on one smoke run, not published until #2719 is): the
   stock board has no balloon, so it sits in virtio-mmio slot 14, which stock leaves empty. Each
   range the guest reports free is given back with `GuestRam::discard` (`hv_vm_unmap`, fresh
   pages, `hv_vm_map`, whole 16 KiB granules) and reads as zeroes when the guest reuses it. The
