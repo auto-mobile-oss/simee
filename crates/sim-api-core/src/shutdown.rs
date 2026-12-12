@@ -2,7 +2,7 @@
 //!
 //! [`watch`] puts `signal-hook`'s iterator on a thread of its own: the signal handler only writes
 //! to signal-hook's self-pipe, and that thread does the rest. The first signal marks the process
-//! shutting down, so [`crate::call_canceled`] is true from then on and a call in flight stops at
+//! shutting down, so [`crate::progress::call_canceled`] is true from then on and a call in flight stops at
 //! its next safe point, and runs the server's own shutdown on another thread. A second signal
 //! exits at once, removing the sockets the process serves on the way out. Either way the process
 //! exits with 128 + the signal: 130 for SIGINT, 143 for SIGTERM.
