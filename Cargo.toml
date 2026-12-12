@@ -92,6 +92,9 @@ crc32fast = { version = "1", default-features = false, features = ["std"] }
 # zlib-rs: ~2x miniz_oxide's inflate on a gzip kernel; runtime_detection lets it use the CPU's
 # crc32 instructions.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+# Reading the SDK's zip archives (emu-sdk's `archive`, #3671): one code path on every host, so
+# Windows (no `unzip`) and minimal Linux images provision too. Inflate through flate2 above.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # Host entropy (sim-core's `entropy`): one call on unix and Windows, which has no /dev/urandom.
 getrandom = { version = "0.4", default-features = false }
 libc = { version = "0.2", default-features = false }
@@ -105,8 +108,9 @@ widestring = { version = "1", default-features = false, features = ["std"] }
 # The Win32 calls `sim-winpipe` and `emu-whpx` make (the only unsafe on Windows): token and pipe
 # identity, the client open's security level, a pipe's access list, Job Objects for a child's
 # whole tree (with ToolHelp to resume a child created suspended); the Windows Hypervisor
-# Platform (`Win32_System_Hypervisor`). Raw bindings, no runtime.
-windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Hypervisor", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading"] }
+# Platform (`Win32_System_Hypervisor`), and its probe's pending-restart key (`Win32_System_Registry`).
+# Raw bindings, no runtime.
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Hypervisor", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading"] }
 # Media Foundation camera capture in `simee-camera`'s `mf.rs` (COM interfaces: device enumeration,
 # the source reader), the device-interface notification behind hot-plug, and the camera privacy
 # registry keys.
