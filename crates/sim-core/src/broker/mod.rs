@@ -1,9 +1,10 @@
 //! The session broker's pure logic (docs/design/session-broker.md): receipts and their stats, the
 //! requirement model (#3325), the release disposition ladder (#3326), crash-recovery decisions
-//! (#3340), the device pool policy (#3328); admission next (#3329).
+//! (#3340), the device pool policy (#3328), device loss over sweeps (#3569); admission next (#3329).
 
 pub mod automobile_config;
 pub mod disposition;
+pub mod loss;
 pub mod pool;
 pub mod pool_state;
 pub mod receipt;
