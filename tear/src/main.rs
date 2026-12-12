@@ -5,6 +5,7 @@
 //! invariants at quiet.
 
 mod adb_wire;
+mod audio_ring;
 mod audio_tee;
 mod clock_gate;
 mod flock;
@@ -26,6 +27,7 @@ fn main() {
         Box::new(sdk_channel::SdkChannelTest),
         Box::new(clock_gate::ClockGateTest),
         Box::new(audio_tee::AudioTeeTest),
+        Box::new(audio_ring::AudioRingTest),
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(hpack::HpackTest),

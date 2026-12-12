@@ -13,6 +13,7 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 | `sdk-channel` | `sim_api::sdk_host::SdkHost` over sockets; `sim_core::sdk_channel::conn` and `ring` | `stored-once`, `batch-whole`, `cursor-monotonic`, `dropped-counts-evicted`, `ring-capped`, `window-of-4`, `urgent-first`, `max-requests`, `late-res-dropped`, `token-binds-bundle` | none yet |
 | `clock-gate` | `emu_vmm::clock::Gate`: four workers looping `pass` and a guest section; `hold`, `release`, `stop`, `out` and a rejoin with a fresh `Seen` | `held-means-out`, `offset-once`, `stop-frees` | none yet |
 | `audio-tee` | `sim_core::audio_tee`: a `Writer` and a `Reader` over one `MemFile`, the writer's pushes scheduled between the reader's positional reads and the reader's between the writer's writes | `never-torn`, `accounting`, `discontinuity-after-loss` | none yet |
+| `audio-ring` | `emu_vmm::audio::Ring`, the emulator's lock-free SPSC frame ring: producer and consumer steps run from one thread in the action's order, with a pop inside a push (`Ring::push_split`) | `conservation`, `never-torn` | none yet |
 | `signpost` | `sim_api::frames::signposts`: `frame_stats`, `join`, `stop_all`, the idle watchdog | `join-fed` | #3412 (fixed) |
 | `transcode` | `sim_api`'s transcode queue: two processes' workers, the host lock, a shutdown | `drained-once`, `no-job-under-owner`, `shutdown-prompt` | #3413 (fixed by #3457) |
 | `journal` | `sim_core::journal::Journal`, carried out as `sim-api`'s `revert_one` and `settle_where` do, against a fake device: setters, outside writes, lease hand-overs, settles, reverts, failing writes and reads | `restore`, `never-overwrite-foreign`, `first-prior-wins`, `backoff`, `prune-keeps-open` | #3746 (open, masked) |
@@ -25,8 +26,10 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 rebuilds first, so a change in a path dependency is never tested on a stale binary), writing a
 model, Tear's limits, and the nightly CI job.
 
+`audio-ring` reaches the ring's two stores through `emu-vmm`'s `tear` feature (`Ring::push_split`).
+
 `signpost` and `transcode` reach private code through `simee-api`'s `tear` feature (a seam only the models turn on): the signpost stream's idle limit and watchdog tick, and the transcode queue with its job replaced by a counting function. `transcode` waits real seconds (a shutdown's 5 s) when it hits its known bug.
 
 `clock-gate` runs real threads: its `--plant-bug` (a rejoin with a reused `Seen`) fails within 100 runs, but a replay of its token reproduces the failure about a third of the time (the gate loses track of the worker only until its guest section ends).
 
-`audio-tee`, `journal`, `adb-wire` and `hpack` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+`audio-ring`, `audio-tee`, `journal`, `adb-wire` and `hpack` run no threads: their interleavings are in the actions, so a replay of a token is exact.
