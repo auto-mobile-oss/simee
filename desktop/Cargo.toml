@@ -193,6 +193,8 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-netshape]
 opt-level = 0
+[profile.ci.package.simee-seqlock]
+opt-level = 0
 [profile.ci.package.simee-plan]
 opt-level = 0
 [profile.ci.package.simee-prototype]
