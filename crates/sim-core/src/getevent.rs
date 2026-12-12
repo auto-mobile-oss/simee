@@ -181,21 +181,17 @@ mod tests {
     const PORTRAIT: Geometry = Geometry { x_range: (0, 32767), y_range: (0, 32767), width: 1080, height: 2400, rotation: 0 };
     const ROT90: Geometry = Geometry { rotation: 1, ..PORTRAIT };
 
-    macro_rules! capture {
-        ($name:literal) => {
-            include_str!(concat!("../testdata/getevent/", $name))
-        };
-    }
-    const TAP: &str = capture!("getevent-lt-tap-portrait-emulator-5600.txt");
-    const SWIPE: &str = capture!("getevent-lt-swipe-portrait-emulator-5600.txt");
-    const TAP_ROT: &str = capture!("getevent-lt-tap-landscape-rot90-emulator-5600.txt");
-    const SWIPE_ROT: &str = capture!("getevent-lt-swipe-landscape-rot90-emulator-5600.txt");
-    const TAP_ALL: &str = capture!("getevent-lt-tap-portrait-all-axes-emulator-5600.txt");
-    const SWIPE_ALL: &str = capture!("getevent-lt-swipe-portrait-all-axes-emulator-5600.txt");
-    const TAP_ROT_ALL: &str = capture!("getevent-lt-tap-landscape-rot90-all-axes-emulator-5600.txt");
-    const SWIPE_ROT_ALL: &str = capture!("getevent-lt-swipe-landscape-rot90-all-axes-emulator-5600.txt");
-    const REPEATED: &str = capture!("repeated-axes-no-position-api36.txt");
-    const SAME_COORD: &str = capture!("same-coordinate-taps-api36.txt");
+    // Literal paths: ci-scope reads an include_str! to scope CI, and it can't follow a macro.
+    const TAP: &str = include_str!("../testdata/getevent/getevent-lt-tap-portrait-emulator-5600.txt");
+    const SWIPE: &str = include_str!("../testdata/getevent/getevent-lt-swipe-portrait-emulator-5600.txt");
+    const TAP_ROT: &str = include_str!("../testdata/getevent/getevent-lt-tap-landscape-rot90-emulator-5600.txt");
+    const SWIPE_ROT: &str = include_str!("../testdata/getevent/getevent-lt-swipe-landscape-rot90-emulator-5600.txt");
+    const TAP_ALL: &str = include_str!("../testdata/getevent/getevent-lt-tap-portrait-all-axes-emulator-5600.txt");
+    const SWIPE_ALL: &str = include_str!("../testdata/getevent/getevent-lt-swipe-portrait-all-axes-emulator-5600.txt");
+    const TAP_ROT_ALL: &str = include_str!("../testdata/getevent/getevent-lt-tap-landscape-rot90-all-axes-emulator-5600.txt");
+    const SWIPE_ROT_ALL: &str = include_str!("../testdata/getevent/getevent-lt-swipe-landscape-rot90-all-axes-emulator-5600.txt");
+    const REPEATED: &str = include_str!("../testdata/getevent/repeated-axes-no-position-api36.txt");
+    const SAME_COORD: &str = include_str!("../testdata/getevent/same-coordinate-taps-api36.txt");
 
     fn near(actual: f64, expected: f64) {
         assert!((actual - expected).abs() <= 1.0, "{actual} is not within 1 px of {expected}");
