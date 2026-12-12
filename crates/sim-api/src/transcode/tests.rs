@@ -1131,3 +1131,24 @@ fn a_failing_retry_keeps_the_audio_and_is_bounded() {
     assert!(!is_audio_pending(&m) && !has_work(&rig.store).unwrap());
     assert!(dir.join("audio").is_dir(), "kept for a person");
 }
+
+#[test]
+fn drain_jobs_runs_the_given_job_once_per_pending_recording_and_skips_a_live_owner() {
+    let rig = Rig::new();
+    let first = rig.recording("dev", VideoState::Segments);
+    let owned = rig.recording("owned", VideoState::Segments);
+    let _live = crate::record::hold_live_for_test(&rig.store.dir("owned", &owned).unwrap()).unwrap();
+    let ran = Mutex::new(Vec::new());
+    let job = |device: &str, id: &str, audio: bool| {
+        ran.lock().unwrap().push((device.to_owned(), id.to_owned(), audio));
+        rig.store
+            .update(device, id, |m| {
+                if let Some(v) = m.video.as_mut() {
+                    v.state = VideoState::Webm;
+                }
+            })
+            .map_err(|e| e.to_string())
+    };
+    assert_eq!(drain_jobs(&rig.store, &rig.env, &|| {}, &job).unwrap(), 1);
+    assert_eq!(*ran.lock().unwrap(), vec![("dev".to_owned(), first, false)]);
+}

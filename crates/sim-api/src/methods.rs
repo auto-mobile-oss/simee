@@ -2124,6 +2124,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          true with a cursor ends its feed now)",
     ),
     (
+        "sdk_events",
+        "device, bundle_id?, cursor?, kinds?(navigation|interaction|handled_exception|crash|anr|hang|notification_action|custom), wait_ms?, backend?(auto|native|stock); iOS: set?",
+        "The events the AutoMobile SDK in the device's apps sends over its channel, as a cursor feed and a long poll like \
+         prefs_watch (docs/design/sdk-channel.md): the events after cursor (the oldest kept when left out), oldest first, and \
+         the next cursor, waiting up to wait_ms (at most 60000) for one. Answers {events: [{bundle_id, kind, seq, event}], \
+         cursor, dropped, connected}; event is the SDK's own JSON. kinds filters (custom: any type but the others'; the \
+         network, log, frame metrics, storage and lifecycle events never appear: other methods read those). Without \
+         bundle_id it reads every bundle of the device, merged in arrival order. dropped: events its log (10,000 or 16 MiB \
+         per bundle) evicted before the cursor got to them. A cursor from an older log (the device's channel started over) is \
+         refused with how to restart. The channel's endpoint is per platform (Android: a socket the emulator serves or an adb \
+         reverse port, #2479; iOS: a loopback port, #2480): a device with none, or no app connected, waits out wait_ms and answers \
+         no events with connected: false, which is not an error. backend: stock answers unsupported: adb and simctl have \
+         no SDK channel",
+    ),
+    (
         "observe",
         "device, backend?(auto|native|stock); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
@@ -3324,6 +3339,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "prefs_delete",
     "prefs_batch",
     "prefs_watch",
+    "sdk_events",
     // The UI reader's observe and watch (#2121): Android's UiAutomation server; iOS answers
     // `unsupported` until its reader (#2118) lands.
     "observe",
@@ -5499,6 +5515,12 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         }
         // Resolves `device` itself: the host's sqlite3 on iOS, the guest's on Android.
         m if crate::db::is_method(m) => crate::db::call(s, m, p),
+        // The SDK channel's event log (#3337): the host's channel for the device, installed per device id.
+        m if crate::sdk_events::is_method(m) => {
+            let (platform, udid) = resolve(s, p)?;
+            ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
+            crate::sdk_events::call(platform, &udid, p)
+        }
         m if crate::prefs::is_method(m) => {
             let (platform, udid) = resolve(s, p)?;
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;

@@ -179,6 +179,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // native is libproc, `foreground`'s native read, the HID's Home and kill(2); stock is `simctl
     // spawn`'s `launchctl list` and `launchctl kill`, the host's `ps -o stat=` and `foreground`'s
     // stock read. simctl has no Home, so `background_app` has no stock path on iOS.
+    // `sdk_events` (#3337) reads the host's end of the SDK's own channel (`sdk_host.rs`): no stock
+    // tool carries it, so `backend: stock` answers `unsupported`.
+    ("sdk_events", Platform::Android, Support::All, Support::Missing),
+    ("sdk_events", Platform::Ios, Support::All, Support::Missing),
     ("app_state", Platform::Android, Support::All, Support::All),
     ("app_state", Platform::Ios, Support::All, Support::All),
     ("wait_for_app_state", Platform::Android, Support::All, Support::All),
@@ -445,12 +449,14 @@ mod tests {
                         include_str!("ios/siri.rs"),
                         include_str!("ios/ctrlproxy.rs"),
                         include_str!("ios/stock_tools.rs"),
-                        include_str!("observe.rs")
+                        include_str!("observe.rs"),
+                        include_str!("sdk_events.rs")
                     )
                 }
                 Platform::Android => {
                     concat!(
                         include_str!("observe.rs"),
+                        include_str!("sdk_events.rs"),
                         include_str!("android.rs"),
                         include_str!("android_connectivity.rs"),
                         include_str!("android_display_profile.rs"),

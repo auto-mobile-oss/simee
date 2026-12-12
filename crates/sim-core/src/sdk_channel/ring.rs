@@ -23,6 +23,8 @@ pub struct QueueFull;
 pub struct Read {
     /// The events from the cursor on, oldest first, each with its own cursor.
     pub events: Vec<(u64, Event)>,
+    /// The arrival stamp of each event in `events` (see [`Ring::push_batch_at`]).
+    pub stamps: Vec<u64>,
     /// Where the next read starts: pass it back.
     pub next: u64,
     /// Events the reader never saw because the ring evicted them first.
@@ -34,7 +36,7 @@ pub struct Read {
 pub struct Ring {
     max_events: usize,
     max_bytes: usize,
-    events: VecDeque<(u64, Event, usize)>,
+    events: VecDeque<(u64, Event, usize, u64)>,
     bytes: usize,
     /// The cursor the next pushed event gets.
     next: u64,
@@ -67,6 +69,12 @@ impl Ring {
     /// Store a batch whole, evicting the oldest events to make room. A batch over the ring's own
     /// size is refused and nothing is evicted.
     pub fn push_batch(&mut self, events: Vec<Event>) -> Result<(), QueueFull> {
+        self.push_batch_at(events, 0)
+    }
+
+    /// [`Ring::push_batch`], stamping each event with `stamp`: a number the caller counts up across
+    /// rings, so events of several rings merge in arrival order.
+    pub fn push_batch_at(&mut self, events: Vec<Event>, stamp: u64) -> Result<(), QueueFull> {
         let sized: Vec<(Event, usize)> = events
             .into_iter()
             .map(|e| {
@@ -79,12 +87,12 @@ impl Ring {
             return Err(QueueFull);
         }
         while !self.events.is_empty() && (self.events.len() + sized.len() > self.max_events || self.bytes + total > self.max_bytes) {
-            if let Some((_, _, n)) = self.events.pop_front() {
+            if let Some((_, _, n, _)) = self.events.pop_front() {
                 self.bytes -= n;
             }
         }
         for (event, n) in sized {
-            self.events.push_back((self.next, event, n));
+            self.events.push_back((self.next, event, n, stamp));
             self.next += 1;
             self.bytes += n;
         }
@@ -94,13 +102,13 @@ impl Ring {
     /// Up to `limit` events from `cursor`. A cursor behind the oldest kept event reports the gap as
     /// `dropped`; one past the newest (a log that started over) reads from the end.
     pub fn read(&self, cursor: u64, limit: usize) -> Read {
-        let oldest = self.events.front().map_or(self.next, |(c, _, _)| *c);
+        let oldest = self.events.front().map_or(self.next, |(c, ..)| *c);
         let from = cursor.clamp(oldest, self.next);
         let dropped = oldest.saturating_sub(cursor.min(oldest));
-        let events: Vec<(u64, Event)> =
-            self.events.iter().skip((from - oldest) as usize).take(limit).map(|(c, e, _)| (*c, e.clone())).collect();
+        let kept = self.events.iter().skip((from - oldest) as usize).take(limit);
+        let (events, stamps): (Vec<(u64, Event)>, Vec<u64>) = kept.map(|(c, e, _, t)| ((*c, e.clone()), *t)).unzip();
         let next = events.last().map_or(from, |(c, _)| c + 1);
-        Read { events, next, dropped }
+        Read { events, stamps, next, dropped }
     }
 }
 

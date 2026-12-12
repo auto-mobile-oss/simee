@@ -257,11 +257,3 @@ fn sdk_request_on_the_stock_backend_is_unsupported_on_both_methods_and_platforms
     let e = ask(&rig.host, json!({"kind": "trigger", "payload": {"trigger": "x"}, "backend": "native"})).unwrap_err();
     assert!(e.starts_with("capability_missing:"), "{e}");
 }
-
-#[test]
-fn sdk_request_hosts_are_one_per_device_in_a_process() {
-    let a = SdkHost::of_device("sdk-request-registry-a");
-    a.arm(APP).unwrap();
-    assert_eq!(SdkHost::of_device("sdk-request-registry-a").cursor(APP), Some(0));
-    assert_eq!(SdkHost::of_device("sdk-request-registry-b").cursor(APP), None);
-}

@@ -51,7 +51,7 @@ impl Effect {
 pub fn effect(method: &str) -> Option<Effect> {
     use Effect::*;
     Some(match method {
-        "prefs_stores" | "prefs_read" | "prefs_watch" => Read,
+        "prefs_stores" | "prefs_read" | "prefs_watch" | "sdk_events" => Read,
         // The UI reader (#2121): reads the screen; starting the reader takes the device's one
         // UiAutomation connection, which another client then can't have until it is released.
         "observe" | "watch" => Read,
@@ -615,7 +615,7 @@ pub fn group(method: &str) -> Option<Group> {
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs"
         | "ui_updates" | "a11y_tree" | "a11y_element" | "method_trace" | "observe" | "watch" | "observe_stop" | "profile_vm"
-        | "hit_test" | "foreground" | "highlight" | "screenshot_compare" | "screen_compare" | "gym_check" => Observe,
+        | "sdk_events" | "hit_test" | "foreground" | "highlight" | "screenshot_compare" | "screen_compare" | "gym_check" => Observe,
         "plan_run" | "plan_status" | "plan_cancel" => Host,
         "sdk_request" | "sdk_capabilities" => Debug,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"

@@ -14,7 +14,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,9 @@ use sim_core::net::{UnixListener, UnixStream};
 use sim_core::sdk_channel::conn::{Action, Armed, Conn};
 use sim_core::sdk_channel::ring::{self, Ring};
 use sim_core::sdk_channel::{AckResult, RequestKind, ResError, Split, split_line};
+
+/// The hosts of this process, by device id: `sdk_events` finds a device's channel here.
+static HOSTS: LazyLock<Mutex<HashMap<String, SdkHost>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// How long a connection thread waits on its socket before looking at time and commands.
 const POLL: Duration = Duration::from_millis(20);
@@ -76,10 +79,19 @@ struct State {
     armed: Vec<Armed>,
     logs: HashMap<String, Ring>,
     conns: HashMap<u64, ConnEntry>,
+    /// Counts what a waiting reader cares about: a batch stored, a connection coming or going.
+    changes: u64,
+    /// The stamp the next stored batch gets, across every bundle's log.
+    arrivals: u64,
 }
 
 struct Inner {
     device: String,
+    /// Names this host's logs: a cursor from another host (a restarted one) is refused.
+    generation: String,
+    /// The size caps of each bundle's log.
+    limits: (usize, usize),
+    changed: Condvar,
     clock: Clock,
     next_conn: AtomicU64,
     next_request: AtomicU64,
@@ -107,36 +119,49 @@ pub struct Connected {
     pub capabilities: Value,
 }
 
-/// The hosts of this process, one per device id: what the API methods and the listeners
-/// (#2479, #2480) both reach a device's channel through.
-static HOSTS: OnceLock<Mutex<HashMap<String, SdkHost>>> = OnceLock::new();
-
 impl SdkHost {
-    /// The host of `device` (an AVD name or a simulator's UDID), made on first use.
-    pub fn of_device(device: &str) -> Self {
-        let mut hosts = HOSTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-        hosts.entry(device.to_owned()).or_insert_with(|| SdkHost::new(device)).clone()
+    pub fn new(device: &str) -> Self {
+        Self::with_limits(device, ring::MAX_EVENTS, ring::MAX_BYTES)
     }
 
-    pub fn new(device: &str) -> Self {
-        Self::with_clock(device, Clock::Real(Instant::now()))
+    /// A host whose logs keep at most `max_events` events or `max_bytes` of encoded JSON each.
+    pub fn with_limits(device: &str, max_events: usize, max_bytes: usize) -> Self {
+        Self::with_clock(device, max_events, max_bytes, Clock::Real(Instant::now()))
     }
 
     /// A host whose time is `millis`, which a test advances: every deadline is measured on it.
     #[cfg(all(test, unix))]
     pub(crate) fn with_manual_clock(device: &str, millis: Arc<AtomicU64>) -> Self {
-        Self::with_clock(device, Clock::Manual(millis))
+        Self::with_clock(device, ring::MAX_EVENTS, ring::MAX_BYTES, Clock::Manual(millis))
     }
 
-    fn with_clock(device: &str, clock: Clock) -> Self {
+    fn with_clock(device: &str, max_events: usize, max_bytes: usize, clock: Clock) -> Self {
         let inner = Inner {
             device: device.to_owned(),
+            generation: sim_core::entropy::hex(8).unwrap_or_else(|_| format!("{:x}", std::process::id())),
+            limits: (max_events, max_bytes),
+            changed: Condvar::new(),
             clock,
             next_conn: AtomicU64::new(1),
             next_request: AtomicU64::new(1),
             state: Mutex::new(State::default()),
         };
         Self { inner: Arc::new(inner) }
+    }
+
+    /// The host of `device` in this process, if one was installed with [`install`](Self::install).
+    pub fn of(device: &str) -> Option<Self> {
+        HOSTS.lock().unwrap_or_else(|e| e.into_inner()).get(device).cloned()
+    }
+
+    /// Make this the host `sdk_events` reads for `device` (replacing any other).
+    pub fn install(&self, device: &str) {
+        HOSTS.lock().unwrap_or_else(|e| e.into_inner()).insert(device.to_owned(), self.clone());
+    }
+
+    /// Whether `bundle_id` (any bundle when `None`) has a live connection.
+    pub fn is_connected(&self, bundle_id: Option<&str>) -> bool {
+        self.state().conns.values().any(|c| bundle_id.is_none_or(|b| c.bundle == b))
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -150,7 +175,7 @@ impl SdkHost {
         let mut state = self.state();
         state.armed.retain(|a| a.bundle_id != bundle_id);
         state.armed.push(Armed { bundle_id: bundle_id.to_owned(), token: token.clone() });
-        state.logs.entry(bundle_id.to_owned()).or_default();
+        state.logs.entry(bundle_id.to_owned()).or_insert_with(|| Ring::new(self.inner.limits.0, self.inner.limits.1));
         Ok(token)
     }
 
@@ -159,9 +184,51 @@ impl SdkHost {
         self.state().logs.get(bundle_id).map(|r| r.read(cursor, limit))
     }
 
+    /// The log's generation, which every cursor of `sdk_events` carries.
+    pub fn generation(&self) -> &str {
+        &self.inner.generation
+    }
+
+    /// The bundles that have a log (armed, or heard from), sorted.
+    pub fn bundles(&self) -> Vec<String> {
+        let mut bundles: Vec<String> = self.state().logs.keys().cloned().collect();
+        bundles.sort();
+        bundles
+    }
+
+    /// How many changes (a batch stored, a connection coming or going) have happened; pass it to
+    /// [`SdkHost::wait_change`].
+    pub fn changes(&self) -> u64 {
+        self.state().changes
+    }
+
+    /// Wait until the change count is no longer `seen`, or `timeout` is over. Returns at once if
+    /// a change happened since `seen` was read, so a change between a read and this call is never missed.
+    pub fn wait_change(&self, seen: u64, timeout: Duration) {
+        let state = self.state();
+        let _ = self.inner.changed.wait_timeout_while(state, timeout, |s| s.changes == seen);
+    }
+
+    fn changed(&self, state: &mut State) {
+        state.changes += 1;
+        self.inner.changed.notify_all();
+    }
+
     /// The cursor the next event of `bundle_id` gets, for a reader that wants only what follows.
     pub fn cursor(&self, bundle_id: &str) -> Option<u64> {
         self.state().logs.get(bundle_id).map(Ring::cursor)
+    }
+
+    /// The newest connection of `bundle_id` (the one named by `process`, when given): the one
+    /// `request` sends to, so an app that restarted answers from its new process.
+    pub fn newest(&self, bundle_id: &str, process: Option<&str>) -> Option<Connected> {
+        let state = self.state();
+        let (_, c) = state
+            .conns
+            .iter()
+            .filter(|(_, c)| c.bundle == bundle_id && process.is_none_or(|p| c.process == p))
+            .max_by_key(|(id, _)| **id)?;
+        Some(Connected { bundle_id: c.bundle.clone(), process: c.process.clone(), capabilities: c.capabilities.clone() })
     }
 
     /// The live connections.
@@ -175,18 +242,6 @@ impl SdkHost {
                 Connected { bundle_id: c.bundle.clone(), process: c.process.clone(), capabilities: c.capabilities.clone() }
             })
             .collect()
-    }
-
-    /// The newest connection of `bundle_id` (the one named by `process`, when given): the one
-    /// `request` sends to, so an app that restarted answers from its new process.
-    pub fn newest(&self, bundle_id: &str, process: Option<&str>) -> Option<Connected> {
-        let state = self.state();
-        let (_, c) = state
-            .conns
-            .iter()
-            .filter(|(_, c)| c.bundle == bundle_id && process.is_none_or(|p| c.process == p))
-            .max_by_key(|(id, _)| **id)?;
-        Some(Connected { bundle_id: c.bundle.clone(), process: c.process.clone(), capabilities: c.capabilities.clone() })
     }
 
     /// Send the newest connection of `bundle_id` (the one named by `process`, when given) a
@@ -337,7 +392,9 @@ impl Session<'_> {
                             capabilities: hello.capabilities.clone(),
                             requests,
                         };
-                        self.host.state().conns.insert(self.id, entry);
+                        let mut state = self.host.state();
+                        state.conns.insert(self.id, entry);
+                        self.host.changed(&mut state);
                     }
                 }
                 Action::Capabilities(capabilities) => {
@@ -349,8 +406,19 @@ impl Session<'_> {
                     let result = match &self.bundle {
                         Some(bundle) => {
                             let mut state = self.host.state();
-                            match state.logs.entry(bundle.clone()).or_default().push_batch(events) {
-                                Ok(()) => AckResult::Accepted,
+                            let limits = self.host.inner.limits;
+                            let stamp = state.arrivals;
+                            state.arrivals += 1;
+                            match state
+                                .logs
+                                .entry(bundle.clone())
+                                .or_insert_with(|| Ring::new(limits.0, limits.1))
+                                .push_batch_at(events, stamp)
+                            {
+                                Ok(()) => {
+                                    self.host.changed(&mut state);
+                                    AckResult::Accepted
+                                }
                                 Err(ring::QueueFull) => AckResult::QueueFull,
                             }
                         }
@@ -372,7 +440,10 @@ impl Session<'_> {
 
 impl Drop for Session<'_> {
     fn drop(&mut self) {
-        self.host.state().conns.remove(&self.id);
+        let mut state = self.host.state();
+        if state.conns.remove(&self.id).is_some() {
+            self.host.changed(&mut state);
+        }
     }
 }
 

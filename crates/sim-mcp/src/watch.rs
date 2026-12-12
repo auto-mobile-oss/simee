@@ -131,6 +131,9 @@ struct Item {
     /// A preferences resource's `prefs_watch` cursor; `None` until its feed starts, and again
     /// once it ends or can't be polled (each read then re-reads the store and tries again).
     feed: Option<String>,
+    /// An SDK events resource's `sdk_events` cursor; `None` until its first read, and again while
+    /// the log can't be read.
+    sdk_cursor: Option<String>,
     /// The feed told of a change since the store was last read, so that read is no baseline: the
     /// next re-read announces, with a reset, whatever it finds.
     fed: bool,
@@ -276,6 +279,7 @@ impl Schedule {
                 seen: None,
                 cursor: None,
                 feed: None,
+                sdk_cursor: None,
                 fed: false,
                 held: None,
                 token: None,
@@ -303,6 +307,12 @@ impl Schedule {
                 hold_feed(holds, item);
                 reset = was_reset;
                 changed
+            } else if let Some(Target::SdkEvents { device, bundle_id }) = &target {
+                // Follow the log by cursor, so events past the first page still announce.
+                let polled = resources::sdk_events_poll(backend, device, bundle_id, item.sdk_cursor.as_deref());
+                item.sdk_cursor = polled.as_ref().and_then(|p| p.cursor.clone());
+                reset = polled.as_ref().is_some_and(|p| p.reset);
+                polled.is_some_and(|p| p.changed)
             } else if let Some(Target::Network(device)) = target {
                 // Only a request logged after the last one seen is a change: inspection turning on
                 // or off, and the log aging, say nothing. Unreadable drops the cursor, so the
@@ -331,7 +341,7 @@ impl Schedule {
                     emit("notifications/resources/updated", params);
                 }
             }
-            let period = if item.feed.is_some() { pace.logs } else { item.period };
+            let period = if item.feed.is_some() || item.sdk_cursor.is_some() { pace.logs } else { item.period };
             item.due = clock() + period;
         }
     }
@@ -730,6 +740,51 @@ mod tests {
         assert_eq!((polls[0]["store"].clone(), polls[0]["bundle_id"].clone()), (json!("settings"), json!("com.example.app")));
         assert!(polls.iter().all(|p| p["wait_ms"] == 0 && p[sim_api::PASSIVE] == true), "{polls:?}");
         assert_eq!((polls[1]["cursor"].clone(), polls[3]["cursor"].clone()), (json!("1:0"), json!("1:1")));
+    }
+
+    const SDK: &str = "simee://devices/phone/sdk-events/com.example.app";
+
+    fn sdk_page(cursor: &str, events: usize, dropped: u64) -> Value {
+        json!({"cursor": cursor, "events": vec![json!({"kind": "hang"}); events], "dropped": dropped, "connected": true})
+    }
+
+    #[test]
+    fn an_sdk_log_past_its_first_page_is_followed_by_cursor_and_announces() {
+        let fake = Fake::with_devices();
+        // The baseline read is a full first page of a log that goes on: the cursor, not the page, is what is followed.
+        fake.answer("sdk_events", Ok(sdk_page("g~com.example.app=1000", 1000, 0)));
+        fake.answer_with_param("sdk_events", "cursor", Ok(sdk_page("g~com.example.app=1000", 0, 0)));
+        let mut run = Stepped::new(Pace::default(), spec(&[SDK], false));
+        run.run(&fake, 4000, |t| match t {
+            1500 => fake.answer_with_param("sdk_events", "cursor", Ok(sdk_page("g~com.example.app=1003", 3, 0))),
+            2500 => fake.answer_with_param("sdk_events", "cursor", Ok(sdk_page("g~com.example.app=1003", 0, 0))),
+            _ => {}
+        });
+        assert_eq!(run.updates(SDK), [2000]);
+        assert_eq!(prefs_resets(&run), 0);
+        let polls = fake.called("sdk_events");
+        assert!(polls[0].get("cursor").is_none());
+        assert_eq!(polls[1]["cursor"], "g~com.example.app=1000");
+        assert_eq!(polls[3]["cursor"], "g~com.example.app=1003");
+        assert!(polls.iter().all(|p| p["wait_ms"] == 0 && p[sim_api::PASSIVE] == true), "{polls:?}");
+    }
+
+    #[test]
+    fn an_sdk_log_that_overflowed_or_restarted_says_reset() {
+        let fake = Fake::with_devices();
+        fake.answer("sdk_events", Ok(sdk_page("g~com.example.app=5", 5, 0)));
+        fake.answer_with_param("sdk_events", "cursor", Ok(sdk_page("g~com.example.app=5", 0, 0)));
+        let mut run = Stepped::new(Pace::default(), spec(&[SDK], false));
+        run.run(&fake, 4000, |t| match t {
+            // Events were evicted before the cursor got to them.
+            1500 => fake.answer_with_param("sdk_events", "cursor", Ok(sdk_page("g~com.example.app=20000", 1000, 9000))),
+            // The host restarted: its old cursor is refused, and the log is read anew.
+            2500 => fake.answer_with_param("sdk_events", "cursor", Err("the cursor is from an older log (generation g, now h)".into())),
+            3500 => fake.answer_with_param("sdk_events", "cursor", Ok(sdk_page("g~com.example.app=5", 0, 0))),
+            _ => {}
+        });
+        assert_eq!(run.updates(SDK), [2000, 3000]);
+        assert_eq!(prefs_resets(&run), 2);
     }
 
     #[test]

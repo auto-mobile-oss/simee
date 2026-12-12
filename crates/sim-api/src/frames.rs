@@ -674,9 +674,37 @@ pub mod signposts {
 
     /// One look of the watchdog: stops the stream when it has gone `idle` unused and no consumer reads it.
     fn expire_if_idle(ctl: &Ctl, idle: Duration) {
+        expire_if_idle_between(ctl, idle, || {});
+    }
+
+    /// [`expire_if_idle`], running `between` after the check and before the stop: the window a
+    /// `join` can land in. Only the Tear model passes anything else.
+    fn expire_if_idle_between(ctl: &Ctl, idle: Duration, between: impl FnOnce()) {
         // A consumer that joined is reading it: not idle.
         if ctl.idle_for() >= idle && lock(&ctl.joined).is_empty() {
+            between();
             ctl.stop();
+        }
+    }
+
+    /// What the Tear models (`tear/`) drive: `frame_stats` with the idle limit and no warm-up, and
+    /// the watchdog's tick on its own, so the model controls time.
+    #[cfg(feature = "tear")]
+    pub mod tear {
+        use super::*;
+
+        /// `frame_stats_with` for app `dev.x` (pid 1) with no warm-up. The answer is the call's
+        /// own: an error says no commit came, which is all that is asked of it here.
+        pub fn frame_stats(udid: &str, idle: Duration, open: impl FnOnce() -> Result<Stream, String>) -> Result<Value, String> {
+            frame_stats_with(udid, 1, "dev.x", 1.0, 60.0, idle, Duration::ZERO, open)
+        }
+
+        /// One look of the watchdog at `udid`'s stream, as if `idle` had passed unused; `between`
+        /// runs after it decided to stop and before it does. `false` when no stream runs.
+        pub fn watchdog_tick(udid: &str, idle: Duration, between: impl FnOnce()) -> bool {
+            let Some(ctl) = lock(watches()).get(udid).map(|w| w.ctl.clone()) else { return false };
+            expire_if_idle_between(&ctl, idle, between);
+            true
         }
     }
 
@@ -985,6 +1013,22 @@ pub mod signposts {
             assert!(wait_for(&stopped), "the idle stream was stopped");
             let again = frame_stats_with("udid-e", 4242, "dev.x", 30.0, 60.0, IDLE, Duration::from_millis(300), || Ok(stream_of_now()));
             assert!(again.is_ok(), "started again by the next call");
+        }
+
+        #[test]
+        fn the_watchdog_leaves_a_stream_with_a_joiner_and_runs_its_gap_only_when_it_will_stop() {
+            let stopped = Arc::new(AtomicBool::new(false));
+            let flag = stopped.clone();
+            let _ =
+                frame_stats_with("udid-tick", 1, "dev.x", 1.0, 60.0, IDLE, Duration::ZERO, move || Ok(held_noting(String::new(), flag)));
+            let joined = join("udid-tick").expect("a stream runs");
+            let gap = std::cell::Cell::new(false);
+            let ctl = lock(watches()).get("udid-tick").map(|w| w.ctl.clone()).expect("watched");
+            expire_if_idle_between(&ctl, Duration::ZERO, || gap.set(true));
+            assert!(!gap.get() && !stopped.load(Ordering::SeqCst), "a joined stream isn't idle");
+            (joined.stop)();
+            expire_if_idle_between(&ctl, Duration::ZERO, || gap.set(true));
+            assert!(gap.get() && wait_for(&stopped), "without a joiner it is stopped, after the gap");
         }
 
         #[test]

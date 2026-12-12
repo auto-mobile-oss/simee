@@ -1076,6 +1076,26 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// The events the AutoMobile SDK in a device's apps sent, as JSON: {events, cursor, dropped, connected}. Pass the
+    /// `cursor` of one answer to the next for what followed.
+    SdkEvents {
+        device: String,
+        /// Only this app's events (every app of the device, merged in arrival order, when left out).
+        #[arg(long)]
+        bundle_id: Option<String>,
+        /// The cursor of an earlier answer.
+        #[arg(long)]
+        cursor: Option<String>,
+        /// Only these kinds: navigation, interaction, handled_exception, crash, anr, hang, notification_action, custom.
+        #[arg(long = "kind")]
+        kinds: Vec<String>,
+        /// Wait up to this many milliseconds (at most 60000) for an event.
+        #[arg(long)]
+        wait_ms: Option<u64>,
+        /// auto (default) or native; stock answers unsupported: adb and simctl have no SDK channel.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// An app's state as JSON: foreground, background, suspended or terminated, with its pid.
     AppState {
         device: String,
@@ -3533,6 +3553,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params = json!({"device": device, "bundle_id": bundle_id, "kind": kind, "payload": payload, "timeout_ms": timeout_ms,
                 "process": process, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("sdk_request", params)?)?)?
+        }
+        Cmd::SdkEvents { device, bundle_id, cursor, kinds, wait_ms, backend } => {
+            let params = json!({"device": device, "bundle_id": bundle_id, "cursor": cursor, "kinds": (!kinds.is_empty()).then_some(kinds),
+                "wait_ms": wait_ms, "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("sdk_events", params)?)?)?
         }
         Cmd::AppState { device, bundle_id, backend } => {
             let r = call("app_state", json!({"device": device, "bundle_id": bundle_id, "backend": backend}))?;

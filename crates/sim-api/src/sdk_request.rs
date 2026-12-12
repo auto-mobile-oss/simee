@@ -33,7 +33,9 @@ const GRACE: Duration = Duration::from_secs(5);
 
 pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let (platform, device) = crate::methods::resolve(s, p)?;
-    serve(&SdkHost::of_device(&device), platform, &device, method, p)
+    // No host: nothing has armed this device's channel, so no app can be connected to it.
+    let host = SdkHost::of(&device).unwrap_or_else(|| SdkHost::new(&device));
+    serve(&host, platform, &device, method, p)
 }
 
 fn serve(host: &SdkHost, platform: Platform, device: &str, method: &str, p: &Value) -> Result<Value, String> {
