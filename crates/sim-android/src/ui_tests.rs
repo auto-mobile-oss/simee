@@ -439,6 +439,7 @@ fn harness_classes(tools: &Toolchain) -> PathBuf {
     // One process compiles while the others wait on the lock, then find its result.
     let lock = std::fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(tmp.join(format!("simee-ui-classes-{key}.lock")))
