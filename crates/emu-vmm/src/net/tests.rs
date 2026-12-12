@@ -1629,3 +1629,95 @@ fn a_udp_redirection_carries_datagrams_both_ways_until_deleted() {
         deadline("the host port closes", start);
     }
 }
+
+/// A short, unique directory for a Unix socket (paths are capped near 100 bytes).
+#[cfg(unix)]
+fn sdk_dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("sdk-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("dir");
+    d
+}
+
+/// The SDK channel's address, 10.0.2.2:41000, reaches the configured Unix socket: bytes go both
+/// ways, then the guest's FIN reaches the host and the host's FIN reaches the guest.
+#[cfg(unix)]
+#[test]
+fn sdk_connection_reaches_the_unix_socket_both_ways_then_fin() {
+    use std::os::unix::net::UnixListener;
+    let dir = sdk_dir("both");
+    let path = dir.join("sdk.sock");
+    let listener = UnixListener::bind(&path).expect("bind");
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().expect("accept");
+        let mut got = Vec::new();
+        s.read_to_end(&mut got).expect("read to the guest's FIN");
+        s.write_all(b"pong").expect("write");
+        got
+    });
+    let mut g = Guest::new(Config { sdk_socket: Some(path), ..Config::default() });
+    let h = g.connect(super::SDK_PORT, 49300);
+    g.until("established", |g| g.sock(h).state() == tcp::State::Established);
+    g.until("sent", |g| g.sock(h).can_send());
+    g.sock(h).send_slice(b"ping").expect("send");
+    g.until("flushed", |g| g.sock(h).send_queue() == 0);
+    g.sock(h).close();
+    let mut got = Vec::new();
+    g.until("the reply and the host's FIN", |g| {
+        let s = g.sock(h);
+        while s.can_recv() {
+            s.recv(|b| {
+                got.extend_from_slice(b);
+                (b.len(), ())
+            })
+            .expect("recv");
+        }
+        matches!(s.state(), tcp::State::TimeWait | tcp::State::Closed)
+    });
+    assert_eq!(server.join().expect("server"), b"ping");
+    assert_eq!(got, b"pong");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// With nothing at the socket's path, the guest gets RST, as for a closed host port.
+#[cfg(unix)]
+#[test]
+fn sdk_connection_with_no_listener_is_reset() {
+    let dir = sdk_dir("none");
+    let mut g = Guest::new(Config { sdk_socket: Some(dir.join("sdk.sock")), ..Config::default() });
+    let h = g.connect(super::SDK_PORT, 49301);
+    g.until("RST", |g| g.sock(h).state() == tcp::State::Closed);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Only port 41000 is special: 10.0.2.2:41001 is still the host's loopback, even with a socket set.
+#[cfg(unix)]
+#[test]
+fn sdk_neighbouring_port_still_reaches_the_host_loopback() {
+    let dir = sdk_dir("next");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    assert_ne!(port, super::SDK_PORT);
+    let server = std::thread::spawn(move || {
+        let (mut s, peer) = listener.accept().expect("accept");
+        s.write_all(b"tcp").expect("write");
+        peer
+    });
+    let mut g = Guest::new(Config { sdk_socket: Some(dir.join("sdk.sock")), ..Config::default() });
+    let h = g.connect(port, 49302);
+    g.until("established", |g| g.sock(h).state() == tcp::State::Established);
+    let mut got = Vec::new();
+    g.until("data", |g| {
+        let s = g.sock(h);
+        while s.can_recv() {
+            s.recv(|b| {
+                got.extend_from_slice(b);
+                (b.len(), ())
+            })
+            .expect("recv");
+        }
+        got.len() >= 3
+    });
+    assert!(server.join().expect("server").ip().is_loopback());
+    let _ = std::fs::remove_dir_all(dir);
+}

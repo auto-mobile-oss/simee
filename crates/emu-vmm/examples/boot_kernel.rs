@@ -49,6 +49,7 @@ fn main() -> std::process::ExitCode {
         network: Arc::default(),
         nat_flows: Arc::default(),
         redirects: Arc::default(),
+        sdk_socket: None,
         net_segment: None,
         wifi: false,
         car: None,
