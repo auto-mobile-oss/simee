@@ -447,6 +447,8 @@ pub struct MachineConfig {
     pub nat_flows: Arc<Mutex<sim_core::network::NatFlows>>,
     /// The console's `redir` table: host ports eth0's NAT forwards to the guest (#3149).
     pub redirects: Arc<crate::net::redirect::Redirects>,
+    /// The Unix socket eth0's NAT sends the guest's `10.0.2.2:41000` to ([`crate::net::Config::sdk_socket`]).
+    pub sdk_socket: Option<std::path::PathBuf>,
     /// `net-segment` (#539): a second NIC, `eth1`, on a link subnet whose frames are relayed to
     /// the other members' emu processes. `None`: the guest has the NAT's `eth0` alone.
     pub net_segment: Option<emu_proto::segment::SegmentSpec>,
@@ -804,8 +806,12 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         nat(
             &cfg.network,
             &cfg.nat_flows,
-            Some(cfg.telephony.data_gate()),
-            Some(cfg.redirects.clone()),
+            crate::net::Config {
+                data_off: Some(cfg.telephony.data_gate()),
+                redirects: Some(cfg.redirects.clone()),
+                sdk_socket: cfg.sdk_socket.clone(),
+                ..Default::default()
+            },
             cfg.wifi,
             "net",
             "the network is link only",
@@ -818,8 +824,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         slots[slots::WIFI as usize] = Some(Box::new(virtio::wifi::Wifi::new(nat(
             &cfg.network,
             &cfg.nat_flows,
-            None,
-            None,
+            crate::net::Config { sdk_socket: cfg.sdk_socket.clone(), ..Default::default() },
             true,
             "wifi",
             "wlan0 associates but reaches nothing",
@@ -1318,25 +1323,19 @@ fn hold_then_blank(display: &dyn crate::display::DisplaySink, hold: Option<(&cra
 
 /// A NAT for one of the guest's networks, sharing the console's conditions; link only if it
 /// can't start, recording its connections' starts in `flows`. With Wi-Fi there are two, each taking half the flows one would.
-/// `redirects`: the console's `redir` table, which eth0's serves.
+/// `base` carries what differs per network: `data_off`, `redirects` (the console's `redir` table,
+/// which eth0's serves) and `sdk_socket` (where the guest's `10.0.2.2:41000` goes, on either).
 fn nat(
     network: &Arc<Mutex<sim_core::network::Conditions>>,
     flows: &Arc<Mutex<sim_core::network::NatFlows>>,
-    data_off: Option<Arc<std::sync::atomic::AtomicBool>>,
-    redirects: Option<Arc<crate::net::redirect::Redirects>>,
+    base: crate::net::Config,
     wifi: bool,
     what: &str,
     fallback: &str,
 ) -> Box<dyn virtio::net::Backend> {
     let limits = crate::net::Limits::shared(if wifi { 2 } else { 1 });
-    match crate::net::Nat::new(crate::net::Config {
-        network: network.clone(),
-        flows: flows.clone(),
-        limits,
-        data_off,
-        redirects: redirects.clone(),
-        ..Default::default()
-    }) {
+    let redirects = base.redirects.clone();
+    match crate::net::Nat::new(crate::net::Config { network: network.clone(), flows: flows.clone(), limits, ..base }) {
         Ok(n) => Box::new(n),
         Err(e) => {
             eprintln!("emu: {what}: no NAT ({e}); {fallback}");

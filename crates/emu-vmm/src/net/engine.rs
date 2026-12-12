@@ -1,7 +1,7 @@
 //! The NAT's net thread: guest frames in, host sockets out, and back.
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -12,7 +12,7 @@ use smoltcp::phy::{self, Checksum, DeviceCapabilities, Medium};
 use smoltcp::socket::tcp;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpListenEndpoint};
 
-use super::host::{self, Resolver};
+use super::host::{self, Resolver, Stream};
 use super::packet::{self, Frame, Link};
 use super::redirect::{self, Listener, Redirects, Sock};
 use super::shape::{self, Bucket, Downlink, Loss};
@@ -146,7 +146,7 @@ enum TcpState {
 }
 
 struct TcpFlow {
-    stream: TcpStream,
+    stream: Stream,
     state: TcpState,
     ready: PollFlags,
     /// The host closed its half (read returned 0).
@@ -162,7 +162,7 @@ struct TcpFlow {
 }
 
 impl TcpFlow {
-    fn new(stream: TcpStream, state: TcpState) -> TcpFlow {
+    fn new(stream: Stream, state: TcpState) -> TcpFlow {
         TcpFlow {
             stream,
             state,
@@ -731,14 +731,21 @@ impl Engine {
             self.wire.rx.push_back(syn);
             return;
         }
-        let Some(to) = self.host_addr(key.1) else {
+        // The SDK channel's address goes to its Unix socket, not the host's loopback.
+        let sdk = self.cfg.sdk_socket.clone().filter(|_| *key.1.ip() == self.cfg.gateway && key.1.port() == super::SDK_PORT);
+        let to = if sdk.is_some() { Some(SocketAddr::V4(key.1)) } else { self.host_addr(key.1) };
+        let Some(to) = to else {
             self.wire.rx.push_back(syn);
             return;
         };
         // The guest's socket exists from this SYN on, whether or not the host's connect succeeds.
         let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         self.cfg.flows.lock().unwrap_or_else(|p| p.into_inner()).opened_tcp(key.0, key.1, ms);
-        match host::connect(to) {
+        let connected = match sdk {
+            Some(path) => host::connect_unix(&path).map(|s| (s, true)),
+            None => host::connect(to),
+        };
+        match connected {
             Ok((stream, true)) => self.accept_tcp(key, stream, syn),
             Ok((stream, false)) => {
                 self.tcp.insert(key, TcpFlow::new(stream, TcpState::Connecting(syn)));
@@ -750,7 +757,7 @@ impl Engine {
     /// The host side connected: a smoltcp socket listening on the destination takes the SYN.
     /// Frames already queued are processed first, so this socket is the only one listening
     /// there when the SYN arrives.
-    fn accept_tcp(&mut self, key: Key, stream: TcpStream, syn: Vec<u8>) {
+    fn accept_tcp(&mut self, key: Key, stream: Stream, syn: Vec<u8>) {
         self.poll_iface();
         let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_RX]), tcp::SocketBuffer::new(vec![0; TCP_TX]));
         s.set_nagle_enabled(false);
@@ -892,7 +899,7 @@ impl Engine {
     /// A host client connected to a redirection: a smoltcp connection from the gateway at the
     /// client's port (another, when a flow has that one) to the guest's port. Its SYN goes at
     /// this pass's poll; the client's data waits in its socket until the guest accepts.
-    fn open_inbound(&mut self, stream: TcpStream, client_port: u16, guest_port: u16) {
+    fn open_inbound(&mut self, stream: std::net::TcpStream, client_port: u16, guest_port: u16) {
         let Ok(stream) = host::accepted(stream) else { return };
         let guest = SocketAddrV4::new(redirect::GUEST, guest_port);
         let mut local = client_port;
@@ -1199,7 +1206,7 @@ fn log_dns(dns: &sim_core::dns::SharedDnsLog, guest: SocketAddrV4, response: boo
 
 /// Writes what's left of a drained connection to the host, from `at`, until it's all gone or
 /// the host's buffer is full: whether it is full, and whether the host failed.
-fn drain(stream: &TcpStream, rest: &[u8], at: &mut usize) -> (bool, bool) {
+fn drain(stream: &Stream, rest: &[u8], at: &mut usize) -> (bool, bool) {
     while *at < rest.len() {
         match (&mut &*stream).write(&rest[*at..]) {
             Ok(0) => return (false, true),

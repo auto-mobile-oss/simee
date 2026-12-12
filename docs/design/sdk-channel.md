@@ -240,8 +240,9 @@ The MCP resource `simee://devices/{device}/sdk-events/{bundle_id}` reads the fir
 
 ## Open questions, for the issues that build it
 
-- emu's NAT redirect is new code in `emu-vmm`'s network (#2479). If it turns out costly, the
-  `adb reverse` endpoint alone works on emu too, with adb on the path.
+- emu's NAT redirect is built (#3431): `emu-vmm`'s `net::Config::sdk_socket`, set by `apps/emu` to
+  `<avd>/simee/sdk.sock`, sends the guest's connections to `10.0.2.2:41000` there (RST when nothing
+  listens; unsupported on Windows). The AVD check with the Playground fixture stays in #2479.
 - Whether an Android app without the `INTERNET` permission can connect to `127.0.0.1` over the
   reverse port is untested. The SDK's manifest declares only `ACCESS_NETWORK_STATE`, so the port
   may have to add `INTERNET` to its debug manifest.
