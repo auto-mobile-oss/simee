@@ -709,6 +709,7 @@ pub mod capability;
 pub mod conn;
 pub mod feed;
 pub mod ring;
+pub mod view;
 
 #[cfg(test)]
 mod tests;
