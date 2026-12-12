@@ -215,6 +215,47 @@ pub fn from_i420_bt709(width: u32, height: u32, y: &[u8], u: &[u8], v: &[u8]) ->
     Some(Frame { width, height, rgba })
 }
 
+/// sRGB-encoded 8-bit level to linear light.
+fn srgb_to_linear(level: u8) -> f32 {
+    let c = f32::from(level) / 255.0;
+    if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Linear light to an sRGB-encoded 8-bit level, rounded.
+fn linear_to_srgb(c: f32) -> u8 {
+    let c = c.clamp(0.0, 1.0);
+    let s = if c <= 0.003_130_8 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    (s * 255.0 + 0.5) as u8
+}
+
+/// The frame's mip chain, level 0 (the frame itself) down to 1x1: each level halves the one above
+/// (rounding down, at least 1) by averaging each 2x2 block in linear light, as a GPU's sRGB texture filters, so a
+/// picture drawn far smaller than itself is sampled from a level near its size and its text doesn't
+/// shimmer as the view moves. Alpha averages as it is. Deterministic: no GPU or clock.
+pub fn mip_chain(frame: &Frame) -> Vec<Frame> {
+    let mut chain = vec![frame.clone()];
+    while let Some(top) = chain.last().filter(|f| f.width > 1 || f.height > 1) {
+        let (w, h) = ((top.width / 2).max(1), (top.height / 2).max(1));
+        let at = |x: u32, y: u32, k: usize| {
+            let (x, y) = (x.min(top.width - 1) as usize, y.min(top.height - 1) as usize);
+            top.rgba.get((y * top.width as usize + x) * 4 + k).copied().unwrap_or(0)
+        };
+        let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let block = [(2 * x, 2 * y), (2 * x + 1, 2 * y), (2 * x, 2 * y + 1), (2 * x + 1, 2 * y + 1)];
+                for k in 0..3 {
+                    rgba.push(linear_to_srgb(block.iter().map(|&(bx, by)| srgb_to_linear(at(bx, by, k))).sum::<f32>() / 4.0));
+                }
+                rgba.push((block.iter().map(|&(bx, by)| u32::from(at(bx, by, 3))).sum::<u32>() as f32 / 4.0).round() as u8);
+            }
+        }
+        let next = Frame { width: w, height: h, rgba };
+        chain.push(next);
+    }
+    chain
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -229,6 +270,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_mip_chain_halves_to_one_pixel_and_averages_in_linear_light() {
+        // A checker of black and white: its mean in linear light is 0.5, which is sRGB 188, not 128.
+        let rgba = [0u8, 255, 255, 0].iter().flat_map(|&v| [v, v, v, 255]).collect();
+        let chain = mip_chain(&Frame { width: 2, height: 2, rgba });
+        assert_eq!(chain.len(), 2);
+        assert_eq!((chain[1].width, chain[1].height), (1, 1));
+        assert_eq!(chain[1].rgba, vec![188, 188, 188, 255]);
+        let sizes: Vec<_> = mip_chain(&Frame { width: 5, height: 3, rgba: vec![9; 60] }).iter().map(|f| (f.width, f.height)).collect();
+        assert_eq!(sizes, vec![(5, 3), (2, 1), (1, 1)]);
+        // A flat color is the same at every level, and the chain is the same each time.
+        let flat = Frame { width: 4, height: 4, rgba: [10, 120, 250, 255].repeat(16) };
+        assert!(mip_chain(&flat).iter().all(|f| f.rgba.chunks(4).all(|p| p == [10, 120, 250, 255])));
+        assert_eq!(mip_chain(&flat), mip_chain(&flat));
+    }
 
     #[test]
     fn one_pass_bgra_to_rgb_matches_the_two_pass_path_and_skips_stride_padding() {
