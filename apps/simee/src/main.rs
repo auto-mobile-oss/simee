@@ -1858,6 +1858,43 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Android: show, patch, dismiss, inspect or await events of a prototype spec through CtrlProxy;
+    /// prints the result
+    Prototype {
+        device: String,
+        /// show, patch, dismiss, status, inspect or await_event.
+        action: String,
+        /// show: the spec as a file path or JSON text.
+        #[arg(long)]
+        spec: Option<String>,
+        /// patch, dismiss, status and await_event: the prototype's id.
+        #[arg(long)]
+        id: Option<String>,
+        /// patch: the ops as a file path or JSON text (an array).
+        #[arg(long)]
+        patch: Option<String>,
+        /// patch: the revision the patch was built on (needed when an op touches /state).
+        #[arg(long)]
+        base_revision: Option<u64>,
+        /// dismiss: every prototype on the device.
+        #[arg(long)]
+        all: bool,
+        /// await_event: how long to wait, in milliseconds (10000).
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// await_event: only an event of this name.
+        #[arg(long)]
+        name: Option<String>,
+        /// await_event: only an event of this kind (emit, change, ...).
+        #[arg(long)]
+        kind: Option<String>,
+        /// await_event: only an event after this sequence number.
+        #[arg(long)]
+        after_sequence: Option<u64>,
+        /// auto (default) or native; stock answers unsupported.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Wake the screen and dismiss the lock screen (Android: with the PIN when the lock is secure);
     /// prints the result: the steps it took and the screen's state after
     WakeAndUnlock {
@@ -3907,6 +3944,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 "timeout_ms": timeout_ms, "bundle_id": bundle_id, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("ctrlproxy", params)?)?)?;
         }
+        Cmd::Prototype { device, action, spec, id, patch, base_revision, all, timeout_ms, name, kind, after_sequence, backend } => {
+            let ops = patch.as_deref().map(prototype_ops).transpose()?;
+            let params = json!({"device": device, "action": action, "spec": spec, "id": id, "patch": ops, "base_revision": base_revision,
+                "all": all.then_some(true), "timeout_ms": timeout_ms, "name": name, "kind": kind, "after_sequence": after_sequence,
+                "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("prototype", params)?)?)?;
+        }
         Cmd::Siri { device, phrase, backend } => {
             let r = call("siri", json!({"device": device, "phrase": phrase, "backend": backend}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
@@ -4921,6 +4965,16 @@ fn wake_and_unlock_params(device: &str, pin: Option<String>, timeout: Option<u64
         params["backend"] = json!(b);
     }
     params
+}
+
+/// `prototype --patch`: the ops, from JSON text or the file that holds it.
+fn prototype_ops(arg: &str) -> Result<Value> {
+    let text = if arg.trim_start().starts_with('[') {
+        arg.to_owned()
+    } else {
+        std::fs::read_to_string(arg).with_context(|| format!("reading {arg}"))?
+    };
+    serde_json::from_str(&text).with_context(|| "--patch isn't a JSON array of ops")
 }
 
 /// `screen_lock`'s parameters: each credential given, `none` when asked, and the backend.
@@ -6727,6 +6781,23 @@ mod tests {
         ));
         assert!(matches!(parse(&["ctrlproxy", "d"]), Ok(Cmd::Ctrlproxy { action: None, .. })), "status by default");
         assert!(parse(&["ctrlproxy", "d", "stop", "--port", "70000"]).is_err(), "a port is 16 bits");
+    }
+
+    #[test]
+    fn prototype_takes_an_action_and_its_parts() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(
+            parse(&["prototype", "d", "patch", "--id", "home", "--patch", "[]", "--base-revision", "3"]),
+            Ok(Cmd::Prototype { action, id: Some(id), patch: Some(_), base_revision: Some(3), all: false, .. }) if action == "patch" && id == "home"
+        ));
+        assert!(matches!(parse(&["prototype", "d", "dismiss", "--all"]), Ok(Cmd::Prototype { all: true, .. })));
+        assert!(matches!(
+            parse(&["prototype", "d", "await_event", "--id", "h", "--timeout-ms", "50"]),
+            Ok(Cmd::Prototype { timeout_ms: Some(50), .. })
+        ));
+        assert!(parse(&["prototype", "d"]).is_err(), "an action is required");
+        assert_eq!(prototype_ops(r#"[{"op":"remove","path":"/data/a"}]"#).expect("ops")[0]["op"], "remove");
+        assert!(prototype_ops("{}").is_err());
     }
 
     #[test]

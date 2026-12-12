@@ -268,6 +268,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "screen_lock" => Set,
         // Starts or ends a recording of the vibrations apps ask for (#2954): only the mark on the host changes; read only reads.
         "haptics" => Set,
+        // Shows, patches or dismisses a prototype on the device (#3330); `call_effect` lowers its reads.
+        "prototype" => Act,
         // Wakes and unlocks the device (#2450): a device already awake and unlocked is left alone.
         "wake_and_unlock" => Set,
         // Copies a file over the one at the destination (#2475): the device's for push_file, the host's for pull_file.
@@ -380,6 +382,12 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // `haptics {action: read}` only reads the vibrations recorded so far.
     if method == "haptics" && params.get("action").and_then(serde_json::Value::as_str) == Some("read") {
+        return Some(Effect::Read);
+    }
+    // `prototype`'s status, inspect and await_event only read.
+    if method == "prototype"
+        && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("status" | "inspect" | "await_event"))
+    {
         return Some(Effect::Read);
     }
     // `privacy {action: read}` only reads the app's permission states.
@@ -655,6 +663,7 @@ pub fn group(method: &str) -> Option<Group> {
         "display_profile" => Settings,
         "screen_lock" => Settings,
         "haptics" => Debug,
+        "prototype" => Debug,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
         "locale" => Settings,
