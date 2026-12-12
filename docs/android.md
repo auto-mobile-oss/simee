@@ -639,8 +639,11 @@ it has no build for the host. Not yet measured on an arm64 Linux host: `adb devi
 `sys-img/<tag>/sys-img2-3.xml` per tag), picks the newest stable archive for the host
 (platform-tools for the machine it runs on; system images are host-independent; the renderer is
 Apple silicon's on macOS and the host's own elsewhere, so Linux x86_64 gets the `.so` one; Google
-publishes none for arm64 Linux), downloads it with the system's `/usr/bin/curl` (resumable, into `$ANDROID_HOME/.downloads`),
-checks size and sha1, unpacks it with `/usr/bin/unzip` into a staged directory
+publishes none for arm64 Linux), downloads it with the system's curl (`/usr/bin/curl` on macOS,
+System32's `curl.exe` on Windows; resumable, into `$ANDROID_HOME/.downloads`), checks size and
+sha1, unpacks it in-process (the `zip` crate, one code path on every host, so no `unzip` is
+needed; each member's CRC-32 is checked and a member or link that would leave the directory is
+refused, #3671) into a staged directory
 (`.downloads/staged/<package-path>/<revision>/`, with a `staged.json` naming the package,
 revision, sha1, URL, time and size; built in a hidden directory beside it and renamed into
 place whole) and then applies it: a rename into the standard SDK layout.
@@ -654,8 +657,8 @@ run leaves (scratch under `.downloads/scratch/`, half-built stages, rollback ent
 package) is removed by the next run on that package or by pruning, except a scratch directory
 marked `KEPT` after an undo failed, which holds what to move back by hand.
 Installed packages are skipped, manifests are cached for a day, and the archive is deleted once
-unpacked. Disk images (`*.img`) don't go through a plain unzip: each streams out of the archive
-(`unzip -p`) into a file where only non-zero 4 KiB blocks are written, so zero runs stay holes.
+unpacked. Disk images (`*.img`) don't go through a plain unpack: each streams out of the archive
+into a file where only non-zero 4 KiB blocks are written, so zero runs stay holes.
 Most of a system image is zeros: TV 34's 8.6 GB `system.img` takes 1.4 GB and reads back
 byte-identical. Unpacking TV 34 took 64 s instead of 4 min 48 s (unzip writing 8.6 GB, then a pass
 reading it back to punch holes) on a Linux VM, against a 40 s floor for inflating it at all. The SDK is `$ANDROID_HOME` (stock's preference), then `$ANDROID_SDK_ROOT`, else Android Studio's default

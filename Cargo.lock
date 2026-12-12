@@ -3288,6 +3288,7 @@ dependencies = [
  "simee-emu-proto",
  "simee-emu-sdk",
  "simee-emu-sparse",
+ "simee-emu-whpx",
  "simee-encode",
  "simee-host",
  "simee-hostclock",
@@ -3550,6 +3551,7 @@ dependencies = [
  "simee-core",
  "simee-emu-sparse",
  "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]
@@ -4797,6 +4799,7 @@ checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
 dependencies = [
  "constant_time_eq",
  "crc32fast",
+ "flate2",
  "getrandom 0.4.3",
  "indexmap",
  "libc",

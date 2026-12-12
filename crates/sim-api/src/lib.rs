@@ -405,10 +405,13 @@ pub use storage::executes as reclaim_executes;
 pub use tooling::cleanup::{device_names as cleanup_devices, executes as cleanup_executes};
 pub use tooling::{download_decision, pin_loosens, policy_loosens, update_hint};
 
-/// What a `tooling_setup` call with `args` does, for the person confirming it: the Xcode, runtimes
+/// What a `tooling_setup` call with `args` does, for the person confirming it: for Apple's, the Xcode, runtimes
 /// and `xcode-select` asked for, and from the plan saved under its token the step count and every
 /// license it accepts (#1357).
 pub fn setup_consent(args: &serde_json::Value) -> String {
+    if tooling::android_setup::is_android(args) {
+        return tooling::android_setup::consent(state_dir().as_deref(), args);
+    }
     tooling::setup::consent(state_dir().as_deref(), args)
 }
 
