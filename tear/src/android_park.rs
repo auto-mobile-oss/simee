@@ -21,9 +21,10 @@
 //! returned "already parked" with its own inflation still on the balloon (fixed with the
 //! `a_park_that_loses_the_race_gives_the_balloon_back` test). `--plant-bug` (`lost-park-keeps-balloon`)
 //! puts that back: after a park that answered "already parked" the model sets the inflation again.
-//! The second is an open bug (#3685): an unpark followed at once by a park reads the guest's skew
-//! before the unpark has stepped the clock, and the later unpark steps to the lagged time. Its
-//! replay is a race of real threads, so a token reproduces it most of the time, not always.
+//! The second was #3685 (fixed on main while this model was written): an unpark followed at once by
+//! a park read the guest's skew before the unpark had stepped the clock, and the later unpark
+//! stepped to the lagged time. The model found it as a race of real threads, so a token for it
+//! reproduced it most of the time, not always.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -74,7 +75,8 @@ impl Phone {
 
     /// The guest, as an unpark finds it after the freeze: its clock behind by what it stood still.
     fn lag_guest(&self) {
-        self.emu.clock.lock().unwrap_or_else(|e| e.into_inner()).1 = -LAG_S * 1_000_000_000;
+        // The emulator's lead keeps what an earlier freeze took: this one adds to it.
+        self.emu.clock.lock().unwrap_or_else(|e| e.into_inner()).1 -= LAG_S * 1_000_000_000;
         self.adb.guest_clock_offset(-LAG_S);
     }
 
@@ -134,7 +136,9 @@ impl Phone {
         let (Act::Park { balloon: a, force: false }, Act::Park { balloon: b, force: bf }) = (first, second) else {
             return vec![self.do_act(first), self.do_act(second)];
         };
-        self.sync_guest();
+        if !self.frozen() {
+            self.sync_guest();
+        }
         let mut other = Value::Null;
         let mine = self.park(a, false, true, |_| {
             other = self.park(b, bf, false, settled);
@@ -166,18 +170,18 @@ impl Phone {
     }
 
     /// The invariants, at a quiet point.
-    fn breach(&self) -> Option<(&'static str, String, bool)> {
+    fn breach(&self) -> Option<(&'static str, String)> {
         let d = self.device();
         if self.frozen() || self.records.parked(&self.avd).unwrap_or(true) {
             return None;
         }
         let target = d.memory(&self.android, None).map(|r| r.target_bytes >> 20).unwrap_or(0);
         if target != 0 {
-            return Some(("balloon-restored", format!("not parked, and the balloon target is {target} MiB, not the 0 it was"), false));
+            return Some(("balloon-restored", format!("not parked, and the balloon target is {target} MiB, not the 0 it was")));
         }
         let skew = tear_seams::guest_skew_s(&self.android, &d).unwrap_or(0);
         if skew.abs() > 2 {
-            return Some(("clock-restored", format!("not parked, and the guest's clock is {skew} s from the host's, not within 2"), true));
+            return Some(("clock-restored", format!("not parked, and the guest's clock is {skew} s from the host's, not within 2")));
         }
         None
     }
@@ -244,8 +248,8 @@ impl Host for ParkHost {
 
 /// The quiet point's check, carried in the reply for the test to name.
 fn attach(app: &Phone, r: &mut Value) {
-    if let Some((name, msg, known)) = app.breach() {
-        r["breach"] = json!({"name": name, "msg": msg, "known": known});
+    if let Some((name, msg)) = app.breach() {
+        r["breach"] = json!({"name": name, "msg": msg});
     }
 }
 
@@ -294,11 +298,6 @@ impl Test for AndroidParkTest {
         }
         let b = &reply["breach"];
         if let (Some(name), Some(msg)) = (b["name"].as_str(), b["msg"].as_str()) {
-            if b["known"] == json!(true) {
-                let mut f = Failure::known_bug("park-reads-skew-before-the-step").with_issue("#3685");
-                f.message = msg.to_owned();
-                return Err(f);
-            }
             return Err(Failure::assert(name.to_owned(), msg));
         }
         Ok(())

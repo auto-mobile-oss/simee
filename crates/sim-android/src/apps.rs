@@ -115,12 +115,14 @@ impl Device {
         let serial = running.serial();
         let native = crate::adb::Mode::current().native(running.adb_port, &serial, running.simee);
         match (android.adb(), native) {
-            (Some(adb), native) => Ok(Adb { native, ..Adb::bound(adb, serial) }),
+            (Some(adb), native) => Ok(Adb { native, deadlines: android.adb_deadlines, ..Adb::bound(adb, serial) }),
             // Nothing to fall back to: the native client's own error is the one to report. Calls
             // phase 1 doesn't move yet fail as `adb` not found.
-            (None, Some(native)) => {
-                Ok(Adb { native: Some(crate::adb::native::NativeAdb { fallback: false, ..native }), ..Adb::bound(PathBuf::new(), serial) })
-            }
+            (None, Some(native)) => Ok(Adb {
+                native: Some(crate::adb::native::NativeAdb { fallback: false, ..native }),
+                deadlines: android.adb_deadlines,
+                ..Adb::bound(PathBuf::new(), serial)
+            }),
             (None, None) => Err(NO_ADB.into()),
         }
     }
@@ -144,7 +146,7 @@ impl Device {
     /// adb through the `adb` binary only: a method's stock path (#2428).
     pub fn adb_stock(&self, android: &Android) -> Result<Adb, String> {
         let serial = self.running()?.serial();
-        Ok(Adb::bound(android.adb().ok_or(NO_ADB)?, serial))
+        Ok(Adb { deadlines: android.adb_deadlines, ..Adb::bound(android.adb().ok_or(NO_ADB)?, serial) })
     }
 }
 

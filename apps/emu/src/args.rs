@@ -154,8 +154,13 @@ options:
                     emu prints a notice and keeps stock's feed
   -strict-flags     refuse any SDK emulator flag emu doesn't implement, instead of ignoring it
                     with a warning on stderr
-Other SDK emulator flags are ignored with a warning on stderr naming them; a flag that changes what
-boots (-kernel, -system, -data, ...) says so (the table: docs/android.md, SDK emulator flags).
+  -simee-lenient-flags
+                    ignore the flags that change what boots (-kernel, -system, -data, ...) with a
+                    warning on stderr, instead of refusing them
+A flag that changes what boots and that emu doesn't implement (-kernel, -ramdisk, -system, -vendor,
+-data, -initdata, -sdcard, -cache, ...) is refused by name: ignoring it boots another device than
+the script asked for. Other SDK emulator flags are ignored with a warning on stderr naming them
+(the table: docs/android.md, SDK emulator flags).
 A flag stock doesn't have either is refused, as stock refuses it.
 ";
 
@@ -266,6 +271,9 @@ pub struct Opts {
     pub ignored: Vec<String>,
     /// `-strict-flags`: any ignored flag is an error.
     pub strict_flags: bool,
+    /// `-simee-lenient-flags`: the boot-changing flags emu doesn't implement are ignored with a
+    /// warning, not refused.
+    pub lenient_flags: bool,
 }
 
 /// A flag neither emu nor stock knows, as given: refused with stock's own words and exit status
@@ -442,6 +450,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
                 o.ignored.push(format!("-qemu {}", rest.join(" ")));
             }
             "strict-flags" => o.strict_flags = true,
+            "simee-lenient-flags" => o.lenient_flags = true,
             f => match stock_flags::lookup(f) {
                 Some(s) if s.takes_value => {
                     let v = value(f)?;
@@ -468,7 +477,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
 
 impl Opts {
     /// With `-strict-flags`, refuses every flag emu doesn't act on, naming each, so a script's
-    /// whole line is fixed in one go.
+    /// whole line is fixed in one go. Without `-simee-lenient-flags`, refuses the ones that change what
+    /// boots.
     fn check_ignored(&self) -> Result<()> {
         if self.strict_flags && !self.ignored.is_empty() {
             let all: Vec<&str> = self.ignored.iter().map(String::as_str).collect();
@@ -476,6 +486,11 @@ impl Opts {
                 "-strict-flags: emu doesn't implement {} (docs/android.md, SDK emulator flags; without -strict-flags it is ignored with a warning)",
                 all.join(" ")
             );
+        }
+        if !self.lenient_flags
+            && let Some(m) = stock_flags::boot_refusal(&self.ignored)
+        {
+            bail!("{m}");
         }
         Ok(())
     }
@@ -939,7 +954,7 @@ mod tests {
             "-datadir d",
             "-writable-system",
         ] {
-            let o = p(&format!("-avd x {f} -port 5570"));
+            let o = p(&format!("-avd x -simee-lenient-flags {f} -port 5570"));
             assert_eq!(o.ignored, [format!("-{}", f.trim_start_matches('-'))], "{f}");
             assert_eq!(stock_flags::class_of_entry(&o.ignored[0]), Class::Boot, "{f}");
             assert_eq!(o.port, Some(5570));
@@ -986,8 +1001,29 @@ mod tests {
     }
 
     #[test]
-    fn default_mode_warns_about_stock_flags_and_never_refuses_them() {
-        assert!(parse("-avd x -kernel /k -no-skin -dns-server 1.1.1.1".split(' ').map(String::from)).is_ok());
+    fn default_mode_warns_about_harmless_and_unsupported_flags_and_refuses_boot_flags() {
+        assert!(parse("-avd x -no-skin -dns-server 1.1.1.1".split(' ').map(String::from)).is_ok());
+        for f in
+            ["-kernel /k", "-system s", "-data d", "-sdcard c", "-vendor v", "-ramdisk r", "-initdata i", "-cache c", "-writable-system"]
+        {
+            let e = err(&format!("-avd x -no-skin {f} -port 5570"));
+            let name = f.split(' ').next().expect("name");
+            assert!(e.contains(name) && e.contains("-simee-lenient-flags") && !e.contains("-no-skin"), "{f}: {e}");
+            assert!(unknown(&format!("-avd x {f}")).is_none(), "{f} is refused, not unknown");
+        }
+        // Every offender is named at once.
+        let e = err("-avd x -kernel /k -system s");
+        assert!(e.contains("-kernel /k -system s"), "{e}");
+    }
+
+    #[test]
+    fn lenient_flags_restores_the_warning_for_boot_flags() {
+        let o = p("-avd x -simee-lenient-flags -kernel /k -system s -port 5570");
+        assert!(o.lenient_flags && o.port == Some(5570));
+        assert_eq!(o.ignored, ["-kernel /k", "-system s"]);
+        // The flag's position doesn't matter, and -strict-flags still refuses everything.
+        assert_eq!(p("-avd x -kernel /k -simee-lenient-flags").ignored, ["-kernel /k"]);
+        assert!(err("-avd x -strict-flags -simee-lenient-flags -kernel /k").contains("-strict-flags"));
     }
 
     #[test]
@@ -1013,7 +1049,10 @@ mod tests {
         ];
         for (names, value) in tables {
             for name in names.iter().filter(|n| !matches!(**n, "accel" | "no-accel")) {
-                let args = if value { vec![format!("-{name}"), "v".into()] } else { vec![format!("-{name}")] };
+                let mut args = vec!["-simee-lenient-flags".to_string(), format!("-{name}")];
+                if value {
+                    args.push("v".into());
+                }
                 let o = parse(args).expect("parse");
                 assert_eq!(o.ignored.len(), 1, "-{name} is acted on, so it doesn't belong in a table of ignored flags");
             }
@@ -1037,7 +1076,7 @@ mod tests {
             };
             // `-qemu` takes the rest of the line; every other flag gets one value to take or leave.
             // A flag emu implements may refuse that value ("-cores v"): it has an arm, so it's classed.
-            let o = match parse(vec![format!("-{name}"), "v".to_string()]) {
+            let o = match parse(vec!["-simee-lenient-flags".to_string(), format!("-{name}"), "v".to_string()]) {
                 Ok(o) => o,
                 Err(e) if e.downcast_ref::<UnknownOption>().is_some() => {
                     panic!("{line}: help-all prints it, but it is in no table: classify it in sim-core's emu_flags.rs")

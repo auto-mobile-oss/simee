@@ -5,6 +5,7 @@
 - `acpi.rs` (the SSDT that describes the pipe to x86 guests)
 - `board.rs` (DT)
 - `boot.rs`
+- `bt/` (the `bluetooth` port's radios: `controller.rs` the built-in HCI controller, `netsim.rs` the bridge to netsimd, `uwb.rs`; `peripheral.rs` a simulated BLE peripheral as an HCI host on netsimd's packet stream: advertising, one connection, ATT over L2CAP into `sim_core::ble_peripheral`, #3580)
 - `bus.rs`
 - `clock.rs` (the guest clock's runtime, #187: the `Gate` vCPUs pass before each entry, holds and offsets, a step's sub-steps, the rate driver, `ClockBackend` for each hypervisor; the PL031 reads its lead)
 - `devices/` (PL011, PL031, goldfish; `intel_hda.rs`: Intel HDA (ICH6) for API 29 to 31, CORB/RIRB, stream DMA, INTx, and `hda_codec.rs` QEMU's duplex codec; `pci.rs`: config space with capabilities, arm64's ECAM host and x86's type 1 `PciBus` with stock's i440FX and PIIX3, whose `config_address_*`/`config_data_*` the port bus calls for `0xcf8`/`0xcfc`)

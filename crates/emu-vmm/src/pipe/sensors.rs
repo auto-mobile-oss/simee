@@ -755,7 +755,7 @@ mod tests {
         let mut pipe =
             SensorService { sensors: sensors.clone(), clock: None }.open("qemud:sensors", PipeCtx { conn: 1, events: tx }).expect("open");
         let mut req = Vec::new();
-        frame(&mut req, b"set-delay:1000");
+        frame(&mut req, b"set-delay:250");
         frame(&mut req, b"set:light:1");
         assert!(pipe.guest_data(&req, &mut Vec::new()));
         assert_eq!(batch(&rx, Duration::from_secs(2)).expect("enable"), ["light:400"]);
@@ -765,9 +765,9 @@ mod tests {
             assert!(sensors.set("light", vec![lux as f32]));
         }
         assert_eq!(batch(&rx, Duration::from_secs(2)).expect("burst"), ["light:50"]);
-        // The cap is 1 s from the enable batch; `first` was read after it arrived, so a slow host
+        // The cap is 250 ms from the enable batch; `first` was read after it arrived, so a slow host
         // only shortens the gap seen here, by far less than half of it.
-        assert!(first.elapsed() >= Duration::from_millis(500), "rate cap: {:?}", first.elapsed());
+        assert!(first.elapsed() >= Duration::from_millis(125), "rate cap: {:?}", first.elapsed());
         assert_eq!(batch(&rx, Duration::from_millis(150)), None, "one batch for the burst");
         pipe.closed();
     }
@@ -805,21 +805,21 @@ mod tests {
             }
             assert!(pipe.guest_data(&req, &mut Vec::new()));
         };
-        send(&mut pipe, &["set-delay:1000", "set:light:1"]);
+        send(&mut pipe, &["set-delay:250", "set:light:1"]);
         assert_eq!(batch(&rx, Duration::from_secs(2)).expect("enable"), ["light:400"]);
-        // The guest speeds up: the next change no longer waits out the old 1 s.
+        // The guest speeds up: the next change no longer waits out the old 250 ms.
         send(&mut pipe, &["set-delay:10"]);
         let changed = Instant::now();
         assert!(sensors.set("light", vec![1.0]));
         assert_eq!(batch(&rx, Duration::from_secs(2)).expect("change"), ["light:1"]);
         assert!(changed.elapsed() < Duration::from_millis(500), "the new 10 ms cap: {:?}", changed.elapsed());
         // The guest slows down again: a change right after a batch waits for the new delay.
-        send(&mut pipe, &["set-delay:1000"]);
+        send(&mut pipe, &["set-delay:250"]);
         let first = Instant::now();
         assert!(sensors.set("light", vec![2.0]));
         assert_eq!(batch(&rx, Duration::from_secs(3)).expect("capped change"), ["light:2"]);
         // `first` was read after the last batch went out, so a slow host only shortens this gap.
-        assert!(first.elapsed() >= Duration::from_millis(500), "the new 1 s cap: {:?}", first.elapsed());
+        assert!(first.elapsed() >= Duration::from_millis(125), "the new 250 ms cap: {:?}", first.elapsed());
         pipe.closed();
     }
 

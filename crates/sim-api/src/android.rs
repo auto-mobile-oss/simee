@@ -578,7 +578,7 @@ pub fn audio_capture_stop(s: &mut Session, p: &Value) -> Result<Value, String> {
     let id = need_str(p, "capture_id")?;
     let avd = id.strip_prefix(sim_android::audio::CAPTURE_ID_PREFIX).ok_or_else(|| format!("no capture `{id}`"))?;
     let android = s.backend().clone();
-    let d = android.device(avd).map_err(|e| format!("capture `{id}`: {e}"))?;
+    let d = android.avd_device(avd).map_err(|e| format!("capture `{id}`: {e}"))?;
     let c = d.audio_capture_stop()?;
     let mut out = json!({
         "frames": c.stats.frames,
@@ -1018,7 +1018,7 @@ fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value
     }
     let traced = crate::params::opt_bool(p, "settle_trace")?.unwrap_or(false);
     let adb = d.adb(android)?;
-    let mut clock = crate::settle::Host { start: std::time::Instant::now(), every: Duration::from_secs(1) };
+    let mut clock = crate::settle::Host { start: std::time::Instant::now(), every: android.settle_every.unwrap_or(Duration::from_secs(1)) };
     let sample = || adb.cpu_sample().ok().map(|s| (s.uptime_s, settle_tree(&s)));
     let settler = crate::settle::settler(rule, false, traced);
     let crate::settle::Settled { at, settler } = crate::settle::wait(settler, timeout, sample, &mut clock, || crate::settle::Gate::Open);
@@ -1644,14 +1644,15 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             (|_: &mut ()| key_native_check(p), |_: &mut (), (key, scans)| key_native(&d, &key, &scans)),
             (|_: &mut ()| key_stock_check(&d, &android, p), |_: &mut (), (adb, key)| key_stock(&adb, &key)),
         ),
-        // Tasks and their windowing modes (#2483): adb's path only so far.
+        // Tasks and their windowing modes (#2483): the list through the guest agent or adb; a mode
+        // change through adb only so far.
         "tasks" => crate::backend::run(
             "tasks",
             sim_core::platform::Platform::Android,
             p,
             &mut (),
-            |_| None,
-            (|_: &mut ()| Err(crate::tasks::NATIVE_MISSING.to_owned()), |_: &mut (), ()| Err(crate::tasks::NATIVE_MISSING.to_owned())),
+            |_| d.api_level(&android),
+            (|_: &mut ()| crate::tasks::native_agent(&d, &android), |_: &mut (), agent| crate::tasks::tasks_native(&agent)),
             (|_: &mut ()| crate::tasks::stock_adb(&d, &android), |_: &mut (), adb| crate::tasks::tasks_stock(&adb)),
         ),
         // A watch's ambient mode and surfaces (#2523): adb's path only so far.
@@ -2578,9 +2579,10 @@ mod tests {
     fn every_declared_android_method_says_which_backend_ran(shard: usize) {
         let (mut s, root, _adb, _emulator, agent) = agent_session(&format!("backends{shard}"));
         for (method, platform, native, stock) in crate::backend::DECLARED.iter().skip(shard).step_by(BACKEND_SHARDS) {
-            // `app_ops` and `notification_policy` (#2472): the agent runs their service commands on
-            // the fake guest; every other method's agent ops answer from its own tables.
-            if matches!(*method, "app_ops" | "notification_policy" | "notifications" | "notification_post") {
+            // `app_ops` and `notification_policy` (#2472), and `tasks`' dump (#2483): the agent runs
+            // their service commands on the fake guest; every other method's agent ops answer from
+            // its own tables.
+            if matches!(*method, "app_ops" | "notification_policy" | "notifications" | "notification_post" | "tasks") {
                 agent.shell_through(&root.join("sdk/platform-tools/adb"));
             } else {
                 agent.shell_off();
@@ -2630,6 +2632,10 @@ mod tests {
                         // A watch's only (#3265): this session's device is a phone;
                         // `wear_runs_stock_and_reads_the_answers` drives it on a watch.
                         | "wear"
+                        // Start an encoder on the device's frames or `screenrecord` in the guest, which the shared fake adb's host sh lacks:
+                        // `record/stock_tests.rs` runs the stock path on a fake adb and `record/tests.rs` the native one.
+                        | "record_start"
+                        | "record_stop"
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
@@ -3741,6 +3747,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// `tasks` (#2483) on both paths: the guest agent's dump of the activity service reads as the
+    /// stock dump does, so native and stock answer alike, and `auto` takes native.
+    #[test]
+    fn tasks_read_the_same_list_through_the_agent_and_adb() {
+        let (mut s, root, _adb, _emulator, agent) = agent_session("tasks-native");
+        agent.shell_through(&root.join("sdk/platform-tools/adb"));
+        let by = |s: &mut Session, backend: &str| {
+            let mut out = run(s, "tasks", json!({"backend": backend})).unwrap_or_else(|e| panic!("tasks {backend}: {e}"));
+            assert_eq!(out["backend_used"], backend, "{out}");
+            out.as_object_mut().expect("object").remove("backend_used");
+            out
+        };
+        let (native, stock) = (by(&mut s, "native"), by(&mut s, "stock"));
+        assert_eq!(native, stock);
+        assert_eq!((native["count"].as_u64(), native["resumed_task"].as_u64()), (Some(2), Some(12)), "{native}");
+        let auto = run(&mut s, "tasks", json!({})).expect("auto");
+        assert_eq!(auto["backend_used"], "native", "{auto}");
+        let asked = agent.requests.lock().expect("requests").clone();
+        assert!(asked.iter().any(|r| r["op"] == "svc" && r["service"] == "activity" && r["args"] == json!(["activities"])), "{asked:?}");
+        // The agent's failure is native's error, and auto falls back to adb for a read.
+        agent.shell_off();
+        let e = run(&mut s, "tasks", json!({"backend": "native"})).expect_err("no guest");
+        assert!(e.starts_with("tasks: ") && e.contains("dumpsys activity"), "{e}");
+        let auto = run(&mut s, "tasks", json!({})).expect("auto falls back");
+        assert_eq!((&auto["backend_used"], &auto["count"]), (&json!("stock"), &json!(2)), "{auto}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// `tasks` and `window_mode` (#2483) over adb: the list parses, a mode change reads back, and
     /// the paths the guest refuses or ignores say so.
     #[test]
@@ -3757,8 +3791,6 @@ mod tests {
             "{out}"
         );
         assert_eq!(out["tasks"][0]["activities"][0]["component"], "com.example.app/.MainActivity");
-        let e = run(&mut s, "tasks", json!({"backend": "native"})).expect_err("no native");
-        assert!(e.contains("native"), "{e}");
 
         // Freeform: the settings go on, the start takes, the resize shows.
         std::fs::write(tools.join("activities.mode5"), dump_with("freeform", "[0,0][1080,2400]")).expect("mode5");
@@ -4276,6 +4308,8 @@ mod tests {
     #[test]
     fn launch_waits_for_the_app_to_come_to_the_front() {
         let (mut s, root, _adb, _emulator) = agentless_session("launchfront");
+        // Settings runs (#3373: the fake's `pidof` knows no Settings, which waits out the pid wait).
+        shell_answers(&root, "pidof -s com.android.settings", "1234\n");
         // The fake guest keeps Settings in front, so Settings is up at once.
         let answer = run(&mut s, "launch", json!({"bundle_id": "com.android.settings", "activity": ".Settings", "wait_foreground": true}))
             .expect("front");
@@ -4553,13 +4587,17 @@ mod tests {
         );
         let env = run(&mut s, "exec", json!({"program": "sh", "args": ["-c", "echo $SIMEE_Y"], "env": {"SIMEE_Y": "z"}})).expect("env");
         assert_eq!(env["stdout"], "z\n");
-        let capped = run(&mut s, "exec", json!({"program": "yes", "max_bytes": 10})).expect("capped");
+        // #3373: each long-running program here lets go of adb's pipes once adb is stopped, so the
+        // capture's grace for a process holding them isn't waited out: `yes` ends on its own
+        // (well past the cap) and `sleep` writes nowhere.
+        let capped = run(&mut s, "exec", json!({"program": "sh", "args": ["-c", "yes | head -c 4096"], "max_bytes": 10})).expect("capped");
         assert_eq!(
             (&capped["stdout"], &capped["truncated"], &capped["exit_code"]),
             (&json!("y\ny\ny\ny\ny\n"), &json!(true), &Value::Null)
         );
-        let err = run(&mut s, "exec", json!({"program": "sleep", "args": ["5"], "timeout_s": 1})).expect_err("timeout");
-        assert!(err.starts_with("`sleep` timed out after 1s"), "{err}");
+        let sleeps = json!({"program": "sh", "args": ["-c", "exec sleep 5 >/dev/null 2>&1"], "timeout_s": 1});
+        let err = run(&mut s, "exec", sleeps).expect_err("timeout");
+        assert!(err.starts_with("`sh` timed out after 1s"), "{err}");
         assert_eq!(run(&mut s, "exec", json!({})), Err("missing string parameter `program`".into()));
         std::fs::remove_dir_all(root).ok();
     }
@@ -5059,7 +5097,7 @@ mod tests {
 
     #[test]
     fn settle_waits_for_a_quiet_guest_and_answers_in_the_ios_shape() {
-        let (mut s, root, adb, _emulator) = session("settle");
+        let (mut s, root, adb, _emulator) = quick_settle_session("settle");
         // The fake guest: system_server at 60% of a core over the first second, 2% after.
         let r = run(&mut s, "settle", json!({"window_s": 1, "cpu_pct": 10, "timeout_s": 30})).expect("settled");
         let mut keys: Vec<&str> = r.as_object().expect("object").keys().map(String::as_str).collect();
@@ -5076,19 +5114,32 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    /// The settle session's fake adb, with `dumpsys window displays` answering `focus` (the rest
-    /// still the fake's).
-    fn focus_is(root: &std::path::Path, focus: &str) {
+    /// [`session`] whose `settle` probes follow each other at once: the fake guest's uptime moves
+    /// 1 s per probe (#3373).
+    fn quick_settle_session(tag: &str) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator) {
+        session_with(tag, |android, _| android.settle_every = Some(Duration::from_millis(10)))
+    }
+
+    /// The session's fake adb, with `adb shell <line>` answering `out` (the rest still the
+    /// fake's). Once per session.
+    fn shell_answers(root: &std::path::Path, line: &str, out: &str) {
         let dir = root.join("sdk/platform-tools");
         std::fs::rename(dir.join("adb"), dir.join("adb.fake")).expect("move the fake");
-        std::fs::write(dir.join("focus.txt"), focus).expect("focus");
-        let wrapper = "d=\"$(dirname \"$0\")\"\ncase \"$*\" in\n  *\"shell dumpsys window displays\") cat \"$d/focus.txt\";;\n  *) exec \"$d/adb.fake\" \"$@\";;\nesac\n";
-        sim_android::testing::write_script(&dir.join("adb"), wrapper);
+        std::fs::write(dir.join("answer.txt"), out).expect("answer");
+        let wrapper = format!(
+            "d=\"$(dirname \"$0\")\"\ncase \"$*\" in\n  *\"shell {line}\") cat \"$d/answer.txt\";;\n  *) exec \"$d/adb.fake\" \"$@\";;\nesac\n"
+        );
+        sim_android::testing::write_script(&dir.join("adb"), &wrapper);
+    }
+
+    /// The settle session's fake adb, with `dumpsys window displays` answering `focus`.
+    fn focus_is(root: &std::path::Path, focus: &str) {
+        shell_answers(root, "dumpsys window displays", focus);
     }
 
     #[test]
     fn a_quiet_guest_with_an_anr_dialog_in_front_is_not_settled_and_says_whose() {
-        let (mut s, root, _adb, _emulator) = session("settleanr");
+        let (mut s, root, _adb, _emulator) = quick_settle_session("settleanr");
         focus_is(
             &root,
             "  Display: mDisplayId=0 rootTasks=2\n  mCurrentFocus=Window{8f1c2a3 u0 Application Not Responding: com.android.systemui}\n",
@@ -5101,7 +5152,7 @@ mod tests {
 
     #[test]
     fn a_quiet_guest_with_the_launcher_in_front_still_settles() {
-        let (mut s, root, _adb, _emulator) = session("settlefocus");
+        let (mut s, root, _adb, _emulator) = quick_settle_session("settlefocus");
         focus_is(
             &root,
             "  Display: mDisplayId=0 rootTasks=2\n  mCurrentFocus=Window{4c2d1e0 u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}\n",

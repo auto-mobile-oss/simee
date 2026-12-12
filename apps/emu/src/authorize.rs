@@ -466,13 +466,17 @@ mod tests {
         let android = sdk.join(".android");
         std::fs::create_dir_all(&android).expect("android dir");
         std::fs::write(android.join("adbkey.pub"), "QAAAAB== user@host\n").expect("pub");
-        // An adb that is slow and then fails: no device, no root.
+        // An adb that waits for the test's go-ahead (bounded, so a failed test can't hang it) and
+        // then fails: no device, no root.
         let adb = sdk.join("adb");
-        sim_core::script::write_script(&adb, "sleep 1\nexit 1\n");
+        let release = sdk.join("release");
+        let wait = format!("n=0\nwhile [ ! -e '{}' ] && [ $n -lt 1000 ]; do n=$((n+1)); sleep 0.01; done\nexit 1\n", release.display());
+        sim_core::script::write_script(&adb, &wait);
         let fb = decide(&play, &sdk, true, false, false, Host { adb: Some(adb), android_dir: Some(android) }).expect("authorizes");
         let first = fb.on_boot_completed("emulator-5554".into(), Duration::ZERO).expect("starts");
         // The guest reset before the first finished: its next debug boot's completion is refused.
         assert!(fb.on_boot_completed("emulator-5554".into(), Duration::ZERO).is_none(), "one at a time");
+        std::fs::write(&release, "").expect("release the fake adb");
         first.join().expect("thread");
         assert!(!fb.pending(), "the next boot is the normal one");
         assert!(sdk.join(AUTHORIZE_PENDING).exists(), "a failed authorization is still owed");

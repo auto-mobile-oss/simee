@@ -1,0 +1,17 @@
+# The gfxstream renderer simee releases from its fork, auto-mobile-oss/gfxstream (#3098): one tag
+# and, per host, one archive pinned by size and SHA-256. `emu -provision-renderer` reads this file
+# (crates/emu-sdk/src/fork.rs); a new release edits it and nothing else. Google's prebuilt stays
+# the default and the fallback, except on arm64 Linux, which has none.
+#
+# release: the fork's tag; the archives are its release assets.
+# commit, upstream: the fork's commit the tag builds and the google/gfxstream commit under it.
+# asset: `<host> <file> <size> <sha256>`, one per host (macos-arm64, linux-x86_64, linux-arm64).
+#   Each archive holds `lib64/libgfxstream_backend.{dylib,so}`, LICENSE and BUILD-INFO.json.
+#   The values are the release's own SHA256SUMS, cross-checked against `sha256sum` and the size
+#   of each downloaded asset (`gh release download --repo auto-mobile-oss/gfxstream <release>`).
+release=simee-2026.12.12
+commit=ef85941933d76722e43717cfe6f8aec1735615af
+upstream=d5932aa77913e6cfddaf44ca27d6528536e6384a
+asset=macos-arm64 gfxstream-backend-simee-2026.12.12-macos-arm64.tar.gz 2278508 1e634da4fafebb5cd2c9d2053b7a3b2b985cef15d3babb02f9a73d39b3ca8308
+asset=linux-x86_64 gfxstream-backend-simee-2026.12.12-linux-x86_64.tar.gz 3017342 70fa58d4117b6a4e96a9096779d180b120237eaadf96028c2032ce83fd1586b6
+asset=linux-arm64 gfxstream-backend-simee-2026.12.12-linux-arm64.tar.gz 2820479 58b5168d8e36f741dfa92d7f3aa9dde1a49d32a717d2ce18df05df58ce066961

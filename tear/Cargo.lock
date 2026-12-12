@@ -2062,6 +2062,7 @@ dependencies = [
  "simee-core",
  "simee-emu-avd",
  "simee-emu-vmm",
+ "simee-netshape",
  "simee-recording",
  "tear-host",
 ]
