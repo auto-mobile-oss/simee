@@ -123,6 +123,7 @@
 - `paste.rs` (`type_text`: which characters are typed and which pasted, and the hex form of the exact clipboard)
 - `pixels.rs` (framebuffer pixel conversion shared by the iOS framebuffer (BGRA `IOSurface`) and the Android scanout (virtio-gpu formats): `PixelFormat`, conversion to RGBA, red/blue swaps, downscaling and nearest-neighbor resizing; not the screenshot diff, which is `diff/pixels.rs`)
 - `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in `store.rs`, record manifests and their index in `record.rs`; the one module here that does file I/O; `examples/perf_bench.rs`, docs/research/perf-store.md; `live.rs`, budget rules over an in-memory head for the desktop's live alerts, #670, no file I/O)
+- `pin_dialog.rs` (the launcher's "Add to home screen" pin dialog in an observe tree, #3642: the accept button's label and center, a cancel label with no accept, or no dialog; over AutoMobile's API 30, 33 and 37 captures)
 - `pipe.rs` (Windows named-pipe names, the SID-based default name and the owner-only SDDL: text only, tested everywhere)
 - `platform.rs` (Android vs iOS, Apple and Android sub-platforms)
 - `plist.rs` (flat XML plists and `xml_to_json`; `plist/binary.rs`: `bplist00` reader and writer; `plist/archive.rs`: the NSKeyedArchiver encoder and decoder for NSString, NSNumber, NSArray, NSDictionary, NSNull, NSUUID, NSURL, NSData and other classes such as `XCTCapabilities`, #3350)

@@ -187,6 +187,7 @@ pub use sim_trace::choreographer;
 #[cfg(not(target_family = "wasm"))]
 pub mod perf;
 pub use sim_trace::perfetto;
+pub mod pin_dialog;
 pub mod pipe;
 pub mod pixels;
 pub mod platform;
