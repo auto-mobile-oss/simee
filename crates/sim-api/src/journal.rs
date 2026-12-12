@@ -47,8 +47,8 @@ pub const COVERAGE: &[(&str, Coverage)] = &[
     ("status_bar", Coverage::Pending),
     ("network_shape", Coverage::Pending),
     ("privacy", Coverage::Pending),
-    ("ime", Coverage::Pending),
-    ("rotate", Coverage::Pending),
+    ("ime", Coverage::Journaled("ime:<current|enabled>", "ime current")),
+    ("rotate", Coverage::Journaled("setting:system:<accelerometer_rotation|user_rotation>", "settings get")),
     ("system", Coverage::Pending),
     ("display_profile", Coverage::Pending),
     ("app_links", Coverage::Pending),
@@ -92,71 +92,147 @@ pub(crate) fn waits() -> bool {
     !journal().lapsed(|_| None).is_empty()
 }
 
-/// A setter's prior, read before it ran.
+/// A setter's prior, read before it ran: one [`Item`] per setting it can change.
 pub(crate) struct Pending {
     device: String,
     owner: String,
     method: &'static str,
+    items: Vec<Item>,
+    delete: bool,
+}
+
+/// One journaled setting of a setter: its kind and key, what it held, and how to address it.
+struct Item {
     kind: String,
     key: String,
     prior: Prior,
     target: Value,
-    delete: bool,
 }
+
+const ENABLED: &str = "ime:enabled";
+const CURRENT: &str = "ime:current";
+const ROTATION_LOCK: &str = "accelerometer_rotation";
+const USER_ROTATION: &str = "user_rotation";
+const IME_DEFAULT: &str = "default_input_method";
 
 /// Before a setter: reads the value it will replace, when the device is leased. `None` for any
 /// other call.
 pub(crate) fn before(s: &mut Session, method: &str, p: &Value) -> Option<Pending> {
-    if method != "settings" || REVERTING.with(Cell::get) || !matches!(str_param(p, "action"), Some("put" | "delete")) {
+    if REVERTING.with(Cell::get) {
         return None;
     }
-    let (Some(ns), Some(key)) = (str_param(p, "namespace"), str_param(p, "key")) else { return None };
+    let method = match method {
+        "settings" if matches!(str_param(p, "action"), Some("put" | "delete")) => "settings",
+        "ime" if matches!(str_param(p, "action"), Some("set" | "enable" | "disable" | "reset")) => "ime",
+        "rotate" if matches!(crate::android_display_profile::rotation_request(p), Ok(Some(_))) => "rotate",
+        _ => return None,
+    };
     let device = crate::lease::device_key(s, p).ok()?;
     let owner = crate::lease::holder(&device)?;
     let (platform, id) = crate::methods::resolve(s, p).ok()?;
     if platform != Platform::Android {
         return None;
     }
-    let mut target = json!({"device": id, "platform": "android", "namespace": ns, "key": key});
+    let mut base = json!({"device": id, "platform": "android"});
     if let Some(user) = p.get("user").filter(|u| !u.is_null()) {
-        target["user"] = user.clone();
+        base["user"] = user.clone();
     }
-    let mut read = target.clone();
-    read["action"] = json!("get");
-    if let Some(backend) = p.get("backend").filter(|b| !b.is_null()) {
-        read["backend"] = backend.clone();
+    // The prior is read on the path the setter runs on (`rotate` has only adb's).
+    let mut backend = json!({});
+    if let Some(b) = p.get("backend").filter(|b| !b.is_null()) {
+        backend["backend"] = b.clone();
     }
-    let prior = match crate::methods::call(s, "settings", &read) {
-        Ok(got) => Prior::from_read(got["value"].as_str().map(str::to_owned)),
-        Err(why) => Prior::Unobservable(why),
+    let with = |extra: Value| {
+        let mut q = base.clone();
+        for (k, v) in extra.as_object().into_iter().chain(backend.as_object()).flatten() {
+            q[k] = v.clone();
+        }
+        q
     };
-    Some(Pending {
-        device,
-        owner,
-        method: "settings",
-        kind: format!("setting:{ns}:{key}"),
-        key: key.to_owned(),
-        prior,
-        target,
-        delete: str_param(p, "action") == Some("delete"),
-    })
+    let setting = |s: &mut Session, ns: &str, key: &str| {
+        let mut target = base.clone();
+        target["namespace"] = json!(ns);
+        target["key"] = json!(key);
+        let read = with(json!({"action": "get", "namespace": ns, "key": key}));
+        let prior = match crate::methods::call(s, "settings", &read) {
+            Ok(got) => Prior::from_read(got["value"].as_str().map(str::to_owned)),
+            Err(why) => Prior::Unobservable(why),
+        };
+        Item { kind: format!("setting:{ns}:{key}"), key: key.to_owned(), prior, target }
+    };
+    let mut delete = false;
+    let items = match method {
+        "settings" => {
+            let (ns, key) = (str_param(p, "namespace")?, str_param(p, "key")?);
+            delete = str_param(p, "action") == Some("delete");
+            vec![setting(s, ns, key)]
+        }
+        "rotate" => {
+            let (lock, user) = crate::android_display_profile::rotation_request(p).ok()??;
+            let mut items = Vec::new();
+            if user.is_some() {
+                items.push(setting(s, "system", USER_ROTATION));
+            }
+            if lock.is_some() {
+                items.push(setting(s, "system", ROTATION_LOCK));
+            }
+            items
+        }
+        _ => {
+            let read = with(json!({"action": "current"}));
+            let (current, enabled) = match crate::methods::call(s, "ime", &read) {
+                Ok(got) => (
+                    Prior::from_read(got["current"].as_str().map(str::to_owned)),
+                    joined(&got["enabled"])
+                        .map_or_else(|| Prior::Unobservable("`ime current` didn't list the enabled methods".into()), Prior::Value),
+                ),
+                Err(why) => (Prior::Unobservable(why.clone()), Prior::Unobservable(why)),
+            };
+            // The enabled set goes back first, so the default it names is enabled when it is set.
+            vec![
+                Item { kind: CURRENT.into(), key: "current".into(), prior: current, target: base.clone() },
+                Item { kind: ENABLED.into(), key: "enabled".into(), prior: enabled, target: base },
+            ]
+        }
+    };
+    Some(Pending { device, owner, method, items, delete })
+}
+
+/// An `enabled` array as the journal keeps it: the ids, sorted, joined with `:` as Android does.
+fn joined(list: &Value) -> Option<String> {
+    let mut ids: Vec<&str> = list.as_array()?.iter().filter_map(Value::as_str).collect();
+    ids.sort_unstable();
+    Some(ids.join(":"))
+}
+
+/// The value the device read back for `item`, from its setter's answer.
+fn applied(pending: &Pending, item: &Item, made: &Value) -> Option<String> {
+    match (pending.method, item.kind.as_str()) {
+        ("ime", ENABLED) => joined(&made["enabled"]),
+        ("ime", _) => made["current"].as_str().map(str::to_owned),
+        ("rotate", _) if item.key == ROTATION_LOCK => made["locked"].as_bool().map(|l| if l { "0" } else { "1" }.to_owned()),
+        ("rotate", _) => made[USER_ROTATION].as_u64().map(|r| r.to_string()),
+        _ => (!pending.delete).then(|| made["value"].as_str().map(str::to_owned)).flatten(),
+    }
 }
 
 /// After a setter: records `pending` when the setter worked.
 pub(crate) fn after(pending: Option<Pending>, result: &Result<Value, String>) {
     let (Some(pending), Ok(made)) = (pending, result) else { return };
-    let applied = if pending.delete { None } else { made["value"].as_str().map(str::to_owned) };
-    journal().record(Change {
-        device: &pending.device,
-        owner: &pending.owner,
-        kind: &pending.kind,
-        key: &pending.key,
-        method: pending.method,
-        backend_used: made["backend_used"].as_str(),
-        prior: pending.prior,
-        applied,
-        target: pending.target,
-    });
+    for item in &pending.items {
+        let applied = applied(&pending, item, made);
+        journal().record(Change {
+            device: &pending.device,
+            owner: &pending.owner,
+            kind: &item.kind,
+            key: &item.key,
+            method: pending.method,
+            backend_used: made["backend_used"].as_str(),
+            prior: item.prior.clone(),
+            applied,
+            target: item.target.clone(),
+        });
+    }
     crate::awake::maintain();
 }
 
@@ -204,44 +280,104 @@ fn revert_one(s: &mut Session, e: &Entry) -> Value {
     let tries: Vec<Option<&str>> = vec![e.backend_used.as_deref(), None];
     let mut last = String::new();
     for path in tries {
-        let with = |action: &str, extra: Option<(&str, Value)>| {
-            let mut q = e.target.clone();
-            q["action"] = json!(action);
-            if let Some(path) = path {
-                q["backend"] = json!(path);
-            }
-            if let Some((k, v)) = extra {
-                q[k] = v;
-            }
-            q
-        };
-        let got = match crate::lease::trusted(|| crate::methods::call(s, "settings", &with("get", None))) {
+        let (current, used) = match crate::lease::trusted(|| read_now(s, e, path)) {
             Ok(got) => got,
             Err(why) => {
                 last = why;
                 continue;
             }
         };
-        let used = got["backend_used"].as_str().map(str::to_owned);
         let used = used.as_deref();
-        let current = got["value"].as_str();
-        return match sim_core::journal::decide(e, current) {
+        return match sim_core::journal::decide(e, current.as_deref()) {
             Decision::AlreadyBack => step(State::Reverted, "reverted", used, None),
             Decision::Diverged => step(State::Diverged, "diverged", used, None),
             Decision::Unrevertable(why) => step(State::Abandoned, "revert_failed", used, Some(format!("the prior is unknown: {why}"))),
-            Decision::Write(back) => {
-                let write = match back {
-                    Some(v) => with("put", Some(("value", json!(v)))),
-                    None => with("delete", None),
-                };
-                match crate::lease::trusted(|| crate::methods::call(s, "settings", &write)) {
-                    Ok(done) => step(State::Reverted, "reverted", done["backend_used"].as_str().or(used), None),
-                    Err(why) => step(State::RevertFailed, "revert_failed", used, Some(why)),
-                }
-            }
+            Decision::Write(back) => match crate::lease::trusted(|| write_back(s, e, path, back, current.as_deref())) {
+                Ok(done) => step(State::Reverted, "reverted", done.as_deref().or(used), None),
+                Err(why) => step(State::RevertFailed, "revert_failed", used, Some(why)),
+            },
         };
     }
     step(State::RevertFailed, "revert_failed", None, Some(last))
+}
+
+/// `e`'s target as a call to its own method: `action`, the path to run on, and extra parameters.
+fn request(e: &Entry, action: &str, path: Option<&str>, extra: Option<(&str, Value)>) -> Value {
+    let mut q = e.target.clone();
+    q["action"] = json!(action);
+    if let Some(path) = path {
+        q["backend"] = json!(path);
+    }
+    if let Some((k, v)) = extra {
+        q[k] = v;
+    }
+    q
+}
+
+/// What the device holds now for `e` and the path that answered: the setting's value, the default
+/// input method, or the enabled set (sorted, joined with `:`).
+fn read_now(s: &mut Session, e: &Entry, path: Option<&str>) -> Result<(Option<String>, Option<String>), String> {
+    let used = |got: &Value| got["backend_used"].as_str().map(str::to_owned);
+    if e.kind == CURRENT || e.kind == ENABLED {
+        let got = crate::methods::call(s, "ime", &request(e, "current", path, None))?;
+        let value = if e.kind == CURRENT {
+            got["current"].as_str().map(str::to_owned)
+        } else {
+            Some(joined(&got["enabled"]).ok_or("`ime current` didn't list the enabled methods")?)
+        };
+        return Ok((value, used(&got)));
+    }
+    let got = crate::methods::call(s, "settings", &request(e, "get", path, None))?;
+    Ok((got["value"].as_str().map(str::to_owned), used(&got)))
+}
+
+/// Puts `back` in place of `current` (`None`: nothing, so the setting is deleted) and answers the
+/// path that did it.
+fn write_back(
+    s: &mut Session,
+    e: &Entry,
+    path: Option<&str>,
+    back: Option<String>,
+    current: Option<&str>,
+) -> Result<Option<String>, String> {
+    let used = |got: &Value| got["backend_used"].as_str().map(str::to_owned);
+    let mut done = None;
+    match e.kind.as_str() {
+        ENABLED => {
+            let split =
+                |list: Option<&str>| list.unwrap_or_default().split(':').filter(|i| !i.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+            let (want, now) = (split(back.as_deref()), split(current));
+            let turns = want
+                .iter()
+                .filter(|i| !now.contains(i))
+                .map(|i| ("enable", i))
+                .chain(now.iter().filter(|i| !want.contains(i)).map(|i| ("disable", i)));
+            for (action, id) in turns {
+                done = used(&crate::methods::call(s, "ime", &request(e, action, path, Some(("id", json!(id)))))?).or(done);
+            }
+        }
+        CURRENT => {
+            let got = match back {
+                Some(id) => crate::methods::call(s, "ime", &request(e, "set", path, Some(("id", json!(id)))))?,
+                // `ime` can't leave the default unset: the setting goes.
+                None => {
+                    let mut q = request(e, "delete", path, None);
+                    q["namespace"] = json!("secure");
+                    q["key"] = json!(IME_DEFAULT);
+                    crate::methods::call(s, "settings", &q)?
+                }
+            };
+            done = used(&got);
+        }
+        _ => {
+            let write = match back {
+                Some(v) => request(e, "put", path, Some(("value", json!(v)))),
+                None => request(e, "delete", path, None),
+            };
+            done = used(&crate::methods::call(s, "settings", &write)?);
+        }
+    }
+    Ok(done)
 }
 
 /// Puts back what leases that ended changed, for the device keys `device` picks: one row per
@@ -361,6 +497,135 @@ mod tests {
                 "{method} is not a method: a rename leaves the journal's table behind"
             );
         }
+    }
+
+    const LATIN: &str = "com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME";
+    const CUSTOM: &str = "com.example.ime/.Service";
+
+    fn ime(s: &mut Session, action: &str, id: Option<&str>) -> Result<Value, String> {
+        run(s, "ime", json!({"action": action, "id": id}))
+    }
+
+    fn secure(s: &mut Session, key: &str, value: &str) {
+        run(s, "settings", json!({"action": "put", "namespace": "secure", "key": key, "value": value})).expect("seed");
+    }
+
+    #[test]
+    fn coverage_lists_ime_and_rotate_as_journaled() {
+        let how = |m: &str| COVERAGE.iter().find(|(name, _)| *name == m).map(|(_, c)| *c);
+        for method in ["ime", "rotate"] {
+            assert!(matches!(how(method), Some(Coverage::Journaled(..))), "{method}: {:?}", how(method));
+        }
+        let (mut s, root, _adb, _emulator, _agent) = session("coverage");
+        let listed = run(&mut s, "journal", json!({})).expect("journal");
+        let names = |k: &str| listed[k].as_array().expect(k).iter().filter_map(Value::as_str).collect::<Vec<_>>();
+        assert!(["ime", "rotate"].iter().all(|m| names("journaled").contains(m) && !names("not_journaled").contains(m)), "{listed}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_ime_change_is_reverted_to_the_prior_enabled_set_and_default() {
+        let (mut s, root, _adb, _emulator, _agent) = session("ime");
+        secure(&mut s, "default_input_method", LATIN);
+        lease(&mut s);
+        ime(&mut s, "enable", Some(CUSTOM)).expect("enable");
+        ime(&mut s, "set", Some(CUSTOM)).expect("set");
+        let now = ime(&mut s, "current", None).expect("current");
+        assert_eq!((&now["current"], now["enabled"].as_array().map(Vec::len)), (&json!(CUSTOM), Some(2)), "{now}");
+        let shown = run(&mut s, "journal", json!({"reveal": true})).expect("journal");
+        let entry = |kind: &str| shown["entries"].as_array().expect("entries").iter().find(|e| e["kind"] == kind).cloned().expect(kind);
+        assert_eq!(shown["count"], 2, "{shown}");
+        assert_eq!(entry("ime:current")["prior"], json!({"value": LATIN}), "{shown}");
+        assert_eq!(entry("ime:enabled")["prior"], json!({"value": LATIN}), "{shown}");
+        let out = run(&mut s, "journal_revert", json!({})).expect("revert");
+        assert_eq!(out["reverted"], 2, "{out}");
+        let back = ime(&mut s, "current", None).expect("current");
+        assert_eq!((&back["current"], &back["enabled"]), (&json!(LATIN), &json!([LATIN])), "{back}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_ime_that_was_disabled_is_enabled_again_by_the_revert() {
+        let (mut s, root, _adb, _emulator, _agent) = session("imeoff");
+        lease(&mut s);
+        ime(&mut s, "disable", Some(LATIN)).expect("disable");
+        assert_eq!(ime(&mut s, "current", None).expect("current")["enabled"], json!([]));
+        let released = run(&mut s, "device_lease", json!({"action": "release", "owner": "alice"})).expect("release");
+        assert!(released["restored"].to_string().contains("ime:enabled"), "{released}");
+        assert_eq!(ime(&mut s, "current", None).expect("current")["enabled"], json!([LATIN]));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_ime_call_that_fails_records_nothing() {
+        let (mut s, root, _adb, _emulator, _agent) = session("imefail");
+        lease(&mut s);
+        let refused = ime(&mut s, "enable", Some("com.example.nope/.Gone"));
+        assert!(refused.is_err(), "{refused:?}");
+        let listed = run(&mut s, "journal", json!({})).expect("journal");
+        assert_eq!(listed["count"], 0, "{listed}");
+        // Reads and an unleased device journal nothing either.
+        ime(&mut s, "list", None).expect("list");
+        assert_eq!(run(&mut s, "journal", json!({})).expect("journal")["count"], 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `rotate`'s own call reads its settings back over adb, which the fake adb can't store, so
+    /// these run the hook around it: the prior is read, the device turns, the call's answer is recorded.
+    fn rotate_hook(s: &mut Session, p: Value) -> Option<Pending> {
+        let mut p = p;
+        p["device"] = json!(NAME.with(|n| n.borrow().clone()));
+        p["platform"] = json!("android");
+        before(s, "rotate", &p)
+    }
+
+    fn system(s: &mut Session, key: &str, value: &str) {
+        run(s, "settings", json!({"action": "put", "namespace": "system", "key": key, "value": value})).expect("put");
+    }
+
+    #[test]
+    fn a_rotation_lock_and_turn_are_reverted_to_the_prior_pair() {
+        let (mut s, root, _adb, _emulator, _agent) = session("rotate");
+        system(&mut s, "accelerometer_rotation", "1");
+        system(&mut s, "user_rotation", "0");
+        lease(&mut s);
+        let pending = rotate_hook(&mut s, json!({"lock": true, "user_rotation": 1}));
+        {
+            let _device = Reverting::enter();
+            system(&mut s, "accelerometer_rotation", "0");
+            system(&mut s, "user_rotation", "1");
+        }
+        after(pending, &Ok(json!({"locked": true, "user_rotation": 1})));
+        let shown = run(&mut s, "journal", json!({"reveal": true})).expect("journal");
+        let rows: Vec<(&Value, &Value, &Value)> =
+            shown["entries"].as_array().expect("entries").iter().map(|e| (&e["kind"], &e["prior"], &e["applied"])).collect();
+        assert_eq!(
+            rows,
+            [
+                (&json!("setting:system:user_rotation"), &json!({"value": "0"}), &json!({"value": "1"})),
+                (&json!("setting:system:accelerometer_rotation"), &json!({"value": "1"}), &json!({"value": "0"})),
+            ],
+            "{shown}"
+        );
+        let out = run(&mut s, "journal_revert", json!({})).expect("revert");
+        assert_eq!(out["reverted"], 2, "{out}");
+        let read = |s: &mut Session, k: &str| {
+            run(s, "settings", json!({"action": "get", "namespace": "system", "key": k})).expect("get")["value"].clone()
+        };
+        assert_eq!((read(&mut s, "accelerometer_rotation"), read(&mut s, "user_rotation")), (json!("1"), json!("0")));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_rotate_that_fails_or_changes_no_lock_records_nothing() {
+        let (mut s, root, _adb, _emulator, _agent) = session("rotnone");
+        lease(&mut s);
+        let pending = rotate_hook(&mut s, json!({"lock": true}));
+        assert!(pending.is_some(), "a lock change is read");
+        after(pending, &Err("the rotation lock reads None after setting it true".into()));
+        assert!(rotate_hook(&mut s, json!({})).is_none(), "a turn by the console changes no setting");
+        assert_eq!(run(&mut s, "journal", json!({})).expect("journal")["count"], 0);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
