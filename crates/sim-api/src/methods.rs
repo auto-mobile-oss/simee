@@ -515,9 +515,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the socket connection as a read-only observer: its mutating calls on a leased device answer `device_observer_read_only`. \
          A lease ends at its ttl; one taken without `persist` also ends when its connection closes, and a session with no connection of \
          its own (the CLI, MCP) holds by `owner` only, so its lease persists. The short input calls (`lease::ORDERED`: docs/api.md) on one device also run one at a time, in \
-         arrival order (a wait over 10 minutes fails with `device_busy`); no other method queues. State lives in the server process: a restart clears it. \
+         arrival order (a wait over 10 minutes fails with `device_busy`); no other method queues. The table is shared by every simee process of the user through a file under the state directory (docs/api.md \"One table per host\"). \
          Returns device (its id), action, held, holder {owner, expires_in_s, persist}, previous (force), released (release), observers, observing. \
-         Pure in-process state: no stock tool does this, so `backend` does not apply",
+         Simee's own state: no stock tool does this, so `backend` does not apply",
     ),
     (
         "journal",

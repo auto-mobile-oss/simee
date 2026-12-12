@@ -6,17 +6,23 @@
 //! A lease only refuses other owners: with none held on a device nothing changes for any client.
 //! A caller is the holder when it names the lease's `owner` on the call (every method takes
 //! `owner`, as it takes `set`), or, on a socket connection, when it is the connection that took
-//! the lease. Leases and observers live in the server process and end with it; a lease taken
-//! without `persist` ends when its connection closes, and every lease ends at its ttl.
+//! the lease. A lease taken without `persist` ends when its connection closes (or its process
+//! exits), and every lease ends at its ttl.
+//!
+//! The table is shared by every simee process of the user (#3334): `<state dir>/leases/` holds it
+//! under a file lock (`sim_core::device_lease_store`), so a desktop, a `simee serve`, the CLI and an
+//! in-process MCP server agree. With no state directory, or when the file can't be used, a process
+//! keeps a table of its own and says nothing: a lease is advisory. With no lease held, a gated call
+//! costs one `stat`.
 
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::Instant;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use serde_json::{Value, json};
 use sim_core::device_lease::{self, Caller, ConnId, Holder, Leases};
+use sim_core::device_lease_store::{Store, now_ms};
 
 use crate::device_queue::{self, Ticket};
 use crate::methods::Session;
@@ -28,16 +34,48 @@ pub fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
 }
 
-static LEASES: Mutex<Leases> = Mutex::new(Leases::new());
+/// The table this process keeps when the shared one can't be used.
+static LOCAL: Mutex<Leases> = Mutex::new(Leases::new());
 
-fn leases() -> MutexGuard<'static, Leases> {
-    LEASES.lock().unwrap_or_else(|e| e.into_inner())
+#[cfg(not(test))]
+fn store() -> Option<&'static Store> {
+    static STORE: OnceLock<Option<Store>> = OnceLock::new();
+    STORE.get_or_init(|| crate::state_dir().map(|d| Store::new(d.join("leases")))).as_ref()
 }
 
-/// Milliseconds on this process's monotonic clock.
-fn now_ms() -> u64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    u64::try_from(START.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
+#[cfg(test)]
+thread_local! {
+    /// The shared table a test's thread uses; none: the process's own, so a test never touches the
+    /// user's state.
+    static TEST_STORE: std::cell::Cell<Option<&'static Store>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn store() -> Option<&'static Store> {
+    TEST_STORE.with(std::cell::Cell::get)
+}
+
+/// Runs `f` on the lease table: the shared one, or this process's own when that can't be read or
+/// written.
+fn with_table<T>(f: impl FnOnce(&mut Leases) -> T) -> T {
+    let mut f = Some(f);
+    let mut out = None;
+    if let Some(store) = store() {
+        let r = store.update(|t| out = f.take().map(|f| f(t)));
+        if out.is_some() || r.is_ok() {
+            return out.expect("the update ran f");
+        }
+    }
+    let f = f.expect("the shared table failed before f ran");
+    f(&mut LOCAL.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Whether no lease can be held, as far as the cheapest look says (one `stat` of the shared table).
+fn vacant() -> bool {
+    match store() {
+        Some(s) => s.is_vacant(),
+        None => LOCAL.lock().unwrap_or_else(|e| e.into_inner()).is_empty(),
+    }
 }
 
 /// A session's place in the lease table: a socket connection's identity, whose close ends the
@@ -49,8 +87,8 @@ pub(crate) struct Conn(Option<ConnId>);
 impl Conn {
     /// Gives the session a connection identity: a socket connection's session, made by the server.
     pub(crate) fn bind(&mut self) {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        self.0 = Some(NEXT.fetch_add(1, Ordering::Relaxed));
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        self.0 = Some(sim_core::device_lease_store::connection(NEXT.fetch_add(1, Ordering::Relaxed)));
     }
 
     pub(crate) fn id(&self) -> Option<ConnId> {
@@ -60,8 +98,10 @@ impl Conn {
 
 impl Drop for Conn {
     fn drop(&mut self) {
-        if let Some(id) = self.0 {
-            leases().drop_conn(id);
+        if let Some(id) = self.0
+            && !vacant()
+        {
+            with_table(|t| t.drop_conn(id));
         }
     }
 }
@@ -107,7 +147,7 @@ pub(crate) fn device_key(s: &mut Session, p: &Value) -> Result<String, String> {
 
 /// The owner holding the lease on `device` (a key from [`device_key`]) now.
 pub(crate) fn holder(device: &str) -> Option<String> {
-    leases().status(device, now_ms()).holder.map(|h| h.owner)
+    with_table(|t| t.status(device, now_ms()).holder.map(|h| h.owner))
 }
 
 /// `device_lease {device, action?(status), owner?, ttl_s?(60), persist?(false)}`. A lease that
@@ -135,31 +175,43 @@ fn call_table(s: &mut Session, p: &Value) -> Result<Value, String> {
     // Without a connection of its own a lease can only end by ttl or release.
     let bound = if p.get("persist").and_then(Value::as_bool).unwrap_or(false) { None } else { conn };
     let device = key_of(s, p)?;
-    let now = now_ms();
-    let mut table = leases();
-    let refused = |r: device_lease::Refusal| r.message(&device);
+    with_table(|table| table_action(table, action, &device, now_ms(), conn, bound, need_owner, ttl))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn table_action<'o>(
+    table: &mut Leases,
+    action: &str,
+    device: &str,
+    now: u64,
+    conn: Option<ConnId>,
+    bound: Option<ConnId>,
+    need_owner: impl Fn() -> Result<&'o str, String>,
+    ttl: impl Fn() -> Result<u64, String>,
+) -> Result<Value, String> {
+    let refused = |r: device_lease::Refusal| r.message(device);
     match action {
         "status" => {
-            let st = table.status(&device, now);
+            let st = table.status(device, now);
             Ok(
                 json!({"device": device, "action": action, "held": st.holder.is_some(), "holder": st.holder.as_ref().map(|h| holder_json(h, now)),
                 "observers": st.observers, "observing": false}),
             )
         }
         "acquire" => {
-            let h = table.acquire(&device, need_owner()?, bound, ttl()?, now).map_err(refused)?;
+            let h = table.acquire(device, need_owner()?, bound, ttl()?, now).map_err(refused)?;
             Ok(json!({"device": device, "action": action, "held": true, "holder": holder_json(&h, now)}))
         }
         "renew" => {
-            let h = table.renew(&device, need_owner()?, ttl()?, now).map_err(refused)?;
+            let h = table.renew(device, need_owner()?, ttl()?, now).map_err(refused)?;
             Ok(json!({"device": device, "action": action, "held": true, "holder": holder_json(&h, now)}))
         }
         "release" => {
-            let released = table.release(&device, need_owner()?, now).map_err(refused)?;
+            let released = table.release(device, need_owner()?, now).map_err(refused)?;
             Ok(json!({"device": device, "action": action, "held": false, "released": released}))
         }
         "force" => {
-            let (h, previous) = table.force(&device, need_owner()?, bound, ttl()?, now);
+            let (h, previous) = table.force(device, need_owner()?, bound, ttl()?, now);
             Ok(json!({"device": device, "action": action, "held": true, "holder": holder_json(&h, now),
                 "previous": previous.map(|p| holder_json(&p, now))}))
         }
@@ -167,11 +219,11 @@ fn call_table(s: &mut Session, p: &Value) -> Result<Value, String> {
             let conn = conn.ok_or("observers attach to a socket connection (`simee serve`): this session has none")?;
             let observing = action == "observe";
             if observing {
-                table.observe(&device, conn).map_err(refused)?;
+                table.observe(device, conn).map_err(refused)?;
             } else {
-                table.unobserve(&device, conn);
+                table.unobserve(device, conn);
             }
-            let st = table.status(&device, now);
+            let st = table.status(device, now);
             Ok(
                 json!({"device": device, "action": action, "held": st.holder.is_some(), "holder": st.holder.as_ref().map(|h| holder_json(h, now)),
                 "observers": st.observers, "observing": observing}),
@@ -274,11 +326,11 @@ pub(crate) fn admit(s: &mut Session, method: &str, p: &Value) -> Result<Admitted
     {
         return pass();
     }
-    let leased = {
-        let mut table = leases();
-        table.sweep(now_ms());
-        !table.is_empty()
-    };
+    let leased = !vacant()
+        && with_table(|t| {
+            t.sweep(now_ms());
+            !t.is_empty()
+        });
     let queued = ORDERED.contains(&method);
     if !leased && !queued {
         return pass();
@@ -288,7 +340,7 @@ pub(crate) fn admit(s: &mut Session, method: &str, p: &Value) -> Result<Admitted
     let named = str_param(p, "device").unwrap_or("booted");
     let key = if leased { key_of(s, p).unwrap_or_else(|_| named.to_owned()) } else { named.to_owned() };
     let caller = Caller { conn: s.lease.id(), owner: str_param(p, "owner") };
-    let check = |key: &str| leases().check(key, caller, true, now_ms()).map_err(|r| r.message(key));
+    let check = |key: &str| with_table(|t| t.check(key, caller, true, now_ms())).map_err(|r| r.message(key));
     if leased {
         check(&key)?;
     }
@@ -297,7 +349,7 @@ pub(crate) fn admit(s: &mut Session, method: &str, p: &Value) -> Result<Admitted
     }
     let ticket = device_queue::QUEUE.enter(&key, device_queue::MAX_WAIT)?;
     // The lease may have been taken while this call waited its turn.
-    if !leases().is_empty() {
+    if !vacant() {
         check(&key)?;
     }
     Ok(Admitted(Some(ticket), Some(Inside::enter())))
@@ -679,5 +731,97 @@ mod tests {
         }
         drop(c);
         std::fs::remove_file(path).ok();
+    }
+
+    /// Makes this test's thread use the shared table in `dir`.
+    fn share(dir: &std::path::Path) {
+        TEST_STORE.with(|t| t.set(Some(Box::leak(Box::new(Store::new(dir))))));
+    }
+
+    /// The other process of the cross-process test: a `simee serve` stand-in that takes a lease on
+    /// its connection and holds it until it is killed.
+    #[test]
+    fn lease_holder_child() {
+        let Ok(dir) = std::env::var("SIMEE_LEASE_CHILD_DIR") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        share(&dir);
+        let mut s = Session::default();
+        s.lease.bind();
+        call(&mut s, "device_lease", &json!({"device": udid(20), "action": "acquire", "owner": "server", "ttl_s": 300})).expect("acquire");
+        std::fs::write(dir.join("ready"), "").expect("ready");
+        std::thread::sleep(Duration::from_secs(120));
+    }
+
+    /// Two processes, one lease (#3334): a `simee serve` stand-in holds it, and an in-process
+    /// session is refused naming the holder, can't renew or release it, and takes it over with
+    /// `force`; when the holder crashes, its lease is gone with it.
+    #[test]
+    fn two_processes_share_one_lease() {
+        if std::env::var_os("SIMEE_LEASE_CHILD_DIR").is_some() {
+            return;
+        }
+        let dir = sim_core::scratch::Scratch::new("sa-lease-procs");
+        share(dir.path());
+        let spawn = || {
+            std::process::Command::new(std::env::current_exe().expect("exe"))
+                .args(["--exact", "lease::tests::lease_holder_child", "--test-threads=1"])
+                .env("SIMEE_LEASE_CHILD_DIR", dir.path())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn")
+        };
+        let wait_ready = || {
+            let ready = dir.path().join("ready");
+            for _ in 0..2000 {
+                if ready.exists() {
+                    return std::fs::remove_file(ready).expect("clear");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("the other process never took its lease");
+        };
+        let d = udid(20);
+        let mut server = spawn();
+        wait_ready();
+        let mut mine = Session::default();
+        let refused = |e: String| e.starts_with("device_owned_by_other:") && e.contains("`server`");
+        assert!(refused(lease(&mut mine, &d, "acquire", "desktop").expect_err("held")));
+        assert!(refused(tap(&mut mine, &d, None)));
+        assert!(refused(lease(&mut mine, &d, "renew", "desktop").expect_err("not the holder")));
+        assert!(refused(lease(&mut mine, &d, "release", "desktop").expect_err("not the holder")));
+        assert_eq!(call(&mut mine, "device_lease", &json!({"device": d})).expect("status")["holder"]["owner"], "server");
+        // Forced over, the other process's owner is the one refused.
+        let forced = lease(&mut mine, &d, "force", "desktop").expect("force");
+        assert_eq!(forced["previous"]["owner"], "server");
+        assert!(lease(&mut mine, &d, "release", "desktop").is_ok());
+        // A crashed holder (killed, so it closes nothing) frees its lease.
+        server.kill().expect("kill");
+        server.wait().expect("wait");
+        std::fs::remove_file(dir.path().join("ready")).ok();
+        let mut server = spawn();
+        wait_ready();
+        assert!(refused(lease(&mut mine, &d, "acquire", "desktop").expect_err("held")));
+        server.kill().expect("kill");
+        server.wait().expect("wait");
+        lease(&mut mine, &d, "acquire", "desktop").expect("the dead process's lease is gone");
+        lease(&mut mine, &d, "release", "desktop").expect("release");
+        TEST_STORE.with(|t| t.set(None));
+    }
+
+    /// With no lease held anywhere, the gate reads no file but one `stat`; a store that can't be
+    /// used (a file where its directory should be) leaves the process its own table.
+    #[test]
+    fn an_unusable_shared_table_falls_back_to_the_process_table() {
+        let dir = sim_core::scratch::Scratch::new("sa-lease-fallback");
+        let blocked = dir.path().join("leases");
+        std::fs::write(&blocked, "a file, not a directory").expect("write");
+        share(&blocked);
+        let d = udid(21);
+        let (mut a, mut b) = (Session::default(), Session::default());
+        lease(&mut a, &d, "acquire", "alice").expect("acquire");
+        assert!(lease(&mut b, &d, "acquire", "bob").expect_err("held").contains("`alice`"));
+        lease(&mut a, &d, "release", "alice").expect("release");
+        TEST_STORE.with(|t| t.set(None));
     }
 }
