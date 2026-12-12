@@ -980,46 +980,6 @@ fn with_captures<T>(f: impl FnOnce(&mut std::collections::HashMap<String, sim_au
     f(guard.get_or_insert_with(Default::default))
 }
 
-/// How many device sets a session keeps a connection (or a preferences backend) for (#409): the
-/// ones used last. A farm works in a few; a long-lived server asked about many more reconnects to
-/// one it let go of.
-pub(crate) const MAX_SETS: usize = 8;
-
-/// Something kept per device set (`None`: the default set) for the [`MAX_SETS`] sets used last.
-pub(crate) struct PerSet<T>(Vec<(Option<String>, T)>);
-
-impl<T> Default for PerSet<T> {
-    fn default() -> PerSet<T> {
-        PerSet(Vec::new())
-    }
-}
-
-impl<T> PerSet<T> {
-    /// `set`'s, made by `make` when it isn't kept; the set used longest ago is let go of first.
-    pub(crate) fn get_or_try(&mut self, set: &Option<String>, make: impl FnOnce() -> Result<T, String>) -> Result<&mut T, String> {
-        match self.0.iter().position(|(s, _)| s == set) {
-            // The most recently used set is last.
-            Some(i) => {
-                let entry = self.0.remove(i);
-                self.0.push(entry);
-            }
-            None => {
-                let made = make()?;
-                if self.0.len() >= MAX_SETS {
-                    self.0.remove(0);
-                }
-                self.0.push((set.clone(), made));
-            }
-        }
-        Ok(&mut self.0.last_mut().expect("just pushed").1)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
-    }
-}
-
 /// One simulator service connection, created on first use.
 pub struct Session {
     /// A connection per device set used (`None`: the default set), each made on first use.
@@ -1029,9 +989,7 @@ pub struct Session {
     open: Opener,
 }
 
-/// Connects to the simulator service on a device set (`None`: the default set): [`service`], or a
-/// test's fake. Input workers and boot threads connect with their session's.
-pub(crate) type Opener = Arc<dyn Fn(Option<&str>) -> Result<Context, String> + Send + Sync>;
+pub(crate) use sim_prefs_links::{Opener, PerSet};
 
 /// The simulator service on `set`.
 fn service(set: Option<&str>) -> Result<Context, String> {
@@ -7231,29 +7189,6 @@ mod tests {
         assert!(dir.is_dir(), "create made the set");
         let real = dir.canonicalize().expect("real").display().to_string();
         assert_eq!(*seen.lock().expect("seen"), [Some(real)]);
-    }
-
-    /// #409: what a session keeps per device set is bounded: the sets used last stay, the one used
-    /// longest ago goes first and is made again when asked for; a failed make keeps nothing.
-    #[test]
-    fn per_set_keeps_the_sets_used_last() {
-        let mut kept = PerSet::default();
-        let made = std::cell::Cell::new(0);
-        let get = |kept: &mut PerSet<usize>, n: usize| {
-            let set = Some(format!("/s/{n}"));
-            *kept.get_or_try(&set, || Ok(made.replace(made.get() + 1))).expect("made")
-        };
-        for n in 0..MAX_SETS {
-            get(&mut kept, n);
-        }
-        // `/s/0` used again: `/s/1` is now the one used longest ago.
-        assert_eq!(get(&mut kept, 0), 0, "kept, not made again");
-        get(&mut kept, MAX_SETS);
-        assert_eq!(kept.len(), MAX_SETS);
-        assert_eq!(get(&mut kept, 0), 0, "still kept");
-        assert_eq!(get(&mut kept, 1), MAX_SETS + 1, "let go of, so made again");
-        assert!(kept.get_or_try(&None, || Err("refused".into())).is_err());
-        assert_eq!(kept.len(), MAX_SETS);
     }
 
     #[test]

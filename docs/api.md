@@ -2240,7 +2240,7 @@ and what is not yet measured.
 ## App preferences (`prefs_*`)
 
 One typed API over Android SharedPreferences and DataStore preferences and iOS user defaults,
-with no SDK in the app (`crates/sim-api/src/prefs.rs`). Both backends are implemented: iOS
+with no SDK in the app (`crates/sim-prefs-links/src/prefs.rs`). Both backends are implemented: iOS
 (`prefs/ios.rs`, on a macOS host) and Android (`prefs/android.rs`, over adb; see "On Android"
 below and [docs/android.md "App preferences"](android.md#app-preferences)).
 `defaults_read` and `defaults_write` are deprecated (#177; see "Deprecated methods"): use

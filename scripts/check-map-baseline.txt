@@ -85,12 +85,10 @@ crates/sim-api/ios_hang.rs
 crates/sim-api/ios_memory.rs
 crates/sim-api/ios_service.rs
 crates/sim-api/launchd_env.rs
-crates/sim-api/links/
 crates/sim-api/mem_artifacts/
 crates/sim-api/memtools.rs
 crates/sim-api/outputs.rs
 crates/sim-api/park.rs
-crates/sim-api/prefs/
 crates/sim-api/procgroup.rs
 crates/sim-api/progress.rs
 crates/sim-api/route.rs

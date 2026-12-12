@@ -193,7 +193,7 @@ screen on the phone may stay manual. Two mechanisms:
    stays `pending`, with the companion's reported state as `reason`, until the phone logs the
    watch connected. Wear OS has no "active watch" switch, so `active` is ignored on Android.
 
-   Built (#445, `crates/sim-api/src/links/wear.rs`; the state rules are `sim_core::wear::pair_state`):
+   Built (#445, `crates/sim-prefs-links/src/links/wear.rs`; the state rules are `sim_core::wear::pair_state`):
 
    - The record: `kind: watch-phone`, `mechanism: adb-forward`, `params {phone_port, node,
      companion}` (the host port the phone forwards to the companion, the watch's Data Layer
@@ -422,7 +422,7 @@ the link's netsimd at boot (the link's id is the group), the link is pending unt
 the phone's Glasses app pairs them (`needs` says how; `bluetooth.paired` reads the phone's
 companion associations). Details: [research/headset-pairing.md](../research/headset-pairing.md).
 
-Implemented (#535, `crates/sim-api/src/links/records.rs`): an iOS pair gets mechanism `network`
+Implemented (#535, `crates/sim-prefs-links/src/links/records.rs`): an iOS pair gets mechanism `network`
 (no transport: the simulators already share the host's network) and an Android XR headset with a
 phone gets `net-forward`, with `ports` naming what each member listens on. Both are records in each
 member's `links.json`. `link_status` probes each forward (`adb forward --list`) and whether its
@@ -494,7 +494,7 @@ Pure logic in `crates/sim-core/src/link.rs`: the record, kinds, roles, kind infe
 rules, the state transitions, boot order, the `links.json` reader and writer, and `rev`
 reconciliation. Unit tested there, no I/O.
 
-The store and adapters in `crates/sim-api/src/links/`: `store.rs` (the files and locks, both
+The store and adapters in `crates/sim-prefs-links/src/links/`: `store.rs` (the files and locks, both
 platforms), `coresim.rs` (macOS-gated like `ios.rs`, with an `ios_unavailable.rs`-style stub),
 `android.rs` (`adb-forward`, `net-forward`, later `bt-netsim` and `net-segment`), and `fake.rs`.
 

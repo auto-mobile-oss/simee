@@ -13,6 +13,7 @@ use sim_host::admission::{Admission, Clock, HostState, Item, Limits, Paced, Prof
 
 use crate::params::{need_str, opt_bool, opt_form_factor, opt_platform, str_param};
 use crate::park::Prior;
+use crate::prefs::SessionExt as _;
 use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step, has_call_hooks, interruptible_watching};
 
 /// (method, parameters, description). `device` is a UDID, a name, or `booted`. [`platforms`]

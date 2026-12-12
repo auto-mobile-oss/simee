@@ -680,7 +680,7 @@ pub struct Ios {
     set: Option<String>,
     /// How to connect to the simulator service on that set (the calling session's way).
     #[cfg(target_os = "macos")]
-    open: Option<crate::ios::Opener>,
+    open: Option<crate::Opener>,
     #[cfg(target_os = "macos")]
     ctx: Option<sim_coresim::Context>,
 }
@@ -708,7 +708,7 @@ impl Ios {
     /// The devices of the device set at `set` (#409), whose directory holds them as the default
     /// set's does, connecting to the service through `open`.
     #[cfg(target_os = "macos")]
-    pub(crate) fn in_set(set: String, open: crate::ios::Opener) -> Ios {
+    pub fn in_set(set: String, open: crate::Opener) -> Ios {
         Ios { set: Some(set.clone()), open: Some(open), ..Ios::with_root(PathBuf::from(set)) }
     }
 
