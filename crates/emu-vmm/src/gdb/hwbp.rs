@@ -42,13 +42,13 @@ impl WatchKind {
 
 /// E, bit 0.
 const ENABLE: u64 = 1;
-/// DBGBCR's PMC and DBGWCR's PAC, bits [2:1]: match at EL1 and EL0.
+/// DBGBCR's PMC and DBGWCR's PAC, bits `[2:1]`: match at EL1 and EL0.
 const PRIV_EL1_EL0: u64 = 0b11 << 1;
-/// DBGBCR's BAS, bits [8:5]: all four instruction bytes.
+/// DBGBCR's BAS, bits `[8:5]`: all four instruction bytes.
 const BP_BAS: u64 = 0b1111 << 5;
 
 /// DBGBCR for an address breakpoint: enabled, EL1 and EL0, BAS=0b1111, BT=0 (unlinked address
-/// match). The value register is the address with bits [1:0] clear ([`bp_value`]).
+/// match). The value register is the address with bits `[1:0]` clear ([`bp_value`]).
 pub const fn bp_control() -> u64 {
     ENABLE | PRIV_EL1_EL0 | BP_BAS
 }
@@ -196,8 +196,8 @@ impl HwSlots {
         Self { bps: vec![None; brps], wps: vec![None; wrps], watches: Vec::new() }
     }
 
-    /// Sized from `ID_AA64DFR0_EL1`: BRPs in bits [15:12] and WRPs in [23:20], each one less than
-    /// the count.
+    /// Sized from `ID_AA64DFR0_EL1`: BRPs in bits `[15:12]` and WRPs in `[23:20]`, each one less
+    /// than the count.
     pub fn from_dfr0(dfr0: u64) -> Self {
         let (brps, wrps) = dfr0_counts(dfr0);
         Self::new(brps, wrps)
