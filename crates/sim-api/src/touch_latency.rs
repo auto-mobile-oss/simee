@@ -84,6 +84,8 @@ pub(crate) struct Options {
     pub hold: Duration,
     /// How long an input waits for its changed frame before it counts as missed.
     pub timeout: Duration,
+    /// How long the first frame of the display gets to arrive.
+    pub first_frame: Duration,
     /// Moves per swipe, how far each goes right and down, and the gap after the last one's frame.
     pub moves: usize,
     pub step: u32,
@@ -118,6 +120,7 @@ impl Options {
             idle: Duration::from_millis(300),
             hold: Duration::from_millis(60),
             timeout: Duration::from_millis(3000),
+            first_frame: Duration::from_secs(2),
             moves: 10,
             step: 60,
             move_gap: Duration::from_millis(50),
@@ -198,13 +201,13 @@ fn timed(
 /// `missed`, `median_ms`, `p90_ms`, `p99_ms`, `max_ms` and where the gestures started (`x`, `y`).
 /// A gesture's finger is always lifted, also when a timed input fails.
 pub(crate) fn measure(rig: &mut impl Rig, o: &Options) -> Result<Value, String> {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + o.first_frame;
     let mut latest = loop {
         if let Some(seen) = rig.next_frame(deadline)? {
             break seen;
         }
         if Instant::now() >= deadline {
-            return Err("no frame came from the device's display within 2 s".into());
+            return Err(format!("no frame came from the device's display within {} ms", o.first_frame.as_millis()));
         }
     };
     let (width, height) = latest.device_size();
@@ -568,9 +571,10 @@ mod tests {
         rig.pending.clear();
         let mut o = quick("tap", 1);
         o.timeout = Duration::from_millis(1);
+        o.first_frame = Duration::from_millis(20);
         let started = Instant::now();
         assert!(measure(&mut rig, &o).expect_err("no frame").contains("no frame came"));
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     /// A settings table holding `pointer_location`, recording each put.
