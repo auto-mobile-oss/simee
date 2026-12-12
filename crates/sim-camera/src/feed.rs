@@ -829,7 +829,12 @@ pub fn read_frame(r: &mut impl Read) -> Result<(FrameHeader, Vec<u8>)> {
 /// rate. No feed listening there is [`Error::Missing`], which a camera shows as its source missing
 /// and tries again later.
 pub fn open(path: &Path, spec: FrameSpec) -> Result<Box<dyn Source>> {
-    Ok(Box::new(FeedSource::connect(path, spec)?))
+    open_with(path, spec, STALL)
+}
+
+/// [`open`] with the stall time given (a short one in tests).
+pub fn open_with(path: &Path, spec: FrameSpec, stall: Duration) -> Result<Box<dyn Source>> {
+    Ok(Box::new(FeedSource::connect_with(path, spec, stall)?))
 }
 
 /// The newest frame a feed sent, as its reader thread posts it.
@@ -860,7 +865,9 @@ pub struct FeedSource {
     path: PathBuf,
     newest: Arc<Newest>,
     seen: u64,
-    /// When the source connected: the first frame is waited for until [`STALL`] after it.
+    /// How long without a frame before the test card stands in.
+    stall: Duration,
+    /// When the source connected: the first frame is waited for until the stall after it.
     connected: Instant,
     /// The test card, drawn while the feed is stalled.
     card: Box<dyn Source>,
@@ -872,6 +879,11 @@ pub struct FeedSource {
 
 impl FeedSource {
     pub fn connect(path: &Path, spec: FrameSpec) -> Result<FeedSource> {
+        FeedSource::connect_with(path, spec, STALL)
+    }
+
+    /// Connects with `stall` as the time without a frame before the test card stands in.
+    pub fn connect_with(path: &Path, spec: FrameSpec, stall: Duration) -> Result<FeedSource> {
         let missing = |e: io::Error| {
             Error::Missing(format!(
                 "no camera feed at {} ({e}); the simee server serves it while the device's camera is linked",
@@ -912,6 +924,7 @@ impl FeedSource {
             path: path.to_owned(),
             newest,
             seen: 0,
+            stall,
             connected: Instant::now(),
             card,
             stalled: false,
@@ -935,7 +948,7 @@ impl Source for FeedSource {
     fn frame(&mut self, spec: FrameSpec, tick: Tick) -> Result<CameraFrame> {
         // The first frame is waited for (a capture's first tick), up to the stall; then a tick.
         let now = Instant::now();
-        let deadline = if self.seen == 0 && !self.stalled { (self.connected + STALL).max(now) } else { now + spec.interval() };
+        let deadline = if self.seen == 0 && !self.stalled { (self.connected + self.stall).max(now) } else { now + spec.interval() };
         let mut slot = lock(&self.newest.slot);
         while slot.count == self.seen && slot.gone.is_none() {
             let now = Instant::now();
@@ -947,7 +960,7 @@ impl Source for FeedSource {
         if let Some(why) = &slot.gone {
             return Err(Error::Missing(why.clone()));
         }
-        let fresh = slot.at.is_some_and(|at| at.elapsed() < STALL);
+        let fresh = slot.at.is_some_and(|at| at.elapsed() < self.stall);
         if let Some((header, bgra)) = slot.frame.clone().filter(|_| fresh) {
             self.seen = slot.count;
             drop(slot);
@@ -959,9 +972,9 @@ impl Source for FeedSource {
         drop(slot);
         if !std::mem::replace(&mut self.stalled, true) {
             eprintln!(
-                "camera feed {}: source missing: no frame in {} s (the device it serves isn't delivering); the test card stands in",
+                "camera feed {}: source missing: no frame in {:?} (the device it serves isn't delivering); the test card stands in",
                 self.path.display(),
-                STALL.as_secs()
+                self.stall
             );
         }
         self.card.frame(spec, tick)

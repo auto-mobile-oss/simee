@@ -233,8 +233,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_setup_plan",
-        "platform?(ios), xcode?, runtimes?, select?",
-        "Plan a guided Apple setup (#1357; macOS only): reads what the host has (Homebrew, `xcodes` and `aria2c` with their versions and \
+        "platform?(ios|android), xcode?, runtimes?, select?, api?, tag?",
+        "Plan a guided setup. `platform: android` (#3671; every host): the SDK packages the host lacks (platform-tools, the system \
+         image `api` (default 36) and `tag` (default google_apis) for this host's ABI, and simee's renderer off Windows), each as a \
+         `tooling_install` step; on Windows the Windows Hypervisor Platform's state from `doctor`'s probe (`whpx`: `enabled`, \
+         `restart_pending`, `feature_off`, `firmware_off`) adds, when the feature is off, exactly one elevated step \
+         (`Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All -NoRestart` behind one UAC prompt the person \
+         approves) and, when off or pending, a final `restart` stop; firmware virtualization off and arm64 Windows are `blocked` with \
+         why. Returns `steps` (`id`, `what`, `command`, `elevated`, `action`), `prompts`, `notes` and a `plan_token`, saved like \
+         Apple's. Apple (`platform: ios`, the default; #1357; macOS only): reads what the host has (Homebrew, `xcodes` and `aria2c` with their versions and \
          what each is for; every Xcode with its license and first-launch state and the runtimes its SDKs are paired with; the \
          `xcode-select` path) and returns the exact commands that would run, in order, in `steps` (`id`, `what`, `command`, `sudo`, \
          `installs`, `accepts`), every license they accept by name in `licenses` (the Xcode and Apple SDKs Agreement, with its version \
@@ -255,8 +262,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_setup",
-        "platform?(ios), xcode?, runtimes?, select?, plan_token",
-        "Run a reviewed guided-setup plan (#1357; macOS only): the same options as `tooling_setup_plan` and its `plan_token`, which is \
+        "platform?(ios|android), xcode?, runtimes?, select?, api?, tag?, accept_android_sdk_license?, plan_token",
+        "Run a reviewed guided-setup plan. `platform: android` (#3671): the steps in order, the downloads through `tooling_install` \
+         with the token as their confirmation; the elevated step shows one UAC prompt (simee never elevates silently; a declined \
+         prompt stops with `declined`), and on Windows the run ends with `status: needs_restart` (simee never restarts the machine): \
+         after the restart, repeat the call with the same token and what is left runs, the rest `already_done`. `status` is \
+         `complete`, `needs_restart`, `needs_license` (a download's license isn't accepted: repeat with `accept_android_sdk_license: true` \
+         and the same token; setup never accepts it for you), `declined`, `failed` or `cancelled`; every step is logged to the setup log. Apple's (#1357; \
+         macOS only): the same options as `tooling_setup_plan` and its `plan_token`, which is \
          the one consent for everything the plan lists, the Homebrew install and the licenses it accepts included. A token that isn't \
          the plan's, or options that differ, run nothing and return the new plan as `status: replanned`; a plan that is a part of the \
          reviewed one (steps done since) runs what is left, the rest `already_done`. Steps run in order without prompts (`HOMEBREW_NO_ASK=1` \
@@ -2411,6 +2424,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          {at, kind(crash|anr|native_crash), tag, process, pid, package, summary, report}; bundle_id keeps one app's; missed_possible: true says the cursor is older than every entry DropBox still holds, so some may have rotated out unread; incomplete says a \
          tag's dump was cut (as in crash_reports) and its newest failures may be missing: read `logs` for them. Android only, one path (adb, as crash_reports); iOS has no feed yet",
     ),
+    (
+        "logs_watch",
+        "device, cursor?, wait_ms?, bundle_id?, tag?, min_level?",
+        "Logcat as a feed, a long poll like `failures_watch` that keeps no state on the host: without a cursor it answers {cursor, lines: []} \
+         (where the log stands now; `logs` has the past); with the cursor, the lines logged after it, oldest first, as `logs` prints them, \
+         waiting up to wait_ms (at most 60000) for one, and the next cursor (at most 2000 lines an answer; more: true says call again). \
+         bundle_id, tag and min_level (default info) filter as in `logs`. The cursor is the newest timestamp seen and how many lines carry it, \
+         across New Year's Eve too. Android only, one path (`adb logcat -T`; no native path yet), and it reads the guest's log, never a kept `logs` stream",
+    ),
     ("info", "device; iOS: set?", "Paths and identity, with the device's links"),
     (
         "network_shape",
@@ -3214,6 +3236,10 @@ const ALL_PLATFORMS: &[&str] = &[
     "tooling_pin",
     // The plan, then the plan's token: cleanup of what the SDK and the simulators hold (#864).
     "tooling_cleanup",
+    // Guided setup: Apple's Xcode and runtimes (#1357), Android's SDK packages and, on Windows, the
+    // hypervisor platform (#3671).
+    "tooling_setup_plan",
+    "tooling_setup",
     // Disk use and its cleanup, across both platforms (#1495).
     "storage",
     "reclaim",
@@ -3486,6 +3512,8 @@ const ANDROID_ONLY: &[&str] = &[
     "system_alert",
     // The crash feed over DropBox (#2469).
     "failures_watch",
+    // logcat as a feed (#3574).
+    "logs_watch",
     // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
     "journal",
     "journal_revert",
@@ -8480,6 +8508,8 @@ pub(crate) mod tests {
             "park" => vec![("force", json!(true))],
             // Without a platform these also ask the Apple tooling, which runs `xcodes` over the network.
             "tooling_inventory" | "tooling_check" | "storage" => vec![("platform", json!("android"))],
+            // Without a platform setup is Apple's, which only a Mac has.
+            "tooling_setup_plan" | "tooling_setup" => vec![("platform", json!("android"))],
             // A plan (the default dry run) over Android's stubs: it deletes nothing.
             "reclaim" => vec![("platform", json!("android")), ("broken", json!(true))],
             // A pinch needs one of direction, scale or both distances; none is required alone.
@@ -8693,6 +8723,10 @@ pub(crate) mod tests {
         (
             "failures_watch",
             "runs `dumpsys dropbox` in the guest, which the shared fake adb's host sh lacks: android_crash.rs runs it on a fake guest",
+        ),
+        (
+            "logs_watch",
+            "runs `logcat -T` in the guest, which the shared fake adb's host sh lacks: android_logs/watch_tests.rs runs it on a fake guest",
         ),
         (
             "record_start",

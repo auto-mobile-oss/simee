@@ -3004,6 +3004,16 @@ case "$2" in
     "command -v sqlite3") if [ -e "$d/wear.nosqlite.$serial" ]; then exit 1; fi; echo /system/bin/sqlite3;;
     "id -u") if [ -e "$d/wear.root.$serial" ]; then echo 0; else echo 2000; fi;;
     "chmod 755 /data/local/tmp/simee-sqlite3"|"rm -f /data/local/tmp/simee-sqlite3; sync") ;;
+    # sim_core::app_usage::stream_command (#678): the same pass, ended by `@end`, then again each
+    # time a line arrives on the input; the end of the input ends it, as the guest's loop does.
+    # Each pass is counted in `app-usage.passes` beside the script.
+    "while :; do ps -A -o PID,PPID,NAME; echo @stat;"*)
+      while :; do
+        echo x >> "$d/app-usage.passes"
+        printf '  PID  PPID NAME\n  310     1 zygote64\n 4321   310 com.example.app\n@stat\n500.50\n'
+        printf '4321 (com.example.app) S 310 310 310 0 -1 0 0 0 0 0 90 30 0 0 20 0 30 0 1000 3000000000 30000 1|900000 30000 1 1 0 100 0\n@end\n'
+        read -r _ || exit 0
+      done;;
     "n=0; while [ \$n -lt 30 ]; do pidof com.google.android.apps.messaging"*) echo @up;;
     # sim_android::malloc_debug: `setprop wrap.<pkg>` as root (`noroot` beside the script: no `su`),
     # the Android 12 fix's property (`zygote-loop`), `pidof` of every process, and the malloc_debug lines

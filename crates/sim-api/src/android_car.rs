@@ -265,12 +265,22 @@ fn projection_json(p: &dhu::Projection) -> Value {
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test's DHU startup window, in place of the production one (`call` runs on the test thread).
+    static TEST_STARTUP: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
 /// Answers one of [`METHODS`] for the running device `d`.
 pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
     if method == "car_start" {
         let mut options = start_options(p)?;
         if let Some(x) = &android.xserver {
             options.xserver = x.clone();
+        }
+        #[cfg(test)]
+        if let Some(startup) = TEST_STARTUP.with(std::cell::Cell::get) {
+            options.startup = startup;
         }
         let adb = d.adb(android)?;
         let head = OnDevice { android, d, options: &options };
@@ -678,6 +688,7 @@ done
 
     #[test]
     fn a_whole_session_with_a_fake_dhu() {
+        crate::android_car::TEST_STARTUP.with(|t| t.set(Some(Duration::from_millis(50))));
         let mut f = fixture("whole", true);
         f.adb.android_auto(Some("14.2.640004-rc"));
         f.adb.head_unit_server(true);
