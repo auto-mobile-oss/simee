@@ -7,7 +7,7 @@
 //!
 //! No wgpu here: the desktop implements the traits. A `gpu` call in a process with no renderer
 //! (the CLI, `simee serve`, `simee mcp`) goes to the desktop's socket when it answers `identity`
-//! as [`DESKTOP_APP`], with its output paths made absolute ([`hand_off`]); `auto` never crosses
+//! as [`DESKTOP_APP`], with its output paths made absolute (`hand_off`); `auto` never crosses
 //! processes, because the two keep different scenes.
 
 use std::path::Path;
