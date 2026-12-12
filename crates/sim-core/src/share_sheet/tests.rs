@@ -192,7 +192,7 @@ fn api_37_expanded_lists_the_full_list_with_each_cells_index() {
 }
 
 #[test]
-fn a_labelled_legacy_slot_with_no_menu_is_a_direct_share() {
+fn a_labeled_legacy_slot_with_no_menu_is_a_direct_share() {
     let mut h = capture("android11-chooser-observe.json");
     let mut contact = find(&mut h["hierarchy"], &|a| a["text"] == "Messages").unwrap().clone();
     contact["text"] = json!("Sample contact");
