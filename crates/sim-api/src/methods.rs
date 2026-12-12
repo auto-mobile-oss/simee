@@ -3740,15 +3740,36 @@ fn physical_serial(s: &mut Session, query: &str) -> Option<String> {
     if let Some(serial) = s.fake_physical.iter().find(|u| u.eq_ignore_ascii_case(query)) {
         return Some(serial.clone());
     }
-    if !could_be_serial(query) || !adb_server_listening() {
+    if !could_be_serial(query)
+        || !should_ask_adb(
+            std::env::var("ADB_SERVER_SOCKET").ok().as_deref(),
+            std::env::var("ANDROID_ADB_SERVER_ADDRESS").ok().as_deref(),
+            || adb_server_listening(std::env::var("ANDROID_ADB_SERVER_PORT").ok().as_deref()),
+        )
+    {
         return None;
     }
     s.android.backend().physical_serial(query)
 }
 
-/// Whether an adb server listens on its port (`ANDROID_ADB_SERVER_PORT`, else 5037) on loopback.
-fn adb_server_listening() -> bool {
-    let port = std::env::var("ANDROID_ADB_SERVER_PORT").ok().and_then(|p| p.trim().parse::<u16>().ok()).unwrap_or(5037);
+/// Whether adb is asked for a serial. A remote server (`ADB_SERVER_SOCKET` or
+/// `ANDROID_ADB_SERVER_ADDRESS` set) isn't on loopback and adb starts no local server for it, so
+/// adb is asked as before; otherwise only when `probe` finds a local server answering.
+fn should_ask_adb(socket: Option<&str>, address: Option<&str>, probe: impl FnOnce() -> bool) -> bool {
+    socket.is_some() || address.is_some() || probe()
+}
+
+/// The adb server's port: `ANDROID_ADB_SERVER_PORT`'s value, else 5037 when unset or not a port.
+fn adb_server_port(var: Option<&str>) -> u16 {
+    var.and_then(|p| p.trim().parse::<u16>().ok()).unwrap_or(5037)
+}
+
+/// Whether an adb server listens on its port on loopback.
+fn adb_server_listening(port_var: Option<&str>) -> bool {
+    adb_port_answers(adb_server_port(port_var))
+}
+
+fn adb_port_answers(port: u16) -> bool {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()
 }
@@ -6652,6 +6673,34 @@ pub(crate) mod tests {
         assert_eq!(resolve(&mut s, &json!({"device": "NOPE", "platform": "android"})), Err("no device matches `NOPE`".into()));
         assert_eq!(physical_serial(&mut s, "booted"), None);
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn adb_probe_decides_whether_adb_is_asked() {
+        // No remote variable and no server: adb isn't asked.
+        assert!(!should_ask_adb(None, None, || false));
+        assert!(should_ask_adb(None, None, || true));
+        // A remote server is never on loopback: adb is asked without probing.
+        assert!(should_ask_adb(Some("tcp:10.0.0.5:5037"), None, || panic!("probed")));
+        assert!(should_ask_adb(None, Some("10.0.0.5"), || panic!("probed")));
+    }
+
+    #[test]
+    fn adb_server_port_falls_back_to_5037() {
+        assert_eq!(adb_server_port(None), 5037);
+        for bad in ["", "abc", "70000", "-1"] {
+            assert_eq!(adb_server_port(Some(bad)), 5037, "{bad}");
+        }
+        assert_eq!(adb_server_port(Some(" 5137 ")), 5137);
+    }
+
+    #[test]
+    fn adb_probe_sees_a_listener() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        assert!(adb_server_listening(Some(&port.to_string())));
+        drop(listener);
+        assert!(!adb_server_listening(Some(&port.to_string())));
     }
 
     #[test]
