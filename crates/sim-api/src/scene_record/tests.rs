@@ -1,6 +1,7 @@
 use super::*;
 use crate::methods::dispatch;
 use crate::methods::tests::short_android_session;
+use sim_body::scene::record::Pose;
 
 /// The scene and the run are the process's: a test takes both, and starts from the default scene.
 /// The state and performance stores are the tests' private ones, never the user's (#1580).
@@ -49,7 +50,7 @@ fn a_call_says_what_is_wrong_with_its_output_and_source() {
         (json!({"script": script, "output": {"path": "a.mp4", "fps": 0}}), "`output.fps` is 1 to 60"),
         (json!({"script": script, "output": {"path": "a.mp4", "fps": 61}}), "`output.fps` is 1 to 60"),
         (json!({"script": script, "output": {"path": "a.mp4", "width": 2}}), "`output.width`"),
-        (json!({"script": script, "output": {"path": "a.mp4", "renderer": "gpu"}}), "isn't built yet"),
+        (json!({"script": script, "output": {"path": "a.mp4", "renderer": "gpu"}}), "needs the simee desktop's GPU"),
         (json!({"script": script, "output": {"path": "a.mp4", "renderer": "x"}}), "unknown `output.renderer`"),
         (json!({"script": script, "output": {"path": "a.mp4", "codec": "av1"}}), "`output.codec`: invalid input: unknown codec \"av1\""),
         (
@@ -692,4 +693,261 @@ fn a_render_the_host_cannot_hold_is_refused_before_it_starts() {
 
 fn output_for_test(output: &Value) -> super::Output {
     super::output_of(&json!({"output": output})).expect("output")
+}
+
+/// A GPU renderer that draws a flat color per frame and records what it was asked.
+struct Fake {
+    ready: Result<(), String>,
+    /// The frame (0-based) whose draw finds the device lost.
+    lose_at: Option<u64>,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+struct FakeTake {
+    size: (u32, u32),
+    lose_at: Option<u64>,
+    drawn: u64,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+impl crate::SceneRenderer for Fake {
+    fn ready(&self) -> Result<(), String> {
+        self.ready.clone()
+    }
+
+    fn open(&self, spec: &TakeSpec) -> Result<Box<dyn GpuTake>, String> {
+        self.log
+            .lock()
+            .expect("log")
+            .push(format!("open {} {}x{} env={}", spec.device, spec.ask.size.0, spec.ask.size.1, spec.environment));
+        Ok(Box::new(FakeTake { size: spec.ask.size, lose_at: self.lose_at, drawn: 0, log: self.log.clone() }))
+    }
+}
+
+impl GpuTake for FakeTake {
+    fn change(&mut self, method: &str, params: &Value) -> Result<(), String> {
+        self.log.lock().expect("log").push(format!("change@{} {method} {params}", self.drawn));
+        Ok(())
+    }
+
+    fn frame(&mut self, pose: &Pose, secs: f64, screen: Option<&Frame>) -> Result<Frame16, RenderError> {
+        if Some(self.drawn) == self.lose_at {
+            return Err(RenderError::DeviceLost("adapter removed".into()));
+        }
+        self.log.lock().expect("log").push(format!(
+            "frame {} t={secs:.3} yaw={:.1} screen={}",
+            self.drawn,
+            pose.camera.yaw,
+            screen.is_some()
+        ));
+        let level = 1000 + self.drawn as u16 * 3000;
+        self.drawn += 1;
+        Ok(Frame16 { width: self.size.0, height: self.size.1, rgba: vec![level; (self.size.0 * self.size.1 * 4) as usize] })
+    }
+}
+
+/// Registers a [`Fake`] for the test; the guard unregisters it.
+struct Registered;
+
+impl Registered {
+    fn new(ready: Result<(), String>, lose_at: Option<u64>) -> (Registered, Arc<Mutex<Vec<String>>>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        *crate::scene_renderer::TEST_RENDERER.lock().expect("slot") = Some(Arc::new(Fake { ready, lose_at, log: log.clone() }));
+        (Registered, log)
+    }
+}
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        *crate::scene_renderer::TEST_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
+
+fn take_pngs(dir: &std::path::Path) -> Vec<Vec<u8>> {
+    pngs(&dir.join("frames")).iter().map(|f| std::fs::read(f).expect("png")).collect()
+}
+
+#[test]
+fn gpu_runs_the_registered_renderer_frame_by_frame_and_draws_the_steps_software_refuses() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-gpu");
+    let (registered, log) = Registered::new(Ok(()), None);
+    let dir = root.join("gpu");
+    let script =
+        json!([{"studio": {"key": 0.2}, "yaw": 90, "duration_ms": 200}, {"environment": {"name": "night-city"}}, {"wait_ms": 100}]);
+    for renderer in ["gpu", "auto"] {
+        log.lock().expect("log").clear();
+        let dir = dir.join(renderer);
+        let mut output = small(&dir);
+        output["renderer"] = json!(renderer);
+        let out = call_with(&mut s, json!({"script": script, "output": output})).expect("record");
+        assert_eq!((out["renderer"].as_str(), out["state"].as_str()), (Some("gpu"), Some("finished")), "{renderer}: {out}");
+        assert!(out.get("renderer_note").is_none(), "{out}");
+        assert_eq!(out["warnings"], json!([]));
+        let log = log.lock().expect("log").clone();
+        assert!(log[0].starts_with("open p 160x100 env="), "{log:?}");
+        let frames: Vec<_> = log.iter().filter(|l| l.starts_with("frame")).collect();
+        assert_eq!(frames.len() as u64, out["frames"].as_u64().expect("frames"), "{log:?}");
+        assert!(frames[0].contains("t=0.000") && frames[1].contains("t=0.100"), "the take's own seconds: {frames:?}");
+        assert!(frames[0].contains("screen=false"), "synthetic screens: {frames:?}");
+        let change = log.iter().position(|l| l.starts_with("change@")).expect("the environment step reached the renderer");
+        assert!(log[change].starts_with("change@2 "), "applied from the frame at its time: {log:?}");
+        let files = take_pngs(&dir);
+        assert_eq!(files.len(), frames.len());
+        assert_ne!(files[0], files[1], "each frame is the renderer's own");
+    }
+    // The same steps are refused in software, whichever way it is reached.
+    drop(registered);
+    for renderer in ["software", "auto"] {
+        let mut output = small(&dir.join("sw"));
+        output["renderer"] = json!(renderer);
+        let e = call_with(&mut s, json!({"script": script, "output": output})).expect_err("refused");
+        assert!(e.contains("step 1") && e.contains("`studio`"), "{renderer}: {e}");
+    }
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn software_stays_byte_for_byte_and_auto_falls_back_to_it_saying_why() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-fallback");
+    let script = json!([{"view": "front"}, {"yaw": 90, "pitch": 20, "duration_ms": 300}]);
+    let take = |s: &mut Session, name: &str, renderer: Option<&str>| {
+        let dir = root.join(name);
+        let mut output = small(&dir);
+        if let Some(r) = renderer {
+            output["renderer"] = json!(r);
+        }
+        let out = call_with(s, json!({"script": script, "output": output})).expect("record");
+        (out, take_pngs(&dir))
+    };
+    let (plain, plain_pngs) = take(&mut s, "plain", None);
+    let (soft, soft_pngs) = take(&mut s, "soft", Some("software"));
+    assert_eq!(plain["renderer"], "software");
+    assert!(plain["renderer_note"].as_str().expect("note").contains("no GPU renderer"), "{plain}");
+    assert_eq!(plain["warnings"], json!([]), "a process with no renderer notes it, no more");
+    assert!(soft.get("renderer_note").is_none(), "{soft}");
+    assert_eq!(plain_pngs, soft_pngs, "auto without a renderer is software, byte for byte");
+    // A renderer that isn't ready.
+    let (_r, log) = Registered::new(Err("no adapter".into()), None);
+    let (out, pngs) = take(&mut s, "not-ready", Some("auto"));
+    assert_eq!(out["renderer"], "software");
+    assert!(out["renderer_note"].as_str().expect("note").contains("no adapter"), "{out}");
+    assert_eq!(out["warnings"], json!([out["renderer_note"]]), "a registered renderer that can't draw is a warning");
+    assert_eq!(pngs, soft_pngs);
+    assert!(log.lock().expect("log").is_empty(), "never opened");
+    let dir = root.join("refused");
+    let e = call_with(&mut s, json!({"script": script, "output": {"frames_dir": dir.join("frames"), "renderer": "gpu"}}))
+        .expect_err("gpu isn't ready");
+    assert!(e.contains("isn't ready") && e.contains("no adapter"), "{e}");
+    assert!(!dir.exists(), "refused before a frame");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn depth_of_field_renders_in_software_under_auto_and_is_refused_under_gpu() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-fnumber");
+    let (_r, log) = Registered::new(Ok(()), None);
+    let script = json!([{"f_number": 2.8, "lens_mm": 85, "duration_ms": 100}]);
+    let mut output = small(&root.join("dof"));
+    let out = call_with(&mut s, json!({"script": script, "output": output.clone()})).expect("auto");
+    assert_eq!(out["renderer"], "software");
+    assert!(out["renderer_note"].as_str().expect("note").contains("f_number"), "{out}");
+    assert_eq!(out["warnings"], json!([out["renderer_note"]]));
+    output["renderer"] = json!("gpu");
+    let e = call_with(&mut s, json!({"script": script, "output": output})).expect_err("gpu");
+    assert!(e.contains("f_number") && e.contains("#3003"), "{e}");
+    assert!(log.lock().expect("log").is_empty(), "the GPU renderer never opened a take");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_device_lost_mid_take_fails_it_under_gpu_and_auto_without_switching_renderers() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-lost");
+    let (_r, log) = Registered::new(Ok(()), Some(3));
+    for renderer in ["gpu", "auto"] {
+        log.lock().expect("log").clear();
+        let dir = root.join(renderer);
+        let mut output = small(&dir);
+        output["renderer"] = json!(renderer);
+        let e = call_with(&mut s, json!({"script": [{"yaw": 90, "duration_ms": 1000}], "output": output})).expect_err("lost");
+        assert!(e.contains("frame 3") && e.contains("device was lost") && e.contains("adapter removed"), "{renderer}: {e}");
+        assert_eq!(take_pngs(&dir).len(), 3, "the frames before it stay, and software drew none after");
+        assert_eq!(*run_lock(), None, "the take's slot is free again");
+    }
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn stop_partway_ends_a_gpu_take_at_its_next_frame() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-gpu-stop");
+    let (_r, _log) = Registered::new(Ok(()), None);
+    let dir = root.join("out");
+    let hooks = crate::progress::CallHooks {
+        canceled: Box::new(|| false),
+        progress: Box::new(|p| {
+            if p.done == 2 {
+                call(&mut Session::default(), &json!({"stop": true})).expect("stop");
+            }
+        }),
+    };
+    let mut output = small(&dir);
+    output["renderer"] = json!("gpu");
+    let out = crate::progress::with_call_hooks(hooks, || {
+        call_with(&mut s, json!({"script": [{"yaw": 90, "duration_ms": 2000}], "output": output}))
+    })
+    .expect("stopped");
+    assert_eq!(out["state"], "stopped");
+    assert_eq!(out["rendered"], 2, "{out}");
+    assert_eq!(take_pngs(&dir).len(), 2);
+    assert!(out.get("path").is_none());
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_dry_run_names_the_renderer_that_would_draw() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-dry");
+    let output = json!({"frames_dir": root.join("f"), "fps": 10, "width": 160, "height": 100});
+    let out = call_with(&mut s, json!({"script": [{"yaw": 10}], "output": output, "dry_run": true})).expect("dry");
+    assert_eq!(out["renderer"], "software");
+    let (_r, log) = Registered::new(Ok(()), None);
+    let out = call_with(&mut s, json!({"script": [{"yaw": 10}], "output": output, "dry_run": true})).expect("dry");
+    assert_eq!((out["renderer"].as_str(), out["state"].as_str()), (Some("gpu"), Some("planned")), "{out}");
+    assert!(log.lock().expect("log").is_empty(), "a dry run opens nothing");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn scene_render_defaults_to_software_and_takes_the_same_renderer_choice() {
+    let _g = fresh();
+    let (mut s, root) = session("render-gpu");
+    let ask = |extra: Value| {
+        let mut p = json!({"device": "p", "platform": "android", "width": 160, "height": 100, "frame": false});
+        for (k, v) in extra.as_object().expect("object") {
+            p[k] = v.clone();
+        }
+        p
+    };
+    let (_r, log) = Registered::new(Ok(()), None);
+    let soft = dispatch(&mut s, "scene_render", &ask(json!({}))).expect("default");
+    assert_eq!(soft["renderer"], "software", "{soft}");
+    assert!(log.lock().expect("log").is_empty(), "a registered renderer doesn't change the default");
+    let gpu = dispatch(&mut s, "scene_render", &ask(json!({"renderer": "gpu"}))).expect("gpu");
+    assert_eq!(gpu["renderer"], "gpu");
+    assert_ne!(gpu["png"], soft["png"]);
+    assert_eq!(log.lock().expect("log").iter().filter(|l| l.starts_with("frame 0 t=0.000")).count(), 1);
+    let auto = dispatch(&mut s, "scene_render", &ask(json!({"renderer": "auto"}))).expect("auto");
+    assert_eq!(auto["png"], gpu["png"]);
+    let e = dispatch(&mut s, "scene_render", &ask(json!({"renderer": "gpu", "transparent": true}))).expect_err("transparent");
+    assert!(e.contains("`transparent`"), "{e}");
+    let auto = dispatch(&mut s, "scene_render", &ask(json!({"renderer": "auto", "transparent": true}))).expect("auto");
+    assert_eq!(auto["renderer"], "software");
+    assert!(auto["renderer_note"].as_str().expect("note").contains("`transparent`"), "{auto}");
+    let e = dispatch(&mut s, "scene_render", &ask(json!({"renderer": "metal"}))).expect_err("unknown");
+    assert!(e.contains("auto, gpu or software"), "{e}");
+    std::fs::remove_dir_all(root).ok();
 }

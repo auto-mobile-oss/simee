@@ -148,6 +148,7 @@
 - `redact.rs` (secret redaction: the MCP audit log's rules, shared with a recording's export; event and log rows, a `RULES` version)
 - `redir.rs` (the stock console's `redir add|del|list`, #3149: stock's parsing (C `strtol` ports), port checks, replies and list lines)
 - `relaunch.rs` (which of a running emulator's own flags a reboot simee makes carries over (never a `-qemu` tail), its advertised `cmdline` parsed, and the refusal when `emu -dry-run` rejects the relaunch line; #1265)
+- `renderer.rs` (`scene_record` and `scene_render`'s renderer choice, #3888: `auto`, `gpu` or `software` parsed, and which renderer runs, or why none, from whether a GPU renderer is ready and whether the take uses depth of field)
 - `resample.rs` (linear-interpolating rate conversion over stereo `f32` frames, moved from emu-vmm's audio for #2952: emu's sound card and `audio_transcribe`'s 16 kHz prep share it)
 - `root_access.rs` (`exec {root: true}`, #2474: whether adbd is root or `su 0` runs a command as it, the refusal for a user build, and the `su 0 sh -c` wrapper)
 - `runtime_advice.rs` (read-only advice on simulator runtimes for `storage`, #2752: runtimes no device uses, universal runtimes on an arm64 host with their x86_64 bytes, mounted runtime images `simctl runtime list -j` omits, dyld caches of a macOS build no longer running; parses `mount` and `df -k`; the runtime list parses in apple_runtime)
