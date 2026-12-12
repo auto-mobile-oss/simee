@@ -145,7 +145,8 @@ pub(crate) fn as_root(adb: &Adb, mark: &str, script: &str) -> Result<String, Str
         let left = line[STUCK.len()..].trim();
         return Err(format!(
             "CA {mark}: simee's own mount over {SYSTEM_STORE} or {APEX_STORE} was still there after it unmounted, in: {left} \
-             (a process forked or held it during the unmount); calling again takes it"
+             (a process forked or held it during the unmount); calling again usually takes it, and if a mount stays busy, \
+             rebooting the device does"
         ));
     }
     if out.contains(COVERED) {
@@ -755,7 +756,10 @@ mod tests {
         adb.trust_ca("1a2b3c4d.0", PEM).expect("trust again");
         rig.fake.ca_stuck(&["4321", "4322 store"]);
         let err = adb.distrust_ca("1a2b3c4d.0").expect_err("stuck twice");
-        assert!(err.contains("simee's own mount") && err.contains("4322 store") && err.contains("calling again"), "{err}");
+        assert!(
+            err.contains("simee's own mount") && err.contains("4322 store") && err.contains("calling again") && err.contains("rebooting"),
+            "{err}"
+        );
         assert!(!err.contains("another mount covers"), "no other mount is blamed: {err}");
         assert_eq!(adb.distrust_ca("1a2b3c4d.0"), Ok(None), "a later call finishes");
         assert_scripts_parse(&rig);

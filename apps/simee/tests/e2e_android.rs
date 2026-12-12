@@ -1701,6 +1701,24 @@ fn network_clear_turns_inspection_off_every_time() {
     let Some(avd) = avd() else { return };
     let _front = front_app();
     let mut session = sim_api::Session::default();
+    // A failure after inspection went on would leave the guest's global proxy pointed at a host
+    // proxy that dies with this process, and the CA trusted: turn inspection off, clear the
+    // proxy and distrust the CA, as `network_clear` does. A no-op once a round already cleared.
+    struct Restore<'a>(&'a str);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            let mut session = sim_api::Session::default();
+            for method in ["network_inspect", "network_clear"] {
+                let p = if method == "network_inspect" {
+                    serde_json::json!({"device": self.0, "on": false})
+                } else {
+                    serde_json::json!({"device": self.0})
+                };
+                let _ = sim_api::call_method(&mut session, method, &p);
+            }
+        }
+    }
+    let _restore = Restore(&avd);
     let mut call = |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p);
     for round in 1..=5 {
         call("network_inspect", serde_json::json!({"device": avd, "on": true})).unwrap_or_else(|e| panic!("round {round}: on: {e}"));
