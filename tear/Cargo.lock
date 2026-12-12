@@ -2094,6 +2094,7 @@ dependencies = [
  "serde_json",
  "simee-android",
  "simee-api",
+ "simee-bundle",
  "simee-core",
  "simee-emu-avd",
  "simee-emu-ext4",

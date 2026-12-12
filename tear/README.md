@@ -22,6 +22,7 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 | `log-ring` | `sim_core::log_stream::Ring`: stamped and continuation lines past a byte budget, windows of the last 5 s to 10 min | `budget`, `no-gap-no-repeat`, `evicted-counted` | none yet |
 | `ext4-image` | `emu_ext4`'s `format`, `Editor` (adds, `writes`, reopen after an apply) and `Reader` over a 16 MiB image in a temp file; `emu_sparse::compact` over the same file; `e2fsck -fn` after each apply when installed | `round-trip`, `refused-stages-nothing`, `untouched-until-apply`, `compact-keeps-bytes`, `fsck` | none yet |
 | `sparse` | `emu_sparse`'s `punch_hole`, `zero_runs`, `compact` (and its dry run) and `allocated_bytes` over a 1 MiB temp file; writes of data and zeros inside blocks, punches | `content-unchanged`, `never-grows`, `dry-is-dry` | none yet |
+| `bundle-roundtrip` | `sim_bundle`'s `export`, `Manifest::export_against`, `Reader::open_with_deltas` and `extract_with_bases` over a few files and a disk image that shrinks, vanishes and returns; full and incremental exports, directory and `.tar` | `round-trip`, `corrupt-refused`, `delta-needs-base` | none yet |
 
 ## Running and writing models
 
@@ -33,4 +34,6 @@ model, Tear's limits, and the nightly CI job.
 
 `clock-gate` runs real threads: its `--plant-bug` (a rejoin with a reused `Seen`) fails within 100 runs, but a replay of its token reproduces the failure about a third of the time (the gate loses track of the worker only until its guest section ends).
 
-`audio-tee`, `journal`, `adb-wire`, `hpack`, `perf-store`, `log-ring`, `ext4-image` and `sparse` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+`audio-tee`, `journal`, `adb-wire`, `hpack`, `perf-store`, `log-ring`, `ext4-image`, `sparse` and `bundle-roundtrip` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+
+`bundle-roundtrip` writes megabytes per step into a temp directory, so the dev profile builds `simee-bundle`, `blake3`, `lz4_flex` and the model optimized (tear/Cargo.toml); 2000 runs take about 8 minutes.
