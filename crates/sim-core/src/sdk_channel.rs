@@ -706,6 +706,7 @@ impl Known {
 }
 
 pub mod conn;
+pub mod feed;
 pub mod ring;
 
 #[cfg(test)]

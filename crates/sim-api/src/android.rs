@@ -2631,6 +2631,8 @@ mod tests {
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
                 || matches!(*method, "keyboard" | "ime_action")
+                // Reads the host's SDK channel, which no fake emulator opens: `sdk_events/tests.rs` runs it on a fake SDK.
+                || crate::sdk_events::is_method(method)
                 || crate::app_state::METHODS.contains(method)
             {
                 continue;

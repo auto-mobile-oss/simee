@@ -66,6 +66,11 @@ pub enum Target {
         bundle_id: String,
         store: Option<String>,
     },
+    /// `simee://devices/{device}/sdk-events/{bundle_id}`: the app's SDK events (`sdk_events`).
+    SdkEvents {
+        device: String,
+        bundle_id: String,
+    },
     /// `simee://devices/{device}/db/{bundle_id}/{path}?sql=…&limit=…`: one query of an app's
     /// database (`db_query`), its schema when no `sql` is given. `path` is as `db_list` lists it.
     Db(DbQuery),
@@ -121,6 +126,7 @@ impl Target {
             Target::Apps(_) => "apps",
             Target::Processes(_) => "processes",
             Target::Prefs { .. } => "prefs_read",
+            Target::SdkEvents { .. } => "sdk_events",
             Target::Db(_) => "db_query",
             Target::View => tools::VIEW_TOOL,
         }
@@ -149,6 +155,7 @@ impl Target {
                 let base = leaf(device, &format!("prefs/{}", encode(bundle_id)));
                 store.as_ref().map_or(base.clone(), |s| format!("{base}/{}", encode(s)))
             }
+            Target::SdkEvents { device, bundle_id } => leaf(device, &format!("sdk-events/{}", encode(bundle_id))),
             Target::Db(q) => {
                 let mut uri = leaf(&q.device, &format!("db/{}/{}", encode(&q.bundle_id), encode(&q.path)));
                 let mut sep = '?';
@@ -267,6 +274,7 @@ pub fn parse(uri: &str) -> Option<Target> {
             };
             Target::Prefs { device, bundle_id, store }
         }
+        "sdk-events" => Target::SdkEvents { device, bundle_id: segment(parts.next())? },
         "db" => {
             let bundle_id = segment(parts.next())?;
             // The path is one encoded segment, or its own segments as they are.
@@ -334,6 +342,12 @@ pub fn templates(toolsets: &Toolsets) -> Value {
          "description": "One preference store of an app (a `store` id from `prefs_stores`). A subscription says when a key changes, \
                          within a second, from the app's change feed (`prefs_watch`); with `_meta` `simee/reset` when changes may \
                          have been lost, so re-read it."},
+        {"uriTemplate": "simee://devices/{device}/sdk-events/{bundle_id}", "name": "sdk-events", "title": "App SDK events",
+         "mimeType": "application/json",
+         "description": "The events the AutoMobile SDK in an app sent over its channel (the `sdk_events` method, without a cursor): the \
+                         oldest 1000 the log still holds, as {events, cursor, dropped, connected}; read `sdk_events` with `cursor` \
+                         for what follows. A subscription says when the log changes, once a second at most; `dropped` above 0 \
+                         means events were evicted before they were read, so re-read."},
         {"uriTemplate": "simee://devices/{device}/db/{bundle_id}/{path}{?sql,limit}", "name": "db-query", "title": "App database query",
          "mimeType": "application/json",
          "description": "One read-only query of an app's SQLite database (the `db_query` method): `path` as `db_list` lists it, \
@@ -494,6 +508,7 @@ fn fetch(backend: &dyn Backend, target: Target, uri: &str) -> Result<Vec<Value>,
         Target::Apps(d) => json_text(uri, &call("apps", json!({"device": d}))?),
         Target::Processes(d) => json_text(uri, &call("processes", json!({"device": d}))?),
         Target::Prefs { device, bundle_id, store } => json_text(uri, &prefs_call(backend, uri, &device, &bundle_id, store.as_deref())?),
+        Target::SdkEvents { device, bundle_id } => json_text(uri, &call("sdk_events", json!({"device": device, "bundle_id": bundle_id}))?),
         Target::Db(q) => json_text(uri, &call("db_query", q.params(None))?),
         Target::Screenshot(d) => json!({"uri": uri, "mimeType": "image/png", "blob": screenshot_png(backend, uri, &d)?}),
         Target::Screen(d) => {
@@ -741,6 +756,12 @@ mod tests {
             bundle_id: "com.example.app".into(),
             store: store.map(str::to_owned),
         };
+        assert_eq!(
+            parse("simee://devices/p/sdk-events/com.example.app"),
+            Some(Target::SdkEvents { device: "p".into(), bundle_id: "com.example.app".into() })
+        );
+        assert_eq!(parse("simee://devices/p/sdk-events"), None);
+        assert_eq!(parse("simee://devices/p/sdk-events/a/b"), None);
         assert_eq!(parse("simee://devices/p/prefs/com.example.app"), Some(prefs(None)));
         assert_eq!(parse("simee://devices/p/prefs/com.example.app/group%2Fa%20b"), Some(prefs(Some("group/a b"))));
         // The singular spelling is the same resource.
@@ -821,7 +842,20 @@ mod tests {
         let names: Vec<&str> = templates.as_array().expect("array").iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(
             names,
-            ["device", "screen", "screenshot", "logs", "network", "apps", "processes", "device-links", "prefs", "prefs-store", "db-query"]
+            [
+                "device",
+                "screen",
+                "screenshot",
+                "logs",
+                "network",
+                "apps",
+                "processes",
+                "device-links",
+                "prefs",
+                "prefs-store",
+                "sdk-events",
+                "db-query"
+            ]
         );
         for t in templates.as_array().expect("array") {
             let uri = t["uriTemplate"]
@@ -1035,7 +1069,7 @@ mod tests {
         };
         // `links` is `lifecycle`'s, so a core server serves neither link resource (#427).
         assert_eq!(names(&core), ["device", "screen", "screenshot", "logs", "apps"]);
-        assert_eq!(names(&Toolsets::all()).len(), 11);
+        assert_eq!(names(&Toolsets::all()).len(), 12);
         // A database query reads through `db_query`, the `files` toolset's.
         let db = "simee://devices/phone/db/com.a/data%2Fuser%2F0%2Fcom.a%2Fdatabases%2Fn.db";
         assert!(read(&fake, &core, db).is_err() && canonical(db, &core).is_none());

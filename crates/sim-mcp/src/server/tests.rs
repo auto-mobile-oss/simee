@@ -299,7 +299,20 @@ fn resources_are_listed_and_read() {
         templates["result"]["resourceTemplates"].as_array().expect("templates").iter().filter_map(|t| t["name"].as_str()).collect();
     assert_eq!(
         names,
-        ["device", "screen", "screenshot", "logs", "network", "apps", "processes", "device-links", "prefs", "prefs-store", "db-query"]
+        [
+            "device",
+            "screen",
+            "screenshot",
+            "logs",
+            "network",
+            "apps",
+            "processes",
+            "device-links",
+            "prefs",
+            "prefs-store",
+            "sdk-events",
+            "db-query"
+        ]
     );
     let missing = rig.modern("resources/read", json!({"uri": "simee://devices/"}));
     assert_eq!(missing["error"]["code"], rpc::INVALID_PARAMS);

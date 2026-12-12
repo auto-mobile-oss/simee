@@ -356,6 +356,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `ui_updates`
   - `method_trace`
   - `profile_vm`
+  - `sdk_events`
   - `observe`
   - `watch`
   - `observe_stop`
@@ -719,6 +720,7 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://devices/{device}/processes` | The device's processes with CPU and memory (`processes`; iOS) |
 | `simee://devices/{device}/prefs/{bundle_id}` | Every key of an app's preference stores, typed (`prefs_read`, read fresh); a subscription follows the app's change feed (`prefs_watch`) |
 | `simee://devices/{device}/prefs/{bundle_id}/{store}` | One preference store of an app (a `store` id from `prefs_stores`); a subscription follows its change feed. Write and delete keys with the `prefs_write`, `prefs_delete` and `prefs_batch` tools |
+| `simee://devices/{device}/sdk-events/{bundle_id}` | The events the AutoMobile SDK in an app sent (`sdk_events` without a cursor): the oldest 1000 the log holds, with `cursor`, `dropped` and `connected`; a subscription says when the log changes |
 | `simee://devices/{device}/db/{bundle_id}/{path}{?sql,limit}` | One read-only query of an app's SQLite database (`db_query`, its answer as JSON with its change `token`): `{path}` as `db_list` lists it, `sql` the query (the database's tables and views when left out), `limit` its rows; a subscription polls the database's change token and re-runs the query only after the app commits (iOS and Android; needs the `files` toolset) |
 | `ui://simee/device` | The device view's page (`text/html;profile=mcp-app`) |
 
@@ -931,6 +933,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `settle`
 - `wait_idle`
 - `watch`
+- `sdk_events`
 - `observe`
 - `observe_stop`
 - `act`

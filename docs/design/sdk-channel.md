@@ -174,6 +174,21 @@ Each app process opens its own connection; events carry the `process` from `hell
 the main process unless `sdk_request` names another. Two armed apps on one device share the listener
 and are told apart by `bundle_id` and token (each app gets its own token).
 
+### `sdk_events`, the log as a cursor feed
+
+`sdk_events {device, bundle_id?, cursor?, kinds?, wait_ms?}` (#3337) long-polls the logs of the device's
+host (`sim_api::sdk_host`): the events after `cursor`, oldest first, the next cursor, `dropped` and
+`connected`. Without `bundle_id` it merges every bundle's log by arrival: each batch is stamped from
+one counter per device when it is stored. The cursor is opaque: the host's generation (random per
+host, so a restarted host refuses an older cursor and says to start again without one) and the ring
+position of each bundle seen. A bundle the cursor hasn't seen reads from its oldest kept event. A page
+holds at most 1000 events and the cursor says where the rest starts. `kinds` are `navigation`,
+`interaction`, `handled_exception`, `crash`, `anr`, `hang`, `notification_action` and `custom` (any
+other `type`); `Dropped` kinds never appear. A device with no host, or no app connected, waits out
+`wait_ms` and answers no events with `connected: false`. `backend: stock` answers `unsupported`.
+Until the endpoints (#2479, #2480) install a host per device (`SdkHost::install`), every device has none.
+The MCP resource `simee://devices/{device}/sdk-events/{bundle_id}` reads the first page without a cursor.
+
 ## Ownership
 
 | Part | Owner |

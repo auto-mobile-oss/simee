@@ -267,6 +267,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "prefs_delete",
     "prefs_batch",
     "prefs_watch",
+    "sdk_events",
     "observe",
     "watch",
     "observe_stop",
