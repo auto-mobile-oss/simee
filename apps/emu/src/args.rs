@@ -1005,6 +1005,31 @@ mod tests {
         }
     }
 
+    /// The names `emulator -help-all` (SDK emulator 37.2.13) prints, one per line. The help cuts
+    /// a long name short (`-grpc-tls-cer`) and prints a family as its prefix (`-debug-`).
+    const HELP_ALL: &str = include_str!("../testdata/help-all-37.2.13.txt");
+
+    #[test]
+    fn every_flag_of_help_all_is_implemented_or_classed() {
+        let mut classed = 0;
+        for line in HELP_ALL.lines().filter(|l| !l.is_empty()) {
+            let name = line.trim_start_matches('-');
+            let name = match name {
+                n if n.ends_with('-') => format!("{n}x"),
+                "grpc-tls-cer" => "grpc-tls-cert".to_string(),
+                n if n.ends_with("-filte") => format!("{n}r"),
+                n => n.to_string(),
+            };
+            // `-qemu` takes the rest of the line; every other flag gets one value to take or leave.
+            // A flag emu implements may refuse that value ("-cores v"): it has an arm, so it's classed.
+            let Ok(o) = parse(vec![format!("-{name}"), "v".to_string()]) else { continue };
+            assert!(o.unknown.is_empty(), "{line}: help-all prints it, but it is in no table: classify it in stock_flags.rs");
+            classed += usize::from(!o.ignored.is_empty());
+        }
+        assert!(classed > 100, "{classed} flags reached the ignored list");
+        assert!(HELP_ALL.lines().count() > 200);
+    }
+
     #[test]
     fn the_docs_table_names_every_flag_of_the_tables() {
         let docs = include_str!("../../../docs/android.md");

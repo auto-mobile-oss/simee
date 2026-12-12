@@ -47,7 +47,6 @@ pub(crate) const HARMLESS_VALUE: &[&str] = &[
     "code-profile",
     "shared-net-id",
     "nand-limits",
-    "image",
     "gps",
     "waterfall",
     "stdouterr-file",
@@ -57,6 +56,16 @@ pub(crate) const HARMLESS_VALUE: &[&str] = &[
     "icc-profile",
     "help-keyset-file",
     "accel",
+    "window-size",
+    "lcd-scaling-factor",
+    "display-modality",
+    "crash-report-mode",
+    "perf-stat",
+    "google-maps-key",
+    "adb-path",
+    "monitor-adb",
+    "vulkan-validation-exclude-filter",
+    "vulkan-validation-include-filter",
 ];
 
 pub(crate) const HARMLESS_SWITCH: &[&str] = &[
@@ -91,6 +100,14 @@ pub(crate) const HARMLESS_SWITCH: &[&str] = &[
     "no-nested-warnings",
     "detect-image-hang",
     "no-accel",
+    "log-detailed",
+    "log-nofilter",
+    "grpc-ui",
+    "hands-in-space",
+    "no-display-layout",
+    "no-snapstorage",
+    "use-keycode-forwarding",
+    "vulkan-validation",
 ];
 
 pub(crate) const UNSUPPORTED_VALUE: &[&str] = &[
@@ -128,15 +145,79 @@ pub(crate) const UNSUPPORTED_VALUE: &[&str] = &[
     "quit-after-boot",
     "camera-delay-adjust",
     "netsim-args",
+    "record-session",
+    "save-path",
+    "ui-only",
+    "systemui-renderer",
+    "vsync-rate",
+    "gnss-file-path",
+    "gnss-grpc-port",
+    "multidisplay",
+    "android-serialno",
+    "append-userspace-opt",
+    "avd-arch",
+    "modem-simulator-port",
+    "net-socket",
+    "net-tap",
+    "net-tap-script-up",
+    "net-tap-script-down",
+    "network-user-mode-options",
+    "vmnet-bridged",
+    "vmnet-end-address",
+    "vmnet-start-address",
+    "vmnet-subnet-mask",
+    "virtio-console",
+    "usb-passthrough",
+    "unix-pipe",
+    "wifi-mac-address",
+    "wifi-socket",
+    "qemu-top-dir",
 ];
 
-pub(crate) const UNSUPPORTED_SWITCH: &[&str] =
-    &["shell", "snapshot-list", "no-passive-gps", "no-sim", "webcam-list", "delay-adb", "force-snapshot-load", "netsim", "no-netsim"];
+pub(crate) const UNSUPPORTED_SWITCH: &[&str] = &[
+    "shell",
+    "snapshot-list",
+    "no-passive-gps",
+    "no-sim",
+    "webcam-list",
+    "delay-adb",
+    "force-snapshot-load",
+    "netsim",
+    "no-netsim",
+    "lowram",
+    "wait-for-debugger",
+    "xts",
+    "google",
+    "fishtank",
+    "hotplug-multi-display",
+    "no-direct-adb",
+    "camera-hq-edge",
+    "dalvik-vm-checkjni",
+    "legacy-fake-camera",
+    "no-ethernet",
+    "vmnet-isolated",
+    "vmnet-shared",
+    "qcow2-for-userdata",
+    "share-vid",
+];
 
-pub(crate) const BOOT_VALUE: &[&str] =
-    &["kernel", "ramdisk", "system", "vendor", "data", "initdata", "sdcard", "partition-size", "cache", "datadir", "encryption-key"];
+pub(crate) const BOOT_VALUE: &[&str] = &[
+    "kernel",
+    "ramdisk",
+    "system",
+    "vendor",
+    "data",
+    "initdata",
+    "sdcard",
+    "partition-size",
+    "cache",
+    "datadir",
+    "encryption-key",
+    "image",
+    "init-data",
+];
 
-pub(crate) const BOOT_SWITCH: &[&str] = &["writable-system"];
+pub(crate) const BOOT_SWITCH: &[&str] = &["writable-system", "fuchsia"];
 
 /// `flag` (without its dashes) as stock's `emulator -help-all` lists it, or None for a name stock
 /// doesn't have: a typo, or a newer flag than this table.
