@@ -676,7 +676,11 @@ mod tests {
         rig.fake.put("hprof.sample", &tiny());
         rig.fake.put("slowpull", b"");
         let to = rig.root.join("out.hprof");
-        let e = adb.dump_heap(4321, true, &to, Duration::from_secs(1), &roomy).expect_err("timeout");
+        // The pull's limit passes once adb has been asked for it, and a process the pull left
+        // holding its pipes is waited on only briefly.
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Call, rig.fake.has_call("pull ", true));
+        crate::apps::TEST_PIPE_GRACE.set(Some(Duration::from_millis(100)));
+        let e = adb.dump_heap(4321, true, &to, crate::clock::LIMIT, &roomy).expect_err("timeout");
         assert!(e.contains("timed out"), "{e}");
         assert!(!to.exists() && !to.with_extension("hprof.partial").exists(), "the half-pulled file is removed");
     }

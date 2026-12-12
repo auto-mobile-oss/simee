@@ -1091,6 +1091,70 @@ serial=""
 [ "$1" = "-s" ] && serial="$2" && shift 2
 # `adb_error` beside the script: adb itself fails, as for an offline or unauthorized device.
 if [ -s "$(dirname "$0")/adb_error" ]; then cat "$(dirname "$0")/adb_error" >&2; exit 1; fi
+# `forward` and `reverse` answer here, before the shell has read the rest of this script: a
+# farm's bridge makes a hundred of these calls, and reading the rest costs each one ~10 ms.
+if [ "$1" = forward ] || [ "$1" = reverse ]; then
+d="$(dirname "$0")"
+case "$1" in
+# `forward [--no-rebind] tcp:<host> tcp:<device>`, `forward --remove tcp:<host>` and `forward --list`
+# (sim_android::dhu) on one table for every serial, `forwards` beside the script, as adb's server
+# keeps it: `--no-rebind` refuses a host port already forwarded, and while `forward.busy` holds a
+# count above 0 that many more forwards are refused as taken by another program. `forward tcp:0
+# tcp:<device>` (net-forward links) allocates the next host port from 41001 (`forward.next`) and
+# prints it, as adb does; while `forward.fixed` holds a port, every one picks that port.
+forward)
+  shift
+  f="$d/forwards"
+  touch "$f"
+  case "$1" in
+    --list) cat "$f";;
+    --remove)
+      grep -q " $2 " "$f" || { echo "adb: error: listener '$2' not found" >&2; exit 1; }
+      grep -v " $2 " "$f" > "$f.$$"; mv "$f.$$" "$f";;
+    tcp:0)
+      if [ -f "$d/forward.fixed" ]; then n=$(cat "$d/forward.fixed"); else
+      n=$(( $(cat "$d/forward.next" 2>/dev/null || echo 41001) ))
+      echo $(( n + 1 )) > "$d/forward.next"; fi
+      echo "$serial tcp:$n $2" >> "$f"; echo "$n";;
+    *)
+      norebind=""
+      [ "$1" = "--no-rebind" ] && norebind=1 && shift
+      if [ -n "$norebind" ] && grep -q " $1 " "$f"; then echo "adb: error: cannot rebind existing socket" >&2; exit 1; fi
+      # `forward.bound`: `<first> <last>` host port ranges something else (an emulator's console and
+      # adb sockets) holds: adb can't bind them.
+      if [ -f "$d/forward.bound" ]; then
+        h=${1#tcp:}
+        while read -r lo hi; do
+          if [ "$h" -ge "$lo" ] && [ "$h" -le "$hi" ]; then echo "adb: error: cannot bind listener: Address already in use" >&2; exit 1; fi
+        done < "$d/forward.bound"
+      fi
+      busy="$(cat "$d/forward.busy" 2>/dev/null || echo 0)"
+      if [ "$busy" -gt 0 ]; then
+        echo $((busy - 1)) > "$d/forward.busy"
+        echo "adb: error: cannot bind listener: Address already in use" >&2; exit 1
+      fi
+      grep -v " $1 " "$f" > "$f.$$"; echo "$serial $1 $2" >> "$f.$$"; mv "$f.$$" "$f";;
+  esac;;
+# `reverse <remote> <local>`, `reverse --remove <remote>`, `reverse --list` on a table of
+# `<serial> <remote> <local>` lines, `reverses` beside the script: a reverse belongs to one device,
+# and `--list` shows a device its own as `UsbFfs <remote> <local>`. While `reverse.fail` is beside
+# the script a new reverse fails as adb's does when the device closes the stream.
+reverse)
+  shift
+  f="$d/reverses"
+  touch "$f"
+  case "$1" in
+    --list) grep "^$serial " "$f" | while read -r _ a b; do echo "UsbFfs $a $b"; done;;
+    --remove)
+      grep -q "^$serial $2 " "$f" || { echo "adb: error: listener '$2' not found" >&2; exit 1; }
+      grep -v "^$serial $2 " "$f" > "$f.$$"; mv "$f.$$" "$f";;
+    *)
+      if [ -e "$d/reverse.fail" ]; then echo "adb: error: closed" >&2; exit 1; fi
+      grep -v "^$serial $1 " "$f" > "$f.$$"; echo "$serial $1 $2" >> "$f.$$"; mv "$f.$$" "$f";;
+  esac;;
+esac
+exit
+fi
 # What an API 36 guest's toybox `ps -A -o PID,PPID,%CPU,RSS,ETIME,NAME,CMDLINE` prints (trimmed).
 ps_rows() {
   printf '%s\n' \
@@ -1297,62 +1361,6 @@ exec-out)
     "uiautomator dump "*) if [ -e "$d/uiautomator.xml" ]; then cat "$d/uiautomator.xml"; else printf '%s\n' '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hierarchy rotation="0"><node index="0" text="Hello" resource-id="" class="android.widget.TextView" package="com.example.app" content-desc="" clickable="false" enabled="true" bounds="[0,0][100,50]" /></hierarchy>' 'UI hierarchy dumped to: /dev/tty'; fi;;
     *) echo "fake adb: unhandled: $*" >&2; exit 2;;
   esac;;
-# `forward [--no-rebind] tcp:<host> tcp:<device>`, `forward --remove tcp:<host>` and `forward --list`
-# (sim_android::dhu) on one table for every serial, `forwards` beside the script, as adb's server
-# keeps it: `--no-rebind` refuses a host port already forwarded, and while `forward.busy` holds a
-# count above 0 that many more forwards are refused as taken by another program. `forward tcp:0
-# tcp:<device>` (net-forward links) allocates the next host port from 41001 (`forward.next`) and
-# prints it, as adb does; while `forward.fixed` holds a port, every one picks that port.
-forward)
-  shift
-  f="$d/forwards"
-  touch "$f"
-  case "$1" in
-    --list) cat "$f";;
-    --remove)
-      grep -q " $2 " "$f" || { echo "adb: error: listener '$2' not found" >&2; exit 1; }
-      grep -v " $2 " "$f" > "$f.$$"; mv "$f.$$" "$f";;
-    tcp:0)
-      if [ -f "$d/forward.fixed" ]; then n=$(cat "$d/forward.fixed"); else
-      n=$(( $(cat "$d/forward.next" 2>/dev/null || echo 41001) ))
-      echo $(( n + 1 )) > "$d/forward.next"; fi
-      echo "$serial tcp:$n $2" >> "$f"; echo "$n";;
-    *)
-      norebind=""
-      [ "$1" = "--no-rebind" ] && norebind=1 && shift
-      if [ -n "$norebind" ] && grep -q " $1 " "$f"; then echo "adb: error: cannot rebind existing socket" >&2; exit 1; fi
-      # `forward.bound`: `<first> <last>` host port ranges something else (an emulator's console and
-      # adb sockets) holds: adb can't bind them.
-      if [ -f "$d/forward.bound" ]; then
-        h=${1#tcp:}
-        while read -r lo hi; do
-          if [ "$h" -ge "$lo" ] && [ "$h" -le "$hi" ]; then echo "adb: error: cannot bind listener: Address already in use" >&2; exit 1; fi
-        done < "$d/forward.bound"
-      fi
-      busy="$(cat "$d/forward.busy" 2>/dev/null || echo 0)"
-      if [ "$busy" -gt 0 ]; then
-        echo $((busy - 1)) > "$d/forward.busy"
-        echo "adb: error: cannot bind listener: Address already in use" >&2; exit 1
-      fi
-      grep -v " $1 " "$f" > "$f.$$"; echo "$serial $1 $2" >> "$f.$$"; mv "$f.$$" "$f";;
-  esac;;
-# `reverse <remote> <local>`, `reverse --remove <remote>`, `reverse --list` on a table of
-# `<serial> <remote> <local>` lines, `reverses` beside the script: a reverse belongs to one device,
-# and `--list` shows a device its own as `UsbFfs <remote> <local>`. While `reverse.fail` is beside
-# the script a new reverse fails as adb's does when the device closes the stream.
-reverse)
-  shift
-  f="$d/reverses"
-  touch "$f"
-  case "$1" in
-    --list) grep "^$serial " "$f" | while read -r _ a b; do echo "UsbFfs $a $b"; done;;
-    --remove)
-      grep -q "^$serial $2 " "$f" || { echo "adb: error: listener '$2' not found" >&2; exit 1; }
-      grep -v "^$serial $2 " "$f" > "$f.$$"; mv "$f.$$" "$f";;
-    *)
-      if [ -e "$d/reverse.fail" ]; then echo "adb: error: closed" >&2; exit 1; fi
-      grep -v "^$serial $1 " "$f" > "$f.$$"; echo "$serial $1 $2" >> "$f.$$"; mv "$f.$$" "$f";;
-  esac;;
 # sim_android::wear's `logcat -T 1`: prints a buffer divider and a primer line at once (as `-T 1`
 # prints the last line), then, once the companion's activity has been started (`wear.logcat.go.<serial>`, which
 # only a start after this reader began creates: a start before it would have lost the lines), the
@@ -1381,8 +1389,9 @@ logcat)
 pull)
   if [ -e "$d/device$2" ]; then
     cp "$d/device$2" "$3"
-    # `slowpull`: the file is there and the transfer hangs (adb is killed at its deadline).
-    [ -e "$d/slowpull" ] && sleep 10
+    # `slowpull`: the file is there and the transfer hangs (adb is killed at its deadline). The
+    # sleep doesn't hold the capture's pipes, which would make it wait out its grace too.
+    [ -e "$d/slowpull" ] && sleep 10 >/dev/null 2>&1
     echo "$2: 1 file pulled, 0 skipped."
   else echo "adb: error: failed to stat remote object '$2': No such file or directory" >&2; exit 1; fi;;
 # sim_android::wear_debug on a debug-booted Play phone: `root` restarts adbd as root (`wear.root`
