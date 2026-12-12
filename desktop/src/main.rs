@@ -1793,6 +1793,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         if s.offline || (s.live.is_none() && s.screen.is_none()) {
             continue;
         }
+        // Another owner holds the device's lease: every input path is theirs, keys, buttons and
+        // the stylus included ([`lease_notice`]).
+        if !lease_notice::allow_input(s) {
+            continue;
+        }
         match input {
             Input::Key(KeyAction::Home) => press_button(s, Button::Home, t, tx),
             Input::Key(KeyAction::Lock) => press_button(s, Button::Lock, t, tx),
@@ -5960,6 +5965,73 @@ mod tests {
             }
         });
         (dir, lines)
+    }
+
+    /// #3441: while another owner holds the device's lease no input path reaches it: a key, Home,
+    /// a stylus stroke and a two-finger gesture are all dropped; once the lease expires the same
+    /// inputs go through.
+    #[test]
+    #[cfg(unix)]
+    fn lease_notice_no_input_path_reaches_a_device_another_owner_holds() {
+        static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        fn status(_: &mut sim_api::Session, _: &str, _: &serde_json::Value) -> Result<serde_json::Value, String> {
+            let holder =
+                HELD.load(std::sync::atomic::Ordering::SeqCst).then(|| serde_json::json!({"owner": "ci-runner", "expires_in_s": 30}));
+            Ok(serde_json::json!({"device": "pixel_9", "action": "status", "held": holder.is_some(), "holder": holder, "observers": 0}))
+        }
+        let (dir, lines) = recording_display("lease-input");
+        let mut rt = polled_runtime(android_scene);
+        rt.update(|s, _| {
+            s.api = status;
+            s.selected = Some("pixel_9".into());
+            s.lease.device = s.selected.clone();
+            s.offline = false;
+            s.offline_screen = false;
+            let console =
+                work::Worker::start("test-console", android::lookup(sim_android::Android::default(), "pixel_9".into()), s.outbox.clone());
+            s.screen = Some(android::Screen::connect("pixel_9", dir.clone(), 1080, console).expect("connect"));
+            s.lease.notice.apply(
+                lease_notice::Status {
+                    device: "pixel_9".into(),
+                    holder: Some(lease_notice::Holder { owner: "ci-runner".into(), expires_in_s: 30 }),
+                    observers: 0,
+                },
+                0,
+            );
+        });
+        rt.frame(1.0 / 60.0);
+        let settle = || std::thread::sleep(Duration::from_millis(300));
+        let drive = |rt: &mut Runtime<State>| {
+            rt.update(|s, tx| {
+                s.stylus.on = true;
+                s.inputs = vec![
+                    Input::Key(KeyAction::Strokes(vec![sim_core::hid::keystroke('a').expect("a")])),
+                    Input::Key(KeyAction::Home),
+                    Input::Down(100.0, 100.0),
+                    Input::Up(100.0, 100.0),
+                ];
+                s.fingers.queue = vec![([(10.0, 10.0), (20.0, 20.0)], Phase::Down), ([(10.0, 10.0), (20.0, 20.0)], Phase::Up)];
+                poll(s, 0.0, tx);
+                assert!(s.inputs.is_empty() && s.fingers.queue.is_empty(), "the queues were drained");
+            });
+            settle();
+        };
+        rt.update(|s, tx| {
+            s.lease.notice.tick(1000);
+            poll(s, 0.0, tx);
+        });
+        settle();
+        let before = lines.lock().expect("lines").len();
+        drive(&mut rt);
+        assert_eq!(lines.lock().expect("lines").len(), before, "refused: {:?}", lines.lock().expect("lines"));
+        // The lease ends: the same inputs reach the display socket.
+        HELD.store(false, std::sync::atomic::Ordering::SeqCst);
+        rt.update(|s, _| {
+            s.lease.notice.apply(lease_notice::Status { device: "pixel_9".into(), holder: None, observers: 0 }, 0);
+        });
+        drive(&mut rt);
+        assert!(lines.lock().expect("lines").len() > before, "allowed: {:?}", lines.lock().expect("lines"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Switching away from an Android device pauses its stream and keeps its last frame; switching

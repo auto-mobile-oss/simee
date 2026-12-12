@@ -186,7 +186,7 @@ enum Landed {
 #[derive(Default)]
 pub struct Watch {
     pub notice: Notice,
-    device: Option<String>,
+    pub device: Option<String>,
     /// A read is on its way (or a force: the next read waits for it).
     busy: bool,
     next_ms: u64,
