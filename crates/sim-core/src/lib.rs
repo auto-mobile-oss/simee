@@ -31,6 +31,7 @@ pub mod app_ops;
 pub mod app_state;
 pub mod apple_runtime;
 pub use sim_trace::art_trace;
+pub mod attestation;
 pub mod audio_event;
 pub mod audio_tee;
 pub mod autostart;
