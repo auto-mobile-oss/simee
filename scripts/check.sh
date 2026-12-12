@@ -284,6 +284,9 @@ installed_target() { rustup target list --installed 2>/dev/null | command grep -
 # macOS code from Linux").
 no_apple_sdk='target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
 no_apple_sdk_x86='target.x86_64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
+# rusqlite's bundled SQLite is C for the Apple target too: from Linux its build script takes the
+# linked path instead, which compiles nothing (a lint links nothing).
+no_bundled_sqlite='env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"'
 
 step fmt cargo fmt --all --check
 step "fmt (desktop)" rustfmt --check --edition 2024 desktop/src/main.rs
@@ -325,8 +328,8 @@ if [[ $mode != quick ]]; then
   for other in ${others[@]+"${others[@]}"}; do
     no_sdk=()
     case $other in
-      aarch64-apple-darwin) no_sdk=(--config "$no_apple_sdk") ;;
-      x86_64-apple-darwin) no_sdk=(--config "$no_apple_sdk_x86") ;;
+      aarch64-apple-darwin) no_sdk=(--config "$no_apple_sdk" --config "$no_bundled_sqlite") ;;
+      x86_64-apple-darwin) no_sdk=(--config "$no_apple_sdk_x86" --config "$no_bundled_sqlite") ;;
       *) ;;
     esac
     if installed_target "$other"; then
@@ -391,7 +394,7 @@ if [[ $mode != quick ]] && touches '^desktop/'; then
       printf 'check: %-40sskipped: install clang (it assembles psm for the target)\n' "desktop clippy ($mac)"
     else
       step "desktop clippy ($mac)" cargo clippy --manifest-path desktop/Cargo.toml --target "$mac" --config "$no_apple_sdk" \
-        --config 'env.CC_aarch64_apple_darwin="clang"' --all-targets --quiet -- -D warnings
+        --config 'env.CC_aarch64_apple_darwin="clang"' --config "$no_bundled_sqlite" --all-targets --quiet -- -D warnings
     fi
   fi
   step "desktop rustdoc" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --quiet'

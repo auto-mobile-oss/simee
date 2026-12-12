@@ -373,6 +373,9 @@ const NO_APPLE_SDK_X86: &str = "target.x86_64-apple-darwin.rustflags=[\"--cfg\",
 const NO_APPLE_SDK_NOTE: &str = "with --cfg simee_no_apple_sdk: blake3 without its C, sim-rtc without CryptoKit";
 /// The C compiler for the desktop's macOS cross-lint: clang assembles psm's `.s` with no SDK.
 const APPLE_CC: &str = "env.CC_aarch64_apple_darwin=\"clang\"";
+/// rusqlite's bundled SQLite is C for the Apple target too: from Linux, its build script takes
+/// the linked path instead, which compiles nothing (a lint links nothing).
+const NO_BUNDLED_SQLITE: &str = "env.LIBSQLITE3_SYS_USE_PKG_CONFIG=\"1\"";
 
 /// `cargo`'s own way to say `RUSTDOCFLAGS="-D warnings"`, which needs no environment on any host.
 const DENY_DOC_WARNINGS: &str = "build.rustdocflags=[\"-D\", \"warnings\"]";
@@ -524,6 +527,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
                 if host.os == "linux" {
                     steps.push(note(&label, NO_APPLE_SDK_NOTE));
                     args.extend(["--config", if target == "x86_64-apple-darwin" { NO_APPLE_SDK_X86 } else { NO_APPLE_SDK }]);
+                    args.extend(["--config", NO_BUNDLED_SQLITE]);
                 }
                 args.extend(["--all-targets", "--quiet", "--", "-D", "warnings"]);
                 steps.push(step(&label, "cargo", &args));
@@ -647,6 +651,8 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
                     NO_APPLE_SDK,
                     "--config",
                     APPLE_CC,
+                    "--config",
+                    NO_BUNDLED_SQLITE,
                     "--all-targets",
                     "--quiet",
                     "--",

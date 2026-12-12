@@ -32,12 +32,14 @@ scripts that don't call Apple's tools. Two dependencies do (#1523): blake3 compi
 `simee_no_apple_sdk` swaps both out for the lint: `sim-bundle` turns on blake3's `pure` feature
 (its Rust code alone) and `sim-rtc` leaves out `str0m/apple-crypto` (the build with no DTLS
 backend, where `Publisher::connect` answers `Unsupported`). Shipped builds never set it, so they
-keep the C and CryptoKit, and CI's macOS jobs lint those builds. The workspace:
+keep the C and CryptoKit, and CI's macOS jobs lint those builds. rusqlite bundles SQLite's C as
+well (sim-api's trust store): `LIBSQLITE3_SYS_USE_PKG_CONFIG=1` makes its build script compile
+nothing, which is enough for a lint. The workspace:
 
 ```bash
 cargo clippy --target aarch64-apple-darwin --no-default-features \
   --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]' \
-  --all-targets -- -D warnings
+  --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"' --all-targets -- -D warnings
 ```
 
 Cargo matches `[target.'cfg(...)']` tables against rustc's `--cfg` flags as well as the target's
@@ -52,7 +54,8 @@ which needs no SDK either:
 ```bash
 cd desktop && cargo clippy --target aarch64-apple-darwin \
   --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]' \
-  --config 'env.CC_aarch64_apple_darwin="clang"' --all-targets -- -D warnings
+  --config 'env.CC_aarch64_apple_darwin="clang"' --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"' \
+  --all-targets -- -D warnings
 ```
 
 `scripts/check.sh` and `cargo xtask check` run both from Linux (the desktop's when it changed)

@@ -128,10 +128,10 @@ the desktop when it changed; a few seconds warm). `scripts/install-hooks.sh` mak
 pre-push hook. Coverage: `cargo llvm-cov nextest --workspace --summary-only` (CI's `linux-coverage` job
 fails under its `--fail-under-lines` floor; raise the floor with coverage, never lower it). On a non-macOS host, also lint the macOS
 code (no linking needed): `rustup target add aarch64-apple-darwin` once, then
-`cargo clippy --target aarch64-apple-darwin --no-default-features --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]' --all-targets -- -D warnings`
+`cargo clippy --target aarch64-apple-darwin --no-default-features --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]' --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"' --all-targets -- -D warnings`
 (`--no-default-features`: aws-lc's C, behind inspection and TLS, needs an Apple SDK a Linux host
 lacks; `simee_no_apple_sdk` drops blake3's C and str0m's CryptoKit shim, which need one too, and
-nothing shipped sets it). With clang installed, the desktop's macOS code lints from Linux the same
+nothing shipped sets it; `LIBSQLITE3_SYS_USE_PKG_CONFIG` skips rusqlite's bundled SQLite C). With clang installed, the desktop's macOS code lints from Linux the same
 way. `scripts/check.sh` and `cargo xtask check` run both and say so (docs/development.md "Linting
 macOS code from Linux", which also lists the desktop tests only a Mac runs). Build a menu or any
 other per-platform model as data on every host and keep only the native call behind
