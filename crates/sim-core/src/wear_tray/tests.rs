@@ -327,8 +327,12 @@ fn another_cards_revealed_x_is_never_returned() {
 fn a_card_cut_off_at_the_edge_is_told_from_one_in_full_view() {
     let stack = dump(THREE_TOP);
     let cards = notifications(&stack);
-    assert!(cards.len() >= 2);
-    assert!(cards.iter().any(|c| card_clipped(&stack, c)) || cards.iter().all(|c| !card_clipped(&stack, c)));
+    let card = |title: &str| cards.iter().find(|c| c.title.as_deref() == Some(title)).unwrap_or_else(|| panic!("{title}"));
+    // The top card is whole; the one under it runs past the screen's bottom edge.
+    assert!(!card_clipped(&stack, card("Card Charlie")));
+    let bravo = card("Card Bravo");
+    assert!(card_clipped(&stack, bravo));
+    assert_eq!(card_clip_edges(&stack, bravo), ClipEdges { top: false, bottom: true });
     let end = tree(END_B);
     assert!(!notifications(&end).is_empty());
 }
