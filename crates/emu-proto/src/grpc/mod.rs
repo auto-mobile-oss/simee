@@ -1,8 +1,10 @@
 //! What a gRPC server speaks, as plain logic: HTTP/2 frames ([`h2`]), header compression
 //! ([`hpack`]), gRPC's length-prefixed messages and status trailers (here), and the stock
-//! emulator's audio messages ([`audio`]). emu's server (`apps/emu`'s `grpc.rs`) is the I/O around
+//! emulator's audio messages ([`audio`]) and the `EmulatorController` messages and dispatch AndroidEnv uses
+//! ([`controller`]). emu's server (`apps/emu`'s `grpc.rs`) is the I/O around
 //! them.
 pub mod audio;
+pub mod controller;
 pub mod h2;
 pub mod hpack;
 
