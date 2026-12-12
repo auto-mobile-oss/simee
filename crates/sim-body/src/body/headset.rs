@@ -8,7 +8,7 @@
 //! shows as a lip around the eye-side face, a `Role::Lens` front glass on the outside (-z, what
 //! the back view shows) and `Role::Strap` head straps running back toward -z. The frame is one
 //! wide display whose density is chosen so it spans the eyepiece area, not the density simee
-//! reports for it (a generic body too: [`SIZES_BY_DPI`] is false).
+//! reports for it (a generic body too: `SIZES_BY_DPI` is false).
 //!
 //! The Vision Pro (every visionOS body) is drawn by [`super::vision`] instead: a curved glass
 //! front in an aluminum frame, the Light Seal, the audio straps and the Solo Knit Band

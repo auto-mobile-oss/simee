@@ -320,10 +320,10 @@ fn parse_ps(out: &str, installed: &[String]) -> Vec<Process> {
     rows
 }
 
-/// NAME and argv[0] from a `ps` row's words after ETIME. NAME is argv[0]'s base name and CMDLINE
-/// starts with argv[0], so NAME is the fewest words that the next as many words then are (whole,
+/// NAME and argv\[0\] from a `ps` row's words after ETIME. NAME is argv\[0\]'s base name and CMDLINE
+/// starts with argv\[0\], so NAME is the fewest words that the next as many words then are (whole,
 /// or as a path's base name). With no such split NAME is one word: a kernel thread's or a zombie's,
-/// which have no cmdline, or one whose argv[0] isn't its name.
+/// which have no cmdline, or one whose argv\[0\] isn't its name.
 fn name_and_path(words: &[&str]) -> Option<(String, String)> {
     let first = *words.first()?;
     for k in 1..=words.len() / 2 {

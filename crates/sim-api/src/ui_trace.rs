@@ -816,7 +816,7 @@ pub fn trace_result(app: &str, summary: &Summary, top: usize) -> Value {
     trace_result_with(app, summary, top, None)
 }
 
-/// [`trace_result`] with the app's `Commit` signposts ([`result_with`]).
+/// `trace_result` with the app's `Commit` signposts ([`result_with`]).
 pub fn trace_result_with(app: &str, summary: &Summary, top: usize, commits: Option<&[f64]>) -> Value {
     let window_ms = match (summary.first_s, summary.last_s) {
         (Some(first), Some(last)) => (last - first) * 1000.0,

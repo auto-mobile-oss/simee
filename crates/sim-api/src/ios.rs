@@ -4662,7 +4662,7 @@ fn disabled_labels(text: &str) -> std::collections::HashSet<&str> {
 }
 
 /// Whether launchctl's stderr reports an error. A running job's `disable`/`enable` warns
-/// "Warning: Please switch to user/foreground/<label> service identifier" and still works.
+/// "Warning: Please switch to user/foreground/`<label>` service identifier" and still works.
 fn launchctl_refused(stderr: &str) -> bool {
     stderr.lines().map(str::trim).any(|l| !l.is_empty() && !l.starts_with("Warning:"))
 }

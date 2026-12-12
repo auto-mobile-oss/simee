@@ -1,7 +1,7 @@
 //! JSON Schemas for the method table's parameters, for front ends that need to describe a method's
 //! input (the MCP server's tool definitions).
 //!
-//! [`METHODS`](crate::METHODS) writes each method's parameters as a short grammar:
+//! [`METHODS`] writes each method's parameters as a short grammar:
 //!
 //! ```text
 //! device, x, y, hold_ms?, display?(main|carplay)      names; `?` optional; (a|b) choices

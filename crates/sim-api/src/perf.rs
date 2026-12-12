@@ -615,7 +615,7 @@ pub(crate) fn call_in(
     call_with_load(store, method, p, now, run, &|| None)
 }
 
-/// [`call_in`], with `load` reading the host's 1-minute load over its CPUs (checks and baselines
+/// `call_in`, with `load` reading the host's 1-minute load over its CPUs (checks and baselines
 /// record it).
 pub(crate) fn call_with_load(
     store: &Store,

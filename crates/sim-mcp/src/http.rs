@@ -148,7 +148,7 @@ pub struct Config {
 }
 
 /// The server's clock for session idleness: the system's monotonic clock plus a skew that stays
-/// zero outside tests, which move time forward with [`Clock::advance`] instead of sleeping.
+/// zero outside tests, which move time forward with `Clock::advance` instead of sleeping.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Clock(Arc<AtomicU64>);
 

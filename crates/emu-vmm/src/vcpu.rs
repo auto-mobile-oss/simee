@@ -352,7 +352,7 @@ impl SeenOnce {
     }
 }
 
-/// `ID_AA64PFR1_EL1.BT`, bits [3:0]: nonzero when the CPU has branch target identification.
+/// `ID_AA64PFR1_EL1.BT`, bits \[3:0\]: nonzero when the CPU has branch target identification.
 const ID_AA64PFR1_BT: u64 = 0xf;
 
 /// The guest's `ID_AA64PFR1_EL1` from the host's: BTI hidden, as stock's emulator hides it (its
