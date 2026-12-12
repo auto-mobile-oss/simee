@@ -46,8 +46,8 @@ check() {
     fails=$((fails + 1))
   fi
 }
-first_call() { head -n 1 "$log" | grep -q "$1"; }
-last_call() { tail -n 1 "$log" | grep -q "$1"; }
+first_call() { grep -q "$1" <<<"$(head -n 1 "$log")"; }
+last_call() { grep -q "$1" <<<"$(tail -n 1 "$log")"; }
 said() { grep -q "$1" "$work/out"; }
 unsaid() { ! said "$1"; }
 
