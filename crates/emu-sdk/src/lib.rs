@@ -499,8 +499,7 @@ impl Sdk {
         let tmp = self.unpack(d, &mut zip, &|m| !images.iter().any(|i| i == m))?;
         for member in &images {
             self.check_canceled()?;
-            let out = tmp.0.join(member);
-            let (len, data) = zip.extract_sparse(member, &out, &|| self.check_canceled())?;
+            let (len, data) = zip.extract_sparse(member, &tmp.0, &|| self.check_canceled())?;
             if len > data {
                 self.say(&format!("{member}: {} written, {} of zeros left as holes", format_size(data), format_size(len - data)));
             }

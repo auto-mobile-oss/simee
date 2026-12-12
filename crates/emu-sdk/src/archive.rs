@@ -57,8 +57,7 @@ impl Archive {
         // Refuses the archive before anything is written.
         self.members()?;
         let mut count = 0;
-        #[cfg(windows)]
-        let mut links = Vec::new();
+        let mut links: Vec<(PathBuf, String)> = Vec::new();
         for i in 0..self.zip.len() {
             canceled()?;
             let mut entry = self.zip.by_index(i).map_err(|e| bad(&self.path, e))?;
@@ -66,6 +65,10 @@ impl Archive {
             if !keep(&name) {
                 continue;
             }
+            // Nothing is written through a link an earlier member made: a chain of links that each
+            // stay inside on paper (`a/b` -> `..`, then `a/b/c` -> `../..`) would otherwise carry a
+            // later file out of the directory.
+            refuse_through_link(&self.path, dest, &name)?;
             let out = dest.join(&name);
             if entry.is_dir() {
                 std::fs::create_dir_all(&out).map_err(io(&out))?;
@@ -85,7 +88,6 @@ impl Archive {
                 }
                 #[cfg(unix)]
                 std::os::unix::fs::symlink(&target, &out).map_err(io(&out))?;
-                #[cfg(windows)]
                 links.push((out, target));
                 count += 1;
                 continue;
@@ -101,16 +103,33 @@ impl Archive {
         }
         // After every file is out, so a link's target is there whatever the archive's order.
         #[cfg(windows)]
-        for (out, target) in links {
-            let src = out.parent().unwrap_or(dest).join(&target);
-            std::fs::copy(&src, &out).map_err(io(&src))?;
+        for (out, target) in &links {
+            let src = out.parent().unwrap_or(dest).join(target);
+            std::fs::copy(&src, out).map_err(io(&src))?;
+        }
+        // Each link resolved through every other: one that lands outside, by any chain, is refused.
+        #[cfg(unix)]
+        {
+            let root = std::fs::canonicalize(dest).map_err(io(dest))?;
+            for (out, target) in &links {
+                if std::fs::canonicalize(out).is_ok_and(|real| !real.starts_with(&root)) {
+                    return Err(Error::Command(format!(
+                        "{} holds the link '{}' -> '{target}', which resolves out of the install directory",
+                        self.path.display(),
+                        out.strip_prefix(dest).unwrap_or(out).display()
+                    )));
+                }
+            }
         }
         Ok(count)
     }
 
-    /// Unpacks the file `member` to `out`, writing only its non-zero blocks ([`write_sparse`]).
-    /// Returns the file's length and the bytes written.
-    pub(crate) fn extract_sparse(&mut self, member: &str, out: &Path, canceled: Canceled) -> Result<(u64, u64)> {
+    /// Unpacks the file `member` to `dest/member`, writing only its non-zero blocks
+    /// ([`write_sparse`]), and never through a link [`Archive::extract`] made. Returns the file's
+    /// length and the bytes written.
+    pub(crate) fn extract_sparse(&mut self, member: &str, dest: &Path, canceled: Canceled) -> Result<(u64, u64)> {
+        refuse_through_link(&self.path, dest, member)?;
+        let out = &dest.join(member);
         if let Some(dir) = out.parent() {
             std::fs::create_dir_all(dir).map_err(io(dir))?;
         }
@@ -160,6 +179,22 @@ fn member_error(archive: &Path, member: &str, e: std::io::Error) -> Error {
 
 fn bad(archive: &Path, e: zip::result::ZipError) -> Error {
     Error::Command(format!("{} isn't a readable zip archive: {e}", archive.display()))
+}
+
+/// Refuses `name` when `dest/name`, or a directory on the way to it, is already a symlink.
+fn refuse_through_link(archive: &Path, dest: &Path, name: &str) -> Result<()> {
+    let mut at = dest.to_path_buf();
+    for c in name.split(['/', '\\']).filter(|c| !c.is_empty() && *c != ".") {
+        at.push(c);
+        if at.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(Error::Command(format!(
+                "{} holds the member '{name}', which would be written through the link '{}' it made earlier",
+                archive.display(),
+                at.strip_prefix(dest).unwrap_or(&at).display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Whether a link at `member` to `target` resolves inside the directory the archive unpacks into.
@@ -228,6 +263,53 @@ mod tests {
         assert!(wildcard("*.img", "x86_64/system.img"));
         assert!(!wildcard("*.img", "x86_64/system.img.zst"));
         assert!(wildcard("*", ""));
+    }
+
+    /// Opens `entries` (name, data, Unix mode) as an archive under a fresh scratch directory,
+    /// with `<scratch>/out` as the destination.
+    fn archive(name: &str, entries: &[(&str, &[u8], u32)]) -> (sim_core::scratch::Scratch, Archive, PathBuf) {
+        let work = sim_core::scratch::Scratch::new(&format!("emu-sdk-archive-{name}"));
+        let zip = work.join("a.zip");
+        std::fs::write(&zip, crate::testing::stored_zip_modes(entries)).expect("zip");
+        let dest = work.join("out");
+        std::fs::create_dir_all(&dest).expect("dest");
+        let a = Archive::open(&zip).expect("open");
+        (work, a, dest)
+    }
+
+    /// Zip-slip through a chain of links, each inside on paper: `a/b` -> `..` is the destination,
+    /// `a/b/c` -> `../..` is its parent, and `a/b/c/x` would land beside the destination.
+    #[test]
+    fn a_chain_of_links_cannot_carry_a_file_out() {
+        let (work, mut a, dest) =
+            archive("chain", &[("a/b", b"..", 0o120_777), ("a/b/c", b"../..", 0o120_777), ("a/b/c/x", b"escaped", 0o100_644)]);
+        let e = a.extract(&dest, &|_| true, &|| Ok(())).expect_err("refused");
+        assert!(matches!(e, Error::Command(_)), "{e}");
+        assert!(!work.join("x").exists(), "nothing was written beside the destination");
+        assert!(!dest.parent().expect("parent").parent().expect("grandparent").join("x").exists());
+    }
+
+    /// A disk image streamed after the rest can't go through a link the rest made either.
+    #[cfg(unix)]
+    #[test]
+    fn a_sparse_member_is_not_written_through_a_link() {
+        let (_work, mut a, dest) = archive("sparse-link", &[("d/e", b"..", 0o120_777), ("d/e/system.img", b"img", 0o100_644)]);
+        a.extract(&dest, &|m| m == "d/e", &|| Ok(())).expect("the link alone stays inside");
+        let e = a.extract_sparse("d/e/system.img", &dest, &|| Ok(())).expect_err("refused");
+        assert!(e.to_string().contains("through the link 'd/e'"), "{e}");
+        assert!(!dest.join("d/system.img").exists());
+    }
+
+    /// Links that stay inside, and files beside them, unpack as before.
+    #[cfg(unix)]
+    #[test]
+    fn links_inside_unpack_with_their_files() {
+        let (_work, mut a, dest) = archive(
+            "inside",
+            &[("lib/libp.28.so", b"p", 0o100_755), ("lib/libp.so", b"libp.28.so", 0o120_777), ("lib/sub/x", b"x", 0o100_644)],
+        );
+        assert_eq!(a.extract(&dest, &|_| true, &|| Ok(())).expect("extract"), 3);
+        assert_eq!(std::fs::read(dest.join("lib/libp.so")).expect("through the link"), b"p");
     }
 
     #[test]
