@@ -642,8 +642,8 @@ fn first_labeled(n: &A11yNode) -> Option<&A11yNode> {
 }
 
 /// What covers the node whose path from its window's root is `lineage` at (`x`, `y`) in its own
-/// window `w`: the topmost element there, unless that is the node, inside it, or one of its
-/// ancestors (nothing else drawing there).
+/// window `w`: the topmost element there, unless that is the node, inside it, one of its
+/// ancestors (nothing else drawing there), or the node read [`twice`].
 fn within(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, lineage: &[&A11yNode], x: i32, y: i32) -> Option<Cover> {
     let whole = w.bounds.unwrap_or(screen);
     // In a remote view placed in the window (#2838), the view is the service's window: an element
@@ -665,7 +665,43 @@ fn within(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, line
     if lineage.iter().any(|n| std::ptr::eq(*n, *deepest)) {
         return None;
     }
+    if twice(lineage, &path) {
+        return None;
+    }
     Some(cover(w, id, deepest, (x, y)))
+}
+
+/// Whether the topmost element, at the end of `path` (its path from the window's root), is the
+/// node at the end of `lineage` (the node's path from there) or an element inside it read a second
+/// time (#3447: iOS 27.2's Settings > Accessibility, read with automation mode off, lists each row
+/// both in the list's scroll view and again in the list, with the same box). Where `path` leaves
+/// `lineage`, it enters a [`twin`] of the node or of one of its ancestors below that point (a
+/// copy hung beside it), and from there each element on one path is the [`same`] as the one at that
+/// depth on the other; or a twin of the node holds it (the node read again inside itself).
+fn twice(lineage: &[&A11yNode], path: &[&A11yNode]) -> bool {
+    let Some(&target) = lineage.last() else { return false };
+    let on_lineage = |n: &A11yNode| lineage.iter().any(|l| std::ptr::eq(*l, n));
+    if path.iter().any(|n| on_lineage(n) && twin(n, target)) {
+        return true;
+    }
+    let Some(split) = path.iter().zip(lineage).position(|(p, l)| !std::ptr::eq(*p, *l)) else { return false };
+    (split..lineage.len())
+        .any(|k| twin(path[split], lineage[k]) && path[split + 1..].iter().zip(&lineage[k + 1..]).all(|(p, l)| same(p, l)))
+}
+
+/// Whether `a` is `b` exposed a second time: another element with the same role, label, identifier,
+/// box and traits, and a label and a box to tell it by.
+fn twin(a: &A11yNode, b: &A11yNode) -> bool {
+    !std::ptr::eq(a, b) && a.bounds.is_some() && a.label.as_deref().is_some_and(|l| !l.trim().is_empty()) && same(a, b)
+}
+
+/// Whether `a` and `b` read alike: the same role, label, identifier, box and traits.
+fn same(a: &A11yNode, b: &A11yNode) -> bool {
+    a.role == b.role
+        && a.label == b.label
+        && a.identifier == b.identifier
+        && a.bounds == b.bounds
+        && a.native.get("traits") == b.native.get("traits")
 }
 
 #[cfg(test)]
