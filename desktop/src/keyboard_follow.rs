@@ -71,7 +71,7 @@ impl Follower {
             let device = udid.to_owned();
             let spawned = std::thread::Builder::new().name("simee-keyboard-layout".into()).spawn(move || serve(&device, &rx, make()));
             if let Err(e) = spawned {
-                eprintln!("keyboard layout: no thread to follow the host's layout on {udid}: {e}");
+                dlog!("keyboard layout: no thread to follow the host's layout on {udid}: {e}");
                 return false;
             }
             workers.insert(udid.to_owned(), tx);
@@ -128,7 +128,7 @@ fn read_state(call: &mut Call, udid: &str) -> Result<Value, String> {
 /// Runs `udid`'s jobs in the order they came, each call's failure printed and the job after it run.
 fn serve(udid: &str, rx: &Receiver<Job>, mut call: Call) {
     let mut follow = HostFollow::<Value>::default();
-    let say = |what: &str, e: &str| eprintln!("keyboard layout {what} on {udid}: {e}");
+    let say = |what: &str, e: &str| dlog!("keyboard layout {what} on {udid}: {e}");
     for job in rx {
         match job {
             Job::Attach => {
@@ -252,7 +252,7 @@ pub fn restore_before_stop(udid: &str) {
     if let Some(Some(f)) = FOLLOWER.get()
         && !f.restore_before_stop(udid, STOP_WAIT)
     {
-        eprintln!("keyboard layout: stopping {udid} before its layout was restored: it may keep the host's layout");
+        dlog!("keyboard layout: stopping {udid} before its layout was restored: it may keep the host's layout");
     }
 }
 
@@ -271,7 +271,7 @@ pub fn quit() {
     if let Some(Some(f)) = FOLLOWER.get() {
         let left = f.quit(QUIT_WAIT);
         if !left.is_empty() {
-            eprintln!(
+            dlog!(
                 "keyboard layout: quit before restoring {}: they keep the host's layout; `simee call keyboard_layout {{\"layout\":\"<layout>\"}}` sets theirs",
                 left.join(", ")
             );

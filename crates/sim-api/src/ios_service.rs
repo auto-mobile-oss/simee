@@ -11,6 +11,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "help",
     "identity",
     "host",
+    "devtools",
     "doctor",
     // The host's process table (#3085).
     "memory_sample",

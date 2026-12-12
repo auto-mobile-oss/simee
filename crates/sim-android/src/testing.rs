@@ -620,6 +620,13 @@ impl Hardware {
 /// (#284), and a 5 s limit turned that into a failure of whichever test was waiting.
 const WAIT_FOR_LIMIT: Duration = Duration::from_secs(60);
 
+/// Until the guard drops, a process this thread runs under a time limit (`exec`'s `timeout_s`)
+/// is past it once `trigger` holds: a test sets a one-second limit and expires it the moment the
+/// program has started, instead of waiting the second out.
+pub fn expire_call_when(trigger: impl Fn() -> bool + 'static) -> impl Drop {
+    crate::clock::jump_when(crate::clock::Scope::Call, trigger)
+}
+
 /// `lines` once it holds `n` entries (or after [`WAIT_FOR_LIMIT`], whatever it holds).
 pub fn wait_for(lines: &Mutex<Vec<String>>, n: usize) -> Vec<String> {
     wait_for_within(lines, n, WAIT_FOR_LIMIT)
@@ -1005,6 +1012,13 @@ impl FakeAdb {
         t.push_str(source);
         t.push('\n');
         std::fs::write(path, t).expect("apex mounts");
+    }
+
+    /// The next removals that take simee's mounts each find them still in the processes of one
+    /// line of `pids` afterwards (a process forked from one still holding the bind).
+    pub fn ca_stuck(&self, pids: &[&str]) {
+        let t: String = pids.iter().map(|p| format!("{p}\n")).collect();
+        std::fs::write(self.log.with_file_name("ca.stuck"), t).expect("stuck");
     }
 
     /// Unmounts the top mount over the fake guest's APEX store (another tool's going away).
@@ -2087,6 +2101,14 @@ case "$2" in
                     { grep -vqx simee-ca "$m" 2>/dev/null || [ -s "$sys" ]; } && echo @simee-ca:foreign
                     grep -qx simee-ca "$m" 2>/dev/null && echo @simee-ca:covered && fail=1;;
                   *) rm -f "$m";;
+                esac
+                # `ca.stuck`: lines of pids that still had simee's bind after the unmounts, one
+                # line taken per removal (a process that forked from one holding it, #3188).
+                case "$cmd" in *'@simee-ca:stuck'*)
+                  if [ -s "$d/ca.stuck" ]; then
+                    echo "@simee-ca:stuck $(head -n 1 "$d/ca.stuck")"; fail=1
+                    tail -n +2 "$d/ca.stuck" > "$d/ca.stuck.n"; mv "$d/ca.stuck.n" "$d/ca.stuck"
+                  fi;;
                 esac
               fi
               fi

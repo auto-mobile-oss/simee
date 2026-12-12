@@ -151,6 +151,48 @@ fn surfaces_from(value: Option<&str>) -> bool {
     cfg!(target_os = "macos") && value.is_none_or(|v| v.trim() != "0")
 }
 
+/// The screen the main window's stage draws: none when it is out in a pop-out or the Android Auto
+/// head unit shows in its place.
+#[cfg_attr(feature = "hot", allow(dead_code))]
+fn on_stage(s: &crate::State) -> Option<&Screen> {
+    let popped = s.selected.as_deref().is_some_and(|u| s.popouts.is_open(u));
+    s.screen.as_ref().filter(|_| !popped && s.car_view().is_none())
+}
+
+/// With the frame trace on, stamps [`Stage::Presented`] for each device frame the main window put
+/// on the display (#3858): the frame a drawn window frame held, once Rune reports that window
+/// frame presented (Metal's presented handler on macOS), through [`frame_trace::Presenter`]. The
+/// frame is read as the draw ends, so one handed over in the microseconds between the upload and
+/// that read is counted with this draw rather than the next. Off, the app is returned as it was:
+/// no presented handler is attached to any frame. Pop-outs aren't counted.
+#[cfg_attr(feature = "hot", allow(dead_code))]
+pub fn trace_presented(app: rune::App<crate::State>) -> rune::App<crate::State> {
+    if !frame_trace::enabled() {
+        return app;
+    }
+    let presenter = std::rc::Rc::new(std::cell::RefCell::new(frame_trace::Presenter::default()));
+    let (encoded, drew) = (presenter.clone(), presenter.clone());
+    app.on_frame_encoded(move |f| {
+        if f.outcome() == rune::FrameOutcome::Drawn {
+            encoded.borrow_mut().encoded(f.seq());
+        }
+    })
+    .on_frame_drawn(move |rt| {
+        if let Some((lane, frame)) = on_stage(&rt.state).map(Screen::handed_frame) {
+            drew.borrow_mut().drew(lane, frame);
+        }
+    })
+    .on_frame_presented(move |f| {
+        let at = f.presented_at();
+        if let Some((lane, frame)) = presenter.borrow_mut().presented(f.seq(), at.is_some())
+            && let (Some(trace), Some(at)) = (frame_trace::get(), at)
+        {
+            let ago = u64::try_from(std::time::Instant::now().saturating_duration_since(at).as_nanos()).unwrap_or(u64::MAX);
+            trace.mark_lane_at(lane, frame, Stage::Presented, sim_hostclock::mono_ns().saturating_sub(ago));
+        }
+    })
+}
+
 impl Screen {
     /// [`Screen::open`] asking for pixels only: what the tests' fake emulators send.
     #[cfg(test)]
@@ -256,7 +298,7 @@ impl Screen {
                                     .inspect_err(|_| os.store(was, Ordering::Relaxed))
                             });
                             if let Err(e) = shown {
-                                eprintln!("simee: an emulator surface can't be shown ({e}); taking frames as pixels");
+                                dlog!("simee: an emulator surface can't be shown ({e}); taking frames as pixels");
                                 drop(surface);
                                 if let Some(l) = link.as_mut() {
                                     l.stop();
@@ -349,6 +391,12 @@ impl Screen {
                 frame_trace::mark_lane(self.trace_lane, frame, Stage::Shown);
             }
         }
+    }
+
+    /// The frame trace lane and the newest frame handed to the toolkit: what a window drawing
+    /// this screen now draws (0 before the first frame).
+    pub fn handed_frame(&self) -> (u16, u64) {
+        (self.trace_lane, self.handed.load(Ordering::Acquire))
     }
 
     /// Frames read from the emulator so far (the framerate HUD's `view` rate).

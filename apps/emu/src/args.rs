@@ -72,6 +72,13 @@ options:
   -cores N          vCPUs (default: hw.cpu.ncore)
   -memory MB        guest RAM (default: hw.ramSize)
   -port N           console port; adb uses N+1
+  -report-console S send the bound console port to S before the guest starts, as stock does:
+                    tcp:<port>[,server][,max=<seconds>][,ipv6] or unix:<path>[,server][,max=<seconds>]
+                    (the port as decimal text, then the connection closes; a client tries once a
+                    second, 10 times by default; any failure ends the launch)
+  -quit-after-boot T
+                    exit 0 as soon as the guest reports boot completed (T, a positive number of
+                    seconds, is checked; as in stock, it never ends a boot early)
   -read-only        keep every disk write in memory (several instances per AVD)
   -wipe-data        reset user data before booting
   -show-kernel      print the guest console, every kernel and init message (without it the
@@ -267,6 +274,11 @@ pub struct Opts {
     pub props: Vec<(String, String)>,
     /// `-sensors-on-change`: the sensor feed sends on enable and change, not every tick.
     pub sensors_on_change: bool,
+    /// `-report-console <socket>`: where the bound console port is sent before the guest starts.
+    pub report_console: Option<emu_proto::report_console::Spec>,
+    /// `-quit-after-boot <timeout>`: exit 0 once the guest has booted (`quit_after_boot.rs`; the
+    /// timeout is checked, and, as in stock, never ends a boot early).
+    pub quit_after_boot: Option<u32>,
     /// Flags accepted for compatibility but not implemented.
     pub ignored: Vec<String>,
     /// `-strict-flags`: any ignored flag is an error.
@@ -348,6 +360,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "debug-boot" => o.debug_boot = true,
             "no-window" => o.no_window = true,
             "sensors-on-change" => o.sensors_on_change = true,
+            "report-console" => {
+                o.report_console = Some(emu_proto::report_console::parse(&value(flag)?).map_err(anyhow::Error::msg)?);
+            }
+            "quit-after-boot" => o.quit_after_boot = Some(crate::quit_after_boot::parse(&value(flag)?).map_err(anyhow::Error::msg)?),
             "no-audio" | "noaudio" => o.no_audio = true,
             "allow-host-audio" => o.allow_host_audio = true,
             "grpc" => o.grpc = Some(value(flag)?.parse()?),
@@ -1106,6 +1122,21 @@ mod tests {
                 assert!(section.contains(&format!("`-{name}`")), "docs/android.md's SDK emulator flags table lacks `-{name}`");
             }
         }
+    }
+
+    /// `-report-console` and `-quit-after-boot` are acted on (#3594), not ignored, and a bad value
+    /// is refused with stock's own text.
+    #[test]
+    fn the_lifecycle_flags_are_implemented_with_stocks_checks() {
+        use emu_proto::report_console::{BAD_SCHEME, Target};
+        let o = p("-avd x -report-console tcp:5000,max=3 -quit-after-boot 120");
+        assert!(o.ignored.is_empty(), "{:?}", o.ignored);
+        let spec = o.report_console.expect("report-console");
+        assert_eq!((spec.target, spec.tries), (Target::Tcp(5000), 3));
+        assert_eq!(o.quit_after_boot, Some(120));
+        assert_eq!(err("-avd x -report-console bogus:1"), BAD_SCHEME);
+        assert_eq!(err("-avd x -quit-after-boot 0"), crate::quit_after_boot::BAD_VALUE);
+        assert!(p("-avd x -strict-flags -quit-after-boot 5").ignored.is_empty(), "-strict-flags has nothing to refuse");
     }
 
     #[test]

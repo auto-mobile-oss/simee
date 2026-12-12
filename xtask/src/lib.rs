@@ -322,7 +322,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 40] = [
+pub const SHARED_LABELS: [&str; 43] = [
     "xcode-env test",
     "mac pool test",
     "nightly red issue test",
@@ -334,6 +334,7 @@ pub const SHARED_LABELS: [&str; 40] = [
     "automobile-gate test",
     "check-new-crates test",
     "crate maps test",
+    "devtools-absent test",
     "e2e harness test",
     "sim-core modules test",
     "qemu-build test",
@@ -357,17 +358,19 @@ pub const SHARED_LABELS: [&str; 40] = [
     "sim-core, sim-body (wasm32-unknown-unknown)",
     "clippy",
     "rustdoc",
+    "rustdoc (private items)",
     "macOS test list",
     "crate maps",
     "clippy (transcribe)",
     "tests",
     "desktop clippy",
     "desktop rustdoc",
+    "desktop rustdoc (private items)",
     "desktop tests",
 ];
 
 /// How many of [`SHARED_LABELS`], from the first, are the stub tests of the scripts.
-const STUB_TESTS: usize = 26;
+const STUB_TESTS: usize = 27;
 
 /// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
@@ -446,6 +449,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("check-new-crates test", "bash", &["scripts/test-check-new-crates.sh"]));
         // Needs python3 too: with none it says it skipped and passes.
         steps.push(step("crate maps test", "bash", &["scripts/test-check-map.sh"]));
+        steps.push(step("devtools-absent test", "bash", &["scripts/test-check-devtools-absent.sh"]));
         // Needs python3 too: with none it says it skipped and passes.
         steps.push(step("e2e harness test", "bash", &["scripts/test-e2e-harness.sh"]));
         // Needs python3 too: with none it says it skipped and passes.
@@ -505,10 +509,15 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     }
     steps.push(step("clippy", "cargo", &["clippy", "--all-targets", "--quiet", "--", "-D", "warnings"]));
     if host.os == "windows" {
-        steps.push(skip("rustdoc", "CI documents the workspace on Linux; Windows builds Android devices only"));
+        for label in ["rustdoc", "rustdoc (private items)"] {
+            steps.push(skip(label, "CI documents the workspace on Linux; Windows builds Android devices only"));
+        }
     } else {
+        // CI's own command, which warns of a public item's link to a private one; then the same with
+        // private items documented, which finds broken links inside private docs (#3381, #3829).
+        steps.push(step("rustdoc", "cargo", &["--config", DENY_DOC_WARNINGS, "doc", "--workspace", "--no-deps", "--quiet"]));
         steps.push(step(
-            "rustdoc",
+            "rustdoc (private items)",
             "cargo",
             &["--config", DENY_DOC_WARNINGS, "doc", "--workspace", "--no-deps", "--document-private-items", "--quiet"],
         ));
@@ -652,7 +661,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         // they build cold with unoptimized dependencies and took 44 minutes of the job's 60 (#2921).
         let desktop_elsewhere = host.os == "windows" && host.is_ci;
         if desktop_elsewhere {
-            for label in ["desktop clippy", "desktop rustdoc", "desktop tests"] {
+            for label in ["desktop clippy", "desktop rustdoc", "desktop rustdoc (private items)", "desktop tests"] {
                 steps.push(skip(label, DESKTOP_WINDOWS_SKIP));
             }
         } else {
@@ -687,8 +696,9 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             }
         }
         if !desktop_elsewhere {
+            steps.push(desktop("desktop rustdoc", &["--config", DENY_DOC_WARNINGS, "doc", "--no-deps", "--quiet"]));
             steps.push(desktop(
-                "desktop rustdoc",
+                "desktop rustdoc (private items)",
                 &["--config", DENY_DOC_WARNINGS, "doc", "--no-deps", "--document-private-items", "--quiet"],
             ));
             steps.push(desktop("desktop tests", &["test", "--quiet"]));
@@ -723,7 +733,7 @@ fn gate_steps(steps: &mut [Planned], host: &Host) {
     for planned in steps {
         let Planned::Run(step) = planned else { continue };
         step.gate = match step.label.as_str() {
-            "clippy" | "rustdoc" | "tests" => host_gate,
+            "clippy" | "rustdoc" | "rustdoc (private items)" | "tests" => host_gate,
             l if l.starts_with("clippy (") && l.contains("-apple-darwin") => Some(Gate::Lint),
             l if l.starts_with("clippy (") && l.contains("-unknown-linux-gnu") => Some(Gate::Linux),
             _ => None,
@@ -1129,6 +1139,7 @@ mod tests {
                 "automobile-gate test",
                 "check-new-crates test",
                 "crate maps test",
+                "devtools-absent test",
                 "e2e harness test",
                 "sim-core modules test",
                 "qemu-build test",
@@ -1172,6 +1183,7 @@ mod tests {
             [
                 ("clippy".to_owned(), Some(Linux)),
                 ("rustdoc".to_owned(), Some(Linux)),
+                ("rustdoc (private items)".to_owned(), Some(Linux)),
                 ("clippy (aarch64-apple-darwin)".to_owned(), Some(Lint)),
                 ("clippy (x86_64-apple-darwin)".to_owned(), Some(Lint)),
                 ("tests".to_owned(), Some(Linux)),
@@ -1190,6 +1202,7 @@ mod tests {
             [
                 ("clippy".to_owned(), Some(Lint)),
                 ("rustdoc".to_owned(), Some(Lint)),
+                ("rustdoc (private items)".to_owned(), Some(Lint)),
                 ("clippy (x86_64-unknown-linux-gnu)".to_owned(), Some(Linux)),
                 ("tests".to_owned(), Some(Lint)),
             ]
@@ -1232,14 +1245,17 @@ mod tests {
         };
         // A desktop change CI's linux job doesn't build (ci-scope: linux=false, lint=false).
         let (ran_closed, skipped) = ran(Scope { linux: false, lint: false, tests: None, tests_linux: None });
-        assert_eq!(skipped, ["clippy", "rustdoc", "clippy (aarch64-apple-darwin)", "clippy (x86_64-apple-darwin)", "tests"]);
+        assert_eq!(
+            skipped,
+            ["clippy", "rustdoc", "rustdoc (private items)", "clippy (aarch64-apple-darwin)", "clippy (x86_64-apple-darwin)", "tests"]
+        );
         for label in ["fmt", "clippy (x86_64-pc-windows-msvc)", "desktop clippy", "desktop tests"] {
             assert!(ran_closed.iter().any(|l| l == label), "{label} must still run: {ran_closed:?}");
         }
         // The same change once the scope says the linux job builds it: nothing is skipped.
         let (ran_open, skipped_open) = ran(Scope::EVERYTHING);
         assert!(skipped_open.is_empty());
-        for label in ["clippy", "rustdoc", "tests", "clippy (aarch64-apple-darwin)"] {
+        for label in ["clippy", "rustdoc", "rustdoc (private items)", "tests", "clippy (aarch64-apple-darwin)"] {
             assert!(ran_open.iter().any(|l| l == label), "{label} must run when its inputs changed: {ran_open:?}");
         }
     }
@@ -1371,14 +1387,22 @@ mod tests {
         let docs = |host: &Host, changed: &[&str]| plan(Mode::Changed, host, &all_tools(), &files(changed));
         let steps = docs(&linux(), &["a.rs"]);
         assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "rustdoc"
+            && s.args == ["--config", DENY_DOC_WARNINGS, "doc", "--workspace", "--no-deps", "--quiet"])));
+        assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "rustdoc (private items)"
             && s.args == ["--config", DENY_DOC_WARNINGS, "doc", "--workspace", "--no-deps", "--document-private-items", "--quiet"])));
+        let order = labels(&steps);
+        assert!(order.iter().position(|l| *l == "rustdoc") < order.iter().position(|l| *l == "rustdoc (private items)"));
         assert!(!labels(&steps).contains(&"desktop rustdoc"), "the desktop is documented only when it changed");
         let desktop = docs(&linux(), &["desktop/src/main.rs"]);
         assert!(desktop.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "desktop rustdoc" && s.dir == Some("desktop"))));
         assert!(desktop.iter().any(
-            |s| matches!(s, Planned::Run(s) if s.label == "desktop rustdoc" && s.args.iter().any(|a| a == "--document-private-items"))
+            |s| matches!(s, Planned::Run(s) if s.label == "desktop rustdoc (private items)" && s.args.iter().any(|a| a == "--document-private-items"))
+        ));
+        assert!(desktop.iter().any(
+            |s| matches!(s, Planned::Run(s) if s.label == "desktop rustdoc" && !s.args.iter().any(|a| a == "--document-private-items"))
         ));
         assert!(docs(&windows(), &["a.rs"]).iter().any(|s| matches!(s, Planned::Skip { label, .. } if label == "rustdoc")));
+        assert!(docs(&windows(), &["a.rs"]).iter().any(|s| matches!(s, Planned::Skip { label, .. } if label == "rustdoc (private items)")));
     }
 
     #[test]

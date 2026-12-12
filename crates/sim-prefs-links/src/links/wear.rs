@@ -25,7 +25,7 @@ use super::records::{self, Dev, RecordHost};
 
 /// What the preflight reads of a running member.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct WearFacts {
+pub struct WearFacts {
     pub api: u32,
     pub play_store: bool,
     pub gms: Option<u32>,
@@ -33,7 +33,7 @@ pub(crate) struct WearFacts {
 
 /// What a pair's two guests and the adb server say about it now.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct WearSeen {
+pub struct WearSeen {
     /// The phone forwards the pair's port to the companion's.
     pub forward: bool,
     /// The watch reverses its 5601 to the pair's port.
@@ -55,7 +55,7 @@ fn sides(members: &[(RecordMember, Option<Dev>)]) -> (Option<&Dev>, Option<&Dev>
 /// A pair's state, why and what a person has to do, derived from its members and, when both run,
 /// from what the guests say now; `progress` is the companion's last state of a handshake this call
 /// ran.
-pub(crate) fn state(
+pub fn state(
     host: &mut dyn RecordHost,
     r: &Record,
     members: &[(RecordMember, Option<Dev>)],
@@ -119,8 +119,8 @@ fn undo(host: &mut dyn RecordHost, phone: &Dev, watch: &Dev, port: u16, others: 
 /// and Play services pass the preflight; a bridge this call made is taken down again when the
 /// handshake fails, so a failed call leaves what it found. A Play phone's setup reboots it, which
 /// takes the bridges of its other watches down with its adb forwards: once the link's locks are
-/// let go, those are rebuilt ([`rebuild_on`]) and the answer's `rebuilt` (or the error) says so.
-pub(crate) fn link(host: &mut dyn RecordHost, devs: &[Dev], roles: &[Role], p: &Value) -> Result<Value, String> {
+/// let go, those are rebuilt (`rebuild_on`) and the answer's `rebuilt` (or the error) says so.
+pub fn link(host: &mut dyn RecordHost, devs: &[Dev], roles: &[Role], p: &Value) -> Result<Value, String> {
     let mut rebooted = None;
     let out = link_held(host, devs, roles, p, &mut rebooted);
     let Some(phone) = rebooted else { return out };
@@ -351,7 +351,7 @@ fn member_of(d: &Dev, role: Role) -> RecordMember {
 
 /// What taking a pair's link away did: the copies removed or left as tombstones, and each step
 /// that failed.
-pub(crate) fn unlink(host: &mut dyn RecordHost, r: &Record, members: &[(RecordMember, Option<Dev>)]) -> (bool, Vec<String>) {
+pub fn unlink(host: &mut dyn RecordHost, r: &Record, members: &[(RecordMember, Option<Dev>)]) -> (bool, Vec<String>) {
     let mut errors = Vec::new();
     let (phone, watch) = sides(members);
     fn running(d: Option<&Dev>) -> Option<&Dev> {
@@ -423,7 +423,7 @@ fn release_phone(host: &mut dyn RecordHost, phone: &Dev, r: &Record) -> Result<b
 
 /// `link_status` of a pair: the generic checks of each member, then the bridge and the pairing,
 /// after a bridge that is down (both running) is rebuilt.
-pub(crate) fn status(host: &mut dyn RecordHost, r: &Record) -> Result<Value, String> {
+pub fn status(host: &mut dyn RecordHost, r: &Record) -> Result<Value, String> {
     let mut r = r.clone();
     let note = reconcile(host, &r).unwrap_or_else(|e| Some(format!("rebuilding the bridge failed: {e}")));
     if note.is_some() {
@@ -522,7 +522,7 @@ fn rebuild_owed(host: &mut dyn RecordHost, r: &Record) -> Result<Option<Members>
 /// still free: what it did, `None` when there was nothing to do. The record is read again under
 /// the members' link locks, so an `unlink` (which holds them too) that got there first is not
 /// undone, and a port that moved meanwhile is the one kept.
-pub(crate) fn reconcile(host: &mut dyn RecordHost, r: &Record) -> Result<Option<String>, String> {
+pub fn reconcile(host: &mut dyn RecordHost, r: &Record) -> Result<Option<String>, String> {
     let Some(members) = rebuild_owed(host, r)? else { return Ok(None) };
     let devs: Vec<Dev> = members.iter().filter_map(|(_, d)| d.clone()).collect();
     let _held: Vec<_> = records::sorted(&devs).into_iter().map(|d| host.hold(d)).collect::<Result<_, _>>()?;
@@ -547,7 +547,7 @@ pub(crate) fn reconcile(host: &mut dyn RecordHost, r: &Record) -> Result<Option<
 /// The work a start, a boot or a server's start owes the saved pairs: every pair whose devices
 /// both run and whose bridge is gone is rebuilt, and a running device's tombstones are applied.
 /// What it did or failed at, one line each; nothing here fails the caller.
-pub(crate) fn reconcile_all(host: &mut dyn RecordHost) -> Vec<String> {
+pub fn reconcile_all(host: &mut dyn RecordHost) -> Vec<String> {
     let mut said = Vec::new();
     let Ok(devs) = host.all() else { return said };
     for dev in devs.iter().filter(|d| d.platform == Platform::Android && d.running) {

@@ -69,7 +69,7 @@ Tear's own guide is `tear skill`. In simee:
 1. **One target per model**, in `tear/src/<name>.rs`, registered in `tear/src/main.rs` and given
    one line in `tear/MAP.md` and a row in `tear/README.md`.
 2. **Drive the real code.** Where it's private, add a narrow seam behind a `tear` cargo feature
-   (`sim-api` has one), never a copy of the logic. Where the code under test is glue in a crate
+   (`sim-api` and `emu-vmm` have one), never a copy of the logic. Where the code under test is glue in a crate
    the model can't link (`sim-api`'s `Session`), mirror that glue in a few lines and cite
    `file:line`, as `journal` does with `revert_one`.
 3. **Two to a dozen actions, a few named invariants.** Check an invariant in the host's `act` (the

@@ -13,7 +13,7 @@
 # one); the scripts' stub tests when a script, a workflow or a hook changed (CI runs all but two
 # on every pull request: docs/development.md "What a pull request runs"); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
 # installed (`rustup target add wasm32-unknown-unknown`; a skip line otherwise); that desktop/'s and
-# website/'s Cargo.lock still match the root crates they link (`cargo metadata --locked`); clippy for this host; rustdoc with warnings denied; clippy for the other platform's target when its std is
+# website/'s Cargo.lock still match the root crates they link (`cargo metadata --locked`); clippy for this host; rustdoc with warnings denied, plain as CI runs it and then with private items; clippy for the other platform's target when its std is
 # installed (macOS code from Linux: `rustup target add aarch64-apple-darwin`, and the reverse),
 # and for x86_64-pc-windows-msvc when its std and cargo-xwin are (CI's windows job; a skip line otherwise),
 # which type-checks code this host never compiles; the tests (nextest if installed) of the crates the
@@ -241,6 +241,8 @@ stub_lane() {
   step "check-new-crates test" bash scripts/test-check-new-crates.sh
   # The crate maps checker, on a fixture tree (needs python3 like the step below).
   step "crate maps test" bash scripts/test-check-map.sh
+  # The release-binary scan for the DevTools host (#3862), on fixture binaries.
+  step "devtools-absent test" bash scripts/test-check-devtools-absent.sh
   # The end-to-end harness's pure logic (no device): params, substitution, result paths, compare.
   step "e2e harness test" bash scripts/test-e2e-harness.sh
   # The sim-core module coupling scan (#2634), on a fixture tree.
@@ -338,7 +340,9 @@ if scope_open "$host_scope" clippy; then
   step clippy cargo clippy --all-targets --quiet -- -D warnings
 fi
 if scope_open "$host_scope" rustdoc; then
-  step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --quiet
+  # CI's command first: it warns of a public item's link to a private one, which the second hides.
+  step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --quiet
+  step "rustdoc (private items)" env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --quiet
 fi
 # `audio_transcribe`'s Whisper engine (candle) is behind sim-api's off-by-default `transcribe`
 # feature, so the clippy above never compiles it (#2952). A heavy first build: run with --all, or
@@ -434,7 +438,8 @@ if [[ $mode != quick ]] && touches '^desktop/'; then
         --config 'env.CC_aarch64_apple_darwin="clang"' --config "$no_bundled_sqlite" --all-targets --quiet -- -D warnings
     fi
   fi
-  step "desktop rustdoc" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items --quiet'
+  step "desktop rustdoc" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --quiet'
+  step "desktop rustdoc (private items)" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items --quiet'
   step "desktop tests" bash -c 'cd desktop && cargo test --quiet'
   if [[ $(uname -s) != Darwin ]]; then
     printf 'check: %-40snote: its macOS-only tests (the window'"'"'s own drag) did not run here: CI'"'"'s lint-test runs them\n' "desktop tests"

@@ -43,6 +43,8 @@ pub fn scope(pane: PaneId) -> Scope {
         | PaneId::Camera
         | PaneId::Performance
         | PaneId::Storyboard
+        // The device's accessibility tree (#671).
+        | PaneId::Accessibility
         // The playing recording's events: what was done to the device on the stage (#1056).
         | PaneId::Events => Scope::Device,
         // The host's SDKs: Android system images, emulator and platform-tools, their updates and

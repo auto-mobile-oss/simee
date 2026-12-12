@@ -33,6 +33,10 @@ mod on_signal;
 #[cfg_attr(not(soft), allow(dead_code))]
 mod profile;
 mod provision;
+#[cfg_attr(not(hv), allow(dead_code))]
+mod quit_after_boot;
+#[cfg_attr(not(boots), allow(dead_code))]
+mod report_console;
 #[cfg(test)]
 mod sdk_root;
 #[cfg(soft)]
@@ -424,24 +428,52 @@ fn create_avd(env: &emu_avd::Env, name: &str, sysdir: &str, opts: &args::Opts) -
     golden::start_from_golden(env, name, opts)
 }
 
+/// The two steps `real_main` takes before anything else, so a test can record their order.
+trait EarlySteps {
+    /// `emu __die-with-parent <pid> -- <command…>` (software mode only): runs QEMU, dying with
+    /// its parent (`emu_vmm::soft::die_with_parent`).
+    #[cfg(soft)]
+    fn die_with_parent(&mut self, parent: &str, command: &[String]) -> ExitCode;
+    /// `SIMEE_FRAME_TRACE=<prefix>`: per-stage frame times (docs/android.md "Performance notes").
+    fn enable_frame_trace(&mut self);
+}
+
+struct RealEarly;
+
+impl EarlySteps for RealEarly {
+    #[cfg(soft)]
+    fn die_with_parent(&mut self, parent: &str, command: &[String]) -> ExitCode {
+        eprintln!("emu: {}", emu_vmm::soft::die_with_parent(parent.parse().unwrap_or(0), command));
+        ExitCode::FAILURE
+    }
+
+    fn enable_frame_trace(&mut self) {
+        emu_proto::frame_trace::enable_from_env("emu", sim_hostclock::mono_ns);
+    }
+}
+
+/// The wrapper dispatch comes first and ends the process: the wrapper isn't the emulator, and a
+/// trace writer started before it would leave a header-only file the analysis glob picks up.
+/// Only a command line that isn't the wrapper's goes on to the frame trace (`Some` is the exit).
+fn early_steps(raw: &[String], steps: &mut impl EarlySteps) -> Option<ExitCode> {
+    #[cfg(soft)]
+    if let [_, cmd, parent, sep, command @ ..] = raw
+        && cmd == "__die-with-parent"
+        && sep == "--"
+    {
+        return Some(steps.die_with_parent(parent, command));
+    }
+    let _ = raw;
+    steps.enable_frame_trace();
+    None
+}
+
 fn real_main() -> Result<ExitCode> {
     let launched = std::time::Instant::now();
-    // Internal: `emu __die-with-parent <pid> -- <command…>` runs QEMU in software mode, dying
-    // with its parent (`emu_vmm::soft::die_with_parent`).
-    #[cfg(soft)]
-    {
-        let raw: Vec<String> = std::env::args().collect();
-        if let [_, cmd, parent, sep, command @ ..] = raw.as_slice()
-            && cmd == "__die-with-parent"
-            && sep == "--"
-        {
-            eprintln!("emu: {}", emu_vmm::soft::die_with_parent(parent.parse().unwrap_or(0), command));
-            return Ok(ExitCode::FAILURE);
-        }
+    let raw: Vec<String> = std::env::args().collect();
+    if let Some(code) = early_steps(&raw, &mut RealEarly) {
+        return Ok(code);
     }
-    // After the `__die-with-parent` wrapper, which would write a header-only trace file.
-    // `SIMEE_FRAME_TRACE=<prefix>`: per-stage frame times (docs/android.md "Performance notes").
-    emu_proto::frame_trace::enable_from_env("emu", sim_hostclock::mono_ns);
     // First, before any thread exists.
     let signals = on_signal::shutdown_signals();
     // Before the NAT sizes its flow caps from it.
@@ -820,6 +852,11 @@ fn boot(
         },
     )?;
     emu_vmm::launch::mark("console listening");
+    // `-report-console`: the bound port to the script that asked, before the guest starts; any
+    // failure ends the launch, as stock's does.
+    if let Some(spec) = &opts.report_console {
+        report_console::report(spec, inst.console_port).map_err(anyhow::Error::msg)?;
+    }
     let _advert_guard = AdvertGuard(&held);
     // The stock gRPC service's audio methods (#1336), advertised beside the console port. Off
     // unless asked for, as stock: `-grpc <port>` or SIMEE_EMU_GRPC.
@@ -862,6 +899,10 @@ fn boot(
     if let Some(gpu) = inst.gpu_spec(opts) {
         emu_vmm::start_renderer(gpu);
     }
+    if opts.quit_after_boot.is_some() {
+        let stopping = stop.clone();
+        quit_after_boot::start(inst.booted.clone(), stop.clone(), move || emu_vmm::request_stop(&stopping))?;
+    }
     let code = loop {
         let out = emu_vmm::run(cfg, stop.clone())?;
         if !matches!(out.reason, emu_vmm::StopReason::Reset) || stop.load(Ordering::SeqCst) {
@@ -901,8 +942,8 @@ fn boot(
                 eprintln!("emu: guest fault: {msg}");
                 break 1;
             }
-            // 130 or 143 when a signal stopped it.
-            _ => break on_signal::stopped_code(),
+            // `-quit-after-boot`'s code when it stopped it, else 130 or 143 when a signal did.
+            _ => break quit_after_boot::code().unwrap_or_else(on_signal::stopped_code),
         }
     };
     exit_after_stop(code, &mut Shutdown { inst: &inst, held: &held, avd_dir: &avd.dir, display, verbose: opts.verbose })
@@ -913,6 +954,47 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// Records the early steps in the order they ran.
+    #[derive(Default)]
+    struct Recorded(Vec<&'static str>);
+
+    impl EarlySteps for Recorded {
+        #[cfg(soft)]
+        fn die_with_parent(&mut self, _: &str, _: &[String]) -> ExitCode {
+            self.0.push("wrapper");
+            ExitCode::FAILURE
+        }
+
+        fn enable_frame_trace(&mut self) {
+            self.0.push("trace");
+        }
+    }
+
+    fn argv(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    /// The wrapper dispatch runs first and nothing after it: no trace writer (#3375).
+    #[cfg(soft)]
+    #[test]
+    fn the_wrapper_is_dispatched_before_the_frame_trace_and_ends_the_process() {
+        let mut steps = Recorded::default();
+        let done = early_steps(&argv(&["emu", "__die-with-parent", "42", "--", "qemu", "-x"]), &mut steps);
+        assert!(done.is_some());
+        assert_eq!(steps.0, ["wrapper"]);
+    }
+
+    /// Any other command line goes on to the frame trace, the wrapper's name in another place
+    /// included.
+    #[test]
+    fn other_command_lines_start_the_frame_trace_and_go_on() {
+        for line in [&["emu", "-list-avds"][..], &["emu", "__die-with-parent", "42"], &["emu", "-avd", "__die-with-parent", "--"]] {
+            let mut steps = Recorded::default();
+            assert!(early_steps(&argv(line), &mut steps).is_none(), "{line:?}");
+            assert_eq!(steps.0, ["trace"], "{line:?}");
+        }
+    }
 
     /// Software mode and the main loop share one turn (#2814): follow the server's list first, and
     /// announce only after the wait, so a listed instance has no timer.

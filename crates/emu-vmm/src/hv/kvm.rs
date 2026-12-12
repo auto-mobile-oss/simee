@@ -188,15 +188,15 @@ impl Hypervisor {
             vgic.init()?;
         }
         self.lines.ready();
-        let mut threads = Vec::with_capacity(vcpus.len());
-        for (idx, vcpu) in vcpus.into_iter().enumerate() {
+        let mut vcpus: Vec<Option<Vcpu>> = vcpus.into_iter().map(Some).collect();
+        crate::vcpu::spawn_vcpus(cpus, |idx| {
             let (hv, cpus) = (self.clone(), cpus.clone());
-            threads.push(std::thread::Builder::new().name(format!("vcpu{idx}")).spawn(move || {
+            let vcpu = vcpus[idx].take().expect("each vCPU is spawned once");
+            std::thread::Builder::new().name(format!("vcpu{idx}")).spawn(move || {
                 let r = hv.run(&cpus, idx, vcpu);
                 cpus.finish(idx, r);
-            })?);
-        }
-        Ok(threads)
+            })
+        })
     }
 
     fn run(&self, cpus: &Cpus, idx: usize, mut vcpu: Vcpu) -> Result<(), Error> {
