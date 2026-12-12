@@ -98,12 +98,21 @@ export SIMEE_CALL_TRACE=${SIMEE_CALL_TRACE:-$log/simee-calls.jsonl}
 # shellcheck source=automobile-daemon.sh
 . "$repo/scripts/automobile-daemon.sh"
 session=
+simee_bin=${SIMEE:-$repo/target/release/simee}
+[ -x "$simee_bin" ] || simee_bin=$(command -v simee || echo "$simee_bin")
+# The device the method steps run on, and whether the screen_lock step's PIN may still be set.
+step_device=$target
+lock_open=
 cleanup() {
+  # shellcheck disable=SC2015
+  [ -z "$lock_open" ] || method_step_clear_lock "$simee_bin" "$step_device" || true
   am_release "$session"
   am_daemon_down
   echo "logs: $log (coverage: $log/coverage.tsv)"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 am_daemon_up "$am_dir"
 
 echo "== ${acquire[*]}"
@@ -113,6 +122,10 @@ out=$(am "${acquire[@]}" 2>&1) || {
   exit 1
 }
 echo "$out" | tail -15
+if [[ "$target" == @* ]]; then
+  step_device=$(echo "$out" | grep -oE 'emulator-[0-9]+' | head -1 || true)
+  step_device=${step_device:-${target#@}}
+fi
 session=$(echo "$out" | grep -oE 'sessionUuid[^0-9a-f]*[0-9a-f-]{36}' | head -1 | grep -oE '[0-9a-f-]{36}' || true)
 [ -n "$session" ] || {
   echo "no session minted" >&2
@@ -213,14 +226,24 @@ for row in "${method_steps[@]}"; do
   if [ -n "${HARNESS_ONLY:-}" ] && ! [[ "$line" =~ $HARNESS_ONLY ]]; then continue; fi
   step_out="$log/method-$(printf '%s' "$methods" | tr -c 'A-Za-z0-9' _).out"
   : >"$step_out"
+  [ "$methods" != screen_lock ] || lock_open=1
   trace_before=$(method_step_lines "$SIMEE_CALL_TRACE")
   gate_before=$(method_step_lines "$gated")
   t0=$(now_ms)
   rc=0
   user=
+  skipped=
   while [ -n "$calls" ]; do
     call=${calls%% ;; *}
     if [ "$call" = "$calls" ]; then calls=; else calls=${calls#* ;; }; fi
+    if [[ "$call" == *'{user}'* ]] && [ -z "$user" ]; then
+      # No user id came back from `users create`: a call with no id has no meaning (a remove with
+      # none must never run), so skip it and fail the step.
+      printf '$ %s\nskipped: users create returned no userId\n' "$call" >>"$step_out"
+      [ "$rc" -ne 0 ] || rc=1
+      skipped="a call needing {user} was skipped: users create returned no userId"
+      continue
+    fi
     call=${call//\{user\}/$user}
     read -r -a argv <<<"$call"
     # Every call runs even after one fails, so a step's cleanup (remove the user, clear the PIN)
@@ -231,7 +254,13 @@ for row in "${method_steps[@]}"; do
     [ "$rc" -ne 0 ] || rc=$one_rc
     [ -n "$user" ] || user=$(method_step_user "$step_out" || true)
   done
-  verdict=$(method_step_verdict "$methods" "$rc" "$step_out" "$SIMEE_CALL_TRACE" "$trace_before" "$gated" "$gate_before")
+  verdict=$(method_step_verdict "$methods" "$rc" "$step_out" "$SIMEE_CALL_TRACE" "$trace_before" "$gated" "$gate_before" "$([[ "$step_device" == emulator-* ]] && echo "$step_device")")
+  [ -z "$skipped" ] || [[ "$verdict" == missing* ]] || verdict="fail: $skipped"
+  if [ "$methods" = screen_lock ]; then
+    # AutoMobile's own second call should have cleared the PIN; if the step isn't clean, clear it ourselves.
+    [ "$verdict" = pass ] || method_step_clear_lock "$simee_bin" "$step_device"
+    lock_open=
+  fi
   ms=$(($(now_ms) - t0))
   case $verdict in
     pass)

@@ -34,12 +34,14 @@ method_step_lines() {
 }
 
 # The verdict on one step, one line: `pass`, `missing: <why>` or `fail: <why>`.
-#   method_step_verdict <methods> <rc> <output file> <trace file> <trace lines before> <gate log> <gate lines before>
+#   method_step_verdict <methods> <rc> <output file> <trace file> <trace lines before> <gate log> <gate lines before> [device]
 # rc is the first failing tool call's exit status (0 when all passed); the output file holds every
 # call's output. No gate log (an empty name) skips the escape check; no trace file means nothing
-# reached simee.
+# reached simee. A trace line counts only when its `device` is the target's serial, `booted` or
+# empty (what AutoMobile sends when it names none); one naming another device (a farm sharing a
+# trace file) doesn't. No device skips that check.
 method_step_verdict() {
-  local methods=$1 rc=$2 out=$3 trace=$4 trace_before=$5 gate=$6 gate_before=$7
+  local methods=$1 rc=$2 out=$3 trace=$4 trace_before=$5 gate=$6 gate_before=$7 device=${8:-}
   if grep -qE 'Unknown tool' "$out"; then
     echo "missing: AutoMobile has no tool for this step ($(grep -oE 'Unknown tool:? "?[A-Za-z0-9_]+' "$out" | head -1 | sed -E 's/Unknown tool:? "?//'))"
     return 0
@@ -52,10 +54,10 @@ method_step_verdict() {
     echo "fail: escaped to $(tail -n +"$((gate_before + 1))" "$gate" | sed -nE 's/.*"tool":"([a-z]+)".*/\1/p' | sort -u | paste -sd, -)"
     return 0
   fi
-  python3 -I - "$methods" "$trace" "$trace_before" <<'PY'
+  python3 -I - "$methods" "$trace" "$trace_before" "$device" <<'PY'
 import json, sys
 
-methods, trace, before = sys.argv[1].split(","), sys.argv[2], int(sys.argv[3])
+methods, trace, before, device = sys.argv[1].split(","), sys.argv[2], int(sys.argv[3]), sys.argv[4]
 calls = []
 try:
     with open(trace) as f:
@@ -63,7 +65,9 @@ try:
             if n < before or not line.strip():
                 continue
             try:
-                calls.append(json.loads(line))
+                c = json.loads(line)
+                if not device or c.get("device") in (None, "", "booted", device):
+                    calls.append(c)
             except ValueError:
                 pass
 except FileNotFoundError:
@@ -85,4 +89,13 @@ PY
 # The user id in a tool call's output (`"userId": 10` or `userId=10`), for `{user}`.
 method_step_user() {
   grep -oE '"?userId"?[[:space:]]*[:=][[:space:]]*[0-9]+' "$1" | head -1 | grep -oE '[0-9]+$'
+}
+
+# The PIN the screen_lock step sets, and what puts the device back if the step's own clear didn't.
+method_step_pin=7391
+
+# Clear the throwaway PIN with simee itself: `simee screen-lock <device> --none --old <pin>`.
+# Idempotent, so it's safe after a step that already cleared it. method_step_clear_lock <simee> <device>
+method_step_clear_lock() {
+  "$1" screen-lock "$2" --none --old "$method_step_pin" >/dev/null 2>&1 || true
 }

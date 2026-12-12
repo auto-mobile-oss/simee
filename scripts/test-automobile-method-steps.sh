@@ -54,6 +54,26 @@ expect "an adb call from before the step doesn't count" pass \
   "$(method_step_verdict settings 0 "$out" "$trace" 0 "$gate" 1)"
 expect "no gate log skips the escape check" pass "$(method_step_verdict settings 0 "$out" "$trace" 0 "" 0)"
 
+# A trace line must name the step's device: another device's call doesn't pass it.
+printf '%s\n' '{"method":"settings","device":"emulator-5556","ms":3.0,"ok":true}' >"$trace"
+expect "another device's trace line doesn't pass" "fail: AutoMobile didn't call simee's settings" \
+  "$(method_step_verdict settings 0 "$out" "$trace" 0 "" 0 emulator-5554)"
+printf '%s\n' '{"method":"settings","device":"emulator-5554","ms":3.0,"ok":true}' >>"$trace"
+expect "the step's own device passes beside another's" pass \
+  "$(method_step_verdict settings 0 "$out" "$trace" 0 "" 0 emulator-5554)"
+printf '%s\n' '{"method":"settings","device":"booted","ms":3.0,"ok":true}' >"$trace"
+expect "a booted line passes for any device" pass \
+  "$(method_step_verdict settings 0 "$out" "$trace" 0 "" 0 emulator-5554)"
+
+# The PIN fallback runs simee's own screen-lock clear, naming the device and the known PIN.
+fake=$work/simee
+printf '#!/bin/sh\necho "$@" >"%s/lock.args"\n' "$work" >"$fake"
+chmod +x "$fake"
+method_step_clear_lock "$fake" emulator-5554
+expect "the PIN fallback clears the lock on the device" "screen-lock emulator-5554 --none --old 7391" "$(cat "$work/lock.args" 2>/dev/null)"
+method_step_clear_lock "$work/missing-simee" emulator-5554
+expect "a failing fallback doesn't abort" 0 "$?"
+
 echo 'Error: Unknown tool: pressKey' >"$out"
 expect "an unknown AutoMobile tool is missing" "missing: AutoMobile has no tool for this step (pressKey)" \
   "$(method_step_verdict key 1 "$out" "$trace" 0 "$gate" 1)"
