@@ -1850,7 +1850,7 @@ impl Device {
         launching: &dyn Fn() -> Result<(), String>,
     ) -> Result<Option<String>, String> {
         let avd = self.avd()?;
-        let deadline = Instant::now() + timeout;
+        let deadline = crate::clock::now(crate::clock::Scope::Wait) + timeout;
         let log_dir = emu_avd::state_dir(&avd.dir);
         let log_path = log_dir.join("emu.log");
         let mut child = None;
@@ -1876,7 +1876,11 @@ impl Device {
         // Our own launch is watched through its log: adb is only the slow fallback. An emulator
         // already running has no log to read from its start, so adb answers at once.
         let slow = tail.is_some();
-        let mut next_check = if slow { Instant::now() + ADB_FALLBACK } else { Instant::now() };
+        #[cfg(test)]
+        let adb_fallback = TEST_ADB_FALLBACK.get().unwrap_or(ADB_FALLBACK);
+        #[cfg(not(test))]
+        let adb_fallback = ADB_FALLBACK;
+        let mut next_check = if slow { Instant::now() + adb_fallback } else { Instant::now() };
         loop {
             if let Some(c) = child.as_mut()
                 && let Ok(Some(status)) = c.try_wait()
@@ -1894,7 +1898,7 @@ impl Device {
                 next_check = Instant::now(); // confirm now
             }
             if Instant::now() >= next_check {
-                next_check = Instant::now() + if printed || !slow { ADB_RETRY } else { ADB_FALLBACK };
+                next_check = Instant::now() + if printed || !slow { ADB_RETRY } else { adb_fallback };
                 if let Some(r) = find() {
                     let asked = if console_instead { None } else { adb.as_deref() };
                     match probe(&r, asked, ADB_PROBE_LIMIT) {
@@ -1906,8 +1910,13 @@ impl Device {
                             // first boot can leave over the screen, taking every input.
                             return match asked {
                                 Some(adb) => {
-                                    let wait = settle::BOOT_ANR_WAIT.min(deadline.saturating_duration_since(Instant::now()));
-                                    settle::wait_out_anr(|| anr_dialog(&r, adb), wait, settle::BOOT_ANR_POLL)
+                                    let wait = settle::BOOT_ANR_WAIT
+                                        .min(deadline.saturating_duration_since(crate::clock::now(crate::clock::Scope::Wait)));
+                                    #[cfg(test)]
+                                    let poll = TEST_ANR_POLL.get().unwrap_or(settle::BOOT_ANR_POLL);
+                                    #[cfg(not(test))]
+                                    let poll = settle::BOOT_ANR_POLL;
+                                    settle::wait_out_anr(|| anr_dialog(&r, adb), wait, poll)
                                 }
                                 None => Ok(None),
                             };
@@ -1924,7 +1933,8 @@ impl Device {
                     }
                 }
             }
-            if Instant::now() >= deadline {
+            if crate::clock::now(crate::clock::Scope::Wait) >= deadline {
+                crate::clock::expired();
                 // Decided before the stop: a reaped emu no longer counts as running.
                 let pending = if printed {
                     BootStep::Settle
@@ -2591,14 +2601,22 @@ impl Device {
         // One deadline covers every read, the one before the turn included: a wedged adbd can't
         // stretch a rotate past `settle`. Each read gets what is left (the one before the turn,
         // which delays the turn itself, at most ROTATE_BEFORE and a third of the wait).
-        let deadline = Instant::now() + settle;
+        let deadline = crate::clock::now(crate::clock::Scope::Wait) + settle;
+        // What is left of the wait; once nothing is, later deadlines on this thread run on the plain clock.
+        let left = || {
+            let left = deadline.saturating_duration_since(crate::clock::now(crate::clock::Scope::Wait));
+            if left.is_zero() {
+                crate::clock::expired();
+            }
+            left
+        };
         let read = |adb: &apps::Adb, limit: Duration| {
             let text = adb.shell("dumpsys window displays", limit.min(adb.deadlines.query)).ok()?;
             Some(sim_core::window::WindowState::parse(&text)).filter(|s| s.rotation.is_some())
         };
         let before = adb.as_ref().and_then(|adb| read(adb, ROTATE_BEFORE.min(settle / 3)));
         self.console(&["rotate".into()])?;
-        let turned = Instant::now();
+        let turned = crate::clock::now(crate::clock::Scope::Wait);
         let (Some(adb), Some(before)) = (adb, before) else { return Ok(Rotated::default()) };
         // The guest can't follow the turn when the app in front pins its orientation, or when
         // auto-rotate is off and the app doesn't ask for the sensor over it: its rotation is
@@ -2608,16 +2626,16 @@ impl Device {
         let refused = before.wont_turn();
         let mut last = None;
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            let wait = left();
+            if wait.is_zero() {
                 break;
             }
-            sleep(ROTATE_POLL.min(left));
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            sleep(ROTATE_POLL.min(wait));
+            let wait = left();
+            if wait.is_zero() {
                 break;
             }
-            if let Some(now) = read(&adb, left) {
+            if let Some(now) = read(&adb, wait) {
                 let done = refused || now.rotation != before.rotation;
                 last = Some(now);
                 if done {
@@ -2637,8 +2655,8 @@ impl Device {
                 self.console(&["rotation".into()])
                     .is_ok_and(|lines| !lines.iter().any(|l| l.trim() == "rotation: unknown") && display_rotation(&lines) != turn)
             };
-            while !deadline.saturating_duration_since(Instant::now()).is_zero() && behind() {
-                sleep(ROTATE_POLL.min(deadline.saturating_duration_since(Instant::now())));
+            while !left().is_zero() && behind() {
+                sleep(ROTATE_POLL.min(left()));
             }
         }
         // What the guest had to turn in: from the turn, not from the read before it.
@@ -2776,6 +2794,12 @@ thread_local! {
     /// Tests: how long the look for an "isn't responding" dialog waits on adb on this thread, in
     /// place of [`ADB_PROBE_LIMIT`].
     static TEST_ANR_LIMIT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    /// Tests: how often a boot on this thread looks again at an "isn't responding" dialog, in
+    /// place of [`settle::BOOT_ANR_POLL`].
+    static TEST_ANR_POLL: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    /// Tests: how often a boot on this thread asks adb while the log hasn't said the guest booted,
+    /// in place of [`ADB_FALLBACK`].
+    static TEST_ADB_FALLBACK: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
 /// The process of the "isn't responding" dialog listed on the booted instance `r`, shown or about
@@ -4526,6 +4550,11 @@ esac
         // a read past its limit is no read: the rotate then reports nothing, not a late guest).
         fake_dumpsys_reads_slow_first(&f, false, &[settings, settings], "0.4");
         let d = f.android.device("phone").expect("phone");
+        // The guest stays upright: the wait is over once a read after the turn has said so.
+        let reads = f.root.join("sdk/platform-tools/reads");
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, move || {
+            std::fs::read_to_string(&reads).ok().and_then(|n| n.trim().parse::<u32>().ok()).is_some_and(|n| n >= 2)
+        });
         let note = d.rotate_within(&f.android, Duration::from_secs(3)).expect("rotate").note.expect("note");
         let waited: f64 = note
             .split("didn't turn within ")
@@ -4700,11 +4729,13 @@ esac
     fn a_boot_whose_anr_dialog_stays_up_fails_saying_the_host_was_starved() {
         let f = fixture("bootanrup");
         f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
-        anr_adb(&f, 1000);
+        let looks = anr_adb(&f, 1000);
         let d = f.android.device("phone").expect("stopped");
         let _fake = fake_emulator(&f.android, "phone");
-        // The ANR wait is cut to what is left of the boot's own timeout.
-        let e = d.boot_with(&f.android, Duration::from_secs(3), sh("echo 'emu: boot completed in 0.1s'; sleep 10")).expect_err("still up");
+        // The wait for the dialog is over once a second look has found it still up.
+        TEST_ANR_POLL.set(Some(Duration::from_millis(20)));
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, move || adb_runs(&looks) >= 2);
+        let e = d.boot_with(&f.android, crate::clock::LIMIT, sh("echo 'emu: boot completed in 0.1s'; sleep 10")).expect_err("still up");
         assert!(e.starts_with("System UI ANR after boot: host was CPU-starved;"), "{e}");
     }
 
@@ -5336,23 +5367,39 @@ esac
     fn a_boot_through_an_adb_of_another_version_is_judged_by_the_console() {
         let f = fixture("bootmismatch");
         f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
-        broken_adb(&f, "echo \"adb server version (41) doesn't match this client (40); killing...\" >&2; exit 1");
+        let asked = f.root.join("asked");
+        broken_adb(
+            &f,
+            &format!(
+                "echo \"$*\" >> {}; echo \"adb server version (41) doesn't match this client (40); killing...\" >&2; exit 1",
+                asked.display()
+            ),
+        );
         let d = f.android.device("phone").expect("stopped");
         let _fake = fake_emulator(&f.android, "phone");
+        TEST_ADB_FALLBACK.set(Some(Duration::from_millis(20)));
         d.boot_with(&f.android, Duration::from_secs(30), sh("echo started; sleep 20")).expect("the console says it is up");
+        assert_eq!(adb_runs(&asked), 3, "adb is asked until it has failed hard three times in a row, then not again");
     }
 
     #[test]
     fn a_boot_that_times_out_names_what_adb_said() {
         let f = fixture("bootunauth");
         f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let asked = f.root.join("asked");
         broken_adb(
             &f,
-            "case \"$1\" in version) echo 'Android Debug Bridge version 1.0.41';; *) echo 'error: device unauthorized.' >&2; exit 1;; esac",
+            &format!(
+                "case \"$1\" in version) echo 'Android Debug Bridge version 1.0.41';; *) echo x >> {}; echo 'error: device unauthorized.' >&2; exit 1;; esac",
+                asked.display()
+            ),
         );
         let d = f.android.device("phone").expect("stopped");
         let _fake = fake_emulator(&f.android, "phone");
-        let err = d.boot_with(&f.android, Duration::from_secs(3), sh("echo started; exec sleep 20")).expect_err("never boots");
+        // The boot's timeout passes once adb has been asked, and has failed, twice.
+        TEST_ADB_FALLBACK.set(Some(Duration::from_millis(20)));
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, move || adb_runs(&asked) >= 2);
+        let err = d.boot_with(&f.android, crate::clock::LIMIT, sh("echo started; exec sleep 20")).expect_err("never boots");
         assert!(err.contains("did not finish booting"), "{err}");
         assert!(err.contains("error: device unauthorized.") && err.contains("1.0.41") && err.contains("#2278"), "{err}");
     }
