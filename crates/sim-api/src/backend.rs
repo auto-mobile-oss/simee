@@ -408,8 +408,9 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         // dumpsys names no keyboard window and no key label; each path says what it sent.
         "keyboard" => &["window", "return_label"],
         "ime_action" => &["via"],
-        // Each path presses its own way, and the stock dump gives no window title or ids the other lacks.
-        "system_alert" => &["via"],
+        // Each path presses its own way, and names windows and nodes its own way: the reader's window ids and
+        // source node keys, or a dump's hashed window ids and path keys (#2431).
+        "system_alert" => &["via", "window", "key"],
         // Frame times are each encoder's own: the bytes, segments and the span differ between the paths, and so do the
         // ids, the directory and what only the native path has (a lease and a shared encoder).
         "record_start" => {
