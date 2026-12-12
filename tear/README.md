@@ -20,6 +20,7 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 | `device-queue` | `sim_api::device_queue`'s `take`, `ready` and `leave` (the steps `enter` is built from): four callers entering, being admitted, leaving and timing out; not the `Condvar` wake-up | `fifo`, `one-in`, `no-stall` | none |
 | `farm`, `farm-ceiling` | `sim_host::farm`: `Farm`, `Ticket`, `hold_for_queue`, `apply_ceiling`, three handles over one directory, holders that die | `fifo`, `dead-swept`, `seq-unique`, `ceiling` | none yet |
 | `adb-wire` | `emu_proto::adb_wire`'s `Decoder`, `Handshake` and `Stream` as `sim-android`'s native transport composes them, against a fake adbd; bytes split anywhere, streams one after another on a connection | `split-invariant`, `auth-order`, `data-in-order`, `ack-each`, `flow-control` | none yet |
+| `aap-frames` | `sim_aap::frame`: `split`, `FrameReader` and `Assembler`; messages of three channels interleaved frame by frame on one byte stream, bytes split anywhere, first frames with a wrong total | `per-channel-round-trip`, `bad-total-refused` | none yet |
 | `hpack` | `emu_proto::grpc::hpack` and `sim_netshape::hpack`, block after block, against a reference RFC 7541 dynamic table | `same-fields`, `no-panic` | none yet |
 | `android-park` | `sim_api`'s Android park, unpark and automatic unpark (fake emulator and adb) | `balloon-restored`, `clock-restored` | the balloon leak of a park that loses the race (fixed with this model, #3363); #3685 (fixed, found by this model) |
 | `lease` | `sim_api`'s `device_lease` on the shared `Store`: two clients, ttl, an owner that disappears | `one-holder`, `non-holder-changes-nothing` | none yet |
@@ -57,3 +58,4 @@ model, Tear's limits, and the nightly CI job.
 
 `audio-ring`, `audio-tee`, `journal`, `adb-wire`, `hpack`, `perf-store`, `log-ring`, `ext4-image` and `sparse` run no threads: their interleavings are in the actions, so a replay of a token is exact.
 `audio-tee`, `journal`, `adb-wire`, `hpack`, `guest-time`, `perf-store`, `log-ring`, `ext4-image` and `sparse` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+`audio-tee`, `journal`, `adb-wire`, `aap-frames`, `hpack`, `perf-store` and `log-ring` run no threads: their interleavings are in the actions, so a replay of a token is exact.

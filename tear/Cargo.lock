@@ -1684,6 +1684,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-aap"
+version = "0.5.1"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "simee-android"
 version = "0.5.1"
 dependencies = [
@@ -2104,6 +2111,7 @@ version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
+ "simee-aap",
  "simee-android",
  "simee-api",
  "simee-core",

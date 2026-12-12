@@ -4,6 +4,7 @@
 //! discipline the cited lines use) through seeded sequences of actions and checks one or two named
 //! invariants at quiet.
 
+mod aap_frames;
 mod adb_wire;
 mod android_park;
 mod audio_ring;
@@ -42,6 +43,7 @@ fn main() {
         Box::new(audio_ring::AudioRingTest),
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
+        Box::new(aap_frames::AapFramesTest),
         Box::new(hpack::HpackTest),
         Box::new(device_queue::DeviceQueueTest),
         Box::new(mcp_tasks::TasksTest),
