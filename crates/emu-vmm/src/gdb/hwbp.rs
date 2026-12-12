@@ -280,10 +280,23 @@ impl HwSlots {
         self.wps.get(i).copied().flatten()
     }
 
-    /// Maps a watchpoint exit's fault address back to its watch. The first matching slot wins when
-    /// watches overlap.
+    /// Maps a watchpoint exit's fault address back to its watch. FAR is imprecise: the Arm ARM
+    /// only says it lies between the lowest address the access touched and the highest watched
+    /// one, within a 16-byte aligned block (an 8-byte store at 0x2000 that hits a watch on
+    /// 0x2006 may report 0x2000). An exact match wins, first slot first when watches overlap;
+    /// otherwise the slot whose watched range starts nearest above `far` in the same block does,
+    /// as Linux's `get_distance_from_watchpoint` picks.
     pub fn hit(&self, far: u64) -> Option<WatchHit> {
-        let slot = self.wps.iter().position(|s| s.is_some_and(|s| s.covers(far)))?;
+        let exact = self.wps.iter().position(|s| s.is_some_and(|s| s.covers(far)));
+        let slot = exact.or_else(|| {
+            self.wps
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| s.map(|s| (i, s.addr)))
+                .filter(|&(_, start)| start > far && start >> 4 == far >> 4)
+                .min_by_key(|&(_, start)| start - far)
+                .map(|(i, _)| i)
+        })?;
         let w = self.watches.iter().find(|w| w.slots.contains(&slot))?;
         Some(WatchHit { slot, addr: w.addr, len: w.len, kind: w.kind })
     }
@@ -398,7 +411,12 @@ mod tests {
         assert_eq!(h.hit(0x1003).map(|x| x.slot), Some(0));
         let hit = h.hit(0x2008).unwrap();
         assert_eq!((hit.slot, hit.addr, hit.len, hit.kind), (2, 0x2006, 4, WatchKind::Access));
-        assert_eq!(h.hit(0x2005), None);
+        // FAR below the watch, in its 16-byte block: the nearest watch above.
+        assert_eq!(h.hit(0x2005).map(|x| (x.slot, x.addr)), Some((1, 0x2006)));
+        assert_eq!(h.hit(0x2000).map(|x| (x.slot, x.addr)), Some((1, 0x2006)));
+        // Outside the block, or above every watch in it.
+        assert_eq!(h.hit(0x1ff0), None);
         assert_eq!(h.hit(0x1008), None);
+        assert_eq!(h.hit(0x200a), None);
     }
 }
