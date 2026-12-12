@@ -85,6 +85,10 @@ fn new_nat(table: &Arc<Redirects>, attach: bool) -> Result<Nat, Failure> {
 fn reset(c: &Console) -> Result<(), Failure> {
     let mut slot = c.nat.lock().unwrap_or_else(|e| e.into_inner());
     c.resetting.store(true, Ordering::SeqCst);
+    // As `emu_vmm::run` does for a reset, before the bus release drops the NAT.
+    if !c.planted {
+        c.table.detach();
+    }
     drop(slot.take());
     let made = new_nat(&c.table, !c.planted);
     let nat = made.as_ref().ok().map(|_| ());
@@ -224,13 +228,6 @@ impl Test for RedirTest {
         let add = reply.get("add").cloned();
         // The machine always has a NAT, or one is attaching.
         if add == Some(json!("no-nat")) {
-            if reply["raced"] == json!(true) && reply["planted"] != json!(true) {
-                // The window between the old NAT's drop and the new one's attach: #3421 (masked;
-                // `--masks run` shows it).
-                let mut f = Failure::known_bug("add-during-reset").with_issue("#3421");
-                f.message = "an add answered NO_NAT while a guest reset was replacing the NAT".into();
-                return Err(f);
-            }
             return Err(Failure::assert(
                 "no-nat-only-if-none",
                 format!(

@@ -993,6 +993,11 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     // Devices (and their worker threads) go first, then the VM, then guest RAM. One device at a
     // time, so a stop that overruns names the one it waits for.
     let mut cpus = cpus;
+    // A reset builds a new machine, and with it a new NAT, on the same `redir` table: an `add`
+    // meanwhile waits for it, before the bus release drops the old one (#3421).
+    if matches!(reason, StopReason::Reset) {
+        cfg.redirects.detach();
+    }
     if let Some(c) = Arc::get_mut(&mut cpus) {
         std::mem::take(&mut c.bus).release_each(|name| teardown_step(Some(&format!("releasing {name}")), verbose));
     }

@@ -1469,6 +1469,35 @@ fn a_redirect_is_refused_without_a_nat() {
     assert!(matches!(redirects.add(tcp_redir(free_port(), 5000)), Err(redirect::AddError::NoNat)));
 }
 
+/// A guest reset drops the NAT and builds another on the same table: an `add` in between is
+/// kept for the new NAT, not refused (#3421). Any other stop leaves the dead NAT refusing.
+#[test]
+fn a_redirect_added_while_a_reset_replaces_the_nat_is_served_by_the_new_one() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let n = nat(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    redirects.detach();
+    drop(n);
+    let port = free_port();
+    redirects.add(tcp_redir(port, 5000)).expect("a NAT will attach");
+    let _n = nat(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    assert_eq!(redirects.list(), vec![tcp_redir(port, 5000)]);
+    assert!(matches!(redirects.add(tcp_redir(port, 5000)), Err(redirect::AddError::Active)));
+}
+
+/// Without `detach` (power-off, a fault, `kill`) the dead NAT still answers `NO_NAT`.
+#[test]
+fn a_redirect_after_a_non_reset_stop_is_refused() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let n = nat(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    drop(n);
+    assert!(matches!(redirects.add(tcp_redir(free_port(), 5000)), Err(redirect::AddError::NoNat)));
+    // Absent stays absent: a reset of a machine with no NAT doesn't invite adds.
+    let redirects = Arc::new(redirect::Redirects::default());
+    redirects.no_nat();
+    redirects.detach();
+    assert!(matches!(redirects.add(tcp_redir(free_port(), 5000)), Err(redirect::AddError::NoNat)));
+}
+
 /// While the NAT is still coming up (not attached yet) `redir add` is kept for it, not refused:
 /// the NAT takes the table when it attaches.
 #[test]

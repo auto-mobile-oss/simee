@@ -228,6 +228,16 @@ impl Redirects {
         *lock(&self.nat) = Service::Absent;
     }
 
+    /// The machine is being reset: its NAT goes and a new one attaches to this table. Until it
+    /// does, `add` is kept for it instead of answering `NO_NAT` (nothing but a reset calls
+    /// this; a stop that ends the machine leaves the dead NAT answering `NO_NAT`).
+    pub fn detach(&self) {
+        let mut nat = lock(&self.nat);
+        if matches!(*nat, Service::Attached(_)) {
+            *nat = Service::Pending;
+        }
+    }
+
     /// The redirections, in the order added.
     pub fn list(&self) -> Vec<Redir> {
         lock(&self.table).iter().map(|e| e.rule).collect()
