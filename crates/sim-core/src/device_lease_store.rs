@@ -51,6 +51,23 @@ pub fn connection(n: u32) -> ConnId {
     conn_id(process_id(), n)
 }
 
+/// Why [`Store::update`] failed.
+#[derive(Debug)]
+pub enum UpdateError {
+    /// The table couldn't be locked or read: the closure never ran, so nothing changed.
+    Unavailable(io::Error),
+    /// The closure ran but its result couldn't be written back: other processes don't see it.
+    Unwritten(io::Error),
+}
+
+impl std::fmt::Display for UpdateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UpdateError::Unavailable(e) | UpdateError::Unwritten(e) => e.fmt(f),
+        }
+    }
+}
+
 /// A lease table in a directory.
 pub struct Store {
     dir: PathBuf,
@@ -75,6 +92,10 @@ impl Store {
         Store { dir: dir.into() }
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// Whether no table exists: nobody holds a lease or observes, as far as one `stat` says.
     pub fn is_vacant(&self) -> bool {
         matches!(fs::metadata(self.dir.join(TABLE)), Err(e) if e.kind() == io::ErrorKind::NotFound)
@@ -87,15 +108,30 @@ impl Store {
         Ok(Locked(f))
     }
 
-    /// Takes this process's liveness lock in `procs/`, once per directory.
-    fn register(&self) -> io::Result<()> {
+    /// Takes this process's liveness lock in `procs/`, once per directory. A process calls this
+    /// before it puts a connection of its own ([`connection`]) in the table: one that never does
+    /// (the CLI, an MCP call) leaves no file behind. The first call also removes the files of
+    /// processes that exited without removing theirs.
+    pub fn register(&self) -> io::Result<()> {
         let mut held = ALIVE.lock().unwrap_or_else(|e| e.into_inner());
         if held.contains_key(&self.dir) {
             return Ok(());
         }
         let procs = self.dir.join(PROCS);
         fs::create_dir_all(&procs)?;
-        let f = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(procs.join(proc_name(process_id())))?;
+        let own = proc_name(process_id());
+        for entry in fs::read_dir(&procs)?.flatten() {
+            if entry.file_name().to_string_lossy() == own {
+                continue;
+            }
+            if let Ok(f) = OpenOptions::new().read(true).open(entry.path())
+                && f.try_lock().is_ok()
+            {
+                let _ = fs::remove_file(entry.path());
+                let _ = f.unlock();
+            }
+        }
+        let f = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(procs.join(&own))?;
         f.try_lock()
             .map_err(|e| io::Error::other(format!("this process's liveness lock in the lease directory couldn't be taken: {e}")))?;
         held.insert(self.dir.clone(), f);
@@ -124,28 +160,36 @@ impl Store {
     }
 
     /// Runs `f` on the table with the lock held, after ending what dead processes held, and writes
-    /// the table back when `f` (or that) changed it.
-    pub fn update<T>(&self, f: impl FnOnce(&mut Leases) -> T) -> io::Result<T> {
-        self.register()?;
-        let _held = self.lock()?;
+    /// the table back when `f` (or that) changed it. A table that doesn't parse (an outside edit,
+    /// a version this one can't read) is renamed to `leases.json.corrupt-<ms>`, with a note on
+    /// stderr, and the table starts empty: the leases in it are not erased unseen.
+    pub fn update<T>(&self, f: impl FnOnce(&mut Leases) -> T) -> Result<T, UpdateError> {
+        let _held = self.lock().map_err(UpdateError::Unavailable)?;
         let path = self.dir.join(TABLE);
         let mut text = String::new();
         match File::open(&path) {
             Ok(mut file) => {
-                file.read_to_string(&mut text)?;
+                file.read_to_string(&mut text).map_err(UpdateError::Unavailable)?;
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+            Err(e) => return Err(UpdateError::Unavailable(e)),
         }
-        // A table that doesn't parse (a disk filled mid-write is not possible: writes rename) is
-        // treated as empty: a lease is advisory, and nothing else in the file is worth keeping.
-        let mut table: Leases = serde_json::from_str(&text).unwrap_or_default();
+        let mut table = match serde_json::from_str::<Leases>(&text) {
+            Ok(t) => t,
+            Err(_) if text.is_empty() => Leases::new(),
+            Err(e) => {
+                let aside = self.dir.join(format!("{TABLE}.corrupt-{}", now_ms()));
+                fs::rename(&path, &aside).map_err(UpdateError::Unavailable)?;
+                eprintln!("simee: the lease table {} doesn't parse ({e}); moved to {} and started empty", path.display(), aside.display());
+                Leases::new()
+            }
+        };
         let before = table.clone();
         let mut known: HashMap<u32, bool> = HashMap::new();
         table.drop_where(|c| !*known.entry(conn_process(c)).or_insert_with(|| self.runs(c)));
         let out = f(&mut table);
         if table != before {
-            self.write(&path, &table)?;
+            self.write(&path, &table).map_err(UpdateError::Unwritten)?;
         }
         Ok(out)
     }
@@ -219,24 +263,62 @@ mod tests {
         assert!(bound.holder.is_none() && bound.observers == 0, "{bound:?}");
         assert_eq!(kept.holder.map(|h| h.owner), Some("ghost".into()));
         // A live process's connection is kept.
+        s.register().expect("register");
         let mine = connection(1);
         s.update(|t| t.acquire("mine", "me", Some(mine), 60_000, now)).expect("mine").expect("acquire");
         assert!(s.update(|t| t.status("mine", now).holder.is_some()).expect("read"));
     }
 
     #[test]
-    fn a_stale_table_file_and_a_corrupt_one_do_not_block() {
+    fn a_corrupt_table_is_set_aside_not_erased_and_blocks_nothing() {
         let dir = Scratch::new("lease-store-4");
         let s = Store::new(dir.path());
         fs::write(dir.path().join(TABLE), "not json {").expect("write");
         assert!(s.update(|t| t.acquire(D, "alice", None, 1_000, now_ms())).expect("update").is_ok());
-        // A stale process lock file (its holder is gone) is cleaned up when found.
+        let aside: Vec<_> = fs::read_dir(dir.path())
+            .expect("dir")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("leases.json.corrupt-"))
+            .collect();
+        assert_eq!(aside.len(), 1, "the unreadable table is kept");
+        assert_eq!(fs::read_to_string(aside[0].path()).expect("read"), "not json {");
+    }
+
+    /// A process that never binds a connection leaves nothing in `procs/`; one that does sweeps the
+    /// files of processes that are gone, and keeps its own.
+    #[test]
+    fn only_a_process_with_a_connection_registers_and_it_sweeps_stale_files() {
+        let dir = Scratch::new("lease-store-6");
+        let s = Store::new(dir.path());
+        s.update(|t| t.acquire(D, "alice", None, 1_000, now_ms())).expect("update").expect("acquire");
+        s.update(|t| t.release(D, "alice", now_ms())).expect("update").expect("release");
+        assert!(!dir.path().join(PROCS).exists(), "a store used with no connection left a procs/ file");
         let procs = dir.path().join(PROCS);
+        fs::create_dir_all(&procs).expect("procs");
         let ghost = conn_id(process_id().wrapping_add(7), 1);
         fs::write(procs.join(proc_name(conn_process(ghost))), "").expect("stale");
-        s.update(|t| t.observe(D, ghost)).expect("observe").expect("ok");
-        s.update(|_| ()).expect("again");
-        assert!(!procs.join(proc_name(conn_process(ghost))).exists());
+        s.register().expect("register");
+        assert!(!procs.join(proc_name(conn_process(ghost))).exists(), "a dead process's file stays");
+        assert!(procs.join(proc_name(process_id())).exists());
+        s.register().expect("again");
+    }
+
+    /// A table that can't be written back says so: the caller must not report the change.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_is_an_error_not_a_success() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Scratch::new("lease-store-7");
+        let s = Store::new(dir.path());
+        s.update(|_| ()).expect("creates the lock file");
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).expect("chmod");
+        let r = s.update(|t| t.acquire(D, "alice", None, 1_000, now_ms()));
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).expect("chmod back");
+        if fs::File::create(dir.path().join("probe")).is_ok() && r.is_ok() {
+            return; // root ignores directory permissions: nothing to observe here
+        }
+        assert!(matches!(r, Err(UpdateError::Unwritten(_))), "{r:?}");
+        assert!(s.is_vacant());
     }
 
     /// Child processes of the contention test: each runs this test binary again and tries to take

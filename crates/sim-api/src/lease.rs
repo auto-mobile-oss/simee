@@ -22,7 +22,7 @@ use std::sync::{Mutex, OnceLock};
 
 use serde_json::{Value, json};
 use sim_core::device_lease::{self, Caller, ConnId, Holder, Leases};
-use sim_core::device_lease_store::{Store, now_ms};
+use sim_core::device_lease_store::{Store, UpdateError, now_ms};
 
 use crate::device_queue::{self, Ticket};
 use crate::methods::Session;
@@ -55,19 +55,20 @@ fn store() -> Option<&'static Store> {
     TEST_STORE.with(std::cell::Cell::get)
 }
 
-/// Runs `f` on the lease table: the shared one, or this process's own when that can't be read or
-/// written.
-fn with_table<T>(f: impl FnOnce(&mut Leases) -> T) -> T {
+/// Runs `f` on the lease table: the shared one, or this process's own when that can't be read.
+/// When `f` ran but the shared table couldn't take its result, that is an error: another process
+/// wouldn't see the change, so it is never reported as made.
+fn with_table<T>(f: impl FnOnce(&mut Leases) -> T) -> Result<T, String> {
     let mut f = Some(f);
-    let mut out = None;
     if let Some(store) = store() {
-        let r = store.update(|t| out = f.take().map(|f| f(t)));
-        if out.is_some() || r.is_ok() {
-            return out.expect("the update ran f");
+        match store.update(|t| f.take().expect("runs once")(t)) {
+            Ok(v) => return Ok(v),
+            Err(UpdateError::Unwritten(e)) => return Err(format!("lease_table_unavailable: {}: {e}", store.dir().display())),
+            Err(UpdateError::Unavailable(_)) => {}
         }
     }
     let f = f.expect("the shared table failed before f ran");
-    f(&mut LOCAL.lock().unwrap_or_else(|e| e.into_inner()))
+    Ok(f(&mut LOCAL.lock().unwrap_or_else(|e| e.into_inner())))
 }
 
 /// Whether no lease can be held, as far as the cheapest look says (one `stat` of the shared table).
@@ -88,6 +89,11 @@ impl Conn {
     /// Gives the session a connection identity: a socket connection's session, made by the server.
     pub(crate) fn bind(&mut self) {
         static NEXT: AtomicU32 = AtomicU32::new(1);
+        // Registered before the connection can be in the table: a process that never binds one
+        // (the CLI, an MCP call) leaves no liveness file.
+        if let Some(store) = store() {
+            let _ = store.register();
+        }
         self.0 = Some(sim_core::device_lease_store::connection(NEXT.fetch_add(1, Ordering::Relaxed)));
     }
 
@@ -101,7 +107,7 @@ impl Drop for Conn {
         if let Some(id) = self.0
             && !vacant()
         {
-            with_table(|t| t.drop_conn(id));
+            let _ = with_table(|t| t.drop_conn(id));
         }
     }
 }
@@ -147,7 +153,10 @@ pub(crate) fn device_key(s: &mut Session, p: &Value) -> Result<String, String> {
 
 /// The owner holding the lease on `device` (a key from [`device_key`]) now.
 pub(crate) fn holder(device: &str) -> Option<String> {
-    with_table(|t| t.status(device, now_ms()).holder.map(|h| h.owner))
+    if vacant() {
+        return None;
+    }
+    with_table(|t| t.status(device, now_ms()).holder.map(|h| h.owner)).ok().flatten()
 }
 
 /// `device_lease {device, action?(status), owner?, ttl_s?(60), persist?(false)}`. A lease that
@@ -175,7 +184,7 @@ fn call_table(s: &mut Session, p: &Value) -> Result<Value, String> {
     // Without a connection of its own a lease can only end by ttl or release.
     let bound = if p.get("persist").and_then(Value::as_bool).unwrap_or(false) { None } else { conn };
     let device = key_of(s, p)?;
-    with_table(|table| table_action(table, action, &device, now_ms(), conn, bound, need_owner, ttl))
+    with_table(|table| table_action(table, action, &device, now_ms(), conn, bound, need_owner, ttl))?
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -326,11 +335,14 @@ pub(crate) fn admit(s: &mut Session, method: &str, p: &Value) -> Result<Admitted
     {
         return pass();
     }
-    let leased = !vacant()
-        && with_table(|t| {
+    let leased = if vacant() {
+        false
+    } else {
+        with_table(|t| {
             t.sweep(now_ms());
             !t.is_empty()
-        });
+        })?
+    };
     let queued = ORDERED.contains(&method);
     if !leased && !queued {
         return pass();
@@ -340,7 +352,7 @@ pub(crate) fn admit(s: &mut Session, method: &str, p: &Value) -> Result<Admitted
     let named = str_param(p, "device").unwrap_or("booted");
     let key = if leased { key_of(s, p).unwrap_or_else(|_| named.to_owned()) } else { named.to_owned() };
     let caller = Caller { conn: s.lease.id(), owner: str_param(p, "owner") };
-    let check = |key: &str| with_table(|t| t.check(key, caller, true, now_ms())).map_err(|r| r.message(key));
+    let check = |key: &str| with_table(|t| t.check(key, caller, true, now_ms()))?.map_err(|r| r.message(key));
     if leased {
         check(&key)?;
     }
@@ -823,5 +835,27 @@ mod tests {
         assert!(lease(&mut b, &d, "acquire", "bob").expect_err("held").contains("`alice`"));
         lease(&mut a, &d, "release", "alice").expect("release");
         TEST_STORE.with(|t| t.set(None));
+    }
+
+    /// A shared table that can't take a write never reports the change as made.
+    #[cfg(unix)]
+    #[test]
+    fn a_lease_the_table_cannot_record_is_not_reported_held() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = sim_core::scratch::Scratch::new("sa-lease-readonly");
+        share(dir.path());
+        let d = udid(22);
+        let mut s = Session::default();
+        lease(&mut s, &d, "acquire", "alice").expect("acquire");
+        lease(&mut s, &d, "release", "alice").expect("release");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).expect("chmod");
+        let writable = std::fs::File::create(dir.path().join("probe")).is_ok();
+        let r = lease(&mut s, &d, "acquire", "alice");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("chmod back");
+        TEST_STORE.with(|t| t.set(None));
+        if !writable {
+            let e = r.expect_err("not recorded, so not held");
+            assert!(e.starts_with("lease_table_unavailable:"), "{e}");
+        }
     }
 }

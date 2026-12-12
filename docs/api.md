@@ -1802,11 +1802,12 @@ simee's own state, shared by every process through a file under the state direct
   `release` and `force` behave as within one process. Times in it are the wall clock, so expiry stays
   clock-based with no timer (a clock stepped by hours moves expiry by as much; a ttl is at most an hour). With no
   lease held anywhere the table is no file, and a gated call costs one `stat`. A lease bound to a connection
-  also ends when its process dies: every process holds a lock on `leases/procs/<id>.lock` for as long as it
-  runs, and the kernel drops it however the process exits, so the next access finds the lock free and ends
+  also ends when its process dies: every process that binds a connection holds a lock on `leases/procs/<id>.lock` for as long as it
+  runs (the first removes the files of processes that are gone), and the kernel drops it however the process exits, so the next access finds the lock free and ends
   that process's connection leases and observations (the lock can't be fooled by a reused pid). A lease with no
-  connection (`persist`, or taken by owner from the CLI or MCP) lasts to its ttl. A stale file, a corrupt table or
-  a stale `procs/` lock never blocks. With no state directory, or when the table can't be read or written, a
+  connection (`persist`, or taken by owner from the CLI or MCP) lasts to its ttl. A stale `procs/` lock never blocks, and a table that doesn't parse is moved to `leases.json.corrupt-<ms>` (noted on stderr)
+  and started empty. A table that can't be written back fails the call with `lease_table_unavailable`, never
+  reporting a change another process wouldn't see. With no state directory, or when the table can't be read or written, a
   process keeps a table of its own. The per-device order queue below is still per process. The lease daemon
   (#2421) is not built yet: when it is, it will own the table while it runs and this file stays the fallback.
 - **Observers.** `observe` attaches the socket connection as a read-only observer of the device (at most 32 per
