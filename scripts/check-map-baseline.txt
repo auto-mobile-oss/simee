@@ -29,7 +29,6 @@ crates/emu-sdk/tests.rs
 crates/emu-sdk/update.rs
 crates/emu-sparse/macos.rs
 crates/emu-vmm/audio/
-crates/emu-vmm/bt/
 crates/emu-vmm/guest_ram.rs
 crates/emu-vmm/irq.rs
 crates/emu-vmm/net/
@@ -165,7 +164,6 @@ crates/sim-core/frame.rs
 crates/sim-core/frames.rs
 crates/sim-core/fuzzy.rs
 crates/sim-core/geometry.rs
-crates/sim-core/gesture.rs
 crates/sim-core/hang.rs
 crates/sim-core/hid.rs
 crates/sim-core/hinge_relay.rs
