@@ -1,0 +1,944 @@
+{
+ "benchmark": "linux-kvm",
+ "args": "--rounds 5 --port 5700 --no-quiet-gate --out bench/results",
+ "note": "GitHub runner, Linux with KVM (-accel on); image /home/runner/work/_temp/sdk/system-images/android-36/default/x86_64 (AVD created fresh, -no-golden), 720x1280@320, 4 vCPUs, 2048 MB; 60 s settle, 60 s idle window, 30 screenshots per round, frame pacing in every round. Not comparable with a quiet-host row.",
+ "host_start": {
+  "date": "2026-12-12T19:43:27Z",
+  "model": "m8id.xlarge",
+  "cpu": "Intel(R) Xeon(R) 6975P-C",
+  "os": "Ubuntu 26.04.1 LTS (kernel 7.0.0-1018-aws)",
+  "os_version": "Ubuntu 26.04.1 LTS, kernel 7.0.0-1018-aws",
+  "cpus": 4,
+  "cores_physical": 2,
+  "mem_gb": 15.3,
+  "kvm": true,
+  "load1": 1.85,
+  "load_source": "loadavg",
+  "thermal": "nominal",
+  "thermal_detail": "/sys/class/thermal: no zone at or over 85 C, no processor throttled",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "fb08b6a"
+ },
+ "host_end": {
+  "date": "2026-12-12T20:04:10Z",
+  "model": "m8id.xlarge",
+  "cpu": "Intel(R) Xeon(R) 6975P-C",
+  "os": "Ubuntu 26.04.1 LTS (kernel 7.0.0-1018-aws)",
+  "os_version": "Ubuntu 26.04.1 LTS, kernel 7.0.0-1018-aws",
+  "cpus": 4,
+  "cores_physical": 2,
+  "mem_gb": 15.3,
+  "kvm": true,
+  "load1": 1.7,
+  "load_source": "loadavg",
+  "thermal": "nominal",
+  "thermal_detail": "/sys/class/thermal: no zone at or over 85 C, no processor throttled",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "fb08b6a"
+ },
+ "record": {
+  "bench": "linux-kvm",
+  "bench_version": "linux-kvm.sh@86427c576c23",
+  "rounds": 5,
+  "args": "--rounds 5 --port 5700 --no-quiet-gate --out bench/results",
+  "date": "2026-12-12T19:43:27Z",
+  "commit": "fb08b6a",
+  "model": "m8id.xlarge",
+  "chip": "Intel(R) Xeon(R) 6975P-C",
+  "cores": 4,
+  "cores_physical": 2,
+  "mem_gb": 15.3,
+  "os": "Ubuntu 26.04.1 LTS (kernel 7.0.0-1018-aws)",
+  "os_version": "Ubuntu 26.04.1 LTS, kernel 7.0.0-1018-aws",
+  "kvm": true,
+  "load1_start": 1.85,
+  "load1_end": 1.7,
+  "load_source": "loadavg",
+  "thermal_start": "nominal",
+  "thermal_end": "nominal",
+  "thermal_detail": "/sys/class/thermal: no zone at or over 85 C, no processor throttled",
+  "power_start": "unknown",
+  "power_end": "unknown",
+  "laptop": false,
+  "quiet_gate": "disabled (--no-quiet-gate)",
+  "load": null,
+  "memory_start": {},
+  "memory_end": {},
+  "publishable": false,
+  "not_publishable": [
+   "the quiet gate did not run (disabled (--no-quiet-gate))"
+  ],
+  "noisy": []
+ },
+ "arms": [
+  "emu-kvm"
+ ],
+ "medians": {
+  "emu-kvm": {
+   "cold boot: launch until sys.boot_completed, s": 24.16,
+   "cold boot: launch until adb lists the device, s": 15.48,
+   "cold boot: peak RSS of the process tree, MB": 2270.0,
+   "warm boot: launch until sys.boot_completed, s": 13.63,
+   "warm boot: launch until adb lists the device, s": 6.37,
+   "warm boot: peak RSS of the process tree, MB": 1878.0,
+   "memory: RSS of the process tree, MB": 2275.0,
+   "memory: PSS of the process tree, MB": 2208.0,
+   "idle host CPU over 60 s, % of one core": 5.7,
+   "screenshot via simee: p50, ms": 17.0,
+   "screenshot via simee: p95, ms": 18.0,
+   "screenshot via adb: p50, ms": 718.0,
+   "screenshot via adb: p95, ms": 754.4,
+   "janky frames, %": 75.0,
+   "frame time p50, ms": 69.0,
+   "frame time p90, ms": 150.0,
+   "frame time p99, ms": 250.0,
+   "frames rendered": 292.0
+  }
+ },
+ "spread": {
+  "emu-kvm": {
+   "cold boot: launch until sys.boot_completed, s": {
+    "n": 5,
+    "p50": 24.16,
+    "p95": 24.468,
+    "iqr": 0.490000000000002,
+    "stddev": 0.3815363678602617,
+    "rel_iqr": 0.020281456953642467,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "cold boot: launch until adb lists the device, s": {
+    "n": 5,
+    "p50": 15.48,
+    "p95": 15.506,
+    "iqr": 0.019999999999999574,
+    "stddev": 0.016733200530681155,
+    "rel_iqr": 0.0012919896640826599,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "cold boot: peak RSS of the process tree, MB": {
+    "n": 5,
+    "p50": 2270.0,
+    "p95": 2275.2,
+    "iqr": 10.0,
+    "stddev": 6.496152707564686,
+    "rel_iqr": 0.004405286343612335,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "warm boot: launch until sys.boot_completed, s": {
+    "n": 5,
+    "p50": 13.63,
+    "p95": 13.726,
+    "iqr": 0.08999999999999986,
+    "stddev": 0.07231873892705809,
+    "rel_iqr": 0.006603081438004392,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "warm boot: launch until adb lists the device, s": {
+    "n": 5,
+    "p50": 6.37,
+    "p95": 6.386,
+    "iqr": 0.009999999999999787,
+    "stddev": 0.01483239697419128,
+    "rel_iqr": 0.001569858712715822,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "warm boot: peak RSS of the process tree, MB": {
+    "n": 5,
+    "p50": 1878.0,
+    "p95": 1889.8,
+    "iqr": 32.0,
+    "stddev": 19.05780679931455,
+    "rel_iqr": 0.01703940362087327,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "memory: RSS of the process tree, MB": {
+    "n": 5,
+    "p50": 2275.0,
+    "p95": 2279.0,
+    "iqr": 0.0,
+    "stddev": 3.5355339059327378,
+    "rel_iqr": 0.0,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "memory: PSS of the process tree, MB": {
+    "n": 5,
+    "p50": 2208.0,
+    "p95": 2210.0,
+    "iqr": 4.0,
+    "stddev": 2.9664793948382653,
+    "rel_iqr": 0.0018115942028985507,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "idle host CPU over 60 s, % of one core": {
+    "n": 5,
+    "p50": 5.7,
+    "p95": 6.28,
+    "iqr": 0.2999999999999998,
+    "stddev": 0.4159326868617086,
+    "rel_iqr": 0.05263157894736839,
+    "budget": 0.25,
+    "noisy": false
+   },
+   "screenshot via simee: p50, ms": {
+    "n": 5,
+    "p50": 17.0,
+    "p95": 17.8,
+    "iqr": 0.0,
+    "stddev": 0.7071067811865476,
+    "rel_iqr": 0.0,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "screenshot via simee: p95, ms": {
+    "n": 5,
+    "p50": 18.0,
+    "p95": 18.0,
+    "iqr": 0.3999999999999986,
+    "stddev": 0.4381780460041328,
+    "rel_iqr": 0.022222222222222143,
+    "budget": 0.25,
+    "noisy": false
+   },
+   "screenshot via adb: p50, ms": {
+    "n": 5,
+    "p50": 718.0,
+    "p95": 726.7,
+    "iqr": 11.0,
+    "stddev": 8.742139326274776,
+    "rel_iqr": 0.01532033426183844,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "screenshot via adb: p95, ms": {
+    "n": 5,
+    "p50": 754.4,
+    "p95": 776.08,
+    "iqr": 6.100000000000023,
+    "stddev": 16.53354166535411,
+    "rel_iqr": 0.008085896076352099,
+    "budget": 0.25,
+    "noisy": false
+   },
+   "janky frames, %": {
+    "n": 5,
+    "p50": 75.0,
+    "p95": 75.958,
+    "iqr": 1.6299999999999955,
+    "stddev": 1.0923506762940187,
+    "rel_iqr": 0.02173333333333327,
+    "budget": 0.5,
+    "noisy": false
+   },
+   "frame time p50, ms": {
+    "n": 5,
+    "p50": 69.0,
+    "p95": 76.2,
+    "iqr": 4.0,
+    "stddev": 3.5777087639996634,
+    "rel_iqr": 0.057971014492753624,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "frame time p90, ms": {
+    "n": 5,
+    "p50": 150.0,
+    "p95": 150.0,
+    "iqr": 0.0,
+    "stddev": 0.0,
+    "rel_iqr": 0.0,
+    "budget": 0.2,
+    "noisy": false
+   },
+   "frame time p99, ms": {
+    "n": 5,
+    "p50": 250.0,
+    "p95": 250.0,
+    "iqr": 0.0,
+    "stddev": 22.360679774997898,
+    "rel_iqr": 0.0,
+    "budget": 0.3,
+    "noisy": false
+   },
+   "frames rendered": {
+    "n": 5,
+    "p50": 292.0,
+    "p95": 293.0,
+    "iqr": 9.0,
+    "stddev": 7.503332592921628,
+    "rel_iqr": 0.030821917808219176,
+    "budget": 0.15,
+    "noisy": false
+   }
+  }
+ },
+ "samples": [
+  {
+   "round": 1,
+   "arm": "emu-kvm",
+   "metric": "cold boot: launch until sys.boot_completed, s",
+   "value": 24.51,
+   "load1": 4.09
+  },
+  {
+   "round": 1,
+   "arm": "emu-kvm",
+   "metric": "cold boot: launch until adb lists the device, s",
+   "value": 15.48,
+   "load1": 4.09
+  },
+  {
+   "round": 1,
+   "arm": "emu-kvm",
+   "metric": "cold boot: peak RSS of the process tree, MB",
+   "value": 2276,
+   "load1": 4.09
+  },
+  {
+   "round": 1,
+   "arm": "emu-kvm",
+   "metric": "warm boot: launch until sys.boot_completed, s",
+   "value": 13.67,
+   "load1": 4.17
+  },
+  {
+   "round": 1,
+   "arm": "emu-kvm",
+   "metric": "warm boot: launch until adb lists the device, s",
+   "value": 6.35,
+   "load1": 4.17
+  },
+  {
+   "round": 1,
+   "arm": "emu-kvm",
+   "metric": "warm boot: peak RSS of the process tree, MB",
+   "value": 1885,
+   "load1": 4.17
+  },
+  {
+   "round": 1,
+   "arm": "emu-kvm",
+   "metric": "memory: RSS of the process tree, MB",
+   "value": 2275,
+   "load1": 2.32
+  },
+  {
+   "round": 1,
+   "arm": "emu-kvm",
+   "metric": "memory: PSS of the process tree, MB",
+   "value": 2206,
+   "load1": 2.32
+  },
+  {
+   "round": 1,
+   "arm": "emu-kvm",
+   "metric": "idle host CPU over 60 s, % of one core",
+   "value": 5.5,
+   "load1": 0.85
+  },
+  {
+   "round": 1,
+   "arm": "emu-kvm",
+   "metric": "screenshot via simee: p50, ms",
+   "value": 16.0,
+   "load1": 0.89
+  },
+  {
+   "round": 1,
+   "arm": "emu-kvm",
+   "metric": "screenshot via simee: p95, ms",
+   "value": 17.6,
+   "load1": 0.89
+  },
+  {
+   "round": 1,
+   "arm": "emu-kvm",
+   "metric": "screenshot via adb: p50, ms",
+   "value": 714.5,
+   "load1": 0.89
+  },
+  {
+   "round": 1,
+   "arm": "emu-kvm",
+   "metric": "screenshot via adb: p95, ms",
+   "value": 749.5,
+   "load1": 0.89
+  },
+  {
+   "round": 1,
+   "arm": "emu-kvm",
+   "metric": "janky frames, %",
+   "value": 76.11,
+   "load1": 2.26
+  },
+  {
+   "round": 1,
+   "arm": "emu-kvm",
+   "metric": "frame time p50, ms",
+   "value": 73,
+   "load1": 2.26
+  },
+  {
+   "round": 1,
+   "arm": "emu-kvm",
+   "metric": "frame time p90, ms",
+   "value": 150,
+   "load1": 2.26
+  },
+  {
+   "round": 1,
+   "arm": "emu-kvm",
+   "metric": "frame time p99, ms",
+   "value": 250,
+   "load1": 2.26
+  },
+  {
+   "round": 1,
+   "arm": "emu-kvm",
+   "metric": "frames rendered",
+   "value": 293,
+   "load1": 2.26
+  },
+  {
+   "round": 2,
+   "arm": "emu-kvm",
+   "metric": "cold boot: launch until sys.boot_completed, s",
+   "value": 24.16,
+   "load1": 1.65
+  },
+  {
+   "round": 2,
+   "arm": "emu-kvm",
+   "metric": "cold boot: launch until adb lists the device, s",
+   "value": 15.49,
+   "load1": 1.65
+  },
+  {
+   "round": 2,
+   "arm": "emu-kvm",
+   "metric": "cold boot: peak RSS of the process tree, MB",
+   "value": 2270,
+   "load1": 1.65
+  },
+  {
+   "round": 2,
+   "arm": "emu-kvm",
+   "metric": "warm boot: launch until sys.boot_completed, s",
+   "value": 13.58,
+   "load1": 2.41
+  },
+  {
+   "round": 2,
+   "arm": "emu-kvm",
+   "metric": "warm boot: launch until adb lists the device, s",
+   "value": 6.37,
+   "load1": 2.41
+  },
+  {
+   "round": 2,
+   "arm": "emu-kvm",
+   "metric": "warm boot: peak RSS of the process tree, MB",
+   "value": 1878,
+   "load1": 2.41
+  },
+  {
+   "round": 2,
+   "arm": "emu-kvm",
+   "metric": "memory: RSS of the process tree, MB",
+   "value": 2270,
+   "load1": 1.31
+  },
+  {
+   "round": 2,
+   "arm": "emu-kvm",
+   "metric": "memory: PSS of the process tree, MB",
+   "value": 2203,
+   "load1": 1.31
+  },
+  {
+   "round": 2,
+   "arm": "emu-kvm",
+   "metric": "idle host CPU over 60 s, % of one core",
+   "value": 5.7,
+   "load1": 0.55
+  },
+  {
+   "round": 2,
+   "arm": "emu-kvm",
+   "metric": "screenshot via simee: p50, ms",
+   "value": 17.0,
+   "load1": 0.84
+  },
+  {
+   "round": 2,
+   "arm": "emu-kvm",
+   "metric": "screenshot via simee: p95, ms",
+   "value": 18.0,
+   "load1": 0.84
+  },
+  {
+   "round": 2,
+   "arm": "emu-kvm",
+   "metric": "screenshot via adb: p50, ms",
+   "value": 718.0,
+   "load1": 0.84
+  },
+  {
+   "round": 2,
+   "arm": "emu-kvm",
+   "metric": "screenshot via adb: p95, ms",
+   "value": 755.6,
+   "load1": 0.84
+  },
+  {
+   "round": 2,
+   "arm": "emu-kvm",
+   "metric": "janky frames, %",
+   "value": 75.0,
+   "load1": 1.76
+  },
+  {
+   "round": 2,
+   "arm": "emu-kvm",
+   "metric": "frame time p50, ms",
+   "value": 69,
+   "load1": 1.76
+  },
+  {
+   "round": 2,
+   "arm": "emu-kvm",
+   "metric": "frame time p90, ms",
+   "value": 150,
+   "load1": 1.76
+  },
+  {
+   "round": 2,
+   "arm": "emu-kvm",
+   "metric": "frame time p99, ms",
+   "value": 250,
+   "load1": 1.76
+  },
+  {
+   "round": 2,
+   "arm": "emu-kvm",
+   "metric": "frames rendered",
+   "value": 292,
+   "load1": 1.76
+  },
+  {
+   "round": 3,
+   "arm": "emu-kvm",
+   "metric": "cold boot: launch until sys.boot_completed, s",
+   "value": 23.56,
+   "load1": 1.64
+  },
+  {
+   "round": 3,
+   "arm": "emu-kvm",
+   "metric": "cold boot: launch until adb lists the device, s",
+   "value": 15.51,
+   "load1": 1.64
+  },
+  {
+   "round": 3,
+   "arm": "emu-kvm",
+   "metric": "cold boot: peak RSS of the process tree, MB",
+   "value": 2262,
+   "load1": 1.64
+  },
+  {
+   "round": 3,
+   "arm": "emu-kvm",
+   "metric": "warm boot: launch until sys.boot_completed, s",
+   "value": 13.74,
+   "load1": 2.87
+  },
+  {
+   "round": 3,
+   "arm": "emu-kvm",
+   "metric": "warm boot: launch until adb lists the device, s",
+   "value": 6.36,
+   "load1": 2.87
+  },
+  {
+   "round": 3,
+   "arm": "emu-kvm",
+   "metric": "warm boot: peak RSS of the process tree, MB",
+   "value": 1849,
+   "load1": 2.87
+  },
+  {
+   "round": 3,
+   "arm": "emu-kvm",
+   "metric": "memory: RSS of the process tree, MB",
+   "value": 2275,
+   "load1": 1.6
+  },
+  {
+   "round": 3,
+   "arm": "emu-kvm",
+   "metric": "memory: PSS of the process tree, MB",
+   "value": 2210,
+   "load1": 1.6
+  },
+  {
+   "round": 3,
+   "arm": "emu-kvm",
+   "metric": "idle host CPU over 60 s, % of one core",
+   "value": 5.3,
+   "load1": 0.59
+  },
+  {
+   "round": 3,
+   "arm": "emu-kvm",
+   "metric": "screenshot via simee: p50, ms",
+   "value": 17.0,
+   "load1": 1.52
+  },
+  {
+   "round": 3,
+   "arm": "emu-kvm",
+   "metric": "screenshot via simee: p95, ms",
+   "value": 17.0,
+   "load1": 1.52
+  },
+  {
+   "round": 3,
+   "arm": "emu-kvm",
+   "metric": "screenshot via adb: p50, ms",
+   "value": 705.5,
+   "load1": 1.52
+  },
+  {
+   "round": 3,
+   "arm": "emu-kvm",
+   "metric": "screenshot via adb: p95, ms",
+   "value": 735.6,
+   "load1": 1.52
+  },
+  {
+   "round": 3,
+   "arm": "emu-kvm",
+   "metric": "janky frames, %",
+   "value": 75.35,
+   "load1": 2.34
+  },
+  {
+   "round": 3,
+   "arm": "emu-kvm",
+   "metric": "frame time p50, ms",
+   "value": 69,
+   "load1": 2.34
+  },
+  {
+   "round": 3,
+   "arm": "emu-kvm",
+   "metric": "frame time p90, ms",
+   "value": 150,
+   "load1": 2.34
+  },
+  {
+   "round": 3,
+   "arm": "emu-kvm",
+   "metric": "frame time p99, ms",
+   "value": 200,
+   "load1": 2.34
+  },
+  {
+   "round": 3,
+   "arm": "emu-kvm",
+   "metric": "frames rendered",
+   "value": 284,
+   "load1": 2.34
+  },
+  {
+   "round": 4,
+   "arm": "emu-kvm",
+   "metric": "cold boot: launch until sys.boot_completed, s",
+   "value": 24.3,
+   "load1": 2.12
+  },
+  {
+   "round": 4,
+   "arm": "emu-kvm",
+   "metric": "cold boot: launch until adb lists the device, s",
+   "value": 15.47,
+   "load1": 2.12
+  },
+  {
+   "round": 4,
+   "arm": "emu-kvm",
+   "metric": "cold boot: peak RSS of the process tree, MB",
+   "value": 2272,
+   "load1": 2.12
+  },
+  {
+   "round": 4,
+   "arm": "emu-kvm",
+   "metric": "warm boot: launch until sys.boot_completed, s",
+   "value": 13.56,
+   "load1": 2.89
+  },
+  {
+   "round": 4,
+   "arm": "emu-kvm",
+   "metric": "warm boot: launch until adb lists the device, s",
+   "value": 6.37,
+   "load1": 2.89
+  },
+  {
+   "round": 4,
+   "arm": "emu-kvm",
+   "metric": "warm boot: peak RSS of the process tree, MB",
+   "value": 1853,
+   "load1": 2.89
+  },
+  {
+   "round": 4,
+   "arm": "emu-kvm",
+   "metric": "memory: RSS of the process tree, MB",
+   "value": 2280,
+   "load1": 1.46
+  },
+  {
+   "round": 4,
+   "arm": "emu-kvm",
+   "metric": "memory: PSS of the process tree, MB",
+   "value": 2210,
+   "load1": 1.46
+  },
+  {
+   "round": 4,
+   "arm": "emu-kvm",
+   "metric": "idle host CPU over 60 s, % of one core",
+   "value": 5.8,
+   "load1": 0.6
+  },
+  {
+   "round": 4,
+   "arm": "emu-kvm",
+   "metric": "screenshot via simee: p50, ms",
+   "value": 17.0,
+   "load1": 0.85
+  },
+  {
+   "round": 4,
+   "arm": "emu-kvm",
+   "metric": "screenshot via simee: p95, ms",
+   "value": 18.0,
+   "load1": 0.85
+  },
+  {
+   "round": 4,
+   "arm": "emu-kvm",
+   "metric": "screenshot via adb: p50, ms",
+   "value": 725.5,
+   "load1": 0.85
+  },
+  {
+   "round": 4,
+   "arm": "emu-kvm",
+   "metric": "screenshot via adb: p95, ms",
+   "value": 754.4,
+   "load1": 0.85
+  },
+  {
+   "round": 4,
+   "arm": "emu-kvm",
+   "metric": "janky frames, %",
+   "value": 73.72,
+   "load1": 1.94
+  },
+  {
+   "round": 4,
+   "arm": "emu-kvm",
+   "metric": "frame time p50, ms",
+   "value": 69,
+   "load1": 1.94
+  },
+  {
+   "round": 4,
+   "arm": "emu-kvm",
+   "metric": "frame time p90, ms",
+   "value": 150,
+   "load1": 1.94
+  },
+  {
+   "round": 4,
+   "arm": "emu-kvm",
+   "metric": "frame time p99, ms",
+   "value": 250,
+   "load1": 1.94
+  },
+  {
+   "round": 4,
+   "arm": "emu-kvm",
+   "metric": "frames rendered",
+   "value": 293,
+   "load1": 1.94
+  },
+  {
+   "round": 5,
+   "arm": "emu-kvm",
+   "metric": "cold boot: launch until sys.boot_completed, s",
+   "value": 23.81,
+   "load1": 1.82
+  },
+  {
+   "round": 5,
+   "arm": "emu-kvm",
+   "metric": "cold boot: launch until adb lists the device, s",
+   "value": 15.47,
+   "load1": 1.82
+  },
+  {
+   "round": 5,
+   "arm": "emu-kvm",
+   "metric": "cold boot: peak RSS of the process tree, MB",
+   "value": 2261,
+   "load1": 1.82
+  },
+  {
+   "round": 5,
+   "arm": "emu-kvm",
+   "metric": "warm boot: launch until sys.boot_completed, s",
+   "value": 13.63,
+   "load1": 2.72
+  },
+  {
+   "round": 5,
+   "arm": "emu-kvm",
+   "metric": "warm boot: launch until adb lists the device, s",
+   "value": 6.39,
+   "load1": 2.72
+  },
+  {
+   "round": 5,
+   "arm": "emu-kvm",
+   "metric": "warm boot: peak RSS of the process tree, MB",
+   "value": 1891,
+   "load1": 2.72
+  },
+  {
+   "round": 5,
+   "arm": "emu-kvm",
+   "metric": "memory: RSS of the process tree, MB",
+   "value": 2275,
+   "load1": 1.64
+  },
+  {
+   "round": 5,
+   "arm": "emu-kvm",
+   "metric": "memory: PSS of the process tree, MB",
+   "value": 2208,
+   "load1": 1.64
+  },
+  {
+   "round": 5,
+   "arm": "emu-kvm",
+   "metric": "idle host CPU over 60 s, % of one core",
+   "value": 6.4,
+   "load1": 0.6
+  },
+  {
+   "round": 5,
+   "arm": "emu-kvm",
+   "metric": "screenshot via simee: p50, ms",
+   "value": 18.0,
+   "load1": 1.32
+  },
+  {
+   "round": 5,
+   "arm": "emu-kvm",
+   "metric": "screenshot via simee: p95, ms",
+   "value": 18.0,
+   "load1": 1.32
+  },
+  {
+   "round": 5,
+   "arm": "emu-kvm",
+   "metric": "screenshot via adb: p50, ms",
+   "value": 727.0,
+   "load1": 1.32
+  },
+  {
+   "round": 5,
+   "arm": "emu-kvm",
+   "metric": "screenshot via adb: p95, ms",
+   "value": 781.2,
+   "load1": 1.32
+  },
+  {
+   "round": 5,
+   "arm": "emu-kvm",
+   "metric": "janky frames, %",
+   "value": 73.55,
+   "load1": 1.92
+  },
+  {
+   "round": 5,
+   "arm": "emu-kvm",
+   "metric": "frame time p50, ms",
+   "value": 77,
+   "load1": 1.92
+  },
+  {
+   "round": 5,
+   "arm": "emu-kvm",
+   "metric": "frame time p90, ms",
+   "value": 150,
+   "load1": 1.92
+  },
+  {
+   "round": 5,
+   "arm": "emu-kvm",
+   "metric": "frame time p99, ms",
+   "value": 250,
+   "load1": 1.92
+  },
+  {
+   "round": 5,
+   "arm": "emu-kvm",
+   "metric": "frames rendered",
+   "value": 276,
+   "load1": 1.92
+  }
+ ],
+ "runner": {
+  "runner_name": "GitHub Actions 1000029080",
+  "runner_image": "20261129.15.1",
+  "github_run_url": "https://github.com/auto-mobile-oss/simee/actions/runs/49017346947",
+  "cpu_model": "Intel(R) Xeon(R) 6975P-C",
+  "arch": "x86_64",
+  "cpus": 4,
+  "threads_per_core": "2",
+  "hypervisor_vendor": "KVM",
+  "mem_total_gb": 15.3,
+  "mem_available_gb": 14.3,
+  "kvm_device": true,
+  "kernel": "7.0.0-1018-aws",
+  "load_avg": [
+   "4.48",
+   "2.85",
+   "1.32"
+  ],
+  "top_cpu_processes": [
+   "50.0 python3",
+   " 1.6 provjobd1603195",
+   " 1.2 Runner.Worker",
+   " 0.4 systemd",
+   " 0.3 Runner.Listener"
+  ]
+ }
+}
