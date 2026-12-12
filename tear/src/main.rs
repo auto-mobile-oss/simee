@@ -9,6 +9,7 @@ mod android_park;
 mod audio_tee;
 mod clock_gate;
 mod ext4_image;
+mod device_queue;
 mod flock;
 mod hpack;
 mod journal;
@@ -37,6 +38,7 @@ fn main() {
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(hpack::HpackTest),
+        Box::new(device_queue::DeviceQueueTest),
         Box::new(perf_store::PerfStoreTest),
         Box::new(log_ring::LogRingTest),
         Box::new(ext4_image::Ext4ImageTest),
