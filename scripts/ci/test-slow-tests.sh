@@ -55,7 +55,8 @@ check "a larger budget lets a new test pass" 0 "" --report "$data/junit-slow.xml
 
 # GitHub annotations only under GITHUB_ACTIONS.
 out=$(GITHUB_ACTIONS=true slow --report "$data/junit-slow.xml" --baseline "$none")
-if grep -q '^::warning title=Slow test::' <<<"$out" && ! slow --report "$data/junit-slow.xml" --baseline "$none" | grep -q '^::warning'; then
+out2=$(slow --report "$data/junit-slow.xml" --baseline "$none")
+if grep -q '^::warning title=Slow test::' <<<"$out" && ! grep -q '^::warning' <<<"$out2"; then
   echo "ok   ::warning:: lines only under GITHUB_ACTIONS"
 else
   echo "FAIL ::warning:: lines"
