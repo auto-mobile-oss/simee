@@ -131,9 +131,15 @@ pub struct SdkChoice {
 impl SdkChoice {
     /// The choice for the process's environment.
     pub fn from_env() -> SdkChoice {
+        SdkChoice::from_env_with(&sdk_setting::read_current())
+    }
+
+    /// [`SdkChoice::from_env`] with the saved SDK location `setting` given, not read from the
+    /// process's state directory.
+    pub fn from_env_with(setting: &SdkSetting) -> SdkChoice {
         let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
         let home = home_dir(&var, Os::HOST).or_else(std::env::home_dir).unwrap_or_else(|| PathBuf::from("."));
-        SdkChoice::resolve(&var, &home, Os::HOST, &|p: &Path| p.is_dir(), &sdk_setting::read_current())
+        SdkChoice::resolve(&var, &home, Os::HOST, &|p: &Path| p.is_dir(), setting)
     }
 
     /// The choice over the variables `var` reads, with `is_dir` saying what exists. `setting` is

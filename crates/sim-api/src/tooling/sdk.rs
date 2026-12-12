@@ -50,8 +50,7 @@ pub fn sdk(state_dir: &Path, path: Option<&str>, clear: bool) -> Result<Value, S
 
 fn report(state_dir: &Path, changed: Option<bool>) -> Value {
     let setting = sdk_setting::read(state_dir);
-    // The setting as this call's `state_dir` has it; the choice reads the process's own.
-    let choice = emu_avd::SdkChoice::from_env();
+    let choice = emu_avd::SdkChoice::from_env_with(&setting);
     let (saved, problem) = match &setting {
         SdkSetting::Unset => (Value::Null, Value::Null),
         SdkSetting::Folder(p) => (json!({"path": p, "exists": p.is_dir()}), Value::Null),
@@ -119,6 +118,20 @@ mod tests {
         assert_eq!((cleared["changed"].clone(), cleared["setting"].clone()), (json!(true), Value::Null));
         assert_eq!(sdk(&state, None, true).unwrap()["changed"], json!(false));
         assert_eq!(sdk_setting::read(&state), SdkSetting::Unset);
+    }
+
+    #[test]
+    fn the_source_names_the_setting_after_a_set_when_no_variable_is_set() {
+        if ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty())) {
+            return;
+        }
+        let state = scratch("source");
+        let dir = scratch("source-sdk");
+        let set = sdk(&state, Some(dir.to_str().unwrap()), false).unwrap();
+        assert_eq!(set["source"], json!("simee's SDK location setting"));
+        assert_eq!(set["sdk_root"], json!(dir.to_str().unwrap()));
+        let cleared = sdk(&state, None, true).unwrap();
+        assert_ne!(cleared["source"], json!("simee's SDK location setting"));
     }
 
     #[test]
