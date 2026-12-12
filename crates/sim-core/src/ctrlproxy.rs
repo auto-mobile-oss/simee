@@ -12,6 +12,7 @@ pub mod artifact;
 pub mod gesture;
 pub mod ime;
 pub mod ios;
+pub mod ios_launch;
 mod ios_spec;
 pub mod ios_wire;
 pub mod runner_artifact;
