@@ -1689,6 +1689,8 @@ done
         /// claims the first free display with an exclusive create of its lock file (`set -C` is
         /// `O_EXCL`), and on SIGTERM it releases that claim once and exits: a process that kept
         /// running after releasing it could be signaled again and release a later owner's claim.
+        /// It waits on a background `sleep`, because a shell runs a trap only after its foreground
+        /// child returns, and `wait` returns at once on the signal.
         #[cfg(target_os = "linux")]
         const FAKE_XVFB: &str = r#"d=/tmp/.X11-unix
 mkdir -p $d
@@ -1699,7 +1701,7 @@ trap 'rm -f "$d/X$n" "$d/.X$n-lock"; exit 0' TERM
 echo "$*" > "$(dirname "$0")/xvfb.argv"
 echo "$n"
 exec 1>/dev/null
-while :; do sleep 1; done
+while :; do sleep 1 & wait $!; done
 "#;
 
         #[cfg(target_os = "linux")]
