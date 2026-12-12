@@ -54,27 +54,32 @@ mod tests {
         Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
     }
 
+    /// One `node` run covers both rules: starting it dominates each test's time.
     #[test]
-    fn a_rotated_stream_rescales_taps_by_the_new_picture_keeping_the_device_long_side() {
-        let script = "console.log(JSON.stringify([\
+    fn the_pages_rules_rescale_taps_by_the_new_picture_and_back_off_reconnects() {
+        let script = "console.log(JSON.stringify({fit: [\
             fitSize({width:1080,height:2400}, 2400, 1080),\
             fitSize({width:1080,height:2400}, 540, 1200),\
             fitSize({width:1080,height:2400}, 1200, 540),\
             fitSize({width:1080,height:2400}, 1080, 2400),\
             fitSize(null, 10, 10),\
-            fitSize({width:1080,height:2400}, 0, 0)]))";
+            fitSize({width:1080,height:2400}, 0, 0)], \
+            delays: [0,1,2,3,9].map(reconnectDelay)}))";
         let Some(got) = node(script) else { return };
+        let got: Value = serde_json::from_str(&got).expect("json");
+        // A rotated stream rescales taps by the new picture, keeping the device's long side.
         assert_eq!(
-            got,
-            r#"[{"width":2400,"height":1080},{"width":1080,"height":2400},{"width":2400,"height":1080},{"width":1080,"height":2400},null,{"width":1080,"height":2400}]"#
+            got["fit"],
+            json!([
+                {"width":2400,"height":1080},{"width":1080,"height":2400},{"width":2400,"height":1080},
+                {"width":1080,"height":2400},null,{"width":1080,"height":2400}
+            ])
         );
+        assert_eq!(got["delays"], json!([500, 1000, 2000, 4000, 8000]));
     }
 
     #[test]
-    fn reconnects_back_off_and_are_capped_by_retries() {
-        let Some(got) = node("console.log(JSON.stringify([0,1,2,3,9].map(reconnectDelay)))") else { return };
-        assert_eq!(got, "[500,1000,2000,4000,8000]");
-        // The page counts every reconnect, backed-up decoder included, toward RETRIES.
+    fn a_backed_up_decoder_counts_toward_the_reconnect_retries() {
         let page = HTML;
         assert!(page.contains("fail(run, 'the picture fell behind')"));
         assert!(!page.contains("      startStream(run.url);\n      return;"), "no immediate reconnect");

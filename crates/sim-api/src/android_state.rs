@@ -36,7 +36,10 @@ pub(crate) fn is_method(method: &str) -> bool {
 pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
     let done = |r: Result<(), String>| r.map(|()| Value::Null);
     match method {
-        "erase" => android.erase(d).map(|_| Value::Null),
+        "erase" => android.erase(d).map(|_| {
+            crate::android_screen_lock::forget(d);
+            Value::Null
+        }),
         "status_bar" => {
             let bar = demo_status_bar(p)?;
             done(d.adb(android)?.demo_status_bar(&bar))

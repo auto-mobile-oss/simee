@@ -385,7 +385,18 @@ mod adb {
     const B: &str = "emulator-5556";
 
     fn read(streams: &mut Streams, rig: &AdbRig, serial: &str, boot: i32) -> Vec<String> {
-        streams.lines(serial, boot, DAY, 100, &AdbSource(rig.adb(serial))).expect("lines")
+        // A new stream's first call waits only `FIRST_LINE` for the fake adb to print: a loaded host
+        // (coverage) can take longer, and the stream stays up to answer a later call.
+        let start = Instant::now();
+        loop {
+            match streams.lines(serial, boot, DAY, 100, &AdbSource(rig.adb(serial))) {
+                Ok(lines) => return lines,
+                Err(e) => {
+                    assert!(e.contains("printed nothing yet") && start.elapsed() < Duration::from_secs(30), "lines: {e:?}");
+                    sleep(Duration::from_millis(10));
+                }
+            }
+        }
     }
 
     #[test]
@@ -519,12 +530,14 @@ mod adb {
     fn a_silent_stream_is_answered_by_the_caller_on_every_call_and_kept() {
         let rig = AdbRig::new("logs-silent");
         let mut streams = Streams::new(RING_BYTES, Duration::from_secs(60), Arc::new(Instant::now));
+        streams.first_line = Duration::from_millis(50);
         let source = AdbSource(rig.adb(A));
         // Two reads, as a window that polls makes: neither is an empty answer that blanks its view.
         for call in 1..=3 {
             let e = streams.lines(A, 1, DAY, 10, &source).expect_err("nothing printed yet");
             assert!(e.contains("nothing yet"), "call {call}: {e}");
         }
+        wait_for("adb started", || rig.fake.logcat_pid(A).is_some());
         let pid = rig.fake.logcat_pid(A).expect("started");
         assert!(alive(pid), "the stream stays for the next call");
         rig.fake.logcat(A, &["11-29 10:00:00.000   1   1 I tag: late"]);
@@ -549,7 +562,7 @@ mod adb {
         while alive(pid) {
             assert!(start.elapsed() < Duration::from_secs(5), "the silent adb logcat is stopped");
             clock.advance(Duration::from_millis(50));
-            let _ = answer(&tail, false, A, DAY, 10, &clock.reader());
+            let _ = answer(&tail, false, FIRST_LINE, A, DAY, 10, &clock.reader());
             sleep(Duration::from_millis(20));
         }
         let started = || rig.fake.calls().iter().filter(|c| c.starts_with("logcat ")).count();

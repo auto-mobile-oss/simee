@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::ops::RangeInclusive;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -22,7 +23,7 @@ use sim_android::files::{Allow, locate};
 use sim_android::{Android, Device};
 use sim_core::sdk_channel::{ChannelFile, Endpoint};
 
-use crate::sdk_host::SdkHost;
+use crate::sdk_host::{Listener, SdkHost};
 
 /// The device ports simee picks from for the stock endpoint.
 const DEVICE_PORTS: RangeInclusive<u16> = 41001..=41999;
@@ -40,17 +41,46 @@ struct Bridge {
     ports: HashMap<String, u16>,
     stop: Arc<AtomicBool>,
     accept: Option<JoinHandle<()>>,
+    /// emu's native endpoint, `<avd>/simee/sdk.sock`, on a device simee's emu runs; dropped with
+    /// the bridge, which removes the socket file.
+    _native: Option<Listener>,
+}
+
+/// Listens on emu's SDK socket `path`. A file left by a crashed simee is replaced; a socket a
+/// live process serves is an error that names it.
+fn listen_native(host: &SdkHost, path: &Path) -> Result<Listener, String> {
+    if path.exists() {
+        if sim_core::net::UnixStream::connect(path).is_ok() {
+            return Err(format!("{} is served by another process", path.display()));
+        }
+        std::fs::remove_file(path).map_err(|e| format!("removing the stale {}: {e}", path.display()))?;
+    }
+    host.listen_unix(path).map_err(|e| format!("listening on {}: {e}", path.display()))
+}
+
+/// The socket emu's NAT sends its endpoint to, when there is one to listen on: simee's emu, an AVD
+/// directory, and a host with Unix sockets (`sockets`; Windows has none, #3855). Otherwise the
+/// device arms through the stock reverse alone.
+fn native_socket(emu: bool, sockets: bool, avd_dir: Option<&Path>) -> Option<std::path::PathBuf> {
+    (emu && sockets).then_some(avd_dir).flatten().map(emu_avd::sdk_socket)
 }
 
 impl Bridge {
+    /// Whether emu's native endpoint is served, so the channel file may name `10.0.2.2:41000`.
+    fn has_native(&self) -> bool {
+        self._native.is_some()
+    }
+
     /// Opens the listener for `device`'s host: the installed one, or a new one installed now. The
-    /// caller holds the bridges' lock, so two first arms can't each make a host.
-    fn open(device: &str) -> Result<Self, String> {
+    /// caller holds the bridges' lock, so two first arms can't each make a host. `native` is the
+    /// socket emu's NAT sends its endpoint to, on a device simee's emu runs.
+    fn open(device: &str, native: Option<&Path>) -> Result<Self, String> {
         let host = SdkHost::of(device).unwrap_or_else(|| {
             let host = SdkHost::new(device);
             host.install(device);
             host
         });
+        let native = native.map(|path| listen_native(&host, path)).transpose()?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| format!("the SDK channel's listener: {e}"))?;
         let host_port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let stop = Arc::new(AtomicBool::new(false));
@@ -69,7 +99,7 @@ impl Bridge {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self { host, host_port, ports: HashMap::new(), stop, accept: Some(accept) })
+        Ok(Self { host, host_port, ports: HashMap::new(), stop, accept: Some(accept), _native: native })
     }
 }
 
@@ -122,9 +152,12 @@ pub fn arm(android: &Android, d: &Device, bundle_id: &str, allow: Allow) -> Resu
 
     let mut all = bridges();
     if !all.contains_key(&device) {
-        all.insert(device.clone(), Bridge::open(&device)?);
+        let avd_dir = d.avd.as_ref().map(|a| a.dir.clone()).or_else(|| running.avd_dir.clone());
+        let socket = native_socket(emu, sim_core::net::AVAILABLE, avd_dir.as_deref());
+        all.insert(device.clone(), Bridge::open(&device, socket.as_deref())?);
     }
     let bridge = all.get_mut(&device).ok_or("the SDK channel's listener is gone")?;
+    let native = bridge.has_native();
     let host = bridge.host.clone();
     let (device_port, new_port) = match bridge.ports.get(bundle_id) {
         Some(port) => (*port, false),
@@ -138,7 +171,7 @@ pub fn arm(android: &Android, d: &Device, bundle_id: &str, allow: Allow) -> Resu
     reverse(android, d, json!({"action": "add", "device_port": device_port, "host_port": bridge.host_port}))?;
     let token = host.arm(bundle_id).map_err(|e| e.to_string())?;
     let mut endpoints = Vec::new();
-    if emu {
+    if native {
         endpoints.push(Endpoint { host: EMU_HOST.to_owned(), port: EMU_PORT });
     }
     endpoints.push(Endpoint { host: "127.0.0.1".to_owned(), port: device_port });
@@ -186,3 +219,18 @@ pub fn disarm(android: &Android, d: &Device, bundle_id: &str, allow: Allow) -> R
 
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+
+    #[test]
+    fn native_socket_needs_emu_unix_sockets_and_an_avd_dir() {
+        let dir = Path::new("/avd/phone.avd");
+        assert_eq!(native_socket(true, true, Some(dir)), Some(emu_avd::sdk_socket(dir)));
+        // A host without Unix sockets (Windows) arms through the stock reverse alone.
+        assert_eq!(native_socket(true, false, Some(dir)), None);
+        assert_eq!(native_socket(false, true, Some(dir)), None);
+        assert_eq!(native_socket(true, true, None), None);
+    }
+}

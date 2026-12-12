@@ -65,7 +65,7 @@ Everything after the first `:` belongs to the source, so `qr:https://example.com
 `device:<A>` makes device A's screen another device's camera feed, so B's app can scan a QR code
 or a document that A shows (pairing and login flows, two-device tests). `crates/sim-camera/src/device.rs`.
 
-- **Who captures:** always the simee server (`crates/sim-api/src/camera_device.rs`), never emu.
+- **Who captures:** always the simee server (`crates/sim-api-camera/src/device.rs`), never emu.
   `simee-camera` has the id, the crop and the source; the readers that link the Android and iOS
   stacks are in `simee-api`, so `emu` (which links `simee-camera` for its camera HAL) links
   neither, also when `cargo build -p simee -p simee-emu` builds both in one invocation (features

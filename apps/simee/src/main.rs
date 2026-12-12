@@ -13,6 +13,7 @@ mod create_cli;
 mod desktop_cli;
 mod doctor;
 mod fast_args;
+mod license_cli;
 mod mcp_install;
 mod mcp_safety;
 mod memory_cli;
@@ -299,6 +300,11 @@ enum Cmd {
         /// runtime's setup plan is always shown and asked of a person.
         #[arg(long, short = 'y', requires = "install")]
         yes: bool,
+        /// With --install, accept the license of what is downloaded (the Android Software Development Kit
+        /// License for most packages), which a run with no terminal or with --yes needs to download at
+        /// all. `SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1` does the same.
+        #[arg(long, requires = "install")]
+        accept_android_sdk_license: bool,
         /// Boot the device once it is made and wait for it, as `simee boot` does.
         #[arg(long)]
         boot: bool,
@@ -1027,6 +1033,15 @@ enum Cmd {
     Pools { name: Option<String> },
     /// One pass of the pool runner over each pool (or one): boots, parks, reaps and replaces members; prints what it did.
     PoolRun { name: Option<String> },
+    /// Open a broker session on a device matching a requirement (JSON), as JSON.
+    SessionOpen { requirements: String, ttl_s: Option<u64> },
+    /// Reset a broker session's device and release its lease.
+    SessionClose { session: String },
+    /// The broker's open sessions (or all of them), as JSON.
+    Sessions {
+        #[arg(long)]
+        all: bool,
+    },
     /// What an app's SDK declared over the SDK channel, as JSON (docs/design/sdk-channel.md).
     SdkCapabilities {
         device: String,
@@ -2052,7 +2067,7 @@ enum Cmd {
         /// `install` writes a client's MCP config; `config` prints it (docs/mcp-clients.md).
         #[command(subcommand)]
         action: Option<mcp_install::McpAction>,
-        /// Serve Streamable HTTP on ADDR (default 127.0.0.1:8377). Every request needs a bearer
+        /// Serve Streamable HTTP on ADDR (default 127.0.0.1:8377; HOST:FIRST-LAST binds the first free port). Every request needs a bearer
         /// token (see `--token-file`); a non-loopback ADDR also needs TLS (`--tls-cert` and
         /// `--tls-key`, or `--tls-self-signed`) or `--insecure-remote`.
         #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = sim_mcp::http::DEFAULT_ADDR)]
@@ -2078,6 +2093,8 @@ enum Cmd {
         tls: Box<McpTls>,
         #[command(flatten)]
         oauth: Box<McpOauth>,
+        #[command(flatten)]
+        tools: Box<McpTools>,
     },
     /// Read the audit log `simee mcp` keeps of every tool call: client, tool, arguments (secrets
     /// removed), how it ended and how long it took (docs/mcp-safety.md).
@@ -2271,7 +2288,7 @@ impl McpOauth {
     }
 }
 
-/// `simee mcp --http`'s settings: the address (`host:port`, a name resolved to its first address),
+/// `simee mcp --http`'s settings: the address (`host:port` or `host:first-last`, a name resolved to its first address),
 /// the token file (or none, `--no-auth`), TLS, the toolsets `SIMEE_MCP_TOOLSETS` names and the screen
 /// subscription pace `SIMEE_MCP_SCREEN_FPS` sets.
 fn mcp_http_config(
@@ -2281,13 +2298,9 @@ fn mcp_http_config(
     insecure_remote: bool,
     tls: &McpTls,
 ) -> Result<sim_mcp::http::Config> {
-    use std::net::ToSocketAddrs as _;
-    let addr = addr
-        .to_socket_addrs()
-        .with_context(|| format!("--http {addr}: expected HOST:PORT"))?
-        .next()
-        .with_context(|| format!("--http {addr}: no address"))?;
+    let (addr, last_port) = sim_mcp::http::parse_bind(addr).map_err(anyhow::Error::msg)?;
     let mut config = sim_mcp::http::Config::new(addr);
+    config.last_port = last_port;
     config.token_file = token_file;
     config.no_auth = no_auth;
     config.insecure_remote = insecure_remote;
@@ -2299,6 +2312,40 @@ fn mcp_http_config(
     config.toolsets = sim_mcp::Toolsets::from_env().map_err(anyhow::Error::msg)?;
     config.timing = sim_mcp::server::Timing::from_env().map_err(anyhow::Error::msg)?;
     Ok(config)
+}
+
+/// Exact tools `simee mcp` serves on top of its toolsets (`SIMEE_MCP_TOOLSETS`), or leaves out.
+#[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
+struct McpTools {
+    /// Also serve these tools, by name (commas between them), whatever toolset has them. Replaces
+    /// `SIMEE_MCP_TOOLS`.
+    #[arg(long = "tools", value_name = "NAMES")]
+    add: Option<String>,
+    /// Never serve these tools, by name (commas between them), even when a toolset or `--tools`
+    /// has them; a client's policy can't bring them back. Replaces `SIMEE_MCP_DISABLED_TOOLS`.
+    #[arg(long = "disable-tools", value_name = "NAMES")]
+    remove: Option<String>,
+}
+
+impl McpTools {
+    /// The toolsets `SIMEE_MCP_TOOLSETS` names, with these tools (or the environment's) added and
+    /// removed. Says on stderr what a person should know (a `core` tool removed).
+    fn toolsets(&self) -> Result<sim_mcp::Toolsets> {
+        use sim_mcp::tools::{DISABLED_TOOLS_ENV, TOOLS_ENV, TOOLSETS_ENV};
+        let setting = |flag: &Option<String>, flag_name: &str, var: &str| match flag {
+            Some(names) => (names.clone(), flag_name.to_owned()),
+            None => (std::env::var(var).unwrap_or_default(), var.to_owned()),
+        };
+        let (add, add_from) = setting(&self.add, "--tools", TOOLS_ENV);
+        let (remove, remove_from) = setting(&self.remove, "--disable-tools", DISABLED_TOOLS_ENV);
+        let toolsets = sim_mcp::Toolsets::parse(&std::env::var(TOOLSETS_ENV).unwrap_or_default())
+            .and_then(|t| t.with_tools(&add, &add_from, &remove, &remove_from))
+            .map_err(anyhow::Error::msg)?;
+        for note in toolsets.notes() {
+            eprintln!("{note}");
+        }
+        Ok(toolsets)
+    }
 }
 
 /// `simee exec --help` (or `-h`) right after `exec` is help for exec; `exec` has no help flag of
@@ -2347,22 +2394,24 @@ fn main() -> Result<()> {
             let host = mcp_install::Host::current()?;
             return with_std_streams(|out, err| mcp_install::run(action, &host, out, err));
         }
-        Cmd::Mcp { http: None, safety, .. } => {
+        Cmd::Mcp { http: None, safety, tools, .. } => {
             safety.install()?;
+            let toolsets = tools.toolsets()?;
             mcp_shutdown_on_signal()?;
             // A long-running process: it keeps parked devices stopped, as `simee serve` does.
             sim_api::sweep_parked();
             // Methods run in this process, on the server's own threads: nothing but protocol
             // messages may reach stdout.
-            let served = sim_mcp::serve_stdio(std::sync::Arc::new(sim_mcp::ApiBackend::new()));
+            let served = sim_mcp::serve_stdio_with(std::sync::Arc::new(sim_mcp::ApiBackend::new()), toolsets);
             sim_api::stop_streams();
             served?;
             return Ok(());
         }
-        Cmd::Mcp { http: Some(addr), token_file, no_auth, insecure_remote, tls, oauth, safety, .. } => {
+        Cmd::Mcp { http: Some(addr), token_file, no_auth, insecure_remote, tls, oauth, safety, tools, .. } => {
             safety.install()?;
             let mut config = mcp_http_config(addr, token_file.clone(), *no_auth, *insecure_remote, tls)?;
             config.oauth = oauth.config();
+            config.toolsets = tools.toolsets()?;
             mcp_shutdown_on_signal()?;
             sim_api::sweep_parked();
             let served = sim_mcp::http::serve(std::sync::Arc::new(sim_mcp::ApiBackend::new()), config);
@@ -2839,6 +2888,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             created_by,
             install,
             yes,
+            accept_android_sdk_license,
             boot,
             lcd,
             ram_mb,
@@ -2874,7 +2924,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     ("disk_mb", json!(disk_mb)),
                 ],
             );
-            let d = create_cli::create(params, create_cli::Extras { install, yes }, &mut call, err, &mut ask_a_person)?;
+            let d = create_cli::create(
+                params,
+                create_cli::Extras { install, yes, accept_license: accept_android_sdk_license },
+                &mut call,
+                err,
+                &mut ask_a_person,
+            )?;
             writeln!(out, "{}", text(&d["udid"]))?;
             if let Some(id) = d["link"]["id"].as_str() {
                 writeln!(err, "linked: {id} ({}, {})", text(&d["link"]["kind"]), text(&d["link"]["state"]))?;
@@ -3556,6 +3612,18 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Pools { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pools", json!({"name": name}))?)?)?,
         Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
+        Cmd::SessionOpen { requirements, ttl_s } => {
+            let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
+            writeln!(
+                out,
+                "{}",
+                serde_json::to_string_pretty(&call("session_open", json!({"requirements": requirements, "ttl_s": ttl_s}))?)?
+            )?
+        }
+        Cmd::SessionClose { session } => {
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("session_close", json!({"session": session}))?)?)?
+        }
+        Cmd::Sessions { all } => writeln!(out, "{}", serde_json::to_string_pretty(&call("sessions", json!({"all": all}))?)?)?,
         Cmd::SdkCapabilities { device, bundle_id, process, backend } => {
             let params = json!({"device": device, "bundle_id": bundle_id, "process": process, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("sdk_capabilities", params)?)?)?
@@ -6759,9 +6827,23 @@ mod tests {
             tls: Box::default(),
             oauth: Box::default(),
             safety: Default::default(),
+            tools: Box::default(),
         };
         let e = run(stdio, &mut transport, &mut Vec::new(), &mut Vec::new()).expect_err("served by main, not run");
         assert!(e.to_string().contains("`mcp-audit` and `ui` don't run through a transport"));
+    }
+
+    #[test]
+    fn mcp_takes_exact_tools_to_add_and_remove() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let Ok(Cmd::Mcp { tools, .. }) = parse(&["mcp", "--tools", "exec,create", "--disable-tools", "swipe"]) else { panic!("parsed") };
+        assert_eq!((tools.add.as_deref(), tools.remove.as_deref()), (Some("exec,create"), Some("swipe")));
+        let sets = tools.toolsets().expect("known names");
+        assert!(sets.contains("exec") && sets.contains("create") && !sets.contains("swipe"));
+        assert!(matches!(parse(&["mcp", "--http", "--tools", "exec"]), Ok(Cmd::Mcp { http: Some(_), .. })));
+        let Ok(Cmd::Mcp { tools, .. }) = parse(&["mcp", "--disable-tools", "swipee"]) else { panic!("parsed") };
+        let e = tools.toolsets().expect_err("unknown").to_string();
+        assert!(e.contains("unknown tool `swipee` in --disable-tools") && e.contains("swipe"), "{e}");
     }
 
     #[test]
