@@ -313,6 +313,17 @@ CD34  recovery usb:1-5 transport_id:9\n";
     }
 
     #[test]
+    fn fields_in_any_order_parse() {
+        let rows = parse_devices("R58M123ABC device transport_id:3 device:beyond1 model:SM_G973F product:beyond1 usb:1-1\n");
+        let r = &rows[0];
+        assert_eq!((r.serial.as_str(), &r.state), ("R58M123ABC", &State::Device));
+        assert_eq!(r.product.as_deref(), Some("beyond1"));
+        assert_eq!(r.model.as_deref(), Some("SM_G973F"));
+        assert_eq!(r.device.as_deref(), Some("beyond1"));
+        assert_eq!((r.transport_id, r.usb.as_deref(), r.detail.as_deref()), (Some(3), Some("1-1"), None));
+    }
+
+    #[test]
     fn serials_classify() {
         for (serial, want) in [
             ("emulator-5554", Transport::Emulator),
