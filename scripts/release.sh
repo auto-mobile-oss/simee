@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Open a release PR: bump the workspace version (and the `=X` pins on the internal crates), date
 # the CHANGELOG's Unreleased section, push a release/vX.Y.Z branch from origin/main and open the
-# PR. Merging it runs .github/workflows/release.yml, which builds the binaries, publishes the
-# crates to crates.io and creates the tag and GitHub release.
+# PR. The PR runs .github/workflows/release.yml as a dry run (every target built and packaged,
+# the macOS binaries launched on macOS 15, nothing uploaded); merge it once that passes. Merging
+# runs the workflow for real: it builds the binaries, publishes the crates to crates.io and
+# creates the tag and GitHub release.
 #   scripts/release.sh 0.2.0
 # It stops first if a publishable crate is not on crates.io yet (scripts/check-new-crates.sh).
 set -euo pipefail
@@ -47,4 +49,7 @@ notes="$(awk -v v="$new" 'index($0, "## [" v "]") == 1 { on = 1; next } on && /^
 gh pr create --base main --head "$branch" --title "release: v$new" \
   --body "Bumps the workspace to $new. Merging publishes the crates to crates.io and creates the v$new tag and GitHub release.
 
+Merge once this PR's Release dry run passes: it builds and packages every target and launches the macOS binaries on macOS 15, and nothing is uploaded.
+
 $notes"
+echo "Wait for the Release workflow's dry run on this PR (every target built, the macOS binaries launched on macOS 15) before merging: gh pr checks $branch --watch"
