@@ -220,6 +220,7 @@ pub mod stream;
 pub mod stylus;
 pub mod support;
 pub mod swc;
+pub mod system_alert;
 pub use sim_trace::swift_symbols;
 pub mod tasks;
 pub mod textedit;
