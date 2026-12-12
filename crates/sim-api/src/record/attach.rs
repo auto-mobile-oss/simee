@@ -94,9 +94,15 @@ pub(super) const MAX_BYTES: u64 = 256 << 20;
 pub(super) const MAX_ENTRIES: u32 = 10_000;
 
 /// What is left of a copy's allowance.
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Budget {
     pub(super) bytes: u64,
     pub(super) entries: u32,
+}
+
+/// The allowance `recording_attach` gives a copy.
+pub(super) const fn copy_budget() -> Budget {
+    Budget { bytes: MAX_BYTES, entries: MAX_ENTRIES }
 }
 
 /// How far the recording's clock has run, for a range's end: the span's end, or for one still
@@ -200,10 +206,14 @@ fn attach(store: &RecordingStore, device: &str, seen: &Manifest, request: Reques
 /// checked to be the file the path names, so a swap for a link between the check and the read is
 /// refused.
 fn make_part(src: &Path, dir: &Path, link: bool) -> Result<PathBuf, String> {
+    make_part_within(src, dir, link, copy_budget())
+}
+
+/// [`make_part`] with the allowance given, so a test can use a small one.
+pub(super) fn make_part_within(src: &Path, dir: &Path, link: bool, mut budget: Budget) -> Result<PathBuf, String> {
     sim_core::perf::private_dir(dir).map_err(|e| e.to_string())?;
     let tag = sim_core::entropy::hex(6).map_err(|e| e.to_string())?;
     let part = dir.join(format!(".{tag}.part"));
-    let mut budget = Budget { bytes: MAX_BYTES, entries: MAX_ENTRIES };
     let built = if link {
         // A perf store's own artifact: any size, linked when it can be.
         match fs::hard_link(src, &part) {
