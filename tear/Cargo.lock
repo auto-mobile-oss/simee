@@ -2109,6 +2109,7 @@ dependencies = [
 name = "simee-tear"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "serde",
  "serde_json",
  "simee-aap",

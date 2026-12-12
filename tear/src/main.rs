@@ -11,6 +11,7 @@ mod audio_ring;
 mod audio_tee;
 mod bundle;
 mod avcc_stream;
+mod breakpoint;
 mod clock_gate;
 mod ext4_image;
 mod device_queue;
@@ -33,6 +34,7 @@ mod signpost;
 mod sparse;
 mod state_lock;
 mod transcode;
+mod ws;
 
 fn main() {
     let tests: Vec<Box<dyn tear_host::ErasedTest>> = vec![
@@ -58,6 +60,8 @@ fn main() {
         Box::new(recording_ring::RecordingRingTest),
         Box::new(recording_feed::RecordingFeedTest),
         Box::new(avcc_stream::AvccStreamTest),
+        Box::new(ws::WsTest),
+        Box::new(breakpoint::BreakpointTest),
         Box::new(perf_store::PerfStoreTest),
         Box::new(log_ring::LogRingTest),
         Box::new(loss::LossTest),

@@ -31,6 +31,8 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 | `recording-ring` | `sim_recording::recording::ring::Ring`: pushes, track lines, clock advances, resizes and snapshots under a byte budget | `budget`, `window`, `ordered`, `evicted-monotonic` | none yet |
 | `recording-feed` | `sim_recording::recording::feed::FeedQueue` against a reference deque: pushes past the cap, pops, lost sends, abandon | `conservation`, `oldest-first` | none yet |
 | `avcc-stream` | `sim_recording::avcc_stream`'s `Framer` and `Reader`: keyframes, deltas, losses, and the bytes handed over in pieces | `no-delta-after-loss`, `round-trip` | none yet |
+| `ws` | `sim_netshape::ws::Session`: frames both ways built field by field (masks, fragments, ping and pong between them, 16- and 64-bit lengths), permessage-deflate with or without context takeover, bytes split anywhere, junk | `round-trip`, `no-panic`, `invalid-once` | none yet |
+| `breakpoint` | `sim_netshape::breakpoint::Registry`: holds opened, released (edited or not), polled and closed; a due hold stands for a passed deadline (the registry reads the real clock; its `Condvar` wait isn't driven, anomalyco/tear#76) | `ends-once`, `no-late-release` | a release after the deadline, before the relay polled, was accepted (fixed in this model's PR) |
 | `perf-store` | `sim_core::perf::Store`'s raw segments: writes, flushes, hour rolls, clock ticks, prunes, reopens and crashes with a torn tail, on an injected clock | `no-garbage`, `durable`, `prune-bounds` | none yet |
 | `log-ring` | `sim_core::log_stream::Ring`: stamped and continuation lines past a byte budget, windows of the last 5 s to 10 min | `budget`, `no-gap-no-repeat`, `evicted-counted` | none yet |
 | `ext4-image` | `emu_ext4`'s `format`, `Editor` (adds, `writes`, reopen after an apply) and `Reader` over a 16 MiB image in a temp file; `emu_sparse::compact` over the same file; `e2fsck -fn` after each apply when installed | `round-trip`, `refused-stages-nothing`, `untouched-until-apply`, `compact-keeps-bytes`, `fsck` | none yet |
@@ -73,3 +75,6 @@ model, Tear's limits, and the nightly CI job.
 
 The planted bugs of `recording-ring`, `recording-feed` and `avcc-stream` are modeled in the host (the real code is correct, so the model does what the buggy code would: skip `Ring::resize`, drop the newest line on a full queue, put the framer back to its state before the loss).
 `audio-tee`, `journal`, `loss`, `adb-wire`, `hpack`, `perf-store`, `log-ring`, `ext4-image` and `sparse` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+`audio-tee`, `journal`, `adb-wire`, `hpack`, `perf-store`, `log-ring`, `ext4-image`, `sparse`, `ws` and `breakpoint` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+
+`ws` takes about 0.4 s a run (Tear's cost per step grows with the number of choices a model offers): `--runs 2000` is about fifteen minutes. `breakpoint` drives a hold's end through `poll`, never `wait`: the `Condvar` side is for Tear to schedule once it records thread order (anomalyco/tear#76).
