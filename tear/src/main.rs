@@ -10,6 +10,7 @@ mod clock_gate;
 mod flock;
 mod hpack;
 mod journal;
+mod mcp_tasks;
 mod redir;
 mod sdk_channel;
 mod signpost;
@@ -29,6 +30,7 @@ fn main() {
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(hpack::HpackTest),
+        Box::new(mcp_tasks::TasksTest),
     ];
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");
