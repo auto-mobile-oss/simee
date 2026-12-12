@@ -142,12 +142,6 @@ mod tests {
         value["data"].take()
     }
 
-    macro_rules! fx {
-        ($name:literal) => {
-            fixture(include_str!(concat!("../testdata/watch-look/", $name, ".json")))
-        };
-    }
-
     #[test]
     fn every_fixture_is_classified() {
         // AutoMobile's 26.5 "short look" capture is a compact banner: its title sits beside the icon.
@@ -160,14 +154,15 @@ mod tests {
             ("notification-permission-alert", Some(Look::Prompt)),
             ("sdk-hierarchy-live", None),
         ];
+        // Literal paths: ci-scope reads each include_str! to decide which jobs a change runs.
         let loaded = [
-            fx!("notification-short-look-watchos27"),
-            fx!("notification-short-look"),
-            fx!("notification-banner-watchos27"),
-            fx!("notification-long-look-watchos27"),
-            fx!("notification-long-look"),
-            fx!("notification-permission-alert"),
-            fx!("sdk-hierarchy-live"),
+            fixture(include_str!("../testdata/watch-look/notification-short-look-watchos27.json")),
+            fixture(include_str!("../testdata/watch-look/notification-short-look.json")),
+            fixture(include_str!("../testdata/watch-look/notification-banner-watchos27.json")),
+            fixture(include_str!("../testdata/watch-look/notification-long-look-watchos27.json")),
+            fixture(include_str!("../testdata/watch-look/notification-long-look.json")),
+            fixture(include_str!("../testdata/watch-look/notification-permission-alert.json")),
+            fixture(include_str!("../testdata/watch-look/sdk-hierarchy-live.json")),
         ];
         for ((name, want), hierarchy) in cases.iter().zip(&loaded) {
             assert_eq!(look(hierarchy), *want, "{name}");
@@ -185,7 +180,7 @@ mod tests {
 
     #[test]
     fn hidden_alert_is_ignored() {
-        let mut hierarchy = fx!("notification-long-look");
+        let mut hierarchy = fixture(include_str!("../testdata/watch-look/notification-long-look.json"));
         assert!(system_alert(&hierarchy));
         let alert = &mut hierarchy["root"]["children"];
         // Hide every top-level child: no alert remains.
