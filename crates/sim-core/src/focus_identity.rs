@@ -138,9 +138,9 @@ fn position_key(focused: &A11yNode) -> String {
     format!("{}|{}|{}", resource_id(focused), native_str(focused, "class"), Edges::of(focused).text())
 }
 
-/// Where a node outside focus sits for [`Surroundings::layout`]. A labelled node is as wide as its
+/// Where a node outside focus sits for [`Surroundings::layout`]. A labeled node is as wide as its
 /// label (a value readout, `Slider Value: 49%`, grows or shrinks a pixel with its digits), so only
-/// its origin counts; an unlabelled node keeps its full bounds, so a scroll or resize still
+/// its origin counts; an unlabeled node keeps its full bounds, so a scroll or resize still
 /// changes the layout (#17209).
 fn layout_bounds(node: &A11yNode) -> String {
     let edges = Edges::of(node);
@@ -189,7 +189,7 @@ fn surroundings_stayed(before: &Surroundings, after: &Surroundings) -> bool {
 
 /// Whether the screen around focus shows the control changing a value, not a list paging under
 /// it (#17773). Some node outside focus, other than a sibling sharing the control's resource id,
-/// must show a new label at the same place (a value readout), and some other labelled node
+/// must show a new label at the same place (a value readout), and some other labeled node
 /// outside focus must keep its label (the screen did not page). A one-slot recycler leaves
 /// nothing outside focus, and a full repage changes every row, so neither gives that evidence and
 /// both read as moving.
