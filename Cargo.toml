@@ -108,8 +108,9 @@ widestring = { version = "1", default-features = false, features = ["std"] }
 # The Win32 calls `sim-winpipe` and `emu-whpx` make (the only unsafe on Windows): token and pipe
 # identity, the client open's security level, a pipe's access list, Job Objects for a child's
 # whole tree (with ToolHelp to resume a child created suspended); the Windows Hypervisor
-# Platform (`Win32_System_Hypervisor`). Raw bindings, no runtime.
-windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Hypervisor", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading"] }
+# Platform (`Win32_System_Hypervisor`), and its probe's pending-restart key (`Win32_System_Registry`).
+# Raw bindings, no runtime.
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Hypervisor", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading"] }
 # Media Foundation camera capture in `simee-camera`'s `mf.rs` (COM interfaces: device enumeration,
 # the source reader), the device-interface notification behind hot-plug, and the camera privacy
 # registry keys.

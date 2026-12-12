@@ -3288,6 +3288,7 @@ dependencies = [
  "simee-emu-proto",
  "simee-emu-sdk",
  "simee-emu-sparse",
+ "simee-emu-whpx",
  "simee-encode",
  "simee-host",
  "simee-hostclock",

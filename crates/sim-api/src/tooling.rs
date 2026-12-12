@@ -25,6 +25,7 @@
 //! re-check for running emulators itself, right before it deletes, and refuse on any it can't
 //! account for.** It must never act on an `in_use: false` taken earlier.
 
+pub mod android_setup;
 pub mod apple;
 pub mod apple_change;
 pub mod change;
@@ -100,25 +101,7 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             let dir = state_dir()?;
             policy::pin(&dir, &installed_now(s), item, unpin)
         }
-        "tooling_install" => {
-            let o = install::options(p)?;
-            let env = s.android.backend().env.clone();
-            let state = state_dir()?;
-            // The first install creates the SDK root when it writes: there may be none yet.
-            let mut sdk = emu_sdk::Sdk::at(env.sdk_or_default());
-            sdk.quiet = true;
-            sdk.history = state.join(registry::DIR).join("history.jsonl");
-            sdk.hooks = emu_sdk::Hooks { canceled: Some(std::sync::Arc::new(crate::progress::call_canceled)), progress: None };
-            let view = install::InstallView {
-                sdk: &sdk,
-                state: &state,
-                free: &change::free_bytes,
-                minute: change::local_minute(),
-                have: &|item, o| install::host_have(&sdk, item, o),
-                resolve: &|item, o| install::host_resolve(&sdk, item, o),
-            };
-            install::run(&view, &o)
-        }
+        "tooling_install" => install_into(&s.android.backend().env.sdk_or_default(), p),
         "tooling_stage" if apple_change::is_ios(p) => {
             let o = apple_change::stage_options(p)?;
             apple_change::stage(&apple_view(&state_dir()?), &o)
@@ -180,6 +163,18 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
                 &o,
             )
         }
+        "tooling_setup_plan" | "tooling_setup" if android_setup::is_android(p) => {
+            let (req, token) = android_setup::options(p)?;
+            let state = state_dir()?;
+            let root = s.android.backend().env.sdk_or_default();
+            let v = android_setup::AndroidSetupView {
+                state: &state,
+                facts: &|req| Ok(android_setup_facts(&root, req)),
+                elevate: &android_setup::host_elevate,
+                install: &|params| install_into(&root, params),
+            };
+            if method == "tooling_setup" { android_setup::run(&v, &req, token.as_deref()) } else { android_setup::plan(&v, &req) }
+        }
         "tooling_setup_plan" | "tooling_setup" => {
             let o = setup::options(p)?;
             let state = state_dir()?;
@@ -198,6 +193,55 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             out
         }
         _ => Err(format!("unknown tooling method {method}")),
+    }
+}
+
+/// `tooling_install` into the SDK at `root` with parameters `p`.
+fn install_into(root: &Path, p: &Value) -> Result<Value, String> {
+    let o = install::options(p)?;
+    let state = state_dir()?;
+    // The first install creates the SDK root when it writes: there may be none yet.
+    let mut sdk = emu_sdk::Sdk::at(root);
+    sdk.quiet = true;
+    sdk.history = state.join(registry::DIR).join("history.jsonl");
+    sdk.hooks = emu_sdk::Hooks { canceled: Some(std::sync::Arc::new(crate::progress::call_canceled)), progress: None };
+    let view = install::InstallView {
+        sdk: &sdk,
+        state: &state,
+        free: &change::free_bytes,
+        minute: change::local_minute(),
+        have: &|item, o| install::host_have(&sdk, item, o),
+        resolve: &|item, o| install::host_resolve(&sdk, item, o),
+    };
+    install::run(&view, &o)
+}
+
+/// What Android's setup plans from on this host: the OS, the image ABI, the Windows Hypervisor
+/// Platform's state (Windows) and which packages the SDK at `root` has. The renderer is planned
+/// where simee renders with it: not on Windows, whose boot is #2250's.
+fn android_setup_facts(root: &Path, req: &sim_core::android_setup::Request) -> sim_core::android_setup::Facts {
+    use sim_core::android_setup::{Facts, Item};
+    use sim_core::support::HostOs;
+    let sdk = emu_sdk::Sdk::at(root);
+    let o = install::InstallOptions {
+        items: Vec::new(),
+        api: Some(req.api.clone()),
+        tag: req.tag.clone(),
+        abi: install::host_abi().to_owned(),
+        channel: "stable",
+        confirm: false,
+        dry_run: true,
+    };
+    let mut ids = vec!["platform-tools", install::IMAGE];
+    if HostOs::HOST != HostOs::Windows {
+        ids.push(policy::RENDERER_ID);
+    }
+    Facts {
+        os: HostOs::HOST,
+        arch: std::env::consts::ARCH.to_owned(),
+        abi: o.abi.clone(),
+        whpx: crate::doctor::whpx_report(),
+        items: ids.into_iter().map(|id| Item { id, have: install::host_have(&sdk, id, &o).is_some() }).collect(),
     }
 }
 

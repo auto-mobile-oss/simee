@@ -74,7 +74,17 @@ pub fn create(mut params: Value, extras: Extras, call: Call, err: &mut dyn Write
         Err(e) if lacks_runtime(&e.to_string()) => {
             let os = os_to_download(params["runtime"].as_str(), params["device_type"].as_str());
             writeln!(err, "no {os} runtime to create on: running `tooling setup --runtime {os}`")?;
-            let args = SetupArgs { xcode: None, runtimes: vec![os.to_owned()], select: false, plan: false, plan_token: None, json: false };
+            let args = SetupArgs {
+                xcode: None,
+                runtimes: vec![os.to_owned()],
+                select: false,
+                platform: None,
+                api: None,
+                tag: None,
+                plan: false,
+                plan_token: None,
+                json: false,
+            };
             // Never answered for the user, `--yes` or not: setup can install Homebrew and Xcode and
             // accept Apple's license, so a person sees its plan and says yes (`tooling setup` has no --yes).
             let mut person = |q: &str| match ask(q)? {

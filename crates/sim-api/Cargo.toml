@@ -87,6 +87,9 @@ rusqlite.workspace = true
 [target.'cfg(windows)'.dependencies]
 # The API's transport on Windows: a named pipe only its owner can open (`src/transport.rs`).
 sim-winpipe = { workspace = true, features = ["pipe"] }
+# `doctor` and Android setup's probe of the Windows Hypervisor Platform (#3671): the platform's
+# DLLs are looked up at runtime, so linking it never stops simee starting on a host without them.
+emu-whpx.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 sim-winpipe = { workspace = true, features = ["testing"] }
