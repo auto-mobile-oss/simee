@@ -6,7 +6,7 @@
 //! `content delete` filtered on it ([`cleanup`]). The on-device seeder (`SEED` to `SeedReceiver`,
 //! imported unchanged in #2512) reads the extras `kind` (`account|photo|calendar|sms|reset`),
 //! `namespace` ([`NAMESPACE_ID`]), `items` and `kinds`. A contact is a `kind=account` broadcast
-//! then a raw contact `content insert` in the account; the data rows (name, phone, email) need the
+//! then a raw contact `content insert` in the account (its `account_type` is the seeder package); the data rows (name, phone, email) need the
 //! inserted `_id` and stay with #2512's `seed` method. SMS is one `kind=sms` broadcast and needs
 //! the default SMS role ([`holds_sms_role`]). The seeder has no call log kind, so a number
 //! `content --bind` can't carry (it splits on `:`) is refused.
@@ -58,7 +58,8 @@ pub struct Call {
 pub struct Sms {
     pub address: String,
     pub body: String,
-    pub date_ms: Option<i64>,
+    /// Required: the seeder rejects the whole batch for a message without `dateMillis`.
+    pub date_ms: i64,
     pub read: bool,
 }
 
@@ -179,7 +180,7 @@ impl Plan {
             plan.sms_inbox.push(Sms {
                 address: string(r, &at, "address", true)?.unwrap_or_default(),
                 body: string(r, &at, "body", true)?.unwrap_or_default(),
-                date_ms: count(r, &at, "date_ms")?,
+                date_ms: count(r, &at, "date_ms")?.ok_or_else(|| format!("{at}.date_ms is required (epoch milliseconds)"))?,
                 read,
             });
         }
@@ -195,7 +196,7 @@ impl Plan {
             for _ in &self.contacts {
                 let values = vec![
                     ("account_name".to_owned(), Typed::Str(NAMESPACE.to_owned())),
-                    ("account_type".to_owned(), Typed::Str(NAMESPACE.to_owned())),
+                    ("account_type".to_owned(), Typed::Str(SEEDER_PACKAGE.to_owned())),
                 ];
                 steps.push(Step::Content(Request { uri: RAW_CONTACTS.to_owned(), user: None, action: Action::Insert { values } }));
             }
@@ -220,13 +221,7 @@ impl Plan {
             let items: Vec<Value> = self
                 .sms_inbox
                 .iter()
-                .map(|s| {
-                    let mut m = json!({"address": s.address, "body": s.body, "read": s.read});
-                    if let Some(d) = s.date_ms {
-                        m["dateMillis"] = json!(d);
-                    }
-                    m
-                })
+                .map(|s| json!({"address": s.address, "body": s.body, "dateMillis": s.date_ms, "read": s.read}))
                 .collect();
             steps.push(Step::Broadcast(seeder("sms", &[("items", Value::Array(items).to_string())])));
         }
@@ -395,7 +390,7 @@ mod tests {
                 "--bind",
                 "account_name:s:automobile.ns1",
                 "--bind",
-                "account_type:s:automobile.ns1",
+                "account_type:s:dev.jasonpearson.automobile.contentseeder",
             ]
         );
         let Step::Content(call) = &steps[2] else { panic!("{:?}", steps[2]) };
@@ -436,7 +431,8 @@ mod tests {
         assert!(err(json!({"call_log": [{"number": "1"}]})).contains("call_log[0].type is required"));
         assert!(err(json!({"contacts": [{"phone": "1"}]})).contains("contacts[0].name is required"));
         assert!(err(json!({"sms_inbox": [{"address": "1", "body": ""}]})).contains("sms_inbox[0].body"));
-        assert!(err(json!({"sms_inbox": [{"address": "1", "body": "x", "read": 1}]})).contains("sms_inbox[0].read"));
+        assert!(err(json!({"sms_inbox": [{"address": "1", "body": "x", "date_ms": 1, "read": 1}]})).contains("sms_inbox[0].read"));
+        assert!(err(json!({"sms_inbox": [{"address": "1", "body": "x"}]})).contains("sms_inbox[0].date_ms is required"));
         assert!(err(json!({"sms_inbox": [{"address": "1", "body": "x", "date_ms": -1}]})).contains("sms_inbox[0].date_ms"));
         assert!(err(json!({"contacts": [{"name": "a", "nick": "b"}]})).contains("contacts[0].nick"));
         assert!(err(json!({"calls": []})).contains("calls"));
