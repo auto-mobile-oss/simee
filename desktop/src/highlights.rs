@@ -89,13 +89,7 @@ fn op(shape: &Shape, stage: &Stage) -> Op {
         Shape::HandDrawnCircle { .. } => (Kind::HandDrawnCircle, None),
         Shape::Label { text, .. } => (Kind::Label, Some(text.clone())),
     };
-    Op {
-        kind,
-        rect: map(shape.bounds(), stage),
-        color: shape.color().0,
-        stroke_width: shape.stroke_width().map(|w| w * scale),
-        label,
-    }
+    Op { kind, rect: map(shape.bounds(), stage), color: shape.color().0, stroke_width: shape.stroke_width().map(|w| w * scale), label }
 }
 
 /// Stage points per device pixel.
