@@ -351,6 +351,7 @@ pub fn restore(s: &mut State, mut store: Store) {
     if let Err(why) = c.apply_emu_ports() {
         eprintln!("simee: {why}");
     }
+    crate::android::set_gpu_metal(c.android_gpu_metal);
     // What the saved settings change from the defaults, so the next "it hid on its own" can
     // tell a restored pane from one hidden this run.
     let restored = [
