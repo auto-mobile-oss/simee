@@ -13,14 +13,26 @@
 //! - `defaults.android` may be absent, so [`HostDefaults`] holds an `Option` per platform and
 //!   [`HostDefaults::into_defaults`] refuses, naming the missing block, when simee's [`Defaults`]
 //!   (both platforms) is wanted. Nothing is invented.
-//! - `idlePoolCap` becomes each pool's `max`: the most members the pool keeps. A cap of 0 keeps
+//! - `idlePoolCap` is a host-wide cap on idle devices; a pool's `max` counts every member, in use
+//!   included, so pools get no `max` and a cap above 0 is listed as unconverted. A cap of 0 keeps
 //!   nothing, so no pool is set.
+//! - Hardware defaults resolve as AutoMobile's `findUnique` does on each request: an archetype
+//!   listed twice, an archetype whose `modelType` has no `modelTypes` entry, or a `modelType` listed
+//!   twice fails every request for that archetype there, so it is refused here. A `modelTypes`
+//!   entry no archetype uses is never resolved there; it is listed as unconverted, not resolved.
 //! - Reuse modes pick where a pool's ladder starts (`reset`): iOS `erase` and Android `snapshot`
 //!   restore the baseline; iOS `keep-booted` and Android `keep-booted` revert the journal, with
 //!   the baseline as their `snapshot` / `erase` fallback; iOS `minimal` starts at `clean_apps`.
 //!   A `destroy` fallback (or Android keep-booted with none) skips the baseline in AutoMobile and
 //!   simee's ladder has no way to; it is listed as unconverted.
-//! - `androidIdleTtlMs` is `idle_ttl_s`, rounded up to whole seconds.
+//! - `androidIdleTtlMs` is `idle_ttl_s`, rounded up to whole seconds. Without it (and always on
+//!   iOS) AutoMobile keeps an idle device until it is evicted; a pool has no such setting, so it
+//!   takes `pool_set`'s default and the difference is listed as unconverted.
+//! - `max_uses` follows what the N-th release does in AutoMobile: iOS `minimal` and Android
+//!   keep-booted without the snapshot fallback destroy the device, which is simee's retirement;
+//!   iOS `erase` and Android `snapshot` have no limit (`0`). iOS keep-booted erases and keeps the
+//!   device, and Android keep-booted with the snapshot fallback restores it; simee retires it
+//!   instead, which is listed as unconverted.
 
 use serde_json::{Map, Value};
 
@@ -38,9 +50,9 @@ const MAX_SAFE: u64 = (1 << 53) - 1;
 const MAX_SETTIMEOUT_MS: u64 = 2_147_483_647;
 /// `MIN_AVD_RAM_MB`, the floor of an Android profile's `memoryMb`.
 const MIN_AVD_RAM_MB: u64 = 2048;
-const IOS_ERASE_MAX_USES: u64 = 20;
 const IOS_KEEP_BOOTED_MAX_USES: u64 = 10;
 const IOS_MINIMAL_MAX_USES: u64 = 5;
+const ANDROID_KEEP_BOOTED_MAX_USES: u64 = 20;
 
 /// One platform's converted defaults and the policy version AutoMobile gave them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -292,7 +304,7 @@ fn resolve_model(catalog: &Catalog, model: &Obj, field: &str) -> Result<String, 
     }
 }
 
-fn ios_defaults(value: &Value, catalog: &Catalog) -> Result<PlatformPolicy, Refusal> {
+fn ios_defaults(value: &Value, catalog: &Catalog, unconverted: &mut Vec<Unconverted>) -> Result<PlatformPolicy, Refusal> {
     let field = "defaults.ios";
     let map = object(value, field)?;
     only(map, &["platform", "policyVersion", "hardware", "os"], field)?;
@@ -319,16 +331,32 @@ fn ios_defaults(value: &Value, catalog: &Catalog) -> Result<PlatformPolicy, Refu
         let kind = model_type(required(e, "modelType", &at)?, &join(&at, "modelType"))?;
         let model_at = join(&at, "model");
         let model = object(required(e, "model", &at)?, &model_at)?;
-        models.push((kind, resolve_model(catalog, model, &model_at)?));
+        only(model, &["namespace", "value"], &model_at)?;
+        one_of(model, "namespace", &model_at, &["product-model", "simulator-device-type", "alias"])?;
+        string(model, "value", &model_at)?;
+        models.push((kind, model, model_at, at));
     }
     let mut hardware = std::collections::BTreeMap::new();
+    let mut used = vec![false; models.len()];
     for (archetype, kind, at) in &classified {
-        let device_type = models
-            .iter()
-            .find(|(k, _)| k == kind)
-            .map(|(_, id)| id.clone())
-            .ok_or_else(|| invalid(format!("{at}: its modelType has no entry in {hw_field}.modelTypes"), &join(at, "modelType")))?;
-        insert_once(&mut hardware, archetype, device_type, &join(hw_field, "archetypes"))?;
+        let mut matching = models.iter().enumerate().filter(|(_, (k, ..))| k == kind);
+        let Some((i, (_, model, model_at, _))) = matching.next() else {
+            return Err(invalid(format!("{at}: its modelType has no entry in {hw_field}.modelTypes"), &join(at, "modelType")));
+        };
+        if matching.next().is_some() {
+            return Err(invalid(
+                format!("{at}: its modelType has more than one entry in {hw_field}.modelTypes"),
+                &join(hw_field, "modelTypes"),
+            ));
+        }
+        used[i] = true;
+        insert_once(&mut hardware, archetype, resolve_model(catalog, model, model_at)?, &join(hw_field, "archetypes"))?;
+    }
+    for (_, _, _, at) in models.iter().zip(&used).filter(|(_, u)| !**u).map(|(m, _)| m) {
+        unconverted.push(Unconverted {
+            key: at.clone(),
+            reason: "no archetype uses this modelType; simee's defaults map archetypes to device types".into(),
+        });
     }
 
     let os_field = "defaults.ios.os";
@@ -394,7 +422,7 @@ fn android_defaults(value: &Value, unconverted: &mut Vec<Unconverted>) -> Result
 /// AutoMobile's `iosReusePolicy`, after its defaults.
 enum IosReuse {
     Off,
-    Erase { max_uses: u64 },
+    Erase,
     KeepBooted { max_uses: u64, fallback_destroy: bool },
     Minimal { max_uses: u64 },
 }
@@ -422,7 +450,9 @@ fn ios_reuse(value: &Value) -> Result<IosReuse, Refusal> {
         "erase" => {
             only(map, &["mode", "maxUses", "fallback"], ios_at)?;
             fallback(&["erase"])?;
-            Ok(IosReuse::Erase { max_uses: max_uses(IOS_ERASE_MAX_USES)? })
+            // Validated, but it does nothing in erase mode.
+            max_uses(0)?;
+            Ok(IosReuse::Erase)
         }
         "keep-booted" => {
             only(map, &["mode", "maxUses", "fallback"], ios_at)?;
@@ -473,9 +503,8 @@ pub fn from_automobile_host_config(value: &Value, catalog: &Catalog) -> Result<C
         ],
         "",
     )?;
-    if required(top, "contractVersion", "")?.as_u64() != Some(1) {
-        return Err(invalid("contractVersion must be 1", "contractVersion"));
-    }
+    integer(required(top, "contractVersion", "")?, "contractVersion", 1, 1)
+        .map_err(|_| invalid("contractVersion must be 1", "contractVersion"))?;
     let mut unconverted = Vec::new();
 
     let limits_map = object(required(top, "limits", "")?, "limits")?;
@@ -490,7 +519,7 @@ pub fn from_automobile_host_config(value: &Value, catalog: &Catalog) -> Result<C
 
     let defaults_map = object(required(top, "defaults", "")?, "defaults")?;
     only(defaults_map, &["ios", "android"], "defaults")?;
-    let ios = defaults_map.get("ios").map(|v| ios_defaults(v, catalog)).transpose()?;
+    let ios = defaults_map.get("ios").map(|v| ios_defaults(v, catalog, &mut unconverted)).transpose()?;
     let android = defaults_map.get("android").map(|v| android_defaults(v, &mut unconverted)).transpose()?;
 
     match top.get("androidProfileArchetypes") {
@@ -580,7 +609,7 @@ pub fn from_automobile_host_config(value: &Value, catalog: &Catalog) -> Result<C
     {
         return Err(invalid("androidResetTimeoutMs requires snapshot mode or keep-booted snapshot fallback", "androidResetTimeoutMs"));
     }
-    if reuse_clean && reuse.as_ref().is_some_and(|r| !matches!(r, IosReuse::Erase { .. })) {
+    if reuse_clean && reuse.as_ref().is_some_and(|r| !matches!(r, IosReuse::Erase)) {
         return Err(invalid(
             "reuseCleanDevices: true selects iOS erase; remove it to select minimal, keep-booted or off",
             "reuseCleanDevices",
@@ -598,7 +627,7 @@ pub fn from_automobile_host_config(value: &Value, catalog: &Catalog) -> Result<C
     } else {
         match reuse {
             Some(r) => r,
-            None if reuse_clean => IosReuse::Erase { max_uses: IOS_ERASE_MAX_USES },
+            None if reuse_clean => IosReuse::Erase,
             None => IosReuse::Off,
         }
     };
@@ -611,22 +640,22 @@ pub fn from_automobile_host_config(value: &Value, catalog: &Catalog) -> Result<C
         unconverted.push(Unconverted { key: "reuseCleanDevices".into(), reason: reason.into() });
     }
     let mut pool = |platform: Platform, name: &str, reset: Rung, max_uses: Option<u64>, idle_ttl_s: Option<u64>| {
-        pools.push(PoolSet {
-            name: name.into(),
-            requirements: vec![Requirement::new(platform)],
-            max: idle_pool_cap,
-            idle_ttl_s,
-            reset,
-            max_uses,
-        });
+        pools.push(PoolSet { name: name.into(), requirements: vec![Requirement::new(platform)], max: None, idle_ttl_s, reset, max_uses });
     };
+    if let Some(cap) = idle_pool_cap.filter(|n| *n > 0) {
+        unconverted.push(Unconverted {
+            key: "limits.idlePoolCap".into(),
+            reason: format!("a host-wide cap of {cap} idle devices; a pool's max counts its members in use too, so pools get no max"),
+        });
+    }
+    let ios_pooled = pooled && !matches!(ios_policy, IosReuse::Off);
     match ios_policy {
         IosReuse::Off => {}
         _ if !pooled => unconverted.push(Unconverted {
             key: "limits.idlePoolCap".into(),
             reason: "0 keeps no idle iOS simulator, so no pool_set is made for iOS reuse".into(),
         }),
-        IosReuse::Erase { max_uses } => pool(Platform::Ios, "automobile-ios", Rung::Baseline, Some(max_uses), None),
+        IosReuse::Erase => pool(Platform::Ios, "automobile-ios", Rung::Baseline, Some(0), None),
         IosReuse::KeepBooted { max_uses, fallback_destroy } => {
             if fallback_destroy {
                 unconverted.push(Unconverted {
@@ -634,6 +663,12 @@ pub fn from_automobile_host_config(value: &Value, catalog: &Catalog) -> Result<C
                     reason: "destroy skips the baseline restore on a failed clean; simee's ladder tries baseline before destroy".into(),
                 });
             }
+            unconverted.push(Unconverted {
+                key: "reuse.ios.maxUses".into(),
+                reason: format!(
+                    "AutoMobile erases the simulator once every {max_uses} releases and keeps it; simee's max_uses retires it and a new one replaces it"
+                ),
+            });
             pool(Platform::Ios, "automobile-ios", Rung::Journal, Some(max_uses), None);
         }
         IosReuse::Minimal { max_uses } => {
@@ -643,6 +678,12 @@ pub fn from_automobile_host_config(value: &Value, catalog: &Catalog) -> Result<C
             });
             pool(Platform::Ios, "automobile-ios", Rung::CleanApps, Some(max_uses), None);
         }
+    }
+    if ios_pooled {
+        unconverted.push(Unconverted {
+            key: "reuse.ios".into(),
+            reason: "AutoMobile keeps an idle simulator until it is evicted; the pool reaps it after pool_set's default idle_ttl_s".into(),
+        });
     }
     if reuse_android {
         match reset_mode {
@@ -656,16 +697,30 @@ pub fn from_automobile_host_config(value: &Value, catalog: &Catalog) -> Result<C
             }),
             Some(mode) => {
                 let ttl = idle_ttl_ms.map(|ms| ms.div_ceil(1000));
+                if ttl.is_none() {
+                    unconverted.push(Unconverted {
+                        key: "androidIdleTtlMs".into(),
+                        reason: "omitted, AutoMobile keeps an idle device until it is evicted; the pool reaps it after pool_set's default idle_ttl_s".into(),
+                    });
+                }
                 if mode == "snapshot" {
-                    pool(Platform::Android, "automobile-android", Rung::Baseline, None, ttl);
+                    pool(Platform::Android, "automobile-android", Rung::Baseline, Some(0), ttl);
                 } else {
+                    let max_uses = keep_max_uses.unwrap_or(ANDROID_KEEP_BOOTED_MAX_USES);
                     if keep_fallback != Some("snapshot") {
                         unconverted.push(Unconverted {
                             key: "androidKeepBootedFallback".into(),
                             reason: "without the snapshot fallback AutoMobile destroys a device it cannot clean; simee's ladder tries baseline before destroy".into(),
                         });
+                    } else {
+                        unconverted.push(Unconverted {
+                            key: "androidKeepBootedMaxUses".into(),
+                            reason: format!(
+                                "AutoMobile restores the snapshot once every {max_uses} releases and keeps the device; simee's max_uses retires it and a new one replaces it"
+                            ),
+                        });
                     }
-                    pool(Platform::Android, "automobile-android", Rung::Journal, keep_max_uses, ttl);
+                    pool(Platform::Android, "automobile-android", Rung::Journal, Some(max_uses), ttl);
                 }
             }
         }

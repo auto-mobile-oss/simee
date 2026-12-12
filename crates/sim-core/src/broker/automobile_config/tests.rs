@@ -140,16 +140,17 @@ fn ios_keep_booted_fragments_convert_to_a_journal_pool() {
         assert_eq!(pool.requirements, vec![Requirement::new(Platform::Ios)]);
     }
     let c = convert(&merged(KEEP_BOOTED_LIMITS, false)).unwrap();
-    assert_eq!(c.pools[0].max, Some(2));
+    assert_eq!((c.pools[0].max, c.pools[0].idle_ttl_s), (None, None));
     assert_eq!(c.limits, BrokerLimits { session_cap: Some(6), device_cap: Some(10), reset_boots: Some(2) });
-    assert!(c.unconverted.is_empty());
+    assert_eq!(unconverted_keys(&c), ["limits.idlePoolCap", "reuse.ios.maxUses", "reuse.ios"]);
+    assert!(c.unconverted[1].reason.contains("once every 10 releases"), "{}", c.unconverted[1].reason);
 }
 
 #[test]
 fn ios_minimal_starts_at_clean_apps_and_says_what_differs() {
     let c = convert(&merged(MINIMAL, false)).unwrap();
     assert_eq!((c.pools[0].reset, c.pools[0].max_uses), (Rung::CleanApps, Some(5)));
-    assert_eq!(unconverted_keys(&c), ["reuse.ios.mode"]);
+    assert_eq!(unconverted_keys(&c), ["limits.idlePoolCap", "reuse.ios.mode", "reuse.ios"]);
 }
 
 #[test]
@@ -158,17 +159,39 @@ fn android_snapshot_and_keep_booted_convert() {
     let pool = &c.pools[0];
     assert_eq!(
         (pool.name.as_str(), pool.reset, pool.max, pool.max_uses, pool.idle_ttl_s),
-        ("automobile-android", Rung::Baseline, Some(1), None, None)
+        ("automobile-android", Rung::Baseline, None, Some(0), None)
     );
     assert_eq!(c.limits, BrokerLimits { session_cap: Some(4), device_cap: Some(7), reset_boots: None });
-    assert_eq!(unconverted_keys(&c), ["androidResetTimeoutMs"]);
+    assert_eq!(unconverted_keys(&c), ["limits.idlePoolCap", "androidIdleTtlMs", "androidResetTimeoutMs"]);
     let android = c.defaults.android.unwrap();
     assert_eq!(android.defaults.hardware[&FormFactor::Tablet], "pixel_tablet");
 
     let c = convert(&merged(ANDROID_KEEP_BOOTED, true)).unwrap();
     let pool = &c.pools[0];
     assert_eq!((pool.reset, pool.max_uses, pool.idle_ttl_s), (Rung::Journal, Some(20), Some(900)));
-    assert!(c.unconverted.is_empty());
+    assert_eq!(unconverted_keys(&c), ["limits.idlePoolCap", "androidKeepBootedMaxUses"]);
+}
+
+#[test]
+fn android_keep_booted_without_the_snapshot_fallback_retires_as_automobile_destroys() {
+    let c = convert(&android_with(json!({
+        "reuseAndroidCleanDevices": true,
+        "androidResetMode": "keep-booted",
+        "androidKeepBootedMaxUses": 7,
+        "androidKeepBootedFallback": "destroy",
+        "androidIdleTtlMs": 60000
+    })))
+    .unwrap();
+    assert_eq!((c.pools[0].max_uses, c.pools[0].idle_ttl_s), (Some(7), Some(60)));
+    assert_eq!(unconverted_keys(&c), ["limits.idlePoolCap", "androidKeepBootedFallback"]);
+}
+
+#[test]
+fn an_idle_pool_cap_with_nothing_pooled_is_still_listed() {
+    let c = convert(&with(json!({"limits": {"idlePoolCap": 3}}))).unwrap();
+    assert!(c.pools.is_empty());
+    assert_eq!(unconverted_keys(&c), ["limits.idlePoolCap"]);
+    assert!(c.unconverted[0].reason.contains("cap of 3"), "{}", c.unconverted[0].reason);
 }
 
 #[test]
@@ -196,15 +219,17 @@ fn defaults_need_both_platforms_to_become_simees_defaults() {
 fn ios_reuse_defaults_and_the_legacy_flag() {
     let pool = |reuse: Value| convert(&with(json!({ "reuse": { "ios": reuse } }))).unwrap().pools.remove(0);
     assert_eq!(pool(json!({"mode": "keep-booted"})).max_uses, Some(10));
-    assert_eq!(pool(json!({"mode": "erase"})).max_uses, Some(20));
+    // maxUses does nothing in erase mode, so the pool has no limit.
+    assert_eq!(pool(json!({"mode": "erase"})).max_uses, Some(0));
+    assert_eq!(pool(json!({"mode": "erase", "maxUses": 3})).max_uses, Some(0));
     assert_eq!(pool(json!({"mode": "erase"})).reset, Rung::Baseline);
     assert_eq!(pool(json!({"mode": "minimal"})).max_uses, Some(5));
     assert_eq!(pool(json!({"mode": "minimal", "maxUses": 2})).max_uses, Some(2));
     assert!(convert(&with(json!({"reuse": {"ios": {"mode": "off"}}}))).unwrap().pools.is_empty());
 
     let legacy = convert(&with(json!({"reuseCleanDevices": true}))).unwrap();
-    assert_eq!((legacy.pools[0].reset, legacy.pools[0].max_uses), (Rung::Baseline, Some(20)));
-    assert_eq!(unconverted_keys(&legacy), ["reuseCleanDevices"]);
+    assert_eq!((legacy.pools[0].reset, legacy.pools[0].max_uses), (Rung::Baseline, Some(0)));
+    assert_eq!(unconverted_keys(&legacy), ["reuseCleanDevices", "limits.idlePoolCap", "reuse.ios"]);
 
     // Inert on an Android-only host.
     let android_only =
@@ -235,18 +260,23 @@ fn keys_that_do_not_convert_are_listed_with_a_reason() {
     assert_eq!(
         keys,
         [
+            "androidIdleTtlMs",
+            "androidKeepBootedMaxUses",
             "androidProfileArchetypes",
             "androidResetTimeoutMs",
             "capabilities.iosDuo",
             "defaults.android.hardware.profiles[0].memoryMb",
             "iosClassifications",
+            "limits.idlePoolCap",
+            "reuse.ios",
             "reuse.ios.fallback",
+            "reuse.ios.maxUses",
         ]
     );
     assert!(c.unconverted.iter().all(|u| !u.reason.is_empty()));
 
     let no_snapshot = android_with(json!({"reuseAndroidCleanDevices": true, "androidResetMode": "keep-booted"}));
-    assert_eq!(unconverted_keys(&convert(&no_snapshot).unwrap()), ["androidKeepBootedFallback"]);
+    assert_eq!(unconverted_keys(&convert(&no_snapshot).unwrap()), ["limits.idlePoolCap", "androidIdleTtlMs", "androidKeepBootedFallback"]);
 }
 
 #[test]
@@ -267,7 +297,7 @@ fn a_zero_idle_pool_cap_sets_no_pool() {
 fn reuse_without_a_reset_mode_pools_nothing() {
     let c = convert(&android_with(json!({"reuseAndroidCleanDevices": true}))).unwrap();
     assert!(c.pools.is_empty());
-    assert_eq!(unconverted_keys(&c), ["reuseAndroidCleanDevices"]);
+    assert_eq!(unconverted_keys(&c), ["limits.idlePoolCap", "reuseAndroidCleanDevices"]);
 }
 
 #[test]
@@ -453,6 +483,7 @@ fn the_schemas_rejections_are_refused_with_their_field() {
         ("unrelated capability", with(json!({"capabilities": {"androidFold": true}})), "capabilities.androidFold"),
         ("unknown allocation control", with(json!({"runnerNamespace": "consumer-chosen"})), "runnerNamespace"),
         ("wrong contract version", with(json!({"contractVersion": 2})), "contractVersion"),
+        ("fractional contract version", with(json!({"contractVersion": 1.5})), "contractVersion"),
     ];
     for (name, config, field) in cases {
         let r = convert(&config).expect_err(name);
@@ -479,7 +510,8 @@ fn ignored_values_of_the_retired_capability_never_warn_or_refuse() {
             json!({"contractVersion": 1, "limits": {}, "defaults": {"android": json(ANDROID_DEFAULTS)}, "capabilities": {"iosDuo": value}});
         assert_eq!(unconverted_keys(&convert(&config).unwrap()), ["capabilities.iosDuo"]);
     }
-    assert!(convert(&with(json!({"capabilities": {}}))).unwrap().unconverted.is_empty());
+    let empty = json!({"contractVersion": 1, "limits": {}, "defaults": {"android": json(ANDROID_DEFAULTS)}, "capabilities": {}});
+    assert!(convert(&empty).unwrap().unconverted.is_empty());
 }
 
 #[test]
@@ -495,4 +527,36 @@ fn a_duplicate_archetype_is_refused_rather_than_guessed() {
     let profiles = config["defaults"]["android"]["hardware"]["profiles"].as_array_mut().unwrap();
     profiles.push(json!({"archetype": "phone", "profileId": "other"}));
     assert_eq!(refused(&config).field.as_deref(), Some("defaults.android.hardware.profiles"));
+}
+
+#[test]
+fn contract_version_one_point_zero_is_the_integer_javascript_reads() {
+    assert!(convert(&with(json!({"contractVersion": 1.0}))).is_ok());
+}
+
+#[test]
+fn a_model_type_listed_twice_for_an_archetype_is_refused() {
+    let mut config = base();
+    let models = config["defaults"]["ios"]["hardware"]["modelTypes"].as_array_mut().unwrap();
+    let again = models[0].clone();
+    models.push(again);
+    assert_eq!(refused(&config).field.as_deref(), Some("defaults.ios.hardware.modelTypes"));
+}
+
+#[test]
+fn an_unused_model_type_is_listed_not_resolved() {
+    let mut config = base();
+    let models = config["defaults"]["ios"]["hardware"]["modelTypes"].as_array_mut().unwrap();
+    // Hardware the catalog lacks: resolving it would refuse the config, as AutoMobile never does.
+    models.push(json!({
+        "modelType": {"family": "ipad", "variant": "pro"},
+        "model": {"namespace": "product-model", "value": "iPad99,9"}
+    }));
+    let c = convert(&config).unwrap();
+    assert_eq!(unconverted_keys(&c), ["defaults.ios.hardware.modelTypes[1]"]);
+    assert_eq!(c.defaults.ios.unwrap().defaults.hardware[&FormFactor::Phone], PRO);
+
+    // An unused entry is still checked against the schema.
+    config["defaults"]["ios"]["hardware"]["modelTypes"][1]["model"]["namespace"] = json!("serial");
+    assert_eq!(refused(&config).field.as_deref(), Some("defaults.ios.hardware.modelTypes[1].model.namespace"));
 }
