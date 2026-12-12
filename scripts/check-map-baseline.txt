@@ -317,6 +317,5 @@ scripts/test-release-changelog.sh
 scripts/test-xcode-env.sh
 scripts/xcode-env.sh
 scripts/android-decode-check/
-scripts/bench/
 scripts/media/
 scripts/qemu/

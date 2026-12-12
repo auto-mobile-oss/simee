@@ -76,6 +76,7 @@ cargo-host|host|cargo-host.sh|Cloud agent hosts
 desktop-environment|host|environment.sh|Desktop: environment effects
 mcp-build|host|mcp-build.sh|MCP server
 cli-start|host|cli-start.sh|CLI cold start
+netshape|host|netshape.sh|iOS: the injected network shaper's cost per call
 EOF
 }
 only=""
