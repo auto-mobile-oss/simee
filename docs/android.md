@@ -724,6 +724,17 @@ falls back to the other, and `Choice::skipped` says so; so does an invalid value
 `emu-gfxstream` looks up. Booting API 36 on the fork's build and comparing it with Google's is
 #2102.
 
+A guest process that dies between `vkAllocateMemory` with `VkMemoryDedicatedAllocateInfo` and
+the `vkBind*Memory` (an app force-stopped mid-frame) kills emu on macOS with Google's renderer
+37.3.10 and with the fork's `simee-2026.12.12` (#3878). The renderer's process cleanup destroys
+the dead process's buffers and images before its memory. MoltenVK records a dedicated resource in
+its memory at allocation, and an unbound resource never takes itself out when destroyed, so
+`vkFreeMemory` then calls through the freed object (SIGSEGV in `MVKDeviceMemory::~MVKDeviceMemory`,
+under `FrameBuffer::Impl::cleanupGuestProcess`). MoltenVK 1.4.1 and newer write through it
+instead of calling it, which still corrupts the heap. The fix frees the memory first, in the
+fork's `destroyDeviceObjects`. `scripts/gfxstream/dedicated-exit.sh <serial> <emu pid>` triggers
+it on demand. Both renderers die on its first round; the patched fork survived 50 rounds.
+
 AVD defaults favor cheap, fast boots: 720×1280 screen, 2 GB RAM, 4 vCPU, 4 GB data.
 Benchmarks of the stock emulator found that smaller screens boot markedly faster and that RAM
 above 2 GB slows cold boots down.
