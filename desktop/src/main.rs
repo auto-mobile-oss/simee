@@ -131,6 +131,7 @@ mod stylus;
 #[cfg(target_os = "macos")]
 mod surface;
 mod tabs;
+mod tests_pane;
 mod thumbs;
 mod timeline;
 mod tooling_pane;
