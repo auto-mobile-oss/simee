@@ -127,6 +127,11 @@ impl LayoutPane {
         &self.query
     }
 
+    /// The frame shown, if one came.
+    pub fn frame(&self) -> Option<&ObserveFrame> {
+        self.frame.as_ref()
+    }
+
     /// Search the tree; an empty query clears the search and keeps the selection.
     pub fn set_query(&mut self, query: &str) {
         self.query = query.trim().to_string();
@@ -362,13 +367,29 @@ impl LayoutPane {
         Some(n)
     }
 
-    /// The key of the node `hit_test` finds at the point, on the frame's first display.
+    /// The key of the node at the point, on the frame's first display: in the window `hit_test`
+    /// finds there, the smallest visible box holding the point (the later one of equal size).
+    /// Not `hit_test`'s own node: iOS trees list full-size containers after the rows they hold
+    /// (a scroll view's chrome), and its later-sibling-on-top rule would take the container
+    /// (#671, seen in Settings on iOS 27.2).
     fn key_at(&self, x: i32, y: i32) -> Option<String> {
         let frame = self.frame.as_ref()?;
         let display = frame.displays.first().map_or(0, |d| d.id);
-        let (_, hit) = act::hit_test(frame, display, x, y)?;
-        let i = self.items.iter().position(|it| self.node(it).is_some_and(|n| std::ptr::eq(n, hit)))?;
-        Some(self.items[i].key.clone())
+        let (window, _) = act::hit_test(frame, display, x, y)?;
+        let win = frame.windows.iter().position(|w| std::ptr::eq(w, window))?;
+        let shown = self.overlays();
+        let visible: HashSet<&str> = shown.iter().map(|(k, _)| k.as_str()).collect();
+        let mut best: Option<(i64, usize)> = None;
+        for (i, item) in self.items.iter().enumerate().filter(|(_, it)| it.win == win) {
+            let Some(b) = self.node(item).and_then(|n| n.bounds) else { continue };
+            if !b.contains(x, y) || !visible.contains(item.key.as_str()) {
+                continue;
+            }
+            if best.is_none_or(|(area, _)| b.area() <= area) {
+                best = Some((b.area(), i));
+            }
+        }
+        best.map(|(_, i)| self.items[i].key.clone())
     }
 
     fn node_of(&self, key: &str) -> Option<&Node> {
@@ -847,6 +868,19 @@ mod tests {
         // Inside the window but off the header and the list: the application node.
         let app = p.rows()[0].key.clone();
         assert_eq!(p.pick(50, 40), Some(app));
+    }
+
+    /// iOS lists a full-size container after the rows it covers (Settings on iOS 27.2): Pick takes
+    /// the row under the point, not the later container.
+    #[test]
+    fn pick_takes_the_smallest_box_not_a_later_full_size_sibling() {
+        let row = node("k3", "0.0.0", "button", Some("Camera"), Some("camera"), [0, 100, 100, 40], vec![]);
+        let list = node("k2", "0.0", "list", None, None, [0, 0, 100, 200], vec![row]);
+        let chrome = node("k4", "0.1", "group", None, None, [0, 10, 100, 190], vec![]);
+        let mut p = LayoutPane::new();
+        p.set_frame(frame(1, node("k1", "0", "application", None, None, [0, 0, 100, 200], vec![list, chrome])));
+        let key = p.pick(50, 120).expect("a node");
+        assert_eq!(p.breadcrumbs().last().map(|c| c.text.as_str()), Some("button \"Camera\""), "{key}");
     }
 
     #[test]

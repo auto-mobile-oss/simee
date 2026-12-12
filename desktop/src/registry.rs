@@ -107,6 +107,7 @@ pub fn about(pane: PaneId) -> &'static str {
             "Crashes, ANRs and native crashes from watched devices, grouped by cause, with each group's timeline and report"
         }
         PaneId::Health => "What `doctor` found on this host, by area, with a fix button for each finding that has one",
+        PaneId::Accessibility => "The device's accessibility tree: search it, see an element's properties, and Pick one on the screen",
     }
 }
 

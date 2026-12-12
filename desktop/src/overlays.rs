@@ -195,10 +195,11 @@ pub fn shown(s: &State) -> bool {
     s.overlays.any() && s.showing_screen() && !popped
 }
 
-/// Whether a press or the pointer over the screen is the overlays' (ruler or magnifier mode)
-/// rather than the device's: then no touch, edge swipe or stylus hover reaches it.
+/// Whether a press or the pointer over the screen is the overlays' (ruler or magnifier mode) or
+/// the Accessibility pane's Pick (#671) rather than the device's: then no touch, edge swipe or
+/// stylus hover reaches it.
 pub fn takes_pointer(s: &State) -> bool {
-    s.overlays.mode != Mode::Touch && shown(s)
+    (s.overlays.mode != Mode::Touch && shown(s)) || crate::a11y_pane::picking(s)
 }
 
 /// Each poll: drops the snapshot once nothing can read it (the overlays hidden or back to
@@ -318,6 +319,11 @@ pub fn on_drag(s: &mut State, d: &Drag) -> bool {
 /// One phase of a measuring or picking drag at screen pixel `p`: the flat view's drag and the 3D
 /// view's, whose pointer reaches the pixel through the projection (#1220), both end here.
 pub fn on_point(s: &mut State, phase: Phase, p: (f32, f32)) {
+    // Pick takes the press before the ruler and the magnifier (#671).
+    if crate::a11y_pane::picking(s) {
+        crate::a11y_pane::on_point(s, phase, p);
+        return;
+    }
     if phase == Phase::Down {
         s.overlays.snapshot = snapshot(s);
     }
@@ -361,6 +367,11 @@ fn pick(picks: &mut Vec<Rgb>, c: Rgb) {
 /// The pointer over the screen: the loupe follows it in magnifier mode. Hovering reads no pixels:
 /// the loupe draws the screen as it is drawn.
 pub fn on_pointer(s: &mut State, p: &PointerEvent) {
+    if crate::a11y_pane::picking(s) {
+        let (w, h) = s.screen_size();
+        crate::a11y_pane::on_hover(s, (p.x / p.w.max(1.0) * w as f32, p.y / p.h.max(1.0) * h as f32));
+        return;
+    }
     if s.overlays.mode == Mode::Loupe && shown(s) {
         mark(s);
         let (w, h) = s.screen_size();
@@ -375,6 +386,7 @@ pub fn follows_pointer(s: &State) -> bool {
 
 /// The pointer over the drawn screen in the 3D view, at screen pixel `p`: the loupe follows it.
 pub fn on_hover(s: &mut State, p: (f32, f32)) {
+    crate::a11y_pane::on_hover(s, p);
     if follows_pointer(s) {
         mark(s);
         s.overlays.pointer = Some(p);
@@ -383,6 +395,7 @@ pub fn on_hover(s: &mut State, p: (f32, f32)) {
 
 /// The pointer left the screen: the loupe goes.
 pub fn on_leave(s: &mut State) {
+    crate::a11y_pane::on_leave(s);
     s.overlays.pointer = None;
 }
 

@@ -55,6 +55,7 @@
 //! mode.
 
 // Sorted by name (a test checks): a new module goes in its place, never at the tail.
+mod a11y_pane;
 mod admission;
 mod android;
 #[cfg(any(target_os = "windows", test))]
@@ -2566,6 +2567,7 @@ macro_rules! scene_sets {
 // One line per set, sorted (a test checks): a module's new scene changes only its own file.
 scene_sets![
     SCENES,
+    a11y_pane::SCENES,
     admission::SCENES,
     bodies::SCENES,
     breakpoint_rules::SCENES,
