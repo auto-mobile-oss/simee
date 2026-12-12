@@ -2982,7 +2982,6 @@ mod tests {
         LOG_CALLS.lock().expect("calls").iter().filter(|(d, _)| d == device).count()
     }
 
-    /// Drains `d` until `done`, failing after 5 s.
     /// The Accessibility pane's read: on the slow lane; a failure for a device no longer on the
     /// stage is dropped, the stage device's is shown, and a read with no worker says so (#671).
     #[test]
@@ -3016,6 +3015,7 @@ mod tests {
         assert_eq!(d.a11y.error_on(Some("A")), None);
     }
 
+    /// Drains `d` until `done`, failing after 5 s.
     fn drain_until(d: &mut Debug, what: &str, done: impl Fn(&Debug) -> bool) {
         let start = std::time::Instant::now();
         while !done(d) {
