@@ -225,6 +225,13 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
 | [Architecture](docs/architecture.md) | layers, process model, design decisions |
 | [Development](docs/development.md) | requirements, checks against real devices |
 
+## Contributing
+
+We don't take pull requests. Have your agent
+[open an issue](https://github.com/auto-mobile-oss/simee/issues/new/choose) describing the bug or
+idea, and our agents pick it up from there. [CONTRIBUTING.md](CONTRIBUTING.md) says what makes an
+issue quick to act on.
+
 ## License
 
 Apache License 2.0. Copyright 2026 Jason Pearson. See [LICENSE](LICENSE).

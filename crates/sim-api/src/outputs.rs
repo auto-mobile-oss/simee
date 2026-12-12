@@ -328,12 +328,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("tooling_pin", "{pins: [string], item?: string, pinned?: boolean, changed?: boolean}"),
     (
         "tooling_setup_plan",
-        r#"{platform: "ios", detected: {helpers: [{name: string, path: string|null, version: string|null, for: string, found: boolean}],
+        r#"{platform: "ios"|"android", host?: {os: string, arch: string, abi: string},
+            whpx?: {state: "enabled"|"restart_pending"|"feature_off"|"firmware_off", reason: string}|null,
+            prompts?: number, consent?: string, note?: string, detected?: {helpers: [{name: string, path: string|null, version: string|null, for: string, found: boolean}],
                 xcodes: [object], xcode_select: string|null, homebrew_ask: boolean},
-            target: {app: string, installed: boolean, why: string}|null,
-            steps: [{id: string, what: string, command: string, sudo: boolean, installs: [string], accepts: string|null}],
-            licenses: [{name: string, covers: string, license_id: string|null, step: string}],
-            plan_token: string, notes: [string], blocked?: string, next: string}"#,
+            target?: {app: string, installed: boolean, why: string}|null,
+            steps: [{id: string, what: string, command: string, sudo?: boolean, installs?: [string], accepts?: string|null,
+                elevated?: boolean, action?: object}],
+            licenses?: [{name: string, covers: string, license_id: string|null, step: string}],
+            plan_token: string, notes: [string], blocked?: string, next?: string}"#,
     ),
     (
         "tooling_xcode",
@@ -343,8 +346,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "tooling_setup",
-        r#"{platform: "ios", executed: boolean, plan_token: string, status?: "replanned", note?: string,
-            results?: [{command: string, status: "done"|"already_done"|"needs_terminal"|"needs_sign_in"|"failed"|"cancelled"|"not_run",
+        r#"{platform: "ios"|"android", executed: boolean, plan_token: string,
+            status?: "replanned"|"complete"|"needs_restart"|"needs_license"|"declined"|"failed"|"cancelled", note?: string,
+            results?: [{command: string, status: "done"|"already_done"|"needs_terminal"|"needs_sign_in"|"needs_restart"|"needs_license"|"declined"|"failed"|"cancelled"|"not_run",
                 id?: string, reason?: string, exit?: string, output_tail?: string}],
             done?: number, complete?: boolean, stopped?: string, log?: string,
             licenses_accepted?: [{name: string, license_id: string|null, xcode: string, version: string|null, build: string|null, accepted_at: number}],
@@ -1067,6 +1071,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             through: "sqlite_locking", note: string}"#,
     ),
     ("crash_reports", "[string]"),
+    ("logs_watch", "{cursor: string, lines: [string], more?: boolean}"),
     (
         "failures_watch",
         "{cursor: string, failures: [{at: string, kind: \"crash\"|\"anr\"|\"native_crash\", tag: string, process: string|null, pid: number|null,
@@ -1210,7 +1215,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             ended_ms: number, duration_ms: number, pid: number, steps: [{index: number, tool: string, label?: string,
             status: "passed"|"skipped"|"failed"|"interrupted", attempts: number, start_ms: number, end_ms: number, duration_ms: number,
             calls: [{method: string, args: object}], error?: string, expected_failure?: boolean,
-            expectations?: [{label: string, passed: boolean, error?: string}], capture_file?: string, capture_error?: string}]}"#,
+            expectations?: [{label: string, passed: boolean, error?: string}], capture_file?: string, capture_error?: string,
+            device?: string, section?: {lock: string, device_count: number, wait_ms: number, hold_ms: number,
+            steps: [{index: number, tool: string, status: string, attempts: number, error?: string}]}}]}"#,
     ),
     (
         "plan_status",
@@ -1231,6 +1238,21 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "pool_run",
         r#"{passes: [{pool: string, verdict?: "admit"|"hold"|"backoff", held_by?: string, actions?: [object], booted?: [string],
             failed?: [{device: string, error: string}], quarantined?: [string], removed?: [string], errors?: [string], error?: string}]}"#,
+    ),
+    (
+        "session_open",
+        r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",
+            requirement: object, lease: {owner: string, expires_at_ms: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}}"#,
+    ),
+    (
+        "session_close",
+        r#"{session: string, state: "closed", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create", requirement: object,
+            lease: {owner: string, expires_at_ms: number}, receipt: object, released: boolean, reset: boolean, close_reason: string, reset_error?: string}"#,
+    ),
+    (
+        "sessions",
+        r#"{sessions: [{session: string, state: "open"|"closed"|"failed", device: string, platform: "android"|"ios", owner: string,
+            admission?: "reuse"|"create", requirement: object, lease: {owner: string, expires_at_ms: number}, receipt: object}]}"#,
     ),
     (
         "sdk_capabilities",

@@ -7,8 +7,8 @@ use std::process::{Command, Output};
 
 use emu_sdk::testing::{have_tools, stored_zip};
 
-/// What provisioning runs on the host: curl fetches the mirror's `file://` URLs, unzip unpacks them.
-const PROVISION_TOOLS: &[&str] = &["curl", "unzip"];
+/// What provisioning runs on the host: curl fetches the mirror's `file://` URLs (emu unpacks them itself).
+const PROVISION_TOOLS: &[&str] = &["curl"];
 
 struct Mirror {
     root: PathBuf,
@@ -120,9 +120,6 @@ impl Mirror {
     }
 }
 
-// Unix only: provisioning unpacks the archives with `unzip`, which a Windows host doesn't have
-// (docs/development.md "Windows").
-#[cfg(unix)]
 #[test]
 fn provisions_an_image_into_an_empty_sdk_and_plans_its_avd() {
     if !have_tools("provisions_an_image_into_an_empty_sdk_and_plans_its_avd", PROVISION_TOOLS) {

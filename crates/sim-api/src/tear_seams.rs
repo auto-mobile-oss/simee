@@ -49,9 +49,9 @@ pub fn ensure_unparked_in(records: &Records, android: &Android, avd: &str, metho
     crate::android_park::ensure_unparked_in(&records.0, android, avd, method, passive).map(|p| format!("{p:?}"))
 }
 
-/// The guest's wall clock minus the host's, in seconds, as `park` reads it before it freezes.
-pub fn guest_skew_s(android: &Android, d: &Device) -> Option<i64> {
-    crate::android_park::guest_skew_s(android, d)
+/// The guest's wall clock minus the host's, in milliseconds, as `park` reads it before it freezes.
+pub fn guest_skew_ms(android: &Android, d: &Device) -> Option<i64> {
+    crate::android_park::guest_skew_ms(android, d)
 }
 
 /// One `device_lease` call on a table: `action` for `owner` on `device` at `now` (ms), as the

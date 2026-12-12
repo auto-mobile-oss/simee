@@ -67,12 +67,13 @@ mod app_state;
 mod audio_wait;
 mod awake;
 pub mod backend;
-mod camera;
+pub(crate) use sim_api_camera as camera;
+mod camera_host;
+#[cfg(all(test, unix))]
+mod camera_tests;
 // Only the iOS backend injects it; the injection is tested on every host.
 mod bounded;
 mod call_trace;
-#[cfg_attr(not(unix), allow(dead_code))]
-mod camera_device;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod carplay_shim;
 pub mod catalog;
@@ -108,6 +109,7 @@ mod lease;
 mod plan_run;
 mod pool_runner;
 mod sdk_request;
+mod session_broker;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_logs;
@@ -126,7 +128,7 @@ mod launchctl_helper;
 // The helper's slot logic; only the macOS glue calls it outside tests.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod launchctl_slot;
-mod launchd_env;
+pub(crate) use sim_api_core::launchd_env;
 mod links;
 mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -217,7 +219,6 @@ use transport::{Listener, Stream};
 
 pub use android_logs::end_all as end_android_log_streams;
 pub use camera::{source_device, stop_feeds};
-pub use camera_device::source_kind;
 pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity, set_app};
 pub use ios::{flush_input, track_input};
 #[cfg(target_os = "macos")]
@@ -229,6 +230,7 @@ pub use record::{
     Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, VideoStream, as_source, host_codec, note_input, open_recording,
     set_log_sources,
 };
+pub use sim_api_camera::device::source_kind;
 pub use sim_camera::device::DeviceKind;
 
 /// A parameter any call may carry (`true`) to never unpark a device (#653): a read the host
@@ -408,10 +410,13 @@ pub use storage::executes as reclaim_executes;
 pub use tooling::cleanup::{device_names as cleanup_devices, executes as cleanup_executes};
 pub use tooling::{download_decision, pin_loosens, policy_loosens, update_hint};
 
-/// What a `tooling_setup` call with `args` does, for the person confirming it: the Xcode, runtimes
+/// What a `tooling_setup` call with `args` does, for the person confirming it: for Apple's, the Xcode, runtimes
 /// and `xcode-select` asked for, and from the plan saved under its token the step count and every
 /// license it accepts (#1357).
 pub fn setup_consent(args: &serde_json::Value) -> String {
+    if tooling::android_setup::is_android(args) {
+        return tooling::android_setup::consent(state_dir().as_deref(), args);
+    }
     tooling::setup::consent(state_dir().as_deref(), args)
 }
 
