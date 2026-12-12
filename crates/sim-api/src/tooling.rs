@@ -35,6 +35,7 @@ pub mod cleanup_ios;
 pub mod install;
 pub mod policy;
 pub mod registry;
+pub mod sdk;
 pub mod setup;
 pub mod xcode;
 
@@ -61,6 +62,7 @@ pub const METHODS: &[&str] = &[
     "tooling_setup_plan",
     "tooling_setup",
     "tooling_xcode",
+    "tooling_sdk",
 ];
 
 /// The Android item kinds `tooling_inventory` reports, in its order; `kind` takes one of these or
@@ -198,6 +200,10 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             let out = xcode::xcode(&state_dir()?, developer_dir, unpin);
             sim_apple_tooling::xcode_host::invalidate();
             out
+        }
+        "tooling_sdk" => {
+            let (path, clear) = sdk::options(p)?;
+            sdk::sdk(&state_dir()?, path, clear)
         }
         _ => Err(format!("unknown tooling method {method}")),
     }
