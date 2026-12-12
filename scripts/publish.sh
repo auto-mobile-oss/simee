@@ -20,11 +20,22 @@ index_path() {
 }
 
 # Prints "name version" for each workspace crate that is publishable (publish != []).
+# Stops first on metadata crates.io refuses at upload, which a dry run doesn't check: at most 5
+# keywords of at most 20 characters each, at most 5 categories. Found mid-publish, it would leave
+# the release half uploaded.
 crates="$(cargo metadata --no-deps --format-version 1 --locked | python3 -c '
 import json, sys
+bad = []
 for p in json.load(sys.stdin)["packages"]:
     if p["publish"] is None or p["publish"]:
+        kw, cat = p.get("keywords") or [], p.get("categories") or []
+        if len(kw) > 5 or len(cat) > 5 or any(len(k) > 20 for k in kw):
+            name, path = p["name"], p["manifest_path"]
+            bad.append(f"{name}: crates.io takes at most 5 keywords of 20 characters and 5 categories ({path})")
         print(p["name"], p["version"])
+for b in bad:
+    print(b, file=sys.stderr)
+sys.exit(1 if bad else 0)
 ')"
 
 args=()

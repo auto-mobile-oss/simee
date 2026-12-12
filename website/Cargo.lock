@@ -3438,7 +3438,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "simee-a11y"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "roxmltree",
  "serde",
@@ -3447,7 +3447,7 @@ dependencies = [
 
 [[package]]
 name = "simee-core"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "base64",
  "flate2",
@@ -3470,7 +3470,7 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-proto"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "base64",
  "serde",
@@ -3479,7 +3479,7 @@ dependencies = [
 
 [[package]]
 name = "simee-trace"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "roxmltree",
  "serde",

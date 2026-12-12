@@ -2258,6 +2258,7 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
 dependencies = [
+ "cc",
  "pkg-config",
  "vcpkg",
 ]
@@ -4448,7 +4449,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "simee-a11y"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "roxmltree",
  "serde",
@@ -4457,7 +4458,7 @@ dependencies = [
 
 [[package]]
 name = "simee-android"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "png 0.18.1",
@@ -4481,7 +4482,7 @@ dependencies = [
 
 [[package]]
 name = "simee-api"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "rusqlite",
@@ -4516,7 +4517,7 @@ dependencies = [
 
 [[package]]
 name = "simee-apple-tooling"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4526,7 +4527,7 @@ dependencies = [
 
 [[package]]
 name = "simee-audio"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4536,7 +4537,7 @@ dependencies = [
 
 [[package]]
 name = "simee-body"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "png 0.18.1",
  "serde",
@@ -4546,7 +4547,7 @@ dependencies = [
 
 [[package]]
 name = "simee-bundle"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "blake3",
  "lz4_flex",
@@ -4560,7 +4561,7 @@ dependencies = [
 
 [[package]]
 name = "simee-camera"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "block2 0.6.2",
  "font8x8",
@@ -4580,7 +4581,7 @@ dependencies = [
 
 [[package]]
 name = "simee-core"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -4603,7 +4604,7 @@ dependencies = [
 
 [[package]]
 name = "simee-coresim"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "block2 0.6.2",
  "libc",
@@ -4618,7 +4619,7 @@ dependencies = [
 
 [[package]]
 name = "simee-debug"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "serde",
 ]
@@ -4655,7 +4656,7 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-avd"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "getrandom 0.4.3",
  "lz4_flex",
@@ -4672,11 +4673,11 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-ext4"
-version = "0.4.0"
+version = "0.5.1"
 
 [[package]]
 name = "simee-emu-hvf"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -4685,7 +4686,7 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-proto"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -4694,7 +4695,7 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-sdk"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "roxmltree",
  "rustix 1.1.6",
@@ -4710,7 +4711,7 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-sparse"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -4719,7 +4720,7 @@ dependencies = [
 
 [[package]]
 name = "simee-encode"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "openh264",
  "openh264-sys2",
@@ -4730,7 +4731,7 @@ dependencies = [
 
 [[package]]
 name = "simee-host"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "rustix 1.1.6",
  "serde",
@@ -4740,7 +4741,7 @@ dependencies = [
 
 [[package]]
 name = "simee-hostclock"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -4748,7 +4749,7 @@ dependencies = [
 
 [[package]]
 name = "simee-netshape"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -4765,7 +4766,7 @@ dependencies = [
 
 [[package]]
 name = "simee-plan"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "regex",
  "serde",
@@ -4777,7 +4778,7 @@ dependencies = [
 
 [[package]]
 name = "simee-prototype"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "fancy-regex",
  "serde",
@@ -4787,7 +4788,7 @@ dependencies = [
 
 [[package]]
 name = "simee-recording"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4796,14 +4797,14 @@ dependencies = [
 
 [[package]]
 name = "simee-rtc"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "str0m",
 ]
 
 [[package]]
 name = "simee-trace"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "roxmltree",
  "serde",
@@ -4811,7 +4812,7 @@ dependencies = [
 
 [[package]]
 name = "simee-winpipe"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "interprocess",
  "simee-core",
