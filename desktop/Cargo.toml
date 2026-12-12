@@ -155,6 +155,8 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-api]
 opt-level = 0
+[profile.ci.package.simee-api-camera]
+opt-level = 0
 [profile.ci.package.simee-api-core]
 opt-level = 0
 [profile.ci.package.simee-apple-tooling]
@@ -184,6 +186,8 @@ opt-level = 0
 [profile.ci.package.simee-emu-sdk]
 opt-level = 0
 [profile.ci.package.simee-emu-sparse]
+opt-level = 0
+[profile.ci.package.simee-emu-whpx]
 opt-level = 0
 [profile.ci.package.simee-encode]
 opt-level = 0
