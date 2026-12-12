@@ -3335,6 +3335,8 @@ dependencies = [
 name = "simee-apple-tooling"
 version = "0.5.1"
 dependencies = [
+ "flate2",
+ "roxmltree",
  "serde",
  "serde_json",
  "sha2",

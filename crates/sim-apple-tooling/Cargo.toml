@@ -16,6 +16,9 @@ include = ["/Cargo.toml", "/LICENSE", "/src"]
 doctest = false
 
 [dependencies]
+# `xcode_pkg`: XcodeSystemResources.pkg's xar table of contents and PackageInfo.
+flate2.workspace = true
+roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # `apple_setup`: a plan's consent token.

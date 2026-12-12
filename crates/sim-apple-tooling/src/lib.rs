@@ -11,3 +11,4 @@ pub mod ios_golden;
 pub mod tooling_apply;
 pub mod xcode;
 pub mod xcode_host;
+pub mod xcode_pkg;
