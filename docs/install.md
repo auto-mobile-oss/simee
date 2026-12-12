@@ -102,8 +102,8 @@ adb -s emulator-5554 shell
 
 Without a QEMU that is new enough, `emu -avd` and `emu -accel-check` stop with a message that
 names this build script, or that says which QEMU it found and that 11.1 is the minimum. TCG is
-slow (a boot took 4.5 minutes on a 4-vCPU VM with a debug build of `emu`, and frames are drawn on the
-CPU): numbers in
+slow (a boot to `sys.boot_completed` took 168 s on a 4-vCPU Xeon VM, 2026-11-26, and frames are drawn on
+the CPU): numbers in
 [benchmarks.md](benchmarks.md#android-software-mode-linux-without-kvm), design in
 [android.md](android.md#software-mode-linux-without-kvm).
 
