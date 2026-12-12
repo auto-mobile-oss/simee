@@ -125,7 +125,6 @@ add_line() { # file, line
 }
 
 modify_path() { # dir
-  write_env "$1"
   line=". \"$1/simee-env.sh\""
   shell=$(basename "${SHELL:-sh}")
   add_line "$HOME/.profile" "$line"
@@ -251,6 +250,9 @@ main() {
   if [ "${SIMEE_INSTALL_OS:-$(uname -s)}" = Darwin ]; then check_macos "$prefix"; fi
   say "installed simee $version in $prefix"
 
+  # Written with or without --no-modify-path: it is what the startup files source, and what the
+  # note below tells a user to source by hand.
+  write_env "$prefix"
   if [ "$path" = 1 ]; then
     modify_path "$prefix"
   fi

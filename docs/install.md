@@ -6,6 +6,9 @@ desktop window for every host it supports. Every file has a `.sha256` beside it
 
 ## The install line
 
+Not yet available: v0.5.1, the latest release, carries no install scripts, so these URLs answer
+404 until the next release. Until then, use [the packages and downloads](#packages-and-downloads).
+
 One command per host installs the command line (`simee`, `emu`) for your user, with no sudo,
 administrator, Gatekeeper or SmartScreen step:
 
@@ -17,7 +20,7 @@ curl -fsSL https://github.com/auto-mobile-oss/simee/releases/latest/download/ins
 irm https://github.com/auto-mobile-oss/simee/releases/latest/download/install.ps1 | iex           # Windows x86_64 (Android only)
 ```
 
-Releases after v0.5.1 carry both scripts. Each one:
+Each script:
 
 1. picks this host's archive and refuses a host with no build, saying why (Intel Macs:
    [#242](https://github.com/auto-mobile-oss/simee/issues/242); Windows on arm64:

@@ -87,6 +87,43 @@ function Add-UserPath([string]$Dir) {
   return $true
 }
 
+# "name (pid N)" for each process whose executable is in $Dir or below it.
+function Get-RunningFrom([string]$Dir) {
+  $root = $Dir.TrimEnd('\') + '\'
+  Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) } |
+    ForEach-Object { "$($_.ProcessName) (pid $($_.Id))" }
+}
+
+# Replaces $Dir's copies of $Items all or nothing: the installed ones move aside into a backup
+# folder inside $Dir (the same volume, so each move is a rename), the new ones move in, and on any
+# failure everything moved is put back, so a half-done upgrade never leaves mixed versions.
+function Install-Swap([object[]]$Items, [string]$Dir) {
+  $backup = Join-Path $Dir (".simee-old-" + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $backup | Out-Null
+  $aside = [System.Collections.Generic.List[string]]::new()
+  $placed = [System.Collections.Generic.List[string]]::new()
+  try {
+    foreach ($item in $Items) {
+      $dest = Join-Path $Dir $item.Name
+      if (Test-Path -LiteralPath $dest) {
+        Move-Item -LiteralPath $dest -Destination (Join-Path $backup $item.Name)
+        $aside.Add($item.Name)
+      }
+    }
+    foreach ($item in $Items) {
+      Move-Item -LiteralPath $item.FullName -Destination (Join-Path $Dir $item.Name)
+      $placed.Add($item.Name)
+    }
+  } catch {
+    $why = $_.Exception.Message
+    foreach ($n in $placed) { Remove-Item -LiteralPath (Join-Path $Dir $n) -Recurse -Force -ErrorAction SilentlyContinue }
+    foreach ($n in $aside) { Move-Item -LiteralPath (Join-Path $backup $n) -Destination (Join-Path $Dir $n) -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
+    Fail "couldn't replace the files in $Dir ($why); the installed version was put back. Close simee, emu and the desktop, then run this again"
+  }
+  Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 function Install-Simee([string]$Version, [string]$Prefix, [switch]$NoSetup, [switch]$NoModifyPath) {
   # Set here, not at the top: `irm | iex` runs the script in the caller's session.
   $ErrorActionPreference = 'Stop'
@@ -134,18 +171,14 @@ function Install-Simee([string]$Version, [string]$Prefix, [switch]$NoSetup, [swi
       Fail "$name.zip has no simee.exe and emu.exe"
     }
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
-    foreach ($item in Get-ChildItem -LiteralPath $src) {
-      if ($item.Name -in 'LICENSE', 'README.md', 'CHANGELOG.md') { continue }
-      $dest = Join-Path $dir $item.Name
-      if (Test-Path -LiteralPath $dest) {
-        try {
-          Remove-Item -LiteralPath $dest -Recurse -Force
-        } catch {
-          Fail "couldn't replace $dest; close simee, emu and the desktop, then run this again"
-        }
-      }
-      Move-Item -LiteralPath $item.FullName -Destination $dest
+    # A running simee, emu (a booted device) or desktop holds its .exe open: say which, before
+    # anything is replaced.
+    $running = @(Get-RunningFrom $dir)
+    if ($running.Count -gt 0) {
+      Fail ("simee programs are running from ${dir}: " + ($running -join ', ') + '. Stop them (simee shutdown <device>, close the desktop), then run this again; nothing was replaced')
     }
+    $items = @(Get-ChildItem -LiteralPath $src | Where-Object { $_.Name -notin 'LICENSE', 'README.md', 'CHANGELOG.md' })
+    Install-Swap -Items $items -Dir $dir
     # A downloaded file's Mark of the Web makes SmartScreen ask on first run; this copy came
     # through this script, not a browser, so drop any the zip passed on.
     Get-ChildItem -LiteralPath $dir -Recurse -File | Unblock-File

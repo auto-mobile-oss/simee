@@ -559,6 +559,35 @@ jobs:
           "| $env:TARGET | install.ps1 | $seconds s |" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           # emu -accel-check's 1 (no hypervisor on the runner) would otherwise be the step's exit code.
           exit 0
+      # An upgrade while a program runs from the install folder (a booted device's emu) stops
+      # before replacing anything and names the process. A copy of ping.exe stands in for emu.
+      - name: A running program stops an upgrade (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          SIMEE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:SIMEE_RELEASE_URL = (Resolve-Path dist).Path
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\simee'
+          $hold = Join-Path $dir 'emulator\hold.exe'
+          Copy-Item "$env:SystemRoot\System32\PING.EXE" $hold
+          $before = (Get-FileHash "$dir\emulator\emu.exe").Hash
+          $p = Start-Process -FilePath $hold -ArgumentList '-n', '120', '127.0.0.1' -PassThru -WindowStyle Hidden
+          try {
+            $out = pwsh -NoProfile -File scripts/release/install.ps1 -NoSetup 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            $out
+            if ($code -eq 0) { throw 'install.ps1 replaced files while a program ran from the folder' }
+            if ($out -notmatch "hold \(pid $($p.Id)\)") { throw 'the error does not name the running process' }
+            if ((Get-FileHash "$dir\emulator\emu.exe").Hash -ne $before) { throw 'emulator\emu.exe changed' }
+            if (Get-ChildItem $dir -Filter '.simee-old-*' -Force) { throw 'a backup folder was left behind' }
+          } finally {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            $p.WaitForExit()
+          }
+          Remove-Item $hold
+          exit 0
       - name: A tampered .sha256 installs nothing (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

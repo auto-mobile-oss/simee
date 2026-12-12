@@ -126,7 +126,10 @@ SIMEE_VERSION=1.1.0 SIMEE_RELEASE_URL=file://$work/r2 run "$h" --prefix "$h/tool
 check "--prefix installs there" "$(is test -x "$h/tools/simee" -a ! -e "$h/.simee")"
 check "simee setup runs at the end" "$(is test -f "$h/setup-ran")"
 check "--no-modify-path writes no startup file" "$(is test ! -e "$h/.profile" -a ! -e "$h/.bashrc")"
-check "--no-modify-path says how to put it on PATH" "$(is contains "$out" "simee-env.sh")"
+check "--no-modify-path says how to put it on PATH" "$(is contains "$out" ". \"$h/tools/simee-env.sh\"")"
+check "  and the file it names exists" "$(is test -f "$h/tools/simee-env.sh")"
+envpath=$(env -i PATH=/usr/bin:/bin sh -c ". \"$h/tools/simee-env.sh\"; echo \$PATH")
+check "  and sourcing it puts the directory on PATH" "$(is test "$envpath" = "$h/tools:/usr/bin:/bin")"
 h=$work/home3
 SIMEE_VERSION=v1.0.0 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-modify-path
 check "a release without setup still installs (exit 0)" "$(is test "$rc" -eq 0)"
