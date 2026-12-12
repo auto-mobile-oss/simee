@@ -2574,7 +2574,7 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
       with apps: 284 MB idle, 462 MB with six apps open, 367 to 390 MB once they closed. At this
       screen size it is larger than at 720x1280 (214 MB above).
   - For farm density, an idle emu device here takes about 2.0 GB, and stock takes 2.4 to
-    2.9 GB. Admission seeds Android at 2.8 GB and then moves toward the `footprint_bytes` of
+    2.9 GB. Admission seeds Android at 2.8 GB (a seed value from an undated farm run, docs/benchmarks.md) and then moves toward the `footprint_bytes` of
     the idle devices it sees, about 4 GB here, so it would admit fewer devices than the host
     can hold. A figure that counts each page once needs the guest RAM's resident size. emu
     takes it with `mincore` over its own mapping (#1004) and reports it as
