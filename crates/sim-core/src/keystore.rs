@@ -10,8 +10,9 @@
 //!
 //! A CtrlProxy that doesn't advertise a command is refused before anything is sent: reset and
 //! discovery answer with the `unsupported` / `DECLARED_UNSUPPORTED` state, export with
-//! [`Error::TooOld`]. A timeout or an `error` reply is `unavailable` / `BRIDGE_UNAVAILABLE` for
-//! reset and discovery, and [`Error::TimedOut`] or [`Error::Device`] for export.
+//! [`Error::TooOld`]. A timeout is `unavailable` / `BRIDGE_UNAVAILABLE` for reset and
+//! discovery, and [`Error::TimedOut`] for export. An `error` reply is `unavailable` for reset, and
+//! [`Error::Device`] for discovery and export.
 
 use crate::attestation::{self, Attestation};
 use crate::ctrlproxy::{Incoming, ProtocolError, Request};
