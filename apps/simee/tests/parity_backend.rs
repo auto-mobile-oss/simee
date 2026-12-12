@@ -1186,7 +1186,7 @@ fn alert_window(frame: &Value) -> Option<Value> {
 /// dump`, with the same box and buttons, and `system_alert` reads it alike on both paths once each
 /// path's own window ids and node keys are left out. Stock's Don't allow answers it.
 #[test]
-#[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
+#[ignore = "needs a booted AVD (API 36) in SIMEE_E2E_AVD with Camera (com.android.camera2) installed"]
 fn system_alert_native_and_stock_agree_on_android() {
     let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
@@ -1195,6 +1195,7 @@ fn system_alert_native_and_stock_agree_on_android() {
     let mut session = sim_api::Session::default();
     let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p);
     let camera = "com.android.camera2";
+    let mut cleanup = DenyCameraPrompt { avd: avd.clone(), camera, answered: false };
     call("exec", json!({"device": avd, "program": "pm", "args": ["clear", camera]})).expect("pm clear");
     call("exec", json!({"device": avd, "program": "am", "args": ["start", "-a", "android.media.action.STILL_IMAGE_CAMERA"]}))
         .expect("camera");
@@ -1234,7 +1235,30 @@ fn system_alert_native_and_stock_agree_on_android() {
     std::thread::sleep(std::time::Duration::from_millis(1500));
     let after = call("observe", json!({"device": avd, "backend": "stock"})).expect("after");
     assert!(alert_window(&after).is_none(), "the prompt was answered: {after}");
+    cleanup.answered = true;
     call("terminate", json!({"device": avd, "bundle_id": camera})).ok();
+}
+
+/// Answers Camera's pending permission prompt (stock `system_alert` press deny, errors ignored) and
+/// force-stops Camera when dropped, so a failed test leaves no prompt over the guest. It does
+/// nothing once the test has answered the prompt itself.
+struct DenyCameraPrompt {
+    avd: String,
+    camera: &'static str,
+    answered: bool,
+}
+
+impl Drop for DenyCameraPrompt {
+    fn drop(&mut self) {
+        if self.answered {
+            return;
+        }
+        let mut session = sim_api::Session::default();
+        let deny = json!({"device": self.avd, "press": "deny", "backend": "stock"});
+        sim_api::call_method(&mut session, "system_alert", &deny).ok();
+        let stop = json!({"device": self.avd, "program": "am", "args": ["force-stop", self.camera]});
+        sim_api::call_method(&mut session, "exec", &stop).ok();
+    }
 }
 
 /// `act` both ways (#2432): a click on Settings' search bar opens search, whether the reader
