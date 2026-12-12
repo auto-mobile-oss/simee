@@ -1197,7 +1197,13 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
     }
     let null = |r: Result<(), String>| r.map(|()| Value::Null);
     match method {
-        "delete" => null(android.delete(&d)),
+        "delete" => {
+            let out = null(android.delete(&d));
+            if out.is_ok() {
+                crate::android_screen_lock::forget(&d);
+            }
+            out
+        }
         "boot" => {
             reject_ios_boot_params(method, p)?;
             reject_ios_ready(method, p)?;
@@ -1223,6 +1229,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             let mut flags: Vec<String> = balloon.flags().iter().map(|f| (*f).to_owned()).collect();
             flags.extend(hw.flags());
             let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+            if d.running.is_none() && hw.wipe_data {
+                // A wiped userdata has no lock: forget the credential this serve session remembered.
+                crate::android_screen_lock::forget(&d);
+            }
             let note = d.boot_asking_with(&android, timeout, audio, &flags, &crate::progress::launching)?;
             // adbd forgot its reverses when the device stopped: put back the recorded ones (#168).
             // `port_reverse list` shows any that didn't take as inactive.
@@ -1272,7 +1282,13 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 "links": m.links,
             }))
         }
-        "shutdown" => null(android.shutdown(&d)),
+        "shutdown" => {
+            let out = null(android.shutdown(&d));
+            if out.is_ok() {
+                crate::android_screen_lock::forget(&d);
+            }
+            out
+        }
         // Parking freezes the guest's clock over emu's console (#2717).
         "park" => crate::android_park::park(&android, &d, p, |check| settle(&android, &d, check)),
         "unpark" => crate::android_park::unpark(&android, &d, p),
@@ -1734,6 +1750,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "logs" => crate::android_logs::logs(&android, &d, p),
         "crash_reports" => crate::android_crash::crash_reports(&android, &d, p),
         "failures_watch" => crate::android_crash::failures_watch(&android, &d, p),
+        "logs_watch" => crate::android_logs::logs_watch(&android, &d, p),
         // An app's lifecycle (#2442): its state, a wait for one, Home and a kill, a crash.
         m if crate::app_state::METHODS.contains(&m) => crate::android_app_state::call(&android, &d, m, p),
         "audio_state" | "audio_volume" | "audio_mute" => audio(&android, &d, method, p),
@@ -4562,6 +4579,7 @@ mod tests {
     #[test]
     fn logs_with_a_stream_fall_back_to_the_files_when_adb_stays_silent() {
         let _one = streaming();
+        crate::android_logs::first_line_for_test(Duration::from_millis(50));
         let (mut s, root, _adb, _emulator) = session("logssilent");
         let (dir, _) = phone_logs(&mut s);
         std::fs::write(dir.join("logcat.txt"), "11-29 09:00:00.000 1 1 I file: kept\n").expect("logcat");

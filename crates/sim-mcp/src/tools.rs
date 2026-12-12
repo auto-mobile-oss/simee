@@ -24,12 +24,16 @@ pub const VIEW_TOOL: &str = "device_view";
 pub const LONG_RUNNING: &[&str] = &[
     // Waits up to 15 s for the DHU's handshake, and again after one server restart (#3353).
     "car_start",
+    // Boots a device when none matching is running (#3434).
+    "session_open",
     // Installs Android Auto's splits (a large app): copying and optimizing take seconds (#3354).
     "car_prepare",
     // `await_event` waits up to 300 s for a prototype's tap or input (#3330).
     "prototype",
     // Waits up to 60 s for a crash after its cursor (#2469).
     "failures_watch",
+    // Waits up to 60 s for a log line after its cursor (#3574).
+    "logs_watch",
     // Launches the app, then waits up to 20 s for the prototype agent to listen and 5 s for its hello (#2528).
     "prototype_launch",
     // Android presses a key every 5 ms after a console round trip: up to ~25 s at the 5,000-character cap (#1420).

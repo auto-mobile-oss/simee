@@ -92,13 +92,23 @@ fn kvm() -> Option<Kvm> {
     Some(Kvm { present: node.exists(), accessible })
 }
 
-/// Windows: the Hypervisor Platform's library is installed with the optional feature.
-fn whpx() -> Option<bool> {
-    if !cfg!(windows) {
-        return None;
+/// Windows: the Hypervisor Platform's state from `emu-whpx`'s probe (#3671): its answer, a
+/// partition created and deleted, firmware virtualization and a pending restart, all read without
+/// elevation. `None` off Windows.
+pub(crate) fn whpx_report() -> Option<sim_core::whpx::Report> {
+    #[cfg(windows)]
+    {
+        let p = emu_whpx::probe();
+        Some(sim_core::whpx::classify(&sim_core::whpx::Facts {
+            platform_loads: p.platform_loads,
+            hypervisor_present: p.hypervisor_present,
+            partition: p.partition,
+            firmware_virtualization: p.firmware_virtualization,
+            restart_pending: p.restart_pending,
+        }))
     }
-    let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-    Some(root.join("System32").join("WinHvPlatform.dll").is_file())
+    #[cfg(not(windows))]
+    None
 }
 
 /// The first line `adb version` prints, as its version (`1.0.41`).
@@ -193,13 +203,7 @@ fn android_facts(emu_entitled: Option<bool>) -> (core::Android, Option<PathBuf>)
         .map(|p| sim_core::emu_help::sign_hint(sim_core::state_dir::state_dir().as_deref(), p));
     let facts = core::Android {
         sdk_root: root.as_ref().map(|p| p.display().to_string()),
-        sdk_source: match choice.source {
-            emu_avd::SdkSource::AndroidHome => "ANDROID_HOME",
-            emu_avd::SdkSource::AndroidSdkRoot => "ANDROID_SDK_ROOT",
-            emu_avd::SdkSource::Given => "an explicit root",
-            emu_avd::SdkSource::Default | emu_avd::SdkSource::None => "the standard location",
-        }
-        .to_owned(),
+        sdk_source: choice.source.label().to_owned(),
         sdk_warnings: choice.warnings,
         avd_home: env.avd_home.display().to_string(),
         avd_home_exists: env.avd_home.is_dir(),
@@ -222,10 +226,12 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
     let emu_probe = sim_android::emu_launch_preview();
     let emu_entitled = emu_probe.as_deref().and_then(entitled);
     let (android, emu) = android_facts(emu_entitled);
+    let whpx = whpx_report();
     let host = Host {
         os: Some(os),
         kvm: kvm(),
-        whpx: whpx(),
+        whpx: whpx.as_ref().map(|r| r.state == sim_core::whpx::State::Enabled),
+        whpx_state: whpx,
         chip: m.chip,
         macos: m.macos,
         xcode: xc.as_ref().map(|x| x.0),
@@ -282,6 +288,8 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
             "hv_support": m.hv_support,
             "kvm": host.kvm.map(|k| json!({"present": k.present, "accessible": k.accessible})),
             "whpx": host.whpx,
+            "whpx_state": host.whpx_state.as_ref().map(|r| r.state),
+            "whpx_reason": host.whpx_state.as_ref().map(|r| &r.reason),
             "emu": emu.as_ref().map(|p| p.display().to_string()),
             "emu_entitled": emu_entitled,
         },

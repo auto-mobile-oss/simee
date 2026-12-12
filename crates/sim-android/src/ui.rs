@@ -268,6 +268,34 @@ fn probe_script() -> String {
     )
 }
 
+/// How many times [`stop_wait_script`] looks for the server before it gives up: [`STOP_LIMIT`].
+const STOP_POLLS: u32 = (STOP_LIMIT.as_millis() / POLL.as_millis()) as u32;
+
+/// The shell test that `pid`'s command line is the server's own (`app_process /system/bin SimeeUi`
+/// from its start), anchored as [`probe_script`]'s `ps` match is: a shell whose command line only
+/// mentions `SimeeUi` (a probe, the start line, `grep SimeeUi`) that reuses the pid doesn't match.
+fn is_server_cmdline(pid: u32) -> String {
+    format!("tr '\\0' ' ' < /proc/{pid}/cmdline 2>/dev/null | grep -q '^app_process[0-9]* /system/bin {CLASS} '")
+}
+
+/// The guest-side kill of `pid`, only while it is the server.
+fn kill_script(pid: u32) -> String {
+    format!("{} && kill {pid}; true", is_server_cmdline(pid))
+}
+
+/// The guest-side wait for the server `pid` to exit: `gone` (and the pid file removed) once no
+/// `SimeeUi` process has that pid (the pid file is removed only if it still names it, as another
+/// caller's server may have written its own), `alive` after `polls` looks [`POLL`] apart that all found it.
+fn stop_wait_script(pid: u32, polls: u32) -> String {
+    format!(
+        "i=0; while [ -d /proc/{pid} ] && {server}; do \
+         i=$((i+1)); if [ $i -ge {polls} ]; then echo alive; exit 0; fi; sleep {poll}; done; \
+         if read p v < {PID_FILE} && [ \"$p\" = {pid} ]; then rm -f {PID_FILE}; fi; echo gone",
+        server = is_server_cmdline(pid),
+        poll = POLL.as_secs_f32()
+    )
+}
+
 fn parse_probe(out: &str) -> Probe {
     let mut probe = Probe::default();
     let mut pid = None;
@@ -491,19 +519,23 @@ impl Adb {
         };
         let released = self.ui_connect().and_then(|mut c| c.release()).is_ok();
         if !released {
-            self.shell(&format!("tr '\\0' ' ' < /proc/{pid}/cmdline 2>/dev/null | grep -q {CLASS} && kill {pid}; true"), query)?;
+            self.shell(&kill_script(pid), query)?;
         }
-        let deadline = Instant::now() + STOP_LIMIT;
-        while Instant::now() < deadline {
-            let alive = self
-                .shell(&format!("[ -d /proc/{pid} ] && tr '\\0' ' ' < /proc/{pid}/cmdline | grep -q {CLASS} && echo alive; true"), query)?;
-            if !alive.contains("alive") {
-                let _ = self.shell(&format!("rm -f {PID_FILE}"), query);
-                return Ok(true);
+        // The guest waits for the exit, so a loaded host spawns one adb call, not one per poll; a
+        // call the host was too loaded to finish is asked again until `deadline` (#2104).
+        let script = stop_wait_script(pid, STOP_POLLS);
+        let deadline = Instant::now() + STOP_LIMIT + query * 2;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.shell(&script, left.min(STOP_LIMIT + query)) {
+                Ok(out) if out.contains("gone") => return Ok(true),
+                Ok(_) => return Err(format!("the UI server (pid {pid}) didn't exit within {STOP_LIMIT:?}")),
+                Err(e) if Instant::now() >= deadline => {
+                    return Err(format!("couldn't tell whether the UI server (pid {pid}) exited: {e}"));
+                }
+                Err(_) => std::thread::sleep(POLL),
             }
-            std::thread::sleep(POLL);
         }
-        Err(format!("the UI server (pid {pid}) didn't exit within {STOP_LIMIT:?}"))
     }
 
     /// Connects to a running UI server through a fresh `adb forward`, removed when the client drops.

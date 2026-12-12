@@ -1,0 +1,6 @@
+{
+  "reuseAndroidCleanDevices": true,
+  "androidResetMode": "snapshot",
+  "androidResetTimeoutMs": 600000,
+  "limits": { "idlePoolCap": 1, "totalDeviceCap": 7, "sessionCap": 4 }
+}

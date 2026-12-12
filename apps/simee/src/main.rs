@@ -13,6 +13,7 @@ mod create_cli;
 mod desktop_cli;
 mod doctor;
 mod fast_args;
+mod license_cli;
 mod mcp_install;
 mod mcp_safety;
 mod memory_cli;
@@ -299,6 +300,11 @@ enum Cmd {
         /// runtime's setup plan is always shown and asked of a person.
         #[arg(long, short = 'y', requires = "install")]
         yes: bool,
+        /// With --install, accept the license of what is downloaded (the Android Software Development Kit
+        /// License for most packages), which a run with no terminal or with --yes needs to download at
+        /// all. `SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1` does the same.
+        #[arg(long, requires = "install")]
+        accept_android_sdk_license: bool,
         /// Boot the device once it is made and wait for it, as `simee boot` does.
         #[arg(long)]
         boot: bool,
@@ -1027,6 +1033,15 @@ enum Cmd {
     Pools { name: Option<String> },
     /// One pass of the pool runner over each pool (or one): boots, parks, reaps and replaces members; prints what it did.
     PoolRun { name: Option<String> },
+    /// Open a broker session on a device matching a requirement (JSON), as JSON.
+    SessionOpen { requirements: String, ttl_s: Option<u64> },
+    /// Reset a broker session's device and release its lease.
+    SessionClose { session: String },
+    /// The broker's open sessions (or all of them), as JSON.
+    Sessions {
+        #[arg(long)]
+        all: bool,
+    },
     /// What an app's SDK declared over the SDK channel, as JSON (docs/design/sdk-channel.md).
     SdkCapabilities {
         device: String,
@@ -2052,7 +2067,7 @@ enum Cmd {
         /// `install` writes a client's MCP config; `config` prints it (docs/mcp-clients.md).
         #[command(subcommand)]
         action: Option<mcp_install::McpAction>,
-        /// Serve Streamable HTTP on ADDR (default 127.0.0.1:8377). Every request needs a bearer
+        /// Serve Streamable HTTP on ADDR (default 127.0.0.1:8377; HOST:FIRST-LAST binds the first free port). Every request needs a bearer
         /// token (see `--token-file`); a non-loopback ADDR also needs TLS (`--tls-cert` and
         /// `--tls-key`, or `--tls-self-signed`) or `--insecure-remote`.
         #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = sim_mcp::http::DEFAULT_ADDR)]
@@ -2273,7 +2288,7 @@ impl McpOauth {
     }
 }
 
-/// `simee mcp --http`'s settings: the address (`host:port`, a name resolved to its first address),
+/// `simee mcp --http`'s settings: the address (`host:port` or `host:first-last`, a name resolved to its first address),
 /// the token file (or none, `--no-auth`), TLS, the toolsets `SIMEE_MCP_TOOLSETS` names and the screen
 /// subscription pace `SIMEE_MCP_SCREEN_FPS` sets.
 fn mcp_http_config(
@@ -2283,13 +2298,9 @@ fn mcp_http_config(
     insecure_remote: bool,
     tls: &McpTls,
 ) -> Result<sim_mcp::http::Config> {
-    use std::net::ToSocketAddrs as _;
-    let addr = addr
-        .to_socket_addrs()
-        .with_context(|| format!("--http {addr}: expected HOST:PORT"))?
-        .next()
-        .with_context(|| format!("--http {addr}: no address"))?;
+    let (addr, last_port) = sim_mcp::http::parse_bind(addr).map_err(anyhow::Error::msg)?;
     let mut config = sim_mcp::http::Config::new(addr);
+    config.last_port = last_port;
     config.token_file = token_file;
     config.no_auth = no_auth;
     config.insecure_remote = insecure_remote;
@@ -2877,6 +2888,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             created_by,
             install,
             yes,
+            accept_android_sdk_license,
             boot,
             lcd,
             ram_mb,
@@ -2912,7 +2924,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     ("disk_mb", json!(disk_mb)),
                 ],
             );
-            let d = create_cli::create(params, create_cli::Extras { install, yes }, &mut call, err, &mut ask_a_person)?;
+            let d = create_cli::create(
+                params,
+                create_cli::Extras { install, yes, accept_license: accept_android_sdk_license },
+                &mut call,
+                err,
+                &mut ask_a_person,
+            )?;
             writeln!(out, "{}", text(&d["udid"]))?;
             if let Some(id) = d["link"]["id"].as_str() {
                 writeln!(err, "linked: {id} ({}, {})", text(&d["link"]["kind"]), text(&d["link"]["state"]))?;
@@ -3594,6 +3612,18 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Pools { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pools", json!({"name": name}))?)?)?,
         Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
+        Cmd::SessionOpen { requirements, ttl_s } => {
+            let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
+            writeln!(
+                out,
+                "{}",
+                serde_json::to_string_pretty(&call("session_open", json!({"requirements": requirements, "ttl_s": ttl_s}))?)?
+            )?
+        }
+        Cmd::SessionClose { session } => {
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("session_close", json!({"session": session}))?)?)?
+        }
+        Cmd::Sessions { all } => writeln!(out, "{}", serde_json::to_string_pretty(&call("sessions", json!({"all": all}))?)?)?,
         Cmd::SdkCapabilities { device, bundle_id, process, backend } => {
             let params = json!({"device": device, "bundle_id": bundle_id, "process": process, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("sdk_capabilities", params)?)?)?
