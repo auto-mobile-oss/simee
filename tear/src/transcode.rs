@@ -14,9 +14,7 @@
 //! transcoded exactly once; `no-job-under-owner`: no job starts on a take a live process owns;
 //! `shutdown-prompt`: process A's worker is idle within the shutdown's wait of the stop flag.
 //!
-//! `shutdown-prompt` fails while the worker retakes a lock another process really holds: the
-//! retake spins `RETAKE_WAIT` (10 s) without looking at the stop flag, and the shutdown gives up
-//! at 5 s. Masked as a known bug (its issue has the trace). `--plant-bug` (`drop-late-take`)
+//! `--plant-bug` (`drop-late-take`)
 //! makes the job of a take that arrived at `settled` do nothing, so that take stays queued: it
 //! fails `drained-once`.
 
@@ -191,11 +189,6 @@ impl Queues {
         }
     }
 
-    /// Whether another process is taking, or has taken, the lock A let go.
-    fn squatting(&self) -> bool {
-        lock(&self.squatter).is_some()
-    }
-
     /// Lets go of everything, again and again (a worker's last scan may still make a squatter),
     /// until both workers are idle or `timeout` passes.
     fn settle(&self, timeout: Duration) -> bool {
@@ -278,9 +271,7 @@ impl Host for QueueHost {
                 let start = Instant::now();
                 // A's worker only: a job in the other process isn't the one being asked to stop.
                 let idle = q.queue[0].wait_idle(tq::SHUTDOWN_WAIT) || stalled;
-                // After the wait: the squatter is made by A's last scan.
-                let squatting = q.squatting();
-                reply = json!({ "idle": idle, "waited_ms": start.elapsed().as_millis() as u64, "squatting": squatting });
+                reply = json!({ "idle": idle, "waited_ms": start.elapsed().as_millis() as u64 });
                 tq::set_stop(false);
                 q.settle(Duration::from_secs(20));
             }
@@ -367,12 +358,6 @@ impl Test for TranscodeTest {
         }
         if reply["idle"] == json!(false) {
             let msg = format!("the worker still ran {} ms after the stop flag (the shutdown waits 5 s)", reply["waited_ms"]);
-            if reply["squatting"] == json!(true) {
-                // The retake of a lock another process holds spins RETAKE_WAIT without the stop flag.
-                let mut f = Failure::known_bug("retake-ignores-stop").with_issue("#3413");
-                f.message = msg;
-                return Err(f);
-            }
             return Err(Failure::assert("shutdown-prompt", msg));
         }
         Ok(())

@@ -418,13 +418,15 @@ const RETAKE_WAIT: Duration = Duration::from_secs(10);
 /// (the lock lives with the open file, so it outlasts our close until that `exec`): the lock then
 /// looks taken for a moment by a holder that will never scan. A real holder takes the lock and
 /// scans after our release, so it finds the work; waiting out a phantom one is bounded by `RETAKE_WAIT`.
-fn retake_lock(root: &Path) -> Result<Option<TranscodeLock>, String> {
+/// A shutdown (`stop`) ends the wait at once: the shutdown waits less than `RETAKE_WAIT`, and a job
+/// would not start anyway.
+fn retake_lock(root: &Path, stop: fn() -> bool) -> Result<Option<TranscodeLock>, String> {
     let deadline = Instant::now() + RETAKE_WAIT;
     loop {
         if let Some(lock) = host_lock(root).map_err(|e| format!("{LOCK}: {e}"))? {
             return Ok(Some(lock));
         }
-        if Instant::now() >= deadline {
+        if stop() || Instant::now() >= deadline {
             return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -452,7 +454,8 @@ fn drain_jobs(
     let mut tried_audio: Vec<(String, String)> = Vec::new();
     let mut released = false;
     loop {
-        let lock = if released { retake_lock(store.root())? } else { host_lock(store.root()).map_err(|e| format!("{LOCK}: {e}"))? };
+        let lock =
+            if released { retake_lock(store.root(), env.stop)? } else { host_lock(store.root()).map_err(|e| format!("{LOCK}: {e}"))? };
         let Some(_lock) = lock else {
             return Ok(done);
         };

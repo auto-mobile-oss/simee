@@ -962,8 +962,19 @@ fn a_lock_just_released_is_retaken_once_a_forked_child_copy_of_it_is_gone() {
         std::thread::sleep(Duration::from_millis(100));
         drop(phantom);
     });
-    assert!(retake_lock(rig.store.root()).unwrap().is_some());
+    assert!(retake_lock(rig.store.root(), || false).unwrap().is_some());
     releaser.join().unwrap();
+}
+
+/// #3413: another process really holds the lock and a shutdown has begun: the retake gives up
+/// at once, not after `RETAKE_WAIT` (the shutdown waits less than that).
+#[test]
+fn a_retake_of_a_lock_another_process_holds_ends_at_the_stop_flag() {
+    let rig = Rig::new();
+    let _holder = host_lock(rig.store.root()).unwrap().unwrap();
+    let start = Instant::now();
+    assert!(retake_lock(rig.store.root(), || true).unwrap().is_none());
+    assert!(start.elapsed() < RETAKE_WAIT / 2, "waited {:?}", start.elapsed());
 }
 
 /// A recording with `n` 10 ms buffers of audio at `rate` from 1 s, its manifest's audio as a
