@@ -11,6 +11,13 @@ pub fn unknown_option(arg: &str) -> String {
     format!("unknown option: {arg}\nplease use -help for a list of valid options")
 }
 
+/// The `unknown option: <flag>` line of an emu's output (its stderr or log), if it has one. emu
+/// prints it before its `please use -help` line, so a caller that reports only the last line
+/// loses the flag; this finds the line that names it.
+pub fn unknown_option_line(output: &str) -> Option<&str> {
+    output.lines().map(str::trim).find(|l| l.strip_prefix("unknown option:").is_some_and(|f| !f.trim().is_empty()))
+}
+
 /// What ignoring a flag costs the script that passed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
@@ -287,6 +294,15 @@ mod tests {
         assert_eq!((s.class, s.takes_value), (Class::Harmless, false));
         assert_eq!(lookup("debug-metrics").map(|s| s.class), Some(Class::Harmless));
         assert!(lookup("frobnicate").is_none());
+    }
+
+    #[test]
+    fn the_unknown_option_line_is_found_in_stocks_two_line_output() {
+        let out = unknown_option("-bogus-flag");
+        assert_eq!(unknown_option_line(&out), Some("unknown option: -bogus-flag"));
+        assert_eq!(unknown_option_line("warning\n  unknown option: -x \nplease use -help"), Some("unknown option: -x"));
+        assert_eq!(unknown_option_line("please use -help for a list of valid options"), None);
+        assert_eq!(unknown_option_line("unknown option:\n"), None);
     }
 
     #[test]
