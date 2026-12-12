@@ -18,6 +18,7 @@
 pub mod esr;
 #[cfg(test)]
 mod fake;
+pub mod hwbp;
 pub mod stub;
 pub mod swbp;
 #[cfg(test)]
