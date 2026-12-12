@@ -338,11 +338,16 @@ fn patterned(seed: u8, len: usize) -> Vec<u8> {
 
 /// Writes `chunks` (index, data) into a new file of `size` bytes, leaving the rest as holes.
 fn sparse(path: &Path, size: u64, chunks: &[(u64, &[u8])]) -> Vec<u8> {
+    sparse_at(path, size, CHUNK_SIZE, chunks)
+}
+
+/// `sparse` with chunks of `c` bytes.
+fn sparse_at(path: &Path, size: u64, c: u64, chunks: &[(u64, &[u8])]) -> Vec<u8> {
     let f = fs::File::create(path).expect("create");
     f.set_len(size).expect("len");
     let mut bytes = vec![0u8; size as usize];
     for (i, data) in chunks {
-        let at = i * CHUNK_SIZE;
+        let at = i * c;
         f.write_all_at(data, at).expect("write");
         bytes[at as usize..at as usize + data.len()].copy_from_slice(data);
     }
@@ -460,14 +465,17 @@ fn deltas_store_only_what_differs_from_the_base_and_extract_byte_identical() {
 #[test]
 fn holes_are_zeros_found_without_reading() {
     let tmp = scratch("holes");
-    let c = CHUNK_SIZE;
+    // A small chunk keeps the file small; a multiple of 64 KiB so holes still show on 4 KiB blocks.
+    let c: u64 = 64 << 10;
     let path = tmp.join("sparse.img");
-    let bytes = sparse(&path, 40 * c, &[(1, &patterned(1, 4096)), (30, &patterned(2, CHUNK_SIZE as usize))]);
+    let written = [(1, 4096), (30, c as usize)];
+    let bytes = sparse_at(&path, 40 * c, c, &[(1, &patterned(1, 4096)), (30, &patterned(2, c as usize))]);
     let f = fs::File::open(&path).expect("open");
-    // Every nonzero byte is in a reported data range (a file system may report more).
+    // Every written region is inside a reported data range (a file system may report more).
     if let Some(ranges) = crate::store::data_ranges(&f, 40 * c) {
-        for (i, _) in bytes.iter().enumerate().filter(|(_, b)| **b != 0) {
-            assert!(ranges.iter().any(|&(s, e)| s <= i as u64 && (i as u64) < e), "byte {i} in {ranges:?}");
+        for (i, len) in written {
+            let (s, e) = (i * c, i * c + len as u64);
+            assert!(ranges.iter().any(|&(rs, re)| rs <= s && e <= re), "region {s}..{e} in {ranges:?}");
         }
     }
     let d = crate::store::plan_disk_against("simee/userdata.img", &path, None, c).expect("plan");
