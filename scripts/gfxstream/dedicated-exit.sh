@@ -9,13 +9,17 @@
 #
 # rounds defaults to 50. `bind` binds the memory first: the control, which any renderer survives.
 # Builds the program with the newest NDK under $ANDROID_HOME/ndk (ANDROID_NDK_ROOT wins) and
-# pushes it to /data/local/tmp. Prints one line per round; exits 1 when the emulator is gone.
+# pushes it to /data/local/tmp. Prints one line per round; exits 1 when the emulator is gone, 2 when the program fails to run.
 set -uo pipefail
 usage="usage: scripts/gfxstream/dedicated-exit.sh <serial> <emulator pid> [rounds] [bind]"
 serial=${1:?$usage}
 pid=${2:?$usage}
 rounds=${3:-50}
 mode=${4:-}
+kill -0 "$pid" 2>/dev/null || {
+  echo "dedicated-exit: no process $pid" >&2
+  exit 2
+}
 here=$(cd "$(dirname "$0")" && pwd)
 sdk=${ANDROID_HOME:-$HOME/Library/Android/sdk}
 adb() { "$sdk/platform-tools/adb" -s "$serial" "$@"; }
@@ -38,7 +42,10 @@ alive() {
   exit 1
 }
 for ((r = 1; r <= rounds; r++)); do
-  adb shell /data/local/tmp/simee-dedicated-exit "$mode" >/dev/null
+  adb shell /data/local/tmp/simee-dedicated-exit "$mode" >/dev/null || {
+    echo "round $r: dedicated-exit failed to run on the device (no Vulkan, wrong ABI or a failed allocation)" >&2
+    exit 2
+  }
   sleep 1
   alive "$r" "a process exited with unbound dedicated memory"
   adb shell am start -W -n com.android.settings/.Settings >/dev/null

@@ -731,8 +731,10 @@ the dead process's buffers and images before its memory. MoltenVK records a dedi
 its memory at allocation, and an unbound resource never takes itself out when destroyed, so
 `vkFreeMemory` then calls through the freed object (SIGSEGV in `MVKDeviceMemory::~MVKDeviceMemory`,
 under `FrameBuffer::Impl::cleanupGuestProcess`). MoltenVK 1.4.1 and newer write through it
-instead of calling it, which still corrupts the heap. The fix frees the memory first, in the
-fork's `destroyDeviceObjects`. `scripts/gfxstream/dedicated-exit.sh <serial> <emu pid>` triggers
+instead of calling it, which still corrupts the heap. The fix frees the memory first, in
+`destroyDeviceObjects`: auto-mobile-oss/gfxstream PR #2, which no renderer release carries yet.
+It covers teardown only: a guest app that destroys an unbound dedicated resource and then frees
+its memory still hits the same use-after-free. `scripts/gfxstream/dedicated-exit.sh <serial> <emu pid>` triggers
 it on demand. Both renderers die on its first round; the patched fork survived 50 rounds.
 
 AVD defaults favor cheap, fast boots: 720×1280 screen, 2 GB RAM, 4 vCPU, 4 GB data.
