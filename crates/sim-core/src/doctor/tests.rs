@@ -98,6 +98,14 @@ fn a_healthy_mac_has_nothing_to_fix() {
 }
 
 #[test]
+fn the_saved_setting_is_named_when_it_chose_the_sdk() {
+    let mut facts = mac();
+    facts.android.sdk_source = "simee's SDK location setting".into();
+    let all = findings(&facts);
+    assert_eq!(find(&all, "sdk").finding, "Android SDK at /sdk (chosen by simee's SDK location setting)");
+}
+
+#[test]
 fn linux_reports_kvm_not_a_macs_advice() {
     let ok = findings(&linux(kvm(true, true), "x86_64", "x86_64"));
     assert_eq!(find(&ok, "android").status, Level::Ok);

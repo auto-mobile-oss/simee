@@ -10,7 +10,9 @@ mod clock_gate;
 mod flock;
 mod hpack;
 mod journal;
+mod log_ring;
 mod loss;
+mod perf_store;
 mod redir;
 mod sdk_channel;
 mod signpost;
@@ -28,9 +30,11 @@ fn main() {
         Box::new(clock_gate::ClockGateTest),
         Box::new(audio_tee::AudioTeeTest),
         Box::new(journal::JournalTest),
-        Box::new(loss::LossTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(hpack::HpackTest),
+        Box::new(perf_store::PerfStoreTest),
+        Box::new(log_ring::LogRingTest),
+        Box::new(loss::LossTest),
     ];
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");
