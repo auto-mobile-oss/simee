@@ -288,8 +288,10 @@ mod tests {
         assert_eq!(get(rows, "app.dev.simee.leaky.energy.w"), Some(0.25));
     }
 
+    #[cfg(unix)]
     const PASS: &str = include_str!("../../sim-core/testdata/app-usage-android-api36.txt");
 
+    #[cfg(unix)]
     fn sh(script: &str) -> Command {
         let mut c = Command::new("sh");
         c.args(["-c", script]);
@@ -307,6 +309,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn until_ended(s: &Stream) {
         let start = Instant::now();
         while !s.ended() {
