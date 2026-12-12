@@ -174,10 +174,10 @@ mod tests {
         assert_eq!(sent[0].0, "identity");
         let (method, params) = &sent[1];
         assert_eq!(method, "scene_record");
-        let cwd = std::env::current_dir().expect("cwd");
-        assert_eq!(params["output"]["path"], json!(cwd.join("out/take.mp4")));
-        assert_eq!(params["output"]["frames_dir"], json!(cwd.join("frames")));
-        assert_eq!(params["path"], json!(cwd.join("one.png")));
+        let abs = |p: &str| json!(std::path::absolute(p).expect("absolute").to_string_lossy());
+        assert_eq!(params["output"]["path"], abs("out/take.mp4"));
+        assert_eq!(params["output"]["frames_dir"], abs("frames"));
+        assert_eq!(params["path"], abs("one.png"));
         assert_eq!(params["output"]["renderer"], "gpu");
         assert_eq!(params["device"], "p");
     }
