@@ -20,6 +20,7 @@ mod flock;
 mod guest_time;
 mod hpack;
 mod hub;
+mod image_caches;
 mod journal;
 mod lease;
 mod log_ring;
@@ -70,6 +71,7 @@ fn main() {
         Box::new(farm::FarmTest { ceiling: false }),
         Box::new(farm::FarmTest { ceiling: true }),
         Box::new(bundle::BundleTest),
+        Box::new(image_caches::ImageCachesTest),
     ];
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");
