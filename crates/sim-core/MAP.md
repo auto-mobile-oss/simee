@@ -81,6 +81,7 @@
 - `framebuffer.rs` (which framebuffer port is an Apple device's main display)
 - `generated.rs` (generated blocks in hand-written docs, #1764: the text between `<!-- generated:NAME -->` and `<!-- /generated -->` spliced, read back and escaped for a table cell; pure text, the caller does the file I/O)
 - `gesture_classify.rs` (recorded touch samples classified into `tap`, `long_press`, `swipe`, `drag`, `pinch`, `two_finger_tap`, `two_finger_drag` and `multi_touch` gestures with timing, #2521: sessions run first down to last up by pointer id, a stationary touch is a tap or a long press, a moving one a swipe or drag by its speed over the last 80 ms, two pointers at once a pinch when their distance changed; the pure half of `input_record_stop`)
+- `getevent.rs` (`getevent -lt` text read into `gesture_classify` samples, #3576: Protocol B slots, a contact starts and ends on `ABS_MT_TRACKING_ID`, a contact with no `POSITION` line keeps its slot's last coordinates (unknown ones are `NaN`), each `SYN_REPORT` emits its frame's samples, raw values scale to pixels from the axis ranges, the natural display size and the rotation in force at the contact's down; the stock half of `input_record_stop`; fixtures and READMEs in `testdata/getevent/`)
 - geometry
 - gesture planning
 - `getprop.rs` (`getprop`, #2474: the bare `getprop` listing as a map, multi-line values kept, and the caller's keys picked from it with the missing ones named)
