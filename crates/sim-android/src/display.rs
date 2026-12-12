@@ -427,7 +427,7 @@ impl Ring {
         }
         // The seqlock reader's barriers: the pixels are read after the header, and the second
         // read of the sequence number after the pixels (the syscalls order them in practice).
-        std::sync::atomic::fence(Ordering::Acquire);
+        sim_seqlock::fence_before_data();
         let data = self.layout.slot_data_offset(slot);
         match &self.source {
             Source::File(file) => {
@@ -442,7 +442,7 @@ impl Ring {
                 view.read_at(data as usize, buf);
             }
         }
-        std::sync::atomic::fence(Ordering::Acquire);
+        sim_seqlock::fence_after_data();
         let mut seq = [0u8; 8];
         self.read_at(&mut seq, at)?;
         Ok(before.read_is_whole(u64::from_le_bytes(seq), header.frame))
