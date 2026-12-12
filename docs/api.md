@@ -1761,7 +1761,10 @@ core over 120 s, and `adb shell echo ok` answered 29-62 ms after the resume. It 
   guest whose clock Android corrected meanwhile isn't carried ahead; a record with no skew adds
   `frozen_ms` as `clock {offset_ms}` does. `clock_stepped_ms`, or `clock_error` when it couldn't.
   A method that unparks first puts the same failures (a clock not stepped, a readiness wait that
-  ran out) in a `warning` on its own result, as the record is gone by then.
+  ran out) in a `warning` on its own result, as the record is gone by then. An unpark holds the
+  record's lock until the clock is stepped, and a park reads the skew under that lock, so a park
+  right after an unpark records the stepped clock, not the freeze's lag (#3685); a park that waits
+  over 10 s for the lock is refused and says so.
 - **Readiness.** `ready` waits until adb's shell answers `echo ok` (each try limited to 2 s, as a
   frozen guest holds a shell open), then steps the clock; `answer_ms` and `ready_ms` time it from
   the resume.
