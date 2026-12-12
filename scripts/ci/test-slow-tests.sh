@@ -34,15 +34,15 @@ slow_test="simee-hostclock tests::mono_ns_advances_with_real_time"
 
 # The real report: slowest first (0.036, 0.019, then a 0.018 s tie broken by name).
 # shellcheck disable=SC2016 # the backticks are literal, for sed
-order=$(slow --report "$data/junit.xml" --baseline "$none" --top 3 | grep -E '^\| [0-9]' | sed -E 's/^\| ([0-9]+) .*`([^`]+)`.*/\1 \2/')
+order=$(slow --report "$data/junit-real.xml" --baseline "$none" --top 3 | grep -E '^\| [0-9]' | sed -E 's/^\| ([0-9]+) .*`([^`]+)`.*/\1 \2/')
 if [ "$order" = $'1 tests::mono_ns_advances_with_real_time\n2 tests::the_timebase_is_a_ratio_and_known_on_this_host\n3 tests::header_and_layout' ]; then
   echo "ok   the real report lists its slowest tests in order"
 else
   echo "FAIL the real report order: $order"
   fails=$((fails + 1))
 fi
-check "the real report passes with no baseline" 0 "Slowest tests \(7 run\)" --report "$data/junit.xml" --baseline "$none"
-check "--top limits the rows" 0 "" --report "$data/junit.xml" --baseline "$none" --top 2
+check "the real report passes with no baseline" 0 "Slowest tests \(7 run\)" --report "$data/junit-real.xml" --baseline "$none"
+check "--top limits the rows" 0 "" --report "$data/junit-real.xml" --baseline "$none" --top 2
 
 # The edited copy.
 check "a new test over the budget fails" 1 "mono_ns_advances_with_real_time. took 4.250 s" --report "$data/junit-slow.xml" --baseline "$none"
@@ -81,7 +81,7 @@ check "an empty report exits 2" 2 "cannot read the JUnit report" --report "$work
 check "a report with no tests exits 2" 2 "no test cases" --report "$work/nocases.xml"
 check "a malformed time exits 2" 2 "no numeric time" --report "$work/badtime.xml"
 check "a missing report exits 2" 2 "cannot read the JUnit report" --report "$work/missing.xml"
-check "a malformed baseline exits 2" 2 "expected .binary test seconds." --report "$data/junit.xml" --baseline "$work/badbaseline"
+check "a malformed baseline exits 2" 2 "expected .binary test seconds." --report "$data/junit-real.xml" --baseline "$work/badbaseline"
 
 [ "$fails" = 0 ] && echo "all slow-tests checks passed" || echo "$fails check(s) failed"
 [ "$fails" = 0 ]
