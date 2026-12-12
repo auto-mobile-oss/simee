@@ -1102,5 +1102,36 @@ fn the_stop_wait_reads_proc_on_a_real_shell() {
     assert_eq!(run(None), ("gone".to_owned(), false));
     assert_eq!(run(Some(b"/system/bin/sh\0-c\0sleep\0")), ("gone".to_owned(), false), "a reused pid isn't the server");
     assert_eq!(run(Some(b"app_process\0/system/bin\0SimeeUi\0")), ("alive".to_owned(), true));
+    assert_eq!(
+        run(Some(b"/system/bin/sh\0-c\0ps -A | grep SimeeUi\0")),
+        ("gone".to_owned(), false),
+        "a shell that mentions SimeeUi isn't the server"
+    );
+    // A pid file another caller's server wrote survives the old server's exit.
+    let _ = std::fs::remove_dir_all(proc_dir.join("812"));
+    std::fs::write(&pid_file, "900 v\n").expect("pid file");
+    let script =
+        stop_wait_script(812, 2).replace("/proc/", &format!("{}/", proc_dir.display())).replace(PID_FILE, &pid_file.to_string_lossy());
+    let out = Command::new("/bin/sh").arg("-c").arg(&script).output().expect("sh");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "gone");
+    assert_eq!(std::fs::read_to_string(&pid_file).expect("kept"), "900 v\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The kill guard on a real shell: it kills only a process whose command line is the server's.
+#[cfg(unix)]
+#[test]
+fn the_kill_guard_spares_a_shell_that_mentions_the_server() {
+    let dir = std::env::temp_dir().join(format!("simee-ui-kill-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("812")).expect("dir");
+    let run = |cmdline: &[u8]| {
+        std::fs::write(dir.join("812/cmdline"), cmdline).expect("cmdline");
+        let script = kill_script(812).replace("/proc/", &format!("{}/", dir.display())).replace("kill 812", "echo killed");
+        let out = Command::new("/bin/sh").arg("-c").arg(&script).output().expect("sh");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    assert_eq!(run(b"/system/bin/sh\0-c\0ps -A | grep SimeeUi\0"), "");
+    assert_eq!(run(b"app_process\0/system/bin\0SimeeUi\0"), "killed");
     let _ = std::fs::remove_dir_all(&dir);
 }

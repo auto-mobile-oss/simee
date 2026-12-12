@@ -271,13 +271,27 @@ fn probe_script() -> String {
 /// How many times [`stop_wait_script`] looks for the server before it gives up: [`STOP_LIMIT`].
 const STOP_POLLS: u32 = (STOP_LIMIT.as_millis() / POLL.as_millis()) as u32;
 
+/// The shell test that `pid`'s command line is the server's own (`app_process /system/bin SimeeUi`
+/// from its start), anchored as [`probe_script`]'s `ps` match is: a shell whose command line only
+/// mentions `SimeeUi` (a probe, the start line, `grep SimeeUi`) that reuses the pid doesn't match.
+fn is_server_cmdline(pid: u32) -> String {
+    format!("tr '\\0' ' ' < /proc/{pid}/cmdline 2>/dev/null | grep -q '^app_process[0-9]* /system/bin {CLASS} '")
+}
+
+/// The guest-side kill of `pid`, only while it is the server.
+fn kill_script(pid: u32) -> String {
+    format!("{} && kill {pid}; true", is_server_cmdline(pid))
+}
+
 /// The guest-side wait for the server `pid` to exit: `gone` (and the pid file removed) once no
-/// `SimeeUi` process has that pid, `alive` after `polls` looks [`POLL`] apart that all found it.
+/// `SimeeUi` process has that pid (the pid file is removed only if it still names it, as another
+/// caller's server may have written its own), `alive` after `polls` looks [`POLL`] apart that all found it.
 fn stop_wait_script(pid: u32, polls: u32) -> String {
     format!(
-        "i=0; while [ -d /proc/{pid} ] && tr '\\0' ' ' < /proc/{pid}/cmdline 2>/dev/null | grep -q {CLASS}; do \
+        "i=0; while [ -d /proc/{pid} ] && {server}; do \
          i=$((i+1)); if [ $i -ge {polls} ]; then echo alive; exit 0; fi; sleep {poll}; done; \
-         rm -f {PID_FILE}; echo gone",
+         if read p v < {PID_FILE} && [ \"$p\" = {pid} ]; then rm -f {PID_FILE}; fi; echo gone",
+        server = is_server_cmdline(pid),
         poll = POLL.as_secs_f32()
     )
 }
@@ -505,7 +519,7 @@ impl Adb {
         };
         let released = self.ui_connect().and_then(|mut c| c.release()).is_ok();
         if !released {
-            self.shell(&format!("tr '\\0' ' ' < /proc/{pid}/cmdline 2>/dev/null | grep -q {CLASS} && kill {pid}; true"), query)?;
+            self.shell(&kill_script(pid), query)?;
         }
         // The guest waits for the exit, so a loaded host spawns one adb call, not one per poll; a
         // call the host was too loaded to finish is asked again until `deadline` (#2104).
