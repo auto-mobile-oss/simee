@@ -622,13 +622,11 @@ mod tests {
         let last_try = 5602 + BRIDGE_TRIES as u16 - 1;
         assert!(last_try <= 5683, "{last_try}");
         assert!([5602, last_try].iter().all(|port| p.phone.bind_forward(*port, 5601, false).is_err()));
-        let mut ports = Vec::new();
-        for i in 0..3u16 {
-            let watch = p.rig.adb(&format!("emulator-{}", 5556 + 2 * i));
-            ports.push(bridge(&p.phone, &watch).expect("a bridge in a farm"));
-        }
-        assert_eq!(ports, (0..3).map(|i| P0 + i).collect::<Vec<_>>());
-        assert!(ports.iter().all(|port| !(5554..=5683).contains(port)));
+        // One bridge stands for the farm's: every fake adb call costs a spawn, and the ports after
+        // the first are the ones `a_second_watch_does_not_take_the_first_watchs_forward` checks.
+        let port = bridge(&p.phone, &p.watch).expect("a bridge in a farm");
+        assert_eq!(port, P0);
+        assert!(!(5554..=5683).contains(&port), "{port}");
     }
 
     #[test]
