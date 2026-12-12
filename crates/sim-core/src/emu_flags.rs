@@ -1,6 +1,22 @@
-//! The SDK emulator's flags emu doesn't act on: which of them is harmless, which changes what a
-//! script gets, and which changes what boots (the table is in docs/android.md "SDK emulator
-//! flags", and a test keeps the two in step). Flags emu implements are matched in `args::parse` and never reach here.
+//! The SDK emulator's flags `emu` knows but doesn't act on: which of them is harmless, which
+//! changes what a script gets, and which changes what boots (the table is in docs/android.md "SDK
+//! emulator flags", and a test in `apps/emu` keeps the two in step). Flags emu implements are
+//! matched in its `args::parse` and never reach here; a name in neither is refused the way stock
+//! refuses it ([`unknown_option`]).
+
+/// What stock prints on stderr for a flag it doesn't know, `arg` as given (dashes included), before
+/// it exits with status 1 (SDK emulator 37.2.13: `emulator -avd <name> -bogus-flag`). Only the first
+/// unknown flag is named.
+pub fn unknown_option(arg: &str) -> String {
+    format!("unknown option: {arg}\nplease use -help for a list of valid options")
+}
+
+/// The `unknown option: <flag>` line of an emu's output (its stderr or log), if it has one. emu
+/// prints it before its `please use -help` line, so a caller that reports only the last line
+/// loses the flag; this finds the line that names it.
+pub fn unknown_option_line(output: &str) -> Option<&str> {
+    output.lines().map(str::trim).find(|l| l.strip_prefix("unknown option:").is_some_and(|f| !f.trim().is_empty()))
+}
 
 /// What ignoring a flag costs the script that passed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,7 +36,7 @@ pub struct Stock {
     pub takes_value: bool,
 }
 
-pub(crate) const HARMLESS_VALUE: &[&str] = &[
+pub const HARMLESS_VALUE: &[&str] = &[
     "skin",
     "skindir",
     "keyset",
@@ -68,7 +84,7 @@ pub(crate) const HARMLESS_VALUE: &[&str] = &[
     "vulkan-validation-include-filter",
 ];
 
-pub(crate) const HARMLESS_SWITCH: &[&str] = &[
+pub const HARMLESS_SWITCH: &[&str] = &[
     "qt-hide-window",
     "grpc-use-token",
     "grpc-use-jwt",
@@ -110,7 +126,7 @@ pub(crate) const HARMLESS_SWITCH: &[&str] = &[
     "vulkan-validation",
 ];
 
-pub(crate) const UNSUPPORTED_VALUE: &[&str] = &[
+pub const UNSUPPORTED_VALUE: &[&str] = &[
     "ports",
     "packet-streamer-endpoint",
     "feature",
@@ -174,7 +190,7 @@ pub(crate) const UNSUPPORTED_VALUE: &[&str] = &[
     "qemu-top-dir",
 ];
 
-pub(crate) const UNSUPPORTED_SWITCH: &[&str] = &[
+pub const UNSUPPORTED_SWITCH: &[&str] = &[
     "shell",
     "snapshot-list",
     "no-passive-gps",
@@ -201,7 +217,7 @@ pub(crate) const UNSUPPORTED_SWITCH: &[&str] = &[
     "share-vid",
 ];
 
-pub(crate) const BOOT_VALUE: &[&str] = &[
+pub const BOOT_VALUE: &[&str] = &[
     "kernel",
     "ramdisk",
     "system",
@@ -217,7 +233,7 @@ pub(crate) const BOOT_VALUE: &[&str] = &[
     "init-data",
 ];
 
-pub(crate) const BOOT_SWITCH: &[&str] = &["writable-system", "fuchsia"];
+pub const BOOT_SWITCH: &[&str] = &["writable-system", "fuchsia"];
 
 /// `flag` (without its dashes) as stock's `emulator -help-all` lists it, or None for a name stock
 /// doesn't have: a typo, or a newer flag than this table.
@@ -278,6 +294,21 @@ mod tests {
         assert_eq!((s.class, s.takes_value), (Class::Harmless, false));
         assert_eq!(lookup("debug-metrics").map(|s| s.class), Some(Class::Harmless));
         assert!(lookup("frobnicate").is_none());
+    }
+
+    #[test]
+    fn the_unknown_option_line_is_found_in_stocks_two_line_output() {
+        let out = unknown_option("-bogus-flag");
+        assert_eq!(unknown_option_line(&out), Some("unknown option: -bogus-flag"));
+        assert_eq!(unknown_option_line("warning\n  unknown option: -x \nplease use -help"), Some("unknown option: -x"));
+        assert_eq!(unknown_option_line("please use -help for a list of valid options"), None);
+        assert_eq!(unknown_option_line("unknown option:\n"), None);
+    }
+
+    #[test]
+    fn an_unknown_option_reads_as_stocks() {
+        assert_eq!(unknown_option("-bogus-flag"), "unknown option: -bogus-flag\nplease use -help for a list of valid options");
+        assert_eq!(unknown_option("--bogus-flag").lines().next(), Some("unknown option: --bogus-flag"));
     }
 
     #[test]

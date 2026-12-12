@@ -1404,7 +1404,9 @@ fn launch_check(mut cmd: Command, wait: Duration) -> Result<(), String> {
     if status.success() {
         return Ok(());
     }
-    let last = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let last = sim_core::emu_flags::unknown_option_line(&text)
+        .unwrap_or_else(|| text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(""))
+        .trim();
     Err(if last.is_empty() { format!("{program} -dry-run exited ({status})") } else { last.to_owned() })
 }
 
@@ -1896,7 +1898,9 @@ impl Device {
                 && let Ok(Some(status)) = c.try_wait()
             {
                 let text = std::fs::read_to_string(&log_path).unwrap_or_default();
-                let last = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_owned();
+                let last = sim_core::emu_flags::unknown_option_line(&text)
+                    .unwrap_or_else(|| text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(""))
+                    .to_owned();
                 return Err(format!(
                     "emu exited ({status}) before booting: {} (log: {})",
                     sim_core::emu_help::exit_reason(&last),
@@ -4954,6 +4958,17 @@ esac
     }
 
     #[test]
+    fn an_emu_refusing_a_flag_fails_the_boot_naming_the_flag() {
+        let f = fixture("unknown-flag");
+        f.android.create("bad", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let d = f.android.device("bad").expect("stopped");
+        let script = "echo 'unknown option: -bogus-flag' >&2; echo 'please use -help for a list of valid options' >&2; exit 1";
+        let err = d.boot_with(&f.android, Duration::from_secs(30), sh(script)).expect_err("refused");
+        assert!(err.contains("before booting: unknown option: -bogus-flag"), "{err}");
+        assert!(!err.contains("before booting: please use -help"), "{err}");
+    }
+
+    #[test]
     fn a_boot_that_times_out_stops_and_reaps_its_emulator() {
         let f = fixture("timeout");
         f.android.create("slow", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
@@ -5965,6 +5980,11 @@ mod relaunch_tests {
             Duration::from_secs(10),
         );
         assert_eq!(e, Err("emu: error: unexpected argument '300'".into()));
+        let e = launch_check(
+            sh("echo 'unknown option: -bogus-flag' >&2; echo 'please use -help for a list of valid options' >&2; exit 1"),
+            Duration::from_secs(10),
+        );
+        assert_eq!(e, Err("unknown option: -bogus-flag".into()), "names the flag, not the -help line");
         let e = launch_check(sh("exit 3"), Duration::from_secs(10)).expect_err("failed");
         assert!(e.starts_with("/bin/sh -dry-run exited"), "{e}");
         let e = launch_check(sh("sleep 5"), Duration::from_millis(100)).expect_err("too slow");

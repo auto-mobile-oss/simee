@@ -94,6 +94,7 @@ speedup.
 | `multi_touch` with 3-5 fingers⁶ | not run | not run | pass⁶ | not run | not run | pass⁶ | not run |
 | `drag_path`⁶ | not run | not run | pass⁶ | not run | not run | pass⁶ | not run |
 | `drag_and_drop` (list reorder)⁶ | not run | not run | pass⁶ | not run | not run | pass⁶ | not run |
+| `drag_and_drop` of a home-screen icon¹⁰ | not run | not run | pass¹⁰ | not run | not run | pass with `icon_drags: true`; no touch moves one without it¹⁰ | not run |
 | `act` node actions (accessibility actions, hit-tested presses)⁷ | unsupported⁷ | unsupported⁷ | pass⁷ | not run | not run | pass⁷ | not run |
 | `watch` events: announcements, VoiceOver off⁹ | not run | not run | not run | not run | not run | pass⁹ | not run |
 
@@ -173,6 +174,16 @@ speedup.
    `UIAccessibility.post(notification: .announcement, ...)` every 2 s with VoiceOver off: every
    announcement made while `simee watch --events` ran arrived with its text and the app's bundle id,
    a median 3.4 ms after the post. Not run on the other runtimes.
+10. Home-screen icon drags (#1841, #2811; measurements in docs/research/icon-lift.md), iPhone 17.
+    iOS 26.5: `drag_and_drop`'s defaults move an icon; a first move between about 740 and 1,770 ms
+    after the press doesn't. iOS 27.2: SpringBoard pauses every icon view and `canStartDrags`
+    refuses a paused view, so no synthesized touch moves an icon (XCUITest's
+    `press(forDuration:thenDragTo:)` doesn't either). `drag_and_drop` with `icon_drags: true`
+    (CLI `--icon-drags true`) installs a shim in SpringBoard that clears that pause: Calendar
+    dropped on Settings made a folder and Photos moved, the first call taking 12.7 s because it
+    restarts SpringBoard and a second drag 1.8 s. `icon_drags: false` removes it and restarts
+    SpringBoard, and a device's shutdown ends it. On 26.5 the shim installed
+    and removed left SpringBoard stable and icons still moved. Not run on the iPhone Duo runtime.
 
 ## Safe areas and the sensor housing (#1511)
 

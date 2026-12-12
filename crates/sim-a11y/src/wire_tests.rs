@@ -760,22 +760,59 @@ fn first_difference(path: &str, a: &Value, b: &Value) -> Option<String> {
     }
 }
 
-#[test]
-fn any_diff_applied_to_its_base_gives_the_target() {
-    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-    for round in 0..60 {
+/// Three rounds of random frames through `diff`, JSON, `apply` and `verify`, from `seed` (spread by the golden-ratio constant, as xorshift's first draws follow a small seed closely). The 60
+/// rounds are twenty tests so nextest runs them in parallel: a debug build spends about 30 ms a round,
+/// nearly all of it in the test's own `json!` frames and serde at opt-level 0, not in `wire`.
+fn diff_round_trip_rounds(seed: u64) {
+    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    for round in 0..3 {
         let (a, b) = (random_frame(&mut rng, 1), random_frame(&mut rng, 2));
         let d = a.diff(&b);
         // As it travels.
         let sent: DiffFrame = serde_json::from_str(&serde_json::to_string(&d).expect("json")).expect("parse");
         let mut got = a.clone();
-        got.apply(&sent).unwrap_or_else(|e| panic!("round {round}: {e}"));
-        if let Some(at) = first_difference("", &got.to_value(), &b.to_value()) {
-            panic!("round {round}: {at}");
+        got.apply(&sent).unwrap_or_else(|e| panic!("seed {seed:#x} round {round}: {e}"));
+        // Compare first: building a path for every key is the cost of the failure message only.
+        let (got_value, want_value) = (got.to_value(), b.to_value());
+        if got_value != want_value {
+            let at = first_difference("", &got_value, &want_value);
+            panic!("seed {seed:#x} round {round}: {at:?}");
         }
-        got.verify().unwrap_or_else(|e| panic!("round {round}: {e}"));
-        assert!(b.diff(&got).is_empty(), "round {round}: nothing left to send");
+        got.verify().unwrap_or_else(|e| panic!("seed {seed:#x} round {round}: {e}"));
+        assert!(b.diff(&got).is_empty(), "seed {seed:#x} round {round}: nothing left to send");
     }
+}
+
+macro_rules! diff_round_trip_tests {
+    ($($name:ident => $seed:expr),* $(,)?) => {$(
+        #[test]
+        fn $name() {
+            diff_round_trip_rounds($seed);
+        }
+    )*};
+}
+
+diff_round_trip_tests! {
+    any_diff_applied_to_its_base_gives_the_target_0 => 1,
+    any_diff_applied_to_its_base_gives_the_target_1 => 2,
+    any_diff_applied_to_its_base_gives_the_target_2 => 3,
+    any_diff_applied_to_its_base_gives_the_target_3 => 4,
+    any_diff_applied_to_its_base_gives_the_target_4 => 5,
+    any_diff_applied_to_its_base_gives_the_target_5 => 6,
+    any_diff_applied_to_its_base_gives_the_target_6 => 7,
+    any_diff_applied_to_its_base_gives_the_target_7 => 8,
+    any_diff_applied_to_its_base_gives_the_target_8 => 9,
+    any_diff_applied_to_its_base_gives_the_target_9 => 10,
+    any_diff_applied_to_its_base_gives_the_target_10 => 11,
+    any_diff_applied_to_its_base_gives_the_target_11 => 12,
+    any_diff_applied_to_its_base_gives_the_target_12 => 13,
+    any_diff_applied_to_its_base_gives_the_target_13 => 14,
+    any_diff_applied_to_its_base_gives_the_target_14 => 15,
+    any_diff_applied_to_its_base_gives_the_target_15 => 16,
+    any_diff_applied_to_its_base_gives_the_target_16 => 17,
+    any_diff_applied_to_its_base_gives_the_target_17 => 18,
+    any_diff_applied_to_its_base_gives_the_target_18 => 19,
+    any_diff_applied_to_its_base_gives_the_target_19 => 20,
 }
 
 #[test]

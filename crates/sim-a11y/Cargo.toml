@@ -22,6 +22,8 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 # `uiautomator`: a window dump is a small read-only XML tree.
 roxmltree.workspace = true
+# `audit`: a finding's fingerprint.
+sha2.workspace = true
 
 [lints]
 workspace = true
