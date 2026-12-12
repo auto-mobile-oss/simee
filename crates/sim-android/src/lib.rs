@@ -113,6 +113,12 @@ pub struct Android {
     /// The settings agent's dex to push (`settings_agent`), in place of the one built and cached
     /// on this host.
     pub settings_agent_dex: Option<PathBuf>,
+    /// The pause between two of `settle`'s probes, in place of a second. A test's fake guest moves
+    /// its uptime on per probe, so its probes needn't be a second apart.
+    pub settle_every: Option<Duration>,
+    /// The deadlines of the adb this hands out ([`Device::adb`], [`Device::adb_stock`]); production
+    /// keeps the defaults, a test shortens the waits it would otherwise sit through.
+    pub adb_deadlines: apps::Deadlines,
 }
 
 impl Default for Android {
@@ -356,7 +362,15 @@ impl Android {
     /// [`Android::new`] sharing `stock`, the stock-emulator lookups' memory, with whoever else
     /// holds it (every `Android` of [`Android::new`] shares the process's one).
     pub fn with_stock(env: Env, stock: std::sync::Arc<listing::StockCache>) -> Self {
-        Android { env, running_dir: emu_avd::running_dir(), xserver: None, stock, settings_agent_dex: None }
+        Android {
+            env,
+            running_dir: emu_avd::running_dir(),
+            xserver: None,
+            stock,
+            settings_agent_dex: None,
+            settle_every: None,
+            adb_deadlines: apps::Deadlines::default(),
+        }
     }
 
     /// [`Android::new`] asking `host` about processes instead of the kernel.
@@ -367,6 +381,8 @@ impl Android {
             xserver: None,
             stock: std::sync::Arc::new(listing::StockCache::new(host)),
             settings_agent_dex: None,
+            settle_every: None,
+            adb_deadlines: apps::Deadlines::default(),
         }
     }
 
@@ -1419,7 +1435,7 @@ fn launch_check(mut cmd: Command, wait: Duration) -> Result<(), String> {
     if status.success() {
         return Ok(());
     }
-    let last = sim_core::emu_flags::unknown_option_line(&text)
+    let last = sim_core::emu_flags::flag_error_line(&text)
         .unwrap_or_else(|| text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(""))
         .trim();
     Err(if last.is_empty() { format!("{program} -dry-run exited ({status})") } else { last.to_owned() })
@@ -1913,7 +1929,7 @@ impl Device {
                 && let Ok(Some(status)) = c.try_wait()
             {
                 let text = std::fs::read_to_string(&log_path).unwrap_or_default();
-                let last = sim_core::emu_flags::unknown_option_line(&text)
+                let last = sim_core::emu_flags::flag_error_line(&text)
                     .unwrap_or_else(|| text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(""))
                     .to_owned();
                 return Err(format!(
@@ -4973,6 +4989,16 @@ esac
     }
 
     #[test]
+    fn an_emu_refusing_boot_flags_fails_the_boot_naming_them_and_the_lenient_flag() {
+        let f = fixture("refused-boot-flag");
+        f.android.create("bad", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let d = f.android.device("bad").expect("stopped");
+        let script = "echo 'warning: x' >&2; echo \"emu: error: refusing stock flags that change what boots, which emu doesn't implement: -kernel /k (pass -simee-lenient-flags to ignore them with a warning)\" >&2; echo 'later' >&2; exit 1";
+        let err = d.boot_with(&f.android, Duration::from_secs(30), sh(script)).expect_err("refused");
+        assert!(err.contains("before booting:") && err.contains("-kernel /k") && err.contains("-simee-lenient-flags"), "{err}");
+    }
+
+    #[test]
     fn an_emu_refusing_a_flag_fails_the_boot_naming_the_flag() {
         let f = fixture("unknown-flag");
         f.android.create("bad", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
@@ -6000,6 +6026,12 @@ mod relaunch_tests {
             Duration::from_secs(10),
         );
         assert_eq!(e, Err("unknown option: -bogus-flag".into()), "names the flag, not the -help line");
+        let e = launch_check(
+            sh("echo \"emu: error: refusing stock flags that change what boots, which emu doesn't implement: -kernel /k (pass -simee-lenient-flags to ignore them with a warning)\" >&2; exit 1"),
+            Duration::from_secs(10),
+        )
+        .expect_err("refused");
+        assert!(e.contains("-kernel /k") && e.contains("-simee-lenient-flags"), "{e}");
         let e = launch_check(sh("exit 3"), Duration::from_secs(10)).expect_err("failed");
         assert!(e.starts_with("/bin/sh -dry-run exited"), "{e}");
         let e = launch_check(sh("sleep 5"), Duration::from_millis(100)).expect_err("too slow");

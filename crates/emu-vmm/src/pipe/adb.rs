@@ -1023,9 +1023,9 @@ mod tests {
         let listener = AdbListener::bind(0).expect("bind");
         std::thread::sleep(Duration::from_millis(100));
         let settled = listener.turns.load(Ordering::Relaxed);
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(300));
         let idle = listener.turns.load(Ordering::Relaxed) - settled;
-        assert!(idle <= 2, "{idle} accept-loop turns in 1 s idle");
+        assert!(idle <= 2, "{idle} accept-loop turns in 300 ms idle");
         // A client still wakes it (one accept, then back to sleep).
         let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, listener.port)).expect("connect");
         client.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");

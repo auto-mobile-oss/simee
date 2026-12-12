@@ -70,8 +70,12 @@ SDK emulator flag is in [SDK emulator flags](#sdk-emulator-flags-3274).
 
 A script that passes a flag emu doesn't implement must find out when it starts, not from what the
 device does. Every stock flag emu doesn't act on is classed in `crates/sim-core/src/emu_flags.rs`,
-and each prints a stderr line naming it, without `-verbose`. None of these is refused by default, so
-a script written for stock keeps starting; `-strict-flags` refuses every one of them, naming each.
+and each prints a stderr line naming it, without `-verbose`. The Harmless and Unsupported ones are
+not refused by default, so a script written for stock keeps starting; `-strict-flags` refuses every
+one of them, naming each. The Boot-changing ones are refused by default (owner decision,
+2026-12-12): ignoring `-kernel` or `-system` boots a different device than the script asked for.
+`-simee-lenient-flags` ignores them with the warning instead. When emu implements one, its name
+leaves `BOOT_VALUE` or `BOOT_SWITCH` in `emu_flags.rs` and gains a `parse` arm: one table line.
 A flag stock doesn't have either is refused as stock refuses it: the same two stderr lines
 (`unknown option: -bogus-flag`, then `please use -help for a list of valid options`) and exit
 status 1, naming the first such flag.
@@ -88,10 +92,10 @@ emulator accepts it, that is a reason to file an issue (the fixture is then repl
 | Implemented | `-avd`/`@name`, `-port`, `-cores`, `-memory`, `-read-only`, `-wipe-data`, `-show-kernel`, `-verbose`/`-debug-init`, `-logcat`, `-logcat-output`, `-no-boot-anim`, `-no-window`, `-no-audio`/`-noaudio`, `-audio none`, `-allow-host-audio`, `-gpu`, `-grpc`, `-netspeed`, `-netdelay`, `-netfast`, `-camera-back`, `-camera-front`, `-prop`, `-sysdir`, `-accel`/`-no-accel` (software mode only), `-accel-check`, `-list-avds`, `-version`, `-help` | acts on it |
 | Harmless | `-skin`, `-skindir`, `-keyset`, `-scale`, `-dpi-device`, `-metrics-to-file`, `-metrics-collection`, `-idle-grpc-timeout`, `-grpc-tls-key`, `-grpc-tls-cert`, `-grpc-tls-ca`, `-grpc-allowlist`, `-engine`, `-debug`, `-charmap`, `-studio-params`, `-audio-in`, `-audio-out`, `-cpu-delay`, `-onion`, `-onion-alpha`, `-onion-rotation`, `-trace`, `-code-profile`, `-shared-net-id`, `-nand-limits`, `-gps`, `-waterfall`, `-stdouterr-file`, `-sim-access-rules-file`, `-rootcanal-default-commands-file`, `-rootcanal-controller-properties-file`, `-icc-profile`, `-help-keyset-file`, `-accel`, `-window-size`, `-lcd-scaling-factor`, `-display-modality`, `-crash-report-mode`, `-perf-stat`, `-google-maps-key`, `-adb-path`, `-monitor-adb`, `-vulkan-validation-exclude-filter`, `-vulkan-validation-include-filter`, `-qt-hide-window`, `-grpc-use-token`, `-grpc-use-jwt`, `-no-skin`, `-noskin`, `-no-jni`, `-nojni`, `-use-system-libs`, `-no-hidpi-scaling`, `-no-mouse-reposition`, `-no-location-ui`, `-no-metrics`, `-metrics-to-console`, `-restart-when-stalled`, `-ranchu`, `-no-cache`, `-nocache`, `-no-snapshot`, `-no-snapshot-load`, `-no-snapshot-save`, `-no-snapshot-update-time`, `-skip-adb-auth`, `-is-restart`, `-dynamic_skin`, `-enable-kvm`, `-raw-keys`, `-useaudio`, `-fixed-scale`, `-no-nested-warnings`, `-detect-image-hang`, `-no-accel`, `-log-detailed`, `-log-nofilter`, `-grpc-ui`, `-hands-in-space`, `-no-display-layout`, `-no-snapstorage`, `-use-keycode-forwarding`, `-vulkan-validation`, `-debug-<tag>`, `-debug-no-<tag>`, `-help-<option>` | no effect on the guest here; `emu: no effect here, ignored: ...` (`-no-snapshot*` and `-no-cache` match emu: every boot is a full boot) |
 | Unsupported | `-ports`, `-packet-streamer-endpoint`, `-feature`, `-virtualscene-poster`, `-dns-server`, `-http-proxy`, `-timezone`, `-shell-serial`, `-snapshot`, `-snapstorage`, `-id`, `-selinux`, `-radio`, `-cache-size`, `-gsm-modem`, `-phone-number`, `-change-language`, `-change-country`, `-change-locale`, `-wifi-client-port`, `-wifi-server-port`, `-wifi-tap`, `-wifi-tap-script-up`, `-wifi-tap-script-down`, `-wifi-user-mode-options`, `-tcpdump`, `-report-console`, `-acpi-config`, `-bootchart`, `-screen`, `-check-snapshot-loadable`, `-quit-after-boot`, `-camera-delay-adjust`, `-netsim-args`, `-record-session`, `-save-path`, `-ui-only`, `-systemui-renderer`, `-vsync-rate`, `-gnss-file-path`, `-gnss-grpc-port`, `-multidisplay`, `-android-serialno`, `-append-userspace-opt`, `-avd-arch`, `-modem-simulator-port`, `-net-socket`, `-net-tap`, `-net-tap-script-up`, `-net-tap-script-down`, `-network-user-mode-options`, `-vmnet-bridged`, `-vmnet-end-address`, `-vmnet-start-address`, `-vmnet-subnet-mask`, `-virtio-console`, `-usb-passthrough`, `-unix-pipe`, `-wifi-mac-address`, `-wifi-socket`, `-qemu-top-dir`, `-shell`, `-snapshot-list`, `-no-passive-gps`, `-no-sim`, `-webcam-list`, `-delay-adb`, `-force-snapshot-load`, `-netsim`, `-no-netsim`, `-lowram`, `-wait-for-debugger`, `-xts`, `-google`, `-fishtank`, `-hotplug-multi-display`, `-no-direct-adb`, `-camera-hq-edge`, `-dalvik-vm-checkjni`, `-legacy-fake-camera`, `-no-ethernet`, `-vmnet-isolated`, `-vmnet-shared`, `-qcow2-for-userdata`, `-share-vid`, `-qemu ...` | the guest or a client behaves differently from stock; `emu: not implemented, ignored: ...` |
-| Boot-changing | `-kernel`, `-ramdisk`, `-system`, `-vendor`, `-data`, `-initdata`, `-sdcard`, `-partition-size`, `-cache`, `-datadir`, `-encryption-key`, `-image`, `-init-data`, `-writable-system`, `-fuchsia` | stock boots other images, disks, a writable system or another OS with them (`-image` is the old name of `-system`), so ignoring one boots a different device; `emu: not implemented, ignored (stock boots something else with it): ...` |
+| Boot-changing | `-kernel`, `-ramdisk`, `-system`, `-vendor`, `-data`, `-initdata`, `-sdcard`, `-partition-size`, `-cache`, `-datadir`, `-encryption-key`, `-image`, `-init-data`, `-writable-system`, `-fuchsia` | stock boots other images, disks, a writable system or another OS with them (`-image` is the old name of `-system`), so ignoring one boots a different device; refused by default, and with `-simee-lenient-flags` a `emu: not implemented, ignored (stock boots something else with it): ...` line |
 | Unknown | any other name | refused as stock refuses it: `unknown option: -name` and `please use -help for a list of valid options` on stderr, exit status 1 |
 
-`-strict-flags` turns the Harmless, Unsupported and Boot-changing rows into errors (exit 1, all offenders named). The
+The Boot-changing row is an error by default (exit 1 and `refusing stock flags that change what boots`, naming each flag and `-simee-lenient-flags`); with `-simee-lenient-flags` it is a warning. `-strict-flags` turns the Harmless, Unsupported and Boot-changing rows into errors (exit 1, all offenders named), lenient or not. The
 gRPC service Android Studio's Running Devices talks to is partly there (`-grpc`: `streamAudio`,
 `injectAudio`, `getStatus`, `sendTouch`, `sendKey`, `getScreenshot` and `setVmState`); every other
 method answers UNIMPLEMENTED.
@@ -489,8 +493,11 @@ debuggable build of the app, or a userdebug or eng system image (`google_apis`, 
 
 `tasks` lists the device's tasks (id, package, windowing mode, bounds, the activity stack from root
 to top, which task is resumed) and `window_mode` moves one between fullscreen, freeform, split
-screen and picture in picture. Both run over adb; their native path (ActivityTaskManager from an
-`app_process` server) isn't built. The parser reads `dumpsys activity activities` in each layout of
+screen and picture in picture. Both run over adb. `tasks` also has a native path from API 30:
+simee's guest agent (the `app_process` server behind `settings`) asks the activity service for the
+same `activities` dump through its binder, with no shell, and the same parser reads it, so both
+paths answer alike. `window_mode`'s native path (ActivityTaskManager's calls from the agent) isn't
+built. The parser reads `dumpsys activity activities` in each layout of
 API 24-36: the task header's `mode=` (API 30+), else the enclosing `Stack #N:` or `RootTask #N:`
 header's (API 28-31), else the top activity's `mWindowingMode`; bounds from the resolved
 `bounds=[l,t][r,b]` (API 30+), the task's `mBounds=Rect(...)`, its root task's, or the top
@@ -621,9 +628,9 @@ reading it back to punch holes) on a Linux VM, against a 40 s floor for inflatin
 (`~/Library/Android/sdk` on macOS, `~/Android/Sdk` on Linux). `SDK_TEST_BASE_URL` (the variable sdkmanager honors) points provisioning at another repository,
 a mirror or a `file://` copy. An API level a tag publishes only
 at extension levels (Automotive's API 34 and 35) resolves to the newest of them. Provisioning
-works on Linux too, for preparing images and AVDs; there `-provision` skips the renderer, since
-only Apple silicon boots guests so far, and `-provision-renderer` installs the Linux one (267 MB
-on disk from a 350 MB archive, 37.3.10).
+works on Linux too: on x86_64 `-provision` installs the renderer (software mode renders with it), on
+hosts that render no guests yet (arm64 Linux) it skips it, and `-provision-renderer` installs it
+anyway (267 MB on disk from a 350 MB archive, 37.3.10).
 
 **The renderer** comes out of the SDK's `emulator` package, fetched on demand: the archive
 (420.6 MB for 37.3.10) is verified like any other, but only `emulator/lib64/**` minus
@@ -655,6 +662,30 @@ the Vulkan image instead (byte-exact, 1.3 ms for 720×1280 on lavapipe; with GL 
 wrong pixels and took 7 ms), so Linux runs the Vulkan-only renderer too. To check an install
 without a VM: `cargo run -p simee-emu-gfxstream --example renderer_caps -- [-vulkan-only] <lib64>
 [moltenvk|lavapipe|swiftshader]` prints capsets 3, 8, 9 and checks a 720×1280 readback.
+
+### The fork's renderer release (#3098)
+
+simee releases `libgfxstream_backend` from its own fork, [auto-mobile-oss/gfxstream](https://github.com/auto-mobile-oss/gfxstream)
+(first tag `simee-2026.12.12`: upstream's pin, unpatched; macOS arm64, Linux x86_64 and arm64).
+`crates/emu-sdk/renderer-pin.txt` pins the tag and, per host, the archive's size and SHA-256
+(the values are the release's `SHA256SUMS`, checked against `sha256sum` of the downloaded
+assets); `emu_sdk::fork` installs it with the verified download (a differing archive is deleted,
+never unpacked) as an overlay: a copy of Google's `lib64` (hard links where the volume allows)
+with only `libgfxstream_backend` replaced, in `$ANDROID_HOME/simee/renderer-fork/<tag>/` with a
+`fork.properties` marker naming the tag, asset and base. ANGLE, SwiftShader, the Vulkan loader
+and the ICDs keep coming from Google. It lives beside `simee/renderer/`, never in it: that
+directory's names are SDK revisions, and a fork tag would be ignored or win by number. The
+newest two tags are kept; `Sdk::prune` removes older ones.
+
+Which loads: `SIMEE_RENDERER_SOURCE=prebuilt|fork`, else Google's prebuilt, except on arm64
+Linux (Google ships none), which defaults to the fork. A preferred source that isn't installed
+falls back to the other, and `Choice::skipped` says so; so does an invalid value (ignored for the default). Only the pinned tag loads as the fork, so pinning back to an older installed tag rolls a bad release back; `prune` keeps the pinned tag. `SIMEE_RENDERER` still wins over both.
+`SIMEE_GFXSTREAM_BASE_URL` points the download at a mirror (the pin still checks it).
+`fork.rs` is the library side; not yet wired: `emu -provision-renderer` calling it, and
+`tooling_inventory` naming the source. The fork's `simee/exports.txt` is checked in as
+`crates/emu-gfxstream/exports.txt` and a test keeps it equal to the `stream_renderer_*` names
+`emu-gfxstream` looks up. Booting API 36 on the fork's build and comparing it with Google's is
+#2102.
 
 AVD defaults favor cheap, fast boots: 720×1280 screen, 2 GB RAM, 4 vCPU, 4 GB data.
 Benchmarks of the stock emulator found that smaller screens boot markedly faster and that RAM

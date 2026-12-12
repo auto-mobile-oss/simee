@@ -231,6 +231,8 @@ pub enum Source {
     SdkPackage,
     /// `<sdk>/simee/renderer/<revision>`, installed by `emu -provision-renderer`.
     Simee,
+    /// `<sdk>/simee/renderer-fork/<release>`: simee's fork of gfxstream over Google's `lib64` ([`crate::fork`]).
+    Fork,
 }
 
 /// The renderer to load and why: [`Choice::reason`] is what emu's plan line and the API print.
@@ -252,6 +254,40 @@ fn rev_text(r: Option<Revision>) -> String {
 /// simee's own ([`CURRENT`], or the newest complete install). An SDK package of unknown revision
 /// wins over simee's copy: nothing shows it older.
 pub fn choose(sdk_root: &Path, override_dir: Option<&Path>) -> Result<Option<Choice>, String> {
+    choose_for_source(sdk_root, override_dir, std::env::var(crate::fork::SOURCE_ENV).ok().as_deref())
+}
+
+/// [`choose`] with `source` as the text of [`crate::fork::SOURCE_ENV`].
+pub fn choose_for_source(sdk_root: &Path, override_dir: Option<&Path>, source: Option<&str>) -> Result<Option<Choice>, String> {
+    let (prefer, invalid) = crate::fork::preference_from(source, Host::current());
+    let mut choice = choose_with(sdk_root, override_dir, prefer)?;
+    // An invalid value falls back to the host's default, and the choice says it was ignored.
+    if let Some(c) = choice.as_mut().filter(|c| c.source != Source::Override) {
+        c.skipped.extend(invalid.map(|e| format!("{e}; ignored, using {prefer}")));
+    }
+    Ok(choice)
+}
+
+/// [`choose`] with `prefer` naming the source that wins when both Google's prebuilt and the fork's
+/// release ([`crate::fork`]) are installed. A source that is preferred but absent (or built for
+/// another architecture) falls back to the other, and says so in [`Choice::skipped`].
+pub fn choose_with(sdk_root: &Path, override_dir: Option<&Path>, prefer: crate::fork::Preference) -> Result<Option<Choice>, String> {
+    let pinned = crate::fork::pin().ok().map(|p| p.release);
+    choose_pinned(sdk_root, override_dir, prefer, pinned.as_deref())
+}
+
+/// [`choose_with`] with the fork release the pin names given. Only that tag loads as the fork:
+/// moving the pin back to an older installed tag rolls a bad release back, and a newer install
+/// the pin doesn't name is passed over. When the pinned tag isn't installed the fork is treated as
+/// absent (Google's loads, and [`Choice::skipped`] names what was passed over); only with no
+/// Google renderer at all does the newest installed tag load, as better than none.
+pub fn choose_pinned(
+    sdk_root: &Path,
+    override_dir: Option<&Path>,
+    prefer: crate::fork::Preference,
+    pinned: Option<&str>,
+) -> Result<Option<Choice>, String> {
+    use crate::fork::{self, Preference};
     let mut skipped = Vec::new();
     if let Some(dir) = override_dir {
         check_override(dir)?;
@@ -278,8 +314,50 @@ pub fn choose(sdk_root: &Path, override_dir: Option<&Path>) -> Result<Option<Cho
             let why = if skipped.is_empty() { "the SDK has none" } else { "the SDK's can't be used" };
             (o.lib64(), Source::Simee, format!("simee's r{}: {why}", o.marker.revision))
         }
-        (None, None) => return Ok(None),
+        (None, None) => (PathBuf::new(), Source::Fork, String::new()),
     };
+    let forks = fork::installed(sdk_root);
+    let found = source != Source::Fork;
+    let mut pick = forks.iter().find(|f| Some(f.marker.release.as_str()) == pinned).cloned();
+    if pick.is_none()
+        && let Some(newest) = forks.first()
+    {
+        let have: Vec<&str> = forks.iter().map(|f| f.marker.release.as_str()).collect();
+        let pin = pinned.unwrap_or("none");
+        if found {
+            skipped.push(format!(
+                "the pinned gfxstream release {pin} is not installed (installed: {}); emu -provision-renderer",
+                have.join(", ")
+            ));
+        } else {
+            skipped.push(format!(
+                "the pinned gfxstream release {pin} is not installed; using the newest installed, {}",
+                newest.marker.release
+            ));
+            pick = Some(newest.clone());
+        }
+    }
+    let own_fork = pick.filter(|f| match (file_arch(&f.lib64().join(BACKEND)), host_arch()) {
+        (Some(have), Some(host)) if have != host => {
+            skipped.push(format!("the fork's {} is built for {have}, this host runs {host}", f.marker.release));
+            false
+        }
+        _ => true,
+    });
+    match own_fork {
+        Some(f) if prefer == Preference::Fork || !found => {
+            let why = if prefer == Preference::Fork { "preferred".to_owned() } else { "no Google renderer is usable".to_owned() };
+            let reason = format!("simee's gfxstream release {} ({why}; rest of lib64 from {})", f.marker.release, f.marker.base);
+            return Ok(Some(Choice { lib64: f.lib64(), source: Source::Fork, reason, skipped }));
+        }
+        None if prefer == Preference::Fork && found && forks.is_empty() => {
+            skipped.push("the gfxstream fork release is preferred but not installed (emu -provision-renderer)".to_owned());
+        }
+        _ => {}
+    }
+    if !found {
+        return Ok(None);
+    }
     Ok(Some(Choice { lib64, source, reason, skipped }))
 }
 

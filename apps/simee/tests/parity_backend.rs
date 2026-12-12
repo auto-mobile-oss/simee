@@ -608,6 +608,26 @@ fn foreground_native_and_stock_agree_on_android() {
     assert!(run.native["pid"].as_i64().is_some_and(|p| p > 0) && run.native["task_id"].is_i64(), "{}", run.native);
 }
 
+/// `tasks` both ways (#2483): Settings opened, the guest agent's dump of the activity service and
+/// `adb shell dumpsys activity activities` give the same task list, Settings resumed in it.
+#[test]
+#[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
+fn tasks_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_AVD", "a booted AVD");
+    };
+    let mut session = sim_api::Session::default();
+    sim_api::call_method(&mut session, "launch", &json!({"device": avd, "bundle_id": "com.android.settings", "wait_foreground": true}))
+        .expect("launch Settings");
+    let run = parity("tasks", &json!({"device": avd}));
+    eprintln!("tasks parity on {avd}: {} tasks, resumed {}", run.native["count"], run.native["resumed_task"]);
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    let resumed = run.native["tasks"].as_array().expect("tasks").iter().find(|t| t["resumed"] == true).cloned();
+    assert_eq!(resumed.as_ref().map(|t| &t["package"]), Some(&json!("com.android.settings")), "{}", run.native);
+    close_settings(&mut session, &avd);
+}
+
 /// `wake_and_unlock` both ways from a locked, asleep screen (#2450): `KEYCODE_SLEEP` locks the
 /// AVD before each run, each path wakes and dismisses its swipe lock, and the two results agree
 /// (the same steps, and the same launcher in front after). A third, already unlocked, does nothing.
