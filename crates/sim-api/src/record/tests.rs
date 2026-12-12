@@ -1932,6 +1932,7 @@ mod flows {
     #[test]
     fn flows_still_unsent_at_stop_are_counted_in_the_recording_and_other_takes_keep_theirs() {
         let rig = Rig::new();
+        rig.rec.set_stop_waits(Duration::from_millis(100), STOP_PAIR_WAIT);
         let id = id_of(&rig.start(json!({})));
         let gate = stuck_flows(&rig);
         // One in flight and two queued behind it when the stop comes: all three are lost to the take.
@@ -1951,6 +1952,7 @@ mod flows {
     #[test]
     fn stop_all_drains_every_take_at_once() {
         let rig = Rig::new();
+        rig.rec.set_stop_waits(Duration::from_millis(100), STOP_PAIR_WAIT);
         let ids = [id_of(&rig.start(json!({}))), id_of(&rig.start(json!({})))];
         let gate = stuck_flows(&rig);
         queue_flows(&rig, 2);
@@ -2498,6 +2500,7 @@ mod guest_clock {
     #[test]
     fn a_stop_pair_that_never_answers_delays_the_stop_by_at_most_its_wait_and_keeps_the_take() {
         let rig = Rig::new();
+        rig.rec.set_stop_waits(DRAIN, Duration::from_millis(100));
         let host0 = sim_hostclock::mono_ns();
         let start = pair(100 * S, host0);
         // The second read (at stop) blocks until the test ends: a wedged adbd.
@@ -2516,10 +2519,10 @@ mod guest_clock {
         let began = Instant::now();
         let stopped = rig.call("record_stop", json!({"id": id})).unwrap();
         let took = began.elapsed();
-        assert!(took < STOP_PAIR_WAIT + Duration::from_secs(3), "the stop waited {took:?} on adb");
+        assert!(took < rig.rec.stop_pair_wait() + Duration::from_secs(3), "the stop waited {took:?} on adb");
         assert_eq!(reads.load(Ordering::SeqCst), 2, "read at start and at stop");
         let w = warnings(&stopped);
-        assert!(w.iter().any(|w| w.starts_with("error: guest clock at stop: no answer within 2 s")), "{w:?}");
+        assert!(w.iter().any(|w| w.starts_with("error: guest clock at stop: no answer within 100 ms")), "{w:?}");
         let m = rig.manifest(&id);
         assert!(!m.state.is_live(), "the take finished: {:?}", m.state);
         let guest = m.clock.guest.unwrap();
