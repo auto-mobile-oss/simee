@@ -29,7 +29,6 @@ crates/emu-sdk/tests.rs
 crates/emu-sdk/update.rs
 crates/emu-sparse/macos.rs
 crates/emu-vmm/audio/
-crates/emu-vmm/bt/
 crates/emu-vmm/guest_ram.rs
 crates/emu-vmm/irq.rs
 crates/emu-vmm/net/
