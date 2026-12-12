@@ -70,6 +70,8 @@ pub enum Tag {
     Certs,
     /// `failures_watch`: the crashes and ANRs since the device's cursor, for the Failures pane.
     Failures,
+    /// `observe`: the device's accessibility tree, for the Accessibility pane (#671).
+    Observe,
     /// `cert_install` or `cert_remove`: the Certificates pane reports it.
     CertChange,
     RecordStarted,
@@ -200,6 +202,8 @@ pub struct Debug {
     pub certs: crate::data::Certs,
     /// The Failures pane ([`crate::failures_pane`]): every watched device's failures, grouped.
     pub failures: crate::failures_pane::FailuresPane,
+    /// The Accessibility pane ([`crate::a11y_pane`]): the stage device's tree, search and Pick.
+    pub a11y: crate::a11y_pane::Inspector,
     /// Each device's `failures_watch` cursor, so a reload reads only what came after.
     failures_cursors: std::collections::HashMap<String, String>,
     /// The Recordings pane ([`crate::recordings`]).
@@ -316,6 +320,7 @@ impl Tag {
             Tag::Mem => "Memory",
             Tag::Certs | Tag::CertChange => "Certificates",
             Tag::Failures => "Failures",
+            Tag::Observe => "Accessibility",
             Tag::CameraSources | Tag::CameraLinks | Tag::CameraDone => "Camera",
             Tag::CameraAllLinks => "Camera sources",
             Tag::RecordStarted => "recording",
@@ -369,6 +374,8 @@ impl Tag {
             | Tag::CameraSources
             | Tag::Certs
             | Tag::Failures
+            // An Android read is a UiAutomation round trip; iOS's first read loads a framework.
+            | Tag::Observe
             // Every `db_*` call, a write included: Android's are adb round trips, and one lane
             // keeps a write ahead of the reads that follow it.
             | Tag::Db(_) => Lane::Slow,
@@ -537,6 +544,7 @@ impl Debug {
             self.camera.aim();
             self.mem = crate::data::Memory::default();
             self.certs.clear();
+            self.a11y.clear();
             self.net_state = Value::Null;
             self.inspect_refusal = None;
             self.retry = None;
@@ -589,6 +597,13 @@ impl Debug {
             PaneId::Certificates => self.submit(udid, Tag::Certs, "certs", json!({})),
             PaneId::Recordings => self.list_recordings(),
             PaneId::CameraSources => self.reload_camera_host(),
+            PaneId::Accessibility => {
+                // Reading only while a read is out: one that never reached a lane says so.
+                self.a11y.reading = self.try_submit(udid, Tag::Observe, "observe", crate::a11y_pane::read_params());
+                if !self.a11y.reading {
+                    self.a11y.failed(udid, "the debug worker isn't running".into());
+                }
+            }
             // The Performance pane reads on its own worker ([`crate::perf_pane`]).
             // The Events pane reads the playing recording through its session ([`crate::events`]).
             PaneId::Memory
@@ -1250,6 +1265,13 @@ impl Debug {
                     self.certs.error = Some(e);
                     continue;
                 }
+                // The Accessibility pane says so itself; only the stage device's, like an answer.
+                Err(e) if tag == Tag::Observe => {
+                    if self.for_udid.as_deref().is_none_or(|u| u == device) {
+                        self.a11y.failed(&device, e);
+                    }
+                    continue;
+                }
                 Err(e) if tag == Tag::Mem => {
                     self.mem.running = None;
                     self.mem.error = Some(e);
@@ -1408,6 +1430,9 @@ impl Debug {
                 Tag::BreakpointSet => self.requests.breakpoint_rules.applied(&value),
                 Tag::Release => self.requests.paused.released(&value),
                 Tag::Certs => self.certs.listed(&value),
+                // Only the stage device's: a read that comes back after a switch is dropped.
+                Tag::Observe if self.for_udid.as_deref().is_none_or(|u| u == device) => self.a11y.took(&device, &value),
+                Tag::Observe => {}
                 Tag::Failures => {
                     if let Some(cursor) = value["cursor"].as_str() {
                         self.failures_cursors.insert(device.clone(), cursor.to_owned());
@@ -2955,6 +2980,39 @@ mod tests {
 
     fn log_calls(device: &str) -> usize {
         LOG_CALLS.lock().expect("calls").iter().filter(|(d, _)| d == device).count()
+    }
+
+    /// The Accessibility pane's read: on the slow lane; a failure for a device no longer on the
+    /// stage is dropped, the stage device's is shown, and a read with no worker says so (#671).
+    #[test]
+    fn a11y_read_errors_are_the_stage_devices_and_an_unqueued_read_fails() {
+        fn call(_: &mut Session, method: &str, _: &Value) -> Result<Value, String> {
+            match method {
+                "observe" => Err("observe: timed out".into()),
+                _ => Ok(json!({})),
+            }
+        }
+        assert_eq!(Tag::Observe.lane(), Lane::Slow);
+        // No worker: the read never goes out.
+        let mut d = Debug { pane: Some(PaneId::Accessibility), ..Debug::default() };
+        d.load("A");
+        assert!(!d.a11y.reading);
+        assert_eq!(d.a11y.error_on(Some("A")), Some("the debug worker isn't running"));
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        d.pane = Some(PaneId::Accessibility);
+        d.for_udid = Some("B".into());
+        // A's read fails after the switch to B: dropped.
+        d.load("A");
+        assert!(d.a11y.reading);
+        drain_until(&mut d, "A's read settles", |d| d.busy == 0);
+        assert_eq!(d.a11y.error, None, "another device's failure");
+        // B's own failure shows, on B only.
+        d.load("B");
+        drain_until(&mut d, "B's read settles", |d| d.busy == 0);
+        assert!(!d.a11y.reading);
+        assert_eq!(d.a11y.error_on(Some("B")), Some("observe: timed out"));
+        assert_eq!(d.a11y.error_on(Some("A")), None);
     }
 
     /// Drains `d` until `done`, failing after 5 s.
