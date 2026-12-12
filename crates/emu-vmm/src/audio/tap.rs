@@ -894,15 +894,19 @@ mod tests {
 
     #[test]
     fn a_wav_file_never_finalized_still_has_its_sizes() {
-        let tap = Tap::with_timing(STOP_BUDGET, Duration::from_millis(100));
+        let tap = Tap::with_timing(STOP_BUDGET, Duration::from_millis(50));
         let file = Mem::default();
         tap.start(Sink::Seekable(Box::new(file.clone())), Container::Wav).expect("start");
         let pcm = [5u8; 16];
         tap.offer(S16, &pcm);
-        // Past the patch interval, with the capture still running (as if emu were killed now).
-        std::thread::sleep(Duration::from_millis(160));
+        // Wait for the periodic patch, with the capture still running (as if emu were killed now).
+        let want = [wav_header(S16, 16), pcm.to_vec()].concat();
+        let until = Instant::now() + Duration::from_secs(2);
+        while file.bytes() != want && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let live = file.bytes();
-        assert_eq!(live, [wav_header(S16, 16), pcm.to_vec()].concat(), "readable without a stop");
+        assert_eq!(live, want, "readable without a stop");
         tap.stop();
         assert_eq!(file.bytes(), live);
     }
