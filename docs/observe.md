@@ -170,7 +170,11 @@ no later overlapping element of its own window does (a tab bar, a toolbar, a she
 node, SpringBoard's windows count as above it wherever they draw (the status bar, the Dynamic Island,
 a banner, Control Center). Elements whose box spans their whole window are UIKit's containers and
 cover nothing, except a sheet's or popover's dimming view (`UIDimmingView`, `_UIPopoverDimmingView`),
-where a touch dismisses the sheet. Points are in the display's pixels as the interface is turned (a
+where a touch dismisses the sheet. The same element read twice covers nothing either: with
+automation mode off, iOS 27.2's Settings lists each row both in its list's scroll view and again in
+the list, with the same role, label, identifier, box and traits, and the later copy is not a cover of
+the earlier one where it matches it element for element, down to the element at the point: a copy that holds
+something the original doesn't, or stops above it, still covers (#3447). Points are in the display's pixels as the interface is turned (a
 landscape iPhone's 2622x1206), the space of the helper's boxes and of `tap`. A node drawn by another
 process inside the window (a remote view: the share sheet's items, whose boxes the helper reads in
 the sheet's own space) is never pressed. Overlap within a window is judged by sibling order, later

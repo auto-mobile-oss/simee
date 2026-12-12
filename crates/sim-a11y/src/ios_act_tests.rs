@@ -160,9 +160,12 @@ use crate::ios_ax::{Observation, Reply, Screen, Window, WindowKind};
 const IPHONE_17: Screen = Screen { scale: 3.0, width_px: 1206, height_px: 2622 };
 
 /// The helper's captures: Settings searching with the keyboard up (iOS 27.2), Safari's share sheet
-/// (iOS 27.2), and Maps under SpringBoard's location alert (iOS 26.5).
+/// (iOS 27.2), Settings > Accessibility read with automation mode off (iOS 27.2 24B8117, iPhone
+/// 17, 2026-12-12, #3447: the helper's raw `observe` answer, every row read twice), and Maps under
+/// SpringBoard's location alert (iOS 26.5).
 fn capture(name: &str) -> Observation {
     let text = match name {
+        "accessibility" => include_str!("../testdata/a11y-axserver-accessibility-ios27.2.json"),
         "keyboard" => include_str!("../testdata/a11y-axserver-keyboard-ios27.2.json"),
         "share" => include_str!("../testdata/a11y-axserver-share-ios27.2.json"),
         _ => include_str!("../testdata/a11y-axserver-alert-ios26.5.json"),
@@ -559,4 +562,223 @@ fn a_node_a_remote_view_draws_is_not_pressed() {
     web.windows[0].root.native.insert("window_context".into(), json!(7));
     let id = crate::ios_wire::window_ids(&web)[0].1;
     assert_eq!(press_point(&web, id, &web.windows[0].root.children[0].children[0], IPHONE_17, 0), Ok((603, 900)));
+}
+
+/// iOS 27.2's Settings > Accessibility (#3447): the row `Display & Text Size` read twice, as
+/// `list[0]/scroll_view[0]/button#DISPLAY_AND_TEXT` and, later in the list, as
+/// `list[0]/button#DISPLAY_AND_TEXT` (same label, identifier, traits and box), whose text is on
+/// top. `over`, when given, is laid over the row after both.
+fn twin_rows(over: Option<A11yNode>) -> Observation {
+    let at = (48, 1553, 1110, 159);
+    let copy = |key: &str| {
+        let text = boxed(
+            Role::Text,
+            "Display & Text Size",
+            &format!("{key}/group[0]/group[0]/button#DISPLAY_AND_TEXT/text[0]"),
+            (234, 1595, 738, 75),
+            vec![],
+        );
+        let inner = boxed(Role::Button, "Display & Text Size", &format!("{key}/group[0]/group[0]/button#DISPLAY_AND_TEXT"), at, vec![text]);
+        let inner = boxed(Role::Group, "", &format!("{key}/group[0]/group[0]"), at, vec![inner]);
+        let inner = boxed(Role::Group, "", &format!("{key}/group[0]"), at, vec![inner]);
+        let mut b = boxed(Role::Button, "Display & Text Size", key, at, vec![inner]);
+        b.identifier = Some("DISPLAY_AND_TEXT".into());
+        b.native.insert("traits".into(), json!(1));
+        b
+    };
+    let scroll = boxed(
+        Role::ScrollView,
+        "",
+        "app/UIWindow[0]/list[0]/scroll_view[0]",
+        (0, 0, 1206, 2622),
+        vec![copy("app/UIWindow[0]/list[0]/scroll_view[0]/button#DISPLAY_AND_TEXT")],
+    );
+    let mut rows = vec![scroll, copy("app/UIWindow[0]/list[0]/button#DISPLAY_AND_TEXT")];
+    rows.extend(over);
+    app(rows, false)
+}
+
+#[test]
+fn a_row_read_twice_is_not_covered_by_its_twin() {
+    let o = twin_rows(None);
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    let list = &o.windows[0].root.children[0];
+    let first = &list.children[0].children[0];
+    assert_eq!(press_point(&o, id, first, IPHONE_17, 0), Ok((603, 1632)), "the scroll view's copy");
+    assert_eq!(press_point(&o, id, &list.children[1], IPHONE_17, 0), Ok((603, 1632)), "the list's copy");
+}
+
+#[test]
+fn a_row_read_twice_is_still_covered_by_something_else() {
+    let row_at = |label: &str, id: Option<&str>, b: (i32, i32, i32, i32), traits: u64| {
+        let mut n = boxed(Role::Button, label, "app/UIWindow[0]/list[0]/button[9]", b, vec![]);
+        n.identifier = id.map(str::to_owned);
+        n.native.insert("traits".into(), json!(traits));
+        n
+    };
+    let at = (48, 1553, 1110, 159);
+    for (what, over) in [
+        ("another identifier", row_at("Display & Text Size", Some("BANNER"), at, 1)),
+        ("another box", row_at("Display & Text Size", Some("DISPLAY_AND_TEXT"), (0, 1500, 1206, 300), 1)),
+        ("another label", row_at("Undo", Some("DISPLAY_AND_TEXT"), at, 1)),
+        ("other traits", row_at("Display & Text Size", Some("DISPLAY_AND_TEXT"), at, 0)),
+    ] {
+        let o = twin_rows(Some(over));
+        let id = crate::ios_wire::window_ids(&o)[0].1;
+        let first = &o.windows[0].root.children[0].children[0].children[0];
+        let c = covered_by(press_point(&o, id, first, IPHONE_17, 0));
+        assert_eq!(c.key.as_deref(), Some("app/UIWindow[0]/list[0]/button[9]"), "{what}: {c:?}");
+    }
+}
+
+/// Settings > Accessibility as captured (#3447): the row `Display & Text Size` read under the
+/// list's scroll view and again later in the list, with the same label, identifier, traits and
+/// box. `over`, when given, makes one more copy of the row from it, laid over both. The window and
+/// the scroll view's copy (its path from the window's root, as child indices) come back too.
+fn accessibility(over: Option<fn(&mut A11yNode)>) -> (Observation, i64, Vec<usize>) {
+    fn path_to(n: &A11yNode, pick: &dyn Fn(&A11yNode) -> bool, path: &mut Vec<usize>) -> bool {
+        if pick(n) {
+            return true;
+        }
+        for (i, c) in n.children.iter().enumerate() {
+            path.push(i);
+            if path_to(c, pick, path) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    let key = |n: &A11yNode, end: &str| n.native.get("key").and_then(Value::as_str).is_some_and(|k| k.ends_with(end));
+    let mut o = capture("accessibility");
+    let (i, id) = crate::ios_wire::window_ids(&o)
+        .into_iter()
+        .find(|&(i, _)| o.windows[i].bundle_id.as_deref() == Some("com.apple.Preferences"))
+        .expect("Settings' window");
+    let mut path = Vec::new();
+    assert!(path_to(&o.windows[i].root, &|n| key(n, "/list[0]/scroll_view[0]/button#DISPLAY_AND_TEXT"), &mut path), "the row");
+    let mut twin = Vec::new();
+    assert!(path_to(&o.windows[i].root, &|n| key(n, "/list[0]/button#DISPLAY_AND_TEXT"), &mut twin), "its twin");
+    if let Some(change) = over {
+        let (last, list) = twin.split_last().expect("under the list");
+        let mut parent = &mut o.windows[i].root;
+        for &k in list {
+            parent = &mut parent.children[k];
+        }
+        let mut copy = parent.children[*last].clone();
+        change(&mut copy);
+        fn rekey(n: &mut A11yNode) {
+            let key = n.native.get("key").and_then(Value::as_str).unwrap_or_default().to_owned();
+            n.native.insert("key".into(), json!(format!("over/{key}")));
+            n.children.iter_mut().for_each(rekey);
+        }
+        rekey(&mut copy);
+        parent.children.push(copy);
+    }
+    (o, id, path)
+}
+
+fn at<'a>(o: &'a Observation, id: i64, path: &[usize]) -> &'a A11yNode {
+    let (i, _) = crate::ios_wire::window_ids(o).into_iter().find(|&(_, w)| w == id).expect("the window");
+    path.iter().fold(&o.windows[i].root, |n, &k| &n.children[k])
+}
+
+#[test]
+fn a_captured_row_read_twice_is_pressed_through_its_twin() {
+    let (o, id, path) = accessibility(None);
+    let row = at(&o, id, &path);
+    let b = row.bounds.expect("a box");
+    assert_eq!((b.x, b.y, b.width, b.height), (48, 1553, 1110, 159), "the box #3447 reports");
+    assert_eq!(press_point(&o, id, row, IPHONE_17, 0), Ok((603, 1632)), "the point #3447's other copy was pressed at");
+    // The row's text, inside it, is under the twin's text: the same element read twice too.
+    fn text(n: &A11yNode) -> Option<&A11yNode> {
+        if n.role == Role::Text && n.label.as_deref() == Some("Display & Text Size") {
+            return Some(n);
+        }
+        n.children.iter().find_map(text)
+    }
+    let label = text(row).expect("the row's text");
+    let (x, y) = press_point(&o, id, label, IPHONE_17, 0).expect("pressed");
+    let b = label.bounds.expect("a box");
+    assert!(b.contains(x, y), "({x}, {y}) outside {b:?}");
+}
+
+#[test]
+fn a_captured_row_under_another_row_in_its_box_is_still_covered() {
+    type Change = fn(&mut A11yNode);
+    let changes: [(&str, Change); 3] = [
+        ("another identifier", |n| n.identifier = Some("BANNER".into())),
+        ("another label", |n| n.label = Some("Undo".into())),
+        ("other traits", |n| {
+            n.native.insert("traits".into(), json!(0));
+        }),
+    ];
+    for (what, change) in changes {
+        let (o, id, path) = accessibility(Some(change));
+        let c = covered_by(press_point(&o, id, at(&o, id, &path), IPHONE_17, 0));
+        assert!(c.key.as_deref().is_some_and(|k| k.starts_with("over")), "{what}: {c:?}");
+    }
+}
+
+/// A row `Row` (identifier `ROW`, traits 1) at `b` holding `children`, keyed `key`.
+fn look_alike(key: &str, b: (i32, i32, i32, i32), children: Vec<A11yNode>) -> A11yNode {
+    let mut n = boxed(Role::Button, "Row", key, b, children);
+    n.identifier = Some("ROW".into());
+    n.native.insert("traits".into(), json!(1));
+    n
+}
+
+#[test]
+fn a_row_inside_its_look_alike_is_covered_by_a_sibling_drawn_over_it() {
+    // The row's parent reads exactly like the row; a `Delete` button beside the row, in the same
+    // box, is drawn over it. Being inside a look-alike excuses nothing.
+    let at = (48, 1553, 1110, 159);
+    let delete = boxed(Role::Button, "Delete", "app/UIWindow[0]/list[0]/button#ROW/button[1]", at, vec![]);
+    let outer = look_alike(
+        "app/UIWindow[0]/list[0]/button#ROW",
+        at,
+        vec![look_alike("app/UIWindow[0]/list[0]/button#ROW/button#ROW", at, vec![]), delete],
+    );
+    let o = app(vec![outer], false);
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    let target = &o.windows[0].root.children[0].children[0].children[0];
+    let c = covered_by(press_point(&o, id, target, IPHONE_17, 0));
+    assert_eq!(c.label.as_deref(), Some("Delete"), "{c:?}");
+}
+
+#[test]
+fn a_row_under_its_twin_holding_more_is_covered_by_what_the_twin_adds() {
+    // A later copy of the row, alike to the row itself, holds a `Delete` button the row doesn't.
+    let at = (48, 1553, 1110, 159);
+    let delete = boxed(Role::Button, "Delete", "app/UIWindow[0]/list[0]/button[1]/button[0]", at, vec![]);
+    let o = app(
+        vec![
+            look_alike("app/UIWindow[0]/list[0]/button[0]", at, vec![]),
+            look_alike("app/UIWindow[0]/list[0]/button[1]", at, vec![delete]),
+        ],
+        false,
+    );
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    let target = &o.windows[0].root.children[0].children[0];
+    let c = covered_by(press_point(&o, id, target, IPHONE_17, 0));
+    assert_eq!(c.label.as_deref(), Some("Delete"), "{c:?}");
+}
+
+#[test]
+fn a_switch_under_an_empty_copy_of_its_cell_is_covered() {
+    // A later copy of the switch's cell, with nothing inside, is drawn over the switch: the copy
+    // doesn't hold the switch, so it covers it.
+    let cell = (48, 1553, 1110, 159);
+    let switch = boxed(Role::Switch, "Wi-Fi", "app/UIWindow[0]/list[0]/button[0]/switch[0]", (900, 1580, 200, 100), vec![]);
+    let o = app(
+        vec![
+            look_alike("app/UIWindow[0]/list[0]/button[0]", cell, vec![switch]),
+            look_alike("app/UIWindow[0]/list[0]/button[1]", cell, vec![]),
+        ],
+        false,
+    );
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    let target = &o.windows[0].root.children[0].children[0].children[0];
+    let c = covered_by(press_point(&o, id, target, IPHONE_17, 0));
+    assert_eq!(c.key.as_deref(), Some("app/UIWindow[0]/list[0]/button[1]"), "{c:?}");
 }
