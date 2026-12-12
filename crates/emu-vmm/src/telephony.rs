@@ -157,7 +157,15 @@ impl PortBackend for ModemPort {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::{Duration, Instant};
+
+    use crate::irq::TestLine;
+    use crate::pipe::WorkerEvent;
     use crate::virtio::console::{Console, PortSpec, Sink};
+    use crate::virtio::queue::tests::{Driver, RAM_BASE};
+    use crate::virtio::{Activation, Interrupt, VirtioDevice};
+    use emu_hvf::GuestRam;
 
     #[test]
     fn console_commands_change_the_modem_the_guest_talks_to() {
@@ -204,5 +212,210 @@ mod tests {
         t.attach(handles[0].clone());
         assert!(!gate.load(Ordering::Relaxed), "a new boot registers data again");
         assert_eq!(t.states().1, RegState::Home);
+    }
+
+    /// The guest end of a one-port console, enough to see what the host sends the port.
+    struct Guest {
+        mem: Arc<GuestRam>,
+        _dev: Console,
+        rx: Driver,
+        seen: u16,
+        handle: PortHandle,
+    }
+
+    const BUFS: u64 = RAM_BASE + 0x10_0000;
+
+    impl Guest {
+        /// A console whose port the guest has opened, with receive buffers posted.
+        fn open() -> Guest {
+            let mem = Arc::new(GuestRam::new(RAM_BASE, 0x40_0000).expect("ram"));
+            let (mut dev, handles) = Console::new(vec![PortSpec { name: String::new(), backend: Box::new(Sink) }]);
+            let mut q: Vec<Driver> = (0..4).map(|i| Driver::at(RAM_BASE + 0x1000 + i * 0x2000, 16)).collect();
+            for b in 0..8u64 {
+                q[0].push(&mem, &[(BUFS + b * 256, 256, true)]);
+                q[2].push(&mem, &[(BUFS + 0x1000 + b * 64, 64, true)]);
+            }
+            let irq = Arc::new(Interrupt::new(Arc::new(TestLine::default())));
+            let features = dev.features();
+            dev.activate(Activation { mem: mem.clone(), irq, queues: q.iter().map(|d| Some(d.cfg)).collect(), features })
+                .expect("activate");
+            // The control message PORT_OPEN for port 0: id u32, event u16 (6), value u16 (1).
+            let mut msg = 0u32.to_le_bytes().to_vec();
+            msg.extend_from_slice(&6u16.to_le_bytes());
+            msg.extend_from_slice(&1u16.to_le_bytes());
+            let tx = RAM_BASE + 0x20_0000;
+            mem.write(tx, &msg).expect("ctl");
+            q[3].push(&mem, &[(tx, msg.len() as u32, false)]);
+            dev.notify(3);
+            let rx = q.swap_remove(0);
+            Guest { mem, _dev: dev, rx, seen: 0, handle: handles[0].clone() }
+        }
+
+        fn drain(&mut self) -> Vec<u8> {
+            let mut got = Vec::new();
+            while self.rx.used_idx(&self.mem) != self.seen {
+                let (id, len) = self.rx.used(&self.mem, self.seen);
+                self.seen += 1;
+                let mut b = vec![0u8; len as usize];
+                self.mem.read(BUFS + u64::from(id) % 8 * 256, &mut b).expect("rx");
+                got.extend(b);
+            }
+            String::from_utf8_lossy(&got).into_owned().into_bytes()
+        }
+
+        /// The bytes the port delivers next (waits for the first).
+        fn received(&mut self) -> String {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let got = self.drain();
+                if !got.is_empty() {
+                    return String::from_utf8_lossy(&got).into_owned();
+                }
+                assert!(Instant::now() < deadline, "nothing arrived on the port");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// True when nothing reaches the port in a short while.
+        fn silent(&mut self) -> bool {
+            std::thread::sleep(Duration::from_millis(50));
+            self.drain().is_empty()
+        }
+    }
+
+    fn pipe(conn: u64) -> (PipeCtx, Receiver<WorkerEvent>) {
+        let (tx, rx) = channel();
+        (PipeCtx { conn, events: tx }, rx)
+    }
+
+    /// The bytes queued on a pipe's channel, with the connection each was sent for.
+    fn sent(rx: &Receiver<WorkerEvent>) -> Vec<(u64, String)> {
+        rx.try_iter()
+            .map(|e| match e {
+                WorkerEvent::Host { conn, msg: HostMsg::Data(d) } => (conn, String::from_utf8_lossy(&d).into_owned()),
+                _ => panic!("unexpected event"),
+            })
+            .collect()
+    }
+
+    fn radio_on(t: &Telephony) {
+        assert!(String::from_utf8_lossy(&t.guest_input(b"AT+CFUN=1\r")).contains("OK"));
+    }
+
+    #[test]
+    fn events_with_the_console_port_attached_land_on_the_port() {
+        let t = Telephony::default();
+        let mut guest = Guest::open();
+        t.attach(guest.handle.clone());
+        radio_on(&t);
+        t.sms_deliver("5551234", "hello").expect("sms");
+        let got = guest.received();
+        assert!(got.starts_with("+CMT: "), "{got:?}");
+        t.call(CallOp::Incoming, "5551234").expect("ring");
+        assert!(guest.received().contains("RING\r"));
+    }
+
+    #[test]
+    fn attach_pipe_moves_output_to_the_pipe_and_turns_on_the_reference_ril() {
+        let t = Telephony::default();
+        let mut guest = Guest::open();
+        t.attach(guest.handle.clone());
+        radio_on(&t);
+        let before = t.guest_input(b"AT+CTEC?\r");
+        let (ctx, rx) = pipe(7);
+        t.attach_pipe(ctx);
+        assert_ne!(t.guest_input(b"AT+CTEC?\r"), before, "the reference RIL answers as the stock modem does");
+
+        t.sms_deliver("5551234", "hello").expect("sms");
+        t.call(CallOp::Incoming, "5551234").expect("ring");
+        let out = sent(&rx);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(out.iter().all(|(conn, _)| *conn == 7), "{out:?}");
+        assert!(out[0].1.starts_with("+CMT: "), "{out:?}");
+        assert!(out[1].1.contains("RING\r"), "{out:?}");
+        assert!(guest.silent(), "the console port hears nothing once the pipe opened");
+    }
+
+    #[test]
+    fn detach_pipe_only_stops_output_for_the_current_connection() {
+        let t = Telephony::default();
+        radio_on(&t);
+        let (first, first_rx) = pipe(1);
+        let (second, second_rx) = pipe(2);
+        t.attach_pipe(first);
+        t.attach_pipe(second);
+        t.set_signal(20, 3);
+        assert!(sent(&first_rx).is_empty(), "the newest pipe wins");
+        assert!(sent(&second_rx).iter().any(|(conn, d)| *conn == 2 && d.contains("+CSQ")));
+
+        t.detach_pipe(1);
+        t.set_signal(10, 1);
+        assert!(!sent(&second_rx).is_empty(), "a stale connection's close leaves the current pipe attached");
+
+        t.detach_pipe(2);
+        t.set_signal(5, 0);
+        assert!(sent(&second_rx).is_empty() && sent(&first_rx).is_empty(), "the current pipe's close stops output");
+        assert_eq!(t.signal(), (5, 0), "the modem still changes");
+    }
+
+    #[test]
+    fn events_with_no_port_change_modem_state_only() {
+        let t = Telephony::default();
+        radio_on(&t);
+        t.set_voice(RegState::Roaming);
+        t.set_signal(20, 3);
+        t.sms_deliver("5551234", "hello").expect("sms");
+        t.call(CallOp::Incoming, "5551234").expect("ring");
+        assert_eq!(t.list_calls().len(), 1);
+        assert_eq!(t.states().0, RegState::Roaming);
+        assert_eq!(t.signal(), (20, 3));
+
+        // The same after the only pipe closed.
+        let (ctx, rx) = pipe(3);
+        t.attach_pipe(ctx);
+        t.detach_pipe(3);
+        t.set_signal(7, 1);
+        assert!(sent(&rx).is_empty());
+        assert_eq!(t.signal(), (7, 1));
+    }
+
+    #[test]
+    fn attach_after_a_pipe_returns_to_the_console_with_a_fresh_modem() {
+        let t = Telephony::default();
+        let (ctx, rx) = pipe(4);
+        t.attach_pipe(ctx);
+        t.set_signal(20, 3);
+        assert!(!sent(&rx).is_empty());
+        let mut guest = Guest::open();
+        t.attach(guest.handle.clone());
+        assert_eq!(t.signal(), Modem::new().signal(), "a new boot gets a fresh modem");
+        radio_on(&t);
+        let fresh = Telephony::default();
+        radio_on(&fresh);
+        assert_eq!(t.guest_input(b"AT+CTEC?\r"), fresh.guest_input(b"AT+CTEC?\r"), "the reference RIL is off again");
+
+        t.sms_deliver("5551234", "hello").expect("sms");
+        assert!(guest.received().starts_with("+CMT: "));
+        assert!(sent(&rx).is_empty(), "the old pipe hears nothing");
+    }
+
+    #[test]
+    fn the_data_gate_follows_set_data_across_a_pipe_attach() {
+        let t = Telephony::default();
+        let gate = t.data_gate();
+        radio_on(&t);
+        t.guest_input(b"AT+CGREG=2\r"); // the guest asks for registration URCs
+        t.set_data(RegState::Searching);
+        assert!(gate.load(Ordering::Relaxed));
+        let (ctx, rx) = pipe(5);
+        t.attach_pipe(ctx);
+        assert!(gate.load(Ordering::Relaxed), "a pipe attach keeps the gate and the modem's state");
+        assert_eq!(t.states().1, RegState::Searching);
+        t.set_data(RegState::Home);
+        assert!(!gate.load(Ordering::Relaxed));
+        assert!(sent(&rx).iter().all(|(conn, _)| *conn == 5));
+        t.set_data(RegState::Denied);
+        assert!(gate.load(Ordering::Relaxed));
+        assert!(!sent(&rx).is_empty(), "data registration reaches the pipe");
     }
 }
