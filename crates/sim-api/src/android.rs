@@ -1197,7 +1197,13 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
     }
     let null = |r: Result<(), String>| r.map(|()| Value::Null);
     match method {
-        "delete" => null(android.delete(&d)),
+        "delete" => {
+            let out = null(android.delete(&d));
+            if out.is_ok() {
+                crate::android_screen_lock::forget(&d);
+            }
+            out
+        }
         "boot" => {
             reject_ios_boot_params(method, p)?;
             reject_ios_ready(method, p)?;
@@ -1272,7 +1278,13 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 "links": m.links,
             }))
         }
-        "shutdown" => null(android.shutdown(&d)),
+        "shutdown" => {
+            let out = null(android.shutdown(&d));
+            if out.is_ok() {
+                crate::android_screen_lock::forget(&d);
+            }
+            out
+        }
         // Parking freezes the guest's clock over emu's console (#2717).
         "park" => crate::android_park::park(&android, &d, p, |check| settle(&android, &d, check)),
         "unpark" => crate::android_park::unpark(&android, &d, p),

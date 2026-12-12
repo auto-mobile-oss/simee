@@ -8,11 +8,20 @@
 //! The credential is a secret: it is never logged, echoed in an error, a `commands` record or
 //! `help`, and the credential `locksettings` echoes back (`Pin set to '1234'`) is never passed
 //! on. `locksettings` exits 0 when it fails, so its output is read (`sim_core::screen_lock`).
+//!
+//! The credential a call set is remembered in this process's memory (#3614), per device serial,
+//! so `wake_and_unlock` and a later `screen_lock` can leave out `pin` / `old`. It is never written
+//! to disk, the journal or a log, and its `Debug` shows `<redacted>`. An explicit `pin` or `old`
+//! wins; a failed set records nothing; clearing, shutdown, erase and delete drop it.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device};
 use sim_core::platform::Platform;
-use sim_core::screen_lock::Request;
+use sim_core::screen_lock::{Lock, Request};
+use sim_core::wake_unlock::Pin;
 
 use crate::android_fault::Shell;
 use crate::params::{opt_bool, str_param};
@@ -31,16 +40,103 @@ pub(crate) fn parse(p: &Value) -> Result<Request, String> {
     Request::parse(str_param(p, "pin"), str_param(p, "password"), opt_bool(p, "none")?.unwrap_or(false), str_param(p, "old"))
 }
 
+/// The credential in force on one device, as `screen_lock` last set it.
+struct Remembered {
+    /// The AVD, so a serial a later device reuses never inherits it.
+    udid: String,
+    lock: Lock,
+}
+
+impl std::fmt::Debug for Remembered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Remembered {{ udid: {:?}, credential: <redacted> }}", self.udid)
+    }
+}
+
+/// Per `simee serve` process, in memory only: serial to credential.
+static REMEMBERED: Mutex<Option<HashMap<String, Remembered>>> = Mutex::new(None);
+
+fn with_store<T>(f: impl FnOnce(&mut HashMap<String, Remembered>) -> T) -> T {
+    f(REMEMBERED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
+}
+
+/// The credential remembered for the device, when it was set on this AVD.
+fn recall(serial: &str, udid: &str) -> Option<Lock> {
+    with_store(|m| m.get(serial).filter(|r| r.udid == udid).map(|r| r.lock.clone()))
+}
+
+fn remember(serial: &str, udid: &str, lock: &Lock) {
+    with_store(|m| match lock {
+        Lock::None => {
+            m.remove(serial);
+        }
+        _ => {
+            m.insert(serial.to_owned(), Remembered { udid: udid.to_owned(), lock: lock.clone() });
+        }
+    });
+}
+
+/// Drops everything remembered for `d`: its shutdown, erase or delete.
+pub(crate) fn forget(d: &Device) {
+    with_store(|m| m.retain(|_, r| r.udid != d.info.udid));
+}
+
+/// The PIN `wake_and_unlock` types when the call gave none: the remembered one, if it is a PIN.
+pub(crate) fn remembered_pin(d: &Device) -> Option<Pin> {
+    recalled_pin(&d.running.as_ref()?.serial(), &d.info.udid)
+}
+
+fn recalled_pin(serial: &str, udid: &str) -> Option<Pin> {
+    match recall(serial, udid)? {
+        Lock::Pin(c) => Pin::parse(&c).ok(),
+        _ => None,
+    }
+}
+
+/// `req` with the remembered credential as `old` when the call gave none.
+fn with_remembered_old(mut req: Request, serial: &str, udid: &str) -> Request {
+    if req.old.is_none() {
+        req.old = match recall(serial, udid) {
+            Some(Lock::Pin(c) | Lock::Password(c)) => Some(c),
+            _ => None,
+        };
+    }
+    req
+}
+
+/// Runs `req` through `run` and records what it set when it succeeded.
+fn run_remembering(
+    serial: Option<&str>,
+    udid: &str,
+    req: Request,
+    run: impl FnOnce(&Request) -> Result<Value, String>,
+) -> Result<Value, String> {
+    let req = match serial {
+        Some(s) => with_remembered_old(req, s, udid),
+        None => req,
+    };
+    let out = run(&req)?;
+    if let Some(s) = serial {
+        remember(s, udid, &req.lock);
+    }
+    Ok(out)
+}
+
 pub(crate) fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
     let req = parse(p)?;
+    let serial = d.running.as_ref().map(|r| r.serial());
+    run_remembering(serial.as_deref(), &d.info.udid, req, |req| run_backends(android, d, p, req))
+}
+
+fn run_backends(android: &Android, d: &Device, p: &Value, req: &Request) -> Result<Value, String> {
     crate::backend::run(
         "screen_lock",
         Platform::Android,
         p,
         &mut (),
         |_| None,
-        (|_: &mut ()| d.adb_native(), |_: &mut (), adb| apply(&adb, &req)),
-        (|_: &mut ()| d.adb_stock(android), |_: &mut (), adb| apply(&adb, &req)),
+        (|_: &mut ()| d.adb_native(), |_: &mut (), adb| apply(&adb, req)),
+        (|_: &mut ()| d.adb_stock(android), |_: &mut (), adb| apply(&adb, req)),
     )
 }
 
@@ -76,6 +172,67 @@ mod tests {
 
     fn guest(reply: &'static str, code: Option<i32>) -> Guest {
         Guest { seen: RefCell::default(), reply, code }
+    }
+
+    fn set(g: &Guest, serial: &str, p: Value) -> Result<Value, String> {
+        run_remembering(Some(serial), "avd-x", parse(&p)?, |req| apply(g, req))
+    }
+
+    #[test]
+    fn a_set_pin_is_remembered_for_old_and_an_explicit_one_wins() {
+        let g = guest("Pin set to x\nLock credential cleared\n", Some(0));
+        set(&g, "emulator-9001", json!({"pin": "4821"})).expect("set");
+        // Changing the PIN passes the remembered one as `old`.
+        set(&g, "emulator-9001", json!({"pin": "7777"})).expect("change");
+        assert_eq!(g.seen.borrow()[1], ["locksettings", "set-pin", "--old", "4821", "7777"]);
+        // An explicit `old` wins over the remembered 7777.
+        set(&g, "emulator-9001", json!({"pin": "5555", "old": "7777"})).expect("explicit");
+        set(&g, "emulator-9001", json!({"pin": "6666", "old": "1234"})).expect("explicit again");
+        assert_eq!(g.seen.borrow()[3], ["locksettings", "set-pin", "--old", "1234", "6666"]);
+        // Clearing without `old` uses the remembered one, then forgets it.
+        set(&g, "emulator-9001", json!({"none": true})).expect("clear");
+        assert_eq!(g.seen.borrow()[4], ["locksettings", "clear", "--old", "6666"]);
+        assert!(recall("emulator-9001", "avd-x").is_none());
+        set(&g, "emulator-9001", json!({"none": true})).expect("clear again");
+        assert_eq!(g.seen.borrow()[5], ["locksettings", "clear"]);
+    }
+
+    #[test]
+    fn wake_and_unlock_gets_the_remembered_pin_but_not_a_password() {
+        let g = guest("Pin set to x\nPassword set to x\n", Some(0));
+        set(&g, "emulator-9005", json!({"pin": "4821"})).expect("set");
+        assert_eq!(recalled_pin("emulator-9005", "avd-x").expect("pin").digits(), "4821");
+        assert!(recalled_pin("emulator-9005", "avd-other").is_none());
+        set(&g, "emulator-9005", json!({"password": "hunter22"})).expect("password");
+        assert!(recalled_pin("emulator-9005", "avd-x").is_none());
+    }
+
+    #[test]
+    fn a_failed_set_records_nothing() {
+        let g = guest("Error: Lock credential verification failed\n", Some(0));
+        set(&g, "emulator-9002", json!({"pin": "4821", "old": "1111"})).expect_err("failed");
+        assert!(recall("emulator-9002", "avd-x").is_none());
+    }
+
+    #[test]
+    fn a_remembered_credential_belongs_to_its_device_and_is_forgotten() {
+        let g = guest("Pin set to x\nLock credential cleared\n", Some(0));
+        set(&g, "emulator-9003", json!({"pin": "4821"})).expect("set");
+        assert!(matches!(recall("emulator-9003", "avd-x"), Some(Lock::Pin(c)) if c == "4821"));
+        assert!(recall("emulator-9003", "avd-other").is_none(), "another AVD on the same serial inherited it");
+        assert!(recall("emulator-9999", "avd-x").is_none());
+    }
+
+    #[test]
+    fn the_credential_is_in_no_debug_output_or_error() {
+        let g = guest("Error: 4821 failed\n", Some(0));
+        remember("emulator-9004", "avd-x", &Lock::Pin("4821".into()));
+        let shown = with_store(|m| format!("{:?} {:?}", m.get("emulator-9004"), m));
+        assert!(shown.contains("<redacted>") && !shown.contains("4821"), "{shown}");
+        let err = set(&g, "emulator-9004", json!({"pin": "7777"})).expect_err("failed");
+        assert!(!err.contains("4821") && !err.contains("7777"), "{err}");
+        let pin = Pin::parse("4821").expect("pin");
+        assert!(!format!("{pin:?}").contains("4821"));
     }
 
     #[test]

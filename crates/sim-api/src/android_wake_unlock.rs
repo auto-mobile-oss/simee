@@ -43,7 +43,11 @@ pub(crate) fn plan(platform: Platform, p: &Value) -> Result<Plan, String> {
 }
 
 pub(crate) fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
-    let plan = plan(Platform::Android, p)?;
+    let mut plan = plan(Platform::Android, p)?;
+    // No `pin` given: the one `screen_lock` set in this serve session (#3614), if any.
+    if plan.pin.is_none() {
+        plan.pin = crate::android_screen_lock::remembered_pin(d);
+    }
     crate::backend::run(
         "wake_and_unlock",
         Platform::Android,
