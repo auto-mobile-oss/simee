@@ -1139,6 +1139,7 @@ mod tests {
                 "apt-install test",
                 "cache-usage test",
                 "pr-wall-time test",
+                "tear script test",
                 "ci-scope test",
                 "lint test",
                 "build",
