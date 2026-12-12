@@ -27,6 +27,9 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 | `lease` | `sim_api`'s `device_lease` on the shared `Store`: two clients, ttl, an owner that disappears | `one-holder`, `non-holder-changes-nothing` | none yet |
 | `mcp-tasks` | `sim_mcp::tasks::Tasks`: create, poll, cancel, finish, expire and result, with each task's work held at a gate the model opens | `terminal-once`, `cancel-or-complete`, `expired-gone`, `at-most-8` | none yet |
 | `guest-time` | `emu_proto::guest_time::GuestTime`: `freeze`, `resume`, `set_rate`, `advance`, `rebase`, `release` and `host_reaching` across rates 0.001 to 1000 and host steps around the 10 ms quantum | `monotonic`, `frozen-is-flat`, `inverse`, `release-never-back` | `host_reaching` one quantum late at a slow rate, on a whole number of guest quanta (fixed with the model) |
+| `recording-ring` | `sim_recording::recording::ring::Ring`: pushes, track lines, clock advances, resizes and snapshots under a byte budget | `budget`, `window`, `ordered`, `evicted-monotonic` | none yet |
+| `recording-feed` | `sim_recording::recording::feed::FeedQueue` against a reference deque: pushes past the cap, pops, lost sends, abandon | `conservation`, `oldest-first` | none yet |
+| `avcc-stream` | `sim_recording::avcc_stream`'s `Framer` and `Reader`: keyframes, deltas, losses, and the bytes handed over in pieces | `no-delta-after-loss`, `round-trip` | none yet |
 | `perf-store` | `sim_core::perf::Store`'s raw segments: writes, flushes, hour rolls, clock ticks, prunes, reopens and crashes with a torn tail, on an injected clock | `no-garbage`, `durable`, `prune-bounds` | none yet |
 | `log-ring` | `sim_core::log_stream::Ring`: stamped and continuation lines past a byte budget, windows of the last 5 s to 10 min | `budget`, `no-gap-no-repeat`, `evicted-counted` | none yet |
 | `ext4-image` | `emu_ext4`'s `format`, `Editor` (adds, `writes`, reopen after an apply) and `Reader` over a 16 MiB image in a temp file; `emu_sparse::compact` over the same file; `e2fsck -fn` after each apply when installed | `round-trip`, `refused-stages-nothing`, `untouched-until-apply`, `compact-keeps-bytes`, `fsck` | none yet |
@@ -65,3 +68,6 @@ model, Tear's limits, and the nightly CI job.
 `audio-tee`, `journal`, `adb-wire`, `hpack`, `perf-store`, `log-ring`, `ext4-image`, `sparse` and `bundle-roundtrip` run no threads: their interleavings are in the actions, so a replay of a token is exact.
 
 `bundle-roundtrip` writes megabytes per step into a temp directory, so the dev profile builds `simee-bundle`, `blake3`, `lz4_flex` and the model optimized (tear/Cargo.toml); 2000 runs take about 8 minutes.
+`audio-tee`, `journal`, `adb-wire`, `hpack`, `perf-store`, `log-ring`, `ext4-image`, `sparse`, `recording-ring`, `recording-feed` and `avcc-stream` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+
+The planted bugs of `recording-ring`, `recording-feed` and `avcc-stream` are modeled in the host (the real code is correct, so the model does what the buggy code would: skip `Ring::resize`, drop the newest line on a full queue, put the framer back to its state before the loss).

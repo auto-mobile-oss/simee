@@ -10,6 +10,7 @@ mod android_park;
 mod audio_ring;
 mod audio_tee;
 mod bundle;
+mod avcc_stream;
 mod clock_gate;
 mod ext4_image;
 mod device_queue;
@@ -23,6 +24,8 @@ mod lease;
 mod log_ring;
 mod mcp_tasks;
 mod perf_store;
+mod recording_feed;
+mod recording_ring;
 mod redir;
 mod sdk_channel;
 mod signpost;
@@ -51,6 +54,9 @@ fn main() {
         Box::new(mcp_tasks::TasksTest),
         Box::new(guest_time::GuestTimeTest),
         Box::new(hub::HubTest),
+        Box::new(recording_ring::RecordingRingTest),
+        Box::new(recording_feed::RecordingFeedTest),
+        Box::new(avcc_stream::AvccStreamTest),
         Box::new(perf_store::PerfStoreTest),
         Box::new(log_ring::LogRingTest),
         Box::new(ext4_image::Ext4ImageTest),
