@@ -675,18 +675,38 @@ fn within(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, line
 /// node at the end of `lineage` (the node's path from there) or an element inside it read a second
 /// time (#3447: iOS 27.2's Settings > Accessibility, read with automation mode off, lists each row
 /// both in the list's scroll view and again in the list, with the same box). Where `path` leaves
-/// `lineage`, it enters a [`twin`] of the node or of one of its ancestors below that point (a
-/// copy hung beside it), and from there each element on one path is the [`same`] as the one at that
-/// depth on the other; or a twin of the node holds it (the node read again inside itself).
+/// `lineage`, it enters a [`twin`] of the node or of one of its ancestors below that point (a copy
+/// hung beside it); from there it follows the copy down to the node's depth, each element the
+/// [`same`] as the one on `lineage`, and below that [`mirrors`] the node's own subtree. A copy that
+/// stops above the node, or holds something the node doesn't, is not the node.
 fn twice(lineage: &[&A11yNode], path: &[&A11yNode]) -> bool {
-    let Some(&target) = lineage.last() else { return false };
-    let on_lineage = |n: &A11yNode| lineage.iter().any(|l| std::ptr::eq(*l, n));
-    if path.iter().any(|n| on_lineage(n) && twin(n, target)) {
-        return true;
-    }
     let Some(split) = path.iter().zip(lineage).position(|(p, l)| !std::ptr::eq(*p, *l)) else { return false };
-    (split..lineage.len())
-        .any(|k| twin(path[split], lineage[k]) && path[split + 1..].iter().zip(&lineage[k + 1..]).all(|(p, l)| same(p, l)))
+    let copy = &path[split..];
+    (split..lineage.len()).any(|k| {
+        let original = &lineage[k..];
+        let depth = original.len();
+        copy.len() >= depth
+            && twin(copy[0], original[0])
+            && copy[1..depth].iter().zip(&original[1..]).all(|(p, l)| same(p, l))
+            && mirrors(&copy[depth - 1..], original[depth - 1])
+    })
+}
+
+/// Whether `copy`, a path down from a copy of `of`, reads element for element like `of`'s own
+/// subtree: each element after the first is the [`same`] as the child at its position of the
+/// element it mirrors.
+fn mirrors(copy: &[&A11yNode], of: &A11yNode) -> bool {
+    let mut original = of;
+    copy.windows(2).all(|pair| {
+        let Some(i) = pair[0].children.iter().position(|c| std::ptr::eq(c, pair[1])) else { return false };
+        match original.children.get(i) {
+            Some(c) if same(pair[1], c) => {
+                original = c;
+                true
+            }
+            _ => false,
+        }
+    })
 }
 
 /// Whether `a` is `b` exposed a second time: another element with the same role, label, identifier,

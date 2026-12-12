@@ -719,3 +719,66 @@ fn a_captured_row_under_another_row_in_its_box_is_still_covered() {
         assert!(c.key.as_deref().is_some_and(|k| k.starts_with("over")), "{what}: {c:?}");
     }
 }
+
+/// A row `Row` (identifier `ROW`, traits 1) at `b` holding `children`, keyed `key`.
+fn look_alike(key: &str, b: (i32, i32, i32, i32), children: Vec<A11yNode>) -> A11yNode {
+    let mut n = boxed(Role::Button, "Row", key, b, children);
+    n.identifier = Some("ROW".into());
+    n.native.insert("traits".into(), json!(1));
+    n
+}
+
+#[test]
+fn a_row_inside_its_look_alike_is_covered_by_a_sibling_drawn_over_it() {
+    // The row's parent reads exactly like the row; a `Delete` button beside the row, in the same
+    // box, is drawn over it. Being inside a look-alike excuses nothing.
+    let at = (48, 1553, 1110, 159);
+    let delete = boxed(Role::Button, "Delete", "app/UIWindow[0]/list[0]/button#ROW/button[1]", at, vec![]);
+    let outer = look_alike(
+        "app/UIWindow[0]/list[0]/button#ROW",
+        at,
+        vec![look_alike("app/UIWindow[0]/list[0]/button#ROW/button#ROW", at, vec![]), delete],
+    );
+    let o = app(vec![outer], false);
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    let target = &o.windows[0].root.children[0].children[0].children[0];
+    let c = covered_by(press_point(&o, id, target, IPHONE_17, 0));
+    assert_eq!(c.label.as_deref(), Some("Delete"), "{c:?}");
+}
+
+#[test]
+fn a_row_under_its_twin_holding_more_is_covered_by_what_the_twin_adds() {
+    // A later copy of the row, alike to the row itself, holds a `Delete` button the row doesn't.
+    let at = (48, 1553, 1110, 159);
+    let delete = boxed(Role::Button, "Delete", "app/UIWindow[0]/list[0]/button[1]/button[0]", at, vec![]);
+    let o = app(
+        vec![
+            look_alike("app/UIWindow[0]/list[0]/button[0]", at, vec![]),
+            look_alike("app/UIWindow[0]/list[0]/button[1]", at, vec![delete]),
+        ],
+        false,
+    );
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    let target = &o.windows[0].root.children[0].children[0];
+    let c = covered_by(press_point(&o, id, target, IPHONE_17, 0));
+    assert_eq!(c.label.as_deref(), Some("Delete"), "{c:?}");
+}
+
+#[test]
+fn a_switch_under_an_empty_copy_of_its_cell_is_covered() {
+    // A later copy of the switch's cell, with nothing inside, is drawn over the switch: the copy
+    // doesn't hold the switch, so it covers it.
+    let cell = (48, 1553, 1110, 159);
+    let switch = boxed(Role::Switch, "Wi-Fi", "app/UIWindow[0]/list[0]/button[0]/switch[0]", (900, 1580, 200, 100), vec![]);
+    let o = app(
+        vec![
+            look_alike("app/UIWindow[0]/list[0]/button[0]", cell, vec![switch]),
+            look_alike("app/UIWindow[0]/list[0]/button[1]", cell, vec![]),
+        ],
+        false,
+    );
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    let target = &o.windows[0].root.children[0].children[0].children[0];
+    let c = covered_by(press_point(&o, id, target, IPHONE_17, 0));
+    assert_eq!(c.key.as_deref(), Some("app/UIWindow[0]/list[0]/button[1]"), "{c:?}");
+}
