@@ -190,6 +190,8 @@ pub struct Tools {
 pub const LINTERS: [&str; 6] = ["shellcheck", "shfmt", "lychee", "typos", "actionlint", "yamllint"];
 
 impl Tools {
+    /// Probes every tool on its own scoped thread, so the probe takes as long as the slowest tool
+    /// and not the sum. shfmt is probed once; shellcheck needs it to list the scripts.
     pub fn probe(root: &Path) -> Tools {
         let works = |program: &str, args: &[&str]| {
             Command::new(program)
@@ -200,30 +202,40 @@ impl Tools {
                 .status()
                 .is_ok_and(|s| s.success())
         };
-        let bash = works("bash", &["--version"]);
-        let linters = if bash {
-            LINTERS
-                .into_iter()
-                .filter(|tool| {
-                    // shellcheck needs shfmt to list the scripts.
-                    let bin = if *tool == "shellcheck" && !works("shfmt", &["--version"]) { "shfmt" } else { tool };
-                    works(bin, &["--version"])
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let targets =
-            output(root, "rustup", &["target", "list", "--installed"]).map(|o| o.lines().map(str::to_owned).collect()).unwrap_or_default();
-        Tools {
-            linters,
-            bash,
-            python: works("python3", &["--version"]) || works("python", &["--version"]),
-            nextest: works("cargo", &["nextest", "--version"]),
-            targets,
-            xwin: works("cargo", &["xwin", "--version"]),
-            clang: works("clang", &["--version"]),
-        }
+        std::thread::scope(|scope| {
+            let spawn = |program: &'static str, args: &'static [&'static str]| scope.spawn(move || works(program, args));
+            let bash = spawn("bash", &["--version"]);
+            let linters: Vec<_> = LINTERS.into_iter().map(|tool| (tool, spawn(tool, &["--version"]))).collect();
+            let python3 = spawn("python3", &["--version"]);
+            let python = spawn("python", &["--version"]);
+            let nextest = spawn("cargo", &["nextest", "--version"]);
+            let xwin = spawn("cargo", &["xwin", "--version"]);
+            let clang = spawn("clang", &["--version"]);
+            let targets = scope.spawn(|| {
+                output(root, "rustup", &["target", "list", "--installed"])
+                    .map(|o| o.lines().map(str::to_owned).collect())
+                    .unwrap_or_default()
+            });
+            // A panicked probe thread means the tool is not usable.
+            let ok = |h: std::thread::ScopedJoinHandle<'_, bool>| h.join().unwrap_or(false);
+            let bash = ok(bash);
+            let found: Vec<(&'static str, bool)> = linters.into_iter().map(|(tool, h)| (tool, ok(h))).collect();
+            let shfmt = found.iter().any(|(t, up)| *t == "shfmt" && *up);
+            let linters = if bash {
+                found.into_iter().filter(|(tool, up)| *up && (*tool != "shellcheck" || shfmt)).map(|(tool, _)| tool).collect()
+            } else {
+                Vec::new()
+            };
+            Tools {
+                linters,
+                bash,
+                python: ok(python3) || ok(python),
+                nextest: ok(nextest),
+                targets: targets.join().unwrap_or_default(),
+                xwin: ok(xwin),
+                clang: ok(clang),
+            }
+        })
     }
 }
 
@@ -1690,12 +1702,64 @@ mod tests {
         }
     }
 
+    /// The probe as it was before the threads: one process after another.
+    fn probe_serially(root: &Path) -> Tools {
+        let works = |program: &str, args: &[&str]| {
+            Command::new(program)
+                .args(args)
+                .current_dir(root)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let bash = works("bash", &["--version"]);
+        let linters = if bash {
+            LINTERS
+                .into_iter()
+                .filter(|tool| {
+                    let bin = if *tool == "shellcheck" && !works("shfmt", &["--version"]) { "shfmt" } else { tool };
+                    works(bin, &["--version"])
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let targets =
+            output(root, "rustup", &["target", "list", "--installed"]).map(|o| o.lines().map(str::to_owned).collect()).unwrap_or_default();
+        Tools {
+            linters,
+            bash,
+            python: works("python3", &["--version"]) || works("python", &["--version"]),
+            nextest: works("cargo", &["nextest", "--version"]),
+            targets,
+            xwin: works("cargo", &["xwin", "--version"]),
+            clang: works("clang", &["--version"]),
+        }
+    }
+
     #[test]
     fn this_repository_has_a_root_and_git_can_list_changes_without_failing() {
         let root = repo_root();
         assert!(root.join("Cargo.toml").is_file() && root.join("xtask").is_dir());
+        let started = std::time::Instant::now();
         let _ = changed_files(&root);
+        eprintln!("changed_files: {:?}", started.elapsed());
+        let started = std::time::Instant::now();
         let have = Tools::probe(&root);
+        eprintln!("Tools::probe: {:?}", started.elapsed());
         assert!(have.linters.iter().all(|l| LINTERS.contains(l)));
+    }
+
+    #[test]
+    fn the_threaded_probe_finds_what_the_serial_one_does() {
+        let root = repo_root();
+        let started = std::time::Instant::now();
+        let threaded = Tools::probe(&root);
+        let threaded_took = started.elapsed();
+        let started = std::time::Instant::now();
+        let serial = probe_serially(&root);
+        eprintln!("probe: {threaded_took:?} threaded, {:?} serial", started.elapsed());
+        assert_eq!(threaded, serial);
     }
 }
