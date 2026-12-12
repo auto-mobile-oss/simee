@@ -5,12 +5,14 @@
 //! invariants at quiet.
 
 mod adb_wire;
+mod android_park;
 mod audio_tee;
 mod clock_gate;
 mod ext4_image;
 mod flock;
 mod hpack;
 mod journal;
+mod lease;
 mod log_ring;
 mod perf_store;
 mod redir;
@@ -30,6 +32,8 @@ fn main() {
         Box::new(sdk_channel::SdkChannelTest),
         Box::new(clock_gate::ClockGateTest),
         Box::new(audio_tee::AudioTeeTest),
+        Box::new(android_park::AndroidParkTest),
+        Box::new(lease::LeaseTest),
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(hpack::HpackTest),
