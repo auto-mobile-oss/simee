@@ -8,4 +8,5 @@ Windows only (`#![cfg(windows)]`), the x86_64 Windows backend's `unsafe` (#247).
 - `exit.rs`: `Exit`, decoded from the run's exit context (port I/O, unmapped memory, HLT, interrupt window, CPUID, MSR, exceptions, APIC EOI), and the completions that write results and move `rip` (`complete_io`, `complete_cpuid`, `complete_msr`, `apply_policy`).
 - `guest_tests.rs`: tests only: guests entered straight into long mode that exercise port I/O, MMIO, interrupt injection and CPUID on a host with the platform.
 - `policy.rs`: the CPUID and MSR policy (`cpuid_policy`, `msr_read_policy`, `CPUID_EXIT_LEAVES`), pure functions.
+- `probe.rs`: `probe`, what `doctor` and Android setup read without elevation (#3671): the DLLs load, the hypervisor runs (the platform's answer, else CPUID's hypervisor bit), a one-processor partition created and deleted, `PF_VIRT_FIRMWARE_ENABLED`, and Component Based Servicing's `RebootPending` key; `sim_core::whpx::classify` turns it into one of four states.
 - `regs.rs`: `Register`, `Value`, `Segment`, `Table`, `GpRegs`, `LongMode` and the register get/set calls, the 64-bit entry state and the interrupt-window request.
