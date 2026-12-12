@@ -1658,3 +1658,75 @@ fn dropping_a_server_returns_promptly() {
     drop(rig);
     assert!(start.elapsed() < STOP_LIMIT, "{:?}", start.elapsed());
 }
+
+fn held(ports: usize) -> Vec<std::net::TcpListener> {
+    (0..ports).map(|_| std::net::TcpListener::bind("127.0.0.1:0").expect("a free port")).collect()
+}
+
+#[test]
+fn a_range_whose_first_port_is_held_binds_the_next_one() {
+    // Find two adjacent free ports: hold the first, then offer both.
+    for _ in 0..50 {
+        let probe = held(1).remove(0);
+        let first = probe.local_addr().expect("addr").port();
+        let Some(last) = first.checked_add(1) else { continue };
+        let mut config = Config::new(format!("127.0.0.1:{first}").parse().expect("addr"));
+        config.last_port = last;
+        config.no_auth = true;
+        // An Err is the neighbor taken by something else: try another pair.
+        if let Ok(running) = start(Arc::new(Fake::with_devices()), config) {
+            assert_eq!(running.addr().port(), last);
+            return;
+        }
+    }
+    panic!("no adjacent free ports in 50 tries");
+}
+
+#[test]
+fn a_fully_held_range_is_refused_and_names_the_range() {
+    let holders = held(1);
+    let port = holders[0].local_addr().expect("addr").port();
+    let mut config = Config::new(format!("127.0.0.1:{port}").parse().expect("addr"));
+    config.no_auth = true;
+    let single = start(Arc::new(Fake::with_devices()), config.clone()).err().expect("a busy single port is an error");
+    assert_eq!(single.kind(), io::ErrorKind::AddrInUse);
+    assert!(!single.to_string().contains("every port"), "{single}");
+    // A range of one held port and the next, held too.
+    let Some(next) = port.checked_add(1) else { return };
+    let Ok(second) = std::net::TcpListener::bind(("127.0.0.1", next)) else { return };
+    config.last_port = next;
+    let e = start(Arc::new(Fake::with_devices()), config).err().expect("a held range is refused");
+    assert_eq!(e.kind(), io::ErrorKind::AddrInUse);
+    assert!(e.to_string().contains(&format!("127.0.0.1:{port}-{next}")), "{e}");
+    drop(second);
+}
+
+#[test]
+fn a_single_port_binds_as_before() {
+    let rig = Rig::new();
+    assert_ne!(rig.running.addr().port(), 0);
+    assert_eq!(parse_bind("127.0.0.1:8377").expect("one port"), ("127.0.0.1:8377".parse().expect("addr"), 8377));
+    assert_eq!(parse_bind("127.0.0.1:0").expect("port 0").1, 0);
+}
+
+#[test]
+fn a_bind_range_parses_and_a_malformed_one_is_refused() {
+    let (addr, last) = parse_bind("127.0.0.1:8377-8387").expect("a range");
+    assert_eq!((addr, last), ("127.0.0.1:8377".parse().expect("addr"), 8387));
+    assert_eq!(parse_bind("127.0.0.1:9000-9063").expect("64 ports").1, 9063);
+    for bad in [
+        "127.0.0.1",
+        "127.0.0.1:",
+        "127.0.0.1:8387-8377",
+        "127.0.0.1:8377-",
+        "127.0.0.1:-8377",
+        "127.0.0.1:a-b",
+        "127.0.0.1:8377-8387-8390",
+        "127.0.0.1:0-5",
+        "127.0.0.1:9000-9064",
+        "127.0.0.1:1-70000",
+    ] {
+        let e = parse_bind(bad).err().unwrap_or_else(|| panic!("{bad} is refused"));
+        assert!(e.contains(bad), "{e}");
+    }
+}

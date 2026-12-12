@@ -343,11 +343,25 @@ impl Client {
     }
 }
 
+/// The `FIRST-LAST` in a URL's authority (`http://host:8377-8387/mcp`), if it has one.
+fn url_port_range(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
+    let authority = rest.split('/').next()?;
+    let ports = authority.rsplit_once(':')?.1;
+    (ports.contains('-') && ports.split('-').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))).then_some(ports)
+}
+
 impl Remote {
     fn from_args(a: &EntryArgs, url: &str, host: &Host, read_token: bool) -> Result<Remote> {
         let parsed = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"));
         if parsed.is_none_or(|rest| rest.is_empty() || rest.starts_with('/')) {
             bail!("--http {url}: expected an http:// or https:// URL, e.g. {DEFAULT_URL}");
+        }
+        if let Some(range) = url_port_range(url) {
+            bail!(
+                "--http {url}: {range} is a port range, and a client's entry holds one fixed URL. Start the server \
+                 (it prints the port it bound) and give that URL"
+            );
         }
         let auth = if a.no_auth {
             Auth::None
@@ -939,6 +953,15 @@ pub fn run(action: &McpAction, host: &Host, out: &mut dyn Write, err: &mut dyn W
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn a_port_range_in_an_install_url_is_found_and_a_fixed_url_is_not() {
+        assert_eq!(url_port_range("http://127.0.0.1:8377-8387/mcp"), Some("8377-8387"));
+        assert_eq!(url_port_range("https://box.lan:9000-9001"), Some("9000-9001"));
+        assert_eq!(url_port_range("http://127.0.0.1:8377/mcp"), None);
+        assert_eq!(url_port_range("http://my-host.lan/mcp"), None);
+        assert_eq!(url_port_range("http://my-host:8377/a-b"), None);
+    }
 
     fn host(os: Os) -> Host {
         Host {
