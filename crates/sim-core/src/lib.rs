@@ -256,6 +256,7 @@ pub mod vad;
 pub mod vendor_fix;
 pub mod vision;
 pub mod wake_unlock;
+pub mod watch_look;
 pub mod wav;
 pub mod wear;
 pub mod wear_direct;
