@@ -6,17 +6,13 @@ use serde_json::{Value, json};
 use super::*;
 use crate::ctrlproxy::{Incoming, Kind};
 
-fn fixture(path: &str) -> Value {
-    let text = std::fs::read_to_string(format!("{}/../../ondevice/test/fixtures/{path}", env!("CARGO_MANIFEST_DIR"))).unwrap();
-    serde_json::from_str(&text).unwrap()
-}
-
 fn snapshots() -> Vec<Value> {
-    fixture("ios-ctrlproxy-request-snapshots.json")["snapshots"].as_array().unwrap().clone()
+    let text = include_str!("../../../../../ondevice/test/fixtures/ios-ctrlproxy-request-snapshots.json");
+    serde_json::from_str::<Value>(text).unwrap()["snapshots"].as_array().unwrap().clone()
 }
 
 fn runner() -> Value {
-    fixture("ios-contract/runner-responses.json")
+    serde_json::from_str(include_str!("../../../../../ondevice/test/fixtures/ios-contract/runner-responses.json")).unwrap()
 }
 
 #[test]
