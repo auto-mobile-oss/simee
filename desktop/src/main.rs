@@ -2831,6 +2831,8 @@ fn main() {
             Some(sink) => app.frame_sink(sink),
             None => app,
         };
+        // `SIMEE_FRAME_TRACE`: the device frames the window put on the display (#3858).
+        let app = android::trace_presented(app);
         // Mica on Windows 11 (#2019): the backdrop, and the transparent window it needs.
         let app = host_look::configure(app, opened_at);
         // Alt pressed and released on its own focuses the in-window menu bar on Windows (#2018).
