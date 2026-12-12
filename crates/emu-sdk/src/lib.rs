@@ -11,6 +11,7 @@
 
 pub mod adb;
 pub mod dhu;
+pub mod fork;
 pub mod local;
 pub(crate) mod manifest;
 mod pinned;
