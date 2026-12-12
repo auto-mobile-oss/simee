@@ -377,6 +377,12 @@ change to CI's build:
    `completedAt`; per step, `gh api repos/auto-mobile-oss/simee/actions/runs/<id>/jobs` gives the steps'
    `started_at` and `completed_at`; `gh run view --job <job id> --log | grep 'Finished'` splits a
    step into compiling and running.
+   For a pull request's wall time to `ci-ok` and every job's queue wait and run time, with the median and p90
+   of each and the job that finished last, run `python3 -I scripts/ci/pr-wall-time.py --since YYYY-MM-DD`
+   (or `--runs N`; `--json` for the machine form; `--from DIR` reads saved responses). It reads the last
+   successful `pull_request` runs of `ci.yml` and each run's `jobs?filter=latest`, measures wall time from the
+   run's first job created to `ci-ok` completed, and leaves skipped jobs and `plan`, `mac-route`, `checks`,
+   `mac-runner-*` and `ci-ok` out of "last" and "longest". Run it before and after a change, a week each.
 3. Report the median of the three per job, before and after, with the run ids, labeled "GitHub
    runner, not quiet-host". Runner load varies by 20% between runs (`linux` above: 619-753 s), so a
    change smaller than that needs more runs before it is called a win.
