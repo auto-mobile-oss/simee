@@ -716,9 +716,11 @@ named in the log and listed in the job summary with a warning.
 The job writes its profiles to merge pools (`LLVM_PROFILE_FILE_NAME=simee-%8m.profraw`, #3426):
 eight files per test binary that every process of that binary merges into at exit, instead of
 cargo-llvm-cov's one file per process (about 9600 a workspace run). On the same tests the merge
-took 3 s instead of 56 s and the files were 31 MB instead of 8.2 GB, with the same line total. A
-dropped file is therefore named by its binary signature, not a PID, and takes with it the counters
-of every process that merged into it.
+took 3 s instead of 56 s and the files were 31 MB instead of 8.2 GB, with the same line total. Only a
+pool's first write can leave it truncated, since later writes resize it to full size first. But a
+truncated pool refuses every later merge (each such process prints "Profile Merging of file ...
+failed" on its stderr), so a dropped pool loses the counters of every process that wrote or tried
+to write there. It is named by its binary signature and pool slot, not a PID.
 Pruning first cost 48-76 s a run and dropped nothing in 7 sampled runs (#3233). Their tests are
 `scripts/test-coverage-prune.sh` and `scripts/test-coverage-report.sh`.
 
