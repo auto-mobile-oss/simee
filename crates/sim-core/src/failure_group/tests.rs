@@ -202,15 +202,7 @@ fn an_offset_group_is_not_a_symbol() {
         "2026-11-29 10:00:00",
         &tombstone_text("11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0", "4a1b4", &[&frame]),
     );
-    assert!(
-        signature(&Report::Android(e)).ends_with("base.apk!libgame.so!Render::draw")
-            || signature(&Report::Android(dropbox_entry(
-                "SYSTEM_TOMBSTONE",
-                "2026-11-29 10:00:00",
-                &tombstone_text("11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0", "4a1b4", &[&frame])
-            )))
-            .contains("Render::draw")
-    );
+    assert_eq!(signature(&Report::Android(e)), "native|SIGSEGV/SEGV_MAPERR|base.apk!libgame.so!Render::draw");
 }
 
 #[test]
