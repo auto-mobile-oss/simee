@@ -256,7 +256,7 @@ impl Screen {
                                     .inspect_err(|_| os.store(was, Ordering::Relaxed))
                             });
                             if let Err(e) = shown {
-                                eprintln!("simee: an emulator surface can't be shown ({e}); taking frames as pixels");
+                                dlog!("simee: an emulator surface can't be shown ({e}); taking frames as pixels");
                                 drop(surface);
                                 if let Some(l) = link.as_mut() {
                                     l.stop();

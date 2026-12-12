@@ -154,7 +154,7 @@ impl Shared {
         let line = crate::controls::failure(what, err);
         match self.outbox.lock().ok().and_then(|o| o.clone()) {
             Some(outbox) => outbox.post(line),
-            None => eprintln!("{line}"),
+            None => dlog!("{line}"),
         }
     }
 
@@ -502,7 +502,7 @@ where
     match spawned {
         Ok(thread) => Some(Rotator { queue, thread: Some(thread) }),
         Err(e) => {
-            eprintln!("rotate: no thread: {e}");
+            dlog!("rotate: no thread: {e}");
             None
         }
     }

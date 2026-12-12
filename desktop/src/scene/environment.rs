@@ -356,7 +356,7 @@ fn open_log(path: Option<std::ffi::OsString>) -> bool {
             true
         }
         Err(e) => {
-            eprintln!("simee: SIMEE_FRAME_LOG={}: {e}; no frame log", path.to_string_lossy());
+            dlog!("simee: SIMEE_FRAME_LOG={}: {e}; no frame log", path.to_string_lossy());
             false
         }
     }
@@ -376,7 +376,7 @@ fn log(frame: bool, line: impl FnOnce(u64) -> String) {
     text.push('\n');
     l.frame += u64::from(frame);
     if let Err(e) = l.out.write_all(text.as_bytes()) {
-        eprintln!("simee: frame log: {e}; closed");
+        dlog!("simee: frame log: {e}; closed");
         *guard = None;
     }
 }
@@ -824,7 +824,7 @@ pub fn bench_scene(s: &mut State) {
     let (settings, devices) = match (settings, devices) {
         (Ok(v), Ok(n)) => (v, n),
         (Err(e), _) | (_, Err(e)) => {
-            eprintln!("simee-desktop: environment-bench: {e}");
+            dlog!("simee-desktop: environment-bench: {e}");
             std::process::exit(2);
         }
     };

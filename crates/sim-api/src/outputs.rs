@@ -221,6 +221,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("help", "[{method: string, params: string, doc: string, platforms: [string], physical?: {supported: boolean, reason?: string}}]"),
     ("identity", "{build: string, exe: string|null, env: string}"),
     (
+        "devtools",
+        "{host: {pid: number, age_ms: number, version?: number}, panels?: [{id: string, name: string, summary: string, published: boolean}], panel?: string, snapshot?: object}",
+    ),
+    (
         "doctor",
         r#"{os: "mac_os"|"linux"|"windows", arch: string, chip: object, macos: object, xcode: object, hypervisor: object, health: object|null,
             features: [{id: string, name: string, platform: string, on: boolean, reason: string}], floors: [object],

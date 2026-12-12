@@ -54,6 +54,18 @@
 //! Logs, ⌘⌥N Network). Resources is not a pane (#701): ⌘⌥R turns the device list into resource
 //! mode.
 
+/// `eprintln!` for the window's own log lines: prints the line as ever and, in a build with the
+/// DevTools host (`devtools.rs`, #3862), records it in the host's event ring too (redacted as it
+/// enters; the level read from what the line says, the target its module). Without the host it
+/// is `eprintln!` and nothing else.
+macro_rules! dlog {
+    ($($arg:tt)*) => {{
+        let line = format!($($arg)*);
+        eprintln!("{line}");
+        $crate::devtools::record(module_path!(), &line);
+    }};
+}
+
 // Sorted by name (a test checks): a new module goes in its place, never at the tail.
 mod admission;
 mod android;
@@ -73,6 +85,13 @@ mod debug;
 mod device;
 mod device_links;
 mod device_menu;
+// The DevTools host: in a build with the `devtools` feature, and in tests so they run everywhere;
+// every other build has `devtools_off.rs`'s stand-ins (#3862).
+#[cfg(any(feature = "devtools", test))]
+mod devtools;
+#[cfg(not(any(feature = "devtools", test)))]
+#[path = "devtools_off.rs"]
+mod devtools;
 mod disk_use;
 mod empty_state;
 mod events;
@@ -410,6 +429,8 @@ pub struct State {
     pub tooling: tooling_pane::Tooling,
     /// The Health page: `doctor`'s findings and their fixes ([`health`], #2382).
     pub health: health::Health,
+    /// The DevTools host: open or not, and the Console's view ([`devtools`], #3862).
+    pub devtools: devtools::Host,
     /// The Performance pane's last check and its line to the API ([`perf_pane`], #670).
     pub perf: perf_pane::Perf,
     /// The Storyboard pane's script, playhead and file watch ([`storyboard`], #2161).
@@ -949,6 +970,7 @@ fn init() -> State {
         stopping: Default::default(),
         tooling: tooling_pane::Tooling::default(),
         health: health::Health::default(),
+        devtools: devtools::Host::default(),
         perf: perf_pane::Perf::default(),
         storyboard: storyboard::State::default(),
         popouts: popout::Popouts::default(),
@@ -1316,6 +1338,7 @@ fn setup(s: &mut State, waker: Waker) {
     // A client's scene_set wakes the window, so it draws the change now and not at the next rescan.
     let wake = waker.clone();
     sim_api::scene::on_change(move || wake());
+    devtools::start(waker.clone());
     s.waker = Some(waker);
     if s.offline || headless() {
         s.offline = true;
@@ -1368,7 +1391,7 @@ pub fn serve_api(s: &mut State, socket: std::path::PathBuf) {
         Ok(()) => s.socket = Some(socket.display().to_string()),
         Err(e) => {
             let why = format!("API socket {}: {e}", socket.display());
-            eprintln!("simee-desktop: {why}");
+            dlog!("simee-desktop: {why}");
             s.socket_error = Some(e.to_string());
             s.status = Some(why);
         }
@@ -2006,6 +2029,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= logs::sync_main(s);
     changed |= tooling_pane::poll(s, tx);
     changed |= health::poll(s, tx);
+    changed |= devtools::poll(s, tx);
     changed |= perf_pane::poll(s, t, tx);
     changed |= storyboard::poll(s, t, tx);
     changed |= hud::poll_main(s, t, tx);
@@ -2213,6 +2237,7 @@ fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
         || events::on_key(s, k, tx)
         || list::on_key(s, k, tx)
         || palette::on_key(s, k, tx)
+        || devtools::on_key(s, k, tx)
     {
         return true;
     }
@@ -2573,6 +2598,7 @@ scene_sets![
     compare::SCENES,
     database::SCENES,
     device_menu::SCENES,
+    devtools::SCENES,
     disk_use::SCENES,
     events::SCENES,
     failures_pane::SCENES,
@@ -2636,10 +2662,10 @@ fn relaunch_disclaimed() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     match tcc::respawn_disclaimed(&exe, &args) {
         Ok(pid) => {
-            eprintln!("simee-desktop: relaunched as its own app for the camera permission (pid {pid})");
+            dlog!("simee-desktop: relaunched as its own app for the camera permission (pid {pid})");
             std::process::exit(0);
         }
-        Err(e) => eprintln!("simee-desktop: couldn't relaunch as its own app ({e}); camera access stays with the app that started it"),
+        Err(e) => dlog!("simee-desktop: couldn't relaunch as its own app ({e}); camera access stays with the app that started it"),
     }
 }
 
@@ -2661,12 +2687,12 @@ fn main() {
     let _state = match state_dir::isolate_headless(headless(), std::env::var_os("SIMEE_STATE_DIR")) {
         Ok(dir) => {
             if let Some(d) = &dir {
-                eprintln!("simee-desktop: state: {} (private to this headless run)", d.path().display());
+                dlog!("simee-desktop: state: {} (private to this headless run)", d.path().display());
             }
             dir
         }
         Err(e) => {
-            eprintln!("simee-desktop: no private state directory for a headless run: {e}; set SIMEE_STATE_DIR to choose one");
+            dlog!("simee-desktop: no private state directory for a headless run: {e}; set SIMEE_STATE_DIR to choose one");
             std::process::exit(1);
         }
     };
@@ -2676,11 +2702,11 @@ fn main() {
     // resource `build.rs` embeds. A headless run sets nothing.
     #[cfg(target_os = "windows")]
     if let Err(e) = app_id::set() {
-        eprintln!("simee-desktop: couldn't set the AppUserModelID: {e}");
+        dlog!("simee-desktop: couldn't set the AppUserModelID: {e}");
     }
     #[cfg(target_os = "windows")]
     if let Err(e) = rune::set_app_icon(include_bytes!("../../assets/brand/png/simee-icon-256.png").as_slice()) {
-        eprintln!("simee-desktop: couldn't set the window icon: {e}");
+        dlog!("simee-desktop: couldn't set the window icon: {e}");
     }
     // Live Rust editing runs the spec as it is: no saved window frame.
     #[cfg_attr(feature = "hot", allow(unused_mut))]
@@ -2714,7 +2740,7 @@ fn main() {
         let args = match scene_script_args(std::env::args().skip(1).collect()) {
             Ok(args) => rune_args(args),
             Err(e) => {
-                eprintln!("simee-desktop: {}: {e}", scene::script::FLAG);
+                dlog!("simee-desktop: {}: {e}", scene::script::FLAG);
                 drop(_state);
                 std::process::exit(2);
             }
@@ -2723,7 +2749,7 @@ fn main() {
         let (args, video) = match video_sink::plan(args, video_sink::Host::current()) {
             Ok(planned) => planned,
             Err(e) => {
-                eprintln!("simee-desktop: {e}");
+                dlog!("simee-desktop: {e}");
                 drop(_state);
                 std::process::exit(2);
             }
@@ -2732,7 +2758,7 @@ fn main() {
         // Headless runs and scenes never read or write the user's settings.
         let store = if headless() { settings::Store::default() } else { settings::Store::open_default() };
         if let Some(path) = store.path() {
-            eprintln!("simee-desktop: settings: {}", path.display());
+            dlog!("simee-desktop: settings: {}", path.display());
         }
         let opened_at = panes::open_at(&mut spec, &store);
         // With the view off the compositor draws Rune's default frame.
@@ -2779,14 +2805,14 @@ fn main() {
         if !headless() {
             let handle = app.handle();
             if let Err(e) = signals::watch(move || handle.quit()) {
-                eprintln!("simee-desktop: not watching SIGINT/SIGTERM: {e}");
+                dlog!("simee-desktop: not watching SIGINT/SIGTERM: {e}");
             }
         }
         let app = match gpu_backend(setting.as_deref()) {
             Ok(Some(backend)) => app.gpu_backend(backend),
             Ok(None) => app,
             Err(e) => {
-                eprintln!("simee-desktop: {e}");
+                dlog!("simee-desktop: {e}");
                 app
             }
         };
