@@ -287,6 +287,11 @@ impl StockTake {
     }
 }
 
+/// The host's ffmpeg, or why there is none.
+pub(super) fn host_ffmpeg() -> Result<PathBuf, String> {
+    ffmpeg_path(&sim_core::ffmpeg::status())
+}
+
 /// The ffmpeg that remuxes, or the error that names it.
 fn ffmpeg_path(status: &sim_core::ffmpeg::Status) -> Result<PathBuf, String> {
     match status {
@@ -301,7 +306,7 @@ fn ffmpeg_path(status: &sim_core::ffmpeg::Status) -> Result<PathBuf, String> {
 impl Recorders {
     /// Whether the stock path can run here: ffmpeg is found, and the device's adb is. Does no work on the device.
     pub(super) fn stock_check(&self, target: &Target) -> Result<(PathBuf, Box<dyn Screen>), String> {
-        let ffmpeg = ffmpeg_path(&(self.ffmpeg)())?;
+        let ffmpeg = self.find_stock_ffmpeg()?;
         let opener = self.screens.read().unwrap_or_else(|p| p.into_inner()).clone();
         Ok((ffmpeg, opener(&target.udid)?))
     }
@@ -420,7 +425,7 @@ impl Recorders {
                 m.warnings.push(format!("error: {why}"));
             });
         };
-        let written = ffmpeg_path(&(self.ffmpeg)()).and_then(|ffmpeg| write_video(&ffmpeg, files, &take.dir));
+        let written = self.find_stock_ffmpeg().and_then(|ffmpeg| write_video(&ffmpeg, files, &take.dir));
         let written = match written {
             Ok(written) => written,
             Err(e) => {

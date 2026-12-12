@@ -136,6 +136,8 @@ impl Rig {
         );
         let adb = Arc::new(Adb::default());
         let shared = adb.clone();
+        // The chain doesn't run ffmpeg until a stop cuts the files: the tests that stop use the host's (`with_ffmpeg`).
+        rec.set_ffmpeg(|| Ok(PathBuf::from("ffmpeg")));
         rec.set_screens(Arc::new(move |_| Ok(Box::new(FakeScreen(shared.clone())))));
         Rig { rec, adb, clock, _root: root }
     }
@@ -156,6 +158,14 @@ impl Rig {
         let from = *self.clock.0.lock().unwrap();
         (self.call("record_start", p).unwrap(), from)
     }
+}
+
+/// The rig with the host's ffmpeg for a stop, or none when the host has none (a Windows runner): such a test returns.
+fn with_ffmpeg() -> Option<Rig> {
+    host_ffmpeg().ok()?;
+    let rig = Rig::new();
+    rig.rec.set_ffmpeg(host_ffmpeg);
+    Some(rig)
 }
 
 fn remote(id: &str, n: u32) -> String {
@@ -209,7 +219,7 @@ fn record_stock_interrupts_a_file_that_outlives_its_limit() {
 
 #[test]
 fn record_stock_stop_sends_sigint_then_pulls_and_reads_back() {
-    let rig = Rig::new();
+    let Some(rig) = with_ffmpeg() else { return };
     let (started, from) = rig.start(json!({"backend": "stock"}));
     let id = started["id"].as_str().unwrap().to_owned();
     rig.at(180, from);
@@ -242,7 +252,7 @@ fn write_video_span() -> u64 {
     let scratch = sim_core::scratch::Scratch::new("simee-record-stock-span");
     let file = scratch.join("clip.mp4");
     fs::write(&file, CLIP).unwrap();
-    let ffmpeg = ffmpeg_path(&sim_core::ffmpeg::status()).unwrap();
+    let ffmpeg = host_ffmpeg().unwrap();
     write_video(&ffmpeg, &[file], &scratch.join("take")).unwrap_or_else(|e| panic!("{e}")).end_ns
 }
 
@@ -259,7 +269,7 @@ fn record_stock_auto_falls_back_on_an_emulator_with_no_simee_display_socket() {
 
 #[test]
 fn record_stock_stops_on_the_path_that_started_it() {
-    let rig = Rig::new();
+    let Some(rig) = with_ffmpeg() else { return };
     let (started, _) = rig.start(json!({"backend": "stock"}));
     let id = started["id"].as_str().unwrap();
     let e = rig.call("record_stop", json!({"id": id, "backend": "native"})).unwrap_err();

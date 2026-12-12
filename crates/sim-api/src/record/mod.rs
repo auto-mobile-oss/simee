@@ -347,6 +347,8 @@ pub(crate) struct Recorders {
     /// The frames `recording_frame` decoded lately, so stepping through a GOP decodes it once.
     frames: Mutex<frame::Cache>,
     ffmpeg: fn() -> sim_core::ffmpeg::Status,
+    /// The ffmpeg the stock path remuxes with: the host's; a test's.
+    stock_ffmpeg: std::sync::RwLock<fn() -> Result<std::path::PathBuf, String>>,
     start_timeout: Duration,
     takes: Mutex<HashMap<String, Arc<Take>>>,
     /// The takes of the stock path (`adb shell screenrecord`, #3436), by id.
@@ -488,6 +490,7 @@ impl Recorders {
             decode: Mutex::new(frame::decoder()),
             frames: Mutex::default(),
             ffmpeg: sim_core::ffmpeg::status,
+            stock_ffmpeg: std::sync::RwLock::new(stock::host_ffmpeg),
             start_timeout: START_TIMEOUT,
             takes: Mutex::default(),
             stock: Mutex::default(),
@@ -606,6 +609,17 @@ impl Recorders {
 
     fn stock(&self) -> MutexGuard<'_, HashMap<String, Arc<stock::StockTake>>> {
         self.stock.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The ffmpeg the stock path remuxes with, or why there is none.
+    fn find_stock_ffmpeg(&self) -> Result<std::path::PathBuf, String> {
+        (self.stock_ffmpeg.read().unwrap_or_else(|p| p.into_inner()))()
+    }
+
+    /// Finds the stock path's ffmpeg with `find` from now on (tests: one that needs no ffmpeg).
+    #[cfg(test)]
+    pub(crate) fn set_ffmpeg(&self, find: fn() -> Result<std::path::PathBuf, String>) {
+        *self.stock_ffmpeg.write().unwrap_or_else(|p| p.into_inner()) = find;
     }
 
     /// Finds a device's adb for the stock path from now on (tests: fakes).
