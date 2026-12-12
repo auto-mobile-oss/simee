@@ -188,10 +188,16 @@ pub(crate) fn before(s: &mut Session, method: &str, p: &Value) -> Option<Pending
                 ),
                 Err(why) => (Prior::Unobservable(why.clone()), Prior::Unobservable(why)),
             };
-            // The enabled set goes back first, so the default it names is enabled when it is set.
+            // The enabled item carries the prior default: its revert enables the prior set, selects
+            // that default, and only then disables the rest (disabling the lease's own default
+            // first would let Android pick one).
+            let mut target = base.clone();
+            if let Prior::Value(id) = &current {
+                target["default"] = json!(id);
+            }
             vec![
-                Item { kind: CURRENT.into(), key: "current".into(), prior: current, target: base.clone() },
-                Item { kind: ENABLED.into(), key: "enabled".into(), prior: enabled, target: base },
+                Item { kind: CURRENT.into(), key: "current".into(), prior: current, target: base },
+                Item { kind: ENABLED.into(), key: "enabled".into(), prior: enabled, target },
             ]
         }
     };
@@ -347,13 +353,17 @@ fn write_back(
             let split =
                 |list: Option<&str>| list.unwrap_or_default().split(':').filter(|i| !i.is_empty()).map(str::to_owned).collect::<Vec<_>>();
             let (want, now) = (split(back.as_deref()), split(current));
-            let turns = want
-                .iter()
-                .filter(|i| !now.contains(i))
-                .map(|i| ("enable", i))
-                .chain(now.iter().filter(|i| !want.contains(i)).map(|i| ("disable", i)));
-            for (action, id) in turns {
-                done = used(&crate::methods::call(s, "ime", &request(e, action, path, Some(("id", json!(id)))))?).or(done);
+            let ime = |s: &mut Session, action: &str, id: &str| {
+                crate::methods::call(s, "ime", &request(e, action, path, Some(("id", json!(id))))).map(|got| used(&got))
+            };
+            for id in want.iter().filter(|i| !now.contains(i)) {
+                done = ime(s, "enable", id)?.or(done);
+            }
+            if let Some(default) = e.target["default"].as_str().filter(|d| want.iter().any(|i| i == d)) {
+                done = ime(s, "set", default)?.or(done);
+            }
+            for id in now.iter().filter(|i| !want.contains(i)) {
+                done = ime(s, "disable", id)?.or(done);
             }
         }
         CURRENT => {
@@ -539,6 +549,21 @@ mod tests {
         assert_eq!(entry("ime:enabled")["prior"], json!({"value": LATIN}), "{shown}");
         let out = run(&mut s, "journal_revert", json!({})).expect("revert");
         assert_eq!(out["reverted"], 2, "{out}");
+        let back = ime(&mut s, "current", None).expect("current");
+        assert_eq!((&back["current"], &back["enabled"]), (&json!(LATIN), &json!([LATIN])), "{back}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_lease_that_disables_its_own_default_keyboard_reverts_to_the_prior_one_exactly() {
+        let (mut s, root, _adb, _emulator, _agent) = session("imeown");
+        secure(&mut s, "default_input_method", LATIN);
+        lease(&mut s);
+        ime(&mut s, "enable", Some(CUSTOM)).expect("enable");
+        ime(&mut s, "set", Some(CUSTOM)).expect("set");
+        let out = run(&mut s, "journal_revert", json!({})).expect("revert");
+        let rows: Vec<(&Value, &Value)> = out["steps"].as_array().expect("steps").iter().map(|r| (&r["kind"], &r["outcome"])).collect();
+        assert_eq!(rows, [(&json!(ENABLED), &json!("reverted")), (&json!(CURRENT), &json!("reverted"))], "{out}");
         let back = ime(&mut s, "current", None).expect("current");
         assert_eq!((&back["current"], &back["enabled"]), (&json!(LATIN), &json!([LATIN])), "{back}");
         let _ = std::fs::remove_dir_all(root);
