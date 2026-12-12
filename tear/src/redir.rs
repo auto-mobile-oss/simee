@@ -153,13 +153,6 @@ impl Test for RedirTest {
             Act::Del { .. } => return Ok(()),
         };
         if expect_ok && add != Some(json!("ok")) {
-            // A re-add right after a del finds the NAT still holding the deleted listener: #3333
-            // (masked; `--masks run` shows it).
-            if matches!(action, Act::Readd { .. }) && add.as_ref().and_then(Value::as_str).is_some_and(|a| a.starts_with("bind:")) {
-                let mut f = Failure::known_bug("nat-holds-deleted-listener").with_issue("#3333");
-                f.message = format!("del then add of one port answered {add:?}");
-                return Err(f);
-            }
             return Err(Failure::assert(
                 "add-free-port",
                 format!("add of a port the table no longer listed answered {add:?} ({action:?})"),
