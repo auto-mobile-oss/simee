@@ -290,7 +290,7 @@ fn link_json(host: &mut dyn RecordHost, r: &Record, override_state: Option<(Link
     link_json_with(host, r, override_state, None)
 }
 
-/// [`link_json`], with the companion's last state of a handshake this call ran (`progress`): a
+/// `link_json`, with the companion's last state of a handshake this call ran (`progress`): a
 /// Wear OS pair's state is read from its guests ([`wear::state`]) and says what a person has to do.
 pub fn link_json_with(
     host: &mut dyn RecordHost,

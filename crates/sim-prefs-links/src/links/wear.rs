@@ -119,7 +119,7 @@ fn undo(host: &mut dyn RecordHost, phone: &Dev, watch: &Dev, port: u16, others: 
 /// and Play services pass the preflight; a bridge this call made is taken down again when the
 /// handshake fails, so a failed call leaves what it found. A Play phone's setup reboots it, which
 /// takes the bridges of its other watches down with its adb forwards: once the link's locks are
-/// let go, those are rebuilt ([`rebuild_on`]) and the answer's `rebuilt` (or the error) says so.
+/// let go, those are rebuilt (`rebuild_on`) and the answer's `rebuilt` (or the error) says so.
 pub fn link(host: &mut dyn RecordHost, devs: &[Dev], roles: &[Role], p: &Value) -> Result<Value, String> {
     let mut rebooted = None;
     let out = link_held(host, devs, roles, p, &mut rebooted);

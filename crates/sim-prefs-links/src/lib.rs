@@ -5,7 +5,7 @@
 //! `simee-api` that need the table for little: a method calls another through
 //! `simee_api_core::Methods`, and what they reach in `simee-api`'s iOS backend or its `Session` is
 //! a trait or a hook that `simee-api` fills in ([`links::PairHost`], [`links::records::RecordHost`],
-//! [`prefs::Session::backend_in_set`]). They move together because `links` uses `prefs`' dates.
+//! `prefs::Session::backend_in_set`). They move together because `links` uses `prefs`' dates.
 //! `simee-api` re-exports both, so its own paths and its callers' are unchanged.
 
 #![forbid(unsafe_code)]
