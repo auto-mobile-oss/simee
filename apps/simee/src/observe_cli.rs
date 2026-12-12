@@ -138,6 +138,20 @@ pub struct ImeActionArgs {
     pub backend: Option<String>,
 }
 
+/// `simee system-alert`'s arguments.
+#[derive(clap::Args)]
+pub struct SystemAlertArgs {
+    /// A UDID, AVD name, adb serial or `booted`.
+    #[arg(default_value = "booted")]
+    pub device: String,
+    /// Press a button of the alert: `accept`, `deny` or a button's label. Without it, only reads.
+    #[arg(long)]
+    pub press: Option<String>,
+    /// auto (default), native (the UI reader and `act click`) or stock (`uiautomator dump` and `input tap`).
+    #[arg(long)]
+    pub backend: Option<String>,
+}
+
 /// `simee hit-test`'s arguments.
 #[derive(clap::Args)]
 pub struct HitArgs {
@@ -288,6 +302,19 @@ pub fn ime_action(a: ImeActionArgs, call: Call<'_>, out: &mut dyn Write) -> Resu
     Ok(())
 }
 
+pub fn system_alert(a: SystemAlertArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
+    let mut params = json!({"device": a.device});
+    if let Some(p) = a.press {
+        params["press"] = p.into();
+    }
+    if let Some(b) = a.backend {
+        params["backend"] = b.into();
+    }
+    let answer = call("system_alert", params)?;
+    writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+    Ok(())
+}
+
 pub fn hit_test(a: HitArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
     let mut params = json!({"device": a.device, "x": a.x, "y": a.y});
     if let Some(d) = a.display {
@@ -330,6 +357,7 @@ mod tests {
         HitTest(HitArgs),
         Keyboard(KeyboardArgs),
         ImeAction(ImeActionArgs),
+        SystemAlert(SystemAlertArgs),
     }
 
     struct Script {
@@ -362,6 +390,7 @@ mod tests {
                 Sub::HitTest(a) => hit_test(a, &mut call, &mut out)?,
                 Sub::Keyboard(a) => keyboard(a, &mut call, &mut out)?,
                 Sub::ImeAction(a) => ime_action(a, &mut call, &mut out)?,
+                Sub::SystemAlert(a) => system_alert(a, &mut call, &mut out)?,
             }
             Ok((String::from_utf8(out)?, String::from_utf8(err)?))
         }
@@ -528,5 +557,15 @@ mod tests {
         assert_eq!(s.calls[1].1, json!({"device": "pixel", "hide": true, "backend": "stock"}));
         s.run(&["ime-action", "pixel", "search"]).expect("ime");
         assert_eq!(s.calls[2], ("ime_action".to_owned(), json!({"device": "pixel", "action": "search"})));
+    }
+
+    #[test]
+    fn system_alert_reads_by_default_and_presses_with_press() {
+        let mut s = Script::new(vec![Ok(json!({"alert": null})), Ok(json!({"alert": {}, "pressed": {}}))]);
+        let (out, _) = s.run(&["system-alert"]).expect("read");
+        assert_eq!(out, "{\"alert\":null}\n");
+        assert_eq!(s.calls[0], ("system_alert".to_owned(), json!({"device": "booted"})));
+        s.run(&["system-alert", "pixel", "--press", "deny", "--backend", "stock"]).expect("press");
+        assert_eq!(s.calls[1].1, json!({"device": "pixel", "press": "deny", "backend": "stock"}));
     }
 }

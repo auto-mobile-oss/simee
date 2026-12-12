@@ -283,6 +283,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "wake_and_unlock",
     "keyboard",
     "ime_action",
+    "system_alert",
     "db_list",
     "db_tables",
     "db_query",
