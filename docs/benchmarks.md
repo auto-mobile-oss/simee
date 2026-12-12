@@ -113,6 +113,10 @@ scripts/android-bench.sh <label> <avd> emu|stock [-no-snapshot-load]   # one boo
 | Guest CPU, 100k shell loop, warm | 0.22 s | 0.36 s | |
 | Guest CPU, 4× md5, warm | 0.43 s | 0.59 s | |
 
+Peak RSS is the largest sum of resident sizes over the process tree during the boot. RSS counts a
+shared page in every process that maps it, so these rows are not memory per device; a figure that
+counts each page once is `footprint`, which the farm table below is due to publish (#2718).
+
 These replace the 2026-11-22 run, whose 1.67 GB peak memory for emu (against 5.09 GB) did not
 hold up when remeasured.
 
@@ -737,7 +741,7 @@ with this table; it predates emu's network device (#29, 2026-11-24). Reproduce, 
 creates and deletes: `scripts/bench/android-farm.sh --sizes "1 4 8"`. More farm numbers, with
 their commands: [farm-android.md](farm-android.md).
 
-| Devices | All settled | Failures | Host memory used per device |
+| Devices | All settled | Failures | Host memory used per device (undated, see above) |
 | --- | --- | --- | --- |
 | 1 | 72 s | 0 | 3.1 GB |
 | 4 | 223 s | 0 | 2.8 GB |

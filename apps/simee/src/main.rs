@@ -2078,6 +2078,8 @@ enum Cmd {
         tls: Box<McpTls>,
         #[command(flatten)]
         oauth: Box<McpOauth>,
+        #[command(flatten)]
+        tools: Box<McpTools>,
     },
     /// Read the audit log `simee mcp` keeps of every tool call: client, tool, arguments (secrets
     /// removed), how it ended and how long it took (docs/mcp-safety.md).
@@ -2301,6 +2303,40 @@ fn mcp_http_config(
     Ok(config)
 }
 
+/// Exact tools `simee mcp` serves on top of its toolsets (`SIMEE_MCP_TOOLSETS`), or leaves out.
+#[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
+struct McpTools {
+    /// Also serve these tools, by name (commas between them), whatever toolset has them. Replaces
+    /// `SIMEE_MCP_TOOLS`.
+    #[arg(long = "tools", value_name = "NAMES")]
+    add: Option<String>,
+    /// Never serve these tools, by name (commas between them), even when a toolset or `--tools`
+    /// has them; a client's policy can't bring them back. Replaces `SIMEE_MCP_DISABLED_TOOLS`.
+    #[arg(long = "disable-tools", value_name = "NAMES")]
+    remove: Option<String>,
+}
+
+impl McpTools {
+    /// The toolsets `SIMEE_MCP_TOOLSETS` names, with these tools (or the environment's) added and
+    /// removed. Says on stderr what a person should know (a `core` tool removed).
+    fn toolsets(&self) -> Result<sim_mcp::Toolsets> {
+        use sim_mcp::tools::{DISABLED_TOOLS_ENV, TOOLS_ENV, TOOLSETS_ENV};
+        let setting = |flag: &Option<String>, flag_name: &str, var: &str| match flag {
+            Some(names) => (names.clone(), flag_name.to_owned()),
+            None => (std::env::var(var).unwrap_or_default(), var.to_owned()),
+        };
+        let (add, add_from) = setting(&self.add, "--tools", TOOLS_ENV);
+        let (remove, remove_from) = setting(&self.remove, "--disable-tools", DISABLED_TOOLS_ENV);
+        let toolsets = sim_mcp::Toolsets::parse(&std::env::var(TOOLSETS_ENV).unwrap_or_default())
+            .and_then(|t| t.with_tools(&add, &add_from, &remove, &remove_from))
+            .map_err(anyhow::Error::msg)?;
+        for note in toolsets.notes() {
+            eprintln!("{note}");
+        }
+        Ok(toolsets)
+    }
+}
+
 /// `simee exec --help` (or `-h`) right after `exec` is help for exec; `exec` has no help flag of
 /// its own so that `simee exec <device> <program> --help` reaches the program.
 fn help_for_exec<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Vec<std::ffi::OsString> {
@@ -2347,22 +2383,24 @@ fn main() -> Result<()> {
             let host = mcp_install::Host::current()?;
             return with_std_streams(|out, err| mcp_install::run(action, &host, out, err));
         }
-        Cmd::Mcp { http: None, safety, .. } => {
+        Cmd::Mcp { http: None, safety, tools, .. } => {
             safety.install()?;
+            let toolsets = tools.toolsets()?;
             mcp_shutdown_on_signal()?;
             // A long-running process: it keeps parked devices stopped, as `simee serve` does.
             sim_api::sweep_parked();
             // Methods run in this process, on the server's own threads: nothing but protocol
             // messages may reach stdout.
-            let served = sim_mcp::serve_stdio(std::sync::Arc::new(sim_mcp::ApiBackend::new()));
+            let served = sim_mcp::serve_stdio_with(std::sync::Arc::new(sim_mcp::ApiBackend::new()), toolsets);
             sim_api::stop_streams();
             served?;
             return Ok(());
         }
-        Cmd::Mcp { http: Some(addr), token_file, no_auth, insecure_remote, tls, oauth, safety, .. } => {
+        Cmd::Mcp { http: Some(addr), token_file, no_auth, insecure_remote, tls, oauth, safety, tools, .. } => {
             safety.install()?;
             let mut config = mcp_http_config(addr, token_file.clone(), *no_auth, *insecure_remote, tls)?;
             config.oauth = oauth.config();
+            config.toolsets = tools.toolsets()?;
             mcp_shutdown_on_signal()?;
             sim_api::sweep_parked();
             let served = sim_mcp::http::serve(std::sync::Arc::new(sim_mcp::ApiBackend::new()), config);
@@ -2516,6 +2554,8 @@ struct Transport {
     autostart: Option<Starter>,
     /// Auto-start was asked for and failed: a method that could go to a server fails, saying why.
     start_failed: bool,
+    /// How long the handshake waits for an answer (a test sets a short one).
+    handshake: Duration,
 }
 
 impl Transport {
@@ -2531,6 +2571,7 @@ impl Transport {
             owner: None,
             autostart: None,
             start_failed: false,
+            handshake: sim_api::HANDSHAKE_TIMEOUT,
         }
     }
 
@@ -2551,7 +2592,7 @@ impl Transport {
     /// Whether methods that may be forwarded go to a server (handshaking first if not yet tried).
     fn connected(&mut self) -> bool {
         if let Some(socket) = self.socket.take() {
-            match sim_api::Client::handshake(&socket, sim_api::HANDSHAKE_TIMEOUT) {
+            match sim_api::Client::handshake(&socket, self.handshake) {
                 Ok(client) => self.server = Some(client),
                 Err(e) if e.starts_with(sim_api::NO_SERVER) => match self.autostart.as_mut().map(|start| start.start(&socket)) {
                     None => self.unused = Some(e),
@@ -6756,9 +6797,23 @@ mod tests {
             tls: Box::default(),
             oauth: Box::default(),
             safety: Default::default(),
+            tools: Box::default(),
         };
         let e = run(stdio, &mut transport, &mut Vec::new(), &mut Vec::new()).expect_err("served by main, not run");
         assert!(e.to_string().contains("`mcp-audit` and `ui` don't run through a transport"));
+    }
+
+    #[test]
+    fn mcp_takes_exact_tools_to_add_and_remove() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let Ok(Cmd::Mcp { tools, .. }) = parse(&["mcp", "--tools", "exec,create", "--disable-tools", "swipe"]) else { panic!("parsed") };
+        assert_eq!((tools.add.as_deref(), tools.remove.as_deref()), (Some("exec,create"), Some("swipe")));
+        let sets = tools.toolsets().expect("known names");
+        assert!(sets.contains("exec") && sets.contains("create") && !sets.contains("swipe"));
+        assert!(matches!(parse(&["mcp", "--http", "--tools", "exec"]), Ok(Cmd::Mcp { http: Some(_), .. })));
+        let Ok(Cmd::Mcp { tools, .. }) = parse(&["mcp", "--disable-tools", "swipee"]) else { panic!("parsed") };
+        let e = tools.toolsets().expect_err("unknown").to_string();
+        assert!(e.contains("unknown tool `swipee` in --disable-tools") && e.contains("swipe"), "{e}");
     }
 
     #[test]
@@ -7155,9 +7210,9 @@ mod tests {
         let mut local = Transport::local();
         let expected = outputs(&mut local, &["form-factors"]);
         let start = std::time::Instant::now();
-        let mut transport = Transport::open(&socket);
+        let mut transport = Transport { handshake: Duration::from_millis(100), ..Transport::open(&socket) };
         assert_eq!(outputs(&mut transport, &["form-factors"]), expected);
-        assert!(start.elapsed() < Duration::from_millis(1500), "{:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_millis(600), "{:?}", start.elapsed());
         assert!(!transport.connected());
         assert_eq!(*seen.lock().expect("lock"), ["identity"], "only the handshake reached it");
         std::fs::remove_dir_all(root).ok();

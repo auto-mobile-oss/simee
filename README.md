@@ -20,7 +20,7 @@ deletes its own devices.
 | --- | --- | --- | --- | --- |
 | Cold boot, a new device | **9.5 s** / 18.6 s | 22.9 s | 18.5 s | [↗](docs/benchmarks.md#android-emu-against-the-sdk-emulator "Android: M3 Max, 2026-11-24, scripts/bench/android-boot.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
 | Warm boot | **3.5 s** / 6.6 s | 17.1 s | 6.6 s | [↗](docs/benchmarks.md#android-emu-against-the-sdk-emulator "Android: M3 Max, 2026-11-24, scripts/bench/android-boot.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
-| Peak memory, warm | **2.09 GB** / 2.99 GB | 3.78 GB | 3.11 GB | [↗](docs/benchmarks.md#android-emu-against-the-sdk-emulator "Android: M3 Max, 2026-11-24, scripts/bench/android-boot.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
+| Peak RSS of the process tree, warm | **2.09 GB** / 2.99 GB | 3.78 GB | 3.11 GB | [↗](docs/benchmarks.md#android-emu-against-the-sdk-emulator "Android: M3 Max, 2026-11-24, scripts/bench/android-boot.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
 | Screenshot as a command, median | n/m / **36 ms** | n/m | 601 ms (`simctl io screenshot`) | [↗](docs/benchmarks.md#ios-simee-against-simctl "iOS: M3 Max, 2026-11-26, scripts/bench/ios-command.sh") |
 | Janky frames swiping the launcher, phone | **0.25%** / n/m | 6.2% | n/m | [↗](docs/benchmarks.md#frame-pacing "Android: M3 Max, 2026-11-25, scripts/bench/android-frames.sh") |
 | Idle host CPU, of a core | **2.1%** / 13.6% (noisy) | 3.7% | **12.5%** (noisy) | [↗](docs/benchmarks.md#api-29-and-30-first-boots-and-idle-host-cpu "Android: M3 Max, 2026-11-26, scripts/bench/android-idle.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
@@ -28,7 +28,10 @@ deletes its own devices.
 
 n/m: not measured. n/a: nothing to compare; iOS devices need a Mac. Bold marks the better of a
 pair; a pair within 5% has none. A boot ends at `sys.boot_completed` on Android and when the boot
-command returns on iOS.
+command returns on iOS. Peak RSS is the largest sum of resident sizes over the process tree while
+the device boots. RSS counts a shared page in every process that maps it, so it is not memory per
+device; the per-device figure that counts each page once (`footprint`) is the farm benchmark's
+([#2718](https://github.com/auto-mobile-oss/simee/issues/2718)).
 
 On iOS simee is level with Simulator.app, not ahead. Its 6.6 s warm boot matches Simulator.app
 with its window open, but a headless `simctl` boot on a device set of its own takes 2.6 s. simee
@@ -58,7 +61,7 @@ of 3 boots each. A cold boot is a new AVD's first; a warm boot is any later one,
 | Cold boot, until `sys.boot_completed` | **9.5 s** | 22.9 s |
 | Warm boot, until `sys.boot_completed` | **3.5 s** | 17.1 s |
 | Warm boot, until `adb` sees the device | **1.6 s** | 8.5 s |
-| Peak memory, whole process tree, warm | **2.09 GB** | 3.78 GB |
+| Peak RSS of the process tree, warm | **2.09 GB** | 3.78 GB |
 | Janky frames swiping the launcher, Pixel Tablet / phone | **0% / 0.25%** | 5.6% / 6.2% |
 | Java needed to provision an image | no | yes (`sdkmanager`) |
 
@@ -86,7 +89,7 @@ guest's CPU and emu serves its devices. The API 36 x86_64 image on a 4-vCPU Xeon
 | --- | --- | --- |
 | Warm boot, until `sys.boot_completed`, median of 3 or more | **168 s** | 2302 s (1 of 3 never finished in 40 minutes) |
 | Host CPU once idle | **0.75 cores** | 1.09 cores |
-| Peak memory, QEMU and emu | 3.29 GB | **3.12 GB** |
+| Peak RSS, QEMU and emu | 3.29 GB | **3.12 GB** |
 | Tap / screenshot through the API, median | **60.8 ms / 36.9 ms** | no display socket; its framework kept restarting |
 
 The SDK emulator runs every vCPU on one translator thread, and emu's QEMU runs one per vCPU.
@@ -161,10 +164,14 @@ Android, with no Android Studio and no Java:
 
 ```bash
 emu -provision 36 -tag google_apis            # platform-tools, the system image, the renderer
-simee create Pixel --platform android --system-image "system-images;android-36;google_apis;arm64-v8a"
+simee create Pixel --platform android --system-image 36   # API 36, google_apis, this host's ABI
 simee boot Pixel
 adb -s emulator-5554 shell                    # an ordinary emulator to every tool
 ```
+
+On Linux the image is x86_64 and the guest runs in software mode, which needs QEMU 11.1 or newer
+first (distro packages are older), and `simee boot Pixel --timeout 900` without `/dev/kvm`:
+[docs/install.md](docs/install.md#linux-android-in-software-mode).
 
 To put emu behind tools that launch `emulator` themselves: `make shim`, then
 `export ANDROID_HOME=~/.simee/sdk`.
