@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 pub mod android;
 pub mod artifact;
 pub mod ios;
+pub mod runner_artifact;
 mod spec;
 
 pub use spec::{REQUESTS, RESPONSES};
