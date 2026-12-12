@@ -703,6 +703,18 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "no slot 20.0")]
+    fn adding_to_an_out_of_range_device_panics() {
+        PciBus::empty().add(32, 0, Arc::new(Mutex::new(ConfigSpace::new(plain(1, 2)))));
+    }
+
+    #[test]
+    #[should_panic(expected = "no slot 00.8")]
+    fn adding_to_an_out_of_range_function_panics() {
+        PciBus::empty().add(0, 8, Arc::new(Mutex::new(ConfigSpace::new(plain(1, 2)))));
+    }
+
+    #[test]
     #[should_panic(expected = "is taken")]
     fn adding_to_a_taken_slot_panics() {
         let b = PciBus::pc();
