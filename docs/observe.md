@@ -52,6 +52,28 @@ method table (#2121).
   acts through `input` ([The stock path](#the-stock-path-android)). iOS's `act` and `global_action`
   are in [Actions on iOS](#actions-on-ios); `hit_test` also works on iOS.
 
+### Which devices
+
+Android's reader needs only adb and the shell user, so it runs on any device adb reaches (#2116):
+
+| Device | How `device` names it |
+| --- | --- |
+| An AVD simee's `emu` runs | the AVD's name, `booted`, or its `emulator-<port>` serial |
+| An AVD the stock SDK emulator runs | the same: the AVD's name, `booted`, or its `emulator-<port>` serial |
+| A physical phone or tablet (USB, or `adb connect` over Wi-Fi) | its adb serial, exactly as `adb devices` prints it (case doesn't matter) |
+
+- A physical device is named by serial only, never by its model; `adb devices` lists the serials
+  (`devices` doesn't list phones yet, #2502). One adb lists but can't use (`unauthorized`,
+  `offline`, `no permissions`) answers `not_booted`, saying to run `adb devices` and accept the
+  debugging prompt on the device.
+- Nothing is installed: the reader's dex goes to `/data/local/tmp` and runs as shell through
+  `app_process`, on an emulator and a phone alike. A phone runs it through the host's `adb`
+  binary; simee's own adb client is for `emu`'s devices.
+- Physical devices are unverified past stock Android: an OEM build whose SELinux policy stops
+  shell from running `app_process` out of `/data/local/tmp`, or that changed the hidden
+  `UiAutomationConnection`, fails with the reader's own reason ([Errors](#errors)).
+- iOS: simulators simee's backend runs, by UDID, name or `booted`.
+
 ### Errors
 
 `observe` and `watch` fail the way every sim-api method does, with an error whose message starts with

@@ -15,6 +15,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use crate::{Android, Device};
+use sim_core::device::DeviceState;
 
 /// How long `launch` waits, by default, for the app's process to show up after `am start -W`
 /// returned.
@@ -110,7 +111,11 @@ impl Device {
     /// A device simee's emu runs is reached with simee's own adb client too (`SIMEE_ADB`,
     /// [`crate::adb`]); with that, a host with no adb binary still has `shell`, `push`, `pull` and
     /// `install`.
+    /// A physical device (adb's own serial, #2116) is reached through the `adb` binary alone.
     pub fn adb(&self, android: &Android) -> Result<Adb, String> {
+        if self.info.physical {
+            return self.adb_physical(android);
+        }
         let running = self.running()?;
         let serial = running.serial();
         let native = crate::adb::Mode::current().native(running.adb_port, &serial, running.simee);
@@ -145,8 +150,23 @@ impl Device {
 
     /// adb through the `adb` binary only: a method's stock path (#2428).
     pub fn adb_stock(&self, android: &Android) -> Result<Adb, String> {
+        if self.info.physical {
+            return self.adb_physical(android);
+        }
         let serial = self.running()?.serial();
         Ok(Adb { deadlines: android.adb_deadlines, ..Adb::bound(android.adb().ok_or(NO_ADB)?, serial) })
+    }
+
+    /// adb for a physical device: the `adb` binary on its serial (simee's own client claims only
+    /// emu's adbd). One adb lists but can't use (unauthorized, offline) says so before any call.
+    fn adb_physical(&self, android: &Android) -> Result<Adb, String> {
+        if self.info.state != DeviceState::Booted {
+            return Err(format!(
+                "{} isn't ready in adb (unauthorized, offline or no permissions): run `adb devices` and accept the debugging prompt on the device",
+                self.info.udid
+            ));
+        }
+        Ok(Adb { deadlines: android.adb_deadlines, ..Adb::bound(android.adb().ok_or(NO_ADB)?, self.info.udid.clone()) })
     }
 }
 
