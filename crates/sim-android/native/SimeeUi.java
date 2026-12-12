@@ -1421,6 +1421,11 @@ public final class SimeeUi {
                 return;
             }
             watchers.remove(c);
+            if (watchers.isEmpty()) {
+                // The first watcher after none: what live regions said before is forgotten, so a
+                // region that says "Saved" again now is sent again (#3048).
+                Events.forget();
+            }
             Obs s;
             try {
                 s = extract();
@@ -1523,6 +1528,18 @@ public final class SimeeUi {
                 recordSourceId.setAccessible(true);
             } catch (Throwable e) {
                 recordSourceId = null;
+            }
+        }
+
+        /**
+         * Forgets each live region's last text, on the events thread (the only one that uses it), in
+         * order with the content changes posted before it. Nobody watched meanwhile, so what a region
+         * said then was never sent and isn't remembered as sent.
+         */
+        static void forget() {
+            Handler h = handler;
+            if (h != null) {
+                h.post(regions::clear);
             }
         }
 
