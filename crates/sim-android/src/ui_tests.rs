@@ -435,10 +435,14 @@ fn harness_classes(tools: &Toolchain) -> PathBuf {
     if done.join("classes").is_dir() {
         return done;
     }
-    // (Opened for writing: Windows refuses a lock on a file opened only for append.)
+    // Opened for read and write: Windows refuses a lock on an append-only handle.
     // One process compiles while the others wait on the lock, then find its result.
-    let lock =
-        std::fs::OpenOptions::new().create(true).append(true).open(tmp.join(format!("simee-ui-classes-{key}.lock"))).expect("lock file");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(tmp.join(format!("simee-ui-classes-{key}.lock")))
+        .expect("lock file");
     lock.lock().expect("lock");
     if done.join("classes").is_dir() {
         return done;
