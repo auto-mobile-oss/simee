@@ -750,7 +750,10 @@ pub mod signposts {
             let running = w.get(udid).is_some_and(|w| w.ctl.alive.load(Ordering::Relaxed));
             if !running {
                 let stream = open()?;
-                let tap = Arc::new(Mutex::new(Tap::default()));
+                // Simulator processes are host processes: the host's timebase measures their
+                // `UpdateSequence` events (slow_ui_thread).
+                let (numer, denom) = sim_hostclock::mach_timebase();
+                let tap = Arc::new(Mutex::new(Tap::with_timebase(sim_core::signpost::Timebase { numer, denom })));
                 let ctl = Arc::new(Ctl {
                     alive: AtomicBool::new(true),
                     used_ms: AtomicU64::new(0),

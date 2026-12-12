@@ -148,7 +148,7 @@ pub fn supported() -> bool {
 
 /// [`detail`] for a window with no detail of its own (a pop-out's panes, #1459): the process's.
 pub fn default_detail(body: &Body) -> Detail {
-    detail_for(asked().detail, SOFTWARE.load(Ordering::Relaxed), body)
+    detail_for(asked().detail, software(), body)
 }
 
 /// What the process asked of every scene it draws: `SIMEE_SCENE_DETAIL` and `SIMEE_SCENE_QUALITY`.
@@ -193,12 +193,33 @@ pub fn set_software(on: bool) {
     SOFTWARE.store(on, Ordering::Relaxed);
 }
 
+/// Whether the process is rendering a take (a frame-exact clip, not real time): it draws at its
+/// scripted detail and quality whatever the adapter costs, so a CPU adapter's step-down is off.
+/// Set by `SIMEE_SCENE_TAKE=1`, read once (#3658); a unit test is never one.
+fn take() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    static TAKE: LazyLock<bool> = LazyLock::new(|| std::env::var("SIMEE_SCENE_TAKE").is_ok_and(|v| matches!(v.trim(), "1" | "true")));
+    *TAKE
+}
+
+/// Whether the scene steps down for a CPU adapter: it is on one and no take is rendering.
+fn software() -> bool {
+    steps_down(SOFTWARE.load(Ordering::Relaxed), take())
+}
+
+/// [`software`] with its inputs: a take keeps its scripted quality on a CPU adapter.
+fn steps_down(cpu_adapter: bool, take: bool) -> bool {
+    cpu_adapter && !take
+}
+
 /// How finely the scene meshes its bodies: what was asked for (a scene's own, else
 /// `SIMEE_SCENE_DETAIL=low|high`), else [`Detail::Low`] for a body with small parts (a car interior: a hundred
 /// parts) when drawing in software, and [`Detail::High`] otherwise: a GPU draws them at 60 fps, a
 /// CPU does not, but a phone's corners cost a CPU nothing worth the change.
 pub fn detail(s: &State, body: &Body) -> Detail {
-    detail_with(s, asked(), SOFTWARE.load(Ordering::Relaxed), body)
+    detail_with(s, asked(), software(), body)
 }
 
 /// [`detail`] with the process's choices and the renderer's kind as inputs.
@@ -217,7 +238,7 @@ fn detail_for(asked: Option<Detail>, software: bool, body: &Body) -> Detail {
 /// parts even when the High mesh was asked for (`SIMEE_SCENE_DETAIL=high` asks for the mesh, not
 /// for the leather's grain and the cabin's glow at a CPU's frame rate, #1532).
 pub fn quality(s: &State, body: &Body, detail: Detail) -> Option<Quality> {
-    quality_with(s, asked(), detail, SOFTWARE.load(Ordering::Relaxed), body)
+    quality_with(s, asked(), detail, software(), body)
 }
 
 /// [`quality`] with the process's choices and the renderer's kind as inputs.
@@ -227,7 +248,7 @@ fn quality_with(s: &State, process: Asked, detail: Detail, software: bool, body:
 
 /// [`quality`] for a window with no quality of its own (a pop-out's panes): the process's.
 pub fn default_quality(body: &Body, detail: Detail) -> Option<Quality> {
-    quality_for(asked().quality, detail, SOFTWARE.load(Ordering::Relaxed), body)
+    quality_for(asked().quality, detail, software(), body)
 }
 
 /// [`quality`] with its inputs: what was asked for, the mesh's detail and whether the renderer is a CPU.
@@ -1590,6 +1611,17 @@ mod tests {
         crate::bodies::carplay_3d_low_scene(&mut s);
         assert_eq!(detail_with(&s, high, false, &unit), Detail::Low, "the scene's own detail");
         assert_eq!(quality_with(&s, high, Detail::Low, false, &unit), Some(Quality::Low));
+    }
+
+    /// A take renders at its scripted quality on lavapipe and WARP: no software step-down (#3658).
+    #[test]
+    fn a_take_never_steps_down_for_a_cpu_adapter() {
+        assert!(steps_down(true, false));
+        assert!(!steps_down(true, true));
+        assert!(!steps_down(false, false));
+        let unit = body::get("CarPlay-800x480").expect("a head unit");
+        assert_eq!(detail_for(None, steps_down(true, true), &unit), Detail::High);
+        assert_eq!(quality_for(None, Detail::High, steps_down(true, true), &unit), None);
     }
 
     /// A CPU adapter draws a body with small parts' materials at low quality even with the High

@@ -15,18 +15,18 @@ use std::time::Duration;
 use sim_core::dyld::{self, Owned, VAR};
 
 /// Runs the device's own `launchctl` with `args` and `env` added: its stdout and stderr.
-pub(crate) type Launchctl<'a> = dyn FnMut(&[String], &[(String, String)]) -> Result<(String, String), String> + 'a;
+pub type Launchctl<'a> = dyn FnMut(&[String], &[(String, String)]) -> Result<(String, String), String> + 'a;
 
 /// How long one device `launchctl` may run. A wedged device's `launchctl` can hang, and the
 /// device's lock ([`hold`]) is held across it: past this it is killed and the call is an error, so the
 /// lock comes back and the camera, CarPlay and the shaper keep working on that device.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) const TIMEOUT: Duration = Duration::from_secs(5);
+pub const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One inserted library: what it is called in messages ("the CarPlay shim") and which entries
 /// are its.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Library<'a> {
+pub struct Library<'a> {
     pub what: &'a str,
     pub owned: Owned<'a>,
 }
@@ -50,14 +50,14 @@ fn lock_path(data_dir: &Path) -> PathBuf {
 /// data directory for other simee processes (another build of the shim, say, whose prune would
 /// otherwise delete a library this process just inserted). Released on drop.
 #[derive(Debug)]
-pub(crate) struct Held {
+pub struct Held {
     _file: File,
     _threads: MutexGuard<'static, ()>,
 }
 
 /// Takes `udid`'s lock ([`Held`]), waiting for another thread or process that holds it. `data_dir`
 /// is the device's data directory. Every holder is bounded by [`TIMEOUT`] per `launchctl` call.
-pub(crate) fn hold(udid: &str, data_dir: &Path) -> Result<Held, String> {
+pub fn hold(udid: &str, data_dir: &Path) -> Result<Held, String> {
     let threads = lock(udid).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = lock_path(data_dir);
     let fail = |e: std::io::Error| format!("locking the device's launchd environment ({}): {e}", path.display());
@@ -71,7 +71,7 @@ pub(crate) fn hold(udid: &str, data_dir: &Path) -> Result<Held, String> {
 
 /// Runs `f` holding `udid`'s lock ([`hold`]).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn locked<T>(udid: &str, data_dir: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub fn locked<T>(udid: &str, data_dir: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let _held = hold(udid, data_dir)?;
     f()
 }
@@ -81,14 +81,14 @@ fn strings(args: &[&str]) -> Vec<String> {
 }
 
 /// The first line of `stderr` that says dyld couldn't load an inserted library.
-pub(crate) fn dyld_failure(stderr: &str) -> Option<&str> {
+pub fn dyld_failure(stderr: &str) -> Option<&str> {
     stderr.lines().find(|l| l.starts_with("dyld[") || l.contains("Library not loaded"))
 }
 
 /// The device launchd's `key`. A `launchctl` that prints anything on stderr didn't answer (when
 /// dyld can't load an inserted library it kills every process the device starts, `launchctl`
 /// too): an error, never "unset".
-pub(crate) fn getenv(launchctl: &mut Launchctl<'_>, key: &str) -> Result<String, String> {
+pub fn getenv(launchctl: &mut Launchctl<'_>, key: &str) -> Result<String, String> {
     let (out, stderr) = launchctl(&strings(&["getenv", key]), &[])?;
     let stderr = stderr.trim();
     if stderr.is_empty() {
@@ -107,7 +107,7 @@ pub(crate) fn getenv(launchctl: &mut Launchctl<'_>, key: &str) -> Result<String,
 /// and sets `vars` beside it, in one `setenv`. The library must load first: one dyld can't load
 /// would stop every process the device starts, `launchctl` too. True when the environment changed;
 /// false when it already was so. The caller holds the device's lock ([`hold`]).
-pub(crate) fn insert(launchctl: &mut Launchctl<'_>, lib: Library<'_>, path: &str, vars: &[(&str, &str)]) -> Result<bool, String> {
+pub fn insert(launchctl: &mut Launchctl<'_>, lib: Library<'_>, path: &str, vars: &[(&str, &str)]) -> Result<bool, String> {
     if path.contains([':', '\n', '\r', '\0']) {
         return Err(format!("{}'s path {path} has a character {VAR} can't hold", lib.what));
     }
@@ -134,7 +134,7 @@ pub(crate) fn insert(launchctl: &mut Launchctl<'_>, lib: Library<'_>, path: &str
 /// Takes `lib`'s libraries out (every other library stays) and unsets `vars`, then reads the
 /// environment back: one that still holds them is an error. True when the environment changed.
 /// The caller holds the device's lock ([`hold`]).
-pub(crate) fn remove(launchctl: &mut Launchctl<'_>, lib: Library<'_>, vars: &[&str]) -> Result<bool, String> {
+pub fn remove(launchctl: &mut Launchctl<'_>, lib: Library<'_>, vars: &[&str]) -> Result<bool, String> {
     let current = getenv(launchctl, VAR)?;
     let rest = dyld::with(&current, lib.owned, None);
     let mut changed = false;
@@ -164,7 +164,7 @@ pub(crate) fn remove(launchctl: &mut Launchctl<'_>, lib: Library<'_>, vars: &[&s
 /// Copies the built library `built` to `<data_dir>/simee/<prefix><hash>/<name>`, the path the device
 /// inserts: a rebuild or a cleared cache can't leave launchd inserting a library that is gone (dyld
 /// would then stop every process the device starts). `what` names it in errors.
-pub(crate) fn stage(data_dir: &Path, built: &Path, prefix: &str, name: &str, what: &str) -> Result<PathBuf, String> {
+pub fn stage(data_dir: &Path, built: &Path, prefix: &str, name: &str, what: &str) -> Result<PathBuf, String> {
     use std::hash::{Hash, Hasher};
     let bytes = std::fs::read(built).map_err(|e| format!("reading {}: {e}", built.display()))?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -192,7 +192,7 @@ pub(crate) fn stage(data_dir: &Path, built: &Path, prefix: &str, name: &str, wha
 /// `DYLD_INSERT_LIBRARIES` right before it deletes, because another simee process (another build
 /// of the shim) may have put its own build in since, and deleting a build launchd inserts stops
 /// every process the device starts until a reboot. A launchd it can't read prunes nothing.
-pub(crate) fn prune_staged(launchctl: &mut Launchctl<'_>, data_dir: &Path, keep: &Path, prefix: &str) {
+pub fn prune_staged(launchctl: &mut Launchctl<'_>, data_dir: &Path, keep: &Path, prefix: &str) {
     let Some(keep) = keep.parent().and_then(Path::file_name) else { return };
     let Ok(inserted) = getenv(launchctl, VAR) else { return };
     let Ok(entries) = std::fs::read_dir(data_dir.join("simee")) else { return };
@@ -216,13 +216,14 @@ fn vars_are(launchctl: &mut Launchctl<'_>, vars: &[(&str, &str)]) -> Result<bool
     Ok(true)
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+/// A fake device launchd, for `simee-api`'s tests of the shims that insert libraries.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing {
     use super::*;
 
     /// A device launchd: its environment, each call, and the library dyld refuses (if any).
     #[derive(Default)]
-    pub(crate) struct Launchd {
+    pub struct Launchd {
         pub env: HashMap<String, String>,
         pub calls: Vec<Vec<String>>,
         pub refuses: Option<&'static str>,
@@ -241,17 +242,17 @@ pub(crate) mod tests {
     }
 
     impl Launchd {
-        pub(crate) fn with_dyld(dyld: &str) -> Launchd {
+        pub fn with_dyld(dyld: &str) -> Launchd {
             let mut d = Launchd::default();
             d.env.insert(VAR.into(), dyld.into());
             d
         }
 
-        pub(crate) fn dyld(&self) -> &str {
+        pub fn dyld(&self) -> &str {
             self.env.get(VAR).map_or("", String::as_str)
         }
 
-        pub(crate) fn run(&mut self, args: &[String], env: &[(String, String)]) -> Result<(String, String), String> {
+        pub fn run(&mut self, args: &[String], env: &[(String, String)]) -> Result<(String, String), String> {
             self.calls.push(args.to_vec());
             if !env.is_empty() {
                 let refused = self.refuses.is_some_and(|r| env.iter().any(|(_, v)| v.contains(r)));
@@ -290,10 +291,16 @@ pub(crate) mod tests {
         }
 
         /// The calls that changed the environment.
-        pub(crate) fn writes(&self) -> Vec<String> {
+        pub fn writes(&self) -> Vec<String> {
             self.calls.iter().filter(|c| c[0] == "setenv" || c[0] == "unsetenv").map(|c| c.join(" ")).collect()
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::Launchd;
+    use super::*;
 
     const CARPLAY: Library = Library { what: "the CarPlay shim", owned: Owned::Name("libsimee-carplay.dylib") };
     const CAMERA: Library = Library { what: "the iOS camera shim", owned: Owned::Name("libsimee-camera.dylib") };

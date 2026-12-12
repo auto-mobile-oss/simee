@@ -487,7 +487,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sim-netshape-replay-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let conf = dir.join("p.conf");
-        std::fs::write(&conf, crate::Profile { latency_ms: 200, ..crate::Profile::default() }.to_conf()).expect("conf");
+        std::fs::write(&conf, crate::Profile { latency_ms: 50, ..crate::Profile::default() }.to_conf()).expect("conf");
         let proxy = crate::proxy::Proxy::start(conf.clone()).expect("proxy");
         let mut f = captured();
         f.url = Some(format!("http://127.0.0.1:{port}/echo"));
@@ -498,10 +498,9 @@ mod tests {
             #[cfg(feature = "inspect")]
             tls: None,
         };
-        std::thread::sleep(Duration::from_millis(300));
         let got = send(proxy.port, &req, &opts);
         assert_eq!((got.status, got.outcome.as_str()), (Some(201), "ok"), "{got:?}");
-        assert!(got.millis >= 200, "the profile's latency applies: {} ms", got.millis);
+        assert!(got.millis >= 50, "the profile's latency applies: {} ms", got.millis);
         let body = got.response_body.expect("body").data;
         assert!(body.starts_with("POST /echo HTTP/1.1|Host: 127.0.0.1:"), "{body}");
         assert!(body.contains("authorization: Bearer t|") && body.ends_with("{\"a\":1}"), "{body}");

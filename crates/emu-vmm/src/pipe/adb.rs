@@ -77,10 +77,17 @@ impl Matchmaker {
 }
 
 /// Where the listener sends host clients: the running machine's vsock worker and legacy pipes.
-#[derive(Default)]
 struct Route {
     vsock: Option<Sender<WorkerEvent>>,
     mm: Arc<Mutex<Matchmaker>>,
+    /// How long a refused vsock offer waits before the next one (see [`RETRY`]).
+    retry: Duration,
+}
+
+impl Default for Route {
+    fn default() -> Self {
+        Route { vsock: None, mm: Arc::default(), retry: RETRY }
+    }
 }
 
 /// The adb port, bound once per emulator and kept across guest resets (as stock keeps it), so a
@@ -139,9 +146,14 @@ impl AdbListener {
                 // macOS hands out accepted sockets with the listener's O_NONBLOCK.
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_nodelay(true);
-                let (waiting, vsock, mm) = {
+                let (waiting, vsock, mm, retry) = {
                     let route = r.lock().unwrap_or_else(|e| e.into_inner());
-                    (route.mm.lock().unwrap_or_else(|e| e.into_inner()).guests.pop_front(), route.vsock.clone(), route.mm.clone())
+                    (
+                        route.mm.lock().unwrap_or_else(|e| e.into_inner()).guests.pop_front(),
+                        route.vsock.clone(),
+                        route.mm.clone(),
+                        route.retry,
+                    )
                 };
                 match (waiting, vsock) {
                     (Some(ctx), _) => {
@@ -150,7 +162,7 @@ impl AdbListener {
                     (None, Some(vsock)) => {
                         let p = Pending::new(stream);
                         mm.lock().unwrap_or_else(|e| e.into_inner()).clients.push_back(p.clone());
-                        connect_vsock(p, vsock, mm, port);
+                        connect_vsock(p, vsock, mm, port, retry);
                     }
                     (None, None) => {}
                 }
@@ -163,8 +175,8 @@ impl AdbListener {
     /// channel. The previous machine's waiting legacy pipes are forgotten.
     pub fn attach(self: &Arc<Self>, vsock: Sender<WorkerEvent>) -> AdbService {
         let mm = Arc::new(Mutex::new(Matchmaker::default()));
-        *self.route.lock().unwrap_or_else(|e| e.into_inner()) = Route { vsock: Some(vsock), mm: mm.clone() };
-        AdbService { mm, port: self.port, _listener: self.clone() }
+        *self.route.lock().unwrap_or_else(|e| e.into_inner()) = Route { vsock: Some(vsock), mm: mm.clone(), retry: RETRY };
+        AdbService { mm, port: self.port, retry: RETRY, _listener: self.clone() }
     }
 }
 
@@ -181,6 +193,9 @@ impl Drop for AdbListener {
 pub struct AdbService {
     mm: Arc<Mutex<Matchmaker>>,
     pub port: u16,
+    /// The wait before a refused vsock offer is made again; [`RETRY`] outside tests.
+    #[cfg_attr(not(test), allow(dead_code))]
+    retry: Duration,
     _listener: Arc<AdbListener>,
 }
 
@@ -189,6 +204,15 @@ impl AdbService {
     /// attached to `vsock`, the vsock worker's event channel.
     pub fn bind(port: u16, vsock: Sender<WorkerEvent>) -> std::io::Result<AdbService> {
         Ok(Arc::new(AdbListener::bind(port)?).attach(vsock))
+    }
+
+    /// [`bind`](Self::bind) with a vsock retry of `retry`, so a test doesn't wait out [`RETRY`].
+    #[cfg(test)]
+    fn bind_with_retry(port: u16, vsock: Sender<WorkerEvent>, retry: Duration) -> std::io::Result<AdbService> {
+        let mut svc = AdbService::bind(port, vsock)?;
+        svc.retry = retry;
+        svc._listener.route.lock().unwrap_or_else(|e| e.into_inner()).retry = retry;
+        Ok(svc)
     }
 
     /// Tells a running adb server about us (`host:emulator:<port>`), so `adb devices` lists
@@ -284,7 +308,7 @@ fn still_open(s: &TcpStream) -> bool {
 /// meanwhile, or at the next retry for a pipe already waiting. The adb server connects once,
 /// usually before that adbd is up, and the device would stay `offline` otherwise. A guest whose
 /// vsock device never starts never answers the offer at all, so the `accept` can't wait for it.
-fn connect_vsock(p: Pending, vsock: Sender<WorkerEvent>, mm: Arc<Mutex<Matchmaker>>, port: u16) {
+fn connect_vsock(p: Pending, vsock: Sender<WorkerEvent>, mm: Arc<Mutex<Matchmaker>>, port: u16, retry_after: Duration) {
     let (mine, retry, v, mm2) = (p.clone(), p, vsock.clone(), mm.clone());
     let make: super::MakeHandler = Box::new(move |ctx| {
         if !mine.claim() {
@@ -296,7 +320,7 @@ fn connect_vsock(p: Pending, vsock: Sender<WorkerEvent>, mm: Arc<Mutex<Matchmake
     });
     let refused = Box::new(move || {
         let _ = std::thread::Builder::new().name("adb-retry".into()).spawn(move || {
-            std::thread::sleep(RETRY);
+            std::thread::sleep(retry_after);
             if retry.claimed.load(Ordering::SeqCst) {
                 return;
             }
@@ -314,7 +338,7 @@ fn connect_vsock(p: Pending, vsock: Sender<WorkerEvent>, mm: Arc<Mutex<Matchmake
                     ctx.send(HostMsg::Attach(stream));
                 }
                 (Some(ctx), _) => mm.lock().unwrap_or_else(|e| e.into_inner()).guests.push_front(ctx),
-                (None, _) => connect_vsock(retry, v, mm, port),
+                (None, _) => connect_vsock(retry, v, mm, port, retry_after),
             }
         });
     });
@@ -743,6 +767,9 @@ mod tests {
 
     use super::*;
 
+    /// A vsock retry short enough that no test waits long for it.
+    const TEST_RETRY: Duration = Duration::from_millis(40);
+
     fn next(events: &Receiver<WorkerEvent>) -> WorkerEvent {
         events.recv_timeout(Duration::from_secs(5)).expect("an event")
     }
@@ -824,7 +851,7 @@ mod tests {
     #[test]
     fn host_clients_become_vsock_connections_to_adbd() {
         let (vsock, events) = channel();
-        let svc = AdbService::bind(0, vsock).expect("bind");
+        let svc = AdbService::bind_with_retry(0, vsock, TEST_RETRY).expect("bind");
         assert_ne!(svc.port, 0, "the port actually bound");
         let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, svc.port)).expect("connect");
         let WorkerEvent::Connect { guest_port, make, refused } = next(&events) else { panic!("expected a connect") };
@@ -884,7 +911,7 @@ mod tests {
     #[test]
     fn a_client_offered_on_vsock_goes_to_a_legacy_pipe_that_accepts_later() {
         let (vsock, events) = channel();
-        let svc = AdbService::bind(0, vsock).expect("bind");
+        let svc = AdbService::bind_with_retry(0, vsock, TEST_RETRY).expect("bind");
         let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, svc.port)).expect("connect");
         let WorkerEvent::Connect { make, refused, .. } = next(&events) else { panic!("expected a connect") };
         let (pipe_events, _from_host) = channel();
@@ -898,7 +925,7 @@ mod tests {
         let mut late = make(PipeCtx { conn: 8, events: pipe_events });
         assert!(!late.guest_data(b"CNXN", &mut Vec::new()), "a late vsock connection closes");
         refused();
-        assert!(events.recv_timeout(RETRY * 2).is_err(), "no more offers for a claimed client");
+        assert!(events.recv_timeout(svc.retry * 2).is_err(), "no more offers for a claimed client");
         pipe.closed();
     }
 
@@ -906,7 +933,7 @@ mod tests {
     #[test]
     fn a_waiting_legacy_pipe_takes_the_client_at_its_vsock_retry() {
         let (vsock, events) = channel();
-        let svc = AdbService::bind(0, vsock).expect("bind");
+        let svc = AdbService::bind_with_retry(0, vsock, TEST_RETRY).expect("bind");
         let (pipe_events, from_host) = channel();
         let mut pipe = svc.open("qemud:adb", PipeCtx { conn: 6, events: pipe_events }).expect("adb pipe");
         let mut to_guest = Vec::new();
@@ -920,7 +947,7 @@ mod tests {
         let (pipe_events2, from_host2) = channel();
         let mut second = svc.open("qemud:adb", PipeCtx { conn: 7, events: pipe_events2 }).expect("adb pipe");
         assert!(second.guest_data(b"accept", &mut Vec::new()));
-        connect_vsock(p, vsock2, svc.mm.clone(), svc.port);
+        connect_vsock(p, vsock2, svc.mm.clone(), svc.port, svc.retry);
         let WorkerEvent::Connect { refused, .. } = next(&events2) else { panic!("expected a connect") };
         refused();
         assert!(matches!(data(&from_host2), HostMsg::Attach(_)), "the retry hands the client to the waiting pipe");

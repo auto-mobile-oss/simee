@@ -4542,13 +4542,13 @@ esac
         fake_dumpsys(&f, ("com.android.settings", ".Settings", -1, 0), ("com.android.settings", ".Settings", -1, 3));
         let turned = fake.rotation.clone();
         let emu = std::thread::spawn(move || {
-            sleep(Duration::from_millis(1200));
+            sleep(Duration::from_millis(150));
             *turned.lock().expect("rotation") = 90;
         });
         let d = f.android.device("phone").expect("phone");
         let started = Instant::now();
         let r = d.rotate_within(&f.android, Duration::from_secs(8)).expect("rotate");
-        assert!(started.elapsed() >= Duration::from_millis(1200), "returned before emu turned: {:?}", started.elapsed());
+        assert!(started.elapsed() >= Duration::from_millis(150), "returned before emu turned: {:?}", started.elapsed());
         assert_eq!(r, Rotated { rotation: Some(Rotation::Deg90), note: None });
         emu.join().expect("emu");
 
@@ -4806,6 +4806,7 @@ esac
         let looks = anr_adb(&f, 1);
         let d = f.android.device("phone").expect("stopped");
         let _fake = fake_emulator(&f.android, "phone");
+        TEST_ANR_POLL.set(Some(Duration::from_millis(20)));
         let note = d
             .boot_with(&f.android, Duration::from_secs(30), sh("echo 'emu: boot completed in 0.1s'; sleep 10"))
             .expect("boots once the dialog clears")
@@ -5297,7 +5298,7 @@ esac
     }
 
     /// `slow`, `f1`, `f2` and `f3` booted two at a time by a fresh fixture `tag` with `hook`:
-    /// `slow` takes 1.5 s, the others 0.2 s each.
+    /// `slow` takes 0.45 s, the others 0.08 s each.
     fn boot_hooked(tag: &str, hook: &Watch) -> Vec<BootOutcome> {
         let f = fixture(tag);
         let names: Vec<String> = ["slow", "f1", "f2", "f3"].iter().map(|s| s.to_string()).collect();
@@ -5315,7 +5316,7 @@ esac
         // adb's fallback (a second in) take `slow` as booted 0.5 s early: on a loaded runner that
         // came before f3 started (#795).
         let launch = |d: &Device, _port: u16| {
-            let took = if d.info.udid == "slow" { 1.5 } else { 0.2 };
+            let took = if d.info.udid == "slow" { 0.45 } else { 0.08 };
             sh(&format!(
                 "sleep {took}; printf 'port.serial={console}\\navd.name={}\\nemulator=simee\\n' > {}/pid_$$.ini; \
                  echo 'emu: boot completed in {took}s'; sleep 3",
@@ -5461,6 +5462,7 @@ esac
         let runs = fake_adb(&f);
         let d = f.android.device("phone").expect("stopped");
         let _fake = fake_emulator(&f.android, "phone");
+        TEST_ADB_FALLBACK.set(Some(Duration::from_millis(20)));
         d.boot_with(&f.android, Duration::from_secs(30), sh("echo started; sleep 3")).expect("boots by adb");
         assert!(adb_runs(&runs) >= 1);
     }
