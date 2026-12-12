@@ -147,3 +147,23 @@ fn nothing_listening_is_an_io_error() {
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
     assert!(matches!(Client::connect(port, quick()), Err(Error::Io(_))));
 }
+
+#[test]
+fn next_event_returns_a_kept_event_then_a_pushed_one_then_times_out() {
+    let (port, server) = fake(|ws| {
+        let req = next_request(ws);
+        send(ws, json!({"type": "interaction_event", "timestamp": 2}));
+        send(ws, json!({"type": "tap_coordinates_result", "requestId": req["requestId"], "success": true, "timestamp": 3}));
+        // A reply to a call that gave up, then a push event.
+        send(ws, json!({"type": "tap_coordinates_result", "requestId": "late", "success": true, "timestamp": 4}));
+        send(ws, json!({"type": "prototype_event", "timestamp": 5, "id": "p", "sequence": 1}));
+        thread::sleep(Duration::from_millis(600));
+    });
+    let mut client = Client::connect(port, quick()).unwrap();
+    client.call(tap()).unwrap();
+    let wait = Duration::from_millis(300);
+    assert!(matches!(client.next_event(wait).unwrap(), Some(Incoming::Message { kind, .. }) if kind == "interaction_event"));
+    assert!(matches!(client.next_event(wait).unwrap(), Some(Incoming::Message { kind, .. }) if kind == "prototype_event"));
+    assert!(client.next_event(Duration::from_millis(50)).unwrap().is_none(), "nothing more pushed");
+    server.join().unwrap();
+}

@@ -47,6 +47,8 @@ sim-trace.workspace = true
 sim-recording.workspace = true
 sim-apple-tooling.workspace = true
 sim-android.workspace = true
+# `prototype` (#3330): the spec validator, revision store, patch protocol and event buffers.
+sim-prototype.workspace = true
 # `tooling_inventory` (#859): AVD homes, goldens and running emulators; the SDK's installed
 # packages and simee's renderer.
 emu-avd.workspace = true
@@ -88,6 +90,8 @@ sim-winpipe = { workspace = true, features = ["testing"] }
 
 [dev-dependencies]
 sim-android = { workspace = true, features = ["testing"] }
+# `prototype`'s tests: a fake CtrlProxy on a loopback socket.
+tungstenite.workspace = true
 # `network_inspect`'s image path plans a patch over a fixture system image.
 emu-avd = { workspace = true, features = ["testing"] }
 # `tooling_stage` and `tooling_apply` tests build local archives.
