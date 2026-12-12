@@ -22,6 +22,8 @@ pub const VIEW_TOOL: &str = "device_view";
 /// handle for these, and everything else a progress heartbeat while the call blocks. A method not
 /// listed runs inline. (`provision` and `record` aren't API methods, so they aren't tools.)
 pub const LONG_RUNNING: &[&str] = &[
+    // Waits up to 15 s for the DHU's handshake, and again after one server restart (#3353).
+    "car_start",
     // Waits up to 60 s for a crash after its cursor (#2469).
     "failures_watch",
     // Launches the app, then waits up to 20 s for the prototype agent to listen and 5 s for its hello (#2528).

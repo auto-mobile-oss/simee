@@ -231,6 +231,15 @@ pub(crate) fn start_checked(head: &impl HeadUnit, sh: &impl Shell, clock: &impl 
                 excerpt(&log)
             ))
         }
+        Some(Handshake::Dropped) => {
+            let log = head.log();
+            let _ = head.stop();
+            Err(format!(
+                "the handshake with the phone stalled, and after the restart the connection dropped: attempt 1 stalled; then {}; attempt 2 dropped. The DHU's log ends: {}",
+                steps[2..].join("; "),
+                excerpt(&log)
+            ))
+        }
         verdict => {
             steps.push(format!("attempt 2: handshake {}", verdict.map_or("unchecked", Handshake::as_str)));
             Ok(done(projection, verdict, true, steps))
@@ -492,6 +501,14 @@ mod car_start_handshake {
         assert!(err.contains("force-stop") && err.contains("listens again"), "{err}");
         assert!(err.contains("SSL negotiation finished successfully"), "{err}");
         assert_eq!((f.starts.get(), f.stops.get()), (2, 2), "one restart only, and the DHU is left stopped");
+    }
+
+    #[test]
+    fn a_drop_on_the_second_attempt_is_an_error_naming_both() {
+        let f = Fake::new(vec![STALL, "connected.\nCAR.SERVICE: Critical error 3 detail: 52 msg: io error\n"], true);
+        let err = start_checked(&f, &f, &f, &quick()).err().expect("dropped");
+        assert!(err.contains("attempt 1 stalled") && err.contains("attempt 2 dropped") && err.contains("detail: 52"), "{err}");
+        assert_eq!((f.starts.get(), f.stops.get()), (2, 2));
     }
 
     #[test]
