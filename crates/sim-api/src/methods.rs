@@ -1786,14 +1786,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          reads them when it starts), color_filter (off, protanomaly, deuteranomaly, tritanomaly or grayscale: the \
          daltonizer), invert, magnification and extra_dim (`reduce_bright_colors_activated`, API 31+); no reduce transparency. \
          invert, color_filter and extra_dim are applied by the system but not drawn in the emulator's captured frames \
-         (rendered_in_captures: false). iOS: only invert (`InvertColorsEnabled`, which the framebuffer shows at once); every \
-         other field answers unavailable with its reason (docs/api.md \"Accessibility\")",
+         (rendered_in_captures: false). iOS: invert (`InvertColorsEnabled`, shown at once) and \
+         reduce_motion (`ReduceMotionEnabled` and its notification: transitions cross-fade); every other field answers unavailable with its reason (docs/api.md \"Accessibility\")",
     ),
     (
         "accessibility_reset",
         "device; iOS: set?",
-        "Put every accessibility field back to the system's default (Android: the settings deleted; iOS: invert off) and check \
-         each reads as one; answers as accessibility does",
+        "Put every accessibility field back to the system's default (Android: the settings deleted; iOS: invert and reduce_motion \
+         off) and check each reads as one; answers as accessibility does",
     ),
     ("dynamic_island", "device, suppressed, set?", "Hide the Dynamic Island"),
     ("backlight", "device, on, set?", "Display backlight"),
