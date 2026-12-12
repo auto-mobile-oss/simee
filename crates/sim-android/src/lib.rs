@@ -27,6 +27,7 @@ pub mod display;
 pub mod files;
 pub mod foreground;
 pub mod forward;
+pub mod grpc_audio;
 pub mod guest_clock;
 pub mod host;
 pub mod inspect;
