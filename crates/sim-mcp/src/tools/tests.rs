@@ -891,22 +891,91 @@ fn a_stop_stream_answer_pages_its_lines() {
     assert_eq!((rest["lines"].clone(), rest["next_cursor"].clone()), (json!(["c"]), Value::Null));
 }
 
-#[test]
-fn a_cached_list_is_byte_identical_to_a_built_one() {
-    let mut sets: Vec<Toolsets> = vec![Toolsets::default(), Toolsets::all()];
-    sets.extend(Group::ALL.iter().map(|g| Toolsets::parse(g.name()).expect("group")));
-    sets.push(Toolsets::all().intersect(&Toolsets::parse("core,debug").expect("sets")));
+/// The protocol eras a list is cached for: the modern one, then each legacy version.
+fn eras() -> Vec<Ctx> {
     let mut eras = vec![ctx(Era::Modern, crate::rpc::MODERN)];
     eras.extend(crate::rpc::LEGACY.iter().map(|v| ctx(Era::Legacy, v)));
-    for sets in &sets {
-        for ctx in &eras {
-            let built = serde_json::to_string(&build(sets, ctx)).expect("json");
-            // The first call fills the cache, the second reads it.
-            for _ in 0..2 {
-                assert_eq!(serde_json::to_string(&list(sets, ctx)).expect("json"), built, "{} {:?} {}", sets.label(), ctx.era, ctx.version);
-            }
+    eras
+}
+
+/// A cached list equals a built one in each of `eras`, on the first read (the fill) and the second.
+fn assert_cached_list_matches_built(sets: &Toolsets, eras: &[Ctx]) {
+    for ctx in eras {
+        let built = serde_json::to_string(&build(sets, ctx)).expect("json");
+        for read in ["fill", "cached"] {
+            assert_eq!(
+                serde_json::to_string(&list(sets, ctx)).expect("json"),
+                built,
+                "{read} {} {:?} {}",
+                sets.label(),
+                ctx.era,
+                ctx.version
+            );
         }
     }
+}
+
+#[test]
+fn a_cached_core_list_is_byte_identical_to_a_built_one() {
+    assert_cached_list_matches_built(&Toolsets::default(), &eras());
+}
+
+// `all` and the intersection build the most tools, so each era is its own test.
+macro_rules! cached_era_list_tests {
+    ($($name:ident: $sets:expr, $era:expr),* $(,)?) => {$(
+        #[test]
+        fn $name() {
+            assert_cached_list_matches_built(&$sets, &eras()[$era..=$era]);
+        }
+    )*};
+}
+
+cached_era_list_tests!(
+    a_cached_all_list_is_byte_identical_to_a_built_one_modern: Toolsets::all(), 0,
+    a_cached_all_list_is_byte_identical_to_a_built_one_legacy_0: Toolsets::all(), 1,
+    a_cached_all_list_is_byte_identical_to_a_built_one_legacy_1: Toolsets::all(), 2,
+    a_cached_all_list_is_byte_identical_to_a_built_one_legacy_2: Toolsets::all(), 3,
+    a_cached_intersection_list_is_byte_identical_to_a_built_one_modern: intersection(), 0,
+    a_cached_intersection_list_is_byte_identical_to_a_built_one_legacy_0: intersection(), 1,
+    a_cached_intersection_list_is_byte_identical_to_a_built_one_legacy_1: intersection(), 2,
+    a_cached_intersection_list_is_byte_identical_to_a_built_one_legacy_2: intersection(), 3,
+);
+
+fn intersection() -> Toolsets {
+    Toolsets::all().intersect(&Toolsets::parse("core,debug").expect("sets"))
+}
+
+macro_rules! cached_group_list_tests {
+    ($($name:ident: $i:expr),* $(,)?) => {$(
+        #[test]
+        fn $name() {
+            assert_cached_list_matches_built(&Toolsets::parse(Group::ALL[$i].name()).expect("group"), &eras());
+        }
+    )*};
+}
+
+cached_group_list_tests!(
+    a_cached_group_0_list_is_byte_identical_to_a_built_one: 0,
+    a_cached_group_1_list_is_byte_identical_to_a_built_one: 1,
+    a_cached_group_2_list_is_byte_identical_to_a_built_one: 2,
+    a_cached_group_3_list_is_byte_identical_to_a_built_one: 3,
+    a_cached_group_4_list_is_byte_identical_to_a_built_one: 4,
+    a_cached_group_5_list_is_byte_identical_to_a_built_one: 5,
+    a_cached_group_6_list_is_byte_identical_to_a_built_one: 6,
+    a_cached_group_7_list_is_byte_identical_to_a_built_one: 7,
+    a_cached_group_8_list_is_byte_identical_to_a_built_one: 8,
+    a_cached_group_9_list_is_byte_identical_to_a_built_one: 9,
+    a_cached_group_10_list_is_byte_identical_to_a_built_one: 10,
+    a_cached_group_11_list_is_byte_identical_to_a_built_one: 11,
+    a_cached_group_12_list_is_byte_identical_to_a_built_one: 12,
+    a_cached_group_13_list_is_byte_identical_to_a_built_one: 13,
+    a_cached_group_14_list_is_byte_identical_to_a_built_one: 14,
+);
+
+#[test]
+fn every_group_and_era_has_a_cached_list_test() {
+    assert_eq!(Group::ALL.len(), 15, "add a cached_group_list_tests! case for each new group");
+    assert_eq!(eras().len(), 4, "add a cached_era_list_tests! case for each new era");
 }
 
 #[test]
