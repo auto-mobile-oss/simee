@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use std::time::Instant;
 
+use crate::scan::{ScanCause, ScanError};
 use rune::NativeSurface;
 use rune::native_surface::macos::PixelBuffer;
 use sim_core::device::{DeviceInfo, DeviceState};
@@ -724,13 +725,23 @@ fn open() -> sim_coresim::Result<Context> {
 }
 
 /// [`open`] with its error as the window's status text.
-pub fn open_context() -> Result<Context, String> {
-    open().map_err(|e| e.to_string())
+pub fn open_context() -> Result<Context, ScanError> {
+    open().map_err(scan_error)
+}
+
+/// A service error with its cause: the variant says it, never the text.
+fn scan_error(e: sim_coresim::Error) -> ScanError {
+    let cause = match &e {
+        sim_coresim::Error::Setup(_) => ScanCause::Xcode,
+        sim_coresim::Error::Unavailable(_) => ScanCause::Service,
+        _ => ScanCause::Other,
+    };
+    ScanError::new(cause, e.to_string())
 }
 
 /// Lists devices for the picker. Errors become an empty list plus a message.
-pub fn list(ctx: &Context) -> Result<Vec<DeviceInfo>, String> {
-    let mut devices: Vec<DeviceInfo> = ctx.devices().map_err(|e| e.to_string())?.iter().map(Device::info).filter(|d| d.available).collect();
+pub fn list(ctx: &Context) -> Result<Vec<DeviceInfo>, ScanError> {
+    let mut devices: Vec<DeviceInfo> = ctx.devices().map_err(scan_error)?.iter().map(Device::info).filter(|d| d.available).collect();
     devices.sort_by_key(|d| (d.state != DeviceState::Booted, d.runtime_id.clone(), d.name.clone()));
     Ok(devices)
 }

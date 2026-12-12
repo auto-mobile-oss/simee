@@ -13,6 +13,7 @@
 use rune::tok::{Theme, radius, type_};
 use rune::{El, col, row, text};
 
+use crate::scan::{ScanCause, ScanError};
 use crate::sidebar::PaneId;
 
 /// What the button does.
@@ -72,24 +73,16 @@ pub struct Empty {
     pub fix: Fix,
 }
 
-/// Whether a scan's error is the simulator service or Xcode being unavailable.
-fn about_xcode(error: &str) -> bool {
-    let e = error.to_ascii_lowercase();
-    ["xcode", "developer dir", "xcrun", "coresimulator", "simulator service"].iter().any(|k| e.contains(k))
-}
-
 /// What to show for a list with no devices: `error` is the last scan's, `sdk_missing` that no
-/// Android SDK root resolved, `apple` that the host can run iOS simulators at all (an Xcode fix
-/// means nothing elsewhere).
-pub fn classify(error: Option<&str>, sdk_missing: bool, apple: bool) -> Empty {
-    // Off a Mac every scan says iOS simulators need one: no failure, only a platform this host
-    // doesn't have.
-    let error = error.filter(|e| apple || !about_xcode(e));
+/// Android SDK root resolved. The button follows the error's cause, never its text.
+pub fn classify(error: Option<&ScanError>, sdk_missing: bool) -> Empty {
+    // A host with no iOS simulators at all (not a Mac) isn't a failure, only a platform it lacks.
+    let error = error.filter(|e| e.cause != ScanCause::NoIos);
     match error {
-        Some(e) if apple && about_xcode(e) => {
-            Empty { cause: Cause::Xcode, title: "iOS simulators are unavailable", detail: e.to_owned(), fix: Fix::OpenHealth }
+        Some(e) if matches!(e.cause, ScanCause::Xcode | ScanCause::Service) => {
+            Empty { cause: Cause::Xcode, title: "iOS simulators are unavailable", detail: e.message.clone(), fix: Fix::OpenHealth }
         }
-        Some(e) => Empty { cause: Cause::Scan, title: "Couldn't list devices", detail: e.to_owned(), fix: Fix::OpenTooling },
+        Some(e) => Empty { cause: Cause::Scan, title: "Couldn't list devices", detail: e.message.clone(), fix: Fix::OpenTooling },
         None if sdk_missing => Empty {
             cause: Cause::NoSdk,
             title: "No Android SDK found",
@@ -103,7 +96,7 @@ pub fn classify(error: Option<&str>, sdk_missing: bool, apple: bool) -> Empty {
 
 /// The classification for the window's last scan.
 pub fn current(s: &crate::State) -> Empty {
-    classify(s.scan.error.as_deref(), s.scan.sdk_missing, cfg!(target_os = "macos"))
+    classify(s.scan.error.as_ref(), s.scan.sdk_missing)
 }
 
 /// The device list's empty state: the cause, then its button.
@@ -137,18 +130,27 @@ mod tests {
 
     #[test]
     fn each_cause_has_its_fix() {
-        let none = classify(None, false, true);
+        let none = classify(None, false);
         assert_eq!((none.cause, none.fix), (Cause::None, Fix::NewDevice));
-        let xcode = classify(Some("no simulator service: Xcode isn't selected"), false, true);
-        assert_eq!((xcode.cause, xcode.fix, Fix::OpenHealth.label(xcode.cause)), (Cause::Xcode, Fix::OpenHealth, "Check Xcode"));
-        assert!(xcode.detail.contains("Xcode isn't selected"), "the scan's own words stay");
-        let other = classify(Some("the state directory is unreadable"), false, true);
+        for cause in [ScanCause::Xcode, ScanCause::Service] {
+            let xcode = classify(Some(&ScanError::new(cause, "the simulator service is down")), false);
+            assert_eq!((xcode.cause, xcode.fix, Fix::OpenHealth.label(xcode.cause)), (Cause::Xcode, Fix::OpenHealth, "Check Xcode"));
+            assert!(xcode.detail.contains("service is down"), "the scan's own words stay");
+        }
+        let other = classify(Some(&ScanError::other("the state directory is unreadable")), false);
         assert_eq!((other.cause, other.fix, Fix::OpenTooling.label(other.cause)), (Cause::Scan, Fix::OpenTooling, "Open Tooling"));
-        let sdk = classify(None, true, true);
+        let sdk = classify(None, true);
         assert_eq!((sdk.cause, sdk.fix, Fix::OpenHealth.label(sdk.cause)), (Cause::NoSdk, Fix::OpenHealth, "Open Health"));
-        // An error outranks a missing SDK, and off a Mac an Xcode error is no Xcode problem.
-        assert_eq!(classify(Some("boom"), true, true).cause, Cause::Scan);
-        assert_eq!(classify(Some("xcode-select: no developer directory"), false, false).cause, Cause::None);
+        // An error outranks a missing SDK, and a host with no iOS is no Xcode problem.
+        assert_eq!(classify(Some(&ScanError::other("boom")), true).cause, Cause::Scan);
+        assert_eq!(classify(Some(&ScanError::new(ScanCause::NoIos, "needs a Mac")), false).cause, Cause::None);
+    }
+
+    /// The words in an "other" error never pick the Xcode button.
+    #[test]
+    fn an_other_error_naming_xcode_gets_no_xcode_button() {
+        let e = classify(Some(&ScanError::other("xcrun: Xcode developer dir, CoreSimulator, simulator service")), false);
+        assert_eq!((e.cause, e.fix), (Cause::Scan, Fix::OpenTooling));
     }
 
     /// The scan result off a Mac, as the scanner makes it: iOS can't open a context, there's an
@@ -161,14 +163,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("empty-state-{}", std::process::id()));
         let scan_with = |sdk: Option<std::path::PathBuf>| {
             let android = sim_android::Android::new(sim_android::Env { sdk_root: sdk, avd_home: dir.join("avds") });
-            crate::scan::scan_for_test(ctx.as_ref().map_err(String::as_str), &android)
+            crate::scan::scan_for_test(ctx.as_ref(), &android)
         };
         let found = scan_with(Some(dir.join("sdk")));
         assert!(found.error.is_some(), "the scan does carry iOS's reason");
-        let e = classify(found.error.as_deref(), found.sdk_missing, false);
+        let e = classify(found.error.as_ref(), found.sdk_missing);
         assert_eq!((e.cause, e.fix, e.title), (Cause::None, Fix::NewDevice, "No devices"));
         let found = scan_with(None);
-        assert_eq!(classify(found.error.as_deref(), found.sdk_missing, false).cause, Cause::NoSdk);
+        assert_eq!(classify(found.error.as_ref(), found.sdk_missing).cause, Cause::NoSdk);
     }
 
     fn runtime(setup: fn(&mut crate::State)) -> rune::Runtime<crate::State> {
@@ -214,7 +216,7 @@ mod tests {
 
     #[test]
     fn a_scan_error_offers_its_fix() {
-        let mut rt = runtime(|s| s.scan.error = Some("the state directory is unreadable".into()));
+        let mut rt = runtime(|s| s.scan.error = Some(ScanError::other("the state directory is unreadable")));
         assert!(rt.find("empty-state-action").is_some());
         press(&mut rt, "empty-state-action");
         assert_eq!(rt.state.layouts.page, Some(PaneId::Tooling));

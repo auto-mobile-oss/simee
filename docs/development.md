@@ -705,6 +705,11 @@ one is):
 Doc comments build with warnings denied (#611): `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
 (and the same in `desktop/`). CI's `linux` and `lint-test` jobs, `desktop-linux` after a merge, and `scripts/check.sh` run it,
 on macOS too (#637).
+`scripts/check.sh` and `cargo xtask check` run it as the `rustdoc` step, and then again as `rustdoc (private items)`
+with `--document-private-items` (the desktop's two are `desktop rustdoc` and `desktop rustdoc (private items)`). Each form
+catches what the other can't: the plain one warns of a public item's link to a private one
+(`rustdoc::private_intra_doc_links`), which resolves once private items are documented; the private one finds
+broken links inside private docs (#3381). CI runs only the plain one (#3829).
 A link to a private item, or to one that exists only on another platform (the hypervisor's `Vm`,
 the encoder's `VtEncoder`), is a plain code span, not an intra-doc link; an index like `argv[0]` in
 prose is written `argv\[0\]`. Docs of macOS-only code are built by the macOS jobs.
@@ -1068,7 +1073,7 @@ a merge").
 
 `scripts/check.sh` (the pre-push hook) and `cargo xtask check` run the same way, fastest first:
 the linters, then the scripts' stub tests only when a script, a workflow or a hook changed
-(about 45 s), then the docs-only exit, then fmt, clippy, rustdoc with `-D warnings` and `--document-private-items` (CI's step has no private-items flag yet), the
+(about 45 s), then the docs-only exit, then fmt, clippy, rustdoc with `-D warnings` twice (CI's plain command, then with `--document-private-items`), the
 cross-clippies and the tests. CI runs those stub tests on every pull request, whatever changed:
 `checks` runs them: the ci-scope and crate maps tests, and the rest that need no
 cargo, `test-release-changelog.sh` among them, which also checks the tree's `changelog.d`
