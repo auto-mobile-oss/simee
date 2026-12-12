@@ -8,11 +8,11 @@
 //!   while its source is failing to open or silent is noticed at the next frame write (or when the
 //!   feed stops), not within [`crate::feed::POLL`].
 //! - Time a write out: [`set_write_timeout`] does nothing there. A reader that stops reading blocks
-//!   its own thread only, and dropping the feed cancels the write ([`sim_winpipe::pipe::Stream::shutdown`]).
+//!   its own thread only, and dropping the feed cancels the write (`sim_winpipe::pipe::Stream::shutdown`).
 //! - Wake a blocking accept: [`wake`] connects to the pipe once, which the accept loop sees stop.
 //! - Surfaces (version 2 of the wire) are a macOS Mach feature; no Windows reader asks for them.
 //!
-//! The pipe's name is made from the device directory and the feed's name ([`pipe_endpoint`]), so
+//! The pipe's name is made from the device directory and the feed's name (`pipe_endpoint`), so
 //! the server and a reader that name the same device agree without a file to read.
 
 use std::io;

@@ -200,6 +200,10 @@ pub struct Settings {
     /// Rune's spelling ("record": "mod+alt+shift+r"). Empty: every default.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub keymap: BTreeMap<String, String>,
+    /// The Health page opened itself once as the first-run checklist, because the host check found
+    /// a warning or a failure ([`crate::health::first_run`], #2382): never again by itself.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub health_first_run_done: bool,
 }
 
 impl Default for Settings {
@@ -243,6 +247,7 @@ impl Default for Settings {
             open_tab: None,
             settings_page: String::new(),
             keymap: BTreeMap::new(),
+            health_first_run_done: false,
         }
     }
 }
@@ -585,6 +590,20 @@ mod tests {
         let mut s = sample();
         s.prune_popouts(|u| u == "B");
         assert_eq!(s.popout_frame_rate.keys().collect::<Vec<_>>(), ["B"]);
+    }
+
+    /// #2382: the Health page's first run is remembered across launches; a file from before it,
+    /// and one that never showed it, hold no key, so the first run is still to come.
+    #[test]
+    fn the_health_first_run_is_kept_and_absent_until_it_happened() {
+        let dir = TempDir::new();
+        write(&dir.file(), &Settings::default()).unwrap();
+        assert!(!std::fs::read_to_string(dir.file()).unwrap().contains("health_first_run_done"));
+        assert!(!Store::open(dir.file()).current.health_first_run_done);
+        write(&dir.file(), &Settings { health_first_run_done: true, ..Settings::default() }).unwrap();
+        assert!(Store::open(dir.file()).current.health_first_run_done);
+        std::fs::write(dir.file(), r#"{"version": 1, "last_device": "A"}"#).unwrap();
+        assert!(!Store::open(dir.file()).current.health_first_run_done);
     }
 
     /// #1352: the layout, the groups, the filter and the open tab are kept; a file from before

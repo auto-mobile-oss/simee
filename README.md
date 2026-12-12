@@ -42,8 +42,9 @@ Android's idle CPU is API 30's; on API 29 it is 2.9% against 5.4%. On the Pixel 
 frames were janky against 5.6%: emu drew about 530 frames to stock's 1350, and on the phone both
 drew about 790. The Linux row ran on a 4-vCPU Xeon VM with the stock emulator under `-accel off`,
 where 1 of 3 boots never finished in 40 minutes. Every other row ran on an M3 Max: Android
-2026-11-24 to 26, iOS 2026-11-27. `scripts/bench/run-all.sh --list` names every benchmark behind
-the numbers on this page.
+2026-11-24 to 26, iOS 2026-11-27. `scripts/bench/run-all.sh --list` names the scripted benchmarks behind
+the numbers on this page; the iOS boot, memory and idle rows have no script yet. The Android
+comparison below is from SDK emulator 37.2.13.0 and is due a rerun ([#3271](https://github.com/auto-mobile-oss/simee/issues/3271)).
 
 ## Compared with the stock tools
 
@@ -160,10 +161,14 @@ Android, with no Android Studio and no Java:
 
 ```bash
 emu -provision 36 -tag google_apis            # platform-tools, the system image, the renderer
-simee create Pixel --platform android --system-image "system-images;android-36;google_apis;arm64-v8a"
+simee create Pixel --platform android --system-image 36   # API 36, google_apis, this host's ABI
 simee boot Pixel
 adb -s emulator-5554 shell                    # an ordinary emulator to every tool
 ```
+
+On Linux the image is x86_64 and the guest runs in software mode, which needs QEMU 11.1 or newer
+first (distro packages are older), and `simee boot Pixel --timeout 900` without `/dev/kvm`:
+[docs/install.md](docs/install.md#linux-android-in-software-mode).
 
 To put emu behind tools that launch `emulator` themselves: `make shim`, then
 `export ANDROID_HOME=~/.simee/sdk`.
@@ -184,6 +189,14 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
   arm64 KVM hardware yet, and KVM boots have no host graphics yet
   ([#54](https://github.com/auto-mobile-oss/simee/issues/54)).
 - No Android snapshots, so every boot is a full boot.
+- `emu` doesn't implement some of the SDK emulator's flags: `-snapshot`, `-dns-server`, `-http-proxy`,
+  `-timezone`, `-ports`, `-feature`, `-selinux`, `-wifi-*`, and the ones that change what boots
+  (`-kernel`, `-ramdisk`, `-system`, `-vendor`, `-data`, `-initdata`, `-sdcard`, `-partition-size`,
+  `-cache`, `-datadir`, `-encryption-key`, `-writable-system`). It refuses the ones that change
+  what boots, naming each (`-simee-lenient-flags` ignores them with a warning instead), and ignores
+  the rest with a warning on stderr; `-strict-flags` refuses all of them
+  ([the table](docs/android.md#sdk-emulator-flags-3274)). Its gRPC service (`-grpc`) carries audio
+  only; Android Studio's Running Devices needs other methods.
 - Under emu's defaults, played video shows solid green in simee's frame and streams on API 30 and 33 images, and on API 35 google_apis video playback restarts SurfaceFlinger ([#1542](https://github.com/auto-mobile-oss/simee/issues/1542)).
 - AutoMobile's Android harness: 38 of 41 tools pass (2026-11-24). Open: network shaping and VM
   snapshots.

@@ -452,19 +452,33 @@ fn a_copy_over_the_caps_is_refused_and_leaves_nothing_behind() {
     std::fs::File::create(&big).unwrap().set_len(attach::MAX_BYTES + 1).unwrap();
     let err = rig.call("recording_attach", json!({"id": id, "path": big, "kind": "other"})).unwrap_err();
     assert!(err.contains("over the 256 MiB"), "{err}");
-    // A file at the cap goes in (sparse, so cheap to make but it is read: keep the cap test to the size above).
-    // A tree over the entry cap.
-    let tree = rig.root.join("many");
-    std::fs::create_dir_all(&tree).unwrap();
-    for i in 0..=attach::MAX_ENTRIES {
-        std::fs::write(tree.join(format!("f{i}")), "").unwrap();
-    }
-    let err = rig.call("recording_attach", json!({"id": id, "path": tree, "kind": "other"})).unwrap_err();
-    assert!(err.contains("files and directories"), "{err}");
+    assert!(manifest(&rig, &id).attachments.is_empty());
     let left: Vec<_> =
         std::fs::read_dir(dir.join("attachments")).map(|rd| rd.map(|e| e.unwrap().file_name()).collect()).unwrap_or_default();
     assert!(left.is_empty(), "no part file stays: {left:?}");
-    assert!(manifest(&rig, &id).attachments.is_empty());
+}
+
+#[test]
+fn the_method_gives_a_copy_the_documented_caps() {
+    assert_eq!(attach::copy_budget(), attach::Budget { bytes: attach::MAX_BYTES, entries: attach::MAX_ENTRIES });
+}
+
+#[test]
+fn a_tree_over_the_entry_budget_is_refused_and_leaves_nothing_behind() {
+    let rig = Rig::new();
+    let tree = rig.root.join("many");
+    std::fs::create_dir_all(&tree).unwrap();
+    // The directory itself and five files: six entries against a budget of five.
+    for i in 0..5 {
+        std::fs::write(tree.join(format!("f{i}")), "").unwrap();
+    }
+    let dir = rig.root.join("attachments");
+    let err = attach::make_part_within(&tree, &dir, false, attach::Budget { bytes: 1000, entries: 5 }).unwrap_err();
+    assert!(err.contains("files and directories"), "{err}");
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(left.is_empty(), "no part file stays: {left:?}");
+    // One more entry of allowance and the same tree goes in.
+    attach::make_part_within(&tree, &dir, false, attach::Budget { bytes: 1000, entries: 6 }).unwrap();
 }
 
 #[test]

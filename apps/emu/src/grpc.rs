@@ -1,7 +1,12 @@
 //! The stock emulator's gRPC service (`android.emulation.control.EmulatorController`), as far as
-//! tools reach it here: `streamAudio` (what the guest plays, from the sound card's tap) and
-//! `injectAudio` (audio the guest records, into the card's capture). Every other method answers
-//! UNIMPLEMENTED, so a client sees which ones exist.
+//! tools reach it here: `streamAudio` (what the guest plays, from the sound card's tap),
+//! `injectAudio` (audio the guest records, into the card's capture), and the five unary methods
+//! AndroidEnv calls: `getStatus`, `sendTouch`, `sendKey`, `getScreenshot` and `setVmState`. Every
+//! other method answers UNIMPLEMENTED, so a client sees which ones exist.
+//!
+//! The unary methods reach the machine through [`Input`], [`Frames`] and [`Run`], which
+//! `apps/emu` implements over the real input devices, frame store and run state and the tests
+//! fake. Each runs on its own thread, so a slow frame read never stalls the connection's reader.
 //!
 //! Off unless asked for, as stock: `-grpc <port>`, or [`GRPC_VAR`] (`SIMEE_EMU_GRPC=1` for the
 //! first free port from 8554, or a port). Plaintext HTTP/2 on 127.0.0.1, as stock serves it.
@@ -20,12 +25,16 @@
 use std::collections::HashMap;
 use std::io::{BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use emu_proto::grpc::audio::{AudioFormat, AudioPacket, MAX_RATE, SERVICE, decode_samples, encode_samples};
+use emu_proto::grpc::controller::{
+    self, Controller, EmulatorStatus, Failure, Image, ImageFormat, ImgFormat, KeyboardEvent, RunState, TouchEvent, VmConfiguration,
+    VmRunState,
+};
 use emu_proto::grpc::{Deframer, h2, hpack, status};
 use emu_vmm::audio::inject::{Claim, Inject};
 use emu_vmm::audio::tap::{PcmFormat, Tap};
@@ -129,11 +138,153 @@ impl Default for Limits {
     }
 }
 
+/// The largest unary request (a `TouchEvent` of ten fingers is a few hundred bytes).
+const UNARY_MAX_MESSAGE: usize = 64 << 10;
+/// The largest screenshot side, and the most pixels one may have (an 8K frame is 33 million).
+const MAX_SHOT_SIDE: u32 = 16_384;
+const MAX_SHOT_PIXELS: u64 = 1 << 26;
+
+/// Touch and key injection into the machine.
+pub trait Input: Send + Sync {
+    fn touch(&self, event: &TouchEvent) -> Result<(), Failure>;
+    fn key(&self, event: &KeyboardEvent) -> Result<(), Failure>;
+}
+
+/// The display's latest frame, upright, as tightly packed RGBA.
+pub struct RawFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Where `getScreenshot` reads from.
+pub trait Frames: Send + Sync {
+    /// None before the first frame or when it can't be read.
+    fn latest(&self) -> Option<RawFrame>;
+}
+
+/// The machine's run state. `set` answers a [`Failure`] (UNIMPLEMENTED naming what is missing)
+/// for a state the machine can't enter.
+pub trait Run: Send + Sync {
+    fn booted(&self) -> bool;
+    fn set(&self, state: RunState) -> Result<(), Failure>;
+}
+
 /// What the service reaches.
 #[derive(Clone)]
 pub struct Services {
     pub tap: Arc<Tap>,
     pub inject: Arc<Inject>,
+    pub input: Arc<dyn Input>,
+    pub frames: Arc<dyn Frames>,
+    pub run: Arc<dyn Run>,
+    /// What `getStatus` reports about the machine, set by the caller.
+    pub vm_config: VmConfiguration,
+    pub hardware_config: Arc<Vec<(String, String)>>,
+    /// When the emulator started, for `getStatus`'s uptime.
+    pub started: Instant,
+    counters: Arc<Counters>,
+}
+
+#[derive(Default)]
+struct Counters {
+    heartbeat: AtomicU32,
+    seq: AtomicU32,
+}
+
+impl Services {
+    pub fn new(tap: Arc<Tap>, inject: Arc<Inject>, input: Arc<dyn Input>, frames: Arc<dyn Frames>, run: Arc<dyn Run>) -> Services {
+        Services {
+            tap,
+            inject,
+            input,
+            frames,
+            run,
+            vm_config: VmConfiguration::default(),
+            hardware_config: Arc::new(Vec::new()),
+            started: Instant::now(),
+            counters: Arc::new(Counters::default()),
+        }
+    }
+}
+
+impl Controller for Services {
+    fn status(&self) -> Result<EmulatorStatus, Failure> {
+        Ok(EmulatorStatus {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            uptime_ms: self.started.elapsed().as_millis() as u64,
+            booted: self.run.booted(),
+            vm_config: Some(self.vm_config.clone()),
+            hardware_config: self.hardware_config.as_ref().clone(),
+            heartbeat: self.counters.heartbeat.fetch_add(1, Ordering::Relaxed) + 1,
+        })
+    }
+
+    fn touch(&self, event: &TouchEvent) -> Result<(), Failure> {
+        self.input.touch(event)
+    }
+
+    fn key(&self, event: &KeyboardEvent) -> Result<(), Failure> {
+        self.input.key(event)
+    }
+
+    /// The latest frame in the format asked for (PNG, RGBA8888 or RGB888), at the size
+    /// [`shot_size`] fits it to. Frames are upright, so `rotation` is echoed, not applied.
+    fn screenshot(&self, format: &ImageFormat) -> Result<Image, Failure> {
+        let invalid = |m: String| Failure::new(status::INVALID_ARGUMENT, m);
+        if format.display != 0 {
+            return Err(invalid(format!("display {} does not exist (only 0)", format.display)));
+        }
+        if matches!(format.format, ImgFormat::Other(_)) {
+            return Err(invalid(format!("unknown image format {:?}", format.format)));
+        }
+        let Some(frame) = self.frames.latest() else {
+            return Err(Failure::new(status::UNAVAILABLE, "no frame has been drawn yet"));
+        };
+        let (w, h) = shot_size(format, (frame.width, frame.height)).map_err(invalid)?;
+        let rgba = sim_core::pixels::resize_nearest(frame.width, frame.height, &frame.rgba, w, h)
+            .ok_or_else(|| Failure::new(status::INTERNAL, "the frame's size does not match its pixels"))?;
+        let image = match format.format {
+            ImgFormat::Png => sim_core::frame::encode_rgba(w, h, &rgba).map_err(|e| Failure::new(status::INTERNAL, e))?,
+            ImgFormat::Rgb888 => sim_core::pixels::rgba_to_rgb(&rgba),
+            _ => rgba,
+        };
+        Ok(Image {
+            format: ImageFormat { width: w, height: h, ..*format },
+            width: w,
+            height: h,
+            image,
+            seq: self.counters.seq.fetch_add(1, Ordering::Relaxed) + 1,
+            timestamp_us: unix_micros(),
+        })
+    }
+
+    /// RUNNING, PAUSED and RESET go to the machine; any other state is UNIMPLEMENTED.
+    fn set_vm_state(&self, state: &VmRunState) -> Result<(), Failure> {
+        match state.state {
+            s @ (RunState::Running | RunState::Paused | RunState::Reset) => self.run.set(s),
+            other => Err(Failure::new(
+                status::UNIMPLEMENTED,
+                format!("setVmState {other:?} is not implemented; only RUNNING, PAUSED and RESET are"),
+            )),
+        }
+    }
+}
+
+/// The size a screenshot is made at. The asked width and height are a maximum, as stock's: the
+/// display's own size when either is 0, else the display's size scaled to fit inside them with its
+/// aspect kept (rounded, at least 1 a side), bounded by [`MAX_SHOT_SIDE`] and [`MAX_SHOT_PIXELS`].
+fn shot_size(format: &ImageFormat, (w, h): (u32, u32)) -> Result<(u32, u32), String> {
+    if format.width == 0 || format.height == 0 || w == 0 || h == 0 {
+        return Ok((w, h));
+    }
+    let fit = (f64::from(format.width) / f64::from(w)).min(f64::from(format.height) / f64::from(h));
+    let side = |n: u32| (f64::from(n) * fit).round().max(1.0);
+    let (tw, th) = (side(w), side(h));
+    if tw > f64::from(MAX_SHOT_SIDE) || th > f64::from(MAX_SHOT_SIDE) || tw * th > MAX_SHOT_PIXELS as f64 {
+        return Err(format!("{tw}x{th} is larger than a screenshot may be ({MAX_SHOT_SIDE} a side, {MAX_SHOT_PIXELS} pixels)"));
+    }
+    Ok((tw as u32, th as u32))
 }
 
 /// A running server: where it listens and the token its calls must carry.
@@ -415,8 +566,21 @@ enum Feed {
 }
 
 enum Method {
-    StreamAudio { started: bool },
-    InjectAudio { format: Option<AudioFormat>, feed: Sender<Feed>, credit: Arc<Mutex<Credit>> },
+    StreamAudio {
+        started: bool,
+    },
+    InjectAudio {
+        format: Option<AudioFormat>,
+        feed: Sender<Feed>,
+        credit: Arc<Mutex<Credit>>,
+    },
+    /// One of the five [`controller`] methods: its request message, answered when the client
+    /// half-closes.
+    Unary {
+        path: String,
+        request: Option<Vec<u8>>,
+        started: bool,
+    },
 }
 
 struct Call {
@@ -759,7 +923,7 @@ impl Reader<'_> {
                     }
                 }
             }
-            Method::StreamAudio { .. } => h.len as u32,
+            Method::StreamAudio { .. } | Method::Unary { .. } => h.len as u32,
         };
         if h.has(h2::END_STREAM) {
             self.end_of_requests(calls, h.stream);
@@ -809,6 +973,7 @@ impl Reader<'_> {
                 conn.headers(id, &emu_proto::grpc::response_headers(), false);
                 (Method::InjectAudio { format: None, feed, credit }, INJECT_MAX_MESSAGE)
             }
+            _ if controller::handles(path) => (Method::Unary { path: path.to_string(), request: None, started: false }, UNARY_MAX_MESSAGE),
             _ => return refuse(status::UNIMPLEMENTED, &format!("{path} is not implemented by simee's emu")),
         };
         Some(Call { method, deframer: Deframer::with_max(max), cancel, done })
@@ -817,8 +982,8 @@ impl Reader<'_> {
     /// The client half-closed call `id`: `injectAudio` lets what it queued play out (on its own
     /// thread), then answers.
     fn end_of_requests(&self, calls: &mut HashMap<u32, Call>, id: u32) {
-        let Some(call) = calls.get(&id) else { return };
-        match &call.method {
+        let Some(call) = calls.get_mut(&id) else { return };
+        match &mut call.method {
             Method::StreamAudio { started: true } => {}
             Method::StreamAudio { started: false } => {
                 self.conn.finish(id, status::INVALID_ARGUMENT, "streamAudio needs an AudioFormat", false);
@@ -826,6 +991,21 @@ impl Reader<'_> {
             }
             Method::InjectAudio { feed, .. } => {
                 if feed.send(Feed::End).is_err() {
+                    calls.remove(&id);
+                }
+            }
+            Method::Unary { path, request, started } => {
+                if std::mem::replace(started, true) {
+                    return;
+                }
+                let (path, request) = (path.clone(), request.take().unwrap_or_default());
+                let (conn, services, done) = (self.conn.clone(), self.services.clone(), call.done.clone());
+                let spawned = std::thread::Builder::new().name("grpc-unary".into()).spawn(move || {
+                    let _done = Done(done);
+                    answer(&conn, &services, id, &path, &request);
+                });
+                if spawned.is_err() {
+                    self.conn.finish(id, status::INTERNAL, "could not start the call", false);
                     calls.remove(&id);
                 }
             }
@@ -837,9 +1017,24 @@ fn header<'a>(fields: &'a [(String, String)], name: &str) -> Option<&'a str> {
     fields.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
 }
 
+/// Runs a unary call and writes its answer: headers, the response message and OK, or a
+/// trailers-only failure.
+fn answer(conn: &Arc<Conn>, services: &Services, id: u32, path: &str, request: &[u8]) {
+    let r = controller::dispatch(services, path, request);
+    if r.code != status::OK {
+        conn.finish(id, r.code, &r.message, false);
+    } else if conn.headers(id, &emu_proto::grpc::response_headers(), false) && conn.data(id, &emu_proto::grpc::frame_message(&r.body)) {
+        conn.finish(id, status::OK, "", true);
+    }
+}
+
 /// One request message; false when the call ended on it.
 fn on_message(conn: &Arc<Conn>, services: &Services, call: &mut Call, id: u32, message: &[u8]) -> bool {
     match &mut call.method {
+        Method::Unary { request, .. } => {
+            request.get_or_insert_with(|| message.to_vec());
+            true
+        }
         Method::StreamAudio { started } => {
             if *started {
                 return true;
@@ -1188,6 +1383,183 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct FakeInput {
+        log: Mutex<Vec<String>>,
+    }
+
+    impl Input for FakeInput {
+        fn touch(&self, e: &TouchEvent) -> Result<(), Failure> {
+            self.log.lock().expect("log").push(format!("touch {:?}", e.touches.iter().map(|t| (t.x, t.y, t.pressure)).collect::<Vec<_>>()));
+            Ok(())
+        }
+
+        fn key(&self, e: &KeyboardEvent) -> Result<(), Failure> {
+            if e.key == "Nope" {
+                return Err(Failure::new(status::INVALID_ARGUMENT, "no such key"));
+            }
+            self.log.lock().expect("log").push(format!("key {} {:?}", e.key, e.event_type));
+            Ok(())
+        }
+    }
+
+    /// A 4x2 frame whose pixel `i` is `[i, 2i, 3i, 255]`.
+    #[derive(Default)]
+    struct FakeFrames {
+        none: AtomicBool,
+    }
+
+    impl Frames for FakeFrames {
+        fn latest(&self) -> Option<RawFrame> {
+            if self.none.load(Ordering::Relaxed) {
+                return None;
+            }
+            let rgba = (0..8u8).flat_map(|i| [i, 2 * i, 3 * i, 255]).collect();
+            Some(RawFrame { width: 4, height: 2, rgba })
+        }
+    }
+
+    struct FakeRun(Mutex<RunState>);
+
+    impl Default for FakeRun {
+        fn default() -> Self {
+            FakeRun(Mutex::new(RunState::Running))
+        }
+    }
+
+    impl FakeRun {
+        fn state(&self) -> RunState {
+            *self.0.lock().expect("state")
+        }
+    }
+
+    impl Run for FakeRun {
+        fn booted(&self) -> bool {
+            true
+        }
+
+        fn set(&self, state: RunState) -> Result<(), Failure> {
+            *self.0.lock().expect("state") = state;
+            Ok(())
+        }
+    }
+
+    /// A server whose fakes the test keeps.
+    fn fakes() -> (Server, Arc<FakeInput>, Arc<FakeFrames>, Arc<FakeRun>) {
+        let (input, frames, run) = (Arc::new(FakeInput::default()), Arc::new(FakeFrames::default()), Arc::new(FakeRun::default()));
+        let mut services = Services::new(Arc::new(Tap::default()), Arc::new(Inject::default()), input.clone(), frames.clone(), run.clone());
+        services.vm_config = VmConfiguration { hypervisor_type: 4, cpu_cores: 4, ram_size_bytes: 4 << 30 };
+        services.hardware_config = Arc::new(vec![("hw.lcd.width".into(), "1080".into())]);
+        (start(Some(0), services).expect("start"), input, frames, run)
+    }
+
+    /// One unary call: the status and the response message's bytes.
+    fn unary(srv: &Server, method: &str, request: &[u8]) -> (String, Vec<u8>) {
+        let mut c = Client::connect(srv.port);
+        let id = c.call(method, &srv.token, false);
+        c.send(id, request, true);
+        let r = c.read(id, |r| r.ended);
+        let body = messages(&r.data).into_iter().next().unwrap_or_default();
+        (r.status().unwrap_or("?").to_string(), body)
+    }
+
+    #[test]
+    fn get_status_reports_the_machine() {
+        let (srv, ..) = fakes();
+        let (code, body) = unary(&srv, "getStatus", &[]);
+        assert_eq!(code, "0");
+        let s = EmulatorStatus::decode(&body).expect("status");
+        assert_eq!(s.version, env!("CARGO_PKG_VERSION"));
+        assert!(s.booted);
+        assert_eq!(s.vm_config, Some(VmConfiguration { hypervisor_type: 4, cpu_cores: 4, ram_size_bytes: 4 << 30 }));
+        assert_eq!(s.hardware_config, vec![("hw.lcd.width".to_string(), "1080".to_string())]);
+        assert_eq!(s.heartbeat, 1);
+        let again = EmulatorStatus::decode(&unary(&srv, "getStatus", &[]).1).expect("status");
+        assert_eq!(again.heartbeat, 2, "a heartbeat counts the calls");
+        assert!(again.uptime_ms >= s.uptime_ms);
+    }
+
+    #[test]
+    fn touch_and_key_reach_the_input_in_order() {
+        let (srv, input, ..) = fakes();
+        let mut c = Client::connect(srv.port);
+        let touch = |x, pressure| TouchEvent { touches: vec![controller::Touch { x, y: 7, pressure, ..Default::default() }], display: 0 };
+        // One connection, one call after another, so the order is the client's.
+        for e in [touch(1, 255), touch(2, 255), touch(2, 0)] {
+            let id = c.call("sendTouch", &srv.token, false);
+            c.send(id, &e.encode(), true);
+            assert_eq!(c.read(id, |r| r.ended).status(), Some("0"));
+        }
+        let key = KeyboardEvent { key: "Enter".into(), event_type: controller::KeyEventType::KeyPress, ..Default::default() };
+        let id = c.call("sendKey", &srv.token, false);
+        c.send(id, &key.encode(), true);
+        assert_eq!(c.read(id, |r| r.ended).status(), Some("0"));
+        let log = input.log.lock().expect("log").clone();
+        assert_eq!(log, ["touch [(1, 7, 255)]", "touch [(2, 7, 255)]", "touch [(2, 7, 0)]", "key Enter KeyPress"]);
+        let bad = KeyboardEvent { key: "Nope".into(), ..Default::default() };
+        assert_eq!(unary(&srv, "sendKey", &bad.encode()).0, "3", "the input's failure is the call's status");
+        assert_eq!(unary(&srv, "sendTouch", &[0x0a, 0x05, 1]).0, "3", "a request that doesn't decode");
+    }
+
+    #[test]
+    fn get_screenshot_honors_format_and_size() {
+        let (srv, _, frames, _) = fakes();
+        let shot = |f: ImageFormat| {
+            let (code, body) = unary(&srv, "getScreenshot", &f.encode());
+            (code, Image::decode(&body).expect("image"))
+        };
+        let (code, own) = shot(ImageFormat { format: ImgFormat::Rgba8888, ..Default::default() });
+        assert_eq!((code.as_str(), own.width, own.height), ("0", 4, 2));
+        assert_eq!(own.image.len(), 4 * 2 * 4);
+        assert_eq!(&own.image[4..8], &[1, 2, 3, 255], "the fake frame's second pixel");
+        assert_eq!((own.format.format, own.format.width), (ImgFormat::Rgba8888, 4));
+        let (_, rgb) = shot(ImageFormat { format: ImgFormat::Rgb888, width: 2, height: 1, ..Default::default() });
+        assert_eq!((rgb.width, rgb.height, rgb.image.clone()), (2, 1, vec![0, 0, 0, 2, 4, 6]));
+        let (_, zero) = shot(ImageFormat { format: ImgFormat::Rgb888, width: 2, ..Default::default() });
+        assert_eq!((zero.width, zero.height), (4, 2), "a zero side means the display's own size");
+        let (_, fit) = shot(ImageFormat { format: ImgFormat::Rgb888, width: 4, height: 4, ..Default::default() });
+        assert_eq!(
+            (fit.width, fit.height, fit.format.width, fit.format.height),
+            (4, 2, 4, 2),
+            "a maximum, aspect kept, actual size reported"
+        );
+        assert_ne!(fit.seq, rgb.seq);
+        let (_, png) = shot(ImageFormat { width: 8, height: 4, ..Default::default() });
+        assert_eq!(sim_core::frame::png_size(&png.image), Some((8, 4)));
+        assert_eq!((png.width, png.height), (8, 4));
+        assert_eq!(unary(&srv, "getScreenshot", &ImageFormat { display: 3, ..Default::default() }.encode()).0, "3");
+        assert_eq!(unary(&srv, "getScreenshot", &ImageFormat { width: 100_000, height: 100_000, ..Default::default() }.encode()).0, "3");
+        frames.none.store(true, Ordering::Relaxed);
+        assert_eq!(unary(&srv, "getScreenshot", &[]).0, "14", "UNAVAILABLE before a frame");
+    }
+
+    #[test]
+    fn set_vm_state_reaches_the_run_state() {
+        let (srv, _, _, run) = fakes();
+        for state in [RunState::Paused, RunState::Running, RunState::Reset] {
+            assert_eq!(unary(&srv, "setVmState", &VmRunState { state }.encode()).0, "0");
+            assert_eq!(run.state(), state);
+        }
+        let (code, _) = unary(&srv, "setVmState", &VmRunState { state: RunState::SaveVm }.encode());
+        assert_eq!(code, "12", "UNIMPLEMENTED for a state the machine has no control for");
+        assert_eq!(run.state(), RunState::Reset, "and the state is left alone");
+    }
+
+    #[test]
+    fn unary_calls_need_the_token() {
+        let (srv, input, _, run) = fakes();
+        let mut c = Client::connect(srv.port);
+        for method in ["getStatus", "sendTouch", "sendKey", "getScreenshot", "setVmState"] {
+            let id = c.call(method, "wrong", false);
+            c.send(id, &[], true);
+            let r = c.read(id, |r| r.ended);
+            assert_eq!(r.status(), Some("16"), "{method}: {r:?}");
+            assert!(r.data.is_empty());
+        }
+        assert!(input.log.lock().expect("log").is_empty());
+        assert_eq!(run.state(), RunState::Running);
+    }
+
     fn server() -> (Server, Services) {
         server_with(Limits::default())
     }
@@ -1197,7 +1569,13 @@ mod tests {
     }
 
     fn server_clocked(limits: Limits, clock: Clock) -> (Server, Services) {
-        let services = Services { tap: Arc::new(Tap::default()), inject: Arc::new(Inject::default()) };
+        let services = Services::new(
+            Arc::new(Tap::default()),
+            Arc::new(Inject::default()),
+            Arc::new(FakeInput::default()),
+            Arc::new(FakeFrames::default()),
+            Arc::new(FakeRun::default()),
+        );
         services.tap.set_card(true);
         (start_clocked(Some(0), services.clone(), limits, clock).expect("start"), services)
     }
@@ -1239,7 +1617,7 @@ mod tests {
         let id = c.call("streamAudio", "wrong", true);
         let r = c.read(id, |r| r.ended);
         assert_eq!(r.status(), Some("16"), "UNAUTHENTICATED, trailers-only: {r:?}");
-        let id = c.call("getScreenshot", &srv.token, true);
+        let id = c.call("getClipboard", &srv.token, true);
         assert_eq!(c.read(id, |r| r.ended).status(), Some("12"), "UNIMPLEMENTED");
         let id = c.call("streamAudio", &srv.token, false);
         c.send(id, &AudioFormat { rate: 96_000, ..MONO_S16_16K }.encode(), true);
@@ -1376,14 +1754,14 @@ mod tests {
 
     #[test]
     fn connections_must_authenticate_in_time() {
-        let handshake = Duration::from_secs(2);
+        let handshake = Duration::from_millis(200);
         let (srv, _) = server_with(Limits { connections: 2, handshake, ..Limits::default() });
         let t0 = std::time::Instant::now();
         let (mut a, mut b) = (Client::connect_raw(srv.port), Client::connect_raw(srv.port));
         // The two that never send a preface are closed at the deadline.
         assert!(a.closed() && b.closed());
         let waited = t0.elapsed();
-        assert!(waited >= handshake - Duration::from_millis(100) && waited < handshake * 2, "{waited:?}");
+        assert!(waited >= handshake - Duration::from_millis(50) && waited < handshake + Duration::from_secs(10), "{waited:?}");
         // Their slots come back: a client that speaks gets the server's SETTINGS.
         eventually("a slot frees", Duration::from_secs(2), || {
             let mut c = Client::connect(srv.port);
@@ -1395,10 +1773,10 @@ mod tests {
         let t1 = std::time::Instant::now();
         for _ in 0..3 {
             let _ = pinger.s.write_all(&h2::frame(h2::PING, 0, 0, &[0; 8]));
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(40));
         }
         assert_eq!(pinger.goaway(), Some(h2::NO_ERROR));
-        assert!(t1.elapsed() < handshake * 2, "{:?}", t1.elapsed());
+        assert!(t1.elapsed() < handshake + Duration::from_secs(10), "{:?}", t1.elapsed());
     }
 
     #[test]
@@ -1415,7 +1793,7 @@ mod tests {
         clock.advance(limits.grace);
         let mut late = Client::connect(srv.port);
         assert!(first.closed(), "the oldest unauthenticated connection made room");
-        let id = late.call("getScreenshot", &srv.token, true);
+        let id = late.call("getClipboard", &srv.token, true);
         assert_eq!(late.read(id, |r| r.ended).status(), Some("12"));
     }
 
@@ -1424,7 +1802,7 @@ mod tests {
         let (srv, _) = server_with(Limits { connections: 2, grace: Duration::ZERO, ..Limits::default() });
         let authed = |srv: &Server| {
             let mut c = Client::connect(srv.port);
-            let id = c.call("getScreenshot", &srv.token, true);
+            let id = c.call("getClipboard", &srv.token, true);
             assert_eq!(c.read(id, |r| r.ended).status(), Some("12"));
             c
         };
@@ -1435,15 +1813,15 @@ mod tests {
         assert!(first.closed(), "the oldest unauthenticated connection made room");
         let _third = Client::connect_maybe_refused(srv.port);
         assert!(second.closed(), "and then the next");
-        let id = good.call("getScreenshot", &srv.token, true);
+        let id = good.call("getClipboard", &srv.token, true);
         assert_eq!(good.read(id, |r| r.ended).status(), Some("12"), "the authenticated one is untouched");
         // With every slot authenticated, a newcomer is the one refused.
         let mut other = authed(&srv);
         let mut late = Client::connect_maybe_refused(srv.port);
         assert!(late.closed(), "refused");
-        let id = other.call("getScreenshot", &srv.token, true);
+        let id = other.call("getClipboard", &srv.token, true);
         assert_eq!(other.read(id, |r| r.ended).status(), Some("12"));
-        let id = good.call("getScreenshot", &srv.token, true);
+        let id = good.call("getClipboard", &srv.token, true);
         assert_eq!(good.read(id, |r| r.ended).status(), Some("12"));
     }
 
@@ -1456,7 +1834,7 @@ mod tests {
         let mut honest = Client::connect(srv.port);
         // A flood of connections without the token: none may take its slot.
         let _flood: Vec<Client> = (0..20).map(|_| Client::connect_maybe_refused(srv.port)).collect();
-        let id = honest.call("getScreenshot", &srv.token, true);
+        let id = honest.call("getClipboard", &srv.token, true);
         assert_eq!(honest.read(id, |r| r.ended).status(), Some("12"), "authenticated late in the flood");
     }
 

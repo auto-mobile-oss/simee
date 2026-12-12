@@ -21,9 +21,11 @@
 pub mod camera;
 pub mod describe;
 pub mod ease;
+pub mod envmap;
 pub mod frame;
 pub mod motion;
 pub mod pick;
+pub mod post;
 pub mod raster;
 pub mod record;
 pub mod studio;

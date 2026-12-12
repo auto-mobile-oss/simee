@@ -478,6 +478,18 @@ check "two samples are not judged" "$(py 's=m.spread([10,20],0.1); assert not s[
 check "a median of 0 with a spread is noisy, with none it is quiet" "$(py 'assert m.spread([0,0,5],0.1)["noisy"] and not m.spread([0,0,0],0.1)["noisy"]; print("ok")')"
 check "budgets: seconds 0.10, p99 0.30, CPU 0.25, failures none, the default 0.15" "$(py 'b=m.noise_budget; assert (b("boot, s"),b("frame time p99, ms"),b("idle host CPU, % of a core"),b("failures"),b("whatever"))==(0.10,0.30,0.25,None,0.15), (b("boot, s"),b("frame time p99, ms")); print("ok")')"
 check "BENCH_NOISE_BUDGET replaces every budget" "$(BENCH_NOISE_BUDGET=0.5 py 'assert m.noise_budget("boot, s")==0.5 and m.noise_budget("failures")==0.5; print("ok")')"
+check "memory: pressure level, compressor MB, swapouts and swap used parse (#3086)" "$(py '
+vm = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:  5.\nPages stored in compressor:  128.\nPages occupied by compressor:  64.\nSwapouts:  7.\n"
+r = m.parse_memory("2\n", vm, "total = 2048.00M  used = 1003.25M  free = 1044.75M  (encrypted)")
+assert r == {"pressure": "warn", "compressed_mb": 2.0, "compressor_mb": 1.0, "swapouts": 7, "swap_used_mb": 1003.2}, r
+assert m.parse_memory("", "", "") == {}, m.parse_memory("", "", "")
+print("ok")')"
+check "a --load spec: JSON kept, anything else still marks the run loaded, none is a quiet run" "$(py '
+assert m.load_spec("{\"burn_threads\": 2}") == {"burn_threads": 2} and m.load_spec("x") == {"unparsed": "x"} and m.load_spec("") is None
+r = m.record("b", {}, {}, 3, "", "passed", "x", [], load={"burn_threads": 2})
+assert r["publishable"] is False and "busy host on purpose" in r["not_publishable"][0], r
+assert m.record("b", {}, {}, 3, "", "passed", "x", [])["publishable"] is True
+print("ok")')"
 
 # A benchmark of its own, through lib.sh: bench_start's gate, bench_sample, bench_finish.
 cat >"$work/fakebench.sh" <<'EOF'

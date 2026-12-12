@@ -963,11 +963,14 @@ fn what_it_does(
     match tool {
         "delete" => format!("delete the device {on} and everything on it"),
         "erase" => format!("erase {on}: its content and settings are deleted"),
-        "kill" => format!(
-            "send signal {} to process {} on {on}",
-            args.get("signal").map_or_else(|| "KILL".into(), |s| s.to_string()),
-            text("pid")
-        ),
+        "kill" => match args.get("pid").filter(|v| !v.is_null()) {
+            Some(_) => format!(
+                "send signal {} to process {} on {on}",
+                args.get("signal").map_or_else(|| "KILL".into(), |s| s.to_string()),
+                text("pid")
+            ),
+            None => format!("stop or signal the app {} on {on}", app()),
+        },
         "clear_container" => format!("empty `{}` on {on}: an app's data is deleted", text("path")),
         "reset_keychain" => format!("delete every keychain item on {on}"),
         "shutdown" => format!("shut down {on}, which this client didn't boot"),
@@ -1545,6 +1548,11 @@ impl Backend for Guard {
                 "devices_usage" => {
                     if let Some(rows) = result.get_mut("devices").and_then(Value::as_array_mut) {
                         rows.retain(|r| self.visible(r, "id"));
+                    }
+                }
+                "memory_sample" => {
+                    if let Some(rows) = result.get_mut("devices").and_then(Value::as_array_mut) {
+                        rows.retain(|r| self.visible(r, "udid"));
                     }
                 }
                 "recordings" => {

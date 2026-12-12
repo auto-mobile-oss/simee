@@ -619,7 +619,9 @@ mod tests {
         // About 0.22 s at 1000 m/s, updates every 100 ms.
         let o = start(line(3, 0.001), json!({"speed": 1000, "interval_ms": 100}));
         let out = start_with(Platform::Android, "route-end", o, r.make()).expect("start");
-        assert_eq!((out["state"].clone(), out["platform"].clone(), out["points"].clone()), (json!("playing"), json!("android"), json!(3)));
+        // Playing, or already over when a loaded host ran the whole route before `start` returned.
+        assert!(["playing", "finished"].contains(&out["state"].as_str().unwrap_or("")), "{out}");
+        assert_eq!((out["platform"].clone(), out["points"].clone()), (json!("android"), json!(3)));
         until("the end", || state("route-end")["state"] == "finished" && players()[&key(Platform::Android, "route-end")].lock().done);
         let sent = r.sent();
         // The first and the end, and as many between as the interval fits: a thread that wakes
@@ -700,6 +702,7 @@ mod tests {
             form_factor: None,
             sub_platform: None,
             runner: None,
+            physical: false,
         }
     }
 

@@ -1,0 +1,9 @@
+# crates/sim-api-core: module map
+
+<!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
+
+- `lib.rs` (the crate's seam, #3380: `Methods`, the method table as a method below `simee-api` sees it (`call` and `resolve`), which `simee-api`'s `Session` implements; the modules below, re-exported by `simee-api`)
+- `params.rs` (argument helpers every method reads its parameters with: typed getters, devices, points, gestures, keys, shapes, vehicle properties; tests inline)
+- `progress.rs` (call hooks: steps, notes and cancelation of a call in flight, relayed across threads, and `interruptible`'s job on a thread of its own)
+- `shutdown.rs` (SIGINT and SIGTERM, #388: the first signal cancels calls and drains, a second exits at once, sockets removed on the way out; `on_hard_exit` is the seam for the setup step `simee-api` stops; its end-to-end tests are `simee-api`'s `shutdown_tests.rs`)
+- `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows, whose server a client checks; docs/api.md "Transport")

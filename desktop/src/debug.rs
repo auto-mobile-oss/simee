@@ -68,6 +68,8 @@ pub enum Tag {
     Mem,
     /// `certs`: the device's trusted CAs.
     Certs,
+    /// `failures_watch`: the crashes and ANRs since the device's cursor, for the Failures pane.
+    Failures,
     /// `cert_install` or `cert_remove`: the Certificates pane reports it.
     CertChange,
     RecordStarted,
@@ -196,12 +198,14 @@ pub struct Debug {
     pub camera: crate::camera_tool::Model,
     /// The Certificates pane ([`crate::data`]).
     pub certs: crate::data::Certs,
+    /// The Failures pane ([`crate::failures_pane`]): every watched device's failures, grouped.
+    pub failures: crate::failures_pane::FailuresPane,
+    /// Each device's `failures_watch` cursor, so a reload reads only what came after.
+    failures_cursors: std::collections::HashMap<String, String>,
     /// The Recordings pane ([`crate::recordings`]).
     pub recordings: crate::recordings::Model,
     /// `connections` listings submitted and not yet back: the stream asks for no more meanwhile.
     sockets_pending: usize,
-    /// `logs` reads of an Android device submitted and not yet back: no more are asked for meanwhile.
-    tail_pending: usize,
     /// The safe area an Android guest's window manager last reported, for the dev overlays (#190):
     /// the device and the `safe_area` answer ([`Debug::want_safe_area`]).
     pub safe_area: Option<(String, sim_core::safe_area::SafeArea)>,
@@ -210,9 +214,6 @@ pub struct Debug {
     /// [`SAFE_AREA_REFRESH`] seconds old.
     safe_area_asked: Option<(String, sim_core::rotation::Rotation, f64)>,
     safe_area_pending: bool,
-    /// Whether the guest log was being read at the last [`Debug::due`]: it reads at once when a
-    /// pane showing it comes up, not at the next interval.
-    log_on: bool,
     /// The device the listings are for, and whether it's an Android device: Android has no
     /// overlays, its `logs` are the guest's console and logcat (a stream, read every
     /// [`crate::requests::INTERVAL`] seconds while a pane shows it), and its shaping and storage
@@ -231,8 +232,7 @@ pub struct Debug {
     pub connections: Vec<Connection>,
     pub traffic: Vec<Traffic>,
     pub containers: Vec<App>,
-    pub logs: Vec<String>,
-    /// The Logs pane's find box, wrap and highlight rules ([`crate::logs`]).
+    /// The Logs pane: its lines, find box, wrap and highlight rules ([`crate::logs`]).
     pub log_view: crate::logs::LogView,
     /// `network_state`: profile, proxy port, injection.
     pub net_state: Value,
@@ -315,6 +315,7 @@ impl Tag {
             Tag::Apps | Tag::Prefs | Tag::PrefsWatch | Tag::PrefsStop | Tag::PrefsStores | Tag::PrefsChange(_) => "Preferences",
             Tag::Mem => "Memory",
             Tag::Certs | Tag::CertChange => "Certificates",
+            Tag::Failures => "Failures",
             Tag::CameraSources | Tag::CameraLinks | Tag::CameraDone => "Camera",
             Tag::CameraAllLinks => "Camera sources",
             Tag::RecordStarted => "recording",
@@ -367,6 +368,7 @@ impl Tag {
             | Tag::PrefsStores
             | Tag::CameraSources
             | Tag::Certs
+            | Tag::Failures
             // Every `db_*` call, a write included: Android's are adb round trips, and one lane
             // keeps a write ahead of the reads that follow it.
             | Tag::Db(_) => Lane::Slow,
@@ -474,7 +476,7 @@ impl Debug {
         self.seq += 1;
         if jobs.send((tag, self.seq, method, params)).is_ok() {
             if tag == Tag::Tail {
-                self.tail_pending += 1;
+                self.log_view.tail_pending += 1;
             } else if tag == Tag::SafeArea {
                 self.safe_area_pending = true;
             } else {
@@ -526,8 +528,8 @@ impl Debug {
             self.connections.clear();
             self.traffic.clear();
             self.containers.clear();
-            self.logs.clear();
-            self.log_on = false;
+            self.log_view.logs.clear();
+            self.log_view.log_on = false;
             self.flows.clear();
             self.requests.clear();
             self.prefs.clear();
@@ -553,6 +555,9 @@ impl Debug {
     fn load(&mut self, udid: &str) {
         // This is the retry a not-ready device was waiting for.
         self.retry = None;
+        if self.page == Some(PaneId::Failures) {
+            self.load_failures(udid);
+        }
         let Some(pane) = self.pane else { return };
         match pane {
             PaneId::Tools if !self.android => self.submit(udid, Tag::CaState, "ca_debug_state", json!({})),
@@ -586,8 +591,21 @@ impl Debug {
             PaneId::CameraSources => self.reload_camera_host(),
             // The Performance pane reads on its own worker ([`crate::perf_pane`]).
             // The Events pane reads the playing recording through its session ([`crate::events`]).
-            PaneId::Memory | PaneId::Tooling | PaneId::Performance | PaneId::Events | PaneId::Storyboard => {}
+            PaneId::Memory
+            | PaneId::Tooling
+            | PaneId::Performance
+            | PaneId::Events
+            | PaneId::Storyboard
+            | PaneId::Health
+            | PaneId::Failures => {}
         }
+    }
+
+    /// Reads the Failures page's feed for `udid`: the failures after that device's cursor, all of them
+    /// the first time.
+    fn load_failures(&mut self, udid: &str) {
+        let params = self.failures_cursors.get(udid).map_or_else(|| json!({}), |c| json!({"cursor": c}));
+        self.submit(udid, Tag::Failures, "failures_watch", params);
     }
 
     /// Reads the recordings again: the Recordings pane's listing, for every device on the host.
@@ -623,6 +641,11 @@ impl Debug {
         // The Camera sources page lists with its first due refresh ([`Debug::due_host`]).
         if page == Some(PaneId::Recordings) {
             self.list_recordings();
+        }
+        if page == Some(PaneId::Failures)
+            && let Some(udid) = self.for_udid.clone()
+        {
+            self.load_failures(&udid);
         }
         if page != Some(PaneId::CameraSources) {
             self.camera.show(self.camera.showing(), false);
@@ -839,17 +862,17 @@ impl Debug {
     fn due_pane(&mut self, udid: &str, now: f64) -> Option<f64> {
         let log = self.android && matches!(self.pane, Some(PaneId::Logs | PaneId::Tools));
         if !log {
-            self.log_on = false;
+            self.log_view.log_on = false;
         }
         match self.pane {
             Some(PaneId::Logs | PaneId::Tools) if log => {
-                if now >= self.next_stream || !self.log_on {
-                    if self.tail_pending == 0 {
+                if now >= self.next_stream || !self.log_view.log_on {
+                    if self.log_view.tail_pending == 0 {
                         self.read_log(udid);
                     }
                     self.next_stream = now + crate::requests::INTERVAL;
                 }
-                self.log_on = true;
+                self.log_view.log_on = true;
                 Some((self.next_stream - now).max(0.0))
             }
             Some(PaneId::Network) => {
@@ -1103,7 +1126,7 @@ impl Debug {
         let (total, mut unchanged) = (done.len(), 0);
         for (tag, seq, device, app, result) in done {
             if tag == Tag::Tail {
-                self.tail_pending = self.tail_pending.saturating_sub(1);
+                self.log_view.tail_pending = self.log_view.tail_pending.saturating_sub(1);
             } else if tag == Tag::SafeArea {
                 self.safe_area_pending = false;
                 // Kept per device, whichever device the panes show; only what the OS reported.
@@ -1318,10 +1341,10 @@ impl Debug {
                     let skip = lines.len().saturating_sub(300);
                     let lines: Vec<String> = lines.into_iter().skip(skip).collect();
                     // The same lines again (a quiet device): no new rows and no redraw.
-                    if lines == self.logs {
+                    if lines == self.log_view.logs {
                         unchanged += 1;
                     } else {
-                        self.logs = lines;
+                        self.log_view.logs = lines;
                     }
                 }
                 Tag::NetState => self.net_state = value,
@@ -1385,6 +1408,12 @@ impl Debug {
                 Tag::BreakpointSet => self.requests.breakpoint_rules.applied(&value),
                 Tag::Release => self.requests.paused.released(&value),
                 Tag::Certs => self.certs.listed(&value),
+                Tag::Failures => {
+                    if let Some(cursor) = value["cursor"].as_str() {
+                        self.failures_cursors.insert(device.clone(), cursor.to_owned());
+                    }
+                    self.failures.push_watch(&device, &value);
+                }
                 Tag::CertChange => {
                     let what = if value.get("removed").is_some() {
                         "removed"
@@ -2558,7 +2587,7 @@ mod tests {
 
     fn wait_idle(d: &mut Debug) {
         let start = std::time::Instant::now();
-        while d.busy > 0 || d.tail_pending > 0 {
+        while d.busy > 0 || d.log_view.tail_pending > 0 {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "the jobs finished");
             d.drain();
             std::thread::sleep(std::time::Duration::from_millis(2));
@@ -2814,6 +2843,38 @@ mod tests {
         assert_eq!(take(), ["logs"]);
     }
 
+    static FAILURE_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+    /// A stand-in for `failures_watch`: one crash and a cursor.
+    fn failure_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        FAILURE_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
+        Ok(json!({"cursor": "c1", "failures": [{"at": "2026-12-12 09:15:42", "tag": "data_app_crash", "process": "com.example.app",
+            "pid": 1, "package": "com.example.app", "summary": "boom",
+            "report": "x\njava.lang.IllegalStateException: boom\n\tat com.example.app.Main.run(Main.kt:1)\n"}]}))
+    }
+
+    /// #3495: the Failures page reads `failures_watch` for the device on the stage when it opens,
+    /// again after the cursor the first answer left, and puts the answer in its model.
+    #[test]
+    fn the_failures_page_reads_the_feed_from_its_cursor() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), failure_call);
+        d.aim("A", true);
+        let take = || std::mem::take(&mut *FAILURE_CALLS.lock().expect("calls"));
+        d.set_page(Some(PaneId::Failures));
+        wait_idle(&mut d);
+        assert_eq!(take(), [("failures_watch".to_owned(), json!({"device": "A"}))]);
+        assert_eq!(d.failures.rows().len(), 1);
+        d.reload("A");
+        wait_idle(&mut d);
+        assert_eq!(take(), [("failures_watch".to_owned(), json!({"device": "A", "cursor": "c1"}))]);
+        assert_eq!(d.failures.rows()[0].count, 1, "a re-delivered failure is counted once");
+        d.set_page(None);
+        d.reload("A");
+        wait_idle(&mut d);
+        assert!(take().iter().all(|(m, _)| m != "failures_watch"), "a closed page reads nothing");
+    }
+
     static CERT_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
 
     /// A stand-in for the certificate methods: one added CA, an install that works and a removal
@@ -2927,12 +2988,12 @@ mod tests {
             seen = d.drain().0;
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        assert_eq!(d.logs, ["log-same line"]);
+        assert_eq!(d.log_view.logs, ["log-same line"]);
         d.due("log-same", 100.0);
         std::thread::sleep(std::time::Duration::from_millis(200));
         let (changed, _) = d.drain();
         assert!(!changed, "the same lines redrew the window");
-        assert_eq!(d.logs, ["log-same line"]);
+        assert_eq!(d.log_view.logs, ["log-same line"]);
     }
 
     /// #656: two windows, each with its own Debug and API lanes, read the guest log of the device
@@ -2943,10 +3004,10 @@ mod tests {
         assert_eq!(a.due("log-a", 0.0), Some(crate::requests::INTERVAL));
         assert_eq!(b.due("log-b", 0.0), Some(crate::requests::INTERVAL));
         assert_eq!(a.busy + b.busy, 0, "a log read isn't a busy mark");
-        drain_until(&mut a, "a's log", |d| !d.logs.is_empty());
-        drain_until(&mut b, "b's log", |d| !d.logs.is_empty());
-        assert_eq!(a.logs, ["log-a line"]);
-        assert_eq!(b.logs, ["log-b line"]);
+        drain_until(&mut a, "a's log", |d| !d.log_view.logs.is_empty());
+        drain_until(&mut b, "b's log", |d| !d.log_view.logs.is_empty());
+        assert_eq!(a.log_view.logs, ["log-a line"]);
+        assert_eq!(b.log_view.logs, ["log-b line"]);
         let calls = LOG_CALLS.lock().expect("calls");
         let asked = calls.iter().find(|(d, _)| d == "log-a").expect("a asked");
         assert_eq!(asked.1, json!({"stream": true, "last": "1d", "lines": TAIL_LINES, "device": "log-a"}));
@@ -2960,11 +3021,11 @@ mod tests {
     fn the_log_is_read_while_a_pane_shows_it_and_not_otherwise() {
         let mut d = logging("log-c", true, Some(PaneId::Logs));
         assert!(d.due("log-c", 10.0).is_some());
-        drain_until(&mut d, "the first read", |d| log_calls("log-c") == 1 && d.tail_pending == 0);
+        drain_until(&mut d, "the first read", |d| log_calls("log-c") == 1 && d.log_view.tail_pending == 0);
         assert_eq!(d.due("log-c", 11.0), Some(1.0), "not due yet");
         assert_eq!(log_calls("log-c"), 1);
         assert!(d.due("log-c", 12.1).is_some());
-        drain_until(&mut d, "the second read", |d| log_calls("log-c") == 2 && d.tail_pending == 0);
+        drain_until(&mut d, "the second read", |d| log_calls("log-c") == 2 && d.log_view.tail_pending == 0);
 
         // Nothing shows it: nothing is asked for, however long the window runs.
         for pane in [None, Some(PaneId::Storage)] {
@@ -2979,7 +3040,7 @@ mod tests {
         // The Tools pane's last lines show it with no Logs pane open, and read at once.
         d.pane = Some(PaneId::Tools);
         assert!(d.due("log-c", 600.0).is_some());
-        drain_until(&mut d, "the Tools pane's read", |d| log_calls("log-c") == 3 && d.tail_pending == 0);
+        drain_until(&mut d, "the Tools pane's read", |d| log_calls("log-c") == 3 && d.log_view.tail_pending == 0);
 
         // Neighbor: an iOS device's log is not polled (its Logs pane loads by its buttons), and
         // nor is its Tools pane.
@@ -3007,18 +3068,18 @@ mod tests {
         d.due("slow-log", 5.0);
         assert_eq!(log_calls("slow-log"), 1, "one read in flight");
         release.send(()).expect("release");
-        drain_until(&mut d, "the read", |d| !d.logs.is_empty());
+        drain_until(&mut d, "the read", |d| !d.log_view.logs.is_empty());
         d.due("slow-log", 7.5);
-        drain_until(&mut d, "the next read", |d| log_calls("slow-log") == 2 && d.tail_pending == 0);
+        drain_until(&mut d, "the next read", |d| log_calls("slow-log") == 2 && d.log_view.tail_pending == 0);
     }
 
     /// Another device's log never shows under this one's name: the lines clear with the aim.
     #[test]
     fn aiming_at_another_device_drops_the_log_of_the_last() {
         let mut d = logging("log-d", true, Some(PaneId::Logs));
-        d.logs = vec!["log-d line".into()];
+        d.log_view.logs = vec!["log-d line".into()];
         d.aim("log-e", true);
-        assert!(d.logs.is_empty());
+        assert!(d.log_view.logs.is_empty());
     }
 
     static LEAKS_GATE: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);

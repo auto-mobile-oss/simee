@@ -6,7 +6,11 @@ says what was run, on what, and when. The rules for keeping it current are in
 
 ## Reproducing a number
 
-Every benchmark below names the script that reproduces it, under `scripts/bench/`. Each one:
+Most benchmarks below name the script that reproduces it, under `scripts/bench/`. Rows marked "no
+script" have none, and so do these, which no script can rerun today: the iOS site measures
+([research](research/ios-site-measures.md), #945), the "emu with GL" frame pacing rows (they need a
+build from before the Vulkan-only renderer), and the Metal cold-cache and no-network-device idle
+measures (see their sections for the commands used). Each script:
 
 - takes `--help`, `--rounds N` (default 3; the tables report medians), `--quick` (one short round:
   a smoke test, not a number to publish) and `--out DIR`;
@@ -55,7 +59,7 @@ recoverable from what was recorded, or they need something the repository doesn'
 | [iOS farm, default and slim](#ios-simee-against-simctl) | slim: 8 of 8 in 392 s, 1158 MB | simee default profile: 5 of 8, 2176 MB | M3 Max, 2026-11-24 | `scripts/bench/ios-farm.sh` |
 | [iOS settle, slim profile](#ios-simee-against-simctl) | 4 clones in 43 s | simee before: 229 s | M3 Max, 2026-11-26/27 | `scripts/bench/ios-settle.sh`, `ios-farm.sh` |
 | [iOS slim profile, 62 or 74 jobs](#ios-the-slim-profiles-jobs-62-against-74) | 20.1 s settled | simee, 62-job profile: 33.2 s | M3 Max, 2026-11-27 | `scripts/bench/ios-settle.sh --baseline …` |
-| [Time per automation step](#ios-simee-against-simctl) | tap 63.4 ms, screenshot 24.5 ms | simee before: 137.5, 99.7 ms | M3 Max, 2026-11-26 | `scripts/bench/api-steps.sh` |
+| [Time per automation step](#ios-simee-against-simctl) | tap 63.4 ms (60 ms hold, the old default; 12.6 ms in the next input row), screenshot 24.5 ms | simee before: 137.5, 99.7 ms | M3 Max, 2026-11-26 | `scripts/bench/api-steps.sh` |
 | [Screenshot as a command](#ios-simee-against-simctl) | 36 ms via `simee serve` | `simctl io screenshot` 601 ms | M3 Max, 2026-11-26 | `scripts/bench/ios-command.sh` |
 | [Screenshot as a command, Android](#screenshot-as-a-command-android) | 20.1 ms via `simee serve`, 18.3 ms in its own process | SDK emulator `adb exec-out screencap` 562.7 ms | M3 Max, 2026-12-07 | `scripts/bench/android-command.sh --rounds 5 --calls 10` |
 | [Frame pacing, iOS](#frame-pacing-ios) | 7.5% janky (home-screen swipes, iPhone 17, iOS 27.2) | none: Xcode 27 ships no Simulator.app | M3 Max, 2026-12-07 | `scripts/bench/ios-frames.sh --rounds 5 --runs 3 --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-2` |
@@ -78,10 +82,13 @@ recoverable from what was recorded, or they need something the repository doesn'
 ## Android: emu against the SDK emulator
 
 One API 36 `google_apis` arm64 AVD (4 vCPU, 2 GB) on an M3 Max (macOS 26.6.2), 2026-11-24, SDK
-emulator 37.2.13.0. Medians of 3 boots of each kind; host load average 3–5 during the boots.
+emulator 37.2.13.0. This is the boot table's AVD only: the idle CPU rows use API 29 and 30 AVDs at
+720x1280, and frame pacing uses its own phone and tablet AVDs (each section says which). Medians of 3 boots of each kind; host load average 3–5 during the boots.
 These runs predate emu's Vulkan-only renderer (2026-11-25), which shortened a phone's warm boot
 and lowered its peak memory on another AVD ([internals](#emulator-internals)); this table is due
-a rerun with it.
+a rerun with it. It is also older than a month on 2026-12-24 (AGENTS.md's rerun rule) and than the
+stock release now in use on Linux (37.3.10); the rerun is #3271, and nothing here is re-dated until
+it runs.
 
 - **Cold:** a new AVD's first boot (no userdata yet: emu formats and encrypts `/data`).
 - **Warm:** a later boot of the same AVD. The SDK emulator runs with `-no-snapshot-load`; emu
@@ -739,6 +746,53 @@ their commands: [farm-android.md](farm-android.md).
 Most of the settle time is the guest's telephony retrying mobile data, since emu has no network
 device yet ([#29](https://github.com/auto-mobile-oss/simee/issues/29)).
 
+## Android: memory balloon target (#2719)
+
+One API 36 `google_apis` arm64 clone per arm and round (4 vCPUs, 2 GB, `emu -no-window`), booted one at a
+time, arms rotated by round; `footprint` of the emu process 300 s after `sys.boot_completed`. Arms: `off`
+(no `-balloon`), `reporting` (`-balloon`, free page reporting alone) and a target in MiB set once the device
+settles. Apple M3 Max (16 CPUs, 128 GB), macOS 26.6.2, 2026-12-11, medians of 3 rounds, quiet gate passed
+(1-minute load 1.4 at the start, 19.3 at the end: the load rose after the gate; `summarize.py check` calls the
+run publishable). No stock emulator column: the stock emulator has no balloon target.
+Reproduce: `scripts/bench/android-balloon.sh`.
+
+| Arm | Footprint, MB | lowmemorykiller kills after inflate | First app launch after inflate, ms | Guest available, MB |
+| --- | --- | --- | --- | --- |
+| off | 1940 | 0 | 77 | not measured |
+| reporting | 1808 | 0 | 76 | 843 |
+| 256 | 1773 | 0 | 109 | 608 |
+| 512 | 1789 | 15 | 93 | 433 |
+| 768 | 1676 | 38 | 96 | 309 |
+| 1024 | 1519 | 54 | 115 | 157 |
+
+Targets of 512 MiB and up killed guest processes (kills per boot varied widely across rounds, 3 to 27 at 512);
+256 MiB cost no kills and 163 MB of footprint against `off`.
+
+## Android: Google Messages off in a golden clone (#2720)
+
+Clones of the image's golden (API 36 `google_apis` arm64, 4 vCPUs, 2 GB, `emu -no-window`, a private AVD home),
+each booted once, one at a time, the order of the two arms alternating by round; `settle` is called the moment
+`sys.boot_completed` holds. `messages-off` is the clone as the golden leaves it (the golden's last boot turns
+Messages off); `messages-on` is the same clone with `pm enable --user 0 com.google.android.apps.messaging` right
+after `sys.boot_completed`, standing in for a golden built before the change. Apple M3 Max (Mac15,9, 16 CPUs,
+128 GB), macOS 26.6.2, 2026-12-11, simee 97d9d1d8a, release `emu`, medians of 8 rounds, quiet gate passed after
+341 s (1-minute load 2.2 at the start, 17.7 at the end: other lanes' work resumed; `summarize.py check` calls the
+run publishable). No stock emulator column: the stock emulator has no golden and builds none. Reproduce:
+`BENCH_QUIET_WAIT=1800 scripts/bench/android-messages.sh --rounds 8`.
+
+| Measure | messages-on | messages-off |
+| --- | --- | --- |
+| `sys.boot_completed` until settled (processes under 10% of one core for 10 s), s | 44.05 | 42.5 |
+| Guest CPU-seconds until settled | 21.75 | 19.3 |
+| First `sms`, ms (turns Messages on, makes it the SMS app, waits for its process) | | 581 |
+| Second `sms`, ms | | 18.5 |
+
+Messages off saves 2.5 CPU-seconds of guest work per boot and about 1.5 s of settle time, less than the
+3-round run of the same day suggested (6.3 s). Two of the 16 boots settled early (26.9 s on, 28.0 s off), once in
+each arm; the others sit within 1.2 s of the median. The first `sms` to a messages-off clone turned Messages on in
+all 8 rounds; one round took 68 ms and the other seven 575 to 590 ms. Host record:
+`android-messages-20261211-135557.host.json`.
+
 ## Android: device bundles
 
 `simee export` / `simee import` ([#170](https://github.com/auto-mobile-oss/simee/issues/170)) on an API 36
@@ -846,7 +900,7 @@ host also held 48 AVDs and 100 simulators):
 
 | Measure | before | after |
 | --- | --- | --- |
-| tap (holds 60 ms) | 137.5 ms | 63.4 ms |
+| tap (holds 60 ms, the default then; [iOS input defaults](#ios-input-defaults) has the current 12.6 ms) | 137.5 ms | 63.4 ms |
 | screenshot, PNG written to a file | 99.7 ms | 24.5 ms |
 | screenshot, base64 in the reply | 107.8 ms | 34.8 ms |
 | tap, then screenshot to a file | 241.2 ms | 88.9 ms |
@@ -1749,3 +1803,7 @@ comes from it.
 
 The claims nobody has run yet are in [benchmarks-pending.md](benchmarks-pending.md), one bullet
 each. An unmeasured claim goes there until a row here replaces it.
+
+Host Spotlight cost of an iOS farm (#2737): not measurable on a host with indexing off, where both
+arms of the A/B are the same. The `.noindex` farm-set recipe in
+[farm.md](farm.md#a-farm-device-set-outside-spotlight) is how to measure it on a host with indexing on.

@@ -31,6 +31,8 @@ fn session_at(tag: &str, api: u32) -> (Session, PathBuf, FakeAdb, FakeEmulator) 
         .expect("props");
     let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
     android.running_dir = Some(root.join("running"));
+    // The stability rule stays (2 or 4 equal reads); only the interval between reads is short.
+    android.adb_deadlines.dump_poll = std::time::Duration::from_millis(20);
     android.create(&name, &format!("system-images;android-{api};google_apis;x86_64"), None).expect("create");
     let adb = fake_adb(&android);
     let emulator = fake_emulator(&android, &name);
@@ -328,26 +330,115 @@ fn wedge_log(root: &std::path::Path) -> sim_android::mem_wedge::WedgeLog {
     sim_android::mem_wedge::WedgeLog::at(&emu_avd::state_dir(&avd))
 }
 
+/// What `debuggerd -b` prints of an app a scan deadlocked (#2972, API 34; trimmed).
+const DEADLOCKED_STACKS: &str = "\"ReferenceQueueD\" sysTid=4330
+    #06 pc 0000000000026ac8  /apex/com.android.runtime/lib64/libc_malloc_debug.so (PointerData::Remove(void const*)+272)
+
+\"binder:4321_1\" sysTid=4333
+    #04 pc 0000000000027ff8  /apex/com.android.runtime/lib64/libc_malloc_debug.so (PointerData::PrepareFork()+28)
+    #05 pc 0000000000025598  /apex/com.android.runtime/lib64/libc_malloc_debug.so (debug_malloc_disable+60)
+";
+
 #[test]
-fn a_timed_out_scan_on_api_34_says_the_app_is_wedged_and_its_pid_fails_fast() {
+fn a_scan_that_deadlocked_the_app_on_api_34_relaunches_it_and_the_next_scan_runs() {
+    let (mut s, root, adb, _emulator) = session_at("leaks-deadlock", 34);
+    adb.put("unreachable.timeout", b"");
+    adb.put("stacks.txt", DEADLOCKED_STACKS.as_bytes());
+    let e = run(&mut s, "mem_leaks", json!({"bundle_id": "com.example.app"})).expect_err("timed out");
+    assert!(e.starts_with("mem_leaks on pid 4321 (com.example.app): the leak scan timed out (the activity manager's 30 s"), "{e}");
+    assert!(e.contains("deadlocked") && e.contains("`binder:4321_1`") && e.contains("malloc_disable"), "{e}");
+    assert!(e.contains("simee relaunched com.example.app with malloc_stack_logging (now pid 4321)"), "{e}");
+    let calls = adb.calls();
+    let at = |needle: &str| calls.iter().position(|c| c.contains(needle)).unwrap_or_else(|| panic!("no {needle}: {calls:?}"));
+    // Stopped what the scan left, read the stacks, then relaunched with backtraces (the wrap set, then cleared).
+    assert!(at("pkill -f 'meminfo --unreachable 4321$'") < at("debuggerd -b 4321"));
+    assert!(at("debuggerd -b 4321") < at("setprop wrap.com.example.app") && at("setprop wrap.com.example.app") < at("am start -W -S"));
+    assert!(wedge_log(&root).load().is_empty(), "a relaunched app isn't recorded as wedged");
+    // The relaunched app answers: the next scan runs and lists its leaks.
+    adb.remove("unreachable.timeout");
+    let r = run(&mut s, "mem_leaks", json!({"bundle_id": "com.example.app"})).expect("the relaunched app scans");
+    assert_eq!(r["leak_count"], 2);
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_deadlocked_app_that_cannot_be_relaunched_is_force_stopped() {
+    let (mut s, root, adb, _emulator) = session_at("leaks-deadlock-stop", 34);
+    adb.put("unreachable.timeout", b"");
+    adb.put("stacks.txt", DEADLOCKED_STACKS.as_bytes());
+    adb.put("wrap.unreadable", b"");
+    let e = run(&mut s, "mem_leaks", json!({"pid": 4321})).expect_err("timed out");
+    assert!(e.contains("deadlocked") && e.contains("relaunching it with malloc_stack_logging failed (reading wrap."), "{e}");
+    assert!(e.contains("so simee force-stopped it: launch it again"), "{e}");
+    assert!(adb.calls().iter().any(|c| c == "shell am force-stop com.example.app"), "{:?}", adb.calls());
+    assert!(!adb.calls().iter().any(|c| c.contains("am start")), "{:?}", adb.calls());
+    assert!(wedge_log(&root).load().is_empty());
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_slow_scan_on_api_34_leaves_the_app_running() {
+    let (mut s, root, adb, _emulator) = session_at("leaks-slow", 34);
+    adb.put("unreachable.timeout", b"");
+    let e = run(&mut s, "mem_leaks", json!({"pid": 4321})).expect_err("timed out");
+    assert!(e.contains("show no deadlock, so the app runs on") && e.contains("smaller heap"), "{e}");
+    assert!(adb.calls().iter().any(|c| c.contains("debuggerd -b 4321")), "{:?}", adb.calls());
+    assert!(!adb.calls().iter().any(|c| c.contains("am start") || c.contains("force-stop")), "{:?}", adb.calls());
+    assert!(wedge_log(&root).load().is_empty());
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_native_dump_that_hangs_on_a_deadlocked_app_relaunches_it() {
+    let (mut s, root, adb, _emulator) = session_at("sites-deadlock", 34);
+    adb.put("nativeheap.hang", b"");
+    adb.put("stacks.txt", DEADLOCKED_STACKS.as_bytes());
+    let e = run(&mut s, "mem_alloc_sites", json!({"pid": 4321, "timeout_s": 1})).expect_err("timed out");
+    assert!(e.starts_with("mem_alloc_sites on pid 4321 (com.example.app): the native heap dump timed out ("), "{e}");
+    assert!(e.contains("stopped it. ") && e.contains("simee relaunched com.example.app"), "{e}");
+    assert!(adb.calls().iter().any(|c| c.starts_with("shell pkill -f 'dumpheap -n 4321 ")), "{:?}", adb.calls());
+    assert!(adb.calls().iter().any(|c| c.contains("am start -W -S")), "{:?}", adb.calls());
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_deadlock_simee_cannot_tell_or_clear_is_recorded_and_its_pid_fails_fast() {
     let (mut s, root, adb, _emulator) = session_at("leaks-wedge", 34);
     adb.put("unreachable.timeout", b"");
+    adb.put("stacks.unreadable", b"");
     let e = run(&mut s, "mem_leaks", json!({"bundle_id": "com.example.app"})).expect_err("timed out");
     assert!(e.starts_with("mem_leaks on pid 4321 (com.example.app): the leak scan timed out"), "{e}");
-    assert!(e.contains("30 s") && e.contains("wedged") && e.contains("relaunch the app"), "{e}");
+    assert!(e.contains("30 s") && e.contains("couldn't clear it: its threads couldn't be read") && e.contains("relaunch the app"), "{e}");
     assert!(adb.calls().iter().any(|c| c.starts_with("shell pkill -f 'meminfo --unreachable 4321$'")), "{:?}", adb.calls());
+    assert!(!adb.calls().iter().any(|c| c.contains("am start")), "{:?}", adb.calls());
     assert_eq!(wedge_log(&root).load(), vec![sim_android::mem_wedge::Wedge { pid: 4321, process: "com.example.app".into() }]);
     // mem_alloc_sites on that pid fails at once: no `am dumpheap -n` is run.
     adb.put("nativeheap.sample", include_bytes!("../../../sim-trace/testdata/androidmem/native-heap-api35.txt"));
     let before = adb.calls().len();
     let e = run(&mut s, "mem_alloc_sites", json!({"pid": 4321})).expect_err("wedged");
     assert!(e.starts_with("mem_alloc_sites on pid 4321 (com.example.app): an earlier leak scan"), "{e}");
-    assert!(e.contains("wedged") && e.contains("relaunch the app"), "{e}");
+    assert!(e.contains("deadlocked") && e.contains("relaunch the app"), "{e}");
     assert!(!adb.calls()[before..].iter().any(|c| c.contains("dumpheap")), "{:?}", adb.calls());
     let e = run(&mut s, "mem_leaks", json!({"pid": 4321})).expect_err("wedged");
     assert!(e.starts_with("mem_leaks on pid 4321 (com.example.app): an earlier leak scan"), "{e}");
     // Another process of the app isn't refused.
     assert!(run(&mut s, "mem_alloc_sites", json!({"pid": 4400})).is_err_and(|e| e.contains("isn't debuggable")));
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_native_dump_timeout_whose_stacks_cannot_be_read_records_nothing_and_a_retry_runs() {
+    let (mut s, root, adb, _emulator) = session_at("sites-unreadable", 34);
+    adb.put("nativeheap.hang", b"");
+    adb.put("stacks.unreadable", b"");
+    let e = run(&mut s, "mem_alloc_sites", json!({"pid": 4321, "timeout_s": 1})).expect_err("timed out");
+    assert!(e.contains("the native heap dump timed out") && e.contains("stacks were unreadable"), "{e}");
+    assert!(e.contains("larger `timeout_s`") && !e.contains("refuses"), "{e}");
+    assert!(wedge_log(&root).load().is_empty(), "nothing is recorded for a dump");
+    // A retry is not refused: the dump runs.
+    adb.remove("nativeheap.hang");
+    adb.put("nativeheap.sample", include_bytes!("../../../sim-trace/testdata/androidmem/native-heap-api35.txt"));
+    run(&mut s, "mem_alloc_sites", json!({"pid": 4321, "timeout_s": 30})).expect("the retry runs");
     std::fs::remove_dir_all(root).ok();
 }
 
@@ -370,8 +461,8 @@ fn a_timed_out_scan_on_api_35_and_later_is_reported_as_before() {
     adb.put("unreachable.timeout", b"");
     let e = run(&mut s, "mem_leaks", json!({"pid": 4321})).expect_err("timed out");
     assert!(e.starts_with("mem_leaks on pid 4321: the scan didn't finish in the 30 s"), "{e}");
-    assert!(!e.contains("wedged"), "{e}");
-    assert!(!adb.calls().iter().any(|c| c.contains("pkill")), "{:?}", adb.calls());
+    assert!(!e.contains("wedged") && !e.contains("deadlocked"), "{e}");
+    assert!(!adb.calls().iter().any(|c| c.contains("pkill") || c.contains("debuggerd")), "{:?}", adb.calls());
     assert!(wedge_log(&root).load().is_empty());
     std::fs::remove_dir_all(root).ok();
 }
@@ -669,7 +760,16 @@ fn refusals_leave_no_record_behind_and_say_what_aosp_says() {
     let mut half = hprof();
     half.truncate(half.len() - 30);
     adb.put("hprof.sample", &half);
-    let e = run(&mut s, "mem_heap", json!({"pid": 4321, "timeout_s": 1})).expect_err("truncated");
+    // The one second is each adb call's limit too: a loaded host may take longer than that to run
+    // the fake adb once, which says nothing about the dump, so the dump is asked for again.
+    let mut asked = 0;
+    let e = loop {
+        let e = run(&mut s, "mem_heap", json!({"pid": 4321, "timeout_s": 1})).expect_err("truncated");
+        asked += 1;
+        if !e.contains("timed out after") || asked == 10 {
+            break e;
+        }
+    };
     assert!(e.contains("didn't finish") && e.contains("no HEAP DUMP END record"), "{e}");
     assert!(std::fs::read_dir(records_of(&device())).map_or(true, |d| d.count() == 0), "no record directory is left");
     std::fs::remove_dir_all(records_of(&device())).ok();

@@ -1,0 +1,48 @@
+name: Post-merge KVM x86
+
+# After the merge, not on pull requests (docs/development.md "What runs after a merge"): green on
+# every pull request it ran on (0 of 65, 2026-11-22 to 12-11), so it moved out of ci.yml's pull
+# request run. Every push to main and the nightly run run it; `gh workflow run
+# post-merge-kvm-x86.yml --ref <branch>` runs it alone on a branch, to forward-fix main.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 9 * * *"
+  workflow_dispatch:
+
+# ci.yml's pattern: a run on main finishes, so every merge that gets a run is checked; a group holds
+# one running and one pending run, and the nightly run has its own group.
+concurrency:
+  group: post-merge-kvm-x86-${{ github.event_name == 'schedule' && 'nightly-' || '' }}${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+  RUSTUP_MAX_RETRIES: 10
+
+jobs:
+  # What the KVM fast paths save, on real KVM (x86_64; GitHub's arm64 runners have no /dev/kvm,
+  # see #54): a virtio-style doorbell store that exits to userspace against one completed in the
+  # kernel by an ioeventfd. The numbers go to the job summary. scripts/ci-scope.py `check` reads
+  # the `-p` crate below (KVM_CRATE).
+  kvm-x86:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      # No rust-cache: one crate and its 13 dependencies build in 3 s, which is what restoring
+      # an entry took.
+      - uses: ./.github/actions/enable-kvm
+      - run: |
+          cargo test --locked --release -p simee-emu-kvm notify_cost -- --ignored --nocapture | tee bench.txt
+          { echo '### KVM notify cost (x86_64 runner)'; echo '```text'; grep notify_cost: bench.txt; nproc; grep -m1 'model name' /proc/cpuinfo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

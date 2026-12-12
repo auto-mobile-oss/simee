@@ -150,10 +150,12 @@ impl Lifecycle for Native<'_> {
         state_of(pid, suspended, || in_front(&foreground(s, d)?, bundle))
     }
 
+    fn running_pid(&mut self) -> Result<Option<i32>, String> {
+        Native::pid(self)
+    }
+
     fn home(&mut self) -> Result<(), String> {
-        let mut sub = self.p.clone();
-        sub["button"] = Value::from("home");
-        super::call(self.s, "button", &sub).map(|_| ())
+        super::call(self.s, "button", &home_params(self.p)).map(|_| ())
     }
 
     fn kill_backgrounded(&mut self, pid: i32) -> Result<(), String> {
@@ -225,6 +227,11 @@ impl Lifecycle for Stock<'_> {
         state_of(pid, suspended, || in_front(&foreground_stock(d)?, bundle))
     }
 
+    /// The job's pid alone: no `ps`, no front read (#3188).
+    fn running_pid(&mut self) -> Result<Option<i32>, String> {
+        Ok(self.job()?.and_then(|(_, pid)| pid))
+    }
+
     fn home(&mut self) -> Result<(), String> {
         Err("simctl has no Home button: background_app has no stock path on iOS".into())
     }
@@ -244,6 +251,17 @@ impl Lifecycle for Stock<'_> {
     fn kill_name(&self) -> &'static str {
         "`launchctl kill SIGKILL`"
     }
+}
+
+/// `button`'s parameters for the Home press `background_app` makes: the caller's device and set,
+/// without the `backend` that picked this path (`button` on iOS has one path and refuses it).
+fn home_params(p: &Value) -> Value {
+    let mut sub = p.clone();
+    if let Some(o) = sub.as_object_mut() {
+        o.remove("backend");
+    }
+    sub["button"] = Value::from("home");
+    sub
 }
 
 #[cfg(test)]
@@ -305,6 +323,12 @@ mod tests {
             Ok(())
         );
         assert_eq!(sent, [4321]);
+    }
+
+    #[test]
+    fn the_home_press_drops_the_backend_that_picked_this_path() {
+        let sub = home_params(&json!({"device": "booted", "bundle_id": "dev.simee.tiny", "backend": "native"}));
+        assert_eq!(sub, json!({"device": "booted", "bundle_id": "dev.simee.tiny", "button": "home"}));
     }
 
     #[test]

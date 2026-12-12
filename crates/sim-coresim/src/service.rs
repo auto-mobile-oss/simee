@@ -847,6 +847,7 @@ impl Device {
             form_factor: None,
             sub_platform: None,
             runner: None,
+            physical: false,
         }
     }
 
@@ -869,6 +870,7 @@ impl Device {
             form_factor: None,
             sub_platform: None,
             runner: None,
+            physical: false,
         }
         .with_kind(kind)
     }
@@ -1088,6 +1090,12 @@ impl Device {
     /// Grants or revokes a privacy permission (`all`, `photos`, `camera`, ...) for an app.
     pub fn set_privacy(&self, service: &str, bundle_id: &str, granted: bool) -> Result<()> {
         device_call!(self, "set privacy", setPrivacyAccessForService: &*rt::nsstring(service), bundleID: &*rt::nsstring(bundle_id), granted: granted)
+    }
+
+    /// Returns a privacy permission to not determined for an app (`simctl privacy reset`), so its
+    /// next request prompts.
+    pub fn reset_privacy(&self, service: &str, bundle_id: &str) -> Result<()> {
+        device_call!(self, "reset privacy", resetPrivacyAccessForService: &*rt::nsstring(service), bundleID: &*rt::nsstring(bundle_id))
     }
 
     /// Posts a Darwin notification inside the device.

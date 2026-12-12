@@ -716,7 +716,7 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         }
     }
 
-    let busy_check = |name: &str, dir: &Path| emu_avd::running_blocker_with(name, dir, scan.running_dir.as_deref(), &scan.args);
+    let busy_check = |name: &str, dir: &Path| emu_avd::running_blocker_now_with(name, dir, scan.running_dir.as_deref(), &scan.args);
     let orphans: Vec<Item> = scan.homes.iter().flat_map(|h| orphan_dirs(&h.path, &all_dirs, &busy_check, stock_emulators)).collect();
     let running_avds = running_only_images(scan.sdk_root.as_deref(), &running, &all_dirs);
 
@@ -787,7 +787,7 @@ fn avd_row(env: &Env, name: &str, dir: &Path, running_dir: Option<&Path>, args: 
     };
     item.note = Some("the user's own device: `delete` removes it; tooling never does without a per-device confirmation".into());
     item.extra.insert("home".into(), json!(env.avd_home));
-    let busy = emu_avd::running_blocker_with(name, dir, running_dir, args);
+    let busy = emu_avd::running_blocker_now_with(name, dir, running_dir, args);
     item.in_use = Some(busy.is_some());
     match busy {
         Some(emu_avd::Busy::Advertised(r)) => item.in_use_by.push(r.serial()),
@@ -1251,6 +1251,39 @@ pub(crate) fn allocated(path: &Path) -> u64 {
         return own;
     }
     own + std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| allocated(&e.path())).sum::<u64>()
+}
+
+/// What deleting each of `paths` frees by itself, where the host can tell (APFS: [`private_allocated`]);
+/// `None` elsewhere, where the item's allocated bytes are the answer. One walk per path, a few at once.
+pub(crate) fn measure_private(paths: &[PathBuf]) -> Vec<Option<u64>> {
+    if !cfg!(target_os = "macos") {
+        return vec![None; paths.len()];
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let out: Vec<std::sync::OnceLock<u64>> = paths.iter().map(|_| std::sync::OnceLock::new()).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..crate::sizer::workers().min(paths.len()) {
+            scope.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(path) = paths.get(n) else { break };
+                    let _ = out[n].set(private_allocated(path));
+                }
+            });
+        }
+    });
+    out.into_iter().map(|c| c.into_inner()).collect()
+}
+
+/// [`allocated`], but each regular file counts only its private bytes ([`emu_sparse::private_bytes`])
+/// where the filesystem says, so APFS clones count what they own. Files it can't tell count allocated.
+pub(crate) fn private_allocated(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
+    let own = emu_sparse::private_bytes(path, &meta).unwrap_or_else(|| sim_core::hostfs::allocated_bytes(&meta));
+    if !meta.is_dir() {
+        return own;
+    }
+    own + std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| private_allocated(&e.path())).sum::<u64>()
 }
 
 #[cfg(test)]

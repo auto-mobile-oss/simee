@@ -253,7 +253,7 @@ impl Env {
     /// A disk that shares nothing with it is stored whole.
     pub fn export_avd(&self, name: &str, to: &Path, opts: &Options) -> Result<Exported> {
         let avd = self.load(name)?;
-        if let Some(lock) = held_lock(&avd.dir) {
+        if let Some(lock) = held_lock(&avd.dir, crate::SETTLE) {
             return Err(Error::Config(format!("{name} is running ({} is held); stop it before exporting it", lock.display())));
         }
         let disks_dir = state_dir(&avd.dir);
@@ -261,8 +261,8 @@ impl Env {
             return Err(Error::Config(format!("{name} has no simee user data yet (boot it once with emu, then stop it)")));
         }
         let lock_path = disks_dir.join("instance.lock");
-        let lock = std::fs::File::create(&lock_path).map_err(|e| Error::Io(lock_path.clone(), e))?;
-        if lock.try_lock().is_err() {
+        let lock = std::fs::File::create(&lock_path).map(crate::Unlocking).map_err(|e| Error::Io(lock_path.clone(), e))?;
+        if !crate::try_lock_settled(&lock) {
             return Err(Error::Config(format!("{name} is running; stop it before exporting it")));
         }
         let identity = self.image_identity(&avd.sysdir)?;

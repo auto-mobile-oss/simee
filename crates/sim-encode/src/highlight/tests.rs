@@ -28,10 +28,10 @@ impl Source for Still {
     }
 }
 
-fn store(name: &str) -> Store {
-    let dir = std::env::temp_dir().join(format!("simee-encode-highlight-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    Store::at(dir)
+fn store(name: &str) -> (sim_core::scratch::Scratch, Store) {
+    let dir = sim_core::scratch::Scratch::new(&format!("simee-encode-highlight-{name}"));
+    let store = Store::at(dir.path().to_path_buf());
+    (dir, store)
 }
 
 fn boxed(x: i32, y: i32, width: u32, height: u32, stroke: f32) -> Shape {
@@ -56,7 +56,7 @@ fn clock_after_ttl() -> u64 {
 
 #[test]
 fn live_shapes_are_drawn_on_a_copy_and_the_sources_frame_is_untouched() {
-    let st = store("copy");
+    let (_dir, st) = store("copy");
     st.write("A1", &Active { shapes: vec![rect()], expires_at_ms: 5_000 }).expect("write");
     let mut s = HighlightSource::with_clock(Still::new(), Watcher::new(st, "A1"), |_| None, clock_at_zero);
     for _ in 0..3 {
@@ -69,7 +69,7 @@ fn live_shapes_are_drawn_on_a_copy_and_the_sources_frame_is_untouched() {
 
 #[test]
 fn without_live_shapes_the_sources_picture_goes_through() {
-    let st = store("none");
+    let (_dir, st) = store("none");
     let mut s = HighlightSource::with_clock(Still::new(), Watcher::new(st.clone(), "A1"), |_| None, clock_at_zero);
     assert_eq!(reddish(s.picture().expect("picture").expect("some")), 0);
     assert!(s.drawn.is_none(), "nothing was copied");
@@ -83,7 +83,7 @@ fn without_live_shapes_the_sources_picture_goes_through() {
 
 #[test]
 fn shapes_in_device_pixels_scale_to_a_smaller_frame_in_its_orientation() {
-    let st = store("scale");
+    let (_dir, st) = store("scale");
     // The device is 64x48 (landscape), reported as 48x64: the frame is 32x24, landscape.
     let big = boxed(8, 8, 48, 32, 4.0);
     st.write("A1", &Active { shapes: vec![big], expires_at_ms: 5_000 }).expect("write");

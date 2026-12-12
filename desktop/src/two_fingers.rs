@@ -37,7 +37,12 @@ fn old_emu(s: &State) -> bool {
 
 /// What the status line says, once, when [`old_emu`] keeps an Option-drag one touch.
 pub fn old_emu_status(udid: &str) -> String {
-    format!("{udid}'s emu predates two fingers: Option-drag is one touch. Boot it with this build's emu")
+    old_emu_status_for(crate::shortcut_label::shown(), udid)
+}
+
+/// [`old_emu_status`] as the host's window words it: Option-drag on macOS, Alt-drag elsewhere.
+pub fn old_emu_status_for(host: crate::host_terms::Host, udid: &str) -> String {
+    format!("{udid}'s emu predates two fingers: {}-drag is one touch. Boot it with this build's emu", host.terms().alt)
 }
 
 /// Whether the selected device takes two fingers from the pointer now: a phone or a tablet,
@@ -159,7 +164,8 @@ pub fn layer(device: El, s: &State) -> El {
 /// go nowhere. On Android each is one `touches` line: `touches <phase> x1 y1 x2 y2`.
 pub fn flush(s: &mut State) {
     let queue = coalesce(std::mem::take(&mut s.fingers.queue));
-    if s.offline {
+    // Offline, or another owner holds the device's lease: the touches go nowhere.
+    if s.offline || !crate::lease_notice::allow_input(s) {
         return;
     }
     for (points, phase) in queue {

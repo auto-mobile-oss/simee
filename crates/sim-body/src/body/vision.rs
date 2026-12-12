@@ -1,5 +1,5 @@
 //! The Apple Vision Pro's body (#1463): a curved headset, meshed here rather than by the slab
-//! [`super::mesh`] builds for every other body.
+//! [`fn@super::mesh`] builds for every other body.
 //!
 //! The front is one piece of laminated glass over an outline that is wide and rounded, narrower
 //! at the bottom and cut up over the nose. The device's screen (the passthrough room the simulator

@@ -56,6 +56,7 @@ mod rotation;
 mod rotation_tests;
 mod segments;
 pub(crate) mod status;
+mod stock;
 mod take;
 #[cfg(test)]
 mod tests;
@@ -211,6 +212,13 @@ pub(crate) fn has_live_owner(store: &RecordingStore, device: &str, id: &str) -> 
     store.dir(device, id).map_or(true, |dir| take::has_live_owner(&dir))
 }
 
+/// Holds the live lock of a recording's directory, as the process writing it does.
+#[cfg(feature = "tear")]
+pub(crate) fn hold_live(store: &RecordingStore, device: &str, id: &str) -> std::io::Result<std::fs::File> {
+    let dir = store.dir(device, id)?;
+    take::hold_live(&dir)
+}
+
 fn global() -> Result<&'static Arc<Recorders>, String> {
     if let Some(recorders) = GLOBAL.get() {
         return Ok(recorders);
@@ -339,8 +347,14 @@ pub(crate) struct Recorders {
     /// The frames `recording_frame` decoded lately, so stepping through a GOP decodes it once.
     frames: Mutex<frame::Cache>,
     ffmpeg: fn() -> sim_core::ffmpeg::Status,
+    /// The ffmpeg the stock path remuxes with: the host's; a test's.
+    stock_ffmpeg: std::sync::RwLock<fn() -> Result<std::path::PathBuf, String>>,
     start_timeout: Duration,
     takes: Mutex<HashMap<String, Arc<Take>>>,
+    /// The takes of the stock path (`adb shell screenrecord`, #3436), by id.
+    stock: Mutex<HashMap<String, Arc<stock::StockTake>>>,
+    /// What finds a device's adb for the stock path: the host's; a test's fake.
+    screens: std::sync::RwLock<Arc<stock::Opener>>,
     /// Whether a finished take starts the transcode worker (off under test).
     transcode_worker: bool,
     lookup: Arc<ServeLookup>,
@@ -408,8 +422,39 @@ pub(crate) enum Fed {
     NoRecorder,
 }
 
+/// The host's monotonic clock, which a test can move forward on its own thread (`skip_ahead`).
+fn host_mono_ns() -> u64 {
+    #[cfg(test)]
+    return sim_hostclock::mono_ns() + SKIPPED_NS.get();
+    #[cfg(not(test))]
+    sim_hostclock::mono_ns()
+}
+
+#[cfg(test)]
+thread_local! {
+    static SKIPPED_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: the recorders' clocks (monotonic and wall) read `ns` later on this thread from now on, so
+/// a test can have a ring "run" for seconds it fed by hand without waiting them out.
+#[cfg(test)]
+fn skip_ahead(ns: u64) {
+    SKIPPED_NS.set(SKIPPED_NS.get() + ns);
+}
+
+#[cfg(test)]
+fn mono_ns_now() -> u64 {
+    host_mono_ns()
+}
+
+/// The host's wall clock, which moves with `skip_ahead` in a test like the monotonic one.
 fn wall_ns() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+    let now =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+    #[cfg(test)]
+    return now.saturating_add(SKIPPED_NS.get());
+    #[cfg(not(test))]
+    now
 }
 
 impl Recorders {
@@ -440,13 +485,16 @@ impl Recorders {
             media,
             hubs,
             store: RecordingStore::new(root),
-            mono: sim_hostclock::mono_ns,
+            mono: host_mono_ns,
             wall: wall_ns,
             decode: Mutex::new(frame::decoder()),
             frames: Mutex::default(),
             ffmpeg: sim_core::ffmpeg::status,
+            stock_ffmpeg: std::sync::RwLock::new(stock::host_ffmpeg),
             start_timeout: START_TIMEOUT,
             takes: Mutex::default(),
+            stock: Mutex::default(),
+            screens: std::sync::RwLock::new(Arc::new(stock::host_screen)),
             transcode_worker: !cfg!(test),
             lookup,
             limits,
@@ -559,6 +607,27 @@ impl Recorders {
         self.takes.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    fn stock(&self) -> MutexGuard<'_, HashMap<String, Arc<stock::StockTake>>> {
+        self.stock.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The ffmpeg the stock path remuxes with, or why there is none.
+    fn find_stock_ffmpeg(&self) -> Result<std::path::PathBuf, String> {
+        (self.stock_ffmpeg.read().unwrap_or_else(|p| p.into_inner()))()
+    }
+
+    /// Finds the stock path's ffmpeg with `find` from now on (tests: one that needs no ffmpeg).
+    #[cfg(test)]
+    pub(crate) fn set_ffmpeg(&self, find: fn() -> Result<std::path::PathBuf, String>) {
+        *self.stock_ffmpeg.write().unwrap_or_else(|p| p.into_inner()) = find;
+    }
+
+    /// Finds a device's adb for the stock path from now on (tests: fakes).
+    #[cfg(test)]
+    pub(crate) fn set_screens(&self, screens: Arc<stock::Opener>) {
+        *self.screens.write().unwrap_or_else(|p| p.into_inner()) = screens;
+    }
+
     fn take(&self, id: &str) -> Option<Arc<Take>> {
         self.takes().get(id).cloned()
     }
@@ -662,7 +731,9 @@ impl Recorders {
         // The registry stays locked across both checks (always before `takes`): a start that
         // claims the device in between sees it still owned, and its take is counted here.
         let mut owned = self.owned();
-        let recording = self.takes().values().any(|t| t.device == device) || self.rings().contains_key(device);
+        let recording = self.takes().values().any(|t| t.device == device)
+            || self.stock().values().any(|t| t.device == device)
+            || self.rings().contains_key(device);
         if !recording && owned.get(device).is_some_and(|o| o.busy == 0) {
             owned.remove(device);
         }
@@ -678,7 +749,7 @@ impl Recorders {
         match method {
             "record_start" => self.start(p, lookup),
             "record_stop" => match opt_id(p)? {
-                Some(id) => self.stop(id),
+                Some(id) => self.stop_by_id(p, id),
                 None if str_param(p, "device").is_some() => self.stop_by_device(p, lookup),
                 None => Err("missing `id`".into()),
             },
@@ -699,10 +770,9 @@ impl Recorders {
 
     fn start(&self, p: &Value, lookup: &mut Lookup<'_>) -> Result<Value, String> {
         let options = options(p)?;
-        self.media.available()?;
         // Linux sizes emu's frames from the screen when the encoder is capped (as `stream_start` does).
         let hint = cfg!(target_os = "linux") && options.max_size.is_some();
-        let (target, screen_note) = match lookup(p, hint) {
+        let (mut target, screen_note) = match lookup(p, hint) {
             Err(e) if hint => (lookup(p, false)?, Some(format!("no screen size for sizing frames ({e}): frames are scaled on the CPU"))),
             found => (found?, None),
         };
@@ -712,6 +782,40 @@ impl Recorders {
         if target.platform == Platform::Ios && !cfg!(target_os = "macos") {
             return Err(format!("unsupported: {} is an iOS device, and iOS simulators run only on macOS", target.name));
         }
+        if target.platform == Platform::Ios {
+            self.media.available()?;
+            return self.start_native(&options, &target, screen_note);
+        }
+        // The stock path sizes `screenrecord` from the screen, wherever the host's encoder wouldn't need it.
+        if target.screen.is_none() && str_param(p, "backend") != Some("native") {
+            target.screen = lookup(p, true).ok().and_then(|t| t.screen);
+        }
+        // Android (#3436, #2428): emu's frames through the shared encoder, or `adb shell screenrecord`.
+        crate::backend::run(
+            "record_start",
+            Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (
+                |_: &mut ()| {
+                    self.media.available()?;
+                    // A stock emulator's AVD has no display socket to read frames from: `auto` records by adb.
+                    match &target.avd_dir {
+                        Some(dir) if dir.is_dir() && !dir.join("simee").join("display.sock").exists() => {
+                            Err("this emulator has no simee display socket (it isn't simee's emu)".to_owned())
+                        }
+                        _ => Ok(()),
+                    }
+                },
+                |_: &mut (), ()| self.start_native(&options, &target, screen_note.clone()),
+            ),
+            (|_: &mut ()| self.stock_check(&target), |_: &mut (), found| self.start_stock(&options, &target, found, screen_note.clone())),
+        )
+    }
+
+    /// `record_start` on the shared encoder: the native path (and iOS's only one).
+    fn start_native(&self, options: &Options, target: &Target, screen_note: Option<String>) -> Result<Value, String> {
         // Started before anything is written, so a host without the tap refuses the take whole (the
         // same `Unavailable` the audio tools give); dropped on a later refusal, which ends it.
         let audio = if options.audio {
@@ -755,7 +859,7 @@ impl Recorders {
         let events = sim_recording::recording::track::DiskSink::open(&dir.join("events.jsonl"))
             .map_err(|e| discard(format!("events.jsonl: {e}")))?;
         let subscriber = SubscriberConfig { keyframe_interval: Duration::from_secs(1), bitrate_floor: BITRATE_FLOOR, queue: TAKE_QUEUE };
-        let open = hub_opener(self.media.clone(), target.clone(), encoder_config(&options));
+        let open = hub_opener(self.media.clone(), target.clone(), encoder_config(options));
         let sub = match self.hubs.subscribe(&target.udid, &options.want, subscriber, open) {
             Ok(Ok(sub)) => sub,
             Ok(Err(unshared)) => {
@@ -823,7 +927,7 @@ impl Recorders {
             return Err(discard(e));
         }
         take.set_lease_until(options.lease.map(|l| self.clock.now() + l));
-        self.watch_rotations(&target);
+        self.watch_rotations(target);
         if let Some(source) = audio {
             take.start_audio(source);
         }
@@ -858,8 +962,35 @@ impl Recorders {
         Ok(started)
     }
 
+    /// `record_stop {id}` on Android (#3436, #2428): a recording stops on the path that made it, so
+    /// `backend` only checks it (`auto` and none take it as it is). The answer says which path ran.
+    fn stop_by_id(&self, p: &Value, id: &str) -> Result<Value, String> {
+        let android = self.read(id).ok().is_some_and(|(_, m)| m.device.platform == Some(Platform::Android));
+        if !android {
+            return self.stop(id);
+        }
+        let stock = self.is_stock_take(id) || self.made_by_stock(id);
+        let mut p = p.clone();
+        if str_param(&p, "backend").is_none_or(|b| b == "auto") {
+            p["backend"] = json!(if stock { "stock" } else { "native" });
+        }
+        let made = |by: &str| format!("recording `{id}` was made by the {by} path: stop it with `backend: {by}` (or `auto`)");
+        crate::backend::run(
+            "record_stop",
+            Platform::Android,
+            &p,
+            &mut (),
+            |_| None,
+            (|_: &mut ()| if stock { Err(made("stock")) } else { Ok(()) }, |_: &mut (), ()| self.stop(id)),
+            (|_: &mut ()| if stock { Ok(()) } else { Err(made("native")) }, |_: &mut (), ()| self.stop(id)),
+        )
+    }
+
     /// Ends a take of this process (or, finished already, answers what it left): its manifest.
     fn stop(&self, id: &str) -> Result<Value, String> {
+        if self.is_stock_take(id) {
+            return self.stop_stock(id);
+        }
         // Flows queued for this take are appended first: they need the take registered.
         if let Some(take) = self.take(id) {
             let mark = self.backlog(&take);
@@ -1064,6 +1195,7 @@ impl Recorders {
 
     /// Ends the takes whose lease lapsed, each marked with why.
     pub(crate) fn reap(&self) {
+        self.tick_stock();
         let now = self.clock.now();
         let lapsed: Vec<Arc<Take>> = self.takes().values().filter(|t| t.lease_until().is_some_and(|at| at <= now)).cloned().collect();
         // Each on a thread of its own: one take's slow stop (its guest pair) holds up no other.
@@ -1101,6 +1233,7 @@ impl Recorders {
 
     /// Ends every take, finishing its files, and lets go of the devices it owned.
     pub(crate) fn stop_all(&self) {
+        self.stop_all_stock();
         let all: Vec<Arc<Take>> = self.takes().values().cloned().collect();
         // One deadline for all of them, each take waiting on its own thread.
         let deadline = Instant::now() + DRAIN;

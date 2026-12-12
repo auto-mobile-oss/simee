@@ -403,12 +403,12 @@ pub fn rail_fits(window_w: f32) -> bool {
 
 /// Whether the rail layout's column is on screen: the inspector isn't, and the window has room.
 pub fn rail_shown(s: &State) -> bool {
-    s.layout == crate::layouts::Layout::Rail && !shown(s, Side::Inspector) && rail_fits(s.panes.window_w.get())
+    s.layout == crate::layouts::Layout::Rail && !s.presenting && !shown(s, Side::Inspector) && rail_fits(s.panes.window_w.get())
 }
 
 /// Whether `side` is on screen: chosen, and with room for it.
 pub fn shown(s: &State, side: Side) -> bool {
-    side.pane(&s.prefs.current).visible && !s.panes.collapsed.get().of(side)
+    !s.presenting && side.pane(&s.prefs.current).visible && !s.panes.collapsed.get().of(side)
 }
 
 /// The width `side` draws at now: its own, narrower while the window is (never under its
@@ -508,7 +508,8 @@ pub fn layout(s: &State, t: Theme, leading: f32, reduce_motion: bool, sidebar: E
         let pane = panel.w(w).min_w(w).child(handle(Side::Inspector, t).pin(Some(-HANDLE / 2.0), Some(0.0), None, Some(0.0)));
         root = root.child(motion(pane, Edge::Trailing));
     }
-    root.children(toggles(s, t, leading))
+    // Presenting, no toggle floats over the canvas (#842).
+    if s.presenting { root } else { root.children(toggles(s, t, leading)) }
 }
 
 /// Whether the latest pane change made by hand opened one: the window eases on the opening curve
@@ -772,6 +773,7 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let Some(item) = ViewItem::for_key(k) else { return false };
     sliding(s, tx, |s| item.perform(s, Cause::Key));
+    focus_when_presenting(s, tx);
     tx.request_poll();
     true
 }
@@ -813,6 +815,18 @@ fn windows_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+/// The band above a presenting window's device, points, where the traffic lights are drawn: Rune can
+/// hide them at run time (`Titlebar::controls`), which would let it go (#842).
+pub const PRESENT_BAND: f32 = 28.0;
+
+/// Presenting, the device's screen takes the keyboard, so typing goes to the device straight away
+/// (#842).
+fn focus_when_presenting(s: &State, tx: &mut Tx) {
+    if s.presenting {
+        tx.focus("device-screen", true);
+    }
+}
+
 /// The View menu's items, which the shortcuts and the toolbar's buttons also do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewItem {
@@ -828,10 +842,12 @@ pub enum ViewItem {
     FrameRate,
     /// ⌘⌥T: the tabs layout, or back to the rail (#1352, [`crate::layouts::toggle_tabs`]).
     TabsLayout,
+    /// ⌘⌥P: presentation mode, the device's canvas alone (#842, [`crate::presentation`]).
+    Presentation,
 }
 
 impl ViewItem {
-    pub const ALL: [ViewItem; 7] = [
+    pub const ALL: [ViewItem; 8] = [
         ViewItem::Sidebar,
         ViewItem::Inspector,
         ViewItem::Resources,
@@ -839,6 +855,7 @@ impl ViewItem {
         ViewItem::Data(PaneId::Network),
         ViewItem::FrameRate,
         ViewItem::TabsLayout,
+        ViewItem::Presentation,
     ];
 
     /// Its shortcut as the host writes it: "⌘⌥S", "Ctrl+Shift+S" on Windows.
@@ -863,6 +880,8 @@ impl ViewItem {
     pub fn windows_key(self) -> char {
         match self {
             ViewItem::Resources => 'u',
+            // Ctrl+Shift+P is the palette there.
+            ViewItem::Presentation => 'm',
             other => other.key(),
         }
     }
@@ -876,6 +895,7 @@ impl ViewItem {
             ViewItem::Data(v) => v.letter().unwrap_or('?'),
             ViewItem::FrameRate => 'f',
             ViewItem::TabsLayout => 't',
+            ViewItem::Presentation => 'p',
         }
     }
 
@@ -892,6 +912,7 @@ impl ViewItem {
             ViewItem::Data(_) => "view-logs",
             ViewItem::FrameRate => "view-frame-rate",
             ViewItem::TabsLayout => "view-tabs-layout",
+            ViewItem::Presentation => "view-presentation",
         }
     }
 
@@ -905,6 +926,7 @@ impl ViewItem {
             ViewItem::Data(v) => crate::sidebar::on_screen(s) == Some(v),
             ViewItem::FrameRate => s.prefs.current.frame_rate,
             ViewItem::TabsLayout => s.layout == crate::layouts::Layout::Tabs,
+            ViewItem::Presentation => s.presenting,
         }
     }
 
@@ -920,10 +942,19 @@ impl ViewItem {
             (ViewItem::Data(v), _) => v.name(),
             (ViewItem::FrameRate, _) => "Frame Rate",
             (ViewItem::TabsLayout, _) => "Tabs Layout",
+            (ViewItem::Presentation, _) => "Presentation Mode",
         }
     }
 
     pub fn perform(self, s: &mut State, cause: Cause) {
+        // A pane's shortcut while presenting leaves presentation first, so it never does nothing
+        // (#842): the pane is on screen when it returns, shown if it was chosen.
+        if s.presenting && matches!(self, ViewItem::Sidebar | ViewItem::Inspector | ViewItem::Resources | ViewItem::Data(_)) {
+            s.presenting = false;
+            if self.on(s) {
+                return;
+            }
+        }
         match self {
             ViewItem::Sidebar => toggle(s, Side::Sidebar, cause),
             ViewItem::Inspector => toggle(s, Side::Inspector, cause),
@@ -931,12 +962,14 @@ impl ViewItem {
             ViewItem::Data(v) => crate::sidebar::select(s, v, cause),
             ViewItem::FrameRate => crate::hud::toggle_main(s),
             ViewItem::TabsLayout => crate::layouts::toggle_tabs(s),
+            ViewItem::Presentation => s.presenting = !s.presenting,
         }
     }
 
     /// Picked in the View menu.
     pub fn pick(self, s: &mut State, tx: &mut Tx) {
         sliding(s, tx, |s| self.perform(s, Cause::Menu));
+        focus_when_presenting(s, tx);
         tx.request_poll();
     }
 }
@@ -989,7 +1022,8 @@ pub fn menu_on(s: &State, h: crate::host_terms::Host) -> Vec<MenuEntry<State>> {
         title: a.title(s).to_owned(),
         menu: Some("View"),
         shortcut: a.chord_on(h),
-        checked: matches!(a, ViewItem::Resources | ViewItem::Data(_) | ViewItem::FrameRate | ViewItem::TabsLayout) && a.on(s),
+        checked: matches!(a, ViewItem::Resources | ViewItem::Data(_) | ViewItem::FrameRate | ViewItem::TabsLayout | ViewItem::Presentation)
+            && a.on(s),
         action,
     };
     vec![
@@ -1000,6 +1034,7 @@ pub fn menu_on(s: &State, h: crate::host_terms::Host) -> Vec<MenuEntry<State>> {
         item(ViewItem::Data(PaneId::Network), |s, tx| ViewItem::Data(PaneId::Network).pick(s, tx)),
         item(ViewItem::FrameRate, |s, tx| ViewItem::FrameRate.pick(s, tx)),
         item(ViewItem::TabsLayout, |s, tx| ViewItem::TabsLayout.pick(s, tx)),
+        item(ViewItem::Presentation, |s, tx| ViewItem::Presentation.pick(s, tx)),
     ]
 }
 
@@ -1538,7 +1573,10 @@ mod tests {
     fn the_view_menu_hides_and_shows_the_panes() {
         let mut rt = runtime(crate::demo);
         let titles = |rt: &Runtime<State>| ViewItem::ALL.map(|a| a.title(&rt.state));
-        assert_eq!(titles(&rt), ["Hide Device List", "Hide Panel", "Resources", "Logs", "Network", "Frame Rate", "Tabs Layout"]);
+        assert_eq!(
+            titles(&rt),
+            ["Hide Device List", "Hide Panel", "Resources", "Logs", "Network", "Frame Rate", "Tabs Layout", "Presentation Mode"]
+        );
         assert!(!ViewItem::Resources.on(&rt.state));
         for id in ["view-device-list", "view-panel", "view-resources"] {
             pick_menu(&mut rt, id);
@@ -1562,7 +1600,16 @@ mod tests {
         assert!(target(&rt, "pane-host").is_some() && crate::sidebar::selected(&rt.state) == PaneId::Logs, "the panel as it was");
         assert_eq!(
             ViewItem::ALL.map(ViewItem::id),
-            ["view-device-list", "view-panel", "view-resources", "view-logs", "view-network", "view-frame-rate", "view-tabs-layout"]
+            [
+                "view-device-list",
+                "view-panel",
+                "view-resources",
+                "view-logs",
+                "view-network",
+                "view-frame-rate",
+                "view-tabs-layout",
+                "view-presentation"
+            ]
         );
         // Tabs Layout switches the window to tabs and back to the rail, checked while on (#1352).
         pick_menu(&mut rt, "view-tabs-layout");
@@ -1593,6 +1640,7 @@ mod tests {
                 row("view-network", "Network", 'n', false),
                 row("view-frame-rate", "Frame Rate", 'f', false),
                 row("view-tabs-layout", "Tabs Layout", 't', false),
+                row("view-presentation", "Presentation Mode", 'p', false),
             ]
         );
         // Every View item is a ViewItem, on that item's own chord (what ⌘⌥ in the window does too).
@@ -2240,7 +2288,7 @@ mod tests {
         let words = |rt: &Runtime<State>, k: &str| help(rt, k).replace(['\u{1f}', '\u{1e}'], " ");
         assert_eq!(words(&rt, "sidebar-toggle"), "Hide Device List Ctrl+Shift+S");
         assert_eq!(words(&rt, "inspector-toggle"), "Hide Panel Ctrl+Shift+I");
-        for c in ['s', 'i', 'l', 'n', 'r', 'u', 'f', 't'] {
+        for c in ['s', 'i', 'l', 'n', 'r', 'u', 'f', 't', 'p'] {
             assert_eq!(ViewItem::for_key(&cmd_alt(c)), None, "Ctrl+Alt+{c} is AltGr's");
         }
         assert_eq!(ViewItem::for_key(&ctrl_shift('u')), Some(ViewItem::Resources));
@@ -2257,7 +2305,7 @@ mod tests {
         settle(&mut rt);
         assert_eq!(
             menu(&rt.state).iter().map(|e| e.shortcut.as_str()).collect::<Vec<_>>(),
-            ["mod+shift+s", "mod+shift+i", "mod+shift+u", "mod+shift+l", "mod+shift+n", "mod+shift+f", "mod+shift+t"]
+            ["mod+shift+s", "mod+shift+i", "mod+shift+u", "mod+shift+l", "mod+shift+n", "mod+shift+f", "mod+shift+t", "mod+shift+m"]
         );
         for e in rt.elements() {
             for s in [&e.label, &e.help, &e.text].into_iter().flatten() {

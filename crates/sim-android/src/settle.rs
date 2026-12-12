@@ -130,10 +130,11 @@ pub const BOOT_ANR_POLL: Duration = Duration::from_secs(1);
 pub fn wait_out_anr(mut dialog: impl FnMut() -> Option<Option<String>>, wait: Duration, poll: Duration) -> Result<Option<String>, String> {
     let Some(Some(mut process)) = dialog() else { return Ok(None) };
     let started = Instant::now();
-    let until = started + wait;
+    let until = crate::clock::now(crate::clock::Scope::Wait) + wait;
     loop {
-        let now = Instant::now();
+        let now = crate::clock::now(crate::clock::Scope::Wait);
         if now >= until {
+            crate::clock::expired();
             return Err(boot_anr_up(&process, started.elapsed().as_secs_f64()));
         }
         std::thread::sleep(poll.min(until - now));

@@ -80,7 +80,11 @@ const KEYCODE_HOME: u32 = 3;
 const KEYCODE_BACK: u32 = 4;
 /// How long the system gets to finish an activity or stop a window after a key, before the start
 /// that is timed: a start in the middle of it measures the transition, not the app.
+#[cfg(not(test))]
 const KEY_SETTLE: Duration = Duration::from_millis(700);
+/// The tests' adb is a script that settles at once.
+#[cfg(test)]
+const KEY_SETTLE: Duration = Duration::from_millis(20);
 
 /// What `startup_time` measured.
 #[derive(Clone, Debug, PartialEq)]
@@ -111,12 +115,14 @@ impl Device {
         let serial = running.serial();
         let native = crate::adb::Mode::current().native(running.adb_port, &serial, running.simee);
         match (android.adb(), native) {
-            (Some(adb), native) => Ok(Adb { native, ..Adb::bound(adb, serial) }),
+            (Some(adb), native) => Ok(Adb { native, deadlines: android.adb_deadlines, ..Adb::bound(adb, serial) }),
             // Nothing to fall back to: the native client's own error is the one to report. Calls
             // phase 1 doesn't move yet fail as `adb` not found.
-            (None, Some(native)) => {
-                Ok(Adb { native: Some(crate::adb::native::NativeAdb { fallback: false, ..native }), ..Adb::bound(PathBuf::new(), serial) })
-            }
+            (None, Some(native)) => Ok(Adb {
+                native: Some(crate::adb::native::NativeAdb { fallback: false, ..native }),
+                deadlines: android.adb_deadlines,
+                ..Adb::bound(PathBuf::new(), serial)
+            }),
             (None, None) => Err(NO_ADB.into()),
         }
     }
@@ -140,7 +146,7 @@ impl Device {
     /// adb through the `adb` binary only: a method's stock path (#2428).
     pub fn adb_stock(&self, android: &Android) -> Result<Adb, String> {
         let serial = self.running()?.serial();
-        Ok(Adb::bound(android.adb().ok_or(NO_ADB)?, serial))
+        Ok(Adb { deadlines: android.adb_deadlines, ..Adb::bound(android.adb().ok_or(NO_ADB)?, serial) })
     }
 }
 
@@ -304,8 +310,19 @@ impl Adb {
 
     /// `pm uninstall`.
     pub fn uninstall(&self, package: &str) -> Result<(), String> {
+        self.uninstall_for(package, None)
+    }
+
+    /// `pm uninstall [--user id]`: with a user, the app is removed for that user only. `pm` takes
+    /// a user id there, so `current` and `all` are refused.
+    pub fn uninstall_for(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<(), String> {
         let package = package_name(package)?;
-        install_result(true, &self.shell(&format!("pm uninstall {package}"), self.deadlines.install)?)
+        let flag = match user {
+            None => String::new(),
+            Some(sim_core::intent::User::Id(id)) => format!("--user {id} "),
+            Some(other) => return Err(format!("`user` for uninstall must be a user id, not `{}`", other.arg())),
+        };
+        install_result(true, &self.shell(&format!("pm uninstall {flag}{package}"), self.deadlines.install)?)
     }
 
     /// Starts the app's own launcher activity, the first one its package lists (an app can have
@@ -430,8 +447,14 @@ impl Adb {
 
     /// `am force-stop`.
     pub fn terminate(&self, package: &str) -> Result<(), String> {
+        self.terminate_for(package, None)
+    }
+
+    /// `am force-stop [--user id|current|all]`.
+    pub fn terminate_for(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<(), String> {
         let package = package_name(package)?;
-        self.shell(&format!("am force-stop {package}"), self.deadlines.query).map(|_| ())
+        let flag = user.map(|u| format!("--user {} ", u.arg())).unwrap_or_default();
+        self.shell(&format!("am force-stop {flag}{package}"), self.deadlines.query).map(|_| ())
     }
 
     /// The installed packages, sorted: the third-party ones, or with `all` the system's too.
@@ -572,6 +595,16 @@ pub(crate) fn output_within(command: &mut Command, limit: Duration, what: &str) 
     }
     let [stdout, stderr] = [ran.stdout, ran.stderr].map(|b| String::from_utf8_lossy(&b).into_owned());
     Ok((ran.code == Some(0), stdout, stderr))
+}
+
+/// How long [`capture`] waits, after the command has exited, for a process it left holding its pipes.
+const PIPE_GRACE: Duration = Duration::from_secs(1);
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: how long [`capture`] waits on this thread for a process left holding its pipes, in
+    /// place of [`PIPE_GRACE`].
+    pub(crate) static TEST_PIPE_GRACE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
 /// The most bytes `screencap -p` may print: a 4K RGBA screen's PNG is well under it.
@@ -748,8 +781,14 @@ pub(crate) fn capture(
         ran.stopped = true;
     }
     // What it wrote last, or before it was stopped, may still be on its way from the readers. A
-    // process it left holding the pipes gets a moment, not the deadline.
-    let grace = Instant::now() + Duration::from_millis(100);
+    // process it left holding the pipes gets a moment, not the deadline. The moment is long enough
+    // for readers a loaded host hasn't run yet to hand over what the pipes hold: a command whose
+    // pipes all close is done at once, so only a process that keeps them pays it.
+    #[cfg(test)]
+    let pipe_grace = TEST_PIPE_GRACE.get().unwrap_or(PIPE_GRACE);
+    #[cfg(not(test))]
+    let pipe_grace = PIPE_GRACE;
+    let grace = Instant::now() + pipe_grace;
     while open > 0 {
         match rx.recv_timeout(grace.saturating_duration_since(Instant::now())) {
             Ok((i, Some(bytes))) => ran.truncated |= keep(&mut out, i, &bytes),

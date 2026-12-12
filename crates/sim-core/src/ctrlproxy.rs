@@ -3,9 +3,18 @@
 //!
 //! A request is a JSON object with a `type`, an optional `requestId` and the type's own fields;
 //! a reply echoes the `requestId`. The transport lives in `sim-android`'s `ctrlproxy`.
+//! `ios` is the iOS runner on a simulator (#2458): its `.xctestrun`, environment, `/health` and record.
 
 use serde_json::{Map, Value};
 
+pub mod android;
+pub mod artifact;
+pub mod gesture;
+pub mod ime;
+pub mod ios;
+mod ios_spec;
+pub mod ios_wire;
+pub mod runner_artifact;
 mod spec;
 
 pub use spec::{REQUESTS, RESPONSES};

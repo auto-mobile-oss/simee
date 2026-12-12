@@ -394,6 +394,8 @@ impl crate::display::SharedSurface for emu_gfxstream::metal::MetalSurface {
 
 pub struct MachineConfig {
     pub cpus: u32,
+    /// The image's Android API level; sets whether the guest sees BTI (`None` hides it).
+    pub api_level: Option<u32>,
     pub ram_bytes: u64,
     pub kernel: PathBuf,
     /// Where an inflated gzip kernel is cached between launches (none: inflate every launch).
@@ -445,6 +447,10 @@ pub struct MachineConfig {
     pub network: Arc<Mutex<sim_core::network::Conditions>>,
     /// When each TCP connection through the guest's NATs started: the console's `network flows`.
     pub nat_flows: Arc<Mutex<sim_core::network::NatFlows>>,
+    /// The console's `redir` table: host ports eth0's NAT forwards to the guest (#3149).
+    pub redirects: Arc<crate::net::redirect::Redirects>,
+    /// The Unix socket eth0's NAT sends the guest's `10.0.2.2:41000` to ([`crate::net::Config::sdk_socket`]).
+    pub sdk_socket: Option<std::path::PathBuf>,
     /// `net-segment` (#539): a second NIC, `eth1`, on a link subnet whose frames are relayed to
     /// the other members' emu processes. `None`: the guest has the NAT's `eth0` alone.
     pub net_segment: Option<emu_proto::segment::SegmentSpec>,
@@ -610,6 +616,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     }
     crate::launch::mark("machine setup started");
     let vm = Arc::new(Hypervisor::new(cfg.cpus)?);
+    vm.use_api_level(cfg.api_level);
     if cfg.launched.is_some() {
         let why = match vm.granule_kib() {
             4 => "",
@@ -627,7 +634,10 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     crate::launch::mark("VM created, guest RAM mapped");
     let gic = vm.create_gic(GIC_DIST_BASE, GIC_REDIST_BASE)?;
     let redist_size = u64::from(cfg.cpus) * 0x2_0000;
-    if gic.redist_base + redist_size > GIC_REDIST_LIMIT || redist_size > gic.redist_region_size {
+    if gic.v2_cpu_iface.is_some() && cfg.cpus > GIC_V2_MAX_CPUS {
+        bail!("a GICv2 host can give the guest at most {GIC_V2_MAX_CPUS} vCPUs, not {}", cfg.cpus);
+    }
+    if gic.v2_cpu_iface.is_none() && gic.redist_base + redist_size > GIC_REDIST_LIMIT || redist_size > gic.redist_region_size {
         bail!("GIC redistributors for {} vCPUs don't fit the memory map", cfg.cpus);
     }
     let max_spi = VIRTIO_MMIO_SPI_BASE + VIRTIO_MMIO_SLOTS;
@@ -658,6 +668,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         ram_bytes: cfg.ram_bytes,
         gic_dist: (gic.dist_base, gic.dist_size),
         gic_redist: (gic.redist_base, redist_size),
+        gic_v2_cpu: gic.v2_cpu_iface,
         cmdline: &cfg.cmdline,
         initrd,
         virtio_slots: VIRTIO_MMIO_SLOTS,
@@ -792,9 +803,22 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     // user-mode NAT (10.0.2.2 the host's loopback, 10.0.2.3 its resolver). `EMU_NET=link`: the
     // link alone, to measure what the NAT costs (scripts/net-bench.sh).
     let net: Box<dyn virtio::net::Backend> = if std::env::var("EMU_NET").is_ok_and(|v| v == "link") {
+        cfg.redirects.no_nat();
         Box::new(virtio::net::LinkOnly)
     } else {
-        nat(&cfg.network, &cfg.nat_flows, Some(cfg.telephony.data_gate()), cfg.wifi, "net", "the network is link only")
+        nat(
+            &cfg.network,
+            &cfg.nat_flows,
+            crate::net::Config {
+                data_off: Some(cfg.telephony.data_gate()),
+                redirects: Some(cfg.redirects.clone()),
+                sdk_socket: cfg.sdk_socket.clone(),
+                ..Default::default()
+            },
+            cfg.wifi,
+            "net",
+            "the network is link only",
+        )
     };
     slots[slots::NET as usize] = Some(Box::new(virtio::net::Net::new(net)));
     // Wi-Fi: the radio, its access point and the AP's own NAT, which gets the Wi-Fi network's
@@ -803,7 +827,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         slots[slots::WIFI as usize] = Some(Box::new(virtio::wifi::Wifi::new(nat(
             &cfg.network,
             &cfg.nat_flows,
-            None,
+            crate::net::Config { sdk_socket: cfg.sdk_socket.clone(), ..Default::default() },
             true,
             "wifi",
             "wlan0 associates but reaches nothing",
@@ -885,7 +909,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         registry.register("clipboard", Box::new(pipe::clipboard::ClipboardService { clipboard: cfg.clipboard.clone() }));
         registry
             .register("qemud:fingerprintlisten", Box::new(pipe::fingerprint::FingerprintService { fingerprint: cfg.fingerprint.clone() }));
-        registry.register("qemud:gps", Box::new(pipe::gps::GpsService { gps: cfg.gps.clone() }));
+        registry.register("qemud:gps", Box::new(pipe::gps::GpsService::new(cfg.gps.clone())));
         if let Some(xr) = &cfg.xr {
             registry.register("qemud:xr_service", Box::new(pipe::xr::XrService { xr: xr.clone() }));
         }
@@ -977,6 +1001,11 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     // Devices (and their worker threads) go first, then the VM, then guest RAM. One device at a
     // time, so a stop that overruns names the one it waits for.
     let mut cpus = cpus;
+    // A reset builds a new machine, and with it a new NAT, on the same `redir` table: an `add`
+    // meanwhile waits for it, before the bus release drops the old one (#3421).
+    if matches!(reason, StopReason::Reset) {
+        cfg.redirects.detach();
+    }
     if let Some(c) = Arc::get_mut(&mut cpus) {
         std::mem::take(&mut c.bus).release_each(|name| teardown_step(Some(&format!("releasing {name}")), verbose));
     }
@@ -1297,25 +1326,25 @@ fn hold_then_blank(display: &dyn crate::display::DisplaySink, hold: Option<(&cra
 
 /// A NAT for one of the guest's networks, sharing the console's conditions; link only if it
 /// can't start, recording its connections' starts in `flows`. With Wi-Fi there are two, each taking half the flows one would.
+/// `base` carries what differs per network: `data_off`, `redirects` (the console's `redir` table,
+/// which eth0's serves) and `sdk_socket` (where the guest's `10.0.2.2:41000` goes, on either).
 fn nat(
     network: &Arc<Mutex<sim_core::network::Conditions>>,
     flows: &Arc<Mutex<sim_core::network::NatFlows>>,
-    data_off: Option<Arc<std::sync::atomic::AtomicBool>>,
+    base: crate::net::Config,
     wifi: bool,
     what: &str,
     fallback: &str,
 ) -> Box<dyn virtio::net::Backend> {
     let limits = crate::net::Limits::shared(if wifi { 2 } else { 1 });
-    match crate::net::Nat::new(crate::net::Config {
-        network: network.clone(),
-        flows: flows.clone(),
-        limits,
-        data_off,
-        ..Default::default()
-    }) {
+    let redirects = base.redirects.clone();
+    match crate::net::Nat::new(crate::net::Config { network: network.clone(), flows: flows.clone(), limits, ..base }) {
         Ok(n) => Box::new(n),
         Err(e) => {
             eprintln!("emu: {what}: no NAT ({e}); {fallback}");
+            if let Some(r) = &redirects {
+                r.no_nat();
+            }
             Box::new(virtio::net::LinkOnly)
         }
     }

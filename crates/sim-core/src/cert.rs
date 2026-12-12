@@ -284,17 +284,17 @@ pub(crate) fn elements(mut b: &[u8]) -> Option<Vec<Element<'_>>> {
 }
 
 /// What is read of a TBSCertificate (names whole, with tag and length).
-struct Tbs<'a> {
+pub(crate) struct Tbs<'a> {
     /// 0 for version 1, 2 for version 3.
     version: u8,
     issuer: &'a [u8],
     validity: &'a [u8],
     subject: &'a [u8],
     /// The contents of `[3]`: the Extensions SEQUENCE.
-    extensions: Option<&'a [u8]>,
+    pub(crate) extensions: Option<&'a [u8]>,
 }
 
-fn tbs(cert: &[u8]) -> Option<Tbs<'_>> {
+pub(crate) fn tbs(cert: &[u8]) -> Option<Tbs<'_>> {
     let (0x30, certificate, _, _) = element(cert)? else { return None };
     let (0x30, tbs, _, _) = element(certificate)? else { return None };
     let all = elements(tbs)?;

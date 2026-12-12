@@ -168,7 +168,8 @@ useful once its first boot finished. One build runs at a time on a host.
 leaves. Its clones inherit that data, not the profile's disables (those are kept on the host by
 UDID), so boot them with `profile` too. A golden built with another profile than the one asked for
 (none when `profile` is absent) is rebuilt. The cost is cosmetic: the wallpaper is black and the
-home-screen widgets are blank, because the poster and widget services never stored their state.
+home-screen widgets are blank, because the poster and widget services never stored their state
+(keeping PosterBoard on costs 253-410 MB a device, [The `slim` profile](#the-slim-profile)).
 A smoke run on iOS 27.2 (iPhone 17, 2026-12-09, host not quiet, 3 clones of each golden booted
 with `profile: "slim"`, medians): the golden's data was 0.50 GB against 1.79 GB (MobileAsset
 0.10 GB against 1.17 GB) and it built in 43 s against 96 s; each clone settled in 19.9 s against
@@ -193,12 +194,18 @@ and whether each can still be cloned. Delete a golden's device to drop it; the n
 ### The `slim` profile
 
 `boot --profile slim` (or `simee profile <device> slim` on a booted one) disables (in the
-device's own launchd database) and stops 83 daemons no AutoMobile tool and no simee method needs: PosterBoard and the
-~15 poster extensions it keeps alive (~30-45 MB footprint each), widgets (chronod), Siri and
+device's own launchd database) and stops 86 daemons no AutoMobile tool and no simee method needs: PosterBoard and the
+16-17 poster extensions it keeps alive (233-345 MB together, below), widgets (chronod), Siri and
 suggestions, photo and media analysis, Health, Home, fitness, the Store, iCloud sync, Mail, News,
 Weather, Wallet, Game Center, Screen Time, watch and Find My companions, experiments and ML hosts,
 App Intents (linkd), account sync, Focus status, Memoji, Apple Intelligence's model catalog, Spotlight's
-indexers, accessibility asset downloads (with the speech units they start) and Apple Media Services accounts.
+indexers, accessibility asset downloads (with the speech units they start), Apple Media Services accounts,
+Now Playing and media remote control (mediaremoted), alarms and timers (mobiletimerd) and Biome's
+activity streams (biomed). Those last three were checked by booting, settling and the AutoMobile harness
+on iOS 27.2, 26.5 and 18.6, launching Settings and Maps on 27.2, and playing a video with sound in
+Photos on 26.5 and 18.6 ([below](#what-a-slim-clone-still-holds-in-memory-2735)). The Now Playing controls
+(Control Center, the lock screen) and alarms and timers were not exercised: the simulator has no Clock
+or Music app. An app under test that needs one of these should boot without `slim`.
 The list, each job's rationale and safety note, and what was kept on purpose are a table, `SLIM`
 and `KEPT` in `crates/sim-trace/src/launchd_profiles.rs` ([ios.md](ios.md#launchd-job-profiles)).
 
@@ -208,9 +215,30 @@ and `KEPT` in `crates/sim-trace/src/launchd_profiles.rs` ([ios.md](ios.md#launch
 | footprint (dirty memory, shared once) | 2.6-2.8 GB | 2.0-2.2 GB | 1.07-1.2 GB |
 | CPU of 8 devices together, 60 s after settle | 869 % | 25 % | 7 % |
 
+A slim device's home and lock screens have a black wallpaper, because PosterBoard is off: nothing
+else in the runtime draws one. Keeping it on was measured and rejected (#2736; smoke numbers,
+iPhone 17 Pro, n=3, docs/benchmarks-pending.md). A golden built with PosterBoard on stores the
+runtime's default (dynamic) poster, and its clones, booted with every other slim job off, cost:
+
+| slim clone, settled | iOS 27.2 | iOS 26.5 |
+| --- | --- | --- |
+| PosterBoard off (today) | 666-669 MB, settle 19.4-20.4 s | 919-925 MB, settle 15.8-16.8 s |
+| PosterBoard on, default poster | 921-922 MB, settle 43.6-44.6 s | 1,329-1,331 MB, settle 27.0-28.0 s |
+| PosterBoard and its poster extensions | 233-235 MB, 17 processes | 345 MB, 16 processes |
+| cost of the wallpaper | +253 MB, +24 s of settle | +410 MB, +11 s of settle |
+
+The cost is PosterBoard's gallery of poster extensions, which stay alive whatever poster is
+chosen: a static photo poster (simee's own gradient image, set through Photos' Use as Wallpaper)
+cost the same on iOS 27.2 (909-965 MB, PosterBoard and extensions 237 MB, settle 42.9-46.5 s) and
+still rendered black on slim. That is too much farm density for a wallpaper, so `slim` keeps
+PosterBoard off.
+
 Where the disables live: `launchd_sim` keeps its `launchctl disable`/`enable` overrides on the
 host, in `/private/var/tmp/com.apple.CoreSimulator.SimDevice.<UDID>/disabled.plist` (an XML
-plist of label → bool, one file for all of the device's domains, read when it starts), not in
+plist of label → bool, as launchd_sim writes it: 1819 of the 1820 simulator `disabled.plist` files
+on one Mac were XML; one file for all of the device's domains, read when it starts; simee reads and
+rewrites only XML, and leaves a binary one, such as the one AutoMobile's writer makes, untouched
+and unmerged: `sim_core::launchd` answers `None` for it), not in
 the device's data directory. That is why a clone, a new UDID, starts with none. `boot --profile`
 of a shut-down device writes the profile's labels into that file before the boot
 (`sim_core::launchd`, keeping the file's other overrides; the result's `profile.preset` counts the
@@ -371,38 +399,38 @@ gate, so nothing here enters [benchmarks.md](benchmarks.md) (#2735 in
 The 80-job profile: 741-749 MB and 91-92 processes at settle, 752-759 MB and 93-94 after 10 minutes.
 The top 30 after 10 minutes (median of 3, MB):
 
-| # | process (label) | MB | |
-| --- | --- | --- | --- |
-| 1 | SpringBoard | 70.2 | kept |
-| 2 | Spotlight (app) | 24.9 | SpringBoard starts it; not a launchd job |
-| 3 | MercuryPosterExtension | 24.4 | an extension SpringBoard hosts; not a launchd job |
-| 4 | WidgetRenderer_Default (app) | 22.9 | SpringBoard starts it; not a launchd job |
-| 5 | backboardd | 17.4 | kept: input and the display |
-| 6 | callservicesd | 14.8 | kept: CallKit |
-| 7 | sharingd | 13.5 | kept |
-| 8 | InputUI | 13.0 | kept: the keyboard |
-| 9 | locationd | 12.7 | kept: `location` |
-| 10 | AccessibilityUIServer | 11.9 | kept: AutoMobile reads the screen through it |
-| 11 | assetsd | 11.2 | kept: the photos picker |
-| 12 | calaccessd | 10.8 | kept: EventKit |
-| 13 | axassetsd (`com.apple.accessibility.axassetsd`) | 10.5 | **off now**, with the three speech units below |
-| 14 | searchd | 10.5 | **off now** |
-| 15 | donotdisturbd | 9.8 | kept: notification delivery and Focus |
-| 16 | mobileassetd | 9.8 | kept: keyboard and font assets |
-| 17 | liveactivitiesd | 9.2 | kept by `slim` (`SLIM_KEPT`) |
-| 18 | mediaremoted | 9.2 | not tried: Now Playing, which media apps use |
-| 19 | rapportd | 9.2 | tried, kept: see below |
-| 20 | amsaccountsd | 9.2 | **off now** |
-| 21 | identityservicesd | 9.1 | kept |
-| 22 | mobiletimerd | 8.9 | not tried: alarms; it is the other sleepd client that spins |
-| 23 | launchd_sim | 8.8 | the device's launchd |
-| 24 | profiled (`com.apple.managedconfiguration.profiled`) | 8.7 | not tried: ManagedConfiguration, which frameworks query |
-| 25 | geod | 8.5 | not tried: MapKit and geocoding |
-| 26 | iconservicesagent | 8.1 | not tried: home-screen icons |
-| 27 | dasd | 8.0 | not tried: background task scheduling |
-| 28 | biomed | 7.8 | not tried |
-| 29 | usernotificationsd | 7.7 | kept: `push` |
-| 30 | sleepd | 7.7 | kept: without it the device spins |
+| # | process (label) | MB | cut, keep or replace | why |
+| --- | --- | --- | --- | --- |
+| 1 | SpringBoard | 70.2 | keep | the home screen, `launch`, `push`, `open_url`; AutoMobile's observe and home press go through it |
+| 2 | Spotlight (app) | 24.9 | replace | SpringBoard starts it, so no label can stop it: an interpose in the injected dylib that skips the launch; the pill must still open (#2736's Spotlight loop) |
+| 3 | MercuryPosterExtension | 24.4 | replace | SpringBoard hosts it even with PosterBoard off: an interpose that hands SpringBoard a static poster |
+| 4 | WidgetRenderer_Default (app) | 22.9 | replace | SpringBoard starts it: #2736's widget shim, the first stand-in |
+| 5 | backboardd | 17.4 | keep | simee's HID input and the display |
+| 6 | callservicesd | 14.8 | keep | CallKit |
+| 7 | sharingd | 13.5 | keep | the share sheet (`UIActivityViewController`) and AirDrop UI apps open |
+| 8 | InputUI | 13.0 | keep | the keyboard: `type`, `keyboard_layout` |
+| 9 | locationd | 12.7 | keep | `location` |
+| 10 | AccessibilityUIServer | 11.9 | keep | AutoMobile reads the screen through it |
+| 11 | assetsd | 11.2 | keep | the photo library and the photos picker |
+| 12 | calaccessd | 10.8 | keep | EventKit |
+| 13 | axassetsd (`com.apple.accessibility.axassetsd`) | 10.5 | **cut** (in `slim`) | voice downloads and speech; the tree stays. Off with the three speech units below |
+| 14 | searchd | 10.5 | **cut** (in `slim`) | Spotlight results; the pill opens |
+| 15 | donotdisturbd | 9.8 | keep | notification delivery and Focus |
+| 16 | mobileassetd | 9.8 | keep | keyboard and font assets |
+| 17 | liveactivitiesd | 9.2 | keep (`SLIM_KEPT`) | Live Activities; `automobile` cuts it, as AutoMobile does |
+| 18 | mediaremoted | 9.2 | **cut** (in `slim`, 2026-12-10) | Now Playing and remote commands, which are system UI; playback itself goes through the audio daemons. Off: boot, settle, harness, Settings and Maps unchanged on 27.2; boot, settle, harness and video playback in Photos on 26.5 and 18.6 (below) |
+| 19 | rapportd | 9.2 | keep | off with four others, CoreSimulator's boot status never finished (below) |
+| 20 | amsaccountsd | 9.2 | **cut** (in `slim`) | Store accounts, which need an Apple Account |
+| 21 | identityservicesd | 9.1 | keep | iMessage and FaceTime identity, which many daemons look up; untried |
+| 22 | mobiletimerd | 8.9 | **cut** (in `slim`, 2026-12-10) | alarms and timers: the simulator has no Clock app (`com.apple.mobiletimer` doesn't launch), so only an AlarmKit app loses them; AutoMobile's time zone tool writes its defaults domain through cfprefsd, not the daemon. It is the other sleepd client that spins |
+| 23 | launchd_sim | 8.8 | keep | the device's launchd |
+| 24 | profiled (`com.apple.managedconfiguration.profiled`) | 8.7 | keep | off with the five beside it, nothing a smoke drives broke, but UIKit and Settings query ManagedConfiguration's restrictions synchronously; a per-label run first |
+| 25 | geod | 8.5 | keep | MapKit tiles and geocoding, an app flow (Maps launched and read with it off, without tiles) |
+| 26 | iconservicesagent | 8.1 | keep | home-screen icons, which AutoMobile's observe reads; not tried |
+| 27 | dasd | 8.0 | keep | BGTaskScheduler and every daemon's scheduled XPC activities; AutoMobile's `backgroundWork` tool will drive it |
+| 28 | biomed | 7.8 | **cut** (in `slim`, 2026-12-10) | Biome event streams, which feed Siri and suggestions (off already); no app API reads them |
+| 29 | usernotificationsd | 7.7 | keep | `push` |
+| 30 | sleepd | 7.7 | keep | without it the device spins |
 
 Next come MauiAUSP (7.6), SiriAUSP (7.4) and MacinTalkAUSP (7.4), speech-synthesis units with no
 label of their own, which stop starting once axassetsd is off.
@@ -418,10 +446,44 @@ first try. The first four booted, settled and finished 3 of 3 (settled in 20-23 
 and 81-83 processes at settle** against 741-749 MB and 91-92. That is about 75 MB less per device:
 searchd 10.5 MB, axassetsd 10.4 and its three speech units 22.4, amsaccountsd 9.2, fileindexerd 6.3,
 and fileproviderd (6.3), filecoordinationd (3.7) and SetStoreUpdateService (5.2), which no longer
-start. Those four are in the profile now (84 jobs). On that device `simctl bootstatus -b` returned,
+start. Those four are in the profile now (83 jobs with assistantd back on, #2736). On that device `simctl bootstatus -b` returned,
 Settings launched, the accessibility tree read it, a tap opened General, `button home` went home,
 and the Spotlight pill opened and took typed text. Which of the other five holds the boot open is
 not yet narrowed down; they stay on.
+
+The cut column (2026-12-10, smoke: an iPhone 17 Pro on iOS 27.2, one device booted with
+`boot --profile slim --settle` through the boot gate, host load 10-70). Six of the untried labels
+went off together with `launchctl disable` (mediaremoted, mobiletimerd, profiled, geod, dasd, biomed):
+the boot finished (`simctl bootstatus -b` returned), the device settled in 21.9 s with 78 processes,
+`scripts/automobile-harness.sh` passed (getApple, observe, home), and Settings and Maps launched and
+read through `simee a11y tree` (Maps without tiles). The simulator has no Clock or Music app to try.
+That is evidence those six don't break the boot, simee or AutoMobile; profiled, geod and dasd stay on
+anyway for the app flows in the table. The three cut ones, off against on, 3 interleaved warm reboots
+each, `footprint` over the `launchd_sim` tree 30 s after settling: **632.7 MB (632.0-635.0) and 80-81
+processes against 664.8 MB (661.7-665.0) and 84-85**, 32 MB per device: mediaremoted 9.1, mobiletimerd
+8.8, biomed 7.7, and AppIntentsLiveEntityService (5.8), which stops starting. Settle time didn't move
+(20.9-21.9 s against 19.3-20.9 s). The harness passed again on the cut arm. They are in `slim` now (86
+jobs).
+
+The same three on the older runtimes (2026-12-11, smoke: an iPhone 17 Pro on iOS 26.5 and an iPhone 16
+Pro on iOS 18.6, fresh devices, a debug simee, one device booted at a time through the boot gate, host
+load 4-15). Both runtimes ship all three LaunchDaemons, and `launchctl print-disabled system` listed
+them disabled after a first `boot --profile slim --settle` (`disabled=86 failed=0`). Three warm reboots
+with `boot --settle` each, median (runs):
+
+| | iOS 26.5 | iOS 18.6 |
+| --- | --- | --- |
+| boot | 6.4 s (4.6, 6.5, 6.4) | 3.4 s (3.4, 3.4, 3.4) |
+| settled in | 17.8 s (17.2, 18.3, 17.8) | 14.3 s (14.2, 14.3, 14.3) |
+| processes at settle | 76 | 73-74 |
+| the 84-job profile, 2026-12-10 (one reboot, #2735) | 17.3 s, 80 processes | 14.2 s, 75 processes |
+
+Settle didn't move, so neither runtime spins without them, as iOS 26.5 did without assistantd (#2736).
+`scripts/automobile-harness.sh <udid>` (getApple, observe, home) exited 0 with `success: true` on both.
+A 20 s H.264 video with an AAC track, added with `simctl addmedia`, played in Photos on both (its
+on-screen counter advanced between two screenshots 5 s apart). On 26.5 the MediaRemote subsystem logged
+nothing in the 3 minutes around it; on 18.6 the device settled again afterwards in 10.2 s. The cuts stay
+unconditional: no runtime needs one of them.
 
 `boot --profile slim --settle`, fresh clones of a booted-once template, the 62-job profile against
 the 74-job one, 3 interleaved rounds each (2026-11-27, this host at 1-minute load 8-21), median
@@ -539,8 +601,13 @@ Android devices on simee's emu park too (#2717): `simee park` freezes the guest'
 guest runs nothing, and `simee unpark` resumes it, waits for adb's shell and steps the guest's
 wall clock forward by the time it was frozen. While parked, `adb shell` hangs although `adb
 devices` lists it: skip parked devices in anything that polls adb. `simee boot-many --park-spare N`
-works on Android too: it settles each spare after its boot, then freezes it. The details are in
-[api.md](api.md#android-2717).
+works on Android too: it settles each spare after its boot, then freezes it, telling a watching
+caller each settle and park (`settling`, `parking` steps); a cancel during that phase parks
+none. A single `boot` refuses `park_spare`: park that device once it settles. Admission's idle
+estimate leaves parked devices out, so their near-zero CPU isn't learned as an idle device's
+cost. The details are in [api.md](api.md#android-2717). `scripts/bench/android-park.sh` measures a
+parked device's host CPU and a lease's time to adb (smoke runs in
+[benchmarks-pending.md](benchmarks-pending.md)).
 
 Still to measure on a quiet host (#653's device check): 5 park and unpark cycles for the medians
 of `cont_ms`, `ready_ms` and the 60-s burst, a parked slim clone, and several parked devices at

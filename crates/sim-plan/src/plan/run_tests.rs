@@ -1,0 +1,529 @@
+#![allow(clippy::unwrap_used)]
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use serde_json::json;
+
+use super::*;
+use crate::plan::Plan;
+
+/// Time as a number the fake port moves: every port call takes 10 ms.
+#[derive(Clone, Default)]
+struct FakeClock(Rc<Cell<u64>>);
+
+impl Clock for FakeClock {
+    fn now_ms(&mut self) -> u64 {
+        self.0.get()
+    }
+    fn sleep_ms(&mut self, ms: u64) {
+        self.0.set(self.0.get() + ms);
+    }
+}
+
+type Log = Rc<RefCell<Vec<(String, Value)>>>;
+
+/// Answers `{"ok": true}` unless a rule fails the call: the `n`th call of a method (1-based, 0 for
+/// every call) answers an error, or a given result.
+struct FakePort {
+    clock: FakeClock,
+    log: Log,
+    seen: BTreeMap<String, u32>,
+    fail: Vec<(&'static str, u32, PortError)>,
+    results: BTreeMap<&'static str, Value>,
+    cancel_at: Option<(usize, Rc<AtomicBool>)>,
+    /// Selectors a wait never finds: the wait takes its whole timeout, then fails.
+    missing: Vec<Value>,
+    /// What every wait answers instead, when set.
+    wait_error: Option<PortError>,
+}
+
+impl FakePort {
+    fn new(clock: &FakeClock, log: &Log) -> Self {
+        FakePort {
+            clock: clock.clone(),
+            log: log.clone(),
+            seen: BTreeMap::new(),
+            fail: Vec::new(),
+            results: BTreeMap::new(),
+            cancel_at: None,
+            missing: Vec::new(),
+            wait_error: None,
+        }
+    }
+}
+
+impl StepPort for FakePort {
+    fn resolve(&mut self, resolve: &Resolve, _args: &mut Map<String, Value>) -> Result<(), PortError> {
+        let Resolve::Wait { selector, timeout_ms } = resolve else { return Ok(()) };
+        if let Some(e) = &self.wait_error {
+            return Err(e.clone());
+        }
+        if self.missing.contains(&Value::Object(selector.clone())) {
+            self.clock.0.set(self.clock.0.get() + timeout_ms);
+            return Err(failed("no match"));
+        }
+        Ok(())
+    }
+
+    fn call(&mut self, method: &str, args: Value) -> Result<Value, PortError> {
+        self.clock.0.set(self.clock.0.get() + 10);
+        self.log.borrow_mut().push((method.to_string(), args));
+        let n = self.seen.entry(method.to_string()).or_default();
+        *n += 1;
+        let n = *n;
+        if let Some((at, flag)) = &self.cancel_at
+            && self.log.borrow().len() == *at
+        {
+            flag.store(true, Ordering::SeqCst);
+        }
+        if let Some((_, _, e)) = self.fail.iter().find(|(m, k, _)| *m == method && (*k == 0 || *k == n)) {
+            return Err(e.clone());
+        }
+        Ok(self.results.get(method).cloned().unwrap_or_else(|| json!({"ok": true})))
+    }
+}
+
+fn failed(m: &str) -> PortError {
+    PortError::Failed(m.to_string())
+}
+
+fn steps(yaml: &str) -> Vec<MappedStep> {
+    Plan::parse(&format!("name: t\nsteps:\n{yaml}")).unwrap().map(None).unwrap()
+}
+
+fn exec(steps: &[MappedStep], opts: &RunOptions, port: &mut FakePort, clock: &FakeClock) -> RunRecord {
+    let cancel = AtomicBool::new(false);
+    let mut ports = Ports { default: port, devices: BTreeMap::new() };
+    run(steps, opts, &mut ports, &mut clock.clone(), &cancel)
+}
+
+fn fixtures() -> (FakeClock, Log) {
+    (FakeClock::default(), Log::default())
+}
+
+#[test]
+fn the_whole_corpus_passes_when_every_call_succeeds() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/plan_corpus");
+    let mut ran = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "yaml") {
+            continue;
+        }
+        let plan = Plan::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        // The plans with a tool simee has no method for stop at mapping, as their own test pins.
+        let Ok(mapped) = plan.map(Some(crate::plan::PlanPlatform::Ios)) else { continue };
+        let (clock, log) = fixtures();
+        let mut port = FakePort::new(&clock, &log);
+        let opts = RunOptions { secret_parameters: plan.secret_parameters.clone(), ..RunOptions::default() };
+        // A step that expects to fail needs its call to fail: the fake refuses that one call.
+        for (i, step) in mapped.iter().enumerate().filter(|(_, s)| s.expect_fail) {
+            let method = step.calls[0].method;
+            let nth = mapped[..=i].iter().flat_map(|s| &s.calls).filter(|c| c.method == method).count() as u32;
+            port.fail.push((method, nth, failed("blocked")));
+        }
+        let mut device_ports: Vec<(String, FakePort)> =
+            plan.devices.iter().map(|d| (d.label.clone(), FakePort::new(&clock, &log))).collect();
+        let devices = device_ports.iter_mut().map(|(l, p)| (l.clone(), p as &mut dyn StepPort)).collect();
+        let mut ports = Ports { default: &mut port, devices };
+        let rec = run(&mapped, &opts, &mut ports, &mut clock.clone(), &AtomicBool::new(false));
+        assert_eq!(rec.outcome, Outcome::Passed, "{}: {:?}", path.display(), rec.error);
+        assert_eq!(rec.steps.len(), mapped.len(), "{}", path.display());
+        ran += 1;
+    }
+    assert!(ran >= 20, "ran {ran} corpus plans");
+}
+
+#[test]
+fn a_failing_step_with_retries_is_called_one_plus_retries_times() {
+    let s = steps("  - tool: homeScreen\n    retries: 2\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.fail.push(("button", 0, failed("busy")));
+    let opts = RunOptions { retry_delay_ms: 100, ..RunOptions::default() };
+    let rec = exec(&s, &opts, &mut port, &clock);
+    assert_eq!(log.borrow().len(), 3);
+    assert_eq!((rec.outcome, rec.steps[0].attempts), (Outcome::Failed, 3));
+    // Three calls of 10 ms and two waits of 100 ms.
+    assert_eq!((rec.steps[0].start_ms, rec.steps[0].end_ms), (0, 230));
+    assert!(rec.error.unwrap().contains("busy"));
+}
+
+#[test]
+fn a_retry_that_succeeds_passes_the_step() {
+    let s = steps("  - tool: homeScreen\n    retries: 2\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.fail.push(("button", 1, failed("flaky")));
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!((rec.outcome, rec.steps[0].status, rec.steps[0].attempts), (Outcome::Passed, StepStatus::Passed, 2));
+}
+
+#[test]
+fn an_optional_failing_step_does_not_fail_the_run() {
+    let s = steps("  - tool: homeScreen\n    optional: true\n  - tool: observe\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.fail.push(("button", 0, failed("no")));
+    let opts = RunOptions { screenshots_on_failure: true, ..RunOptions::default() };
+    let rec = exec(&s, &opts, &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Passed);
+    assert_eq!(rec.steps.iter().map(|s| s.status).collect::<Vec<_>>(), [StepStatus::Skipped, StepStatus::Passed]);
+    // No capture for a step the plan can do without.
+    assert!(log.borrow().iter().all(|(m, _)| m != "screenshot"));
+}
+
+#[test]
+fn a_failed_expect_fails_the_run_and_captures_one_screenshot() {
+    let s = steps("  - tool: observe\n    expect:\n      contains: Welcome\n  - tool: homeScreen\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.results.insert("observe", json!({"text": "Login"}));
+    let opts = RunOptions { screenshots_on_failure: true, ..RunOptions::default() };
+    let rec = exec(&s, &opts, &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Failed);
+    assert_eq!(rec.steps.len(), 1);
+    assert_eq!(log.borrow().iter().filter(|(m, _)| m == "screenshot").count(), 1);
+    assert_eq!(rec.steps[0].capture, Some(json!({"ok": true})));
+    assert!(rec.error.unwrap().contains("contain `Welcome`"));
+}
+
+#[test]
+fn expect_passes_on_a_match_and_not_contains_fails_on_one() {
+    let s = steps("  - tool: observe\n    expect:\n      contains: Login\n      notContains: Error\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.results.insert("observe", json!({"text": "Login"}));
+    assert_eq!(exec(&s, &RunOptions::default(), &mut port, &clock).outcome, Outcome::Passed);
+    port.results.insert("observe", json!({"text": "Login Error"}));
+    assert_eq!(exec(&s, &RunOptions::default(), &mut port, &clock).outcome, Outcome::Failed);
+}
+
+#[test]
+fn observe_captures_when_asked() {
+    let s = steps("  - tool: homeScreen\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.fail.push(("button", 0, failed("no")));
+    let opts = RunOptions { screenshots_on_failure: true, capture: Capture::Observe, ..RunOptions::default() };
+    exec(&s, &opts, &mut port, &clock);
+    assert_eq!(log.borrow().last().unwrap().0, "observe");
+}
+
+#[test]
+fn a_failed_capture_is_recorded_beside_the_step() {
+    let s = steps("  - tool: homeScreen\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.fail.push(("button", 0, failed("no")));
+    port.fail.push(("screenshot", 0, failed("display off")));
+    let opts = RunOptions { screenshots_on_failure: true, ..RunOptions::default() };
+    let rec = exec(&s, &opts, &mut port, &clock);
+    assert_eq!((rec.outcome, rec.steps[0].capture_error.as_deref()), (Outcome::Failed, Some("display off")));
+}
+
+#[test]
+fn cancel_during_step_three_ends_canceled_with_three_steps() {
+    let s = steps("  - tool: homeScreen\n  - tool: homeScreen\n  - tool: homeScreen\n  - tool: homeScreen\n  - tool: homeScreen\n");
+    let (clock, log) = fixtures();
+    let flag = Rc::new(AtomicBool::new(false));
+    let mut port = FakePort::new(&clock, &log);
+    port.cancel_at = Some((3, flag.clone()));
+    let mut ports = Ports { default: &mut port, devices: BTreeMap::new() };
+    let mut c = clock.clone();
+    let rec = run(&s, &RunOptions::default(), &mut ports, &mut c, &flag);
+    assert_eq!(rec.outcome, Outcome::Canceled);
+    assert_eq!(rec.steps.len(), 3);
+    assert!(rec.steps.iter().all(|s| s.status == StepStatus::Passed));
+    assert_eq!(log.borrow().len(), 3);
+}
+
+#[test]
+fn a_run_canceled_before_it_starts_records_nothing() {
+    let s = steps("  - tool: homeScreen\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    let mut ports = Ports { default: &mut port, devices: BTreeMap::new() };
+    let rec = run(&s, &RunOptions::default(), &mut ports, &mut clock.clone(), &AtomicBool::new(true));
+    assert_eq!((rec.outcome, rec.steps.len()), (Outcome::Canceled, 0));
+}
+
+#[test]
+fn an_interruption_ends_the_run_without_retries() {
+    let s = steps("  - tool: homeScreen\n    retries: 3\n    optional: true\n  - tool: observe\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.fail.push(("button", 0, PortError::Interrupted("lease lost".into())));
+    let opts = RunOptions { screenshots_on_failure: true, ..RunOptions::default() };
+    let rec = exec(&s, &opts, &mut port, &clock);
+    assert_eq!((rec.outcome, rec.steps.len(), rec.steps[0].status), (Outcome::Interrupted, 1, StepStatus::Interrupted));
+    assert_eq!(log.borrow().len(), 1);
+}
+
+#[test]
+fn per_step_timings_come_from_the_clock() {
+    // `launchApp` is one call; `inputText` is one; the clock moves 10 ms per call.
+    let s = steps("  - tool: launchApp\n    appId: a\n  - tool: homeScreen\n  - tool: homeScreen\n");
+    let (clock, log) = fixtures();
+    clock.0.set(1_000);
+    let mut port = FakePort::new(&clock, &log);
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    let times: Vec<_> = rec.steps.iter().map(|s| (s.start_ms, s.end_ms)).collect();
+    assert_eq!(times, [(1_000, 1_010), (1_010, 1_020), (1_020, 1_030)]);
+    assert_eq!((rec.start_ms, rec.end_ms), (1_000, 1_030));
+}
+
+#[test]
+fn typed_text_and_secret_values_are_redacted_in_the_record() {
+    let s = steps("  - tool: inputText\n    text: ${TOKEN}\n  - tool: openLink\n    url: https://x/?k=${TOKEN}\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.fail.push(("open_url", 0, failed("cannot open https://x/?k=hunter2")));
+    let params = BTreeMap::from([("TOKEN".to_string(), "hunter2".to_string())]);
+    let opts = RunOptions { params, secret_parameters: vec!["TOKEN".into()], ..RunOptions::default() };
+    let rec = exec(&s, &opts, &mut port, &clock);
+    // The port got the real values.
+    assert_eq!(log.borrow()[0].1["text"], "hunter2");
+    let text = format!("{rec:?}");
+    assert!(!text.contains("hunter2"), "{text}");
+    assert_eq!(rec.steps[0].calls[0].args["text"], REDACTED);
+    assert_eq!(rec.steps[1].calls[0].args["url"], "https://x/?k=[redacted]");
+}
+
+#[test]
+fn typed_text_is_redacted_without_any_secret_parameter() {
+    let s = steps("  - tool: inputText\n    text: plain words\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!(rec.steps[0].calls[0].args["text"], REDACTED);
+    assert_eq!(log.borrow()[0].1["text"], "plain words");
+}
+
+#[test]
+fn a_secret_named_by_a_placeholder_resolves_through_params_or_redacts_every_value() {
+    let s = steps("  - tool: openLink\n    url: https://x/${A}/${B}\n");
+    let run_with = |params: &[(&str, &str)]| {
+        let (clock, log) = fixtures();
+        let mut port = FakePort::new(&clock, &log);
+        let opts = RunOptions {
+            params: params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            secret_parameters: vec!["${KEY}".into()],
+            ..RunOptions::default()
+        };
+        exec(&s, &opts, &mut port, &clock).steps[0].calls[0].args["url"].clone()
+    };
+    // KEY names A: only A's value is secret.
+    assert_eq!(run_with(&[("KEY", "A"), ("A", "aa"), ("B", "bb")]), "https://x/[redacted]/bb");
+    // KEY is unanswered: nothing can be told apart, so every value goes.
+    assert_eq!(run_with(&[("A", "aa"), ("B", "bb")]), "https://x/[redacted]/[redacted]");
+}
+
+#[test]
+fn unknown_placeholders_stay_and_resolve_fills_the_arguments() {
+    struct Filling(Log);
+    impl StepPort for Filling {
+        fn call(&mut self, method: &str, args: Value) -> Result<Value, PortError> {
+            self.0.borrow_mut().push((method.to_string(), args));
+            Ok(Value::Null)
+        }
+        fn resolve(&mut self, _: &Resolve, args: &mut Map<String, Value>) -> Result<(), PortError> {
+            args.insert("x".into(), 5.into());
+            Ok(())
+        }
+    }
+    let s = steps("  - tool: tapOn\n    text: ${nope}\n");
+    let log = Log::default();
+    let mut port = Filling(log.clone());
+    let mut ports = Ports { default: &mut port, devices: BTreeMap::new() };
+    let rec = run(&s, &RunOptions::default(), &mut ports, &mut FakeClock::default(), &AtomicBool::new(false));
+    assert_eq!(rec.outcome, Outcome::Passed);
+    assert_eq!(log.borrow()[0].1["x"], 5);
+    assert_eq!(fill("a ${nope} ${", &BTreeMap::new()), "a ${nope} ${");
+}
+
+#[test]
+fn a_step_runs_on_its_devices_port() {
+    let p = Plan::parse("name: t\ndevices: [A, B]\nsteps:\n  - tool: homeScreen\n    device: B\n  - tool: homeScreen\n  - tool: homeScreen\n    device: A\n").unwrap();
+    let s = p.map(Some(crate::plan::PlanPlatform::Android)).unwrap();
+    let (clock, log) = fixtures();
+    let (log_a, log_b) = (Log::default(), Log::default());
+    let (mut main, mut a, mut b) = (FakePort::new(&clock, &log), FakePort::new(&clock, &log_a), FakePort::new(&clock, &log_b));
+    let mut ports =
+        Ports { default: &mut main, devices: BTreeMap::from([("A".to_string(), &mut a as &mut dyn StepPort), ("B".to_string(), &mut b)]) };
+    let rec = run(&s, &RunOptions::default(), &mut ports, &mut clock.clone(), &AtomicBool::new(false));
+    assert_eq!(rec.outcome, Outcome::Passed);
+    assert_eq!((log.borrow().len(), log_a.borrow().len(), log_b.borrow().len()), (1, 1, 1));
+}
+
+#[test]
+fn a_device_with_no_port_fails_the_step() {
+    let p = Plan::parse("name: t\ndevices: [A]\nsteps:\n  - tool: homeScreen\n    device: A\n").unwrap();
+    let s = p.map(Some(crate::plan::PlanPlatform::Android)).unwrap();
+    let (clock, log) = fixtures();
+    let mut main = FakePort::new(&clock, &log);
+    let rec = exec(&s, &RunOptions::default(), &mut main, &clock);
+    assert_eq!(rec.outcome, Outcome::Failed);
+    assert!(rec.error.unwrap().contains("no port for device `A`"));
+    assert!(log.borrow().is_empty());
+}
+
+#[test]
+fn retries_parse_and_are_bounded() {
+    let s = steps("  - tool: observe\n    retries: 2\n");
+    assert_eq!(s[0].retries, 2);
+    let e = Plan::parse("name: t\nsteps:\n  - tool: observe\n    retries: 99\n").unwrap_err();
+    assert!(e.message.contains("`retries`"), "{e}");
+    assert!(Plan::parse("name: t\nsteps:\n  - tool: observe\n    retries: x\n").is_err());
+    // `retries` is a step key, not a tool parameter the mapping would call ignored.
+    assert!(s[0].ignored.is_empty());
+}
+
+#[test]
+fn a_secret_visible_in_a_failure_capture_is_redacted() {
+    let s = steps("  - tool: inputText\n    text: ${TOKEN}\n  - tool: homeScreen\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.fail.push(("button", 0, failed("no")));
+    port.results.insert("observe", json!({"fields": [{"text": "hunter2"}]}));
+    let params = BTreeMap::from([("TOKEN".to_string(), "hunter2".to_string())]);
+    let opts = RunOptions {
+        params,
+        secret_parameters: vec!["TOKEN".into()],
+        screenshots_on_failure: true,
+        capture: Capture::Observe,
+        ..RunOptions::default()
+    };
+    let rec = exec(&s, &opts, &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Failed);
+    assert_eq!(rec.steps[1].capture, Some(json!({"fields": [{"text": REDACTED}]})));
+    assert!(!format!("{rec:?}").contains("hunter2"));
+}
+
+const VISIBLE: &str = "  - tool: homeScreen\n    expectations:\n      - type: elementVisible\n        selector:\n          testTag: done\n";
+
+#[test]
+fn a_visible_element_passes_its_expectation() {
+    let s = steps(VISIBLE);
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Passed);
+    let e = &rec.steps[0].expectations;
+    assert_eq!((e.len(), e[0].passed, e[0].label.as_str()), (1, true, "elementVisible testTag=\"done\""));
+}
+
+#[test]
+fn a_missing_element_fails_after_its_timeout_on_the_clock() {
+    let s = steps(VISIBLE);
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.missing.push(json!({"testTag": "done"}));
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Failed);
+    // The call took 10 ms, the wait its default timeout.
+    assert_eq!(rec.steps[0].end_ms, 10 + DEFAULT_EXPECTATION_TIMEOUT_MS);
+    assert!(!rec.steps[0].expectations[0].passed);
+    let err = rec.error.unwrap();
+    assert!(err.contains("expectation 1/1") && err.contains("elementVisible") && err.contains("5000ms"), "{err}");
+}
+
+#[test]
+fn an_expectation_takes_its_own_timeout() {
+    let s = steps(&VISIBLE.replace(
+        "    expectations:\n",
+        "    expectations:\n      - type: elementVisible\n        timeoutMs: 300\n        selector:\n          text: a\n",
+    ));
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.missing.push(json!({"text": "a"}));
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!((rec.outcome, rec.steps[0].end_ms), (Outcome::Failed, 310));
+}
+
+#[test]
+fn an_unknown_or_unsupported_expectation_type_fails_by_name() {
+    for (kind, want) in
+        [("bogus", "unknown expectation type `bogus`"), ("hasAccessibilityIssues", "`hasAccessibilityIssues` is unsupported")]
+    {
+        let s = steps(&format!("  - tool: homeScreen\n    expectations:\n      - type: {kind}\n"));
+        let (clock, log) = fixtures();
+        let mut port = FakePort::new(&clock, &log);
+        let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+        assert_eq!(rec.outcome, Outcome::Failed);
+        assert!(rec.error.unwrap().contains(want), "{kind}");
+    }
+}
+
+#[test]
+fn expectation_fail_inverts_a_failure_and_a_pass() {
+    let s = steps("  - tool: homeScreen\n    expectation: fail\n  - tool: homeScreen\n");
+    assert!(s[0].expect_fail && s[0].ignored.is_empty());
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.fail.push(("button", 1, failed("blocked")));
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Passed);
+    assert!(rec.steps[0].expected_failure && rec.steps[0].error.as_deref() == Some("blocked"));
+    assert!(!rec.steps[1].expected_failure);
+
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    let rec = exec(&s[..1], &RunOptions::default(), &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Failed);
+    assert!(rec.error.unwrap().contains("expected to fail but passed"));
+}
+
+#[test]
+fn expectation_fail_inverts_after_the_retries() {
+    let s = steps("  - tool: homeScreen\n    expectation: fail\n    retries: 1\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.fail.push(("button", 0, failed("blocked")));
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!((rec.outcome, rec.steps[0].attempts), (Outcome::Passed, 2));
+}
+
+#[test]
+fn an_interrupted_step_stays_interrupted_under_expectation_fail() {
+    let s = steps("  - tool: homeScreen\n    expectation: fail\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.fail.push(("button", 0, PortError::Interrupted("gone".into())));
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Interrupted);
+    assert!(!rec.steps[0].expected_failure);
+}
+
+#[test]
+fn an_interrupted_wait_interrupts_the_run() {
+    let s = steps(VISIBLE);
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.wait_error = Some(PortError::Interrupted("lease lost".into()));
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Interrupted);
+}
+
+#[test]
+fn a_secret_in_an_expectation_selector_is_redacted() {
+    let s = steps(&VISIBLE.replace("done", "${PW}"));
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.missing.push(json!({"testTag": "hunter2"}));
+    let opts = RunOptions {
+        params: BTreeMap::from([("PW".to_string(), "hunter2".to_string())]),
+        secret_parameters: vec!["PW".to_string()],
+        ..RunOptions::default()
+    };
+    let rec = exec(&s, &opts, &mut port, &clock);
+    let text = format!("{rec:?}");
+    assert!(!text.contains("hunter2") && text.contains(REDACTED), "{text}");
+}
+
+#[test]
+fn an_unknown_expectation_value_is_a_parse_error() {
+    assert!(Plan::parse("name: t\nsteps:\n  - tool: homeScreen\n    expectation: maybe\n").is_err());
+}

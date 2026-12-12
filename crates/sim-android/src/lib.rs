@@ -21,11 +21,13 @@ pub mod compose_trace;
 pub mod console;
 pub mod controls;
 pub mod ctrlproxy;
+pub mod ctrlproxy_apk;
 pub mod dhu;
 pub mod display;
 pub mod files;
 pub mod foreground;
 pub mod forward;
+pub mod grpc_audio;
 pub mod guest_clock;
 pub mod host;
 pub mod inspect;
@@ -38,11 +40,13 @@ pub mod mem_wedge;
 pub mod method_trace;
 pub mod net;
 pub mod notify;
+pub mod physical;
 pub mod procs;
 pub mod profile;
 pub mod settings;
 pub mod settings_agent;
 pub mod settle;
+pub mod snapshot;
 pub mod state;
 pub mod tasks;
 /// A fake emulator and adb for tests (a Unix socket per device and `/bin/sh` scripts): unix only.
@@ -83,11 +87,18 @@ use sim_core::stream::Input;
 use sim_core::textedit::{self, ClearOutcome, Extent, TypeMode};
 use sim_core::xr::XrCommand;
 
-/// From this many AVDs on, `booted` with a simee device running looks at the AVDs the
-/// advertisements and the host's qemu processes name ([`Android::booted_among_advertised`]):
-/// below it, reading every AVD's lock (about 12 µs each) is cheaper than the process pass
-/// (about 1.3 ms for 115 processes; Linux VM, `booted_candidates_bench`).
+/// Above this many AVDs, `booted` with a simee device running looks at the AVDs the
+/// advertisements and the host's qemu processes name ([`Android::booted_among_advertised`]): at
+/// or below it, reading every AVD's lock is cheaper than the process pass (`booted_paths_bench`,
+/// docs/android.md "Performance notes"). Linux VM: about 12 µs per lock against about 1.9 ms
+/// for 112 processes.
+#[cfg(not(target_os = "macos"))]
 const BOOTED_ADVERTISED_MIN_AVDS: usize = 100;
+/// macOS reads each process's command line with its own `sysctl`: on an M3 Max with about 1,100
+/// processes the pass costs about 4.2 ms against 13 to 20 µs per lock, so it pays from about 215
+/// to 330 AVDs.
+#[cfg(target_os = "macos")]
+const BOOTED_ADVERTISED_MIN_AVDS: usize = 250;
 
 /// The Android backend over one SDK and AVD home.
 #[derive(Clone, Debug)]
@@ -102,6 +113,12 @@ pub struct Android {
     /// The settings agent's dex to push (`settings_agent`), in place of the one built and cached
     /// on this host.
     pub settings_agent_dex: Option<PathBuf>,
+    /// The pause between two of `settle`'s probes, in place of a second. A test's fake guest moves
+    /// its uptime on per probe, so its probes needn't be a second apart.
+    pub settle_every: Option<Duration>,
+    /// The deadlines of the adb this hands out ([`Device::adb`], [`Device::adb_stock`]); production
+    /// keeps the defaults, a test shortens the waits it would otherwise sit through.
+    pub adb_deadlines: apps::Deadlines,
 }
 
 impl Default for Android {
@@ -345,7 +362,15 @@ impl Android {
     /// [`Android::new`] sharing `stock`, the stock-emulator lookups' memory, with whoever else
     /// holds it (every `Android` of [`Android::new`] shares the process's one).
     pub fn with_stock(env: Env, stock: std::sync::Arc<listing::StockCache>) -> Self {
-        Android { env, running_dir: emu_avd::running_dir(), xserver: None, stock, settings_agent_dex: None }
+        Android {
+            env,
+            running_dir: emu_avd::running_dir(),
+            xserver: None,
+            stock,
+            settings_agent_dex: None,
+            settle_every: None,
+            adb_deadlines: apps::Deadlines::default(),
+        }
     }
 
     /// [`Android::new`] asking `host` about processes instead of the kernel.
@@ -356,6 +381,8 @@ impl Android {
             xserver: None,
             stock: std::sync::Arc::new(listing::StockCache::new(host)),
             settings_agent_dex: None,
+            settle_every: None,
+            adb_deadlines: apps::Deadlines::default(),
         }
     }
 
@@ -495,6 +522,18 @@ impl Android {
     /// Resolves a UDID-or-name query (`booted` is the only running device) to a device. An exact
     /// AVD name loads just that AVD.
     pub fn device(&self, query: &str) -> Result<Device, String> {
+        self.resolve(query, true)
+    }
+
+    /// [`Android::device`] among AVDs alone: a miss never asks adb for a physical phone. For a
+    /// caller whose query is an AVD's name by construction (a capture id's tail).
+    pub fn avd_device(&self, query: &str) -> Result<Device, String> {
+        self.resolve(query, false)
+    }
+
+    /// The lookup behind both: `physical` asks adb's list only after no AVD matched at all, never
+    /// for an AVD name, a serial a running emulator owns, or an ambiguous match.
+    fn resolve(&self, query: &str, physical: bool) -> Result<Device, String> {
         // An adb serial names the AVD running on that console port, unless an AVD has that very
         // name ([`Android::avd_of_serial`]).
         let query = match self.avd_of_serial(query) {
@@ -511,7 +550,9 @@ impl Android {
         let infos: Vec<DeviceInfo> = devices.iter().map(|d| d.info.clone()).collect();
         match select(&infos, query) {
             Selection::One(i) => devices.into_iter().nth(i).ok_or_else(|| format!("no device matches `{query}`")),
-            Selection::None => Err(format!("no device matches `{query}`")),
+            Selection::None => {
+                physical.then(|| self.physical_device(query)).flatten().ok_or_else(|| format!("no device matches `{query}`"))
+            }
             Selection::Ambiguous => Err(format!("`{query}` matches several devices; use a UDID")),
         }
     }
@@ -525,6 +566,11 @@ impl Android {
         if advertised.iter().any(|r| r.simee) && self.env.list_avds().len() > BOOTED_ADVERTISED_MIN_AVDS {
             return self.booted_among_advertised(query, advertised);
         }
+        self.candidates_listed(query, only_running, advertised)
+    }
+
+    /// [`Android::candidates`] over every AVD the home lists: each AVD's lock is read.
+    fn candidates_listed(&self, query: &str, only_running: bool, advertised: Vec<Running>) -> (Vec<Device>, bool) {
         let avds = self.listed();
         let running = if only_running { self.running_among_advertised(&avds, advertised) } else { self.running_among(&avds) };
         let devices = avds
@@ -584,6 +630,7 @@ impl Android {
             form_factor: None,
             sub_platform: None,
             runner: running.as_ref().map(|r| if r.simee { Runner::Simee } else { Runner::Stock }),
+            physical: false,
         };
         let loaded = dir.map(|dir| self.env.load_in(name, dir.to_path_buf()));
         let (avd, load_error) = match loaded {
@@ -666,6 +713,20 @@ impl Android {
         device: Option<&str>,
         created_by: Option<&str>,
     ) -> Result<DeviceInfo, String> {
+        self.create_device_with(name, system_image, form_factor, device, created_by, &sim_core::android_hw::CreateHw::default())
+    }
+
+    /// [`Android::create_device`] with `hw`'s screen, RAM, heap, cores and data partition in place
+    /// of the form factor's (#2515): what `avdmanager` takes as `-d` hardware overrides.
+    pub fn create_device_with(
+        &self,
+        name: &str,
+        system_image: &str,
+        form_factor: Option<FormFactor>,
+        device: Option<&str>,
+        created_by: Option<&str>,
+        hw: &sim_core::android_hw::CreateHw,
+    ) -> Result<DeviceInfo, String> {
         if let Some(tag) = created_by.filter(|t| !sim_core::storage::valid_tag(t)) {
             return Err(format!("`created_by` '{tag}' isn't a tag (lowercase letters, digits, - and _, at most 32)"));
         }
@@ -706,6 +767,16 @@ impl Android {
         let mut new = NewAvd::for_profile(name, &sysdir, &profile);
         if let Some(tag) = created_by {
             new.extra.push((sim_core::storage::CREATED_BY_KEY.to_owned(), tag.to_owned()));
+        }
+        if let Some((w, h, dpi)) = hw.lcd {
+            let dpi = dpi.unwrap_or(new.lcd.2);
+            new = new.with_lcd((w, h, dpi));
+        }
+        new.ram_mb = hw.ram_mb.unwrap_or(new.ram_mb);
+        new.cores = hw.cores.unwrap_or(new.cores);
+        for (key, value) in hw.extra() {
+            new.extra.retain(|(k, _)| *k != key);
+            new.extra.push((key, value));
         }
         self.env.create_avd(&new).map_err(|e| e.to_string())?;
         Ok(self.describe(name, &[]).info)
@@ -1364,7 +1435,9 @@ fn launch_check(mut cmd: Command, wait: Duration) -> Result<(), String> {
     if status.success() {
         return Ok(());
     }
-    let last = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let last = sim_core::emu_flags::flag_error_line(&text)
+        .unwrap_or_else(|| text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(""))
+        .trim();
     Err(if last.is_empty() { format!("{program} -dry-run exited ({status})") } else { last.to_owned() })
 }
 
@@ -1375,6 +1448,12 @@ pub const ROTATE_SETTLE: Duration = Duration::from_secs(3);
 const ROTATE_POLL: Duration = Duration::from_millis(200);
 /// The most the read before the turn may take (within [`ROTATE_SETTLE`]): it delays the turn itself.
 const ROTATE_BEFORE: Duration = Duration::from_secs(1);
+/// The longest a fold waits for emu to show the guest's new layout (`Device::fold_shown`): emu's
+/// own wait for the guest's new size (`VIEW_WAIT`, 3 s, after which it shows the view anyway),
+/// then the guest's display change (at most 1 s, `sim_core::fold::SETTLE_NS`), and a second more.
+pub const FOLD_SETTLE: Duration = Duration::from_secs(5);
+/// How often a fold asks emu whether the new layout is on screen: one console round trip.
+const FOLD_POLL: Duration = Duration::from_millis(50);
 /// emu's flag for a virtio-balloon (#2719): free page reporting from boot, its driver loaded at
 /// first stage from the image's own modules (no root), and `memory` able to inflate it.
 pub const BALLOON_FLAG: &str = "-balloon";
@@ -1814,7 +1893,7 @@ impl Device {
         launching: &dyn Fn() -> Result<(), String>,
     ) -> Result<Option<String>, String> {
         let avd = self.avd()?;
-        let deadline = Instant::now() + timeout;
+        let deadline = crate::clock::now(crate::clock::Scope::Wait) + timeout;
         let log_dir = emu_avd::state_dir(&avd.dir);
         let log_path = log_dir.join("emu.log");
         let mut child = None;
@@ -1840,13 +1919,19 @@ impl Device {
         // Our own launch is watched through its log: adb is only the slow fallback. An emulator
         // already running has no log to read from its start, so adb answers at once.
         let slow = tail.is_some();
-        let mut next_check = if slow { Instant::now() + ADB_FALLBACK } else { Instant::now() };
+        #[cfg(test)]
+        let adb_fallback = TEST_ADB_FALLBACK.get().unwrap_or(ADB_FALLBACK);
+        #[cfg(not(test))]
+        let adb_fallback = ADB_FALLBACK;
+        let mut next_check = if slow { Instant::now() + adb_fallback } else { Instant::now() };
         loop {
             if let Some(c) = child.as_mut()
                 && let Ok(Some(status)) = c.try_wait()
             {
                 let text = std::fs::read_to_string(&log_path).unwrap_or_default();
-                let last = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_owned();
+                let last = sim_core::emu_flags::flag_error_line(&text)
+                    .unwrap_or_else(|| text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(""))
+                    .to_owned();
                 return Err(format!(
                     "emu exited ({status}) before booting: {} (log: {})",
                     sim_core::emu_help::exit_reason(&last),
@@ -1858,7 +1943,7 @@ impl Device {
                 next_check = Instant::now(); // confirm now
             }
             if Instant::now() >= next_check {
-                next_check = Instant::now() + if printed || !slow { ADB_RETRY } else { ADB_FALLBACK };
+                next_check = Instant::now() + if printed || !slow { ADB_RETRY } else { adb_fallback };
                 if let Some(r) = find() {
                     let asked = if console_instead { None } else { adb.as_deref() };
                     match probe(&r, asked, ADB_PROBE_LIMIT) {
@@ -1870,8 +1955,13 @@ impl Device {
                             // first boot can leave over the screen, taking every input.
                             return match asked {
                                 Some(adb) => {
-                                    let wait = settle::BOOT_ANR_WAIT.min(deadline.saturating_duration_since(Instant::now()));
-                                    settle::wait_out_anr(|| anr_dialog(&r, adb), wait, settle::BOOT_ANR_POLL)
+                                    let wait = settle::BOOT_ANR_WAIT
+                                        .min(deadline.saturating_duration_since(crate::clock::now(crate::clock::Scope::Wait)));
+                                    #[cfg(test)]
+                                    let poll = TEST_ANR_POLL.get().unwrap_or(settle::BOOT_ANR_POLL);
+                                    #[cfg(not(test))]
+                                    let poll = settle::BOOT_ANR_POLL;
+                                    settle::wait_out_anr(|| anr_dialog(&r, adb), wait, poll)
                                 }
                                 None => Ok(None),
                             };
@@ -1888,7 +1978,8 @@ impl Device {
                     }
                 }
             }
-            if Instant::now() >= deadline {
+            if crate::clock::now(crate::clock::Scope::Wait) >= deadline {
+                crate::clock::expired();
                 // Decided before the stop: a reaped emu no longer counts as running.
                 let pending = if printed {
                     BootStep::Settle
@@ -2555,14 +2646,22 @@ impl Device {
         // One deadline covers every read, the one before the turn included: a wedged adbd can't
         // stretch a rotate past `settle`. Each read gets what is left (the one before the turn,
         // which delays the turn itself, at most ROTATE_BEFORE and a third of the wait).
-        let deadline = Instant::now() + settle;
+        let deadline = crate::clock::now(crate::clock::Scope::Wait) + settle;
+        // What is left of the wait; once nothing is, later deadlines on this thread run on the plain clock.
+        let left = || {
+            let left = deadline.saturating_duration_since(crate::clock::now(crate::clock::Scope::Wait));
+            if left.is_zero() {
+                crate::clock::expired();
+            }
+            left
+        };
         let read = |adb: &apps::Adb, limit: Duration| {
             let text = adb.shell("dumpsys window displays", limit.min(adb.deadlines.query)).ok()?;
             Some(sim_core::window::WindowState::parse(&text)).filter(|s| s.rotation.is_some())
         };
         let before = adb.as_ref().and_then(|adb| read(adb, ROTATE_BEFORE.min(settle / 3)));
         self.console(&["rotate".into()])?;
-        let turned = Instant::now();
+        let turned = crate::clock::now(crate::clock::Scope::Wait);
         let (Some(adb), Some(before)) = (adb, before) else { return Ok(Rotated::default()) };
         // The guest can't follow the turn when the app in front pins its orientation, or when
         // auto-rotate is off and the app doesn't ask for the sensor over it: its rotation is
@@ -2572,16 +2671,16 @@ impl Device {
         let refused = before.wont_turn();
         let mut last = None;
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            let wait = left();
+            if wait.is_zero() {
                 break;
             }
-            sleep(ROTATE_POLL.min(left));
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            sleep(ROTATE_POLL.min(wait));
+            let wait = left();
+            if wait.is_zero() {
                 break;
             }
-            if let Some(now) = read(&adb, left) {
+            if let Some(now) = read(&adb, wait) {
                 let done = refused || now.rotation != before.rotation;
                 last = Some(now);
                 if done {
@@ -2591,6 +2690,20 @@ impl Device {
         }
         // No read after the turn answered in time: the guest's rotation is unknown.
         let Some(last) = last else { return Ok(Rotated::default()) };
+        // emu shows a turn once the guest's rotation transition is over (#3056), a few hundred
+        // ms after its window manager reports it: wait for that too, within the same deadline,
+        // so a screenshot or tap right after this is in the new layout. Not under the stock
+        // emulator, nor an emu that doesn't follow the guest's turn (`rotation: unknown`).
+        let simee = self.running.as_ref().is_some_and(|r| r.simee);
+        if let Some(turn) = last.rotation.filter(|r| simee && Some(*r) != before.rotation) {
+            let behind = || {
+                self.console(&["rotation".into()])
+                    .is_ok_and(|lines| !lines.iter().any(|l| l.trim() == "rotation: unknown") && display_rotation(&lines) != turn)
+            };
+            while !left().is_zero() && behind() {
+                sleep(ROTATE_POLL.min(left()));
+            }
+        }
         // What the guest had to turn in: from the turn, not from the read before it.
         let waited = deadline.saturating_duration_since(turned).as_secs_f64();
         Ok(Rotated { rotation: last.rotation, note: sim_core::window::stayed_note(&before, &last, waited) })
@@ -2605,27 +2718,70 @@ impl Device {
     }
 
     /// Sets a foldable's hinge angle (0 closed, 180 flat; a dual-screen turns on to 360, folded
-    /// back). The emulator checks it against the AVD's hinge range. Foldables only.
+    /// back). The emulator checks it against the AVD's hinge range. Foldables only. Under simee
+    /// it returns once the new layout is on screen (`Device::fold_shown`).
     pub fn fold(&self, angle: f32) -> Result<(), String> {
         self.require(InputMethod::Hinge, "folding")?;
         if !(0.0..=360.0).contains(&angle) {
             return Err(format!("hinge angle {angle} is outside 0-360"));
         }
-        self.console(&[format!("sensor set hinge-angle0 {angle}")]).map(drop)
+        let command = format!("sensor set hinge-angle0 {angle}");
+        self.console(std::slice::from_ref(&command))?;
+        self.fold_shown(&command, FOLD_SETTLE)
     }
 
     /// Moves a foldable's hinge to `posture` (the console's `posture <id>`, as stock's). Foldables
-    /// only; the emulator refuses a posture the AVD's hinge doesn't have.
+    /// only; the emulator refuses a posture the AVD's hinge doesn't have. Under simee it returns
+    /// once the new layout is on screen (`Device::fold_shown`).
     pub fn posture(&self, posture: sim_core::fold::StockPosture) -> Result<(), String> {
         self.require(InputMethod::Hinge, "folding")?;
-        self.console(&[format!("posture {}", posture.id())]).map(drop)
+        let command = format!("posture {}", posture.id());
+        self.console(std::slice::from_ref(&command))?;
+        self.fold_shown(&command, FOLD_SETTLE)
     }
 
     /// Folds a foldable to its folded screen (the console's `fold`: a fold-in shut, a dual-screen
-    /// folded back), or unfolds it flat (`unfold`). Foldables only.
+    /// folded back), or unfolds it flat (`unfold`). Foldables only. Under simee it returns once
+    /// the new layout is on screen (`Device::fold_shown`).
     pub fn fold_display(&self, folded: bool) -> Result<(), String> {
         self.require(InputMethod::Hinge, "folding")?;
-        self.console(&[if folded { "fold" } else { "unfold" }.to_owned()]).map(drop)
+        let command = if folded { "fold" } else { "unfold" }.to_owned();
+        self.console(std::slice::from_ref(&command))?;
+        self.fold_shown(&command, FOLD_SETTLE)
+    }
+
+    /// Waits, after `command` moved the hinge, until emu shows the guest's new layout (#3056):
+    /// emu keeps showing the old one until the guest has laid out at the new size (its `wm size`
+    /// goes over adb) and finished its display change, and its `fold status` says
+    /// `view: waiting` meanwhile. So a screenshot or tap right after a fold is in the new
+    /// layout, as after [`Device::rotate`]. Polled within `settle`; still waiting then is an
+    /// error. At once under the stock emulator or an emu that doesn't say (no `view:` line).
+    fn fold_shown(&self, command: &str, settle: Duration) -> Result<(), String> {
+        if !self.running()?.simee {
+            return Ok(());
+        }
+        let start = crate::clock::now(crate::clock::Scope::Wait);
+        let deadline = start + settle;
+        loop {
+            let lines = self.console(&["fold status".into()])?;
+            let Some(state) = sim_core::fold::FoldState::parse(&lines).filter(sim_core::fold::FoldState::waiting) else {
+                return Ok(());
+            };
+            let now = crate::clock::now(crate::clock::Scope::Wait);
+            if now >= deadline {
+                crate::clock::expired();
+                return Err(format!(
+                    "`{command}` on {}: the emulator still showed the layout from before it {:.1} s later; the guest \
+                     hasn't laid out at {}x{} (its `wm size` goes over adb: check `adb -s emulator-{} shell wm size`)",
+                    self.info.name,
+                    settle.as_secs_f64(),
+                    state.width,
+                    state.height,
+                    self.running()?.console_port,
+                ));
+            }
+            sleep(FOLD_POLL.min(deadline - now));
+        }
     }
 
     /// A foldable's hinge as the emulator has it (simee's `fold status`); None from an emulator
@@ -2721,13 +2877,30 @@ enum Probe {
     },
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: how long the look for an "isn't responding" dialog waits on adb on this thread, in
+    /// place of [`ADB_PROBE_LIMIT`].
+    static TEST_ANR_LIMIT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    /// Tests: how often a boot on this thread looks again at an "isn't responding" dialog, in
+    /// place of [`settle::BOOT_ANR_POLL`].
+    static TEST_ANR_POLL: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    /// Tests: how often a boot on this thread asks adb while the log hasn't said the guest booted,
+    /// in place of [`ADB_FALLBACK`].
+    static TEST_ADB_FALLBACK: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
 /// The process of the "isn't responding" dialog listed on the booted instance `r`, shown or about
 /// to be ([`settle::ANR_DIALOG`]): `Some(None)` when none is, `None` when adb couldn't ask.
 fn anr_dialog(r: &Running, adb: &Path) -> Option<Option<String>> {
     let mut cmd = Command::new(adb);
     cmd.args(["-s", &r.serial(), "shell", settle::ANR_DIALOG]);
     // Time-limited like every boot probe: a hung adb must not hold the boot past its deadline.
-    let out = run_limited(cmd, ADB_PROBE_LIMIT).ok()?;
+    #[cfg(test)]
+    let limit = TEST_ANR_LIMIT.get().unwrap_or(ADB_PROBE_LIMIT);
+    #[cfg(not(test))]
+    let limit = ADB_PROBE_LIMIT;
+    let out = run_limited(cmd, limit).ok()?;
     out.success.then(|| sim_core::window::anr_dialog(&out.stdout))
 }
 
@@ -2740,6 +2913,11 @@ fn booted(r: &Running, adb: Option<&Path>) -> bool {
 /// Looks at a running instance: `sys.boot_completed` through `adb` (one probe at most `limit`) when
 /// given, else the display's frame count. An adb that fails says how.
 fn probe(r: &Running, adb: Option<&Path>, limit: Duration) -> Probe {
+    probe_within(r, adb, limit, CONSOLE_GRACE)
+}
+
+/// [`probe`] with how long a simee console may stay silent before the guest counts as not asked.
+fn probe_within(r: &Running, adb: Option<&Path>, limit: Duration, console_grace: Duration) -> Probe {
     let started = Instant::now();
     // Only simee's console is pinged here; for the stock emulator (whose console also wants its
     // auth token first) adb alone says whether it has booted.
@@ -2748,7 +2926,7 @@ fn probe(r: &Running, adb: Option<&Path>, limit: Duration) -> Probe {
             if console::send(r.console_port, &["ping".into()]).is_ok() {
                 break true;
             }
-            if started.elapsed() > CONSOLE_GRACE {
+            if started.elapsed() > console_grace {
                 break false;
             }
             sleep(Duration::from_millis(200));
@@ -2998,35 +3176,35 @@ fn read_cameras(avd_dir: &Path) -> (Vec<(String, String)>, Vec<String>) {
     (links, warnings)
 }
 
-/// Holds the lock of one of simee's files in a state directory (an advisory lock file next to it:
-/// `<file>.lock`) until dropped, so two saves of it run one after the other. A lock file older
-/// than `LOCK_STALE` is a dead holder's and is taken over. Camera links (`cameras.ini`) and
-/// device links (`links.json`, on both platforms) take it.
-pub struct StateLock(PathBuf);
-
-const LOCK_STALE: Duration = Duration::from_secs(30);
+/// Holds the lock of one of simee's files in a state directory (an `flock` on `<file>.lock`) until
+/// dropped, so two saves of it run one after the other. The operating system releases it when the
+/// holder dies, so there is no staleness clock: a holder may run as long as it needs (a Wear
+/// pairing holds its members' locks across a phone reboot) and nobody takes its lock over. The
+/// file stays in place after the release: removing it would let a waiter lock the old file while a
+/// newcomer creates a new one. Camera links (`cameras.ini`) and device links (`links.json`, on both
+/// platforms) take it. An older simee beside this one still treats the file as a lock that goes
+/// stale after 30 s, so a mixed pair can race until both are upgraded.
+pub struct StateLock(std::fs::File);
 
 impl StateLock {
     /// Takes `dir`'s lock for `file`, creating `dir`; waits up to 10 s for another holder.
     pub fn take(dir: &Path, file: &str) -> Result<StateLock, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let path = dir.join(format!("{file}.lock"));
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(_) => return Ok(StateLock(path)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale =
-                        std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > LOCK_STALE));
-                    if stale {
-                        let _ = std::fs::remove_file(&path);
-                    } else if Instant::now() > deadline {
-                        return Err(format!("{}: another save holds the lock", path.display()));
-                    } else {
-                        sleep(Duration::from_millis(2));
-                    }
-                }
-                Err(e) => return Err(format!("{}: {e}", path.display())),
+            match f.try_lock() {
+                Ok(()) => return Ok(StateLock(f)),
+                Err(std::fs::TryLockError::WouldBlock) if Instant::now() <= deadline => sleep(Duration::from_millis(2)),
+                Err(std::fs::TryLockError::WouldBlock) => return Err(format!("{}: another save holds the lock", path.display())),
+                Err(std::fs::TryLockError::Error(e)) => return Err(format!("{}: {e}", path.display())),
             }
         }
     }
@@ -3034,7 +3212,9 @@ impl StateLock {
 
 impl Drop for StateLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        // Let go now, not when the last copy of the descriptor closes: a child forked by another
+        // thread and not yet exec'ed holds one.
+        let _ = self.0.unlock();
     }
 }
 
@@ -3201,6 +3381,67 @@ impl FrameCounter {
 /// adb), which Windows can't host until it has a transport.
 #[cfg(all(test, unix))]
 mod tests {
+    /// #3261: a holder past the old 30 s staleness mark keeps its lock, and its release leaves the
+    /// next holder's alone.
+    #[test]
+    fn state_lock_is_held_for_as_long_as_its_holder_lives() {
+        let dir = std::env::temp_dir().join(format!("sa-statelock-{}", std::process::id()));
+        let a = StateLock::take(&dir, "x.json").expect("a takes it");
+        // Age the file past the old staleness mark: a live holder's lock is not a dead one's.
+        let old = std::time::SystemTime::now() - Duration::from_secs(120);
+        std::fs::File::options().write(true).open(dir.join("x.json.lock")).and_then(|f| f.set_modified(old)).expect("age");
+        let held = std::thread::scope(|s| s.spawn(|| try_take_within(&dir, "x.json", Duration::from_millis(50))).join().expect("thread"));
+        assert!(!held, "b took a's lock because its file was old");
+        drop(a);
+        let b = StateLock::take(&dir, "x.json").expect("b takes it after a");
+        // `a`'s release was before `b`'s take, so nothing of it can reach `b`; and a third taker waits.
+        assert!(!try_take_within(&dir, "x.json", Duration::from_millis(50)), "c got in beside b");
+        drop(b);
+        assert!(try_take_within(&dir, "x.json", Duration::from_millis(50)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A lock file a dead holder left behind (it is only a file now) is taken at once, and racing
+    /// takers of it never overlap.
+    #[test]
+    fn state_lock_survives_a_dead_holders_file_and_racing_takers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = std::env::temp_dir().join(format!("sa-statelock-race-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("y.json.lock"), b"").expect("file");
+        let (inside, overlaps) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..20 {
+                        let _lock = StateLock::take(&dir, "y.json").expect("take");
+                        if inside.fetch_add(1, Ordering::SeqCst) != 0 {
+                            overlaps.fetch_add(1, Ordering::SeqCst);
+                        }
+                        std::thread::yield_now();
+                        inside.fetch_sub(1, Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        assert_eq!(overlaps.load(Ordering::SeqCst), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn try_take_within(dir: &Path, file: &str, wait: Duration) -> bool {
+        let f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join(format!("{file}.lock"))).expect("open");
+        let deadline = Instant::now() + wait;
+        loop {
+            if f.try_lock().is_ok() {
+                return true;
+            }
+            if Instant::now() > deadline {
+                return false;
+            }
+            sleep(Duration::from_millis(2));
+        }
+    }
+
     #[test]
     fn emu_candidates_follow_the_resolvers_order() {
         use sim_core::exe::Os;
@@ -3629,7 +3870,7 @@ mod tests {
         std::fs::create_dir_all(program.parent().expect("auto dir")).expect("auto dir");
         crate::testing::write_script(&program, "cat > /dev/null\n");
         let adb = apps::Adb::bound(f.android.adb().expect("adb"), "emulator-5556".into());
-        let options = dhu::Options { startup: Duration::from_millis(200), ..dhu::Options::default() };
+        let options = dhu::Options { startup: Duration::from_millis(200), redirect: false, ..dhu::Options::default() };
         let gone = |pid: u32| !Command::new("kill").args(["-0", &pid.to_string()]).status().expect("kill").success();
         for (name, deleted) in [("down", false), ("gone", true)] {
             f.android.create(name, "system-images;android-36;google_apis;arm64-v8a", None).expect("avd");
@@ -3779,7 +4020,9 @@ mod tests {
         assert_eq!(adb.calls(), ["shell input keyevent 279"]);
         // Plain ASCII never touches the clipboard.
         assert_eq!(d.type_text(&f.android, "a", true, Duration::ZERO), Ok(false), "nothing pasted, nothing restored");
-        assert!(!wait_for(&fake.console, 6).last().expect("last").starts_with("clipboard"));
+        let log = wait_for(&fake.console, 4);
+        assert_eq!(log.len(), 4, "no line after the fourth: {log:?}");
+        assert!(!log.last().expect("last").starts_with("clipboard"));
     }
 
     /// A control key between two pastes (`olé\nnaïve`) goes out in the text's order: the first
@@ -3992,7 +4235,7 @@ mod tests {
         let d = f.android.device("booted").expect("the running device is `booted`");
         d.console(&["clipboard set-hex 6869".into()]).expect("seed");
         assert_eq!(d.type_text(&f.android, "\u{e9}", true, Duration::ZERO), Ok(true));
-        let log = wait_for(&fake.console, 6);
+        let log = wait_for(&fake.console, 5);
         assert_eq!(log[1..], ["clipboard get-hex", "clipboard set-hex c3a9", "clipboard status", "clipboard set-hex 6869",]);
         assert_eq!(adb.calls(), ["shell input keyevent 279"], "pasted before the restore");
     }
@@ -4118,7 +4361,7 @@ mod tests {
         assert_eq!(d.rotate_within(&f.android, Duration::ZERO), Ok(Rotated::default()), "no adb: nothing to report");
         d.fold(90.0).expect("fold");
         assert_eq!(
-            wait_for(&fake.console, 10)[2..],
+            wait_for(&fake.console, 11)[2..],
             [
                 "event send EV_KEY:42:1 EV_KEY:35:1 EV_KEY:35:0 EV_KEY:42:0",
                 "event send EV_KEY:23:1 EV_KEY:23:0",
@@ -4128,6 +4371,7 @@ mod tests {
                 "geo fix -122.25 37.5",
                 "rotate",
                 "sensor set hinge-angle0 90",
+                "fold status",
             ]
         );
         let shot = d.screenshot().expect("screenshot");
@@ -4278,12 +4522,46 @@ esac
 
         let f = fixture("rotsettings");
         f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
-        let _fake = fake_emulator(&f.android, "phone");
+        let fake = fake_emulator(&f.android, "phone");
         // The guest turns with its top to the right: ROTATION_270, a quarter turn clockwise.
         fake_dumpsys(&f, ("com.android.settings", ".Settings", -1, 0), ("com.android.settings", ".Settings", -1, 3));
+        *fake.rotation.lock().expect("rotation") = 90;
         let d = f.android.device("phone").expect("phone");
         let r = d.rotate_within(&f.android, Duration::from_secs(5)).expect("rotate");
         assert_eq!(r, Rotated { rotation: Some(Rotation::Deg90), note: None });
+    }
+
+    /// emu turns its frames only once the guest's rotation transition is over (#3056), a few
+    /// hundred ms after the guest's window manager reports the turn: `rotate` returns when emu
+    /// shows it too, so a screenshot right after it is the new layout, turned.
+    #[test]
+    fn rotate_returns_once_emu_shows_the_turn() {
+        let f = fixture("rotemu");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let fake = fake_emulator(&f.android, "phone");
+        fake_dumpsys(&f, ("com.android.settings", ".Settings", -1, 0), ("com.android.settings", ".Settings", -1, 3));
+        let turned = fake.rotation.clone();
+        let emu = std::thread::spawn(move || {
+            sleep(Duration::from_millis(1200));
+            *turned.lock().expect("rotation") = 90;
+        });
+        let d = f.android.device("phone").expect("phone");
+        let started = Instant::now();
+        let r = d.rotate_within(&f.android, Duration::from_secs(8)).expect("rotate");
+        assert!(started.elapsed() >= Duration::from_millis(1200), "returned before emu turned: {:?}", started.elapsed());
+        assert_eq!(r, Rotated { rotation: Some(Rotation::Deg90), note: None });
+        emu.join().expect("emu");
+
+        // The stock emulator has no `rotation` to wait for: back at the guest's turn.
+        let f = fixture("rotstock");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let _fake = crate::testing::fake_stock_emulator(&f.android, "phone");
+        fake_dumpsys(&f, ("com.android.settings", ".Settings", -1, 0), ("com.android.settings", ".Settings", -1, 3));
+        let d = f.android.device("phone").expect("phone");
+        let started = Instant::now();
+        let r = d.rotate_within(&f.android, Duration::from_secs(20)).expect("rotate");
+        assert_eq!(r, Rotated { rotation: Some(Rotation::Deg90), note: None });
+        assert!(started.elapsed() < Duration::from_secs(10), "not the whole wait: {:?}", started.elapsed());
     }
 
     #[test]
@@ -4337,8 +4615,10 @@ esac
         ] {
             let f = fixture(name);
             f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
-            let _fake = fake_emulator(&f.android, "phone");
+            let fake = fake_emulator(&f.android, "phone");
             fake_dumpsys_reads(&f, locked, &reads);
+            // emu has shown the turn by the time the guest's window manager reports it.
+            *fake.rotation.lock().expect("rotation") = turned.degrees();
             let d = f.android.device("phone").expect("phone");
             let started = Instant::now();
             let r = d.rotate_within(&f.android, Duration::from_secs(10)).expect("rotate");
@@ -4359,6 +4639,11 @@ esac
         // a read past its limit is no read: the rotate then reports nothing, not a late guest).
         fake_dumpsys_reads_slow_first(&f, false, &[settings, settings], "0.4");
         let d = f.android.device("phone").expect("phone");
+        // The guest stays upright: the wait is over once a read after the turn has said so.
+        let reads = f.root.join("sdk/platform-tools/reads");
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, move || {
+            std::fs::read_to_string(&reads).ok().and_then(|n| n.trim().parse::<u32>().ok()).is_some_and(|n| n >= 2)
+        });
         let note = d.rotate_within(&f.android, Duration::from_secs(3)).expect("rotate").note.expect("note");
         let waited: f64 = note
             .split("didn't turn within ")
@@ -4392,12 +4677,9 @@ esac
 
     /// A fake `adb` that counts its runs in `<root>/adb-runs` and answers `1`.
     fn fake_adb(f: &Fixture) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let dir = f.root.join("sdk/platform-tools");
         std::fs::create_dir_all(&dir).expect("platform-tools");
-        let adb = dir.join("adb");
-        std::fs::write(&adb, format!("#!/bin/sh\necho run >> {}/adb-runs\necho 1\n", f.root.display())).expect("adb");
-        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        crate::testing::write_script(&dir.join("adb"), &format!("echo run >> {}/adb-runs\necho 1\n", f.root.display()));
         f.root.join("adb-runs")
     }
 
@@ -4405,17 +4687,15 @@ esac
     /// (`loaded` also creates `<root>/balloon.loaded`, the fake guest's driver), logging each run
     /// to `<root>/adb-log`.
     fn balloon_adb(f: &Fixture, mode: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = f.root.join("sdk/platform-tools");
         std::fs::create_dir_all(&dir).expect("platform-tools");
         let root = f.root.display();
         std::fs::write(f.root.join("balloon-mode"), mode).expect("mode");
         let script = format!(
-            "#!/bin/sh\necho \"$*\" >> {root}/adb-log\ncase \"$*\" in *@balloon:*) m=$(cat {root}/balloon-mode); \
+            "echo \"$*\" >> {root}/adb-log\ncase \"$*\" in *@balloon:*) m=$(cat {root}/balloon-mode); \
              [ \"$m\" = loaded ] && touch {root}/balloon.loaded; echo \"@balloon:$m\";; esac\n"
         );
-        std::fs::write(dir.join("adb"), script).expect("adb");
-        std::fs::set_permissions(dir.join("adb"), std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        crate::testing::write_script(&dir.join("adb"), &script);
     }
 
     #[test]
@@ -4507,17 +4787,15 @@ esac
     /// A fake `adb` whose window list has System UI's ANR dialog for the first `anr_looks` looks
     /// (`<root>/anr-looks` counts them), none after; anything else answers 1 (`sys.boot_completed`).
     fn anr_adb(f: &Fixture, anr_looks: usize) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let dir = f.root.join("sdk/platform-tools");
         std::fs::create_dir_all(&dir).expect("platform-tools");
         let (root, anr) = (f.root.display(), "  Window #3 Window{3f59ea2 u0 Application Not Responding: com.android.systemui}:");
         let script = format!(
-            "#!/bin/sh\ncase \"$*\" in *dumpsys*) echo look >> {root}/anr-looks; \
+            "case \"$*\" in *dumpsys*) echo look >> {root}/anr-looks; \
              if [ $(wc -l < {root}/anr-looks) -le {anr_looks} ]; then echo '{anr}'; fi;; \
              *) echo 1;; esac\n"
         );
-        std::fs::write(dir.join("adb"), script).expect("adb");
-        std::fs::set_permissions(dir.join("adb"), std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        crate::testing::write_script(&dir.join("adb"), &script);
         f.root.join("anr-looks")
     }
 
@@ -4540,11 +4818,13 @@ esac
     fn a_boot_whose_anr_dialog_stays_up_fails_saying_the_host_was_starved() {
         let f = fixture("bootanrup");
         f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
-        anr_adb(&f, 1000);
+        let looks = anr_adb(&f, 1000);
         let d = f.android.device("phone").expect("stopped");
         let _fake = fake_emulator(&f.android, "phone");
-        // The ANR wait is cut to what is left of the boot's own timeout.
-        let e = d.boot_with(&f.android, Duration::from_secs(3), sh("echo 'emu: boot completed in 0.1s'; sleep 10")).expect_err("still up");
+        // The wait for the dialog is over once a second look has found it still up.
+        TEST_ANR_POLL.set(Some(Duration::from_millis(20)));
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, move || adb_runs(&looks) >= 2);
+        let e = d.boot_with(&f.android, crate::clock::LIMIT, sh("echo 'emu: boot completed in 0.1s'; sleep 10")).expect_err("still up");
         assert!(e.starts_with("System UI ANR after boot: host was CPU-starved;"), "{e}");
     }
 
@@ -4683,11 +4963,12 @@ esac
         r.simee = true;
         r.console_port = 1;
         let hang = broken_adb(&f, "sleep 30");
-        assert_eq!(probe(&r, Some(&hang), Duration::from_millis(300)), Probe::NotAsked);
+        let grace = Duration::from_millis(400);
+        assert_eq!(probe_within(&r, Some(&hang), Duration::from_millis(300), grace), Probe::NotAsked);
         // The loop leaves what adb last said alone for it.
         let mut seen = AdbSeen::default();
         seen.see(Some("adb server version mismatch".into()), true);
-        match probe(&r, Some(&hang), Duration::from_millis(300)) {
+        match probe_within(&r, Some(&hang), Duration::from_millis(300), grace) {
             Probe::NotAsked => {}
             _ => seen.see(None, false),
         }
@@ -4705,6 +4986,27 @@ esac
         let err = d.boot_with(&f.android, Duration::from_millis(800), sh(&script)).expect_err("never boots");
         assert!(err.contains("adb `sys.boot_completed`"), "{err}");
         assert!(!err.contains("advertise a console"), "{err}");
+    }
+
+    #[test]
+    fn an_emu_refusing_boot_flags_fails_the_boot_naming_them_and_the_lenient_flag() {
+        let f = fixture("refused-boot-flag");
+        f.android.create("bad", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let d = f.android.device("bad").expect("stopped");
+        let script = "echo 'warning: x' >&2; echo \"emu: error: refusing stock flags that change what boots, which emu doesn't implement: -kernel /k (pass -simee-lenient-flags to ignore them with a warning)\" >&2; echo 'later' >&2; exit 1";
+        let err = d.boot_with(&f.android, Duration::from_secs(30), sh(script)).expect_err("refused");
+        assert!(err.contains("before booting:") && err.contains("-kernel /k") && err.contains("-simee-lenient-flags"), "{err}");
+    }
+
+    #[test]
+    fn an_emu_refusing_a_flag_fails_the_boot_naming_the_flag() {
+        let f = fixture("unknown-flag");
+        f.android.create("bad", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let d = f.android.device("bad").expect("stopped");
+        let script = "echo 'unknown option: -bogus-flag' >&2; echo 'please use -help for a list of valid options' >&2; exit 1";
+        let err = d.boot_with(&f.android, Duration::from_secs(30), sh(script)).expect_err("refused");
+        assert!(err.contains("before booting: unknown option: -bogus-flag"), "{err}");
+        assert!(!err.contains("before booting: please use -help"), "{err}");
     }
 
     #[test]
@@ -5175,23 +5477,39 @@ esac
     fn a_boot_through_an_adb_of_another_version_is_judged_by_the_console() {
         let f = fixture("bootmismatch");
         f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
-        broken_adb(&f, "echo \"adb server version (41) doesn't match this client (40); killing...\" >&2; exit 1");
+        let asked = f.root.join("asked");
+        broken_adb(
+            &f,
+            &format!(
+                "echo \"$*\" >> {}; echo \"adb server version (41) doesn't match this client (40); killing...\" >&2; exit 1",
+                asked.display()
+            ),
+        );
         let d = f.android.device("phone").expect("stopped");
         let _fake = fake_emulator(&f.android, "phone");
+        TEST_ADB_FALLBACK.set(Some(Duration::from_millis(20)));
         d.boot_with(&f.android, Duration::from_secs(30), sh("echo started; sleep 20")).expect("the console says it is up");
+        assert_eq!(adb_runs(&asked), 3, "adb is asked until it has failed hard three times in a row, then not again");
     }
 
     #[test]
     fn a_boot_that_times_out_names_what_adb_said() {
         let f = fixture("bootunauth");
         f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let asked = f.root.join("asked");
         broken_adb(
             &f,
-            "case \"$1\" in version) echo 'Android Debug Bridge version 1.0.41';; *) echo 'error: device unauthorized.' >&2; exit 1;; esac",
+            &format!(
+                "case \"$1\" in version) echo 'Android Debug Bridge version 1.0.41';; *) echo x >> {}; echo 'error: device unauthorized.' >&2; exit 1;; esac",
+                asked.display()
+            ),
         );
         let d = f.android.device("phone").expect("stopped");
         let _fake = fake_emulator(&f.android, "phone");
-        let err = d.boot_with(&f.android, Duration::from_secs(3), sh("echo started; sleep 20")).expect_err("never boots");
+        // The boot's timeout passes once adb has been asked, and has failed, twice.
+        TEST_ADB_FALLBACK.set(Some(Duration::from_millis(20)));
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, move || adb_runs(&asked) >= 2);
+        let err = d.boot_with(&f.android, crate::clock::LIMIT, sh("echo started; exec sleep 20")).expect_err("never boots");
         assert!(err.contains("did not finish booting"), "{err}");
         assert!(err.contains("error: device unauthorized.") && err.contains("1.0.41") && err.contains("#2278"), "{err}");
     }
@@ -5226,6 +5544,8 @@ esac
         broken_adb(&f, &format!("if [ -e {m} ]; then sleep 60; fi; touch {m}; echo 1", m = marker.display()));
         let d = f.android.device("phone").expect("stopped");
         let _fake = fake_emulator(&f.android, "phone");
+        // The look at the dialog is the call that hangs; it gives up after its limit, not 5 s.
+        TEST_ANR_LIMIT.set(Some(Duration::from_millis(500)));
         let t = Instant::now();
         d.boot_with(&f.android, Duration::from_secs(30), sh("echo 'emu: boot completed in 0.1s'; sleep 20")).expect("boots");
         assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
@@ -5293,6 +5613,60 @@ esac
         d.play(&sim_core::gesture::tap(sim_core::geometry::Point::new(7.0, 9.0), Duration::ZERO)).expect("tap");
         assert_eq!(wait_for(&fake.display, 3), ["touch 1000 2000 down", "touch 7 9 down", "touch 7 9 up"]);
         assert!(fake.console.lock().expect("console").is_empty(), "no console round trip for a phone's touch");
+    }
+
+    /// `fold`, `unfold` and a posture return once emu shows the guest's new layout (#3056): its
+    /// `fold status` says `view: waiting` until then, and a view that never goes out is an error
+    /// within the wait.
+    #[test]
+    fn a_fold_returns_once_the_new_layout_is_on_screen() {
+        const FOLDED: &str =
+            "angle: 0\r\nposture: closed (1)\r\nfolded: true\r\nvisible: 949x1840+629+0\r\nsize: 1080x2092\r\npostures: 1,2,3";
+        let f = fixture("foldwait");
+        f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let fake = fake_emulator(&f.android, "fold");
+        let d = f.android.device("fold").expect("running");
+        let statuses =
+            |fake: &crate::testing::FakeEmulator| fake.console.lock().expect("console").iter().filter(|c| *c == "fold status").count();
+        // The view waits for the guest: asked until it is shown.
+        *fake.fold_status.lock().expect("status") = Some(format!("{FOLDED}\r\nview: waiting"));
+        let (status, console) = (fake.fold_status.clone(), fake.console.clone());
+        let shows = std::thread::spawn(move || {
+            while console.lock().expect("console").iter().filter(|c| *c == "fold status").count() < 2 {
+                sleep(Duration::from_millis(5));
+            }
+            *status.lock().expect("status") = Some(format!("{FOLDED}\r\nview: shown"));
+        });
+        d.fold_display(true).expect("fold");
+        shows.join().expect("joined");
+        let asked = statuses(&fake);
+        assert!(asked >= 3, "asked until shown: {asked}");
+        assert_eq!(fake.console.lock().expect("console")[0], "fold");
+        // Shown already, or an emu that doesn't say: one look.
+        for status in [format!("{FOLDED}\r\nview: shown"), FOLDED.to_owned()] {
+            *fake.fold_status.lock().expect("status") = Some(status);
+            fake.console.lock().expect("console").clear();
+            d.posture(sim_core::fold::StockPosture::HalfOpen).expect("posture");
+            d.fold(10.0).expect("angle");
+            assert_eq!(*fake.console.lock().expect("console"), ["posture 2", "fold status", "sensor set hinge-angle0 10", "fold status"]);
+        }
+        // Still waiting at the end of the wait: an error that says what didn't happen.
+        *fake.fold_status.lock().expect("status") = Some(format!("{FOLDED}\r\nview: waiting"));
+        let console = fake.console.clone();
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, move || {
+            console.lock().expect("console").iter().filter(|c| *c == "fold status").count() >= 2
+        });
+        fake.console.lock().expect("console").clear();
+        let e = d.fold_display(false).expect_err("never shown");
+        assert!(e.starts_with("`unfold` on fold: the emulator still showed the layout from before it 5.0 s later"), "{e}");
+        assert!(e.contains("1080x2092"), "{e}");
+        // The stock emulator isn't asked.
+        let f = fixture("foldstock");
+        f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let fake = fake_stock_emulator(&f.android, "fold");
+        let d = f.android.device("fold").expect("running");
+        d.fold_display(true).expect("fold");
+        assert_eq!(*fake.console.lock().expect("console"), ["fold"]);
     }
 
     /// The layout and touches follow the guest's display rotation as emu reports it (`rotation`),
@@ -5647,6 +6021,17 @@ mod relaunch_tests {
             Duration::from_secs(10),
         );
         assert_eq!(e, Err("emu: error: unexpected argument '300'".into()));
+        let e = launch_check(
+            sh("echo 'unknown option: -bogus-flag' >&2; echo 'please use -help for a list of valid options' >&2; exit 1"),
+            Duration::from_secs(10),
+        );
+        assert_eq!(e, Err("unknown option: -bogus-flag".into()), "names the flag, not the -help line");
+        let e = launch_check(
+            sh("echo \"emu: error: refusing stock flags that change what boots, which emu doesn't implement: -kernel /k (pass -simee-lenient-flags to ignore them with a warning)\" >&2; exit 1"),
+            Duration::from_secs(10),
+        )
+        .expect_err("refused");
+        assert!(e.contains("-kernel /k") && e.contains("-simee-lenient-flags"), "{e}");
         let e = launch_check(sh("exit 3"), Duration::from_secs(10)).expect_err("failed");
         assert!(e.starts_with("/bin/sh -dry-run exited"), "{e}");
         let e = launch_check(sh("sleep 5"), Duration::from_millis(100)).expect_err("too slow");
@@ -5740,6 +6125,47 @@ mod relaunch_tests {
         }
     }
 
+    /// `cargo test -p simee-android --release booted_paths_bench -- --ignored --nocapture`: per AVD
+    /// count, with one simee advertisement and the real host's process table, the median time of
+    /// the process pass alone (`qemu_avds`), the fast path (`booted_among_advertised`) and the lock
+    /// scan it replaces (`candidates_listed`), in 3 rounds.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "a bench: prints the medians of booted's two paths"]
+    fn booted_paths_bench() {
+        fn median(f: &mut dyn FnMut()) -> std::time::Duration {
+            let mut times: Vec<_> = (0..51)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    f();
+                    t.elapsed()
+                })
+                .collect();
+            times.sort();
+            times[25]
+        }
+        println!("host pids={}", listing::Host::pids(&host::Native).len());
+        for avds in [101, 200, 400, 800] {
+            let (root, mut android, kids) = synthetic_home(&format!("p{avds}"), avds, 1);
+            android.stock = std::sync::Arc::new(listing::StockCache::new(std::sync::Arc::new(host::Native)));
+            for round in 0..3 {
+                let pass = median(&mut || {
+                    std::hint::black_box(android.stock.qemu_avds());
+                });
+                let fast = median(&mut || {
+                    let (devices, _) = android.booted_among_advertised("booted", android.advertised());
+                    assert_eq!(devices.len(), 1);
+                });
+                let full = median(&mut || {
+                    let (devices, _) = android.candidates_listed("booted", true, android.advertised());
+                    assert_eq!(devices.len(), 1);
+                });
+                println!("booted_paths avds={avds} round={round} qemu_avds={pass:?} fast={fast:?} full={full:?}");
+            }
+            stop(&root, kids);
+        }
+    }
+
     /// Counts how often the host is asked about a process.
     #[cfg(unix)]
     struct CountingHost(std::sync::atomic::AtomicUsize, i32, &'static str);
@@ -5796,6 +6222,13 @@ mod relaunch_tests {
             assert_eq!(booted_names(&android), (want, true));
             stop(&root, kids);
         }
+        // The same above the threshold, where only named AVDs are looked at.
+        for ads in [1, 2] {
+            let (root, android, kids) = synthetic_home(&format!("matrix-many-{ads}"), BOOTED_ADVERTISED_MIN_AVDS + 20, ads);
+            let want: Vec<String> = (0..ads).map(|n| format!("avd{n}")).collect();
+            assert_eq!(booted_names(&android), (want, true));
+            stop(&root, kids);
+        }
         // A stale advertisement (its process is gone) is no device.
         let (root, android, mut kids) = synthetic_home("matrix-stale", 3, 1);
         let _ = kids[0].kill();
@@ -5807,7 +6240,7 @@ mod relaunch_tests {
     #[cfg(unix)]
     #[test]
     fn booted_with_a_simee_device_running_reads_no_other_avd() {
-        let (root, android, kids) = synthetic_home("matrix-lazy", 120, 1);
+        let (root, android, kids) = synthetic_home("matrix-lazy", BOOTED_ADVERTISED_MIN_AVDS + 20, 1);
         let pid = std::process::id() as i32;
         for n in 1..20 {
             std::fs::write(root.join(format!("avd/avd{n}.avd/hardware-qemu.ini.lock")), pid.to_string()).expect("lock");
@@ -5824,7 +6257,7 @@ mod relaunch_tests {
     #[cfg(unix)]
     #[test]
     fn booted_with_a_simee_device_and_a_stock_one_that_advertises_nothing_is_ambiguous() {
-        let (root, android, kids) = synthetic_home("matrix-mixed", 120, 1);
+        let (root, android, kids) = synthetic_home("matrix-mixed", BOOTED_ADVERTISED_MIN_AVDS + 20, 1);
         let pid = std::process::id() as i32;
         std::fs::write(root.join("avd/avd7.avd/hardware-qemu.ini.lock"), pid.to_string()).expect("lock");
         let mut mixed = Android::with_host(

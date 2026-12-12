@@ -352,15 +352,21 @@ impl SeenOnce {
     }
 }
 
-/// `ID_AA64PFR1_EL1.BT`, bits [3:0]: nonzero when the CPU has branch target identification.
+/// `ID_AA64PFR1_EL1.BT`, bits \[3:0\]: nonzero when the CPU has branch target identification.
 const ID_AA64PFR1_BT: u64 = 0xf;
 
-/// The guest's `ID_AA64PFR1_EL1` from the host's: BTI hidden, as stock's emulator hides it (its
-/// guest's `/proc/cpuinfo` has no `bti` on an M3). With BTI, API 31's bionic maps BTI-marked
-/// libraries with `PROT_BTI`, and WebView 91's renderer sandbox allows only read, write and exec
-/// in `mprotect`: its seccomp filter kills the renderer at start (#2178).
-pub fn guest_id_aa64pfr1(host: u64) -> u64 {
-    host & !ID_AA64PFR1_BT
+/// The first API level whose guest sees the host's BTI.
+const BTI_MIN_API: u32 = 33;
+
+/// The guest's `ID_AA64PFR1_EL1` from the host's and the image's API level: BTI hidden below
+/// API 33 and when the level is unknown, kept from API 33 up. Stock's emulator always hides it
+/// (its guest's `/proc/cpuinfo` has no `bti` on an M3); API 33+ guests get branch-target
+/// hardening here, beyond stock (#2271). With BTI, API 31's bionic maps BTI-marked libraries
+/// with `PROT_BTI`, and WebView 91's renderer sandbox allows only read, write and exec in
+/// `mprotect`: its seccomp filter kills the renderer at start (#2178). An unknown level is
+/// hidden, the safe side.
+pub fn guest_id_aa64pfr1(host: u64, api: Option<u32>) -> u64 {
+    if api.is_some_and(|api| api >= BTI_MIN_API) { host } else { host & !ID_AA64PFR1_BT }
 }
 
 /// A [`ForceExit`] with no vCPUs to force (tests).
@@ -379,13 +385,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_guest_sees_no_bti_and_every_other_pfr1_field_as_the_host_has_it() {
+    fn bti_is_hidden_below_api_33_and_when_the_level_is_unknown() {
         // An M3's: BT = 1, SSBS = 2, and fields above.
         let host = 0x0000_0000_0102_0021;
-        assert_eq!(guest_id_aa64pfr1(host), 0x0000_0000_0102_0020);
-        assert_eq!(guest_id_aa64pfr1(host) & ID_AA64PFR1_BT, 0);
-        assert_eq!(guest_id_aa64pfr1(0x20), 0x20, "a host without BTI is unchanged");
-        assert_eq!(guest_id_aa64pfr1(u64::MAX), !0xf);
+        for api in [Some(29), Some(31), Some(32), None] {
+            assert_eq!(guest_id_aa64pfr1(host, api), 0x0000_0000_0102_0020, "{api:?}");
+            assert_eq!(guest_id_aa64pfr1(host, api) & ID_AA64PFR1_BT, 0, "{api:?}");
+        }
+    }
+
+    #[test]
+    fn bti_is_kept_from_api_33_and_every_other_pfr1_field_is_the_hosts() {
+        let host = 0x0000_0000_0102_0021;
+        for api in [Some(33), Some(34), Some(36)] {
+            assert_eq!(guest_id_aa64pfr1(host, api), host, "{api:?}");
+        }
+        for api in [Some(29), Some(33), None] {
+            assert_eq!(guest_id_aa64pfr1(0x20, api), 0x20, "a host without BTI is unchanged ({api:?})");
+        }
+        assert_eq!(guest_id_aa64pfr1(u64::MAX, Some(32)), !0xf);
+        assert_eq!(guest_id_aa64pfr1(u64::MAX, Some(33)), u64::MAX);
     }
 
     #[test]

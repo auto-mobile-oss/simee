@@ -109,18 +109,34 @@ impl StockCache {
     /// table whatever the number of AVDs: a stock emulator that advertises nothing is among them.
     /// Every process's command line is read (a launcher that execs into a qemu keeps its PID and
     /// start time, so a non-qemu is never remembered), and a qemu's is remembered by start time.
+    /// A start time is asked for only of a remembered PID and of a qemu (on macOS it is a syscall
+    /// of its own, and most of a host's processes are neither).
     pub fn qemu_avds(&self) -> Vec<String> {
         let mut known = self.lock();
         let mut names = Vec::new();
         for pid in self.host.pids() {
-            let start = self.host.start(pid);
-            let remembered = start.and_then(|st| known.by_pid.get(&pid).filter(|s| s.start == st)).map(|s| s.args.clone());
-            let Some(args) = remembered.or_else(|| self.host.args(pid)) else { continue };
+            let remembered = known.by_pid.get(&pid).and_then(|s| (self.host.start(pid) == Some(s.start)).then(|| s.args.clone()));
+            let args = match remembered {
+                Some(args) => args,
+                None => {
+                    let Some(args) = self.host.args(pid) else { continue };
+                    if !args.contains("qemu") {
+                        continue;
+                    }
+                    // Remembered only when the start time and command line are one process's:
+                    // the same start before and after the line is read again.
+                    if let Some(start) = self.host.start(pid)
+                        && let Some(again) = self.host.args(pid)
+                        && again.contains("qemu")
+                        && self.host.start(pid) == Some(start)
+                    {
+                        known.by_pid.insert(pid, Seen { start, args: again, listening: None });
+                    }
+                    args
+                }
+            };
             if !args.contains("qemu") {
                 continue;
-            }
-            if let Some(start) = start {
-                known.by_pid.entry(pid).or_insert(Seen { start, args: args.clone(), listening: None });
             }
             let words: Vec<&str> = args.split_whitespace().collect();
             names.extend(words.windows(2).filter(|w| w[0] == "-avd").map(|w| w[1].to_owned()));
@@ -250,6 +266,7 @@ mod tests {
         /// Whether every `start` answer differs (a PID that changed process while it was read).
         shifting: AtomicBool,
         shifts: AtomicU64,
+        starts: AtomicUsize,
         args: AtomicUsize,
         lsof: AtomicUsize,
         scans: AtomicUsize,
@@ -257,6 +274,7 @@ mod tests {
 
     impl Host for FakeHost {
         fn start(&self, pid: i32) -> Option<u64> {
+            self.starts.fetch_add(1, Ordering::SeqCst);
             let start = self.procs.lock().expect("procs").get(&pid)?.start;
             if self.no_start.load(Ordering::SeqCst) {
                 return None;
@@ -547,6 +565,27 @@ mod tests {
         let found = all(&stock, &env, &[]);
         assert_eq!(found.first().map(|r| r.console_port), Some(5900), "the old ports are not remembered");
         stop(q);
+    }
+
+    #[test]
+    fn the_qemu_pass_asks_a_non_qemu_only_for_its_command_line() {
+        let host = Arc::new(FakeHost::default());
+        host.other(10, 1, "/usr/bin/sleep 600");
+        host.other(11, 2, "/bin/zsh -l");
+        host.qemu(12, 3, "pixel", None);
+        host.other(13, 4, "/usr/sbin/sshd -avd other");
+        let cache = StockCache::new(host.clone());
+        assert_eq!(cache.qemu_avds(), ["pixel"]);
+        // macOS reads a start time with its own syscall: only a qemu's is needed, to remember it.
+        // (Twice, around a second read of its line, so what is remembered is one process's.)
+        assert_eq!(host.starts.load(Ordering::SeqCst), 2, "start times for the qemu alone");
+        assert_eq!(host.args.load(Ordering::SeqCst), 5);
+        assert_eq!(cache.qemu_avds(), ["pixel"]);
+        assert_eq!(host.starts.load(Ordering::SeqCst), 3, "the remembered qemu's start, to match its entry");
+        assert_eq!(host.args.load(Ordering::SeqCst), 8, "the remembered qemu's command line is not read again");
+        // A PID that changed process is read again: a non-qemu now.
+        host.other(12, 9, "/usr/bin/true");
+        assert!(cache.qemu_avds().is_empty());
     }
 
     #[test]

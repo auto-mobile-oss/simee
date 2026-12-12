@@ -5,24 +5,20 @@ name: MCP conformance
 # Streamable HTTP, against a stub backend (no device, no network beyond loopback). The test jobs in
 # ci.yml run it too; this workflow makes it a check of its own, named for what it shows, and keeps
 # ci.yml as it is. Why a Rust test and not an outside tool: docs/mcp.md "Conformance".
+# After the merge, not on pull requests (docs/development.md "What runs after a merge"): green on
+# every pull request it ran on (0 of 131, 2026-11-22 to 12-11), and ci.yml's `linux` job runs the
+# same test on every pull request that reaches it. `gh workflow run mcp-conformance.yml --ref
+# <branch>` runs it on a branch, to forward-fix main.
 
 on:
   push:
     branches: [main]
-  pull_request:
-    paths:
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - ".github/actions/rust-toolchain/**"
-      - ".github/workflows/mcp-conformance.yml"
   workflow_dispatch:
 
 concurrency:
   group: mcp-conformance-${{ github.ref }}
   # A run on main finishes; a newer push waits as the one pending run (ci.yml says why).
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 permissions:
   contents: read

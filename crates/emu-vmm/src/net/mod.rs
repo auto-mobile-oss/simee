@@ -11,8 +11,12 @@
 //! - UDP: one connected host socket per guest (source, destination) pair, dropped when idle.
 //! - ICMP echo: one unprivileged ICMP datagram socket per (destination, identifier); echoes to
 //!   the NAT's own addresses are answered here.
-//! - 10.0.2.2 is the host's loopback, as on stock; 10.0.2.3 is the host's resolver
+//! - 10.0.2.2 is the host's loopback, as on stock, except port 41000 when [`Config::sdk_socket`] is
+//!   set: that is the SDK channel's Unix socket; 10.0.2.3 is the host's resolver
 //!   (`/etc/resolv.conf`).
+//! - Inbound TCP and UDP, the console's `redir` ([`redirect`]): a host socket per redirection;
+//!   each TCP connection a smoltcp connection from the gateway to the guest, each UDP client's
+//!   datagrams sent from the gateway at the client's port.
 //!
 //! One thread per device runs it, blocked in `poll(2)` over the host sockets it is waiting on
 //! and a wakeup the device rings when the guest sends; its timeout is smoltcp's next timer or
@@ -31,6 +35,8 @@
 mod engine;
 mod host;
 pub(crate) mod packet;
+/// `redir`: host ports forwarded to the guest (#3149).
+pub mod redirect;
 /// `net-segment`: the second NIC's frames between linked emu processes (#539).
 #[cfg_attr(not(unix), allow(dead_code))]
 pub mod segment;
@@ -63,6 +69,11 @@ pub enum Dns {
     Fixed(SocketAddr),
 }
 
+/// The port on the gateway (10.0.2.2) the SDK channel's native endpoint listens on; with
+/// [`Config::sdk_socket`] set, the NAT sends the guest's connections to it there instead of the
+/// host's loopback (docs/design/sdk-channel.md "Arming and discovery").
+pub const SDK_PORT: u16 = 41000;
+
 /// Frames held for the guest. Past this smoltcp holds its segments (and retries) instead.
 const TO_GUEST: usize = 256;
 /// Frames from the guest waiting for the net thread; past this they drop, as on a full link.
@@ -92,6 +103,13 @@ pub struct Config {
     /// answers), and its open flows stall until the gate opens. eth0's NAT reads it; Wi-Fi's
     /// has none. Read live, like `network`.
     pub data_off: Option<Arc<AtomicBool>>,
+    /// The console's `redir` table: host ports whose connections this NAT opens to the guest.
+    /// eth0's NAT serves it (the guest's 10.0.2.15); Wi-Fi's has none.
+    pub redirects: Option<Arc<redirect::Redirects>>,
+    /// The Unix socket (`<avd>/simee/sdk.sock`) a guest TCP connection to `gateway:`[`SDK_PORT`]
+    /// reaches; `None`: that port is the host's loopback like any other. Nothing listening
+    /// answers RST, as a closed host port does.
+    pub sdk_socket: Option<std::path::PathBuf>,
 }
 
 /// Caps on the guest's flows. The guest is untrusted and every flow is a host file descriptor
@@ -161,6 +179,8 @@ impl Default for Config {
             flows: Arc::default(),
             loss_seed: None,
             data_off: None,
+            redirects: None,
+            sdk_socket: None,
         }
     }
 }
@@ -179,6 +199,10 @@ struct Shared {
     /// Whether the engine holds a shaper at all, as the engine sees it (for tests).
     #[cfg(test)]
     shaper_built: AtomicBool,
+    /// How many more full-size frames the shaper's download queue takes, as of the engine's
+    /// last pass (for tests: `usize::MAX` with no rate).
+    #[cfg(test)]
+    down_room: AtomicUsize,
     ready: Mutex<Option<RxReady>>,
     /// The net thread stopped taking smoltcp's frames because `to_guest` was full: the worker
     /// wakes it once the guest has taken half.
@@ -241,6 +265,8 @@ impl Nat {
             shaped: AtomicBool::new(false),
             #[cfg(test)]
             shaper_built: AtomicBool::new(false),
+            #[cfg(test)]
+            down_room: AtomicUsize::new(usize::MAX),
             ready: Mutex::new(None),
             guest_full: AtomicBool::new(false),
             stop: AtomicBool::new(false),
@@ -249,6 +275,9 @@ impl Nat {
             iterations: AtomicU64::new(0),
             flows: AtomicUsize::new(0),
         });
+        if let Some(r) = &cfg.redirects {
+            r.attach(&shared);
+        }
         Ok(Nat { shared, start: Some((wait, cfg)), thread: None })
     }
 
@@ -266,6 +295,14 @@ impl Nat {
     #[cfg(test)]
     fn shaper_built(&self) -> bool {
         self.shared.shaper_built.load(Ordering::Relaxed)
+    }
+
+    /// How many more full-size frames the shaped download queue takes, as of the engine's last
+    /// pass; none when the engine holds no shaper.
+    #[cfg(test)]
+    fn download_room(&self) -> Option<usize> {
+        let room = self.shared.down_room.load(Ordering::Relaxed);
+        self.shaper_built().then_some(room)
     }
 
     #[cfg(test)]

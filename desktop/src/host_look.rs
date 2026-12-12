@@ -295,6 +295,18 @@ pub fn current() -> HostLook {
     FRAME.with(Cell::get).unwrap_or_else(|| HostLook::new(Look::Host, true))
 }
 
+/// The largest text scale Windows offers (Settings > Accessibility > Text size: 100% to 225%).
+const MAX_TEXT_SCALE: f32 = 2.25;
+
+/// The zoom a Windows-look window draws at for the system's text scale (`system`), or a scene's
+/// (`forced`): the whole window scales with the text, so a label never outgrows its button or
+/// row, and a window too narrow for the panes at that size collapses them as it does when
+/// narrow. The macOS look and the scale 1 are unzoomed.
+pub fn text_zoom(windows: bool, system: f32, forced: Option<f32>) -> f32 {
+    let k = forced.unwrap_or(system);
+    if windows && k.is_finite() { k.clamp(1.0, MAX_TEXT_SCALE) } else { 1.0 }
+}
+
 /// The accent for what the view means as the accent, in the frame being built.
 pub fn accent() -> Color {
     current().accent()
@@ -419,7 +431,7 @@ fn windows_high_contrast_scene(s: &mut State) {
 }
 
 /// `scene` under the Windows look and Windows' frame, as `windows-main` draws them.
-fn as_windows(s: &mut State, scene: fn(&mut State)) {
+pub(crate) fn as_windows(s: &mut State, scene: fn(&mut State)) {
     scene(s);
     s.settings_ui.look = Look::Windows;
     s.settings_ui.frame = Some(crate::host_terms::Host::Windows);
@@ -450,6 +462,49 @@ fn windows_settings_scene(s: &mut State) {
     as_windows(s, crate::settings_window::scene);
 }
 
+/// `windows-text-150` and `windows-text-225` (#2020): the main window at Windows' text size 150%
+/// and 225%, over the Tools pane.
+fn windows_text_scene(s: &mut State, scale: f32) {
+    windows_main_scene(s);
+    s.settings_ui.text_scale = Some(scale);
+}
+
+fn windows_text_150_scene(s: &mut State) {
+    windows_text_scene(s, 1.5);
+}
+
+fn windows_text_225_scene(s: &mut State) {
+    windows_text_scene(s, 2.25);
+}
+
+/// `windows-pane-<pane>` (#2020): one pane's dark scene under the Windows look.
+macro_rules! windows_panes {
+    ($($pane:ident $id:literal),* $(,)?) => {
+        [$((concat!("windows-pane-", $id), (|s| as_windows(s, |s| crate::sidebar::scene(s, crate::sidebar::PaneId::$pane, false, true))) as fn(&mut State))),*]
+    };
+}
+
+/// The Windows look of every inspector pane and page.
+pub static PANE_SCENES: [crate::Scene; 17] = windows_panes![
+    Tools "tools",
+    Logs "logs",
+    Network "network",
+    Storage "storage",
+    Processes "processes",
+    Preferences "preferences",
+    Database "database",
+    Certificates "certificates",
+    Memory "memory",
+    Camera "camera",
+    Tooling "tooling",
+    Recordings "recordings",
+    Performance "performance",
+    CameraSources "camera-sources",
+    Events "events",
+    Storyboard "storyboard",
+    Failures "failures",
+];
+
 /// The Windows 11 look of the main window (#2019) and the scenes of
 /// `docs/design/desktop-windows.md`. Render them with `SIMEE_LOOK=windows` so the Fluent icons and
 /// Selawik are installed too (`type_ramp::apply` reads it once at start).
@@ -461,6 +516,8 @@ pub static SCENES: &[crate::Scene] = &[
     ("windows-main-light", windows_main_light_scene),
     ("windows-menu-open", windows_menu_open_scene),
     ("windows-settings", windows_settings_scene),
+    ("windows-text-150", windows_text_150_scene),
+    ("windows-text-225", windows_text_225_scene),
 ];
 
 #[cfg(test)]
@@ -480,6 +537,28 @@ mod tests {
             assert_eq!(focus_visual(&h, true), Some((2.0, 1.0, neutrals::TEXT.get(dark))));
             assert_eq!(focus_visual(&HostLook::new(Look::Host, dark), false), None);
         }
+    }
+
+    /// #2020: the Windows look zooms with Windows' text size, 100% to 225%; the macOS look never.
+    #[test]
+    fn the_text_zoom_follows_windows_text_size_within_its_range() {
+        assert_eq!(text_zoom(true, 1.0, None), 1.0);
+        assert_eq!(text_zoom(true, 1.5, None), 1.5);
+        assert_eq!(text_zoom(true, 3.0, None), 2.25);
+        assert_eq!(text_zoom(true, 0.5, None), 1.0);
+        assert_eq!(text_zoom(true, f32::NAN, None), 1.0);
+        assert_eq!(text_zoom(true, 1.0, Some(2.25)), 2.25, "a scene's scale beats the system's");
+        assert_eq!(text_zoom(false, 2.0, Some(1.5)), 1.0);
+    }
+
+    /// #2020: a scene exists for every inspector pane, and for the two text sizes.
+    #[test]
+    fn the_windows_look_has_a_scene_per_pane_and_per_text_size() {
+        let names: Vec<_> = SCENES.iter().chain(PANE_SCENES.iter()).map(|(n, _)| *n).collect();
+        for n in ["windows-text-150", "windows-text-225", "windows-pane-tools", "windows-pane-logs", "windows-pane-storyboard"] {
+            assert!(names.contains(&n), "{n}");
+        }
+        assert_eq!(PANE_SCENES.len(), 17);
     }
 
     #[test]

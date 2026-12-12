@@ -12,11 +12,12 @@ simee list --platform android --form-factor watch
 simee devices                                # the same command: `devices` is the API method's and the MCP tool's name
 simee form-factors
 simee doctor                                 # this host's setup: features on or off and why, each finding with a fix (--json)
+simee doctor --fix [--yes]                   # run the fixes that need no sudo or Apple ID (Android installs), after one confirmation, then check again
 ```
 
 `doctor` is the API method of the same name (so MCP and the desktop run it too); the CLI renders
 it. It reads this host, nothing else, and changes nothing. On a Mac it checks the chip, macOS, Xcode
-(and its license and first launch) and Hypervisor.framework; on Linux, `/dev/kvm` (present, and this
+(its license, first launch, and CoreSimulator's version against Xcode's (when Xcode's can be read)) and Hypervisor.framework; on Linux, `/dev/kvm` (present, and this
 user can open it); on Windows, the Windows Hypervisor Platform. On every host it checks Android's
 SDK root (and which variable chose it), the AVD home, adb (path, version, whether its server
 answers), the renderer and its source, installed images against the host's ABI, the one `emu` a
@@ -52,6 +53,7 @@ simee stylus iPad 400 1300 --to 1400 1700    # an Apple Pencil stroke (or X Y [t
 simee fold Duo unfold                        # an iPhone Duo (iOS 27.1 on): the inner screen; `fold`, a posture, 0-180
 simee launch Phone com.example.app --ui-trace # with the SwiftUI tracer inserted, then:
 simee ui-updates Phone com.example.app       # its view body evaluations over 5 s (--source instruments, --duration, --top)
+simee prototype-launch Phone com.example.app # AutoMobile's prototype agent inserted: prints its port and token
 simee fold Duo closed --motion hand          # a replay of SpringBoard's hand recording (--band); --duration, --profile, --orientation
 simee tap Duo 1132 557                       # the screen in use; --display outer|inner names one
 ```
@@ -76,6 +78,8 @@ simee --set ~/farm/sims screenshot farm-1 shot.png
 simee --set ~/farm/sims list
 simee --set ~/farm/sims shutdown farm-1 && simee --set ~/farm/sims delete farm-1
 ```
+
+**Journal (`journal`).** `simee journal <device>` lists what a lease changed on an Android device (`--reveal` shows the values); `--revert [--to-seq N]` puts it back. Both need `simee serve`: the journal lives in the server.
 
 **Leasing a device (`device-lease`).** `simee --owner ci device-lease <device> acquire --ttl 300` gives the owner
 `ci` the device for 5 minutes (`renew`, `release`, `force` and `status` are the other actions; every action but `status` needs `simee serve` and fails without it,

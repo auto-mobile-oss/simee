@@ -20,6 +20,7 @@ pub mod controller;
 pub mod h4;
 pub mod hci;
 pub mod netsim;
+pub mod peripheral;
 pub mod uwb;
 
 use std::sync::Arc;

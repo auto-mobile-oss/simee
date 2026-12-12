@@ -137,7 +137,7 @@ fn descriptions_say_what_a_method_does_where_and_in_what_units() {
     assert!(find("fold").contains("Platforms: Android, iOS."), "the iPhone Duo folds too");
     assert!(find("appearance").contains("Platforms: Android, iOS."));
     assert!(find("dynamic_island").contains("Platforms: iOS."));
-    assert!(find("boot").contains("task") && find("boot").contains("Can take a while"));
+    assert!(find("boot").contains("task") && find("boot").contains("Long-running"));
     assert!(!find("tap").contains("task"));
     // Coordinates in device pixels where the method takes them; not for the touchpad's own units.
     for m in ["tap", "swipe", "touch", "stylus", "pointer"] {
@@ -470,7 +470,7 @@ fn a_scene_render_is_an_image_and_offers_no_path() {
 
 #[test]
 fn the_docs_list_every_destructive_tool() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::docs_gen::repo_root();
     if !root.join("crates/sim-mcp/Cargo.toml").is_file() {
         eprintln!("skipped: not in the simee workspace, so docs/mcp.md isn't here");
         return;
@@ -502,7 +502,7 @@ fn the_docs_list_every_destructive_tool() {
 fn the_docs_name_every_tool_and_resource() {
     // docs/mcp.md lives at the repository root, outside the published crate: in the
     // workspace a missing doc fails, from an unpacked .crate the test has nothing to check.
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::docs_gen::repo_root();
     if !root.join("crates/sim-mcp/Cargo.toml").is_file() {
         eprintln!("skipped: not in the simee workspace, so docs/mcp.md isn't here");
         return;
@@ -646,8 +646,9 @@ fn the_record_toolset_is_not_in_core_and_a_call_to_it_names_the_toolset() {
     assert_eq!(by("record_start")["destructiveHint"], false);
 }
 
-/// A bare "iOS only" / "Android only" note is dropped when the `Parameters:` line lists the
-/// parameter under that platform, and kept when it doesn't (or says more than the platform).
+/// An "iOS only" / "Android only" note, bare or as the last part of a description, is dropped when
+/// the `Parameters:` line lists the parameter under that platform, and kept when it doesn't (or
+/// the note leads and more follows).
 #[test]
 fn a_platform_note_the_parameters_line_repeats_is_dropped() {
     let install = input("install");
@@ -658,6 +659,8 @@ fn a_platform_note_the_parameters_line_repeats_is_dropped() {
     // A note that adds to the platform stays.
     let create = input("create");
     assert!(create["properties"]["system_image"]["description"].as_str().is_some_and(|d| d.starts_with("Android only")), "{create}");
+    // `launch`'s backend is listed under Android: its shared note stays, the platform goes (#2439).
+    assert_eq!(input("launch")["properties"]["backend"]["description"], "auto prefers native");
 }
 
 /// The default toolset's `tools/list`, pinned: a change to a description, schema or annotation of

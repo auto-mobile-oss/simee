@@ -11,7 +11,7 @@
 //! Only what's needed for config cycles is modeled: IDs, command/status, class, BAR sizing, a
 //! capability list and the writable bytes a function declares.
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use crate::bus::{MmioDevice, le_value, set_le};
 
@@ -414,6 +414,9 @@ pub fn piix3_isa_bridge() -> ConfigSpace {
         .with_registers(PIIX3_PIRQ_ROUTES, &[0x80; 4], &[0x8f; 4])
 }
 
+/// A function on bus 0: (device, function, config space).
+type Slot = (u8, u8, Arc<dyn PciConfig>);
+
 /// Type 1 config address register: enable bit, then bus, device, function, register.
 const CONFIG_ENABLE: u32 = 1 << 31;
 
@@ -427,39 +430,42 @@ const CONFIG_ENABLE: u32 = 1 << 31;
 pub struct PciBus {
     address: AtomicU32,
     /// (device, function, config space), at most one per pair.
-    fns: Vec<(u8, u8, Arc<dyn PciConfig>)>,
+    fns: RwLock<Vec<Slot>>,
 }
 
 impl PciBus {
     /// An empty bus 0.
     pub fn empty() -> PciBus {
-        PciBus { address: AtomicU32::new(0), fns: Vec::new() }
+        PciBus { address: AtomicU32::new(0), fns: RwLock::new(Vec::new()) }
     }
 
     /// Stock's `pc` board's bus 0: the i440FX host bridge at 00:00.0 and the PIIX3 ISA bridge
     /// at 00:01.0. The machine adds its own functions with [`PciBus::add`].
     pub fn pc() -> PciBus {
-        let mut bus = PciBus::empty();
+        let bus = PciBus::empty();
         bus.add(0, 0, Arc::new(Mutex::new(i440fx_host_bridge())));
         bus.add(1, 0, Arc::new(Mutex::new(piix3_isa_bridge())));
         bus
     }
 
     /// Puts `f` at `dev`.`func` on bus 0. Panics on a taken or out-of-range slot: the board is
-    /// static.
-    pub fn add(&mut self, dev: u8, func: u8, f: Arc<dyn PciConfig>) {
+    /// static. Takes `&self` so a bus already behind the port bus can still be populated before
+    /// the guest runs.
+    pub fn add(&self, dev: u8, func: u8, f: Arc<dyn PciConfig>) {
         assert!(dev < 32 && func < 8, "no slot {dev:02x}.{func}");
-        assert!(self.find(dev, func).is_none(), "slot 00:{dev:02x}.{func} is taken");
-        self.fns.push((dev, func, f));
+        let mut fns = self.fns.write().unwrap_or_else(|p| p.into_inner());
+        assert!(!fns.iter().any(|(d, g, _)| (*d, *g) == (dev, func)), "slot 00:{dev:02x}.{func} is taken");
+        fns.push((dev, func, f));
     }
 
-    fn find(&self, dev: u8, func: u8) -> Option<&Arc<dyn PciConfig>> {
-        self.fns.iter().find(|(d, f, _)| (*d, *f) == (dev, func)).map(|(_, _, c)| c)
+    fn find(&self, dev: u8, func: u8) -> Option<Arc<dyn PciConfig>> {
+        let fns = self.fns.read().unwrap_or_else(|p| p.into_inner());
+        fns.iter().find(|(d, f, _)| (*d, *f) == (dev, func)).map(|(_, _, c)| c.clone())
     }
 
     /// The function a config address selects, and the dword-aligned register; `None` with the
     /// enable bit clear, on another bus or at an empty slot.
-    fn select(&self, address: u32) -> Option<(&Arc<dyn PciConfig>, usize)> {
+    fn select(&self, address: u32) -> Option<(Arc<dyn PciConfig>, usize)> {
         if address & CONFIG_ENABLE == 0 || (address >> 16) & 0xff != 0 {
             return None;
         }
@@ -600,5 +606,173 @@ mod tests {
         c.write(0x3d, &[4]);
         c.read(0x3c, &mut b);
         assert_eq!(b, [11, 1], "the line is the guest's, the pin is fixed");
+    }
+
+    /// The type 1 address of `dev`.`func` register `reg` on `bus`, enable bit set.
+    fn addr(bus: u8, dev: u8, func: u8, reg: u8) -> u32 {
+        CONFIG_ENABLE | u32::from(bus) << 16 | u32::from(dev) << 11 | u32::from(func) << 8 | u32::from(reg)
+    }
+
+    fn data_read32(b: &PciBus) -> u32 {
+        let mut d = [0u8; 4];
+        b.config_data_read(0, &mut d);
+        u32::from_le_bytes(d)
+    }
+
+    fn plain(vendor: u16, device: u16) -> PciFunction {
+        PciFunction { vendor, device, class: 0xff_00_00, bars: vec![] }
+    }
+
+    #[test]
+    fn the_bus_answers_only_an_enabled_bus_0_slot_that_is_populated() {
+        let b = PciBus::pc();
+        b.config_address_write(addr(0, 0, 0, 0));
+        assert_eq!(data_read32(&b), 0x1237_8086);
+        b.config_address_write(addr(0, 0, 0, 0) & !CONFIG_ENABLE);
+        assert_eq!(data_read32(&b), !0, "enable bit clear");
+        b.config_address_write(addr(1, 0, 0, 0));
+        assert_eq!(data_read32(&b), !0, "another bus");
+        b.config_address_write(addr(0, 5, 0, 0));
+        assert_eq!(data_read32(&b), !0, "empty slot");
+        b.config_address_write(addr(0, 0, 1, 0));
+        assert_eq!(data_read32(&b), !0, "empty function");
+    }
+
+    #[test]
+    fn writes_to_nothing_are_dropped() {
+        let b = PciBus::empty();
+        let c = Arc::new(Mutex::new(ConfigSpace::new(plain(0x1234, 0x5678))));
+        b.add(3, 0, c.clone());
+        for a in [addr(0, 3, 0, 0x3c) & !CONFIG_ENABLE, addr(2, 3, 0, 0x3c), addr(0, 4, 0, 0x3c)] {
+            b.config_address_write(a);
+            b.config_data_write(0, &[7]);
+        }
+        let mut d = [0u8; 1];
+        c.config_read(0x3c, &mut d);
+        assert_eq!(d, [0xff], "the line is untouched");
+        b.config_address_write(addr(0, 3, 0, 0x3c));
+        b.config_data_write(0, &[7]);
+        c.config_read(0x3c, &mut d);
+        assert_eq!(d, [7], "an addressed write lands");
+    }
+
+    #[test]
+    fn the_address_register_reads_back_without_reserved_bits() {
+        let b = PciBus::empty();
+        b.config_address_write(0xffff_ffff);
+        assert_eq!(b.config_address_read(), 0x80ff_fffc);
+        b.config_address_write(addr(0, 1, 2, 0x40));
+        assert_eq!(b.config_address_read(), addr(0, 1, 2, 0x40));
+    }
+
+    #[test]
+    fn data_port_byte_lanes_reach_the_right_bytes() {
+        let b = PciBus::empty();
+        let c = Arc::new(Mutex::new(ConfigSpace::new(plain(0x1234, 0x5678)).with_registers(0x40, &[0; 4], &[0xff; 4])));
+        b.add(2, 0, c.clone());
+        b.config_address_write(addr(0, 2, 0, 0x40));
+        for (lane, v) in [(0u8, 0xa1u8), (1, 0xb2), (2, 0xc3), (3, 0xd4)] {
+            b.config_data_write(lane, &[v]);
+        }
+        assert_eq!(data_read32(&b), 0xd4c3_b2a1);
+        for (lane, v) in [(0u8, 0xa1u8), (1, 0xb2), (2, 0xc3), (3, 0xd4)] {
+            let mut d = [0u8; 1];
+            b.config_data_read(lane, &mut d);
+            assert_eq!(d, [v], "lane {lane}");
+        }
+        let mut w = [0u8; 2];
+        b.config_data_read(2, &mut w);
+        assert_eq!(w, [0xc3, 0xd4], "a word at 0xcfe");
+        b.config_data_write(2, &[0x11, 0x22]);
+        assert_eq!(data_read32(&b), 0x2211_b2a1);
+        b.config_address_write(addr(0, 2, 0, 0x01));
+        let mut d = [0u8; 1];
+        b.config_data_read(1, &mut d);
+        assert_eq!(d, [0x12], "the register is dword aligned, the lane picks the byte (vendor high byte)");
+    }
+
+    #[test]
+    fn the_pc_board_has_the_i440fx_and_the_piix3() {
+        let b = PciBus::pc();
+        b.config_address_write(addr(0, 0, 0, 0));
+        assert_eq!(data_read32(&b), 0x1237_8086, "i440FX at 00:00.0");
+        b.config_address_write(addr(0, 1, 0, 0));
+        assert_eq!(data_read32(&b), 0x7000_8086, "PIIX3 at 00:01.0");
+        b.config_address_write(addr(0, 1, 0, 0x0c));
+        assert_eq!(data_read32(&b) >> 16 & 0xff, 0x80, "PIIX3 is multi-function");
+    }
+
+    #[test]
+    #[should_panic(expected = "no slot 20.0")]
+    fn adding_to_an_out_of_range_device_panics() {
+        PciBus::empty().add(32, 0, Arc::new(Mutex::new(ConfigSpace::new(plain(1, 2)))));
+    }
+
+    #[test]
+    #[should_panic(expected = "no slot 00.8")]
+    fn adding_to_an_out_of_range_function_panics() {
+        PciBus::empty().add(0, 8, Arc::new(Mutex::new(ConfigSpace::new(plain(1, 2)))));
+    }
+
+    #[test]
+    #[should_panic(expected = "is taken")]
+    fn adding_to_a_taken_slot_panics() {
+        let b = PciBus::pc();
+        b.add(1, 0, Arc::new(Mutex::new(ConfigSpace::new(plain(1, 2)))));
+    }
+
+    #[test]
+    fn capabilities_chain_from_the_pointer_and_set_the_status_bit() {
+        let mut c = ConfigSpace::new(plain(0x1234, 0x5678));
+        let mut b = [0u8; 1];
+        c.read(0x34, &mut b);
+        assert_eq!(b, [0], "no list yet");
+        let a = c.add_capability(0x09, &[1, 2, 3], &[0; 3]);
+        let z = c.add_capability(0x11, &[4; 6], &[0; 6]);
+        assert_eq!((a, z), (0x40, 0x48), "each starts on a dword");
+        let mut w = [0u8; 2];
+        c.read(0x06, &mut w);
+        assert_ne!(w[0] & 0x10, 0, "status bit 4: capabilities list (FnState sets it for every function)");
+        c.read(0x34, &mut b);
+        assert_eq!(b, [0x40]);
+        let mut cap = [0u8; 5];
+        c.read(0x40, &mut cap);
+        assert_eq!(cap, [0x09, 0x48, 1, 2, 3]);
+        c.read(0x48, &mut cap[..2]);
+        assert_eq!(&cap[..2], [0x11, 0], "the last capability ends the chain");
+    }
+
+    #[test]
+    fn registers_keep_their_read_only_bits() {
+        let mut c = ConfigSpace::new(plain(0x1234, 0x5678)).with_registers(0x60, &[0x80, 0x55], &[0x8f, 0x00]);
+        let mut d = [0u8; 2];
+        c.read(0x60, &mut d);
+        assert_eq!(d, [0x80, 0x55]);
+        c.write(0x60, &[0x0b, 0xaa]);
+        c.read(0x60, &mut d);
+        assert_eq!(d, [0x0b, 0x55], "masked bits take the write, the rest stay");
+        c.write(0x60, &[0xff]);
+        c.read(0x60, &mut d);
+        assert_eq!(d[0], 0x8f, "read-only bits 4-6 keep their power-on zeros");
+    }
+
+    #[test]
+    fn reset_clears_the_command_and_bars_and_restores_registers() {
+        let f = PciFunction {
+            vendor: 0x1234,
+            device: 0x5678,
+            class: 0xff_00_00,
+            bars: vec![(0, Bar { kind: BarKind::Mem32, addr: 0, size: 0x1000 })],
+        };
+        let mut c = ConfigSpace::new(f).with_registers(0x60, &[0x80], &[0xff]);
+        c.write(0x10, &0xfe00_0000u32.to_le_bytes());
+        c.write(0x04, &[2, 0]);
+        c.write(0x60, &[0x01]);
+        assert_eq!((c.command(), c.bar_addr(0)), (2, 0xfe00_0000));
+        c.reset();
+        assert_eq!((c.command(), c.bar_addr(0)), (0, 0));
+        let mut d = [0u8; 1];
+        c.read(0x60, &mut d);
+        assert_eq!(d, [0x80]);
     }
 }

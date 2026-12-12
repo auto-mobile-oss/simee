@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sim_a11y::act::{self, Act, Acted, Global};
 use sim_a11y::wire::{self, DiffFrame, Frame, FrameReader, Message, ObserveFrame, Request};
+use sim_core::ui_events::{self, UiEvent};
 
 use crate::apps::{Adb, failure};
 use crate::compose_inspector::fnv1a;
@@ -472,6 +473,12 @@ impl Adb {
         format!("the UI server couldn't start: {}{named}", why.trim_start_matches("busy: "))
     }
 
+    /// Whether a UI server serves now (`ui_stop` would stop one), without starting or touching it.
+    pub fn ui_running(&self) -> Result<bool, String> {
+        let probe = parse_probe(&self.shell(&probe_script(), self.deadlines.query)?);
+        Ok(matches!(probe.running, Some((_, _, true))))
+    }
+
     /// Stops the UI server if one runs: asks it to release UiAutomation and exit, and kills it when it
     /// doesn't answer (only the process the pid file names, and only if it is a `SimeeUi` server).
     /// `true` when one was running.
@@ -624,8 +631,8 @@ impl UiClient {
         loop {
             match self.expect("observe", deadline)? {
                 Message::Observe(v) => return Ok(v),
-                // A diff from an earlier watch on this connection: not the answer.
-                Message::Diff(_) | Message::Pong { .. } | Message::Unwatched => {}
+                // A diff or an event from an earlier watch on this connection: not the answer.
+                Message::Diff(_) | Message::Event(_) | Message::Pong { .. } | Message::Unwatched => {}
                 other => return Err(format!("the UI server answered `observe` with {other:?}")),
             }
         }
@@ -658,7 +665,7 @@ impl UiClient {
                     let frame = whole(&v)?;
                     return Ok(Watch { frame, client: self, resyncing: false, after_resync: false });
                 }
-                Message::Diff(_) | Message::Pong { .. } | Message::Unwatched => {}
+                Message::Diff(_) | Message::Event(_) | Message::Pong { .. } | Message::Unwatched => {}
                 other => return Err(format!("the UI server answered `watch` with {other:?}")),
             }
         }
@@ -744,6 +751,9 @@ pub enum Update {
     /// client fell behind): `watch`'s `reset: true`. It is another read than the one held; the
     /// read held, resent (a resync on an unchanged screen), isn't reported.
     Reset(Box<ObserveFrame>),
+    /// A transient UI event (#3048): a toast, snackbar, live region, announcement or notification,
+    /// stamped with when it arrived. It changes nothing in [`Watch::frame`].
+    Event(Box<UiEvent>),
 }
 
 /// A running watch: the frame as of the last diff.
@@ -763,7 +773,10 @@ impl Watch {
         &self.frame
     }
 
-    /// The next change within `timeout`, applied to [`Watch::frame`]; `None` when nothing changed.
+    /// The next change within `timeout`, applied to [`Watch::frame`], or the next transient UI
+    /// event (#3048); `None` when nothing changed. An event the server sent that isn't transient UI
+    /// is skipped; the repeats of one appearance are the feed's to drop
+    /// (`sim_core::ui_events::Dedupe`).
     ///
     /// A diff that doesn't apply (`docs/observe.md` "Applying a diff" refused it) resyncs: `watch`
     /// again, diffs skipped until the server's whole frame, which comes back as a reset. A whole
@@ -801,6 +814,11 @@ impl Watch {
                     self.after_resync = true;
                     if let Some(typed) = typed {
                         return Ok(Some(Update::Reset(Box::new(typed))));
+                    }
+                }
+                Some(Message::Event(raw)) => {
+                    if let Some(event) = ui_events::from_android(&raw, sim_hostclock::mono_ns()) {
+                        return Ok(Some(Update::Event(Box::new(event))));
                     }
                 }
                 Some(Message::Error { code, msg }) => return Err(format!("the UI server's watch failed ({code}): {msg}")),

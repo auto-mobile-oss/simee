@@ -1,0 +1,12 @@
+// Copies of ondevice/test/fixtures/android/content-seed/*.txt (the whole directory's
+// provenance is ondevice/test/fixtures/android/provenance.jsonc), kept here because sim-core is
+// published and its tests can't include_str! across crates.
+{
+  "provenance": "captured",
+  "summary": "adb content insert/query/delete, seeder broadcast and SMS role-holder output for seedContent",
+  "source": "AutoMobile PR #17981 device runs on issue #14119; its SeedContent test calls them real captures",
+  "capturedOn": [
+    { "device": "Pixel 8 AVD (google_apis arm64)", "os": "Android API 35", "formFactor": "phone" }
+  ],
+  "date": "2026-11-11"
+}

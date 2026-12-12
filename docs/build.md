@@ -149,7 +149,11 @@ build scripts are most of what these jobs link. Ubuntu's signed package installs
 `scripts/ci/apt-install.sh` line (no third-party action to pin), and the action fails unless a
 probe binary's `.comment` names mold. It is CI only: `.cargo/config.toml` doesn't name it, so a
 Linux contributor without mold builds as before. `kvm-arm64-smoke` (an aarch64 cross build) and
-the macOS and Windows jobs are unchanged; on macOS, `ld64.lld` lost to ld-prime above.
+the macOS jobs are unchanged; on macOS, `ld64.lld` lost to ld-prime above. Windows' `windows` job
+can link with the toolchain's rust-lld (lld-link) as a trial: `windows.yml`'s `lld` dispatch input
+sets `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld` for that job only, after rust-cache
+restores main's entry. It is off for pull requests until dispatched runs show it faster; the
+`from-source` job, release.yml and the desktop workflows keep MSVC's link.exe either way.
 
 The action sets `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER` to `scripts/ci/mold-cc.sh`, a `cc`
 that ends its arguments with `-fuse-ld=mold` (the last `-fuse-ld` wins over rustc's lld one). It
@@ -170,7 +174,8 @@ sccache was not added. With rust-cache warm, a run recompiles only the workspace
 a pull request changes and sccache would miss on too; it would help only on a key change (a
 lockfile or toolchain bump), and its GitHub Actions backend stores each compiled unit as its own
 entry in the same 10 GB cache that rust-cache keeps near 8 GB (#1977), evicting rust-cache's
-entries. The coverage merge (about 160 s) is a larger target than either.
+entries. The coverage merge (about 160 s) is a larger target than either; the prune that ran before it
+now runs only after a failed report (#3233, 48-76 s a run).
 
 ## Caching the workspace crates (#2629)
 
@@ -368,10 +373,16 @@ change to CI's build:
 1. Take the three green `push` runs of `ci.yml` on main before the merge and the first three after
    the run that saved the new cache entries (warm against warm). A pull request's own runs are
    cold when the change moves rust-cache's key; compare those only against cold main runs.
-2. Per job, per run: `gh run view <id> --repo auto-mobile-oss/simee --json jobs` gives `startedAt` and
-   `completedAt`; per step, `gh api repos/auto-mobile-oss/simee/actions/runs/<id>/jobs` gives the steps'
-   `started_at` and `completed_at`; `gh run view --job <job id> --log | grep 'Finished'` splits a
-   step into compiling and running.
+2. Per job and run, for pull-request runs: `python3 -I scripts/ci/pr-wall-time.py --since <date>`
+   (`--runs N` for the last N; `--json` for the machine form; `--from <dir>` reads saved responses)
+   prints each run's wall time, the job that finished last, and every job's queue wait and run time
+   with the median and p90. It uses the definitions above: wall time runs from the run's first job
+   created to `ci-ok` completed, skipped jobs are left out, and `plan`, `mac-route`, `checks`,
+   `mac-runner-*` and `ci-ok` are never named last or longest. It reads `pull_request` runs only: for
+   a main `push` run, `gh run view <id> --repo auto-mobile-oss/simee --json jobs` gives each job's
+   `startedAt` and `completedAt`. Per step, `gh api repos/auto-mobile-oss/simee/actions/runs/<id>/jobs`
+   gives `started_at` and `completed_at`, and `gh run view --job <job id> --log | grep 'Finished'`
+   splits a step into compiling and running.
 3. Report the median of the three per job, before and after, with the run ids, labeled "GitHub
    runner, not quiet-host". Runner load varies by 20% between runs (`linux` above: 619-753 s), so a
    change smaller than that needs more runs before it is called a win.
@@ -431,6 +442,19 @@ lowers CPU-seconds wherever a change stops recompiling dependents.
 Every change recompiles 18 crates (`simee-core` and the 17 that depend on it, as the epic says),
 whichever module it is in; that is the number the split lowers. Wall time varied with the other
 lanes' load (17 to 39 s for the same change); CPU did not (74-84 s).
+
+## Slow tests (#3474)
+
+`python3 -I scripts/ci/slow-tests.py` reads the JUnit report `cargo nextest run --profile ci`
+writes (`target/nextest/ci/junit.xml`) and prints the 10 slowest tests as a Markdown table (binary,
+test, seconds), ready for a job summary. It exits 1 when a test that is not in
+`scripts/ci/slow-tests.baseline` took longer than 3 s (`--budget`), or one that is took more than
+25% (`--margin`) past its recorded time, and prints a `::warning::` line per test under
+`GITHUB_ACTIONS`. A report that is missing, empty or malformed exits 2. `--write-baseline` rewrites
+the baseline from the report (one sorted `binary test seconds` line per test over the budget), which
+is how a slow test is accepted. Tested by `scripts/ci/test-slow-tests.sh` on a real report and an
+edited copy (`scripts/ci/testdata/slow-tests/`). No workflow runs it yet; wiring it into `ci.yml` is
+the workflow side's follow-up.
 
 ## The module coupling scan
 
@@ -685,3 +709,41 @@ rows above; if the two units together are under about 20 s at `-j 4`, the extra 
 cost more than they save, as the clean build above shows. This is a recommendation, not a filed
 epic: the issue asks for one only "if the numbers say so", and the numbers say the first step is a
 prerequisite whose payoff is unmeasured.
+
+### Split step 1: `sim-api-core` (#3380)
+
+Step 1 of the plan above: `params`, `progress`, `transport` and `shutdown` moved to a crate below
+`sim-api` (`simee-api-core`, 2,361 lines with their tests), and `Methods`, a trait with the table's
+`call` and `resolve`, which `Session` implements, is the seam. `sim-api` re-exports the moved
+modules, so no path in it or in a caller changed.
+
+Two choices differ from the plan's wording:
+
+- `Session` stays in `sim-api`. Its fields are each backend's own session (`ios`, `android`,
+  `prefs`, `observe`, `camera`, `lease`), types of modules that are still there; moving it would
+  move them. A crate below `sim-api` takes `&mut dyn Methods` for the calls it makes through the
+  table, and keeps its own session state. Whether `Session` itself becomes generic is step 2's
+  question, once the first leaf shows what it needs.
+- The one thing `shutdown` reached up for, stopping the setup step on a second signal
+  (`tooling::setup::signal_active_group`), is a hook (`on_hard_exit`) that `sim-api`'s `watch`
+  fills in; the end-to-end shutdown tests, which run the real method table in a child process,
+  stay in `sim-api` (`shutdown_tests.rs`).
+
+`cargo test -p simee-api --no-run -j 4 --timings`, a clean target dir (dependencies fetched
+first), a 4-CPU, 7 GB Linux VM, 2026-12-12, no incremental output and no debug info
+(`scripts/low-disk.sh env`), one clean run each (not the quiet-host protocol: a development log,
+the same VM and day for both rows). The edit rebuild appends one comment line to
+`crates/sim-api/src/lib.rs`, then the same command, three runs:
+
+| Measurement | Before (`eb11fe3b`) | After | Change |
+|---|---|---|---|
+| Clean `simee-api` test build, wall | 180 s | 153 s | none claimed (one run each; the VM's spread is larger) |
+| `simee-api` lib unit | 31.3 s | 26.2 s | |
+| `simee-api` test unit | 71.0 s | 64.6 s | |
+| `simee-api-core` lib unit | | 0.7 s | |
+| `simee-api` edit rebuild, 3 runs | 93.4, 89.4, 88.3 s (median 89.4) | 85.9, 91.3, 96.8 s (median 91.3) | none (within spread) |
+
+The bar for this step is no regression, and it holds. The lib and test units together are 102 s
+before and 91 s after, one run each, which is inside what this VM varies by; the payoff is
+step 2's, as planned. The clean `--workspace` critical path was not remeasured: the VM's 11 GB of disk does
+not fit a whole-workspace test build.

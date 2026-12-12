@@ -7,6 +7,7 @@
 //!   complete without a userspace exit), and
 //!   `use_clock(&Arc<GuestClock>)` (lets the guest clock drive the vCPUs' counter offset, or
 //!   leaves it unbound where the backend doesn't yet; [`crate::clock::ClockBackend`]),
+//!   `use_api_level(Option<u32>)` (the image's API level, which sets whether the guest sees BTI),
 //!   `use_profiler(&Hub, &Arc<GuestRam>)` (lets the whole-system profiler sample the vCPUs,
 //!   [`crate::profile::hub`], or leaves it unbound), and
 //!   `start_vcpus(&Arc<Self>, &Arc<Cpus>, entry, dtb)`, which runs the vCPU threads until the
@@ -58,6 +59,8 @@ pub struct GicInfo {
     pub dist_base: u64,
     pub dist_size: u64,
     pub redist_base: u64,
+    /// `Some((base, size))` for a GICv2 (no redistributors; `redist_*` are unused).
+    pub v2_cpu_iface: Option<(u64, u64)>,
     /// Size of the whole redistributor region the backend allows (all vCPUs).
     pub redist_region_size: u64,
     /// First valid SPI INTID and how many follow it.

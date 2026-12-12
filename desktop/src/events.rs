@@ -13,8 +13,8 @@
 //! - **Follow.** While the cursor moves, each list keeps its highlighted row in view, until the
 //!   wheel scrolls it by hand: then a Follow chip shows, and pressing it (or a seek from the
 //!   list) follows again.
-//! - **Live.** With no recording playing, the Events pane says how to open or make one; the
-//!   recorder's live events are not listed yet.
+//! - **Live.** The Events pane also lists a device's SDK events from `sdk_events` ([`live`]); with
+//!   no recording playing and no device selected, it says how to open or make a recording.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -30,6 +30,8 @@ use sim_recording::timeline::{Cursor, Dir, Follow, Track};
 
 use crate::State;
 use crate::timeline::{Call, pages, tone_color};
+
+mod live;
 
 /// The rows a list keeps at most; past them it says the list is cut and the search narrows it.
 pub const MAX_ROWS: usize = 200_000;
@@ -275,6 +277,8 @@ pub struct Finds {
     pub logs: TextEdit,
     pub network: TextEdit,
     pub active: Option<Which>,
+    /// The Events pane's live source.
+    pub live: live::LiveSource,
 }
 
 impl Finds {
@@ -425,7 +429,7 @@ pub fn step(s: &mut State, which: Which, dir: Dir) -> bool {
 /// ↑ and ↓ after a press on a row step that list's rows, while its pane shows and no text field
 /// has the keys; before the device list's own arrows.
 pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some(which) = s.recorded_finds.active else { return false };
+    let Some(which) = s.debug.recordings.finds.active else { return false };
     let pane = match which {
         Which::Events => crate::sidebar::PaneId::Events,
         Which::Logs => crate::sidebar::PaneId::Logs,
@@ -449,7 +453,7 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
 /// One window poll: the playing session's finished reads and changed searches, and each
 /// following list's highlighted row kept in view. Whether anything changed.
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let finds = std::mem::take(&mut s.recorded_finds);
+    let finds = std::mem::take(&mut s.debug.recordings.finds);
     let changed = match at(s) {
         Some((r, cursor)) => {
             let mut changed = r.poll(&finds);
@@ -472,8 +476,14 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         }
         None => false,
     };
-    s.recorded_finds = finds;
-    changed
+    s.debug.recordings.finds = finds;
+    let reading = crate::sidebar::on_screen(s) == Some(crate::sidebar::PaneId::Events) && live::source(s) == live::Source::Live;
+    let (selected, api, waker) = (s.selected.clone(), s.api, s.waker.clone());
+    let source = &mut s.debug.recordings.finds.live;
+    if s.booter.is_some() {
+        source.auto = true;
+    }
+    changed | source.poll(selected.as_deref(), reading, api, waker)
 }
 
 fn row_el(r: &Row, key: String, lit: bool, t: Theme) -> El {
@@ -503,21 +513,23 @@ fn list_el(s: &State, which: Which, t: Theme) -> El {
     };
     let list = r.list(which);
     if which.searches() {
-        let field =
-            rune::text_input(if which == Which::Logs { &s.recorded_finds.logs } else { &s.recorded_finds.network }, type_::MONO_CAPTION)
-                .key(format!("{}-search", which.prefix()))
-                .label(format!("Search the recorded {}s", which.noun()))
-                .placeholder(if which == Which::Logs { "Search tag and message" } else { "Search method and URL" }, t.text_secondary)
-                .single_line()
-                .color(t.text)
-                .w_full()
-                .h(24.0)
-                .px(4.0)
-                .radius(radius::SM)
-                .fill(t.control_off);
+        let field = rune::text_input(
+            if which == Which::Logs { &s.debug.recordings.finds.logs } else { &s.debug.recordings.finds.network },
+            type_::MONO_CAPTION,
+        )
+        .key(format!("{}-search", which.prefix()))
+        .label(format!("Search the recorded {}s", which.noun()))
+        .placeholder(if which == Which::Logs { "Search tag and message" } else { "Search method and URL" }, t.text_secondary)
+        .single_line()
+        .color(t.text)
+        .w_full()
+        .h(24.0)
+        .px(4.0)
+        .radius(radius::SM)
+        .fill(t.control_off);
         let field = match which {
-            Which::Logs => field.on_edit(|s: &mut State| &mut s.recorded_finds.logs),
-            _ => field.on_edit(|s: &mut State| &mut s.recorded_finds.network),
+            Which::Logs => field.on_edit(|s: &mut State| &mut s.debug.recordings.finds.logs),
+            _ => field.on_edit(|s: &mut State| &mut s.debug.recordings.finds.network),
         };
         c = c.child(field);
     }
@@ -582,7 +594,7 @@ fn list_el(s: &State, which: Which, t: Theme) -> El {
                 row_el(row, row_key(which, i), lit == Some(i), t).on_press(move |s: &mut State| {
                     seek(s, which, i);
                     // ↑ and ↓ step the list from here.
-                    s.recorded_finds.active = Some(which);
+                    s.debug.recordings.finds.active = Some(which);
                 })
             },
         )
@@ -650,11 +662,13 @@ fn flow_detail(f: &Flow, t: Theme) -> El {
     c
 }
 
-/// The Events pane: the playing recording's events, else how to get some.
+/// The Events pane: the selected device's live SDK events or the playing recording's events,
+/// else how to get some.
 pub fn events_body(s: &State, t: Theme) -> El {
     let c =
         col().key("panel-events").w_full().h_full().gap(6.0).child(crate::sidebar::header(crate::sidebar::PaneId::Events, Vec::new(), t));
-    if s.player.shown().is_none() {
+    let src = live::source(s);
+    if s.player.shown().is_none() && src == live::Source::Recording {
         return c.child(
             text("Events show here while a recording plays: open one from Recordings, or record this device with the record button under its screen.".to_owned())
                 .key("rec-events-empty")
@@ -663,7 +677,8 @@ pub fn events_body(s: &State, t: Theme) -> El {
                 .wrap(),
         );
     }
-    c.child(list_el(s, Which::Events, t))
+    let c = c.child(live::source_bar(s, t));
+    c.child(if src == live::Source::Live { live::list_el(s, t) } else { list_el(s, Which::Events, t) })
 }
 
 /// The Logs or Network pane's body while a recording plays, when one does.
@@ -746,14 +761,26 @@ fn pane_scene(s: &mut State, pane: crate::sidebar::PaneId, dark: bool) {
     }
 }
 
+/// `sdk-events`: the Events pane on a device with the SDK's events, a gap row among them.
+fn live_scene(s: &mut State, dark: bool) {
+    crate::demo(s);
+    s.dark = dark;
+    s.prefs.current.pane = Some(crate::sidebar::PaneId::Events);
+    s.debug.pane = Some(crate::sidebar::PaneId::Events);
+    let device = s.selected.clone().unwrap_or_default();
+    s.debug.recordings.finds.live = live::LiveSource::fixed(&device, live::fixture_feed());
+}
+
 /// The Events, Logs and Network panes beside the playing screen, dark and light.
-pub static SCENES: [crate::Scene; 6] = [
+pub static SCENES: [crate::Scene; 8] = [
     ("playback-events", |s| pane_scene(s, crate::sidebar::PaneId::Events, true)),
     ("playback-events-light", |s| pane_scene(s, crate::sidebar::PaneId::Events, false)),
     ("playback-logs", |s| pane_scene(s, crate::sidebar::PaneId::Logs, true)),
     ("playback-logs-light", |s| pane_scene(s, crate::sidebar::PaneId::Logs, false)),
     ("playback-network", |s| pane_scene(s, crate::sidebar::PaneId::Network, true)),
     ("playback-network-light", |s| pane_scene(s, crate::sidebar::PaneId::Network, false)),
+    ("sdk-events", |s| live_scene(s, true)),
+    ("sdk-events-light", |s| live_scene(s, false)),
 ];
 
 #[cfg(test)]

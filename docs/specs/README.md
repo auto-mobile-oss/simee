@@ -20,6 +20,14 @@ Not modeled yet: host-key stacks, the release's reread-and-retry ("Lock order"),
 real time. The proptest conformance test that drives `sim_core::broker` through the spec's actions
 (#2461) is not here: that module is not on `main`.
 
+The file-backed table (#3334) needs no change to this model. Each table operation (acquire, renew,
+release, force, a gate check) runs under one exclusive file lock after dead processes' connection
+leases are dropped, so operations from different processes serialize exactly as the model's atomic
+lease transitions do; a holder's process dying is the model's `crash` (its connection lease goes, a
+`persist` lease stays to its expiry). What the spec doesn't cover is the file's own failure modes
+(an unreadable table, a clock step), which fall back to a per-process table and are tested in
+`sim_core::device_lease_store` and `sim_api::lease`.
+
 ### Invariants and properties
 
 | Name | Kind | Says |
@@ -47,8 +55,10 @@ real time. The proptest conformance test that drives `sim_core::broker` through 
 | `BrokerLeaseRevertNoLock.cfg` | `RevertComplete` violated in 10 states (finding 3) |
 
 The last three are the seeded design gaps: each must fail, and the failure is the evidence for the
-rule in the design doc. Findings 1 and 2 (does a plain acquire take the device lock; a resume budget
-for a claimed release) are open design decisions for #2461.
+rule in the design doc. Findings 1 and 2 are decided there ("Lock order": a plain acquire takes the
+device lock; "Crash recovery": a claimed release is resumed at most 3 times, then the device is
+marked dirty and the release finishes). #2461 and the maintainer implement them. The spec doesn't
+model the resume budget yet: `BrokerLease.cfg` passes `ReleasedIfMaintainerRecovers` without it.
 
 ### Check it
 

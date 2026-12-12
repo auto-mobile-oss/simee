@@ -1,0 +1,9 @@
+{
+  "provenance": "copied",
+  "summary": "Mock backend request conformance cases: sequential requests against one backend per case, each step naming the expected status, JSON body and headers. Engine ids come from a generator that yields fake-1, fake-2, ...; no randomness.",
+  "source": "https://github.com/auto-mobile-oss/auto-mobile at 9064fa8e98, test/fixtures/prototype-mock/requests.json",
+  "reason": "a conformance fixture both engines replay; copied unchanged. AutoMobile's actors.json is not copied: actors are not ported yet",
+  "parts": {
+    "requests.json": { "provenance": "copied", "summary": "Seven request cases", "source": "test/fixtures/prototype-mock/requests.json" }
+  }
+}

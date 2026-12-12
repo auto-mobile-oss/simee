@@ -173,23 +173,36 @@ mod tests {
 
     #[test]
     fn a_waiter_that_gives_up_leaves_the_others_their_turn() {
-        let q = Arc::new(Queue::default());
-        let first = q.enter("d", LONG).expect("first");
-        let late = {
-            let q = q.clone();
-            std::thread::spawn(move || q.enter("d", Duration::from_millis(30)).map(drop))
-        };
-        while q.len("d") < 2 {
-            std::thread::yield_now();
+        // The scene needs `late` queued ahead of `patient` and still waiting when `patient` joins. A
+        // loaded host may let `late`'s 30 ms run out before `patient` is queued: that run says
+        // nothing, so it is run again rather than waited on forever.
+        for _ in 0..100 {
+            let q = Arc::new(Queue::default());
+            let first = q.enter("d", LONG).expect("first");
+            let late = {
+                let q = q.clone();
+                std::thread::spawn(move || q.enter("d", Duration::from_millis(30)).map(drop))
+            };
+            while q.len("d") < 2 && !late.is_finished() {
+                std::thread::yield_now();
+            }
+            let patient = {
+                let q = q.clone();
+                std::thread::spawn(move || q.enter("d", LONG).map(drop))
+            };
+            while q.len("d") < 3 && !late.is_finished() {
+                std::thread::yield_now();
+            }
+            let queued_together = !late.is_finished();
+            assert!(late.join().expect("late").is_err());
+            drop(first);
+            patient.join().expect("patient").expect("got its turn");
+            assert_eq!(q.len("d"), 0);
+            if queued_together {
+                return;
+            }
         }
-        let patient = {
-            let q = q.clone();
-            std::thread::spawn(move || q.enter("d", LONG).map(drop))
-        };
-        assert!(late.join().expect("late").is_err());
-        drop(first);
-        patient.join().expect("patient").expect("got its turn");
-        assert_eq!(q.len("d"), 0);
+        panic!("`late` never waited alongside `patient`");
     }
 
     #[test]

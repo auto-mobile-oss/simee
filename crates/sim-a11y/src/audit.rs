@@ -1,0 +1,324 @@
+//! The tree-only WCAG rules of AutoMobile's accessibility audit (#3539, part of #672), over the
+//! shared [`A11yNode`] tree: `missing-content-description` (1.1.1), `touch-target-too-small`
+//! (2.5.5, 44 x 44 dp/pt) and `unlabeled-form-input` (3.3.2). Contrast needs pixels and lives in
+//! `sim-core`'s `contrast`.
+//!
+//! The conditions are ported from AutoMobile's `src/features/accessibility/WcagAudit.ts`
+//! (`checkMissingContentDescriptions` `:298-307`, `checkTouchTargetSizes` `:415-452`,
+//! `checkFormInputLabels` and `LABEL_GAP_DP` `:497-521`, `generateFingerprint` `:589-598`,
+//! `MAX_ACCESSIBILITY_VIOLATIONS` `:93` and `capAccessibilityViolations` `:106`) and
+//! `AuditElementProjection.ts` (a clickable container named by its descendants).
+//!
+//! Bounds are screen pixels on both platforms, so a size in dp/pt needs the pixels per unit:
+//! Android's `density / 160`, iOS's screen scale. The caller passes it, and when it is `None` the
+//! rules that need it say so in [`Report::not_evaluated`]; nothing is evaluated against a guess.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use serde::Serialize;
+use sha2::{Digest as _, Sha256};
+
+use super::{A11yNode, Bounds, Role};
+
+/// The most findings a report lists (AutoMobile's `MAX_ACCESSIBILITY_VIOLATIONS`).
+pub const MAX_FINDINGS: usize = 50;
+/// The smallest touch target, in dp (Android) or pt (iOS), on each side.
+pub const MIN_TARGET: f64 = 44.0;
+/// How far a label may sit from its input, in dp/pt (`LABEL_GAP_DP`).
+pub const LABEL_GAP: f64 = 50.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum Rule {
+    #[serde(rename = "missing-content-description")]
+    MissingContentDescription,
+    #[serde(rename = "touch-target-too-small")]
+    TouchTargetTooSmall,
+    #[serde(rename = "unlabeled-form-input")]
+    UnlabeledFormInput,
+}
+
+impl Rule {
+    pub const ALL: [Rule; 3] = [Rule::MissingContentDescription, Rule::TouchTargetTooSmall, Rule::UnlabeledFormInput];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Rule::MissingContentDescription => "missing-content-description",
+            Rule::TouchTargetTooSmall => "touch-target-too-small",
+            Rule::UnlabeledFormInput => "unlabeled-form-input",
+        }
+    }
+
+    /// The WCAG success criterion.
+    pub fn criterion(self) -> &'static str {
+        match self {
+            Rule::MissingContentDescription => "1.1.1",
+            Rule::TouchTargetTooSmall => "2.5.5",
+            Rule::UnlabeledFormInput => "3.3.2",
+        }
+    }
+
+    fn severity(self) -> Severity {
+        match self {
+            Rule::TouchTargetTooSmall => Severity::Warning,
+            _ => Severity::Error,
+        }
+    }
+}
+
+/// Most severe first when ordered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Finding {
+    pub rule: Rule,
+    pub severity: Severity,
+    pub criterion: &'static str,
+    /// The element's [`A11yNode::id`].
+    pub node: String,
+    pub message: String,
+    /// The measured size in whole dp/pt, rounded down (touch targets only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<(u32, u32)>,
+    /// Stable across reads of the same tree: a hash of the rule and the element's identity.
+    pub fingerprint: String,
+}
+
+/// A rule (or part of one) the audit could not run, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NotEvaluated {
+    pub rule: Rule,
+    pub reason: String,
+}
+
+/// What a cap left out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Truncated {
+    pub total: usize,
+    pub omitted: usize,
+    pub omitted_by_rule: BTreeMap<Rule, usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Report {
+    /// At most [`MAX_FINDINGS`], errors before warnings, detection order within each.
+    pub findings: Vec<Finding>,
+    /// Findings per rule before the cap.
+    pub summary: BTreeMap<Rule, usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<Truncated>,
+    pub not_evaluated: Vec<NotEvaluated>,
+}
+
+/// Pixels per dp for an Android density in dpi (`wm density`); `None` for 0 (a failed lookup).
+pub fn android_scale(density_dpi: u32) -> Option<f64> {
+    (density_dpi > 0).then(|| f64::from(density_dpi) / 160.0)
+}
+
+/// Runs the three rules over a tree. `px_per_unit` is the pixels per dp/pt, `None` when unknown.
+pub fn audit(root: &A11yNode, px_per_unit: Option<f64>) -> Report {
+    let scale = px_per_unit.filter(|s| s.is_finite() && *s > 0.0);
+    let mut nodes = Vec::new();
+    collect(root, &mut nodes);
+    let mut findings = missing_descriptions(&nodes);
+    let mut not_evaluated = Vec::new();
+    findings.extend(touch_targets(&nodes, scale, &mut not_evaluated));
+    findings.extend(unlabeled_inputs(&nodes, scale, &mut not_evaluated));
+    cap(findings, not_evaluated)
+}
+
+/// Orders by severity (stable) and applies [`MAX_FINDINGS`].
+pub fn cap(mut findings: Vec<Finding>, not_evaluated: Vec<NotEvaluated>) -> Report {
+    let mut summary: BTreeMap<Rule, usize> = Rule::ALL.iter().map(|r| (*r, 0)).collect();
+    for f in &findings {
+        *summary.entry(f.rule).or_default() += 1;
+    }
+    findings.sort_by_key(|f| f.severity);
+    let total = findings.len();
+    let truncated = (total > MAX_FINDINGS).then(|| {
+        let mut omitted_by_rule = BTreeMap::new();
+        for f in &findings[MAX_FINDINGS..] {
+            *omitted_by_rule.entry(f.rule).or_default() += 1;
+        }
+        Truncated { total, omitted: total - MAX_FINDINGS, omitted_by_rule }
+    });
+    findings.truncate(MAX_FINDINGS);
+    Report { findings, summary, truncated, not_evaluated }
+}
+
+fn collect<'a>(n: &'a A11yNode, out: &mut Vec<&'a A11yNode>) {
+    out.push(n);
+    for c in &n.children {
+        collect(c, out);
+    }
+}
+
+fn class(n: &A11yNode) -> Option<&str> {
+    n.native.get("class").and_then(|v| v.as_str())
+}
+
+fn clickable(n: &A11yNode) -> bool {
+    n.actions.iter().any(|a| a == "click" || a == "press")
+}
+
+/// The element names itself. An Android field's `text` is what was typed, which AutoMobile counts
+/// as a label; an iOS field's value is not one.
+fn has_own_name(n: &A11yNode) -> bool {
+    n.label.as_deref().is_some_and(|s| !s.is_empty()) || (class(n).is_some() && n.value.as_deref().is_some_and(|s| !s.is_empty()))
+}
+
+/// `missing-content-description`: a clickable, focusable or checkable element with no name, unless
+/// descendants name it (a clickable container is announced by their merged text).
+fn missing_descriptions(nodes: &[&A11yNode]) -> Vec<Finding> {
+    nodes
+        .iter()
+        .filter(|n| {
+            let interactive = clickable(n) || n.focusable == Some(true) || n.checked.is_some();
+            interactive && !has_own_name(n) && !(clickable(n) && descendant_named(n))
+        })
+        .map(|n| {
+            let kind = class(n).map_or_else(|| n.role.as_str().to_string(), str::to_string);
+            finding(Rule::MissingContentDescription, n, format!("Interactive element ({kind}) lacks an accessible label"), None)
+        })
+        .collect()
+}
+
+/// A descendant's label says something: a lone glyph ("•") doesn't name a control, any letter does.
+fn descendant_named(n: &A11yNode) -> bool {
+    n.children.iter().any(|c| c.label.as_deref().is_some_and(|s| s.chars().any(char::is_alphabetic)) || descendant_named(c))
+}
+
+/// `touch-target-too-small`: a clickable element under 44 dp/pt on either side.
+fn touch_targets(nodes: &[&A11yNode], scale: Option<f64>, not_evaluated: &mut Vec<NotEvaluated>) -> Vec<Finding> {
+    let rule = Rule::TouchTargetTooSmall;
+    let clickables: Vec<&&A11yNode> = nodes.iter().filter(|n| clickable(n)).collect();
+    let Some(scale) = scale else {
+        if !clickables.is_empty() {
+            not_evaluated
+                .push(NotEvaluated { rule, reason: "the pixels per dp/pt are unknown, and a size isn't judged against a guess".into() });
+        }
+        return Vec::new();
+    };
+    let min_px = MIN_TARGET * scale;
+    let mut out = Vec::new();
+    let mut boxless = 0;
+    for n in clickables {
+        let Some(b) = n.bounds else {
+            boxless += 1;
+            continue;
+        };
+        if f64::from(b.width) < min_px || f64::from(b.height) < min_px {
+            let (w, h) = ((f64::from(b.width) / scale).floor() as u32, (f64::from(b.height) / scale).floor() as u32);
+            let message = format!("Touch target is too small: {w}x{h} (minimum: 44x44)");
+            out.push(finding(rule, n, message, Some((w, h))));
+        }
+    }
+    if boxless > 0 {
+        not_evaluated.push(NotEvaluated { rule, reason: format!("{boxless} clickable element(s) have no bounds") });
+    }
+    out
+}
+
+fn is_input(n: &A11yNode) -> bool {
+    match class(n) {
+        Some(c) => ["EditText", "Spinner", "CheckBox", "RadioButton"].iter().any(|k| c.contains(k)),
+        None => matches!(n.role, Role::TextField | Role::Checkbox | Role::Radio),
+    }
+}
+
+/// Text that can label an input: a `TextView` (or a classless text node, as Compose and iOS draw
+/// them) with text.
+fn is_label_text(n: &A11yNode) -> bool {
+    let kind = match class(n) {
+        Some(c) => c.contains("TextView"),
+        None => matches!(n.role, Role::Text | Role::Heading),
+    };
+    kind && n.label.as_deref().is_some_and(|s| !s.is_empty()) && n.bounds.is_some()
+}
+
+/// `unlabeled-form-input`: an input with no name of its own and no label text within 50 dp/pt.
+fn unlabeled_inputs(nodes: &[&A11yNode], scale: Option<f64>, not_evaluated: &mut Vec<NotEvaluated>) -> Vec<Finding> {
+    let rule = Rule::UnlabeledFormInput;
+    let nameless: Vec<&&A11yNode> = nodes.iter().filter(|n| is_input(n) && !has_own_name(n)).collect();
+    if nameless.is_empty() {
+        return Vec::new();
+    }
+    let Some(scale) = scale else {
+        let reason = format!(
+            "the pixels per dp/pt are unknown, so {} input(s) without a label of their own can't be checked for a nearby one",
+            nameless.len()
+        );
+        not_evaluated.push(NotEvaluated { rule, reason });
+        return Vec::new();
+    };
+    let gate = LABEL_GAP * scale;
+    let labels: Vec<Bounds> = nodes.iter().filter(|n| is_label_text(n)).filter_map(|n| n.bounds).collect();
+    let mut out = Vec::new();
+    let mut boxless = 0;
+    for n in nameless {
+        let Some(b) = n.bounds else {
+            boxless += 1;
+            continue;
+        };
+        let nearest = labels.iter().map(|l| gap(&b, l)).fold(f64::INFINITY, f64::min);
+        if nearest > gate {
+            let kind = class(n).map_or_else(|| n.role.as_str().to_string(), str::to_string);
+            out.push(finding(rule, n, format!("Form input ({kind}) lacks an accessible label"), None));
+        }
+    }
+    if boxless > 0 {
+        not_evaluated.push(NotEvaluated { rule, reason: format!("{boxless} input(s) have no bounds to measure a label's distance from") });
+    }
+    out
+}
+
+/// The distance between the nearest edges of two boxes; 0 when they overlap or touch.
+fn gap(a: &Bounds, b: &Bounds) -> f64 {
+    let dx = 0.max(a.x - (b.x + b.width)).max(b.x - (a.x + a.width));
+    let dy = 0.max(a.y - (b.y + b.height)).max(b.y - (a.y + a.height));
+    f64::from(dx).hypot(f64::from(dy))
+}
+
+fn finding(rule: Rule, n: &A11yNode, message: String, size: Option<(u32, u32)>) -> Finding {
+    Finding {
+        rule,
+        severity: rule.severity(),
+        criterion: rule.criterion(),
+        node: n.id.clone(),
+        message,
+        size,
+        fingerprint: fingerprint(rule, n),
+    }
+}
+
+/// SHA-256 of the rule and the element's identity (its identifier, class or role, box in pixels
+/// and label), the first 128 bits in hex. The same fields AutoMobile hashes with MD5, so a
+/// baseline survives a re-read but not a layout change. Baselines compare simee's own values.
+pub fn fingerprint(rule: Rule, n: &A11yNode) -> String {
+    let b = n.bounds.unwrap_or_default();
+    let kind = class(n).unwrap_or_else(|| n.role.as_str());
+    let data = format!(
+        "{}\n{}\n{kind}\n{},{},{},{}\n{}",
+        rule.as_str(),
+        n.identifier.as_deref().unwrap_or_default(),
+        b.x,
+        b.y,
+        b.width,
+        b.height,
+        n.label.as_deref().unwrap_or_default()
+    );
+    let mut hex = String::with_capacity(32);
+    for byte in &Sha256::digest(data.as_bytes())[..16] {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+#[cfg(test)]
+#[path = "audit_tests.rs"]
+mod tests;

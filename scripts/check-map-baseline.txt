@@ -29,7 +29,6 @@ crates/emu-sdk/tests.rs
 crates/emu-sdk/update.rs
 crates/emu-sparse/macos.rs
 crates/emu-vmm/audio/
-crates/emu-vmm/bt/
 crates/emu-vmm/guest_ram.rs
 crates/emu-vmm/irq.rs
 crates/emu-vmm/net/
@@ -75,7 +74,6 @@ crates/sim-api/carplay_shim.rs
 crates/sim-api/catalog.rs
 crates/sim-api/certs.rs
 crates/sim-api/contrast.rs
-crates/sim-api/db/
 crates/sim-api/duo.rs
 crates/sim-api/environment.rs
 crates/sim-api/farm.rs
@@ -166,7 +164,6 @@ crates/sim-core/frame.rs
 crates/sim-core/frames.rs
 crates/sim-core/fuzzy.rs
 crates/sim-core/geometry.rs
-crates/sim-core/gesture.rs
 crates/sim-core/hang.rs
 crates/sim-core/hid.rs
 crates/sim-core/hinge_relay.rs
@@ -264,10 +261,8 @@ apps/simee/tooling_cli.rs
 desktop/admission.rs
 desktop/bezel.rs
 desktop/data.rs
-desktop/device_menu.rs
 desktop/disk_use.rs
 desktop/hud.rs
-desktop/jobs.rs
 desktop/link_control.rs
 desktop/list.rs
 desktop/look.rs
@@ -303,14 +298,11 @@ scripts/check-merge.sh
 scripts/check-new-crates.sh
 scripts/check.sh
 scripts/ci-scope.py
-scripts/coverage-prune.sh
-scripts/farm-bench-android.sh
 scripts/golden-bench.sh
 scripts/install-hooks.sh
 scripts/ios-safe-areas.sh
 scripts/ios-step-bench.py
 scripts/kvm-smoke.sh
-scripts/lint.sh
 scripts/live-demo.sh
 scripts/mcp-evals.sh
 scripts/publish.sh

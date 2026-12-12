@@ -17,6 +17,8 @@ use tungstenite::{Error as WsError, Message};
 
 use crate::apps::Adb;
 
+pub mod setup;
+
 /// How many unclaimed push events are kept; older ones are dropped first.
 const EVENT_BACKLOG: usize = 256;
 
@@ -131,6 +133,22 @@ impl Client {
     /// Push events that arrived while a call waited, oldest first.
     pub fn take_events(&mut self) -> Vec<Incoming> {
         self.events.drain(..).collect()
+    }
+
+    /// The next push event: one kept while a call waited, else the next frame that answers no
+    /// request, waiting up to `timeout` for it. `None` when none came. A reply that arrives after
+    /// its call gave up is skipped.
+    pub fn next_event(&mut self, timeout: Duration) -> Result<Option<Incoming>, Error> {
+        if let Some(event) = self.events.iter().position(|m| m.request_id().is_none()).and_then(|at| self.events.remove(at)) {
+            return Ok(Some(event));
+        }
+        let end = Instant::now() + timeout;
+        while let Some(message) = self.read(end)? {
+            if message.request_id().is_none() {
+                return Ok(Some(message));
+            }
+        }
+        Ok(None)
     }
 
     /// How many text frames were dropped because they weren't a JSON object with a `type`. A call

@@ -18,10 +18,18 @@ extend-exclude = [
   "crates/sim-core/testdata/compose-inspector-*.txt",
   # dumpsys captured from API 29 to 36 emulators (#2447): framework field names as they print them.
   "crates/sim-core/testdata/foreground/",
+  # swcd's database from an iOS 27.2 simulator (#3052): base64 data in a keyed archive.
+  "crates/sim-core/testdata/swc/",
+  # dumpsys activity activities from an API 36 tablet (#2483): framework field names as they print them.
+  "crates/sim-core/testdata/tasks/",
   # Accessibility trees captured from real pages, in the languages those pages are written in.
   "crates/sim-a11y/testdata/a11y-axserver-*.json",
+  "crates/sim-a11y/testdata/a11y-observe-*.jsonl",
   # An API 36 guest's settings tables as `settings list` prints them (Android's own key names).
   "crates/sim-core/testdata/settings-list-*.txt",
+  # The Actions API's answers that scripts/test-pr-wall-time.sh reads, saved as they came: GitHub's node
+  # IDs are random base64, not words. The README beside them is still checked.
+  "scripts/ci/testdata/pr-wall-time/*.json",
   # AutoMobile's prototype contract and shared corpus, copied unchanged (the fixtures spell "colour" and
   # name misspelled keys on purpose): both projects must run the same bytes.
   "crates/sim-prototype/contract/",
@@ -35,6 +43,14 @@ extend-exclude = [
   # The imported playground app's modules are nested one level deeper (#2487): British spellings, a
   # minified script and base64 fixtures.
   "ondevice/android/playground/",
+  # AutoMobile's iOS runner and its wire package, imported the same way (#2455).
+  "ondevice/ios/control-proxy/Sources/",
+  "ondevice/ios/control-proxy/Tests/",
+  "ondevice/ios/sdk-wire/Sources/",
+  "ondevice/ios/sdk-wire/Tests/",
+  # AutoMobile's iOS prototype agent, imported the same way (#2528).
+  "ondevice/ios/prototype-agent/Sources/",
+  "ondevice/ios/prototype-agent/Shaders/",
   "ondevice/test/",
   "ondevice/schemas/",
   "ondevice/samples/",
@@ -70,6 +86,8 @@ POM_LICENCE_NAME = "POM_LICENCE_NAME"
 POM_LICENCE_URL = "POM_LICENCE_URL"
 
 [default.extend-words]
+# AARE, the Android Auto reverse-engineering project (prototux/AARE), cited in docs/research/car-head-unit-arm64.md.
+AARE = "AARE"
 # iOS's Spotlight index daemon, `com.apple.searchd` (the slim profile, crates/sim-trace/src/launchd_profiles.rs).
 searchd = "searchd"
 # The 16550 UART's registers: THR (transmit holding register) and LSR's THRE bit.
@@ -123,3 +141,5 @@ nnot = "nnot"
 agai = "agai"
 rror = "rror"
 hom = "hom"
+# A prefix of "Allow" that the system-alert tests type on purpose: a near miss that must not pick the button.
+allo = "allo"

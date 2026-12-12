@@ -1,7 +1,9 @@
 //! Watches an HTTP/1.1 connection the proxy relays: each request head and body the device sends,
 //! each response the origin sends back, matched in order (keep-alive and pipelining alike). It
 //! only reads; a head it can't parse (or past 64 KiB) stops the watching, never the relay. An
-//! upgrade (`101 Switching Protocols`, a WebSocket) ends it too: what follows isn't HTTP.
+//! upgrade (`101 Switching Protocols`) ends it too: what follows isn't HTTP. The upgrade's
+//! exchange is logged at once; a WebSocket's frames go to `crate::ws` and reach its flow through
+//! [`Watcher::ws`] while the socket is open.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -189,6 +191,41 @@ pub struct H1 {
     /// ended (no request left open): bytes past that answer nothing.
     fed: u64,
     owed_until: u64,
+    /// A WebSocket upgrade's decoders and what they ended since the flow was last told.
+    ws: Option<Box<Upgraded>>,
+    /// Whether a WebSocket's frames are decoded (the plain relay's own counting watcher: no).
+    frames: bool,
+}
+
+/// An upgraded WebSocket connection being decoded.
+struct Upgraded {
+    session: crate::ws::Session,
+    started: Instant,
+    keep: usize,
+    bytes_up: u64,
+    bytes_down: u64,
+    /// Frames ended and not yet handed on: they hold the budget until they are.
+    pending: Vec<crate::ws::WsFrame>,
+    budget: Option<Arc<Budget>>,
+}
+
+impl Upgraded {
+    fn feed(&mut self, up: bool, data: &[u8], now: Instant) {
+        let n = data.len() as u64;
+        *(if up { &mut self.bytes_up } else { &mut self.bytes_down }) += n;
+        let at = now.saturating_duration_since(self.started).as_millis() as u64;
+        let frames = self.session.feed(up, data, at);
+        self.pending.extend(frames);
+    }
+}
+
+impl Drop for Upgraded {
+    fn drop(&mut self) {
+        let held: usize = self.pending.iter().map(crate::ws::WsFrame::held).sum();
+        if let Some(b) = &self.budget {
+            b.give(held);
+        }
+    }
 }
 
 impl H1 {
@@ -208,12 +245,20 @@ impl H1 {
             marks: std::collections::HashMap::new(),
             fed: 0,
             owed_until: 0,
+            ws: None,
+            frames: true,
         }
     }
 
     /// The same, its bodies' bytes taken from the proxy's `budget`.
     pub fn with_budget(mut self, budget: Arc<Budget>) -> Self {
         self.budget = Some(budget);
+        self
+    }
+
+    /// A watcher that counts and doesn't decode WebSocket frames.
+    pub(crate) fn without_frames(mut self) -> Self {
+        self.frames = false;
         self
     }
 
@@ -346,9 +391,30 @@ impl H1 {
                     x.responded = Some(now);
                     let no_body = x.method.eq_ignore_ascii_case("HEAD") || status == 204 || status == 304 || status == 101;
                     let f = if no_body { Framing::None } else { framing(&head.headers, true)? };
+                    let websocket = status == 101 && self.frames && crate::ws::is_websocket(&head.headers);
+                    let deflate = crate::ws::negotiated(&head.headers);
                     x.set_response_headers(head.headers);
                     if status == 101 {
-                        self.ended(rest.len(), done);
+                        let mut ended = Vec::new();
+                        self.ended(rest.len(), &mut ended);
+                        if let Some(mut exchange) = ended.pop() {
+                            if websocket {
+                                exchange.ws_open = true;
+                                let mut up = Upgraded {
+                                    session: crate::ws::Session::new(self.limit, self.budget.clone(), deflate),
+                                    started: exchange.started,
+                                    keep: self.limit,
+                                    bytes_up: exchange.bytes_up,
+                                    bytes_down: exchange.bytes_down + rest.len() as u64,
+                                    pending: Vec::new(),
+                                    budget: self.budget.clone(),
+                                };
+                                let at = now.saturating_duration_since(up.started).as_millis() as u64;
+                                up.pending = up.session.feed(false, &rest, at);
+                                self.ws = Some(Box::new(up));
+                            }
+                            done.push(exchange);
+                        }
                         self.stop(UPGRADED);
                         return Ok(());
                     }
@@ -389,7 +455,9 @@ impl H1 {
 
 impl Watcher for H1 {
     fn client(&mut self, data: &[u8], now: Instant) -> Vec<Exchange> {
-        if self.stopped.is_none()
+        if let Some(w) = &mut self.ws {
+            w.feed(true, data, now);
+        } else if self.stopped.is_none()
             && let Err(why) = self.request(data, now)
         {
             self.stop(why);
@@ -400,7 +468,9 @@ impl Watcher for H1 {
     fn server(&mut self, data: &[u8], now: Instant) -> Vec<Exchange> {
         let mut done = Vec::new();
         self.fed += data.len() as u64;
-        if self.stopped.is_none()
+        if let Some(w) = &mut self.ws {
+            w.feed(false, data, now);
+        } else if self.stopped.is_none()
             && let Err(why) = self.response(data, now, &mut done)
         {
             self.stop(why);
@@ -436,6 +506,28 @@ impl Watcher for H1 {
             }
         }
         out
+    }
+
+    fn ws(&mut self, now: Instant, closed: bool) -> Option<crate::ws::Delta> {
+        let w = self.ws.as_mut()?;
+        if w.pending.is_empty() && !closed {
+            return None;
+        }
+        let frames = std::mem::take(&mut w.pending);
+        let held = frames.iter().map(crate::ws::WsFrame::held).sum();
+        let d = crate::ws::Delta {
+            frames,
+            held,
+            keep: w.keep,
+            bytes_up: w.bytes_up,
+            bytes_down: w.bytes_down,
+            millis: now.saturating_duration_since(w.started).as_millis() as u64,
+            closed,
+        };
+        if closed {
+            self.ws = None;
+        }
+        Some(d)
     }
 }
 
@@ -517,8 +609,20 @@ mod tests {
             &[b"GET /ws HTTP/1.1\r\nUpgrade: websocket\r\n\r\n"],
             &[b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n\x81\x05hello"],
         );
-        assert_eq!(done[0].status, Some(101));
-        assert!(w.stopped.is_some());
+        // A WebSocket's exchange is logged at the upgrade; its frames follow through `ws`.
+        assert_eq!((done.len(), done[0].status, done[0].ws_open), (1, Some(101), true));
+        assert!(w.stopped.is_some() && w.upgraded());
+        let news = w.ws(Instant::now(), false).expect("the first frame");
+        assert_eq!((news.frames.len(), news.closed), (1, false));
+        assert!(w.ws(Instant::now(), false).is_none(), "nothing new");
+        assert!(w.ws(Instant::now(), true).is_some_and(|d| d.closed && d.frames.is_empty()));
+        assert!(w.ws(Instant::now(), true).is_none(), "closed once");
+        // Another upgrade (`h2c`) is not a WebSocket: logged at once, with no frames to come.
+        let mut other = H1::new("https", 64);
+        let done =
+            feed(&mut other, &[b"GET / HTTP/1.1\r\nUpgrade: h2c\r\n\r\n"], &[b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: h2c\r\n\r\n"]);
+        assert_eq!((done.len(), done[0].status, done[0].ws_open), (1, Some(101), false));
+        assert!(other.close(Instant::now()).is_empty() && other.ws(Instant::now(), true).is_none());
         let mut bad = H1::new("https", 64);
         feed(&mut bad, &[b"GET / HTTP/1.1\r\nContent-Length: nope\r\n\r\n"], &[]);
         assert_eq!(bad.stopped, Some("bad content-length"));
@@ -528,5 +632,59 @@ mod tests {
         let mut orphan = H1::new("https", 64);
         assert!(orphan.server(b"HTTP/1.1 200 OK\r\n\r\n", Instant::now()).is_empty());
         assert_eq!(orphan.stopped, Some("a response with no request"));
+    }
+
+    fn mask(payload: &[u8]) -> Vec<u8> {
+        payload.iter().enumerate().map(|(i, b)| b ^ [1u8, 2, 3, 4][i % 4]).collect()
+    }
+
+    /// The frames of an upgraded connection come out of `ws` in order, both ways, whatever the
+    /// reads split, while the exchange was logged at the upgrade; the totals count the bytes after it.
+    #[test]
+    fn websocket_frames_come_while_the_socket_is_open() {
+        let mut w = H1::new("https", 64);
+        let head = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Extensions: permessage-deflate\r\n\r\n";
+        let mut hello = vec![0x81, 0x85, 1, 2, 3, 4];
+        hello.extend(mask(b"hello"));
+        let now = Instant::now();
+        assert!(w.client(b"GET /chat HTTP/1.1\r\nHost: chat.test\r\nUpgrade: websocket\r\n\r\n", now).is_empty());
+        // The first frame arrives with the head; the next in pieces.
+        let mut first = head.to_vec();
+        first.extend([0x81, 0x03, b'a', b'b', b'c']);
+        let done = w.server(&first, now);
+        assert_eq!(done.len(), 1, "the upgrade is logged at once");
+        let x = &done[0];
+        assert_eq!((x.path.as_str(), x.authority.as_str(), x.status, x.ws_open), ("/chat", "chat.test", Some(101), true));
+        let one = w.ws(now, false).expect("the first frame, before any close");
+        assert_eq!(one.frames.iter().map(|f| (f.dir.as_str(), f.size)).collect::<Vec<_>>(), [("down", 3)]);
+        for b in &hello {
+            assert!(w.client(std::slice::from_ref(b), now).is_empty());
+        }
+        w.server(&[0x88, 0x02, 0x03, 0xe8], now);
+        let rest = w.ws(now, true).expect("the rest, and the close");
+        assert!(w.close(now).is_empty(), "the exchange was logged already");
+        let ops: Vec<(&str, &str, u64)> = rest.frames.iter().map(|f| (f.dir.as_str(), f.opcode.as_str(), f.size)).collect();
+        assert_eq!(ops, [("up", "text", 5), ("down", "close", 0)]);
+        assert_eq!(rest.frames[0].body.as_ref().map(|b| b.data.as_str()), Some("hello"));
+        assert_eq!(rest.frames[1].close_code, Some(1000));
+        assert!(rest.closed);
+        let request = b"GET /chat HTTP/1.1\r\nHost: chat.test\r\nUpgrade: websocket\r\n\r\n";
+        assert_eq!((rest.bytes_up, rest.bytes_down), ((request.len() + hello.len()) as u64, (head.len() + 5 + 4) as u64));
+    }
+
+    /// Decoding only observes: the watcher can't change a byte, and a frame stream that isn't one
+    /// ends in one `invalid` entry while the exchange is still logged.
+    #[test]
+    fn garbage_after_an_upgrade_is_one_invalid_entry() {
+        let mut w = H1::new("https", 64);
+        let now = Instant::now();
+        w.client(b"GET / HTTP/1.1\r\nUpgrade: websocket\r\n\r\n", now);
+        let done = w.server(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n", now);
+        assert_eq!(done[0].status, Some(101));
+        w.server(&[0xff; 64], now);
+        w.server(&[0x81, 0x01, b'x'], now);
+        let d = w.ws(now, true).expect("frames");
+        assert_eq!(d.frames.len(), 1);
+        assert_eq!(d.frames[0].opcode, "invalid");
     }
 }

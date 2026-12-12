@@ -130,7 +130,7 @@ Run it: `MEDIAMTX_BIN=/path/to/mediamtx cargo test -p simee-rtc --test mediamtx`
 
 #### In CI
 
-CI's `mediamtx` job (`.github/workflows/ci.yml`, and the macOS `lint-test` job for the same MediaMTX tests) runs all of `simee-rtc`'s tests with
+CI's `mediamtx` job (`.github/workflows/post-merge-mediamtx.yml`, after each merge to main; and the macOS `lint-test` job for the same MediaMTX tests) runs all of `simee-rtc`'s tests with
 `--features rust-crypto` against MediaMTX v1.19.2, so the publisher's end-to-end tests (WHIP to
 the fake server, the input channel, MediaMTX) run on Linux; the `linux` job builds without a DTLS
 backend, where they skip. `scripts/mediamtx-fetch.sh` is the one place with the pin: the version
@@ -772,7 +772,9 @@ Can't share with the API's reason). While the stream is live it also shows the W
 plays, with Copy and Stop. A second press stops it (`stream_stop`). While a stream runs, the desktop
 renews its lease with `stream_status` every 10 s, and a stream that ended by itself (a peer gone,
 a lapsed lease) shows as failed with the reason. Streams keep running while the stage shows
-another device, and they end with the app. Where the host can't encode (an iOS device on Linux,
+another device, and they end with the app. Share quality (Tools pane and palette) opens a picker
+of Low, Standard, High and Custom frame rate, size and bitrate. A choice applies to the next stream
+only, never one already running, and it is not saved: it lasts for the window's session and starts at Standard. Where the host can't encode (an iOS device on Linux,
 or a Linux build without `openh264`), the start fails and the plate says why. A popped-out device
 doesn't share from its own window yet. The control's states (idle, starting, live, stopping,
 failed) are `share::Machine`, tested on its own and through the worker against a fake API. The
@@ -953,9 +955,9 @@ to the MediaMTX and Chrome fetch scripts, to `Cargo.lock`, to `.config/`, or to 
 (`ci.yml`, the actions, `Cargo.toml`). Docs, the desktop and other crates leave it false. On macOS
 the tests are a step of their own after the crate list (the list still names the crate: `ci-scope.py
 check` requires it), so another crate's flaky test neither stops them nor is stopped by them. The
-~200 MB Chrome archive is restored from one cache entry per pinned version and platform (the
-`.github/actions/chrome` action; saved from main only, so pull requests don't add 200 MB each) and
-checked against its SHA-256 either way. On Linux nextest runs them one at a time with a 60 s slow
+~200 MB Chrome archive is restored on macOS from one cache entry per pinned version (the
+`.github/actions/chrome` action; saved from main only, so pull requests don't add 200 MB each);
+Linux downloads it every time. Either way it is checked against its SHA-256. On Linux nextest runs them one at a time with a 60 s slow
 period and three terminations' patience (`.config/nextest.toml`), and the `ci` profile retries a
 failed test once (reported as flaky), so a hung browser costs minutes, not the job's budget. The
 DevTools handshake has its own 10 s timeout and a killed browser takes its whole process group

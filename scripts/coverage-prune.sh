@@ -3,9 +3,10 @@
 # (#758). A test that kills an instrumented child while the child's profile runtime writes at exit
 # leaves a truncated profile, and one unreadable file makes the whole merge fail after every test
 # passed. Each dropped file is named, with its size, the time it was last written (UTC) and its first
-# 16 bytes. Its name holds only the PID and binary signature of the process that wrote it, so the
-# time is what finds the test behind it: the job log stamps every test's PASS line, and the test that
-# ran then is the one whose child was killed. The count goes to the job summary as a warning. The
+# 16 bytes. CI writes merge pools (`simee-%8m`, #3426), so its name holds the binary signature and
+# pool slot, not a PID (cargo-llvm-cov's default name holds the PID); the time is what finds the
+# test behind it: the job log stamps every test's PASS line, and the test that ran then is the one
+# whose child was killed. The count goes to the job summary as a warning. The
 # coverage floor is unchanged: dropping every profile fails the report.
 #
 #   scripts/coverage-prune.sh <profraw dir> [llvm-profdata]
@@ -29,8 +30,9 @@ if [ ! -d "$dir" ]; then
   exit 2
 fi
 
-# `llvm-profdata show` reads one file per call, and a workspace run leaves thousands (7423 on
-# 2026-12-08, 107-129 s one at a time on a 4-CPU runner): check them in parallel, a batch per call
+# `llvm-profdata show` reads one file per call, and a workspace run with one file per process
+# leaves thousands (7423 on 2026-12-08, 107-129 s one at a time on a 4-CPU runner; CI's merge
+# pools leave far fewer): check them in parallel, a batch per call
 # of `sh`, one job per CPU (COVERAGE_PRUNE_JOBS overrides). Only the unreadable ones come back,
 # and they are named and dropped one at a time below, in name order.
 jobs=${COVERAGE_PRUNE_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}

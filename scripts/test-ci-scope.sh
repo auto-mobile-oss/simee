@@ -11,7 +11,7 @@ command -v python3 >/dev/null 2>&1 || {
 }
 here="$(cd "$(dirname "$0")" && pwd)"
 SIMEE_CI_SCOPE="$here/ci-scope.py" python3 -I -B - <<'PY'
-import importlib.util, os, re, sys
+import importlib.util, os, re, subprocess, sys
 spec = importlib.util.spec_from_file_location("ci_scope", os.environ["SIMEE_CI_SCOPE"])
 cs = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cs)
@@ -36,7 +36,8 @@ cases = [
     (".github/workflows/cache-prune.yml", set()),
     (".github/workflows/ci.yml", set(cs.JOBS)),
     ("Cargo.lock", {"lint", "mac", "emu", "streaming", "kvm", "arm64", "linux", "desktop_mac", "streaming_mac"}),
-    ("desktop/src/main.rs", {"desktop", "desktop_mac"}),
+    ("desktop/src/main.rs", {"desktop", "desktop_mac"}),  # no `linux`: the gate skips clippy and the tests for it
+    ("website/src/main.rs", set()),  # nor `lint` or `linux`: a separate workspace
     ("desktop/Cargo.lock", {"desktop", "desktop_mac"}),
     ("desktop/.config/nextest.toml", {"desktop", "desktop_mac"}),
     (".config/nextest.toml", {"lint", "mac", "streaming", "streaming_mac", "linux"}),
@@ -68,7 +69,8 @@ cases = [
     ("crates/emu-vmm/src/acpi.rs", {"lint", "emu", "arm64", "linux"}),
     ("crates/emu-vmm/src/display.rs", {"lint", "mac", "emu", "arm64", "linux"}),  # a cfg that differs
     ("crates/emu-vmm/Cargo.toml", {"lint", "mac", "emu", "arm64", "linux"}),
-    ("crates/sim-prototype/src/lib.rs", {"lint", "linux"}),
+    # `sim-api` links it (`prototype`, #3330): the crates that depend on `sim-api` build and test it.
+    ("crates/sim-prototype/src/lib.rs", {"lint", "mac", "desktop", "streaming", "arm64", "linux"}),
     ("scripts/ci/apt-install.sh", {"lint", "mac", "desktop", "desktop_mac", "emu", "kvm", "arm64", "linux"}),
     # No CI job runs it. Spelled in two parts: a script ci.yml runs (this one) that names another
     # makes that one a script CI runs too.
@@ -120,8 +122,8 @@ def in_block(name, old, new):
 expect("no base tree: everything", cs.ci_yml_scopes([cs.ROOT]) is None)
 got = ci_edit(in_block("linux", "runs-on:", "# edited\n    runs-on:"))
 expect("a Linux-job edit sets only linux, got %s" % got, got == {"linux"})
-got = ci_edit(in_block("mediamtx", "runs-on:", "# edited\n    runs-on:"))
-expect("a mediamtx edit sets only streaming, got %s" % got, got == {"streaming"})
+got = ci_edit(in_block("kvm-arm64-smoke", "runs-on:", "# edited\n    runs-on:"))
+expect("a kvm-arm64-smoke edit sets only arm64, got %s" % got, got == {"arm64"})
 expect("a lint-test edit: everything", ci_edit(in_block("lint-test", "runs-on:", "# edited\n    runs-on:")) is None)
 expect("a mac-route edit: everything", ci_edit(in_block("mac-route", "runs-on:", "# edited\n    runs-on:")) is None)
 expect("a plan edit: everything", ci_edit(in_block("plan", "runs-on:", "# edited\n    runs-on:")) is None)
@@ -256,6 +258,57 @@ for n in ("simee-mcp", "simee-recording", "simee-body", "simee-bundle"):
     f, w = cs.mac_filter(cs.workspace(), [n])
     expect("mac-filter: %s alone selects all its tests: %s" % (n, f), f == "package(=%s)" % n)
 expect("mac-filter: the tool's own output parses", real == cs.mac_filter(cs.workspace(), sorted(["simee-api", "simee-body", "simee-coresim", "simee-emu-hvf", "simee-audio", "simee-emu-gfxstream"]))[0])
+
+# The Rust scanner's comment stripper (it read every file a character at a time, most of the scope
+# pass's time): comments blank to spaces with their newlines kept, strings and raw strings stay,
+# `'a` lifetimes and char literals don't open a string, and an identifier ending in r isn't a raw string.
+src = 'let a = "x // y"; // c\nlet b = r#"p /* q */"#; /* m /* n */ o */ x\nfor"z";\nlet c = \'"\'; let d: &\'a str; // e'
+want = 'let a = "x // y";     \nlet b = r#"p /* q */"#;                   x\nfor"z";\nlet c = \'"\'; let d: &\'a str;     '
+expect("strip_comments: %r" % cs.strip_comments(src), cs.strip_comments(src) == want)
+expect("strip_comments keeps every offset", len(cs.strip_comments(src)) == len(src))
+expect("strip_comments: an open comment runs to the end", cs.strip_comments("a /* b\nc") == "a     \n ")
+
+# `--base <rev>` unpacks a tree with symlinks (the crates' LICENSE links): some Python releases'
+# tar `data` filter refuse them and the run scoped everything.
+with tempfile.TemporaryDirectory() as dest:
+    tree = cs.extract("HEAD", dest)
+    expect("extract: the tree at HEAD unpacks", os.path.isfile(os.path.join(tree, "Cargo.toml")))
+
+# The `tests_linux=` line scripts/check.sh and `cargo xtask check` narrow a Linux host's tests step by
+# (a Mac reads `tests=`; xtask's `Scope::parse`, `lanes::narrow_tests`): a crate list narrows; `all`, or an
+# empty list while `linux` is open, runs the whole workspace; a closed `linux` runs no tests step.
+# `tests=` follows a change only when it reaches `lint`, so a Linux-only crate (emu-kvm, sim-camera's
+# v4l2.rs) beside another crate's change would drop out of it: `tests_linux=` says `all` then.
+# (paths, linux=, tests_linux=); a trailing "+" lists crates that must be there (dependents come and go).
+tests_rows = [
+    (["docs/build.md"], False, []),
+    (["crates/emu-kvm/src/lib.rs"], True, ["all"]),
+    (["crates/emu-whpx/src/lib.rs"], True, ["all"]),
+    (["crates/sim-winpipe/src/lib.rs"], True, ["all"]),
+    (["scripts/check.sh"], True, ["all"]),
+    ([".config/nextest.toml"], True, ["all"]),
+    (["Cargo.lock"], True, ["all"]),
+    (["xtask/src/lib.rs"], True, ["xtask"]),
+    (["crates/sim-prototype/src/contract.rs"], True, ["simee-prototype", "+"]),
+    # A Linux-only change paired with another crate's: the pair must not select a short list.
+    (["crates/emu-kvm/src/lib.rs", "crates/sim-prototype/src/contract.rs"], True, ["all"]),
+    (["crates/sim-camera/src/v4l2.rs", "crates/sim-prototype/src/contract.rs"], True, ["all"]),
+]
+for paths, linux, want in tests_rows:
+    for p in paths:
+        expect("%s exists" % p, os.path.lexists(os.path.join(cs.ROOT, p)))
+    got = cs.scopes(paths)
+    seen = [cs.ALL] if cs.ALL in got[cs.TESTS_LINUX] else sorted(set(got[cs.TESTS_LINUX]))  # `all` wins, as printed
+    ok = set(want[:-1]) <= set(seen) and cs.ALL not in seen if want[-1:] == ["+"] else seen == want
+    expect("tests_linux= for %s: %r, want %r" % (paths, got[cs.TESTS_LINUX], want), ok)
+    expect("linux= for %s is %s" % (paths, linux), bool(got["linux"]) == linux)
+# The pair that `tests=` alone under-tests on Linux: it lists neither emu-kvm's nor sim-camera's crates.
+pair = cs.scopes(["crates/emu-kvm/src/lib.rs", "crates/sim-prototype/src/contract.rs"])
+expect("tests= is the short list for emu-kvm + sim-prototype (the Mac's): %r" % pair[cs.TESTS], cs.ALL not in pair[cs.TESTS])
+core = cs.scopes(["crates/sim-core/src/lib.rs"])[cs.TESTS_LINUX]
+expect("a sim-core change reaches its dependents (about two dozen), not all: %d" % len(core), cs.ALL not in core and 10 < len(set(core)) < len(cs.workspace()))
+out = subprocess.run(["python3", "-I", os.environ["SIMEE_CI_SCOPE"], "changes", "--all"], input="", capture_output=True, text=True).stdout
+expect("changes prints tests_linux=: %r" % out[-80:], re.search(r"^tests_linux=all$", out, re.M) is not None)
 
 for f in fails:
     print("test-ci-scope: FAIL: " + f, file=sys.stderr)

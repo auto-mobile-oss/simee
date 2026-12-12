@@ -38,6 +38,7 @@ pub mod vfio_user;
 #[cfg(target_os = "linux")]
 pub mod vhost_user;
 pub mod virtio;
+pub mod vmi;
 pub mod wake;
 pub mod x86;
 

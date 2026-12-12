@@ -8,6 +8,19 @@
 
 use std::process::{Command, Output};
 
+// Tests run in parallel threads against one device. These take `front_app()` because they launch an
+// app, press home or keys, or read what is in front, so they would race on the one screen:
+// `foreground_names_the_resumed_activity`, `launch_starts_a_named_activity_with_extras_and_waits_for_it`,
+// `input_commands_succeed`, `wait_idle_returns_on_a_still_screen_and_waits_out_a_fling`,
+// `intents_and_app_links_reach_the_guest`, `tasks_list_two_apps_back_stacks_and_window_modes` and
+// `park_freezes_the_guest_and_unpark_steps_its_clock_back`.
+// The ignored UI tests are run one at a time by name. A panicking test poisons the lock; the next ignores it.
+static FRONT_APP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn front_app() -> std::sync::MutexGuard<'static, ()> {
+    FRONT_APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn avd() -> Option<String> {
     std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty())
 }
@@ -47,27 +60,121 @@ fn screenshot_matches_the_avd_screen() {
 }
 
 /// `foreground` (#2447): Settings launched is in front, its process and task named, the screen on
-/// and the device unlocked; home puts the launcher in front. auto runs stock (`adb shell dumpsys`).
+/// and the device unlocked; home puts the launcher in front. auto runs native (dumpsys over simee's
+/// own adb client), and stock (the `adb` binary) answers the same.
 #[test]
 fn foreground_names_the_resumed_activity() {
     let Some(avd) = avd() else { return };
+    let _front = front_app();
     let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
     ok(&["launch", &avd, "com.android.settings"]);
     let f = json(&["foreground", &avd, "--json"]);
-    assert_eq!((f["bundle_id"].as_str(), f["backend_used"].as_str()), (Some("com.android.settings"), Some("stock")), "{f}");
+    assert_eq!((f["bundle_id"].as_str(), f["backend_used"].as_str()), (Some("com.android.settings"), Some("native")), "{f}");
     assert!(f["activity"].as_str().is_some_and(|a| a.starts_with("com.android.settings.")), "{f}");
     assert!(f["pid"].as_i64().is_some_and(|p| p > 0) && f["task_id"].is_i64(), "{f}");
     assert_eq!((&f["screen_on"], &f["locked"], &f["user"]), (&serde_json::json!(true), &serde_json::json!(false), &serde_json::json!(0)));
     assert!(f["rotation"].is_u64(), "{f}");
+    let mut stock = json(&["foreground", &avd, "--backend", "stock", "--json"]);
+    stock["backend_used"] = f["backend_used"].clone();
+    assert_eq!(stock, f, "both paths read the same");
     ok(&["button", &avd, "home"]);
     let home = json(&["foreground", &avd, "--json"]);
     assert_ne!(home["bundle_id"], f["bundle_id"], "the launcher is in front: {home}");
-    assert!(!sim(&["foreground", &avd, "--backend", "native"]).status.success(), "no native path yet");
+}
+
+/// `tasks` and `window_mode` (#2483): two apps opened, Settings with a second Wi-Fi activity on
+/// its back stack, read the same on both paths (native, the guest agent's dump of the activity service, API
+/// 30+; stock, `adb shell dumpsys activity activities`): each app is its own task, Settings' stack
+/// runs root to top, and the app opened last is resumed. Then `window_mode` moves Settings to
+/// freeform and back, and `tasks` reads each mode back.
+#[test]
+fn tasks_list_two_apps_back_stacks_and_window_modes() {
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    const SECOND: &str = "com.google.android.deskclock";
+    for app in ["com.android.settings", SECOND] {
+        ok(&["terminate", &avd, app]);
+    }
+    // `launch` starts a task afresh; a second start of the same activity through `intent` (as `am
+    // start -n`, FLAG_ACTIVITY_NEW_TASK only) lands on top of it: a back stack two deep.
+    let wifi = "com.android.settings/.Settings$WifiSettingsActivity";
+    ok(&["launch", &avd, "com.android.settings", "--activity", wifi, "--wait-foreground"]);
+    ok(&["intent", &avd, "--component", wifi, "--flag", "FLAG_ACTIVITY_NEW_TASK", "--wait"]);
+    ok(&["launch", &avd, SECOND, "--wait-foreground"]);
+    let read = |backend: &str| {
+        let mut t = json(&["tasks", &avd, "--backend", backend]);
+        assert_eq!(t["backend_used"], backend, "{t}");
+        t.as_object_mut().expect("object").remove("backend_used");
+        t
+    };
+    let (native, stock) = (read("native"), read("stock"));
+    assert_eq!(native, stock, "both paths read the same tasks");
+    let tasks = native["tasks"].as_array().expect("tasks").clone();
+    let of = |package: &str| tasks.iter().find(|t| t["package"] == package).unwrap_or_else(|| panic!("no {package} task: {native}"));
+    let (settings, second) = (of("com.android.settings"), of(SECOND));
+    assert_ne!(settings["id"], second["id"], "two tasks: {native}");
+    assert_eq!((native["resumed_task"].clone(), second["resumed"].clone()), (second["id"].clone(), serde_json::json!(true)), "{native}");
+    let stack: Vec<&str> = settings["activities"].as_array().expect("stack").iter().filter_map(|a| a["component"].as_str()).collect();
+    assert_eq!(stack, [wifi, wifi], "Settings' back stack, root first");
+    assert_eq!(settings["top_activity"].as_str(), stack.last().copied(), "{settings}");
+
+    let id = settings["id"].to_string();
+    let moved = json(&["window-mode", &avd, "freeform", "--task", &id, "--bounds", "100,200,900,1000"]);
+    assert_eq!(moved["windowing_mode"], "freeform", "{moved}");
+    let now = json(&["tasks", &avd, "--backend", "native"]);
+    let task = now["tasks"].as_array().expect("tasks").iter().find(|t| t["id"] == settings["id"]).cloned().expect("still there");
+    assert_eq!((&task["mode"], &task["bounds"]), (&serde_json::json!("freeform"), &moved["bounds"]), "{now}");
+    let back = json(&["window-mode", &avd, "fullscreen", "--task", &id]);
+    assert_eq!(back["windowing_mode"], "fullscreen", "{back}");
+    // Leave the shared AVD's freeform settings as they were: window_mode returns, not applies, them.
+    for call in moved["restore"].as_array().into_iter().flatten() {
+        let (ns, key) = (call["namespace"].as_str().expect("namespace"), call["key"].as_str().expect("key"));
+        match call["value"].as_str() {
+            Some(v) if call["action"] == "put" => ok(&["settings", &avd, "put", ns, key, v]),
+            _ => ok(&["settings", &avd, "delete", ns, key]),
+        };
+    }
+    for app in ["com.android.settings", SECOND] {
+        ok(&["terminate", &avd, app]);
+    }
+}
+
+/// `launch` with a component, an extra, a flag, a user and `wait_foreground` (#2439): Settings'
+/// Wi-Fi activity is the one in front when it returns, by either backend.
+#[test]
+fn launch_starts_a_named_activity_with_extras_and_waits_for_it() {
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    for backend in ["stock", "native"] {
+        let pid = ok(&[
+            "launch",
+            &avd,
+            "com.android.settings",
+            "--activity",
+            "com.android.settings/.Settings$WifiSettingsActivity",
+            "--extras",
+            r#"{"simee_e2e": "it's; x", "n": 3}"#,
+            "--flag",
+            "FLAG_ACTIVITY_CLEAR_TOP",
+            "--user",
+            "0",
+            "--wait-foreground",
+            "--backend",
+            backend,
+        ]);
+        assert!(pid.trim().parse::<i64>().is_ok_and(|p| p > 0), "{backend}: {pid}");
+        let f = json(&["foreground", &avd, "--json"]);
+        assert_eq!(f["bundle_id"].as_str(), Some("com.android.settings"), "{backend}: {f}");
+        assert!(f["activity"].as_str().is_some_and(|a| a.contains("Wifi")), "{backend}: {f}");
+    }
 }
 
 #[test]
 fn input_commands_succeed() {
     let Some(avd) = avd() else { return };
+    let _front = front_app();
     ok(&["button", &avd, "home"]);
     ok(&["tap", &avd, "10", "10"]);
     ok(&["swipe", &avd, "300", "900", "300", "300", "--duration", "200"]);
@@ -83,6 +190,7 @@ fn input_commands_succeed() {
 fn wait_idle_returns_on_a_still_screen_and_waits_out_a_fling() {
     use std::time::Instant;
     let Some(avd) = avd() else { return };
+    let _front = front_app();
     let mut session = sim_api::Session::default();
     let mut call = |method: &str, params: serde_json::Value| {
         let mut p = params;
@@ -234,8 +342,9 @@ fn display_profile_sets_and_reads_back_over_stock() {
     ]);
 }
 
-/// `system` and `clock` (#2446): each field is set and read back through adb (auto runs stock;
-/// native is refused), and the original values are put back.
+/// `system` and `clock` (#2446, #2661): each field is set and read back by each path, named
+/// explicitly (auto runs native from API 30), the two paths read the same state, and the original
+/// values are put back.
 #[test]
 fn system_and_clock_set_and_read_back() {
     let Some(avd) = avd() else { return };
@@ -252,6 +361,8 @@ fn system_and_clock_set_and_read_back() {
         "77",
         "--screen-timeout-ms",
         "120000",
+        "--backend",
+        "stock",
         "--json",
     ]);
     assert_eq!(
@@ -278,13 +389,64 @@ fn system_and_clock_set_and_read_back() {
     if let Some(dnd) = before["dnd"].as_str() {
         ok(&["system", &avd, "--dnd", dnd]);
     }
-    let read = json(&["clock", &avd, "--json"]);
+    // Stock's clock set (`cmd alarm set-time`, then `date -u`), named explicitly: auto is native.
+    let read = json(&["clock", &avd, "--backend", "stock", "--json"]);
     let was = read["epoch_s"].as_i64().expect("epoch_s");
-    let moved = json(&["clock", &avd, "--offset-s", "3600", "--json"]);
+    let moved = json(&["clock", &avd, "--offset-s", "3600", "--backend", "stock", "--json"]);
+    assert_eq!(moved["backend_used"], "stock", "{moved}");
     assert!((moved["epoch_s"].as_i64().expect("epoch_s") - (was + 3600)).abs() <= 10, "{moved}");
-    let back = json(&["clock", &avd, "--time-s", &was.to_string(), "--json"]);
+    let back = json(&["clock", &avd, "--time-s", &was.to_string(), "--backend", "stock", "--json"]);
     assert!((back["epoch_s"].as_i64().expect("epoch_s") - was).abs() <= 10, "{back}");
-    assert!(!sim(&["clock", &avd, "--backend", "native"]).status.success(), "no native path yet");
+
+    // Native (#2661): the same changes through simee's guest agent, each read back by stock.
+    let same = |a: &serde_json::Value, b: &serde_json::Value, ignore: &[&str], what: &str| {
+        let diffs = sim_core::backend::parity_diff(a, b, ignore);
+        assert!(diffs.is_empty(), "{what}: native and stock disagree: {diffs:?}\nnative {a}\nstock {b}");
+    };
+    let set = json(&[
+        "system",
+        &avd,
+        "--dnd",
+        "priority",
+        "--animation-scale",
+        "0.5",
+        "--brightness",
+        "66",
+        "--screen-timeout-ms",
+        "90000",
+        "--backend",
+        "native",
+        "--json",
+    ]);
+    assert_eq!(
+        (&set["dnd"], &set["animation_scale"], &set["brightness"], &set["screen_timeout_ms"], &set["backend_used"]),
+        (
+            &serde_json::json!("priority"),
+            &serde_json::json!(0.5),
+            &serde_json::json!(66),
+            &serde_json::json!(90_000),
+            &serde_json::json!("native")
+        ),
+        "{set}"
+    );
+    let read = |backend: &str| json(&["system", &avd, "--backend", backend, "--json"]);
+    same(&read("native"), &read("stock"), &["backend_used"], "system");
+    let clock_read = |backend: &str| json(&["clock", &avd, "--backend", backend, "--json"]);
+    let (n, s) = (clock_read("native"), clock_read("stock"));
+    same(&n, &s, &["backend_used", "epoch_s", "host_epoch_s", "skew_s"], "clock");
+    assert!((n["skew_s"].as_i64().expect("skew") - s["skew_s"].as_i64().expect("skew")).abs() <= 10, "{n} {s}");
+    let was = s["epoch_s"].as_i64().expect("epoch_s");
+    let moved = json(&["clock", &avd, "--offset-s", "3600", "--backend", "native", "--json"]);
+    assert_eq!(moved["backend_used"], "native");
+    assert!((clock_read("stock")["epoch_s"].as_i64().expect("epoch_s") - (was + 3600)).abs() <= 10, "{moved}");
+    ok(&["clock", &avd, "--time-s", &was.to_string(), "--backend", "native"]);
+    assert_eq!(json(&["clock", &avd, "--json"])["backend_used"], "native", "auto prefers native from API 30");
+    ok(&["system", &avd, "--dnd", "off", "--animation-scale", &before["animation_scale"].as_f64().unwrap_or(1.0).to_string()]);
+    restore("--brightness", "brightness");
+    restore("--screen-timeout-ms", "screen_timeout_ms");
+    if let Some(dnd) = before["dnd"].as_str() {
+        ok(&["system", &avd, "--dnd", dnd]);
+    }
 }
 
 /// `content` (#2476, #2775) on a real guest, by each path: a query reads the settings provider's
@@ -541,7 +703,18 @@ fn logs_buffers_since_and_clear_by_either_backend() {
     let Some(avd) = avd() else { return };
     let mut session = sim_api::Session::default();
     let mut call = |p: serde_json::Value| sim_api::call_method(&mut session, "logs", &p);
-    let now_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_millis() as i64;
+    // The guest's clock, to the second: a `since` from the host's drops the marker when the guest
+    // runs a few seconds behind (#3449).
+    let now_ms = || {
+        let r = sim_api::call_method(
+            &mut sim_api::Session::default(),
+            "exec",
+            &serde_json::json!({"device": avd, "program": "date", "args": ["+%s"]}),
+        )
+        .expect("date");
+        let s = r["stdout"].as_str().unwrap_or_default().trim().to_owned();
+        s.parse::<i64>().unwrap_or_else(|e| panic!("the guest's date {s:?}: {e}")) * 1000
+    };
     let lines = |v: &serde_json::Value| -> Vec<String> {
         v["lines"].as_array().expect("lines").iter().map(|l| l.as_str().expect("a line").to_owned()).collect()
     };
@@ -686,22 +859,40 @@ fn observe_and_watch_read_every_window() {
     std::thread::sleep(Duration::from_secs(1));
     let mut watch = adb.ui_connect().expect("connect").watch().expect("watch");
     while watch.next(Duration::from_millis(500)).expect("settle").is_some() {}
-    // An app icon on the home screen: a clickable launcher node with a label.
+    // An app icon on the home screen: a clickable launcher node with a label and no resource id,
+    // Messages' where it is there. Not the first such node: on API 36 that is At a Glance's date
+    // (`nexuslauncher:id/date`), which opens Calendar and, with no account, Google's sign-in over
+    // it, left in front of the tests that follow (#3449).
     let home = watch.frame().observe().expect("typed");
-    let icon = home
+    let icons: Vec<_> = home
         .windows
         .iter()
         .filter(|w| w.app.as_deref().is_some_and(|p| p.contains("launcher")))
         .filter_map(|w| w.root.as_ref())
         .flat_map(|r| r.walk())
-        .find(|n| n.actions.iter().any(|a| a == "click") && n.label.is_some())
+        .filter(|n| n.actions.iter().any(|a| a == "click") && n.label.is_some() && n.identifier.is_none())
+        .cloned()
+        .collect();
+    let icon = icons
+        .iter()
+        .find(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Messages")))
+        .or_else(|| icons.first())
         .cloned()
         .expect("an app icon on the home screen");
     let (x, y) = icon.bounds.expect("bounds").center();
     let tapped = Instant::now();
     shell(&format!("input tap {x} {y}"));
-    let update = watch.next(Duration::from_secs(5)).expect("next").expect("a diff after the tap");
-    let Update::Diff(diff) = update else { panic!("a diff, not a reset: {update:?}") };
+    // Transient UI events (#3048) may come first: an app's first launch announces a live region
+    // (Messages on API 31: "Once you start a new conversation, ..."). They change no frame.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let diff = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match watch.next(left).expect("next").expect("a diff after the tap") {
+            Update::Diff(diff) => break diff,
+            Update::Event(e) => eprintln!("smoke: an event before the diff: {:?} {:?}", e.kind, e.package),
+            reset @ Update::Reset(_) => panic!("a diff, not a reset: {reset:?}"),
+        }
+    };
     watch.frame().verify().expect("the frame the diff leads to hashes as sent");
     let ops: usize = diff.windows.changed.iter().map(|c| c.ops.len()).sum();
     eprintln!(
@@ -720,6 +911,15 @@ fn observe_and_watch_read_every_window() {
     drop(again);
     drop(client);
     assert!(adb.ui_stop().expect("stop"), "the server was running");
+    // Close what the tap opened, so the next test starts from the home screen.
+    let front = sim_api::call_method(&mut sim_api::Session::default(), "foreground", &serde_json::json!({"device": avd}))
+        .ok()
+        .and_then(|f| f["bundle_id"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    if !front.is_empty() && !front.contains("launcher") {
+        shell(&format!("am force-stop {front}"));
+    }
+    shell("input keyevent KEYCODE_HOME");
 }
 
 /// Node and global actions (#2115): Settings driven by node actions alone, through the simee CLI.
@@ -730,11 +930,46 @@ fn observe_and_watch_read_every_window() {
 #[test]
 #[ignore = "needs a running API 36 AVD; holds UiAutomation while it runs"]
 fn settings_by_node_actions() {
+    let Some(avd) = avd() else { return };
+    settings_by_node_actions_with(&avd, None);
+}
+
+/// The same walk on the stock path (#2432): every read is `uiautomator dump` and every action
+/// `input` at the node's bounds, so the frames have path keys and say `source: uiautomator`; Back
+/// is a key event, as no global action has a stock path. simee's reader is stopped first, since it
+/// would hold the one UiAutomation connection a dump needs.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all settings_by_node_actions_through_stock`
+#[test]
+#[ignore = "needs a running API 36 AVD; stops simee's UI reader"]
+fn settings_by_node_actions_through_stock() {
+    let Some(avd) = avd() else { return };
+    assert!(sim(&["observe-stop", &avd]).status.success());
+    settings_by_node_actions_with(&avd, Some("stock"));
+}
+
+/// [`settings_by_node_actions`] with `backend` on every `observe` and `act` (left out: `auto`).
+fn settings_by_node_actions_with(avd: &str, backend: Option<&str>) {
     use serde_json::Value;
     use sim_a11y::wire::{Node, ObserveFrame};
 
-    let Some(avd) = avd() else { return };
-    let observe = || ObserveFrame::from_value(&serde_json::from_str(&ok(&["observe", &avd])).expect("JSON")).expect("an observe frame");
+    let avd = avd.to_owned();
+    let stock = backend == Some("stock");
+    let with_backend = |mut args: Vec<String>| {
+        if let Some(b) = backend {
+            args.extend(["--backend".to_owned(), b.to_owned()]);
+        }
+        args
+    };
+    let observe = || {
+        let args = with_backend(vec!["observe".into(), avd.clone()]);
+        let raw: Value = serde_json::from_str(&ok(&args.iter().map(String::as_str).collect::<Vec<_>>())).expect("JSON");
+        assert_eq!(raw["backend_used"], if stock { "stock" } else { "native" }, "{}", raw["backend_used"]);
+        let frame = ObserveFrame::from_value(&raw).expect("an observe frame");
+        sim_a11y::wire::Frame::new(&raw).expect("a frame a receiver accepts");
+        assert_eq!(frame.source, if stock { "uiautomator" } else { "uiautomation" });
+        frame
+    };
     // The first node of an app's window that `pick` takes, with its window id.
     let find = |frame: &ObserveFrame, app: &str, pick: &dyn Fn(&Node) -> bool| -> Option<(i64, Node)> {
         frame
@@ -744,11 +979,13 @@ fn settings_by_node_actions() {
             .find_map(|w| w.root.as_ref().and_then(|r| r.walk().into_iter().find(|n| pick(n)).map(|n| (w.id, n.clone()))))
     };
     let act = |window: i64, key: &str, action: &[&str]| -> Value {
-        let mut args = vec!["act", &avd];
-        let window = window.to_string();
-        args.extend([window.as_str(), key]);
-        args.extend(action);
-        serde_json::from_str(&ok(&args)).expect("JSON")
+        let mut args = vec!["act".to_owned(), avd.clone(), window.to_string(), key.to_owned()];
+        args.extend(action.iter().map(|a| (*a).to_owned()));
+        let args = with_backend(args);
+        let out: Value = serde_json::from_str(&ok(&args.iter().map(String::as_str).collect::<Vec<_>>())).expect("JSON");
+        assert_eq!(out["backend_used"], if stock { "stock" } else { "native" }, "{out}");
+        assert_eq!(out.get("via").and_then(Value::as_str), stock.then_some("input"), "{out}");
+        out
     };
     let settle = || std::thread::sleep(std::time::Duration::from_millis(1500));
     let android = sim_android::Android::from_env();
@@ -800,14 +1037,23 @@ fn settings_by_node_actions() {
     assert_eq!(value.as_deref(), Some("wifi"));
     // Back twice to Settings' home, then home: the search window and its keys are gone.
     for _ in 0..2 {
-        let back: Value = serde_json::from_str(&ok(&["global-action", &avd, "back"])).expect("JSON");
-        assert_eq!(back["accepted"], true);
+        if stock {
+            assert!(shell("input keyevent KEYCODE_BACK").status.success());
+        } else {
+            let back: Value = serde_json::from_str(&ok(&["global-action", &avd, "back"])).expect("JSON");
+            assert_eq!(back["accepted"], true);
+        }
         settle();
     }
-    let gone = sim(&["act", &avd, &fw.to_string(), &field.key, "click"]);
+    let args = with_backend(vec!["act".into(), avd.clone(), fw.to_string(), field.key.clone(), "click".into()]);
+    let gone = sim(&args.iter().map(String::as_str).collect::<Vec<_>>());
     assert!(!gone.status.success() && String::from_utf8_lossy(&gone.stderr).contains("stale: "), "{gone:?}");
-    let home: Value = serde_json::from_str(&ok(&["global-action", &avd, "home"])).expect("JSON");
-    assert_eq!(home["accepted"], true);
+    if stock {
+        assert!(shell("input keyevent KEYCODE_HOME").status.success());
+    } else {
+        let home: Value = serde_json::from_str(&ok(&["global-action", &avd, "home"])).expect("JSON");
+        assert_eq!(home["accepted"], true);
+    }
     assert!(sim(&["observe-stop", &avd]).status.success());
 }
 
@@ -856,7 +1102,7 @@ fn a_slow_watcher_is_resynced_and_nothing_hangs() {
         match prompt.next(Duration::from_millis(200)).expect("the prompt watcher keeps reading") {
             Some(Update::Diff(_)) => prompt_diffs += 1,
             Some(Update::Reset(_)) => prompt_resets += 1,
-            None => {}
+            Some(Update::Event(_)) | None => {}
         }
     }
     let burst_took = burst.elapsed();
@@ -869,6 +1115,7 @@ fn a_slow_watcher_is_resynced_and_nothing_hangs() {
         match u {
             Update::Diff(_) => diffs += 1,
             Update::Reset(_) => resets += 1,
+            Update::Event(_) => {}
         }
         assert!(drain.elapsed() < Duration::from_secs(120), "draining a slow watcher must end");
     }
@@ -897,7 +1144,10 @@ fn a_slow_watcher_is_resynced_and_nothing_hangs() {
 #[test]
 fn intents_and_app_links_reach_the_guest() {
     let Some(avd) = avd() else { return };
+    let _front = front_app();
     let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    // The apps the VIEW intents brought up, closed at the end (#3449).
+    let mut browsers = Vec::new();
     // Each path (#2440 stock, #2617 native, the guest agent from API 30): the same answers.
     // From API 34 a broadcast's result can't be read natively: native refuses, auto runs stock.
     let auto = json(&["intent", &avd, "--kind", "broadcast", "--action", "com.example.simee.PING"]);
@@ -933,6 +1183,7 @@ fn intents_and_app_links_reach_the_guest() {
         let view =
             json(&["intent", &avd, "--action", "android.intent.action.VIEW", "--data", "https://example.com/", "--backend", backend]);
         assert!(view["intent"].as_str().is_some_and(|i| i.contains("example.com")), "{view}");
+        browsers.push(settled_front(&avd));
         let refused = sim(&["intent", &avd, "--kind", "service", "--component", "com.example.nope/.Gone", "--backend", backend]);
         assert!(!refused.status.success(), "a service that doesn't exist is an error");
         assert!(String::from_utf8_lossy(&refused.stderr).contains("no service started"), "{refused:?}");
@@ -953,6 +1204,33 @@ fn intents_and_app_links_reach_the_guest() {
         assert_eq!(sel["backend_used"], "stock", "a user's selection is pm's alone: {sel}");
         assert!(sel["fallback_reason"].as_str().is_some_and(|r| r.contains("UPDATE_DOMAIN_VERIFICATION_USER_SELECTION")), "{sel}");
     }
+    browsers.sort();
+    browsers.dedup();
+    for app in browsers.iter().filter(|a| !a.is_empty() && !a.contains("launcher") && *a != "com.android.settings") {
+        sim(&["terminate", &avd, app]);
+    }
+}
+
+/// The app in front once its activity has stayed in front for a second (up to 10 s). A VIEW of a
+/// web URL goes through Chrome's `IntentDispatcher`, which starts the browser's own activity a
+/// moment after the intent returns: unwaited, that start landed on top of the next test's launch,
+/// whose `am start -W` then waited out its 30 s (#3449).
+fn settled_front(avd: &str) -> String {
+    let front = || {
+        let f: serde_json::Value = serde_json::from_str(&ok(&["foreground", avd, "--json"])).expect("json");
+        (f["bundle_id"].as_str().unwrap_or_default().to_owned(), f["activity"].as_str().unwrap_or_default().to_owned())
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut last = front();
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let now = front();
+        if now == last {
+            break;
+        }
+        last = now;
+    }
+    last.0
 }
 
 /// `screen_lock` and `biometric` `enroll` (#2473): a PIN set makes the lock secure (asleep and
@@ -1196,4 +1474,209 @@ fn raw_keycodes_type_and_navigate_on_both_backends() {
         assert!(now.contains("launcher"), "{backend}: HOME reached {now}");
     }
     assert!(sim(&["observe-stop", &avd]).status.success());
+}
+
+/// One `KeyEvent` of `dumpsys input`'s RecentQueue: what the guest's input dispatcher was handed.
+#[derive(Debug, PartialEq)]
+struct GuestKey {
+    action: String,
+    keycode: String,
+    meta: u32,
+    repeat: u32,
+}
+
+/// The key events the guest's dispatcher saw last (it keeps 10), oldest first. A press through
+/// either backend lands here whatever app is in front, so it observes keys no app reacts to.
+fn guest_keys(avd: &str) -> Vec<GuestKey> {
+    let field = |line: &str, name: &str| -> String {
+        let at = line.find(&format!("{name}=")).unwrap_or_else(|| panic!("no {name} in {line}")) + name.len() + 1;
+        // A value runs to the next comma; `APP_SWITCH(187)` keeps its parentheses, and the last
+        // field's closing one is the event's.
+        let value = line[at..].split(',').next().unwrap_or_default();
+        if name == "keyCode" { value } else { value.trim_end_matches(')') }.to_owned()
+    };
+    // Only the dispatcher's live RecentQueue: connection queues and an old ANR dump also print
+    // KeyEvent lines, which would make "the last two keys" someone else's.
+    let dump = ok(&["exec", avd, "dumpsys", "input"]);
+    let mut lines = dump.lines().skip_while(|l| !l.trim_start().starts_with("RecentQueue:"));
+    let header = lines.next().unwrap_or_else(|| panic!("no RecentQueue in dumpsys input:\n{dump}"));
+    let depth = header.len() - header.trim_start().len();
+    lines
+        .take_while(|l| l.len() - l.trim_start().len() > depth)
+        .filter(|l| l.trim_start().starts_with("KeyEvent(deviceId"))
+        .map(|l| GuestKey {
+            action: field(l, "action"),
+            keycode: field(l, "keyCode"),
+            meta: u32::from_str_radix(field(l, "metaState").trim_start_matches("0x"), 16).expect("metaState"),
+            repeat: field(l, "repeatCount").parse().expect("repeatCount"),
+        })
+        .collect()
+}
+
+/// Raw Android keycodes (#2437) by their effect on the guest's input dispatcher, on both backends:
+/// APP_SWITCH (by name) opens Overview, so the launcher takes the foreground from Settings;
+/// MEDIA_PLAY_PAUSE by name and by number (85) is one DOWN and one UP; CTRL+A is a combination, the
+/// A pressed with CTRL's meta state; a long press holds (repeat DOWNs, or Android's long-press
+/// flag) for `hold_ms` and returns after it; a plain press repeats nothing.
+#[test]
+#[ignore = "needs a running API 36 AVD; injects keys the other input tests share a queue with"]
+fn raw_keycodes_reach_the_guest_dispatcher_on_both_backends() {
+    let Some(avd) = avd() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    let settle = || std::thread::sleep(std::time::Duration::from_millis(600));
+    for backend in ["native", "stock"] {
+        // APP_SWITCH, by name: Settings in front, Overview afterwards (the launcher hosts it).
+        ok(&["launch", &avd, "com.android.settings"]);
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        assert_eq!(json(&["foreground", &avd, "--json"])["bundle_id"], "com.android.settings", "{backend}");
+        let r = json(&["key", &avd, "APP_SWITCH", "--backend", backend]);
+        assert_eq!(
+            (r["backend_used"].as_str(), &r["keycodes"], r["long_press"].as_bool()),
+            (Some(backend), &serde_json::json!([187]), Some(false))
+        );
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let front = json(&["foreground", &avd, "--json"])["bundle_id"].as_str().unwrap_or_default().to_owned();
+        assert!(front.contains("launcher"), "{backend}: APP_SWITCH opened Overview, but {front} is in front");
+        let seen = guest_keys(&avd);
+        assert_eq!(
+            seen.iter().rev().take(2).rev().map(|k| (k.keycode.as_str(), k.action.as_str())).collect::<Vec<_>>(),
+            [("APP_SWITCH(187)", "DOWN"), ("APP_SWITCH(187)", "UP")],
+            "{backend}: {seen:?}"
+        );
+        ok(&["key", &avd, "HOME", "--backend", backend]);
+        settle();
+
+        // MEDIA_PLAY_PAUSE by name, then by number with --keycode: one press each.
+        for key in ["MEDIA_PLAY_PAUSE", "85"] {
+            let mut args = vec!["key", avd.as_str(), key, "--backend", backend];
+            if key == "85" {
+                args.push("--keycode");
+            }
+            let r = json(&args);
+            assert_eq!((&r["keycodes"], r["backend_used"].as_str()), (&serde_json::json!([85]), Some(backend)), "{r}");
+            settle();
+            let seen = guest_keys(&avd);
+            let tail: Vec<_> = seen.iter().rev().take(2).rev().collect();
+            assert_eq!(
+                tail.iter().map(|k| (k.keycode.as_str(), k.action.as_str(), k.repeat)).collect::<Vec<_>>(),
+                [("MEDIA_PLAY_PAUSE(85)", "DOWN", 0), ("MEDIA_PLAY_PAUSE(85)", "UP", 0)],
+                "{backend} {key}: {seen:?}"
+            );
+        }
+
+        // A combination: the A carries CTRL's meta state (0x1000 CTRL_ON), CTRL goes down first.
+        let r = json(&["key", &avd, "CTRL+A", "--backend", backend]);
+        assert_eq!(r["keys"], serde_json::json!(["KEYCODE_CTRL_LEFT", "KEYCODE_A"]), "{r}");
+        settle();
+        let seen = guest_keys(&avd);
+        let ctrl_down = seen.iter().position(|k| k.keycode == "CTRL_LEFT(113)" && k.action == "DOWN").expect("CTRL down");
+        let a_down = seen.iter().position(|k| k.keycode == "A(29)" && k.action == "DOWN").expect("A down");
+        assert!(ctrl_down < a_down && seen[a_down].meta & 0x1000 != 0, "{backend}: {seen:?}");
+
+        // A long press: held for hold_ms (the call returns after it), repeating while held.
+        let started = std::time::Instant::now();
+        let r = json(&["key", &avd, "MEDIA_NEXT", "--long-press", "--hold", "1500", "--backend", backend]);
+        assert!(started.elapsed() >= std::time::Duration::from_millis(1400), "{backend}: returned after {:?}", started.elapsed());
+        assert_eq!(
+            (r["hold_ms"].as_u64(), r["long_press"].as_bool(), &r["keycodes"]),
+            (Some(1500), Some(true), &serde_json::json!([87])),
+            "{r}"
+        );
+        settle();
+        let seen = guest_keys(&avd);
+        let held = seen.iter().filter(|k| k.keycode == "MEDIA_NEXT(87)" && k.action == "DOWN").map(|k| k.repeat).max();
+        assert!(held.is_some_and(|n| n > 0), "{backend}: a long press repeats its DOWN: {seen:?}");
+        assert_eq!(seen.last().map(|k| (k.keycode.as_str(), k.action.as_str())), Some(("MEDIA_NEXT(87)", "UP")), "{backend}: {seen:?}");
+        let plain = json(&["key", &avd, "MEDIA_NEXT", "--backend", backend]);
+        assert_eq!(plain["long_press"], false, "{plain}");
+        settle();
+        let last = guest_keys(&avd);
+        assert!(last.len() >= 2, "{backend}: the plain press reached the queue: {}", last.len());
+        assert!(last.iter().rev().take(2).all(|k| k.repeat == 0), "{backend}: a plain press does not repeat");
+    }
+}
+
+/// `park` and `unpark` (#2717) through the API on a real device under simee's emu: the park
+/// freezes the guest clock and the device lists as parked; the unpark resumes it, waits for adb's
+/// shell, and steps the wall clock by the frozen time, so the guest reads the same skew from the
+/// host as before the park. Forced past the settle check so it runs on a busy test device.
+#[test]
+fn park_freezes_the_guest_and_unpark_steps_its_clock_back() {
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, params: serde_json::Value| {
+        let mut p = params;
+        p["device"] = serde_json::json!(avd);
+        sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"))
+    };
+    let skew = |c: &serde_json::Value| c["skew_s"].as_i64().unwrap_or_else(|| panic!("skew_s: {c}"));
+    let before = skew(&call("clock", serde_json::json!({})));
+    let parked = call("park", serde_json::json!({"force": true}));
+    assert_eq!(parked["frozen"], true, "{parked}");
+    let listed = call("devices", serde_json::json!({"platform": "android"}));
+    let row = listed.as_array().and_then(|a| a.iter().find(|d| d["udid"] == avd.as_str())).unwrap_or_else(|| panic!("listed: {listed}"));
+    assert_eq!(row["parked"], true, "a listing leaves it parked and says so: {row}");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let u = call("unpark", serde_json::json!({}));
+    assert_eq!((&u["parked"], &u["ready"]), (&serde_json::json!(true), &serde_json::json!(true)), "{u}");
+    assert!(u["frozen_ms"].as_u64().is_some_and(|f| f >= 2_900), "frozen for the 3 s slept: {u}");
+    assert!(u["clock_stepped_ms"].is_u64() && u.get("clock_error").is_none(), "a freeze over 1 s steps the clock: {u}");
+    assert!(u["ready_ms"].as_f64().is_some_and(|ms| ms < 1_000.0), "usable in under 1 s: {u}");
+    let after = skew(&call("clock", serde_json::json!({})));
+    assert!((after - before).abs() <= 2, "the guest's skew from the host is back where it was: {before} s before, {after} s after");
+    let listed = call("devices", serde_json::json!({"platform": "android"}));
+    let row = listed.as_array().and_then(|a| a.iter().find(|d| d["udid"] == avd.as_str())).expect("listed");
+    assert_ne!(row["parked"], true, "{row}");
+}
+
+/// `gym_check` (#2563) reliability: one device state, the same checks 20 times, must give the same
+/// verdicts every time (a disagreement rate of 0), and the checks must pass where the state is what
+/// they say and fail where it is not. Settings' home is in front, started afresh, with its first
+/// entry ("Network & internet", on API 34 and 36 alike) on screen: API 36's home has no node whose
+/// text is "Settings" (#3449), only "Search Settings"; the `db`
+/// check reads Settings' own database as root when the image has it, or reports an `error` that
+/// says why (a Play Store image has neither run-as for Settings nor root).
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all gym_check`
+#[test]
+#[ignore = "needs a running AVD; holds UiAutomation while it runs"]
+fn gym_check_gives_one_verdict_for_one_state_20_times() {
+    let Some(avd) = avd() else { return };
+    let mut session = sim_api::Session::default();
+    for app in ["com.google.android.settings.intelligence", "com.android.settings"] {
+        sim_api::call_method(&mut session, "terminate", &serde_json::json!({"device": avd, "bundle_id": app})).ok();
+    }
+    ok(&["launch", &avd, "com.android.settings"]);
+    sim_api::call_method(&mut session, "wait_idle", &serde_json::json!({"device": avd, "quiet_ms": 1000, "timeout_ms": 20000}))
+        .expect("settled");
+    let checks = serde_json::json!([
+        {"foreground": {"bundle_id": "com.android.settings"}},
+        {"observe": {"text": "Network & internet"}},
+        {"foreground": {"bundle_id": "com.android.settings", "activity": "NoSuchActivity"}},
+        {"observe": {"text": "no such text anywhere on this screen"}},
+        {"answer": {"equals": "done"}},
+        {"db": {"bundle_id": "com.android.settings", "path": "databases/settings_slices.db", "sql": "select count(*) from slice_metadata", "expect": 0}},
+    ]);
+    let mut first: Option<Vec<(String, String)>> = None;
+    let mut disagreements = 0;
+    for _ in 0..20 {
+        let out = sim_api::call_method(&mut session, "gym_check", &serde_json::json!({"device": avd, "checks": checks, "answer": "done"}))
+            .expect("gym_check");
+        let verdicts: Vec<(String, String)> = out["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .map(|r| (r["kind"].as_str().unwrap_or_default().to_owned(), r["status"].as_str().unwrap_or_default().to_owned()))
+            .collect();
+        let first = first.get_or_insert_with(|| verdicts.clone());
+        if *first != verdicts {
+            disagreements += 1;
+        }
+    }
+    let first = first.expect("a first run");
+    let status = |i: usize| first[i].1.as_str();
+    assert_eq!((status(0), status(1), status(2), status(3), status(4)), ("pass", "pass", "fail", "fail", "pass"), "{first:?}");
+    assert!(matches!(status(5), "pass" | "fail" | "error"), "{first:?}");
+    assert_eq!(disagreements, 0, "the same state gave different verdicts in {disagreements} of 20 runs: {first:?}");
 }

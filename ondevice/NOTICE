@@ -1,7 +1,8 @@
 simee on-device code
 
-ondevice/android, ondevice/schemas, ondevice/test and ondevice/benchmark contain code and data
+ondevice/android, ondevice/ios/control-proxy, ondevice/ios/sdk-wire, ondevice/ios/prototype-agent,
+ondevice/ios/sdk-port-contract.json, ondevice/schemas, ondevice/test and ondevice/benchmark contain code and data
 imported from AutoMobile (https://github.com/auto-mobile-oss/auto-mobile, commit
 c3d9a7e29f26e7e1395431c38a91af09bd82b7b8), Copyright AutoMobile authors and contributors, and are
 licensed under the Apache License, Version 2.0 (ondevice/android/LICENSE). See
-ondevice/android/UPSTREAM.md for what changed. The rest of simee is Apache-2.0 too (LICENSE).
+ondevice/android/UPSTREAM.md and ondevice/ios/UPSTREAM.md for what changed. The rest of simee is Apache-2.0 too (LICENSE).

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The repository's Actions cache usage against its 10 GB cap (#1768). At the cap GitHub evicts
 # the least recently used entries, and a pull request then restores an older rust-cache entry or
-# none. Prints the usage, the bytes per ref and the largest entries, and warns past 8 GB. It never
+# none. Prints the usage, the bytes per ref, the largest entries (with when each was last used) and
+# main's bytes per family (cache-prefix.jq, the grouping cache-prune.sh keeps one entry of), and
+# warns past 8 GB, naming the largest families and any holding two entries. It never
 # fails on the size: a full cache costs pull requests warm builds, not correctness (owner,
 # 2026-12-08). It exits non-zero only when it can't read the entry list.
 #
@@ -31,8 +33,20 @@ jq -r '.actions_caches | group_by(.ref)[]
   | "\(map(.size_in_bytes) | add / 1000000 | floor) MB\t\(length) entries\t\(.[0].ref)"' <<<"$json"
 echo "Largest entries:"
 jq -r '.actions_caches | sort_by(-.size_in_bytes)[:10][]
-  | "\(.size_in_bytes / 1000000 | floor) MB\t\(.ref)\t\(.key)"' <<<"$json"
+  | "\(.size_in_bytes / 1000000 | floor) MB\t\(.ref)\t\(.key)\tlast used \(.last_accessed_at // "?")"' <<<"$json"
+# Main's entries by family, largest first: what a pull request's restore-keys can reach, and what
+# cache-prune.sh keeps one entry of. Printed always, never a warning on its own: the Gradle cache,
+# the system image and golden images are over 500 MB every day.
+families=$(jq -L "$here" -r 'include "cache-prefix";
+  [.actions_caches[] | select(.ref == "refs/heads/main") | . + {family: (.key | prefix // "other")}]
+  | group_by(.family) | map({family: .[0].family, mb: (map(.size_in_bytes) | add / 1000000 | floor),
+      entries: length, used: (map(.last_accessed_at // "") | max)})
+  | sort_by(-.mb)[] | "\(.mb) MB\t\(.entries) entries\t\(.family)\tlast used \(.used)"' <<<"$json")
+echo "Main's entries by family:"
+echo "$families"
 if [ "$bytes" -ge "$warn" ]; then
-  echo "::warning::the Actions cache is at $gb GB of 10 (warns at 8 GB): GitHub evicts the least recently used entries at 10. Look for rust-cache keys saved twice (docs/development.md \"CI cache\")."
+  top=$(awk -F'\t' 'NR <= 3 { printf "%s%s (%s)", sep, $3, $1; sep = ", " }' <<<"$families")
+  twice=$(awk -F'\t' '$2 + 0 > 1 && $3 != "other" { printf "%s%s", sep, $3; sep = ", " }' <<<"$families")
+  echo "::warning::the Actions cache is at $gb GB of 10 (warns at 8 GB): GitHub evicts the least recently used entries at 10. Largest families on main: ${top:-none}. Holding more than one entry (cache-prune.sh keeps one): ${twice:-none} (docs/development.md \"CI cache\")."
 fi
 exit 0

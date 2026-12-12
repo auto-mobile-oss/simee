@@ -203,6 +203,15 @@ fn unlinking_a_kept_link_says_nothing_is_erased() {
 }
 
 #[test]
+fn a_kill_confirmation_names_the_process_or_the_app() {
+    let target = [("ci-2".to_owned(), Ok(Resolved { udid: "ci-2".into(), name: "ci-2".into(), running: true }))];
+    let by_pid = what_it_does("kill", &json!({"device": "ci-2", "pid": 42, "signal": 9}), &target, None, &[]);
+    assert_eq!(by_pid, "send signal 9 to process 42 on `ci-2`");
+    let by_app = what_it_does("kill", &json!({"device": "ci-2", "bundle_id": "com.example"}), &target, None, &[]);
+    assert_eq!(by_app, "stop or signal the app com.example on `ci-2`");
+}
+
+#[test]
 fn a_confirmation_names_the_app_given_as_package() {
     // `package` is Android's alias for `bundle_id` (#802): the user approves the app by its name, never `?`.
     let target = [("ci-2".to_owned(), Ok(Resolved { udid: "ci-2".into(), name: "ci-2".into(), running: true }))];
@@ -230,6 +239,8 @@ impl Backend for TwoSets {
                 Ok(json!({"device": {"udid": udid, "name": q, "state": "Shutdown"}}))
             }
             "links" => Ok(json!([])),
+            "memory_sample" => Ok(json!({"available": true, "host_bytes": 3,
+                "devices": [{"udid": "U-A-PHONE", "footprint_bytes": 1, "processes": 1}, {"udid": "U-B-PHONE", "footprint_bytes": 2, "processes": 1}]})),
             "farm_status" => {
                 Ok(json!({"running": 2, "devices": [{"id": "U-A-PHONE", "name": "phone"}, {"id": "U-B-PHONE", "name": "phone"}],
                 "queue": [{"position": 1, "devices": ["U-B-PHONE"]}, {"position": 2, "devices": ["U-A-PHONE"]}]}))
@@ -282,6 +293,16 @@ fn the_farm_shows_a_restricted_client_only_its_devices() {
     assert_eq!(st["running"], 2);
     assert!(tools::read_only("farm_status") && !tools::read_only("farm_ceiling"));
     assert!(tools::read_only_call("farm_ceiling", &json!({})) && !tools::read_only_call("farm_ceiling", &json!({"ceiling": 4})));
+}
+
+/// `memory_sample` under a policy (#3085): only the devices a client may touch are listed.
+#[test]
+fn memory_sample_shows_a_restricted_client_only_its_devices() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["U-A-PHONE"]}}"#).expect("policy");
+    let guarded = Arc::new(Safety::new(policy, None)).guard(Arc::new(TwoSets), "agent");
+    let m = guarded.call("memory_sample", &json!({})).expect("sample");
+    assert_eq!(m["devices"], json!([{"udid": "U-A-PHONE", "footprint_bytes": 1, "processes": 1}]));
+    assert!(tools::read_only("memory_sample"));
 }
 
 /// `logs` reads, but `stop_stream: true` stops the device's kept stream, so a read-only policy refuses it (#2150).

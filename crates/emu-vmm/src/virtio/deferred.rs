@@ -49,7 +49,7 @@ impl Deferred {
     }
 
     /// Runs `f` on the device, waiting for it first if it hasn't come; `None` when it couldn't
-    /// be built (the error is [`Deferred::error`]'s).
+    /// be built (the error is `Deferred::error`'s).
     fn with<T>(&self, f: impl FnOnce(&mut dyn VirtioDevice) -> T) -> Result<T, String> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(State::Waiting(..)) = &*state

@@ -1,0 +1,9 @@
+========================================
+2026-11-29 10:40:00 data_app_crash (text, 400 bytes)
+Process: com.example.app
+PID: 4242
+Package: com.example.app v241 (2.4.1-debug)
+
+java.lang.IndexOutOfBoundsException: Inconsistency detected. Invalid view holder adapter position
+	at androidx.recyclerview.widget.RecyclerView.findViewHolderForPosition(RecyclerView.java:1345)
+	at com.example.app.MessageListAdapter.onBindViewHolder(MessageListAdapter.kt:67)

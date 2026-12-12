@@ -87,14 +87,19 @@ pub fn rotation_unknown(avd: &Avd) -> bool {
 /// The guest's logcat filter for `goldfish-logcat` (`logcat -f /dev/hvc1 ${ro.boot.logcat}`):
 /// the user's ([`user_logcat_filter`]), plus, on a device whose display turns, the lines that
 /// report its rotation ([`sim_core::rotation::ROTATION_TAGS`], a few per rotation or app start)
-/// for emu to read. Anything else stays unformatted in the guest unless the user asked for it.
+/// and, on a foldable, its window transitions ([`sim_core::rotation::TRANSITION_TAGS`]) for emu
+/// to read. Anything else stays unformatted in the guest unless the user asked for it.
 fn logcat_filter(avd: &Avd, opts: &Opts) -> String {
     let user = user_logcat_filter(opts);
     if !follows_rotation(avd) {
         return user.to_owned();
     }
     let parsed = sim_core::logcat::Filter::parse(user);
-    let guest = sim_core::logcat::with_tags(&parsed, &sim_core::rotation::ROTATION_TAGS);
+    let mut guest = sim_core::logcat::with_tags(&parsed, &sim_core::rotation::ROTATION_TAGS);
+    // A foldable's view waits for the guest's display-change transition to end (#3056).
+    if sim_core::fold::Hinge::from_config(|k| avd.get(k).map(str::to_owned)).is_some() {
+        guest = sim_core::logcat::with_tags(&guest, &sim_core::rotation::TRANSITION_TAGS);
+    }
     if guest == parsed { user.to_owned() } else { guest.spec() }
 }
 
@@ -132,11 +137,18 @@ pub struct Instance {
     pub network: std::sync::Arc<std::sync::Mutex<sim_core::network::Conditions>>,
     /// When each TCP connection the guest opened through the NAT started (`network flows`).
     pub nat_flows: std::sync::Arc<std::sync::Mutex<sim_core::network::NatFlows>>,
+    /// The console's `redir` table (#3149): it lives as long as the process, so redirections
+    /// outlive a guest reboot and end when emu stops.
+    pub redirects: std::sync::Arc<emu_vmm::net::redirect::Redirects>,
     /// The tap on the sound card's playback, started and stopped by the console's `audio capture`.
     pub audio_tap: std::sync::Arc<emu_vmm::audio::tap::Tap>,
     /// What gRPC `injectAudio` feeds the card's capture (served on the hypervisor's boots).
     #[cfg_attr(not(hv), allow(dead_code))]
     pub audio_inject: std::sync::Arc<emu_vmm::audio::inject::Inject>,
+    /// Whether the guest has finished booting: set by its `bootcomplete` event, cleared when it
+    /// resets. gRPC `getStatus` reports it.
+    #[cfg_attr(not(hv), allow(dead_code))]
+    pub booted: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Android XR images: the guest's XR service link.
     pub xr: Option<std::sync::Arc<emu_vmm::pipe::xr::Xr>>,
     /// The vehicle HAL channel, for Automotive images only (as stock).
@@ -399,8 +411,10 @@ impl Instance {
             bt_netsim,
             network: std::sync::Arc::new(std::sync::Mutex::new(opts.network)),
             nat_flows: std::sync::Arc::default(),
+            redirects: std::sync::Arc::default(),
             audio_tap: Default::default(),
             audio_inject: Default::default(),
+            booted: Default::default(),
             xr: is_xr(avd).then(Default::default),
             car: avd.is_car().then(Default::default),
             balloon: (cfg!(hv) && opts.balloon).then(Default::default),
@@ -474,6 +488,7 @@ impl Instance {
 
         Ok(emu_vmm::MachineConfig {
             cpus: plan.cpus,
+            api_level: self.avd.api_level(),
             ram_bytes: plan.ram_bytes,
             kernel: plan.kernel,
             // Inflated gzip kernels, beside vkprobe's verdicts.
@@ -505,6 +520,8 @@ impl Instance {
             uwb_serial: self.avd.uwb_serial_port(),
             network: self.network.clone(),
             nat_flows: self.nat_flows.clone(),
+            redirects: self.redirects.clone(),
+            sdk_socket: Some(emu_avd::sdk_socket(&self.avd.dir)),
             net_segment: opts.net_segment.clone(),
             wifi: plan.wifi,
             car: self.car.clone(),
@@ -530,12 +547,14 @@ impl Instance {
                 }
                 let authorize = self.first_boot_key.clone().filter(|f| f.pending());
                 let serial = format!("emulator-{}", self.console_port);
+                let booted = self.booted.clone();
                 Some(std::sync::Arc::new(move |event: &str| {
                     if event == "bootcomplete" {
                         if let Some(a) = &authorize {
                             let _ = a.on_boot_completed(serial.clone(), started.elapsed());
                             return;
                         }
+                        booted.store(true, std::sync::atomic::Ordering::Release);
                         // On stdout, like the launch line: tools can watch for it.
                         println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
                         // What the boot cost the vCPUs (scripts/android-bench.sh reads vcpu0's).
@@ -623,6 +642,8 @@ impl Instance {
             uwb_serial: self.avd.uwb_serial_port(),
             network: self.network.clone(),
             nat_flows: self.nat_flows.clone(),
+            redirects: self.redirects.clone(),
+            sdk_socket: Some(emu_avd::sdk_socket(&self.avd.dir)),
             car: self.car.clone(),
             xr: self.xr.clone(),
             input: Some((w, h)),
@@ -787,15 +808,22 @@ pub fn logcat_sink(
 }
 
 /// Reads the guest's logcat stream a line at a time: a line that reports the display's rotation
-/// ([`sim_core::rotation::guest_rotation`]) turns `display`'s frames and touches to match. Cheap
+/// ([`sim_core::rotation::guest_layout`]) turns `display`'s frames and touches to match, and
+/// the size it reports lets a fold's view wait for the guest ([`FrameStore::request_view`]). Cheap
 /// enough to run inline: a line is copied once and its tag compared.
+///
+/// [`FrameStore::request_view`]: emu_vmm::display::FrameStore::request_view
 fn rotation_watch(display: std::sync::Arc<emu_vmm::display::FrameStore>) -> emu_vmm::virtio::console::Tap {
+    display.follow_guest();
     let mut lines = Lines::default();
     Box::new(move |buf| {
         lines
             .feed(buf, |line| {
-                if let Some(r) = sim_core::rotation::guest_rotation(&String::from_utf8_lossy(line)) {
-                    display.set_rotation(r);
+                let line = String::from_utf8_lossy(line);
+                if let Some(layout) = sim_core::rotation::guest_layout(&line) {
+                    display.guest_layout(layout);
+                } else if let Some(transition) = sim_core::rotation::guest_transition(&line) {
+                    display.guest_transition(transition);
                 }
                 Ok(())
             })
@@ -2728,6 +2756,17 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert_eq!(
             BootPlan::new(&phone, &mine, None).bootconfig.get("androidboot.logcat"),
             Some("MyApp:D WindowManager:I ActivityTaskManager:I *:S")
+        );
+        // A foldable also tells emu when its window transitions end (#3056): WindowManager's
+        // verbose lines, which a phone's filter leaves out.
+        let fold = NewAvd {
+            extra: sim_core::fold::pixel_fold().config(),
+            ..NewAvd::for_image("fold", "system-images/android-36/google_apis/arm64-v8a")
+        };
+        s.env.create_avd(&fold).expect("create");
+        assert_eq!(
+            BootPlan::new(&s.env.load("fold").expect("load"), &mine, None).bootconfig.get("androidboot.logcat"),
+            Some("MyApp:D ActivityTaskManager:I WindowManager:V *:S")
         );
         // Without a display to turn or output to write, there's no stream to keep.
         assert!(logcat_sink(&Opts::default(), None).expect("sink").is_none());

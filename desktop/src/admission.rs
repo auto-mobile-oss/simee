@@ -364,7 +364,7 @@ fn show_resources(s: &mut State) {
 
 /// The window's root: the window with its screenshot previews, and the sheet over both.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let root = crate::shot_preview::view(s, cx);
+    let root = crate::lease_notice::over(crate::shot_preview::view(s, cx), s);
     // Windows' focus rectangle (#2021), for the look the view just began.
     crate::host_look::apply_focus_visual(cx);
     match &s.admission.sheet {

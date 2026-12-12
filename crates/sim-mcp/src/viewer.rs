@@ -37,7 +37,8 @@ pub const RECHECK: Duration = Duration::from_secs(1);
 pub const MAX_TICKETS: usize = 64;
 /// Streams served at once.
 pub const MAX_VIEWERS: usize = 8;
-/// The longest one write to a viewer may block before the viewer is dropped.
+/// The longest one write to a viewer may block before the viewer is dropped (the default of
+/// `http::Limits::stall`).
 pub const STALL: Duration = Duration::from_secs(2);
 /// How often a stream with nothing to send looks at whether to stop.
 const POLL: Duration = Duration::from_millis(250);

@@ -1,7 +1,7 @@
 //! Frames in, frames out: a guest (raw frames, or a smoltcp stack at 10.0.2.15) talks through
 //! the NAT to servers on the host's loopback.
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -302,14 +302,22 @@ impl Guest {
 fn tcp_handshake_transfer_both_ways_and_teardown() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
-    let upload: Vec<u8> = (0..1_000_000u32).map(|i| (i * 7) as u8).collect();
-    let download: Vec<u8> = (0..1_500_000u32).map(|i| (i * 13) as u8).collect();
+    // The guest socket's buffers are 64 KiB each way (`Guest::connect`): 4 windows up and 6 down
+    // still cross many receive windows and segment boundaries; more only costs time at opt-level 0.
+    // The guest closes after the download: closing first stalls the host's data to the guest for
+    // a retransmit timeout (about 1 s) once it passes a window or two.
+    const UP: usize = 4 * 65536;
+    let upload: Vec<u8> = (0..UP as u32).map(|i| (i * 7) as u8).collect();
+    let download: Vec<u8> = (0..6 * 65536u32).map(|i| (i * 13) as u8).collect();
     let reply = download.clone();
     let server = std::thread::spawn(move || {
         let (mut s, peer) = listener.accept().expect("accept");
-        let mut got = Vec::new();
-        s.read_to_end(&mut got).expect("read to the guest's FIN");
+        let mut got = vec![0; UP];
+        s.read_exact(&mut got).expect("the upload");
         s.write_all(&reply).expect("write");
+        let mut eof = Vec::new();
+        s.read_to_end(&mut eof).expect("read to the guest's FIN");
+        assert!(eof.is_empty(), "nothing after the upload");
         (got, peer)
     });
     let mut g = Guest::new(Config::default());
@@ -324,7 +332,6 @@ fn tcp_handshake_transfer_both_ways_and_teardown() {
         }
         sent == upload.len()
     });
-    g.sock(h).close(); // FIN: the server's read_to_end returns
     let mut got = Vec::new();
     g.until("download and the server's FIN", |g| {
         let s = g.sock(h);
@@ -335,8 +342,10 @@ fn tcp_handshake_transfer_both_ways_and_teardown() {
             })
             .expect("recv");
         }
-        matches!(s.state(), tcp::State::TimeWait | tcp::State::Closed)
+        got.len() == download.len()
     });
+    g.sock(h).close(); // FIN: the server's read_to_end returns
+    g.until("the server's FIN", |g| matches!(g.sock(h).state(), tcp::State::TimeWait | tcp::State::Closed));
     let (uploaded, peer) = server.join().expect("server");
     assert!(peer.ip().is_loopback(), "10.0.2.2 is the host's loopback");
     assert_eq!(uploaded.len(), upload.len());
@@ -980,11 +989,16 @@ fn tcp_through_the_shaper_finishes_at_the_set_rates() {
 
 // Control replies under a full download queue (`network speed gsm`: 14.4 kbit/s each way).
 
-/// Long enough for the shaper to take the burst's first frames through its opening allowance and
-/// hold two more behind them (a second frame leaves 0.8 s after the first): the queue is full
-/// until about 1.6 s, and it is then that a reply needs the reserve.
-fn settle() {
-    std::thread::sleep(Duration::from_millis(1000));
+/// Waits for the shaper to take the burst's first frames through its opening allowance and hold
+/// more behind them until its download queue has no room for another full frame (a second frame
+/// leaves 0.8 s after the first): the queue stays full until about 1.6 s, and it is then that a
+/// reply needs the reserve.
+fn until_download_full(n: &Nat) {
+    let start = Instant::now();
+    while n.download_room() != Some(0) {
+        assert!(start.elapsed() < Duration::from_secs(5), "the download queue never filled: room {:?}", n.download_room());
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 /// A datagram payload that makes a 1500-byte frame: at 14.4 kbit/s the queue (24288 bits)
@@ -996,7 +1010,7 @@ fn full_download_queue() -> (Nat, std::thread::JoinHandle<()>) {
     let (port, server) = burst_server(40, FILL);
     let (_, mut n) = shaped(cond(14_400.0, 14_400.0, 0, 0));
     n.transmit(&udp_frame(SocketAddrV4::new(GUEST, 40020), SocketAddrV4::new(GW, port), b"go"));
-    settle();
+    until_download_full(&n);
     (n, server)
 }
 
@@ -1028,7 +1042,7 @@ fn a_syn_gets_its_syn_ack_though_the_download_queue_is_full() {
     g.until("established", |g| g.sock(warm).state() == tcp::State::Established);
     let (port_udp, server) = burst_server(40, FILL);
     g.nat.transmit(&udp_frame(SocketAddrV4::new(GUEST, 40021), SocketAddrV4::new(GW, port_udp), b"go"));
-    settle();
+    until_download_full(&g.nat);
     let _h = g.connect(port, 49180);
     g.send_once(); // one SYN, never retransmitted: the SYN-ACK must be the NAT's first answer
     let f = next_frame(&mut g.nat, Duration::from_secs(20), |f| tcp_flags(f) == Some((true, true)));
@@ -1051,7 +1065,7 @@ fn a_guests_data_gets_its_ack_though_the_download_queue_is_full() {
     g.until("established", |g| g.sock(h).state() == tcp::State::Established);
     let (port_udp, burst) = burst_server(40, FILL);
     g.nat.transmit(&udp_frame(SocketAddrV4::new(GUEST, 40022), SocketAddrV4::new(GW, port_udp), b"go"));
-    settle();
+    until_download_full(&g.nat);
     g.sock(h).send_slice(&[9u8; 32]).expect("send");
     g.send_once();
     let ack = next_frame(&mut g.nat, Duration::from_secs(20), |f| packet::is_control(f) && tcp_flags(f) == Some((false, true)));
@@ -1075,10 +1089,10 @@ fn control_frames_past_a_full_queue_hold_a_bounded_reserve_and_bulk_is_still_ref
     for _ in 0..2000 {
         n.transmit(&arp_request(GW));
     }
-    settle();
     // Drain until the first reply comes out from behind the bulk (about 2 s at 14.4 kbit/s: the
-    // two full frames ahead of it), then a moment more. Draining the whole reserve would take
-    // 13 s at this rate (#795); how many replies the reserve takes is `shape`'s
+    // two full frames ahead of it), then a moment more (a 42-byte reply leaves every 23 ms).
+    // Draining the whole reserve would take 13 s at this rate (#795); how many replies the
+    // reserve takes is `shape`'s
     // `control_frames_use_a_bounded_reserve_when_bulk_finds_the_queue_full`.
     let (mut arp, mut bulk) = (0, 0);
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -1092,7 +1106,7 @@ fn control_frames_past_a_full_queue_hold_a_bounded_reserve_and_bulk_is_still_ref
             }
         }
         if arp > 0 && more.is_none() {
-            more = Some(Instant::now() + Duration::from_millis(200));
+            more = Some(Instant::now() + Duration::from_millis(50));
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -1114,6 +1128,14 @@ fn lossy(up: f64, down: f64, seed: u64) -> (Arc<std::sync::Mutex<sim_core::netwo
 
 fn is_echo_reply(f: &[u8]) -> bool {
     f.len() > 34 && f[23] == packet::PROTO_ICMP && f[34] == packet::ICMP_ECHO_REPLY
+}
+
+/// The next payload a host UDP server reads within `limit`: a positive check ends at its
+/// datagram instead of waiting out a quiet window.
+fn received_one(server: &UdpSocket, limit: Duration) -> Option<Vec<u8>> {
+    server.set_read_timeout(Some(limit)).expect("timeout");
+    let mut b = [0u8; 64];
+    server.recv_from(&mut b).ok().map(|(n, _)| b[..n].to_vec())
 }
 
 /// The payloads a host UDP server reads until it has been quiet for `quiet`.
@@ -1145,7 +1167,7 @@ fn full_upload_loss_drops_the_guests_datagrams_and_pings_but_never_arp() {
     assert_eq!(shared.lock().expect("network").set_loss("none"), Ok(()));
     std::thread::sleep(Duration::from_millis(120));
     n.transmit(&udp_frame(src, dst, b"back"));
-    assert_eq!(received(&server, Duration::from_secs(2)), [b"back".to_vec()]);
+    assert_eq!(received_one(&server, Duration::from_secs(5)), Some(b"back".to_vec()));
     n.transmit(&ping_frame(GW, 0x99, 2, b"back"));
     assert!(next_frame(&mut n, Duration::from_secs(5), is_echo_reply).is_some());
 }
@@ -1168,7 +1190,7 @@ fn a_shut_data_gate_drops_the_guests_traffic_until_it_opens() {
     gate.store(false, std::sync::atomic::Ordering::Relaxed);
     std::thread::sleep(Duration::from_millis(120));
     n.transmit(&udp_frame(src, dst, b"on"));
-    assert_eq!(received(&server, Duration::from_secs(2)), [b"on".to_vec()]);
+    assert_eq!(received_one(&server, Duration::from_secs(5)), Some(b"on".to_vec()));
     n.transmit(&ping_frame(GW, 0x98, 2, b"on"));
     assert!(next_frame(&mut n, Duration::from_secs(5), is_echo_reply).is_some());
 }
@@ -1224,4 +1246,487 @@ fn a_seeded_half_loss_drops_exactly_the_seeds_pattern() {
         n.transmit(f);
     }
     assert_eq!(received(&server, Duration::from_millis(500)), kept);
+}
+
+/// A host port nobody holds now (it can be taken again before it is used; tests retry nothing).
+/// A loopback port free for both TCP and UDP. A port free for TCP can still refuse UDP: Windows
+/// answers WSAEACCES (10013) for ports in its excluded ranges, which a test redirecting both
+/// protocols on one port number would hit at random.
+fn free_port() -> u16 {
+    for _ in 0..64 {
+        let port = TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
+        if UdpSocket::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("no loopback port free for both TCP and UDP in 64 tries")
+}
+
+fn tcp_redir(host_port: u16, guest_port: u16) -> sim_core::redir::Redir {
+    sim_core::redir::Redir { proto: sim_core::redir::Proto::Tcp, host_port, guest_port }
+}
+
+/// `redir add`: a host client's connection reaches a guest listener, from the gateway, and data
+/// goes both ways; either side's close reaches the other; `redir del` closes the host port.
+#[test]
+fn a_redirected_host_port_reaches_the_guest_both_ways_and_del_closes_it() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let mut g = Guest::new(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    let s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; 65536]), tcp::SocketBuffer::new(vec![0; 65536]));
+    let h = g.sockets.add(s);
+    g.sock(h).listen(5000).expect("listen");
+    let port = free_port();
+    redirects.add(tcp_redir(port, 5000)).expect("add");
+    assert_eq!(redirects.list(), vec![tcp_redir(port, 5000)]);
+
+    let mut host = TcpStream::connect(("127.0.0.1", port)).expect("connect to the redirected port");
+    host.set_nonblocking(true).expect("nonblocking");
+    let client_port = host.local_addr().expect("addr").port();
+    g.until("the guest accepts", |g| g.sock(h).state() == tcp::State::Established);
+    let remote = g.sock(h).remote_endpoint().expect("remote");
+    assert_eq!(remote.addr, IpAddress::Ipv4(GW), "redirected connections come from the gateway");
+    assert_eq!(remote.port, client_port, "at the host client's port, as slirp shows it");
+
+    let upload: Vec<u8> = (0..300_000u32).map(|i| (i * 7) as u8).collect();
+    let download: Vec<u8> = (0..400_000u32).map(|i| (i * 13) as u8).collect();
+    let (mut sent_up, mut got_up, mut sent_down, mut got_down) = (0, Vec::new(), 0, Vec::new());
+    g.until("both directions", |g| {
+        if sent_up < upload.len()
+            && let Ok(n) = host.write(&upload[sent_up..])
+        {
+            sent_up += n;
+        }
+        let s = g.sock(h);
+        while s.can_recv() {
+            s.recv(|b| {
+                got_up.extend_from_slice(b);
+                (b.len(), ())
+            })
+            .expect("recv");
+        }
+        if s.can_send() && sent_down < download.len() {
+            sent_down += s.send_slice(&download[sent_down..]).expect("send");
+        }
+        let mut b = [0u8; 65536];
+        while let Ok(n @ 1..) = host.read(&mut b) {
+            got_down.extend_from_slice(&b[..n]);
+        }
+        got_up.len() == upload.len() && got_down.len() == download.len()
+    });
+    assert!(got_up == upload, "host to guest intact");
+    assert!(got_down == download, "guest to host intact");
+
+    // The host closes its half: the guest reads its FIN, then closes too, and the host reads EOF.
+    host.shutdown(std::net::Shutdown::Write).expect("shutdown");
+    g.until("the host's FIN at the guest", |g| !g.sock(h).may_recv());
+    g.sock(h).close();
+    let mut eof = false;
+    g.until("the guest's FIN at the host", |_| {
+        let mut b = [0u8; 16];
+        eof = matches!(host.read(&mut b), Ok(0));
+        eof
+    });
+    let start = Instant::now();
+    while g.nat.flows() != 0 {
+        g.pump();
+        deadline("the flow is reaped", start);
+    }
+
+    // `redir del`: the port closes once the NAT lets go of its listener.
+    assert!(redirects.del(sim_core::redir::Proto::Tcp, port));
+    assert!(!redirects.del(sim_core::redir::Proto::Tcp, port), "gone already");
+    assert!(redirects.list().is_empty());
+    let start = Instant::now();
+    while TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        g.pump();
+        deadline("the host port closes", start);
+    }
+}
+
+/// A redirected connection to a guest port nobody listens on: the guest resets it and the host
+/// client sees its connection closed, not hung.
+#[test]
+fn a_redirect_to_a_closed_guest_port_closes_the_host_client() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let mut g = Guest::new(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    let port = free_port();
+    redirects.add(tcp_redir(port, 5001)).expect("add");
+    let mut host = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    host.set_nonblocking(true).expect("nonblocking");
+    let mut closed = false;
+    g.until("the host client closed", |_| {
+        let mut b = [0u8; 16];
+        closed = match host.read(&mut b) {
+            Ok(0) => true,
+            Err(e) => e.kind() != std::io::ErrorKind::WouldBlock,
+            Ok(_) => false,
+        };
+        closed
+    });
+    let start = Instant::now();
+    while g.nat.flows() != 0 {
+        g.pump();
+        deadline("the flow is reaped", start);
+    }
+}
+
+/// The guest closes first: the host client reads its EOF while its own half stays open and
+/// can still send; once the client closes too the flow is reaped.
+#[test]
+fn a_guest_that_closes_first_ends_the_redirected_connection() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let mut g = Guest::new(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    let s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; 65536]), tcp::SocketBuffer::new(vec![0; 65536]));
+    let h = g.sockets.add(s);
+    g.sock(h).listen(5000).expect("listen");
+    let port = free_port();
+    redirects.add(tcp_redir(port, 5000)).expect("add");
+    let mut host = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    host.set_nonblocking(true).expect("nonblocking");
+    g.until("the guest accepts", |g| g.sock(h).state() == tcp::State::Established);
+    g.sock(h).send_slice(b"bye").expect("send");
+    g.sock(h).close();
+    let mut got = Vec::new();
+    let mut eof = false;
+    g.until("the guest's data, then its FIN, at the host", |_| {
+        let mut b = [0u8; 16];
+        match host.read(&mut b) {
+            Ok(0) => eof = true,
+            Ok(n) => got.extend_from_slice(&b[..n]),
+            Err(_) => {}
+        }
+        eof
+    });
+    assert_eq!(got, b"bye");
+    // The client's half is still open: what it sends reaches the guest's closing socket's peer
+    // state, and its close finishes the connection.
+    drop(host);
+    let start = Instant::now();
+    while g.nat.flows() != 0 {
+        g.pump();
+        deadline("the flow is reaped", start);
+    }
+}
+
+/// A guest reset (the device re-activated) drops its flows, not the redirections: the same host
+/// port reaches a new guest listener.
+#[test]
+fn a_redirect_survives_a_guest_reset() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let mut g = Guest::new(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    let port = free_port();
+    redirects.add(tcp_redir(port, 5000)).expect("add");
+    for round in 0..2 {
+        let s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; 65536]), tcp::SocketBuffer::new(vec![0; 65536]));
+        let h = g.sockets.add(s);
+        g.sock(h).listen(5000).expect("listen");
+        let host = TcpStream::connect(("127.0.0.1", port)).expect("connect to the redirected port");
+        g.until("the guest accepts", |g| g.sock(h).state() == tcp::State::Established);
+        assert_eq!(redirects.list(), vec![tcp_redir(port, 5000)], "round {round}");
+        // The guest resets the device: every flow goes, and so do the guest's sockets.
+        g.nat.attach(RxReady::new(Arc::new(Doorbell::default())));
+        g.sockets = SocketSet::new(vec![]);
+        let start = Instant::now();
+        while g.nat.flows() != 0 {
+            g.pump();
+            deadline("the flows are dropped", start);
+        }
+        drop(host);
+    }
+}
+
+/// `redir del` returns with the port free: an `add` of it right after succeeds, as stock's
+/// does (#3333). The NAT thread runs, so the del has to wait for it to let go of the listener.
+#[test]
+fn a_deleted_redirect_port_can_be_added_at_once() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let _n = nat(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    let port = free_port();
+    redirects.add(tcp_redir(port, 5000)).expect("add");
+    for round in 0..200 {
+        assert!(redirects.del(sim_core::redir::Proto::Tcp, port), "round {round}");
+        redirects.add(tcp_redir(port, 5001 + round)).unwrap_or_else(|e| panic!("round {round}: {e:?}"));
+    }
+}
+
+/// A NAT whose engine hasn't started (before eth0 is up) holds no listener, so `del` doesn't
+/// wait for it.
+#[test]
+fn del_does_not_wait_for_an_engine_that_is_not_running() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let _n = Nat::new(Config { redirects: Some(redirects.clone()), ..Config::default() }).expect("nat");
+    let port = free_port();
+    redirects.add(tcp_redir(port, 5000)).expect("add");
+    let start = Instant::now();
+    assert!(redirects.del(sim_core::redir::Proto::Tcp, port));
+    assert!(start.elapsed() < Duration::from_millis(50), "del waited {:?}", start.elapsed());
+}
+
+/// `redir add` on a machine with no NAT (no eth0) is refused, not accepted into a table
+/// nothing reads; so is one whose NAT is gone.
+#[test]
+fn a_redirect_is_refused_without_a_nat() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    redirects.no_nat();
+    assert!(matches!(redirects.add(tcp_redir(free_port(), 5000)), Err(redirect::AddError::NoNat)));
+    assert!(redirects.list().is_empty());
+
+    let redirects = Arc::new(redirect::Redirects::default());
+    let n = nat(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    redirects.add(tcp_redir(free_port(), 5000)).expect("served");
+    drop(n);
+    assert!(matches!(redirects.add(tcp_redir(free_port(), 5000)), Err(redirect::AddError::NoNat)));
+}
+
+/// A guest reset drops the NAT and builds another on the same table: an `add` in between is
+/// kept for the new NAT, not refused (#3421). Any other stop leaves the dead NAT refusing.
+#[test]
+fn a_redirect_added_while_a_reset_replaces_the_nat_is_served_by_the_new_one() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let n = nat(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    redirects.detach();
+    drop(n);
+    let port = free_port();
+    redirects.add(tcp_redir(port, 5000)).expect("a NAT will attach");
+    let _n = nat(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    assert_eq!(redirects.list(), vec![tcp_redir(port, 5000)]);
+    assert!(matches!(redirects.add(tcp_redir(port, 5000)), Err(redirect::AddError::Active)));
+}
+
+/// Without `detach` (power-off, a fault, `kill`) the dead NAT still answers `NO_NAT`.
+#[test]
+fn a_redirect_after_a_non_reset_stop_is_refused() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let n = nat(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    drop(n);
+    assert!(matches!(redirects.add(tcp_redir(free_port(), 5000)), Err(redirect::AddError::NoNat)));
+    // Absent stays absent: a reset of a machine with no NAT doesn't invite adds.
+    let redirects = Arc::new(redirect::Redirects::default());
+    redirects.no_nat();
+    redirects.detach();
+    assert!(matches!(redirects.add(tcp_redir(free_port(), 5000)), Err(redirect::AddError::NoNat)));
+}
+
+/// While the NAT is still coming up (not attached yet) `redir add` is kept for it, not refused:
+/// the NAT takes the table when it attaches.
+#[test]
+fn a_redirect_added_before_the_nat_attaches_is_kept() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let port = free_port();
+    redirects.add(tcp_redir(port, 5000)).expect("the NAT may yet attach");
+    assert_eq!(redirects.list().len(), 1);
+    let _n = nat(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    assert!(matches!(redirects.add(tcp_redir(port, 5000)), Err(redirect::AddError::Active)));
+}
+
+/// A listener whose `accept` fails for lack of descriptors is left alone for a moment and the
+/// failure logged once; other failures leave it polled.
+#[test]
+fn a_listener_out_of_descriptors_backs_off() {
+    let l = Arc::new(TcpListener::bind("127.0.0.1:0").expect("bind"));
+    let mut listener = redirect::Listener::new(5000, redirect::Sock::Tcp(l));
+    let t0 = Instant::now();
+    let reset = std::io::Error::from(std::io::ErrorKind::ConnectionAborted);
+    assert!(!listener.accept_failed(&reset, t0), "not a descriptor shortage: nothing to log");
+    assert!(!listener.paused(t0));
+    #[cfg(unix)]
+    let full = std::io::Error::from_raw_os_error(24); // EMFILE
+    #[cfg(windows)]
+    let full = std::io::Error::from_raw_os_error(10024); // WSAEMFILE
+    assert!(listener.accept_failed(&full, t0), "the first is logged");
+    assert!(listener.paused(t0));
+    assert!(!listener.paused(t0 + redirect::ACCEPT_BACKOFF), "polled again after the backoff");
+    assert!(!listener.accept_failed(&full, t0 + redirect::ACCEPT_BACKOFF), "the same trouble isn't logged twice");
+    assert!(listener.paused(t0 + redirect::ACCEPT_BACKOFF));
+    listener.accepted();
+    assert!(listener.accept_failed(&full, t0), "logged again after an accept worked");
+}
+
+/// A datagram client and a guest-started flow with the same ports: the guest's reply to each
+/// goes to its own peer, because the client appears at another gateway port.
+#[test]
+fn a_udp_client_sharing_ports_with_a_guest_flow_gets_its_own_replies() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let mut n = nat(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    n.transmit(&arp_request(GW));
+    let _ = next_frame(&mut n, Duration::from_secs(5), is_arp_reply).expect("ARP reply");
+    let port = UdpSocket::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
+    redirects.add(sim_core::redir::Redir { proto: sim_core::redir::Proto::Udp, host_port: port, guest_port: 5353 }).expect("add");
+    let client = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    client.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+    let c = client.local_addr().expect("addr").port();
+    // The guest's own flow: from its port 5353 to the gateway at the client's port, which the
+    // host's loopback delivers to the client's socket.
+    let (guest, shared) = (SocketAddrV4::new(GUEST, 5353), SocketAddrV4::new(GW, c));
+    n.transmit(&udp_frame(guest, shared, b"own"));
+    let mut b = [0u8; 16];
+    let (len, _) = client.recv_from(&mut b).expect("the guest's own datagram");
+    assert_eq!(&b[..len], b"own");
+    // The client writes to the redirection: it must not appear at the shared address.
+    client.send_to(b"ping", ("127.0.0.1", port)).expect("send");
+    let f = next_frame(&mut n, Duration::from_secs(5), |f| matches!(packet::parse(f), Frame::Udp { payload: b"ping", .. }))
+        .expect("to the guest");
+    let Frame::Udp { src, dst, .. } = packet::parse(&f) else { unreachable!() };
+    assert_eq!(dst, guest);
+    assert_ne!(src, shared, "not the guest flow's own address");
+    assert_eq!(*src.ip(), GW);
+    // A second datagram from the client keeps the address.
+    client.send_to(b"again", ("127.0.0.1", port)).expect("send");
+    let f = next_frame(&mut n, Duration::from_secs(5), |f| matches!(packet::parse(f), Frame::Udp { payload: b"again", .. }))
+        .expect("to the guest");
+    assert!(matches!(packet::parse(&f), Frame::Udp { src: s, .. } if s == src));
+    // The reply to that address reaches the client from the redirection's port.
+    n.transmit(&udp_frame(guest, src, b"pong"));
+    let (len, at) = client.recv_from(&mut b).expect("the guest's reply");
+    assert_eq!(&b[..len], b"pong");
+    assert_eq!(at, SocketAddr::from(([127, 0, 0, 1], port)));
+}
+
+/// A protocol and host port redirected once only (TCP and UDP apart); a host port in use is
+/// refused at once.
+#[test]
+fn a_redirect_is_refused_when_active_or_in_use() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let _nat = nat(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    let port = free_port();
+    redirects.add(tcp_redir(port, 5000)).expect("add");
+    assert!(matches!(redirects.add(tcp_redir(port, 6000)), Err(redirect::AddError::Active)));
+    let held = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let busy = held.local_addr().expect("addr").port();
+    assert!(matches!(redirects.add(tcp_redir(busy, 5000)), Err(redirect::AddError::Bind(_))));
+    let udp = sim_core::redir::Redir { proto: sim_core::redir::Proto::Udp, host_port: port, guest_port: 53 };
+    redirects.add(udp).expect("UDP on the same port number");
+    assert!(matches!(redirects.add(udp), Err(redirect::AddError::Active)));
+    let held = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    let busy = held.local_addr().expect("addr").port();
+    let udp_busy = sim_core::redir::Redir { proto: sim_core::redir::Proto::Udp, host_port: busy, guest_port: 53 };
+    assert!(matches!(redirects.add(udp_busy), Err(redirect::AddError::Bind(_))));
+    assert_eq!(redirects.list(), vec![tcp_redir(port, 5000), udp]);
+}
+
+/// `redir add udp:...`: a host client's datagram reaches the guest's port from the gateway at
+/// the client's port; the guest's reply to that address reaches the client from the host port;
+/// after `redir del` the host port takes nothing more.
+#[test]
+fn a_udp_redirection_carries_datagrams_both_ways_until_deleted() {
+    let redirects = Arc::new(redirect::Redirects::default());
+    let mut n = nat(Config { redirects: Some(redirects.clone()), ..Config::default() });
+    n.transmit(&arp_request(GW)); // the NAT learns the guest's MAC
+    let _ = next_frame(&mut n, Duration::from_secs(5), is_arp_reply).expect("ARP reply");
+    let port = UdpSocket::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
+    let rule = sim_core::redir::Redir { proto: sim_core::redir::Proto::Udp, host_port: port, guest_port: 5353 };
+    redirects.add(rule).expect("add");
+    let client = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    client.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+    let client_port = client.local_addr().expect("addr").port();
+    client.send_to(b"ping", ("127.0.0.1", port)).expect("send");
+    let f = next_frame(&mut n, Duration::from_secs(5), |f| matches!(packet::parse(f), Frame::Udp { .. })).expect("to the guest");
+    let (from, to) = (SocketAddrV4::new(GW, client_port), SocketAddrV4::new(GUEST, 5353));
+    assert_eq!(packet::parse(&f), Frame::Udp { src: from, dst: to, payload: b"ping" });
+    let (_, l4) = ip_of(&f);
+    assert!(udp_checksum_ok(GW, GUEST, l4), "UDP checksum");
+
+    n.transmit(&udp_frame(to, from, b"pong"));
+    let mut b = [0u8; 16];
+    let (len, at) = client.recv_from(&mut b).expect("the guest's reply");
+    assert_eq!(&b[..len], b"pong");
+    assert_eq!(at, SocketAddr::from(([127, 0, 0, 1], port)), "from the redirection's host port");
+
+    assert!(redirects.del(sim_core::redir::Proto::Udp, port));
+    let start = Instant::now();
+    while UdpSocket::bind(("127.0.0.1", port)).is_err() {
+        deadline("the host port closes", start);
+    }
+}
+
+/// A short, unique directory for a Unix socket (paths are capped near 100 bytes).
+#[cfg(unix)]
+fn sdk_dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("sdk-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("dir");
+    d
+}
+
+/// The SDK channel's address, 10.0.2.2:41000, reaches the configured Unix socket: bytes go both
+/// ways, then the guest's FIN reaches the host and the host's FIN reaches the guest.
+#[cfg(unix)]
+#[test]
+fn sdk_connection_reaches_the_unix_socket_both_ways_then_fin() {
+    use std::os::unix::net::UnixListener;
+    let dir = sdk_dir("both");
+    let path = dir.join("sdk.sock");
+    let listener = UnixListener::bind(&path).expect("bind");
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().expect("accept");
+        let mut got = Vec::new();
+        s.read_to_end(&mut got).expect("read to the guest's FIN");
+        s.write_all(b"pong").expect("write");
+        got
+    });
+    let mut g = Guest::new(Config { sdk_socket: Some(path), ..Config::default() });
+    let h = g.connect(super::SDK_PORT, 49300);
+    g.until("established", |g| g.sock(h).state() == tcp::State::Established);
+    g.until("sent", |g| g.sock(h).can_send());
+    g.sock(h).send_slice(b"ping").expect("send");
+    g.until("flushed", |g| g.sock(h).send_queue() == 0);
+    g.sock(h).close();
+    let mut got = Vec::new();
+    g.until("the reply and the host's FIN", |g| {
+        let s = g.sock(h);
+        while s.can_recv() {
+            s.recv(|b| {
+                got.extend_from_slice(b);
+                (b.len(), ())
+            })
+            .expect("recv");
+        }
+        matches!(s.state(), tcp::State::TimeWait | tcp::State::Closed)
+    });
+    assert_eq!(server.join().expect("server"), b"ping");
+    assert_eq!(got, b"pong");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// With nothing at the socket's path, the guest gets RST, as for a closed host port.
+#[cfg(unix)]
+#[test]
+fn sdk_connection_with_no_listener_is_reset() {
+    let dir = sdk_dir("none");
+    let mut g = Guest::new(Config { sdk_socket: Some(dir.join("sdk.sock")), ..Config::default() });
+    let h = g.connect(super::SDK_PORT, 49301);
+    g.until("RST", |g| g.sock(h).state() == tcp::State::Closed);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Only port 41000 is special: 10.0.2.2:41001 is still the host's loopback, even with a socket set.
+#[cfg(unix)]
+#[test]
+fn sdk_adjacent_port_still_reaches_the_host_loopback() {
+    let dir = sdk_dir("next");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    assert_ne!(port, super::SDK_PORT);
+    let server = std::thread::spawn(move || {
+        let (mut s, peer) = listener.accept().expect("accept");
+        s.write_all(b"tcp").expect("write");
+        peer
+    });
+    let mut g = Guest::new(Config { sdk_socket: Some(dir.join("sdk.sock")), ..Config::default() });
+    let h = g.connect(port, 49302);
+    g.until("established", |g| g.sock(h).state() == tcp::State::Established);
+    let mut got = Vec::new();
+    g.until("data", |g| {
+        let s = g.sock(h);
+        while s.can_recv() {
+            s.recv(|b| {
+                got.extend_from_slice(b);
+                (b.len(), ())
+            })
+            .expect("recv");
+        }
+        got.len() >= 3
+    });
+    assert!(server.join().expect("server").ip().is_loopback());
+    let _ = std::fs::remove_dir_all(dir);
 }

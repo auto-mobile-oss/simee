@@ -12,6 +12,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "identity",
     "host",
     "doctor",
+    // The host's process table (#3085).
+    "memory_sample",
     "form_factors",
     // The host's tools (#865): files and simctl in subprocesses, never the service.
     "tooling_inventory",
@@ -69,6 +71,16 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "recording_attach",
     "recording_export",
     "recording_delete",
+    // Plan run records: files in the state directory (#3339).
+    "plan_run",
+    "plan_status",
+    "plan_cancel",
+    // The SDK channel's host end: this process's connections (#3338).
+    "sdk_capabilities",
+    "sdk_request",
+    // Pool files in the state directory and calls through the table (#3435).
+    "pools",
+    "pool_run",
     // The host's inspection CA: simee's state directory (#1372).
     "inspect_ca",
     "audio_capture_stop",
@@ -80,8 +92,9 @@ pub(crate) const NO_SERVICE: &[&str] = &[
 ];
 
 /// Methods that connect only when the host runs a simulator (`devices_usage` names the running
-/// ones): either way is right, as long as a connection is on the call's set.
-pub(crate) const WHEN_SIMULATORS_RUN: &[&str] = &["devices_usage", "farm_status"];
+/// ones) or when a source is a device (`screenshot_compare` and `screen_compare` read files, or
+/// capture `device`; `gym_check` reads a device only for a check that needs one): either way is right, as long as a connection is on the call's set.
+pub(crate) const WHEN_SIMULATORS_RUN: &[&str] = &["devices_usage", "farm_status", "screenshot_compare", "screen_compare", "gym_check"];
 
 /// The iOS methods in `METHODS`' order: the order `ios.rs`'s tests meet them in.
 fn ios_methods() -> Vec<&'static str> {
@@ -147,7 +160,7 @@ mod tests {
         assert_eq!(
             problems("NO_SERVICE", &appended),
             [
-                "NO_SERVICE must follow METHODS' order (methods.rs), the order the macOS tests meet the methods in: move `inspect_ca` to just after `recording_delete`"
+                "NO_SERVICE must follow METHODS' order (methods.rs), the order the macOS tests meet the methods in: move `inspect_ca` to just after `pool_run`"
             ]
         );
         assert_eq!(

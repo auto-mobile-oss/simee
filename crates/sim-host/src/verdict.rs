@@ -12,28 +12,7 @@ use serde::Serialize;
 use crate::hogs::Hog;
 use crate::{Level, Psi, PsiResource, ThermalState};
 
-/// The admission decision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Verdict {
-    /// The host can take another job.
-    Admit,
-    /// Wait: busy or short of memory, but not in trouble.
-    Hold,
-    /// Shed work: memory is critically short.
-    Backoff,
-}
-
-impl Verdict {
-    /// `spectra load`'s exit status for the verdict.
-    pub fn exit_code(self) -> i32 {
-        match self {
-            Verdict::Admit => 0,
-            Verdict::Hold => 3,
-            Verdict::Backoff => 4,
-        }
-    }
-}
+pub use sim_core::broker::verdict::Verdict;
 
 /// The admission limits: spectra's defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -458,7 +437,7 @@ mod tests {
         assert_eq!((got.verdict, got.reasons.len()), (Verdict::Admit, 1));
         let mut back = d(Some(0.1), 4, mem(Some(1), Level::Normal));
         let first = back.reason.clone();
-        apply_hogs(&mut back, &[hog("mds", hogs::hint_for("mds"))]);
+        apply_hogs(&mut back, &[hog("mds", hogs::hint_for_os(hogs::Os::MacOs, "mds"))]);
         assert_eq!(back.verdict, Verdict::Backoff);
         assert_eq!(back.reason, first);
         assert!(back.reasons.last().is_some_and(|r| r.starts_with("host_daemon:mds: ")));

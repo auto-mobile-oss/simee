@@ -2,6 +2,10 @@
 # Fail fast locally: the first failing test is usually all you need.
 fail-fast = true
 slow-timeout = { period = "10s", terminate-after = 3 }
+# A test that leaves a child holding its stdout or stderr fails (#3378): a stand-in process that
+# outlives its test is orphaned on a runner that never reboots, and killed mid-write when it runs
+# under coverage (#758). Stand-ins `exec` their last command so killing the shell kills the program.
+leak-timeout = { period = "500ms", result = "fail" }
 
 # The Metal copy test passes on a GPU emu refuses (a macOS VM's, like CI's) and says on stderr why,
 # and where the copy fails there with the gate off: show that output when it passes too. Overrides
@@ -16,18 +20,33 @@ success-output = "immediate"
 [test-groups]
 whep-browser = { max-threads = 1 }
 compute = { max-threads = "num-cpus" }
-device-parity = { max-threads = 1 }
+whpx = { max-threads = 1 }
+device = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = 'package(simee-whep-tests)'
 test-group = 'whep-browser'
 slow-timeout = { period = "60s", terminate-after = 3 }
 
-# The parity_backend device tests share one device's front app, keyboard, screen lock and radios
-# (#2946): one at a time. The test file's own lock covers plain `cargo test -- --ignored`.
+# emu-whpx's tests make one guest partition at a time (`one_partition()`, a lock in the test
+# process): partitions made in parallel failed `WHvMapGpaRange` on the hosted Windows runners
+# (#2256). Under nextest each test is its own process and that lock holds nothing, so one at a time.
 [[profile.default.overrides]]
-filter = 'package(simee) & binary(parity_backend)'
-test-group = 'device-parity'
+filter = 'package(simee-emu-whpx)'
+test-group = 'whpx'
+
+# The device tests (e2e, e2e_android and parity_backend) launch, terminate and press home on one
+# device's front app, and share its keyboard, screen lock and radios (#2946, #3177). `FRONT_APP` and
+# `DEVICE` in each test file serialize a binary under plain `cargo test`, one process; nextest runs
+# each test in its own process, where a static lock serializes nothing, so they get a group. It is
+# one group for all three binaries: two groups ran an e2e_android and a parity_backend test on one
+# device at once when both binaries ran together (#3449). The slowest
+# (`act_runs_accessibility_actions_on_ios_nodes`) takes about 45 s on a device, past the default's
+# 30 s kill: a minute before a test counts as slow, four before it is killed.
+[[profile.default.overrides]]
+filter = 'package(simee) & (binary(e2e) | binary(e2e_android) | binary(parity_backend))'
+test-group = 'device'
+slow-timeout = { period = "60s", terminate-after = 4 }
 
 # sim-core's tests compute (meshes, rasterizers, contrast sweeps), where most of the others wait on
 # a socket, a timer or a child process. CI's `linux` job runs two tests per CPU (`--test-threads`

@@ -22,6 +22,7 @@ fn main() -> std::process::ExitCode {
     let launched = std::time::Instant::now();
     let cfg = simee_emu_vmm::MachineConfig {
         cpus,
+        api_level: None,
         ram_bytes: 512 << 20,
         kernel: kernel.into(),
         kernel_cache: None,
@@ -48,6 +49,8 @@ fn main() -> std::process::ExitCode {
         uwb_serial: false,
         network: Arc::default(),
         nat_flows: Arc::default(),
+        redirects: Arc::default(),
+        sdk_socket: None,
         net_segment: None,
         wifi: false,
         car: None,

@@ -1,0 +1,722 @@
+//! `plan_run`, `plan_status` and `plan_cancel` (#3339): an AutoMobile plan run on one device by
+//! `sim_plan`'s executor, each step's calls going through the method table as a client's own.
+//!
+//! - `plan_run` parses and maps the plan, then runs it to its end (it is in `tools::LONG_RUNNING`,
+//!   so MCP runs it as a task). `run` names the run, so another connection can `plan_cancel` it
+//!   while it runs; a run with no name gets one.
+//! - The record is kept in memory (the last [`KEEP`] runs of this process) and in
+//!   `<state dir>/broker/plans/<run>/record.json`, with each failure capture beside it
+//!   (`step-<n>.capture.json`): the design's artifact path (docs/design/session-broker.md
+//!   "Storage"). When #2461's broker store lands, its `plan_runs` table replaces the in-memory
+//!   index; the files stay the artifacts.
+//! - `plan_cancel` reaches a run in another process through a `cancel` file beside its
+//!   `record.json`; the executor checks it between steps and inside a `waitFor`'s poll loop, which
+//!   ends the run `canceled` at once instead of polling to its timeout.
+//! - A record file whose run isn't live in this process reads as `interrupted`, and is never
+//!   resumed: plans aren't idempotent (the design's "Crash recovery"). Its status is written with
+//!   [`outcome_name`], the same names `sim_plan`'s [`Outcome`] has.
+//! - Each step's duration goes to the perf store as one series per run, `plan.<run>.step_ms`.
+//! - The step port is the dispatcher ([`Dispatch`]), so the lease gate applies to a step as to any
+//!   call. `plan_run` carries `owner` into every step.
+//!
+//! Limits, until their issues: a step naming a plan `device` label has no port (a plan runs on the
+//! one device the call names), and `lookFor` in a swipe or scroll is refused.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Map, Value, json};
+use sim_core::perf::store::Store;
+use sim_core::platform::Platform;
+use sim_plan::plan::run::{Capture, Clock, Outcome, PortError, Ports, RunOptions, RunRecord, StepPort, StepStatus, run};
+use sim_plan::plan::{Plan, PlanPlatform, Resolve, Target};
+
+use crate::methods::Session;
+use crate::params::str_param;
+
+pub(crate) const METHODS: &[&str] = &["plan_run", "plan_status", "plan_cancel"];
+
+pub(crate) fn is_method(method: &str) -> bool {
+    METHODS.contains(&method)
+}
+
+/// Finished runs kept in memory.
+const KEEP: usize = 64;
+/// The most a plan file may be.
+const MAX_PLAN_BYTES: u64 = 1 << 20;
+/// Pause between two polls of `observe` for a `waitFor`.
+const POLL_MS: u64 = 250;
+/// The longest run id.
+const MAX_RUN_ID: usize = 48;
+
+/// What a step's calls are sent through: the method table of one process, or a test's fake.
+pub(crate) trait Dispatch {
+    fn call(&mut self, method: &str, args: &Value) -> Result<Value, String>;
+
+    /// The platform of the device the calls address, when it can be told.
+    fn platform(&mut self) -> Option<PlanPlatform>;
+}
+
+struct Live<'s> {
+    session: &'s mut Session,
+    device: Value,
+}
+
+impl Dispatch for Live<'_> {
+    fn call(&mut self, method: &str, args: &Value) -> Result<Value, String> {
+        crate::methods::call(self.session, method, args)
+    }
+
+    fn platform(&mut self) -> Option<PlanPlatform> {
+        match crate::methods::resolve(self.session, &self.device) {
+            Ok((Platform::Android, _)) => Some(PlanPlatform::Android),
+            Ok((Platform::Ios, _)) => Some(PlanPlatform::Ios),
+            Err(_) => None,
+        }
+    }
+}
+
+struct SystemClock(Instant);
+
+impl Clock for SystemClock {
+    fn now_ms(&mut self) -> u64 {
+        self.0.elapsed().as_millis() as u64
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
+fn wall_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+// ---- The process's runs -----------------------------------------------------------------------
+
+#[derive(Default)]
+struct Runs {
+    /// Running now: the cancel flag of each.
+    live: HashMap<String, Arc<AtomicBool>>,
+    /// Finished, oldest first.
+    done: VecDeque<(String, Value)>,
+}
+
+fn table() -> MutexGuard<'static, Runs> {
+    static TABLE: std::sync::OnceLock<Mutex<Runs>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(Runs::default())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// ---- Names and files --------------------------------------------------------------------------
+
+fn plans_dir(state: &Path) -> PathBuf {
+    state.join("broker").join("plans")
+}
+
+/// A run id is also a directory name and a metric name: lowercase letters, digits and `_`.
+fn valid_run(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_RUN_ID && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn new_run_id() -> String {
+    static N: AtomicU64 = AtomicU64::new(0);
+    format!("plan_{}_{}", wall_ms(), N.fetch_add(1, Ordering::Relaxed))
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = path.parent().ok_or("no parent directory")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn record_path(state: &Path, run: &str) -> PathBuf {
+    plans_dir(state).join(run).join("record.json")
+}
+
+/// The request another process leaves to cancel the run.
+fn cancel_path(state: &Path, run: &str) -> PathBuf {
+    plans_dir(state).join(run).join("cancel")
+}
+
+/// A run's cancel request: the in-process flag, or the file another process left.
+struct CancelWatch {
+    flag: Arc<AtomicBool>,
+    file: PathBuf,
+}
+
+impl CancelWatch {
+    /// True once a cancel has been asked for (and latches the flag the executor reads).
+    fn poll(&self) -> bool {
+        if self.flag.load(Ordering::SeqCst) {
+            return true;
+        }
+        if self.file.exists() {
+            self.flag.store(true, Ordering::SeqCst);
+            return true;
+        }
+        false
+    }
+}
+
+/// The run's clock: reading it between steps picks up a cancel file, so the executor's flag check
+/// before the next step sees it.
+struct WatchedClock<'a> {
+    inner: SystemClock,
+    watch: &'a CancelWatch,
+}
+
+impl Clock for WatchedClock<'_> {
+    fn now_ms(&mut self) -> u64 {
+        self.watch.poll();
+        self.inner.now_ms()
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        self.inner.sleep_ms(ms);
+    }
+}
+
+/// The name a status carries: `Outcome`'s, as `sim_plan` has them.
+pub(crate) fn outcome_name(o: Outcome) -> &'static str {
+    match o {
+        Outcome::Passed => "passed",
+        Outcome::Failed => "failed",
+        Outcome::Canceled => "canceled",
+        Outcome::Interrupted => "interrupted",
+    }
+}
+
+fn step_status_name(s: StepStatus) -> &'static str {
+    match s {
+        StepStatus::Passed => "passed",
+        StepStatus::Skipped => "skipped",
+        StepStatus::Failed => "failed",
+        StepStatus::Interrupted => "interrupted",
+    }
+}
+
+// ---- The call ---------------------------------------------------------------------------------
+
+/// A call's parameters, checked before anything runs.
+pub(crate) struct Request {
+    plan: Plan,
+    run: String,
+    params: std::collections::BTreeMap<String, String>,
+    screenshots: bool,
+}
+
+fn parse_request(p: &Value) -> Result<Request, String> {
+    let text = match str_param(p, "plan") {
+        None => return Err("give `plan`: a plan file's absolute path, or the plan's YAML".into()),
+        Some(t) if t.contains('\n') => t.to_owned(),
+        Some(path) => {
+            let bytes = crate::params::read_capped(path, MAX_PLAN_BYTES, "plan_run")?;
+            String::from_utf8(bytes).map_err(|_| format!("{path}: not UTF-8"))?
+        }
+    };
+    let plan = Plan::parse(&text).map_err(|e| format!("plan: {e}"))?;
+    let run = match str_param(p, "run") {
+        None => new_run_id(),
+        Some(r) if valid_run(r) => r.to_owned(),
+        Some(r) => return Err(format!("`run` is lowercase letters, digits and `_`, at most {MAX_RUN_ID}: `{r}`")),
+    };
+    let params = match p.get("params") {
+        None | Some(Value::Null) => Default::default(),
+        Some(Value::Object(o)) => o
+            .iter()
+            .map(|(k, v)| match v {
+                Value::String(s) => Ok((k.clone(), s.clone())),
+                Value::Number(_) | Value::Bool(_) => Ok((k.clone(), v.to_string())),
+                _ => Err(format!("`params.{k}` is a string, number or boolean")),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err("`params` is an object of values for the plan's `${name}` placeholders".into()),
+    };
+    let screenshots = match str_param(p, "screenshots") {
+        None | Some("on_failure") => true,
+        Some("never") => false,
+        Some(other) => return Err(format!("`screenshots` is on_failure or never, not `{other}`")),
+    };
+    Ok(Request { plan, run, params, screenshots })
+}
+
+pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    match method {
+        "plan_run" => {
+            let state = crate::state_dir().ok_or("no state directory: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR")?;
+            let req = parse_request(p)?;
+            let mut device = Map::new();
+            for key in ["device", "platform", "set"] {
+                if let Some(v) = p.get(key) {
+                    device.insert(key.into(), v.clone());
+                }
+            }
+            let owner = str_param(p, "owner").map(str::to_owned);
+            let device_id =
+                crate::methods::resolve(s, p).map(|(_, id)| id).unwrap_or_else(|_| str_param(p, "device").unwrap_or("booted").to_owned());
+            let mut live = Live { session: s, device: Value::Object(device.clone()) };
+            // The perf store is the host's; a host with none records no series.
+            let perf = crate::perf::host_store().ok();
+            execute(&mut live, &state, perf.as_ref(), &device_id, &Value::Object(device), owner.as_deref(), req)
+        }
+        "plan_status" => status(&crate::state_dir(), p),
+        "plan_cancel" => cancel(&crate::state_dir(), p),
+        _ => Err(format!("{method} is not a plan method")),
+    }
+}
+
+fn run_param(p: &Value) -> Result<&str, String> {
+    match str_param(p, "run") {
+        Some(r) if valid_run(r) => Ok(r),
+        Some(r) => Err(format!("no run `{r}`")),
+        None => Err("give `run`, the id `plan_run` answered".into()),
+    }
+}
+
+/// The run's record: the live process's, else the finished one in memory, else its file (a run
+/// the file calls `running` has no live process here: `interrupted`).
+pub(crate) fn status(state: &Option<PathBuf>, p: &Value) -> Result<Value, String> {
+    let run = run_param(p)?;
+    {
+        let t = table();
+        if let Some((_, rec)) = t.done.iter().rev().find(|(id, _)| id == run) {
+            return Ok(rec.clone());
+        }
+        if t.live.contains_key(run) {
+            drop(t);
+            return read_file(state, run).map(|r| r.unwrap_or_else(|| json!({"run": run, "status": "running"})));
+        }
+    }
+    match read_file(state, run)? {
+        Some(mut rec) => {
+            if rec["status"] == "running" && !running_elsewhere(&rec, std::process::id()) {
+                rec["status"] = json!(outcome_name(Outcome::Interrupted));
+                rec["error"] = json!("the process that ran it is gone; a run is never resumed");
+            }
+            Ok(rec)
+        }
+        None => Err(format!("no run `{run}`")),
+    }
+}
+
+/// Whether the record's run belongs to another process (not `me`) that is still alive.
+fn running_elsewhere(rec: &Value, me: u32) -> bool {
+    rec["pid"].as_u64().and_then(|p| i32::try_from(p).ok()).is_some_and(|p| p > 0 && p as u32 != me && emu_avd::pid_alive(p))
+}
+
+fn read_file(state: &Option<PathBuf>, run: &str) -> Result<Option<Value>, String> {
+    let Some(state) = state else { return Ok(None) };
+    let path = record_path(state, run);
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Asks a running run to stop: the step in progress finishes (a `waitFor` stops polling), then the
+/// run ends `canceled`. A run of this process gets its flag set; a run of another live process gets
+/// a `cancel` file beside its record, which that process's executor checks.
+pub(crate) fn cancel(state: &Option<PathBuf>, p: &Value) -> Result<Value, String> {
+    cancel_as(state, p, std::process::id())
+}
+
+fn cancel_as(state: &Option<PathBuf>, p: &Value, me: u32) -> Result<Value, String> {
+    let run = run_param(p)?;
+    if let Some(flag) = table().live.get(run) {
+        flag.store(true, Ordering::SeqCst);
+        return Ok(json!({"run": run, "canceled": true, "status": "running"}));
+    }
+    let known = status(state, p)?;
+    if known["status"] == "running" && running_elsewhere(&known, me) {
+        return leave_cancel(state.as_deref().ok_or("no state directory")?, run, &known, || {});
+    }
+    Err(format!("run `{run}` is not running ({})", known["status"].as_str().unwrap_or("finished")))
+}
+
+/// Leaves the cancel file for a run `known` says is running elsewhere. `between` runs after the
+/// file is written and before the record is read again (a test's window for the run to end).
+fn leave_cancel(state: &Path, run: &str, known: &Value, between: impl FnOnce()) -> Result<Value, String> {
+    let file = cancel_path(state, run);
+    write_atomic(&file, b"cancel")?;
+    between();
+    // The run may have ended since the record was read: nothing is left to check the file.
+    if let Some(now) = read_file(&Some(state.to_owned()), run)?
+        && now["status"] != "running"
+    {
+        let _ = std::fs::remove_file(&file);
+        return Err(format!("run `{run}` already finished ({})", now["status"].as_str().unwrap_or("finished")));
+    }
+    Ok(json!({"run": run, "canceled": true, "status": "running", "pid": known["pid"]}))
+}
+
+// ---- The run ----------------------------------------------------------------------------------
+
+/// Runs `req` through `dispatch`, keeping its record under `state`. `device` is the call's device
+/// parameters, added to every step's call; `device_id` keys the perf series.
+pub(crate) fn execute(
+    dispatch: &mut dyn Dispatch,
+    state: &Path,
+    perf: Option<&Store>,
+    device_id: &str,
+    device: &Value,
+    owner: Option<&str>,
+    req: Request,
+) -> Result<Value, String> {
+    execute_on(dispatch, state, perf, device_id, device, owner, req, &mut SystemClock(Instant::now()))
+}
+
+/// [`execute`] with the clock `waitFor` polls by, so a test needs no real waiting.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_on(
+    dispatch: &mut dyn Dispatch,
+    state: &Path,
+    perf: Option<&Store>,
+    device_id: &str,
+    device: &Value,
+    owner: Option<&str>,
+    req: Request,
+    wait_clock: &mut dyn Clock,
+) -> Result<Value, String> {
+    let platform = dispatch.platform();
+    let steps = req.plan.map_for(Target { platform, ..Target::default() }).map_err(|e| format!("plan: {e}"))?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut t = table();
+        if t.live.contains_key(&req.run) || t.done.iter().any(|(id, _)| *id == req.run) || record_path(state, &req.run).exists() {
+            return Err(format!("run `{}` exists: give another `run`", req.run));
+        }
+        t.live.insert(req.run.clone(), cancel.clone());
+    }
+    let started = wall_ms();
+    let head = json!({"run": req.run, "device": device_id, "plan": req.plan.name, "status": "running", "started_ms": started, "pid": std::process::id()});
+    // A failed first write is no reason to refuse the run: the record is written again at its end.
+    let _ = write_atomic(&record_path(state, &req.run), head.to_string().as_bytes());
+
+    let opts = RunOptions {
+        params: req.params.clone(),
+        secret_parameters: req.plan.secret_parameters.clone(),
+        screenshots_on_failure: req.screenshots,
+        capture: Capture::Observe,
+        retry_delay_ms: 500,
+    };
+    let watch = CancelWatch { flag: cancel.clone(), file: cancel_path(state, &req.run) };
+    let mut port =
+        Port { dispatch, device: device.clone(), owner: owner.map(str::to_owned), clock: wait_clock, watch: &watch, stopped_wait: false };
+    let mut ports = Ports { default: &mut port, devices: Default::default() };
+    let mut clock = WatchedClock { inner: SystemClock(Instant::now()), watch: &watch };
+    let mut record = run(&steps, &opts, &mut ports, &mut clock, &cancel);
+    // A cancel that stopped a `waitFor` ends the run `canceled`, not failed.
+    if port.stopped_wait {
+        record.outcome = Outcome::Canceled;
+        record.error = None;
+    }
+
+    let (doc, captures) = render(&req, device_id, started, &record);
+    let dir = plans_dir(state).join(&req.run);
+    for (name, v) in &captures {
+        let _ = write_atomic(&dir.join(name), v.to_string().as_bytes());
+    }
+    if let Err(e) = write_atomic(&record_path(state, &req.run), doc.to_string().as_bytes()) {
+        eprintln!("simee: plan_run: {e}");
+    }
+    // Nothing reads the request after the final record.
+    let _ = std::fs::remove_file(cancel_path(state, &req.run));
+    if let Some(store) = perf {
+        push_series(store, device_id, &req.run, started, &record);
+    }
+    let mut t = table();
+    t.live.remove(&req.run);
+    t.done.push_back((req.run.clone(), doc.clone()));
+    while t.done.len() > KEEP {
+        t.done.pop_front();
+    }
+    Ok(doc)
+}
+
+/// The record as the API answers it, and the captures to write beside it (their file names).
+fn render(req: &Request, device: &str, started: u64, rec: &RunRecord) -> (Value, Vec<(String, Value)>) {
+    let mut captures = Vec::new();
+    let steps: Vec<Value> = rec
+        .steps
+        .iter()
+        .map(|s| {
+            let mut v = json!({
+                "index": s.index, "tool": s.tool, "status": step_status_name(s.status), "attempts": s.attempts,
+                "start_ms": s.start_ms, "end_ms": s.end_ms, "duration_ms": s.end_ms.saturating_sub(s.start_ms),
+                "calls": s.calls.iter().map(|c| json!({"method": c.method, "args": c.args})).collect::<Vec<_>>(),
+            });
+            let o = v.as_object_mut().expect("an object");
+            if let Some(l) = &s.label {
+                o.insert("label".into(), json!(l));
+            }
+            if let Some(e) = &s.error {
+                o.insert("error".into(), json!(e));
+            }
+            if s.expected_failure {
+                o.insert("expected_failure".into(), json!(true));
+            }
+            if !s.expectations.is_empty() {
+                let list: Vec<Value> = s
+                    .expectations
+                    .iter()
+                    .map(|e| match &e.error {
+                        Some(err) => json!({"label": e.label, "passed": e.passed, "error": err}),
+                        None => json!({"label": e.label, "passed": e.passed}),
+                    })
+                    .collect();
+                o.insert("expectations".into(), json!(list));
+            }
+            if let Some(c) = &s.capture {
+                let name = format!("step-{}.capture.json", s.index);
+                o.insert("capture_file".into(), json!(name));
+                captures.push((name, c.clone()));
+            }
+            if let Some(e) = &s.capture_error {
+                o.insert("capture_error".into(), json!(e));
+            }
+            v
+        })
+        .collect();
+    let mut doc = json!({
+        "run": req.run, "device": device, "plan": req.plan.name, "status": outcome_name(rec.outcome),
+        "started_ms": started, "ended_ms": started + rec.end_ms.saturating_sub(rec.start_ms),
+        "duration_ms": rec.end_ms.saturating_sub(rec.start_ms), "pid": std::process::id(), "steps": steps,
+    });
+    if let Some(e) = &rec.error {
+        doc["error"] = json!(e);
+    }
+    (doc, captures)
+}
+
+/// One series per run: each step's duration, at the Unix ms the step ended.
+fn push_series(store: &Store, device: &str, run: &str, started: u64, rec: &RunRecord) {
+    let Ok(mut w) = store.writer(device) else { return };
+    let metric = format!("plan.{run}.step_ms");
+    let mut last = 0i64;
+    for s in &rec.steps {
+        let t = ((started + s.end_ms.saturating_sub(rec.start_ms)) as i64).max(last + 1);
+        if w.push(&metric, t, s.end_ms.saturating_sub(s.start_ms) as f64).is_ok() {
+            last = t;
+        }
+    }
+    let _ = w.flush();
+}
+
+// ---- The step port ----------------------------------------------------------------------------
+
+struct Port<'a> {
+    dispatch: &'a mut dyn Dispatch,
+    device: Value,
+    owner: Option<String>,
+    clock: &'a mut dyn Clock,
+    watch: &'a CancelWatch,
+    /// A cancel ended a `waitFor` early.
+    stopped_wait: bool,
+}
+
+impl Port<'_> {
+    fn send(&mut self, method: &str, args: Value) -> Result<Value, String> {
+        let mut args = match args {
+            Value::Object(o) => o,
+            _ => Map::new(),
+        };
+        gesture_args(method, &mut args);
+        if let Value::Object(d) = &self.device {
+            for (k, v) in d {
+                args.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+        if let Some(o) = &self.owner {
+            args.entry("owner").or_insert_with(|| json!(o));
+        }
+        self.dispatch.call(method, &Value::Object(args))
+    }
+
+    fn observe(&mut self) -> Result<Value, PortError> {
+        self.send("observe", json!({})).map_err(PortError::Failed)
+    }
+}
+
+impl StepPort for Port<'_> {
+    fn call(&mut self, method: &str, args: Value) -> Result<Value, PortError> {
+        self.send(method, args).map_err(PortError::Failed)
+    }
+
+    fn resolve(&mut self, resolve: &Resolve, args: &mut Map<String, Value>) -> Result<(), PortError> {
+        match resolve {
+            Resolve::Element { selector } => {
+                let frame = self.observe()?;
+                let (x, y) = find(&frame, selector).ok_or_else(|| not_found(selector))?;
+                args.insert("x".into(), json!(x));
+                args.insert("y".into(), json!(y));
+                Ok(())
+            }
+            Resolve::Wait { selector, timeout_ms } => {
+                let start = self.clock.now_ms();
+                loop {
+                    if self.watch.poll() {
+                        self.stopped_wait = true;
+                        return Err(PortError::Interrupted("canceled while waiting".into()));
+                    }
+                    let frame = self.observe()?;
+                    if find(&frame, selector).is_some() {
+                        return Ok(());
+                    }
+                    if self.clock.now_ms().saturating_sub(start) >= *timeout_ms {
+                        return Err(PortError::Failed(format!("{} within {timeout_ms} ms", no_match(selector))));
+                    }
+                    self.clock.sleep_ms(POLL_MS);
+                }
+            }
+            Resolve::ShapeBounds { selector } => {
+                let frame = self.observe()?;
+                let (x, y, width, height) = bounds_of(&frame, selector).ok_or_else(|| not_found(selector))?;
+                let shape = args.get_mut("shapes").and_then(|s| s.get_mut(0)).and_then(Value::as_object_mut);
+                shape
+                    .ok_or_else(|| PortError::Failed("the call has no shape to fill".into()))?
+                    .insert("bounds".into(), json!({"x": x, "y": y, "width": width, "height": height}));
+                Ok(())
+            }
+            Resolve::Gesture { direction, container, look_for, .. } => {
+                if look_for.is_some() {
+                    return Err(PortError::Failed("`lookFor` is not run yet: a swipe or scroll goes once".into()));
+                }
+                let frame = self.observe()?;
+                let rect = match container {
+                    Some(sel) => bounds_of(&frame, sel).ok_or_else(|| not_found(sel))?,
+                    None => screen_of(&frame).ok_or_else(|| PortError::Failed("the observe frame has no display size".into()))?,
+                };
+                fill_gesture(args, direction, rect)
+            }
+        }
+    }
+}
+
+fn no_match(selector: &Map<String, Value>) -> String {
+    format!("no element matches {}", Value::Object(selector.clone()))
+}
+
+fn not_found(selector: &Map<String, Value>) -> PortError {
+    PortError::Failed(no_match(selector))
+}
+
+// ---- Finding elements in an observe frame -----------------------------------------------------
+
+/// x, y, width, height in pixels.
+type Rect = (i64, i64, i64, i64);
+
+fn node_rect(n: &Value) -> Option<Rect> {
+    let b = n.get("bounds")?;
+    let g = |k| b.get(k).and_then(Value::as_i64);
+    let r = (g("x")?, g("y")?, g("width")?, g("height")?);
+    (r.2 > 0 && r.3 > 0).then_some(r)
+}
+
+fn walk<'a>(n: &'a Value, out: &mut Vec<&'a Value>) {
+    out.push(n);
+    if let Some(c) = n.get("children").and_then(Value::as_array) {
+        for ch in c {
+            walk(ch, out);
+        }
+    }
+}
+
+/// The nodes of every window, topmost window first, each in pre-order.
+fn nodes(frame: &Value) -> Vec<&Value> {
+    let mut out = Vec::new();
+    for w in frame.get("windows").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(root) = w.get("root").filter(|r| !r.is_null()) {
+            walk(root, &mut out);
+        }
+    }
+    out
+}
+
+fn strs<'a>(n: &'a Value, keys: &[&str]) -> Vec<&'a str> {
+    keys.iter()
+        .filter_map(|k| match *k {
+            "native.text" | "native.desc" | "native.resource-id" => n.get("native")?.get(&k[7..])?.as_str(),
+            _ => n.get(*k)?.as_str(),
+        })
+        .collect()
+}
+
+/// Whether `n` is what one selector key says: exact text or id (`Selector::matches` replaces this
+/// when #3341 lands).
+fn key_matches(n: &Value, key: &str, want: &Value) -> bool {
+    let is = |have: Vec<&str>, w: &str| have.contains(&w);
+    match (key, want) {
+        ("text", Value::String(w)) => is(strs(n, &["label", "value", "native.text"]), w),
+        ("textAny", Value::Array(ws)) => ws.iter().filter_map(Value::as_str).any(|w| is(strs(n, &["label", "value", "native.text"]), w)),
+        ("id" | "elementId" | "resourceId", Value::String(w)) => {
+            strs(n, &["identifier", "native.resource-id"]).iter().any(|h| h == w || h.rsplit_once(":id/").is_some_and(|(_, t)| t == w))
+        }
+        ("contentDescription", Value::String(w)) => is(strs(n, &["native.desc", "label"]), w),
+        ("testTag", Value::String(w)) => is(strs(n, &["identifier"]), w),
+        _ => false,
+    }
+}
+
+fn first_match(frame: &Value, selector: &Map<String, Value>) -> Option<Rect> {
+    if selector.is_empty() {
+        return None;
+    }
+    nodes(frame).into_iter().filter(|n| selector.iter().all(|(k, v)| key_matches(n, k, v))).find_map(node_rect)
+}
+
+fn find(frame: &Value, selector: &Map<String, Value>) -> Option<(i64, i64)> {
+    first_match(frame, selector).map(|(x, y, w, h)| (x + w / 2, y + h / 2))
+}
+
+fn bounds_of(frame: &Value, selector: &Map<String, Value>) -> Option<Rect> {
+    first_match(frame, selector)
+}
+
+fn screen_of(frame: &Value) -> Option<Rect> {
+    let d = frame.get("displays")?.as_array()?.first()?;
+    Some((0, 0, d.get("width")?.as_i64()?, d.get("height")?.as_i64()?))
+}
+
+/// A swipe's finger or a scroll's content moves `direction` over a third of `rect`, about its
+/// center. The executor fills before it knows the method, so the geometry goes in `gesture`
+/// (`x`, `y`, `dx`, `dy`) and [`gesture_args`] turns it into the method's own parameters.
+fn fill_gesture(args: &mut Map<String, Value>, direction: &str, (x, y, w, h): Rect) -> Result<(), PortError> {
+    let (ux, uy) = match direction {
+        "up" => (0, -1),
+        "down" => (0, 1),
+        "left" => (-1, 0),
+        "right" => (1, 0),
+        other => return Err(PortError::Failed(format!("`direction` is up, down, left or right, not `{other}`"))),
+    };
+    args.insert("gesture".into(), json!({"x": x + w / 2, "y": y + h / 2, "dx": ux * w / 3, "dy": uy * h / 3}));
+    Ok(())
+}
+
+/// `swipe`'s `x1, y1, x2, y2` (the finger moves by `dx, dy` about the center) or `scroll`'s
+/// `x, y, dx, dy` (`dy > 0` scrolls down) from a `gesture` marker.
+fn gesture_args(method: &str, args: &mut Map<String, Value>) {
+    let Some(g) = args.remove("gesture") else { return };
+    let n = |k: &str| g.get(k).and_then(Value::as_i64).unwrap_or(0);
+    let (x, y, dx, dy) = (n("x"), n("y"), n("dx"), n("dy"));
+    if method == "swipe" {
+        args.insert("x1".into(), json!(x - dx / 2));
+        args.insert("y1".into(), json!(y - dy / 2));
+        args.insert("x2".into(), json!(x + dx / 2));
+        args.insert("y2".into(), json!(y + dy / 2));
+    } else {
+        args.insert("x".into(), json!(x));
+        args.insert("y".into(), json!(y));
+        args.insert("dx".into(), json!(dx));
+        args.insert("dy".into(), json!(dy));
+    }
+}
+
+#[cfg(test)]
+#[path = "plan_run_tests.rs"]
+mod tests;

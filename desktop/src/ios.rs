@@ -12,7 +12,7 @@ use std::time::Instant;
 use rune::NativeSurface;
 use rune::native_surface::macos::PixelBuffer;
 use sim_core::device::{DeviceInfo, DeviceState};
-use sim_core::duo::Screen;
+use sim_core::duo::{Look, Screen, Step};
 use sim_core::geometry::{Point, Size};
 use sim_core::gesture::Phase;
 use sim_core::hid::{Button, CROWN_UNITS_PER_TICK, KEY_LEFT_SHIFT, KeyStroke};
@@ -350,6 +350,10 @@ fn spawn_capture(
             let mut frame_id = 0u64;
             let mut next_check = Instant::now();
             let mut watched_blank = false;
+            let mut turn_hold = sim_core::duo::TurnHold::default();
+            // The view showed no screen of the device's own (CarPlay's, or none yet): the next
+            // read is the turn.
+            let mut unturned = true;
             while !shared.stop.load(Ordering::Relaxed) {
                 if hidden.load(Ordering::Acquire) {
                     drop((watch, inner_watch));
@@ -388,33 +392,63 @@ fn spawn_capture(
                             inner_watch = if carplay.is_some() { None } else { inner.as_ref().and_then(|d| watch_frames(d).ok()) };
                             pacer = pacer_for(&watch, Instant::now());
                             change = if carplay.is_some() { Change::Unverified(None) } else { Change::Seed };
+                            unturned = true;
                         }
-                        let display = match (&carplay, &inner) {
-                            (Some(carplay), _) => carplay,
-                            (None, Some(inner)) => {
-                                let next = follow_fold(&main, inner, shown, &shared);
-                                if next != shown {
-                                    shown = next;
-                                    current = None;
-                                }
-                                if shown == Screen::Inner { inner } else { &main }
-                            }
-                            (None, None) => &main,
-                        };
                         // The screen's turn, whoever turned the device (#800), by the API's own
                         // rule (#912): its interface orientation, an iPhone Duo's inner screen's
                         // stored quarter counted. Read here, off the UI thread, once per look; the
                         // window redraws only when it changed.
+                        let on_carplay = carplay.is_some();
+                        let read = |display: &Display, surface: &Option<Surface>| match surface {
+                            Some(s) if !on_carplay && turns => Some(sim_api::upright_turn(&device, display, s.size())),
+                            _ => None,
+                        };
+                        let (surface, mut turn) = match (&carplay, &inner) {
+                            (Some(carplay), _) => (carplay.surface_handle(), None),
+                            // An iPhone Duo shows the screen in use. Its fold changes the
+                            // orientation every screen reports, before or after they swap
+                            // (#3054): `TurnHold` keeps the turn a screen shows until the swap or
+                            // the read settles, looking again soon, so no frame shows sideways.
+                            (None, Some(inner)) => {
+                                let screen = |s: Screen| if s == Screen::Inner { inner } else { &main };
+                                let next = sim_core::duo::follow(shown, main.lit(), inner.lit());
+                                let surface = screen(next).surface_handle();
+                                let step = match read(screen(next), &surface) {
+                                    Some(r) => {
+                                        let look = match (std::mem::take(&mut unturned), next != shown) {
+                                            (true, _) => Look::First,
+                                            (false, true) => Look::Swap,
+                                            (false, false) => Look::Same,
+                                        };
+                                        turn_hold.look(look, shared.rotation(), r, Instant::now())
+                                    }
+                                    None => Step::Keep,
+                                };
+                                if turn_hold.holding() {
+                                    next_check = next_check.min(Instant::now() + sim_core::duo::TURN_RECHECK);
+                                }
+                                let (surface, turn) = match step {
+                                    Step::Wait => (screen(shown).surface_handle(), None),
+                                    Step::Keep => (surface, None),
+                                    Step::Turn(t) => (surface, Some(t)),
+                                };
+                                if step != Step::Wait && next != shown {
+                                    shown = next;
+                                    current = None;
+                                }
+                                shared.screen_id.store(screen(shown).screen_id().unwrap_or(0), Ordering::Relaxed);
+                                (surface, turn)
+                            }
+                            (None, None) => {
+                                let surface = main.surface_handle();
+                                let turn = read(&main, &surface);
+                                (surface, turn)
+                            }
+                        };
                         // A new surface (a fold swapping screens) publishes its size with its turn,
                         // in one store, then wakes the window once (#912 review): no redraw or
                         // touch sees one screen's turn with the other's size. A surface that can't
                         // be wrapped keeps the old one shown, and its turn.
-                        let on_carplay = carplay.is_some();
-                        let surface = display.surface_handle();
-                        let mut turn = match &surface {
-                            Some(s) if !on_carplay && turns => Some(sim_api::upright_turn(&device, display, s.size())),
-                            _ => None,
-                        };
                         let mut raw = None;
                         if let Some(surface) = surface
                             && current.as_ref().is_none_or(|(s, _)| s.as_raw() != surface.as_raw())
@@ -590,15 +624,6 @@ fn pair_digitizer(target: Target) -> Option<Option<u32>> {
         Target::Main => Some(None),
         Target::Screen(id) => Some(Some(id)),
     }
-}
-
-/// The screen an iPhone Duo's view shows next ([`sim_core::duo::follow`]: the one in use), with its
-/// screen ID published for touches.
-fn follow_fold(main: &Display, inner: &Display, shown: Screen, shared: &Shared) -> Screen {
-    let next = sim_core::duo::follow(shown, main.lit(), inner.lit());
-    let id = if next == Screen::Inner { inner.screen_id() } else { main.screen_id() };
-    shared.screen_id.store(id.unwrap_or(0), Ordering::Relaxed);
-    next
 }
 
 /// What the 250 ms check does about the CarPlay display.

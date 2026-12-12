@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "../../README.md"
-keywords = ["camera", "webcam", "simulator", "emulator", "v4l2", "media-foundation"]
+keywords = ["camera", "simulator", "emulator", "v4l2", "media-foundation"]
 categories = ["development-tools::testing", "multimedia::video", "os::macos-apis"]
 include = ["/Cargo.toml", "/LICENSE", "/fixtures", "/src"]
 
@@ -58,7 +58,8 @@ rusty_vp9 = { workspace = true, optional = true }
 
 # Media Foundation capture, device notifications and the camera privacy keys (`src/mf.rs`).
 [target.'cfg(windows)'.dependencies]
-sim-winpipe.workspace = true
+# `pipe`: the camera feed's link (`src/link.rs`).
+sim-winpipe = { workspace = true, features = ["pipe"] }
 windows.workspace = true
 
 [dev-dependencies]

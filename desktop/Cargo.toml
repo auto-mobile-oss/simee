@@ -68,6 +68,8 @@ sim-coresim = { package = "simee-coresim", path = "../crates/sim-coresim", featu
 [target.'cfg(target_os = "windows")'.dependencies]
 sim-encode = { package = "simee-encode", path = "../crates/sim-encode", features = ["openh264"] }
 sim-api = { package = "simee-api", path = "../crates/sim-api", features = ["openh264"] }
+# `src/app_id.rs`: the one call that names the process's AppUserModelID (#2011).
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_UI_Shell"] }
 
 # Reads the environment scenes' snapshots back (`tests/environment_snaps.rs`); Rune builds it already.
 [dev-dependencies]
@@ -108,7 +110,7 @@ accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e89
 accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
 naga = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
 
-# `deny`, not `forbid`: only `src/surface.rs` (the zero-copy IOSurface bridge) opts back in.
+# `deny`, not `forbid`: only `src/surface.rs` (the zero-copy IOSurface bridge) and `src/app_id.rs` (one Windows shell call) opt back in.
 [lints.rust]
 unsafe_code = "deny"
 
@@ -153,6 +155,8 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-api]
 opt-level = 0
+[profile.ci.package.simee-api-core]
+opt-level = 0
 [profile.ci.package.simee-apple-tooling]
 opt-level = 0
 [profile.ci.package.simee-audio]
@@ -190,6 +194,8 @@ opt-level = 0
 [profile.ci.package.simee-netshape]
 opt-level = 0
 [profile.ci.package.simee-plan]
+opt-level = 0
+[profile.ci.package.simee-prototype]
 opt-level = 0
 [profile.ci.package.simee-recording]
 opt-level = 0

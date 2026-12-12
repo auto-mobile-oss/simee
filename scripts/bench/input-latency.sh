@@ -4,7 +4,7 @@
 #   scripts/bench/input-latency.sh [--platform android|ios|both] [--taps N] [--arms "emu emu:K=V"]
 #                                  [--image DIR] [--port N] [--name NAME] [--device-type TYPE]
 #                                  [--runtime ID] [--csv-dir DIR] [--simee BIN]
-#                                  [--rounds N] [--quick] [--out DIR]
+#                                  [--gesture tap|swipe] [--rounds N] [--quick] [--out DIR]
 #
 # Each round runs crates/sim-api/examples/input_latency.rs against the device: --taps taps (60,
 # after 3 warm-up), each a `touch` down on one kept API connection at a known instant, the first
@@ -25,7 +25,17 @@
 # preview balloon shows on touch down. Frames: the framebuffer's damage callback. The taps type
 # into the search field; that is all they change.
 #
-# Defaults: --platform both, --arms emu, --image system-images/android-36/google_apis/arm64-v8a,
+# --gesture swipe (#2521) times swipes instead of taps: each of the --taps gestures is a touch down
+# then 10 moves 60 px right and down, 50 ms apart, each timed to the first frame changing the
+# 64x64 region around its own point (the example's --gesture swipe); no guest-side stages.
+# Swipes are Android only and start on a list screen (Settings), not the launcher, whose
+# workspace would page. iOS has no pointer location overlay and its arm touches a keyboard key, so
+# under --platform both a swipe run skips iOS with a note, and --platform ios refuses.
+#
+# $BENCH_BOOT_PREFIX (a command and its arguments, e.g. `boot-slot.sh --`) gates each Android
+# boot: it runs as `$BENCH_BOOT_PREFIX true` before every emu start.
+#
+# Defaults: --gesture tap, --platform both, --arms emu, --image system-images/android-36/google_apis/arm64-v8a,
 # --port 5720, --name bench-input-$$. --quick: one round, 10 taps, shorter settles.
 # Reproduces docs/benchmarks.md "Input latency"; method and numbers: docs/research/input-latency.md.
 set -uo pipefail
@@ -39,6 +49,7 @@ name="bench-input-$$"
 type="iPhone 17"
 runtime=""
 csv_dir=""
+gesture=tap
 while [ $# -gt 0 ]; do
   case $1 in
     --platform)
@@ -73,6 +84,10 @@ while [ $# -gt 0 ]; do
       runtime=$2
       shift 2
       ;;
+    --gesture)
+      gesture=$2
+      shift 2
+      ;;
     --csv-dir)
       csv_dir=$2
       shift 2
@@ -88,7 +103,20 @@ while [ $# -gt 0 ]; do
   esac
 done
 case $platform in android | ios | both) ;; *) bench_die "--platform is android, ios or both" ;; esac
+case $gesture in tap | swipe) ;; *) bench_die "--gesture is tap or swipe" ;; esac
+if [ "$gesture" = swipe ]; then
+  case $platform in
+    ios) bench_die "--gesture swipe is Android only: iOS has no pointer location overlay to time a move by" ;;
+    both)
+      bench_log "--gesture swipe is Android only: skipping iOS"
+      platform=android
+      ;;
+    *) ;;
+  esac
+fi
 want() { [ "$platform" = both ] || [ "$platform" = "$1" ]; }
+gesture_metric="tap to changed frame"
+[ "$gesture" = swipe ] && gesture_metric="swipe move to changed frame"
 settle_android=60
 settle_ios=30
 if [ "$BENCH_QUICK" = 1 ]; then
@@ -133,15 +161,15 @@ sys.exit(0 if r.get("ok") else f"{sys.argv[2]}: {r}")' "$@"
 run() {
   local arm=$1 csv=$2
   shift 2
-  "$probe" --csv "$csv" "$@" >"$BENCH_WORK/probe.json" 2>"$BENCH_WORK/probe.log" || {
+  "$probe" --csv "$csv" --gesture "$gesture" "$@" >"$BENCH_WORK/probe.json" 2>"$BENCH_WORK/probe.log" || {
     tail -5 "$BENCH_WORK/probe.log" >&2
-    bench_sample "$arm" "tap to changed frame, median ms" failed
+    bench_sample "$arm" "$gesture_metric, median ms" failed
     return 1
   }
   python3 -I -c '
 import json, sys
 s = json.load(open(sys.argv[1]))
-names = {"tap -> first changed frame seen": "tap to changed frame", "touch down reply (API receive + input sent)": "touch reply",
+names = {"tap -> first changed frame seen": "tap to changed frame", "swipe move -> first changed frame seen": "swipe move to changed frame", "touch down reply (API receive + input sent)": "touch reply",
          "guest kernel event -> SurfaceFlinger present": "guest: kernel event to present", "host: tap -> kernel + present -> seen": "host: to the kernel + present to seen"}
 for st in s["stages"]:
     name = names.get(st["stage"])
@@ -163,13 +191,16 @@ if want android; then
     case $arm in *:*) boot_arm="$arm,EMU_FRAME_STATS=1" ;; *) boot_arm="$arm:EMU_FRAME_STATS=1" ;; esac
     log="$BENCH_WORK/boot-${arm//[^A-Za-z0-9]/_}.log"
     BENCH_ROUND=0
+    ${BENCH_BOOT_PREFIX:-} true || bench_die "the boot gate refused $arm's boot (exit $?)"
     if ! android_boot "$boot_arm" "$name" "$port" "$log"; then
-      bench_sample "$arm" "tap to changed frame, median ms" no-boot
+      bench_sample "$arm" "$gesture_metric, median ms" no-boot
       android_stop "$BOOT_PID" "$port"
       continue
     fi
     sleep "$settle_android"
     adb_s shell 'settings put system pointer_location 1; settings put system screen_off_timeout 1800000; svc power stayon true; input keyevent KEYCODE_HOME' >/dev/null
+    # A swipe on the launcher would page its workspace: swipes scroll Settings' list instead.
+    [ "$gesture" = swipe ] && adb_s shell am start -W -a android.settings.SETTINGS >/dev/null
     sleep 3
     sock="$SOCK_DIR/a.sock"
     rm -f "$sock"
@@ -206,7 +237,7 @@ if want ios; then
 fi
 
 command -v spectra >/dev/null && spectra load >"$csv_dir/input-latency-$stamp-load-end.txt" 2>&1
-note="$taps taps per round after 3 warm-up; CSVs in $csv_dir (input-latency-$stamp-*)."
+note="$taps ${gesture}s per round after 3 warm-up; CSVs in $csv_dir (input-latency-$stamp-*)."
 want android && note="$note Android: $IMAGE_DIR, 1080x2400@420, pointer location overlay; ${notes[*]:-}."
 want ios && note="$note iOS: $type, $runtime, Spotlight keyboard key."
 bench_finish "" "$note"

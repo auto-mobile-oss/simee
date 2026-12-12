@@ -38,6 +38,8 @@ pub struct ConsoleInfo {
     pub network: Arc<std::sync::Mutex<sim_core::network::Conditions>>,
     /// When each TCP connection through the guest's NAT started (`network flows`).
     pub nat_flows: Arc<std::sync::Mutex<sim_core::network::NatFlows>>,
+    /// The `redir` table: host ports eth0's NAT forwards to the guest.
+    pub redirects: Arc<emu_vmm::net::redirect::Redirects>,
     /// The tap on the sound card's playback (`audio capture`).
     pub audio: Arc<emu_vmm::audio::tap::Tap>,
     /// The tee of that tap into `<avd>/simee/audio-<pid>-tee.ring` (`audio tee`, #1058); `None`
@@ -119,6 +121,42 @@ fn network(info: &ConsoleInfo, words: &[&str]) -> String {
             Ok(()) => "OK".into(),
             Err(why) => format!("KO: invalid <loss> argument: {why}; use <percent> or <up>:<down>"),
         },
+        _ => sub_help(ABOUT, SUBCOMMANDS, "KO:  bad sub-command"),
+    }
+}
+
+/// `redir list|add|del` (stock syntax and replies; parsing in [`sim_core::redir`]). Stock reads
+/// the whole rest of the line as the argument. TCP and UDP; the IPv6 variants are refused, as
+/// the NAT has no IPv6.
+fn redir(info: &ConsoleInfo, words: &[&str]) -> String {
+    use sim_core::redir;
+    const SUBCOMMANDS: &[(&str, &str)] = &[
+        ("list", "list current redirections"),
+        ("add", "add new ipv4 redirection"),
+        ("del", "remove existing ipv4 redirection"),
+        ("add-ipv6", "add new ipv6 redirection"),
+        ("del-ipv6", "remove existing ipv6 redirection"),
+    ];
+    const ABOUT: &str = "allows you to add, list and remove UDP and/or PORT redirection from the host to the device\r\nas an example, 'redir add tcp:5000:6000' will route any ipv4 packet sent to the host's TCP port 5000\r\nto TCP port 6000 of the emulated device";
+    match words {
+        [] => sub_help(ABOUT, SUBCOMMANDS, "KO: missing sub-command"),
+        ["list", ..] => format!("{}\r\nOK", redir::list(&info.redirects.list())),
+        ["add", arg @ ..] => match redir::parse_add(&arg.join(" ")) {
+            Err(e) => e.reply().into(),
+            Ok(r) => match info.redirects.add(r) {
+                Ok(()) => "OK".into(),
+                Err(emu_vmm::net::redirect::AddError::Active) => redir::ACTIVE.into(),
+                Err(emu_vmm::net::redirect::AddError::Bind(_)) => redir::CANT_SETUP.into(),
+                Err(emu_vmm::net::redirect::AddError::NoNat) => redir::NO_NAT.into(),
+            },
+        },
+        ["del", arg @ ..] => match redir::parse_del(&arg.join(" ")) {
+            None => redir::BAD_DEL.into(),
+            Some((proto, Ok(port))) if info.redirects.del(proto, port) => "OK".into(),
+            Some((proto, Ok(port))) => redir::unknown(proto, port),
+            Some((proto, Err(raw))) => redir::unknown_raw(proto, raw),
+        },
+        ["add-ipv6" | "del-ipv6", ..] => redir::IPV6_UNSUPPORTED.into(),
         _ => sub_help(ABOUT, SUBCOMMANDS, "KO:  bad sub-command"),
     }
 }
@@ -785,6 +823,7 @@ const HELP: &[(&str, &str)] = &[
     ("sms", "SMS related commands"),
     ("gsm", "GSM related commands"),
     ("network", "manage network settings"),
+    ("redir", "manage port redirections"),
     ("audio", "capture what the guest plays: capture start|stop|status, tee start|stop|status (simee)"),
     ("ping", "check if the emulator is alive"),
     ("sensor", "manage emulator sensors"),
@@ -1230,6 +1269,7 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "xr" => xr(info, &words[1..]),
         "car" => car(info, &words[1..]),
         "network" => network(info, &words[1..]),
+        "redir" => redir(info, &words[1..]),
         "clock" => clock(&info.clock, &words[1..]),
         "profile" => profile(info, &words[1..]),
         "audio" => audio(info, &words[1..]),
@@ -1569,6 +1609,7 @@ mod tests {
             car: (form_factor == FormFactor::Auto).then(Arc::default),
             network: Arc::default(),
             nat_flows: Arc::default(),
+            redirects: Arc::default(),
             audio: Arc::default(),
             audio_tee: None,
             fold,
@@ -2109,7 +2150,126 @@ mod tests {
         }
         assert_eq!(run(&info, "ping"), "I am alive!\r\nOK");
         assert_eq!(run(&info, "avd name"), "Test_AVD\r\nOK");
-        assert_eq!(run(&info, "redir list"), "KO: 'redir' is not implemented in simee yet");
+        assert_eq!(run(&info, "cdma ssource nv"), "KO: 'cdma' is not implemented in simee yet");
+    }
+
+    /// A loopback port nobody holds now.
+    fn free_port() -> u16 {
+        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port()
+    }
+
+    /// Adds each `(protocol, guest port)` redirection on one fresh host port and returns it. A
+    /// port `free_port` found can be taken before the add binds it (Windows hands a just-released
+    /// port out again quickly), so on the bind KO it undoes the adds so far and tries another.
+    fn redir_on_free_port(info: &ConsoleInfo, adds: &[(&str, u16)]) -> u16 {
+        let cant = "KO: can't setup redirection, port probably used by another program on host";
+        'ports: for _ in 0..20 {
+            let port = free_port();
+            for (i, (proto, guest)) in adds.iter().enumerate() {
+                let reply = run(info, &format!("redir add {proto}:{port}:{guest}"));
+                if reply == "OK" {
+                    continue;
+                }
+                assert_eq!(reply, cant);
+                for (proto, _) in &adds[..i] {
+                    assert_eq!(run(info, &format!("redir del {proto}:{port}")), "OK");
+                }
+                continue 'ports;
+            }
+            return port;
+        }
+        panic!("no host port could be redirected in 20 tries");
+    }
+
+    /// A NAT serving the console's `redir` table, as eth0's does (its engine running, as the
+    /// virtio-net device starts it); keep it for the test.
+    fn nat_for(info: &ConsoleInfo) -> emu_vmm::net::Nat {
+        use emu_vmm::virtio::net::{Backend, RxReady};
+        let mut nat =
+            emu_vmm::net::Nat::new(emu_vmm::net::Config { redirects: Some(info.redirects.clone()), ..Default::default() }).expect("nat");
+        nat.attach(RxReady::new(std::sync::Arc::new(emu_vmm::virtio::Doorbell::default())));
+        nat
+    }
+
+    /// With no NAT (a guest with no eth0) `redir add` is a KO that says so, and adds nothing.
+    #[test]
+    fn redir_add_without_a_nat_is_refused() {
+        let info = console(FormFactor::Phone);
+        info.redirects.no_nat();
+        let port = free_port();
+        assert_eq!(run(&info, &format!("redir add tcp:{port}:5000")), sim_core::redir::NO_NAT);
+        assert!(run(&info, &format!("redir add tcp:{port}:5000")).starts_with("KO"));
+        assert_eq!(run(&info, "redir list"), "no active redirections\r\nOK");
+        assert!(std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err(), "no port was opened");
+    }
+
+    /// `redir add|list|del`, with stock's replies: the list in the order added, one redirection
+    /// per protocol and host port, and a del of one that doesn't exist refused.
+    #[test]
+    fn redir_adds_lists_and_deletes_with_stocks_replies() {
+        let info = console(FormFactor::Phone);
+        let _nat = nat_for(&info);
+        assert_eq!(run(&info, "redir list"), "no active redirections\r\nOK");
+        let a = redir_on_free_port(&info, &[("tcp", 5000)]);
+        let b = redir_on_free_port(&info, &[("tcp", 80)]);
+        assert_eq!(run(&info, "redir list"), format!("ipv4 tcp:{a:<5} => 5000 \r\nipv4 tcp:{b:<5} => 80   \r\nOK"));
+        assert_eq!(run(&info, &format!("redir add tcp:{a}:6000")), "KO: host port already active, use 'redir del' to remove first");
+        assert!(std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, a)).is_ok(), "the host port is open");
+        assert_eq!(run(&info, &format!("redir del tcp:{a}")), "OK");
+        assert_eq!(run(&info, &format!("redir del tcp:{a}")), format!("KO: can't remove unknown redirection (tcp:{a})"));
+        assert_eq!(run(&info, "redir list"), format!("ipv4 tcp:{b:<5} => 80   \r\nOK"));
+        assert_eq!(run(&info, &format!("redir del tcp:{b}")), "OK");
+        assert_eq!(run(&info, "redir list"), "no active redirections\r\nOK");
+        // UDP, on a port number TCP has too: a separate redirection.
+        let c = redir_on_free_port(&info, &[("udp", 53), ("tcp", 53)]);
+        assert_eq!(run(&info, "redir list"), format!("ipv4 udp:{c:<5} => 53   \r\nipv4 tcp:{c:<5} => 53   \r\nOK"));
+        assert_eq!(run(&info, &format!("redir del udp:{c}")), "OK");
+        assert_eq!(run(&info, &format!("redir del tcp:{c}")), "OK");
+        assert_eq!(run(&info, "redir add-ipv6 tcp:1:2"), "KO: IPv6 redirection is not implemented in simee yet (its NAT has no IPv6)");
+    }
+
+    /// A client that pipelines `redir del` and `redir add` of one port in a single write gets
+    /// `OK` twice (#3333): `del` returns once the NAT has closed the listener, as stock's does.
+    #[test]
+    fn redir_del_then_add_of_one_port_in_one_write_answers_ok_twice() {
+        let info = console(FormFactor::Phone);
+        let _nat = nat_for(&info);
+        let port = redir_on_free_port(&info, &[("tcp", 5000)]);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let console_port = listener.local_addr().expect("addr").port();
+        serve_on(listener, info, None, Limits::default()).expect("serve");
+        let (mut s, greeting) = greeted(console_port);
+        assert!(greeting.ends_with("OK\r\n"), "{greeting}");
+        for round in 0..200 {
+            let lines = format!("redir del tcp:{port}\r\nredir add tcp:{port}:{}\r\n", 5001 + round);
+            s.write_all(lines.as_bytes()).expect("write");
+            assert_eq!(read_until(&mut s, &["OK\r\nOK\r\n", "KO"]), "OK\r\nOK\r\n", "round {round}");
+        }
+        s.write_all(format!("redir del tcp:{port}\r\n").as_bytes()).expect("write");
+        assert_eq!(read_until(&mut s, &["OK\r\n", "KO"]), "OK\r\n");
+    }
+
+    /// Malformed arguments, a host port in use and a port no socket can have: stock's KOs.
+    #[test]
+    fn redir_refuses_what_stock_refuses() {
+        let info = console(FormFactor::Phone);
+        let _nat = nat_for(&info);
+        for bad in ["redir add", "redir add tcp:5000", "redir add tcp:x:5000", "redir add sctp:1:2", "redir add tcp:1:2x"] {
+            assert_eq!(run(&info, bad), "KO: bad redirection format, try (tcp|udp):hostport:guestport", "{bad}");
+        }
+        for bad in ["redir del", "redir del tcp:", "redir del tcp:1:2", "redir del foo"] {
+            assert_eq!(run(&info, bad), "KO: bad redirection format, try (tcp|udp):hostport", "{bad}");
+        }
+        let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let busy = held.local_addr().expect("addr").port();
+        let cant = "KO: can't setup redirection, port probably used by another program on host";
+        assert_eq!(run(&info, &format!("redir add tcp:{busy}:5000")), cant);
+        assert_eq!(run(&info, "redir add tcp:70000:5000"), cant);
+        assert_eq!(run(&info, "redir list"), "no active redirections\r\nOK", "a refused add leaves nothing");
+        // Byte for byte what stock's console sent (emulator 37.2.13, 2026-12-10).
+        let about = "allows you to add, list and remove UDP and/or PORT redirection from the host to the device\r\nas an example, 'redir add tcp:5000:6000' will route any ipv4 packet sent to the host's TCP port 5000\r\nto TCP port 6000 of the emulated device\r\n\r\navailable sub-commands:\r\n    list             list current redirections\r\n    add              add new ipv4 redirection\r\n    del              remove existing ipv4 redirection\r\n    add-ipv6         add new ipv6 redirection\r\n    del-ipv6         remove existing ipv6 redirection\r\n\r\n";
+        assert_eq!(run(&info, "redir"), format!("{about}KO: missing sub-command"));
+        assert_eq!(run(&info, "redir bogus"), format!("{about}KO:  bad sub-command"));
     }
 
     #[test]

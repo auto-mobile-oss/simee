@@ -1,0 +1,501 @@
+//! The plan executor (#3327): [`run`] sends each [`MappedStep`]'s calls through a [`StepPort`] and
+//! answers a [`RunRecord`].
+//!
+//! Pure over its ports and a [`Clock`], so a test scripts both. `sim-api` implements the port with
+//! its own dispatcher (#2468): a step then runs exactly as a client's call, under the run's lease.
+//!
+//! - A step runs its calls in order; the first failure ends the attempt. `retries: n` allows `n`
+//!   more attempts, `retry_delay_ms` apart. A step's `expect` is checked against the text of the
+//!   attempt's results (their compact JSON, one per call, joined by newlines); a miss is a failure.
+//! - A step's `expectations` are checked after its calls and `expect`, in order, through the port:
+//!   `elementVisible` is a [`Resolve::Wait`] (`timeoutMs`, else [`DEFAULT_EXPECTATION_TIMEOUT_MS`]).
+//!   An unsupported or unknown `type` fails the step by name. Each result is recorded beside the
+//!   step's calls.
+//! - `expectation: fail` inverts the step's outcome after its retries: a failure passes (recorded
+//!   as `expected_failure`) and a pass fails. An interrupted step stays interrupted.
+//! - An `optional` step that still fails is recorded `skipped` and the run goes on.
+//! - A required step that fails ends the run `failed`. With `screenshots_on_failure`, one capture
+//!   (`screenshot`, or `observe`) goes through the step's port first; a failed capture is recorded
+//!   beside the step, never as the run's error.
+//! - The cancel flag is read before each step, so the step in progress finishes and is recorded,
+//!   then the run ends `canceled`.
+//! - A port answering [`PortError::Interrupted`] (the device went away, the lease was lost) ends
+//!   the run `interrupted` with no retry. A run is never resumed: plans aren't idempotent.
+//! - `${name}` in a call's strings is replaced from [`RunOptions::params`]; an unknown name stays
+//!   as written. A call's [`Resolve`] is the port's to fill ([`StepPort::resolve`]).
+//! - The record never holds typed text (a `type` call's `text` reads `[redacted]`) or the value of a
+//!   secret parameter, in an argument or an error. A secret named by a placeholder (`${KEY}`) that
+//!   no parameter answers redacts every parameter value, so a name that can't be read fails safe.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde_json::{Map, Value};
+
+use super::{Call, MappedStep, Resolve};
+
+/// How long an `elementVisible` expectation waits without a `timeoutMs`: AutoMobile's default for
+/// `observe`'s `waitFor`, which it runs an expectation through.
+pub const DEFAULT_EXPECTATION_TIMEOUT_MS: u64 = 5000;
+
+/// What redaction leaves in place of a value.
+pub const REDACTED: &str = "[redacted]";
+
+/// Why a port call failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PortError {
+    /// The call failed; the step may be retried.
+    Failed(String),
+    /// The run can't go on (the device is gone, the lease is lost): it ends `interrupted`.
+    Interrupted(String),
+}
+
+impl PortError {
+    fn message(&self) -> &str {
+        match self {
+            PortError::Failed(m) | PortError::Interrupted(m) => m,
+        }
+    }
+}
+
+/// What a step's calls go through: one port per device.
+pub trait StepPort {
+    /// Call one `sim-api` method.
+    fn call(&mut self, method: &str, args: Value) -> Result<Value, PortError>;
+
+    /// Fill `args` from what the device shows (the element a selector finds, the screen's size)
+    /// before the call goes out. The default fills nothing.
+    fn resolve(&mut self, _resolve: &Resolve, _args: &mut Map<String, Value>) -> Result<(), PortError> {
+        Ok(())
+    }
+}
+
+/// Time, injected so a test runs on a clock it moves.
+pub trait Clock {
+    /// Milliseconds on a monotonic clock.
+    fn now_ms(&mut self) -> u64;
+    fn sleep_ms(&mut self, ms: u64);
+}
+
+/// The ports of a run: the default one and one per device label a plan declares.
+pub struct Ports<'a> {
+    pub default: &'a mut dyn StepPort,
+    pub devices: BTreeMap<String, &'a mut dyn StepPort>,
+}
+
+/// What a failure captures through the port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Capture {
+    #[default]
+    Screenshot,
+    Observe,
+}
+
+impl Capture {
+    fn method(self) -> &'static str {
+        match self {
+            Capture::Screenshot => "screenshot",
+            Capture::Observe => "observe",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RunOptions {
+    /// Values for `${name}` placeholders.
+    pub params: BTreeMap<String, String>,
+    /// The plan's `secretParameters`.
+    pub secret_parameters: Vec<String>,
+    /// Capture once through the failing step's port (`screenshots: on_failure`).
+    pub screenshots_on_failure: bool,
+    pub capture: Capture,
+    /// Wait between a failed attempt and the next.
+    pub retry_delay_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Passed,
+    Failed,
+    Canceled,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepStatus {
+    Passed,
+    /// An optional step that failed.
+    Skipped,
+    Failed,
+    Interrupted,
+}
+
+/// One call as sent, redacted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallRecord {
+    pub method: String,
+    pub args: Value,
+}
+
+/// One expectation's result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExpectationRecord {
+    /// A short description: the type and its selector.
+    pub label: String,
+    pub passed: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepRecord {
+    pub index: usize,
+    pub tool: String,
+    pub label: Option<String>,
+    pub device: Option<String>,
+    pub status: StepStatus,
+    pub attempts: u32,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    /// The last attempt's calls.
+    pub calls: Vec<CallRecord>,
+    /// The last attempt's expectations, up to the first that failed.
+    pub expectations: Vec<ExpectationRecord>,
+    /// The step had `expectation: fail` and failed, so it passed.
+    pub expected_failure: bool,
+    pub error: Option<String>,
+    /// What the failure capture answered.
+    pub capture: Option<Value>,
+    pub capture_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunRecord {
+    pub outcome: Outcome,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub steps: Vec<StepRecord>,
+    /// Why a failed or interrupted run ended.
+    pub error: Option<String>,
+}
+
+/// Run `steps` to the end, the first required failure, a cancel or an interruption.
+pub fn run(steps: &[MappedStep], opts: &RunOptions, ports: &mut Ports<'_>, clock: &mut dyn Clock, cancel: &AtomicBool) -> RunRecord {
+    let redactor = Redactor::new(opts);
+    let start_ms = clock.now_ms();
+    let mut record = RunRecord { outcome: Outcome::Passed, start_ms, end_ms: start_ms, steps: Vec::new(), error: None };
+    for step in steps {
+        if cancel.load(Ordering::SeqCst) {
+            record.outcome = Outcome::Canceled;
+            break;
+        }
+        let rec = run_step(step, opts, &redactor, ports, clock);
+        let status = rec.status;
+        if status == StepStatus::Failed || status == StepStatus::Interrupted {
+            record.error = rec.error.as_ref().map(|e| format!("step {} `{}`: {e}", step.index + 1, step.tool));
+        }
+        record.steps.push(rec);
+        match status {
+            StepStatus::Failed => {
+                record.outcome = Outcome::Failed;
+                break;
+            }
+            StepStatus::Interrupted => {
+                record.outcome = Outcome::Interrupted;
+                break;
+            }
+            StepStatus::Passed | StepStatus::Skipped => {}
+        }
+    }
+    // A cancel that arrived during the last step has nothing left to stop.
+    record.end_ms = clock.now_ms();
+    record
+}
+
+fn run_step(step: &MappedStep, opts: &RunOptions, redactor: &Redactor, ports: &mut Ports<'_>, clock: &mut dyn Clock) -> StepRecord {
+    let start_ms = clock.now_ms();
+    let mut rec = StepRecord {
+        index: step.index,
+        tool: step.tool.clone(),
+        label: step.label.clone(),
+        device: step.device.clone(),
+        status: StepStatus::Failed,
+        attempts: 0,
+        start_ms,
+        end_ms: start_ms,
+        calls: Vec::new(),
+        expectations: Vec::new(),
+        expected_failure: false,
+        error: None,
+        capture: None,
+        capture_error: None,
+    };
+    let Some(port) = port_for(ports, step.device.as_deref()) else {
+        rec.error = Some(format!("no port for device `{}`", step.device.as_deref().unwrap_or_default()));
+        rec.end_ms = clock.now_ms();
+        return rec;
+    };
+    let mut last: Result<(), PortError> = Ok(());
+    for attempt in 0..=step.retries {
+        if attempt > 0 && opts.retry_delay_ms > 0 {
+            clock.sleep_ms(opts.retry_delay_ms);
+        }
+        rec.attempts = attempt + 1;
+        rec.calls.clear();
+        rec.expectations.clear();
+        last = attempt_once(step, opts, redactor, port, &mut rec.calls, &mut rec.expectations);
+        match &last {
+            Ok(()) => break,
+            Err(PortError::Interrupted(_)) => break,
+            Err(PortError::Failed(_)) => {}
+        }
+    }
+    if step.expect_fail {
+        last = match last {
+            Ok(()) => Err(PortError::Failed("the step was expected to fail but passed".to_string())),
+            Err(PortError::Failed(m)) => {
+                // The failure that was expected stays on the record, beside a passed status.
+                rec.expected_failure = true;
+                rec.error = Some(redactor.text(&m));
+                Ok(())
+            }
+            interrupted => interrupted,
+        };
+    }
+    match last {
+        Ok(()) => rec.status = StepStatus::Passed,
+        Err(e) => {
+            rec.error = Some(redactor.text(e.message()));
+            rec.status = match e {
+                PortError::Interrupted(_) => StepStatus::Interrupted,
+                PortError::Failed(_) if step.optional => StepStatus::Skipped,
+                PortError::Failed(_) => StepStatus::Failed,
+            };
+            if rec.status == StepStatus::Failed && opts.screenshots_on_failure {
+                match port.call(opts.capture.method(), Value::Object(Map::new())) {
+                    Ok(v) => rec.capture = Some(redactor.value(&v)),
+                    Err(e) => rec.capture_error = Some(redactor.text(e.message())),
+                }
+            }
+        }
+    }
+    rec.end_ms = clock.now_ms();
+    rec
+}
+
+fn port_for<'p, 'a>(ports: &'p mut Ports<'a>, device: Option<&str>) -> Option<&'p mut (dyn StepPort + 'a)> {
+    match device {
+        None => Some(&mut *ports.default),
+        Some(d) => ports.devices.get_mut(d).map(|p| &mut **p),
+    }
+}
+
+/// One pass over a step's calls, then its `expect` and its `expectations`.
+fn attempt_once(
+    step: &MappedStep,
+    opts: &RunOptions,
+    redactor: &Redactor,
+    port: &mut dyn StepPort,
+    calls: &mut Vec<CallRecord>,
+    results: &mut Vec<ExpectationRecord>,
+) -> Result<(), PortError> {
+    let mut output = Vec::new();
+    for c in &step.calls {
+        let args = send(c, opts, port)?;
+        calls.push(CallRecord { method: c.method.to_string(), args: redactor.call_args(c.method, &args) });
+        output.push(port.call(c.method, args)?.to_string());
+    }
+    if let Some(e) = &step.expect {
+        let text = output.join("\n");
+        if let Some(want) = &e.contains
+            && !text.contains(want.as_str())
+        {
+            return Err(PortError::Failed(format!("expected the output to contain `{}`", redactor.text(want))));
+        }
+        if let Some(not) = &e.not_contains
+            && text.contains(not.as_str())
+        {
+            return Err(PortError::Failed(format!("expected the output not to contain `{}`", redactor.text(not))));
+        }
+    }
+    for expectation in &step.expectations {
+        let value = substitute(expectation, &opts.params);
+        let label = describe(&value);
+        let outcome = check_expectation(&value, port);
+        let error = match &outcome {
+            Ok(()) => None,
+            Err(e) => Some(redactor.text(&e.to_string_with(&label))),
+        };
+        results.push(ExpectationRecord { label: redactor.text(&label), passed: outcome.is_ok(), error });
+        match outcome {
+            Ok(()) => {}
+            Err(ExpectationError::Unmet(_) | ExpectationError::Invalid(_)) => {
+                let n = results.len();
+                let msg = results[n - 1].error.clone().unwrap_or_default();
+                return Err(PortError::Failed(format!("expectation {}/{} {msg}", n, step.expectations.len())));
+            }
+            Err(ExpectationError::Port(e)) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+enum ExpectationError {
+    /// The device doesn't show what the expectation wants.
+    Unmet(String),
+    /// The expectation can't be checked: malformed, unknown or unsupported.
+    Invalid(String),
+    /// The port failed for a reason that ends the run.
+    Port(PortError),
+}
+
+impl ExpectationError {
+    fn to_string_with(&self, label: &str) -> String {
+        match self {
+            ExpectationError::Unmet(m) => format!("(`{label}`) failed: {m}"),
+            ExpectationError::Invalid(m) => format!("(`{label}`) can't be checked: {m}"),
+            ExpectationError::Port(e) => format!("(`{label}`) failed: {}", e.message()),
+        }
+    }
+}
+
+/// `type` and the selector's pairs, for the record and its messages.
+fn describe(v: &Value) -> String {
+    let Some(o) = v.as_object() else { return v.to_string() };
+    let mut out = o.get("type").and_then(Value::as_str).unwrap_or("(no type)").to_string();
+    if let Some(sel) = o.get("selector").and_then(Value::as_object) {
+        for (k, v) in sel {
+            out.push_str(&format!(" {k}={v}"));
+        }
+    }
+    out
+}
+
+/// Check one expectation through the port.
+fn check_expectation(v: &Value, port: &mut dyn StepPort) -> Result<(), ExpectationError> {
+    let Some(o) = v.as_object() else { return Err(ExpectationError::Invalid("an expectation is a mapping with a `type`".into())) };
+    let Some(kind) = o.get("type").and_then(Value::as_str) else {
+        return Err(ExpectationError::Invalid("an expectation needs a string `type`".into()));
+    };
+    match kind {
+        "elementVisible" => {
+            let selector = match o.get("selector") {
+                Some(Value::Object(m)) if !m.is_empty() => m.clone(),
+                _ => return Err(ExpectationError::Invalid("`elementVisible` needs a `selector` mapping".into())),
+            };
+            let timeout_ms = match o.get("timeoutMs") {
+                None => DEFAULT_EXPECTATION_TIMEOUT_MS,
+                Some(t) => t.as_u64().ok_or_else(|| ExpectationError::Invalid("`timeoutMs` is a number of milliseconds".into()))?,
+            };
+            match port.resolve(&Resolve::Wait { selector, timeout_ms }, &mut Map::new()) {
+                Ok(()) => Ok(()),
+                Err(PortError::Failed(m)) => Err(ExpectationError::Unmet(format!("not visible after {timeout_ms}ms: {m}"))),
+                Err(e @ PortError::Interrupted(_)) => Err(ExpectationError::Port(e)),
+            }
+        }
+        "hasAccessibilityIssues" => {
+            Err(ExpectationError::Invalid("`hasAccessibilityIssues` is unsupported: simee has no accessibility audit yet".into()))
+        }
+        other => Err(ExpectationError::Invalid(format!("unknown expectation type `{other}`"))),
+    }
+}
+
+/// The arguments a call goes out with: placeholders filled, then the port's resolution.
+fn send(c: &Call, opts: &RunOptions, port: &mut dyn StepPort) -> Result<Value, PortError> {
+    let Value::Object(mut args) = substitute(&Value::Object(c.args.clone()), &opts.params) else { unreachable!("an object stays one") };
+    if let Some(r) = &c.resolve {
+        port.resolve(r, &mut args)?;
+    }
+    Ok(Value::Object(args))
+}
+
+/// `v` with each `${name}` of a string replaced by its parameter.
+fn substitute(v: &Value, params: &BTreeMap<String, String>) -> Value {
+    match v {
+        Value::String(s) => Value::String(fill(s, params)),
+        Value::Array(a) => Value::Array(a.iter().map(|x| substitute(x, params)).collect()),
+        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), substitute(x, params))).collect()),
+        other => other.clone(),
+    }
+}
+
+fn fill(s: &str, params: &BTreeMap<String, String>) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("${") {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + 2..];
+        match tail.find('}') {
+            Some(j) => {
+                match params.get(&tail[..j]) {
+                    Some(v) => out.push_str(v),
+                    None => out.push_str(&rest[i..i + 3 + j]),
+                }
+                rest = &tail[j + 1..];
+            }
+            None => {
+                out.push_str(&rest[i..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Removes typed text and secret values from what the record keeps.
+struct Redactor {
+    secrets: Vec<String>,
+}
+
+impl Redactor {
+    fn new(opts: &RunOptions) -> Self {
+        let mut secrets = Vec::new();
+        let mut all = false;
+        for name in &opts.secret_parameters {
+            // A name written as a placeholder names its key through another parameter.
+            let key = name
+                .strip_prefix("${")
+                .and_then(|n| n.strip_suffix('}'))
+                .map_or(Some(name.as_str()), |k| opts.params.get(k).map(String::as_str));
+            match key.and_then(|k| opts.params.get(k)) {
+                Some(v) => secrets.push(v.clone()),
+                None => all = true,
+            }
+        }
+        if all {
+            secrets.extend(opts.params.values().cloned());
+        }
+        secrets.retain(|s| !s.is_empty());
+        // Longest first, so a secret holding another is replaced whole.
+        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        secrets.dedup();
+        Redactor { secrets }
+    }
+
+    fn text(&self, s: &str) -> String {
+        self.secrets.iter().fold(s.to_string(), |acc, v| acc.replace(v.as_str(), REDACTED))
+    }
+
+    fn value(&self, v: &Value) -> Value {
+        match v {
+            Value::String(s) => Value::String(self.text(s)),
+            Value::Array(a) => Value::Array(a.iter().map(|x| self.value(x)).collect()),
+            Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), self.value(x))).collect()),
+            other => other.clone(),
+        }
+    }
+
+    fn call_args(&self, method: &str, args: &Value) -> Value {
+        let mut v = self.value(args);
+        if method == "type"
+            && let Some(t) = v.get_mut("text")
+        {
+            *t = Value::String(REDACTED.to_string());
+        }
+        v
+    }
+}
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;

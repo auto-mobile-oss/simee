@@ -57,6 +57,8 @@
 // Sorted by name (a test checks): a new module goes in its place, never at the tail.
 mod admission;
 mod android;
+#[cfg(any(target_os = "windows", test))]
+mod app_id;
 mod bezel;
 mod bodies;
 mod breakpoint_rules;
@@ -69,10 +71,14 @@ mod data;
 mod database;
 mod debug;
 mod device;
+mod device_links;
 mod device_menu;
 mod disk_use;
 mod empty_state;
 mod events;
+mod failures_pane;
+mod health;
+mod highlights;
 mod host_look;
 mod host_terms;
 mod hud;
@@ -82,7 +88,9 @@ mod ios;
 mod jobs;
 mod keyboard_follow;
 mod keys;
+mod layout_pane;
 mod layouts;
+mod lease_notice;
 mod link_control;
 mod list;
 mod logs;
@@ -90,6 +98,7 @@ mod look;
 mod mark;
 mod menubar;
 mod mocks;
+mod nav_pane;
 mod new_device;
 mod overlays;
 mod palette;
@@ -99,6 +108,7 @@ mod placement;
 mod player;
 mod popout;
 mod prefs_pane;
+mod presentation;
 mod record;
 mod recordings;
 mod registry;
@@ -115,6 +125,7 @@ mod shortcuts;
 mod shot_preview;
 mod sidebar;
 mod signals;
+mod snapshots_pane;
 mod split;
 mod split_view;
 mod state_dir;
@@ -123,15 +134,18 @@ mod stylus;
 #[cfg(target_os = "macos")]
 mod surface;
 mod tabs;
+mod tests_pane;
 mod thumbs;
 mod timeline;
 mod tooling_pane;
 mod tools;
+mod tray;
 mod two_fingers;
 mod type_ramp;
 mod video_sink;
 mod view;
 mod vision_nav;
+mod vision_sim;
 mod wheel_scroll;
 mod window_frame;
 mod windows;
@@ -220,6 +234,8 @@ pub enum Action {
     Overlay(overlays::Command),
     /// A Tooling pane change the confirmation sheet said yes to ([`tooling_pane`], #868).
     Tooling(tooling_pane::Op),
+    /// A Health page fix the confirmation sheet said yes to ([`health`], #2382).
+    Health(health::Op),
     /// A recording opened in the Recordings pane (a double-click or Open, [`recordings`], #1065)
     /// or the palette: its row is selected and it plays on the stage ([`player`], #1054).
     OpenRecording(String),
@@ -294,6 +310,9 @@ pub struct State {
     /// This window runs a `--window-script` (#251): it follows the script, so real input isn't
     /// expected to work and the stage says so ([`SCRIPTED_NOTE`]).
     pub scripted: bool,
+    /// Presentation mode (#842): this window shows the device's canvas alone ([`crate::presentation`]).
+    /// Not saved: a window always opens with its tools.
+    pub presenting: bool,
     pub debug: debug::Debug,
     /// The unix socket this window serves the API on.
     pub socket: Option<String>,
@@ -325,8 +344,6 @@ pub struct State {
     pub player: player::Player,
     /// The Share control's streams ([`share`], #266).
     pub share: share::Share,
-    /// The Logs and Network searches while a recording plays ([`events`], #1056).
-    pub recorded_finds: events::Finds,
     pub hud_scene: Option<sim_core::frames::Rollup>,
     /// The dev overlays over the screen ([`overlays`], #190).
     pub overlays: overlays::Overlays,
@@ -391,6 +408,8 @@ pub struct State {
     pub stopping: sim_core::stopping::Stopping,
     /// The Tooling pane: the SDK's inventory, updates and cleanup plan ([`tooling_pane`]).
     pub tooling: tooling_pane::Tooling,
+    /// The Health page: `doctor`'s findings and their fixes ([`health`], #2382).
+    pub health: health::Health,
     /// The Performance pane's last check and its line to the API ([`perf_pane`], #670).
     pub perf: perf_pane::Perf,
     /// The Storyboard pane's script, playhead and file watch ([`storyboard`], #2161).
@@ -404,6 +423,8 @@ pub struct State {
     pub shortcuts: shortcuts::Ui,
     /// The check before a boot and its warning sheet ([`admission`]).
     pub admission: admission::Gate,
+    /// Who holds the selected device's lease ([`lease_notice`]).
+    pub lease: lease_notice::Watch,
     /// The grid's thumbnails and their capture worker ([`thumbs`], #1351).
     pub thumbs: thumbs::Thumbs,
     /// The New device sheet and its calls ([`new_device`]).
@@ -881,6 +902,7 @@ fn init() -> State {
         mark: mark::Clock::default(),
         status: view3d_status,
         scripted: is_scripted(std::env::args()),
+        presenting: false,
         debug: debug::Debug::default(),
         socket: None,
         socket_error: None,
@@ -898,7 +920,6 @@ fn init() -> State {
         record: record::Main::default(),
         player: player::Player::default(),
         share: share::Share::default(),
-        recorded_finds: events::Finds::default(),
         hud_scene: None,
         overlays: overlays::Overlays::default(),
         scan: scan::Main::default(),
@@ -927,12 +948,14 @@ fn init() -> State {
         resources: resources::Resources::default(),
         stopping: Default::default(),
         tooling: tooling_pane::Tooling::default(),
+        health: health::Health::default(),
         perf: perf_pane::Perf::default(),
         storyboard: storyboard::State::default(),
         popouts: popout::Popouts::default(),
         settings_ui: settings_window::Main::default(),
         shortcuts: shortcuts::Ui::default(),
         admission: admission::Gate::default(),
+        lease: lease_notice::Watch::default(),
         thumbs: thumbs::Thumbs::default(),
         new_device: new_device::NewDevice::default(),
         sidebar: sidebar::Live::default(),
@@ -1035,6 +1058,7 @@ fn info(udid: &str, name: &str, device_type: &str, runtime: &str, state: DeviceS
         form_factor: None,
         sub_platform: None,
         runner: None,
+        physical: false,
     }
     .with_kind(kind)
 }
@@ -1053,6 +1077,7 @@ fn android_info(udid: &str, form_factor: FormFactor, image: &str, state: DeviceS
         form_factor: None,
         sub_platform: None,
         runner: None,
+        physical: false,
     }
     .with_kind(Kind::new(Platform::Android, form_factor).ok())
 }
@@ -1135,7 +1160,7 @@ fn demo(s: &mut State) {
         data_bytes: 3 << 20,
         bundle_bytes: 0,
     }];
-    s.debug.logs = vec!["2026-11-22 01:00:00.000 Df SpringBoard[412:1] launched".into()];
+    s.debug.log_view.logs = vec!["2026-11-22 01:00:00.000 Df SpringBoard[412:1] launched".into()];
 }
 
 /// The demo data with one device selected and running.
@@ -1147,7 +1172,7 @@ fn select_running(s: &mut State, udid: &str, (w, h): (u32, u32), shape: Shape) {
     s.selected = Some(udid.into());
     s.shape = shape;
     // An Android device's guest log, not the iPhone's.
-    s.debug.logs = vec![
+    s.debug.log_view.logs = vec![
         "[    0.000000] Booting Linux on physical CPU 0x0000000000".into(),
         "[    0.871529] init: init first stage started!".into(),
         "[    8.431130] init: Encryption policy of /data/incremental set".into(),
@@ -1320,6 +1345,7 @@ fn setup(s: &mut State, waker: Waker) {
         s.share.start(w.clone());
         s.resources.connect(w.clone());
         s.tooling.connect(w.clone());
+        s.health.connect(w.clone());
         s.perf.connect(w.clone());
         s.new_device.connect(w.clone());
         s.device_menu.connect(w.clone());
@@ -1506,6 +1532,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= new_device::poll(s);
     changed |= device_menu::poll(s, tx);
     changed |= link_control::poll(s);
+    changed |= lease_notice::poll(s, tx);
     if let Some(note) = s.car.take_ended() {
         s.status = Some(note.into());
         changed = true;
@@ -1617,7 +1644,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Action::Select(udid) => {
                 if s.selected.as_ref() != Some(&udid) {
                     // The log of the device switched away from, until the next read brings this one's.
-                    s.debug.logs.clear();
+                    s.debug.log_view.logs.clear();
                     stylus_off(s);
                 }
                 // The focused pane shows it; the device it showed keeps its connection when
@@ -1733,6 +1760,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             | Action::PopOut(_)
             | Action::PopIn(_) => {}
             Action::Tooling(op) => s.tooling.perform(op),
+            Action::Health(op) => s.health.perform(op),
             Action::OpenRecording(id) => player::open(s, &id),
             // The recordings are the host's: no device is needed to change them.
             Action::Debug(debug::DebugAction::Recordings(op)) => s.debug.recordings_do(op),
@@ -1767,6 +1795,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     overlays::tidy(s);
     for input in coalesce_moves(std::mem::take(&mut s.inputs)) {
         if s.offline || (s.live.is_none() && s.screen.is_none()) {
+            continue;
+        }
+        // Another owner holds the device's lease: every input path is theirs, keys, buttons and
+        // the stylus included ([`lease_notice`]).
+        if !lease_notice::allow_input(s) {
             continue;
         }
         match input {
@@ -1972,6 +2005,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= resources::poll(s, t, tx);
     changed |= logs::sync_main(s);
     changed |= tooling_pane::poll(s, tx);
+    changed |= health::poll(s, tx);
     changed |= perf_pane::poll(s, t, tx);
     changed |= storyboard::poll(s, t, tx);
     changed |= hud::poll_main(s, t, tx);
@@ -2403,6 +2437,10 @@ pub fn live_point_of(turn: Rotation, raw: Option<(u32, u32)>, p: (f32, f32), edg
 
 /// Sends one touch or keystroke input to the device on screen.
 fn apply(s: &State, input: Input) {
+    // Another owner holds the device's lease: its input is theirs ([`lease_notice`]).
+    if !lease_notice::allow_input(s) {
+        return;
+    }
     if let Some(udid) = s.selected.as_deref().filter(|u| s.car.shows(u)) {
         return car_touch(s, udid, input);
     }
@@ -2537,9 +2575,13 @@ scene_sets![
     device_menu::SCENES,
     disk_use::SCENES,
     events::SCENES,
+    failures_pane::SCENES,
+    health::SCENES,
+    host_look::PANE_SCENES,
     host_look::SCENES,
     hud::SCENES,
     layouts::SCENES,
+    lease_notice::SCENES,
     list::SCENES,
     logs::SCENES,
     look::SCENES,
@@ -2553,6 +2595,7 @@ scene_sets![
     player::SCENES,
     popout::MAIN_SCENES,
     prefs_pane::SCENES,
+    presentation::SCENES,
     record::QUIT_SCENES,
     record::SCENES,
     recordings::SCENES,
@@ -2631,6 +2674,10 @@ fn main() {
     sim_api::set_long_lived();
     // The title bar, taskbar and Alt+Tab icon on Windows (#2011); the exe's own icon is the
     // resource `build.rs` embeds. A headless run sets nothing.
+    #[cfg(target_os = "windows")]
+    if let Err(e) = app_id::set() {
+        eprintln!("simee-desktop: couldn't set the AppUserModelID: {e}");
+    }
     #[cfg(target_os = "windows")]
     if let Err(e) = rune::set_app_icon(include_bytes!("../../assets/brand/png/simee-icon-256.png").as_slice()) {
         eprintln!("simee-desktop: couldn't set the window icon: {e}");
@@ -2786,6 +2833,7 @@ mod tests {
         "bodies::SCENES",
         "database::SCENES",
         "events::SCENES",
+        "host_look::PANE_SCENES",
         "layouts::SCENES",
         "logs::SCENES",
         "look::SCENES",
@@ -5924,6 +5972,73 @@ mod tests {
         (dir, lines)
     }
 
+    /// #3441: while another owner holds the device's lease no input path reaches it: a key, Home,
+    /// a stylus stroke and a two-finger gesture are all dropped; once the lease expires the same
+    /// inputs go through.
+    #[test]
+    #[cfg(unix)]
+    fn lease_notice_no_input_path_reaches_a_device_another_owner_holds() {
+        static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        fn status(_: &mut sim_api::Session, _: &str, _: &serde_json::Value) -> Result<serde_json::Value, String> {
+            let holder =
+                HELD.load(std::sync::atomic::Ordering::SeqCst).then(|| serde_json::json!({"owner": "ci-runner", "expires_in_s": 30}));
+            Ok(serde_json::json!({"device": "pixel_9", "action": "status", "held": holder.is_some(), "holder": holder, "observers": 0}))
+        }
+        let (dir, lines) = recording_display("lease-input");
+        let mut rt = polled_runtime(android_scene);
+        rt.update(|s, _| {
+            s.api = status;
+            s.selected = Some("pixel_9".into());
+            s.lease.device = s.selected.clone();
+            s.offline = false;
+            s.offline_screen = false;
+            let console =
+                work::Worker::start("test-console", android::lookup(sim_android::Android::default(), "pixel_9".into()), s.outbox.clone());
+            s.screen = Some(android::Screen::connect("pixel_9", dir.clone(), 1080, console).expect("connect"));
+            s.lease.notice.apply(
+                lease_notice::Status {
+                    device: "pixel_9".into(),
+                    holder: Some(lease_notice::Holder { owner: "ci-runner".into(), expires_in_s: 30 }),
+                    observers: 0,
+                },
+                0,
+            );
+        });
+        rt.frame(1.0 / 60.0);
+        let settle = || std::thread::sleep(Duration::from_millis(300));
+        let drive = |rt: &mut Runtime<State>| {
+            rt.update(|s, tx| {
+                s.stylus.on = true;
+                s.inputs = vec![
+                    Input::Key(KeyAction::Strokes(vec![sim_core::hid::keystroke('a').expect("a")])),
+                    Input::Key(KeyAction::Home),
+                    Input::Down(100.0, 100.0),
+                    Input::Up(100.0, 100.0),
+                ];
+                s.fingers.queue = vec![([(10.0, 10.0), (20.0, 20.0)], Phase::Down), ([(10.0, 10.0), (20.0, 20.0)], Phase::Up)];
+                poll(s, 0.0, tx);
+                assert!(s.inputs.is_empty() && s.fingers.queue.is_empty(), "the queues were drained");
+            });
+            settle();
+        };
+        rt.update(|s, tx| {
+            s.lease.notice.tick(1000);
+            poll(s, 0.0, tx);
+        });
+        settle();
+        let before = lines.lock().expect("lines").len();
+        drive(&mut rt);
+        assert_eq!(lines.lock().expect("lines").len(), before, "refused: {:?}", lines.lock().expect("lines"));
+        // The lease ends: the same inputs reach the display socket.
+        HELD.store(false, std::sync::atomic::Ordering::SeqCst);
+        rt.update(|s, _| {
+            s.lease.notice.apply(lease_notice::Status { device: "pixel_9".into(), holder: None, observers: 0 }, 0);
+        });
+        drive(&mut rt);
+        assert!(lines.lock().expect("lines").len() > before, "allowed: {:?}", lines.lock().expect("lines"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Switching away from an Android device pauses its stream and keeps its last frame; switching
     /// back shows that frame at once (the same buffer, no placeholder, no reconnect) and asks the
     /// emulator for live frames again. With the window hidden it still says something (`hello 0`,
@@ -5952,10 +6067,10 @@ mod tests {
             let shown = rt.state.screen.as_ref().map(|sc| sc.pixels.signature()).expect("a screen");
             // Away to a device that isn't running, and back.
             for udid in ["pixel_fold", "pixel_9"] {
-                rt.state.debug.logs = vec![format!("{udid}'s predecessor's log")];
+                rt.state.debug.log_view.logs = vec![format!("{udid}'s predecessor's log")];
                 rt.update(|s, _| s.actions.push(Action::Select(udid.into())));
                 rt.frame(1.0 / 60.0);
-                assert!(rt.state.debug.logs.is_empty(), "{udid}: {:?}", rt.state.debug.logs);
+                assert!(rt.state.debug.log_view.logs.is_empty(), "{udid}: {:?}", rt.state.debug.log_view.logs);
                 if udid == "pixel_fold" {
                     assert!(rt.find("placeholder").is_some() && rt.state.screen.is_none(), "the fold isn't running");
                 }

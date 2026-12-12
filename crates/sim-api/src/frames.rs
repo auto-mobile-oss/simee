@@ -606,9 +606,15 @@ pub mod signposts {
     impl Ctl {
         /// Marks the stream dead and stops it, once.
         fn stop(&self) {
+            self.stop_locked(&mut lock(&self.joined));
+        }
+
+        /// [`Ctl::stop`] for a caller that holds the `joined` lock: it can decide and stop without
+        /// a `join` landing in between (#3412).
+        fn stop_locked(&self, joined: &mut Vec<(u64, mpsc::Sender<String>)>) {
             self.alive.store(false, Ordering::Relaxed);
             // Their readers end with the stream.
-            lock(&self.joined).clear();
+            joined.clear();
             if !self.stopped.swap(true, Ordering::AcqRel) {
                 (self.stop)();
             }
@@ -668,10 +674,48 @@ pub mod signposts {
         let tick = (idle / 4).clamp(Duration::from_millis(10), Duration::from_secs(5));
         while ctl.alive.load(Ordering::Relaxed) {
             std::thread::sleep(tick);
+            expire_if_idle(&ctl, idle);
+        }
+    }
+
+    /// One look of the watchdog: stops the stream when it has gone `idle` unused and no consumer reads it.
+    fn expire_if_idle(ctl: &Ctl, idle: Duration) {
+        expire_if_idle_between(ctl, idle, || {});
+    }
+
+    /// [`expire_if_idle`], running `between` after the idle check and before the decision: where a
+    /// `join` can land. The decision and the stop happen under the `joined` lock, so a join that
+    /// lands there is seen and one that comes after finds the stream dead (#3412). Only the Tear
+    /// model passes anything else.
+    fn expire_if_idle_between(ctl: &Ctl, idle: Duration, between: impl FnOnce()) {
+        if ctl.idle_for() >= idle {
+            between();
+            let mut joined = lock(&ctl.joined);
             // A consumer that joined is reading it: not idle.
-            if ctl.idle_for() >= idle && lock(&ctl.joined).is_empty() {
-                ctl.stop();
+            if joined.is_empty() {
+                ctl.stop_locked(&mut joined);
             }
+        }
+    }
+
+    /// What the Tear models (`tear/`) drive: `frame_stats` with the idle limit and no warm-up, and
+    /// the watchdog's tick on its own, so the model controls time.
+    #[cfg(feature = "tear")]
+    pub mod tear {
+        use super::*;
+
+        /// `frame_stats_with` for app `dev.x` (pid 1) with no warm-up. The answer is the call's
+        /// own: an error says no commit came, which is all that is asked of it here.
+        pub fn frame_stats(udid: &str, idle: Duration, open: impl FnOnce() -> Result<Stream, String>) -> Result<Value, String> {
+            frame_stats_with(udid, 1, "dev.x", 1.0, 60.0, idle, Duration::ZERO, open)
+        }
+
+        /// One look of the watchdog at `udid`'s stream, as if `idle` had passed unused; `between`
+        /// runs after it decided to stop and before it does. `false` when no stream runs.
+        pub fn watchdog_tick(udid: &str, idle: Duration, between: impl FnOnce()) -> bool {
+            let Some(ctl) = lock(watches()).get(udid).map(|w| w.ctl.clone()) else { return false };
+            expire_if_idle_between(&ctl, idle, between);
+            true
         }
     }
 
@@ -983,6 +1027,35 @@ pub mod signposts {
         }
 
         #[test]
+        fn the_watchdog_leaves_a_stream_with_a_joiner_and_stops_one_without() {
+            let stopped = Arc::new(AtomicBool::new(false));
+            let flag = stopped.clone();
+            let _ =
+                frame_stats_with("udid-tick", 1, "dev.x", 1.0, 60.0, IDLE, Duration::ZERO, move || Ok(held_noting(String::new(), flag)));
+            let joined = join("udid-tick").expect("a stream runs");
+            let ctl = lock(watches()).get("udid-tick").map(|w| w.ctl.clone()).expect("watched");
+            expire_if_idle_between(&ctl, Duration::ZERO, || {});
+            assert!(!stopped.load(Ordering::SeqCst), "a joined stream isn't idle");
+            (joined.stop)();
+            expire_if_idle_between(&ctl, Duration::ZERO, || {});
+            assert!(wait_for(&stopped), "without a joiner it is stopped");
+        }
+
+        #[test]
+        fn a_join_landing_after_the_idle_check_is_not_stopped_under_the_joiner() {
+            let stopped = Arc::new(AtomicBool::new(false));
+            let flag = stopped.clone();
+            let _ =
+                frame_stats_with("udid-race", 1, "dev.x", 1.0, 60.0, IDLE, Duration::ZERO, move || Ok(held_noting(String::new(), flag)));
+            let ctl = lock(watches()).get("udid-race").map(|w| w.ctl.clone()).expect("watched");
+            let mut joined = None;
+            expire_if_idle_between(&ctl, Duration::ZERO, || joined = join("udid-race"));
+            let joined = joined.expect("the join landed in the watchdog's window");
+            assert!(!stopped.load(Ordering::SeqCst) && ctl.alive.load(Ordering::Relaxed), "the stream the join got keeps running");
+            (joined.stop)();
+        }
+
+        #[test]
         fn stopping_a_device_stops_its_stream() {
             let stopped = Arc::new(AtomicBool::new(false));
             let flag = stopped.clone();
@@ -1056,16 +1129,19 @@ pub mod signposts {
         fn a_joined_stream_is_kept_past_idle_and_ends_with_the_shared_one() {
             let stopped = Arc::new(AtomicBool::new(false));
             let flag = stopped.clone();
-            let idle = Duration::from_millis(100);
-            let _ = frame_stats_with("udid-i", 1, "dev.x", 1.0, 60.0, idle, Duration::from_millis(10), move || {
+            // An hour: the watchdog's own looks never come within the test, whatever the host's load.
+            let _ = frame_stats_with("udid-i", 1, "dev.x", 1.0, 60.0, Duration::from_secs(3600), Duration::from_millis(10), move || {
                 Ok(held_noting(String::new(), flag))
             });
+            let ctl = lock(watches())["udid-i"].ctl.clone();
             let joined = join("udid-i").expect("udid-i's stream runs");
-            std::thread::sleep(idle * 4);
+            // A look at an idle limit of nothing, with the stream long unused: the reader keeps it.
+            expire_if_idle(&ctl, Duration::ZERO);
             assert!(!stopped.load(Ordering::SeqCst), "a stream with a reader attached isn't idle");
+            // The device's stream ends: the joiner's reader ends with it, whatever the host's load.
             stop_where(|u| u == "udid-i");
             assert!(wait_for(&stopped), "stopped");
-            let text = read_all(joined.reader, Duration::from_secs(5));
+            let text = read_all(joined.reader, Duration::from_secs(60));
             assert_ne!(text, "<still open>", "the joiner's reader ends with the shared stream");
             // Its own stop, after the end, does nothing.
             (joined.stop)();

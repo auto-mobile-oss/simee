@@ -107,7 +107,8 @@ impl User {
         }
     }
 
-    fn arg(&self) -> String {
+    /// The word `am` and `pm` take after `--user`.
+    pub fn arg(&self) -> String {
         match self {
             User::Current => "current".into(),
             User::All => "all".into(),

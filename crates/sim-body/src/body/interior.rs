@@ -46,14 +46,14 @@ pub(super) fn unit(w: f32, h: f32) -> f32 {
     ((w + h) / 2.0).clamp(150.0, 300.0)
 }
 
-/// How far the dash reaches past the housing's side, in [`unit`]s (the door cards a little further).
+/// How far the dash reaches past the housing's side, in [`fn@unit`]s (the door cards a little further).
 pub(super) const SIDE_REACH: f32 = 0.85;
-/// How far the crown reaches above the housing's top, in [`unit`]s (the windshield, its frame and
+/// How far the crown reaches above the housing's top, in [`fn@unit`]s (the windshield, its frame and
 /// the headliner rise further, behind it).
 pub(super) const UP_REACH: f32 = 0.22;
-/// How far the floor reaches below the housing's bottom, in [`unit`]s.
+/// How far the floor reaches below the housing's bottom, in [`fn@unit`]s.
 pub(super) const DOWN_REACH: f32 = 0.45;
-/// How far the cabin reaches toward the driver past the housing's face, in [`unit`]s: the console
+/// How far the cabin reaches toward the driver past the housing's face, in [`fn@unit`]s: the console
 /// and the seats' cushions run back to it.
 pub(super) const FRONT_REACH: f32 = 1.1;
 /// The cluster glass's width over its height: its dials are drawn from the block's UVs, so the

@@ -362,6 +362,7 @@ pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) ->
             run_all(sh, &Fault::StandbyBucket { package: package.clone(), bucket: *bucket }, &mut ran)?;
             record.note_bucket(package, before);
             write_record(record_path, &record)?;
+            confirm_bucket(sh, package, *bucket, &mut ran, &mut out)?;
         }
         // An app simee never set a bucket on is left in the one it has: there is nothing to put back.
         Plan::StandbyBucket { package, bucket: None } if !record.bucket_set(package) => out["bucket"] = Value::Null,
@@ -580,6 +581,28 @@ fn package_flag(
     Ok(())
 }
 
+/// Reads the bucket back after a set: `requested` is the one asked for, `bucket` the one in
+/// effect, and a `note` says so when Android kept another (API 35 keeps system apps out of
+/// `restricted`). The set exited 0, so a different bucket is reported, not an error. A bucket
+/// the device can't report is left out.
+fn confirm_bucket(sh: &impl Shell, package: &str, want: u32, ran: &mut Vec<String>, out: &mut Value) -> Result<(), String> {
+    let text = run(sh, &fault::get_bucket(package)?, ran)?;
+    out["requested"] = json!(fault::bucket_name(want));
+    let Some(got) = text.lines().find_map(|l| l.trim().parse::<u32>().ok()) else {
+        out["bucket"] = Value::Null;
+        return Ok(());
+    };
+    out["bucket"] = json!(fault::bucket_name(got));
+    if got != want {
+        out["note"] = json!(format!(
+            "the command ran, but Android kept `{package}` in {} instead of {}",
+            fault::bucket_name(got),
+            fault::bucket_name(want)
+        ));
+    }
+    Ok(())
+}
+
 /// How long the memory holder gets to read its memory: random bytes from `/dev/urandom` at a few
 /// hundred MB/s.
 const MEMORY_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
@@ -632,6 +655,7 @@ fn confirm_flag(
 fn apply_profile(sh: &impl Shell, record_path: Option<&Path>, profile: &Profile, package: &str, on: bool) -> Result<Value, String> {
     let mut ran = Vec::new();
     let mut steps = Vec::new();
+    let mut results = Vec::new();
     for step in profile.steps_for(on) {
         let plan = match step.kind {
             Kind::Doze => Plan::Doze(on),
@@ -644,12 +668,24 @@ fn apply_profile(sh: &impl Shell, record_path: Option<&Path>, profile: &Profile,
             other => return Err(format!("profile `{}` names `{}`, which a profile can't run", profile.id, other.name())),
         };
         let done = apply(sh, record_path, &plan).map_err(|e| format!("kill profile `{}`, step {}: {e}", profile.id, step.kind.name()))?;
+        if plan_is_bucket(&plan) {
+            let keep = |k: &str| done.get(k).filter(|v| !v.is_null()).map(|v| (k.to_owned(), v.clone()));
+            results.push(json!(["bucket", "requested", "note"].into_iter().filter_map(keep).collect::<serde_json::Map<_, _>>()));
+        } else {
+            results.push(json!({}));
+        }
         ran.extend(done["commands"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(str::to_owned)));
         steps.push(step.kind.name());
     }
     let record = read_record(record_path)?;
     let state = serde_json::to_value(read_state(sh, &record)?).map_err(|e| e.to_string())?;
-    Ok(json!({"kind": "kill_profile", "profile": profile.id, "on": on, "steps": steps, "commands": ran, "state": state}))
+    Ok(
+        json!({"kind": "kill_profile", "profile": profile.id, "on": on, "steps": steps, "results": results, "commands": ran, "state": state}),
+    )
+}
+
+fn plan_is_bucket(plan: &Plan) -> bool {
+    matches!(plan, Plan::StandbyBucket { bucket: Some(_), .. })
 }
 
 /// `am kill` ends only background processes and exits 0 for a foreground one: an app still running
@@ -901,10 +937,20 @@ mod tests {
         });
         let set = |b| apply(&sh, Some(&path), &Plan::StandbyBucket { package: "com.example.app".into(), bucket: b });
         let first = set(Some(40)).expect("rare");
-        assert_eq!(first["commands"], json!(["am get-standby-bucket com.example.app", "am set-standby-bucket com.example.app rare"]));
+        assert_eq!(
+            first["commands"],
+            json!([
+                "am get-standby-bucket com.example.app",
+                "am set-standby-bucket com.example.app rare",
+                "am get-standby-bucket com.example.app"
+            ])
+        );
         // A second set keeps the first bucket to put back, and doesn't read it again.
         let second = set(Some(45)).expect("restricted");
-        assert_eq!(second["commands"], json!(["am set-standby-bucket com.example.app restricted"]));
+        assert_eq!(
+            second["commands"],
+            json!(["am set-standby-bucket com.example.app restricted", "am get-standby-bucket com.example.app"])
+        );
         let rec: Record = serde_json::from_slice(&std::fs::read(&path).expect("record")).expect("json");
         assert_eq!((rec.packages[0].bucket_set, rec.packages[0].bucket_before), (true, Some(30)));
         assert!(sh.log.borrow().iter().any(|l| l.starts_with("sh -c") && l.contains("am get-standby-bucket com.example.app 2>&1")));
@@ -1358,6 +1404,87 @@ esac"#;
         apply(&sh, Some(&path), &Plan::Memory { mb: None }).expect("off");
         assert!(read_record(Some(&path)).expect("record").is_empty());
         let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir"));
+    }
+
+    const DESKCLOCK_AFTER: &str = include_str!("../../sim-core/testdata/kill-profile-api35/api35-deskclock-standby-after-restricted.txt");
+    const MAPS_AFTER: &str = include_str!("../../sim-core/testdata/kill-profile-api35/api35-maps-standby-after-restricted.txt");
+    const DESKCLOCK_BEFORE: &str = include_str!("../../sim-core/testdata/kill-profile-api35/api35-deskclock-standby-before.txt");
+    const HIB_BEFORE: &str = include_str!("../../sim-core/testdata/kill-profile-api35/api35-deskclock-hibernation-before.txt");
+    const HIB_AFTER: &str = include_str!("../../sim-core/testdata/kill-profile-api35/api35-deskclock-hibernation-after-true.txt");
+
+    /// A device whose bucket reads `before` until a set, then `after`.
+    fn bucketed(before: &'static str, after: &'static str) -> Fake<impl Fn(&str) -> (String, i32)> {
+        let set = std::cell::Cell::new(false);
+        fake(move |line| match line {
+            l if l.starts_with("am set-standby-bucket") => {
+                set.set(true);
+                quiet(l)
+            }
+            "am get-standby-bucket com.example.app" => ((if set.get() { after } else { before }).into(), 0),
+            l => quiet(l),
+        })
+    }
+
+    #[test]
+    fn a_bucket_android_kept_another_is_reported_with_a_note() {
+        let plan = Plan::StandbyBucket { package: "com.example.app".into(), bucket: Some(45) };
+        let path = temp("kept");
+        let out = apply(&bucketed(DESKCLOCK_BEFORE, DESKCLOCK_AFTER), Some(&path), &plan).expect("set");
+        assert_eq!((out["bucket"].clone(), out["requested"].clone()), (json!("working_set"), json!("restricted")));
+        assert!(out["note"].as_str().is_some_and(|n| n.contains("kept") && n.contains("working_set") && n.contains("restricted")), "{out}");
+        let path = temp("honored");
+        let out = apply(&bucketed(DESKCLOCK_BEFORE, MAPS_AFTER), Some(&path), &plan).expect("set");
+        assert_eq!((out["bucket"].clone(), out["requested"].clone()), (json!("restricted"), json!("restricted")));
+        assert!(out.get("note").is_none(), "{out}");
+    }
+
+    #[test]
+    fn a_profile_reports_the_bucket_android_kept() {
+        let path = temp("profile-kept");
+        let sh = bucketed(DESKCLOCK_BEFORE, DESKCLOCK_AFTER);
+        let plan = parse(&json!({"kind": "kill_profile", "profile": "doze-restricted", "bundle_id": "com.example.app"})).expect("plan");
+        let out = apply(&sh, Some(&path), &plan).expect("on");
+        assert_eq!(out["steps"], json!(["doze", "standby_bucket"]));
+        assert_eq!(out["results"][0], json!({}));
+        assert_eq!(out["results"][1]["bucket"], "working_set");
+        assert_eq!(out["results"][1]["requested"], "restricted");
+        assert!(out["results"][1]["note"].is_string());
+    }
+
+    /// Hibernation confirms through the flag path: the captured `false` then `true` reads.
+    #[test]
+    fn hibernation_before_and_after_confirms_through_the_flag_path() {
+        let path = temp("hib");
+        let set = std::cell::Cell::new(false);
+        let sh = fake(|line| match line {
+            l if l.starts_with("cmd app_hibernation set-state") => {
+                set.set(true);
+                (String::new(), 0)
+            }
+            l if l.starts_with("sh -c") => (
+                format!(
+                    "@simee:pm:com.example.app\n    User 0: installed=true hidden=false enabled=0\n@simee:hibernation:com.example.app\n{}",
+                    if set.get() { HIB_AFTER } else { HIB_BEFORE }
+                ),
+                0,
+            ),
+            l => quiet(l),
+        });
+        let out = apply(&sh, Some(&path), &Plan::Hibernate { package: "com.example.app".into(), on: true }).expect("hibernate");
+        assert_eq!(out["already"], false);
+        // A device that kept the app awake is an error, from the same read.
+        let stuck = fake(|line| match line {
+            l if l.starts_with("sh -c") => (
+                format!(
+                    "@simee:pm:com.example.app\n    User 0: installed=true hidden=false enabled=0\n@simee:hibernation:com.example.app\n{HIB_BEFORE}"
+                ),
+                0,
+            ),
+            l => quiet(l),
+        });
+        let path = temp("hib-stuck");
+        let e = apply(&stuck, Some(&path), &Plan::Hibernate { package: "com.example.app".into(), on: true }).expect_err("kept");
+        assert!(e.contains("the command ran, but the device says"), "{e}");
     }
 
     #[test]

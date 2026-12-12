@@ -214,21 +214,24 @@ fn a_searched_logs_list_reads_again_and_its_rows_still_seek() {
         settle(rt);
     };
     until(&mut rt, "read", &|l| !l.reading && l.rows.len() == 3);
-    rt.state.recorded_finds.logs.text = "boom".into();
+    rt.state.debug.recordings.finds.logs.text = "boom".into();
     until(&mut rt, "searched", &|l| !l.reading && l.applied == "boom");
     let logs = &shown(&rt).recorded.as_ref().unwrap().logs;
     assert_eq!(logs.rows.iter().map(|r| r.t).collect::<Vec<_>>(), [25]);
     press(&mut rt, &row_key(Which::Logs, 0));
     let p = shown(&rt);
     assert_eq!((p.cursor.t_ns, p.cursor.anchor), (25, Some(Anchor { track: Track::Logs, line: 0 })));
-    rt.state.recorded_finds.logs.text = "nothing like it".into();
+    rt.state.debug.recordings.finds.logs.text = "nothing like it".into();
     until(&mut rt, "searched again", &|l| !l.reading && l.applied == "nothing like it");
     assert!(info(&rt, "rec-logs-none").and_then(|e| e.text).is_some_and(|t| t.contains("nothing like it")));
 }
 
 #[test]
 fn with_no_recording_playing_the_events_pane_says_how_to_get_one() {
-    let rt = window(|s| crate::sidebar::scene(s, crate::sidebar::PaneId::Events, true, true));
+    let rt = window(|s| {
+        crate::sidebar::scene(s, crate::sidebar::PaneId::Events, true, true);
+        s.selected = None;
+    });
     assert!(info(&rt, "rec-events-empty").is_some());
     assert!(info(&rt, &scroll_key(Which::Events)).is_none());
 }
@@ -246,4 +249,143 @@ fn events_written_out_of_order_are_listed_by_time() {
     let r = read(&mut call, "rec", Which::Events, "").expect("read");
     let times: Vec<u64> = r.rows.iter().map(|r| r.t).collect();
     assert_eq!(times, vec![20, 100]);
+}
+
+// ----- the live source (#3442) ------------------------------------------------------------------
+
+use sim_core::sdk_channel::view::{Entry as SdkEntry, parse_export};
+
+fn live_window() -> Runtime<crate::State> {
+    window(SCENES[6].1)
+}
+
+fn live(rt: &Runtime<crate::State>) -> &live::LiveSource {
+    &rt.state.debug.recordings.finds.live
+}
+
+#[test]
+fn live_rows_append_in_cursor_order_from_the_feeds_cursor() {
+    static CALLS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+    fn api(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        assert_eq!(method, "sdk_events");
+        let mut calls = CALLS.lock().unwrap();
+        calls.push(p.clone());
+        let page = |kind: &str, seq: u64, line: &str| json!({"bundle_id": "b", "kind": kind, "seq": seq, "event": serde_json::from_str::<Value>(line).unwrap()});
+        let nav = include_str!("../../../crates/sim-core/testdata/sdk/event-navigation.json");
+        let crash = include_str!("../../../crates/sim-core/testdata/sdk/event-crash.json");
+        Ok(match calls.len() {
+            1 => json!({"events": [page("navigation", 1, nav)], "cursor": "c1", "dropped": 0, "connected": true}),
+            2 => json!({"events": [page("crash", 2, crash)], "cursor": "c2", "dropped": 0, "connected": true}),
+            _ => {
+                drop(calls);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                json!({"events": [], "cursor": "c2", "dropped": 0, "connected": true})
+            }
+        })
+    }
+    let mut l = live::LiveSource::calling("d");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while l.feed.entries.len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "two events");
+        l.poll(Some("d"), true, api, None);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let kinds: Vec<_> = l.shown().iter().filter_map(|e| if let SdkEntry::Event(r) = e { Some(r.kind.clone()) } else { None }).collect();
+    assert_eq!(kinds, ["navigation", "crash"]);
+    let calls = CALLS.lock().unwrap();
+    assert_eq!((calls[0].get("cursor"), calls[1]["cursor"].as_str()), (None, Some("c1")), "each call asks from the last cursor");
+    assert_eq!(calls[0]["device"], "d");
+    // Nothing is asked while the pane isn't showing, and another device starts a feed of its own.
+    drop(calls);
+    let mut quiet = live::LiveSource::calling("d");
+    quiet.poll(Some("d"), false, api, None);
+    assert!(quiet.feed.entries.is_empty() && quiet.status.is_none());
+    l.poll(Some("other"), false, api, None);
+    assert_eq!((l.device.as_deref(), l.feed.entries.len()), (Some("other"), 0));
+}
+
+#[test]
+fn the_kind_filter_and_the_search_narrow_the_rows() {
+    let mut rt = live_window();
+    assert!(info(&rt, &live::row_key(0)).and_then(|e| e.label).is_some_and(|l| l.starts_with("handled_exception")));
+    assert_eq!(live(&rt).view.len(), 6, "five events and a gap");
+    press(&mut rt, "sdk-kind-crash");
+    settle(&mut rt);
+    assert_eq!(live(&rt).view.len(), 2, "the crash and the gap");
+    assert!(info(&rt, &live::row_key(0)).is_some() && info(&rt, &live::row_key(2)).is_none());
+    assert!(info(&rt, "sdk-count").and_then(|e| e.text).is_some_and(|t| t.contains("1 of 5")));
+    press(&mut rt, "sdk-kind-crash");
+    rt.state.debug.recordings.finds.live.search.text = "reply".into();
+    settle(&mut rt);
+    let shown: Vec<_> = live(&rt).shown().iter().map(|e| matches!(e, SdkEntry::Gap(_))).collect();
+    assert_eq!(shown, [false, true], "the notification and the gap");
+    rt.state.debug.recordings.finds.live.search.text = "no such event".into();
+    settle(&mut rt);
+    assert!(info(&rt, "sdk-none").is_some());
+}
+
+#[test]
+fn dropped_events_are_a_gap_row() {
+    let rt = live_window();
+    let gap = info(&rt, &live::row_key(3)).expect("the gap row, after the third event");
+    assert_eq!(gap.role, "note");
+    assert!(gap.label.is_some_and(|t| t.contains("7 events dropped")));
+    assert!(info(&rt, &live::row_key(4)).is_some(), "the events go on after it");
+}
+
+#[test]
+fn a_disconnected_device_says_so_instead_of_an_empty_list() {
+    let mut rt = window(|s| {
+        live_window_scene(s);
+        let mut feed = sim_core::sdk_channel::view::Feed::default();
+        feed.absorb(&json!({"events": [], "cursor": null, "dropped": 0, "connected": false})).unwrap();
+        s.debug.recordings.finds.live = live::LiveSource::fixed("d", feed);
+    });
+    settle(&mut rt);
+    assert!(info(&rt, "sdk-disconnected").and_then(|e| e.text).is_some_and(|t| t.contains("No SDK channel")));
+    assert!(info(&rt, "sdk-rows").is_none() && info(&rt, "sdk-none").is_none());
+}
+
+fn live_window_scene(s: &mut crate::State) {
+    (SCENES[6].1)(s);
+}
+
+#[test]
+fn export_lines_parse_back_to_the_events_shown() {
+    let mut rt = live_window();
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    press(&mut rt, "sdk-kind-crash");
+    press(&mut rt, "sdk-kind-anr");
+    settle(&mut rt);
+    press(&mut rt, "sdk-export");
+    let copied = clipboard.content().map(|c| c.text().to_owned()).expect("the export");
+    let back = parse_export(&copied).unwrap();
+    let want: Vec<_> =
+        live(&rt).shown().into_iter().filter_map(|e| if let SdkEntry::Event(r) = e { Some(r.clone()) } else { None }).collect();
+    assert_eq!(back.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(), ["crash", "anr"]);
+    assert_eq!(back, want, "the same events");
+    assert!(info(&rt, "sdk-status").and_then(|e| e.text).is_some_and(|t| t.contains("Copied 2 events")));
+}
+
+#[test]
+fn the_pane_says_which_source_it_shows() {
+    let mut rt = live_window();
+    assert_eq!(info(&rt, "events-source").and_then(|e| e.text).as_deref(), Some("Live SDK events"));
+    assert!(info(&rt, "events-source-recording").is_none(), "no recording to switch to");
+    let mut rt2 = window(SCENES[0].1);
+    assert_eq!(info(&rt2, "events-source").and_then(|e| e.text).as_deref(), Some("Recording"));
+    press(&mut rt2, "events-source-live");
+    settle(&mut rt2);
+    assert_eq!(info(&rt2, "events-source").and_then(|e| e.text).as_deref(), Some("Live SDK events"));
+    press(&mut rt2, "events-source-recording");
+    settle(&mut rt2);
+    assert!(info(&rt2, &row_key(Which::Events, 0)).is_some());
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn the_clock_is_the_utc_time_of_day() {
+    assert_eq!(live::clock(1_700_000_000_300), "22:13:20.300");
+    assert_eq!(live::clock(-1), "23:59:59.999");
 }

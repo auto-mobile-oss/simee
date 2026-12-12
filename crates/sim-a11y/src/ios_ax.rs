@@ -25,8 +25,10 @@
 //! own space, from its own origin, though the view shows elsewhere in the window (#2838). The
 //! helper sends the remote element's own frame there (`remote_frame`), and [`parse`] moves the
 //! subtree by the host's frame minus it (`place_remote`), so every box is in the window's space.
-//! Web content's own frame is the host's, so it doesn't move. The nodes drawn by another process
-//! carry `native.remote_view` and the host `native.remote_offset`, the move in pixels.
+//! Web content gives its page's elements in its host process's window space already, so it moves
+//! only as its host does (#3049). The nodes drawn by another process carry `native.remote_view`, the
+//! host `native.remote_offset`, the move in pixels, and `native.remote_app`, the drawing process's
+//! bundle id when that process is read in the same answer.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -430,6 +432,7 @@ pub fn parse(body: &[u8], screen: Screen) -> Result<Reply, String> {
 fn observation(answer: Answer, screen: Screen) -> Observation {
     let mut windows = Vec::new();
     let mut errors = Vec::new();
+    let apps: HashMap<i32, String> = answer.processes.iter().filter_map(|p| Some((p.pid, p.bundle.as_deref().and_then(clean)?))).collect();
     for mut p in answer.processes {
         if let Some(tree) = p.tree.as_mut() {
             place_remote(tree, [0.0, 0.0]);
@@ -450,6 +453,9 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
             windows.push(window(w, p.pid, bundle_id.clone(), springboard, key, screen));
         }
     }
+    for w in &mut windows {
+        name_remote_apps(w, &apps);
+    }
     let focus = focus(&mut windows);
     Observation {
         windows,
@@ -461,16 +467,30 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
     }
 }
 
+/// The class of a web view's page in WebContent, the root of its accessibility tree.
+const WEB_PAGE_CLASS: &str = "WKAccessibilityWebPageObject";
+
 /// Moves `raw`'s frame by `offset` (points), then each read remote element's subtree from its
 /// process's space into the host's (#2838): by where the element is here (its frame, already
 /// moved) less where its own process puts it (`remote_frame`). A remote view in a remote view
 /// moves by both. One the helper gave no frame for, here or there, stays where it is.
+///
+/// Web content is the exception (#3049): WebContent gives its own root from (0, 0) but its page's
+/// elements already in the host process's window space, so it moves only as its host does. In
+/// Safari the web view is at the window's origin and the two agree; in a sheet that shows lower
+/// (ASWebAuthenticationSession's, 62 points down) moving by the host would put every element that
+/// much too low.
 fn place_remote(raw: &mut RawNode, offset: [f64; 2]) {
     if let Some(f) = raw.frame.as_mut() {
         f[0] += offset[0];
         f[1] += offset[1];
     }
+    let web = raw.children.iter().any(|c| c.class.as_deref() == Some(WEB_PAGE_CLASS));
     let inner = match (raw.frame, raw.remote_frame) {
+        (Some(_), Some(_)) if web => {
+            raw.remote_offset = Some(offset);
+            offset
+        }
         (Some(host), Some(own)) if own.iter().all(|v| v.is_finite()) => {
             let o = [host[0] - own[0], host[1] - own[1]];
             raw.remote_offset = Some(o);
@@ -478,8 +498,106 @@ fn place_remote(raw: &mut RawNode, offset: [f64; 2]) {
         }
         _ => offset,
     };
+    // The page's own root is in WebContent's (0, 0) space like any remote root, so it alone moves
+    // by host less own; its elements, already in window space, keep `inner`.
+    let page_root = match (raw.frame, raw.remote_frame) {
+        (Some(host), Some(own)) if web && own.iter().all(|v| v.is_finite()) => {
+            Some([host[0] - own[0] - inner[0], host[1] - own[1] - inner[1]])
+        }
+        _ => None,
+    };
     for c in &mut raw.children {
         place_remote(c, inner);
+        let is_page = c.class.as_deref() == Some(WEB_PAGE_CLASS);
+        if let (true, Some(d), Some(f)) = (is_page, page_root, c.frame.as_mut()) {
+            f[0] += d[0];
+            f[1] += d[1];
+        }
+    }
+}
+
+/// A screen whose framebuffer is stored a quarter turn from upright (an iPhone Duo's inner screen,
+/// #2998): its pixels as stored, its pixels per point, and the clockwise quarter turns that show it
+/// upright (the turn its screenshot takes).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Panel {
+    pub raw: (u32, u32),
+    pub scale: f64,
+    pub turn: u8,
+}
+
+impl Panel {
+    /// The screen an observation of it is given for: the panel as stored, which an observe frame
+    /// turns by `turn` (`ios_wire::display_size`).
+    pub fn screen(self) -> Screen {
+        Screen { scale: self.scale, width_px: self.raw.0, height_px: self.raw.1 }
+    }
+}
+
+/// Puts the windows of `o` read on `panel` into its upright screen's pixels (#2998). On an unfolded
+/// iPhone Duo an app's windows are laid out upright (951 x 669 points on the inner screen), but
+/// SpringBoard's inner-screen windows keep the stored panel's space (669 x 951 points), and those
+/// that give their frame in pixels give the panel's (2007 x 2853), which [`parse`], told the device
+/// type's main screen (the outer one), scaled again. So a window that is the panel times its scale
+/// is taken back to pixels, then a window that is the panel as stored, while the panel shows a
+/// quarter turn from that, is turned upright with everything in it. Every other window (upright
+/// ones, the outer screen's) stays as read.
+pub fn upright_on(o: &mut Observation, panel: Panel) {
+    let (w, h) = (i64::from(panel.raw.0), i64::from(panel.raw.1));
+    let size = |b: Option<Bounds>| b.map(|b| (i64::from(b.width), i64::from(b.height)));
+    let near = |(a, b): (i64, i64), (c, d): (i64, i64)| (a - c).abs() <= 1 && (b - d).abs() <= 1;
+    let scaled = |v: i64| (v as f64 * panel.scale).round() as i64;
+    for win in &mut o.windows {
+        if panel.scale > 1.0 && size(win.bounds).is_some_and(|s| near(s, (scaled(w), scaled(h))) || near(s, (scaled(h), scaled(w)))) {
+            let unscale = |b: Bounds| {
+                let px = |v: i32| (f64::from(v) / panel.scale).round() as i32;
+                Bounds::from_corners(px(b.x), px(b.y), px(b.x + b.width), px(b.y + b.height))
+            };
+            win.bounds = win.bounds.map(unscale);
+            each_node(&mut win.root, &mut |n| n.bounds = n.bounds.map(unscale));
+        }
+        if panel.turn % 2 == 1 && w != h && size(win.bounds).is_some_and(|s| near(s, (w, h))) {
+            let turn = |b: Bounds| turn_bounds(b, (panel.raw.0, panel.raw.1), panel.turn);
+            win.bounds = win.bounds.map(turn);
+            each_node(&mut win.root, &mut |n| n.bounds = n.bounds.map(turn));
+        }
+    }
+}
+
+/// `b`, on a `w` x `h` panel, where it shows once the panel turns `turn` quarter turns clockwise.
+fn turn_bounds(b: Bounds, (w, h): (u32, u32), turn: u8) -> Bounds {
+    let (w, h) = (i32::try_from(w).unwrap_or(i32::MAX), i32::try_from(h).unwrap_or(i32::MAX));
+    let (x0, y0, x1, y1) = (b.x, b.y, b.x + b.width, b.y + b.height);
+    match turn % 4 {
+        1 => Bounds::from_corners(h - y1, x0, h - y0, x1),
+        2 => Bounds::from_corners(w - x1, h - y1, w - x0, h - y0),
+        3 => Bounds::from_corners(y0, w - x1, y1, w - x0),
+        _ => b,
+    }
+}
+
+/// Names the process that draws each remote element's subtree in `w` (#3049): a host
+/// (`native.remote_offset`) whose `native.pid` is another app read in the same answer gets that
+/// app's bundle id as `native.remote_app` (SafariViewService under an app's
+/// SFSafariViewController). A process with no window of its own there, such as WebContent, keeps
+/// only its pid.
+fn name_remote_apps(w: &mut Window, apps: &HashMap<i32, String>) {
+    let own = w.pid;
+    each_node(&mut w.root, &mut |n| {
+        if !n.native.contains_key("remote_offset") {
+            return;
+        }
+        let pid = n.native.get("pid").and_then(Value::as_i64).and_then(|p| i32::try_from(p).ok()).filter(|&p| p != own);
+        if let Some(bundle) = pid.and_then(|p| apps.get(&p)) {
+            n.native.insert("remote_app".into(), json!(bundle));
+        }
+    });
+}
+
+fn each_node(n: &mut A11yNode, f: &mut dyn FnMut(&mut A11yNode)) {
+    f(n);
+    for c in &mut n.children {
+        each_node(c, f);
     }
 }
 
@@ -793,10 +911,11 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String, in_remote: bool
     n.children =
         child_keys(&raw.children, &key).into_iter().zip(&raw.children).map(|(k, c)| node(c, window_pid, scale, k, below)).collect();
     // A link's own text isn't searched: web content gives a link a link-role child with its label.
+    // A UIKit text view's paragraph element holds its text in its value, with no label.
     let shown = match role {
         Role::Link => None,
         Role::TextField => n.value.as_deref(),
-        _ => n.label.as_deref(),
+        _ => n.label.as_deref().or(n.value.as_deref()),
     };
     let found = shown.map(|s| links(s, &n.children)).unwrap_or_default();
     if !found.is_empty() {
@@ -807,7 +926,8 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String, in_remote: bool
 }
 
 /// The links in a node's text (#2431), Android's `native.links` shape: one `{start, end, text,
-/// url}` per child with the link role whose label is in `text`, `start` and `end` in UTF-16 units.
+/// url}` per child with the link role whose label is in `text` (the node's label, or its value when
+/// it is a text field or has no label), `start` and `end` in UTF-16 units.
 /// iOS gives a text's inline links as child elements (SwiftUI's `LinkElement`; UIKit's link
 /// subelements of a text view), not as ranges, so each is found in the text in order, the next
 /// one searched after the last, and a link whose label isn't there is left out. `url` is the

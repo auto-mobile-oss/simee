@@ -62,6 +62,12 @@ impl Cause {
 /// `docs/research/a11y-tree.md`). 1025 is left out: it fires 100+ times in 6 s on an idle screen.
 pub const IOS_NOTIFICATIONS: [u32; 8] = [1000, 1001, 1005, 1017, 1021, 1072, 4002, 5000];
 
+/// UIAccessibility's announcement notification (`UIAccessibilityAnnouncementNotification`), as the
+/// helper's observer gets it: its payload's `data` is the announced text, and it comes with
+/// VoiceOver off (#3048). The helper sends it as a transient UI event, never a trigger: it changes
+/// nothing on screen.
+pub const IOS_ANNOUNCEMENT: u32 = 1008;
+
 /// The name simee gives an iOS accessibility notification (inferred from payloads and timing in
 /// spike S2; Apple's headers don't name them).
 pub fn notification_name(n: u32) -> &'static str {
@@ -74,6 +80,7 @@ pub fn notification_name(n: u32) -> &'static str {
         1072 => "web_load",
         4002 => "event",
         5000 => "app_launched",
+        IOS_ANNOUNCEMENT => "announcement",
         _ => "other",
     }
 }
@@ -515,6 +522,9 @@ pub enum IosWatchMessage {
     /// `settle`'s answer: whether automation mode is on (no action was run when it isn't), the
     /// apps it ran the actions on, and how many answered each.
     Settled(Settled),
+    /// A transient UI event (#3048: an announcement), whole: it leads to no read, and
+    /// `sim_core::ui_events::from_ios` reads it.
+    Event(Value),
 }
 
 /// How a read was let settle, as [`IosWatchMessage::Settled`] says.
@@ -541,6 +551,10 @@ pub fn parse_ios_watch(body: &[u8]) -> Result<IosWatchMessage, String> {
             let event = v.get("event").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
             let pid = v.get("pid").and_then(Value::as_i64).and_then(|p| i32::try_from(p).ok()).filter(|&p| p > 0);
             Ok(IosWatchMessage::Trigger(Cause::accessibility(n, event, pid)))
+        }
+        Some("event") => {
+            v.get("type").and_then(Value::as_str).ok_or("an event without its type")?;
+            Ok(IosWatchMessage::Event(v))
         }
         Some("settle") => Ok(IosWatchMessage::Settled(Settled {
             automation: flag("automation"),
@@ -571,10 +585,17 @@ pub mod pokes {
 
     use super::Cause;
 
-    /// What a watcher's channel carries: a trigger, or the end of a source it reads.
+    /// What a watcher's channel carries: a trigger, a transient UI event, or the end of a source it
+    /// reads.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub enum Event {
         Trigger(Cause),
+        /// A transient UI event from the device (#3048; [`super::IosWatchMessage::Event`]), with
+        /// when the host received it (`sim_hostclock::mono_ns()`). It leads to no read.
+        Ui {
+            raw: serde_json::Value,
+            captured_ns: u64,
+        },
         /// A trigger source ended (the helper's stream closed), with why.
         Ended(String),
     }

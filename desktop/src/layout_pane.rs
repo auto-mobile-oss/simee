@@ -1,0 +1,975 @@
+//! The Layout pane's view model (#3342): the accessibility tree of the device's `observe`/`watch`
+//! frames as rows to draw, with the state a person builds up while reading it. Pure: no Rune, no
+//! device, no clock; the view that draws [`LayoutPane::rows`] and the overlay that draws
+//! [`LayoutPane::highlight`] sit beside it.
+//!
+//! - **Keys** ([`stable_keys`]) name a node across frames: its identifier when that is unique in
+//!   its window, else its path of (role, name, nth of that pair among its siblings) from the
+//!   window. Collapse state and the selection are kept by key, so a frame where the node moved
+//!   (a new box, a new position among its siblings) keeps both. The wire's own `key` is a runtime
+//!   value and isn't used.
+//! - **Search** matches text (label, value, the platform's `text`/`desc`), id (identifier,
+//!   resource id, path id) and class (the platform's `class`, the role), case-insensitively. A
+//!   query shows the matches and their ancestors, whatever the collapse state, and selects the
+//!   first match when the selection isn't one.
+//! - **Diff mode** compares the current frame with the one before it using
+//!   `sim_core::diff::tree` and marks rows added, changed or moved; a removed node, which the
+//!   current frame no longer has, is a row after its window's rows.
+
+#![cfg_attr(not(test), allow(dead_code))]
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+
+use serde_json::Value;
+use sim_core::a11y::wire::{Node, ObserveFrame, Window};
+use sim_core::a11y::{Bounds, act};
+use sim_core::diff::tree::{self as tree_diff, TreeDiff};
+use sim_core::selector;
+
+/// A row's mark in diff mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    None,
+    Added,
+    Removed,
+    Changed,
+    Moved,
+}
+
+impl Mark {
+    fn glyph(self) -> char {
+        match self {
+            Mark::None => ' ',
+            Mark::Added => '+',
+            Mark::Removed => '-',
+            Mark::Changed => '~',
+            Mark::Moved => '>',
+        }
+    }
+}
+
+/// One row of the tree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub key: String,
+    pub depth: usize,
+    /// What the row says: the role, then the name in quotes, then `#identifier`.
+    pub title: String,
+    pub has_children: bool,
+    /// Whether the children are shown (always for a search's ancestors).
+    pub expanded: bool,
+    pub selected: bool,
+    /// A search match (false when there is no query).
+    pub matched: bool,
+    pub mark: Mark,
+}
+
+/// One step of the breadcrumbs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Crumb {
+    pub key: String,
+    pub text: String,
+}
+
+/// A node placed in the flattened frame.
+struct Item {
+    key: String,
+    parent: Option<usize>,
+    depth: usize,
+    win: usize,
+    /// Child indices from the window's root.
+    path: Vec<usize>,
+}
+
+#[derive(Default)]
+pub struct LayoutPane {
+    frame: Option<ObserveFrame>,
+    prev: Option<ObserveFrame>,
+    items: Vec<Item>,
+    by_key: HashMap<String, usize>,
+    collapsed: HashSet<String>,
+    query: String,
+    selected: Option<String>,
+    hover: Option<String>,
+    diff_mode: bool,
+    diff: Option<TreeDiff>,
+}
+
+impl LayoutPane {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Take the next frame. The one before it is kept for diff mode.
+    pub fn set_frame(&mut self, frame: ObserveFrame) {
+        self.prev = self.frame.take();
+        self.frame = Some(frame);
+        self.index();
+        self.diff = None;
+        if self.diff_mode {
+            self.compute_diff();
+        }
+        let gone = |k: &Option<String>, by_key: &HashMap<String, usize>| k.as_ref().is_some_and(|k| !by_key.contains_key(k));
+        if gone(&self.selected, &self.by_key) {
+            self.selected = None;
+        }
+        if gone(&self.hover, &self.by_key) {
+            self.hover = None;
+        }
+        self.collapsed.retain(|k| self.by_key.contains_key(k));
+        if !self.query.is_empty() {
+            self.select_first_match();
+        }
+    }
+
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// Search the tree; an empty query clears the search and keeps the selection.
+    pub fn set_query(&mut self, query: &str) {
+        self.query = query.trim().to_string();
+        if !self.query.is_empty() {
+            self.select_first_match();
+        }
+    }
+
+    pub fn diff_mode(&self) -> bool {
+        self.diff_mode
+    }
+
+    pub fn set_diff_mode(&mut self, on: bool) {
+        self.diff_mode = on;
+        self.diff = None;
+        if on {
+            self.compute_diff();
+        }
+    }
+
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
+    /// Select a node by key; an unknown key clears the selection.
+    pub fn select(&mut self, key: Option<&str>) {
+        self.selected = key.filter(|k| self.by_key.contains_key(*k)).map(str::to_string);
+    }
+
+    pub fn hover(&mut self, key: Option<&str>) {
+        self.hover = key.filter(|k| self.by_key.contains_key(*k)).map(str::to_string);
+    }
+
+    /// Collapse or expand a node's children. A search shows its matches regardless.
+    pub fn toggle(&mut self, key: &str) {
+        if !self.by_key.contains_key(key) {
+            return;
+        }
+        if !self.collapsed.remove(key) {
+            self.collapsed.insert(key.to_string());
+        }
+    }
+
+    pub fn is_collapsed(&self, key: &str) -> bool {
+        self.collapsed.contains(key)
+    }
+
+    /// The rectangle the overlay draws over the device, in device pixels: the hovered node's box,
+    /// else the selected node's. `None` when neither has one.
+    pub fn highlight(&self) -> Option<Bounds> {
+        self.hover.as_ref().or(self.selected.as_ref()).and_then(|k| self.node_of(k)).and_then(|n| n.bounds)
+    }
+
+    /// The selected node's properties, in reading order; a field the platform didn't fill is left out.
+    pub fn properties(&self) -> Vec<(String, String)> {
+        let Some(n) = self.selected.as_deref().and_then(|k| self.node_of(k)) else { return Vec::new() };
+        let mut out = vec![("role".to_string(), role_name(n))];
+        let mut put = |name: &str, v: Option<String>| {
+            if let Some(v) = v {
+                out.push((name.to_string(), v));
+            }
+        };
+        put("label", n.label.clone());
+        put("value", n.value.clone());
+        put("hint", n.hint.clone());
+        put("identifier", n.identifier.clone());
+        put("bounds", n.bounds.map(|b| format!("{},{} {}x{}", b.x, b.y, b.width, b.height)));
+        for (name, v) in [
+            ("enabled", n.enabled),
+            ("focusable", n.focusable),
+            ("focused", n.focused),
+            ("selected", n.selected),
+            ("checked", n.checked),
+            ("heading", n.heading),
+        ] {
+            put(name, v.map(|v| v.to_string()));
+        }
+        if !n.actions.is_empty() {
+            put("actions", Some(n.actions.join(", ")));
+        }
+        put("id", Some(n.id.clone()).filter(|s| !s.is_empty()));
+        for (k, v) in &n.native {
+            put(k, Some(native_text(v)));
+        }
+        out
+    }
+
+    /// The path from the window's root to the selected node.
+    pub fn breadcrumbs(&self) -> Vec<Crumb> {
+        let mut out = Vec::new();
+        let mut at = self.selected.as_ref().and_then(|k| self.by_key.get(k)).copied();
+        while let Some(i) = at {
+            let item = &self.items[i];
+            if let Some(n) = self.node(item) {
+                out.push(Crumb { key: item.key.clone(), text: name_of(n) });
+            }
+            at = item.parent;
+        }
+        out.reverse();
+        out
+    }
+
+    /// The text to copy for the selected node: `selector::for_node`'s selector as compact JSON.
+    /// `None` without a selection, or when nothing about the node tells it apart on screen.
+    pub fn copy_selector(&self) -> Option<String> {
+        let frame = self.frame.as_ref()?;
+        let node = self.selected.as_deref().and_then(|k| self.node_of(k))?;
+        selector::for_node(frame, node).map(|s| s.to_json().to_string())
+    }
+
+    /// Select the deepest visible node at the device pixel (`x`, `y`); a point no window holds
+    /// clears the selection. Returns the key selected.
+    pub fn pick(&mut self, x: i32, y: i32) -> Option<String> {
+        self.selected = self.key_at(x, y);
+        self.selected.clone()
+    }
+
+    /// Hover the deepest visible node at the device pixel (`x`, `y`), leaving the selection; a
+    /// point no window holds clears the hover. Returns the key hovered.
+    pub fn hover_at(&mut self, x: i32, y: i32) -> Option<String> {
+        self.hover = self.key_at(x, y);
+        self.hover.clone()
+    }
+
+    /// Every visible node's key and box, in tree order, for the bounds-overlay mode. A node Android
+    /// says isn't visible to the user is left out with its subtree, as in [`act::hit_test`].
+    pub fn overlays(&self) -> Vec<(String, Bounds)> {
+        let mut out = Vec::new();
+        let mut hidden_below: Option<usize> = None;
+        for item in &self.items {
+            if hidden_below.is_some_and(|d| item.depth > d) {
+                continue;
+            }
+            hidden_below = None;
+            let Some(n) = self.node(item) else { continue };
+            if !is_visible(n) {
+                hidden_below = Some(item.depth);
+                continue;
+            }
+            if let Some(b) = n.bounds {
+                out.push((item.key.clone(), b));
+            }
+        }
+        out
+    }
+
+    /// The rows to draw, top to bottom.
+    pub fn rows(&self) -> Vec<Row> {
+        let Some(frame) = &self.frame else { return Vec::new() };
+        let searching = !self.query.is_empty();
+        let shown = searching.then(|| self.search_shown());
+        let marks = self.marks();
+        let mut out = Vec::new();
+        let mut hidden_under: Vec<(usize, usize)> = Vec::new();
+        for (i, item) in self.items.iter().enumerate() {
+            while hidden_under.last().is_some_and(|&(_, depth)| item.depth <= depth) {
+                hidden_under.pop();
+            }
+            if !hidden_under.is_empty() {
+                continue;
+            }
+            let Some(n) = self.node(item) else { continue };
+            let in_search = shown.as_ref().is_none_or(|s| s.contains(&i));
+            let expanded = !n.children.is_empty() && (searching || !self.collapsed.contains(&item.key));
+            if !n.children.is_empty() && !expanded {
+                hidden_under.push((i, item.depth));
+            }
+            if !in_search {
+                continue;
+            }
+            out.push(Row {
+                key: item.key.clone(),
+                depth: item.depth,
+                title: title_of(n),
+                has_children: !n.children.is_empty(),
+                expanded,
+                selected: self.selected.as_deref() == Some(item.key.as_str()),
+                matched: searching && matches(n, &self.query),
+                mark: marks.get(&i).copied().unwrap_or(Mark::None),
+            });
+        }
+        if self.diff_mode {
+            out.extend(self.removed_rows(frame));
+        }
+        out
+    }
+
+    /// The tree as text, one row a line: the selection (`>`), the diff mark, the indent, a
+    /// disclosure (`v` open, `>` closed, `-` none) and the title.
+    pub fn tree_text(&self) -> String {
+        let mut out = String::new();
+        for r in self.rows() {
+            let disclosure = match (r.has_children, r.expanded) {
+                (false, _) => '-',
+                (true, true) => 'v',
+                (true, false) => '>',
+            };
+            let _ = writeln!(
+                out,
+                "{}{} {}{} {}",
+                if r.selected { '>' } else { ' ' },
+                r.mark.glyph(),
+                "  ".repeat(r.depth),
+                disclosure,
+                r.title
+            );
+        }
+        out
+    }
+
+    // ---- internals --------------------------------------------------------------------------
+
+    fn index(&mut self) {
+        self.items.clear();
+        self.by_key.clear();
+        let Some(frame) = &self.frame else { return };
+        let keys = stable_keys(frame);
+        for (win, w) in frame.windows.iter().enumerate() {
+            let Some(root) = &w.root else { continue };
+            let mut path = Vec::new();
+            flatten(root, win, None, 0, &mut path, &keys[win], &mut 0, &mut self.items);
+        }
+        for (i, item) in self.items.iter().enumerate() {
+            self.by_key.insert(item.key.clone(), i);
+        }
+    }
+
+    fn node(&self, item: &Item) -> Option<&Node> {
+        let mut n = self.frame.as_ref()?.windows.get(item.win)?.root.as_ref()?;
+        for &c in &item.path {
+            n = n.children.get(c)?;
+        }
+        Some(n)
+    }
+
+    /// The key of the node `hit_test` finds at the point, on the frame's first display.
+    fn key_at(&self, x: i32, y: i32) -> Option<String> {
+        let frame = self.frame.as_ref()?;
+        let display = frame.displays.first().map_or(0, |d| d.id);
+        let (_, hit) = act::hit_test(frame, display, x, y)?;
+        let i = self.items.iter().position(|it| self.node(it).is_some_and(|n| std::ptr::eq(n, hit)))?;
+        Some(self.items[i].key.clone())
+    }
+
+    fn node_of(&self, key: &str) -> Option<&Node> {
+        self.by_key.get(key).and_then(|&i| self.node(&self.items[i]))
+    }
+
+    fn is_match(&self, i: usize) -> bool {
+        self.node(&self.items[i]).is_some_and(|n| matches(n, &self.query))
+    }
+
+    fn select_first_match(&mut self) {
+        let on_match = self.selected.as_ref().and_then(|k| self.by_key.get(k)).is_some_and(|&i| self.is_match(i));
+        if !on_match {
+            self.selected = (0..self.items.len()).find(|&i| self.is_match(i)).map(|i| self.items[i].key.clone());
+        }
+    }
+
+    /// The matches and every ancestor of one.
+    fn search_shown(&self) -> HashSet<usize> {
+        let mut shown = HashSet::new();
+        for i in 0..self.items.len() {
+            if self.is_match(i) {
+                let mut at = Some(i);
+                while let Some(j) = at {
+                    if !shown.insert(j) {
+                        break;
+                    }
+                    at = self.items[j].parent;
+                }
+            }
+        }
+        shown
+    }
+
+    fn compute_diff(&mut self) {
+        if let (Some(before), Some(after)) = (&self.prev, &self.frame) {
+            self.diff = Some(tree_diff::tree(before, after));
+        }
+    }
+
+    /// Diff marks by item index. A window of the diff is the current frame's window of the same
+    /// kind and app, in order.
+    fn marks(&self) -> HashMap<usize, Mark> {
+        let mut out = HashMap::new();
+        let (Some(diff), Some(frame)) = (&self.diff, &self.frame) else { return out };
+        let matched: Vec<usize> = self.window_diffs(frame, diff).iter().map(|(win, ..)| *win).collect();
+        for (i, item) in self.items.iter().enumerate() {
+            if !matched.contains(&item.win) {
+                out.insert(i, Mark::Added);
+            }
+        }
+        for (win, w, wd) in self.window_diffs(frame, diff) {
+            let by_id: HashMap<&str, usize> = self
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, it)| it.win == win)
+                .filter_map(|(i, it)| self.node(it).map(|n| (n.id.as_str(), i)))
+                .collect();
+            let mark = |id: &str, m: Mark, out: &mut HashMap<usize, Mark>| {
+                if let Some(&i) = by_id.get(id) {
+                    out.insert(i, m);
+                }
+            };
+            for m in &wd.moved {
+                mark(&m.after.id, Mark::Moved, &mut out);
+            }
+            for c in &wd.changed {
+                mark(&c.after.id, Mark::Changed, &mut out);
+            }
+            for a in &wd.added {
+                let below = format!("{}.", a.node.id);
+                for (id, &i) in &by_id {
+                    if *id == a.node.id || id.starts_with(&below) {
+                        out.insert(i, Mark::Added);
+                    }
+                }
+            }
+            let _ = w;
+        }
+        out
+    }
+
+    fn window_diffs<'a>(
+        &self,
+        frame: &'a ObserveFrame,
+        diff: &'a TreeDiff,
+    ) -> Vec<(usize, &'a Window, &'a sim_core::diff::tree::WindowDiff)> {
+        let mut used = vec![false; diff.windows.len()];
+        let mut out = Vec::new();
+        for (win, w) in frame.windows.iter().enumerate() {
+            let hit = diff.windows.iter().enumerate().find(|(j, d)| !used[*j] && d.kind == w.kind && d.app == w.app);
+            if let Some((j, d)) = hit {
+                used[j] = true;
+                out.push((win, w, d));
+            }
+        }
+        out
+    }
+
+    /// Rows for what the diff says is gone, drawn from the previous frame below the current rows:
+    /// the topmost node of each removed subtree, and the root of a window that closed.
+    fn removed_rows(&self, frame: &ObserveFrame) -> Vec<Row> {
+        let (Some(diff), Some(prev)) = (&self.diff, &self.prev) else { return Vec::new() };
+        let gone = |window: i64, node: &Node, title: String| Row {
+            key: format!("removed:{window}:{}", node.id),
+            depth: 0,
+            title,
+            has_children: false,
+            expanded: false,
+            selected: false,
+            matched: false,
+            mark: Mark::Removed,
+        };
+        let mut out = Vec::new();
+        let mut used = vec![false; prev.windows.len()];
+        for (_, w, wd) in self.window_diffs(frame, diff) {
+            let hit = prev.windows.iter().enumerate().find(|(j, p)| !used[*j] && p.kind == w.kind && p.app == w.app);
+            let Some((j, before)) = hit else { continue };
+            used[j] = true;
+            let Some(root) = &before.root else { continue };
+            for m in &wd.missing {
+                if let Some(n) = root.walk().into_iter().find(|n| n.id == m.node.id) {
+                    out.push(gone(w.id, n, title_of(n)));
+                }
+            }
+        }
+        for (before, _) in prev.windows.iter().zip(&used).filter(|(_, used)| !**used) {
+            if let Some(root) = &before.root {
+                out.push(gone(before.id, root, format!("{} (window gone)", title_of(root))));
+            }
+        }
+        out
+    }
+}
+
+/// Every node's stable key, by window then pre-order position.
+pub fn stable_keys(frame: &ObserveFrame) -> Vec<Vec<String>> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    frame
+        .windows
+        .iter()
+        .map(|w| {
+            let base = format!("{}:{}", w.kind, w.app.as_deref().unwrap_or(""));
+            let nth = seen.entry(base.clone()).or_insert(0);
+            let prefix = if *nth == 0 { base } else { format!("{base}#{nth}") };
+            *nth += 1;
+            let mut out = Vec::new();
+            if let Some(root) = &w.root {
+                let mut counts: HashMap<&str, usize> = HashMap::new();
+                for n in root.walk() {
+                    if let Some(id) = n.identifier.as_deref().filter(|s| !s.is_empty()) {
+                        *counts.entry(id).or_default() += 1;
+                    }
+                }
+                key_nodes(root, &prefix, &counts, &mut out);
+            }
+            out
+        })
+        .collect()
+}
+
+fn key_nodes(n: &Node, path: &str, unique: &HashMap<&str, usize>, out: &mut Vec<String>) {
+    let key = match n.identifier.as_deref().filter(|id| !id.is_empty() && unique.get(id) == Some(&1)) {
+        Some(id) => format!("{}/#{id}", path.split('/').next().unwrap_or(path)),
+        None => path.to_string(),
+    };
+    out.push(key);
+    let mut nth: HashMap<(String, String), usize> = HashMap::new();
+    for c in &n.children {
+        let name = c.identifier.clone().or_else(|| c.label.clone()).unwrap_or_default();
+        let role = role_name(c);
+        let k = nth.entry((role.clone(), name.clone())).or_default();
+        let seg = format!("{role}:{name}#{k}");
+        *k += 1;
+        key_nodes(c, &format!("{path}/{seg}"), unique, out);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flatten(
+    n: &Node,
+    win: usize,
+    parent: Option<usize>,
+    depth: usize,
+    path: &mut Vec<usize>,
+    keys: &[String],
+    at: &mut usize,
+    out: &mut Vec<Item>,
+) {
+    let me = out.len();
+    out.push(Item { key: keys[*at].clone(), parent, depth, win, path: path.clone() });
+    *at += 1;
+    for (i, c) in n.children.iter().enumerate() {
+        path.push(i);
+        flatten(c, win, Some(me), depth + 1, path, keys, at, out);
+        path.pop();
+    }
+}
+
+/// The role as the wire spells it (`list_item`).
+fn role_name(n: &Node) -> String {
+    serde_json::to_value(n.role).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
+}
+
+fn name_of(n: &Node) -> String {
+    let role = role_name(n);
+    match n.label.as_deref().or(n.value.as_deref()).filter(|s| !s.is_empty()) {
+        Some(t) => format!("{role} \"{t}\""),
+        None => role,
+    }
+}
+
+fn title_of(n: &Node) -> String {
+    let mut t = name_of(n);
+    if let Some(id) = n.identifier.as_deref().filter(|s| !s.is_empty()) {
+        let _ = write!(t, " #{id}");
+    }
+    t
+}
+
+/// Whether Android says the node is visible to the user; a node without flags (iOS) is.
+fn is_visible(n: &Node) -> bool {
+    n.native.get("flags").and_then(Value::as_array).is_none_or(|f| f.iter().any(|f| f == "visible_to_user"))
+}
+
+fn native_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().map(native_text).collect::<Vec<_>>().join(", "),
+        other => other.to_string(),
+    }
+}
+
+/// Whether a node matches the query by text, id or class.
+fn matches(n: &Node, query: &str) -> bool {
+    let q = query.to_lowercase();
+    // `#name` is an id search: the identifier and the platform's resource id only.
+    if let Some(id) = q.strip_prefix('#') {
+        let has = |s: Option<&str>| s.is_some_and(|s| s.to_lowercase().contains(id));
+        return !id.is_empty() && (has(n.identifier.as_deref()) || has(n.native.get("resource_id").and_then(Value::as_str)));
+    }
+    let has = |s: Option<&str>| s.is_some_and(|s| s.to_lowercase().contains(&q));
+    let native = |k: &str| n.native.get(k).and_then(Value::as_str);
+    let role = role_name(n);
+    has(n.label.as_deref())
+        || has(n.value.as_deref())
+        || has(native("text"))
+        || has(native("desc"))
+        || has(n.identifier.as_deref())
+        || has(native("resource_id"))
+        || has(Some(&n.id))
+        || has(native("class"))
+        || role.contains(&q)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn node(key: &str, id: &str, role: &str, label: Option<&str>, ident: Option<&str>, bounds: [i32; 4], kids: Vec<Value>) -> Value {
+        json!({"key": key, "id": id, "role": role, "label": label, "identifier": ident,
+            "bounds": {"x": bounds[0], "y": bounds[1], "width": bounds[2], "height": bounds[3]},
+            "enabled": true, "native": {"class": format!("android.widget.{role}")}, "children": kids})
+    }
+
+    fn frame(seq: u64, root: Value) -> ObserveFrame {
+        ObserveFrame::from_value(&json!({
+            "wire": 1, "frame": "observe", "platform": "android", "device": "d", "epoch": "e", "seq": seq,
+            "captured_ns": 0, "device_uptime_ms": 0, "source": "uiautomation", "read_ms": 1,
+            "displays": [], "focus": null,
+            "windows": [{"id": 1, "kind": "app", "app": "com.example", "bounds": {"x": 0, "y": 0, "width": 100, "height": 200},
+                "display": 0, "layer": 0, "active": true, "focused": true, "pip": false, "hash": "h", "root": root}]
+        }))
+        .unwrap()
+    }
+
+    /// root > [header > [title "Settings"], list > [item "Wi-Fi" #wifi, item "Bluetooth" #bt]]
+    fn base(order_swapped: bool, wifi_y: i32) -> ObserveFrame {
+        let title = node("k3", "0.0.0", "text", Some("Settings"), None, [0, 0, 100, 20], vec![]);
+        let wifi = node("k5", "0.1.0", "list_item", Some("Wi-Fi"), Some("wifi"), [0, wifi_y, 100, 40], vec![]);
+        let bt = node("k6", "0.1.1", "list_item", Some("Bluetooth"), Some("bt"), [0, 100, 100, 40], vec![]);
+        let items = if order_swapped { vec![bt, wifi] } else { vec![wifi, bt] };
+        let header = node("k2", "0.0", "group", None, None, [0, 0, 100, 20], vec![title]);
+        let list = node("k4", "0.1", "list", None, Some("list"), [0, 60, 100, 140], items);
+        frame(1, node("k1", "0", "application", None, None, [0, 0, 100, 200], vec![header, list]))
+    }
+
+    fn real(i: usize) -> ObserveFrame {
+        let text = include_str!("../../crates/sim-a11y/testdata/a11y-observe-android-api36.jsonl");
+        ObserveFrame::from_value(&serde_json::from_str(text.lines().nth(i).unwrap()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn render_matches_the_expected_tree_text() {
+        let mut p = LayoutPane::new();
+        p.set_frame(base(false, 60));
+        assert_eq!(
+            p.tree_text(),
+            "   v application\n     v group\n       - text \"Settings\"\n     v list #list\n       - list_item \"Wi-Fi\" #wifi\n       - list_item \"Bluetooth\" #bt\n"
+        );
+    }
+
+    #[test]
+    fn collapse_is_kept_by_key_across_frames() {
+        let mut p = LayoutPane::new();
+        p.set_frame(base(false, 60));
+        let list = p.rows().iter().find(|r| r.title.ends_with("#list")).unwrap().key.clone();
+        p.toggle(&list);
+        assert_eq!(p.rows().len(), 4);
+        p.set_frame(base(true, 80));
+        assert!(p.is_collapsed(&list));
+        assert_eq!(p.rows().len(), 4);
+        p.toggle(&list);
+        assert_eq!(p.rows().len(), 6);
+    }
+
+    #[test]
+    fn search_expands_to_matches_and_selects_the_first() {
+        let mut p = LayoutPane::new();
+        p.set_frame(base(false, 60));
+        let list = p.rows().iter().find(|r| r.title.ends_with("#list")).unwrap().key.clone();
+        p.toggle(&list);
+        p.set_query(" bluetooth ");
+        assert_eq!(p.query(), "bluetooth");
+        let rows = p.rows();
+        let titles: Vec<_> = rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["application", "list #list", "list_item \"Bluetooth\" #bt"]);
+        assert!(rows[2].matched && rows[2].selected && !rows[0].matched);
+        assert_eq!(p.selected(), Some(rows[2].key.as_str()));
+        // By id and by class.
+        p.set_query("#wifi");
+        assert_eq!(p.rows().last().unwrap().title, "list_item \"Wi-Fi\" #wifi");
+        p.set_query("android.widget.text");
+        assert_eq!(p.rows().last().unwrap().title, "text \"Settings\"");
+        p.set_query("");
+        assert_eq!(p.rows().len(), 4, "clearing the search brings the collapse back");
+    }
+
+    #[test]
+    fn selection_survives_a_frame_where_the_node_moved() {
+        let mut p = LayoutPane::new();
+        p.set_frame(base(false, 60));
+        let key = p.rows().iter().find(|r| r.title.contains("Wi-Fi")).unwrap().key.clone();
+        p.select(Some(&key));
+        assert_eq!(p.highlight(), Some(Bounds { x: 0, y: 60, width: 100, height: 40 }));
+        // It moved: second among its siblings, a new box, a new path id.
+        p.set_frame(base(true, 120));
+        assert_eq!(p.selected(), Some(key.as_str()));
+        assert_eq!(p.highlight(), Some(Bounds { x: 0, y: 120, width: 100, height: 40 }));
+        // A frame without it drops the selection.
+        p.set_frame(frame(3, node("k1", "0", "application", None, None, [0, 0, 100, 200], vec![])));
+        assert_eq!(p.selected(), None);
+        assert_eq!(p.highlight(), None);
+    }
+
+    #[test]
+    fn nodes_without_identifiers_keep_their_keys_by_path() {
+        let a = stable_keys(&base(false, 60));
+        let b = stable_keys(&base(false, 90));
+        assert_eq!(a, b);
+        let mut all: Vec<_> = a[0].iter().collect();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), a[0].len(), "keys are unique");
+    }
+
+    #[test]
+    fn breadcrumbs_run_from_the_root() {
+        let mut p = LayoutPane::new();
+        p.set_frame(base(false, 60));
+        assert!(p.breadcrumbs().is_empty());
+        let key = p.rows().iter().find(|r| r.title.contains("Settings")).unwrap().key.clone();
+        p.select(Some(&key));
+        let texts: Vec<_> = p.breadcrumbs().into_iter().map(|c| c.text).collect();
+        assert_eq!(texts, ["application", "group", "text \"Settings\""]);
+        let crumbs = p.breadcrumbs();
+        assert_eq!(crumbs.last().unwrap().key, key);
+        // A crumb's key selects its node.
+        p.select(Some(&crumbs[1].key));
+        assert_eq!(p.breadcrumbs().len(), 2);
+    }
+
+    #[test]
+    fn properties_list_the_selected_node() {
+        let mut p = LayoutPane::new();
+        p.set_frame(base(false, 60));
+        assert!(p.properties().is_empty());
+        let key = p.rows().iter().find(|r| r.title.contains("Wi-Fi")).unwrap().key.clone();
+        p.select(Some(&key));
+        let props: HashMap<_, _> = p.properties().into_iter().collect();
+        assert_eq!(props["role"], "list_item");
+        assert_eq!(props["label"], "Wi-Fi");
+        assert_eq!(props["identifier"], "wifi");
+        assert_eq!(props["bounds"], "0,60 100x40");
+        assert_eq!(props["enabled"], "true");
+        assert_eq!(props["class"], "android.widget.list_item");
+        assert!(!props.contains_key("hint"));
+    }
+
+    fn fixture(name: &str) -> ObserveFrame {
+        let path = format!("{}/../crates/sim-core/testdata/observe/{name}", env!("CARGO_MANIFEST_DIR"));
+        ObserveFrame::from_value(&serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn copy_selector_is_the_compact_json_of_for_node() {
+        let mut p = LayoutPane::new();
+        p.set_frame(base(false, 60));
+        assert_eq!(p.copy_selector(), None, "nothing selected");
+        let key = p.rows().iter().find(|r| r.title.contains("Wi-Fi")).unwrap().key.clone();
+        p.select(Some(&key));
+        assert_eq!(p.copy_selector().as_deref(), Some(r#"{"elementId":"wifi"}"#));
+    }
+
+    #[test]
+    fn copied_selector_finds_exactly_the_selected_android_node() {
+        let frame = fixture("android-settings-api36.json");
+        let mut p = LayoutPane::new();
+        p.set_frame(frame.clone());
+        let mut copied = 0;
+        for row in p.rows() {
+            p.select(Some(&row.key));
+            let node = p.node_of(&row.key).unwrap();
+            let Some(text) = p.copy_selector() else { continue };
+            copied += 1;
+            let frame = p.frame.as_ref().unwrap();
+            let sel = selector::for_node(frame, node).unwrap();
+            assert_eq!(text, sel.to_json().to_string());
+            assert!(!text.contains('\n') && !text.contains(": "), "compact: {text}");
+            let found = sel.matches(frame);
+            assert!(found.len() == 1 && found[0].id == node.id, "{text} selects {} nodes", found.len());
+        }
+        assert!(copied > 5, "{copied}");
+    }
+
+    /// Strip the platform class from the first node with no id, label or value, and say its id.
+    fn strip_bare(n: &mut Node) -> Option<String> {
+        let blank = |s: &Option<String>| s.as_deref().is_none_or(str::is_empty);
+        if blank(&n.identifier) && blank(&n.label) && blank(&n.value) && n.bounds.is_some() {
+            n.native.remove("class");
+            return Some(n.id.clone());
+        }
+        n.children.iter_mut().find_map(strip_bare)
+    }
+
+    #[test]
+    fn an_ios_node_with_nothing_to_tell_it_apart_copies_none() {
+        let mut frame = fixture("ios-settings-26.5.json");
+        let mut p = LayoutPane::new();
+        p.set_frame(frame.clone());
+        // With its class it is still selectable (by class and index).
+        let bare =
+            p.rows().into_iter().find(|r| p.node_of(&r.key).unwrap().identifier.is_none() && p.node_of(&r.key).unwrap().label.is_none());
+        p.select(Some(&bare.unwrap().key));
+        assert!(p.copy_selector().is_some_and(|s| s.contains("className")));
+        // Without it nothing is left to say.
+        let id = frame.windows.iter_mut().find_map(|w| w.root.as_mut().and_then(strip_bare)).unwrap();
+        p.set_frame(frame);
+        let key = p.rows().into_iter().map(|r| r.key).find(|k| p.node_of(k).unwrap().id == id).unwrap();
+        p.select(Some(&key));
+        assert_eq!(p.copy_selector(), None);
+    }
+
+    #[test]
+    fn pick_selects_the_deepest_node_at_a_point() {
+        let mut p = LayoutPane::new();
+        p.set_frame(base(false, 60));
+        let wifi = p.rows().iter().find(|r| r.title.contains("Wi-Fi")).unwrap().key.clone();
+        assert_eq!(p.pick(50, 80), Some(wifi.clone()), "center of the Wi-Fi row");
+        assert_eq!(p.selected(), Some(wifi.as_str()));
+        // Outside the window: nothing, and the selection clears.
+        assert_eq!(p.pick(500, 500), None);
+        assert_eq!(p.selected(), None);
+        // Inside the window but off the header and the list: the application node.
+        let app = p.rows()[0].key.clone();
+        assert_eq!(p.pick(50, 40), Some(app));
+    }
+
+    #[test]
+    fn pick_skips_nodes_android_says_are_not_visible() {
+        let mut hidden = base(false, 60);
+        let wifi = hidden.windows[0].root.as_mut().unwrap().children[1].children.remove(0);
+        let mut wifi = wifi;
+        wifi.native.insert("flags".into(), json!(["enabled"]));
+        hidden.windows[0].root.as_mut().unwrap().children[1].children.insert(0, wifi);
+        let mut p = LayoutPane::new();
+        p.set_frame(hidden);
+        let list = p.rows().iter().find(|r| r.title.ends_with("#list")).unwrap().key.clone();
+        assert_eq!(p.pick(50, 80), Some(list), "falls through to the list");
+        assert!(p.overlays().iter().all(|(k, _)| !k.contains("wifi")));
+    }
+
+    #[test]
+    fn hover_at_moves_the_highlight_not_the_selection() {
+        let mut p = LayoutPane::new();
+        p.set_frame(base(false, 60));
+        let app = p.rows()[0].key.clone();
+        p.select(Some(&app));
+        assert_eq!(p.highlight(), Some(Bounds { x: 0, y: 0, width: 100, height: 200 }));
+        let bt = p.hover_at(50, 120).unwrap();
+        assert!(bt.contains("bt"));
+        assert_eq!(p.highlight(), Some(Bounds { x: 0, y: 100, width: 100, height: 40 }));
+        assert_eq!(p.selected(), Some(app.as_str()));
+        assert_eq!(p.hover_at(500, 500), None);
+        assert_eq!(p.highlight(), Some(Bounds { x: 0, y: 0, width: 100, height: 200 }), "back to the selection");
+    }
+
+    #[test]
+    fn overlays_list_every_visible_node_once() {
+        let mut p = LayoutPane::new();
+        assert!(p.overlays().is_empty());
+        p.set_frame(base(false, 60));
+        let o = p.overlays();
+        assert_eq!(o.len(), 6);
+        let keys: Vec<_> = p.rows().into_iter().map(|r| r.key).collect();
+        assert_eq!(o.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), keys);
+        assert_eq!(o[0].1, Bounds { x: 0, y: 0, width: 100, height: 200 });
+    }
+
+    #[test]
+    fn real_android_pick_at_a_rows_center_selects_that_row() {
+        let frame = fixture("android-settings-api36.json");
+        let mut p = LayoutPane::new();
+        p.set_frame(frame);
+        let (key, b) =
+            p.overlays().into_iter().find(|(k, _)| p.node_of(k).is_some_and(|n| n.label.as_deref() == Some("Network & internet"))).unwrap();
+        assert_eq!(p.pick(b.x + b.width / 2, b.y + b.height / 2).as_deref(), Some(key.as_str()));
+        assert_eq!(p.pick(-5, -5), None);
+    }
+
+    #[test]
+    fn hover_wins_over_selection_for_the_overlay() {
+        let mut p = LayoutPane::new();
+        p.set_frame(base(false, 60));
+        let rows = p.rows();
+        p.select(Some(&rows[0].key));
+        p.hover(Some(&rows[2].key));
+        assert_eq!(p.highlight(), Some(Bounds { x: 0, y: 0, width: 100, height: 20 }));
+        p.hover(None);
+        assert_eq!(p.highlight(), Some(Bounds { x: 0, y: 0, width: 100, height: 200 }));
+    }
+
+    #[test]
+    fn diff_mode_marks_added_removed_and_changed_rows() {
+        let before = base(false, 60);
+        // Wi-Fi's label changes, Bluetooth goes, Hotspot is new.
+        let title = node("k3", "0.0.0", "text", Some("Settings"), None, [0, 0, 100, 20], vec![]);
+        let wifi = node("k5", "0.1.0", "list_item", Some("Wi-Fi on"), Some("wifi"), [0, 60, 100, 40], vec![]);
+        let hot = node("k7", "0.1.1", "list_item", Some("Hotspot"), Some("hot"), [0, 100, 100, 40], vec![]);
+        let header = node("k2", "0.0", "group", None, None, [0, 0, 100, 20], vec![title]);
+        let list = node("k4", "0.1", "list", None, Some("list"), [0, 60, 100, 140], vec![wifi, hot]);
+        let after = frame(2, node("k1", "0", "application", None, None, [0, 0, 100, 200], vec![header, list]));
+
+        let mut p = LayoutPane::new();
+        p.set_frame(before);
+        p.set_diff_mode(true);
+        assert!(p.diff_mode());
+        p.set_frame(after);
+        let marks: Vec<_> = p.rows().into_iter().map(|r| (r.title, r.mark)).collect();
+        let mark = |t: &str| marks.iter().find(|(title, _)| title.contains(t)).map(|(_, m)| *m).unwrap();
+        assert_eq!(mark("Wi-Fi on"), Mark::Changed);
+        assert_eq!(mark("Hotspot"), Mark::Added);
+        assert_eq!(mark("Bluetooth"), Mark::Removed);
+        assert_eq!(mark("Settings"), Mark::None);
+        assert!(p.tree_text().contains("+ "), "{}", p.tree_text());
+        // Off: no marks, no removed rows.
+        p.set_diff_mode(false);
+        assert!(p.rows().iter().all(|r| r.mark == Mark::None));
+        assert_eq!(p.rows().len(), 6);
+    }
+
+    #[test]
+    fn diff_mode_marks_a_moved_node() {
+        let mut p = LayoutPane::new();
+        p.set_frame(base(false, 60));
+        p.set_diff_mode(true);
+        p.set_frame(base(false, 130));
+        let moved = p.rows().into_iter().find(|r| r.title.contains("Wi-Fi")).unwrap();
+        assert_eq!(moved.mark, Mark::Moved);
+    }
+
+    #[test]
+    fn real_frames_search_and_diff() {
+        let mut p = LayoutPane::new();
+        p.set_frame(real(0));
+        let all = p.rows().len();
+        assert!(all > 20);
+        p.set_query("example domain");
+        let rows = p.rows();
+        assert!(rows.len() < all && rows.iter().any(|r| r.matched));
+        assert!(p.selected().is_some());
+        assert!(p.breadcrumbs().len() > 1);
+        p.set_query("");
+        p.set_diff_mode(true);
+        p.set_frame(real(3));
+        let diff = tree_diff::tree(&real(0), &real(3));
+        assert!(!diff.is_empty());
+        let rows = p.rows();
+        assert!(rows.iter().any(|r| r.mark == Mark::Added), "the new window's rows are added");
+        assert!(rows.iter().any(|r| r.mark == Mark::Removed && r.title.ends_with("(window gone)")));
+    }
+}

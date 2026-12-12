@@ -1,0 +1,1 @@
+{"t":"req","id":1,"kind":"trigger","payload":{"trigger":"biometric.success"},"deadline_ms":5000}

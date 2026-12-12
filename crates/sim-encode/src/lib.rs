@@ -39,10 +39,12 @@ pub mod hub;
 pub mod i420;
 #[cfg(target_os = "linux")]
 mod linux_source;
+pub mod mov;
 pub mod offline;
 #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
 mod openh264;
 pub mod pacing;
+pub mod prores;
 pub mod seed_watch;
 #[cfg(target_os = "macos")]
 mod source;
@@ -52,7 +54,7 @@ mod vt;
 
 #[cfg(target_os = "macos")]
 pub use android_frames::{HeldSurface, SurfaceLink};
-pub use config::{EncoderConfig, Hardware, Profile, output_size};
+pub use config::{EncoderConfig, Hardware, MAX_CRF, Profile, output_size};
 pub use i420::{Converter, I420, Picture, PixelOrder, Raster};
 #[cfg(target_os = "linux")]
 pub use linux_source::AndroidSource;

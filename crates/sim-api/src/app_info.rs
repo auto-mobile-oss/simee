@@ -3,7 +3,8 @@
 //! Android's read the same things (`dumpsys package`, `pm path`, and the base APK's signing block
 //! in three small `exec-out` ranges), native over simee's own adb client (no `adb` binary, no adb
 //! server; only for a device simee's emu runs), stock through the `adb` binary. iOS's
-//! native path finds the app's bundle container on the host by its metadata, its stock path asks
+//! native path finds the app's bundle container on the host by its metadata (a system app's bundle
+//! in the runtime root by its `Info.plist`), its stock path asks
 //! `xcrun simctl get_app_container`; both then read the same bundle ([`ios_bundle`]). The
 //! parsing is `sim_core::app_info`'s, `apk_sign`'s and `codesign`'s. The iOS half is called only
 //! on macOS (`ios.rs`) but builds and is tested everywhere.
@@ -60,7 +61,7 @@ fn plist_json(v: &Plist) -> Value {
 
 /// An `Info.plist`, binary or XML, as JSON.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn info_plist(bytes: &[u8]) -> Result<Value, String> {
+pub(crate) fn info_plist(bytes: &[u8]) -> Result<Value, String> {
     if crate::prefs::plist::is_binary(bytes) {
         return crate::prefs::plist::decode(bytes).map(|p| plist_json(&p));
     }
@@ -82,7 +83,7 @@ const MAX_EXECUTABLE: u64 = 512 << 20;
 /// `app`. `None` for a name with a separator or `..`, anything but a regular file directly in the
 /// bundle (a link, a FIFO or device), or one over [`MAX_EXECUTABLE`]; the read is capped too.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn read_executable(app: &Path, name: &str) -> Option<Vec<u8>> {
+pub(crate) fn read_executable(app: &Path, name: &str) -> Option<Vec<u8>> {
     use std::io::Read as _;
     if name.is_empty() || name.contains(['/', '\\', '\0']) || name.contains("..") {
         return None;
@@ -130,13 +131,53 @@ pub(crate) fn ios_bundle(app: &Path, bundle_id: &str) -> Result<Value, String> {
 }
 
 /// iOS's native check: the bundle container under the device's data directory whose metadata
-/// names `bundle_id`. A system app has none (its bundle is in the runtime): stock finds those.
+/// names `bundle_id`. A system app has none (its bundle is in the runtime): [`ios_system_find`]
+/// finds those.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn ios_native_find(data_dir: &Path, p: &Value) -> Result<PathBuf, String> {
     let id = need_str(p, "bundle_id")?;
     let container = crate::db::find_container(&data_dir.join("Containers/Bundle/Application"), id)
         .ok_or_else(|| format!("`{id}` has no bundle container on this device (not installed, or a system app)"))?;
     app_in(&container).ok_or_else(|| format!("{}: no .app in the bundle container", container.display()))
+}
+
+/// The directories under a runtime root that hold system apps, in the order searched: the apps
+/// (Settings, Safari, Maps) and the system's own (SpringBoard).
+const SYSTEM_APP_DIRS: [&str; 2] = ["Applications", "System/Library/CoreServices"];
+
+/// A system app's bundle: the `.app` directly in one of the runtime root's [`SYSTEM_APP_DIRS`]
+/// whose `Info.plist` names `bundle_id` (where `simctl get_app_container` finds it too).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn ios_system_find(runtime_root: &Path, bundle_id: &str) -> Option<PathBuf> {
+    SYSTEM_APP_DIRS.iter().find_map(|dir| {
+        let mut apps: Vec<PathBuf> = std::fs::read_dir(runtime_root.join(dir))
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "app"))
+            .collect();
+        apps.sort();
+        apps.into_iter().find(|app| {
+            std::fs::read(app.join("Info.plist"))
+                .ok()
+                .and_then(|b| info_plist(&b).ok())
+                .is_some_and(|info| info["CFBundleIdentifier"].as_str() == Some(bundle_id))
+        })
+    })
+}
+
+/// `app_info`'s native check on iOS: an installed app's bundle container, else a system app's
+/// bundle in the runtime root (`None` when the runtime root is unknown).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn ios_app_find(data_dir: &Path, runtime_root: Option<&Path>, p: &Value) -> Result<PathBuf, String> {
+    let id = need_str(p, "bundle_id")?;
+    match ios_native_find(data_dir, p) {
+        Ok(app) => Ok(app),
+        Err(e) => runtime_root.and_then(|root| ios_system_find(root, id)).ok_or_else(|| match runtime_root {
+            Some(_) => format!("`{id}` is not installed on this device: no bundle container and no system app with that ID"),
+            None => e,
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -240,6 +281,60 @@ mod tests {
             assert_eq!(v["signing"]["kind"], "unsigned", "{name}");
         }
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A runtime root holding `apps` (directory, `.app` name, bundle ID) with binary plists.
+    fn runtime_root(tag: &str, apps: &[(&str, &str, &str)]) -> sim_core::scratch::Scratch {
+        let root = sim_core::scratch::Scratch::new(&format!("sim-api-app-info-root-{tag}"));
+        for (dir, name, id) in apps {
+            let app = root.join(dir).join(name);
+            std::fs::create_dir_all(&app).expect("dirs");
+            let exe = name.trim_end_matches(".app");
+            let info = Plist::Dict(vec![
+                ("CFBundleIdentifier".into(), Plist::String((*id).into())),
+                ("CFBundleExecutable".into(), Plist::String(exe.into())),
+                ("CFBundleShortVersionString".into(), Plist::String("27.2".into())),
+            ]);
+            std::fs::write(app.join("Info.plist"), crate::prefs::plist::encode(&info).expect("encode")).expect("info");
+            std::fs::write(app.join(exe), b"#!/bin/sh\n").expect("exe");
+        }
+        root
+    }
+
+    #[test]
+    fn a_system_app_is_found_in_the_runtime_root() {
+        let root = runtime_root(
+            "system",
+            &[
+                ("Applications", "MobileSafari.app", "com.apple.mobilesafari"),
+                ("Applications", "Preferences.app", "com.apple.Preferences"),
+                ("Applications", "Broken.app", "unused"),
+                ("System/Library/CoreServices", "SpringBoard.app", "com.apple.springboard"),
+            ],
+        );
+        std::fs::write(root.join("Applications/Broken.app/Info.plist"), b"garbage").expect("bad plist");
+        std::fs::create_dir_all(root.join("Applications/NoPlist.app")).expect("no plist");
+        let (data, user_app) = bundle("system", &info(), b"#!/bin/sh\n");
+        let find = |id: &str| ios_app_find(&data, Some(&root), &json!({"bundle_id": id}));
+        // An installed app still answers from its bundle container.
+        assert_eq!(find("com.example.demo").expect("user app"), user_app);
+        // A system app answers from the runtime root, in either directory.
+        let settings = find("com.apple.Preferences").expect("settings");
+        assert_eq!(settings, root.join("Applications/Preferences.app"));
+        assert_eq!(find("com.apple.springboard").expect("springboard"), root.join("System/Library/CoreServices/SpringBoard.app"));
+        let v = ios_bundle(&settings, "com.apple.Preferences").expect("answer");
+        assert_eq!((v["bundle_id"].as_str(), v["version"].as_str()), (Some("com.apple.Preferences"), Some("27.2")));
+        assert_eq!(v["signing"]["kind"], "unsigned");
+        // IDs match exactly, and an unknown one says it isn't installed.
+        let e = find("com.apple.preferences").expect_err("case differs");
+        assert!(e.contains("not installed"), "{e}");
+        assert!(find("com.example.none").expect_err("absent").contains("no system app"));
+        // Without a runtime root, the bundle container's own error.
+        let e = ios_app_find(&data, None, &json!({"bundle_id": "com.apple.Preferences"})).expect_err("no root");
+        assert!(e.contains("system app"), "{e}");
+        assert!(ios_system_find(&root.join("missing"), "com.apple.Preferences").is_none());
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

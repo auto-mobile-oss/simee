@@ -87,7 +87,7 @@ backend (no device). It covers `server/discover`'s version list, -32022 with the
 unknown version, -32602 for missing `_meta` fields, `initialize` agreeing on each older revision and
 offering the newest for one it lacks (2024-11-05), output schemas only from 2025-06-18, the HTTP
 headers below, and older revisions' sessions. CI runs it on its own in the `MCP conformance`
-workflow (`.github/workflows/mcp-conformance.yml`) as well as in the test jobs:
+workflow (`.github/workflows/mcp-conformance.yml`, after each merge to main) as well as in the test jobs:
 `cargo test -p simee-mcp --test conformance`.
 
 It is a Rust test, not a CI job driving an outside tool, because of what each tool checks
@@ -178,11 +178,11 @@ crate:
 - Annotations follow what the method does, from one table in `crates/sim-api/src/catalog.rs` that
   classifies every method (a test fails for one that isn't listed). Read-only means it changes
   nothing on the device or the host: listings, reads, screenshots. Settings are idempotent;
-  `exec`, `launch`, `startup_time`, `push`, `notify`, `intent`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, `network_inspect`, `network_replay`, `cert_install`, `console`, `kill`, `background_app` and `crash_app` (an app's unsaved state can go with its process), `fault`, `locale` (an Android language change restarts the framework), `export`, `app_export` and `app_import` (an app's files, signed-in state included, written to a host file or over what is on the device),
+  `exec`, `launch`, `prototype_launch`, `startup_time`, `push`, `notify`, `intent`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, `network_inspect`, `network_replay`, `cert_install`, `console`, `kill`, `background_app` and `crash_app` (an app's unsaved state can go with its process), `ctrlproxy` (installs and runs an XCTest runner that drives the device), `fault`, `locale` (an Android language change restarts the framework), `export`, `app_export` and `app_import` (an app's files, signed-in state included, written to a host file or over what is on the device),
   `audio_capture_start`, `stream_start`, `stream_stop` and `network_har` (it replaces the file it writes) are marked destructive (they run code, reboot or restart
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
-  `delete`, `erase`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`, `push_file`, `pull_file`,
-  `reset_keychain`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`, `db_exec`,
+  `delete`, `erase`, `reset`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`, `push_file`, `pull_file`,
+  `reset_keychain`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`, `db_exec`, `plan_run`, `sdk_request`,
   `unlink`, `perf_baseline`, `perf_record_delete`, `mem_artifact_delete`, `perf_retention`, `recording_export`, `recording_delete`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup`, `reclaim` (`perf_retention`: a shorter retention deletes history, so a call that names a limit confirms; one that only reads doesn't). (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
   `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
   is refused it and any other confirms it, as `network_har` does with `bodies: true` or `reveal: true` ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
@@ -260,6 +260,8 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `unpark`
   - `admission_check`
   - `device_lease`
+  - `journal`
+  - `journal_revert`
   - `settle`
   - `profile`
   - `clone`
@@ -270,6 +272,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `import`
   - `shutdown`
   - `erase`
+  - `reset`
   - `link`
   - `unlink`
   - `links`
@@ -292,8 +295,12 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `push`
   - `tasks`
   - `window_mode`
+  - `widgets`
+  - `wear`
   - `intent`
   - `app_links`
+  - `prototype_launch`
+  - `ctrlproxy`
 - `input`
   - `tap`
   - `swipe`
@@ -315,8 +322,10 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `wake_and_unlock`
   - `keyboard`
   - `ime_action`
+  - `system_alert`
   - `sensor`
   - `shake`
+  - `siri`
   - `motion_trace`
   - `rotate`
   - `fold`
@@ -339,12 +348,16 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `frames`
   - `frame_stats`
   - `contrast_check`
+  - `screenshot_compare`
+  - `screen_compare`
+  - `gym_check`
   - `a11y_tree`
   - `a11y_element`
   - `logs`
   - `ui_updates`
   - `method_trace`
   - `profile_vm`
+  - `sdk_events`
   - `observe`
   - `watch`
   - `observe_stop`
@@ -353,6 +366,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `device_view`
 - `settings`
   - `appearance`
+  - `screen_awake`
   - `location`
   - `location_route`
   - `status_bar`
@@ -384,20 +398,28 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `fault`
   - `app_ops`
   - `notification_policy`
+  - `notifications`
+  - `notification_post`
   - `app_compat`
   - `fault_state`
   - `environment`
   - `device_finish`
   - `battery`
   - `phone_call`
+  - `audio_event`
   - `sms`
   - `car_start`
+  - `car_prepare`
   - `car_stop`
   - `vehicle`
   - `carplay`
 - `debug`
+  - `sdk_capabilities`
+  - `sdk_request`
   - `jobs`
   - `alarms`
+  - `haptics`
+  - `prototype`
   - `ca_debug`
   - `ca_debug_state`
   - `exec`
@@ -413,6 +435,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `mem_meminfo`
   - `mem_alloc_sites`
   - `crash_reports`
+  - `failures_watch`
   - `console`
   - `memory`
 - `files`
@@ -420,6 +443,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `app_import`
   - `push_file`
   - `pull_file`
+  - `add_files`
   - `reset_keychain`
   - `containers`
   - `ls`
@@ -468,7 +492,9 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `audio_capture_start`
   - `audio_capture_stop`
   - `audio_mute`
+  - `mic_source`
   - `audio_transcribe`
+  - `audio_wait`
 - `stream`
   - `stream_start`
   - `stream_status`
@@ -485,6 +511,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `host`
   - `doctor`
   - `devices_usage`
+  - `memory_sample`
   - `tooling_inventory`
   - `tooling_check`
   - `tooling_install`
@@ -510,6 +537,11 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `scene_tap`
   - `farm_status`
   - `farm_ceiling`
+  - `plan_run`
+  - `plan_status`
+  - `plan_cancel`
+  - `pools`
+  - `pool_run`
 - `perf`
   - `perf_series`
   - `perf_metrics`
@@ -524,6 +556,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `perf_check`
   - `perf_baseline`
   - `perf_baselines`
+  - `touch_latency`
 - `record`
   - `record_start`
   - `record_stop`
@@ -564,9 +597,12 @@ The `core` `tools/list` is in every agent's context on every turn, so its size i
 bytes, in `crates/sim-mcp/tests/evals/baseline.json`, and `cargo test -p simee-mcp --test evals`
 fails on either rule:
 
-- a hard ceiling, `core_budget_bytes` (32,200 bytes, about 8,050 tokens: the list was 29,762 bytes
+- a hard ceiling, `core_budget_bytes` (32,700 bytes, about 8,175 tokens: the list was 29,762 bytes
   when it was set at 32,000, so a few tools fit and a dozen don't; raised by 200 for `boot`'s
-  `balloon` and `balloon_mib`, #2719, when the list stood 10 bytes under it);
+  `balloon` and `balloon_mib`, #2719, when the list stood 10 bytes under it, by 200 for
+  `install`'s `if_changed` and `reset_data`, #3051, when it stood 57 bytes under it, and by 300 for
+  `appearance`'s `follow_host`, #2463, which with #3051's growth brings the list to about 32,638
+  bytes, 62 under it);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 
@@ -591,7 +627,8 @@ reverse):
 | `console`, `xr`, `vehicle`, `touchpad` | Android |
 | `select` | Android, iOS (iOS: HID key chords, native only) |
 | `fold` | Android, iOS (iOS: the iPhone Duo, through SpringBoard's display tool: a sweep with the real device's hand-fold timing and continuous profile by default, or `motion: "hand"` to replay SpringBoard's hand recording; or `continuous: true` with `angle`, through the runtime's hinge relay as Xcode's slider, returning at once) |
-| `battery`, `cellular`, `phone_call`, `sms`, `sensor`, `shake` | Android (the emulator console's `power`, `gsm`, `sms send` and `sensor`, typed and read back; a shake swings the accelerometer and restores it) |
+| `battery`, `cellular`, `phone_call`, `sms`, `sensor` | Android (the emulator console's `power`, `gsm`, `sms send` and `sensor`, typed and read back) |
+| `shake` | Android, iOS (Android: the console's `sensor`, the accelerometer swung and restored; iOS: UIKit's shake motion event from its `com.apple.UIKit.SimulatorShake` notification, posted natively through CoreSimulator or with `backend: stock` by `simctl spawn notifyutil -p`) |
 | `memory` | Android (emu's console `memory`: the emulator's host RSS, how much of it is guest RAM and, with `-balloon`, the balloon's size and target and the guest's free memory; a target sizes the balloon) |
 | `export`, `import` | Android, iOS (Android: an AVD's simee disks; iOS: a simulator's data directory, without its caches; `import` follows the bundle's platform) |
 | `app_export`, `app_import` | Android, iOS (one app as a bundle: Android: its APKs and its data directory as tar with owner and mode, over `run-as` or root; iOS: its bundle, data and group containers; `app_import` takes a bundle of the device's own platform) |
@@ -609,12 +646,14 @@ reverse):
 | `inspect_ca` | Android, iOS (the host's simee inspection CA and the devices given it, read from simee's state directory; needs no device) |
 | `camera_link`, `camera_unlink`, `camera_links` | Android, iOS (iOS: device-wide shim injection, needs `simee serve`; see [camera.md](camera.md)) |
 | `audio_state`, `audio_volume`, `audio_mute` | Android, iOS (Android: the guest's media stream, over adb; a mute before API 35 sets the volume to 0 and the unmute restores it; API 34's volume is set as root, so a Play Store API 34 image can't change it) |
+| `screenshot_compare`, `screen_compare` | Android, iOS (two PNG files, two saved observe frames or a fresh capture of a device, compared on the host; need no device unless a source is `device`; not in the core toolset) |
 | `audio_transcribe` | Android, iOS (a WAV file on the host, such as a capture's `path`; needs no device; Whisper on candle, in a simee built with `--features transcribe`, the model fetched on first use; a task for a tasks-capable client) |
 | `audio_capture_start`, `audio_capture_stop` | Android, iOS (Android: emu's playback tap writes the PCM the guest plays to a WAV, one capture per device, simee's emu only; its id names the AVD, so the stop needs no device; the stop adds `peak_hz`, the strongest tone, and `mute` is iOS's) |
+| `audio_wait` | Android, iOS (waits for sound, silence or a tone at `tone_hz` on the capture's tap, a 20 ms RMS detector with hysteresis and a `min_ms` hold; Android needs simee's emu; a task for a tasks-capable client) |
 | `prefs_stores`, `prefs_read`, `prefs_write`, `prefs_delete`, `prefs_batch`, `prefs_watch` | Android, iOS (Android: an app's SharedPreferences and DataStore files over adb, `run-as` for a debuggable app or root, a write stops the running app (every process of it) first; iOS: its domain and app-group suites; see [api.md](api.md#app-preferences-prefs_)) |
 | `observe`, `watch`, `observe_stop` | Android, iOS (the whole UI, every window with its accessibility tree, in wire format v1 ([observe.md](observe.md)). Android: simee's UiAutomation server, run with `app_process` and no APK, started by the first `observe` or `watch` and left running, holding the device's one UiAutomation connection, until `observe_stop` or a reboot ends it; `watch` is a cursor long poll that runs as a task. `observe` and `watch` are read-only, except `watch` with `stop: true`, a set (it ends the feed every caller shares); `observe_stop` is a set that also ends the device's watch feed. iOS: simee's accessibility helper in the simulator, one per device kept by the server and shared by `observe` and the watch feed; `observe` and `watch` turn the device's automation mode on by default (without it, no windows) and hold it until `observe_stop` or the server's shutdown puts it back; `automation: "off"` opts out, and `automation: "assert"`, which fails `busy` where another simee process asserts it, is a set. A read-only client's `observe` or `watch` turns the mode on too (left out, `automation` is a read), but it can't call `observe_stop`, so the mode stays on until the server shuts down: pass `automation: "off"` from such a client to leave the device as it is) |
 | `act`, `global_action`, `hit_test` | Android, iOS (iOS's `act` runs in its accessibility helper and HID input, #2429 and #2434; its `global_action` is `home` only) (actions through the same reader as `observe` (#2115): `act` runs an accessibility action (`click`, `set_text`, `scroll_forward`, `focus`, `custom:<label>`...) on the node an observe frame names by window `id` and `key`, answers whether the framework accepted it, and refuses a key that is gone with the code `stale`; a recycled list row keeps its key when rebound to other data, so pass `expect` (the node's `label`, `value` or `identifier` from observe), which the device checks before acting and answers `stale` when it differs; an action is never sent twice, and an error with the code `ambiguous` means observe before retrying; `global_action` runs back, home, recents, notifications, quick settings and the rest; `hit_test` reads the node at a screen pixel. `act` and `global_action` act each time (in the `input` toolset); `hit_test` is read-only (in `observe`); all three are tasks, since the first call may start the reader ([observe.md "Actions"](observe.md#actions))) |
-| `foreground` | Android, iOS (what is in front, read-only: the foreground app and its pid, Android's resumed activity, task and user, whether the screen is on and the lock screen in front, the keyguard and the display's rotation through one `adb shell` of dumpsys (`backend: native`, emu's guest channel, isn't built yet, so `auto` runs stock); iOS's front app and App Switcher through observe's helper and its lock and screen state from SpringBoard's notification states (`backend: stock`: `simctl spawn`'s notifyutil and launchctl list, and the host's ps for the focal app; no App Switcher); null where a platform or read doesn't say) |
+| `foreground` | Android, iOS (what is in front, read-only: the foreground app and its pid, Android's resumed activity, task and user, whether the screen is on and the lock screen in front, the keyguard and the display's rotation through one shell of dumpsys (`backend: native` over simee's own adb client, `stock` over the `adb` binary); iOS's front app and App Switcher through observe's helper and its lock and screen state from SpringBoard's notification states (`backend: stock`: `simctl spawn`'s notifyutil and launchctl list, and the host's ps for the focal app; no App Switcher); null where a platform or read doesn't say) |
 | `app_state`, `wait_for_app_state`, `background_app`, `crash_app` | Android, iOS (an app's lifecycle (#2442): `app_state` reads foreground, background, suspended or terminated with the pid, `wait_for_app_state` waits up to `timeout_ms` for one, both read-only; `background_app` presses Home when the app is in front and with `kill` kills it once it is behind (Android `am kill`, iOS SIGKILL), and `crash_app` signals it (SIGABRT by default) and waits for the crash report naming its pid, both marked destructive. Two paths each: Android's native is simee's own adb client and stock the `adb` binary, over the same commands; iOS's native is libproc, `foreground`'s native read, the HID and kill(2), its stock `simctl spawn launchctl` and the host's `ps` (`background_app` has no stock path: simctl has no Home); all four are tasks, since iOS's first read can start observe's helper) |
 | `db_list`, `db_tables`, `db_query`, `db_exec` | Android, iOS (an app's SQLite databases through the platform's own `sqlite3 -json`: the host's on iOS, in the app's data and app-group containers; the guest's on Android, as the app through `run-as`, so a debuggable build on an API 34 or later image. `db_query` and `db_tables` are read-only, live through SQLite's own locking or with `snapshot: true` from a consistent copy of the database and its WAL, at most `limit` rows; `db_exec` writes beside the running app (Android: `stop_app: true` stops it first) and is marked destructive, so a read-only client is refused it; see [api.md](api.md#app-databases-db_)) |
 | `connections`, `traffic`, `network_shape`, `network_state`, `network_clear` | Android, iOS (Android: the emulator console's `network speed` and `network delay`, simee's `network loss` (not on the stock emulator; `loss_pct` is the percent of packets dropped in each direction, where on iOS it is the percent of new connections that time out), airplane mode for offline, and the guest's socket tables and per-uid counters over adb; rules, proxy and inject are iOS's) |
@@ -623,20 +662,22 @@ reverse):
 | `fault`, `fault_state` | Android (fault injection over adb's shell: Doze, an app's standby bucket or inactive flag, battery saver, data saver, a thermal status, always-finish, a filled `/data`, `am send-trim-memory` and `am kill`, package disable, hide and hibernation, SELinux permissive and a read-only `/data` (root), held memory, named kill profiles, and a reset that clears every condition; what simee set per app is kept in the AVD's `simee/fault.json`; iOS has none) |
 | `erase`, `status_bar`, `clear_status_bar`, `increase_contrast`, `hardware_keyboard`, `memory_warning` | Android, iOS (Android: SystemUI's demo mode, settings and `am send-trim-memory` over adb; `erase` on the AVD's disks) |
 | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container` | Android, iOS (Android: in an app's container, through `run-as` for a debuggable app, root otherwise; `adb root` only with `root: true`, `pm clear` only with `pm_clear: true`) |
-| `intent`, `app_links` | Android (`am start\|broadcast\|startservice` with typed extras, flags and user; `pm get-app-links`, `set-app-links`, `set-app-links-user-selection`, `verify-app-links` and `reset-app-links` on API 31+; stock over adb, native through simee's guest agent: the intent's binder calls from API 30, `DomainVerificationManager` for get and set to verified from API 31, [#2617](https://github.com/auto-mobile-oss/simee/issues/2617)) |
+| `intent` | Android (`am start\|broadcast\|startservice` with typed extras, flags and user; stock over adb, native through simee's guest agent's binder calls from API 30, [#2617](https://github.com/auto-mobile-oss/simee/issues/2617)) |
+| `app_links` | Android, iOS (Android: `pm get-app-links`, `set-app-links`, `set-app-links-user-selection`, `verify-app-links` and `reset-app-links` on API 31+, stock over adb, native through `DomainVerificationManager` for get and set to verified, [#2617](https://github.com/auto-mobile-oss/simee/issues/2617); iOS: swcd's associations read and overridden in its database, so a universal link opens the app with no apple-app-site-association fetch, [#3052](https://github.com/auto-mobile-oss/simee/issues/3052)) |
 | `push`, `notify`, `biometric` | Android, iOS (Android: an FCM message to the app's Firebase receiver, sent as root; an `am broadcast`; the fingerprint sensor through the console's `finger touch`. `reset_keychain` has no Android counterpart; see [android-notify-biometric.md](research/android-notify-biometric.md)) |
-| `dynamic_island`, `backlight`, `keyboard_language`, `keyboard_layout`, `ca_debug`, `ca_debug_state`, `reset_keychain`, `defaults_read`, `defaults_write`, `network_env`, `audio_route`, `watch_gesture`, `remote_swipe`, `pointer`, `vision`, `carplay` | iOS |
+| `memory_sample`, `dynamic_island`, `backlight`, `keyboard_language`, `keyboard_layout`, `ca_debug`, `ca_debug_state`, `reset_keychain`, `defaults_read`, `defaults_write`, `network_env`, `audio_route`, `watch_gesture`, `remote_swipe`, `pointer`, `vision`, `carplay` | iOS |
 | `wait_idle` | Android, iOS (a still screen: no frame for `quiet_ms`. iOS follows the display's frame callback. Android reads a frame count on a short poll, by `backend`: native is emu's count of the frames the guest posts, every window, over its console (simee's emu only); stock is the app's own `dumpsys gfxinfo` count for `bundle_id` or the app in front, one adb shell a read, so another process's animation isn't seen; auto prefers native and says `fallback_reason` when it falls back; within 500 ms of an input simee sent, it first waits for that input's first frame (`after_input=false` skips it, `first_frame_ms` says when it came); a task) |
-| `appearance`, `privacy`, `content_size` | Android, iOS (Android over adb, each reading back what it set: `cmd uimode night` (`mode` light or dark, and `auto` on Android); `pm grant|revoke` of the permissions an iOS service maps to, or for an app that targets an API before 23 their app-ops; `settings put system font_scale`, with `size: "reset"` on Android only; see [api.md](api.md#android-settings)) |
+| `appearance`, `privacy`, `content_size` | Android, iOS (Android over adb, each reading back what it set: `cmd uimode night` (`mode` light or dark, and `auto` on Android); `pm grant|revoke` of the permissions an iOS service maps to, `deny` and `reset` with their user flags, and `read`, or for an app that targets an API before 23 their app-ops; `settings put system font_scale`, with `size: "reset"` on Android only; see [api.md](api.md#android-settings)) |
 | `accessibility`, `accessibility_reset` | Android, iOS (the display and text accommodations by one set of field names, each change read back; every field answers `supported`, `needs_relaunch` and `rendered_in_captures`: on Android `settings put` over adb, where invert, color filter and extra dim are applied by the system but not drawn in the emulator's captures; on iOS only `invert` (`InvertColorsEnabled`), the rest unavailable with a reason; see [api.md](api.md#accessibility)) |
 | `display_density` | Android (`wm density` and `wm size`: override, read, or `reset: true` to put both back; iOS has none: a simulator's screen is its device type's) |
 | `settings` | Android (get, put, delete and list keys of the settings provider's system, secure and global tables, for the default user or `user` (an id or `current`), through `adb shell settings`; put and delete read the key back; get and list are read-only; `backend: native`, the guest channel's provider call, isn't built yet, so `auto` runs stock; iOS has none) |
 | `display_profile` | Android (`cmd overlay` for the display-cutout and navigation-bar overlays, an OEM persona's display facets, and `debug.hwui.force_dark`, each read back; `rotate`'s `lock` and `user_rotation` set the rotation settings; `backend: native` isn't built yet, so `auto` runs stock; iOS has none) |
 | `connectivity` | Android (`svc wifi\|data\|bluetooth\|nfc`, `cmd connectivity airplane-mode` and `cmd location set-location-enabled`, any subset, then all six read back; native over simee's own adb client, stock through the adb binary; iOS has no such radios) |
-| `system`, `clock` | Android (`system`: do not disturb, the animation scales, brightness and the screen-off timeout, each set over adb's `settings` and `cmd notification` and read back; `clock`: the guest's wall clock and zone, set by `cmd alarm set-time` or `date`; `backend: native` isn't built yet, so `auto` runs stock; iOS has none) |
+| `system`, `clock` | Android (`system`: do not disturb, the animation scales, brightness and the screen-off timeout, each set over the settings provider and `cmd notification` and read back; `clock`: the guest's wall clock and zone, set by `cmd alarm set-time` or `date`; `backend: native` (API 30+, `auto`'s choice) is simee's guest agent, the same service commands and provider calls with no shell; iOS has none) |
 | `clipboard_get`, `clipboard_set` | Android, iOS (the clipboard's plain text, exact: iOS through `simctl pbpaste` and `pbcopy`, a set read back; Android through emu's clipboard pipe on its console, no adb, a set waiting for the guest to take it; a device the stock emulator runs is refused) |
 | `locale` | Android, iOS (the device's languages, region format, one app's languages, time zone and forced right-to-left, each set, read back and reset: iOS through the device's own `defaults` and `launchctl`, apps relaunching to pick each up; Android over adb, the device's locales applied by a framework restart only when they aren't already in force, its cost in `restart_ms`; see [api.md](api.md)) |
 | `add_media` | Android, iOS (photos and videos from absolute host paths into the device's library, each checked on the host first: iOS through `simctl addmedia`; Android through `adb push` to `/sdcard/DCIM/<album>` under names that replace nothing, a media scan, and the media store read until it lists each file; a task; see [api.md](api.md)) |
+| `add_files` | Android, iOS (documents (PDF, text, Office, OpenDocument, EPUB, archives) from absolute host paths where the system file picker and Files app list them, each checked on the host first: Android through `add_media`'s push, media scan and media store read into `/sdcard/Download` or `/sdcard/Documents` (stock `content` or simee's guest agent); iOS a copy into the Files app's On My iPhone, the local File Provider's storage (no stock path); a task; see [api.md](api.md)) |
 | `link`, `unlink`, `links`, `link_status` | Android, iOS (watch-phone: CoreSimulator's device pairs, iOS; headset-phone: on the host network on iOS, `net-forward` on Android; Wear OS watch-phone: `adb-forward`, saved in both AVDs and rebuilt on boot, see [design/device-links.md](design/device-links.md)) |
 | `boot` with `companions` | Android, iOS (also boots the devices it is linked to, the phone first, each as `boot`, the group admitted as one with refuse or wait (all or none); the result's `companions` lists each with `booted` or its `error`, and a client limited to some devices is refused unless every linked device is allowed; and a companion that fails doesn't fail the call; it is the same task as `boot`) |
 | `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `perf_retention`, `mem_artifacts`, `mem_artifact`, `mem_artifact_delete` | Android, iOS (`mem_artifact*` are the memory tools' kept heap dumps and reports: `mem_artifact_delete` always confirms; the performance store in `~/.simee/perf` (`%LOCALAPPDATA%\simee\perf` on Windows), by device id: history outlives a device; `perf_record_open` opens the artifact on the host running the server; `perf_record_delete` always confirms, and `perf_retention` confirms a change (a shorter retention deletes what it drops) but not a read with no limit named; see [research/perf-store.md](research/perf-store.md)) |
@@ -684,6 +725,7 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://devices/{device}/processes` | The device's processes with CPU and memory (`processes`; iOS) |
 | `simee://devices/{device}/prefs/{bundle_id}` | Every key of an app's preference stores, typed (`prefs_read`, read fresh); a subscription follows the app's change feed (`prefs_watch`) |
 | `simee://devices/{device}/prefs/{bundle_id}/{store}` | One preference store of an app (a `store` id from `prefs_stores`); a subscription follows its change feed. Write and delete keys with the `prefs_write`, `prefs_delete` and `prefs_batch` tools |
+| `simee://devices/{device}/sdk-events/{bundle_id}` | The events the AutoMobile SDK in an app sent (`sdk_events` without a cursor): the oldest 1000 the log holds, with `cursor`, `dropped` and `connected`; a subscription says when the log changes |
 | `simee://devices/{device}/db/{bundle_id}/{path}{?sql,limit}` | One read-only query of an app's SQLite database (`db_query`, its answer as JSON with its change `token`): `{path}` as `db_list` lists it, `sql` the query (the database's tables and views when left out), `limit` its rows; a subscription polls the database's change token and re-runs the query only after the app commits (iOS and Android; needs the `files` toolset) |
 | `ui://simee/device` | The device view's page (`text/html;profile=mcp-app`) |
 
@@ -854,13 +896,23 @@ A client that declares `io.modelcontextprotocol/tasks` gets a task, instead of a
 these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `cargo xtask docs`):
 
 <!-- generated:tasks -->
+- `car_start`
+- `car_prepare`
+- `prototype`
+- `failures_watch`
+- `prototype_launch`
 - `type`
 - `mem_alloc_sites`
 - `profile_vm`
+- `touch_latency`
+- `gym_check`
+- `plan_run`
+- `sdk_request`
 - `boot`
 - `boot_many`
 - `fault`
 - `audio_transcribe`
+- `audio_wait`
 - `foreground`
 - `a11y_tree`
 - `a11y_element`
@@ -872,6 +924,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `wait_for_app_state`
 - `background_app`
 - `crash_app`
+- `ctrlproxy`
 - `park`
 - `unpark`
 - `drag_and_drop`
@@ -882,9 +935,11 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `golden_ensure`
 - `install`
 - `add_media`
+- `add_files`
 - `settle`
 - `wait_idle`
 - `watch`
+- `sdk_events`
 - `observe`
 - `observe_stop`
 - `act`

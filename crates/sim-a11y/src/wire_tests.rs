@@ -180,6 +180,13 @@ fn errors_and_small_answers_parse() {
 }
 
 #[test]
+fn a_ui_event_arrives_whole() {
+    let event = br#"{"t":"event","type":"announcement","package":"com.example","text":["Copied"],"uptime_ms":7}"#;
+    let Ok(Message::Event(v)) = Message::parse(event) else { panic!("an event") };
+    assert_eq!((v["type"].as_str(), v["uptime_ms"].as_u64()), (Some("announcement"), Some(7)));
+}
+
+#[test]
 fn frames_are_told_apart_by_frame_and_carry_the_wire_version() {
     assert!(matches!(Message::parse(SPEC_OBSERVE.as_bytes()), Ok(Message::Observe(_))));
     assert!(matches!(Message::parse(SPEC_DIFF.as_bytes()), Ok(Message::Diff(_))));
@@ -753,22 +760,59 @@ fn first_difference(path: &str, a: &Value, b: &Value) -> Option<String> {
     }
 }
 
-#[test]
-fn any_diff_applied_to_its_base_gives_the_target() {
-    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-    for round in 0..60 {
+/// Three rounds of random frames through `diff`, JSON, `apply` and `verify`, from `seed` (spread by the golden-ratio constant, as xorshift's first draws follow a small seed closely). The 60
+/// rounds are twenty tests so nextest runs them in parallel: a debug build spends about 30 ms a round,
+/// nearly all of it in the test's own `json!` frames and serde at opt-level 0, not in `wire`.
+fn diff_round_trip_rounds(seed: u64) {
+    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    for round in 0..3 {
         let (a, b) = (random_frame(&mut rng, 1), random_frame(&mut rng, 2));
         let d = a.diff(&b);
         // As it travels.
         let sent: DiffFrame = serde_json::from_str(&serde_json::to_string(&d).expect("json")).expect("parse");
         let mut got = a.clone();
-        got.apply(&sent).unwrap_or_else(|e| panic!("round {round}: {e}"));
-        if let Some(at) = first_difference("", &got.to_value(), &b.to_value()) {
-            panic!("round {round}: {at}");
+        got.apply(&sent).unwrap_or_else(|e| panic!("seed {seed:#x} round {round}: {e}"));
+        // Compare first: building a path for every key is the cost of the failure message only.
+        let (got_value, want_value) = (got.to_value(), b.to_value());
+        if got_value != want_value {
+            let at = first_difference("", &got_value, &want_value);
+            panic!("seed {seed:#x} round {round}: {at:?}");
         }
-        got.verify().unwrap_or_else(|e| panic!("round {round}: {e}"));
-        assert!(b.diff(&got).is_empty(), "round {round}: nothing left to send");
+        got.verify().unwrap_or_else(|e| panic!("seed {seed:#x} round {round}: {e}"));
+        assert!(b.diff(&got).is_empty(), "seed {seed:#x} round {round}: nothing left to send");
     }
+}
+
+macro_rules! diff_round_trip_tests {
+    ($($name:ident => $seed:expr),* $(,)?) => {$(
+        #[test]
+        fn $name() {
+            diff_round_trip_rounds($seed);
+        }
+    )*};
+}
+
+diff_round_trip_tests! {
+    any_diff_applied_to_its_base_gives_the_target_0 => 1,
+    any_diff_applied_to_its_base_gives_the_target_1 => 2,
+    any_diff_applied_to_its_base_gives_the_target_2 => 3,
+    any_diff_applied_to_its_base_gives_the_target_3 => 4,
+    any_diff_applied_to_its_base_gives_the_target_4 => 5,
+    any_diff_applied_to_its_base_gives_the_target_5 => 6,
+    any_diff_applied_to_its_base_gives_the_target_6 => 7,
+    any_diff_applied_to_its_base_gives_the_target_7 => 8,
+    any_diff_applied_to_its_base_gives_the_target_8 => 9,
+    any_diff_applied_to_its_base_gives_the_target_9 => 10,
+    any_diff_applied_to_its_base_gives_the_target_10 => 11,
+    any_diff_applied_to_its_base_gives_the_target_11 => 12,
+    any_diff_applied_to_its_base_gives_the_target_12 => 13,
+    any_diff_applied_to_its_base_gives_the_target_13 => 14,
+    any_diff_applied_to_its_base_gives_the_target_14 => 15,
+    any_diff_applied_to_its_base_gives_the_target_15 => 16,
+    any_diff_applied_to_its_base_gives_the_target_16 => 17,
+    any_diff_applied_to_its_base_gives_the_target_17 => 18,
+    any_diff_applied_to_its_base_gives_the_target_18 => 19,
+    any_diff_applied_to_its_base_gives_the_target_19 => 20,
 }
 
 #[test]
@@ -958,4 +1002,69 @@ fn observe_frame_bench() {
         std::hint::black_box(crate::ios_wire::observe_frame(&o, screen, &read));
     });
     println!("observe_frame, 1500 nodes: median of 200 runs {ms:.3} ms");
+}
+
+/// `simee observe` on an API 36 AVD (Google Play image, 720x1280), one frame per line, the
+/// SystemUI windows dropped (each window's hash covers only that window): Chrome showing
+/// example.com (its WebView's content in the tree, a web link), the permission controller's grant
+/// dialog, Chrome's address bar being edited with Gboard up, and Location settings' footer link.
+const ANDROID_API36: &str = include_str!("../testdata/a11y-observe-android-api36.jsonl");
+
+fn android_api36() -> Vec<(Frame, ObserveFrame)> {
+    ANDROID_API36
+        .lines()
+        .map(|line| {
+            let v: Value = serde_json::from_str(line).expect("json");
+            let frame = Frame::new(&v).expect("a frame");
+            frame.verify().expect("every window hashes as the Java reader sent it");
+            let typed = frame.observe().expect("typed");
+            (frame, typed)
+        })
+        .collect()
+}
+
+fn find(o: &ObserveFrame, pred: impl Fn(&Node) -> bool) -> Option<(&Window, &Node)> {
+    o.windows.iter().find_map(|w| w.root.as_ref()?.walk().into_iter().find(|n| pred(n)).map(|n| (w, n)))
+}
+
+/// #2431 on a device: a WebView's page is in the tree and its `<a href>` is a `link` with its URL;
+/// a grant dialog's window is `alert`; the keyboard's state is read from the frame; a TextView's
+/// ClickableSpan is a `native.links` entry.
+#[test]
+fn recorded_android_frames_show_web_links_alerts_the_keyboard_and_text_links() {
+    let frames = android_api36();
+    assert_eq!(frames.len(), 4);
+
+    let (_, web) = &frames[0];
+    let (_, page) = find(web, |n| n.role == Role::Web).expect("Chrome's WebView");
+    assert_eq!(page.native.get("web_role"), Some(&json!("rootWebArea")));
+    assert!(page.walk().iter().any(|n| n.role == Role::Text && n.label.as_deref().is_some_and(|l| l.starts_with("This domain"))));
+    let (_, link) = find(web, |n| n.role == Role::Link).expect("the page's link");
+    assert_eq!(link.label.as_deref(), Some("Learn more"));
+    assert_eq!(link.native.get("url"), Some(&json!("https://iana.org/help/example-domains")));
+    assert_eq!(link.native.get("class"), Some(&json!("android.view.View")), "a View: only its web role says link");
+    assert!(link.children.iter().all(|c| c.role != Role::Link), "its label's text isn't a second link");
+
+    let (_, grant) = &frames[1];
+    assert_eq!(grant.windows.len(), 1);
+    assert_eq!(grant.windows[0].kind, "alert");
+    assert_eq!(grant.windows[0].app.as_deref(), Some("com.google.android.permissioncontroller"));
+
+    let (frame, editing) = &frames[2];
+    let kb = editing.keyboard.clone().expect("the client puts the keyboard in every Android frame");
+    assert_eq!(kb, frame.keyboard(), "a receiver derives the same keyboard from the frame");
+    let ime = editing.windows.iter().find(|w| w.kind == "keyboard").expect("Gboard's window");
+    assert_eq!(
+        (kb.shown, kb.window, kb.layout, kb.return_key.as_deref(), kb.return_label.as_deref()),
+        (true, Some(ime.id), Some(keyboard::Layout::Text), Some("go"), Some("Go"))
+    );
+
+    let (_, settings) = &frames[3];
+    let (_, footer) = find(settings, |n| n.native.contains_key("links")).expect("the footer's link");
+    assert_eq!(
+        footer.native["links"],
+        json!([{"start": 0, "end": 34, "text": "Learn more about Location settings"}]),
+        "a ClickableSpan that isn't a URLSpan has no url"
+    );
+    assert!(find(settings, |n| n.role == Role::Link).is_none(), "a text link is a range in its text, not a node");
 }

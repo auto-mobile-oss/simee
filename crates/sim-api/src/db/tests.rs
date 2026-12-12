@@ -769,3 +769,15 @@ fn help_lists_both_platforms_for_the_database_methods() {
         assert_eq!(row["platforms"], json!(["android", "ios"]), "{method}");
     }
 }
+
+#[test]
+fn root_reads_a_copy_and_only_reads() {
+    assert!(!root_param("db_query", &json!({})).expect("takes root"));
+    assert!(root_param("db_query", &json!({"root": true})).expect("takes root"));
+    assert!(root_param("db_tables", &json!({"root": true})).expect("takes root"));
+    for m in ["db_exec", "db_list"] {
+        let e = root_param(m, &json!({"root": true})).expect_err("refused");
+        assert!(e.contains(m) && e.contains("copy"), "{e}");
+    }
+    assert!(root_param("db_query", &json!({"root": "yes"})).is_err());
+}

@@ -2545,6 +2545,8 @@ impl Bar {
 /// beside the traffic lights, on the window's own background with no rule under it, and its
 /// empty parts move the window; the screen is centered below it.
 pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
+    // Windows' text size (#2020), as the main window follows it.
+    cx.zoom(crate::host_look::text_zoom(crate::host_look::Look::from_env().is_windows(), cx.system_text_scale(), None));
     // Its 3D panes hold their environments' motion still under reduced motion (#1383).
     w.split.envs.note_reduced_motion(cx.is_reduced_motion());
     // The frame's facts (#2017): the host a scene emulates, and what the caption buttons take.
@@ -4783,9 +4785,9 @@ mod tests {
         win.key(cmd_alt('l'));
         until(&mut win, "its own log shows", |w| w.find("pane-log-0").is_some());
         assert!(win.find("pane-no-device").is_none(), "no more telling it to pop back in");
-        assert_eq!(win.state.debug.logs, ["11-29 10:00:00.000 1 1 I ActivityManager: pixel_9 started"]);
+        assert_eq!(win.state.debug.log_view.logs, ["11-29 10:00:00.000 1 1 I ActivityManager: pixel_9 started"]);
         assert!(LOG_CALLS.lock().expect("calls").iter().all(|d| d == "pixel_9"));
-        assert!(main.state.debug.logs.is_empty(), "the main window reads nothing for a device that's out");
+        assert!(main.state.debug.log_view.logs.is_empty(), "the main window reads nothing for a device that's out");
 
         // It reads again as time passes while the pane shows.
         let reads = log_reads();

@@ -32,12 +32,14 @@ scripts that don't call Apple's tools. Two dependencies do (#1523): blake3 compi
 `simee_no_apple_sdk` swaps both out for the lint: `sim-bundle` turns on blake3's `pure` feature
 (its Rust code alone) and `sim-rtc` leaves out `str0m/apple-crypto` (the build with no DTLS
 backend, where `Publisher::connect` answers `Unsupported`). Shipped builds never set it, so they
-keep the C and CryptoKit, and CI's macOS jobs lint those builds. The workspace:
+keep the C and CryptoKit, and CI's macOS jobs lint those builds. rusqlite bundles SQLite's C as
+well (sim-api's trust store): `LIBSQLITE3_SYS_USE_PKG_CONFIG=1` makes its build script compile
+nothing, which is enough for a lint. The workspace:
 
 ```bash
 cargo clippy --target aarch64-apple-darwin --no-default-features \
   --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]' \
-  --all-targets -- -D warnings
+  --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"' --all-targets -- -D warnings
 ```
 
 Cargo matches `[target.'cfg(...)']` tables against rustc's `--cfg` flags as well as the target's
@@ -52,7 +54,8 @@ which needs no SDK either:
 ```bash
 cd desktop && cargo clippy --target aarch64-apple-darwin \
   --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]' \
-  --config 'env.CC_aarch64_apple_darwin="clang"' --all-targets -- -D warnings
+  --config 'env.CC_aarch64_apple_darwin="clang"' --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"' \
+  --all-targets -- -D warnings
 ```
 
 `scripts/check.sh` and `cargo xtask check` run both from Linux (the desktop's when it changed)
@@ -210,7 +213,9 @@ Arm stay unverified until someone walks them on Windows 11; record the date and 
 
 The workspace builds for `x86_64-pc-windows-msvc` and CI's `windows` job
 (`.github/workflows/windows.yml`, on `windows-latest`) builds it, lints it with
-`clippy -D warnings` and runs its tests. Its `from-source` job, a `cargo install` with none of
+`clippy -D warnings` and runs its tests; its `windows-openh264` job, on a runner of its own beside
+it, lints and tests OpenH264's build and type-checks the workspace with the dev-dependencies'
+`testing` features off. Its `from-source` job, a `cargo install` with none of
 CI's extra build tools, runs on main and by hand only, not on pull requests. This is the first step of
 [#243](https://github.com/auto-mobile-oss/simee/issues/243): the target for Windows is Android devices
 only (iOS stays on macOS), and a device can't boot there yet, so everything that needs one is
@@ -229,25 +234,58 @@ on this target (#770).
 `scripts/check.sh` is bash and stays the macOS and Linux path. `cargo xtask check [--quick|--all]`
 (`xtask/`) runs the same steps with the same names on any host, with no bash: it is what the
 Windows job runs, and what a Windows contributor runs before pushing. A test keeps its step names
-equal to the script's.
+equal to the script's. In CI on Windows (`GITHUB_ACTIONS` set) it skips the desktop's clippy, rustdoc
+and tests with a note: the `desktop-windows` job runs them optimized and with a GPU, and a second cold,
+unoptimized run took 44 minutes of the `windows` job's 60 (#2921). A local Windows run keeps them.
+The `windows` job also sets `SIMEE_CHECK_NEUTRAL_ELSEWHERE=1`, which skips fmt and the desktop
+and website lockfile checks: they come out the same on every host, ci.yml's `checks` runs all three
+on every pull request, and they were about 14 s (fmt) and 50 s (the lockfiles) of the job's serial
+path. Skipping only the desktop's saves nothing: the first `cargo metadata` outside the root
+workspace fetches the crates rust-cache pruned, so the website's then costs the 47 s (it was 1 s
+after the desktop's). Two trials sit behind `windows.yml`'s `workflow_dispatch` inputs, off for
+pull requests until measured: `nextest` (the tests through cargo-nextest with the `ci` profile; emu-whpx's tests one at
+a time, `.config/nextest.toml`) and `lld` (link with rust-lld, [build.md](build.md#ci-linker)).
+
+The tests step runs the crates the change can reach, not the whole workspace: `scripts/ci-scope.py
+changes` prints `tests=<crates>` (the changed crates and every crate that depends on one,
+dev-dependencies included) and `tests_linux=`, the same list except that a path reaching `linux` but
+not `lint` (a Linux-only crate such as `emu-kvm`, or `sim-camera`'s `v4l2.rs`) makes it `all`: `tests=`
+only follows a change that reaches `lint`, so beside another crate's change that crate would drop out.
+A Linux host reads `tests_linux=`, a Mac `tests=`; `scripts/check.sh` and `cargo xtask check` pass
+`-p <crate>` for each
+and print `check: tests  note: N crates (ci-scope)`. The whole workspace runs for `--all` and
+`--quick`, with `SIMEE_CHECK_ALL_TESTS=1`, when the scope can't be computed (no base, no python, a
+failed script), and when the list is `all` (a lockfile, `.config/`, a script CI runs) or empty while the
+`linux` scope is open: a crate only another host builds (`emu-kvm`, `emu-whpx`, `sim-winpipe`) has no
+dependents in this host's `cargo metadata`, so an empty list is never read as "no tests". A change
+that reaches no CI scope (docs only) skips the step, as before. Windows, which has no gate, runs the
+whole workspace. CI's `linux` and `linux-coverage` jobs still test every crate on every change that
+reaches them. `scripts/test-ci-scope.sh` pins the `tests_linux=` and `linux=` lines for eleven sample changes (two of them a Linux-only crate paired with sim-prototype),
+and xtask's tests (`the_tests_step_runs_what_ci_scope_says_the_change_reaches`) the same rows from the
+planning side.
+
+Each step has a time budget (`xtask/src/bound.rs`): 45 min for `tests` and the desktop's steps, 30 min
+for clippy and rustdoc, 15 min for the rest. A step past its budget is killed with everything it
+started (a process group on unix, a Job Object on Windows), the log says which step hung and for how
+long, and the run fails. Ctrl-C (SIGINT or SIGTERM) on unix kills the running steps' groups and exits 130 or 143. `SIMEE_CHECK_STEP_TIMEOUT=<seconds>` replaces every budget.
 
 | Part | On Windows | Where it goes next |
 | --- | --- | --- |
 | `sim-core`, `sim-bundle`, `sim-debug`, `sim-camera`, `sim-mcp`, `emu-ext4`, `emu-fdt` | build and test | |
 | `emu-sparse` | builds and tests; `punch_hole` marks the file sparse and takes `FSCTL_SET_ZERO_DATA` (NTFS, ReFS), and `allocated_bytes(&File)` reads the allocation size (`tooling_cleanup`'s compaction measures with it; `hostfs::allocated_bytes` still reports the length there); FAT and shares answer `Unsupported`, which callers treat as a filesystem without holes | |
 | `emu-sdk` | builds and tests; an install shells out to `curl` and `unzip`, and Windows has no `unzip`, so `-provision` and the install tests that unpack archives are unix only | [#245](https://github.com/auto-mobile-oss/simee/issues/245) |
-| `sim-encode` | with `--features openh264` (CI's `windows` job lints and tests it): OpenH264's encoder and decoder build and run; no frame source, so `available()` is false and Share and recording stay off | [#250](https://github.com/auto-mobile-oss/simee/issues/250), [#2024](https://github.com/auto-mobile-oss/simee/issues/2024) |
+| `sim-encode` | with `--features openh264` (`windows.yml`'s `windows-openh264` job lints and tests it): OpenH264's encoder and decoder build and run; no frame source, so `available()` is false and Share and recording stay off | [#250](https://github.com/auto-mobile-oss/simee/issues/250), [#2024](https://github.com/auto-mobile-oss/simee/issues/2024) |
 | `emu-hvf` | guest RAM (`VirtualAlloc`), `SharedMap` (a file mapping) and `host::process_alive`; no hypervisor | [#247](https://github.com/auto-mobile-oss/simee/issues/247) |
 | `emu-vmm` | the device models build and test; disks use `sim_core::hostfs` positional I/O; the NAT (`net::Nat`) and the adb bridge (`pipe::adb`) run on WinSock (`WSAPoll` through rustix) with `notify`'s loopback wakeup in place of a socket pair; the NAT drops ICMP echo to outside addresses (no unprivileged ICMP socket) and has no system resolver (`Dns::System` finds none), `net-segment` stays `Unsupported` (Unix datagram sockets), and no machine runs; the eventfd doorbells of `vhost_user`, `vfio_user` and KVM stay Linux-only (no Windows peer) | [#247](https://github.com/auto-mobile-oss/simee/issues/247), [#248](https://github.com/auto-mobile-oss/simee/issues/248) |
 | `emu-avd` | builds and tests; the SDK and AVD homes follow Android Studio's Windows defaults (`%USERPROFILE%`, then `HOME`, for the home; `%LOCALAPPDATA%\Android\Sdk` for the SDK; `ANDROID_AVD_HOME`, `ANDROID_EMULATOR_HOME` and `ANDROID_USER_HOME` as on any host), and the SDK's `adb` is `platform-tools\adb.exe`; `clone_file` is a plain copy (no clone, holes not kept), the `.ini` cache stores nothing | [#245](https://github.com/auto-mobile-oss/simee/issues/245) |
 | `sim-api`, `simee`, `sim-android` | build; the API (`simee serve`, the CLI's forwarding, `simee call`) runs over a named pipe, `\\.\pipe\simee-<sid>`, open to its owner only, whose server a client checks before it sends anything (`sim-api`'s `transport.rs`, `sim-winpipe`; [docs/api.md](api.md#transport)); `simee mcp` over stdio runs methods in its own process; `serve` and `mcp --http` have no orderly shutdown on Ctrl-C. `sim_core::net`'s `UnixStream` and `UnixListener` there can't be built (`ErrorKind::Unsupported`); the camera feed (`sim_camera::feed`) doesn't use them there but an owner-only named pipe, `\\.\pipe\simee-camera-<hash of the device directory>-<name>` (`sim-camera`'s `link.rs`, over `sim_winpipe::pipe`), and its tests that need a closed-peer poll, a socket file or the unix permission bits stay unix only. The display link is a named pipe there too (`emu_avd::display_link`, over `sim_winpipe::pipe`, the types `sim-api`'s transport uses): `emu`'s display server listens on `\\.\pipe\simee-display-<hash of the AVD's path>` (`sim_core::pipe::display_endpoint`), open to its owner only, and `sim-android`'s `display::Display` connects to it after the same checks of the server's account as the API's client; its frames go through a `frames-<pid>-<n>.ring` file in `<avd>/simee/` that `emu` maps and the client reads by position (Windows has no POSIX shared memory, so the file is the ring, written to the page cache and not synced; a ring's file is removed as soon as the server drops its mapping). A pipe has no read deadline, so the tests that rely on one stay unix only, and `display_server/windows_tests.rs` runs the client against the server over the pipe. The tests that use a fake emulator (a Unix socket, `/bin/sh` scripts) are compiled out. Programs on the `PATH` (QEMU, `bundletool`, `adb`) are found by `sim_core::exe`: `;`-separated, with `.exe` and `PATHEXT`. A child `sim-android` started is stopped through its console's `kill` once it has advertised its port, else Ctrl+Break to its own console process group (`CREATE_NEW_PROCESS_GROUP`, `sim-winpipe`'s `ctrl_break`), then `TerminateProcess` after the grace (`CREATE_NEW_PROCESS_GROUP` also turns off Ctrl+C for that child, unlike unix: only the parent stops it); the DHU is stopped with `taskkill` (`/F` after the grace), as `sim_core::exe::terminate_command` spells it; the stock emulator is stopped through its console too (with the user's console token). A tool that a deadline or a shutdown stops with everything it started (the recording's ffmpeg transcode and WebM export) runs in a Job Object there, `sim-winpipe`'s `Job`: created suspended, put in the job, then resumed, and killed whole by `TerminateJobObject` or when its handle closes (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), so it also dies with a worker that exits without stopping it; unix uses a process group (`sim-api`'s `procgroup`). A directory unix makes 0700 for simee's private state (`<avd>/simee/` and the other directories `emu_avd::private::private_dir` makes, and `sim-api`'s `private_state_dir`) is made with its own protected access list instead, `sim_core::hostfs::PRIVATE_DIR_SDDL` (SYSTEM, Administrators and its owner; `sim-winpipe`'s `create_dir_with_sddl`), which the files made in it inherit, as CPython's `os.mkdir(path, 0o700)` does since 3.12.4: `%TEMP%` is per-user for a user but `C:\Windows\Temp` for a service, and an AVD home can be shared. One that was already there is left as it is. Other files made with a unix mode (`0o600`, `0o700`) elsewhere get no ACL of their own and rely on the directory they are made in | [#245](https://github.com/auto-mobile-oss/simee/issues/245), [#247](https://github.com/auto-mobile-oss/simee/issues/247) |
 | `emu` | builds; lists, creates and provisions AVDs like on any host that can't boot; the stop request is the console's control events (`apps/emu/src/host_windows.rs`, in place of `on_signal.rs`'s `sigwait`; `tests/signals` sends real signals and is unix only) | [#245](https://github.com/auto-mobile-oss/simee/issues/245), [#247](https://github.com/auto-mobile-oss/simee/issues/247) |
 | `emu-container` | empty: the container backend needs a Linux host (the crate is `cfg(unix)`) | |
-| `sim-winpipe` | the Win32 calls behind the pipe transport (token and pipe identity, the client open's security level, a pipe's access list, cancelling a blocked read) and its safe `pipe::{Stream, Listener}`; Windows only, empty elsewhere | |
+| `sim-winpipe` | the Win32 calls behind the pipe transport (token and pipe identity, the client open's security level, a pipe's access list, cancelling a blocked read) and its safe `pipe::{Stream, Listener}` (the `pipe` feature, off in the workspace's dependency line and turned on by `sim-api`, `emu-avd` and `sim-camera`, so xtask builds without sim-core); Windows only, empty elsewhere | |
 | `emu-whpx` | the Windows Hypervisor Platform behind safe types (partition, memory, vCPU), looked up at runtime so a host without the feature gets an `Unavailable` error; builds, and its probe test runs; no guest boots yet (the x86 machine model is [design/x86-machine-model.md](design/x86-machine-model.md)) | [#247](https://github.com/auto-mobile-oss/simee/issues/247) |
 | `emu-gfxstream` | builds, lints and tests: the loader (`LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` and `LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`, so neither the current directory nor `PATH` is searched), `pe.rs` (an import-table reader that orders the preloads; its tests, fuzz-style ones included, run on every host), `vulkan-1.dll` (the renderer's, else `System32`'s) and ANGLE on Direct3D 11. Not yet run against a real Windows renderer: the archive's layout (`DLOPENED`) and the MSVC-mangled `FrameBuffer` exports (readback, post callback) are unverified, so no guest draws through it yet | [#249](https://github.com/auto-mobile-oss/simee/issues/249) |
 | iOS crates (`sim-coresim`, `sim-netshape`, `sim-audio`) | macOS only, as before | |
-| `desktop/` | builds, lints, documents and runs its headless tests in CI's `desktop-windows` job (`ci.yml`, its own `rust-cache` entry saved by `main`), and `cargo xtask check` runs the same steps on Windows when `desktop/` changed; Inspect HTTPS is in (aws-lc builds on the MSVC runner as it does for `simee`); Ctrl+C and Ctrl+Break in its console quit it like ⌘Q (`desktop/src/signals.rs`), and a logoff or shutdown runs every window's quit through Rune's session window; the tests that need a Unix socket (a fake emulator's display socket) are unix only, and the window-drag tests are macOS only (the table above); the state directory is `%LOCALAPPDATA%\simee`, or `SIMEE_STATE_DIR`. Its headless scenes and the 3D view render on WARP (D3D12's software rasterizer, which Rune falls back to with no GPU) in the same job: `environment_snaps` and `sheet_snaps` with `SIMEE_REQUIRE_GPU` set, then `scripts/ci/windows-scenes.ps1` renders a fixed set of scenes (15 scenes at 800x870 points, 1600x1740 pixels: window scenes, settings, playback and four 3D scenes) and fails one that is blank, black or the wrong size, uploading the PNGs as the `desktop-windows-scenes` artifact; no per-host references (the tests compare regions, with wide bounds). The frame path from `emu` to `sim-android`'s client is in (above); no guest boots on Windows yet ([#247](https://github.com/auto-mobile-oss/simee/issues/247)), so no device shows | [#2009](https://github.com/auto-mobile-oss/simee/issues/2009), [#250](https://github.com/auto-mobile-oss/simee/issues/250) |
+| `desktop/` | builds, lints, documents and runs its headless tests in the `desktop-windows` job (`post-merge-desktop-windows.yml`, after each merge; its own `rust-cache` entry saved by `main`), and `cargo xtask check` runs the same steps on Windows when `desktop/` changed; Inspect HTTPS is in (aws-lc builds on the MSVC runner as it does for `simee`); Ctrl+C and Ctrl+Break in its console quit it like ⌘Q (`desktop/src/signals.rs`), and a logoff or shutdown runs every window's quit through Rune's session window; the tests that need a Unix socket (a fake emulator's display socket) are unix only, and the window-drag tests are macOS only (the table above); the state directory is `%LOCALAPPDATA%\simee`, or `SIMEE_STATE_DIR`. Its headless scenes and the 3D view render on WARP (D3D12's software rasterizer, which Rune falls back to with no GPU) in the same job: `environment_snaps` and `sheet_snaps` with `SIMEE_REQUIRE_GPU` set, then `scripts/ci/windows-scenes.ps1` renders a fixed set of scenes (15 scenes at 800x870 points, 1600x1740 pixels: window scenes, settings, playback and four 3D scenes) and fails one that is blank, black or the wrong size, uploading the PNGs as the `desktop-windows-scenes` artifact; no per-host references (the tests compare regions, with wide bounds). The frame path from `emu` to `sim-android`'s client is in (above); no guest boots on Windows yet ([#247](https://github.com/auto-mobile-oss/simee/issues/247)), so no device shows | [#2009](https://github.com/auto-mobile-oss/simee/issues/2009), [#250](https://github.com/auto-mobile-oss/simee/issues/250) |
 
 A file other processes rewrite by rename (the console's `.emulator_console_auth_token`) can fail to open on Windows with `Access is denied` while the rename lands, because the old file is pending deletion. Readers use `sim_core::hostfs::read_to_string_rewritten`, which retries that denial for about 100 ms on Windows ([#1747](https://github.com/auto-mobile-oss/simee/issues/1747)); `emu` also never replaces a token file over a read error other than a missing file, and refuses a console session when the file cannot be read (it fails closed, never to "no authentication").
 
@@ -259,6 +297,8 @@ compile on Windows imports those instead of `std::os::unix`.
 The Windows job's `rust-cache` entry is saved by `main` and restored by pull requests, like the
 Linux and macOS ones. It holds the dependencies' builds, about 220 MB of the repository's 10 GB;
 with it the workspace build took 41 s instead of 104 s on `windows-latest` (2026-11-29).
+`windows-openh264` restores the same entry and saves none, so OpenH264's C++ builds in each of
+its runs, off the `windows` job's path.
 
 ### The exploration matrix on `windows-latest`
 
@@ -424,8 +464,9 @@ and group, which catches a starved host the 1-minute load rule (`load_starved`) 
 `ondevice/` holds what runs inside a device, built with the platform's own tools ([ondevice/MAP.md](../ondevice/MAP.md)):
 `ondevice/android` is a Gradle build and `ondevice/ios` an xcodegen project. Android holds CtrlProxy, imported from
 AutoMobile with its protocol, prototype renderer, saved prototypes, template app, ProtoViewer, SDK and JUnit runner (`ondevice/android/UPSTREAM.md`: the source
-commit and what changed, #2454); iOS holds one placeholder (`dev.simee.ondevice.placeholder`, a host app with an empty
-UI-test bundle) until #2455. AutoMobile's Android fixture apps (the playground and six others) are in `ondevice/android`
+commit and what changed, #2454); iOS holds CtrlProxy's XCTest runner in its iPhone, tvOS, visionOS and watchOS variants
+with the `sdk-wire` package it builds on (`ondevice/ios/UPSTREAM.md`, #2455), and a placeholder
+(`dev.simee.ondevice.placeholder`, a host app with an empty UI-test bundle) the e2e harness installs. AutoMobile's Android fixture apps (the playground and six others) are in `ondevice/android`
 too (#2487; origin and what each is in [ondevice/android/FIXTURES.md](../ondevice/android/FIXTURES.md)). Cargo does not build either.
 
 Prerequisites:
@@ -433,20 +474,45 @@ Prerequisites:
 - Android: a JDK 21 (`JAVA_HOME` or `java` on the `PATH`; Gradle's wrapper brings Gradle itself) and an Android SDK
   with platform 37.1 and its licenses accepted (`ANDROID_HOME` or `ANDROID_SDK_ROOT`; the script also finds Android
   Studio's `~/Library/Android/sdk` and `~/Android/Sdk`). Any host.
-- iOS: macOS with Xcode (`DEVELOPER_DIR`, else the `xcode-select` one when it works, else the newest `Xcode*.app`) and
-  `xcodegen` (`brew install xcodegen`).
+- iOS: macOS with Xcode 26.6 or 27.2 (`XCODE_SUPPORTED` in the script; `DEVELOPER_DIR`, else the `xcode-select` one
+  when it works, else the newest `Xcode*.app`. Another selected Xcode gives way to an installed supported one, else
+  the script builds with it and warns; `ONDEVICE_ANY_XCODE=1` keeps the selected one), the
+  iOS, tvOS, visionOS and watchOS simulator platforms (Xcode > Settings > Components), and `xcodegen` (`brew install
+  xcodegen`; upstream pins 2.46.0). The runner builds unsigned for the simulator: no signing identity.
 
 ```bash
 scripts/ondevice-build.sh                       # android, plus ios on macOS, into ondevice/out
 scripts/ondevice-build.sh --out /tmp/od ios     # one platform, another directory
 scripts/ondevice-build.sh --test android        # the APKs, then the Android modules' unit tests
+scripts/ondevice-build.sh ios:iphone,watchos     # only those runner variants
+scripts/ondevice-build.sh ios:prototype-agent    # the prototype agent dylib (#2528): only by name, never in the default
 ```
 
 The script prints one `<kind> <path>` line per artifact: `android-apk`, `ios-app`, `ios-ui-test-runner` and
-`ios-xctestrun`. An Android APK is named for its module (`wear-fixture-debug.apk`), and one in a subdirectory for its
+`ios-xctestrun` (the placeholder), and `ctrlproxy-<variant>-app`, `-ui-test-runner` and `-xctestrun` for each runner
+variant (`iphone`, `tvos`, `visionos`, `watchos`), and with `ios:prototype-agent` (not part of `ios`'s default, so CI's
+on-device step doesn't build it) `prototype-agent-dylib` for AutoMobile's prototype agent (`ondevice/ios/prototype-agent`,
+an ad-hoc signed simulator dylib for this host's architecture; a few minutes of whole-module Swift, and it needs Xcode's
+Metal Toolchain, `xcodebuild -downloadComponent metalToolchain`, but not xcodegen), which `prototype_launch` inserts.
+simee looks for it in `SIMEE_PROTOTYPE_AGENT`, read from the environment of the process serving the call (a running
+`simee serve`'s, not the CLI's when a server answers), else takes the newest of `prototype-agent/` beside its
+executable, one directory up, and this checkout's `ondevice/out/ios/prototype-agent/`. An Android APK is named for its module (`wear-fixture-debug.apk`), and one in a subdirectory for its
 path (`playground-app-debug.apk`). By hand: `cd ondevice/android && ./gradlew assembleDebug testDebugUnitTest :protocol:test`, and
 `cd ondevice/ios && xcodegen generate && xcodebuild -project OnDevice.xcodeproj -scheme Placeholder -destination 'generic/platform=iOS Simulator'
-build-for-testing`. Build output (`build/`, `.gradle/`, `OnDevice.xcodeproj`, derived data) is not tracked.
+build-for-testing`, and for the runner `cd ondevice/ios/control-proxy && xcodegen generate && xcodebuild -project
+CtrlProxy.xcodeproj -scheme AutoMobileTest -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
+build-for-testing` (`AutoMobileTVTest`, `AutoMobileVisionTest` and `CtrlProxyWatch` with their platforms) and `swift
+test --package-path ondevice/ios/control-proxy`. To run the iPhone runner on a booted simulator:
+`TEST_RUNNER_CTRL_PROXY_IOS_PORT=8765 xcodebuild test-without-building -xctestrun <the ctrlproxy-iphone-xctestrun>
+-destination id=<udid> -only-testing:CtrlProxyUITests/CtrlProxyUITests/testRunService`, then
+`curl http://127.0.0.1:8765/health` (`TEST_RUNNER_CTRL_PROXY_IOS_TIMEOUT=<s>` ends it). Build output (`build/`,
+`.gradle/`, `OnDevice.xcodeproj`, `CtrlProxy.xcodeproj`, SwiftPM's `.build`, derived data) is not tracked.
+
+On Android, CtrlProxy is the `control-proxy` module's APK (`control-proxy-debug.apk`). `simee ctrlproxy <device> install --apk
+ondevice/out/android/control-proxy-debug.apk` installs it, `enable` adds its accessibility service to
+`enabled_accessibility_services` after the services already there, `status` reads whether it is installed, enabled, bound and
+answering `connected` on its WebSocket port, and `remove` takes the service out and uninstalls (#3324). The Linux tests run these
+steps against a fake adb; the device check, a real APK on an emu AVD, is #2456's.
 
 CI (`ci.yml`): `scripts/ci-scope.py`'s `ondevice` scope is `ondevice/` and the script. When it is set, the Linux
 `ondevice-android` job (in `ci-ok`) builds the APKs, uploads them as the `ondevice-android-apks` artifact (14 days; debug-signed test builds, not releases), and runs the Android modules' unit tests (a pull request runs only the modules it changes and their dependents, `--changed-since origin/<base>`; main runs all), and the `lint-test` macOS job runs the iOS build as one of its
@@ -467,7 +533,8 @@ simulator APIs and is the reference for behavior. Three layers check simee again
 | `cargo t` | pure logic: selection, gestures, key maps, pixel conversion |
 | `SIMEE_E2E_UDID=<udid> cargo nextest run -p simee --test e2e` | simee commands on a real device; identity matches `simctl` |
 | `scripts/parity.sh <udid>` | identity, screenshot size and pixels, and app list match `simctl` |
-| `scripts/automobile-harness.sh <udid>` | auto-mobile acquires, observes and drives a simee-booted device (private daemon; touches no other daemon) |
+| `scripts/automobile-harness.sh [--gestures] <udid>` | auto-mobile acquires, observes and drives a simee-booted device (private daemon; touches no other daemon); `--gestures` adds its `pinchOn`, `multiTouch`, `dragPath` and `dragAndDrop` in Settings, timed |
+| `scripts/e2e-harness.sh` | every API method on both platforms and backends, the CLI, MCP and desktop fronts, against a baseline ([End-to-end harness](#end-to-end-harness)) |
 
 Unit tests never read or write the developer's state, and run on a host with no `HOME` (some CI
 shells and process runners start without one, #1580): a sim-api test that drives methods keeping
@@ -478,10 +545,76 @@ in it, a private performance store; the desktop's tests do the same through `sta
 Android checks (Apple silicon): `cargo run -p simee-emu -- -avd <name> -show-kernel -verbose`, then
 `adb -s emulator-5554 shell getprop sys.boot_completed`;
 `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android`;
+both e2e suites need no `--test-threads=1`: under `cargo test` the tests that drive the front app share one in-process lock (`FRONT_APP`), and under nextest, which runs each test in its own process so that lock serializes nothing, `.config/nextest.toml`'s `device` test group (`max-threads = 1`) runs `binary(e2e)`, `binary(e2e_android)` and `binary(parity_backend)` one test at a time, across binaries too, so the e2e and parity suites can run in one nextest invocation against one device (#3449);
 `scripts/automobile-harness-android.sh emulator-5554` (AutoMobile's tools against emu).
 
 Many devices of both platforms at once: `scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556`
 runs each harness through one private AutoMobile daemon, one session per device.
+
+## End-to-end harness
+
+`scripts/e2e-harness.sh` calls every API method on real devices it makes for the run, an iOS
+simulator and an Android AVD, and deletes them afterwards. It starts a private `simee serve`
+(its own socket and state directory under the report), creates and boots the devices, and runs
+the method matrix on both platforms at once: each method on each platform `help` lists, once per
+backend (`native`, `stock`) where the method has two. Then it runs the smoke set through the CLI
+(`simee call` and a few subcommands) and the MCP server (`simee mcp` over stdio: `tools/list`
+against the method table, resources, prompts, and each smoke tool), and the desktop binary's
+scriptable flags (`--list-environments`; `--list-scenes` and `--snap` with a debug build, since a
+release build has no headless tooling).
+
+```bash
+scripts/e2e-harness.sh --smoke                          # the smoke set: about 6 minutes
+scripts/e2e-harness.sh                                  # every method: about 11 minutes
+scripts/e2e-harness.sh --simee path/to/simee --platform android --only 'screenshot|tap'
+scripts/e2e-harness.sh --update-baseline                # record this run as the baseline
+```
+
+- **Needs** an Apple-silicon Mac with Xcode (it sources `scripts/xcode-env.sh`, so an Xcode that
+  isn't selected is found) and the Android SDK with an API 36 arm64 image (`--android-image`
+  picks another), or Linux with KVM for Android alone. iOS uses the newest runtime that runs
+  `--ios-device-type` (iPhone 17 by default).
+- **Test apps**: `scripts/ondevice-build.sh` builds `Placeholder.app` and the playground APK into
+  `ondevice/out`, where the harness finds them (or `--ios-app`, `--android-apk`). Without them
+  the rows that need an installed app are skipped, saying so.
+- **The matrix** is `scripts/e2e/matrix.json`: per method, its params on each platform, its
+  phase (setup, read, act, state, teardown), whether it is in the smoke set, what it saves for
+  later calls, calls before and after it, and why a method is skipped (host-wide methods such as
+  `tooling_install`, form factors the run has no device for). A method the matrix doesn't name
+  runs with `{device}` when that is all it needs, else it is skipped with "no fixture", so a new
+  method shows up as a gap rather than passing unseen.
+- **The report**, `report.json` and `report.md` in `target/e2e/<time>/` (or `--out`): one row per
+  method, platform, backend and front, with pass, fail or skip, the time and the error; each
+  result is kept in `files/<platform>/results/`. `scripts/e2e/reports/` keeps a few curated
+  `report.md`s in the tree, each with a note saying what was edited by hand.
+- **The baseline**, `scripts/e2e/baseline.json`, is the result each row had in the recorded run.
+  The harness exits 1 on a regression: a row that fails now and didn't fail in the baseline
+  (including a row the baseline doesn't have). A known failure stays a failure in the report
+  without failing the run, and a row that passed and is now skipped is listed as lost coverage.
+  Exit 2 is a setup error (no binary, a device that didn't boot), 130 an interrupted run.
+  `--update-baseline` refuses either. A full run replaces the baseline, and a partial one
+  (`--smoke`, `--only`, one platform or front) replaces the keys of the methods it ran, so a key
+  no run produces any more doesn't stay excused.
+- **The host**: every boot goes through simee's admission gate, `--admission wait` by default
+  (`refuse` stops when the host is busy; `ignore` skips it), and create and clone refuse when
+  the host has no room (or ignore, with `--admission ignore`). With
+  `BOOT_PREFIX` set (a command and its arguments, such as `boot-slot.sh --`), the harness
+  runs `$BOOT_PREFIX true` before each boot, as `farm-bench-android.sh` does, and a gate that
+  refuses ends the run as a setup error. A method `matrix.json` doesn't name runs only when it
+  takes a `device`; one that names none could act on the whole host, so it skips until the
+  matrix says how to call it.
+- **A device that stops mid-run** (an emulator that exits) is one failure, "the device stopped
+  during the run", and that platform's remaining rows are skipped. The AVD's `simee/` logs
+  (`emu.log`, `console.log`) are copied into `files/android/emu-logs/` before the device is
+  deleted, since deleting it deletes them.
+- It stops devices only through simee (`shutdown`, `delete`) and the server by its own pid, so
+  other emulators and simulators on the host are left alone. `simee serve` and `simee mcp` run in
+  their own sessions, so a terminal's Ctrl-C (or closing it: SIGHUP) reaches only the harness,
+  which deletes the devices made so far, even when a create or boot failed partway, and still
+  writes the report. At the end it deletes any device
+  whose name carries the run's (a clone or import whose own cleanup failed).
+- `scripts/test-e2e-harness.sh` tests the harness's own logic without a device (help's params,
+  substitution, result paths, plans, the baseline compare); `scripts/check.sh` runs it.
 
 ## Install
 
@@ -495,7 +628,7 @@ codesign -s - -f --entitlements scripts/hypervisor.entitlements ~/.cargo/bin/emu
 ```
 
 Or a binary archive from the [GitHub releases](https://github.com/auto-mobile-oss/simee/releases):
-`simee-vX.Y.Z-<target>.tar.gz` holds `simee` and `emu` for `aarch64-apple-darwin` (emu already
+`simee-vX.Y.Z-<target>.tar.gz` holds `simee` and `emu` (and on macOS `ios-camera/`, the iOS camera shim `camera_link` inserts) for `aarch64-apple-darwin` (emu already
 signed), `x86_64-apple-darwin` (the CLI and the API build and start; iOS devices on Intel are
 unverified, [#241](https://github.com/auto-mobile-oss/simee/issues/241); `emu` lists, creates and
 provisions AVDs but can't boot one on an Intel Mac yet), `x86_64-unknown-linux-gnu` and
@@ -520,7 +653,13 @@ crate ships the Apache-2.0 text through a `LICENSE` symlink to the root one. The
 2. `scripts/release.sh 0.2.0` branches from `origin/main`, bumps the workspace version and the
    pins (and both lockfiles), moves the fragments (deleting them) and any Unreleased entries under `## [0.2.0] - <date>`, pushes
    `release/v0.2.0` and opens the PR.
-3. Merging it runs [release.yml](../.github/workflows/release.yml): binaries for
+3. Wait for the PR's Release dry run to pass before merging. [release.yml](../.github/workflows/release.yml)
+   runs on a release PR (and on any PR that changes it or `scripts/release/`): it builds and
+   packages every target, launches each macOS archive's `simee` and `emu` on macOS 15 (the oldest
+   macOS simee supports, so a binary built against the newest SDK that needs a newer system fails
+   here), and uploads nothing. Merging is the release, so this is where a target that can't build
+   shows: v0.5.0's failed only after its tag.
+4. Merging it runs [release.yml](../.github/workflows/release.yml): binaries for
    `aarch64-apple-darwin` (`emu` ad-hoc signed with `scripts/hypervisor.entitlements`), `x86_64-apple-darwin` and Linux
    x86_64 and aarch64, `cargo package --workspace` on macOS (each crate built from its `.crate`),
    `scripts/publish.sh` with a crates.io token from trusted publishing, then the `v0.2.0` tag and
@@ -529,7 +668,8 @@ crate ships the Apache-2.0 text through a `LICENSE` symlink to the root one. The
 Every step can be rerun: `scripts/publish.sh` skips crates whose version is already on crates.io,
 and an existing release gets its assets replaced. Dry runs: `scripts/publish.sh --dry-run`
 (packages and verifies what is missing, uploads nothing), or run the Release workflow by hand
-(builds and packages on any branch, publishes nothing).
+(`gh workflow run release.yml --ref <branch>`: builds and packages on any branch, publishes
+nothing), which a release PR also does by itself.
 
 Trusted publishing (no long-lived token in the repository): the `publish` job runs in the
 `crates-io` GitHub environment with `id-token: write`, and `rust-lang/crates-io-auth-action`
@@ -563,7 +703,7 @@ one is):
 ## Rustdoc
 
 Doc comments build with warnings denied (#611): `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
-(and the same in `desktop/`). CI's `linux`, `lint-test` and `desktop-linux` jobs and `scripts/check.sh` run it,
+(and the same in `desktop/`). CI's `linux` and `lint-test` jobs, `desktop-linux` after a merge, and `scripts/check.sh` run it,
 on macOS too (#637).
 A link to a private item, or to one that exists only on another platform (the hypervisor's `Vm`,
 the encoder's `VtEncoder`), is a plain code span, not an intra-doc link; an index like `argv[0]` in
@@ -571,13 +711,36 @@ prose is written `argv\[0\]`. Docs of macOS-only code are built by the macOS job
 
 ## Coverage
 
-CI's `linux-coverage` job runs the tests once, instrumented, beside the `linux` job, and fails under its `--fail-under-lines` floor
-(raise it with coverage, never lower it). Before the report, `scripts/coverage-prune.sh` drops any
-`.profraw` that `llvm-profdata` can't read (#758), checking them in parallel, one job per CPU
-(a workspace run leaves about 7400). A child killed while its profile runtime writes
-at exit leaves one truncated, and one bad file fails the whole merge. Each dropped file is named in
-the log (its name holds the writer's PID and binary signature) and counted in the job summary, so
-the test behind it can be found. Its tests are `scripts/test-coverage-prune.sh`.
+CI's `linux-coverage` job runs the tests once, instrumented, beside the `linux` job. After a merge
+(push, nightly, dispatch) it also reports coverage and fails under its `--fail-under-lines` floor
+(raise it with coverage, never lower it); pull requests run only the instrumented tests, since the
+report never failed on its own (#2789) and a drop under the floor is forward-fixed on main. The step is `scripts/ci/coverage-report.sh`: one
+`cargo llvm-cov report`, and only when it fails, `scripts/coverage-prune.sh` drops any `.profraw`
+that `llvm-profdata` can't read (#758), checking them in parallel, one job per CPU, and the report
+runs once more; the second report's status is the step's. A child killed while its profile runtime
+writes at exit leaves one truncated, and one bad file fails the whole merge. Each dropped file is
+named in the log and listed in the job summary with a warning.
+Pruning first cost 48-76 s a run and dropped nothing in 7 sampled runs (#3233). Only a report that
+never printed its `TOTAL` row retries: one that printed it and failed is under the floor, every
+profile merged, and pruning and merging again would only repeat the minutes (#3426). Their tests are
+`scripts/test-coverage-prune.sh` and `scripts/test-coverage-report.sh`.
+
+The report's time is the merge, and the merge is bound by the number of profiles: `llvm-profdata`
+already uses every core (4, 8 and 16 threads on a 4-CPU host: 51, 55 and 60 s), and `llvm-cov
+report` over the same data takes 2.5 s (#3426). On a 4-CPU Linux host (2026-12-12, `cargo llvm-cov
+nextest --no-report -p simee-core -p simee-a11y`, then `cargo llvm-cov report --summary-only`,
+three runs each), one profile per process (2754 files, 8.2 GB) took 54, 56 and 57 s (median 56 s)
+and a `%8m` merge pool (`simee-%8m.profraw`, 16 files, 31 MB) took 3.3, 3.3
+and 3.6 s (median 3.3 s) with the same 87.85% line total, and the tests ran in 20 s instead of 28 s.
+So the job writes its profiles to those merge pools (#3426): `LLVM_PROFILE_FILE_NAME:
+simee-%8m.profraw` in its env (cargo-llvm-cov sets `LLVM_PROFILE_FILE` itself and takes only the
+name), eight files per test binary that every process of that binary merges into at exit, instead
+of cargo-llvm-cov's one file per process (about 9600 a workspace run). On CI the report step went
+from 68-90 s to 13 s with the same 92.25% line total. Only a pool's first write can leave it
+truncated, since later writes resize it to full size first. But a truncated pool refuses every later
+merge (each such process prints "Profile Merging of file ... failed" on its stderr), so a dropped
+pool loses the counters of every process that wrote or tried to write there. It is named by its
+binary signature and pool slot, not a PID.
 
 ## Generated docs
 
@@ -589,6 +752,11 @@ the table, then run `cargo xtask docs`. A test (`simee-mcp`'s `generated_docs_ar
 either side and run `cargo xtask docs`; never merge the lines by hand. The generator is
 `crates/sim-mcp/src/docs_gen.rs` and the marker splice is `sim_core::generated`. Each tool is on
 its own line, so adding two to one toolset can't conflict.
+
+`.gitattributes` has no `merge=ours` or `linguist-generated` entry for these files: git applies
+attributes to a whole file, and docs/api.md and docs/mcp.md are mostly prose, so `merge=ours` would
+drop a prose edit and `-diff` would hide it in review. A bot that rebases runs `cargo xtask docs`
+after the rebase and commits the result.
 
 ## Linters
 
@@ -650,7 +818,7 @@ a used or moved tree), a donor of another repository, and the donor itself. Off 
 different toolchain or `Cargo.lock` is safe: cargo rebuilds what no longer matches. The test is
 `scripts/test-worktree-init.sh` (fake `uname`, `cp` and `cargo`, so it runs on any host with bash);
 it isn't wired into CI or `scripts/check.sh` yet. Timings are smoke runs only, listed under
-[not yet measured](benchmarks.md#not-yet-measured).
+[not yet measured](benchmarks-pending.md).
 
 ## Shared sccache
 
@@ -795,20 +963,29 @@ actions, and scripts no job runs reach none of them, so a docs-only pull request
 `mac-route`, `checks` and `ci-ok`; a file only macOS compiles (an iOS backend's) skips `linux`.
 The Linux `mac-cross-lint` job (macOS clippy, rustdoc and the desktop's clippy cross-compiled,
 "Linting macOS code from Linux") runs when `lint` or `desktop` does.
-`plan`, `mac-route`, `checks` (the format checks and the script and docs linters) and `ci-ok` run on every change; pushes to main, the nightly run and manual
+`plan`, `mac-route`, `checks` (the format checks, the desktop lockfile and the script and docs linters) and `ci-ok` run on every change; pushes to main, the nightly run and manual
 runs run everything.
+
+On a pull request (and a merge queue group) the jobs are `plan`, `mac-route`, `checks`, `linux`,
+`linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`, `mac-cross-lint`, `ondevice-android`, the
+macOS `lint-test` (with `mac-runner-queue` beside it when it goes to the owner's Mac) and `ci-ok`,
+each when its scope says so, plus the path-filtered workflows that still run on pull requests
+(`windows.yml` and the other `windows-*.yml`, `adb-arm64.yml`, `website-media.yml`). The jobs
+listed in "What runs after a merge" below run only on main.
 
 **macOS coverage.** A pull request runs a selected macOS set: `lint-test` runs the tests of the
 crates the change can reach, and the desktop, WHEP and on-device steps only when their scope is
 true, and those scopes are narrower than the Linux jobs' scopes: `desktop_mac` (the desktop's clippy,
 rustdoc and tests) is true for a change under `desktop/`, to code the desktop's closure compiles
 only on macOS, or to what every job reads (the lockfile, `ci.yml`, the actions, scripts the jobs
-run); a shared file `desktop-linux` also builds doesn't reach it. `streaming_mac` (the Chromium
+run); a shared file `desktop-linux` also builds doesn't reach it (`desktop-linux` now runs after
+the merge, so on a pull request such a file is linted by `mac-cross-lint` and tested on main). `streaming_mac` (the Chromium
 WHEP tests) is true for the crates the tests are about (`sim-encode`, `sim-rtc`,
 `sim-whep-tests`), for the modules of the other crates in their closure that the tests name
 (`ci-scope.py` reads them from the test crate's sources: `sim_api::video`, `sim_mcp::http`,
 `sim_core::stream`), for code only macOS compiles there, for `tests/mediamtx/`, the MediaMTX and
-Chrome scripts and the lockfile; the Linux `mediamtx` job still follows the wider `streaming`.
+Chrome scripts and the lockfile; the Linux `mediamtx` job, which followed the wider `streaming`,
+now runs after every merge (`post-merge-mediamtx.yml`).
 The desktop's tests run under nextest with the `ci` profile (`desktop/.config/nextest.toml`, its
 own workspace's file), so a flaky test retries once instead of failing the job.
 Nothing runs on macOS for a push to main. The nightly run (`schedule`, 09:23 UTC) is the full
@@ -824,14 +1001,14 @@ the owner's pull requests; forks and every other event stay hosted. Scoping fail
 fail-safe can't quietly become every pull request's scope again (a script's `$repo/target` read
 as `scripts/target` did that from late November to 2026-12-08).
 A `ci.yml` edit scopes by job block, diffed against the base: edits confined to the Linux jobs
-(`linux`, `linux-tls-off`, `linux-coverage`, `mediamtx`, `kvm-x86`, `kvm-arm64-smoke`, `checks`, and the push-only `cache-usage`, `lint-intel` and `emu-release`) set only those
+(`linux`, `linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`, `checks`, and the push-only `cache-usage`, `lint-intel` and `emu-release`) set only those
 jobs' scopes and skip the macOS `lint-test`. An edit to the preamble (triggers, `env`,
 permissions), `plan`, `mac-route`, `lint-test`, `ci-ok`, a desktop, on-device or `mac-*` job
 (their scopes also start `lint-test`), a job the table doesn't name, a YAML anchor or alias, or
 a run with no base to compare, scopes everything. Scripts and actions `lint-test` calls are
 scoped by their own paths, as before. `scripts/test-ci-scope.sh` pins
-the scope of representative paths. `windows.yml` and `software-mode.yml` scope themselves with
-`paths`/`paths-ignore`.
+the scope of representative paths. `windows.yml` scopes itself with `paths`/`paths-ignore`, and
+`software-mode.yml` its runs on main with `paths` (`ci-scope.py check` keeps them whole).
 
 **Skipping the Mac.** `lint-test` runs on a pull request only when `mac`, `desktop_mac`,
 `streaming_mac` or `ondevice` is true (`lint` alone no longer starts it). `mac` is `lint` minus the Rust
@@ -884,19 +1061,62 @@ pull requests queued ahead put it more than a commit back), and the macOS `lint-
 pull request, always hosted (`mac-route` routes only the owner's pull requests to the Mac; a
 group's payload names no author to check). A group's run is never canceled by a newer one (the
 queue drops groups itself), saves no cache entry (its ref is the group's, not main) and starts no
-`cache-prune.yml` run. The other workflows keep their `paths` filters, which `merge_group` doesn't
-support, so they don't run on it; they run again on main after the merge, and none of them is a
-required check.
+`cache-prune.yml` run. The other workflows that run on pull requests keep their `paths` filters,
+which `merge_group` doesn't support, so they don't run on it; they run again on main after the
+merge, and none of them is a required check. Nor are the post-merge workflows ("What runs after
+a merge").
 
 `scripts/check.sh` (the pre-push hook) and `cargo xtask check` run the same way, fastest first:
 the linters, then the scripts' stub tests only when a script, a workflow or a hook changed
-(about 45 s), then the docs-only exit, then fmt, clippy, rustdoc with CI's `-D warnings`, the
+(about 45 s), then the docs-only exit, then fmt, clippy, rustdoc with `-D warnings` and `--document-private-items` (CI's step has no private-items flag yet), the
 cross-clippies and the tests. CI runs those stub tests on every pull request, whatever changed:
 `checks` runs them: the ci-scope and crate maps tests, and the rest that need no
 cargo, `test-release-changelog.sh` among them, which also checks the tree's `changelog.d`
 fragments, so a fragment-only pull request is still checked. Two are the exceptions:
 `test-check-new-crates.sh` asks cargo for the workspace's crates and runs in `linux`, and
 `test-windows-matrix-summary.sh` runs in `windows-matrix.yml`.
+
+## What runs after a merge
+
+Some jobs run only on main, after the merge, so a pull request doesn't wait for them
+(2026-12-11). First the ones that never failed on a pull request, then the ones over 5 minutes
+that failed on fewer than 5 % of pull request runs and can't be split into shorter Linux jobs
+(pull request runs from 2026-11-22 to 12-11):
+
+| Workflow | Job | Pull request record | Runs on |
+|---|---|---|---|
+| `post-merge-mediamtx.yml` | `mediamtx` (simee-rtc against MediaMTX, the Chromium WHEP tests) | 0 of 131 failed, 2-3 min | push to main, nightly |
+| `post-merge-kvm-x86.yml` | `kvm-x86` (the KVM notify-cost benchmark) | 0 of 65, under a minute | push to main, nightly |
+| `mcp-conformance.yml` | `conformance` (the `linux` job runs the same test on a pull request) | 0 of 131, 1-2 min | push to main |
+| `software-mode.yml` | `boot (kvm)`, `boot (tcg)` | KVM 0 of 124, 7-8 min; TCG 1 of 133, 5-6 min | push to main that reaches its build (`paths`) |
+| `website.yml` | `build` (then `deploy`) | 1 of 111, 2.5 min median, 12-17 min p90 | push to main that touches the site (`paths`) |
+| `post-merge-desktop-windows.yml` | `desktop-windows` | 2 of 73 (2.7 %), 15 min, Windows | push to main, nightly |
+| `post-merge-desktop-linux.yml` | `desktop-linux` (x86_64 and arm64) | 2 of 165 (about 1.5 %), about 6 min | push to main, nightly |
+
+`desktop-linux` was not sharded instead: its `cargo test` step is 3.5 to 5.5 of its minutes,
+mostly compiling the test binaries, which every shard would compile again, so neither a
+clippy/test split nor a test partition brings a leg under 5 minutes. A pull request still lints
+the desktop for macOS from Linux (`mac-cross-lint`) when it can reach it, and the Mac's desktop and
+WHEP steps keep their narrow scopes (`desktop_mac`, `streaming_mac`), so a shared file the Linux
+desktop or MediaMTX job used to cover on the pull request is now covered on main.
+
+None of these is in `ci-ok` or required, and none blocks a merge. Each workflow has its own
+`workflow_dispatch`, so one of them runs alone on any branch, from a local or a cloud worklane,
+without the rest:
+
+```sh
+gh workflow run post-merge-desktop-linux.yml --ref "$BRANCH"
+gh workflow run software-mode.yml --ref "$BRANCH" -f mode=tcg   # or kvm; both by default
+gh run list --workflow post-merge-desktop-linux.yml --branch "$BRANCH" --limit 1
+```
+
+Their runs on main never cancel each other (`cancel-in-progress: false`; ci.yml's pattern: one
+running and one pending run per ref, the nightly run in its own group), so every merge that gets
+a run is checked. A red post-merge run doesn't stop merging: one worklane takes it and fixes
+forward on a branch, running just that workflow there until it is green, while the other
+pull requests keep merging. Release only from a main SHA whose post-merge workflows are green:
+those that ran for it, and for the path-filtered ones (`software-mode.yml`, `website.yml`) that
+didn't, the latest run before it.
 
 ## CI cache
 
@@ -910,13 +1130,25 @@ dependencies (#1768). The rules:
 - rust-cache's key ends in two hashes, of the environment and of the lockfile and manifests, so a
   dependency or toolchain change (any workspace `Cargo.toml`, so several times a day) adds a new
   entry beside the old one; a toolchain or Chrome pin change does the same to the
-  rust-toolchain action's `rustup-*` and the chrome action's `chrome-*` entries.
-  `scripts/ci/cache-prune.sh` deletes the older ones (#1977): per prefix (rust-cache's key without
-  its two hashes, rustup's host, Chrome's OS and arch, on main's ref) it keeps the most recently
-  created entry. Created, not last used: a pull request on the old lockfile restores the old
+  rust-toolchain action's `rustup-*` and the chrome action's `chrome-*` entries (macOS only: Linux downloads Chrome every time and
+  `emu-release` builds cold, #1977). So does a change
+  to the on-device Gradle cache's key (`ondevice-gradle-<hash>`, 3.3 GB), to the Windows system
+  image's (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`, 1.8 GB) and to QEMU's
+  (`qemu-<version>-<arch>-<OS>-v<N>`).
+  `scripts/ci/cache-prune.sh` deletes the older ones (#1977): per family (`scripts/ci/cache-prefix.jq`:
+  rust-cache's key without its two hashes, rustup's host, Chrome's OS and arch, the system image's
+  tag and ABI, QEMU's arch and OS, `ondevice-gradle` as one, on main's ref) it keeps the most
+  recently created entry. Golden images prune themselves and are left alone. The family is the key
+  without what changes with its inputs, so images with a different tag or ABI never delete each
+  other (two that differ only by API level are one family: the newer replaces the older). The
+  workflows that save QEMU (`software-mode.yml`, `bench-linux.yml`; `bench-linux-matrix.yml` only
+  restores) must pin one `QEMU_VERSION` and one `-v<N>` suffix, or each run on main would delete
+  the other's entry (`scripts/test-qemu-build.sh` checks `QEMU_VERSION`). Created, not last used: a pull request on the old lockfile restores the old
   entry, and keeping that one would delete the entry main has just saved. It has to run after
-  the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and
-  `cache-prune.yml` runs after each finished run on main of `windows.yml` and `software-mode.yml`
+  the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves (`ondevice-android` saves the
+  Gradle cache among them), and
+  `cache-prune.yml` runs after each finished run on main of `windows.yml`, `windows-x86-boot.yml` (saves the system image), `software-mode.yml` and
+  the post-merge desktop workflows (`post-merge-desktop-linux.yml`, `post-merge-desktop-windows.yml`)
   and after CI's nightly and manual runs (no `cache-usage` there); a push's CI run and a canceled
   run (a pending one a newer push replaced: it never started) start none, so a push gets two
   prunes, not one per completion (nine for one commit on 2026-12-08). (Run first thing in `cache-usage`, it deleted only the previous run's entries,
@@ -943,11 +1175,13 @@ dependencies (#1768). The rules:
   entry only with room under 8 GB for it beside the others. For the same reason the website's
   wasm build (`website.yml`) has no `rust-cache` entry, and `software-mode.yml` and
   `bench-linux.yml` provision the Android SDK with `emu -provision` on every run instead of
-  caching it (#1977).
+  caching it (#1977). `windows-x86-boot.yml` caches only the image's `kernel-ranchu` and
+  `source.properties` (about 20 MB), not the 1.8 GB system image.
 - The `cache-usage` job of `ci.yml` runs on main's pushes once CI's saving jobs are done, with
   `actions: write` (which only it and `cache-prune.yml` have): `scripts/ci/cache-prune.sh`, then
   `scripts/ci/cache-usage.sh`, which prints the
-  usage, the bytes per ref and the largest entries, and warns past 8 GB (it never fails on the size). Both
+  usage, the bytes per ref, the largest entries with their last use and main's bytes per family, and
+  warns past 8 GB, naming the largest families and any holding two entries (it never fails on the size). Both
   read the entry list through `scripts/ci/cache-list.sh`, page by page (`gh api --paginate` can
   stop after the first page). `cache-usage.sh` sums that list rather than asking
   `actions/cache/usage`, which is refreshed only every few minutes: measured right after the
@@ -980,7 +1214,7 @@ all of these hold; otherwise it runs hosted:
   `lint-test` on the Mac saves no `macos` or `desktop` cache entry (the rust-cache steps are
   skipped on self-hosted); those entries, which hosted `lint-test` runs (forks, merge groups, the
   fallback) restore, are saved only when the nightly falls back to hosted. The nightly's other
-  hosted jobs keep saving `mac-cross`, `macos-release` and the Linux and Windows entries;
+  hosted jobs keep saving `mac-cross` and the Linux and Windows entries (`emu-release` builds cold);
 - the secret `SIMEE_MAC_RUNNER_READ_TOKEN` exists and the runners it lists have an idle, online
   `simee-mac` runner, or every online one is busy and the estimated wait is shorter than a hosted
   run: `waiting / online × MAC_POOL_JOB_MINUTES + MAC_POOL_JOB_MINUTES` (the queue ahead plus its own run, 7.5 each, measured) under
@@ -1033,8 +1267,13 @@ checkout and at the end):
   when a job starts: rustdoc merges each run into cross-crate files there, and a run stopped
   mid-write left one truncated that failed every later `cargo doc` (#1507). They are shared by every job on that runner, which is fine while only the owner's pull
   requests run there: a job that wrote into them could change what later jobs build. A runner's
-  directory over `SIMEE_CI_TARGET_MAX_GB` (default 60) is emptied when a job starts and again
-  when one ends, so two runners stay near 120 GB between them. That `rm -rf` takes its path only
+  directory over `SIMEE_CI_TARGET_MAX_GB` (default 60) is cut back when a job starts and again
+  when one ends, so two runners stay near 120 GB between them. It measures after each step and
+  stops once under the cap: first the `target/*/ci/incremental/` entries no job has touched since
+  the last job started (an `incremental-stamp` file in the runner's directory marks that), then all
+  of `incremental/`, and only if the directory is still over, everything. Incremental state is
+  most of the bytes, and without it the next build recompiles only what changed, not a cold
+  build (a full wipe cost about 11 minutes in lint-test). Every `rm -rf` takes its path only
   from `RUNNER_WORKSPACE`, which Actions won't let a step overwrite, and refuses a directory that
   resolves anywhere else, so no step's `GITHUB_ENV` can point it at other files;
 - `HOME`, `TMPDIR`, `SIMEE_STATE_DIR` (the MCP audit log, token and certificate follow it),

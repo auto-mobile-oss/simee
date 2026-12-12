@@ -51,15 +51,21 @@ fn a_parent_that_is_already_gone_is_an_error_not_an_orphan() {
 }
 
 /// The wrapper isn't the emulator: with `SIMEE_FRAME_TRACE` set it must not start a trace writer
-/// (a header-only file that the analysis glob would pick up). The writer's first write comes a
-/// second in, so the wrapper has to outlive that: a shell parent runs it around a `sleep`.
+/// (a header-only file that the analysis glob would pick up). The wrapper has to outlive a
+/// writer's first write: `SIMEE_FRAME_TRACE_PERIOD_MS` brings that to 50 ms, and a shell parent
+/// runs the wrapper around a `sleep` ten times as long, a margin a loaded host keeps.
 #[test]
 fn the_wrapper_writes_no_frame_trace() {
     let emu = env!("CARGO_BIN_EXE_emu");
     let dir = std::env::temp_dir().join(format!("emu-wrapper-trace-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
-    let script = format!("{emu} __die-with-parent $$ -- sleep 3 >/dev/null 2>&1");
-    let status = Command::new("/bin/sh").args(["-c", &script]).env("SIMEE_FRAME_TRACE", dir.join("ft")).status().expect("sh");
+    let script = format!("{emu} __die-with-parent $$ -- sleep 0.5 >/dev/null 2>&1");
+    let status = Command::new("/bin/sh")
+        .args(["-c", &script])
+        .env("SIMEE_FRAME_TRACE", dir.join("ft"))
+        .env("SIMEE_FRAME_TRACE_PERIOD_MS", "50")
+        .status()
+        .expect("sh");
     assert!(status.success());
     let files: Vec<_> = std::fs::read_dir(&dir).expect("read").flatten().map(|e| e.file_name()).collect();
     let _ = std::fs::remove_dir_all(&dir);

@@ -623,7 +623,7 @@ mod tests {
         let start = Instant::now();
         for i in 1..=FRAMES {
             // The guest's `logCompositionFallback`: a new line with every frame.
-            rt.state.debug.logs.push(format!(
+            rt.state.debug.log_view.logs.push(format!(
                 "12-07 10:00:{:02}.{:03} 1 1 D RanchuHwc: logCompositionFallback frame {i}",
                 i / 60,
                 i % 60 * 16
@@ -631,7 +631,7 @@ mod tests {
             rt.frame(1.0 / 60.0);
             std::thread::sleep((start + TICK * i as u32).saturating_duration_since(Instant::now()));
         }
-        assert!(rt.state.debug.logs.len() > 100, "the pane kept taking lines: {}", rt.state.debug.logs.len());
+        assert!(rt.state.debug.log_view.logs.len() > 100, "the pane kept taking lines: {}", rt.state.debug.log_view.logs.len());
         let sc = rt.state.screen.as_ref().expect("the screen");
         let t = Instant::now();
         while sc.frames_read() < FRAMES && t.elapsed() < Duration::from_secs(5) {

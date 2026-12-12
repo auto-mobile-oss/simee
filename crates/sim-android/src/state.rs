@@ -202,6 +202,10 @@ impl Adb {
     }
 }
 
+/// How long erase waits out a phantom lock holder (a forked child's copy of a descriptor). Tests
+/// refuse on real held locks, which don't depend on the wait, so they use a short one.
+const SETTLE: std::time::Duration = if cfg!(test) { std::time::Duration::from_millis(50) } else { std::time::Duration::from_secs(2) };
+
 impl Android {
     /// Erases a shut-down AVD's user data: simee's disks in `<avd>/simee/` (user data, cache and
     /// the metadata partition with user data's key) are removed and, when the AVD's image has a
@@ -215,10 +219,15 @@ impl Android {
         // The check delete makes, made now rather than from the device's earlier look: an
         // advertisement under any name for this directory, stock's held locks, and a `-read-only`
         // boot (no instance lock) that advertised since the device was listed.
-        let busy =
-            emu_avd::running_blocker_with(&device.info.udid, &avd.dir, self.running_dir.as_deref(), &|pid| self.stock.host_args(pid))
-                .map(|b| b.to_string())
-                .or_else(|| device.running.as_ref().map(|r| format!("is running ({}, PID {})", r.serial(), r.pid)));
+        let busy = emu_avd::running_blocker_within(
+            &device.info.udid,
+            &avd.dir,
+            self.running_dir.as_deref(),
+            &|pid| self.stock.host_args(pid),
+            SETTLE,
+        )
+        .map(|b| b.to_string())
+        .or_else(|| device.running.as_ref().map(|r| format!("is running ({}, PID {})", r.serial(), r.pid)));
         if let Some(busy) = busy {
             return Err(format!("{name} {busy}; shut it down before erasing it"));
         }
@@ -227,8 +236,8 @@ impl Android {
         emu_avd::private::private_dir(&disks).map_err(|e| io(&disks, e))?;
         // Held for the whole erase: emu takes it to boot, so the AVD can't start halfway through.
         let lock_path = disks.join("instance.lock");
-        let lock = File::create(&lock_path).map_err(|e| io(&lock_path, e))?;
-        if lock.try_lock().is_err() {
+        let lock = File::create(&lock_path).map(emu_avd::Unlocking).map_err(|e| io(&lock_path, e))?;
+        if !emu_avd::try_lock_within(&lock, SETTLE) {
             return Err(format!("{name} is running (its instance lock is held); shut it down before erasing it"));
         }
         for f in emu_avd::CLONED_DISKS {

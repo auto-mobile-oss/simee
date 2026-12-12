@@ -1,7 +1,7 @@
 //! JSON Schemas for the method table's parameters, for front ends that need to describe a method's
 //! input (the MCP server's tool definitions).
 //!
-//! [`METHODS`](crate::METHODS) writes each method's parameters as a short grammar:
+//! [`METHODS`] writes each method's parameters as a short grammar:
 //!
 //! ```text
 //! device, x, y, hold_ms?, display?(main|carplay)      names; `?` optional; (a|b) choices
@@ -58,6 +58,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "from" | "to" if method == "drag_and_drop" => Obj,
         // iOS drag_and_drop (#1841): clear SpringBoard's icon-view pause so home-screen icons drag.
         "icon_drags" => Bool,
+        // mic_source (#2948): a tone's frequency in Hz and a source's gain, 0 to 1 of full scale.
+        "hz" | "gain" => Num,
+        // appearance (#2463): the host's light or dark instead of a mode.
+        "follow_host" => Bool,
         "distance_start" | "distance_end" | "rotation_degrees" | "finger_spacing" | "distance" => Num,
         "fingers" | "release_hold_ms" => Int,
         // perf_* (#664): times are Unix ms.
@@ -72,6 +76,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ttl_d" | "min_samples" => Int,
         "allow_inexact" => Bool,
         "replace" if method == "perf_baseline" => Bool,
+        // widgets (#3050): a widget id from `list`; the provider's component.
+        "id" if method == "widgets" => Int,
+        "provider" if method == "widgets" => Str,
         "id" | "app" => Str,
         // Android's alias of `bundle_id` (#802), added by `input_schema` where Android reads one.
         "package" => Str,
@@ -90,7 +97,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ops" => Objects,
         // db_* (#185); their `limit` is mem_*'s, below.
         "sql" => Str,
-        // db_query's live view: a token an earlier read answered.
+        // db_query's live view: a token an earlier read answered; install's (#3051) a switch.
+        "if_changed" if method == "install" => Bool,
         "if_changed" => Str,
         "params" if method.starts_with("db_") => Obj,
         "snapshot" | "stop_app" => Bool,
@@ -106,10 +114,18 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "restore_clipboard" | "clear" => Bool,
         // iOS input (#1177): repair a dtuhidd input switch before sending.
         "repair" => Bool,
+        // prototype (#3330): the spec (an object, JSON text or a path), the patch's ops, the host revision it builds on, an event cursor.
+        "spec" => Doc,
+        "patch" => Objects,
+        "base_revision" | "after_sequence" => Int,
+        // siri (#2486): the words said to Siri.
+        "phrase" => Str,
         // select (#1120): what to extend the selection over, and by how many steps.
         "extent" => Str,
-        // scene_record: where the video and frames go, and what the screen shows (a name or a recording)
-        "output" | "source" if method == "scene_record" => Doc,
+        // scene_record: where the video and frames go (an object, typed by `scene_output`), and what
+        // the screen shows (a name or a recording)
+        "output" if method == "scene_record" => Obj,
+        "source" if method == "scene_record" => Doc,
         // camera_* and boot's camera links (#323)
         "facing" | "source" | "kind" | "camera_back" | "camera_front" => Str,
         // ui_updates on Android (#743): the app's R8 mapping.txt on the host; the window and how
@@ -162,6 +178,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "owner" => Str,
         "ttl_s" if method == "device_lease" => Num,
         "persist" if method == "device_lease" => Bool,
+        // journal (#2462): reveal is below with the other secret-bearing flag; revert's point.
+        "to_seq" if method == "journal_revert" => Int,
         // every iOS method's device set (#409)
         "set" => Str,
         // connections (#651): add the DNS lookups the device's NAT saw as rows of their own.
@@ -189,12 +207,47 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "seconds" if matches!(method, "record_ring" | "record_save") => Int,
         // profile_vm (#186): the window in seconds and the sampling rate in Hz, both whole.
         "seconds" | "rate" if method == "profile_vm" => Int,
+        // screenshot_compare and screen_compare (#3044): two sources, an observe frame, masks and the thresholds.
+        "a" | "b" | "frame" if matches!(method, "screenshot_compare" | "screen_compare") => Str,
+        "mask" if method == "screenshot_compare" => Objects,
+        "mask_nodes" if method == "screenshot_compare" => Strings,
+        "system_masks" | "keep_text" => Bool,
+        "threshold" | "delta_e" if matches!(method, "screenshot_compare" | "screen_compare") => Num,
+        // audio_wait (#2951): what to wait for, the tone's frequency, the level that is sound and the hold time.
+        "until" if method == "audio_wait" => Str,
+        "tone_hz" | "threshold_dbfs" if method == "audio_wait" => Num,
+        "min_ms" if method == "audio_wait" => Int,
+        "gap" if method == "screenshot_compare" => Int,
+        "metric" if method == "screenshot_compare" => Str,
+        // gym_check (#2563): a task file or inline checks, the episode's seed or recorded parameters, the agent's answer.
+        "task" if method == "gym_check" => Str,
+        "checks" if method == "gym_check" => Objects,
+        "seed" if method == "gym_check" => Int,
+        "params" if method == "gym_check" => Obj,
+        "which" | "answer" if method == "gym_check" => Str,
+        // plan_run (#3339): a plan's file or YAML, values for its placeholders, whether a failure captures; the run's id.
+        "plan" if method == "plan_run" => Str,
+        "params" if method == "plan_run" => Obj,
+        "screenshots" if method == "plan_run" => Str,
+        "run" if matches!(method, "plan_run" | "plan_status" | "plan_cancel") => Str,
+        // pools, pool_run (#3435): a pool's name.
+        "name" if matches!(method, "pools" | "pool_run") => Str,
+        // sdk_request (#3338): its object payload, a deadline in ms, one of the app's processes.
+        "payload" if method == "sdk_request" => Obj,
+        "timeout_ms" if method == "sdk_request" => Int,
+        "process" if matches!(method, "sdk_request" | "sdk_capabilities") => Str,
+        // touch_latency (#2521): how many inputs to time.
+        "samples" if method == "touch_latency" => Int,
         "bytes" if method == "record_ring" => Int,
         "logs" if matches!(method, "record_ring" | "record_start") => Bool,
         // recording_events and recording_frame (#1050): a time is nanoseconds on the recording clock.
         "from_ns" | "to_ns" | "t_ns" => Int,
         "q" | "track" => Str,
         "reverse" => Bool,
+        // `reset`'s apps left alone (#2464); elsewhere a flag.
+        "keep" if method == "reset" => Strings,
+        // `reset` leaves the AutoMobile driver alone unless false (#3097).
+        "keep_driver" => Bool,
         "keep" => Bool,
         // recording_attach (#1045): a perf record to take in, and the range it covers on the recording clock.
         "record_id" => Str,
@@ -215,9 +268,14 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "side" if method == "window_mode" => Str,
         // app_ops and notification_policy (#2472): the op's name and the listener's component; the on/off fields.
         "op" | "listener" => Str,
+        // notification_post (#2471): the notification's title.
+        "title" if method == "notification_post" => Str,
         "enabled" | "dnd_access" | "listener_access" => Bool,
         // getprop (#2474): the property names to read.
         "keys" if method == "getprop" => Strings,
+        // wear (#2523): the surface's carousel-independent slot, and the watch's ambient state, surface and face.
+        "slot" if method == "wear" => Int,
+        "ambient" | "surface" | "watch_face" if method == "wear" => Str,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,
         // system and clock (#2446): do not disturb's filter, one scale for the three animations, the
@@ -238,12 +296,16 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // intent and app_links on Android (#2440): the intent's parts; the user and flags take a name or a number;
         // app_links' state is a name or a code.
         "component" => Str,
-        // launch on Android (#2439): an activity of the package; whether to wait until the app is in front.
+        // launch on Android (#2439): an activity of the package; whether to wait until the app is in
+        // front. Its extras, flags and user are typed as intent's.
         "activity" => Str,
         "wait_foreground" => Bool,
         "categories" | "domains" => Strings,
+        // open_url on iOS (#3052): where a universal link goes (auto, app).
+        "route" => Str,
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
         "user" if method == "install" => Str,
+        "reset_data" if method == "install" => Bool,
         "flags" | "user" => Doc,
         "modifiers" => Strings,
         "long_press" => Bool,
@@ -269,10 +331,17 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "simulate" => Str,
         "severity" => Num,
         "input" if method == "car_start" => Str,
+        // car_prepare (#3354): the directory of Android Auto's APKs, the languages wanted and the phone's density.
+        "dir" | "density" if method == "car_prepare" => Str,
+        "locales" if method == "car_prepare" => Strings,
         "input" | "own_encoder" => Bool,
         // car_start (#437)
         "resolution" => Str,
         "dpi" => Int,
+        // ctrlproxy (#2458): the runner's .xctestrun, and the host port it serves on.
+        "xctestrun" => Str,
+        "apk" | "version" if method == "ctrlproxy" => Str,
+        "port" if method == "ctrlproxy" => Int,
         // accessibility (#674): a size name or index, a filter name, and the on/off fields.
         "text_size" => Doc,
         "color_filter" => Str,
@@ -335,7 +404,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // startup_time (#166): starts to time (iOS also takes settle_ms and timeout_ms).
         "runs" => Int,
         // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.
-        "body_limit" | "since" | "seq" => Int,
+        "body_limit" | "since" | "seq" | "frames_after" => Int,
         // network_replay (#648): the seq of the flow to send again.
         "flow" => Int,
         "bodies" | "reveal" => Bool,
@@ -350,6 +419,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "screenshot" => Bool,
         // fold on an iPhone Duo (#883): how the hinge moves.
         "motion" | "band" => Str,
+        // rotate on an iPhone Duo (#3055): the hinge relay or a sweep.
+        "via" if method == "rotate" => Str,
         "duration" => Num,
         "booted" | "companions" | "on" | "suppressed" | "undo" | "shaped" | "settle" | "settle_foreground" | "audio" | "mute" | "sizes"
         | "offline" | "proxy" | "face" | "foreground" | "eraser" | "folded" | "continuous" | "restart" | "stream" | "stop_stream"
@@ -382,12 +453,18 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // add_media (#163): the host files, and Android's album under /sdcard/DCIM.
         "paths" => Strings,
         "album" => Str,
+        // add_files (#3047): downloads or documents.
+        "location" if method == "add_files" => Str,
         "free_mib" => Int,
         // emu's memory report (#776): the balloon's target.
         "target_mib" => Int,
         // boot, boot_many and park on Android (#2719): a balloon, and what it holds.
         "balloon" => Bool,
         "balloon_mib" => Int,
+        // boot and create on Android (#2515): hardware options.
+        "cold" | "wipe_data" => Bool,
+        "gpu" | "lcd" => Str,
+        "memory_mb" | "ram_mb" | "heap_mb" | "cores" | "disk_mb" => Int,
         "intensity" => Num,
         // environment (#1378)
         "time_of_day" | "brightness" | "heading" | "cloud_cover" | "tilt" | "roll" => Num,
@@ -642,7 +719,12 @@ pub fn input_schema(method: &str) -> Option<Value> {
         }
         properties.insert(param.name.clone(), prop);
     }
-    if properties.contains_key("bundle_id") && crate::methods::platforms(method).contains(&sim_core::platform::Platform::Android) {
+    // An iOS-only `bundle_id` (`open_url`'s, for `route: app`) has no Android alias to name.
+    let ios_only = properties.get("bundle_id").and_then(|b| b["description"].as_str()).is_some_and(|d| d.contains("iOS only"));
+    if properties.contains_key("bundle_id")
+        && !ios_only
+        && crate::methods::platforms(method).contains(&sim_core::platform::Platform::Android)
+    {
         if let Some(Value::Object(prop)) = properties.get_mut("bundle_id") {
             let text = match prop.get("description").and_then(Value::as_str) {
                 Some(text) => format!("{text}; {}", PACKAGE_ALIAS),
@@ -700,6 +782,33 @@ fn unit(method: &str, name: &str) -> Option<&'static str> {
     })
 }
 
+/// `scene_record`'s `output`: where a take goes and how it is made (`scene_record.rs` checks each
+/// value and names what is wrong with it).
+fn scene_output() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "path": {"type": "string", "description": "the video file: .mp4 for h264 and hevc_main10, .mov for the ProRes codecs"},
+            "frames_dir": {"type": "string", "description": "a directory for a PNG sequence (frame-000001.png, ...)"},
+            "fps": {"type": "integer", "minimum": 1, "maximum": 60, "default": 30},
+            "width": {"type": "integer", "minimum": 16, "maximum": 4096, "default": 1280},
+            "height": {"type": "integer", "minimum": 16, "maximum": 4096, "default": 800},
+            "renderer": {"type": "string", "enum": ["auto", "software", "gpu"], "default": "auto"},
+            "codec": {
+                "type": "string",
+                "enum": ["h264", "hevc_main10", "prores_4444", "prores_4444_xq"],
+                "default": "h264",
+                "description": "what `path` is coded as; a codec this host can't write answers unsupported and says what is missing"
+            },
+            "bitrate": {"type": "integer", "minimum": 100_000, "maximum": 240_000_000, "description": "average bits per second; not with `crf`"},
+            "crf": {"type": "integer", "minimum": 0, "maximum": 51, "description": "a constant quantizer, 0 the best; not with `bitrate`"},
+            "supersample": {"type": "integer", "minimum": 1, "maximum": 4, "default": 2, "description": "samples a pixel along each axis, at any size"},
+            "png_depth": {"type": "integer", "enum": [8, 16], "default": 8, "description": "bits a `frames_dir` PNG channel has"}
+        }
+    })
+}
+
 /// The schema of one parameter.
 fn property(method: &str, param: &Param) -> Value {
     let ty = param_type(method, &param.name);
@@ -709,12 +818,15 @@ fn property(method: &str, param: &Param) -> Value {
         Some(Ty::Int) => json!({"type": "integer"}),
         Some(Ty::Bool) => json!({"type": "boolean"}),
         Some(Ty::StrMap) => json!({"type": "object", "additionalProperties": {"type": "string"}}),
+        Some(Ty::Obj) if method == "scene_record" && param.name == "output" => scene_output(),
         Some(Ty::Obj) => json!({"type": "object"}),
         Some(Ty::Objects) => json!({"type": "array", "items": {"type": "object"}}),
         Some(Ty::Strings) => json!({"type": "array", "items": {"type": "string"}}),
         Some(Ty::Numbers) => json!({"type": "array", "items": {"type": "number"}}),
-        // An intent's flags and user take a name or a number: no example (the rule lines below are a budget's).
-        Some(Ty::Doc) if matches!(param.name.as_str(), "flags" | "user") => json!({"type": ["string", "object", "array"]}),
+        // An intent's flags and user take a name or a number (flags a list of them too): no example
+        // (the rule lines below are a budget's).
+        Some(Ty::Doc) if param.name == "flags" => json!({"type": ["string", "integer", "array"]}),
+        Some(Ty::Doc) if param.name == "user" => json!({"type": ["string", "integer"]}),
         // An example a client can copy: a budget as a list of rule lines.
         Some(Ty::Doc) => json!({"type": ["string", "object", "array"], "examples": [["frames.fps p50 >= 55 error", "cpu.pct mean <= 80"]]}),
         None => json!({}),
@@ -820,6 +932,10 @@ mod tests {
         }
         // iOS-only methods keep `bundle_id` alone.
         assert!(schema("mem_history")["properties"].get("package").is_none());
+        // `open_url`'s `bundle_id` is iOS's (`route: app`): Android ignores it, so no alias.
+        let open_url = schema("open_url");
+        assert!(open_url["properties"].get("package").is_none());
+        assert_eq!(open_url["properties"]["bundle_id"]["description"], "iOS only");
         assert_eq!(schema("launch")["required"], json!(["device", "bundle_id"]));
     }
 
@@ -975,6 +1091,7 @@ mod tests {
             (Platform::Android, "ui_updates") => text(crate::android_ui_updates::options(p)),
             (Platform::Android, "method_trace") => text(crate::android_method_trace::options(p)),
             (Platform::Android, "profile_vm") => text(crate::android_vm_profile::options(p)),
+            (Platform::Android, "touch_latency") => text(crate::touch_latency::Options::parse(p)),
             (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| {
                 Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?, crate::ui_trace::relaunch(p)?))
             })),
@@ -990,7 +1107,11 @@ mod tests {
             (_, "a11y_tree") => text(crate::a11y::options(p)),
             (_, "a11y_element") => text(crate::a11y::check_display(p)),
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
+            (_, "screenshot_compare") => text(crate::compare::shot_options(p)),
+            (_, "screen_compare") => text(crate::compare::screen_options(p)),
+            (_, "gym_check") => text(crate::gym_check::options(p)),
             (_, "thumbnail") => text(crate::thumbnail::options(p)),
+            (_, "reset") => text(crate::device_reset::keep_param(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),
             (_, "record_start") => text(crate::record::options(p)),
             (_, "frames") => text(crate::frames::window(p)),

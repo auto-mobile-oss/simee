@@ -362,6 +362,7 @@ mod tests {
             form_factor,
             sub_platform,
             runner: None,
+            physical: false,
         };
         let ipad = device("iPad mini", Some(FormFactor::Tablet), Some(SubPlatform::Apple(AppleOs::IpadOs)));
         let e = device_plan(&ipad).expect_err("an iPad");

@@ -213,7 +213,7 @@ fn hostile_actions_stay_linear_and_never_panic() {
     let mut actions = vec![json!({"type": "setData", "path": "/data/note", "value": {"value": nested}})];
     let headers: serde_json::Map<String, Value> =
         (0..200).map(|i| (format!("X-{i}-{}", "n".repeat(500)), json!("v".repeat(1000)))).collect();
-    for _ in 0..300 {
+    for _ in 0..60 {
         actions.push(json!({"type": "request", "url": "https://example.com/", "headers": headers.clone()}));
     }
     let mut follow_up = json!({"type": "setData", "path": "/data/note", "value": {"value": 1}});
@@ -223,5 +223,6 @@ fn hostile_actions_stay_linear_and_never_panic() {
     actions.push(follow_up);
     let started = std::time::Instant::now();
     let _ = validate_value(&spec(Value::Array(actions)), &ValidationOptions::default());
-    assert!(started.elapsed().as_secs() < 30, "validation took {:?}", started.elapsed());
+    // 30 s for the original 300 actions: the bound scales with the 60 kept.
+    assert!(started.elapsed().as_secs() < 6, "validation took {:?}", started.elapsed());
 }

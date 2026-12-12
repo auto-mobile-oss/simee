@@ -115,27 +115,74 @@ impl Hog {
     }
 }
 
-const BLUETOOTHD: &str = "bluetoothd crash-looping: it restarts when no Bluetooth controller answers. \
-    Fix (admin): `sudo launchctl bootout system/com.apple.bluetoothd`, or run the host with Bluetooth on; \
-    simee can't unload a system daemon without root.";
-const WIRELESS: &str = "WirelessRadioManagerd spinning: it follows radio state changes. \
-    Fix (admin): turn Wi-Fi and Bluetooth off in System Settings if the host doesn't need them, or reboot; \
-    simee can't unload a system daemon without root.";
-const SPOTLIGHT: &str = "Spotlight (mds/mdworker) indexing: if it is walking a device's data directory, \
-    exclude that directory with `touch <dir>/.metadata_never_index` (per user, no root), or `mdutil -i off` the volume as admin.";
+/// The OS a hint is written for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Os {
+    Linux,
+    MacOs,
+}
 
-/// The hint for a known offender. `name` may be cut at the kernel's name limit (macOS keeps 16
-/// bytes, Linux 15), so a long name matches by prefix.
+/// The OS this build runs on (hogs are read on Linux only, so any other non-macOS host shows none), whose hints [`hint_for`] gives.
+pub const HOST_OS: Os = if cfg!(target_os = "macos") { Os::MacOs } else { Os::Linux };
+
+/// A known offender: the names it runs as and the fix for each OS (`None`: no safe command there,
+/// so the process is reported with no hint and doesn't hold the verdict).
+struct Known {
+    names: &'static [&'static str],
+    linux: Option<&'static str>,
+    macos: Option<&'static str>,
+}
+
+/// The hint table. A name that means something else on another OS gets `None` there: `mds` is
+/// Spotlight on macOS and nothing simee knows on Linux. A `linux` hint names only `systemctl`
+/// commands, a `macos` hint only macOS tools (`launchctl`, `mdutil`).
+const KNOWN: &[Known] = &[
+    Known {
+        names: &["bluetoothd"],
+        linux: Some(
+            "bluetoothd crash-looping: it restarts when its controller doesn't answer. \
+            Fix (admin): `sudo systemctl disable --now bluetooth.service` if the host doesn't need Bluetooth, \
+            or read `journalctl -u bluetooth.service` for why it fails; simee can't stop a system service without root.",
+        ),
+        macos: Some(
+            "bluetoothd crash-looping: it restarts when no Bluetooth controller answers. \
+            Fix (admin): `sudo launchctl bootout system/com.apple.bluetoothd`, or run the host with Bluetooth on; \
+            simee can't unload a system daemon without root.",
+        ),
+    },
+    Known {
+        names: &["WirelessRadioManagerd"],
+        linux: None,
+        macos: Some(
+            "WirelessRadioManagerd spinning: it follows radio state changes. \
+            Fix (admin): turn Wi-Fi and Bluetooth off in System Settings if the host doesn't need them, or reboot; \
+            simee can't unload a system daemon without root.",
+        ),
+    },
+    Known {
+        names: &["mds", "mds_stores", "mdworker", "mdworker_shared"],
+        linux: None,
+        macos: Some(
+            "Spotlight (mds/mdworker) indexing, often of a device's data directory. \
+            Fix (admin): turn indexing off for that volume with `sudo mdutil -i off <volume>`; \
+            simee can't change it without root.",
+        ),
+    },
+];
+
+/// The hint for a known offender on this host's OS.
 pub fn hint_for(name: &str) -> Option<&'static str> {
+    hint_for_os(HOST_OS, name)
+}
+
+/// The hint for a known offender on `os`. `name` may be cut at the kernel's name limit (macOS
+/// keeps 16 bytes, Linux 15), so a long name matches by prefix.
+pub fn hint_for_os(os: Os, name: &str) -> Option<&'static str> {
     let is = |known: &str| name == known || (name.len() >= 15 && known.starts_with(name));
-    if is("bluetoothd") {
-        Some(BLUETOOTHD)
-    } else if is("WirelessRadioManagerd") {
-        Some(WIRELESS)
-    } else if ["mds", "mds_stores", "mdworker", "mdworker_shared"].iter().any(|k| is(k)) {
-        Some(SPOTLIGHT)
-    } else {
-        None
+    let k = KNOWN.iter().find(|k| k.names.iter().any(|n| is(n)))?;
+    match os {
+        Os::Linux => k.linux,
+        Os::MacOs => k.macos,
     }
 }
 
@@ -419,7 +466,7 @@ mod tests {
         assert_eq!((h.process.as_str(), h.pid), ("WirelessRadioManagerd", 10));
         assert!((h.cpu_pct - 60.0).abs() < 1.0, "{}", h.cpu_pct);
         assert_eq!(h.respawns_per_min, 0.0);
-        assert!(h.hint.is_some_and(|s| s.contains("WirelessRadioManagerd")));
+        assert_eq!(h.hint, hint_for("WirelessRadioManagerd"));
         assert!((1_000_027..=1_000_000 + WINDOW_S + 2).contains(&h.since), "{}", h.since);
     }
 
@@ -541,12 +588,43 @@ mod tests {
 
     #[test]
     fn long_names_match_known_offenders_by_prefix() {
-        assert!(hint_for("bluetoothd").is_some());
-        assert!(hint_for("WirelessRadioMan").is_some(), "macOS keeps 16 bytes");
-        assert!(hint_for("WirelessRadio").is_none());
-        assert!(hint_for("mdworker_shared").is_some());
-        assert!(hint_for("mds").is_some_and(|h| h.contains(".metadata_never_index")));
-        assert!(hint_for("rustc").is_none());
+        let mac = |n| hint_for_os(Os::MacOs, n);
+        assert!(mac("bluetoothd").is_some());
+        assert!(mac("WirelessRadioMan").is_some(), "macOS keeps 16 bytes");
+        assert!(mac("WirelessRadio").is_none());
+        assert!(mac("mdworker_shared").is_some());
+        assert!(mac("mds").is_some_and(|h| h.contains("mdutil -i off")));
+        assert!(mac("rustc").is_none());
+    }
+
+    #[test]
+    fn a_linux_hog_never_gets_a_macos_hint() {
+        const MAC_ONLY: [&str; 4] = ["launchctl", "mdutil", ".metadata_never_index", "System Settings"];
+        for k in KNOWN {
+            for n in k.names {
+                let h = hint_for_os(Os::Linux, n);
+                assert!(h.is_none_or(|h| MAC_ONLY.iter().all(|m| !h.contains(m))), "{n}: {h:?}");
+            }
+        }
+        // Names that are Spotlight and Apple's radio daemon on macOS are nothing known on Linux.
+        for n in ["mds", "mdworker", "WirelessRadioManagerd"] {
+            assert_eq!(hint_for_os(Os::Linux, n), None, "{n}");
+        }
+    }
+
+    #[test]
+    fn a_linux_bluetoothd_hint_is_a_systemctl_fix() {
+        let h = hint_for_os(Os::Linux, "bluetoothd").expect("hint");
+        assert!(h.contains("systemctl"), "{h}");
+    }
+
+    #[test]
+    fn a_macos_hint_names_no_linux_tool_and_no_unverified_marker() {
+        for k in KNOWN {
+            if let Some(h) = k.macos {
+                assert!(!h.contains("systemctl") && !h.contains("journalctl") && !h.contains(".metadata_never_index"), "{h}");
+            }
+        }
     }
 
     #[test]

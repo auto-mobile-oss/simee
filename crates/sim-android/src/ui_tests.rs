@@ -50,6 +50,7 @@ fn seq_of(update: &Update) -> (u64, u64) {
     match update {
         Update::Diff(d) => (d.base_seq, d.seq),
         Update::Reset(o) => (0, o.seq),
+        Update::Event(e) => panic!("an event, not a frame: {e:?}"),
     }
 }
 
@@ -219,6 +220,24 @@ fn watch_starts_from_a_frame_and_applies_each_diff() {
     client.release().expect("release");
 }
 
+#[test]
+fn a_watch_gives_transient_ui_events_between_its_diffs() {
+    let toast = r#"{"t":"event","type":"notification_state_changed","package":"com.example","class":"android.widget.Toast","text":["Saved"],"uptime_ms":4242}"#;
+    let clicked = r#"{"t":"event","type":"view_clicked","text":["OK"]}"#;
+    let stream = fake_server(move |op| match op {
+        "watch" => vec![observe(1, "Off"), clicked.into(), toast.into(), diff(1, 2, "Off", "On")],
+        _ => vec![],
+    });
+    let mut watch = UiClient::new(stream).expect("client").watch().expect("watch");
+    let first = watch.next(Duration::from_secs(5)).expect("next").expect("the toast");
+    let Update::Event(e) = first else { panic!("the toast first (a click isn't transient UI): {first:?}") };
+    assert_eq!((e.kind, e.text.as_deref(), e.device_uptime_ms), (sim_core::ui_events::Kind::Toast, Some("Saved"), Some(4242)));
+    assert!(e.captured_ns > 0, "stamped on receipt");
+    assert_eq!(watch.frame().seq(), 1, "an event changes no frame");
+    let next = watch.next(Duration::from_secs(5)).expect("next").expect("the diff");
+    assert_eq!(seq_of(&next), (1, 2));
+}
+
 /// The bug a second watcher caused (#2124's review): the server moved its base to a new frame
 /// without telling the watchers it had, so the next diff named a frame this watch never saw. The
 /// watch now sends `watch` again, skips diffs until the whole frame and carries on from there.
@@ -363,7 +382,7 @@ fn the_java_servers_frames_hash_and_apply_in_rust() {
         eprintln!("SKIP: no javac, java or android.jar on this host");
         return;
     };
-    let text = run_harness(&tools, &java, "SimeeUiHarness", HARNESS);
+    let text = run_harness(&tools, &java, "SimeeUiHarness");
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 4, "{text}");
     let frame = |line: &str| match Message::parse(line.as_bytes()).expect("parse") {
@@ -393,24 +412,67 @@ fn the_java_servers_frames_hash_and_apply_in_rust() {
     assert_eq!(joined.windows, first.windows);
 }
 
-/// Compiles `SimeeUi.java` with the harness class `class` (`source`) on this host's JVM, runs it
-/// and answers what it printed.
-fn run_harness(tools: &Toolchain, java: &Path, class: &str, source: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("simee-ui-jvm-{}-{class}", std::process::id()));
+/// The harness classes, as (class, source), compiled together with `SimeeUi.java`.
+const HARNESSES: [(&str, &str); 3] =
+    [("SimeeUiHarness", HARNESS), ("SimeeUiAlertHarness", ALERT_HARNESS), ("SimeeUiLinkHarness", LINK_HARNESS)];
+
+/// Where `SimeeUi.java` and every harness class are compiled, once per set of sources and javac:
+/// a directory named for a hash of them under the temp directory, so every test process (nextest
+/// runs each in its own) and every later run shares one javac. Built in a private directory and
+/// renamed into place under a file lock, so a reader never sees half a build and the other
+/// processes wait for the first one's.
+fn harness_classes(tools: &Toolchain) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for part in [SOURCE, "--release 8"].into_iter().chain(HARNESSES.iter().flat_map(|(c, s)| [*c, *s])) {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part.as_bytes());
+    }
+    hash.update(tools.javac.to_string_lossy().as_bytes());
+    let key: String = hash.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let tmp = std::env::temp_dir();
+    let done = tmp.join(format!("simee-ui-classes-{key}"));
+    if done.join("classes").is_dir() {
+        return done;
+    }
+    // Opened for read and write: Windows refuses a lock on an append-only handle.
+    // One process compiles while the others wait on the lock, then find its result.
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(tmp.join(format!("simee-ui-classes-{key}.lock")))
+        .expect("lock file");
+    lock.lock().expect("lock");
+    if done.join("classes").is_dir() {
+        return done;
+    }
+    let dir = tmp.join(format!("simee-ui-jvm-{}-{key}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("classes")).expect("dir");
     std::fs::write(dir.join("SimeeUi.java"), SOURCE).expect("source");
-    let harness = dir.join(format!("{class}.java"));
-    std::fs::write(&harness, source).expect("harness");
-    run(Command::new(&tools.javac)
-        .args(["-nowarn", "-Xlint:-options", "--release", "8", "-encoding", "UTF-8", "-cp"])
+    let mut cmd = Command::new(&tools.javac);
+    cmd.args(["-nowarn", "-Xlint:-options", "--release", "8", "-encoding", "UTF-8", "-cp"])
         .arg(&tools.android_jar)
         .arg("-d")
         .arg(dir.join("classes"))
-        .arg(dir.join("SimeeUi.java"))
-        .arg(&harness))
-    .expect("javac");
-    let cp = std::env::join_paths([dir.join("classes"), tools.android_jar.clone()]).expect("classpath");
+        .arg(dir.join("SimeeUi.java"));
+    for (class, source) in HARNESSES {
+        let file = dir.join(format!("{class}.java"));
+        std::fs::write(&file, source).expect("harness");
+        cmd.arg(file);
+    }
+    run(&mut cmd).expect("javac");
+    std::fs::rename(&dir, &done).expect("the shared classes");
+    done
+}
+
+/// Runs the harness class `class` on this host's JVM against the shared classes and answers what
+/// it printed.
+fn run_harness(tools: &Toolchain, java: &Path, class: &str) -> String {
+    let classes = harness_classes(tools).join("classes");
+    let cp = std::env::join_paths([classes, tools.android_jar.clone()]).expect("classpath");
     // UTF-8 out whatever the host's console encoding is (Windows' isn't).
     let out = Command::new(java)
         .args(["-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8", "-cp"])
@@ -419,7 +481,6 @@ fn run_harness(tools: &Toolchain, java: &Path, class: &str, source: &str) -> Str
         .output()
         .expect("java");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let _ = std::fs::remove_dir_all(&dir);
     String::from_utf8(out.stdout).expect("utf-8")
 }
 
@@ -432,7 +493,7 @@ fn the_java_server_marks_dialog_windows_alert() {
         eprintln!("SKIP: no javac, java or android.jar on this host");
         return;
     };
-    let text = run_harness(&tools, &java, "SimeeUiAlertHarness", ALERT_HARNESS);
+    let text = run_harness(&tools, &java, "SimeeUiAlertHarness");
     let got: Vec<&str> = text.lines().collect();
     assert_eq!(
         got,
@@ -488,6 +549,47 @@ public final class SimeeUiAlertHarness {
         check("keyboard", "android:id/button1");
         check("overlay", "android:id/alertTitle");
         check("system", "android:id/button2");
+    }
+}
+"#;
+
+/// A web link is `link` (#2431): Chromium (Chrome and the WebView) names a node's web role in its
+/// extras, and a `link` is a link whatever its class; another web role, or none, leaves the class's
+/// role. Says SKIP when this host has no JDK or SDK.
+#[test]
+fn the_java_server_gives_web_links_the_link_role() {
+    let Some((tools, java)) = host_jdk() else {
+        eprintln!("SKIP: no javac, java or android.jar on this host");
+        return;
+    };
+    let text = run_harness(&tools, &java, "SimeeUiLinkHarness");
+    let got: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        got,
+        [
+            "link android.view.View link",
+            "link android.widget.TextView link",
+            "group android.view.View paragraph",
+            "text android.widget.TextView null",
+            "web android.webkit.WebView null",
+        ],
+        "{text}"
+    );
+}
+
+const LINK_HARNESS: &str = r#"
+public final class SimeeUiLinkHarness {
+    static void check(String cls, boolean hasChildren, String webRole) {
+        System.out.println(SimeeUi.role(cls, true, hasChildren, webRole) + " " + cls + " " + webRole);
+    }
+
+    public static void main(String[] args) {
+        // What Chrome gives an `<a href>` on API 36: a View holding a TextView of its label.
+        check("android.view.View", true, "link");
+        check("android.widget.TextView", false, "link");
+        check("android.view.View", true, "paragraph");
+        check("android.widget.TextView", false, null);
+        check("android.webkit.WebView", true, null);
     }
 }
 "#;

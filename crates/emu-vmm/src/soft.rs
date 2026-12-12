@@ -213,6 +213,10 @@ pub struct Config {
     pub network: Arc<Mutex<sim_core::network::Conditions>>,
     /// When each TCP connection through the guest's NAT started: the console's `network flows`.
     pub nat_flows: Arc<Mutex<sim_core::network::NatFlows>>,
+    /// The console's `redir` table: host ports the NAT forwards to the guest (#3149).
+    pub redirects: Arc<crate::net::redirect::Redirects>,
+    /// The Unix socket the NAT sends the guest's `10.0.2.2:41000` to ([`crate::net::Config::sdk_socket`]).
+    pub sdk_socket: Option<std::path::PathBuf>,
     pub car: Option<Arc<pipe::car::Car>>,
     pub xr: Option<Arc<pipe::xr::Xr>>,
     /// Touchscreen size; enables the touchscreen, keyboard and rotary devices.
@@ -540,7 +544,7 @@ fn registry(
     r.register("qemud:sensors", Box::new(pipe::sensors::SensorService { sensors: cfg.sensors.clone(), clock: None }));
     r.register("clipboard", Box::new(pipe::clipboard::ClipboardService { clipboard: cfg.clipboard.clone() }));
     r.register("qemud:fingerprintlisten", Box::new(pipe::fingerprint::FingerprintService { fingerprint: cfg.fingerprint.clone() }));
-    r.register("qemud:gps", Box::new(pipe::gps::GpsService { gps: cfg.gps.clone() }));
+    r.register("qemud:gps", Box::new(pipe::gps::GpsService::new(cfg.gps.clone())));
     if let Some(xr) = &cfg.xr {
         r.register("qemud:xr_service", Box::new(pipe::xr::XrService { xr: xr.clone() }));
     }
@@ -582,17 +586,21 @@ fn console(cfg: &Config) -> virtio::console::Console {
 
 fn net(cfg: &Config) -> Box<dyn virtio::net::Backend> {
     if std::env::var("EMU_NET").is_ok_and(|v| v == "link") {
+        cfg.redirects.no_nat();
         return Box::new(virtio::net::LinkOnly);
     }
     match crate::net::Nat::new(crate::net::Config {
         network: cfg.network.clone(),
         flows: cfg.nat_flows.clone(),
+        redirects: Some(cfg.redirects.clone()),
+        sdk_socket: cfg.sdk_socket.clone(),
         data_off: Some(cfg.telephony.data_gate()),
         ..Default::default()
     }) {
         Ok(n) => Box::new(n),
         Err(e) => {
             eprintln!("emu: net: no NAT ({e}); the network is link only");
+            cfg.redirects.no_nat();
             Box::new(virtio::net::LinkOnly)
         }
     }

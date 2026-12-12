@@ -163,6 +163,17 @@ impl Adb {
         self.run(&["shell", &stop_scan_command(t)], self.deadlines.query).map_or_else(|e| e, |(_, said)| said)
     }
 
+    /// `debuggerd -b <pid>` as root (adbd already root, else `su 0`): the native stack of every thread
+    /// of the process, which `mem_wedge::deadlocked` reads after a timed-out scan. A deadlocked app
+    /// answers too: `crash_dump` reads its threads with ptrace, the app runs no code for it.
+    pub fn native_stacks(&self, pid: i32) -> Result<String, String> {
+        let command = format!("if [ \"$(id -u)\" = 0 ]; then s=; else s='su 0'; fi; $s debuggerd -b {pid}");
+        match self.run(&["shell", &command], self.deadlines.query)? {
+            (true, text) if text.contains("sysTid=") => Ok(text),
+            (_, text) => Err(failure(&format!("debuggerd -b {pid}"), &text)),
+        }
+    }
+
     /// After `am dumpheap -n <pid>` ran past its deadline: stops the guest's `am` (`cmd activity
     /// dumpheap`) simee started, best effort, so no dump is left waiting on the app.
     pub fn stop_native_dump(&self, pid: i32) -> String {
@@ -665,7 +676,11 @@ mod tests {
         rig.fake.put("hprof.sample", &tiny());
         rig.fake.put("slowpull", b"");
         let to = rig.root.join("out.hprof");
-        let e = adb.dump_heap(4321, true, &to, Duration::from_secs(1), &roomy).expect_err("timeout");
+        // The pull's limit passes once adb has been asked for it, and a process the pull left
+        // holding its pipes is waited on only briefly.
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Call, rig.fake.has_call("pull ", true));
+        crate::apps::TEST_PIPE_GRACE.set(Some(Duration::from_millis(100)));
+        let e = adb.dump_heap(4321, true, &to, crate::clock::LIMIT, &roomy).expect_err("timeout");
         assert!(e.contains("timed out"), "{e}");
         assert!(!to.exists() && !to.with_extension("hprof.partial").exists(), "the half-pulled file is removed");
     }

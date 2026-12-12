@@ -80,44 +80,11 @@ fn language(model: &Model, p: &Value) -> Result<Option<String>, String> {
     Ok(Some(lang))
 }
 
-/// The whole of the regular file at the absolute `path`, refused past `cap` bytes.
-///
-/// A relative path would resolve against the server's directory, and a device or FIFO (`/dev/zero`)
-/// passes any size check and never ends. The path is checked before it is opened, so a FIFO isn't
-/// opened (which would wait for a writer); the opened handle is checked again, and the read is
-/// bounded whatever its metadata says.
-fn read_capped(path: &str, cap: u64) -> Result<Vec<u8>, String> {
-    use std::io::Read;
-
-    if !std::path::Path::new(path).is_absolute() {
-        return Err(format!("{path}: give an absolute path"));
-    }
-    let regular = |meta: &std::fs::Metadata| -> Result<(), String> {
-        if !meta.is_file() {
-            return Err(format!("{path}: not a regular file"));
-        }
-        if meta.len() > cap {
-            return Err(format!("{path}: {} bytes is more than audio_transcribe reads ({cap})", meta.len()));
-        }
-        Ok(())
-    };
-    regular(&std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?)?;
-    let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
-    let meta = file.metadata().map_err(|e| format!("{path}: {e}"))?;
-    regular(&meta)?;
-    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-    file.take(cap + 1).read_to_end(&mut bytes).map_err(|e| format!("{path}: {e}"))?;
-    if bytes.len() as u64 > cap {
-        return Err(format!("{path}: more than audio_transcribe reads ({cap} bytes)"));
-    }
-    Ok(bytes)
-}
-
 /// Runs `audio_transcribe` on `engine`, which transcribes for `model`.
 pub(crate) fn run(engine: &mut dyn Transcriber, model: &Model, p: &Value) -> Result<Value, String> {
     let path = need_str(p, "path")?;
     let language = language(model, p)?;
-    let bytes = read_capped(path, MAX_BYTES)?;
+    let bytes = crate::params::read_capped(path, MAX_BYTES, "audio_transcribe")?;
     let pcm = sim_core::wav::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
     let duration_ms = pcm.stats().duration_ms;
     if duration_ms > MAX_SECONDS * 1000 {

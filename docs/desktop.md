@@ -1450,7 +1450,8 @@ screen at least 420), double-click it for the default width. To hide and show th
 - the View menu on macOS: Show/Hide Device List (⌘⌥S), Show/Hide Panel (⌘⌥I), Resources (⌘⌥R),
   checked while it shows, the sidebar's Logs (⌘⌥L) and Network (⌘⌥N) panes, checked while on
   screen, [Frame Rate](#frame-rate) (⌘⌥F), checked while on, and [Tabs Layout](#tabs-layout)
-  (⌘⌥T), checked while the tabs show;
+  (⌘⌥T), checked while the tabs show, and [Presentation Mode](#presentation-mode-842) (⌘⌥P;
+  Ctrl+Shift+M on Windows, where Ctrl+Shift+P is the palette), checked while on;
 - the shortcuts alone on every platform.
 
 A pane slides in and out through its outer edge while the stage widens or narrows with it, on
@@ -1648,6 +1649,21 @@ model. Each window keeps its own: the main window's in the settings file as `fra
 pop-out's by device in `popout_frame_rate`, and ⌘⌥F in a pop-out turns only that window's on or
 off. The headless scenes `hud`, `hud-android` and `hud-3d` show it with fixed data.
 
+## Presentation mode (#842)
+
+⌘⌥P, View > Presentation Mode (Ctrl+Shift+M on Windows) shows the device's canvas alone: both
+panes, the stage's toolbar and docked toggles, the gutters round the screen, the status line and
+the screenshot thumbnails go (a screenshot is still saved). The device keeps its 24-point edge
+band, and its screen takes the keyboard, so input reaches it as before. Where simee draws the title
+band (macOS, Windows) a 28-point band above the device keeps the traffic lights off it and moves
+the window. It is one field on the window's state (`presenting`), never saved, so a window always
+opens with its tools; the panes' own choices are untouched and come back on leaving. ⌘⌥P again
+leaves; a pane's shortcut (⌘⌥S, ⌘⌥I, ⌘⌥R, ⌘⌥L, ⌘⌥N) leaves first and shows its pane; Escape stays
+the device's. The headless scenes `present`, `present-android`, `present-tv` and `present-watch`
+show it. Not yet built (the plan in [docs/research/presentation-mode.md](research/presentation-mode.md)):
+the palette rows, the basic controls strip and Hide Controls, the window fitting the device,
+pop-outs, `--present`, full screen's background, the error pill and the first-time hint.
+
 ## Record button and ring (#1053)
 
 A circle at the bottom center of the stage (main window, 3D view and pop-outs, every platform and
@@ -1727,6 +1743,65 @@ to the previous or next step start.
   The file comes back as pretty JSON, so its own formatting isn't kept.
 - **Not yet.** The path isn't remembered between runs, and the preview moves the window's own
   3D view (it doesn't come back to the camera it had).
+
+## Health page (#2382, #2501, #2013)
+
+Health is a page of the left pane's bottom group beside Tooling, Recordings and Camera sources,
+shown in the stage's place in every layout with a left pane. It is the `doctor` method's report
+(the CLI's `simee doctor`, MCP's `doctor`): this host against the support matrix and the setup
+both platforms need, so a missing Xcode, an unsigned `emu`, no hypervisor or a full disk is
+said in the window and not only in a terminal.
+
+- **Layout.** Findings are grouped by area (This host, Android, Xcode, Disk space, Ports, in the
+  order `doctor` lists them). Each has a status icon and its word (OK, Info, Warning, Failed),
+  never color alone, the finding in a sentence and, when `doctor` gave one, one fix button.
+  A line at the top counts them (`1 failed, 3 warnings, 4 OK`, or `Everything checks out`).
+- **Fixes.** A command fix copies the command (a person runs it: it may need `sudo` or a
+  restart); a doc fix opens the repository's page in the browser; a method fix (the Android
+  system image install) asks on the confirmation sheet and then runs with `confirm: true`. The
+  page reads the host again after it. `storage`, which only reads, opens Tooling's Disk use.
+- **Data.** The page's own worker thread calls `doctor`: on first showing, on Re-check and after a
+  fix. A `doctor` that fails (an older build, a scoped API) is said with its reason and a
+  Re-check, never an empty list. The parsing is `health::Report::parse`, data on every host.
+- **First run.** The first time a read finds a warning or a failure, the page opens by itself as
+  a checklist above the list (what needs attention, numbered; Done puts it away) and
+  `health_first_run_done` in the settings file is set, so it happens once. A read that finds
+  nothing wrong, or none at all, leaves the flag alone. The read happens at startup in the real
+  window, never in a headless run.
+- **Empty device list.** The empty states for a missing Android SDK and an Xcode the simulator
+  service can't use (#2385) now open this page (Open Health, Check Xcode); other scan errors still
+  open Tooling.
+- **Other hosts.** On Linux and Windows the page is the same read-only list of what `doctor`
+  reports there: the Android SDK's path, KVM or the Windows Hypervisor Platform (WHPX) with the
+  PowerShell command that turns it on, disk space and ports. Apple's checks aren't reported off a
+  Mac.
+- **Not yet.** ffmpeg (the `--video-encoder ffmpeg` path) isn't a `doctor` finding, so the page
+  doesn't list it; it needs a finding in `sim_core::doctor` first. There is no setting for the
+  Android SDK's location yet, so a missing SDK's fix is a guide, not a field.
+
+Scenes: `health` (a Mac with a failure, warnings and each kind of fix), `health-first-run` (the
+same with the checklist) and `health-windows` (a Windows host under the Windows look). The bottom
+group folds its pages into a disclosure past six entries (Resources, the pages, API).
+
+## Failures page (#3495, #3438)
+
+Failures is the fifth page of the left pane's bottom group, so the group now folds its pages
+under the "Host pages" disclosure. It lists the crashes, ANRs and native crashes of every watched
+device, grouped by cause across devices (`failure_group`): a row a group with its count, kind,
+title, devices and first and last seen. Pressing a row selects the group (again to unselect) and
+shows its timeline (equal slices of its first-to-last span), its occurrences, newest first, and
+Open report, which calls `crash_reports` for the group's app on the device on the stage.
+
+- **Feed.** `failures_watch` runs on the debug panel's worker for the device on the stage when the
+  page opens and on reload, from the cursor the last answer left for that device. A failure the
+  pane already has is kept once. No wait is used, so a crash that happens while the page is open
+  appears on the next reload; there is no live follow yet.
+- **Not yet.** Open report asks for the reports and says "Open report: done"; showing the entry
+  isn't built. iOS devices have no `failures_watch`, so the page lists Android failures only.
+
+Scenes: `pane-failures` (and its light, Android and Android-light variants) lists two groups,
+`pane-failures-selected` has the first group picked and `pane-failures-empty` shows the empty text.
+The answers are inline (`failures_pane::fixture`), so the headless tests need no device.
 
 ## Events, Logs and Network while a recording plays (#1056)
 

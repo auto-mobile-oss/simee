@@ -1,9 +1,14 @@
 //! The host's side of each flow: non-blocking sockets (rustix's safe wrappers) and the host's
 //! resolver.
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpStream, UdpSocket};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use rustix::fd::AsFd;
+#[cfg(windows)]
+use rustix::fd::AsSocket;
 #[cfg(unix)]
 use rustix::net::ipproto;
 use rustix::net::{AddressFamily, SocketType};
@@ -15,7 +20,7 @@ fn family(addr: &SocketAddr) -> AddressFamily {
 }
 
 /// Starts a non-blocking connect: the stream, and whether it already connected (loopback can).
-pub fn connect(addr: SocketAddr) -> io::Result<(TcpStream, bool)> {
+pub fn connect(addr: SocketAddr) -> io::Result<(Stream, bool)> {
     start_sockets();
     let fd = rustix::net::socket(family(&addr), SocketType::STREAM, None)?;
     rustix::io::ioctl_fionbio(&fd, true)?;
@@ -32,11 +37,103 @@ pub fn connect(addr: SocketAddr) -> io::Result<(TcpStream, bool)> {
         Err(rustix::io::Errno::WOULDBLOCK) => false,
         Err(e) => return Err(e.into()),
     };
-    Ok((TcpStream::from(fd), done))
+    Ok((Stream::Tcp(TcpStream::from(fd)), done))
+}
+
+/// The host end of a guest TCP flow: a TCP socket, or the Unix socket the SDK channel's address
+/// (`10.0.2.2:41000`) maps to.
+#[derive(Debug)]
+pub enum Stream {
+    Tcp(TcpStream),
+    #[cfg(unix)]
+    Unix(sim_core::net::UnixStream),
+}
+
+impl Stream {
+    pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+        match self {
+            Stream::Tcp(s) => s.shutdown(how),
+            #[cfg(unix)]
+            Stream::Unix(s) => s.shutdown(how),
+        }
+    }
+}
+
+impl io::Read for &Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Stream::Tcp(s) => (&*s).read(buf),
+            #[cfg(unix)]
+            Stream::Unix(s) => (&*s).read(buf),
+        }
+    }
+}
+
+impl io::Write for &Stream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Stream::Tcp(s) => (&*s).write(buf),
+            #[cfg(unix)]
+            Stream::Unix(s) => (&*s).write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+impl AsFd for Stream {
+    fn as_fd(&self) -> rustix::fd::BorrowedFd<'_> {
+        match self {
+            Stream::Tcp(s) => s.as_fd(),
+            Stream::Unix(s) => s.as_fd(),
+        }
+    }
+}
+
+/// WinSock sockets are `AsSocket`, which rustix's `AsFd` stands for there.
+#[cfg(windows)]
+impl AsSocket for Stream {
+    fn as_socket(&self) -> std::os::windows::io::BorrowedSocket<'_> {
+        match self {
+            Stream::Tcp(s) => s.as_socket(),
+        }
+    }
+}
+
+/// A non-blocking connect to the Unix socket at `path`. A local connect finishes at once; a
+/// full backlog or a missing listener fails, and the guest gets RST as for a closed port.
+#[cfg(unix)]
+pub fn connect_unix(path: &Path) -> io::Result<Stream> {
+    let fd = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
+    rustix::io::ioctl_fionbio(&fd, true)?;
+    #[cfg(target_vendor = "apple")]
+    rustix::net::sockopt::set_socket_nosigpipe(&fd, true)?;
+    rustix::net::connect(&fd, &rustix::net::SocketAddrUnix::new(path)?)?;
+    Ok(Stream::Unix(fd.into()))
+}
+
+/// Windows has no `AF_UNIX` here (`sim_core::net`'s stand-ins): the SDK channel's address is
+/// refused there until the channel gets another transport.
+#[cfg(not(unix))]
+pub fn connect_unix(_path: &Path) -> io::Result<Stream> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "the SDK channel's Unix socket is not available on Windows (needs another transport)"))
+}
+
+/// A connection a redirection's listener accepted, set up as [`connect`]'s are: non-blocking,
+/// no SIGPIPE, no Nagle.
+pub fn accepted(s: TcpStream) -> io::Result<Stream> {
+    s.set_nonblocking(true)?;
+    #[cfg(target_vendor = "apple")]
+    rustix::net::sockopt::set_socket_nosigpipe(&s, true)?;
+    s.set_nodelay(true)?;
+    Ok(Stream::Tcp(s))
 }
 
 /// The outcome of a connect [`connect`] left in progress, once the socket polls writable.
-pub fn connect_result(s: &TcpStream) -> io::Result<()> {
+pub fn connect_result(s: &Stream) -> io::Result<()> {
     match rustix::net::sockopt::socket_error(s)? {
         Ok(()) => Ok(()),
         Err(e) => Err(e.into()),

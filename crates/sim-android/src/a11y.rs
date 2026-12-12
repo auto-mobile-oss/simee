@@ -5,8 +5,9 @@
 //! description or accessibility focus; `docs/research/a11y-tree.md` has the numbers and the
 //! decision. The parsing is `sim_a11y::uiautomator`.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use sim_a11y::uiautomator_wire::{self, Printed};
 use sim_a11y::{A11yNode, uiautomator};
 
 use crate::apps::Adb;
@@ -40,6 +41,72 @@ impl Adb {
             }
         }
         Err(format!("uiautomator couldn't dump the screen ({last})"))
+    }
+}
+
+/// What a dump prints when another UiAutomation client (simee's UI reader, a running uiautomator
+/// or an instrumentation test) holds the connection: the system kills it.
+const KILLED: &str = "Killed";
+
+/// How long a stock action's `input` lines get (a long press holds for a second).
+const INPUT_LIMIT: Duration = Duration::from_secs(20);
+
+impl Adb {
+    /// Android's stock observe read (#2432): `uiautomator_wire::READ` in one `exec-out`, the
+    /// uptime, the display's size and density and an uncompressed dump, with the round trip's
+    /// time. An animating screen is tried again as [`Adb::a11y_tree`] does; a dump the system
+    /// killed because another UiAutomation client holds the connection says so.
+    pub fn stock_read(&self) -> Result<(Printed, Duration), String> {
+        let mut last = String::new();
+        for _ in 0..ATTEMPTS {
+            let start = Instant::now();
+            let (_, text) = self.run(&["exec-out", uiautomator_wire::READ], DUMP_LIMIT)?;
+            let took = start.elapsed();
+            let printed = uiautomator_wire::split_read(&text);
+            if printed.xml.contains("<hierarchy") {
+                return Ok((printed, took));
+            }
+            if printed.xml.lines().any(|l| l.trim() == KILLED) {
+                return Err("another UiAutomation client holds the device's accessibility connection, so uiautomator's dump was \
+                            killed: simee's UI reader (`observe_stop` releases it), a uiautomator or an instrumentation test"
+                    .into());
+            }
+            last = first_line(&printed.xml).to_owned();
+            if !TRANSIENT.iter().any(|t| text.contains(t)) {
+                break;
+            }
+        }
+        Err(format!("uiautomator couldn't dump the screen ({last})"))
+    }
+
+    /// Runs a stock action's `input` lines (`uiautomator_wire::StockInput::script`) off the
+    /// host's command line, since they may type a secret. Once they were handed to the shell, any
+    /// failure (a nonzero exit, a timeout, a lost connection) may have left part of them done: the
+    /// error says so (`ui::MAY_HAVE_RUN`) and never holds the lines. Only a failure to start adb
+    /// at all, before anything was sent, is answered as it is.
+    pub fn stock_input(&self, script: &str) -> Result<(), String> {
+        self.stock_input_within(script, INPUT_LIMIT)
+    }
+
+    fn stock_input_within(&self, script: &str, limit: Duration) -> Result<(), String> {
+        let hide = |text: &str| {
+            let mut out = text.replace(script, "***");
+            for line in script.split(" && ").filter(|l| !l.is_empty()) {
+                out = out.replace(line, "***");
+            }
+            out
+        };
+        let (ok, text) = match self.shell_unlisted(script, limit) {
+            Ok(r) => r,
+            Err(e) if e == crate::apps::NO_ADB || e.starts_with("couldn't run ") => return Err(e),
+            Err(e) => {
+                return Err(format!("{}: `input` failed partway ({})", crate::ui::MAY_HAVE_RUN, first_line(&hide(&e))));
+            }
+        };
+        if ok {
+            return Ok(());
+        }
+        Err(format!("{}: `input` failed partway ({})", crate::ui::MAY_HAVE_RUN, first_line(&hide(&text))))
     }
 }
 
@@ -111,6 +178,59 @@ cat "$d/answer-$n"
         assert!(why.contains("null root node"), "{why}");
         assert_eq!(calls(&dir).len(), 3, "three attempts");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    const READ_SETTINGS: &str = include_str!("../../sim-a11y/testdata/a11y-uiautomator-read-api36-settings.txt");
+
+    #[test]
+    fn a_stock_read_is_one_exec_out_of_uptime_size_density_and_an_uncompressed_dump() {
+        let (dir, adb) = rig("stock", &[READ_SETTINGS]);
+        let (printed, _) = adb.stock_read().expect("read");
+        assert_eq!((printed.uptime_ms, printed.size, printed.density), (Some(75_240), Some((720, 1280)), Some(320)));
+        assert_eq!(
+            calls(&dir),
+            ["-s emulator-5554 exec-out cat /proc/uptime; wm size; wm density; uiautomator dump /dev/tty"],
+            "not --compressed: the views accessibility ignores are read, as natively"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stock_read_killed_by_another_uiautomation_client_says_who_holds_it() {
+        let (dir, adb) = rig("killed", &["90.1 1.0\nPhysical size: 720x1280\nPhysical density: 320\nKilled \n"]);
+        let why = adb.stock_read().expect_err("busy");
+        assert!(why.contains("another UiAutomation client holds") && why.contains("observe_stop"), "{why}");
+        assert_eq!(calls(&dir).len(), 1, "not tried again");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stock_input_runs_on_the_shells_input_and_a_failure_may_have_run() {
+        let (dir, adb) = rig("input", &[""]);
+        adb.stock_input("input tap 1 2 && input text 'secret'").expect("ran");
+        assert_eq!(calls(&dir), ["-s emulator-5554 shell -T"], "the lines are on its input, not its command line");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (dir, mut adb) = rig("input-fails", &[""]);
+        write_script(&dir.join("adb"), "echo \"Error: input text 'secret' failed\"; exit 1");
+        adb.adb = dir.join("adb");
+        let why = adb.stock_input("input text 'secret'").expect_err("failed");
+        assert!(why.starts_with(crate::ui::MAY_HAVE_RUN) && !why.contains("secret"), "{why}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stock_input_that_times_out_may_have_run() {
+        let (dir, mut adb) = rig("input-slow", &[""]);
+        write_script(&dir.join("adb"), "sleep 5");
+        adb.adb = dir.join("adb");
+        let why = adb.stock_input_within("input text 'secret'", Duration::from_millis(300)).expect_err("timed out");
+        assert!(why.starts_with(crate::ui::MAY_HAVE_RUN) && why.contains("timed out") && !why.contains("secret"), "{why}");
+        let (dir2, mut adb) = rig("input-nospawn", &[""]);
+        adb.adb = dir2.join("missing-adb");
+        let why = adb.stock_input("input tap 1 2").expect_err("not started");
+        assert!(!why.contains(crate::ui::MAY_HAVE_RUN), "nothing was sent: {why}");
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(dir2);
     }
 
     #[test]

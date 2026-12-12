@@ -377,7 +377,14 @@ pub fn port_lock_dir() -> Option<PathBuf> {
 /// for an instant when it's free, so an emu claiming that port at the same moment may see it
 /// taken: launchers that pass `-port` retry on another pair when emu exits with [`PORT_TAKEN`].
 pub fn port_claimed(dir: &Path, port: u16) -> bool {
-    std::fs::File::open(dir.join(format!("{port}.lock"))).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    std::fs::File::open(dir.join(format!("{port}.lock"))).is_ok_and(lock_held)
+}
+
+/// Whether another descriptor holds `file`'s lock. A free probe is unlocked before `file` is
+/// dropped (`Unlocking`), not left to the close: a forked copy of the descriptor would keep the lock held and make emu's
+/// single-try claim of a free port answer [`PORT_TAKEN`] (#3260).
+fn lock_held(file: std::fs::File) -> bool {
+    matches!(Unlocking(file).try_lock(), Err(std::fs::TryLockError::WouldBlock))
 }
 
 /// The environment variable that narrows the console ports simee's own boots pick from:
@@ -446,9 +453,69 @@ pub fn emu_ports() -> std::result::Result<std::ops::RangeInclusive<u16>, String>
 /// What emu says (in its exit error) when `-port N`'s claim is held by another instance.
 pub const PORT_TAKEN: &str = "is taken by another simee instance";
 
+/// How long a lock is waited for while a forked child that hasn't yet `exec`ed may hold a copy of it.
+/// Tests shorten it: a phantom holder in them lets go after 100 ms.
+const SETTLE: std::time::Duration = if cfg!(test) { std::time::Duration::from_millis(300) } else { std::time::Duration::from_secs(2) };
+
+/// A held lock file that lets go with `unlock()` before it closes. A `flock` belongs to the open
+/// file description, so a child another thread forked and hasn't yet `exec`ed holds a copy of it:
+/// closing our descriptor alone leaves the lock held until that `exec`.
+pub struct Unlocking(pub std::fs::File);
+
+impl std::ops::Deref for Unlocking {
+    type Target = std::fs::File;
+    fn deref(&self) -> &std::fs::File {
+        &self.0
+    }
+}
+
+impl Drop for Unlocking {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Takes `lock`, waiting out a phantom holder for a moment. A child another thread of this process
+/// forked and hasn't yet `exec`ed holds a copy of every open descriptor, and the lock lives with
+/// the open file: it looks taken for the few milliseconds until that `exec`, though its owner
+/// has closed it. A real holder (a running emulator) keeps it, so this is bounded.
+pub fn try_lock_settled(lock: &std::fs::File) -> bool {
+    try_lock_within(lock, SETTLE)
+}
+
+/// [`try_lock_settled`] waiting `wait` instead of the settle, for a caller whose tests can't pay it.
+pub fn try_lock_within(lock: &std::fs::File, wait: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if lock.try_lock().is_ok() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Whether `lock` stays held by another open file for the settle of [`try_lock_settled`]. When it
+/// is free, it is taken by `lock` on return (the caller unlocks it).
+fn held_settled(lock: &std::fs::File, wait: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match lock.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            _ => return false,
+        }
+        if std::time::Instant::now() >= deadline {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// Lock files the stock emulator keeps in an AVD directory while it runs it: `multiinstance.lock`
 /// (a file lock) and `hardware-qemu.ini.lock` (holds its PID). Also simee's own.
-fn held_lock(dir: &Path) -> Option<PathBuf> {
+fn held_lock(dir: &Path, wait: std::time::Duration) -> Option<PathBuf> {
     let candidates = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -458,7 +525,8 @@ fn held_lock(dir: &Path) -> Option<PathBuf> {
         .chain(std::iter::once(state_dir(dir).join("instance.lock")));
     for path in candidates {
         let Ok(f) = std::fs::File::open(&path) else { continue };
-        if matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
+        // Waits out a phantom holder (see `try_lock_settled`): a real one costs the wait.
+        if held_settled(&f, wait) {
             return Some(path);
         }
         // Held by us now if the lock was free: Windows' locks are mandatory, so reading the file
@@ -509,6 +577,34 @@ pub fn running_blocker(name: &str, dir: &Path, running: Option<&Path>) -> Option
 /// [`running_blocker`] with the command line of a process given by `args` (`None` when it has
 /// gone) instead of asked of the host. A stock advertisement counts only when [`advertised_live`].
 pub fn running_blocker_with(name: &str, dir: &Path, running: Option<&Path>, args: &dyn Fn(i32) -> Option<String>) -> Option<Busy> {
+    running_blocker_within(name, dir, running, args, SETTLE)
+}
+
+/// [`running_blocker_with`] waiting out a phantom lock holder for `settle` instead of `SETTLE`.
+pub fn running_blocker_within(
+    name: &str,
+    dir: &Path,
+    running: Option<&Path>,
+    args: &dyn Fn(i32) -> Option<String>,
+    settle: std::time::Duration,
+) -> Option<Busy> {
+    blocker(name, dir, running, args, settle)
+}
+
+/// [`running_blocker_with`] for a listing: a held lock is reported as it is seen, without waiting out
+/// a phantom holder (a forked child's copy), so a listing never pays `SETTLE` per running AVD.
+/// Erase, delete and export use the settled one.
+pub fn running_blocker_now_with(name: &str, dir: &Path, running: Option<&Path>, args: &dyn Fn(i32) -> Option<String>) -> Option<Busy> {
+    blocker(name, dir, running, args, std::time::Duration::ZERO)
+}
+
+fn blocker(
+    name: &str,
+    dir: &Path,
+    running: Option<&Path>,
+    args: &dyn Fn(i32) -> Option<String>,
+    settle: std::time::Duration,
+) -> Option<Busy> {
     let real = dir.canonicalize().ok();
     let advertised = running.map(running_instances_in).unwrap_or_default().into_iter().find(|r| {
         let this_avd = match r.avd_dir.as_deref() {
@@ -520,7 +616,7 @@ pub fn running_blocker_with(name: &str, dir: &Path, running: Option<&Path>, args
     if let Some(r) = advertised {
         return Some(Busy::Advertised(r));
     }
-    held_lock(dir).map(Busy::Locked)
+    held_lock(dir, settle).map(Busy::Locked)
 }
 
 /// Whether the advertisement `r` still names its emulator: simee's `emu` removes its own on exit,
@@ -1091,8 +1187,8 @@ impl Env {
         let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
         // Held while copying, so the golden can't start (or is refused if it's running).
         let lock_path = src_disks.join("instance.lock");
-        let lock = std::fs::File::create(&lock_path).map_err(|e| io(&lock_path, e))?;
-        if lock.try_lock().is_err() {
+        let lock = std::fs::File::create(&lock_path).map(Unlocking).map_err(|e| io(&lock_path, e))?;
+        if !try_lock_settled(&lock) {
             return Err(Error::Config(format!("{golden} is running; stop it before cloning it")));
         }
         let sysdir = src.get("image.sysdir.1").unwrap_or_default().to_owned();
@@ -1244,6 +1340,12 @@ pub const STATE_DIR: &str = "simee";
 /// `<avd>/simee`: an AVD's emu state.
 pub fn state_dir(avd_dir: &Path) -> PathBuf {
     avd_dir.join(STATE_DIR)
+}
+
+/// The SDK channel's native endpoint (`<avd>/simee/sdk.sock`): emu sends the guest's connections to
+/// `10.0.2.2:41000` there (docs/design/sdk-channel.md "Arming and discovery").
+pub fn sdk_socket(avd_dir: &Path) -> PathBuf {
+    state_dir(avd_dir).join("sdk.sock")
 }
 
 /// The simee disks a clone gets from its golden AVD (`<avd>/simee/`): user data, the cache
@@ -1574,6 +1676,74 @@ mod tests {
     fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<PathBuf> {
         let pairs: Vec<(String, PathBuf)> = pairs.iter().map(|(k, v)| ((*k).to_owned(), PathBuf::from(v))).collect();
         move |k: &str| pairs.iter().find(|(name, _)| name == k).map(|(_, v)| v.clone())
+    }
+
+    #[test]
+    fn an_unlocking_guard_frees_the_lock_though_a_forked_copy_of_the_descriptor_lives() {
+        let path = std::env::temp_dir().join(format!("emu-avd-unlocking-{}.lock", std::process::id()));
+        let guard = Unlocking(std::fs::File::create(&path).expect("create"));
+        guard.try_lock().expect("taken");
+        // What a child forked and not yet exec'd holds: another descriptor of the same open file.
+        let forked = guard.try_clone().expect("copy");
+        drop(guard);
+        let next = std::fs::File::create(&path).expect("open");
+        assert!(next.try_lock().is_ok(), "freed by the guard, not by the copy's close");
+        drop(forked);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_free_port_probe_leaves_no_lock_though_a_forked_copy_of_the_descriptor_lives() {
+        let path = std::env::temp_dir().join(format!("emu-avd-probe-{}.lock", std::process::id()));
+        let probe = std::fs::File::create(&path).expect("create");
+        // What a child forked during the probe holds: another descriptor of the same open file.
+        let forked = probe.try_clone().expect("copy");
+        assert!(!lock_held(probe), "free");
+        let next = std::fs::File::create(&path).expect("open");
+        assert!(next.try_lock().is_ok(), "the probe left a phantom holder");
+        drop(forked);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_lock_a_forked_child_copy_still_holds_is_taken_once_it_is_gone() {
+        let path = std::env::temp_dir().join(format!("emu-avd-settle-{}.lock", std::process::id()));
+        let phantom = std::fs::File::create(&path).expect("create");
+        phantom.lock().expect("hold");
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(phantom);
+        });
+        let ours = std::fs::File::create(&path).expect("open");
+        assert!(try_lock_within(&ours, std::time::Duration::from_secs(10)), "taken after the phantom's end");
+        releaser.join().expect("join");
+        // A holder that never lets go is still refused, once the wait is over.
+        let other = std::fs::File::create(&path).expect("open");
+        assert!(!try_lock_within(&other, std::time::Duration::from_millis(50)));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_lock_file_a_forked_child_copy_holds_for_a_moment_is_not_a_running_emulator() {
+        let dir = std::env::temp_dir().join(format!("emu-avd-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("multiinstance.lock");
+        let phantom = std::fs::File::create(&path).expect("create");
+        phantom.lock().expect("hold");
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(phantom);
+        });
+        assert_eq!(held_lock(&dir, SETTLE), None, "free once the phantom is gone");
+        releaser.join().expect("join");
+        // A lock that is held stays a refusal after the wait.
+        let holder = std::fs::File::create(&path).expect("open");
+        holder.lock().expect("hold");
+        assert_eq!(held_lock(&dir, std::time::Duration::ZERO), Some(path.clone()), "a listing doesn't wait");
+        assert_eq!(held_lock(&dir, SETTLE), Some(path));
+        drop(holder);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

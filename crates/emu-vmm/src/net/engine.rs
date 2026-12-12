@@ -1,7 +1,7 @@
 //! The NAT's net thread: guest frames in, host sockets out, and back.
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -12,8 +12,9 @@ use smoltcp::phy::{self, Checksum, DeviceCapabilities, Medium};
 use smoltcp::socket::tcp;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpListenEndpoint};
 
-use super::host::{self, Resolver};
+use super::host::{self, Resolver, Stream};
 use super::packet::{self, Frame, Link};
+use super::redirect::{self, Listener, Redirects, Sock};
 use super::shape::{self, Bucket, Downlink, Loss};
 use crate::notify::Wakeup;
 use sim_core::network::Conditions;
@@ -29,6 +30,14 @@ const DNS_IDLE: Duration = Duration::from_secs(10);
 const PING_IDLE: Duration = Duration::from_secs(10);
 /// Datagrams read from one socket per pass, so one busy flow can't starve the rest.
 const DATAGRAMS_PER_PASS: usize = 64;
+/// Connections accepted from one redirection's listener per pass.
+const ACCEPTS_PER_PASS: usize = 16;
+/// How long a redirected connection waits for the guest to answer its SYN (or, once open, to
+/// acknowledge data it holds) before it is given up and the host's side closed.
+const INBOUND_TIMEOUT: smoltcp::time::Duration = smoltcp::time::Duration::from_secs(60);
+/// Where the gateway's own ports for redirected connections start when the host client's
+/// port is taken (the guest's ephemeral range starts above it).
+const INBOUND_PORTS: u16 = 20000;
 
 /// smoltcp's link: frames from the guest wait in `rx`; frames for it collect in `tx` until the
 /// pass hands them over. `limit` is how many more the guest's queue takes this pass.
@@ -137,7 +146,7 @@ enum TcpState {
 }
 
 struct TcpFlow {
-    stream: TcpStream,
+    stream: Stream,
     state: TcpState,
     ready: PollFlags,
     /// The host closed its half (read returned 0).
@@ -153,7 +162,7 @@ struct TcpFlow {
 }
 
 impl TcpFlow {
-    fn new(stream: TcpStream, state: TcpState) -> TcpFlow {
+    fn new(stream: Stream, state: TcpState) -> TcpFlow {
         TcpFlow {
             stream,
             state,
@@ -199,6 +208,14 @@ struct UdpFlow {
     queries: Option<u32>,
 }
 
+/// A host client of a UDP redirection, as the guest sees it: 10.0.2.2 at the client's port.
+/// What the guest sends there goes back to the client from the redirection's socket.
+struct InboundUdp {
+    sock: Arc<UdpSocket>,
+    client: SocketAddr,
+    deadline: Instant,
+}
+
 struct PingFlow {
     sock: UdpSocket,
     guest: Ipv4Addr,
@@ -211,6 +228,8 @@ enum Slot {
     Tcp(Key),
     Udp(Key),
     Ping((Ipv4Addr, u16)),
+    /// A redirection's listener, by its index in `listeners`.
+    Listen(usize),
 }
 
 /// Frames the NAT builds itself (UDP, ICMP), addressed to the guest's MAC once it is known.
@@ -263,6 +282,14 @@ pub struct Engine {
     /// `network loss`, shaped or not: the guest's IP packets dropped as they cross the NAT,
     /// from the guest before it acts on them and for the guest as they reach its queue.
     loss: Loss,
+    /// The console's `redir` table, and the listeners taken from it (#3149).
+    redirects: Option<Arc<Redirects>>,
+    listeners: Vec<Listener>,
+    /// UDP redirections' clients, by both endpoints as the guest sees them (the guest's address
+    /// and the gateway's, at the client's port or another when a flow has that one), as `udp` is.
+    inbound_udp: HashMap<Key, InboundUdp>,
+    /// The next gateway port to try for a redirected connection whose client port is taken.
+    inbound_port: u16,
 }
 
 /// How often an unshaped engine looks at the console's conditions (a shaped one looks every
@@ -298,6 +325,10 @@ impl Engine {
         iface.set_any_ip(true);
         let dns = lock(&cfg.flows).dns.clone();
         Engine {
+            redirects: cfg.redirects.clone(),
+            listeners: Vec::new(),
+            inbound_udp: HashMap::new(),
+            inbound_port: INBOUND_PORTS,
             loss: Loss::new(cfg.loss_seed.unwrap_or_else(shape::clock_seed)),
             resolver: Resolver::new(cfg.dns.clone()),
             dns,
@@ -331,7 +362,7 @@ impl Engine {
         loop {
             let timeout = self.timeout().map(|d| Timespec { tv_sec: d.as_secs() as _, tv_nsec: d.subsec_nanos() as _ });
             let woke = {
-                let mut fds = Vec::with_capacity(1 + self.tcp.len() + self.udp.len() + self.ping.len());
+                let mut fds = Vec::with_capacity(1 + self.tcp.len() + self.udp.len() + self.ping.len() + self.listeners.len());
                 slots.clear();
                 fds.push(PollFd::new(&wait, PollFlags::IN));
                 for (k, f) in &self.tcp {
@@ -340,6 +371,19 @@ impl Engine {
                         fds.push(PollFd::new(&f.stream, ev));
                         slots.push(Slot::Tcp(*k));
                     }
+                }
+                // New connections wait in their listeners' backlogs while the TCP cap is reached,
+                // and datagrams in their sockets while the guest's queue is full.
+                let now = Instant::now();
+                for (i, l) in self.listeners.iter().enumerate() {
+                    match &l.sock {
+                        Sock::Tcp(t) if self.tcp.len() < self.cfg.limits.tcp && !l.paused(now) => {
+                            fds.push(PollFd::new(&**t, PollFlags::IN))
+                        }
+                        Sock::Udp(u) if !self.wire.blocked => fds.push(PollFd::new(&**u, PollFlags::IN)),
+                        _ => continue,
+                    }
+                    slots.push(Slot::Listen(i));
                 }
                 // A datagram read while the guest's queue is full would be dropped: they wait
                 // in their host sockets until the guest takes frames (the device wakes this).
@@ -369,6 +413,12 @@ impl Engine {
                     continue;
                 }
                 let ready = match slot {
+                    Slot::Listen(i) => {
+                        if let Some(l) = self.listeners.get_mut(*i) {
+                            l.ready = true;
+                        }
+                        continue;
+                    }
                     Slot::Tcp(k) => self.tcp.get_mut(k).map(|f| &mut f.ready),
                     Slot::Udp(k) => self.udp.get_mut(k).map(|f| &mut f.ready),
                     Slot::Ping(k) => self.ping.get_mut(k).map(|f| &mut f.ready),
@@ -410,7 +460,15 @@ impl Engine {
                 t = Some(t.map_or(left, |t| t.min(left)));
             }
         }
-        let deadlines = self.udp.values().map(|f| f.deadline).chain(self.ping.values().map(|f| f.deadline));
+        // Only a pause still ahead is a deadline: a past one would be a zero timeout.
+        let paused = self.listeners.iter().filter_map(|l| l.paused_until).filter(|d| *d > now);
+        let deadlines = self
+            .udp
+            .values()
+            .map(|f| f.deadline)
+            .chain(self.ping.values().map(|f| f.deadline))
+            .chain(self.inbound_udp.values().map(|f| f.deadline))
+            .chain(paused);
         for d in deadlines {
             let left = d.saturating_duration_since(now);
             t = Some(t.map_or(left, |t| t.min(left)));
@@ -423,6 +481,16 @@ impl Engine {
             self.clear();
         }
         self.apply_conditions();
+        if let Some(l) = self.redirects.as_ref().and_then(|r| r.take_changed()) {
+            let (l, generation) = l;
+            // A deleted UDP redirection's clients go with it, so its host port closes now.
+            self.inbound_udp.retain(|_, f| l.iter().any(|l| matches!(&l.sock, Sock::Udp(u) if Arc::ptr_eq(u, &f.sock))));
+            self.listeners = l;
+            // The deleted listeners are closed now: `redir del` is waiting on it.
+            if let Some(r) = &self.redirects {
+                r.release(generation);
+            }
+        }
         // Held back by the upload bucket, `inbox` can be nonempty here; unshaped it never is.
         let held_back = !self.inbox.is_empty();
         if !held_back {
@@ -471,6 +539,7 @@ impl Engine {
         }
         self.poll_iface();
         self.service_connects();
+        self.accept_inbound();
         self.service_tcp();
         self.poll_iface();
         self.reap();
@@ -479,7 +548,9 @@ impl Engine {
         self.flush();
         #[cfg(test)]
         self.shared.shaper_built.store(self.shaping.is_some(), Ordering::Relaxed);
-        self.shared.flows.store(self.tcp.len() + self.udp.len() + self.ping.len(), Ordering::Relaxed);
+        #[cfg(test)]
+        self.shared.down_room.store(self.shaping.as_ref().map_or(usize::MAX, |s| s.down.room()), Ordering::Relaxed);
+        self.shared.flows.store(self.tcp.len() + self.udp.len() + self.ping.len() + self.inbound_udp.len(), Ordering::Relaxed);
     }
 
     fn poll_iface(&mut self) {
@@ -597,6 +668,7 @@ impl Engine {
         self.tcp.clear();
         self.udp.clear();
         self.ping.clear();
+        self.inbound_udp.clear();
         self.wire.rx.clear();
         self.wire.tx.clear();
         self.out.guest_mac = None;
@@ -659,14 +731,21 @@ impl Engine {
             self.wire.rx.push_back(syn);
             return;
         }
-        let Some(to) = self.host_addr(key.1) else {
+        // The SDK channel's address goes to its Unix socket, not the host's loopback.
+        let sdk = self.cfg.sdk_socket.clone().filter(|_| *key.1.ip() == self.cfg.gateway && key.1.port() == super::SDK_PORT);
+        let to = if sdk.is_some() { Some(SocketAddr::V4(key.1)) } else { self.host_addr(key.1) };
+        let Some(to) = to else {
             self.wire.rx.push_back(syn);
             return;
         };
         // The guest's socket exists from this SYN on, whether or not the host's connect succeeds.
         let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         self.cfg.flows.lock().unwrap_or_else(|p| p.into_inner()).opened_tcp(key.0, key.1, ms);
-        match host::connect(to) {
+        let connected = match sdk {
+            Some(path) => host::connect_unix(&path).map(|s| (s, true)),
+            None => host::connect(to),
+        };
+        match connected {
             Ok((stream, true)) => self.accept_tcp(key, stream, syn),
             Ok((stream, false)) => {
                 self.tcp.insert(key, TcpFlow::new(stream, TcpState::Connecting(syn)));
@@ -678,7 +757,7 @@ impl Engine {
     /// The host side connected: a smoltcp socket listening on the destination takes the SYN.
     /// Frames already queued are processed first, so this socket is the only one listening
     /// there when the SYN arrives.
-    fn accept_tcp(&mut self, key: Key, stream: TcpStream, syn: Vec<u8>) {
+    fn accept_tcp(&mut self, key: Key, stream: Stream, syn: Vec<u8>) {
         self.poll_iface();
         let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_RX]), tcp::SocketBuffer::new(vec![0; TCP_TX]));
         s.set_nagle_enabled(false);
@@ -709,6 +788,139 @@ impl Engine {
                 Err(_) => self.wire.rx.push_back(syn),
             }
         }
+    }
+
+    /// Takes the connections waiting at each redirection's listener that polled readable, up to
+    /// the TCP cap; the rest stay in the backlog for the next pass.
+    fn accept_inbound(&mut self) {
+        for i in 0..self.listeners.len() {
+            if !std::mem::take(&mut self.listeners[i].ready) {
+                continue;
+            }
+            let (sock, guest_port) = match &self.listeners[i].sock {
+                Sock::Tcp(t) => (t.clone(), self.listeners[i].guest_port),
+                Sock::Udp(u) => {
+                    let (u, guest_port) = (u.clone(), self.listeners[i].guest_port);
+                    self.inbound_datagrams(&u, guest_port);
+                    continue;
+                }
+            };
+            for _ in 0..ACCEPTS_PER_PASS {
+                if self.tcp.len() >= self.cfg.limits.tcp {
+                    return;
+                }
+                match sock.accept() {
+                    Ok((stream, peer)) => {
+                        self.listeners[i].accepted();
+                        self.open_inbound(stream, peer.port(), guest_port);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    // WouldBlock: none left. Anything else (the client reset before the
+                    // accept): the next readable poll tries again. Out of descriptors, it
+                    // would find the connection waiting at once, so the listener is paused.
+                    Err(e) => {
+                        if self.listeners[i].accept_failed(&e, Instant::now()) {
+                            eprintln!("emu: redir: accept: {e}; pausing the listener for a moment");
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Datagrams from host clients of a UDP redirection, to the guest's port from the gateway at
+    /// each client's port, while the guest's queue has room for all of a datagram's fragments.
+    fn inbound_datagrams(&mut self, sock: &Arc<UdpSocket>, guest_port: u16) {
+        let now = Instant::now();
+        let to = SocketAddrV4::new(redirect::GUEST, guest_port);
+        for _ in 0..DATAGRAMS_PER_PASS {
+            let room = self.wire.room();
+            if room < packet::MAX_FRAGMENTS
+                && let Ok((n, _)) = sock.peek_from(&mut self.scratch[packet::UDP_HDR..])
+                && packet::fragments(packet::UDP_HDR + n) > room
+            {
+                if packet::fragments(packet::UDP_HDR + n) > self.wire.shaper_cap {
+                    let _ = sock.recv_from(&mut self.scratch[packet::UDP_HDR..]);
+                    continue;
+                }
+                self.wire.blocked = true;
+                break;
+            }
+            let Ok((n, client)) = sock.recv_from(&mut self.scratch[packet::UDP_HDR..]) else { break };
+            if n > usize::from(u16::MAX) - packet::UDP_HDR {
+                continue;
+            }
+            let Some(from) = self.inbound_udp_source(sock, client, to, now) else { continue };
+            let d = &mut self.scratch[..packet::UDP_HDR + n];
+            packet::udp_header(d, from, to);
+            self.out.emit(&mut self.wire, *from.ip(), *to.ip(), packet::PROTO_UDP, d);
+        }
+    }
+
+    /// The address the guest sees `client` at, and its flow's entry made or refreshed: the
+    /// gateway at the client's port, or at another when a guest-started flow or another client
+    /// has that one (so a reply finds its own peer). None when no port is free.
+    fn inbound_udp_source(&mut self, sock: &Arc<UdpSocket>, client: SocketAddr, to: SocketAddrV4, now: Instant) -> Option<SocketAddrV4> {
+        let at = |port: u16| SocketAddrV4::new(self.cfg.gateway, port);
+        let mine = |f: &InboundUdp| f.client == client && Arc::ptr_eq(&f.sock, sock);
+        let mut key = (to, at(client.port()));
+        if client.port() == 0 || self.udp.contains_key(&key) || self.inbound_udp.get(&key).is_some_and(|f| !mine(f)) {
+            let known = self.inbound_udp.iter().find(|(k, f)| k.0 == to && mine(f)).map(|(k, _)| *k);
+            key = match known {
+                Some(k) => k,
+                None => {
+                    let mut tries = 0;
+                    loop {
+                        let k = (to, at(self.inbound_port));
+                        self.inbound_port = if self.inbound_port >= INBOUND_PORTS + 10000 { INBOUND_PORTS } else { self.inbound_port + 1 };
+                        if !self.udp.contains_key(&k) && !self.inbound_udp.contains_key(&k) {
+                            break k;
+                        }
+                        tries += 1;
+                        if tries > 10000 {
+                            return None;
+                        }
+                    }
+                }
+            };
+        }
+        if let Some(f) = self.inbound_udp.get_mut(&key) {
+            f.deadline = now + UDP_IDLE;
+        } else {
+            if self.inbound_udp.len() >= self.cfg.limits.udp {
+                evict(&mut self.inbound_udp, |f| f.deadline);
+            }
+            self.inbound_udp.insert(key, InboundUdp { sock: sock.clone(), client, deadline: now + UDP_IDLE });
+        }
+        Some(key.1)
+    }
+
+    /// A host client connected to a redirection: a smoltcp connection from the gateway at the
+    /// client's port (another, when a flow has that one) to the guest's port. Its SYN goes at
+    /// this pass's poll; the client's data waits in its socket until the guest accepts.
+    fn open_inbound(&mut self, stream: std::net::TcpStream, client_port: u16, guest_port: u16) {
+        let Ok(stream) = host::accepted(stream) else { return };
+        let guest = SocketAddrV4::new(redirect::GUEST, guest_port);
+        let mut local = client_port;
+        let mut tries = 0;
+        while local == 0 || self.tcp.contains_key(&(guest, SocketAddrV4::new(self.cfg.gateway, local))) {
+            local = self.inbound_port;
+            self.inbound_port = if self.inbound_port >= INBOUND_PORTS + 10000 { INBOUND_PORTS } else { self.inbound_port + 1 };
+            tries += 1;
+            if tries > 10000 {
+                return;
+            }
+        }
+        let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_RX]), tcp::SocketBuffer::new(vec![0; TCP_TX]));
+        s.set_nagle_enabled(false);
+        s.set_timeout(Some(INBOUND_TIMEOUT));
+        let from = IpListenEndpoint { addr: Some(IpAddress::Ipv4(self.cfg.gateway)), port: local };
+        if s.connect(self.iface.context(), (IpAddress::Ipv4(redirect::GUEST), guest_port), from).is_err() {
+            return;
+        }
+        let h = self.sockets.add(s);
+        self.tcp.insert((guest, SocketAddrV4::new(self.cfg.gateway, local)), TcpFlow::new(stream, TcpState::Open(h)));
     }
 
     /// Moves data between each connection's smoltcp buffers and its host socket.
@@ -840,6 +1052,15 @@ impl Engine {
     fn udp_out(&mut self, src: SocketAddrV4, dst: SocketAddrV4, payload: &[u8]) {
         let key = (src, dst);
         let now = Instant::now();
+        // A reply to a UDP redirection's client goes back from the redirection's host port.
+        if *dst.ip() == self.cfg.gateway
+            && *src.ip() == redirect::GUEST
+            && let Some(f) = self.inbound_udp.get_mut(&key)
+        {
+            f.deadline = now + UDP_IDLE;
+            let _ = f.sock.send_to(payload, f.client);
+            return;
+        }
         if !self.udp.contains_key(&key) {
             let Some(to) = self.host_addr(dst) else { return };
             if self.udp.len() >= self.cfg.limits.udp {
@@ -971,6 +1192,7 @@ impl Engine {
         let now = Instant::now();
         self.udp.retain(|_, f| f.deadline > now);
         self.ping.retain(|_, f| f.deadline > now);
+        self.inbound_udp.retain(|_, f| f.deadline > now);
     }
 }
 
@@ -984,7 +1206,7 @@ fn log_dns(dns: &sim_core::dns::SharedDnsLog, guest: SocketAddrV4, response: boo
 
 /// Writes what's left of a drained connection to the host, from `at`, until it's all gone or
 /// the host's buffer is full: whether it is full, and whether the host failed.
-fn drain(stream: &TcpStream, rest: &[u8], at: &mut usize) -> (bool, bool) {
+fn drain(stream: &Stream, rest: &[u8], at: &mut usize) -> (bool, bool) {
     while *at < rest.len() {
         match (&mut &*stream).write(&rest[*at..]) {
             Ok(0) => return (false, true),
@@ -1008,5 +1230,31 @@ fn io_result(r: io::Result<usize>) -> (usize, io::Result<usize>) {
 fn evict<K: Copy + Eq + std::hash::Hash, V>(flows: &mut HashMap<K, V>, deadline: impl Fn(&V) -> Instant) {
     if let Some(k) = flows.iter().min_by_key(|(_, v)| deadline(v)).map(|(k, _)| *k) {
         flows.remove(&k);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::Nat;
+
+    fn engine() -> Engine {
+        let nat = Nat::new(Config::default()).expect("nat");
+        Engine::new(Config::default(), nat.shared.clone())
+    }
+
+    /// A listener paused after EMFILE holds the thread's timeout to the pause; once it has
+    /// passed, it isn't a deadline: the thread sleeps on, not spins at a zero timeout.
+    #[test]
+    fn a_passed_accept_pause_is_not_a_zero_timeout() {
+        let mut e = engine();
+        let l = std::sync::Arc::new(std::net::TcpListener::bind("127.0.0.1:0").expect("bind"));
+        let mut listener = Listener::new(5000, Sock::Tcp(l));
+        listener.paused_until = Some(Instant::now() + Duration::from_secs(60));
+        e.listeners.push(listener);
+        let ahead = e.timeout().expect("the pause is a deadline");
+        assert!(ahead > Duration::from_secs(30), "{ahead:?}");
+        e.listeners[0].paused_until = Some(Instant::now() - Duration::from_millis(1));
+        assert_eq!(e.timeout(), None, "a passed pause is no deadline");
     }
 }

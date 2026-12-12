@@ -323,8 +323,11 @@ ring; macOS button order.
 - The desktop draws no scroll bars of its own, so the thin bar and "Always show scrollbars" (which
   Rune reads at the pin through `UISettings::AutoHideScrollBars`, anomalyco/rune#3876) wait for a
   pane that draws them. Owner: #2006 for the preference, #2021 for the style.
-- Context menus for tabs, Logs and Network rows, recordings and the stage; scripted keyboard
-  navigation tests in every pane.
+- Context menus for tabs and the stage. The Logs, Network and Recordings rows have theirs
+  (`row_menu.rs`: right-click, Shift+F10 or the Menu key on a focused row, as in-window cards like
+  the device menu's); the module is declared from `device_menu.rs` until `main.rs` can take its
+  `mod row_menu;`. Scripted keyboard navigation tests in every pane (Logs, Network and Recordings
+  rows have theirs for the menu keys).
 - Tooltips after Windows' 400-ms hover time.
 
 Guidance: [Geometry](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/geometry),
@@ -367,12 +370,17 @@ Guidance: [Keyboard accelerators](https://learn.microsoft.com/en-us/windows/apps
 **Decision.** Text follows Settings > Accessibility > Text size, and the layout holds at 150% and
 225%: toolbar labels give way to icons, panes scroll, nothing clips.
 
-**On main.** Rune reads `UISettings.TextScaleFactor` and rereads it on `WM_SETTINGCHANGE`
-(`rune/src/platform/text_scale.rs`), exposed as `Cx::system_text_scale`; `RUNE_TEXT_SCALE=1.5`
-forces a scale in headless runs. simee itself does nothing with it yet and no scene renders it.
+**On main** (#2020). Rune reads `UISettings.TextScaleFactor` and rereads it on `WM_SETTINGCHANGE`
+(`Cx::system_text_scale`; `RUNE_TEXT_SCALE=1.5` forces one headless). Under the Windows look the
+main window, pop-outs and Settings call `Cx::zoom` with it (`host_look::text_zoom`, 1.0 to 2.25),
+so the whole window scales with the text: a label never outgrows its button or row, and at 225% a
+window too narrow for the panes collapses them to the stage with its message and the rail, as it
+does narrow. This is not Windows' text-only scaling (icons and rows grow too): simee sizes both from
+one grid. Scenes `windows-text-150` and `windows-text-225`.
 
-**Remains** (#2020). A `windows-text-150` scene (or `RUNE_TEXT_SCALE` on `windows-main`), a check
-that the band, the panes and Settings hold at 150% and 225%, and fixes where they clip.
+**Remains.** At 225% in the default 1340-pt window the right rail's tabs run past the bottom edge
+instead of scrolling, and at 150% a long device name or search hint is ellipsized rather than the
+row growing; neither checked on a Windows machine.
 
 Guidance: [Text scaling](https://learn.microsoft.com/en-us/windows/apps/design/input/text-scaling).
 
@@ -437,7 +445,8 @@ The scenes are headless renders of the real view under the Windows look, committ
 ```bash
 cargo build --bin simee-desktop
 for s in windows-main windows-main-light windows-popout windows-settings windows-menu-open \
-         windows-context-menu windows-dialog windows-high-contrast; do
+         windows-context-menu windows-dialog windows-high-contrast windows-text-150 windows-text-225 \
+         $(./target/debug/simee-desktop --list-scenes | grep '^windows-pane-'); do
   SIMEE_LOOK=windows ./target/debug/simee-desktop --snap ../docs/design/desktop-windows/$s.png --scene $s
 done
 ```
@@ -463,8 +472,16 @@ where the labels and words still follow macOS ([How the look is chosen](#how-the
 | `windows-dialog` ![](desktop-windows/windows-dialog.png) | Delete's confirmation: a centered content dialog over the smoke layer, buttons in Windows order, Cancel the default | |
 | `windows-high-contrast` ![](desktop-windows/windows-high-contrast.png) | A high-contrast black theme's system colors, no backdrop | |
 
-Not yet scenes: `windows-focus` (focus rectangles, `Cx::force_focus_rings`), `windows-text-150`
-(`RUNE_TEXT_SCALE=1.5`) and `windows-narrow` (the menu button in a narrow main window).
+Also `windows-text-150` and `windows-text-225` (the main window at those text sizes, in the same
+loop) and one `windows-pane-<name>` per inspector pane and page (`tools`, `logs`, `network`,
+`storage`, `processes`, `preferences`, `database`, `certificates`, `memory`, `camera`, `tooling`,
+`recordings`, `performance`, `camera-sources`, `events`, `storyboard`), dark, iOS device. Rendering
+one twice gives identical bytes on a host; across hosts it is the same except mono text (Logs,
+Network), which draws the host's system mono because Cascadia Mono is bundled only for takes. Not
+yet compared across macOS, Linux and Windows CI.
+
+Not yet scenes: `windows-focus` (focus rectangles, `Cx::force_focus_rings`) and `windows-narrow`
+(the menu button in a narrow main window).
 
 ## Rune gaps
 

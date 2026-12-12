@@ -549,12 +549,27 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bit-set"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
+dependencies = [
+ "bit-vec 0.8.0",
+]
+
+[[package]]
+name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09ec2f926cc3060f09db9ebc5b52823d85268d24bb917e472c0c4bea35780a7d"
 dependencies = [
- "bit-vec",
+ "bit-vec 0.9.1",
 ]
+
+[[package]]
+name = "bit-vec"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
 
 [[package]]
 name = "bit-vec"
@@ -1398,6 +1413,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
+name = "fancy-regex"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "998b056554fbe42e03ae0e152895cd1a7e1002aec800fdc6635d20270260c46f"
+dependencies = [
+ "bit-set 0.8.0",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2232,6 +2258,7 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
 dependencies = [
+ "cc",
  "pkg-config",
  "vcpkg",
 ]
@@ -2374,7 +2401,7 @@ version = "30.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=afd6ec07e892747bbc90e80b55fab338f8ec15ee#afd6ec07e892747bbc90e80b55fab338f8ec15ee"
 dependencies = [
  "arrayvec",
- "bit-set",
+ "bit-set 0.10.0",
  "bitflags 2.13.2",
  "cfg-if",
  "cfg_aliases",
@@ -4422,16 +4449,17 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "simee-a11y"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "roxmltree",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
 name = "simee-android"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "png 0.18.1",
@@ -4455,16 +4483,16 @@ dependencies = [
 
 [[package]]
 name = "simee-api"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "rusqlite",
  "rustix 1.1.6",
  "serde",
  "serde_json",
- "signal-hook",
  "simee-a11y",
  "simee-android",
+ "simee-api-core",
  "simee-apple-tooling",
  "simee-audio",
  "simee-body",
@@ -4481,6 +4509,8 @@ dependencies = [
  "simee-host",
  "simee-hostclock",
  "simee-netshape",
+ "simee-plan",
+ "simee-prototype",
  "simee-recording",
  "simee-rtc",
  "simee-trace",
@@ -4488,8 +4518,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-api-core"
+version = "0.5.1"
+dependencies = [
+ "base64 0.23.1",
+ "serde_json",
+ "signal-hook",
+ "simee-core",
+ "simee-emu-proto",
+ "simee-netshape",
+ "simee-winpipe",
+]
+
+[[package]]
 name = "simee-apple-tooling"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4499,7 +4542,7 @@ dependencies = [
 
 [[package]]
 name = "simee-audio"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4509,7 +4552,7 @@ dependencies = [
 
 [[package]]
 name = "simee-body"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "png 0.18.1",
  "serde",
@@ -4519,7 +4562,7 @@ dependencies = [
 
 [[package]]
 name = "simee-bundle"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "blake3",
  "lz4_flex",
@@ -4533,7 +4576,7 @@ dependencies = [
 
 [[package]]
 name = "simee-camera"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "block2 0.6.2",
  "font8x8",
@@ -4553,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "simee-core"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -4564,6 +4607,7 @@ dependencies = [
  "regex",
  "roxmltree",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "sha2",
  "simee-a11y",
@@ -4575,7 +4619,7 @@ dependencies = [
 
 [[package]]
 name = "simee-coresim"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "block2 0.6.2",
  "libc",
@@ -4584,12 +4628,13 @@ dependencies = [
  "simee-apple-tooling",
  "simee-bundle",
  "simee-core",
+ "simee-hostclock",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "simee-debug"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "serde",
 ]
@@ -4620,12 +4665,13 @@ dependencies = [
  "simee-netshape",
  "simee-plan",
  "simee-recording",
+ "windows-sys 0.61.2",
  "winresource",
 ]
 
 [[package]]
 name = "simee-emu-avd"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "getrandom 0.4.3",
  "lz4_flex",
@@ -4642,11 +4688,11 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-ext4"
-version = "0.4.0"
+version = "0.5.1"
 
 [[package]]
 name = "simee-emu-hvf"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -4655,7 +4701,7 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-proto"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -4664,7 +4710,7 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-sdk"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "roxmltree",
  "rustix 1.1.6",
@@ -4680,7 +4726,7 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-sparse"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -4689,7 +4735,7 @@ dependencies = [
 
 [[package]]
 name = "simee-encode"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "openh264",
  "openh264-sys2",
@@ -4700,7 +4746,7 @@ dependencies = [
 
 [[package]]
 name = "simee-host"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "rustix 1.1.6",
  "serde",
@@ -4710,7 +4756,7 @@ dependencies = [
 
 [[package]]
 name = "simee-hostclock"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -4718,7 +4764,7 @@ dependencies = [
 
 [[package]]
 name = "simee-netshape"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -4735,7 +4781,7 @@ dependencies = [
 
 [[package]]
 name = "simee-plan"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "regex",
  "serde",
@@ -4746,8 +4792,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-prototype"
+version = "0.5.1"
+dependencies = [
+ "crc32fast",
+ "fancy-regex",
+ "flate2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "simee-recording"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4756,14 +4815,14 @@ dependencies = [
 
 [[package]]
 name = "simee-rtc"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "str0m",
 ]
 
 [[package]]
 name = "simee-trace"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "roxmltree",
  "serde",
@@ -4771,7 +4830,7 @@ dependencies = [
 
 [[package]]
 name = "simee-winpipe"
-version = "0.4.0"
+version = "0.5.1"
 dependencies = [
  "interprocess",
  "simee-core",
@@ -5959,8 +6018,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ad661da2ee99f208c30090b585284b2ab5b8bf2358ddf2d2215592808ec62f1a"
 dependencies = [
  "arrayvec",
- "bit-set",
- "bit-vec",
+ "bit-set 0.10.0",
+ "bit-vec 0.9.1",
  "bitflags 2.13.2",
  "bytemuck",
  "cfg_aliases",
@@ -6021,7 +6080,7 @@ dependencies = [
  "android_system_properties",
  "arrayvec",
  "ash",
- "bit-set",
+ "bit-set 0.10.0",
  "bitflags 2.13.2",
  "block2 0.6.2",
  "bytemuck",
@@ -6594,7 +6653,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
 dependencies = [
- "bit-vec",
+ "bit-vec 0.9.1",
  "time",
 ]
 

@@ -8,7 +8,12 @@ stopped) is kept with only its body nodes: the record is framed again, each kept
 other node (layout, display lists, environment: most of a trace), the other event kinds, and
 everything after --until (a time on the trace's clock: the sample app's `up_s`).
 
-    reduce.py in.ag-trace out.ag-trace [--until SECONDS]
+With --causes (a level 3 trace, #735) it also keeps what update causes are read from: the input
+writes (49) and Observation invalidations (41) of body nodes, the indirect attribute (44) made just
+before a body node (its link to its parent), and the added events (39) of `_External` nodes (the
+dynamic properties' inputs).
+
+    reduce.py in.ag-trace out.ag-trace [--until SECONDS] [--causes]
 """
 import struct
 import sys
@@ -42,8 +47,8 @@ def records(buf):
 
 
 def event(buf, at, end):
-    """kind, timestamp, argument 3 and argument 5 of an event."""
-    kind = stamp = a3 = a5 = None
+    """kind, timestamp, arguments 3, 4 and 5 of an event."""
+    kind = stamp = a3 = a4 = a5 = None
     while at < end:
         key, at = varint(buf, at)
         field, wire = key >> 3, key & 7
@@ -53,6 +58,8 @@ def event(buf, at, end):
                 kind = value
             elif field == 3:
                 a3 = value
+            elif field == 4:
+                a4 = value
             elif field == 5:
                 a5 = value
         elif wire == 1:
@@ -66,11 +73,12 @@ def event(buf, at, end):
             at += 4
         else:
             raise ValueError(f"wire type {wire}")
-    return kind, stamp, a3, a5
+    return kind, stamp, a3, a4, a5
 
 
-def body_types(buf):
-    """The ids of the node types that evaluate a view's or a modifier's body."""
+def body_types(buf, externals=None):
+    """The ids of the node types that evaluate a view's or a modifier's body; `externals`, when
+    given, gets the ids of the `_External` type."""
     ids = set()
     for field, _, end, at in records(buf):
         if field != 3:
@@ -89,6 +97,8 @@ def body_types(buf):
                 at += length
             else:
                 break
+        if externals is not None and name == "_External":
+            externals.add(type_id)
         if name and name.split("<", 1)[0] in ("StaticBody", "DynamicBody"):
             accessor = name.split("<", 2)[1]
             if accessor in ("ViewBodyAccessor", "ModifierBodyAccessor"):
@@ -173,19 +183,23 @@ def snapshot(buf, at, end, bodies, node_type):
 def main():
     args = sys.argv[1:]
     until = None
+    causes = "--causes" in args
+    if causes:
+        args.remove("--causes")
     if "--until" in args:
         i = args.index("--until")
         until = float(args[i + 1])
         del args[i : i + 2]
     source, target = args
     buf = open(source, "rb").read()
-    bodies = body_types(buf)
+    externals = set()
+    bodies = body_types(buf, externals)
     # First pass: the type of each node made before the trace, from the first snapshot that holds
     # it (unless the trace added a node of that id first).
     earlier, added = {}, set()
     for field, start, end, payload in records(buf):
         if field == 1:
-            kind, _, a3, _ = event(buf, payload, end)
+            kind, _, a3, _, _ = event(buf, payload, end)
             if kind == 39:
                 added.add(a3)
         elif field == 2:
@@ -195,6 +209,8 @@ def main():
                 if node not in added:
                     earlier.setdefault(node, type_id)
     node_type, clock = {}, 0.0
+    # The last indirect attribute event, written only if a body node is added right after it.
+    indirect = None
     with open(target, "wb") as out:
         for field, start, end, payload in records(buf):
             if field == 3:
@@ -204,14 +220,20 @@ def main():
                 if cut and (until is None or clock <= until):
                     out.write(cut)
             elif field == 1:
-                kind, stamp, a3, a5 = event(buf, payload, end)
+                kind, stamp, a3, _, a5 = event(buf, payload, end)
                 if stamp is not None:
                     clock = stamp
                 if until is not None and clock > until:
                     continue
                 if kind == 39:
                     node_type[a3] = a5
-                if kind in (3, 4) or (kind in (7, 8, 39) and node_type.get(a3, earlier.get(a3)) in bodies):
+                body = node_type.get(a3, earlier.get(a3)) in bodies
+                before, indirect = indirect, (buf[start:end] if kind == 44 else None)
+                if causes and kind == 39 and body and before:
+                    out.write(before)
+                if kind in (3, 4) or (kind in (7, 8, 39) and body):
+                    out.write(buf[start:end])
+                elif causes and ((kind in (41, 49) and body) or (kind == 39 and a5 in externals)):
                     out.write(buf[start:end])
 
 

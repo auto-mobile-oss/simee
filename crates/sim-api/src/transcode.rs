@@ -147,6 +147,8 @@ pub(crate) struct Env {
     pub wrappers: Vec<Vec<String>>,
     /// Whether the host is booting or settling devices: the worker waits.
     pub busy: fn() -> bool,
+    /// How long the worker sleeps between checks of `busy`.
+    pub busy_poll: Duration,
     /// Makes a file's bytes, or a directory's entries, durable.
     pub sync: fn(&Path) -> io::Result<()>,
     /// Whether a finished file is the recording's WebM: `(file, span_ns, offset_ns, frame_interval_ns)`.
@@ -163,6 +165,7 @@ impl Env {
             ffmpeg: report,
             wrappers: priority_wrappers(std::env::consts::OS, |n| sim_core::exe::find(n).is_some()),
             busy: host_busy,
+            busy_poll: BUSY_POLL,
             sync: sync_path,
             verify,
             stop: crate::shutdown::shutting_down,
@@ -411,20 +414,22 @@ fn next_audio_pending(store: &RecordingStore, tried: &[(String, String)]) -> Res
 }
 
 /// How long [`retake_lock`] waits for a lock this process just released.
-const RETAKE_WAIT: Duration = Duration::from_secs(2);
+const RETAKE_WAIT: Duration = Duration::from_secs(10);
 
 /// Takes the host lock again right after this process released it, with work waiting. A child
 /// forked by another thread between its `fork` and `exec` holds a copy of the lock's descriptor
 /// (the lock lives with the open file, so it outlasts our close until that `exec`): the lock then
 /// looks taken for a moment by a holder that will never scan. A real holder takes the lock and
 /// scans after our release, so it finds the work; waiting out a phantom one is bounded by `RETAKE_WAIT`.
-fn retake_lock(root: &Path) -> Result<Option<TranscodeLock>, String> {
+/// A shutdown (`stop`) ends the wait at once: the shutdown waits less than `RETAKE_WAIT`, and a job
+/// would not start anyway.
+fn retake_lock(root: &Path, stop: fn() -> bool) -> Result<Option<TranscodeLock>, String> {
     let deadline = Instant::now() + RETAKE_WAIT;
     loop {
         if let Some(lock) = host_lock(root).map_err(|e| format!("{LOCK}: {e}"))? {
             return Ok(Some(lock));
         }
-        if Instant::now() >= deadline {
+        if stop() || Instant::now() >= deadline {
             return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -434,12 +439,26 @@ fn retake_lock(root: &Path) -> Result<Option<TranscodeLock>, String> {
 /// [`drain`], calling `settled` once the last scan found nothing and the host lock is still held
 /// (the moment a take ending in another process loses its wakeup: its worker finds the lock taken).
 fn drain_with(store: &RecordingStore, env: &Env, settled: &dyn Fn()) -> Result<usize, String> {
+    drain_jobs(store, env, settled, &|device, id, audio| {
+        if audio { retry_audio(store, env, device, id).map(drop) } else { run_job(store, env, device, id).map(drop) }
+    })
+}
+
+/// [`drain_with`] with the work of one recording (`device`, `id`, whether it is the audio retry)
+/// given as `job`: the queue's own logic, and what the Tear model replaces the encode in.
+fn drain_jobs(
+    store: &RecordingStore,
+    env: &Env,
+    settled: &dyn Fn(),
+    job: &dyn Fn(&str, &str, bool) -> Result<(), String>,
+) -> Result<usize, String> {
     let mut done = 0;
     let mut tried: Vec<(String, String)> = Vec::new();
     let mut tried_audio: Vec<(String, String)> = Vec::new();
     let mut released = false;
     loop {
-        let lock = if released { retake_lock(store.root())? } else { host_lock(store.root()).map_err(|e| format!("{LOCK}: {e}"))? };
+        let lock =
+            if released { retake_lock(store.root(), env.stop)? } else { host_lock(store.root()).map_err(|e| format!("{LOCK}: {e}"))? };
         let Some(_lock) = lock else {
             return Ok(done);
         };
@@ -449,7 +468,7 @@ fn drain_with(store: &RecordingStore, env: &Env, settled: &dyn Fn()) -> Result<u
                 return Ok(done);
             }
             tried.push((m.device.id.clone(), m.id.clone()));
-            run_job(store, env, &m.device.id, &m.id)?;
+            job(&m.device.id, &m.id, false)?;
             done += 1;
         }
         // Then the audio an earlier transcode kept, once each per worker.
@@ -458,7 +477,7 @@ fn drain_with(store: &RecordingStore, env: &Env, settled: &dyn Fn()) -> Result<u
                 return Ok(done);
             }
             tried_audio.push((m.device.id.clone(), m.id.clone()));
-            retry_audio(store, env, &m.device.id, &m.id)?;
+            job(&m.device.id, &m.id, true)?;
             done += 1;
         }
         settled();
@@ -566,6 +585,78 @@ impl Kicker {
     }
 }
 
+/// What the Tear models (`tear/`) drive: the worker queue with its job replaced by a function,
+/// and the host lock, as two processes take it.
+#[cfg(feature = "tear")]
+pub mod tear {
+    use super::*;
+
+    static STOP: AtomicBool = AtomicBool::new(false);
+
+    /// Whether simee is shutting down, as `Env::stop` reads it.
+    pub fn set_stop(on: bool) {
+        STOP.store(on, Ordering::SeqCst);
+    }
+
+    /// What a worker does for one recording: `(device, id, audio_retry)`.
+    pub type Job = Arc<dyn Fn(&str, &str, bool) -> Result<(), String> + Send + Sync>;
+
+    /// A [`Kicker`] whose workers run [`drain_jobs`] with a given job.
+    #[derive(Default)]
+    pub struct Queue(Kicker);
+
+    impl Queue {
+        /// [`kick`] for `root`, the worker running `job` for each pending recording and calling
+        /// `settled` as [`drain_with`] does.
+        pub fn kick(&self, root: PathBuf, job: Job, settled: Arc<dyn Fn() + Send + Sync>) {
+            self.0.kick(root, move |root| {
+                let env = Env {
+                    ffmpeg: Report {
+                        path: PathBuf::new(),
+                        origin: ffmpeg::Origin::Env,
+                        version: String::new(),
+                        video: true,
+                        audio: None,
+                        sync: None,
+                        unknown_options: Vec::new(),
+                    },
+                    wrappers: Vec::new(),
+                    busy: || false,
+                    busy_poll: Duration::from_millis(10),
+                    sync: |_| Ok(()),
+                    verify: |_, _, _, _| Ok(()),
+                    stop: || STOP.load(Ordering::SeqCst),
+                };
+                let _ = drain_jobs(&RecordingStore::new(root.to_owned()), &env, &*settled, &*job);
+            });
+        }
+
+        /// [`Kicker::wait_idle`].
+        pub fn wait_idle(&self, timeout: Duration) -> bool {
+            self.0.wait_idle(timeout)
+        }
+    }
+
+    /// [`host_lock`]: another process's hold of the queue is one of these.
+    pub fn host_lock(root: &Path) -> io::Result<Option<TranscodeLock>> {
+        super::host_lock(root)
+    }
+
+    /// How long a shutdown waits for the worker.
+    pub const SHUTDOWN_WAIT: Duration = super::SHUTDOWN_WAIT;
+
+    /// Another process's live take: holds the lock that marks the recording's directory as being
+    /// written, until the file is dropped or unlocked.
+    pub fn hold_live(root: &Path, device: &str, id: &str) -> io::Result<File> {
+        crate::record::hold_live(&RecordingStore::new(root.to_owned()), device, id)
+    }
+
+    /// [`crate::record::has_live_owner`] for the recording `id` of `device`.
+    pub fn has_live_owner(root: &Path, device: &str, id: &str) -> bool {
+        crate::record::has_live_owner(&RecordingStore::new(root.to_owned()), device, id)
+    }
+}
+
 /// This process's worker threads.
 static KICKER: OnceLock<Kicker> = OnceLock::new();
 
@@ -605,7 +696,7 @@ pub(crate) fn run_job(store: &RecordingStore, env: &Env, device: &str, id: &str)
         .filter(|p| *p != Preset::Off)
         .unwrap_or(Preset::Size);
     while (env.busy)() {
-        std::thread::sleep(BUSY_POLL);
+        std::thread::sleep(env.busy_poll);
     }
     store.update(device, id, |m| set_state(m, VideoState::Transcoding)).map_err(|e| e.to_string())?;
     let started = Instant::now();
@@ -687,7 +778,7 @@ pub(crate) fn retry_audio(store: &RecordingStore, env: &Env, device: &str, id: &
     }
     let dir = recording.dir;
     while (env.busy)() {
-        std::thread::sleep(BUSY_POLL);
+        std::thread::sleep(env.busy_poll);
     }
     let result = remux_audio(env, &dir, &m, id);
     progress_map().remove(id);

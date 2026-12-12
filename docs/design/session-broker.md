@@ -119,6 +119,25 @@ normalized form, the defaults version and catalog revision used, and which field
 AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`), so `session_open` accepts either,
 and AutoMobile's documented examples are its test fixtures.
 
+As built (#3325, `sim_core::broker::requirement`):
+
+- A request that names neither a form factor nor hardware takes the platform's default form factor;
+  a form factor alone means "any device of it". An exact `hardware` is a simulator device type
+  identifier, product model or alias (iOS), or an installed, classified AVD profile id (Android),
+  and normalization rewrites it to the canonical id, so `iPhone18,2` and its device type id are one
+  requirement. `sub_platform` is checked against the one `Kind::new` derives, so a tvOS foldable is
+  refused; every (platform, form factor) pair exists today, so `Kind::new` itself refuses none.
+- The digest is SHA-256 of the canonical JSON (sorted keys) of platform, form factor, sub-platform,
+  hardware, OS and `state`. Provenance is not in it (two spellings of one requirement share a pool),
+  and neither are `apps`, which are installed after acquisition and must not split a pool.
+- `from_automobile_v1` refuses what simee has no spelling for instead of dropping it: `model-type`
+  hardware (`unsupported_hardware`; name the device type or an archetype), `watchos` specs, and
+  `deviceProfile` (a simulated OEM effect that never selects a device). AutoMobile's `duo`
+  archetype is the foldable form factor. Per-profile `memoryMb` is not carried yet.
+- Refusals are `invalid_requirement`, `unsupported_hardware`, `missing_runtime` and
+  `runtime_incompatible`, never retryable. AutoMobile's `unsupported_version_precision` is
+  `missing_runtime` (the message says the image cannot prove the release).
+
 ### Lease
 
 Exclusive write access to one device by one holder. Fields: `id` (`lse-` and 12 hex digits), the
@@ -394,6 +413,16 @@ from it, as the catalog's test does for effects. A prior reader is another metho
 #2444's settings read before its put, `appearance`'s current mode before a mode change, `apps`
 before `install`; it also reads the current value at revert time.
 
+Status (first slice of #2462): the journal is in-memory and keyed by device and lease owner (leases have
+no ids until the broker's store lands). Only Android's `settings` put and delete record a prior, read
+with its own `get` on the path the setter ran on; `journal` lists the other setters as `not_journaled`.
+`journal_revert` takes `device` and `to_seq` and has no `backend`: each entry reverts on the path its
+setter ran on and falls back to auto, and every step reports `backend_used`. A lease's end reverts
+through `awake::settle`, which the maintainer thread also runs for ttl and connection ends. A revert that fails is retried with a doubling delay (2 s first), five attempts in all, then the
+entry is `abandoned` (terminal, listed by `journal`, the device dirty); an unreadable prior is abandoned at once;
+a deleted device's entries are dropped; finished entries are pruned past 256, oldest first. The journal and its
+methods are Android-only until an iOS setter journals.
+
 ### Keep-awake and appearance (#2463)
 
 | Method | Effect | Parameters | Result |
@@ -565,11 +594,20 @@ For a mutating call on a device, always in this order:
 6. A write transaction recording `applied` or `failed`, then the locks are released in reverse
    order.
 
+**A plain `device_lease` takes the device lock** (decided from #2792's model check). An acquire
+without `force` takes the device's lock like a mutating call, queued FIFO behind in-flight calls,
+and makes the lease row under it. Otherwise a client that passed step 4's check on the unleased
+device could land its setter after another client's acquire, and the new lease would hold a change
+it didn't make and its journal could not revert. The model finds that in 5 states with the lock
+off (`docs/specs/BrokerLeaseAcquireNoLock.cfg`). `force` already holds the lock for its revert.
+
 A prior read before step 4's lease check is safe: under the device lock no other writer can
 change the device through simee, and if the check then refuses, the read is discarded.
 
 A revert, a forced takeover and every rung of the reset ladder take the same locks in the same
-order, so a holder's call and its revert never interleave. A release takes all of its lease's
+order, so a holder's call and its revert never interleave. This rule is load-bearing: a setter
+admitted just before expiry would otherwise land after the revert finished (the model's
+`RevertComplete` invariant, violated in 10 states by `BrokerLeaseRevertNoLock.cfg`). A release takes all of its lease's
 host-key locks up front, in digest order. Reverting a key whose value names a device
 (`host:forward:<port>` back to the frame below) also needs that lower frame's lease's device
 lock, so the release reads its stacks, takes every device lock it needs (its own and those) in
@@ -663,7 +701,15 @@ does device work has a durable claimed state (`acquiring`, `releasing`, `resetti
   is resumed under the device lock: `acquiring` checks the device (exists, booted, settled) and
   finishes or fails the session and returns the device to its pool's ladder; `releasing`
   continues the revert from the first entry not `reverted` or `diverged`; `resetting` restarts
-  the current rung of the ladder; `destroying` deletes again (absence is success). A device is
+  the current rung of the ladder; `destroying` deletes again (absence is success). Every resume
+  of a claimed row counts on the row (`resumes`). A `releasing` lease resumed more than 3 times
+  (decided from #2792's model check) is not resumed again: the maintainer marks the device dirty,
+  records a `device_incident` naming the entry whose revert keeps killing its process, and
+  finishes the release through the "revert fails: device dirty" path. Without the count, a revert
+  that crashes its process every time (a setter that crashes, or is killed at its deadline) loops
+  claim, crash, claim, the lease stays `releasing`, and since a releasing lease refuses every other
+  writer the device is wedged; the model's `EventuallyReleased` fails on exactly that loop
+  (`BrokerLeaseNoResumeBudget.cfg`). A device is
   never published `idle` by recovery without passing the health check, and recovery never
   promotes an interrupted device to clean.
 - **Journal replay.** Entries in `intent`, `applied` or `failed` are reverted in reverse `seq`

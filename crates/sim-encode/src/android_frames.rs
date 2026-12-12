@@ -4,7 +4,7 @@
 //! `AndroidSource` turns that frame into the picture its encoder takes.
 //!
 //! On macOS the reader also asks for frames as IOSurfaces (`surfaces <name>`, the port of a
-//! [`sim_coresim::SurfaceInbox`]): an emulator that has them (`emu -gpu metal`) sends each frame's
+//! `sim_coresim::SurfaceInbox`): an emulator that has them (`emu -gpu metal`) sends each frame's
 //! surface there, and the frame carries it ([`Taken::surface`]) instead of pixels. The surface is
 //! the emulator's until released: dropping the [`HeldSurface`] sends `release <seq>`. Any frame
 //! that isn't a surface still comes as pixels.

@@ -132,7 +132,7 @@ the device. The app wrote a counter every 3 s, and the prototype heard each writ
 the app logged it (n=4). Writes from another process were heard the same way: a new key, a deleted
 key, and the app-group suite. The prototype exited with its host process. The feed's own latency
 from an in-app write to the `prefs_watch` event awaits a gated run ([benchmarks.md "Not yet
-measured"](benchmarks.md#not-yet-measured)).
+measured"](benchmarks-pending.md)).
 
 Reproduce: `python3 -I scripts/bench/ios-api.py --suite prefs-app` builds the test app in
 `scripts/bench/ios-prefs-app/` (it logs its own writes and every change it sees, with wall-clock

@@ -16,7 +16,7 @@ impl Temp {
 
 /// A fake `ffmpeg`: logs each call (its niceness and arguments), and for the last pass writes
 /// `$0.out` to the output, and keeps a copy of an `audio.pcm` input as `$0.pcm`. `$0.fail` makes it exit 1; `$0.gate` makes it wait for `$0.go` after
-/// reporting half its progress and writing `$0.pid`, with `$0.waiting` saying it is there; `$0.slow` holds each call for that many tenths of a second.
+/// reporting half its progress and writing `$0.pid`, with `$0.waiting` saying it is there; `$0.slow` holds each call for 20 ms.
 /// [`sim_android::testing::write_script`] adds the `#!/bin/sh` line.
 const FAKE: &str = r#"me="$0"
 for last; do :; done
@@ -28,7 +28,7 @@ if [ -f "$me.gate" ]; then
   touch "$me.waiting"
   while [ ! -f "$me.go" ]; do sleep 0.05; done
 fi
-[ -f "$me.slow" ] && sleep 0.3
+[ -f "$me.slow" ] && sleep 0.02
 if [ -f "$me.die" ]; then kill -KILL $$; fi
 echo "pgid=$(ps -o pgid= -p $$ | tr -d " ") ppgid=$(ps -o pgid= -p $PPID | tr -d " ")" > "$me.pg"
 if [ -f "$me.fail" ]; then echo "boom: no space left" >&2; exit 1; fi
@@ -69,6 +69,7 @@ impl Rig {
             },
             wrappers: Vec::new(),
             busy: || false,
+            busy_poll: Duration::from_millis(10),
             sync: |_| Ok(()),
             verify: accept,
             stop: || false,
@@ -492,7 +493,7 @@ fn a_busy_host_makes_the_job_wait() {
     let id = rig.recording("dev", VideoState::Segments);
     std::thread::scope(|scope| {
         let worker = scope.spawn(|| run_job(&rig.store, &rig.env, "dev", &id).unwrap());
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(100));
         assert!(rig.log().is_empty());
         assert_eq!(rig.manifest("dev", &id).video.unwrap().state, VideoState::Segments);
         BUSY.store(false, Ordering::SeqCst);
@@ -535,7 +536,15 @@ fn the_real_ffmpeg_makes_a_webm_the_check_accepts() {
     fs::write(dir.join("video/index.jsonl"), "{\"seq\":0}\n").unwrap();
     fs::write(dir.join("video/seg-000000.m4s"), b"").unwrap();
     rig.store.update("dev", &id, |m| m.span.t1_ns = 2_000_000_000).unwrap();
-    let env = Env { ffmpeg: report.clone(), wrappers: Vec::new(), busy: || false, sync: sync_path, verify, stop: || false };
+    let env = Env {
+        ffmpeg: report.clone(),
+        wrappers: Vec::new(),
+        busy: || false,
+        busy_poll: Duration::from_millis(10),
+        sync: sync_path,
+        verify,
+        stop: || false,
+    };
     assert_eq!(run_job(&rig.store, &env, "dev", &id).unwrap(), Outcome::Committed, "{:?}", rig.manifest("dev", &id).warnings);
 }
 
@@ -592,7 +601,15 @@ fn a_still_tail_is_held_to_the_end_of_the_span() {
     // The clip's last frame is at 1.967 s; the take went on, still, to 3.5 s.
     rig.store.update("dev", &id, |m| m.span.t1_ns = 3_500_000_000).unwrap();
     assert_eq!(source_times(&dir.join("video")), Some((0, 1_966_666_666)));
-    let env = Env { ffmpeg: report.clone(), wrappers: Vec::new(), busy: || false, sync: sync_path, verify, stop: || false };
+    let env = Env {
+        ffmpeg: report.clone(),
+        wrappers: Vec::new(),
+        busy: || false,
+        busy_poll: Duration::from_millis(10),
+        sync: sync_path,
+        verify,
+        stop: || false,
+    };
     assert_eq!(run_job(&rig.store, &env, "dev", &id).unwrap(), Outcome::Committed, "{:?}", rig.manifest("dev", &id).warnings);
     let info = webm::parse(BufReader::new(File::open(dir.join(WEBM)).unwrap())).unwrap();
     assert_eq!(info.last_pts_ns, Some(3_500_000_000), "the last frame is held to the span's end");
@@ -619,7 +636,15 @@ fn a_slow_take_keeps_each_frames_time_and_its_hold_lands_on_the_end() {
     // Frames at 0, 0.5, 1 and 1.5 s; the take went on, still, to 2.7 s (not on the 500 ms grid).
     rig.store.update("dev", &id, |m| m.span.t1_ns = 2_700_000_000).unwrap();
     assert_eq!(source_times(&dir.join("video")), Some((0, 1_500_000_000)));
-    let env = Env { ffmpeg: report.clone(), wrappers: Vec::new(), busy: || false, sync: sync_path, verify, stop: || false };
+    let env = Env {
+        ffmpeg: report.clone(),
+        wrappers: Vec::new(),
+        busy: || false,
+        busy_poll: Duration::from_millis(10),
+        sync: sync_path,
+        verify,
+        stop: || false,
+    };
     assert_eq!(run_job(&rig.store, &env, "dev", &id).unwrap(), Outcome::Committed, "{:?}", rig.manifest("dev", &id).warnings);
     let info = webm::parse(BufReader::new(File::open(dir.join(WEBM)).unwrap())).unwrap();
     assert_eq!(info.last_pts_ns, Some(2_700_000_000), "the last frame is held to the span's end");
@@ -962,8 +987,19 @@ fn a_lock_just_released_is_retaken_once_a_forked_child_copy_of_it_is_gone() {
         std::thread::sleep(Duration::from_millis(100));
         drop(phantom);
     });
-    assert!(retake_lock(rig.store.root()).unwrap().is_some());
+    assert!(retake_lock(rig.store.root(), || false).unwrap().is_some());
     releaser.join().unwrap();
+}
+
+/// #3413: another process really holds the lock and a shutdown has begun: the retake gives up
+/// at once, not after `RETAKE_WAIT` (the shutdown waits less than that).
+#[test]
+fn a_retake_of_a_lock_another_process_holds_ends_at_the_stop_flag() {
+    let rig = Rig::new();
+    let _holder = host_lock(rig.store.root()).unwrap().unwrap();
+    let start = Instant::now();
+    assert!(retake_lock(rig.store.root(), || true).unwrap().is_none());
+    assert!(start.elapsed() < RETAKE_WAIT / 2, "waited {:?}", start.elapsed());
 }
 
 /// A recording with `n` 10 ms buffers of audio at `rate` from 1 s, its manifest's audio as a
@@ -1130,4 +1166,25 @@ fn a_failing_retry_keeps_the_audio_and_is_bounded() {
     assert_eq!(m.warnings.iter().filter(|w| w.starts_with("audio_retry_failed:")).count(), MAX_AUDIO_RETRIES);
     assert!(!is_audio_pending(&m) && !has_work(&rig.store).unwrap());
     assert!(dir.join("audio").is_dir(), "kept for a person");
+}
+
+#[test]
+fn drain_jobs_runs_the_given_job_once_per_pending_recording_and_skips_a_live_owner() {
+    let rig = Rig::new();
+    let first = rig.recording("dev", VideoState::Segments);
+    let owned = rig.recording("owned", VideoState::Segments);
+    let _live = crate::record::hold_live_for_test(&rig.store.dir("owned", &owned).unwrap()).unwrap();
+    let ran = Mutex::new(Vec::new());
+    let job = |device: &str, id: &str, audio: bool| {
+        ran.lock().unwrap().push((device.to_owned(), id.to_owned(), audio));
+        rig.store
+            .update(device, id, |m| {
+                if let Some(v) = m.video.as_mut() {
+                    v.state = VideoState::Webm;
+                }
+            })
+            .map_err(|e| e.to_string())
+    };
+    assert_eq!(drain_jobs(&rig.store, &rig.env, &|| {}, &job).unwrap(), 1);
+    assert_eq!(*ran.lock().unwrap(), vec![("dev".to_owned(), first, false)]);
 }

@@ -657,6 +657,88 @@ fn a_remote_view_in_a_remote_view_moves_by_both_and_an_older_helpers_answer_by_n
     assert!(all(&o.windows[0].root).iter().all(|n| !n.native.contains_key("remote_offset") && !n.native.contains_key("remote_view")));
 }
 
+// A sample app's ASWebAuthenticationSession and SFSafariViewController on a local sign-in page
+// (#3049, iOS 27.2). SafariViewService draws both: its own window is read, and the app's window
+// hangs the same tree under the scene it hosts. Its web content is WebContent's.
+const WEB_AUTH: &str = include_str!("../testdata/a11y-axserver-webauth-ios27.2.json");
+const SAFARI_VC: &str = include_str!("../testdata/a11y-axserver-safarivc-ios27.2.json");
+
+/// The sign-in page's username field in each window that shows it, by app.
+fn username_fields(o: &Observation) -> Vec<(&str, Bounds)> {
+    o.windows
+        .iter()
+        .flat_map(|w| {
+            all(&w.root)
+                .into_iter()
+                .filter(|n| n.role == Role::TextField && n.label.as_deref() == Some("Username"))
+                .filter_map(move |n| Some((w.bundle_id.as_deref()?, n.bounds?)))
+        })
+        .collect()
+}
+
+#[test]
+fn web_content_in_a_sheet_stays_where_its_page_puts_it() {
+    // The auth sheet shows from 62 points down; WebContent gives its own root at (0, 0) but its
+    // page's elements already in the window's space: the field is at 232 points (696 pixels) on
+    // screen. Moving it by the host's 62 points put it at 882, and a tap there missed it.
+    let o = observe(WEB_AUTH);
+    let fields = username_fields(&o);
+    assert_eq!(fields.len(), 2, "{fields:?}");
+    for (app, b) in fields {
+        assert_eq!((b.x, b.y, b.width, b.height), (24, 696, 969, 132), "{app}");
+    }
+    // The web view's host moved nothing; it is still content another process draws.
+    let service = o.windows.iter().find(|w| w.bundle_id.as_deref() == Some("com.apple.SafariViewService")).expect("the service");
+    let host = all(&service.root).into_iter().find(|n| n.native.contains_key("remote_offset")).expect("the web content's host");
+    assert_eq!(host.native["remote_offset"], json!([0, 0]));
+    let sign_in = all(host).into_iter().find(|n| n.label.as_deref() == Some("Sign in") && n.role == Role::Button).expect("Sign in");
+    assert_eq!(sign_in.native.get("remote_view"), Some(&json!(true)));
+    assert_eq!(sign_in.bounds.map(|b| b.y), Some(825));
+    // The page's own root is in WebContent's (0, 0) space like any remote root: it shows where its
+    // host does, 62 points (186 pixels) down, while its elements keep their window positions.
+    let page =
+        all(host).into_iter().find(|n| n.native.get("class") == Some(&json!("WKAccessibilityWebPageObject"))).expect("the page root");
+    assert_eq!(page.bounds.map(|b| b.y), host.bounds.map(|b| b.y));
+    assert_eq!(page.bounds.map(|b| b.y), Some(186));
+}
+
+#[test]
+fn a_full_screen_safari_view_controllers_page_is_where_it_shows() {
+    // SFSafariViewController covers the screen: its field is at 216 points in both windows.
+    let o = observe(SAFARI_VC);
+    let fields = username_fields(&o);
+    assert_eq!(fields.len(), 2, "{fields:?}");
+    for (app, b) in fields {
+        assert_eq!((b.x, b.y, b.width, b.height), (24, 648, 969, 132), "{app}");
+    }
+}
+
+#[test]
+fn a_hosted_view_services_host_names_the_service() {
+    // The app's window hangs SafariViewService's tree under the scene it hosts: that host names
+    // the process that draws it, by the bundle id of its window in the same answer.
+    let o = observe(WEB_AUTH);
+    let app = o.windows.iter().find(|w| w.bundle_id.as_deref() == Some("dev.simee.remoteprobe")).expect("the app");
+    let hosts: Vec<_> = all(&app.root).into_iter().filter(|n| n.native.contains_key("remote_app")).collect();
+    assert!(!hosts.is_empty());
+    for h in &hosts {
+        assert_eq!(h.native["remote_app"], json!("com.apple.SafariViewService"), "{}", key(h));
+        assert!(h.native.contains_key("remote_offset"), "{}", key(h));
+    }
+    // WebContent has no window of its own in the answer: its host carries only its pid.
+    let web_host = all(&app.root)
+        .into_iter()
+        .find(|n| {
+            n.native.contains_key("remote_offset")
+                && n.children.iter().any(|c| c.native.get("class") == Some(&json!("WKAccessibilityWebPageObject")))
+        })
+        .expect("the web content's host");
+    assert_eq!(web_host.native.get("remote_app"), None);
+    assert!(web_host.native.contains_key("pid"));
+    // The app's own nodes aren't labeled.
+    assert_eq!(app.root.native.get("remote_app"), None);
+}
+
 // Settings' Privacy & Security on iOS 27.2 (#2431): the header's "Learn more…" is a SwiftUI
 // `LinkElement` child of the header's text, with no range of its own.
 const LINKS: &str = include_str!("../testdata/a11y-axserver-links-ios27.2.json");
@@ -719,4 +801,121 @@ fn links_are_found_in_order_with_their_urls_and_a_link_outside_the_text_is_left_
     // A link isn't searched for links: web content's link has a link child with its own label.
     let more = labeled(&o.windows[0], "More").expect("the web link");
     assert!(!more.native.contains_key("links"));
+}
+
+// Safari's first-launch sheet on iOS 27.2 (#2431): a UIKit text view whose paragraph element holds
+// the text in its value, with no label, and the link subelement "About Safari & Privacy…" as its
+// child.
+const TEXT_VIEW_LINK: &str = include_str!("../testdata/a11y-axserver-textview-link-ios27.2.json");
+
+#[test]
+fn a_text_views_paragraph_finds_its_link_in_its_value() {
+    let o = observe(TEXT_VIEW_LINK);
+    let safari = o.windows.iter().find(|w| w.bundle_id.as_deref() == Some("com.apple.mobilesafari")).expect("Safari");
+    let paragraph = all(&safari.root)
+        .into_iter()
+        .find(|n| n.native.get("class").and_then(Value::as_str) == Some("_AXUITextViewParagraphElement"))
+        .expect("the paragraph");
+    assert_eq!((paragraph.role, paragraph.label.as_deref()), (Role::Text, None));
+    assert!(paragraph.value.as_deref().is_some_and(|v| v.ends_with("About Safari & Privacy…")));
+    assert_eq!(paragraph.native["links"], json!([{"start": 81, "end": 104, "text": "About Safari & Privacy…"}]));
+    assert_eq!(paragraph.children[0].role, Role::Link);
+    // The text view above it holds the same text, but its link is the paragraph's child, not its own.
+    let with_links: Vec<_> = all(&safari.root).into_iter().filter(|n| n.native.contains_key("links")).collect();
+    assert_eq!(with_links.len(), 1);
+}
+
+// An unfolded iPhone Duo's inner screen (#2998), read on iOS 27.1 with Safari's tab menu up and
+// then on the home screen: a landscape panel stored portrait (2007 x 2853 pixels at 3x, shown at
+// 2853 x 2007 after a quarter turn clockwise). Safari's window and its context menu are laid out
+// upright (951 x 669 points); SpringBoard's home screen window keeps the stored panel's space
+// (669 x 951 points), and its root scene window gives its frame in the panel's pixels. Frames are
+// the device's, in points (pixel bounds over 3); where each shows is the inner screenshot's.
+const DUO_INNER: Panel = Panel { raw: (2007, 2853), scale: 3.0, turn: 1 };
+
+fn duo_inner_read() -> Observation {
+    let answer = json!({"t": "observe", "v": 1, "processes": [
+        {"pid": 12017, "bundle": "com.apple.mobilesafari", "role": "app", "tree": {"class": "App", "type": 1, "children": [
+            {"class": "MobileSafariWindow", "type": 2, "frame": [0.0, 0.0, 951.0, 669.0], "children": [
+                {"class": "_UIContextMenuCellContentView", "type": 9, "label": "New Tab", "frame": [567.0, 32.0, 250.0, 42.0]},
+            ]},
+        ]}},
+        {"pid": 90, "bundle": "com.apple.springboard", "role": "springboard", "tree": {"class": "App", "type": 1, "children": [
+            {"class": "SBHomeScreenWindow", "type": 2, "frame": [0.0, 0.0, 669.0, 951.0], "children": [
+                {"class": "SBIconView", "type": 9, "label": "Settings", "frame": [52.0, 417.0, 87.0, 68.0]},
+            ]},
+            {"class": "UIRootSceneWindow", "type": 2, "frame": [0.0, 0.0, 2007.0, 2853.0], "children": [
+                {"class": "UIView", "frame": [30.0, 60.0, 300.0, 90.0]},
+            ]},
+            // The outer screen's home screen window (466 x 678 points), dark while unfolded.
+            {"class": "SBHomeScreenWindow", "type": 2, "frame": [0.0, 0.0, 466.0, 678.0], "children": [
+                {"class": "SBIconView", "type": 9, "label": "Settings", "frame": [52.0, 417.0, 87.0, 68.0]},
+            ]},
+        ]}},
+    ]});
+    // The helper is told the device type's main screen: the Duo's outer one.
+    match parse(answer.to_string().as_bytes(), Screen { scale: 3.0, width_px: 1398, height_px: 2034 }).expect("parses") {
+        Reply::Observation(o) => o,
+        Reply::Pong => unreachable!(),
+    }
+}
+
+fn window_of<'a>(o: &'a Observation, class: &str, nth: usize) -> &'a Window {
+    o.windows.iter().filter(|w| w.class.as_deref() == Some(class)).nth(nth).expect("the window")
+}
+
+#[test]
+fn a_duo_inner_screens_springboard_windows_turn_upright_with_the_screen() {
+    let mut o = duo_inner_read();
+    upright_on(&mut o, DUO_INNER);
+    let home = window_of(&o, "SBHomeScreenWindow", 0);
+    assert_eq!(home.bounds, Some(Bounds { x: 0, y: 0, width: 2853, height: 2007 }));
+    // Stored at (156, 1251) 261 x 204; the inner screenshot shows the icon at about x 1407-1587,
+    // y 161-397: a quarter turn clockwise on the 2853-pixel-tall panel.
+    let settings = labeled(home, "Settings").expect("Settings").bounds.expect("bounds");
+    assert_eq!(settings, Bounds { x: 1398, y: 156, width: 204, height: 261 });
+    // The root scene window's frame is the panel in pixels: not scaled again, and turned too.
+    let root = window_of(&o, "UIRootSceneWindow", 0);
+    assert_eq!(root.bounds, Some(Bounds { x: 0, y: 0, width: 2853, height: 2007 }));
+    assert_eq!(root.root.children[0].bounds, Some(Bounds { x: 2853 - 150, y: 30, width: 90, height: 300 }));
+}
+
+#[test]
+fn an_upright_window_on_the_duo_inner_screen_keeps_its_bounds() {
+    // Safari's tab menu: observed at (1701, 96) 750 x 126, drawn at about x 1700-2450, y 95-220 in
+    // the inner screenshot, and a tap at its center opened a tab.
+    let before = duo_inner_read();
+    let mut o = before.clone();
+    upright_on(&mut o, DUO_INNER);
+    let safari = window_of(&o, "MobileSafariWindow", 0);
+    assert_eq!(safari.bounds, Some(Bounds { x: 0, y: 0, width: 2853, height: 2007 }));
+    assert_eq!(labeled(safari, "New Tab").and_then(|n| n.bounds), Some(Bounds { x: 1701, y: 96, width: 750, height: 126 }));
+    assert_eq!(safari, window_of(&before, "MobileSafariWindow", 0));
+    // The outer screen's windows aren't the inner screen's size either way: left alone.
+    assert_eq!(window_of(&o, "SBHomeScreenWindow", 1), window_of(&before, "SBHomeScreenWindow", 1));
+}
+
+#[test]
+fn a_screen_stored_upright_changes_nothing() {
+    // An iPhone, or the Duo's inner screen turned a half turn: nothing is sideways to undo.
+    let before = duo_inner_read();
+    for panel in [Panel { turn: 0, ..DUO_INNER }, Panel { turn: 2, ..DUO_INNER }] {
+        let mut o = before.clone();
+        upright_on(&mut o, panel);
+        assert_eq!(window_of(&o, "SBHomeScreenWindow", 0), window_of(&before, "SBHomeScreenWindow", 0), "{panel:?}");
+    }
+}
+
+#[test]
+fn the_other_quarter_turn_turns_the_other_way() {
+    let mut o = duo_inner_read();
+    upright_on(&mut o, Panel { turn: 3, ..DUO_INNER });
+    let settings = labeled(window_of(&o, "SBHomeScreenWindow", 0), "Settings").expect("Settings").bounds.expect("bounds");
+    // (156, 1251, 261 x 204) on a 2007-wide panel turned counter-clockwise.
+    assert_eq!(settings, Bounds { x: 1251, y: 2007 - 417, width: 204, height: 261 });
+}
+
+#[test]
+fn a_panel_reports_its_stored_screen() {
+    assert_eq!(DUO_INNER.screen(), Screen { scale: 3.0, width_px: 2007, height_px: 2853 });
 }

@@ -25,10 +25,17 @@ struct State {
     imsc: u32,
 }
 
-#[derive(Default)]
 pub struct Pl031 {
     state: Mutex<State>,
     clock: Option<Arc<GuestClock>>,
+    /// The host's wall time in seconds: [`host_secs`] outside tests.
+    wall: fn() -> i64,
+}
+
+impl Default for Pl031 {
+    fn default() -> Pl031 {
+        Pl031 { state: Mutex::default(), clock: None, wall: host_secs }
+    }
 }
 
 fn host_secs() -> i64 {
@@ -38,13 +45,19 @@ fn host_secs() -> i64 {
 impl Pl031 {
     /// An RTC whose time follows `clock`'s.
     pub fn with_clock(clock: Arc<GuestClock>) -> Pl031 {
-        Pl031 { state: Mutex::default(), clock: Some(clock) }
+        Pl031 { clock: Some(clock), ..Pl031::default() }
+    }
+
+    /// This RTC reading the host's wall time from `wall`, so a test moves it by hand.
+    #[cfg(test)]
+    fn with_wall(self, wall: fn() -> i64) -> Pl031 {
+        Pl031 { wall, ..self }
     }
 
     /// The guest's wall time in seconds: the host's, moved by the guest clock's lead.
     fn now(&self) -> i64 {
         let lead = self.clock.as_ref().map_or(0, |c| c.lead_ns().div_euclid(1_000_000_000));
-        host_secs() + lead
+        (self.wall)() + lead
     }
 }
 
@@ -93,11 +106,26 @@ mod tests {
         assert!((u32::from_le_bytes(b) as i64 - 1000).abs() <= 1);
     }
 
-    struct Host(std::time::Instant);
+    /// The fake host time both the guest clock's backend and the RTC's wall read, in ns.
+    /// Only `the_wall_clock_follows_the_guests_clock` uses it.
+    static FAKE_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000_000_000_000);
+    /// The fake wall time when `FAKE_NS` is 0, in seconds.
+    const FAKE_EPOCH: i64 = 1_700_000_000;
+
+    fn fake_wall() -> i64 {
+        FAKE_EPOCH + (FAKE_NS.load(std::sync::atomic::Ordering::SeqCst) / 1_000_000_000) as i64
+    }
+
+    /// Moves the host's ticks and its wall time on together, as real time passing does.
+    fn advance(secs: u64) {
+        FAKE_NS.fetch_add(secs * 1_000_000_000, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    struct Host;
 
     impl crate::clock::ClockBackend for Host {
         fn host_ticks(&self) -> u64 {
-            self.0.elapsed().as_nanos() as u64
+            FAKE_NS.load(std::sync::atomic::Ordering::SeqCst)
         }
         fn freq_hz(&self) -> u64 {
             1_000_000_000
@@ -111,23 +139,31 @@ mod tests {
     #[test]
     fn the_wall_clock_follows_the_guests_clock() {
         let clock = Arc::new(GuestClock::new());
-        clock.bind(Arc::new(Host(std::time::Instant::now())), 0);
-        let rtc = Pl031::with_clock(clock.clone());
+        clock.bind(Arc::new(Host), 0);
+        let rtc = Pl031::with_clock(clock.clone()).with_wall(fake_wall);
         let read = |reg| {
             let mut b = [0u8; 4];
             rtc.read(reg, &mut b);
             i64::from(u32::from_le_bytes(b))
         };
-        assert!((read(DR) - host_secs()).abs() <= 1);
+        assert!((read(DR) - fake_wall()).abs() <= 1);
         clock.step(3_600_000_000_000).expect("applied");
-        assert!((read(DR) - host_secs() - 3600).abs() <= 1, "a step of 1 h moves the wall clock 1 h");
+        assert!((read(DR) - fake_wall() - 3600).abs() <= 1, "a step of 1 h moves the wall clock 1 h");
         // A time the guest loads is kept relative to its own wall time.
         rtc.write(LR, &1000u32.to_le_bytes());
         assert!((read(DR) - 1000).abs() <= 1);
+        // Running, 2 s of host time move it 2 s.
+        let running = read(DR);
+        advance(2);
+        assert!((read(DR) - running - 2).abs() <= 1, "running: {running} -> {}", read(DR));
         clock.freeze().expect("applied");
         let frozen = read(DR);
-        // Running, it would read at least 2 s on; frozen, it moves by a rounding at most.
-        std::thread::sleep(std::time::Duration::from_millis(2200));
-        assert!(read(DR) - frozen <= 1, "frozen: {} -> {}", frozen, read(DR));
+        // Frozen, the same 2 s move it by a rounding at most, either way.
+        advance(2);
+        assert!((read(DR) - frozen).abs() <= 1, "frozen: {frozen} -> {}", read(DR));
+        // Resumed, it moves again from where it stopped.
+        clock.resume().expect("applied");
+        advance(2);
+        assert!((read(DR) - frozen - 2).abs() <= 1, "resumed: {frozen} -> {}", read(DR));
     }
 }

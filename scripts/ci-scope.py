@@ -3,7 +3,7 @@
 
     scripts/ci-scope.py macos-crates     # the crates that can behave differently on macOS, and why
     scripts/ci-scope.py check            # .config/macos-tests.txt names exactly those crates, and
-                                         # software-mode.yml's PR paths take what its build reads
+                                         # software-mode.yml's push paths take what its build reads
     scripts/ci-scope.py changes [--base <rev> | --base-tree <dir>] < files
                                          # which jobs a change list needs (key=value lines)
     scripts/ci-scope.py mac-filter [--explain] [crate...]
@@ -22,7 +22,7 @@ on macOS and depends (normal or dev) on a crate that is in. Code gated off on ma
 (`#[cfg(target_os = "linux")] mod soft;`, emu-kvm) doesn't count. `check` fails when a crate is
 missing from the list (or listed without reason), so the macOS test run can't silently drop one.
 `check` also derives what Software mode's `cargo build -p` compiles on Linux (`cargo metadata`,
-then the module trees) and fails when its pull_request paths skip a file that build reads, or
+then the module trees) and fails when its push paths skip a file that build reads, or
 name a crate it doesn't build. And it checks that desktop/Cargo.toml's `ci` profile builds every
 workspace crate the desktop depends on at opt-level 0 (its registry dependencies stay at 2).
 
@@ -55,7 +55,7 @@ reaches `mac` too. The cross-clippy for macOS (`mac-cross-lint`) and the `linux`
 of what `lint` stands for, so `lint-test` runs when `mac`, `desktop_mac`, `streaming_mac` or
 `ondevice` is set; pushes to main run no macOS job, and the nightly run scopes everything.
 A change to ci.yml itself scopes by job block against the --base tree: edits confined to the Linux
-jobs (`linux`, `linux-tls-off`, `linux-coverage`, `mediamtx`, `kvm-x86`, `kvm-arm64-smoke`, `checks` and the push-only ones) set only their own scopes, not the macOS ones. The
+jobs (`linux`, `linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`, `checks` and the push-only ones) set only their own scopes, not the macOS ones. The
 preamble before `jobs:` (env, triggers), `plan`, `mac-route`, `lint-test`,
 `ci-ok`, a job it doesn't know, a YAML anchor in a changed block, or no --base tree to compare, scope everything.
 Docs, Linux-only Rust files, scripts no CI job runs and other workflows affect none of them; a
@@ -237,17 +237,36 @@ def mac_only(e):
 
 # --- Rust sources ----------------------------------------------------------------------------
 
+# What `strip_comments` stops at: a comment, a raw string, a string or a char literal. Everything
+# between two of them is copied in one slice, not a character at a time (it was most of the
+# scan's 80 seconds).
+STRIP_STOP = re.compile(r'//|/\*|r#{0,6}"|"|\'')
+CHAR_LITERAL = re.compile(r"'(?:\\.[^']*|[^\\'])'")
+
+
 def strip_comments(src):
     """Blanks comments (keeping newlines, so offsets keep their line numbers); strings stay."""
     out, i, n = [], 0, len(src)
-    while i < n:
-        c = src[i]
-        if src.startswith("//", i):
+    while True:
+        m = STRIP_STOP.search(src, i)
+        if not m:
+            out.append(src[i:])
+            break
+        s = m.start()
+        tok = m.group()
+        if tok[0] == "r" and s and (src[s - 1].isalnum() or src[s - 1] == "_"):
+            # The end of an identifier, not a raw string: plain text.
+            out.append(src[i:s + 1])
+            i = s + 1
+            continue
+        out.append(src[i:s])
+        i = s
+        if tok == "//":
             j = src.find("\n", i)
             j = n if j < 0 else j
             out.append(" " * (j - i))
             i = j
-        elif src.startswith("/*", i):
+        elif tok == "/*":
             depth, j = 1, i + 2
             while j < n and depth:
                 if src.startswith("/*", j):
@@ -258,26 +277,23 @@ def strip_comments(src):
                     j += 1
             out.append(re.sub(r"[^\n]", " ", src[i:j]))
             i = j
-        elif c == "r" and re.match(r'r#*"', src[i:i + 8]) and not (i and (src[i - 1].isalnum() or src[i - 1] == "_")):
-            hashes = re.match(r"r(#*)\"", src[i:]).group(1)
-            end = src.find('"' + hashes, i + 2 + len(hashes))
+        elif tok[0] == "r":
+            hashes = tok[1:-1]
+            end = src.find('"' + hashes, i + len(tok))
             j = n if end < 0 else end + 1 + len(hashes)
             out.append(src[i:j])
             i = j
-        elif c == '"':
+        elif tok == '"':
             j = i + 1
             while j < n and src[j] != '"':
                 j += 2 if src[j] == "\\" else 1
             out.append(src[i:j + 1])
             i = j + 1
-        elif c == "'":
-            m = re.match(r"'(?:\\.[^']*|[^\\'])'", src[i:i + 12])
-            j = i + (m.end() if m else 1)
+        else:
+            m = CHAR_LITERAL.match(src, i, i + 12)
+            j = i + (m.end() - i if m else 1)
             out.append(src[i:j])
             i = j
-        else:
-            out.append(c)
-            i += 1
     return "".join(out)
 
 
@@ -327,12 +343,20 @@ def attributes(text):
     return attrs
 
 
+# The scans by source text, kept across trees: this tree and the --base one differ in a few files,
+# so the second tree's scan is nearly all lookups.
+_scans_by_source = {}
+
+
 def scan_rust(path, text=None):
     """(mod declarations, cfg uses) of one file. A declaration is (name, [cfg exprs], path attr);
     a cfg use is (line, kind, expr) with kind 'file', 'item' or 'expr'."""
     if text is None:
         with open(path, encoding="utf-8", errors="replace") as f:
-            text = strip_comments(f.read())
+            source = f.read()
+        if source not in _scans_by_source:
+            _scans_by_source[source] = scan_rust(path, strip_comments(source))
+        return _scans_by_source[source]
     attrs = attributes(text)
     line = lambda off: text.count("\n", 0, off) + 1
     mods, uses = [], []
@@ -871,7 +895,7 @@ def cmd_check():
     if "python3 scripts/ci-scope.py range" not in ci:
         errors.append(".github/workflows/ci.yml: the `plan` job doesn't scope by `scripts/ci-scope.py range`")
     # A renamed crate would leave its gate with nothing to match, and its job never running.
-    for name, user in ((KVM_CRATE, ".github/workflows/ci.yml"), (ARM64_SMOKE_CRATE, "scripts/kvm-smoke.sh")):
+    for name, user in ((KVM_CRATE, ".github/workflows/post-merge-kvm-x86.yml"), (ARM64_SMOKE_CRATE, "scripts/kvm-smoke.sh")):
         if name not in crates or "-p %s " % name not in read(user):
             errors.append("%s doesn't build `-p %s`, the crate scripts/ci-scope.py scopes its KVM job by: name the "
                           "crate it builds there" % (user, name))
@@ -890,7 +914,7 @@ def cmd_check():
         print("ci-scope: " + e, file=sys.stderr)
     if not errors:
         print("ci-scope: %s matches the %d crates that can behave differently on macOS" % (LIST, sum(1 for v in derived.values() if v)))
-        print("ci-scope: %s's pull_request paths take every file its build of %d crates reads on Linux"
+        print("ci-scope: %s's push paths take every file its build of %d crates reads on Linux"
               % (SOFTWARE, len(sw_crates)))
         print("ci-scope: %s's ci profile builds its %d path dependencies at opt-level 0" % (DESKTOP, len(local)))
     return 1 if errors else 0
@@ -911,7 +935,7 @@ def build_cfg_errors(crates):
     return errors
 
 
-# --- Software mode's pull_request paths ------------------------------------------------------
+# --- Software mode's push paths -------------------------------------------------------------
 
 SOFTWARE = ".github/workflows/software-mode.yml"
 # Files outside the crates that change what Software mode builds or how.
@@ -948,11 +972,14 @@ def filter_runs(patterns, path):
 
 
 def software_filter(text):
-    """(pull_request paths, packages its `cargo build -p` builds) from software-mode.yml."""
+    """(push paths, packages its `cargo build -p` builds) from software-mode.yml. It runs after
+    the merge (docs/development.md "What runs after a merge"), so its push filter is the one."""
     lines = text.splitlines()
-    at = next(i for i, ln in enumerate(lines) if re.match(r"\s+pull_request:\s*$", ln))
+    at = next(i for i, ln in enumerate(lines) if re.match(r"\s+push:\s*$", ln))
+    if re.match(r"\s+branches:", lines[at + 1]):
+        at += 1
     if not re.match(r"\s+paths:\s*$", lines[at + 1]):
-        raise ValueError("%s: pull_request has no paths list" % SOFTWARE)
+        raise ValueError("%s: push has no paths list" % SOFTWARE)
     patterns = []
     for ln in lines[at + 2:]:
         m = re.match(r'\s+-\s+"([^"]+)"\s*(?:#.*)?$', ln)
@@ -963,7 +990,7 @@ def software_filter(text):
     builds = re.findall(r"^\s*(?:-\s+run:\s+)?cargo build\b(.*)$", text, re.M)
     packages = sorted({p for b in builds for p in re.findall(r"-p\s+(\S+)", b)})
     if not patterns or not packages:
-        raise ValueError("%s: can't read its pull_request paths or its cargo build line" % SOFTWARE)
+        raise ValueError("%s: can't read its push paths or its cargo build line" % SOFTWARE)
     return patterns, packages
 
 
@@ -1009,6 +1036,8 @@ def includes(f, env, overrides=None):
     """[(path or None, line)] for what f's include_str!/include_bytes! read on env outside the
     items gated off there; None is a path ci-scope can't read (not a string literal)."""
     text = scan(f)[2]
+    if "include_" not in text:
+        return []  # a plain substring search is far quicker than INCLUDE's leading \b
     spans = None
     out = []
     for m in INCLUDE.finditer(text):
@@ -1045,20 +1074,20 @@ def software_inputs(crates, names):
 
 
 def software_errors(crates):
-    """(errors, built crates): software-mode.yml's pull_request paths must take every file its
+    """(errors, built crates): software-mode.yml's push paths must take every file its
     build reads on Linux, and name no crate it doesn't build."""
     patterns, packages = software_filter(read(SOFTWARE))
     names = linux_closure(packages)
     errors = []
     for f in sorted(software_inputs(crates, names)):
         if not filter_runs(patterns, f):
-            errors.append("%s: a pull request changing %s skips Software mode, but `cargo build -p %s` builds it on "
+            errors.append("%s: a merge changing %s skips Software mode, but `cargo build -p %s` builds it on "
                           "Linux: include it (or narrow the exclusion that drops it)" % (SOFTWARE, f, " -p ".join(packages)))
     dirs = {c.dir: n for n, c in crates.items()}
     for pat in patterns:
         m = re.match(r"((?:apps|crates)/[^/*]+)/\*\*$", pat)
         if m and m.group(1) in dirs and dirs[m.group(1)] not in names:
-            errors.append("%s: pull_request paths name %s, which its build doesn't compile on Linux: drop it" % (SOFTWARE, pat))
+            errors.append("%s: push paths name %s, which its build doesn't compile on Linux: drop it" % (SOFTWARE, pat))
     return errors, names
 
 
@@ -1135,8 +1164,8 @@ EVERYTHING = re.compile(r"^(\.github/workflows/ci\.yml|\.github/actions/|\.cargo
 # preamble before `jobs:`: triggers, env, permissions; `plan`, `mac-route`, `lint-test`,
 # `ci-ok`; the desktop, ondevice and mac-* jobs whose scopes also start `lint-test`; a job
 # this table doesn't know) scopes everything, as does a YAML anchor or alias in a changed block.
-LINUX_BLOCKS = {"linux": {"linux"}, "linux-tls-off": {"linux"}, "linux-coverage": {"linux"}, "mediamtx": {"streaming"},
-                "kvm-x86": {"kvm"}, "kvm-arm64-smoke": {"arm64"}, "checks": set(),
+LINUX_BLOCKS = {"linux": {"linux"}, "linux-tls-off": {"linux"}, "linux-coverage": {"linux"},
+                "kvm-arm64-smoke": {"arm64"}, "checks": set(),
                 # They run on pushes, the nightly run and manual runs only, which scope everything.
                 "cache-usage": set(), "lint-intel": set(), "emu-release": set()}
 CI_JOB = re.compile(r"^  ([\w-]+):\s*(?:#.*)?$")
@@ -1203,7 +1232,18 @@ def script_scopes(rust_refs, linux_refs=None):
     Linux), and those a used script names in turn (sign-run.sh's hypervisor.entitlements). A
     name that points at no file in this tree is unresolved."""
     scripts = [f for f in walk_files("scripts") if os.path.isfile(os.path.join(ROOT, f))]
-    named = lambda text, f: re.search(r"(?<![\w.-])%s(?![\w.-])" % re.escape(os.path.basename(f)), text)
+    words = {}
+
+    def named(text, f):
+        """Whether text names f's file name as a whole word (not inside a longer name or path)."""
+        base = os.path.basename(f)
+        if not re.fullmatch(r"[\w.-]+", base):
+            return re.search(r"(?<![\w.-])%s(?![\w.-])" % re.escape(base), text)
+        # The name is one whole run of word characters, dots and dashes in the text: look it up in
+        # the text's runs (made once) rather than scanning the text again for every script.
+        if text not in words:
+            words[text] = set(re.findall(r"[\w.-]+", text))
+        return base in words[text]
     exists = lambda f: os.path.lexists(os.path.join(ROOT, f))
     out, unresolved = {}, []
     for user, jobs in SCRIPT_USERS:
@@ -1256,6 +1296,11 @@ CI_SCOPES = None
 JOBS = ("lint", "mac", "desktop", "desktop_mac", "emu", "streaming", "streaming_mac", "kvm", "arm64", "ondevice", "linux")
 # The crates whose tests a change reaches go under this key, ALL for every crate.
 TESTS, ALL = "tests", "all"
+# What a Linux host's own test step runs (scripts/check.sh, `cargo xtask check`): `tests`, except that
+# a path reaching `linux` but not `lint` (a Linux-only crate: emu-kvm, sim-camera's v4l2.rs) makes it
+# `all`, since `tests` only follows a change that reaches `lint` and the crate's own tests would drop
+# out beside another crate's. Not a ci.yml output: CI's `linux` job always tests everything.
+TESTS_LINUX = "tests_linux"
 
 # The files outside the crates that the streaming tests read: MediaMTX's test config and the
 # scripts that fetch (or run) MediaMTX and Chrome. `simee-whep-tests` is the crate they live in.
@@ -1390,6 +1435,7 @@ def tree_scopes(paths):
                         unresolved.append("%s:%d includes %s" % (f, ln, p or "a path ci-scope can't read"))
     need = {k: ["(unresolved: %s)" % u for u in dict.fromkeys(unresolved)] for k in JOBS}
     need[TESTS] = [ALL] if unresolved else []
+    need[TESTS_LINUX] = list(need[TESTS])
     here = set()
     for p in paths:
         if not os.path.lexists(os.path.join(ROOT, p)):
@@ -1480,6 +1526,8 @@ def tree_scopes(paths):
         for k in hit:
             need[k].append(p)
         need[TESTS] += [ALL] if tested is None else sorted(tested)
+        linux_only = "linux" in hit and "lint" not in hit
+        need[TESTS_LINUX] += [ALL] if tested is None or linux_only else sorted(tested)
     return need, here
 
 
@@ -1500,7 +1548,7 @@ def scopes(paths, trees=None):
     so a renamed, deleted or newly gated file is judged by what it was too. A path no tree has
     can't be judged and needs every job."""
     paths = [p.strip() for p in paths if p.strip()]
-    need, seen = {k: [] for k in JOBS + (TESTS,)}, set()
+    need, seen = {k: [] for k in JOBS + (TESTS, TESTS_LINUX)}, set()
     global CI_SCOPES
     CI_SCOPES = ci_yml_scopes(trees or [ROOT]) if CI_YML in paths else None
     for tree in trees or [ROOT]:
@@ -1513,7 +1561,20 @@ def scopes(paths, trees=None):
             for k in JOBS:
                 need[k].append(p)
             need[TESTS].append(ALL)
+            need[TESTS_LINUX].append(ALL)
     return need
+
+
+def data_filter_but_links(member, dest):
+    """tarfile's `data` filter, except that a symlink it refuses is left out: some Python releases
+    resolve a relative link from the destination, not from its own directory, and refuse the
+    crates' LICENSE links (`../../LICENSE`), which made every `--base` run scope everything."""
+    try:
+        return tarfile.data_filter(member, dest)
+    except tarfile.FilterError:
+        if member.issym():
+            return None
+        raise
 
 
 def extract(rev, dest):
@@ -1521,7 +1582,7 @@ def extract(rev, dest):
     data = subprocess.run(["git", "-C", ROOT, "archive", "--format=tar", rev], check=True, stdout=subprocess.PIPE).stdout
     with tarfile.open(fileobj=io.BytesIO(data)) as tf:
         if hasattr(tarfile, "data_filter"):
-            tf.extractall(dest, filter="data")
+            tf.extractall(dest, filter=data_filter_but_links)
         else:
             tf.extractall(dest)
     return dest
@@ -1567,6 +1628,8 @@ def cmd_changes(args):
     print("macos=%s" % ("true" if need["desktop"] or need["emu"] else "false"))
     tests = need.get(TESTS, [ALL])
     print("%s=%s" % (TESTS, ALL if ALL in tests else " ".join(sorted(set(tests)))))
+    tests_linux = need.get(TESTS_LINUX, [ALL])
+    print("%s=%s" % (TESTS_LINUX, ALL if ALL in tests_linux else " ".join(sorted(set(tests_linux)))))
     return 0
 
 

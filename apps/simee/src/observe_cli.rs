@@ -50,6 +50,16 @@ pub struct WatchArgs {
     /// serve`, at `simee observe-stop` or the server's end.
     #[arg(long, value_parser = ["assert", "off", "report"])]
     pub automation: Option<String>,
+    /// Also print the transient UI events after each poll's frames (Android: toasts, snackbars and
+    /// other live regions, announcements, notifications; iOS: announcements; docs/observe.md "UI
+    /// events"), one JSON line
+    /// each with `"frame": "event"`. `--count` counts frames only.
+    #[arg(long)]
+    pub events: bool,
+    /// With `--events`: only these kinds (repeatable): toast, snackbar, live_region, announcement,
+    /// notification.
+    #[arg(long = "kind", requires = "events")]
+    pub kinds: Vec<String>,
 }
 
 /// `simee observe-stop`'s arguments.
@@ -128,6 +138,20 @@ pub struct ImeActionArgs {
     pub backend: Option<String>,
 }
 
+/// `simee system-alert`'s arguments.
+#[derive(clap::Args)]
+pub struct SystemAlertArgs {
+    /// A UDID, AVD name, adb serial or `booted`.
+    #[arg(default_value = "booted")]
+    pub device: String,
+    /// Press a button of the alert: `accept`, `deny` or a button's label. Without it, only reads.
+    #[arg(long)]
+    pub press: Option<String>,
+    /// auto (default), native (the UI reader and `act click`) or stock (`uiautomator dump` and `input tap`).
+    #[arg(long)]
+    pub backend: Option<String>,
+}
+
 /// `simee hit-test`'s arguments.
 #[derive(clap::Args)]
 pub struct HitArgs {
@@ -188,8 +212,21 @@ pub fn watch(a: WatchArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dyn Wr
                 }
             }
         }
+        if a.events {
+            for event in answer["events"].as_array().into_iter().flatten() {
+                let mut line = json!({"frame": "event"});
+                if let (Some(line), Some(fields)) = (line.as_object_mut(), event.as_object()) {
+                    line.extend(fields.clone());
+                }
+                writeln!(out, "{}", serde_json::to_string(&line)?)?;
+            }
+            out.flush()?;
+        }
         let Some(cursor) = answer["cursor"].as_str() else { bail!("`watch` answered no cursor: {answer}") };
         params = json!({"device": a.device, "cursor": cursor, "wait_ms": a.wait_ms});
+        if !a.kinds.is_empty() {
+            params["kinds"] = json!(a.kinds);
+        }
     }
 }
 
@@ -265,6 +302,19 @@ pub fn ime_action(a: ImeActionArgs, call: Call<'_>, out: &mut dyn Write) -> Resu
     Ok(())
 }
 
+pub fn system_alert(a: SystemAlertArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
+    let mut params = json!({"device": a.device});
+    if let Some(p) = a.press {
+        params["press"] = p.into();
+    }
+    if let Some(b) = a.backend {
+        params["backend"] = b.into();
+    }
+    let answer = call("system_alert", params)?;
+    writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+    Ok(())
+}
+
 pub fn hit_test(a: HitArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
     let mut params = json!({"device": a.device, "x": a.x, "y": a.y});
     if let Some(d) = a.display {
@@ -307,6 +357,7 @@ mod tests {
         HitTest(HitArgs),
         Keyboard(KeyboardArgs),
         ImeAction(ImeActionArgs),
+        SystemAlert(SystemAlertArgs),
     }
 
     struct Script {
@@ -339,6 +390,7 @@ mod tests {
                 Sub::HitTest(a) => hit_test(a, &mut call, &mut out)?,
                 Sub::Keyboard(a) => keyboard(a, &mut call, &mut out)?,
                 Sub::ImeAction(a) => ime_action(a, &mut call, &mut out)?,
+                Sub::SystemAlert(a) => system_alert(a, &mut call, &mut out)?,
             }
             Ok((String::from_utf8(out)?, String::from_utf8(err)?))
         }
@@ -381,6 +433,26 @@ mod tests {
         assert_eq!(params[1], &json!({"device": "pixel", "cursor": "9:0", "wait_ms": 500}));
         let cursors: Vec<&str> = params.iter().filter_map(|p| p["cursor"].as_str()).collect();
         assert_eq!(cursors, ["9:0", "9:0", "9:2", "9:3"]);
+    }
+
+    #[test]
+    fn events_print_as_lines_only_when_asked() {
+        let answers = || {
+            vec![
+                Ok(json!({"cursor": "9:0", "frames": [whole(1)], "events": []})),
+                Ok(json!({"cursor": "9:1", "frames": [], "events": [{"kind": "toast", "text": "Saved", "captured_ns": 5}]})),
+                Ok(json!({"cursor": "9:1", "frames": [], "events": [], "ended": true})),
+            ]
+        };
+        let mut s = Script::new(answers());
+        let (out, _) = s.run(&["watch", "pixel", "--events", "--kind", "toast"]).expect("watch");
+        let lines: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).expect("a JSON line")).collect();
+        assert_eq!(lines, [whole(1), json!({"frame": "event", "kind": "toast", "text": "Saved", "captured_ns": 5})]);
+        assert_eq!(s.calls[1].1["kinds"], json!(["toast"]), "polls ask for the kinds");
+        let mut s = Script::new(answers());
+        let (out, _) = s.run(&["watch", "pixel"]).expect("watch");
+        assert_eq!(out.lines().count(), 1, "frames only without --events: {out}");
+        assert!(Script::new(vec![]).run(&["watch", "--kind", "toast"]).is_err(), "--kind needs --events");
     }
 
     #[test]
@@ -485,5 +557,15 @@ mod tests {
         assert_eq!(s.calls[1].1, json!({"device": "pixel", "hide": true, "backend": "stock"}));
         s.run(&["ime-action", "pixel", "search"]).expect("ime");
         assert_eq!(s.calls[2], ("ime_action".to_owned(), json!({"device": "pixel", "action": "search"})));
+    }
+
+    #[test]
+    fn system_alert_reads_by_default_and_presses_with_press() {
+        let mut s = Script::new(vec![Ok(json!({"alert": null})), Ok(json!({"alert": {}, "pressed": {}}))]);
+        let (out, _) = s.run(&["system-alert"]).expect("read");
+        assert_eq!(out, "{\"alert\":null}\n");
+        assert_eq!(s.calls[0], ("system_alert".to_owned(), json!({"device": "booted"})));
+        s.run(&["system-alert", "pixel", "--press", "deny", "--backend", "stock"]).expect("press");
+        assert_eq!(s.calls[1].1, json!({"device": "pixel", "press": "deny", "backend": "stock"}));
     }
 }

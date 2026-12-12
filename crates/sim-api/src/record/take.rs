@@ -142,12 +142,12 @@ pub(super) fn has_live_owner(dir: &Path) -> bool {
     let Ok(file) = sim_core::perf::private_file().write(true).create(true).truncate(false).open(dir.join(LIVE_LOCK)) else {
         return true;
     };
-    !matches!(file.try_lock(), Ok(()))
-}
-
-/// Compares in time that doesn't depend on where the tokens first differ.
-fn same_token(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+    if file.try_lock().is_ok() {
+        // Not a plain drop: a forked copy of the descriptor would keep the lock held (#3260).
+        let _ = file.unlock();
+        return false;
+    }
+    true
 }
 
 /// `head` (an open object whose last key is its last field) followed by `body`'s fields.
@@ -208,6 +208,12 @@ impl Take {
         self.events.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Writes the events buffered now, which the take's worker does once a recording second.
+    #[cfg(all(test, unix))]
+    pub fn flush_events(&self) {
+        sim_recording::recording::track::TrackSink::flush(&mut *self.events());
+    }
+
     /// The recording clock now: nanoseconds from the take's origin.
     pub fn now_ns(&self) -> u64 {
         (self.mono)().saturating_sub(self.origin_mono_ns)
@@ -232,7 +238,7 @@ impl Take {
 
     /// Whether `token` is the one `record_start` answered with.
     pub fn token_matches(&self, token: &str) -> bool {
-        same_token(&self.token, token)
+        sim_core::token::same_token(&self.token, token)
     }
 
     /// Counts `n` flows lost on the way here; the warning (`gap:network`) says how many so far.

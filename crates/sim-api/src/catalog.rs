@@ -51,7 +51,7 @@ impl Effect {
 pub fn effect(method: &str) -> Option<Effect> {
     use Effect::*;
     Some(match method {
-        "prefs_stores" | "prefs_read" | "prefs_watch" => Read,
+        "prefs_stores" | "prefs_read" | "prefs_watch" | "sdk_events" => Read,
         // The UI reader (#2121): reads the screen; starting the reader takes the device's one
         // UiAutomation connection, which another client then can't have until it is released.
         "observe" | "watch" => Read,
@@ -67,6 +67,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // without); an editor action is input, as `act` is.
         "keyboard" => Set,
         "ime_action" => Act,
+        // The system alert (#3433): reads, or with `press` presses one of its buttons (`call_effect`: a read without).
+        "system_alert" => Set,
         // An app's lifecycle (#2442): its state and a wait read; Home with an optional kill, and a crash,
         // change what's running and may lose the app's unsaved state, as `kill` does.
         "app_state" | "wait_for_app_state" => Read,
@@ -101,6 +103,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Samples the vCPUs from the hypervisor: nothing changes in the guest but kptr_restrict,
         // lowered for one kallsyms read and put back; the profile's files go in the AVD's state dir.
         "profile_vm" => Read,
+        // Sends touches, and turns the pointer location overlay on for the run and back after (#2521).
+        "touch_latency" => Act,
         // A stream sends the screen to a URL (and, with input, takes a viewer's touches); status
         // only renews a lease; stop ends it.
         "stream_start" => Danger,
@@ -132,6 +136,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         // The lease table (#2461): taking, renewing, releasing and forcing change who may act; a
         // status reads (`call_effect`).
         "device_lease" => Set,
+        // The journal (#2462): listing reads (priors redacted; `reveal` raises it to Danger,
+        // `call_effect`); a revert writes back what a lease changed.
+        "journal" => Read,
+        "journal_revert" => Act,
         // The 3D view of this process (#156): reads, and sets the camera and a device's turn.
         "scene_get" => Read,
         "scene_set" => Set,
@@ -180,13 +188,30 @@ pub fn effect(method: &str) -> Option<Effect> {
         // simee's own Xcode pin (#866): a read with no parameters; setting it changes only simee's and its children's `DEVELOPER_DIR`.
         "tooling_xcode" => Set,
         "perf_baseline" => Destroy,
-        "help" | "identity" | "host" | "doctor" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
-        | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs"
-        | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic" | "containers" | "ls" | "read" | "du"
-        | "crash_reports" | "info" | "defaults_read" | "network_state" | "network_flows" | "network_env" | "audio_state" | "settle"
-        | "admission_check" | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
+        "help" | "identity" | "host" | "doctor" | "devices_usage" | "memory_sample" | "form_factors" | "devices" | "runtimes"
+        | "device_types" | "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "apps"
+        | "ca_debug_state" | "logs" | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic"
+        | "containers" | "ls" | "read" | "du" | "crash_reports" | "failures_watch" | "info" | "defaults_read" | "network_state"
+        | "network_flows" | "network_env" | "audio_state" | "settle" | "admission_check" | "camera_sources" | "camera_links" | "links"
+        | "link_status" => Read,
         // Reads a WAV file on the host; the first call fetches the model into simee's state directory (#2952).
         "audio_transcribe" => Read,
+        // Listens to the device's audio tap until it hears what it waits for (#2951).
+        "audio_wait" => Read,
+        // Reads two images or two saved observe frames on the host, and a device's screen only as a source (#3044).
+        "screenshot_compare" | "screen_compare" => Read,
+        // Every check reads through a read method; nothing is written (#2563).
+        "gym_check" => Read,
+        // Runs any method its plan's steps name; the record methods read or flip a flag (#3339).
+        "plan_run" => Danger,
+        "plan_status" => Read,
+        "plan_cancel" => Set,
+        // `pools` reads files and the farm; `pool_run` boots, parks and shuts down the pool's members (#3435).
+        "pools" => Read,
+        "pool_run" => Act,
+        // A request can run a trigger or reset the app's keystore; the capabilities are a read (#3338).
+        "sdk_request" => Danger,
+        "sdk_capabilities" => Read,
         // Replaces whatever host file is at the caller's path (like `export`); with bodies or reveal
         // it writes secrets too (`call_effect`).
         "network_har" => Danger,
@@ -216,6 +241,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "audio_volume"
         | "audio_route"
         | "audio_mute"
+        | "mic_source"
         | "fold"
         | "environment"
         | "device_finish"
@@ -234,6 +260,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // App ops and the notification policy (#2472): each reads back what it set; get reads
         // (`call_effect`), and setting the same value again changes nothing more.
         "app_ops" | "notification_policy" => Set,
+        // Android notifications (#2471): `notifications` only reads; a post adds one.
+        "notifications" => Read,
+        "notification_post" => Act,
         // Android's display density and size (#159): reads back what it set; reset puts both back.
         "display_density" => Set,
         // The settings provider (#2444): get and list read (`call_effect`); put and delete read back
@@ -241,22 +270,32 @@ pub fn effect(method: &str) -> Option<Effect> {
         "settings" => Set,
         // Moves a task to a windowing mode and reads the dump back (#2483); asking for the mode it is in changes nothing.
         "window_mode" => Set,
+        // Ambient on or off and a surface put on the watch (#2523); repeating either changes nothing more.
+        "wear" => Set,
         // Android's connectivity toggles (#2445): reads back what it set; setting the same value again changes nothing more.
         "connectivity" => Set,
         // The cutout and navigation overlays, force dark (#2484): reads back what it set; repeating it changes nothing more.
         "display_profile" => Set,
         // The screen lock credential (#2473): sets or clears it; a PIN is secret and never read back.
         "screen_lock" => Set,
+        // Starts or ends a recording of the vibrations apps ask for (#2954): only the mark on the host changes; read only reads.
+        "haptics" => Set,
+        // Shows, patches or dismisses a prototype on the device (#3330); `call_effect` lowers its reads.
+        "prototype" => Act,
         // Wakes and unlocks the device (#2450): a device already awake and unlocked is left alone.
         "wake_and_unlock" => Set,
         // Copies a file over the one at the destination (#2475): the device's for push_file, the host's for pull_file.
         "push_file" | "pull_file" => Destroy,
         // Device-wide state (#2446): each setting is read back, and setting it again changes nothing more.
         "system" | "clock" => Set,
+        // Keep the screen on (#2463): each setting is read back, and repeating it changes nothing more.
+        "screen_awake" => Set,
         // A provider's rows (#2476): a query reads; the rest change a provider's data or run its code.
         "content" => Act,
         // Input methods (#2438): each change is read back, and repeating it changes nothing more.
         "ime" => Set,
+        // A bind adds an id each time; a remove deletes one.
+        "widgets" => Act,
         // App links (#2440): get reads; set, verify and reset change what the system routes to the app.
         "app_links" => Set,
         // Scheduled work (#2513): `jobs` lists, or with `run` starts one job now (`call_effect` reads the list); `alarms` lists.
@@ -271,16 +310,25 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Photos and videos into the library (#163): each call adds copies (Android names them
         // apart, never replacing a file), so a repeat adds more.
         "add_media" => Act,
+        // Documents into shared storage or On My iPhone (#3047): like add_media, a repeat adds
+        // more copies under new names and replaces nothing.
+        "add_files" => Act,
         // Reads; with a target, sizes the balloon and reads back what it holds.
         "memory" => Set,
         // A call rings and an SMS is stored each time; a shake swings the accelerometer and puts it back.
         "phone_call" | "sms" | "shake" => Act,
+        // Siri opens and acts on the request each time (#2486): a repeat asks again.
+        "siri" => Act,
+        // CtrlProxy's runner (#2458): installs apps and runs an XCUITest that drives the device.
+        "ctrlproxy" => Danger,
+        // Takes audio focus from the app that holds it, or gives it back (#2953): the app reacts each time.
+        "audio_event" => Act,
         // A route moves the location over time; a motion trace reads the sensors or plays them and puts them back (#191).
         "location_route" | "motion_trace" => Act,
         "create" | "boot" | "boot_many" | "clone" | "rename" | "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key"
         | "open_url" | "install" | "memory_warning" | "biometric" | "rotate" | "rotary" | "watch_gesture" | "remote_swipe" | "xr"
         | "touchpad" | "select" | "stylus" | "pointer" | "vision" | "vehicle" | "audio_capture_stop" | "contrast_check" | "import"
-        | "car_start" => Act,
+        | "car_start" | "car_prepare" => Act,
         // Several fingers at once, a drag along a path, and a drag and drop (#1176).
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Act,
         // Restarts backboardd and SpringBoard (#1177): the app in front goes to the background, as with home.
@@ -296,6 +344,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // (answers, delays, rewrites), as `network_shape` does what they can reach.
         "exec"
         | "launch"
+        | "prototype_launch"
         | "startup_time"
         | "push"
         | "notify"
@@ -313,6 +362,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "export" => Danger,
         "delete" | "erase" | "shutdown" | "rm" | "uninstall" | "terminate" | "reset_keychain" | "clear_container" | "write"
         | "defaults_write" | "app_import" => Destroy,
+        // A device back at its baseline (#2464): uninstalls apps and clears their data; `status` only reads.
+        "reset" => Destroy,
         _ => return None,
     })
 }
@@ -339,6 +390,20 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // A lease's status changes nothing: only it reads.
     if method == "device_lease" && params.get("action").and_then(serde_json::Value::as_str).is_none_or(|a| a == "status") {
+        return Some(Effect::Read);
+    }
+    // `haptics {action: read}` only reads the vibrations recorded so far.
+    if method == "haptics" && params.get("action").and_then(serde_json::Value::as_str) == Some("read") {
+        return Some(Effect::Read);
+    }
+    // `prototype`'s status, inspect and await_event only read.
+    if method == "prototype"
+        && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("status" | "inspect" | "await_event"))
+    {
+        return Some(Effect::Read);
+    }
+    // `privacy {action: read}` only reads the app's permission states.
+    if method == "privacy" && params.get("action").and_then(serde_json::Value::as_str) == Some("read") {
         return Some(Effect::Read);
     }
     // With nothing to change, the tooling policy and pins only read.
@@ -383,8 +448,16 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "keyboard" && params.get("hide").and_then(serde_json::Value::as_bool) != Some(true) {
         return Some(Effect::Read);
     }
+    // `system_alert` presses a button only with `press` (#3433).
+    if method == "system_alert" && params.get("press").is_none_or(serde_json::Value::is_null) {
+        return Some(Effect::Read);
+    }
     // `settings` changes the device only with put and delete (#2444).
     if method == "settings" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("get" | "list")) {
+        return Some(Effect::Read);
+    }
+    // `reset` changes nothing with `status` (#2464).
+    if method == "reset" && params.get("action").and_then(serde_json::Value::as_str) == Some("status") {
         return Some(Effect::Read);
     }
     // `content` query only reads (#2476).
@@ -396,7 +469,15 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "system" && !["dnd", "animation_scale", "brightness", "screen_timeout_ms"].iter().any(|k| given(k)) {
         return Some(Effect::Read);
     }
+    // `screen_awake` without `on` reads (#2463).
+    if method == "screen_awake" && !given("on") {
+        return Some(Effect::Read);
+    }
     if method == "clock" && !given("time_s") && !given("offset_s") {
+        return Some(Effect::Read);
+    }
+    // `widgets` list and read only read (#3050).
+    if method == "widgets" && matches!(params.get("action").and_then(serde_json::Value::as_str), None | Some("list" | "read")) {
         return Some(Effect::Read);
     }
     // `ime` list and current only read (#2438).
@@ -530,33 +611,39 @@ impl Group {
 pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
-        "help" | "identity" | "host" | "doctor" | "devices_usage" | "farm_status" | "farm_ceiling" | "scene_get" | "scene_set"
-        | "scene_describe" | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "scene_record" | "tooling_inventory"
-        | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_install" | "tooling_apply"
-        | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "tooling_xcode" | "storage" | "reclaim"
-        | "storage_mark" => Host,
+        "help" | "identity" | "host" | "doctor" | "devices_usage" | "memory_sample" | "farm_status" | "farm_ceiling" | "scene_get"
+        | "scene_set" | "scene_describe" | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "scene_record"
+        | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_install"
+        | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "tooling_xcode"
+        | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
-        | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark"
-        | "device_lease" => Lifecycle,
+        | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "reset" | "info" | "park" | "unpark"
+        | "device_lease" | "journal" | "journal_revert" => Lifecycle,
         "golden_ensure" | "golden_list" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs"
         | "ui_updates" | "a11y_tree" | "a11y_element" | "method_trace" | "observe" | "watch" | "observe_stop" | "profile_vm"
-        | "hit_test" | "foreground" | "highlight" => Observe,
+        | "sdk_events" | "hit_test" | "foreground" | "highlight" | "screenshot_compare" | "screen_compare" | "gym_check" => Observe,
+        "plan_run" | "plan_status" | "plan_cancel" | "pools" | "pool_run" => Host,
+        "sdk_request" | "sdk_capabilities" => Debug,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
-        | "repair_input" => Input,
+        | "repair_input" | "siri" => Input,
         // Wake and unlock (#2450): the wake key or Home, then a dismissal and the PIN.
         "wake_and_unlock" => Input,
         "act" | "global_action" => Input,
-        "keyboard" | "ime_action" => Input,
+        "keyboard" | "ime_action" | "system_alert" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
-        "app_info" | "tasks" | "window_mode" | "intent" | "app_links" => Apps,
+        "app_info" | "tasks" | "window_mode" | "wear" | "intent" | "app_links" => Apps,
         "app_state" | "wait_for_app_state" | "background_app" | "crash_app" => Apps,
+        // AutoMobile's prototype agent inserted at launch (#2528).
+        "prototype_launch" => Apps,
+        "ctrlproxy" => Apps,
         // Android's users and system properties (#2474).
         "users" | "getprop" => Settings,
+        "widgets" => Apps,
         "appearance"
         | "location"
         | "status_bar"
@@ -576,27 +663,34 @@ pub fn group(method: &str) -> Option<Group> {
         | "vehicle"
         | "car_start"
         | "car_stop"
+        | "car_prepare"
         | "battery"
         | "phone_call"
+        | "audio_event"
         | "sms"
         | "environment"
         | "device_finish"
         | "location_route" => Settings,
         // Simulated conditions (#165).
-        "fault" | "fault_state" | "app_compat" | "app_ops" | "notification_policy" => Settings,
+        "fault" | "fault_state" | "app_compat" | "app_ops" | "notification_policy" | "notifications" | "notification_post" => Settings,
         "display_density" => Settings,
         "settings" | "system" | "clock" | "ime" => Settings,
+        "screen_awake" => Settings,
         "content" => Settings,
         "connectivity" => Settings,
         "jobs" | "alarms" => Debug,
         "display_profile" => Settings,
         "screen_lock" => Settings,
+        "haptics" => Debug,
+        "prototype" => Debug,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
         "locale" => Settings,
         "add_media" => Settings,
+        "add_files" => Files,
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
-        | "mem_vmmap" | "mem_history" | "mem_meminfo" | "mem_alloc_sites" | "hang_watch" | "memory" | "crash_reports" | "console" => Debug,
+        | "mem_vmmap" | "mem_history" | "mem_meminfo" | "mem_alloc_sites" | "hang_watch" | "memory" | "crash_reports"
+        | "failures_watch" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "push_file" | "pull_file" | "defaults_read"
         | "defaults_write" | "reset_keychain" | "app_export" | "app_import" => Files,
         // An app's databases are files in its containers, reached as `ls` and `read` reach them.
@@ -624,10 +718,13 @@ pub fn group(method: &str) -> Option<Group> {
         | "audio_capture_start"
         | "audio_capture_stop"
         | "audio_mute"
-        | "audio_transcribe" => Audio,
+        | "mic_source"
+        | "audio_transcribe"
+        | "audio_wait" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,
         m if crate::perf::is_method(m) => Perf,
+        "touch_latency" => Perf,
         m if crate::record::is_method(m) => Record,
         _ => return None,
     })
@@ -669,6 +766,8 @@ mod tests {
     #[test]
     fn tooling_policy_and_pin_read_until_they_set() {
         use serde_json::json;
+        assert_eq!(call_effect("privacy", &json!({"action": "read", "bundle_id": "a.b"})), Some(Effect::Read));
+        assert_eq!(call_effect("privacy", &json!({"action": "deny", "service": "camera"})), Some(Effect::Set));
         assert_eq!(call_effect("tooling_policy", &json!({})), Some(Effect::Read));
         assert_eq!(call_effect("tooling_policy", &json!({"download": null})), Some(Effect::Read));
         assert_eq!(call_effect("tooling_policy", &json!({"apply": "never"})), Some(Effect::Set));

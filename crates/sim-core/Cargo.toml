@@ -34,13 +34,15 @@ serde.workspace = true
 # `perf`: record manifests, their index and the retention file. `float_roundtrip`: `a11y::wire`
 # hashes the binary64 a number's text means (docs/observe.md "Hashing"), so a float must parse to
 # the nearest value, not within one ULP of it.
-serde_json = { workspace = true, features = ["float_roundtrip"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 # `xctrace` and `plist`: an exported table and a property list are small read-only XML trees.
 roxmltree.workspace = true
 # `paste`: grapheme clusters, so typed and pasted runs never split one.
 unicode-segmentation.workspace = true
 # `logview`: the Logs pane's find and highlight rules.
 regex.workspace = true
+# `gym::task`: task files are YAML, parsed with the position of each node.
+serde-saphyr.workspace = true
 # `perf::budget`: budget documents written in TOML.
 toml_edit.workspace = true
 
@@ -51,7 +53,13 @@ getrandom.workspace = true
 # for guest kernels.
 flate2.workspace = true
 
+[features]
+# `script::write_script`, for other crates' tests.
+testing = ["emu-proto/testing"]
+
 [dev-dependencies]
+# `script`'s own tests, which run in emu-proto.
+emu-proto = { workspace = true, features = ["testing"] }
 # `environment`'s metering tests count the allocations a frame makes (none); installs the test
 # binaries' global allocator.
 allocation-counter.workspace = true

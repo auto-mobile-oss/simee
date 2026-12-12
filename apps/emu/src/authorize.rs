@@ -2,9 +2,10 @@
 //! key property, so the key can't go in at boot the way `androidboot.qemu.adb.pubkey` does on
 //! API 31 and newer (`emu_avd::debug_boot::first_boot_key` is the policy). Instead the first
 //! boot is a debug boot (`-debug-boot`'s ramdisk, so `adb root` works and adbd checks no keys);
-//! once it completes, a host thread pushes the key to `/data/misc/adb/adb_keys` as root and
-//! reboots the guest. emu's reset loop then builds the next boot without the debug ramdisk, in
-//! the same process, and that boot's adbd knows the key.
+//! once it completes, a host thread pushes the key to `/data/misc/adb/adb_keys` as root, stores
+//! `persist.sys.usb.config=adb` so the next boot starts adbd (#3554), and reboots the guest. emu's
+//! reset loop then builds the next boot without the debug ramdisk, in the same process, and that
+//! boot's adbd knows the key.
 //!
 //! adb is the SDK's binary, as `golden.rs` drives it; the key is the host's `adbkey.pub`, or the
 //! pair `emu_avd::adbkey::AdbKey` makes in adb's format when there is none. Every step can run
@@ -261,8 +262,32 @@ impl FirstBoot {
         if !out.contains(key_blob(&self.key)) {
             return Err(format!("{ADB_KEYS} doesn't hold the key after the push"));
         }
+        let out = adb(&["shell", &persist_adb_script()], STEP_LIMIT)?;
+        if !persisted(&out) {
+            return Err(format!("{USB_CONFIG} wasn't persisted as adb (the normal boot would start no adbd): {}", out.trim()));
+        }
         Ok(())
     }
+}
+
+/// The property init turns into `sys.usb.config` at boot; adbd starts only when it holds `adb`.
+const USB_CONFIG: &str = "persist.sys.usb.config";
+/// Where init keeps the `persist.*` properties set at run time.
+const PERSISTENT_PROPERTIES: &str = "/data/property/persistent_properties";
+
+/// Keeps adb on for the boots after the debug one (#3554). A user image says `none` for
+/// [`USB_CONFIG`], and the debuggable boot reads it as `adb` without storing it; on a plain first
+/// boot system_server turns adb on near the end and init stores `adb`, but on the debug boot adb is
+/// already on, so nothing is stored and the normal boot starts no adbd (`offline`). Setting it
+/// stores it whatever its value; the script then prints the stored copy's name, if any.
+fn persist_adb_script() -> String {
+    format!("setprop {USB_CONFIG} adb && getprop {USB_CONFIG} && (grep -c {USB_CONFIG} {PERSISTENT_PROPERTIES} || true)")
+}
+
+/// Whether [`persist_adb_script`]'s output says the property is `adb` and stored.
+fn persisted(out: &str) -> bool {
+    let mut lines = out.lines().map(str::trim);
+    lines.next() == Some("adb") && lines.next().and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n > 0)
 }
 
 /// What adbd reads: the key's line, newline-terminated.
@@ -435,21 +460,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_second_authorize_is_refused_while_one_runs() {
-        use std::os::unix::fs::PermissionsExt;
         let sdk = scratch("once");
         let play = image(&sdk, 30, "google_apis_playstore", "user");
         image(&sdk, 30, "google_apis", "userdebug");
         let android = sdk.join(".android");
         std::fs::create_dir_all(&android).expect("android dir");
         std::fs::write(android.join("adbkey.pub"), "QAAAAB== user@host\n").expect("pub");
-        // An adb that is slow and then fails: no device, no root.
+        // An adb that waits for the test's go-ahead (bounded, so a failed test can't hang it) and
+        // then fails: no device, no root.
         let adb = sdk.join("adb");
-        std::fs::write(&adb, "#!/bin/sh\nsleep 1\nexit 1\n").expect("fake adb");
-        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let release = sdk.join("release");
+        let wait = format!("n=0\nwhile [ ! -e '{}' ] && [ $n -lt 1000 ]; do n=$((n+1)); sleep 0.01; done\nexit 1\n", release.display());
+        sim_core::script::write_script(&adb, &wait);
         let fb = decide(&play, &sdk, true, false, false, Host { adb: Some(adb), android_dir: Some(android) }).expect("authorizes");
         let first = fb.on_boot_completed("emulator-5554".into(), Duration::ZERO).expect("starts");
         // The guest reset before the first finished: its next debug boot's completion is refused.
         assert!(fb.on_boot_completed("emulator-5554".into(), Duration::ZERO).is_none(), "one at a time");
+        std::fs::write(&release, "").expect("release the fake adb");
         first.join().expect("thread");
         assert!(!fb.pending(), "the next boot is the normal one");
         assert!(sdk.join(AUTHORIZE_PENDING).exists(), "a failed authorization is still owed");
@@ -466,6 +493,19 @@ mod tests {
         {
             assert!(script.contains(step), "{script}");
         }
+    }
+
+    #[test]
+    fn adb_stays_on_for_the_normal_boot() {
+        let script = persist_adb_script();
+        assert!(script.starts_with("setprop persist.sys.usb.config adb && "), "{script}");
+        assert!(script.contains("/data/property/persistent_properties"), "{script}");
+        assert!(persisted("adb\n1\n"));
+        assert!(persisted("adb\r\n2\r\n"), "a shell with a pty ends lines with CR LF");
+        assert!(!persisted("adb\n0\n"), "set but not stored");
+        assert!(!persisted("none\n1\n"), "stored as something else");
+        assert!(!persisted("adb\n"), "no stored copy to count");
+        assert!(!persisted(""));
     }
 
     #[cfg(unix)]

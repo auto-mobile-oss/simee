@@ -555,14 +555,28 @@ impl GuestClock {
         b.gate.collect(true);
         let result = self.substeps(&b, &plan);
         b.gate.collect(false);
+        let result = result.and_then(|counts| {
+            if !was_frozen {
+                locked(&self.model).resume(b.backend.host_ticks());
+                self.try_release(&b)?;
+            }
+            Ok(counts)
+        });
+        // A failed step may have run the guest on in real time (a release whose offset couldn't
+        // be programmed, a hold that timed out): frozen is what holds now, not what held before.
+        self.sync_frozen();
         let (substeps, deadlines) = result?;
-        if !was_frozen {
-            locked(&self.model).resume(b.backend.host_ticks());
-            self.try_release(&b)?;
-        }
         self.plain.store(locked(&self.model).is_plain(), Ordering::SeqCst);
         self.wake_driver();
         Ok(StepReport { substeps, deadlines, status: self.status() })
+    }
+
+    /// Sets the frozen flag from the model and the gate: frozen time with the vCPUs held.
+    fn sync_frozen(&self) {
+        // The model's guard drops before `held_at` is locked (`try_release` takes `held_at` first).
+        let frozen_time = matches!(locked(&self.model).mode(), guest_time::Mode::Frozen(_));
+        let frozen = frozen_time && locked(&self.held_at).is_some();
+        self.set_frozen(frozen);
     }
 
     /// A step's sub-steps, from frozen time and back to it.

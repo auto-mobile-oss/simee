@@ -518,6 +518,27 @@ mod tests {
         Err("system_server used 40% of a core".into())
     }
 
+    /// [`park_in`], asked again while the process-wide park board refuses with `busy:`: another
+    /// test's call with no `device` names the one running fake (`booted`), whichever test's it is,
+    /// and is aboard it for a moment, so the refusal says nothing about the park under test.
+    #[cfg(unix)]
+    fn park_unbusy(
+        records: &Records,
+        android: &Android,
+        d: &Device,
+        p: &Value,
+        settle: fn(&Value) -> Result<Value, String>,
+    ) -> Result<Value, String> {
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let result = park_in(records, android, d, p, settle);
+            if !result.as_ref().is_err_and(|e| e.contains("busy: ")) || std::time::Instant::now() >= until {
+                return result;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     #[cfg(unix)]
     fn a_park_freezes_the_guest_clock_and_an_unpark_resumes_it() {
@@ -527,7 +548,7 @@ mod tests {
         emu.clock.lock().expect("clock").1 = -2_000_000_000;
         let d = android.device(n).expect(n);
         // Unsettled, it is refused and nothing is frozen; settled, the settle check is reported.
-        let e = park_in(&records, &android, &d, &json!({}), unsettled).expect_err("unsettled");
+        let e = park_unbusy(&records, &android, &d, &json!({}), unsettled).expect_err("unsettled");
         assert!(e.contains("isn't settled") && e.contains("40% of a core") && e.contains("force: true"), "{e}");
         assert!(clock_commands(&emu).is_empty());
         let r = park_in(&records, &android, &d, &json!({}), |p| {
@@ -540,7 +561,7 @@ mod tests {
         let record = records.read(n).expect("read").expect("recorded");
         assert_eq!((record.pid, record.lead_ns), (std::process::id() as i32, -2_000_000_000));
         // Parked again: left as it is.
-        let again = park_in(&records, &android, &d, &json!({}), unsettled).expect("again");
+        let again = park_unbusy(&records, &android, &d, &json!({}), unsettled).expect("again");
         assert_eq!(again["note"], "already parked");
         // 0.4 s frozen: below a wall clock step, so adb is asked only whether it answers.
         emu.clock.lock().expect("clock").1 = -2_400_000_000;
@@ -572,7 +593,7 @@ mod tests {
                 .cloned()
                 .collect()
         };
-        let r = park_in(&records, &android, &d, &json!({"force": true, "balloon_mib": 1024}), unsettled).expect("park");
+        let r = park_unbusy(&records, &android, &d, &json!({"force": true, "balloon_mib": 1024}), unsettled).expect("park");
         assert_eq!((&r["balloon"]["target_mib"], &r["balloon"]["balloon_bytes"]), (&json!(1024), &json!(1u64 << 30)), "{r}");
         let order = memory(&emu);
         let target = order.iter().position(|c| c == "memory target 1024").expect("target set");
@@ -583,7 +604,7 @@ mod tests {
         assert_eq!(memory(&emu).last().map(String::as_str), Some("memory target 0"));
         // Bad values are refused before anything is asked of the device.
         for bad in [json!("lots"), json!(-1)] {
-            let e = park_in(&records, &android, &d, &json!({"force": true, "balloon_mib": bad}), unsettled).expect_err("bad");
+            let e = park_unbusy(&records, &android, &d, &json!({"force": true, "balloon_mib": bad}), unsettled).expect_err("bad");
             assert!(e.contains("balloon_mib"), "{e}");
         }
     }
@@ -595,7 +616,7 @@ mod tests {
         let n = "pk-step";
         let emu = fake_emulator(&android, n);
         let d = android.device(n).expect(n);
-        park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect("forced park skips the settle check");
+        park_unbusy(&records, &android, &d, &json!({"force": true}), unsettled).expect("forced park skips the settle check");
         emu.clock.lock().expect("clock").1 = -123_100_000_000;
         // The fake guest's `cmd alarm set-time` moves its fake `date`, so the step is set to host time
         // plus the skew recorded at the park (0) and read back.
@@ -637,7 +658,7 @@ mod tests {
         let n = "pk-before";
         let emu = fake_emulator(&android, n);
         let d = android.device(n).expect(n);
-        park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
+        park_unbusy(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
         assert_eq!(ensure_unparked_in(&records, &android, n, "devices", false), Ok(Prior::Untouched));
         assert_eq!(ensure_unparked_in(&records, &android, n, "info", true), Ok(Prior::Parked));
         // A screenshot reads the host's frame on iOS; on Android it reaches adb or the guest.
@@ -649,7 +670,7 @@ mod tests {
         assert_eq!(records.read(n).expect("read"), None);
         assert_eq!(parked_states_in(&records, std::slice::from_ref(&d)).get(n), Some(&(false, None)));
         // A shutdown continues it without waiting; `devices` says it was parked, and since when.
-        park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
+        park_unbusy(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
         let since = records.read(n).expect("read").expect("record").since_s;
         assert_eq!(parked_states_in(&records, std::slice::from_ref(&d)).get(n), Some(&(true, Some(since))));
         assert_eq!(ensure_unparked_in(&records, &android, n, "shutdown", false), Ok(Prior::Unparked { wait: false }));
@@ -680,14 +701,23 @@ mod tests {
         let n = "pk-warn";
         let emu = fake_emulator(&android, n);
         let d = android.device(n).expect(n);
-        park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
+        let parked_at = crate::android_system::host_epoch_s();
+        park_unbusy(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
         let mut record = records.read(n).expect("read").expect("record");
         // The host's clock and the fake's `date` are read at different instants, so a second
-        // boundary between them shows as 1 s: 0 s of real skew reads 0 or 1.
-        assert!(matches!(record.wall_skew_s, Some(0..=1)), "the fake guest's `date` reads the host's time: {record:?}");
+        // boundary between them shows as 1 s, and each second a loaded host takes between the two
+        // reads adds one: 0 s of real skew reads from 0 to the seconds the park took, plus 1.
+        let slack = crate::android_system::host_epoch_s() - parked_at + 1;
+        assert!(
+            record.wall_skew_s.is_some_and(|s| (0..=slack).contains(&s)),
+            "the fake guest's `date` reads the host's time (within {slack} s): {record:?}"
+        );
         // A guest that is really 100 s ahead is told apart from that.
         fake_adb(&android).guest_clock_offset(100);
-        assert!(matches!(guest_skew_s(&android, &d), Some(100..=101)), "a drifted guest clock shows its skew");
+        let read_at = crate::android_system::host_epoch_s();
+        let skew = guest_skew_s(&android, &d);
+        let slack = crate::android_system::host_epoch_s() - read_at + 1;
+        assert!(skew.is_some_and(|s| (100..=100 + slack).contains(&s)), "a drifted guest clock shows its skew: {skew:?}");
         fake_adb(&android).guest_clock_offset(0);
         // A skew that puts host time plus it before 1970 can't be set: the unpark says so.
         record.wall_skew_s = Some(-3_000_000_000);
@@ -705,7 +735,7 @@ mod tests {
         );
         assert_eq!(records.read(n).expect("read"), None);
         // A step that works has nothing to warn of.
-        park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
+        park_unbusy(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
         // (A loaded host can still time a readiness probe out, which isn't what this checks.)
         match ensure_unparked_in(&records, &android, n, "tap", false).expect("unparked") {
             Prior::Unparked { wait: true } => {}
@@ -727,7 +757,7 @@ mod tests {
             drop(lock);
         };
         bad(&records);
-        let e = park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect_err("park");
+        let e = park_unbusy(&records, &android, &d, &json!({"force": true}), unsettled).expect_err("park");
         assert!(e.contains(&format!("{n}.json")), "{e}");
         assert!(clock_commands(&emu).is_empty(), "nothing frozen over a record it couldn't read");
         let e = ensure_unparked_in(&records, &android, n, "info", true).expect_err("a read that can't unpark");
@@ -748,11 +778,11 @@ mod tests {
         let (android, _root, records) = rig("refuse");
         let n = "pk-refuse";
         let d = android.device(n).expect(n);
-        let e = park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect_err("not booted");
+        let e = park_unbusy(&records, &android, &d, &json!({"force": true}), unsettled).expect_err("not booted");
         assert!(e.contains("isn't booted"), "{e}");
         let _stock = fake_stock_emulator(&android, n);
         let d = android.device(n).expect(n);
-        let e = park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect_err("stock");
+        let e = park_unbusy(&records, &android, &d, &json!({"force": true}), unsettled).expect_err("stock");
         assert!(e.contains("running under the stock emulator") && e.contains("needs simee's emu"), "{e}");
     }
 

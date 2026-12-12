@@ -21,6 +21,7 @@ pub mod hogs;
 pub mod parse;
 pub mod ring;
 pub mod sysfs;
+pub mod threads;
 pub mod usage;
 pub mod verdict;
 

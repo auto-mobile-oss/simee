@@ -10,7 +10,7 @@ homepage.workspace = true
 readme = "../../README.md"
 keywords = ["android", "sdk", "emulator", "provisioning"]
 categories = ["emulators", "development-tools"]
-include = ["/Cargo.toml", "/LICENSE", "/src", "/testdata", "/adb-pin.txt"]
+include = ["/Cargo.toml", "/LICENSE", "/src", "/testdata", "/adb-pin.txt", "/renderer-pin.txt"]
 
 [lib]
 doctest = false
@@ -33,6 +33,8 @@ rustix.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
+# `script::write_script`: the fake `curl`s.
+sim-core = { workspace = true, features = ["testing"] }
 
 [features]
 # `testing::stored_zip`, for other crates' tests.

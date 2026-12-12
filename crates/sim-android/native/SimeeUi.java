@@ -33,10 +33,19 @@
 // watcher list and each client's `watching` change only on the watch thread: `watch`, `unwatch`
 // and a disconnect are posted there, in order with the joins and diffs.
 //
+// Transient UI (#3048): while anyone watches, toasts and notifications
+// (TYPE_NOTIFICATION_STATE_CHANGED), announcements (TYPE_ANNOUNCEMENT) and live regions (a snackbar
+// is one) that appear or change what they say go to every watcher as they happen, as
+// {"t":"event","type":"notification_state_changed"|"announcement"|"live_region", ...} with the
+// event's package, class, text and uptime; `sim_core::ui_events` reads them. Live regions are found
+// from content changes on their own thread (`Events`), one node read per changed source, so the
+// accessibility thread never waits on an app.
+//
 // Lines on stdout (the log the host polls): "simee-ui ready pid=<pid> api=<sdk> version=<v>", or
 // "simee-ui error <code>: <why>" before exiting.
 
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.Notification;
 import android.app.UiAutomation;
 import android.graphics.Point;
 import android.graphics.Rect;
@@ -54,6 +63,7 @@ import android.text.style.URLSpan;
 import android.util.DisplayMetrics;
 import android.util.SparseArray;
 import android.view.Display;
+import android.view.View;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
@@ -202,10 +212,15 @@ public final class SimeeUi {
         HandlerThread watch = new HandlerThread("simee-ui-watch");
         watch.start();
         work = new Handler(watch.getLooper());
+        Events.start();
         ua.setOnAccessibilityEventListener(new UiAutomation.OnAccessibilityEventListener() {
             @Override
             public void onAccessibilityEvent(AccessibilityEvent event) {
-                if (!watchers.isEmpty() && EVENT_POSTED.compareAndSet(false, true)) {
+                if (watchers.isEmpty()) {
+                    return;
+                }
+                Events.offer(event);
+                if (EVENT_POSTED.compareAndSet(false, true)) {
                     work.post(Watch::onEvent);
                 }
             }
@@ -797,12 +812,6 @@ public final class SimeeUi {
     }
 
     /**
-     * docs/observe.md "Windows" (#2431): an app or system window showing a dialog is `alert`. Android
-     * has no window type for one, so its tree says: AlertDialog's title or buttons (`*:id/alertTitle`,
-     * `android:id/button1` to `button3`, which AppCompat's and Material's dialogs keep), or the
-     * permission controller's grant dialog (`*:id/grant_dialog`, `*:id/permission_*_button`).
-     */
-    /**
      * docs/observe.md "Android native fields" (#2431): the links in a node's text, one
      * `{start, end, text, url?}` per ClickableSpan (a URLSpan gives its URL), offsets in UTF-16
      * units of `native.text`; null when there are none.
@@ -839,6 +848,12 @@ public final class SimeeUi {
         return out.isEmpty() ? null : out;
     }
 
+    /**
+     * docs/observe.md "Windows" (#2431): an app or system window showing a dialog is `alert`. Android
+     * has no window type for one, so its tree says: AlertDialog's title or buttons (`*:id/alertTitle`,
+     * `android:id/button1` to `button3`, which AppCompat's and Material's dialogs keep), or the
+     * permission controller's grant dialog (`*:id/grant_dialog`, `*:id/permission_*_button`).
+     */
     static String alertKind(String kind, Iterable<Node> nodes) {
         if (!kind.equals("app") && !kind.equals("system")) {
             return kind;
@@ -931,7 +946,8 @@ public final class SimeeUi {
             pkg = windowPkg;
         }
         int f = flags(n);
-        String role = (f & EDITABLE) != 0 ? "text_field" : role(cls, (f & CLICKABLE) != 0, hasChildren);
+        String webRole = extra(n, CHROME_ROLE);
+        String role = (f & EDITABLE) != 0 ? "text_field" : role(cls, (f & CLICKABLE) != 0, hasChildren, webRole);
         TreeMap<String, Object> m = obj();
         m.put("role", role);
         // a11y_tree's rules: a field's text is its value; elsewhere the description, else the text, labels it.
@@ -980,6 +996,8 @@ public final class SimeeUi {
         nat.put("flags", names);
         nat.put("text", text);
         nat.put("links", links(n.getText()));
+        nat.put("web_role", webRole);
+        nat.put("url", extra(n, TARGET_URL));
         nat.put("desc", desc);
         nat.put("class", cls);
         nat.put("resource-id", rid);
@@ -1039,11 +1057,30 @@ public final class SimeeUi {
     }
 
     /**
-     * The role a widget class stands for: `sim_core::a11y::uiautomator::role_for_class`, the rule
-     * `a11y_tree` uses for a dump. A bare `View` that can be clicked and holds nothing is how
-     * Compose draws a button.
+     * Web content's role and a link's URL, as Chromium (Chrome and the WebView) puts them in a
+     * node's extras: docs/observe.md "Android native fields" (#2431).
      */
-    static String role(String cls, boolean clickable, boolean hasChildren) {
+    static final String CHROME_ROLE = "AccessibilityNodeInfo.chromeRole";
+    static final String TARGET_URL = "AccessibilityNodeInfo.targetUrl";
+
+    /** The extra `name` of `n` as text, or null (none, empty, or extras that can't be read). */
+    static String extra(AccessibilityNodeInfo n, String name) {
+        try {
+            Bundle b = n.getExtras();
+            return b == null ? null : nz(b.getCharSequence(name));
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * The role a node stands for: a web link is `link` (#2431: `webRole` is Chromium's role for a
+     * web content node, null elsewhere); otherwise its widget class's role,
+     * `sim_core::a11y::uiautomator::role_for_class`, the rule `a11y_tree` uses for a dump. A bare
+     * `View` that can be clicked and holds nothing is how Compose draws a button.
+     */
+    static String role(String cls, boolean clickable, boolean hasChildren, String webRole) {
+        if ("link".equals(webRole)) return "link";
         String c = cls == null ? "" : cls;
         String name = c.substring(Math.max(c.lastIndexOf('.'), c.lastIndexOf('$')) + 1);
         if (name.contains("RadioButton")) return "radio";
@@ -1444,6 +1481,223 @@ public final class SimeeUi {
         }
     }
 
+    // ---- Transient UI events (#3048) ----------------------------------------------------------
+
+    /**
+     * Toasts, notifications, announcements and live regions, to every watcher as they happen. A
+     * notification-state or announcement event carries its text and goes out from the accessibility
+     * thread at once. A content change may be a live region's: its source is read on this class's
+     * own thread (the newest change of each source waits there, at most MAX_PENDING sources), and a
+     * live region at or above it, or added under it, goes out when it is new or says something else
+     * than it last did.
+     */
+    static final class Events {
+        static final int MAX_PENDING = 64;
+        /** How far up from a change's source a live region is looked for. */
+        static final int MAX_UP = 4;
+        /** How many nodes under a subtree change are looked through for a live region added there. */
+        static final int MAX_SCAN = 64;
+        /** How many nodes of a live region its text is taken from. */
+        static final int MAX_REGION_NODES = 32;
+        /** How many live regions' last text is remembered (the oldest go first). */
+        static final int MAX_REGIONS = 256;
+
+        static Handler handler;
+        static Method recordSourceId;
+        // Guarded by itself.
+        static final LinkedHashMap<String, AccessibilityEvent> pending = new LinkedHashMap<>();
+        /** Each live region's text as last sent, by window and node; only the events thread uses it. */
+        static final LinkedHashMap<String, String> regions = new LinkedHashMap<String, String>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                return size() > MAX_REGIONS;
+            }
+        };
+
+        static void start() {
+            HandlerThread t = new HandlerThread("simee-ui-events");
+            t.start();
+            handler = new Handler(t.getLooper());
+            try {
+                recordSourceId = android.view.accessibility.AccessibilityRecord.class.getDeclaredMethod("getSourceNodeId");
+                recordSourceId.setAccessible(true);
+            } catch (Throwable e) {
+                recordSourceId = null;
+            }
+        }
+
+        /** On UiAutomation's thread: never reads a node and never blocks. */
+        static void offer(AccessibilityEvent e) {
+            switch (e.getEventType()) {
+                case AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED:
+                    send("notification_state_changed", e, e.getClassName(), texts(e.getText()), e.getContentDescription(),
+                            e.getParcelableData() instanceof Notification, null);
+                    break;
+                case AccessibilityEvent.TYPE_ANNOUNCEMENT:
+                    send("announcement", e, e.getClassName(), texts(e.getText()), e.getContentDescription(), false, null);
+                    break;
+                case AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED: {
+                    String key = e.getWindowId() + ":" + recordId(e);
+                    boolean post;
+                    synchronized (pending) {
+                        if (pending.size() >= MAX_PENDING && !pending.containsKey(key)) {
+                            return;
+                        }
+                        post = pending.put(key, AccessibilityEvent.obtain(e)) == null;
+                    }
+                    if (post) {
+                        handler.post(() -> take(key));
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+
+        static String recordId(AccessibilityEvent e) {
+            if (recordSourceId != null) {
+                try {
+                    return String.valueOf(recordSourceId.invoke(e));
+                } catch (Throwable ignored) {
+                    // Keyed by window alone below.
+                }
+            }
+            return "?";
+        }
+
+        static void take(String key) {
+            AccessibilityEvent e;
+            synchronized (pending) {
+                e = pending.remove(key);
+            }
+            if (e == null || watchers.isEmpty()) {
+                return;
+            }
+            try {
+                liveRegions(e);
+            } catch (RuntimeException ignored) {
+                // The node went away meanwhile: nothing to say.
+            }
+        }
+
+        static void liveRegions(AccessibilityEvent e) {
+            AccessibilityNodeInfo source = e.getSource();
+            if (source == null) {
+                return;
+            }
+            AccessibilityNodeInfo n = source;
+            for (int up = 0; n != null && up <= MAX_UP; up++) {
+                if (n.getLiveRegion() != View.ACCESSIBILITY_LIVE_REGION_NONE) {
+                    region(e, n);
+                    return;
+                }
+                n = n.getParent();
+            }
+            if ((e.getContentChangeTypes() & AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE) == 0) {
+                return;
+            }
+            ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+            queue.add(source);
+            int seen = 0;
+            while (!queue.isEmpty() && seen < MAX_SCAN) {
+                AccessibilityNodeInfo node = queue.poll();
+                seen++;
+                if (node != source && node.getLiveRegion() != View.ACCESSIBILITY_LIVE_REGION_NONE) {
+                    region(e, node);
+                    continue;
+                }
+                for (int i = 0; i < node.getChildCount(); i++) {
+                    AccessibilityNodeInfo child = node.getChild(i);
+                    if (child != null) {
+                        queue.add(child);
+                    }
+                }
+            }
+        }
+
+        /** A live region: sent when it is new or its text changed; one that says nothing isn't. */
+        static void region(AccessibilityEvent e, AccessibilityNodeInfo region) {
+            List<String> text = new ArrayList<>();
+            List<String> ids = new ArrayList<>();
+            ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+            queue.add(region);
+            int seen = 0;
+            while (!queue.isEmpty() && seen < MAX_REGION_NODES) {
+                AccessibilityNodeInfo node = queue.poll();
+                seen++;
+                String t = nz(node.getText());
+                if (t == null) {
+                    t = nz(node.getContentDescription());
+                }
+                if (t != null) {
+                    text.add(t);
+                }
+                String id = node.getViewIdResourceName();
+                if (id != null) {
+                    ids.add(id);
+                }
+                for (int i = 0; i < node.getChildCount(); i++) {
+                    AccessibilityNodeInfo child = node.getChild(i);
+                    if (child != null) {
+                        queue.add(child);
+                    }
+                }
+            }
+            String said = String.join("\n", text);
+            String before = regions.put(region.getWindowId() + ":" + nodeKey(region), said);
+            if (said.isEmpty() || said.equals(before)) {
+                return;
+            }
+            send("live_region", e, region.getClassName(), text, null, false, ids);
+        }
+
+        static String nodeKey(AccessibilityNodeInfo node) {
+            if (sourceNodeId != null) {
+                try {
+                    return String.valueOf(sourceNodeId.invoke(node));
+                } catch (Throwable ignored) {
+                    // The node's own hash, which is its id and window.
+                }
+            }
+            return String.valueOf(node.hashCode());
+        }
+
+        static List<String> texts(List<CharSequence> pieces) {
+            List<String> out = new ArrayList<>();
+            for (CharSequence piece : pieces) {
+                String t = nz(piece);
+                if (t != null) {
+                    out.add(t);
+                }
+            }
+            return out;
+        }
+
+        static void send(String type, AccessibilityEvent e, CharSequence cls, List<String> text, CharSequence description,
+                boolean notification, List<String> ids) {
+            TreeMap<String, Object> m = obj();
+            m.put("t", "event");
+            m.put("type", type);
+            m.put("package", nz(e.getPackageName()));
+            m.put("class", nz(cls));
+            m.put("text", text);
+            m.put("description", nz(description));
+            m.put("uptime_ms", e.getEventTime());
+            m.put("notification", notification);
+            if (ids != null) {
+                m.put("ids", ids);
+            }
+            m.values().removeIf(v -> v == null);
+            StringBuilder sb = new StringBuilder();
+            json(sb, m);
+            String frame = sb.toString();
+            for (Client c : watchers) {
+                c.event(frame);
+            }
+        }
+    }
+
     static String error(String code, String msg) {
         StringBuilder sb = new StringBuilder("{\"t\":\"error\",\"code\":");
         J.quote(sb, code);
@@ -1732,6 +1986,17 @@ public final class SimeeUi {
             queuedWatch++;
             notifyAll();
             return true;
+        }
+
+        /**
+         * A transient UI event, queued in order with the replies; never blocks. One that finds the
+         * client MAX_REPLIES frames behind is dropped (an event is worth less than the connection).
+         */
+        synchronized void event(String json) {
+            if (!closed && queue.size() < MAX_REPLIES) {
+                queue.add(new Frame(json, false));
+                notifyAll();
+            }
         }
 
         /** Waits up to `ms` for everything queued to be written. */

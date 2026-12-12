@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// A job's work: what it returns is the device's status line when it fails.
 pub type Work = Box<dyn FnOnce() -> Result<(), String> + Send>;
@@ -32,15 +33,18 @@ pub fn stops(label: &str) -> bool {
 /// One device's job: what it is, and what its thread leaves when it's done.
 struct Job {
     label: &'static str,
+    started: Instant,
     done: Arc<AtomicBool>,
     error: Arc<Mutex<Option<String>>>,
 }
 
 /// A job that finished: the device, what it was, and how it went.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Finished {
     pub udid: String,
     pub label: &'static str,
+    /// How long it ran: the tray notifies for the long ones (`tray`).
+    pub elapsed: Duration,
     pub result: Result<(), String>,
 }
 
@@ -81,7 +85,7 @@ impl Jobs {
             }
             done.store(true, Ordering::Release);
         }
-        self.running.insert(udid.to_owned(), Job { label, done, error });
+        self.running.insert(udid.to_owned(), Job { label, started: Instant::now(), done, error });
         Ok(())
     }
 
@@ -112,7 +116,7 @@ impl Jobs {
             .filter_map(|udid| {
                 let job = self.running.remove(&udid)?;
                 let error = job.error.lock().ok().and_then(|mut e| e.take());
-                Some(Finished { udid, label: job.label, result: error.map_or(Ok(()), Err) })
+                Some(Finished { udid, label: job.label, elapsed: job.started.elapsed(), result: error.map_or(Ok(()), Err) })
             })
             .collect()
     }
@@ -155,6 +159,11 @@ mod tests {
         )
     }
 
+    /// What a test compares of a finished job: its device, label and result.
+    fn brief(done: Vec<Finished>) -> Vec<(String, &'static str, Result<(), String>)> {
+        done.into_iter().map(|f| (f.udid, f.label, f.result)).collect()
+    }
+
     fn wait_finished(jobs: &mut Jobs) -> Vec<Finished> {
         let start = Instant::now();
         loop {
@@ -179,11 +188,11 @@ mod tests {
         assert_eq!(others_summary(&jobs, Some("A")).as_deref(), Some("1 device booting"));
         assert_eq!(others_summary(&jobs, None).as_deref(), Some("2 devices booting"));
         a.send(()).expect("release A");
-        assert_eq!(wait_finished(&mut jobs), [Finished { udid: "A".into(), label: BOOTING, result: Err("A: no display".into()) }]);
+        assert_eq!(brief(wait_finished(&mut jobs)), [("A".into(), BOOTING, Err("A: no display".into()))]);
         assert!(!jobs.booting("A"), "A's job is gone");
         assert!(jobs.booting("B"), "B still boots");
         b.send(()).expect("release B");
-        assert_eq!(wait_finished(&mut jobs), [Finished { udid: "B".into(), label: BOOTING, result: Ok(()) }]);
+        assert_eq!(brief(wait_finished(&mut jobs)), [("B".into(), BOOTING, Ok(()))]);
         assert!(!jobs.any());
     }
 
@@ -192,10 +201,7 @@ mod tests {
     fn a_panicking_job_finishes_as_a_failure() {
         let mut jobs = Jobs::default();
         jobs.start("A", BOOTING, Box::new(|| panic!("no such runtime")), None).expect("starts");
-        assert_eq!(
-            wait_finished(&mut jobs),
-            [Finished { udid: "A".into(), label: BOOTING, result: Err("the job panicked: no such runtime".into()) }]
-        );
+        assert_eq!(brief(wait_finished(&mut jobs)), [("A".into(), BOOTING, Err("the job panicked: no such runtime".into()))]);
         assert!(!jobs.any());
         assert!(jobs.start("A", BOOTING, Box::new(|| Ok(())), None).is_ok(), "the device takes a job again");
     }

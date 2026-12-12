@@ -54,7 +54,7 @@ issues").
 | View hierarchy, window classes, safe-area insets, `view_hierarchy` events | CtrlProxy, not the SDK | `ViewHierarchy/` (`/hierarchy`) | host possible | `observe`, `watch`, `safe_area` |
 | Highlight overlays | CtrlProxy | `/highlight` | host possible | drawn on the host over frames ([automobile-observe.md](../automobile-observe.md)) |
 | Network capture: requests, headers, bodies | `network/AutoMobileNetworkInterceptor.kt`, `NetworkBodyCapture.kt` | `Network/NetworkCaptureRecorder.swift` | host possible | `network_inspect`, `network_flows`, `network_har` |
-| WebSocket frames | `network/AutoMobileWebSocket*.kt` | `websocket_frame` events | host possible | not built: the proxy stops parsing at `101 Switching Protocols` (`sim-netshape/src/h1.rs`); unfiled |
+| WebSocket frames | `network/AutoMobileWebSocket*.kt` | `websocket_frame` events | host possible | built (#3202): `network_inspect` decodes the frames after a `101` into the flow's `ws_frames` (`sim-netshape/src/ws.rs`), `ws://` and `wss://`; the flow is logged at the upgrade and its frames are readable while the socket is open (`network_flows` `seq` + `frames_after`); WebSocket over HTTP/2 (RFC 8441) is not decoded |
 | Network mock rules, error simulation, fault rules | `network/NetworkMockRuleStore.kt` (broadcasts) | `/network/mock`, `/network/error-simulation`, `/network/fault-rules` | host possible | `network_mock`, `network_breakpoints`, `network_shape`, `connectivity` |
 | SharedPreferences, DataStore, UserDefaults: read, write, change events | `storage/` | `Storage/UserDefaults*.swift`, `/preferences`, `storage_changed` | host possible | `prefs_*`, `prefs` watch |
 | Databases: SQLite, Room, Core Data | `database/` | `Storage/DatabaseInspector.swift`, `/db/*` | host possible: Room's and Core Data's stores are SQLite files | `db_*`, `db` watch; #2518 for Core Data entities. A custom non-SQLite `DatabaseDriver` loses inspection (accepted by the owner decision) |
@@ -144,6 +144,36 @@ Request kinds (#2482) are exactly the in-app-only rows: `capabilities`, `screen_
 `car.action`, `accessibility.focus`, `accessibility.magic_tap`, and `keystore.reset` with #2517.
 `sim-core` validates kinds and payload shapes before anything is sent.
 
+`sim_core::sdk_channel` (#3322) is that validation. Every payload is an object, and these string
+fields are required: `trigger` (`trigger`), `observation.action` and `car.action` (`action`),
+`webview.snapshot` (`webview`), `webview.action` (`webview`, `action`), `accessibility.focus` (`id`)
+and `keystore.reset` (`scope`). An app-defined capability id (1-128 of `a-z`, `0-9`, `.`, `_`, `-`) is
+a `Custom` kind with any object payload; `network.capture`, `network.control`, `storage.read` and
+`storage.mutation` are refused, since the host serves them. Events #2481 drops decode to `Dropped`
+(only the `type` is read), and `interaction`, `hang` and custom events stay raw until #2481 models
+them.
+
+### `sdk_request` and `sdk_capabilities` (#3338)
+
+`sdk_capabilities {device, bundle_id}` answers the capability document from the newest connection's
+`hello` (or its latest `capabilities` message) and the ids in it. `sdk_request {device, bundle_id,
+kind, payload?, timeout_ms?, process?}` checks, before any `req` is sent
+(`sim_core::sdk_channel::capability`):
+
+1. the kind and payload (`invalid_payload`, naming the field);
+2. that the app declares the capability the kind needs (`capability_missing`, listing what it does
+   declare): `trigger` needs `trigger`, `observation.*` `observation`, `webview.*` `webview`,
+   `car.*` `car`, `accessibility.*` `accessibility`, `keystore.reset` `keystore`, an app-defined kind
+   its own id. `capabilities` and `screen_identity` need none;
+3. the deadline: `timeout_ms`, default 10 s, at most the channel's 30 s (`MAX_DEADLINE_MS`).
+
+Then `max_requests` (`busy`) and the deadline (`timeout`; a late `res` is dropped) are the
+connection's own. The request goes to the newest `welcome`d connection of the bundle, or the
+`process` named, so an app that restarted answers from its new process. The error text starts with
+its code. The channel is the one path: `backend: stock` answers `unsupported`. Preferences, SQL, the
+keychain and network rules are not kinds: `prefs_*`, `db_*`, `reset_keychain` and `network_*` do them
+from the host.
+
 ### Back pressure
 
 - App to host: the SDK keeps its bounded buffer, its `BackPressureStrategy`, disk persistence and
@@ -165,11 +195,27 @@ Each app process opens its own connection; events carry the `process` from `hell
 the main process unless `sdk_request` names another. Two armed apps on one device share the listener
 and are told apart by `bundle_id` and token (each app gets its own token).
 
+### `sdk_events`, the log as a cursor feed
+
+`sdk_events {device, bundle_id?, cursor?, kinds?, wait_ms?}` (#3337) long-polls the logs of the device's
+host (`sim_api::sdk_host`): the events after `cursor`, oldest first, the next cursor, `dropped` and
+`connected`. Without `bundle_id` it merges every bundle's log by arrival: each batch is stamped from
+one counter per device when it is stored. The cursor is opaque: the host's generation (random per
+host, so a restarted host refuses an older cursor and says to start again without one) and the ring
+position of each bundle seen. A bundle the cursor hasn't seen reads from its oldest kept event. A page
+holds at most 1000 events and the cursor says where the rest starts. `kinds` are `navigation`,
+`interaction`, `handled_exception`, `crash`, `anr`, `hang`, `notification_action` and `custom` (any
+other `type`); `Dropped` kinds never appear. A device with no host, or no app connected, waits out
+`wait_ms` and answers no events with `connected: false`. `backend: stock` answers `unsupported`.
+Until the endpoints (#2479, #2480) install a host per device (`SdkHost::install`), every device has none.
+The MCP resource `simee://devices/{device}/sdk-events/{bundle_id}` reads the first page without a cursor.
+
 ## Ownership
 
 | Part | Owner |
 | --- | --- |
 | The channel's wire types | `sim-core` (a `sdk_channel` module, #2479), with golden JSON lines in `crates/sim-core/testdata/sdk/` that the Kotlin and Swift tests read, so the three implementations can't drift |
+| The connection protocol and event log | `sim-core` (`sdk_channel::conn`, a state machine with `now` passed in, and `sdk_channel::ring`, #3323); the socket thread is `sim-api`'s `sdk_host.rs` |
 | The event JSON inside `batch` | AutoMobile's `protocol/SdkEvent.kt` and `Events/SdkEvent.swift`, unchanged; `sim-core` decodes them and keeps unknown types raw |
 | `ios/sdk-wire` | stays AutoMobile's. Its in-app-only models (capabilities, observation, WebView, CarPlay, triggers) move into `ondevice/ios` with the iOS SDK's port; `SdkRoute` and `SdkSimulatorPort` don't, since the new SDK serves no routes |
 | `ios/sdk-port-contract.json` | stays AutoMobile's, for its runner-era SDK server; simee's channel doesn't read it |
@@ -189,14 +235,14 @@ and are told apart by `bundle_id` and token (each app gets its own token).
   `prefs`, `db` and `app_state` read those from the host.
 - **#2482 (`sdk_request`).** Add `car.templates`, `car.action`, `accessibility.focus` and
   `accessibility.magic_tap` to its kinds; `keystore.reset` comes with #2517.
-- **To file:** WebSocket frame decoding in `network_inspect` (the audit's one host-possible gap);
-  the port of the in-app-only SDK modules into `ondevice/android` and `ondevice/ios`, including the
+- **To file:** the port of the in-app-only SDK modules into `ondevice/android` and `ondevice/ios`, including the
   socket client this design describes.
 
 ## Open questions, for the issues that build it
 
-- emu's NAT redirect is new code in `emu-vmm`'s network (#2479). If it turns out costly, the
-  `adb reverse` endpoint alone works on emu too, with adb on the path.
+- emu's NAT redirect is built (#3431): `emu-vmm`'s `net::Config::sdk_socket`, set by `apps/emu` to
+  `<avd>/simee/sdk.sock`, sends the guest's connections to `10.0.2.2:41000` there (RST when nothing
+  listens; unsupported on Windows). The AVD check with the Playground fixture stays in #2479.
 - Whether an Android app without the `INTERNET` permission can connect to `127.0.0.1` over the
   reverse port is untested. The SDK's manifest declares only `ACCESS_NETWORK_STATE`, so the port
   may have to add `INTERNET` to its debug manifest.

@@ -289,13 +289,73 @@ fn a_docs_image_draws_its_picture() {
     assert!(drawn, "the image still shows its alt text in place of the picture");
 }
 
+/// The first raw markdown or HTML in `text`: a real tag (`<br>`, `<br/>`, `<img src=...`, never
+/// `<branch>` or `<browser>`, which a code block may hold) or link/image syntax.
+fn raw_markup(text: &str) -> Option<&'static str> {
+    for raw in ["](", "!["] {
+        if text.contains(raw) {
+            return Some(raw);
+        }
+    }
+    if text.contains("<a href") {
+        return Some("<a href");
+    }
+    for tag in ["<img", "<br", "<details"] {
+        let mut rest = text;
+        while let Some(i) = rest.find(tag) {
+            rest = &rest[i + tag.len()..];
+            // A tag name ends at `>`, `/`, whitespace or the end of the text.
+            if rest.chars().next().is_none_or(|c| c == '>' || c == '/' || c.is_whitespace()) {
+                return Some(tag);
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn the_raw_markup_matcher_wants_real_tags() {
+    for ok in ["<branch>", "git switch <branch>", "<browser>", "<imgs>", "<details-open>", "a < b"] {
+        assert_eq!(raw_markup(ok), None, "{ok}");
+    }
+    for (bad, tag) in [
+        ("<br>", "<br"),
+        ("a<br/>b", "<br"),
+        ("<br />", "<br"),
+        ("<br", "<br"),
+        ("<details>", "<details"),
+        ("<img src=x>", "<img"),
+        ("<branch> <br>", "<br"),
+        ("<a href=x>", "<a href"),
+    ] {
+        assert_eq!(raw_markup(bad), Some(tag), "{bad}");
+    }
+    assert_eq!(raw_markup("[a](b)"), Some("]("));
+    assert_eq!(raw_markup("![a"), Some("!["));
+}
+
+#[test]
+fn a_doc_with_placeholders_in_code_passes_the_raw_markup_check() {
+    let md = "```\ngit switch <branch>\nopen <browser>\n```\n\nUse `<branch>` or `<imgs>`.\n";
+    let doc: &'static Doc = Box::leak(Box::new(Doc { slug: "scratch", group: "Scratch", source: md }));
+    let mut rt = Runtime::new(State::at(Route::Doc(doc)), view, (760.0, 900.0), Env::new(true, 2.0));
+    for _ in 0..3 {
+        rt.frame(0.0);
+    }
+    let texts: Vec<_> = rt.elements().iter().filter_map(|e| e.text.clone()).collect();
+    assert!(texts.iter().any(|t| t.contains("<branch>")), "the placeholder isn't on the page: {texts:?}");
+    for t in &texts {
+        assert_eq!(raw_markup(t), None, "{t}");
+    }
+}
+
 #[test]
 fn no_page_shows_markdown_or_html_as_text() {
     for (path, route) in Route::all().into_iter().chain([("/404".to_owned(), Route::NotFound)]) {
         for e in page(route, 760.0).elements() {
             let Some(text) = e.text.as_deref() else { continue };
-            for raw in ["<img", "](", "![", "<br", "<details", "<a href"] {
-                assert!(!text.contains(raw), "{path}: {raw} shows as text in {}: {text:.120}", e.path);
+            if let Some(raw) = raw_markup(text) {
+                panic!("{path}: {raw} shows as text in {}: {text:.120}", e.path);
             }
         }
     }

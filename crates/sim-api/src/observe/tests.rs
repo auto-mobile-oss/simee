@@ -1,6 +1,8 @@
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 
+use sim_core::ui_events::{Kind, UiEvent};
+
 use super::*;
 use crate::methods;
 
@@ -23,6 +25,8 @@ enum Step {
     Diff(Value, Value),
     /// A whole frame that replaced what the stream held.
     Reset(Value),
+    /// A transient UI event (#3048).
+    Event(UiEvent),
     Fail(String),
 }
 
@@ -40,6 +44,8 @@ struct Fake {
     acted: Arc<Mutex<Vec<Value>>>,
     /// Each call's ask of automation mode: (`observe`, `watch` or `assert`, what).
     asserts: Arc<Mutex<Vec<(&'static str, Automation)>>>,
+    /// The stock path's reads and actions (#2432): `observe` or the action's request.
+    stock: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Fake {
@@ -69,12 +75,28 @@ impl Reader for Fake {
     }
 
     fn act(&mut self, _: &str, act: &Act) -> Result<Acted, String> {
+        // The real reader's start on a device below its API level, before anything is sent.
+        if act.key == "old-api" {
+            return Err(reader_error("the UI server needs API 29 or later; this device is API 28".into()));
+        }
         self.acted.lock().expect("lock").push(act.request());
         // The real reader's refusal, as `sim_android::ui` words it.
         if act.key == "gone" {
             return Err(reader_error(format!("the UI server refused `act` (stale): window {} has no node `gone` now", act.window)));
         }
         Ok(Acted { accepted: act.performs != "dismiss", offered: Some(true) })
+    }
+
+    fn observe_stock(&mut self, _: &str) -> Result<Value, String> {
+        self.stock.lock().expect("lock").push(json!("observe"));
+        let mut f = frame(4, "stock");
+        f["source"] = json!("uiautomator");
+        Ok(f)
+    }
+
+    fn act_stock(&mut self, _: &str, act: &Act) -> Result<Acted, String> {
+        self.stock.lock().expect("lock").push(act.request());
+        Ok(Acted { accepted: true, offered: Some(false) })
     }
 
     fn global(&mut self, _: &str, global: &Global) -> Result<Acted, String> {
@@ -118,6 +140,7 @@ impl Stream for FakeStream {
                 self.frame = Frame::new(&f)?;
                 Ok(Some(Change::Reset))
             }
+            Ok(Step::Event(e)) => Ok(Some(Change::Event(Box::new(e)))),
             Ok(Step::Fail(e)) => Err(e),
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err("extract: the fake went away".into()),
@@ -525,7 +548,7 @@ fn observe_reads_and_passes_the_readers_error_through() {
 }
 
 #[test]
-fn observe_has_one_path_and_stock_answers_unsupported_naming_what_is_missing() {
+fn observe_on_android_has_a_stock_path_and_ios_answers_unsupported_naming_what_is_missing() {
     let mut fake = Fake::default();
     let dev = device("backend");
     for platform in [Platform::Ios, Platform::Android] {
@@ -535,16 +558,52 @@ fn observe_has_one_path_and_stock_answers_unsupported_naming_what_is_missing() {
             assert_eq!(got["backend_used"], "native", "{platform:?} {backend:?}: {got}");
             assert!(got.get("fallback_reason").is_none(), "{got}");
         }
-        let reads = fake.asserts.lock().expect("lock").len();
-        let e = call(&mut fake, platform, &dev, "observe", &json!({"backend": "stock"})).expect_err("no stock path");
-        assert!(e.starts_with("unsupported: observe has no stock path"), "{e}");
-        let missing =
-            if platform == Platform::Ios { "`simctl` has no accessibility tree" } else { "`adb` has no resident UiAutomation reader" };
-        assert!(e.contains(missing), "{e}");
-        assert_eq!(fake.asserts.lock().expect("lock").len(), reads, "nothing was read for a stock request");
     }
+    assert!(fake.stock.lock().expect("lock").is_empty(), "auto prefers native");
+    // Android's stock path is `uiautomator dump` (#2432).
+    let got = call(&mut fake, Platform::Android, &dev, "observe", &json!({"backend": "stock"})).expect("stock");
+    assert_eq!((got["backend_used"].as_str(), got["source"].as_str()), (Some("stock"), Some("uiautomator")), "{got}");
+    assert_eq!(fake.stock.lock().expect("lock").len(), 1);
+    // Auto falls back to it when the native reader can't run here.
+    *fake.refuse.lock().expect("lock") = Some(reader_error("the UI server needs API 29 or later; this device is API 28".into()));
+    let got = call(&mut fake, Platform::Android, &dev, "observe", &json!({})).expect("fell back");
+    assert_eq!(got["backend_used"], "stock", "{got}");
+    assert!(got["fallback_reason"].as_str().is_some_and(|r| r.contains("needs API 29")), "{got}");
+    let e = call(&mut fake, Platform::Android, &dev, "observe", &json!({"backend": "native"})).expect_err("native only");
+    assert!(e.starts_with("unsupported: "), "{e}");
+    *fake.refuse.lock().expect("lock") = None;
+    // iOS has none: refused before anything is read.
+    let reads = fake.asserts.lock().expect("lock").len();
+    let e = call(&mut fake, Platform::Ios, &dev, "observe", &json!({"backend": "stock"})).expect_err("no stock path");
+    assert!(e.starts_with("unsupported: observe has no stock path on iOS") && e.contains("`simctl` has no accessibility tree"), "{e}");
+    assert_eq!(fake.asserts.lock().expect("lock").len(), reads, "nothing was read for a stock request");
     let e = call(&mut fake, Platform::Ios, &dev, "observe", &json!({"backend": "adb"})).expect_err("not a backend");
     assert!(e.contains("auto|native|stock"), "{e}");
+}
+
+#[test]
+fn act_on_android_runs_the_reader_or_input_by_backend() {
+    let fake = Fake::default();
+    let dev = device("act-backend");
+    let act = |p: Value| call(&mut fake.clone(), Platform::Android, &dev, "act", &p);
+    let click = json!({"window": 3, "key": "p0.1", "action": "click"});
+    let native = act(json!({"window": 3, "key": "p0.1", "action": "click", "backend": "native"})).expect("native");
+    assert_eq!(native["backend_used"], "native", "{native}");
+    assert_eq!(act(click.clone()).expect("auto")["backend_used"], "native", "auto prefers the reader");
+    let stock = act(json!({"window": 3, "key": "p0.1", "action": "click", "backend": "stock"})).expect("stock");
+    assert_eq!(
+        stock,
+        json!({"accepted": true, "offered": false, "window": 3, "key": "p0.1", "action": "click", "via": "input", "backend_used": "stock"})
+    );
+    assert_eq!(fake.stock.lock().expect("lock").clone(), [Act::new(3, "p0.1", "click", &Value::Null).expect("act").request()]);
+    // A reader that can't start on this device sent nothing: auto acts through input instead.
+    let old = act(json!({"window": 3, "key": "old-api", "action": "click"})).expect("fell back");
+    assert_eq!(old["backend_used"], "stock", "{old}");
+    assert!(old["fallback_reason"].as_str().is_some_and(|r| r.contains("needs API 29")), "{old}");
+    // A refusal after the action reached the reader never falls back: it may have run.
+    let e = act(json!({"window": 3, "key": "gone", "action": "click"})).expect_err("stale");
+    assert!(e.starts_with("stale: "), "{e}");
+    assert_eq!(fake.stock.lock().expect("lock").len(), 2, "only the old device's click went through input");
 }
 
 #[test]
@@ -590,6 +649,90 @@ fn a_cursor_gives_the_diffs_after_it_and_joining_gives_the_frame_now() {
     assert_eq!(watch(&mut fake, &dev, json!({"cursor": cursor(&joined)}))["frames"], json!([]));
 }
 
+fn ui_event(kind: Kind, text: &str, uptime_ms: u64) -> UiEvent {
+    UiEvent {
+        kind,
+        text: Some(text.into()),
+        package: Some("com.example".into()),
+        class: None,
+        device_uptime_ms: Some(uptime_ms),
+        captured_ns: uptime_ms * 1_000_000,
+    }
+}
+
+/// Polls with `at` until `n` events have come (or 5 s pass).
+fn next_events(fake: &mut Fake, device: &str, at: &str, n: usize) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let answer = watch(fake, device, json!({"cursor": at, "wait_ms": 200}));
+        if answer["events"].as_array().is_some_and(|e| e.len() >= n) || Instant::now() > deadline {
+            return answer;
+        }
+    }
+}
+
+#[test]
+fn ui_events_come_beside_the_frames_once_each_and_filtered_by_kind() {
+    let mut fake = Fake::default();
+    let dev = device("events");
+    let first = watch(&mut fake, &dev, json!({}));
+    assert_eq!(first["events"], json!([]), "a join answers no events from before it: {first}");
+    let c0 = cursor(&first);
+
+    // A toast wakes a waiting caller; it changes no frame.
+    fake.send(Step::Event(ui_event(Kind::Toast, "Saved", 1000)));
+    let got = next_events(&mut fake, &dev, &c0, 1);
+    assert_eq!(got["frames"], json!([]));
+    assert_eq!(
+        got["events"],
+        json!([{"kind": "toast", "text": "Saved", "package": "com.example", "device_uptime_ms": 1000,
+        "captured_ns": 1_000_000_000_u64}])
+    );
+    let c1 = cursor(&got);
+    assert_ne!(c1, c0);
+
+    // The same snackbar twice in one appearance is one event; a diff and an announcement follow.
+    fake.send(Step::Event(ui_event(Kind::Snackbar, "Archived", 2000)));
+    fake.send(Step::Event(ui_event(Kind::Snackbar, "Archived", 2040)));
+    fake.send(Step::Diff(diff(2), frame(2, "second")));
+    fake.send(Step::Event(ui_event(Kind::Announcement, "Copied", 2100)));
+    let after = next_events(&mut fake, &dev, &c1, 2);
+    let kinds =
+        |a: &Value| a["events"].as_array().expect("events").iter().map(|e| e["kind"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>();
+    assert_eq!(kinds(&after), ["snackbar", "announcement"], "{after}");
+    assert_eq!(after["frames"], json!([diff(2)]), "diffs keep following across events");
+
+    // From the first cursor: every event since, oldest first; `kinds` picks.
+    assert_eq!(kinds(&watch(&mut fake, &dev, json!({"cursor": c0}))), ["toast", "snackbar", "announcement"]);
+    let only = watch(&mut fake, &dev, json!({"cursor": c0, "kinds": ["announcement", "toast"]}));
+    assert_eq!(kinds(&only), ["toast", "announcement"]);
+    assert_eq!(only["frames"], json!([diff(2)]), "kinds filters events, not frames");
+    let err = call(&mut fake, Platform::Android, &dev, "watch", &json!({"cursor": c0, "kinds": ["popup"]})).expect_err("unknown kind");
+    assert!(err.contains("`kinds`"), "{err}");
+}
+
+#[test]
+fn events_outlive_a_reset_and_a_caller_behind_the_kept_ones_is_told() {
+    let mut fake = Fake::default();
+    let feed = Feed::start(fake.watch("x", Automation::Off).expect("stream"), FEED_BYTES, FEED_IDLE).expect("feed");
+    let c0 = feed.poll(None, Duration::ZERO, &Kind::ALL)["cursor"].as_str().expect("cursor").to_owned();
+    feed.state().event(ui_event(Kind::Toast, "one", 10));
+    feed.state().reset(Frame::new(&frame(9, "whole")).expect("frame"));
+    let a = feed.poll(Some(&c0), Duration::ZERO, &Kind::ALL);
+    assert_eq!(a["reset"], true, "{a}");
+    assert_eq!(a["events"][0]["text"], "one", "the event before the reset is still the caller's: {a}");
+    assert!(a.get("events_dropped").is_none());
+    let c1 = a["cursor"].as_str().expect("cursor").to_owned();
+    for i in 0..=MAX_EVENTS as u64 {
+        feed.state().event(ui_event(Kind::LiveRegion, &format!("n{i}"), 5000 + i * 2000));
+    }
+    let behind = feed.poll(Some(&c1), Duration::ZERO, &Kind::ALL);
+    assert_eq!(behind["events_dropped"], true, "the first went: {behind}");
+    assert_eq!(behind["events"].as_array().map(Vec::len), Some(MAX_EVENTS));
+    assert!(behind.get("reset").is_none(), "dropped events reset no frame: {behind}");
+    feed.end(None);
+}
+
 #[test]
 fn a_cursor_the_feed_no_longer_holds_is_reset_with_the_whole_frame() {
     let mut fake = Fake::default();
@@ -622,7 +765,7 @@ fn diffs_dropped_past_the_feeds_bytes_reset_a_caller_behind_them() {
     let stream = fake.watch("x", Automation::Off).expect("a stream");
     let one = serde_json::to_vec(&diff(2)).expect("bytes").len();
     let feed = Feed::start(stream, one * 2, FEED_IDLE).expect("feed");
-    let c0 = feed.poll(None, Duration::ZERO)["cursor"].as_str().expect("cursor").to_owned();
+    let c0 = feed.poll(None, Duration::ZERO, &Kind::ALL)["cursor"].as_str().expect("cursor").to_owned();
     for seq in 2..=4 {
         fake.send(Step::Diff(diff(seq), frame(seq, "n")));
     }
@@ -630,11 +773,11 @@ fn diffs_dropped_past_the_feeds_bytes_reset_a_caller_behind_them() {
     while feed.state().head < 3 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
-    let a = feed.poll(Some(&c0), Duration::ZERO);
+    let a = feed.poll(Some(&c0), Duration::ZERO, &Kind::ALL);
     assert_eq!(a["reset"], true, "diff 2 went: {a}");
     assert_eq!(a["frames"][0]["seq"], 4);
     let at_one = format!("{}:1", feed.id);
-    assert_eq!(feed.poll(Some(&at_one), Duration::ZERO)["frames"], json!([diff(3), diff(4)]));
+    assert_eq!(feed.poll(Some(&at_one), Duration::ZERO, &Kind::ALL)["frames"], json!([diff(3), diff(4)]));
     feed.end(None);
 }
 
@@ -793,7 +936,10 @@ fn act_checks_its_action_and_answers_whether_it_was_accepted() {
     let dev = device("act");
     let act = |p: Value| call(&mut fake.clone(), Platform::Android, &dev, "act", &p);
     let clicked = act(json!({"window": 3, "key": "ffffffff0000002a", "action": "click"})).expect("click");
-    assert_eq!(clicked, json!({"accepted": true, "offered": true, "window": 3, "key": "ffffffff0000002a", "action": "click"}));
+    assert_eq!(
+        clicked,
+        json!({"accepted": true, "offered": true, "window": 3, "key": "ffffffff0000002a", "action": "click", "backend_used": "native"})
+    );
     let typed = act(json!({"window": 3, "key": "k", "action": "set_text", "args": {"text": "wifi"}})).expect("set_text");
     assert_eq!(typed["action"], "set_text");
     assert_eq!(act(json!({"window": 3, "key": "k", "action": "dismiss"})).expect("dismiss")["accepted"], false);
@@ -817,9 +963,7 @@ fn act_checks_its_action_and_answers_whether_it_was_accepted() {
         assert!(e.contains(why) && !code::ALL.iter().any(|c| e.starts_with(&format!("{c}: "))), "{p}: {e}");
     }
     assert_eq!(fake.acted.lock().expect("lock").len(), before);
-    // Android's act has one path, and append_text is iOS's (#2434): neither reaches the reader.
-    let e = act(json!({"window": 3, "key": "k", "action": "click", "backend": "native"})).expect_err("one path");
-    assert!(e.contains("takes no `backend`"), "{e}");
+    // append_text is iOS's (#2434): it doesn't reach the reader.
     let e = act(json!({"window": 3, "key": "k", "action": "append_text", "args": {"text": "x"}})).expect_err("iOS's");
     assert!(e.starts_with("unsupported: ") && e.contains("append_text is iOS's"), "{e}");
     assert_eq!(fake.acted.lock().expect("lock").len(), before);
@@ -981,14 +1125,14 @@ fn feed_push_poll_bench() {
     let mut times = Vec::new();
     for _ in 0..200 {
         let feed = Feed::start(fake.watch("x", Automation::Off).expect("stream"), usize::MAX, FEED_IDLE).expect("feed");
-        let cursor = feed.poll(None, Duration::ZERO)["cursor"].as_str().expect("cursor").to_owned();
+        let cursor = feed.poll(None, Duration::ZERO, &Kind::ALL)["cursor"].as_str().expect("cursor").to_owned();
         let at = Instant::now();
         for d in &diffs {
             // What the feed's thread does for each change: copy the stream's frame, then push.
             let copy = held.clone();
             feed.state().push(d.clone(), copy);
         }
-        let got = feed.poll(Some(&cursor), Duration::ZERO);
+        let got = feed.poll(Some(&cursor), Duration::ZERO, &Kind::ALL);
         times.push(at.elapsed().as_secs_f64() * 1000.0);
         assert_eq!(got["frames"].as_array().map(Vec::len), Some(200));
         feed.end(None);

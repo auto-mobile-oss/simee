@@ -18,21 +18,26 @@
 //! macOS hosts; elsewhere they fail with a clear reason.
 
 mod a11y;
+mod add_files;
 mod android;
 mod android_app_ops;
 mod android_app_state;
+mod android_audio_event;
 mod android_background;
 mod android_car;
+mod android_car_prepare;
 mod android_clipboard;
 mod android_compat;
 mod android_connectivity;
 mod android_content;
 mod android_controls;
 mod android_crash;
+mod android_ctrlproxy;
 mod android_display_profile;
 mod android_fault;
 mod android_files;
 mod android_fingerprint;
+mod android_haptics;
 mod android_ime;
 mod android_intent;
 mod android_locale;
@@ -43,6 +48,7 @@ mod android_method_trace;
 mod android_net;
 mod android_notify;
 mod android_park;
+mod android_prototype;
 mod android_screen_lock;
 mod android_settings;
 mod android_settings_provider;
@@ -54,7 +60,12 @@ mod android_vm_profile;
 mod android_wake_unlock;
 mod app_bundle;
 mod app_info;
+// The in-app shim (#2948): only the iOS backend launches with it; its environment is tested everywhere.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod app_shim;
 mod app_state;
+mod audio_wait;
+mod awake;
 pub mod backend;
 mod camera;
 // Only the iOS backend injects it; the injection is tested on every host.
@@ -66,6 +77,7 @@ mod camera_device;
 mod carplay_shim;
 pub mod catalog;
 mod certs;
+mod compare;
 mod contrast;
 mod db;
 mod doctor;
@@ -75,29 +87,39 @@ mod environment;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
 mod device_queue;
+mod device_reset;
 mod farm;
 mod finish;
 mod forward;
 pub mod frames;
+mod gym_check;
 mod highlight;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod icon_drag_shim;
 mod idle;
 mod inspect;
+mod install_check;
 #[cfg(target_os = "macos")]
 mod ios;
 #[cfg(not(target_os = "macos"))]
 #[path = "ios_unavailable.rs"]
 mod ios;
 mod lease;
+mod plan_run;
+mod pool_runner;
+mod sdk_request;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_logs;
 // Reads the main thread through macOS's libproc; its watcher and its tests build on every host.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_hang;
+// `app_links` on iOS (#3052): swcd's database; only the macOS glue calls it outside tests.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod ios_links;
 #[cfg(test)]
 mod ios_service;
+mod journal;
 mod keyboard;
 #[cfg(target_os = "macos")]
 mod launchctl_helper;
@@ -117,18 +139,20 @@ mod observe;
 #[cfg(target_os = "macos")]
 mod observe_ios;
 mod outputs;
-mod params;
+pub(crate) use sim_api_core::params;
 // The ledgers are written and read by the iOS backend only: elsewhere only the check remains.
 mod android_users;
+mod android_widgets;
 mod app_series;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod park;
 mod perf;
+pub mod physical;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod pointer_mark;
 pub mod prefs;
 mod procgroup;
-mod progress;
+pub(crate) use sim_api_core::progress;
 mod record;
 mod route;
 pub mod scene;
@@ -136,9 +160,15 @@ mod scene_play;
 mod scene_record;
 mod scene_view;
 mod schema;
+pub mod sdk_arm;
+pub mod sdk_arm_ios;
+pub mod sdk_events;
+pub mod sdk_host;
 pub mod settle;
 mod shrink;
 pub mod shutdown;
+#[cfg(all(test, unix))]
+mod shutdown_tests;
 mod sizer;
 mod startup;
 mod storage;
@@ -147,12 +177,18 @@ mod storage_leftovers;
 mod storage_runtimes;
 mod storage_trim;
 mod stream;
+mod system_alert;
 mod tasks;
 mod thumbnail;
 mod tooling;
+mod touch_latency;
 mod transcode;
+/// The transcode queue's pieces for the Tear models (`tear/`).
+#[cfg(feature = "tear")]
+pub use transcode::tear as tear_transcode;
 mod transcribe;
-mod transport;
+pub(crate) use sim_api_core::transport;
+mod wear;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 mod ios_memory;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -301,6 +337,25 @@ pub(crate) fn isolate_for_tests() -> PathBuf {
         dir
     });
     dir.path().to_owned()
+}
+
+/// The Android backend a session over the host's environment uses: [`sim_android::Android::from_env`]
+/// in a shipped build; under test one over a private AVD home and discovery directory, so a test
+/// never lists, parks or resumes the user's emulators (#3112).
+pub(crate) fn host_android() -> sim_android::Android {
+    #[cfg(test)]
+    {
+        let root = isolate_for_tests().join("android");
+        let (avd_home, running) = (root.join("avd"), root.join("running"));
+        for dir in [&avd_home, &running] {
+            std::fs::create_dir_all(dir).expect("a private Android directory for the tests");
+        }
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: None, avd_home });
+        android.running_dir = Some(running);
+        android
+    }
+    #[cfg(not(test))]
+    sim_android::Android::from_env()
 }
 
 /// A test's own store, in a directory removed when it drops (#2754): tests that name a
@@ -822,7 +877,7 @@ fn serve_until_signal(path: &Path, make: MakeSession, drain: Duration, ready: im
 #[cfg(unix)]
 fn shut_down(drain: Duration) {
     if !shutdown::drain(drain) {
-        shutdown::say!("simee: calls still running after {} s: stopping anyway", drain.as_secs());
+        sim_api_core::say!("simee: calls still running after {} s: stopping anyway", drain.as_secs());
     }
     stop_streams();
     shutdown::remove_sockets();
@@ -1049,6 +1104,22 @@ mod tests {
         assert_eq!(perf::host_store().expect("a perf store").root(), dir.join("perf"));
         assert_eq!(perf::use_perf_dir(dir.join("perf")), Ok(()), "the same again");
         assert_eq!(perf::use_perf_dir(dir.join("other")), Err(dir.join("perf")), "another names the one in use");
+    }
+
+    /// No session a test makes resolves the user's state directory, AVD home or discovery
+    /// directory: it would list their emulators and, through the park ledger, resume one (#3112).
+    #[test]
+    fn a_default_session_is_private_to_the_test_process() {
+        let mut s = crate::methods::Session::default();
+        let dir = state_dir().expect("the tests' state dir");
+        assert_ne!(Some(dir.clone()), user_state_dir(), "the user's state dir");
+        for android in [s.android.backend().clone(), host_android()] {
+            let running = android.running_dir.clone().expect("a discovery dir");
+            assert!(running.starts_with(&dir), "discovery dir {}", running.display());
+            assert_ne!(Some(running), emu_avd::running_dir(), "the user's discovery dir");
+            assert!(android.env.avd_home.starts_with(&dir), "AVD home {}", android.env.avd_home.display());
+            assert_ne!(android.env.avd_home, emu_avd::Env::from_env().avd_home, "the user's AVD home");
+        }
     }
 
     /// A private state directory a process left behind goes once that process is gone; a live
@@ -1311,9 +1382,18 @@ mod tests {
     fn a_stale_socket_fails_at_once() {
         let path = transport::test_endpoint(&format!("simee-api-stale-{}.sock", std::process::id()));
         drop(Listener::bind(&path).expect("bind"));
-        let start = std::time::Instant::now();
-        assert!(Client::connect(&path).is_err(), "the listener is gone");
-        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        // A refusal comes back from the connect call itself, so a connect that blocks hangs the test
+        // rather than passing a clock bound. A child another test thread forked and hasn't yet
+        // exec'ed holds a copy of the dropped listener, so the socket accepts until that exec: ask
+        // again until it is refused.
+        let last = std::cell::Cell::new(std::time::Duration::ZERO);
+        wait_until("the dropped listener refuses", || {
+            let start = std::time::Instant::now();
+            let refused = Client::connect(&path).is_err();
+            last.set(start.elapsed());
+            refused
+        });
+        assert!(last.get() < Duration::from_secs(5), "the refusal came at once, not after {:?}", last.get());
         std::fs::remove_file(&path).ok();
     }
 

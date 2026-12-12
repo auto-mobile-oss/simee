@@ -13,7 +13,7 @@ use super::pick::{Pick, Solid, Target};
 use super::raster::{self, Look};
 use super::{CameraPose, Turn};
 use crate::body::{self, Body, Detail, Display, Face, Finish, Mesh, Source, Surface};
-use sim_core::frame::Frame;
+use sim_core::frame::{Frame, Frame16};
 use sim_core::rotation::Rotation;
 
 /// The slot a client gets when it names no size: a laptop window's 3D stage.
@@ -246,6 +246,23 @@ pub fn describe(a: &Ask, s: &Solved) -> Value {
 /// without), on the stage's color or transparent. An open lens averages its draws across the
 /// pupil: what lies off the focus plane blurs by its circle of confusion.
 pub fn render(a: &Ask, s: &Solved, screen: Option<&Frame>, transparent: bool) -> Frame {
+    render_with(a, s, screen, transparent, None)
+}
+
+/// [`render`] with `ss` samples a pixel along each axis (1 to `raster::MAX_SUPERSAMPLE`; none is
+/// `raster::DEFAULT_SUPERSAMPLE`).
+pub fn render_with(a: &Ask, s: &Solved, screen: Option<&Frame>, transparent: bool, ss: Option<u32>) -> Frame {
+    let (look, shots) = look_of(a, s, screen, transparent);
+    raster::render_with(&s.mesh, shots, a.size, &look, ss)
+}
+
+/// [`render_with`] at 16 bits per channel.
+pub fn render_deep(a: &Ask, s: &Solved, screen: Option<&Frame>, transparent: bool, ss: Option<u32>) -> Frame16 {
+    let (look, shots) = look_of(a, s, screen, transparent);
+    raster::render_deep(&s.mesh, shots, a.size, &look, ss)
+}
+
+fn look_of<'a>(a: &Ask, s: &'a Solved, screen: Option<&'a Frame>, transparent: bool) -> (Look<'a>, &'a [Shot]) {
     let look = Look {
         finish: a.finish,
         live: s.placement.display,
@@ -253,8 +270,7 @@ pub fn render(a: &Ask, s: &Solved, screen: Option<&Frame>, transparent: bool) ->
         screen,
         background: (!transparent).then_some(raster::STAGE),
     };
-    let shots = if s.lens.is_empty() { std::slice::from_ref(&s.shot) } else { &s.lens[..] };
-    raster::render_through(&s.mesh, shots, a.size, &look)
+    (look, if s.lens.is_empty() { std::slice::from_ref(&s.shot) } else { &s.lens[..] })
 }
 
 /// Where slot point `at` (pixels from the slot's top-left) lands on `a`'s live screen, solved as

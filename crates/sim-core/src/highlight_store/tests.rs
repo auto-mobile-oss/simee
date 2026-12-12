@@ -1,10 +1,10 @@
 use super::*;
 use crate::highlight::Order;
 
-fn temp(name: &str) -> Store {
-    let dir = std::env::temp_dir().join(format!("simee-highlight-store-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    Store::at(dir)
+fn temp(name: &str) -> (crate::scratch::Scratch, Store) {
+    let dir = crate::scratch::Scratch::new(&format!("simee-highlight-store-{name}"));
+    let store = Store::at(dir.path().to_path_buf());
+    (dir, store)
 }
 
 fn rect() -> Shape {
@@ -22,7 +22,7 @@ fn canvas(px: &mut Vec<u8>) -> Canvas<'_> {
 
 #[test]
 fn a_watcher_parses_a_file_once_and_follows_changes() {
-    let st = temp("parse");
+    let (_dir, st) = temp("parse");
     let mut w = Watcher::new(st.clone(), "A1");
     assert!(w.shapes(0).is_empty(), "no file");
     st.write("A1", &Active { shapes: vec![rect()], expires_at_ms: 10_000 }).expect("write");
@@ -41,7 +41,7 @@ fn a_watcher_parses_a_file_once_and_follows_changes() {
 
 #[test]
 fn a_watcher_honors_the_ttl_without_touching_the_file() {
-    let st = temp("ttl");
+    let (_dir, st) = temp("ttl");
     st.write("A1", &Active { shapes: vec![rect()], expires_at_ms: 2_000 }).expect("write");
     let mut w = Watcher::new(st.clone(), "A1");
     assert_eq!(w.shapes(1_999).len(), 1);
@@ -55,7 +55,7 @@ fn a_watcher_honors_the_ttl_without_touching_the_file() {
 
 #[test]
 fn draw_blends_live_shapes_over_the_canvas() {
-    let st = temp("draw");
+    let (_dir, st) = temp("draw");
     st.write("A1", &Active { shapes: vec![rect()], expires_at_ms: 500 }).expect("write");
     let mut w = Watcher::new(st, "A1");
     let mut px = Vec::new();
@@ -63,4 +63,16 @@ fn draw_blends_live_shapes_over_the_canvas() {
     assert!(px.chunks(4).any(|p| p[0] > 200 && p[3] > 200), "red edge drawn");
     assert!(!w.draw(&mut canvas(&mut px), 500, None), "ended");
     assert!(px.iter().all(|&b| b == 0), "nothing drawn after the end");
+}
+
+#[test]
+fn a_watcher_says_when_its_shapes_end() {
+    let (_dir, st) = temp("expiry");
+    let mut w = Watcher::new(st.clone(), "A1");
+    assert_eq!(w.expires_in_ms(0), None, "nothing shows");
+    st.write("A1", &Active { shapes: vec![rect()], expires_at_ms: 2_000 }).expect("write");
+    assert_eq!(w.shapes(500).len(), 1);
+    assert_eq!(w.expires_in_ms(500), Some(1_500));
+    assert!(w.shapes(2_000).is_empty());
+    assert_eq!(w.expires_in_ms(2_000), None, "ended");
 }

@@ -2,9 +2,15 @@
 //! run against a phone, and driven through its text console.
 //!
 //! The phone runs the app and the DHU shows it. An emulated phone has no USB, so the DHU reaches
-//! the head unit server in the phone's Android Auto app through an adb forward:
-//! `adb -s emulator-<n> forward tcp:<free> tcp:5277`, then `desktop-head-unit --adb=<free>`. Each
-//! phone gets its own free host port, so several phones can each have a head unit.
+//! the head unit server in the phone's Android Auto app through a redirect on that phone's own
+//! console (#2336): `redir add tcp:<free>:5277` on `emulator-<n>`'s console port, then
+//! `desktop-head-unit --adb=<free>`, removed with `redir del` when the projection stops. The host
+//! port belongs to the one phone whose console made it, so the DHU reaches the right phone and
+//! redirects of several phones never collide in adb's one forward table. Only a console that
+//! refuses `redir` (or can't be reached, or a serial that names no emulator) gets
+//! `adb -s <serial> forward tcp:<free> tcp:5277` instead, and the projection says so
+//! ([`Projection::fallback`]). Each phone gets its own free host port, so several phones can each
+//! have a head unit.
 //!
 //! The first half is pure: the typed console commands ([`Command`]), the `.ini` ([`Config`]), the
 //! `vehicle` mapping ([`vehicle`]) and the readers of what the phone says
@@ -555,6 +561,9 @@ pub struct Options {
     pub startup: Duration,
     /// How long a stop waits after SIGTERM before SIGKILL.
     pub grace: Duration,
+    /// Reach the phone through its console's `redir` (the default); false uses `adb forward`
+    /// alone.
+    pub redirect: bool,
 }
 
 impl Default for Options {
@@ -566,6 +575,7 @@ impl Default for Options {
             headless: false,
             startup: Duration::from_millis(1000),
             grace: Duration::from_secs(3),
+            redirect: true,
         }
     }
 }
@@ -578,6 +588,10 @@ pub struct Projection {
     pub serial: String,
     /// The host port forwarded to the phone's [`SERVER_PORT`].
     pub forward_port: u16,
+    /// Whether the port is a console redirect (`redir add`) of the phone, not an adb forward.
+    pub redirect: bool,
+    /// Why the console redirect wasn't used when an adb forward stands in for it.
+    pub fallback: Option<String>,
     pub config: Config,
     pub headless: bool,
     /// When the DHU's process started, as the host reports it ([`crate::host::Native`]): with the
@@ -591,16 +605,18 @@ impl Projection {
     pub fn render(&self) -> String {
         let sensors: Vec<&str> = self.config.sensors.iter().map(|s| s.key()).collect();
         format!(
-            "pid={}\nserial={}\nforward_port={}\nresolution={}\ndpi={}\ninput={}\nheadless={}\nsensors={}\n{}",
+            "pid={}\nserial={}\nforward_port={}\nredirect={}\nresolution={}\ndpi={}\ninput={}\nheadless={}\nsensors={}\n{}{}",
             self.pid,
             self.serial,
             self.forward_port,
+            if self.redirect { "console" } else { "adb" },
             self.config.resolution.as_str(),
             self.config.dpi,
             self.config.input.as_str(),
             self.headless,
             sensors.join(","),
-            self.started.map(|t| format!("started={t}\n")).unwrap_or_default()
+            self.started.map(|t| format!("started={t}\n")).unwrap_or_default(),
+            self.fallback.as_ref().map(|f| format!("fallback={}\n", f.replace(['\r', '\n'], " "))).unwrap_or_default()
         )
     }
 
@@ -610,6 +626,9 @@ impl Projection {
             pid: kv.get("pid")?.parse().ok()?,
             serial: (*kv.get("serial")?).to_owned(),
             forward_port: kv.get("forward_port")?.parse().ok()?,
+            // A record from before the console redirect is an adb forward.
+            redirect: kv.get("redirect") == Some(&"console"),
+            fallback: kv.get("fallback").map(|f| (*f).to_owned()),
             config: Config {
                 resolution: Resolution::parse(kv.get("resolution")?).ok()?,
                 dpi: kv.get("dpi")?.parse().ok()?,
@@ -628,7 +647,7 @@ pub struct Stopped {
     pub pid: u32,
     /// Whether the DHU was still running (else its record was stale).
     pub was_running: bool,
-    /// Whether the adb forward was removed (it can't be once the phone is gone).
+    /// Whether the console redirect or adb forward was removed (it can't be once the phone is gone).
     pub forward_removed: bool,
 }
 
@@ -898,6 +917,13 @@ fn log_tail(dir: &Path) -> String {
     if lines.is_empty() { "it printed nothing".to_owned() } else { lines[from..].join(" | ") }
 }
 
+/// The last 64 lines of `dhu.log` in `dir`: a start truncates the log, so they are the current head unit's.
+pub fn log_text(dir: &Path) -> String {
+    let text = std::fs::read_to_string(log_path(dir)).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(64)..].join("\n")
+}
+
 /// What a start or stop waits for another one on the same device to finish.
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 /// How many host ports a start tries when adb refuses one as taken.
@@ -937,9 +963,36 @@ pub fn running(dir: &Path) -> Option<Projection> {
     recorded(dir).filter(alive)
 }
 
-/// Removes `port`'s forward when adb lists it as this phone's forward to the head unit server:
-/// once the phone went away, the port may be another phone's forward now, which stays.
-fn forward_remove(adb: &Adb, port: u16) -> bool {
+/// Removes `port`'s redirect from the console of `serial` when `redir list` shows it as the
+/// head unit server's: it is the phone's own, so no other phone's can share the port, but a
+/// console that restarted has none.
+fn redirect_remove(serial: &str, port: u16) -> bool {
+    use sim_core::car_redir as r;
+    let Some(console) = r::console_port(serial) else { return false };
+    let listed = crate::console::send(console, &[r::LIST_COMMAND.to_owned()]).is_ok_and(|lines| r::lists(&lines, port, SERVER_PORT));
+    listed && crate::console::send(console, &[r::del_command(port)]).is_ok()
+}
+
+/// Removes every redirect of the console of `serial` to the head unit server's port: what an older
+/// build, or a `redir add` whose reply was lost, left behind when no projection records it.
+fn redirects_clear(serial: &str) {
+    use sim_core::car_redir as r;
+    let Some(console) = r::console_port(serial) else { return };
+    let Ok(lines) = crate::console::send(console, &[r::LIST_COMMAND.to_owned()]) else { return };
+    for port in r::host_ports(&lines, SERVER_PORT) {
+        let _ = crate::console::send(console, &[r::del_command(port)]);
+    }
+}
+
+/// Removes `port`'s forward: the console redirect of `p.serial` when the projection used one,
+/// else the adb forward when adb lists it as this phone's forward to the head unit server (once
+/// the phone went away, the port may be another phone's forward now, which stays).
+fn forward_remove(adb: Option<&Adb>, serial: &str, port: u16, redirect: bool) -> bool {
+    if redirect {
+        return redirect_remove(serial, port);
+    }
+    let Some(adb) = adb else { return false };
+    let adb = Adb { serial: serial.to_owned(), ..adb.clone() };
     let (host, device) = (format!("tcp:{port}"), format!("tcp:{SERVER_PORT}"));
     let ours = adb.run(&["forward", "--list"], adb.deadlines.query).is_ok_and(|(ok, text)| {
         ok && text.lines().any(|l| l.split_whitespace().collect::<Vec<_>>() == [adb.serial.as_str(), host.as_str(), device.as_str()])
@@ -947,15 +1000,64 @@ fn forward_remove(adb: &Adb, port: u16) -> bool {
     ours && adb.run(&["forward", "--remove", &host], adb.deadlines.query).is_ok_and(|(ok, _)| ok)
 }
 
-/// Forgets `p`: its forward (through `adb`, on the serial `p` recorded) and its files. Whether
-/// the forward was removed.
+/// Forgets `p`: its forward (the console redirect, or through `adb` on the serial `p` recorded)
+/// and its files. Whether the forward was removed.
 fn clear(dir: &Path, p: &Projection, adb: Option<&Adb>) -> bool {
-    let removed = adb.is_some_and(|a| forward_remove(&Adb { serial: p.serial.clone(), ..a.clone() }, p.forward_port));
+    let removed = forward_remove(adb, &p.serial, p.forward_port, p.redirect);
     stop_xvfb(dir, Options::default().grace);
     for f in [state_path(dir), fifo_path(dir)] {
         let _ = std::fs::remove_file(f);
     }
     removed
+}
+
+/// How the head unit server is reached: the host port, whether it is a console redirect, and
+/// why an adb forward stands in for one that wasn't made.
+struct Forwarded {
+    port: u16,
+    redirect: bool,
+    fallback: Option<String>,
+}
+
+/// Redirects a free host port to the phone's head unit server on its own console (`redir add`),
+/// retrying with another port when the console says this one is taken. `Ok(None)` with the
+/// reason when the console can't do it: the caller falls back to [`forward`].
+fn redirect(serial: &str) -> Result<Result<u16, String>, String> {
+    use sim_core::car_redir::{self as r, AddOutcome};
+    let Some(console) = r::console_port(serial) else {
+        return Ok(Err(format!("{serial} is not an emulator, so it has no console")));
+    };
+    let mut tried = Vec::new();
+    for _ in 0..FORWARD_TRIES * 4 {
+        let port = free_port()?;
+        if tried.contains(&port) {
+            continue;
+        }
+        tried.push(port);
+        match r::read_add(&crate::console::send(console, &[r::add_command(port, SERVER_PORT)])) {
+            AddOutcome::Added => return Ok(Ok(port)),
+            AddOutcome::Unavailable(reason) => {
+                // The reply may have been lost after the console made the redirect.
+                redirect_remove(serial, port);
+                return Ok(Err(r::unavailable_reason(console, &reason)));
+            }
+            AddOutcome::PortTaken if tried.len() == FORWARD_TRIES => break,
+            AddOutcome::PortTaken => {}
+        }
+    }
+    Ok(Err(format!("console {console} refused every host port tried for the redirect ({tried:?})")))
+}
+
+/// The way to the phone's head unit server: the console redirect, and only where it refuses
+/// `redir` the `adb forward`.
+fn reach(adb: &Adb, options: &Options) -> Result<Forwarded, String> {
+    if !options.redirect {
+        return Ok(Forwarded { port: forward(adb)?, redirect: false, fallback: None });
+    }
+    match redirect(&adb.serial)? {
+        Ok(port) => Ok(Forwarded { port, redirect: true, fallback: None }),
+        Err(reason) => Ok(Forwarded { port: forward(adb)?, redirect: false, fallback: Some(reason) }),
+    }
 }
 
 /// Forwards a free host port to the phone's head unit server with `--no-rebind`, so a port that
@@ -1008,6 +1110,10 @@ pub fn start(program: &Path, adb: &Adb, dir: &Path, options: &Options) -> Result
         // The DHU died, or its PID names another process now: forget it.
         clear(dir, &p, Some(adb));
     }
+    // No projection is recorded now: a head unit redirect on the console is a leak.
+    redirects_clear(&adb.serial);
+    // One log per start: what an earlier head unit wrote must not decide this one's handshake (#3353).
+    std::fs::write(log_path(dir), b"").map_err(|e| format!("{}: {e}", log_path(dir).display()))?;
     if cfg!(target_os = "linux") {
         let listed = Process::new(&options.ldd).arg(program).stdin(Stdio::null()).output();
         let missing = listed.map(|o| sim_core::xvfb::missing_libraries(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default();
@@ -1017,13 +1123,14 @@ pub fn start(program: &Path, adb: &Adb, dir: &Path, options: &Options) -> Result
     }
     // Before the forward: a refusal for lack of a display leaves nothing behind.
     let xvfb = private_display(dir, options)?;
-    let port = match forward(adb) {
-        Ok(port) => port,
+    let reached = match reach(adb, options) {
+        Ok(reached) => reached,
         Err(e) => {
             stop_xvfb(dir, options.grace);
             return Err(e);
         }
     };
+    let port = reached.port;
     let started = spawn(program, dir, port, options, xvfb.as_ref()).and_then(|child| {
         let pid = child.id();
         children(|c| c.insert(pid, child));
@@ -1044,6 +1151,8 @@ pub fn start(program: &Path, adb: &Adb, dir: &Path, options: &Options) -> Result
             pid,
             serial: adb.serial.clone(),
             forward_port: port,
+            redirect: reached.redirect,
+            fallback: reached.fallback.clone(),
             config: options.config.clone(),
             headless: options.headless,
             started: start_time(pid),
@@ -1062,7 +1171,7 @@ pub fn start(program: &Path, adb: &Adb, dir: &Path, options: &Options) -> Result
         }
     });
     if recorded.is_err() {
-        forward_remove(adb, port);
+        forward_remove(Some(adb), &adb.serial, port, reached.redirect);
         stop_xvfb(dir, options.grace);
         let _ = std::fs::remove_file(fifo_path(dir));
     }
@@ -1247,7 +1356,12 @@ impl Device {
         start(&program, &adb, &self.simee_dir()?, options)
     }
 
-    /// Stops this device's head unit and removes its forward.
+    /// The tail of this device's `dhu.log` since its last start (up to 64 lines), empty when there is none yet.
+    pub fn car_log_tail(&self) -> String {
+        self.simee_dir().map(|d| log_text(&d)).unwrap_or_default()
+    }
+
+    /// Stops this device's head unit and removes its console redirect or adb forward.
     pub fn car_stop(&self, android: &Android) -> Result<Stopped, String> {
         let adb = self.adb(android).ok();
         stop(&self.simee_dir()?, adb.as_ref(), Options::default().grace)
@@ -1295,7 +1409,8 @@ impl Device {
 
 impl fmt::Display for Projection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "DHU PID {} on {} (forward tcp:{} -> tcp:{SERVER_PORT})", self.pid, self.serial, self.forward_port)
+        let how = if self.redirect { "console redir" } else { "adb forward" };
+        write!(f, "DHU PID {} on {} ({how} tcp:{} -> tcp:{SERVER_PORT})", self.pid, self.serial, self.forward_port)
     }
 }
 
@@ -1424,11 +1539,28 @@ mod tests {
     }
 
     #[test]
+    fn a_record_says_how_the_port_was_made_and_an_old_one_is_an_adb_forward() {
+        let mut p = Projection::parse(
+            "pid=1\nserial=emulator-5556\nforward_port=41000\nresolution=1280x720\ndpi=160\ninput=touch\nheadless=false\nsensors=\n",
+        )
+        .expect("a record from before the redirect");
+        assert!(!p.redirect && p.fallback.is_none());
+        p.redirect = true;
+        assert_eq!(Projection::parse(&p.render()), Some(p.clone()));
+        p.redirect = false;
+        p.fallback = Some("console 5556: unknown command, try 'help'\nsecond line".into());
+        let back = Projection::parse(&p.render()).expect("round trip");
+        assert_eq!(back.fallback.as_deref(), Some("console 5556: unknown command, try 'help' second line"));
+    }
+
+    #[test]
     fn a_state_file_round_trips() {
         let p = Projection {
             pid: 4242,
             serial: "emulator-5556".into(),
             forward_port: 41000,
+            redirect: false,
+            fallback: None,
             config: Config {
                 resolution: Resolution::R1920x1080,
                 dpi: 200,
@@ -1532,7 +1664,13 @@ done
 "#;
 
         fn quick() -> Options {
-            Options { xserver: Xserver::Never, startup: Duration::from_millis(300), grace: Duration::from_secs(2), ..Options::default() }
+            Options {
+                xserver: Xserver::Never,
+                startup: Duration::from_millis(300),
+                grace: Duration::from_secs(2),
+                redirect: false,
+                ..Options::default()
+            }
         }
 
         fn wait_lines(path: &Path, n: usize) -> Vec<String> {
@@ -1711,6 +1849,19 @@ while :; do sleep 1; done
         }
 
         #[test]
+        fn a_start_reads_only_its_own_log() {
+            let (root, adb, program, dir, _) = fixture("freshlog", "echo 'connected.'\nwhile read -r line; do :; done\n");
+            std::fs::create_dir_all(&dir).expect("dir");
+            std::fs::write(dir.join("dhu.log"), "Phone reported protocol version 1.7\nFailed to read from transport\n").expect("stale");
+            start(&program, &adb, &dir, &quick()).expect("start");
+            let log = log_text(&dir);
+            assert!(!log.contains("protocol version") && !log.contains("Failed to read"), "{log}");
+            assert_eq!(log.trim(), "connected.");
+            stop(&dir, Some(&adb), Duration::from_secs(2)).expect("stop");
+            std::fs::remove_dir_all(root).ok();
+        }
+
+        #[test]
         fn a_dhu_that_exits_right_away_is_reported_with_its_output() {
             let (root, adb, program, dir, _) = fixture("exit", "echo 'Connection refused: no head unit server' >&2\nexit 3\n");
             let err = start(&program, &adb, &dir, &quick()).expect_err("exits");
@@ -1735,6 +1886,8 @@ while :; do sleep 1; done
                 pid,
                 serial: "emulator-5556".into(),
                 forward_port: 40001,
+                redirect: false,
+                fallback: None,
                 config: Config::default(),
                 headless: false,
                 started,
@@ -1771,6 +1924,8 @@ while :; do sleep 1; done
                 pid,
                 serial: "emulator-5556".into(),
                 forward_port: 40001,
+                redirect: false,
+                fallback: None,
                 config: Config::default(),
                 headless: false,
                 started,
@@ -1930,6 +2085,227 @@ while :; do sleep 1; done
             assert!(!state_path(&dir).exists());
             let calls = std::fs::read_to_string(root.join("sdk/platform-tools/adb.log")).unwrap_or_default();
             assert!(!calls.contains("forward"), "{calls}");
+            std::fs::remove_dir_all(root).ok();
+        }
+
+        /// A console that keeps `redir add|del|list` as stock's does. `refuse_adds` makes the first
+        /// adds answer a taken port; `no_redir` answers `redir` as an unknown command. `log`
+        /// collects every command it got.
+        struct FakeConsole {
+            port: u16,
+            redirs: std::sync::Arc<Mutex<Vec<(u16, u16)>>>,
+            log: std::sync::Arc<Mutex<Vec<String>>>,
+        }
+
+        fn fake_console(refuse_adds: usize, no_redir: bool) -> FakeConsole {
+            fake_console_losing(refuse_adds, no_redir, false)
+        }
+
+        /// As [`fake_console`]; `lose_replies` makes each `redir add` take effect and then answer
+        /// with an error, as a reply that never arrived reads.
+        fn fake_console_losing(refuse_adds: usize, no_redir: bool, lose_replies: bool) -> FakeConsole {
+            use std::io::{BufRead, BufReader, Write};
+            let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("bind");
+            let port = listener.local_addr().expect("addr").port();
+            let redirs = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let log = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let (state, seen) = (redirs.clone(), log.clone());
+            let refusals = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(refuse_adds));
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let (state, seen, refusals) = (state.clone(), seen.clone(), refusals.clone());
+                    std::thread::spawn(move || {
+                        let mut out = stream.try_clone().expect("clone");
+                        out.write_all(b"Android Console: type 'help' for a list of commands\r\nOK\r\n").expect("banner");
+                        for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                            let line = line.trim().to_owned();
+                            if line == "quit" {
+                                break;
+                            }
+                            seen.lock().expect("log").push(line.clone());
+                            let reply = if no_redir && line.starts_with("redir") {
+                                "KO: unknown command, try 'help'\r\n".to_owned()
+                            } else if let Some(args) = line.strip_prefix("redir add ") {
+                                let r = sim_core::redir::parse_add(args).expect("a well formed add");
+                                if refusals
+                                    .try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| {
+                                        n.checked_sub(1)
+                                    })
+                                    .is_ok()
+                                {
+                                    format!("{}\r\n", sim_core::redir::CANT_SETUP)
+                                } else {
+                                    state.lock().expect("redirs").push((r.host_port, r.guest_port));
+                                    if lose_replies { "KO: connection reset\r\n".to_owned() } else { "OK\r\n".to_owned() }
+                                }
+                            } else if let Some(args) = line.strip_prefix("redir del ") {
+                                let (_, host) = sim_core::redir::parse_del(args).expect("a well formed del");
+                                let mut all = state.lock().expect("redirs");
+                                match all.iter().position(|(h, _)| Ok(*h) == host) {
+                                    Some(i) => {
+                                        all.remove(i);
+                                        "OK\r\n".to_owned()
+                                    }
+                                    None => "KO: can't remove unknown redirection\r\n".to_owned(),
+                                }
+                            } else if line == "redir list" {
+                                let all: Vec<_> = state
+                                    .lock()
+                                    .expect("redirs")
+                                    .iter()
+                                    .map(|(h, g)| sim_core::redir::Redir {
+                                        proto: sim_core::redir::Proto::Tcp,
+                                        host_port: *h,
+                                        guest_port: *g,
+                                    })
+                                    .collect();
+                                format!("{}\r\nOK\r\n", sim_core::redir::list(&all))
+                            } else {
+                                "OK\r\n".to_owned()
+                            };
+                            out.write_all(reply.as_bytes()).expect("reply");
+                        }
+                    });
+                }
+            });
+            FakeConsole { port, redirs, log }
+        }
+
+        fn phone(adb: &Adb, console: &FakeConsole) -> Adb {
+            Adb { serial: format!("emulator-{}", console.port), ..adb.clone() }
+        }
+
+        fn adb_calls(root: &Path) -> String {
+            std::fs::read_to_string(root.join("sdk/platform-tools/adb.log")).unwrap_or_default()
+        }
+
+        #[test]
+        fn a_start_redirects_through_the_phones_console_and_a_stop_removes_it() {
+            let (root, adb, program, dir, fake) = fixture("redir", FAKE_DHU);
+            let console = fake_console(0, false);
+            let adb = phone(&adb, &console);
+            let p = start(&program, &adb, &dir, &Options { redirect: true, ..quick() }).expect("start");
+            assert!(p.redirect && p.fallback.is_none(), "{p:?}");
+            assert_eq!(*console.redirs.lock().expect("redirs"), [(p.forward_port, 5277)], "the console holds the redirect");
+            assert_eq!(
+                wait_lines(&program.with_file_name("dhu.argv"), 1)[0].split(' ').next(),
+                Some(format!("--adb={}", p.forward_port).as_str())
+            );
+            assert!(!adb_calls(&root).contains("forward"), "no adb forward: {}", adb_calls(&root));
+            assert!(fake.forwards().is_empty());
+            assert_eq!(running(&dir), Some(p.clone()), "the record says the redirect is the console's");
+            assert!(p.to_string().contains(&format!("console redir tcp:{}", p.forward_port)), "{p}");
+            let stopped = stop(&dir, Some(&adb), Duration::from_secs(2)).expect("stop");
+            assert_eq!((stopped.was_running, stopped.forward_removed), (true, true));
+            assert!(console.redirs.lock().expect("redirs").is_empty(), "redir del removed it");
+            assert!(!adb_calls(&root).contains("forward"), "{}", adb_calls(&root));
+            std::fs::remove_dir_all(root).ok();
+        }
+
+        #[test]
+        fn a_taken_host_port_gets_another_redirect() {
+            let (root, adb, program, dir, _) = fixture("redir-taken", FAKE_DHU);
+            let console = fake_console(2, false);
+            let adb = phone(&adb, &console);
+            let p = start(&program, &adb, &dir, &Options { redirect: true, ..quick() }).expect("start");
+            assert!(p.redirect);
+            let adds: Vec<String> = console.log.lock().expect("log").iter().filter(|l| l.starts_with("redir add")).cloned().collect();
+            assert_eq!(adds.len(), 3, "{adds:?}");
+            assert_eq!(adds[2], format!("redir add tcp:{}:5277", p.forward_port));
+            stop(&dir, Some(&adb), Duration::from_secs(2)).expect("stop");
+            std::fs::remove_dir_all(root).ok();
+        }
+
+        #[test]
+        fn a_lost_redir_add_reply_leaves_no_redirect_behind() {
+            let (root, adb, program, dir, fake) = fixture("redir-lost", FAKE_DHU);
+            let console = fake_console_losing(0, false, true);
+            let adb = phone(&adb, &console);
+            let p = start(&program, &adb, &dir, &Options { redirect: true, ..quick() }).expect("start");
+            assert!(!p.redirect, "{p:?}");
+            let reason = p.fallback.as_deref().expect("the reason");
+            assert_eq!(reason.matches("console ").count(), 1, "{reason}");
+            assert!(console.redirs.lock().expect("redirs").is_empty(), "the listed port was removed");
+            stop(&dir, Some(&adb), Duration::from_secs(2)).expect("stop");
+            drop(fake);
+            std::fs::remove_dir_all(root).ok();
+        }
+
+        #[test]
+        fn a_start_with_no_projection_clears_head_unit_redirects_an_older_build_left() {
+            let (root, adb, program, dir, _) = fixture("redir-stale", FAKE_DHU);
+            let console = fake_console(0, false);
+            let adb = phone(&adb, &console);
+            // Two head unit redirects and one that isn't the head unit's.
+            *console.redirs.lock().expect("redirs") = vec![(41001, 5277), (41002, 8080), (41003, 5277)];
+            let p = start(&program, &adb, &dir, &Options { redirect: true, ..quick() }).expect("start");
+            assert_eq!(*console.redirs.lock().expect("redirs"), [(41002, 8080), (p.forward_port, 5277)]);
+            stop(&dir, Some(&adb), Duration::from_secs(2)).expect("stop");
+            assert_eq!(*console.redirs.lock().expect("redirs"), [(41002, 8080)], "another redirect stays");
+            std::fs::remove_dir_all(root).ok();
+        }
+
+        #[test]
+        fn a_console_that_refuses_redir_falls_back_to_adb_forward_and_says_so() {
+            let (root, adb, program, dir, fake) = fixture("redir-refused", FAKE_DHU);
+            let console = fake_console(0, true);
+            let adb = phone(&adb, &console);
+            let p = start(&program, &adb, &dir, &Options { redirect: true, ..quick() }).expect("start");
+            assert!(!p.redirect, "{p:?}");
+            assert_eq!(p.fallback, Some(format!("console {}: unknown command, try 'help'", console.port)));
+            assert_eq!(fake.forwards(), [format!("{} tcp:{} tcp:5277", adb.serial, p.forward_port)]);
+            assert_eq!(running(&dir), Some(p.clone()), "the reason is recorded too");
+            let stopped = stop(&dir, Some(&adb), Duration::from_secs(2)).expect("stop");
+            assert!(stopped.forward_removed && fake.forwards().is_empty());
+            std::fs::remove_dir_all(root).ok();
+        }
+
+        #[test]
+        fn a_serial_with_no_console_uses_adb_forward() {
+            let (root, adb, program, dir, fake) = fixture("redir-usb", FAKE_DHU);
+            let usb = Adb { serial: "R58M123ABC".into(), ..adb };
+            let p = start(&program, &usb, &dir, &Options { redirect: true, ..quick() }).expect("start");
+            assert!(!p.redirect && p.fallback.as_deref().is_some_and(|f| f.contains("not an emulator")), "{p:?}");
+            assert_eq!(fake.forwards().len(), 1);
+            stop(&dir, Some(&usb), Duration::from_secs(2)).expect("stop");
+            std::fs::remove_dir_all(root).ok();
+        }
+
+        /// Against a real emulator whose guest listens on 5277 and answers with a line:
+        /// `SIMEE_E2E_SERIAL=emulator-5558 cargo test -p simee-android --lib -- --ignored a_real_console`.
+        #[test]
+        #[ignore = "needs an emulator whose guest listens on 0.0.0.0:5277"]
+        fn a_real_consoles_redirect_reaches_the_guest_and_goes_away() {
+            use std::io::Read;
+            let serial = std::env::var("SIMEE_E2E_SERIAL").expect("SIMEE_E2E_SERIAL");
+            let port = redirect(&serial).expect("no free port").expect("the console takes redir");
+            let mut line = String::new();
+            std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+                .expect("host port")
+                .read_to_string(&mut line)
+                .expect("read");
+            assert!(line.contains("hello-from-guest"), "{line:?}");
+            assert!(redirect_remove(&serial, port), "removed");
+            assert!(std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).is_err(), "the host port is closed again");
+            assert!(!redirect_remove(&serial, port), "a second remove finds none");
+        }
+
+        #[test]
+        fn two_phones_redirect_on_their_own_consoles() {
+            let (root, adb, program, dir, fake) = fixture("redir-two", FAKE_DHU);
+            let other = root.join("avd/other.avd/simee");
+            let (c1, c2) = (fake_console(0, false), fake_console(0, false));
+            let (a1, a2) = (phone(&adb, &c1), phone(&adb, &c2));
+            let options = Options { redirect: true, ..quick() };
+            let a = start(&program, &a1, &dir, &options).expect("first");
+            let b = start(&program, &a2, &other, &options).expect("second");
+            assert_ne!(a.forward_port, b.forward_port);
+            assert_eq!(*c1.redirs.lock().expect("redirs"), [(a.forward_port, 5277)]);
+            assert_eq!(*c2.redirs.lock().expect("redirs"), [(b.forward_port, 5277)]);
+            assert!(fake.forwards().is_empty(), "adb's table is untouched");
+            stop(&dir, Some(&a1), Duration::from_secs(2)).expect("stop a");
+            assert!(c1.redirs.lock().expect("redirs").is_empty() && c2.redirs.lock().expect("redirs").len() == 1);
+            stop(&other, Some(&a2), Duration::from_secs(2)).expect("stop b");
             std::fs::remove_dir_all(root).ok();
         }
 

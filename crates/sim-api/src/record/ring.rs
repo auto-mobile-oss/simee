@@ -764,7 +764,9 @@ impl Recorders {
     /// `record_stop {device}` (no `id`): a ring isn't stopped this way, and a take is named.
     pub(super) fn stop_by_device(&self, p: &Value, lookup: &mut Lookup<'_>) -> Result<Value, String> {
         let takes = self.takes_on(p, lookup)?;
-        let ids: Vec<&str> = takes.iter().map(|t| t.id.as_str()).collect();
+        let device = lookup(p, false).ok().map(|t| t.udid);
+        let stock = device.as_deref().map(|d| self.stock_ids_on(d)).unwrap_or_default();
+        let ids: Vec<&str> = takes.iter().map(|t| t.id.as_str()).chain(stock.iter().map(String::as_str)).collect();
         let ring = lookup(p, false).ok().and_then(|t| self.ring_of(&t.udid)).is_some();
         let mut why = match ids.as_slice() {
             [] => "record_stop takes a recording `id`, and no take is running on that device".to_owned(),
@@ -817,6 +819,14 @@ impl Recorders {
     pub(super) fn start_ring_logs(&self, device: &str, sources: Vec<LogSource>) {
         if let Some(r) = self.ring_of(device) {
             r.start_logs(Ok(None), Ok(sources));
+        }
+    }
+
+    /// Tests: moves the lines `device`'s log sources printed into its ring, as its worker's tick does.
+    #[cfg(all(test, unix))]
+    pub(super) fn drain_ring_logs(&self, device: &str) {
+        if let Some(r) = self.ring_of(device) {
+            r.drain_logs();
         }
     }
 

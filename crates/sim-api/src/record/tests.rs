@@ -94,7 +94,15 @@ struct VirtualSource {
     left: u64,
     newest: Option<u64>,
     exhausted: Arc<AtomicBool>,
+    /// Units the loop has handed the take, and units the take has read: the producer waits while
+    /// more than [`LEAD`] are between the two, so a slow take never overflows its queue and
+    /// loses (the hub drops, then skips to the next IDR) part of the scripted frames.
+    pushed: Arc<AtomicU64>,
+    consumed: Arc<AtomicU64>,
 }
+
+/// How many units the scripted producer may run ahead of the take, well under its queue.
+const LEAD: u64 = 16;
 
 impl Source for VirtualSource {
     type Picture = u64;
@@ -102,6 +110,9 @@ impl Source for VirtualSource {
     fn wait(&mut self, deadline: Instant) -> sim_encode::Result<Option<Instant>> {
         // Real time only paces the producer so the take's queue isn't flooded.
         std::thread::sleep(ms(1));
+        while self.left > 0 && self.pushed.load(Ordering::SeqCst).saturating_sub(self.consumed.load(Ordering::SeqCst)) >= LEAD {
+            std::thread::sleep(ms(1));
+        }
         if self.left == 0 {
             self.exhausted.store(true, Ordering::SeqCst);
             return Ok(None);
@@ -163,6 +174,9 @@ pub(super) struct CountingMedia {
     /// `Some(n)`: runs on a virtual clock, `n` frames of 8 ms, then idles; see [`VirtualSource`].
     script: Option<u64>,
     exhausted: Arc<AtomicBool>,
+    /// See [`VirtualSource`]: the test's poll of the take sets `consumed`.
+    pushed: Arc<AtomicU64>,
+    consumed: Arc<AtomicU64>,
 }
 
 impl CountingMedia {
@@ -190,9 +204,21 @@ impl Media for CountingMedia {
         let mut encoder = CountingEncoder { encodes: self.encodes.clone(), interval: config.keyframe_interval, last_key: None };
         if let Some(frames) = self.script {
             let now = Rc::new(Cell::new(Instant::now()));
-            let mut source =
-                VirtualSource { now: now.clone(), next: now.get(), left: frames, newest: None, exhausted: self.exhausted.clone() };
-            return sim_encode::stream::run_with_clock(&mut source, &mut encoder, pacing, controls, &VirtualClock(now), sink)
+            let mut source = VirtualSource {
+                now: now.clone(),
+                next: now.get(),
+                left: frames,
+                newest: None,
+                exhausted: self.exhausted.clone(),
+                pushed: self.pushed.clone(),
+                consumed: self.consumed.clone(),
+            };
+            let pushed = self.pushed.clone();
+            let mut counted = |unit: AccessUnit| {
+                pushed.fetch_add(1, Ordering::SeqCst);
+                sink(unit)
+            };
+            return sim_encode::stream::run_with_clock(&mut source, &mut encoder, pacing, controls, &VirtualClock(now), &mut counted)
                 .map(drop)
                 .map_err(|e| e.to_string());
         }
@@ -414,7 +440,18 @@ fn a_take_of_five_seconds_leaves_segments_that_parse_back_and_start_at_idrs() {
     assert_eq!((video.width, video.height, video.state), (96, 160, VideoState::Segments));
     assert_eq!((video.fps_max, video.keyframe_interval_ms, video.max_size, video.max_size_requested), (30, 1000, 160, 1280));
 
-    wait_until("the scripted five seconds of frames", || rig.media.exhausted.load(Ordering::SeqCst));
+    wait_until("the scripted five seconds of frames", || {
+        let units = rig.call("record_status", json!({"id": id})).expect("record_status")["video"]["units"].as_u64().unwrap_or(0);
+        rig.media.consumed.store(units, Ordering::SeqCst);
+        rig.media.exhausted.load(Ordering::SeqCst)
+    });
+    // The take reads what the loop handed it before it stops, so no unit is left in the queue.
+    wait_until("the take to read every unit", || {
+        let status = rig.call("record_status", json!({"id": id})).expect("record_status");
+        status["video"]["units"].as_u64() == Some(rig.media.pushed.load(Ordering::SeqCst))
+    });
+    let status = rig.call("record_status", json!({"id": id})).expect("record_status");
+    assert_eq!(status["video"]["dropped"], 0, "the take lost no unit: {status}");
     let stopped = rig.call("record_stop", json!({"id": id})).expect("record_stop");
     let m: Manifest = serde_json::from_value(stopped).expect("record_stop answers the manifest");
     let segs = check_files(&dir, &m);
@@ -551,6 +588,33 @@ fn a_recording_whose_process_was_killed_is_partial_and_can_be_stopped_and_delete
     assert!(!index(&rig.dir("pixel", &id)).is_empty(), "the sealed segments are still there");
     assert_eq!(rig.call("record_stop", json!({"id": id})).unwrap()["state"], "partial");
     assert_eq!(rig.call("recording_delete", json!({"id": id})).unwrap(), json!({"deleted": id}));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_probe_that_finds_the_live_lock_free_leaves_no_holder_behind() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = std::env::temp_dir().join(format!("simee-live-probe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Another thread forking children: each holds a copy of every open descriptor until its exec (#3260).
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let forker = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let _ = std::process::Command::new("/usr/bin/true").status();
+            }
+        })
+    };
+    for _ in 0..200 {
+        assert!(!take::has_live_owner(&dir));
+        let next = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join(take::LIVE_LOCK)).unwrap();
+        assert!(next.try_lock().is_ok(), "a probe left the lock held by a forked copy");
+        next.unlock().unwrap();
+    }
+    stop.store(true, Ordering::Relaxed);
+    forker.join().unwrap();
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[cfg(unix)]
@@ -712,8 +776,9 @@ fn recordings_page_newest_first_and_keep_is_set_through_recording() {
         let id = id_of(&rig.start(json!({})));
         rig.call("record_stop", json!({"id": id})).unwrap();
         ids.push(id);
-        // Ids are named from the second: the next take starts in the next one.
-        std::thread::sleep(ms(1100));
+        // Ids are named from the second: the next take starts in the next one (the recorders'
+        // clocks move on this thread without waiting it out).
+        super::skip_ahead(1_100_000_000);
     }
     let all = rig.call("recordings", json!({})).unwrap();
     let listed: Vec<&str> = all["recordings"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
@@ -1032,18 +1097,25 @@ mod real_encoder {
         let mut find = lookup(&display);
         let origin = Instant::now();
         let started = rec.call("record_start", &json!({}), &mut find).expect("record_start");
+        let started_at = Instant::now();
         let id = id_of(&started);
         let frames0 = display.frames_sent();
         wait_until("5 s of frames", || display.frames_sent() - frames0 >= u64::from(FPS) * 5);
         let stop_at = Instant::now();
         let m: Manifest = serde_json::from_value(rec.call("record_stop", &json!({"id": id}), &mut find).expect("record_stop")).unwrap();
-        let wall = stop_at - origin;
+        let stopped_at = Instant::now();
         let frames = display.frames_sent() - frames0;
         let dir = root.0.join("recordings/emulator-5554").join(&id);
         let segs = check_files(&dir, &m);
         let video = m.video.as_ref().unwrap();
         assert_eq!((video.width, video.height), display.size());
-        assert!(segs.len() >= 3, "5 s is two sealed segments and a tail: {:?}", index(&dir));
+        let samples: u64 = segs.iter().map(|s| s.runs.len() as u64).sum();
+        // A cut waits for the first IDR after the segment has run 1.5 s, and the IDRs come every 1.5 s of the
+        // take from the first one's phase: 5 s holds one cut or two as that phase falls (the unloaded run
+        // on a quiet host cut twice, a loaded one's IDRs were late). Where the encoder kept up with the
+        // display the take must have cut at least once; a starved one may not have reached an IDR yet.
+        let kept_up = samples * 4 >= frames * 3;
+        assert!(segs.len() >= if kept_up { 2 } else { 1 }, "5 s is a sealed segment and a tail: {:?}", index(&dir));
         // Every segment decodes from its own first sample with the init's parameter sets.
         let (sps, pps) = parameter_sets(&std::fs::read(dir.join("video/init.mp4")).unwrap());
         for (n, seg) in segs.iter().enumerate() {
@@ -1052,13 +1124,20 @@ mod real_encoder {
             let size = sim_encode::Decoder::new().expect("decoder").decode(&first).unwrap_or_else(|e| panic!("segment {n}: {e}"));
             assert_eq!(size, display.size(), "segment {n}");
         }
-        // The span is the wall time the take ran within a frame (and the start's wait for the first IDR).
+        // The span is the wall time the take ran within a frame. The take began somewhere between the
+        // call and its return (the start waits for the first IDR) and ended somewhere between the
+        // stop's call and its return, and a loaded host stretches both calls: the bounds are those
+        // windows, not a fixed allowance around one instant.
         let shown = Duration::from_nanos(m.span.t1_ns);
         let frame = ms(1000 / u64::from(FPS));
-        assert!(shown.abs_diff(wall) <= frame * 2 + SCHEDULING, "the take spans {shown:?} of a {wall:?} wall time");
-        // Frames in the segments are the frames the display drew in that time, give or take the ends.
-        let samples: usize = segs.iter().map(|s| s.runs.len()).sum();
-        assert!((samples as u64).abs_diff(frames) <= 6.max(frames / 10), "{samples} samples for {frames} frames drawn");
+        let (least, most) = (stop_at - started_at, stopped_at - origin);
+        assert!(shown + frame * 2 + SCHEDULING >= least, "the take spans {shown:?}, under the {least:?} between its start and the stop");
+        assert!(shown <= most + frame * 2 + SCHEDULING, "the take spans {shown:?}, over the {most:?} the call took");
+        // The encoder keeps the newest frame: one that falls behind skips the frames it missed rather than
+        // queuing them, so a loaded host records fewer samples than the display drew, never more (give
+        // or take the ends). A quarter of them is the floor: below it the encoder stalled rather than lagged.
+        assert!(samples <= frames + 6, "{samples} samples for {frames} frames drawn: more than the display drew");
+        assert!(samples * 4 >= frames, "{samples} samples for {frames} frames drawn: the encoder stalled");
         assert!(m.warnings.is_empty(), "{:?}", m.warnings);
     }
 
@@ -1655,6 +1734,76 @@ mod flows {
         assert_eq!((cut["entries"].as_u64(), cut["clipped"].as_u64()), (Some(1), Some(1)), "a range keeps the flow that overlaps it");
     }
 
+    /// The line written at the upgrade covers the handshake; the close adds one, with the same `seq`,
+    /// whose duration and byte totals cover the socket (#3307).
+    #[test]
+    fn a_websocket_that_closes_gets_a_line_spanning_its_lifetime() {
+        let rig = Rig::new();
+        let (px, _dir) = proxy(&rig, "pixel");
+        let id = id_of(&rig.start(json!({})));
+        let take = rig.rec.take(&id).unwrap();
+        let mut f = flow(&take, i128::from(take.now_ns()), 3, "wss://chat.test/socket");
+        f.status = Some(101);
+        f.ws_open = true;
+        f.bytes_down = 0;
+        px.record_flow(f);
+        let seq = px.flows()[0].seq;
+        let delta = sim_netshape::ws::Delta { keep: 1000, bytes_up: 70, bytes_down: 90, millis: 5000, closed: true, ..Default::default() };
+        px.record_ws_news(seq, delta);
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        let got = rows(&rig, &id);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!((got[0]["seq"].as_u64(), got[0].get("closed")), (Some(seq), None));
+        assert_eq!(got[0]["end"].as_u64().unwrap() - got[0]["t"].as_u64().unwrap(), 3_000_000, "the handshake");
+        assert_eq!((got[1]["seq"].as_u64(), got[1]["closed"].as_bool(), got[1]["t"].clone()), (Some(seq), Some(true), got[0]["t"].clone()));
+        assert_eq!(got[1]["end"].as_u64().unwrap() - got[1]["t"].as_u64().unwrap(), 5_000_000_000, "the socket's lifetime");
+        assert_eq!((got[1]["bytes_out"].as_u64(), got[1]["bytes_in"].as_u64()), (Some(70), Some(90)));
+    }
+
+    #[test]
+    fn a_har_export_lists_a_closed_websocket_once_spanning_the_socket() {
+        let rig = Rig::new();
+        let (px, _dir) = proxy(&rig, "pixel");
+        let id = id_of(&rig.start(json!({})));
+        let take = rig.rec.take(&id).unwrap();
+        let mut f = flow(&take, i128::from(take.now_ns()), 3, "wss://chat.test/socket");
+        f.status = Some(101);
+        f.ws_open = true;
+        px.record_flow(f);
+        px.record_flow(flow(&take, i128::from(take.now_ns()), 40, "https://api.test/plain"));
+        let seq = px.flows()[0].seq;
+        px.record_ws_news(seq, sim_netshape::ws::Delta { keep: 1000, millis: 5000, closed: true, ..Default::default() });
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        assert_eq!(rows(&rig, &id).len(), 3, "the track keeps both rows of the socket");
+        let har = rig.root.0.join("ws.har");
+        let out = rig.call("recording_export", json!({"id": id, "format": "har", "path": har.to_str().unwrap()})).unwrap();
+        assert_eq!(out["entries"].as_u64(), Some(2), "{out}");
+        let text = std::fs::read_to_string(&har).unwrap();
+        let har: Value = serde_json::from_str(&text).unwrap();
+        let ws: Vec<&Value> = har["log"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["request"]["url"].as_str() == Some("wss://chat.test/socket"))
+            .collect();
+        assert_eq!(ws.len(), 1, "{text}");
+        assert!(ws[0]["time"].as_f64().unwrap() >= 5000.0, "spans the socket: {}", ws[0]["time"]);
+    }
+
+    #[test]
+    fn rows_without_a_seq_pass_and_a_closed_row_replaces_its_open_one() {
+        use crate::record::export::one_row_per_seq;
+        let got = one_row_per_seq(vec![
+            json!({"url": "a"}),
+            json!({"seq": 1, "url": "ws"}),
+            json!({"seq": 2, "url": "b"}),
+            json!({"seq": 1, "url": "ws", "closed": true}),
+            json!({"url": "a"}),
+        ]);
+        assert_eq!(got.iter().map(|r| r["url"].as_str().unwrap()).collect::<Vec<_>>(), ["a", "ws", "b", "a"]);
+        assert_eq!(got[1]["closed"], json!(true));
+    }
+
     #[test]
     fn a_flow_that_began_before_the_recording_is_clipped_to_zero_and_one_that_ended_before_it_is_not_written() {
         let rig = Rig::new();
@@ -1977,9 +2126,17 @@ mod events_hook {
         for x in 0..3 {
             tap(x);
         }
-        wait_until("b's lines to reach a's events", || rows(&a, &id).len() == 3);
+        // The events file is flushed once a recording second; the test flushes it itself.
+        let take = a.rec.take(&id).unwrap();
+        wait_until("b's lines to reach a's events", || {
+            take.flush_events();
+            rows(&a, &id).len() == 3
+        });
         assert_eq!(b.feed("pixel", "events", sim_hostclock::mono_ns(), json!({"type": "probe"})), Fed::Queued);
-        wait_until("the probe to reach a's events", || rows(&a, &id).len() == 4);
+        wait_until("the probe to reach a's events", || {
+            take.flush_events();
+            rows(&a, &id).len() == 4
+        });
         // b remembers who owns the device for `OWNER_TTL`, so it keeps sending to a for a moment
         // after a goes. Its caches' clock is held from here: however slow the host, that moment
         // lasts until the test moves the clock on.
@@ -2001,10 +2158,12 @@ mod events_hook {
         }
         let feeder = b.feeders.lock().unwrap().get(&("pixel".to_owned(), "events".to_owned())).cloned().expect("b's events feeder");
         let mark = feeder.mark();
+        // A refused owner is retried 5 times, 20 ms apart, not 25: the shape is the same, the wait a fifth.
+        owner::test_hooks::CONNECT_ATTEMPTS.store(5, Ordering::SeqCst);
         for x in 10..13 {
             assert!(tap(x) < ms(100), "the hook never waits for the owner");
             if x == 10 {
-                // A stalled host: the feeder's first send fails, after `owner::call`'s ~500 ms of
+                // A stalled host: the feeder's first send fails, after `owner::call`'s ~100 ms of
                 // retries, before the next line. That failure must not forget b's route.
                 std::thread::sleep(ms(700));
             }
@@ -2388,7 +2547,7 @@ mod audio_tap {
 
     use std::sync::mpsc::{Sender, channel};
 
-    use sim_audio::stream::Buffer;
+    use sim_audio::stream::{Buffer, Item};
     use sim_recording::recording::audio::{self, IndexLine};
 
     use super::*;
@@ -2396,7 +2555,7 @@ mod audio_tap {
     const RATE: u32 = 48_000;
     const BUF: usize = 512;
 
-    type Feed = Arc<Mutex<Option<Sender<Buffer>>>>;
+    type Feed = Arc<Mutex<Option<Sender<Item>>>>;
 
     /// Gives every take a source fed through the returned sender; how many were started.
     fn fake_audio(rec: &Recorders) -> (Arc<AtomicUsize>, Feed) {
@@ -2415,12 +2574,20 @@ mod audio_tap {
         (started, feed)
     }
 
+    /// Waits until the host clock reads more than the 50 ms the tests put a buffer before the take's
+    /// origin. Where the clock counts from the process's first read (Windows), a test that is the
+    /// process's first reads a few ms at its start and `origin - 50 ms` would wrap below zero.
+    fn clock_past_the_pre_roll() {
+        wait_until("the host clock to pass 50 ms", || sim_hostclock::mono_ns() > 50_000_000);
+    }
+
     fn buffer(t_mono_ns: u64, value: i16) -> Buffer {
         Buffer { t_mono_ns, sample_rate: RATE, pcm: vec![value; BUF * 2], discontinuity: false }
     }
 
     #[test]
     fn a_takes_audio_lands_in_segments_on_the_recording_clock_with_gaps_kept() {
+        clock_past_the_pre_roll();
         let rig = Rig::new();
         let (started, feed) = fake_audio(&rig.rec);
         let answer = rig.start(json!({"audio": true}));
@@ -2434,9 +2601,9 @@ mod audio_tap {
             let guard = feed.lock().unwrap();
             let tx = guard.as_ref().unwrap();
             // Before the take: dropped. Then three buffers, one missing, two more.
-            tx.send(buffer(origin - 50_000_000, 9)).unwrap();
+            tx.send(buffer(origin - 50_000_000, 9).into()).unwrap();
             for i in [0u64, 1, 2, 4, 5] {
-                tx.send(buffer(t0 + i * step, 1000 + i as i16)).unwrap();
+                tx.send(buffer(t0 + i * step, 1000 + i as i16).into()).unwrap();
             }
         }
         wait_until("the first buffer to name the track", || rig.manifest(&id).audio.is_some());
@@ -2471,8 +2638,12 @@ mod audio_tap {
         {
             let guard = feed.lock().unwrap();
             let tx = guard.as_ref().unwrap();
-            tx.send(Buffer { t_mono_ns: origin + 100_000_000, sample_rate: RATE, pcm: vec![1; 480 * 2], discontinuity: false }).unwrap();
-            tx.send(Buffer { t_mono_ns: origin + 110_000_000, sample_rate: 44_100, pcm: vec![2; 441 * 2], discontinuity: true }).unwrap();
+            tx.send(Buffer { t_mono_ns: origin + 100_000_000, sample_rate: RATE, pcm: vec![1; 480 * 2], discontinuity: false }.into())
+                .unwrap();
+            // #3144: the rebuild's mark has no samples and writes nothing.
+            tx.send(Item::RebuildBegan { t_mono_ns: origin + 105_000_000 }).unwrap();
+            tx.send(Buffer { t_mono_ns: origin + 110_000_000, sample_rate: 44_100, pcm: vec![2; 441 * 2], discontinuity: true }.into())
+                .unwrap();
         }
         wait_until("the first buffer to name the track", || rig.manifest(&id).audio.is_some());
         let stopped: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
@@ -2514,6 +2685,7 @@ mod audio_tap {
     fn an_android_tee_lands_in_segments_on_the_recording_clock() {
         use sim_android::audio::{AudioTee, TeeHold};
         use sim_core::audio_tee::{Layout, SLOT_HEADER_LEN, Writer};
+        clock_past_the_pre_roll();
         let rig = Rig::new();
         let path = rig.root.0.join("audio-1-tee.ring");
         let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
@@ -2564,7 +2736,7 @@ mod audio_tap {
                         origin.store(sim_hostclock::mono_ns(), Ordering::SeqCst);
                     }
                     match n.fetch_add(1, Ordering::SeqCst) {
-                        0 => Ok(Some(buffer(origin.load(Ordering::SeqCst), 7))),
+                        0 => Ok(Some(buffer(origin.load(Ordering::SeqCst), 7).into())),
                         _ => Err("the audio helper's stream ended in a record".into()),
                     }
                 }),

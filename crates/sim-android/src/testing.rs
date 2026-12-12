@@ -203,6 +203,8 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
     let served_exiting = exiting.clone();
     let clock: Arc<Mutex<(bool, i64)>> = Arc::default();
     let served_clock = clock.clone();
+    // `redir add|del|list`, shared by every session as the NAT's table is (stock has it too).
+    let redirs: Arc<Mutex<Vec<sim_core::redir::Redir>>> = Arc::default();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             // A thread per connection, so concurrent clients are served concurrently.
@@ -213,6 +215,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
             let (fails_after, sets) = (served_fails_after.clone(), clipboard_sets.clone());
             let (capture, exiting, trail) = (capture.clone(), served_exiting.clone(), served_trail.clone());
             let (at, clock) = (served_at.clone(), served_clock.clone());
+            let redirs = redirs.clone();
             std::thread::spawn(move || {
                 let mut out = stream.try_clone().expect("clone");
                 let _ = out.write_all(b"Android Console: type 'help' for a list of commands\r\nOK\r\n");
@@ -229,6 +232,27 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                             continue;
                         }
                         ["ping"] => "I am alive!\r\nOK".to_owned(),
+                        ["redir", "add", args] => match sim_core::redir::parse_add(args) {
+                            Ok(r) => {
+                                redirs.lock().expect("redirs").push(r);
+                                "OK".to_owned()
+                            }
+                            Err(e) => e.reply().to_owned(),
+                        },
+                        ["redir", "del", args] => {
+                            let mut all = redirs.lock().expect("redirs");
+                            match sim_core::redir::parse_del(args) {
+                                Some((proto, Ok(host))) => match all.iter().position(|r| r.proto == proto && r.host_port == host) {
+                                    Some(i) => {
+                                        all.remove(i);
+                                        "OK".to_owned()
+                                    }
+                                    None => sim_core::redir::unknown(proto, host),
+                                },
+                                _ => sim_core::redir::BAD_DEL.to_owned(),
+                            }
+                        }
+                        ["redir", "list"] => format!("{}\r\nOK", sim_core::redir::list(&redirs.lock().expect("redirs"))),
                         ["frames"] => "3\r\nOK".to_owned(),
                         // A scrolling list's last 5 s, with two long frames; a stock console refuses it.
                         ["frames", "stats", ..] if stock => "KO: unknown command, try 'help'".to_owned(),
@@ -590,9 +614,20 @@ impl Hardware {
     }
 }
 
-/// `lines` once it holds `n` entries (or after 5 s, whatever it holds).
+/// How long [`wait_for`] waits for its entries. It returns the moment they are there, so the
+/// limit only decides when a test that never gets them gives up: it is long because a host
+/// running a whole workspace's tests at once can starve the fake's reader threads for seconds
+/// (#284), and a 5 s limit turned that into a failure of whichever test was waiting.
+const WAIT_FOR_LIMIT: Duration = Duration::from_secs(60);
+
+/// `lines` once it holds `n` entries (or after [`WAIT_FOR_LIMIT`], whatever it holds).
 pub fn wait_for(lines: &Mutex<Vec<String>>, n: usize) -> Vec<String> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    wait_for_within(lines, n, WAIT_FOR_LIMIT)
+}
+
+/// [`wait_for`] giving up after `limit`.
+fn wait_for_within(lines: &Mutex<Vec<String>>, n: usize, limit: Duration) -> Vec<String> {
+    let deadline = Instant::now() + limit;
     while lines.lock().expect("lines").len() < n && Instant::now() < deadline {
         sleep(Duration::from_millis(10));
     }
@@ -656,10 +691,13 @@ case "$*" in
 esac
 "#;
 
-/// The guest's `cmd`: `alarm set-time <ms>` moves the fake clock ([`FAKE_DATE`]); anything else
-/// fails loudly.
+/// The guest's `cmd`: `alarm set-time <ms>` moves the fake clock ([`FAKE_DATE`]); `uimode night
+/// [yes|no|auto]` sets and reads the night mode (`no` at first), kept in `night` beside it, as an
+/// API 36 guest answers; anything else fails loudly.
 const FAKE_CMD: &str = r#"case "$*" in
   "alarm set-time "*) echo $(( $3 / 1000 - $(/bin/date +%s) )) > "$(dirname "$0")/clock.offset"; echo true;;
+  "uimode night") echo "Night mode: $(cat "$(dirname "$0")/night" 2>/dev/null || echo no)";;
+  "uimode night yes"|"uimode night no"|"uimode night auto") echo "$3" > "$(dirname "$0")/night"; echo "Night mode: $3";;
   *) echo "fake cmd: unhandled: $*" >&2; exit 2;;
 esac
 "#;
@@ -702,30 +740,8 @@ impl Drop for AdbRig {
     }
 }
 
-/// Writes `body` as an executable `/bin/sh` script at `path`, ready to run: written under a
-/// temporary name and renamed into place, then run once (a probe the script answers by exiting)
-/// until Linux stops refusing it as busy. Another test thread's fork while the file was open for
-/// writing holds it open in that child until the child's exec, and an exec of the script in that
-/// window fails with ETXTBSY ("Text file busy"); once one exec succeeds, no process can still
-/// hold it open for writing.
-pub fn write_script(path: &std::path::Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let name = path.file_name().expect("script name").to_string_lossy();
-    let temp = path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    std::fs::write(&temp, format!("#!/bin/sh\n[ -n \"$SIMEE_FAKE_PROBE\" ] && exit 0\n{body}")).expect("script");
-    std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    std::fs::rename(&temp, path).expect("rename script");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match std::process::Command::new(path).env("SIMEE_FAKE_PROBE", "1").status() {
-            Ok(_) => return,
-            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < deadline => sleep(Duration::from_millis(5)),
-            Err(e) => panic!("couldn't run {}: {e}", path.display()),
-        }
-    }
-}
+/// The shared test-script writer (`emu_proto::script`), under the name this module's callers know.
+pub use emu_proto::script::write_script;
 
 /// What a [`fake_adb`] was asked.
 pub struct FakeAdb {
@@ -826,6 +842,18 @@ impl FakeAdb {
         std::fs::write(self.log.with_file_name(format!("wear.{what}.{serial}")), text).expect("wear flag");
     }
 
+    /// What `adb devices -l` lists (its rows, without the header), as the physical phones a test
+    /// plugs in.
+    pub fn devices(&self, rows: &str) {
+        std::fs::write(self.log.with_file_name("devices"), rows).expect("devices file");
+    }
+
+    /// What phone `serial` answers the getprop shell of `sim_android::physical` with: the API
+    /// level, model and characteristics lines.
+    pub fn props(&self, serial: &str, text: &str) {
+        std::fs::write(self.log.with_file_name(format!("props.{serial}")), text).expect("props file");
+    }
+
     /// Removes `wear.<what>.<serial>`: a guest state that a reboot ends (`root`, `gms.listen`).
     pub fn wear_clear(&self, what: &str, serial: &str) {
         let _ = std::fs::remove_file(self.log.with_file_name(format!("wear.{what}.{serial}")));
@@ -907,6 +935,31 @@ impl FakeAdb {
     /// writes on the fake device (nothing without it).
     pub fn put(&self, name: &str, bytes: &[u8]) {
         std::fs::write(self.log.with_file_name(name), bytes).expect("fake file");
+    }
+
+    /// The file `name` beside the script, None when there is none.
+    pub fn read(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.log.with_file_name(name)).ok()
+    }
+
+    /// Makes the fake a golden clone before its first `sms`: Google Messages is off for user 0 and
+    /// the golden's marker (`emu_avd::golden::MESSAGES_OFF_MARKER`) is in the guest's
+    /// `/data/local/tmp` (`guest-tmp/` beside the script).
+    pub fn golden_messages_off(&self) {
+        self.put("disabled", format!("package:{}\n", emu_avd::golden::MESSAGES).as_bytes());
+        let tmp = self.log.with_file_name("guest-tmp");
+        std::fs::create_dir_all(&tmp).expect("guest-tmp");
+        std::fs::write(tmp.join("simee-messages-off"), b"").expect("marker");
+    }
+
+    /// Whether the golden's marker is still in the fake guest's `/data/local/tmp`.
+    pub fn golden_marker(&self) -> bool {
+        self.log.with_file_name("guest-tmp").join("simee-messages-off").exists()
+    }
+
+    /// Removes the file `name` beside the script that [`FakeAdb::put`] wrote.
+    pub fn remove(&self, name: &str) {
+        std::fs::remove_file(self.log.with_file_name(name)).expect("fake file");
     }
 
     /// Makes adb itself fail every call with `message` (exit 1, on stderr), as for a device that
@@ -1050,6 +1103,70 @@ serial=""
 [ "$1" = "-s" ] && serial="$2" && shift 2
 # `adb_error` beside the script: adb itself fails, as for an offline or unauthorized device.
 if [ -s "$(dirname "$0")/adb_error" ]; then cat "$(dirname "$0")/adb_error" >&2; exit 1; fi
+# `forward` and `reverse` answer here, before the shell has read the rest of this script: a
+# farm's bridge makes a hundred of these calls, and reading the rest costs each one ~10 ms.
+if [ "$1" = forward ] || [ "$1" = reverse ]; then
+d="$(dirname "$0")"
+case "$1" in
+# `forward [--no-rebind] tcp:<host> tcp:<device>`, `forward --remove tcp:<host>` and `forward --list`
+# (sim_android::dhu) on one table for every serial, `forwards` beside the script, as adb's server
+# keeps it: `--no-rebind` refuses a host port already forwarded, and while `forward.busy` holds a
+# count above 0 that many more forwards are refused as taken by another program. `forward tcp:0
+# tcp:<device>` (net-forward links) allocates the next host port from 41001 (`forward.next`) and
+# prints it, as adb does; while `forward.fixed` holds a port, every one picks that port.
+forward)
+  shift
+  f="$d/forwards"
+  touch "$f"
+  case "$1" in
+    --list) cat "$f";;
+    --remove)
+      grep -q " $2 " "$f" || { echo "adb: error: listener '$2' not found" >&2; exit 1; }
+      grep -v " $2 " "$f" > "$f.$$"; mv "$f.$$" "$f";;
+    tcp:0)
+      if [ -f "$d/forward.fixed" ]; then n=$(cat "$d/forward.fixed"); else
+      n=$(( $(cat "$d/forward.next" 2>/dev/null || echo 41001) ))
+      echo $(( n + 1 )) > "$d/forward.next"; fi
+      echo "$serial tcp:$n $2" >> "$f"; echo "$n";;
+    *)
+      norebind=""
+      [ "$1" = "--no-rebind" ] && norebind=1 && shift
+      if [ -n "$norebind" ] && grep -q " $1 " "$f"; then echo "adb: error: cannot rebind existing socket" >&2; exit 1; fi
+      # `forward.bound`: `<first> <last>` host port ranges something else (an emulator's console and
+      # adb sockets) holds: adb can't bind them.
+      if [ -f "$d/forward.bound" ]; then
+        h=${1#tcp:}
+        while read -r lo hi; do
+          if [ "$h" -ge "$lo" ] && [ "$h" -le "$hi" ]; then echo "adb: error: cannot bind listener: Address already in use" >&2; exit 1; fi
+        done < "$d/forward.bound"
+      fi
+      busy="$(cat "$d/forward.busy" 2>/dev/null || echo 0)"
+      if [ "$busy" -gt 0 ]; then
+        echo $((busy - 1)) > "$d/forward.busy"
+        echo "adb: error: cannot bind listener: Address already in use" >&2; exit 1
+      fi
+      grep -v " $1 " "$f" > "$f.$$"; echo "$serial $1 $2" >> "$f.$$"; mv "$f.$$" "$f";;
+  esac;;
+# `reverse <remote> <local>`, `reverse --remove <remote>`, `reverse --list` on a table of
+# `<serial> <remote> <local>` lines, `reverses` beside the script: a reverse belongs to one device,
+# and `--list` shows a device its own as `UsbFfs <remote> <local>`. While `reverse.fail` is beside
+# the script a new reverse fails as adb's does when the device closes the stream.
+reverse)
+  shift
+  f="$d/reverses"
+  touch "$f"
+  case "$1" in
+    --list) grep "^$serial " "$f" | while read -r _ a b; do echo "UsbFfs $a $b"; done;;
+    --remove)
+      grep -q "^$serial $2 " "$f" || { echo "adb: error: listener '$2' not found" >&2; exit 1; }
+      grep -v "^$serial $2 " "$f" > "$f.$$"; mv "$f.$$" "$f";;
+    *)
+      if [ -e "$d/reverse.fail" ]; then echo "adb: error: closed" >&2; exit 1; fi
+      grep -v "^$serial $1 " "$f" > "$f.$$"; echo "$serial $1 $2" >> "$f.$$"; mv "$f.$$" "$f";;
+  esac;;
+esac
+exit
+fi
 # What an API 36 guest's toybox `ps -A -o PID,PPID,%CPU,RSS,ETIME,NAME,CMDLINE` prints (trimmed).
 ps_rows() {
   printf '%s\n' \
@@ -1256,62 +1373,6 @@ exec-out)
     "uiautomator dump "*) if [ -e "$d/uiautomator.xml" ]; then cat "$d/uiautomator.xml"; else printf '%s\n' '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hierarchy rotation="0"><node index="0" text="Hello" resource-id="" class="android.widget.TextView" package="com.example.app" content-desc="" clickable="false" enabled="true" bounds="[0,0][100,50]" /></hierarchy>' 'UI hierarchy dumped to: /dev/tty'; fi;;
     *) echo "fake adb: unhandled: $*" >&2; exit 2;;
   esac;;
-# `forward [--no-rebind] tcp:<host> tcp:<device>`, `forward --remove tcp:<host>` and `forward --list`
-# (sim_android::dhu) on one table for every serial, `forwards` beside the script, as adb's server
-# keeps it: `--no-rebind` refuses a host port already forwarded, and while `forward.busy` holds a
-# count above 0 that many more forwards are refused as taken by another program. `forward tcp:0
-# tcp:<device>` (net-forward links) allocates the next host port from 41001 (`forward.next`) and
-# prints it, as adb does; while `forward.fixed` holds a port, every one picks that port.
-forward)
-  shift
-  f="$d/forwards"
-  touch "$f"
-  case "$1" in
-    --list) cat "$f";;
-    --remove)
-      grep -q " $2 " "$f" || { echo "adb: error: listener '$2' not found" >&2; exit 1; }
-      grep -v " $2 " "$f" > "$f.$$"; mv "$f.$$" "$f";;
-    tcp:0)
-      if [ -f "$d/forward.fixed" ]; then n=$(cat "$d/forward.fixed"); else
-      n=$(( $(cat "$d/forward.next" 2>/dev/null || echo 41001) ))
-      echo $(( n + 1 )) > "$d/forward.next"; fi
-      echo "$serial tcp:$n $2" >> "$f"; echo "$n";;
-    *)
-      norebind=""
-      [ "$1" = "--no-rebind" ] && norebind=1 && shift
-      if [ -n "$norebind" ] && grep -q " $1 " "$f"; then echo "adb: error: cannot rebind existing socket" >&2; exit 1; fi
-      # `forward.bound`: `<first> <last>` host port ranges something else (an emulator's console and
-      # adb sockets) holds: adb can't bind them.
-      if [ -f "$d/forward.bound" ]; then
-        h=${1#tcp:}
-        while read -r lo hi; do
-          if [ "$h" -ge "$lo" ] && [ "$h" -le "$hi" ]; then echo "adb: error: cannot bind listener: Address already in use" >&2; exit 1; fi
-        done < "$d/forward.bound"
-      fi
-      busy="$(cat "$d/forward.busy" 2>/dev/null || echo 0)"
-      if [ "$busy" -gt 0 ]; then
-        echo $((busy - 1)) > "$d/forward.busy"
-        echo "adb: error: cannot bind listener: Address already in use" >&2; exit 1
-      fi
-      grep -v " $1 " "$f" > "$f.$$"; echo "$serial $1 $2" >> "$f.$$"; mv "$f.$$" "$f";;
-  esac;;
-# `reverse <remote> <local>`, `reverse --remove <remote>`, `reverse --list` on a table of
-# `<serial> <remote> <local>` lines, `reverses` beside the script: a reverse belongs to one device,
-# and `--list` shows a device its own as `UsbFfs <remote> <local>`. While `reverse.fail` is beside
-# the script a new reverse fails as adb's does when the device closes the stream.
-reverse)
-  shift
-  f="$d/reverses"
-  touch "$f"
-  case "$1" in
-    --list) grep "^$serial " "$f" | while read -r _ a b; do echo "UsbFfs $a $b"; done;;
-    --remove)
-      grep -q "^$serial $2 " "$f" || { echo "adb: error: listener '$2' not found" >&2; exit 1; }
-      grep -v "^$serial $2 " "$f" > "$f.$$"; mv "$f.$$" "$f";;
-    *)
-      if [ -e "$d/reverse.fail" ]; then echo "adb: error: closed" >&2; exit 1; fi
-      grep -v "^$serial $1 " "$f" > "$f.$$"; echo "$serial $1 $2" >> "$f.$$"; mv "$f.$$" "$f";;
-  esac;;
 # sim_android::wear's `logcat -T 1`: prints a buffer divider and a primer line at once (as `-T 1`
 # prints the last line), then, once the companion's activity has been started (`wear.logcat.go.<serial>`, which
 # only a start after this reader began creates: a start before it would have lost the lines), the
@@ -1340,8 +1401,9 @@ logcat)
 pull)
   if [ -e "$d/device$2" ]; then
     cp "$d/device$2" "$3"
-    # `slowpull`: the file is there and the transfer hangs (adb is killed at its deadline).
-    [ -e "$d/slowpull" ] && sleep 10
+    # `slowpull`: the file is there and the transfer hangs (adb is killed at its deadline). The
+    # sleep doesn't hold the capture's pipes, which would make it wait out its grace too.
+    [ -e "$d/slowpull" ] && sleep 10 >/dev/null 2>&1
     echo "$2: 1 file pulled, 0 skipped."
   else echo "adb: error: failed to stat remote object '$2': No such file or directory" >&2; exit 1; fi;;
 # sim_android::wear_debug on a debug-booted Play phone: `root` restarts adbd as root (`wear.root`
@@ -1361,8 +1423,17 @@ install)
 install-multiple)
   echo "Performing Streamed Install"
   echo "Success";;
+# `devices -l` answers the `devices` file beside the script (adb's own header first), as the server's
+# list does; no file: no device.
+devices)
+  echo "List of devices attached"
+  cat "$(dirname "$0")/devices" 2>/dev/null; true;;
 shell)
   case "$2" in
+    # sim_android::physical: the one getprop shell of a phone, answered from `props.<serial>`
+    # (API level, model and characteristics, a line each); a call with no such file fails.
+    "getprop ro.build.version.sdk; getprop ro.product.model; getprop ro.build.characteristics")
+      cat "$(dirname "$0")/props.$serial" 2>/dev/null || { echo "error: device '$serial' not found" >&2; exit 1; };;
     # sim_android::wear: Play services' pairing broadcasts, the watch's companion choice, the
     # package versions and the companion's activity, answered per serial from `wear.<what>.<serial>`
     # files beside the script (FakeAdb::wear). Text here is spelled out, not shared with the code.
@@ -1455,6 +1526,31 @@ shell)
     "pm uninstall "*) echo "Success";;
     "pm list packages -3") printf 'package:com.example.app\npackage:com.example.zeta\n';;
     "pm list packages; echo @disabled; pm list packages -d") installed; echo @disabled; cat "$d/disabled" 2>/dev/null || true;;
+    # `sms`'s check before each SMS (controls::messages_on_line) runs on the host's sh, its guest
+    # tools as functions over files beside the script: `pm enable` takes a package out of
+    # `disabled`; `cmd role` reads and writes the SMS role's holder in `sms.role` (no file: none);
+    # `getprop` reads the API level from `sdk` (36 without it); `/data/local/tmp/` is `guest-tmp/`
+    # (FakeAdb::golden_messages_off leaves the golden's marker there). The wait for Messages'
+    # process after the SMS answers at once.
+    "m=/data/local/tmp/simee-messages-off; "*)
+      pm() {
+        [ "$1 $2 $3" = "enable --user 0" ] || { echo "fake pm: unhandled: $*" >&2; return 2; }
+        touch "$d/disabled"; grep -vx "package:$4" "$d/disabled" > "$d/disabled.tmp"; mv "$d/disabled.tmp" "$d/disabled"
+        echo "Package $4 new state: enabled"
+      }
+      getprop() { cat "$d/sdk" 2>/dev/null || echo 36; }
+      cmd() {
+        if [ "$(getprop)" -le 28 ]; then echo "cmd: Can't find service: $1" >&2; return 20; fi
+        case "$1 $2 $3 $4 $5" in
+          "role get-role-holders --user 0 android.app.role.SMS") cat "$d/sms.role" 2>/dev/null || true;;
+          "role add-role-holder --user 0 android.app.role.SMS") echo "$6" > "$d/sms.role";;
+          *) echo "fake cmd: unhandled: $*" >&2; return 2;;
+        esac
+      }
+      mkdir -p "$d/guest-tmp"
+      line=$(printf '%s' "$2" | sed "s#/data/local/tmp/#$d/guest-tmp/#g")
+      ( eval "$line" ); exit $?;;
+    "n=0; while [ \$n -lt 30 ]; do pidof com.google.android.apps.messaging"*) echo @up;;
     "pm disable-user "*|"pm enable "*)
       # The guest's flush suffix (profile::FLUSH) has semicolons of its own: it is cut off and
       # answered at the end, in order: `flush.stuck` beside the script (the file never changes:
@@ -1508,6 +1604,8 @@ shell)
     # script (empty when absent); a job run prints what AOSP does: started, or why not.
     "dumpsys jobscheduler"*) if [ -e "$d/dumpsys.jobscheduler" ]; then cat "$d/dumpsys.jobscheduler"; fi;;
     "dumpsys alarm") if [ -e "$d/dumpsys.alarm" ]; then cat "$d/dumpsys.alarm"; fi;;
+    # Home-screen widgets (#3050): no provider installed, nothing bound.
+    "dumpsys appwidget") printf 'Providers:\n \nWidgets:\n \nHosts:\n \nGrants:\n';;
     "cmd jobscheduler run -f com.example.app "*) echo "Running job [FORCED]";;
     "cmd jobscheduler run com.example.app 7") echo "Running job";;
     "cmd jobscheduler run com.example.app "*) echo "Job not ready (constraints unsatisfied); use -f to force";;
@@ -1563,12 +1661,31 @@ shell)
     "settings get secure 'enabled_notification_listeners'") if [ -s "$d/notif.listeners" ]; then paste -sd: "$d/notif.listeners"; else echo null; fi;;
     "settings get secure 'enabled_notification_policy_access_packages'")
       if [ -e "$d/notif.dnd-setting" ] && [ -s "$d/notif.dnd" ]; then paste -sd: "$d/notif.dnd"; else echo null; fi;;
+    # `notifications` and `notification_post` (#2471): a post is a `tag~title~text` line of
+    # `notif.posted` (the same tag replaces its line; `notif.nopost` makes `cmd` print an error on a
+    # zero exit; `notif.silent` accepts and lists nothing); the dump lists them as the shell's own.
+    "cmd notification post "*)
+      line=$2; [ -e "$d/notif.nopost" ] && { printf 'Error: notification service not ready\n'; exit 0; }
+      echo "$line" >> "$d/notif.log"; [ -e "$d/notif.silent" ] && exit 0
+      eval "set -- ${line#cmd notification post }"; t=; [ "$1" = -t ] && { t=$2; shift 2; }
+      [ -e "$d/notif.posted" ] && { awk -F'~' -v k="$1" '$1!=k' "$d/notif.posted" > "$d/notif.tmp"; mv "$d/notif.tmp" "$d/notif.posted"; }
+      printf '%s~%s~%s\n' "$1" "$t" "$2" >> "$d/notif.posted"; echo "Posted: Notification(channel=shell_cmd)";;
     "dumpsys notification --noredact")
       [ -e "$d/notif.broken" ] && { echo "Can't find service: notification"; exit 1; }
       imp=DEFAULT; [ "$(cat "$d/perm.post" 2>/dev/null)" = false ] && imp=NONE
       [ -e "$d/notif.importance" ] && imp=$(cat "$d/notif.importance")
+      printf '%s\n' 'Current Notification Manager state:' '  Notification List:' \
+        '    NotificationRecord(0x0bb2: pkg=com.example.app user=UserHandle{0} id=7 tag=null importance=3 key=0|com.example.app|7|null|10164: Notification(channel=alerts flags=0x0))' \
+        '      extras={' '        android.title=String (Sync)' '        android.text=String (Done)' '      }' \
+        '      actions={' '        [0] "Open" -> PendingIntent{1}' '      }'
+      if [ -s "$d/notif.posted" ]; then
+        while IFS='~' read -r tag title text; do
+          printf '%s\n' "    NotificationRecord(0x0aa1: pkg=com.android.shell user=UserHandle{0} id=2000 tag=$tag importance=3 key=0|com.android.shell|2000|$tag|2000: Notification(channel=shell_cmd flags=0x0))" '      extras={'
+          [ -n "$title" ] && echo "        android.title=String ($title)"
+          printf '%s\n' "        android.text=String ($text)" '      }'
+        done < "$d/notif.posted"
+      fi
       printf '%s\n' \
-        'Current Notification Manager state:' \
         "      AppSettings: com.example.app (10164) importance=$imp userSet=false" \
         "        NotificationChannel{mId='alerts', mName=Alerts, mDescription=null, mImportance=4, mBypassDnd=false}" \
         '      AppSettings: com.other.app (10170) importance=DEFAULT userSet=false' \
@@ -1624,6 +1741,18 @@ shell)
       echo "$2" >> "$d/wm.log"
       if [ ! -e "$d/wmshell.prefixed" ] && [ -e "$d/activities.split" ]; then cp "$d/activities.split" "$d/activities.dump"; fi; true;;
     "dumpsys activity service SystemUIService WMShell "*) echo "$2" >> "$d/wm.log"; true;;
+    # `wear` (#2523): the power keys set the wakefulness `dumpsys power` reads (unless `wear.stuck`
+    # is there), and the DEBUG_SURFACE broadcast answers result=1 (an add-tile with Index=[2]),
+    # result=0 with `wear.old`, result=3 with `wear.refuse`. `wear.log` lists the commands run.
+    "input keyevent KEYCODE_SLEEP"|"input keyevent KEYCODE_WAKEUP")
+      echo "$2" >> "$d/wear.log"
+      if [ ! -e "$d/wear.stuck" ]; then case "$2" in *SLEEP) echo Dozing > "$d/wear.wake";; *) echo Awake > "$d/wear.wake";; esac; fi;;
+    "dumpsys power") printf 'POWER MANAGER (dumpsys power)\n\nPower Manager State:\n  mWakefulness=%s\n  mWakefulnessChanging=false\n' "$(cat "$d/wear.wake" 2>/dev/null || echo Awake)";;
+    "am broadcast -a com.google.android.wearable.app.DEBUG_S"*)
+      echo "$2" >> "$d/wear.log"
+      if [ -e "$d/wear.old" ]; then printf 'Broadcasting: Intent { }\nBroadcast completed: result=0\n'
+      elif [ -e "$d/wear.refuse" ]; then printf 'Broadcast completed: result=3, data="A complication slot is required."\n'
+      else case "$2" in *add-tile*) printf 'Broadcast completed: result=1, data="Index=[2]"\n';; *) printf 'Broadcast completed: result=1\n';; esac; fi;;
     "input keyevent KEYCODE_HOME") echo "$2" >> "$d/wm.log"; [ -e "$d/activities.pip" ] && cp "$d/activities.pip" "$d/activities.dump"; true;;
     "settings get global enable_freeform_support"|"settings get global force_resizable_activities") cat "$d/wm.setting.${2##* }" 2>/dev/null || echo null;;
     "settings put global enable_freeform_support "*|"settings put global force_resizable_activities "*)
@@ -1731,6 +1860,11 @@ shell)
     "dumpsys -t "*" meminfo "*) set -- $2; shift 2; dumpsys_meminfo "$@";;
     # What a timed-out scan or native dump left on the guest, stopped (#2972): nothing is left here.
     "pkill -f 'meminfo --unreachable "*|"pkill -f 'dumpheap -n "*) ;;
+    # `debuggerd -b <pid>` as root (#2972): `stacks.txt` beside the script is what it prints
+    # (`stacks.unreadable`: it fails), else one thread waiting in its looper.
+    *"debuggerd -b "*)
+      if [ -e "$d/noroot" ] || [ -e "$d/stacks.unreadable" ]; then echo "debuggerd: failed to get process info: Permission denied" >&2; exit 1; fi
+      cat "$d/stacks.txt" 2>/dev/null || printf '%s\n' '"main" sysTid=4321' '    #00 pc 00000000000b8658  /apex/com.android.runtime/lib64/bionic/libc.so (__epoll_pwait+8)';;
     "am dumpheap "*)
       set -- $2; shift 2
       [ "$1" = -g ] && shift
@@ -1745,7 +1879,8 @@ shell)
       mkdir -p "$d/device$(dirname "$2")"
       if [ $native = 1 ]; then
         # `-n`: malloc_debug's text dump, `nativeheap.sample` beside the script (an empty file without it:
-        # the process has no malloc_debug).
+        # the process has no malloc_debug; `nativeheap.hang`: a deadlocked app's dump never returns).
+        if [ -e "$d/nativeheap.hang" ]; then exec sleep 10; fi
         if [ -e "$d/nativeheap.sample" ]; then cp "$d/nativeheap.sample" "$d/device$2"; else : > "$d/device$2"; fi
         exit 0
       fi
@@ -2076,6 +2211,52 @@ case "$1 $2" in
 esac
 "#;
 
+/// A guest with CtrlProxy's APK to put on and take off ([`FAKE_CTRLPROXY_ADB`]): `install -r` and
+/// `pm uninstall` of its package, `pm list packages -3`, `pm clear`, `settings get|put|delete|list` on the two accessibility rows, and
+/// the package and accessibility dumps, in the layout the Android 16 images print. State is files beside
+/// the script: `installed` (the version name), `services`, `a11y`, and the flags `unbound` (the system
+/// never binds the service) and `broken` (`install` refuses). `forward` is accepted and logged.
+pub const FAKE_CTRLPROXY_ADB: &str = r#"d="$(dirname "$0")"
+echo "$*" >> "$d/adb.log"
+[ "$1" = "-s" ] && shift 2
+P=dev.jasonpearson.automobile.ctrlproxy
+S=$P/$P.CtrlProxy
+case "$1" in
+  install)
+    if [ -e "$d/broken" ]; then echo "Failure [INSTALL_FAILED_OLDER_SDK]"; exit 1; fi
+    echo 0.0.1 > "$d/installed"; echo "Performing Streamed Install"; echo "Success"; exit 0;;
+  forward) exit 0;;
+  shell) ;;
+  *) echo "fake adb: unhandled: $*" >&2; exit 2;;
+esac
+set -- $(echo "$2" | tr -d "'")
+case "$1 $2 $3 $4" in
+  "settings get secure enabled_accessibility_services") cat "$d/services" 2>/dev/null || echo null;;
+  "settings get secure accessibility_enabled") cat "$d/a11y" 2>/dev/null || echo null;;
+  "settings list secure ")
+    echo "user_setup_complete=1"
+    if [ -e "$d/services" ]; then echo "enabled_accessibility_services=$(cat "$d/services")"; fi
+    if [ -e "$d/a11y" ]; then echo "accessibility_enabled=$(cat "$d/a11y")"; fi;;
+  "settings list system ") echo "font_scale=1.0";;
+  "settings list global ") echo "airplane_mode_on=0";;
+  "pm list packages -3") if [ -e "$d/installed" ]; then echo "package:$P"; fi;;
+  "pm clear $P ") echo Success;;
+  "settings put secure enabled_accessibility_services") echo "$5" > "$d/services";;
+  "settings put secure accessibility_enabled") echo "$5" > "$d/a11y";;
+  "settings delete secure enabled_accessibility_services") rm -f "$d/services"; echo "Deleted 1 rows";;
+  "dumpsys package $P ")
+    if [ -e "$d/installed" ]; then
+      printf 'Packages:\n  Package [%s] (1f3c9a7):\n    userId=10152\n    versionCode=1 minSdk=26 targetSdk=35\n    versionName=%s\n    User 0: ceDataInode=164233 installed=true hidden=false\n\nShared users:\n' "$P" "$(cat "$d/installed")"
+    fi;;
+  "dumpsys accessibility  ")
+    bound="{}"
+    if [ -e "$d/installed" ] && [ ! -e "$d/unbound" ] && grep -q "$S" "$d/services" 2>/dev/null; then bound="{Service[label=CtrlProxy, id=$S]}"; fi
+    printf 'ACCESSIBILITY MANAGER (dumpsys accessibility)\n\nUser state[attributes:{id=0, currentUser=true}\n         services:{{%s=Service[label=CtrlProxy]}}\n         Bound services:%s\n         Enabled services:{{%s}}\n         Binding services:{}\n' "$S" "$bound" "$(cat "$d/services" 2>/dev/null)";;
+  "pm uninstall $P ") if [ -e "$d/installed" ]; then rm -f "$d/installed"; echo Success; else echo "Failure [DELETE_FAILED_INTERNAL_ERROR]"; fi;;
+  *) echo "fake adb: unhandled shell: $*" >&2; exit 2;;
+esac
+"#;
+
 const COMPOSE_START: &str =
     "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nend\n";
 const COMPOSE_STOP: &str = "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nwindow_ns 2000000000\nevents 7\ncallback_ns 9000\ndropped 0\nlambda_unresolved 0\nnode fn 5 2 12 Lcom/example/MainKt; Counter (ILandroidx/compose/runtime/Composer;I)V Main.kt\nend\n";
@@ -2148,7 +2329,8 @@ pub type SettingsRows = std::collections::BTreeMap<(i64, String, String), String
 /// [`FakeAdb::forward_to`]. It answers as the agent does, refusing a request of another
 /// version, and keeps every request line it got. Its `svc` op (#2472) runs the service command or
 /// dump as the stock shell line on a fake adb's guest ([`FakeSettingsAgent::shell_through`]), so
-/// both paths act on one fake device.
+/// both paths act on one fake device; its `clock` op and the alarm service's `set-time` (#2661)
+/// read and move that guest's clock, and `set_dnd` with no guest sets its own `zen_mode`.
 pub struct FakeSettingsAgent {
     pub port: u16,
     pub requests: Arc<Mutex<Vec<serde_json::Value>>>,
@@ -2175,8 +2357,13 @@ impl FakeSettingsAgent {
                 log.lock().expect("requests").push(req.clone());
                 let current = req["v"].as_str() == Some(crate::settings_agent::version().as_str());
                 let guest = shell.lock().expect("guest").clone();
-                let reply = if current && req["op"] == "svc" {
+                let set_dnd = req["service"] == "notification" && req["args"][0] == "set_dnd";
+                let reply = if current && req["op"] == "svc" && set_dnd && guest.is_none() {
+                    Self::set_dnd(&req, &mut table.lock().expect("rows"))
+                } else if current && req["op"] == "svc" {
                     Self::svc(&req, guest.as_deref())
+                } else if current && req["op"] == "clock" {
+                    Self::clock(guest.as_deref())
                 } else if let (true, "get", Some(adb)) = (current, req["op"].as_str().unwrap_or_default(), guest.as_deref()) {
                     Self::guest_get(&req, adb)
                 } else {
@@ -2199,6 +2386,40 @@ impl FakeSettingsAgent {
         *self.guest.lock().expect("guest") = None;
     }
 
+    /// `cmd notification set_dnd <mode>` (#2661) on the agent's own tables: the global
+    /// `zen_mode` it leaves, as NotificationManagerService writes it; an unknown mode is refused
+    /// on a nonzero result, as the service's shell command refuses it.
+    fn set_dnd(req: &serde_json::Value, rows: &mut SettingsRows) -> serde_json::Value {
+        let mode = req["args"][1].as_str().unwrap_or_default();
+        let zen = match mode {
+            "off" => "0",
+            "priority" | "on" => "1",
+            "none" => "2",
+            "alarms" => "3",
+            _ => return serde_json::json!({"ok": true, "output": format!("Unknown dnd mode {mode}\n"), "code": 1}),
+        };
+        rows.insert((0, "global".into(), "zen_mode".into()), zen.into());
+        serde_json::json!({"ok": true, "output": "", "code": 0})
+    }
+
+    /// The `clock` op (#2661): the guest's clock as the fake guest's `date` reads it (the host's
+    /// plus the offset `cmd alarm set-time` left), no zone (the fake guest has no `getprop`), and
+    /// the offset its `date +%z` prints. With no guest, the host's clock in UTC.
+    fn clock(adb: Option<&std::path::Path>) -> serde_json::Value {
+        use serde_json::json;
+        let Some(adb) = adb else {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+            return json!({"ok": true, "epoch_ms": now, "time_zone": null, "utc_offset_s": 0});
+        };
+        let date = |arg: &str| {
+            let out = std::process::Command::new(adb.with_file_name("shims").join("date")).arg(arg).output().expect("fake date");
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        let epoch_s: i64 = date("+%s").parse().expect("epoch");
+        let offset = sim_core::device_system::parse_utc_offset(&date("+%z"));
+        json!({"ok": true, "epoch_ms": epoch_s * 1000, "time_zone": null, "utc_offset_s": offset})
+    }
+
     /// A settings `get` as `settings get <ns> '<key>'` on the guest: its line, or null for `null`.
     fn guest_get(req: &serde_json::Value, adb: &std::path::Path) -> serde_json::Value {
         let (ns, key) = (req["ns"].as_str().unwrap_or_default(), req["key"].as_str().unwrap_or_default());
@@ -2210,7 +2431,7 @@ impl FakeSettingsAgent {
 
     /// The `svc` op (#2472): the service's shell command or dump, as the stock command line it is
     /// (`appops get 'pkg' 'OP'`, `cmd notification allow_dnd 'pkg'`, `pm grant 'pkg' 'perm'`,
-    /// `dumpsys notification --noredact`), run on the guest. A shell command's exit status is its
+    /// `dumpsys notification --noredact`, `dumpsys activity activities`), run on the guest. A shell command's exit status is its
     /// result code; a dump that fails is the agent's error, as the binder lookup's would be.
     /// Anything about `com.example.guarded` is refused with a SecurityException, as a service that
     /// lets stock's caller through but not the agent's.
@@ -2230,11 +2451,18 @@ impl FakeSettingsAgent {
             ("shell", "appops", [verb, rest @ ..]) => format!("appops {verb} {}", quoted(rest)),
             ("shell", "notification", [verb, rest @ ..]) => format!("cmd notification {verb} {}", quoted(rest)),
             ("shell", "package", [verb, rest @ ..]) => format!("pm {verb} {}", quoted(rest)),
+            ("shell", "alarm", ["set-time", ms]) => format!("cmd alarm set-time {ms}"),
             ("dump", "notification", args) => format!("dumpsys notification {}", args.join(" ")),
             ("dump", "package", args) => format!("dumpsys package {}", quoted(args)),
+            ("dump", "activity", ["activities"]) => "dumpsys activity activities".to_owned(),
             _ => return json!({"ok": false, "code": "bad", "error": format!("this agent doesn't serve `{label}`")}),
         };
-        let out = std::process::Command::new(adb).args(["-s", "agent", "shell", &line]).output().expect("fake adb");
+        // The alarm service's `set-time` (#2661) moves the fake guest's clock, as its `cmd` shim does.
+        let out = if service == "alarm" {
+            std::process::Command::new(adb.with_file_name("shims").join("cmd")).args(["alarm"]).args(&args).output().expect("fake cmd")
+        } else {
+            std::process::Command::new(adb).args(["-s", "agent", "shell", &line]).output().expect("fake adb")
+        };
         let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
         match (call, out.status.code()) {
             ("dump", Some(0)) => json!({"ok": true, "output": text, "code": null}),
@@ -2457,6 +2685,24 @@ impl FakeSettingsAgent {
 mod tests {
     use super::*;
     use crate::listing::Host as _;
+
+    /// #284: a reader thread starved for longer than the old 5 s limit still delivers; a line
+    /// that never comes ends the wait at its limit with what there is.
+    #[test]
+    fn wait_for_waits_on_the_lines_not_on_a_short_deadline() {
+        assert!(WAIT_FOR_LIMIT >= Duration::from_secs(30), "a loaded host can starve the fake for seconds");
+        let lines = Arc::new(Mutex::new(vec!["a".to_owned()]));
+        let late = lines.clone();
+        let writer = std::thread::spawn(move || {
+            sleep(Duration::from_millis(300));
+            late.lock().expect("lines").push("b".to_owned());
+        });
+        assert_eq!(wait_for_within(&lines, 2, Duration::from_secs(30)), ["a", "b"], "returned once the second line was there");
+        writer.join().expect("writer");
+        let started = Instant::now();
+        assert_eq!(wait_for_within(&lines, 3, Duration::from_millis(100)), ["a", "b"], "gives up with what it has");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
 
     /// A shell that execs another before running the script (macOS's `/bin/sh` is such a shim:
     /// it execs the shell `/private/var/select/sh` names) has the qemu's command line before that

@@ -84,6 +84,28 @@
 // arguments as given; only those pairs are served. Replies {"ok":true,"output":"<what it printed,
 // out and err>","code":<the shell command's result|null for a dump>}; the host reads the output
 // as it reads the stock command's. A failure is "<cmd|dumpsys> <service> <verb>: <exception>".
+// `system` and `clock`'s native path (#2661) adds `cmd notification set_dnd` and `cmd alarm
+// set-time` (AlarmManagerService's setTime, as shell, which holds SET_TIME: the stock way to set
+// the guest's wall clock), and reads the clock with
+//   {"v","op":"clock"}
+// Replies {"ok":true,"epoch_ms":<System.currentTimeMillis>,"time_zone":<persist.sys.timezone|null>,
+// "utc_offset_s":<that zone's offset now>}: what `date +%s`, `getprop persist.sys.timezone` and
+// `date +%z` print.
+//
+// And `widgets`' native path (#3050): the appwidget service's dump through `svc` (as above,
+// `dumpsys appwidget`), and binding and deleting widget ids as the shell user's own host:
+//   {"v","op":"widgets","action":"bind","package":"com.android.shell","host":<host id>,
+//    "provider":"<package/class>"}
+//   {"v","op":"widgets","action":"delete","package":"com.android.shell","id":<widget id>}
+// A bind grants the package the bind permission (IAppWidgetService.setBindAppWidgetPermission, what
+// the stock `appwidget grantbind` would, which `cmd appwidget` lacks as a shell command on API 35), allocates an id under the host (allocateAppWidgetId) and binds it to
+// the provider for the current user (bindAppWidgetId); an id the service refused to bind is deleted
+// again. Replies {"ok":true,"id":<id>,"bound":<bool>}. A delete is deleteAppWidgetId as that host
+// (the service ignores an id the caller doesn't host); replies {"ok":true}.
+//
+// And `tasks`' native path (#2483): the activity service's own dump through `svc` (as above,
+// `dumpsys activity activities`, and only that section), which ActivityTaskManagerService prints;
+// the host parses it as it parses the stock command's.
 //
 // And `users`' native path (#2474), the users as `pm list users` and `am get-current-user` read them:
 //   {"v","op":"users"}
@@ -103,6 +125,17 @@
 // threadtime lines (`sim_core::log_query`). `package` adds "uid" (IPackageManager's, user 0), the
 // uid whose entries the host keeps. A clear is `clear <id>` per buffer on the stream socket `logd`.
 // Replies {"ok":true,"entries":[..],"uid"?} or {"ok":true,"cleared":[ids]}.
+//
+// And `audio_event`'s focus kinds (#2953): audio focus taken from apps and given back, as another
+// app taking it would, through IAudioService (no `cmd` takes focus):
+//   {"v","op":"audio_focus","action":"request","gain":<AUDIOFOCUS_GAIN*>,"usage":<USAGE_*>}
+//   {"v","op":"audio_focus","action":"abandon"}
+// A request is requestAudioFocus with one client id ("simee-audio-event"), the calling package
+// com.android.shell, a binder this agent keeps and no focus dispatcher (simee listens for
+// nothing); it holds the focus as long as this process lives (AudioService abandons a dead
+// client's), and a second request replaces the first. An abandon is abandonAudioFocus for that
+// client. Replies {"ok":true,"result":<AUDIOFOCUS_REQUEST_*>,"held":<simee holds focus after>,
+// "was_held":<it did before>}. A failure is "requestAudioFocus|abandonAudioFocus: <exception>".
 //
 // Lines on stdout (the log the host polls): "simee-settings ready pid=<pid> api=<sdk> version=<v>",
 // or "simee-settings error <code>: <why>" before exiting.
@@ -456,8 +489,17 @@ public final class SimeeSettings {
         if (op.equals("users")) {
             return Users.list();
         }
+        if (op.equals("widgets")) {
+            return Widgets.run(req);
+        }
+        if (op.equals("clock")) {
+            return Clock.read();
+        }
         if (op.equals("logs")) {
             return Logs.run(req);
+        }
+        if (op.equals("audio_focus")) {
+            return AudioFocus.run(req);
         }
         String ns = req.optString("ns");
         if (!ns.equals("system") && !ns.equals("secure") && !ns.equals("global")) {
@@ -1445,6 +1487,28 @@ public final class SimeeSettings {
         }
     }
 
+    // ---- clock (#2661) ------------------------------------------------------------------------------
+
+    static final class Clock {
+        /**
+         * The wall clock and the zone, as `date +%s`, `getprop persist.sys.timezone` and `date +%z`
+         * read them. The zone is the property's now (TimeZone.getDefault() is this process's, fixed
+         * when it started), with no zone read as UTC, as bionic reads it.
+         */
+        static JSONObject read() throws Exception {
+            long now = System.currentTimeMillis();
+            String zone = (String) Class.forName("android.os.SystemProperties").getMethod("get", String.class)
+                    .invoke(null, "persist.sys.timezone");
+            boolean none = zone == null || zone.isEmpty();
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("epoch_ms", now);
+            out.put("time_zone", none ? JSONObject.NULL : zone);
+            out.put("utc_offset_s", TimeZone.getTimeZone(none ? "UTC" : zone).getOffset(now) / 1000);
+            return out;
+        }
+    }
+
     // ---- app_ops and notification_policy (#2472) ----------------------------------------------------
 
     static final class Svc {
@@ -1474,10 +1538,14 @@ public final class SimeeSettings {
             return out;
         }
 
-        /** The service commands and dumps `app_ops` and `notification_policy` make, and no others. */
+        /**
+         * The service commands and dumps `app_ops`, `notification_policy`, `system`, `clock`, `widgets`
+         * and `tasks` make, and no others.
+         */
         static boolean served(String call, String service, String[] args) {
             if (call.equals("dump")) {
-                return service.equals("notification") || service.equals("package");
+                return service.equals("notification") || service.equals("package") || service.equals("appwidget")
+                        || (service.equals("activity") && args.length == 1 && args[0].equals("activities"));
             }
             if (!call.equals("shell") || args.length == 0) {
                 return false;
@@ -1486,8 +1554,10 @@ public final class SimeeSettings {
                 case "appops": return args[0].equals("get") || args[0].equals("set");
                 case "notification":
                     return args[0].equals("allow_listener") || args[0].equals("disallow_listener")
-                            || args[0].equals("allow_dnd") || args[0].equals("disallow_dnd");
+                            || args[0].equals("allow_dnd") || args[0].equals("disallow_dnd")
+                            || args[0].equals("set_dnd");
                 case "package": return args[0].equals("grant") || args[0].equals("revoke");
+                case "alarm": return args[0].equals("set-time");
                 default: return false;
             }
         }
@@ -1616,6 +1686,67 @@ public final class SimeeSettings {
             }
             out.put("ok", true);
             return out;
+        }
+    }
+
+    // ---- widgets (#3050) -------------------------------------------------------------------------
+
+    static final class Widgets {
+        static JSONObject run(JSONObject req) throws Exception {
+            String action = req.optString("action");
+            String pkg = req.optString("package");
+            if (!pkg.equals("com.android.shell")) {
+                return error("bad", "widgets binds and deletes as com.android.shell only, not `" + pkg + "`");
+            }
+            Object svc = systemService("appwidget", "com.android.internal.appwidget.IAppWidgetService$Stub");
+            JSONObject out = new JSONObject();
+            if (action.equals("bind")) {
+                ComponentName provider = ComponentName.unflattenFromString(req.optString("provider"));
+                if (provider == null) {
+                    return error("bad", "`" + req.optString("provider") + "` isn't a component (package/class)");
+                }
+                // The agent's own user: the service checks the grant and the provider's profile
+                // against the calling user, not the foreground one.
+                int user = (Integer) Class.forName("android.os.UserHandle").getMethod("myUserId").invoke(null);
+                int id;
+                try {
+                    invoke(need(svc, "setBindAppWidgetPermission", 3), svc, pkg, user, true);
+                    id = (Integer) invoke(need(svc, "allocateAppWidgetId", 2), svc, pkg, req.getInt("host"));
+                } catch (Exception e) {
+                    return thrown("appwidget allocate", e);
+                }
+                boolean bound;
+                try {
+                    bound = Boolean.TRUE.equals(invoke(need(svc, "bindAppWidgetId", 5), svc, pkg, id, user, provider, null));
+                } catch (Exception e) {
+                    invoke(need(svc, "deleteAppWidgetId", 2), svc, pkg, id);
+                    return thrown("appwidget bind " + provider.flattenToShortString(), e);
+                }
+                if (!bound) {
+                    invoke(need(svc, "deleteAppWidgetId", 2), svc, pkg, id);
+                }
+                out.put("id", id);
+                out.put("bound", bound);
+            } else if (action.equals("delete")) {
+                try {
+                    invoke(need(svc, "deleteAppWidgetId", 2), svc, pkg, req.getInt("id"));
+                } catch (Exception e) {
+                    return thrown("appwidget delete", e);
+                }
+            } else {
+                return error("bad", "widgets action must be bind or delete, not `" + action + "`");
+            }
+            out.put("ok", true);
+            return out;
+        }
+
+        /** `svc`'s method `name` with `n` parameters, or a failure that names it. */
+        static Method need(Object svc, String name, int n) {
+            Method m = method(svc, name, n);
+            if (m == null) {
+                throw new IllegalStateException("IAppWidgetService on API " + Build.VERSION.SDK_INT + " has no " + name + " this agent knows");
+            }
+            return m;
         }
     }
 
@@ -1855,6 +1986,76 @@ public final class SimeeSettings {
             }
             Object flags = m.getParameterTypes()[1] == long.class ? (Object) 0L : (Object) 0;
             return (Integer) invoke(m, pm, pkg, flags, 0);
+        }
+    }
+
+    // ---- audio_event's focus kinds (#2953) --------------------------------------------------------
+
+    static final class AudioFocus {
+        static final String CLIENT = "simee-audio-event";
+        /** The binder of the request simee holds, null when it holds none. */
+        static IBinder token;
+        static android.media.AudioAttributes attributes;
+
+        static JSONObject run(JSONObject req) throws Exception {
+            Object audio = systemService("audio", "android.media.IAudioService$Stub");
+            String action = req.optString("action");
+            JSONObject out = new JSONObject();
+            synchronized (AudioFocus.class) {
+                out.put("was_held", token != null);
+                if (action.equals("request")) {
+                    android.media.AudioAttributes aa = new android.media.AudioAttributes.Builder()
+                            .setUsage(req.getInt("usage")).build();
+                    IBinder cb = new Binder();
+                    Method m = null;
+                    for (Method c : audio.getClass().getMethods()) {
+                        int n = c.getParameterTypes().length;
+                        if (c.getName().equals("requestAudioFocus") && (n == 9 || n == 10)) {
+                            m = c;
+                        }
+                    }
+                    if (m == null) {
+                        return error("failed", "requestAudioFocus: no signature this agent knows on API " + Build.VERSION.SDK_INT);
+                    }
+                    int gain = req.getInt("gain");
+                    Object result;
+                    try {
+                        // (aa, durationHint, cb, fd, clientId, callingPackage, [attributionTag,] flags, policy, sdk)
+                        result = m.getParameterTypes().length == 10
+                                ? invoke(m, audio, aa, gain, cb, null, CLIENT, SHELL_PACKAGE, null, 0, null, Build.VERSION.SDK_INT)
+                                : invoke(m, audio, aa, gain, cb, null, CLIENT, SHELL_PACKAGE, 0, null, Build.VERSION.SDK_INT);
+                    } catch (Exception e) {
+                        return thrown("requestAudioFocus", e);
+                    }
+                    int code = (Integer) result;
+                    if (code == 1) {
+                        token = cb;
+                        attributes = aa;
+                    }
+                    out.put("result", code);
+                } else if (action.equals("abandon")) {
+                    int code = 1;
+                    if (token != null) {
+                        Method m = method(audio, "abandonAudioFocus", 4);
+                        if (m == null) {
+                            return error("failed", "abandonAudioFocus: no signature this agent knows on API " + Build.VERSION.SDK_INT);
+                        }
+                        try {
+                            code = (Integer) invoke(m, audio, null, CLIENT, attributes, SHELL_PACKAGE);
+                        } catch (Exception e) {
+                            return thrown("abandonAudioFocus", e);
+                        }
+                        token = null;
+                        attributes = null;
+                    }
+                    out.put("result", code);
+                } else {
+                    return error("bad", "audio_focus: unknown action `" + action + "` (request or abandon)");
+                }
+                out.put("held", token != null);
+            }
+            out.put("ok", true);
+            return out;
         }
     }
 }

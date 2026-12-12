@@ -89,7 +89,7 @@ fn detail_limits(summary: &Summary, commits: Option<&[f64]>) -> Vec<&'static str
         "skips: not asked for: pass skips: true (trace level 3) for the parent evaluations that left a child's input unchanged"
     });
     limits.push(if summary.skips.is_some() {
-        "causes: classes (`@self` with its parent, an external input's attribute id, observation), not property names: the trace has none; source `instruments` names them"
+        "causes: classes, read from the type of the input written: a dynamic property (an `_External` input: `@State`, `@StateObject` or `@ObservedObject`, which the trace writes alike) with its attribute id, `@self` (any other input, with the parent whose evaluation wrote it), observation; not property names: the trace has none; source `instruments` names them. `cause` counts each update's own (`initial`: its first evaluation; `unknown`: a node made before the trace)"
     } else {
         "causes: not asked for: pass causes: true (trace level 3); source `instruments` also reports them"
     });
@@ -763,6 +763,7 @@ pub fn result_with(
             json!({
                 "name": v.name, "module": v.module, "app": v.app, "file": null, "line": null,
                 "updates": v.updates, "skips": v.skips, "total_ms": round(v.total_ms), "causes": v.causes,
+                "cause": v.by_cause,
             })
         })
         .collect();
@@ -815,7 +816,7 @@ pub fn trace_result(app: &str, summary: &Summary, top: usize) -> Value {
     trace_result_with(app, summary, top, None)
 }
 
-/// [`trace_result`] with the app's `Commit` signposts ([`result_with`]).
+/// `trace_result` with the app's `Commit` signposts ([`result_with`]).
 pub fn trace_result_with(app: &str, summary: &Summary, top: usize, commits: Option<&[f64]>) -> Value {
     let window_ms = match (summary.first_s, summary.last_s) {
         (Some(first), Some(last)) => (last - first) * 1000.0,
@@ -1490,6 +1491,7 @@ mod tests {
                 instances: 1,
                 skips: Some(4),
                 causes: vec!["@self (parent Root)".into()],
+                by_cause: Some([("parent".to_owned(), 2), ("dynamic_property+parent".to_owned(), 1)].into_iter().collect()),
                 module: None,
                 app: None,
             }],
@@ -1509,6 +1511,8 @@ mod tests {
             l.as_str().is_some_and(|l| l.starts_with("frames: null: the trace has update passes") && l.contains("`Commit` signposts"))
         }));
         assert_eq!(plain["nodes"][0]["causes"], json!(["@self (parent Root)"]));
+        // Each update's cause, counted (#735).
+        assert_eq!(plain["nodes"][0]["cause"], json!({"parent": 2, "dynamic_property+parent": 1}));
 
         let commits = [10.02, 10.12, 10.3, 11.0];
         let r = trace_result_with("a", &summary, 5, Some(&commits));
@@ -1679,9 +1683,16 @@ mod tests {
         let stop = Box::new(move || {
             count.fetch_add(1, Ordering::SeqCst);
         });
-        let attached = Attached::attach(LogStream { reader: Box::new(reader), stop }, Duration::from_secs(5)).expect("attached");
+        let mut attached = Attached::attach(LogStream { reader: Box::new(reader), stop }, Duration::from_secs(5)).expect("attached");
         drop(writer);
-        // The grace lets the reader see the end before the stop would be sent.
+        // The reader has seen the end before the stop would be sent: waited for, not left to the
+        // grace, which a loaded host's scheduler can outrun.
+        let until = Instant::now() + Duration::from_secs(20);
+        while !attached.ended {
+            assert!(Instant::now() < until, "the reader reported the end");
+            attached.note_end();
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let text = attached.finish(Duration::from_millis(200), Duration::from_secs(5));
         assert_eq!(signaled.load(Ordering::SeqCst), 0);
         assert_eq!(signpost::commits(&text, Some(74), NS).len(), 1);

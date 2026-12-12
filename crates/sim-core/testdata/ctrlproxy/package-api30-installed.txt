@@ -1,0 +1,28 @@
+Packages:
+  Package [dev.jasonpearson.automobile.ctrlproxy] (1f3c9a7):
+    userId=10152
+    pkg=Package{5d2e8b1 dev.jasonpearson.automobile.ctrlproxy}
+    codePath=/data/app/~~Xk3vQ9mT1uZ0yq7sJ2bPAg==/dev.jasonpearson.automobile.ctrlproxy-4Hn0LwEoVd5cRz8mF1aGdQ==
+    resourcePath=/data/app/~~Xk3vQ9mT1uZ0yq7sJ2bPAg==/dev.jasonpearson.automobile.ctrlproxy-4Hn0LwEoVd5cRz8mF1aGdQ==
+    legacyNativeLibraryDir=/data/app/~~Xk3vQ9mT1uZ0yq7sJ2bPAg==/dev.jasonpearson.automobile.ctrlproxy-4Hn0LwEoVd5cRz8mF1aGdQ==/lib
+    primaryCpuAbi=null
+    secondaryCpuAbi=null
+    versionCode=7 minSdk=26 targetSdk=30
+    versionName=0.4.2-debug
+    splits=[base]
+    apkSigningVersion=2
+    flags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ]
+    dataDir=/data/user/0/dev.jasonpearson.automobile.ctrlproxy
+    timeStamp=2026-12-10 21:04:11
+    firstInstallTime=2026-12-10 21:04:11
+    lastUpdateTime=2026-12-10 21:04:11
+    installerPackageName=null
+    signatures=PackageSignatures{7a1c Signing Details [SigningDetails: signatures: [] ]}
+    installPermissionsFixed=true
+    pkgFlags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ]
+    User 0: ceDataInode=96428 deviceProtectedDataInode=0 installed=true hidden=false suspended=false distractionFlags=0 stopped=false notLaunched=false enabled=0 instant=false virtual=false
+      gids=[3003]
+
+Shared users:
+  SharedUser [android.uid.system] (d0c1):
+    userId=1000

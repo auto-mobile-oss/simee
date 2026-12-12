@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod act;
+pub mod audit;
 pub mod ax;
 pub mod ios_act;
 pub mod ios_automation;
@@ -22,8 +23,10 @@ pub mod ios_ax;
 pub mod ios_wire;
 pub mod keyboard;
 pub mod uiautomator;
+pub mod uiautomator_wire;
 pub mod watch;
 pub mod wire;
+pub mod xcui_debug;
 
 /// A box in `screen` pixels, the space `tap` takes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
