@@ -18,6 +18,32 @@ pub fn unknown_option_line(output: &str) -> Option<&str> {
     output.lines().map(str::trim).find(|l| l.strip_prefix("unknown option:").is_some_and(|f| !f.trim().is_empty()))
 }
 
+/// The flag that turns the refusal of boot-changing flags into a warning.
+pub const LENIENT_FLAG: &str = "-simee-lenient-flags";
+
+/// What starts the line [`boot_refusal`] returns, so a caller reading emu's output finds it.
+const REFUSAL_PREFIX: &str = "refusing stock flags that change what boots";
+
+/// The error for the `Opts::ignored` entries (`-name` or `-name value`) that stock would boot
+/// something else with (`Class::Boot`), or None when there are none. emu refuses them by default:
+/// ignoring `-kernel` or `-system` boots a different device than the script asked for.
+/// [`LENIENT_FLAG`] ignores them with a warning instead.
+pub fn boot_refusal(ignored: &[String]) -> Option<String> {
+    let flags: Vec<&str> = ignored.iter().map(String::as_str).filter(|e| class_of_entry(e) == Class::Boot).collect();
+    (!flags.is_empty()).then(|| {
+        format!(
+            "{REFUSAL_PREFIX}, which emu doesn't implement: {} (pass {LENIENT_FLAG} to ignore them with a warning; docs/android.md, SDK emulator flags)",
+            flags.join(" ")
+        )
+    })
+}
+
+/// The line of an emu's output (its stderr or log) that says why it refused its command line: an
+/// unknown option ([`unknown_option_line`]) or boot-changing flags ([`boot_refusal`]).
+pub fn flag_error_line(output: &str) -> Option<&str> {
+    unknown_option_line(output).or_else(|| output.lines().map(str::trim).find(|l| l.contains(REFUSAL_PREFIX)))
+}
+
 /// What ignoring a flag costs the script that passed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
@@ -294,6 +320,27 @@ mod tests {
         assert_eq!((s.class, s.takes_value), (Class::Harmless, false));
         assert_eq!(lookup("debug-metrics").map(|s| s.class), Some(Class::Harmless));
         assert!(lookup("frobnicate").is_none());
+    }
+
+    #[test]
+    fn boot_flags_are_refused_by_name_and_the_others_are_not() {
+        let e = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(boot_refusal(&e(&["-no-skin", "-dns-server 8.8.8.8", "-qemu -m 2"])), None);
+        let m = boot_refusal(&e(&["-kernel /k", "-no-skin", "-writable-system"])).expect("refused");
+        assert!(m.contains("-kernel /k -writable-system") && !m.contains("-no-skin"), "{m}");
+        assert!(m.contains(LENIENT_FLAG), "{m}");
+        for f in BOOT_VALUE.iter().chain(BOOT_SWITCH) {
+            assert!(boot_refusal(&e(&[&format!("-{f}")])).is_some(), "-{f}");
+        }
+    }
+
+    #[test]
+    fn the_flag_error_line_finds_either_refusal() {
+        let m = boot_refusal(&["-system s".to_string()]).expect("refused");
+        let out = format!("warning\nemu: error: {m}\n");
+        assert!(flag_error_line(&out).is_some_and(|l| l.contains("-system s")));
+        assert_eq!(flag_error_line("unknown option: -x\nplease use -help"), Some("unknown option: -x"));
+        assert_eq!(flag_error_line("booting"), None);
     }
 
     #[test]

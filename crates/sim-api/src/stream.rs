@@ -73,8 +73,8 @@ fn turns_busy() -> String {
 /// The most characters of `text` one device `type` call takes, so a message never holds the device
 /// for long (iOS paces a key report every 3 ms).
 const INPUT_CHUNK_CHARS: usize = 256;
-/// How long stopping waits for the device call in flight before it leaves the input thread to
-/// finish alone.
+/// How long stopping waits, by default, for the device call in flight before it leaves the input
+/// thread to finish alone.
 const INPUT_JOIN: Duration = Duration::from_secs(2);
 /// How often `stream_start` looks at whether its caller canceled it.
 const CANCEL_POLL: Duration = Duration::from_millis(25);
@@ -607,6 +607,8 @@ pub(crate) struct Streams {
     make_input: MakeInput,
     ttl: Duration,
     start_timeout: Duration,
+    /// How long a stop waits for the device call in flight (see [`INPUT_JOIN`]).
+    input_join: Duration,
     /// The encoders streams share (and, in time, recorders).
     hubs: Arc<Hubs>,
     entries: Mutex<HashMap<String, Entry>>,
@@ -627,6 +629,7 @@ impl Streams {
             make_input,
             ttl: LEASE_TTL,
             start_timeout: START_TIMEOUT,
+            input_join: INPUT_JOIN,
             hubs: Arc::new(Hubs::new()),
             entries: Mutex::default(),
             added: Condvar::new(),
@@ -638,6 +641,13 @@ impl Streams {
     #[cfg(test)]
     pub(crate) fn with_hubs(mut self, hubs: Arc<Hubs>) -> Streams {
         self.hubs = hubs;
+        self
+    }
+
+    /// These streams waiting `join` (not [`INPUT_JOIN`]) for a device call at stop.
+    #[cfg(test)]
+    pub(crate) fn with_input_join(mut self, join: Duration) -> Streams {
+        self.input_join = join;
         self
     }
 
@@ -740,6 +750,7 @@ impl Streams {
             media: self.media.clone(),
             whip: self.whip.clone(),
             make_input: self.make_input.clone(),
+            input_join: self.input_join,
         };
         let spawned = std::thread::Builder::new().name("simee-stream".into()).spawn(move || worker.run(ready_tx));
         match spawned {
@@ -1022,6 +1033,7 @@ struct Worker {
     media: Arc<dyn Media>,
     whip: Arc<dyn Whip>,
     make_input: MakeInput,
+    input_join: Duration,
 }
 
 impl Worker {
@@ -1095,7 +1107,7 @@ impl Worker {
         }
         // The DELETE is sent; a device call still running is waited for only briefly.
         if let Some((handle, done)) = input_thread {
-            match done.recv_timeout(INPUT_JOIN) {
+            match done.recv_timeout(self.input_join) {
                 Err(RecvTimeoutError::Timeout) => drop(handle),
                 _ => drop(handle.join()),
             }
@@ -1918,6 +1930,10 @@ pub(crate) mod tests {
         slow_turns: Arc<AtomicU64>,
     }
 
+    /// The stop wait the fixture's streams use, so a test that leaves a slow device call running
+    /// doesn't wait out the real [`INPUT_JOIN`].
+    const FIXTURE_INPUT_JOIN: Duration = Duration::from_millis(100);
+
     fn fixture_with(whip: FakeWhip, media: FakeMedia) -> Fixture {
         let clock = Arc::new(FakeClock(Mutex::new(Instant::now())));
         let whip = Arc::new(FakeWhip { clock: Some(clock.clone()), ..whip });
@@ -1932,7 +1948,7 @@ pub(crate) mod tests {
         let make: MakeInput = Arc::new(move || {
             Box::new(FakeInput { calls: tx.clone(), screen: size.clone(), slow: pace.clone(), slow_turns: turns.clone() })
         });
-        let streams = Streams::new(clock.clone(), media.clone(), whip.clone(), make);
+        let streams = Streams::new(clock.clone(), media.clone(), whip.clone(), make).with_input_join(FIXTURE_INPUT_JOIN);
         Fixture { streams, clock, whip, media, calls, screen, slow, slow_turns }
     }
 
@@ -2888,7 +2904,7 @@ pub(crate) mod tests {
         std::thread::sleep(ms(100));
         let began = Instant::now();
         let stopped = f.call("stream_stop", json!({"stream_id": "stream-1"})).expect("stop");
-        assert!(began.elapsed() < Duration::from_secs(4), "stop took {:?}", began.elapsed());
+        assert!(began.elapsed() < FIXTURE_INPUT_JOIN * 5, "stop took {:?}", began.elapsed());
         assert_eq!(stopped["deleted"], true, "{stopped}");
         assert_eq!(f.whip.log().last().map(String::as_str), Some(format!("DELETE {URL}/session-0").as_str()));
     }
