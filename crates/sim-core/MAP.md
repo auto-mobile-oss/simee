@@ -65,6 +65,7 @@
 - `documents.rs` (`add_files`' documents, #3047: the formats by extension and by first bytes (PDF, text, RTF, zip-based Office, OpenDocument and EPUB, OLE Office, gzip, tar, 7z), which must agree, their MIME types, the downloads and documents locations on each platform, iOS's names and `file://` URIs)
 - `dtx.rs` (the DTX message codec of `testmanagerd`, #3350: the fragment header, reassembly that refuses out-of-order fragments, the payload header, the auxiliary argument section, and selector and arguments as keyed archives)
 - `doctor.rs` (`doctor`, #2382: a host's facts as `{area, id, status, finding, fix}` rows: the support matrix per feature (KVM on Linux, WHPX on Windows, a Mac's chip and Xcode), Android's SDK, adb, renderer, images and `emu`, Xcode's license and first launch, free disk and the console ports; every warn and fail has a fix; tested on fake hosts)
+- `emu_flags.rs` (the SDK emulator flags `emu` knows but does not act on, classed harmless, unsupported or boot-changing, and stock's exact refusal of an unknown flag; docs/android.md "SDK emulator flags"; #3274)
 - `emu_help.rs` (what to say when `emu` is missing or unsigned, #2368: the places looked, the install route per package type, the embedded hypervisor entitlements plist written to the state dir, the full `codesign` command)
 - `entropy.rs` (OS random bytes: tokens, ids, the guest's rng; Windows has no `/dev/urandom`)
 - `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere)
