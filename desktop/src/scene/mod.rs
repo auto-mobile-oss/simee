@@ -195,16 +195,18 @@ pub fn set_software(on: bool) {
 
 /// Whether the process is rendering a take (a frame-exact clip, not real time): it draws at its
 /// scripted detail and quality whatever the adapter costs, so a CPU adapter's step-down is off.
-static TAKE: AtomicBool = AtomicBool::new(false);
-
-/// Marks the process as rendering a take, or not (#3658).
-pub fn set_take(on: bool) {
-    TAKE.store(on, Ordering::Relaxed);
+/// Set by `SIMEE_SCENE_TAKE=1`, read once (#3658); a unit test is never one.
+fn take() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    static TAKE: LazyLock<bool> = LazyLock::new(|| std::env::var("SIMEE_SCENE_TAKE").is_ok_and(|v| matches!(v.trim(), "1" | "true")));
+    *TAKE
 }
 
 /// Whether the scene steps down for a CPU adapter: it is on one and no take is rendering.
 fn software() -> bool {
-    steps_down(SOFTWARE.load(Ordering::Relaxed), TAKE.load(Ordering::Relaxed))
+    steps_down(SOFTWARE.load(Ordering::Relaxed), take())
 }
 
 /// [`software`] with its inputs: a take keeps its scripted quality on a CPU adapter.
