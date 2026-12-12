@@ -422,3 +422,5 @@ conflict. Don't put tables, headings or text that depends on order here.
   shared 4-core Linux VM (not a quiet host, one round, not publishable): 0.4 µs in memory, 1.4 µs for the `stat`, 35 µs
   (one caller) and 39 µs (four threads) per call through the file. Needs a quiet-host run on the Mac:
   `cargo test -p simee-core --release --lib device_lease_store::tests::gate_cost -- --ignored --nocapture`.
+
+- Android per-app sampling cost (#678, [research](research/android-app-usage.md)): guest CPU per sample of #666's one `adb shell` per sample against the resident session `simee serve` now keeps per device, from adbd's and the loop shell's `/proc/<pid>/stat` ticks over 20 or more samples, and the farm `settle` bench with the sampler on and off, on an API 36 AVD under the quiet-host protocol. Only smoke runs exist (2026-12-12, host load 90 to 120 on 16 CPUs): 33 to 34.5 ms guest and about 11 ms host CPU per one-shot call against 24 to 24.7 ms guest and about 3 ms host per resident pass, so no row is published.
