@@ -172,6 +172,9 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "screenshot_compare",
     "screen_compare",
     "gym_check",
+    // The SDK channel reaches a phone through an `adb reverse` port (#3338, docs/design/sdk-channel.md).
+    "sdk_request",
+    "sdk_capabilities",
     // Each step is a call that declares its own support (#3339).
     "plan_run",
     "plan_status",

@@ -204,6 +204,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "plan_run" => Danger,
         "plan_status" => Read,
         "plan_cancel" => Set,
+        // A request can run a trigger or reset the app's keystore; the capabilities are a read (#3338).
+        "sdk_request" => Danger,
+        "sdk_capabilities" => Read,
         // Replaces whatever host file is at the caller's path (like `export`); with bodies or reveal
         // it writes secrets too (`call_effect`).
         "network_har" => Danger,
@@ -614,6 +617,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "ui_updates" | "a11y_tree" | "a11y_element" | "method_trace" | "observe" | "watch" | "observe_stop" | "profile_vm"
         | "hit_test" | "foreground" | "highlight" | "screenshot_compare" | "screen_compare" | "gym_check" => Observe,
         "plan_run" | "plan_status" | "plan_cancel" => Host,
+        "sdk_request" | "sdk_capabilities" => Debug,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
         | "repair_input" | "siri" => Input,

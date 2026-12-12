@@ -230,6 +230,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "params" if method == "plan_run" => Obj,
         "screenshots" if method == "plan_run" => Str,
         "run" if matches!(method, "plan_run" | "plan_status" | "plan_cancel") => Str,
+        // sdk_request (#3338): its object payload, a deadline in ms, one of the app's processes.
+        "payload" if method == "sdk_request" => Obj,
+        "timeout_ms" if method == "sdk_request" => Int,
+        "process" if matches!(method, "sdk_request" | "sdk_capabilities") => Str,
         // touch_latency (#2521): how many inputs to time.
         "samples" if method == "touch_latency" => Int,
         "bytes" if method == "record_ring" => Int,

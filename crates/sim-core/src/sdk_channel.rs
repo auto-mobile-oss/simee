@@ -705,6 +705,7 @@ impl Known {
     }
 }
 
+pub mod capability;
 pub mod conn;
 pub mod ring;
 

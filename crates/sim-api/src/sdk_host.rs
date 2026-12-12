@@ -14,7 +14,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -100,7 +100,17 @@ pub struct Connected {
     pub capabilities: Value,
 }
 
+/// The hosts of this process, one per device id: what the API methods and the listeners
+/// (#2479, #2480) both reach a device's channel through.
+static HOSTS: OnceLock<Mutex<HashMap<String, SdkHost>>> = OnceLock::new();
+
 impl SdkHost {
+    /// The host of `device` (an AVD name or a simulator's UDID), made on first use.
+    pub fn of_device(device: &str) -> Self {
+        let mut hosts = HOSTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        hosts.entry(device.to_owned()).or_insert_with(|| SdkHost::new(device)).clone()
+    }
+
     pub fn new(device: &str) -> Self {
         let inner = Inner {
             device: device.to_owned(),
@@ -148,6 +158,18 @@ impl SdkHost {
                 Connected { bundle_id: c.bundle.clone(), process: c.process.clone(), capabilities: c.capabilities.clone() }
             })
             .collect()
+    }
+
+    /// The newest connection of `bundle_id` (the one named by `process`, when given): the one
+    /// `request` sends to, so an app that restarted answers from its new process.
+    pub fn newest(&self, bundle_id: &str, process: Option<&str>) -> Option<Connected> {
+        let state = self.state();
+        let (_, c) = state
+            .conns
+            .iter()
+            .filter(|(_, c)| c.bundle == bundle_id && process.is_none_or(|p| c.process == p))
+            .max_by_key(|(id, _)| **id)?;
+        Some(Connected { bundle_id: c.bundle.clone(), process: c.process.clone(), capabilities: c.capabilities.clone() })
     }
 
     /// Send the newest connection of `bundle_id` (the one named by `process`, when given) a

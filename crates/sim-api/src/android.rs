@@ -2611,6 +2611,9 @@ mod tests {
                         | "haptics"
                         // Native only, over CtrlProxy's WebSocket: `android_prototype/tests.rs` drives it on a fake CtrlProxy.
                         | "prototype"
+                        // Native only, over the SDK channel: `sdk_request/tests.rs` drives them against a fake SDK.
+                        | "sdk_request"
+                        | "sdk_capabilities"
                         | "push_file"
                         | "pull_file"
                         | "wake_and_unlock"

@@ -1023,6 +1023,34 @@ enum Cmd {
     PlanStatus { run: String },
     /// Cancel a running plan: the step in progress finishes, then the run ends `canceled`.
     PlanCancel { run: String },
+    /// What an app's SDK declared over the SDK channel, as JSON (docs/design/sdk-channel.md).
+    SdkCapabilities {
+        device: String,
+        bundle_id: String,
+        /// One of the app's processes (default: the newest connection).
+        #[arg(long)]
+        process: Option<String>,
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Ask an app's SDK something over the SDK channel and print its answer as JSON: `screen_identity`,
+    /// `trigger`, `observation.snapshot`, `webview.snapshot`, `car.templates`, an app-defined capability...
+    SdkRequest {
+        device: String,
+        bundle_id: String,
+        kind: String,
+        /// The request's payload, a JSON object (default `{}`).
+        #[arg(long)]
+        payload: Option<String>,
+        /// How long to wait for the answer in milliseconds (default 10000, at most 30000).
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// One of the app's processes (default: the newest connection).
+        #[arg(long)]
+        process: Option<String>,
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Android: an app's scheduled jobs as JSON (all apps' without --bundle-id); with --run `<id>`
     /// (and --bundle-id), start that job now.
     Jobs {
@@ -3495,6 +3523,17 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::PlanStatus { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_status", json!({"run": run}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
+        Cmd::SdkCapabilities { device, bundle_id, process, backend } => {
+            let params = json!({"device": device, "bundle_id": bundle_id, "process": process, "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("sdk_capabilities", params)?)?)?
+        }
+        Cmd::SdkRequest { device, bundle_id, kind, payload, timeout_ms, process, backend } => {
+            let payload: Option<serde_json::Value> =
+                payload.as_deref().map(serde_json::from_str).transpose().map_err(|e| anyhow::anyhow!("--payload is JSON: {e}"))?;
+            let params = json!({"device": device, "bundle_id": bundle_id, "kind": kind, "payload": payload, "timeout_ms": timeout_ms,
+                "process": process, "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("sdk_request", params)?)?)?
+        }
         Cmd::AppState { device, bundle_id, backend } => {
             let r = call("app_state", json!({"device": device, "bundle_id": bundle_id, "backend": backend}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?

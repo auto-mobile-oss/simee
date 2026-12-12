@@ -182,7 +182,7 @@ crate:
   `audio_capture_start`, `stream_start`, `stream_stop` and `network_har` (it replaces the file it writes) are marked destructive (they run code, reboot or restart
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `reset`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`, `push_file`, `pull_file`,
-  `reset_keychain`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`, `db_exec`, `plan_run`,
+  `reset_keychain`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`, `db_exec`, `plan_run`, `sdk_request`,
   `unlink`, `perf_baseline`, `perf_record_delete`, `mem_artifact_delete`, `perf_retention`, `recording_export`, `recording_delete`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup`, `reclaim` (`perf_retention`: a shorter retention deletes history, so a call that names a limit confirms; one that only reads doesn't). (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
   `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
   is refused it and any other confirms it, as `network_har` does with `bodies: true` or `reveal: true` ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
@@ -411,6 +411,8 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `vehicle`
   - `carplay`
 - `debug`
+  - `sdk_capabilities`
+  - `sdk_request`
   - `jobs`
   - `alarms`
   - `haptics`
@@ -898,6 +900,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `touch_latency`
 - `gym_check`
 - `plan_run`
+- `sdk_request`
 - `boot`
 - `boot_many`
 - `fault`

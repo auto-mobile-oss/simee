@@ -42,6 +42,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "gym_check",
     // Runs a whole plan: every step is a device call, with retries and waits (#3339).
     "plan_run",
+    // Waits for the app's answer, up to its `timeout_ms` (30 s at most) (#3338).
+    "sdk_request",
     "boot",
     "boot_many",
     // `memory_pressure` waits up to 120 s for the holder to fill its memory (#2514).
