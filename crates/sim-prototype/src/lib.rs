@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod a11y;
 pub mod budget;
 pub mod bundle;
 pub mod capability;
@@ -35,6 +36,7 @@ mod repeat;
 mod request_checks;
 pub mod revisions;
 mod routes;
+pub mod saved;
 mod semantic;
 mod shared_element;
 mod state_types;

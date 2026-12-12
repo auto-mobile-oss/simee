@@ -147,6 +147,8 @@ pub(crate) struct Env {
     pub wrappers: Vec<Vec<String>>,
     /// Whether the host is booting or settling devices: the worker waits.
     pub busy: fn() -> bool,
+    /// How long the worker sleeps between checks of `busy`.
+    pub busy_poll: Duration,
     /// Makes a file's bytes, or a directory's entries, durable.
     pub sync: fn(&Path) -> io::Result<()>,
     /// Whether a finished file is the recording's WebM: `(file, span_ns, offset_ns, frame_interval_ns)`.
@@ -163,6 +165,7 @@ impl Env {
             ffmpeg: report,
             wrappers: priority_wrappers(std::env::consts::OS, |n| sim_core::exe::find(n).is_some()),
             busy: host_busy,
+            busy_poll: BUSY_POLL,
             sync: sync_path,
             verify,
             stop: crate::shutdown::shutting_down,
@@ -619,6 +622,7 @@ pub mod tear {
                     },
                     wrappers: Vec::new(),
                     busy: || false,
+                    busy_poll: Duration::from_millis(10),
                     sync: |_| Ok(()),
                     verify: |_, _, _, _| Ok(()),
                     stop: || STOP.load(Ordering::SeqCst),
@@ -692,7 +696,7 @@ pub(crate) fn run_job(store: &RecordingStore, env: &Env, device: &str, id: &str)
         .filter(|p| *p != Preset::Off)
         .unwrap_or(Preset::Size);
     while (env.busy)() {
-        std::thread::sleep(BUSY_POLL);
+        std::thread::sleep(env.busy_poll);
     }
     store.update(device, id, |m| set_state(m, VideoState::Transcoding)).map_err(|e| e.to_string())?;
     let started = Instant::now();
@@ -774,7 +778,7 @@ pub(crate) fn retry_audio(store: &RecordingStore, env: &Env, device: &str, id: &
     }
     let dir = recording.dir;
     while (env.busy)() {
-        std::thread::sleep(BUSY_POLL);
+        std::thread::sleep(env.busy_poll);
     }
     let result = remux_audio(env, &dir, &m, id);
     progress_map().remove(id);
