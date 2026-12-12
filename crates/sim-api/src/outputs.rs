@@ -1233,6 +1233,21 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             failed?: [{device: string, error: string}], quarantined?: [string], removed?: [string], errors?: [string], error?: string}]}"#,
     ),
     (
+        "session_open",
+        r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",
+            requirement: object, lease: {owner: string, expires_at_ms: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}}"#,
+    ),
+    (
+        "session_close",
+        r#"{session: string, state: "closed", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create", requirement: object,
+            lease: {owner: string, expires_at_ms: number}, receipt: object, released: boolean, reset: boolean, close_reason: string, reset_error?: string}"#,
+    ),
+    (
+        "sessions",
+        r#"{sessions: [{session: string, state: "open"|"closed"|"failed", device: string, platform: "android"|"ios", owner: string,
+            admission?: "reuse"|"create", requirement: object, lease: {owner: string, expires_at_ms: number}, receipt: object}]}"#,
+    ),
+    (
         "sdk_capabilities",
         r#"{device: string, bundle_id: string, process: string, declared: [string], capabilities: {capabilities: [{id: string, version: number}]},
             backend_used: "native"}"#,

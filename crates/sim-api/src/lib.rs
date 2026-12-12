@@ -108,6 +108,7 @@ mod lease;
 mod plan_run;
 mod pool_runner;
 mod sdk_request;
+mod session_broker;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_logs;

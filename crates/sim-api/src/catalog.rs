@@ -209,6 +209,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // `pools` reads files and the farm; `pool_run` boots, parks and shuts down the pool's members (#3435).
         "pools" => Read,
         "pool_run" => Act,
+        // `sessions` reads the store; opening takes a lease and may boot, closing resets the device (#3434).
+        "sessions" => Read,
+        "session_open" | "session_close" => Act,
         // A request can run a trigger or reset the app's keystore; the capabilities are a read (#3338).
         "sdk_request" => Danger,
         "sdk_capabilities" => Read,
@@ -625,7 +628,7 @@ pub fn group(method: &str) -> Option<Group> {
         "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs"
         | "ui_updates" | "a11y_tree" | "a11y_element" | "method_trace" | "observe" | "watch" | "observe_stop" | "profile_vm"
         | "sdk_events" | "hit_test" | "foreground" | "highlight" | "screenshot_compare" | "screen_compare" | "gym_check" => Observe,
-        "plan_run" | "plan_status" | "plan_cancel" | "pools" | "pool_run" => Host,
+        "plan_run" | "plan_status" | "plan_cancel" | "pools" | "pool_run" | "session_open" | "session_close" | "sessions" => Host,
         "sdk_request" | "sdk_capabilities" => Debug,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"

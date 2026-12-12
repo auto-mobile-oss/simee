@@ -1,0 +1,508 @@
+//! `session_open`, `session_close` and `sessions` (#3434): the broker's sessions over its pure
+//! parts (`sim_core::broker`: the requirement model, receipts, crash recovery) and the method
+//! table (`devices`, `farm_status`, `boot`, `reset`, `device_lease` through [`Methods`]), so tests
+//! run a fake table and no device.
+//!
+//! - `session_open` reads `requirements` ([`Requirement`], or AutoMobile's schemaVersion 1 form), lists `devices`, and takes the lease
+//!   of the first matching device nobody holds: a booted one is a `reuse`; a shut-down one is
+//!   booted (a `create`) when the host's verdict from `farm_status` admits it. A second open of
+//!   one requirement skips the device the first holds. With every match held, or the host on hold
+//!   or backoff, it is refused with a retryable code (`device_cap`, `host_hold`, `host_backoff`).
+//! - `session_close` resets the device (`reset` `apply`) under the session's own lease, then
+//!   releases the lease. A reset that fails still releases; the receipt says `pending`.
+//! - A session is a line of `<state dir>/broker/sessions.jsonl`, rewritten atomically under a
+//!   file lock, with its [`SessionReceipt`] (closed sessions stay as receipts until retention
+//!   prunes them). Every call first runs [`recover`]: the store's open sessions and the devices
+//!   `devices` lists go through `sim_core::broker::recovery::decide`. A live device is reattached
+//!   (its lease taken again if the table lost it); a missing one fails its session; a lapsed
+//!   lease closes it.
+//!
+//! Not yet: `apps` and `state` of a requirement are recorded and not installed or restored;
+//! a requirement no device matches is refused (`unsupported_hardware`) rather than a device
+//! created; `admission: wait` queues nothing (a refusal says when to retry); there is no
+//! catalog or defaults source, so a requirement matches the device rows as `devices` lists them
+//! (hardware by device type or name, `os` against an `os_version` field when the row has one).
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sim_api_core::Methods;
+use sim_core::broker::admission::Code;
+use sim_core::broker::pool::{Platform as PoolPlatform, Verdict};
+use sim_core::broker::receipt::{
+    Acquisition, AcquisitionOutcome, AcquisitionPhases, Admission, DEFAULT_RETENTION_DAYS, Release, RevertCounts, SessionReceipt,
+};
+use sim_core::broker::recovery::{self, Action, DeviceRow, LeaseRow, LeaseState, Liveness, ReleaseOutcome};
+use sim_core::broker::requirement::{Hardware, Requirement, from_automobile_v1};
+use sim_core::platform::Platform;
+
+use crate::methods::Session;
+use crate::params::str_param;
+
+pub(crate) const METHODS: &[&str] = &["session_open", "session_close", "sessions"];
+
+pub(crate) fn is_method(method: &str) -> bool {
+    METHODS.contains(&method)
+}
+
+const NO_STATE: &str = "no state directory for the broker: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR";
+/// How long a session's lease lasts when `ttl_s` isn't given: the longest `device_lease` allows.
+const DEFAULT_TTL_S: u64 = 3600;
+const DAY_MS: u64 = 86_400_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Open,
+    Closed,
+    /// Ended by recovery: its device was lost.
+    Failed,
+}
+
+/// One line of the store.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Record {
+    session: String,
+    /// The owner its lease carries.
+    owner: String,
+    device: String,
+    platform: Platform,
+    requirement: Requirement,
+    state: State,
+    /// When the lease lapses, milliseconds since the Unix epoch.
+    expires_at_ms: u64,
+    receipt: SessionReceipt,
+}
+
+/// The sessions file, under a lock for each change.
+struct Store {
+    path: PathBuf,
+}
+
+impl Store {
+    fn new(state: &Path) -> Store {
+        Store { path: state.join("broker").join("sessions.jsonl") }
+    }
+
+    /// Reads the records, applies `f` and writes them back, all under the file lock.
+    fn update<T>(&self, f: impl FnOnce(&mut Vec<Record>) -> T) -> Result<T, String> {
+        let dir = self.path.parent().ok_or("no directory for the sessions")?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+        let lock_path = self.path.with_extension("lock");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|e| format!("can't open {}: {e}", lock_path.display()))?;
+        lock.lock().map_err(|e| format!("can't lock {}: {e}", lock_path.display()))?;
+        let mut records = self.read()?;
+        let out = f(&mut records);
+        let mut text = String::new();
+        for r in &records {
+            text.push_str(&serde_json::to_string(r).map_err(|e| e.to_string())?);
+            text.push('\n');
+        }
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let tmp = self.path.with_extension(format!("jsonl.{}-{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        std::fs::write(&tmp, text)
+            .and_then(|()| std::fs::rename(&tmp, &self.path))
+            .map_err(|e| format!("can't write {}: {e}", self.path.display()))?;
+        Ok(out)
+    }
+
+    fn read(&self) -> Result<Vec<Record>, String> {
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(format!("can't read {}: {e}", self.path.display())),
+        };
+        text.lines()
+            .filter(|l| !l.trim().is_empty())
+            .enumerate()
+            .map(|(i, l)| serde_json::from_str(l).map_err(|e| format!("{} line {}: {e}", self.path.display(), i + 1)))
+            .collect()
+    }
+}
+
+/// A refusal as the error text of a call: the code first, then what to do, and when to retry.
+fn refuse(code: Code, message: impl std::fmt::Display) -> String {
+    match code.retry_after_ms() {
+        Some(ms) => format!("{}: {message} (retryable, retry_after_ms {ms})", code.as_str()),
+        None => format!("{}: {message}", code.as_str()),
+    }
+}
+
+/// A device as `devices` lists it.
+struct Listed {
+    id: String,
+    booted: bool,
+    row: Value,
+}
+
+fn list_devices(t: &mut dyn Methods, platform: Platform) -> Result<Vec<Listed>, String> {
+    let platform = match platform {
+        Platform::Android => "android",
+        Platform::Ios => "ios",
+    };
+    let v = t.call("devices", &json!({"platform": platform})).map_err(|e| format!("devices: {e}"))?;
+    Ok(v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| {
+            let id = d["udid"].as_str()?.to_owned();
+            Some(Listed { booted: d["state"] == "Booted", id, row: d.clone() })
+        })
+        .collect())
+}
+
+/// Whether a listed device satisfies the requirement. A field the row doesn't carry never does.
+fn satisfies(req: &Requirement, d: &Listed) -> bool {
+    let row = &d.row;
+    if row["available"] == false {
+        return false;
+    }
+    let text = |k: &str| row[k].as_str();
+    if let Some(p) = text("platform")
+        && serde_json::to_value(req.platform).ok().as_ref().and_then(Value::as_str).is_some_and(|want| !want.eq_ignore_ascii_case(p))
+    {
+        return false;
+    }
+    if let Some(ff) = req.form_factor
+        && text("form_factor") != Some(ff.as_str())
+    {
+        return false;
+    }
+    if let Some(sub) = req.sub_platform
+        && text("sub_platform") != Some(sub.as_str())
+    {
+        return false;
+    }
+    match &req.hardware {
+        None => {}
+        Some(Hardware::Exact(name)) => {
+            let hit = |k: &str| text(k).is_some_and(|v| v.eq_ignore_ascii_case(name));
+            if !(hit("device_type_id") || hit("name") || hit("udid")) {
+                return false;
+            }
+        }
+        Some(Hardware::Archetype(a)) if text("form_factor") != Some(a.0.as_str()) => return false,
+        Some(Hardware::Archetype(_)) => {}
+    }
+    match (&req.os, text("os_version")) {
+        (None, _) => true,
+        (Some(os), Some(v)) => os.matches(v),
+        (Some(_), None) => false,
+    }
+}
+
+/// The profile key receipts group by: the requirement as the device must be, without its apps.
+fn profile_key(req: &Requirement) -> String {
+    let mut r = req.clone();
+    r.apps.clear();
+    serde_json::to_string(&r).unwrap_or_default()
+}
+
+fn owner_of(session: &str) -> String {
+    format!("session:{session}")
+}
+
+fn new_session_id(now_ms: u64) -> String {
+    static N: AtomicU64 = AtomicU64::new(0);
+    format!("ses_{now_ms:x}_{:x}_{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
+}
+
+fn lease(t: &mut dyn Methods, device: &str, action: &str, owner: &str, ttl_s: u64) -> Result<Value, String> {
+    t.call("device_lease", &json!({"device": device, "action": action, "owner": owner, "ttl_s": ttl_s, "persist": true}))
+}
+
+/// Whether `device`'s lease is held by anyone (an unreadable one counts as held).
+fn held(t: &mut dyn Methods, device: &str) -> bool {
+    t.call("device_lease", &json!({"device": device, "action": "status"})).map_or(true, |v| v["held"] == true)
+}
+
+fn pool_platform(p: Platform) -> PoolPlatform {
+    match p {
+        Platform::Android => PoolPlatform::Android,
+        Platform::Ios => PoolPlatform::Ios,
+    }
+}
+
+/// `session_open`.
+pub(crate) fn open(t: &mut dyn Methods, state: &Path, p: &Value, now_ms: u64) -> Result<Value, String> {
+    let store = Store::new(state);
+    recover(t, &store, now_ms)?;
+    let wire = p.get("requirements").ok_or("missing `requirements`: session_open needs {platform, form_factor?, hardware?, os?}")?;
+    // AutoMobile's `SessionDeviceRequirement` names its `schemaVersion`; simee's own form doesn't.
+    let req = if wire.get("schemaVersion").is_some() { from_automobile_v1(wire) } else { Requirement::from_json(wire) }
+        .map_err(|r| refuse(r.code.into(), &r.message))?;
+    let ttl_s = p.get("ttl_s").and_then(Value::as_u64).filter(|t| (1..=3600).contains(t)).unwrap_or(DEFAULT_TTL_S);
+    let devices = list_devices(t, req.platform)?;
+    let open_devices: Vec<String> = store.read()?.into_iter().filter(|r| r.state == State::Open).map(|r| r.device).collect();
+    let mut candidates: Vec<&Listed> = devices.iter().filter(|d| satisfies(&req, d) && !open_devices.contains(&d.id)).collect();
+    if candidates.is_empty() && !devices.iter().any(|d| satisfies(&req, d)) {
+        return Err(refuse(Code::UnsupportedHardware, "no device matches the requirement (creating one isn't done yet)"));
+    }
+    // Booted devices first: a reuse costs no boot.
+    candidates.sort_by_key(|d| !d.booted);
+    let session = new_session_id(now_ms);
+    let owner = owner_of(&session);
+    let mut verdict = Verdict::Admit;
+    let mut reasons = Vec::new();
+    for d in candidates {
+        if held(t, &d.id) {
+            continue;
+        }
+        if !d.booted {
+            let host = crate::pool_runner::host(t, pool_platform(req.platform));
+            verdict = host.verdict;
+            if verdict != Verdict::Admit {
+                reasons.extend(host.held_by);
+                continue;
+            }
+        }
+        if lease(t, &d.id, "acquire", &owner, ttl_s).is_err() {
+            continue;
+        }
+        let mut phases = AcquisitionPhases::default();
+        if !d.booted {
+            let started = std::time::Instant::now();
+            if let Err(e) = t.call("boot", &json!({"device": d.id, "owner": owner})) {
+                let _ = lease(t, &d.id, "release", &owner, ttl_s);
+                reasons.push(format!("boot {}: {e}", d.id));
+                continue;
+            }
+            phases.boot_ms = Some(started.elapsed().as_millis() as u64);
+        }
+        let done = now_ms + phases.boot_ms.unwrap_or(0);
+        phases.total_ms = Some(done - now_ms);
+        let receipt = SessionReceipt {
+            session: session.clone(),
+            profile: profile_key(&req),
+            acquisition: Some(Acquisition {
+                admission: if d.booted { Admission::Reuse } else { Admission::Create },
+                verdict: Some("admit".into()),
+                reasons: Vec::new(),
+                outcome: AcquisitionOutcome::Ready,
+                started_at_ms: now_ms,
+                completed_at_ms: Some(done),
+                phases,
+            }),
+            release: None,
+        };
+        let record = Record {
+            session: session.clone(),
+            owner: owner.clone(),
+            device: d.id.clone(),
+            platform: req.platform,
+            requirement: req.clone(),
+            state: State::Open,
+            expires_at_ms: now_ms + ttl_s * 1000,
+            receipt,
+        };
+        store.update(|rs| rs.push(record.clone()))?;
+        return Ok(record_json(&record));
+    }
+    if verdict != Verdict::Admit {
+        let code = if verdict == Verdict::Backoff { Code::HostBackoff } else { Code::HostHold };
+        return Err(refuse(code, format!("the host verdict is {verdict:?}{}", join_reasons(&reasons))));
+    }
+    Err(refuse(Code::DeviceCap, format!("every matching device is held{}", join_reasons(&reasons))))
+}
+
+fn join_reasons(reasons: &[String]) -> String {
+    if reasons.is_empty() { String::new() } else { format!(" ({})", reasons.join("; ")) }
+}
+
+fn record_json(r: &Record) -> Value {
+    json!({
+        "session": r.session, "state": r.state, "device": r.device, "platform": r.platform, "owner": r.owner,
+        "requirement": r.requirement, "lease": {"owner": r.owner, "expires_at_ms": r.expires_at_ms},
+        "admission": r.receipt.acquisition.as_ref().map(|a| a.admission), "receipt": r.receipt,
+    })
+}
+
+/// Resets the device under the session's lease, releases the lease and marks the record closed.
+fn finish(t: &mut dyn Methods, store: &Store, session: &str, now_ms: u64, outcome: &str) -> Result<Value, String> {
+    let record =
+        store.read()?.into_iter().find(|r| r.session == session).ok_or_else(|| format!("no session `{session}`: `sessions` lists them"))?;
+    if record.state != State::Open {
+        return Err(format!("session `{session}` is already {}", serde_json::to_value(record.state).unwrap_or_default()));
+    }
+    let reset = t.call("reset", &json!({"device": record.device, "action": "apply", "owner": record.owner}));
+    let released = lease(t, &record.device, "release", &record.owner, 1).is_ok();
+    let (release_outcome, fallback_reason) = match &reset {
+        Ok(_) => ("clean".to_owned(), None),
+        Err(e) => ("pending".to_owned(), Some(format!("reset: {e}"))),
+    };
+    let receipt = Release {
+        disposition: "baseline".into(),
+        outcome: release_outcome,
+        revert: RevertCounts::default(),
+        phases: Default::default(),
+        total_ms: Some(0),
+        retired: false,
+        fallback_reason,
+        started_at_ms: now_ms,
+        completed_at_ms: Some(now_ms),
+    };
+    let closed = store.update(|rs| {
+        let r = rs.iter_mut().find(|r| r.session == session)?;
+        r.state = State::Closed;
+        r.receipt.release = Some(receipt);
+        Some(r.clone())
+    })?;
+    let closed = closed.ok_or_else(|| format!("session `{session}` vanished from the store"))?;
+    let mut out = record_json(&closed);
+    out["released"] = json!(released);
+    out["reset"] = json!(reset.is_ok());
+    out["close_reason"] = json!(outcome);
+    if let Err(e) = reset {
+        out["reset_error"] = json!(e);
+    }
+    Ok(out)
+}
+
+/// `session_close`.
+pub(crate) fn close(t: &mut dyn Methods, state: &Path, p: &Value, now_ms: u64) -> Result<Value, String> {
+    let session = str_param(p, "session").ok_or("missing `session`: session_close needs the session to close")?;
+    let store = Store::new(state);
+    recover(t, &store, now_ms)?;
+    finish(t, &store, session, now_ms, "session_close")
+}
+
+/// `sessions`.
+pub(crate) fn list(t: &mut dyn Methods, state: &Path, p: &Value, now_ms: u64) -> Result<Value, String> {
+    let store = Store::new(state);
+    recover(t, &store, now_ms)?;
+    let all = p.get("all").and_then(Value::as_bool).unwrap_or(false);
+    let sessions: Vec<Value> = store.read()?.iter().filter(|r| all || r.state == State::Open).map(record_json).collect();
+    Ok(json!({"sessions": sessions}))
+}
+
+/// Runs the recovery decisions over the store's open sessions and the devices the table lists:
+/// reattaches a live device, fails a session whose device is gone, closes one whose lease lapsed.
+/// Closed sessions past the retention are dropped.
+fn recover(t: &mut dyn Methods, store: &Store, now_ms: u64) -> Result<(), String> {
+    let keep_ms = u64::from(DEFAULT_RETENTION_DAYS) * DAY_MS;
+    let expired = |r: &Record| r.state != State::Open && r.receipt.ended_at_ms().is_some_and(|e| now_ms.saturating_sub(e) >= keep_ms);
+    let mut records = store.read()?;
+    if records.iter().any(expired) {
+        records = store.update(|rs| {
+            rs.retain(|r| !expired(r));
+            rs.clone()
+        })?;
+    }
+    let open: Vec<&Record> = records.iter().filter(|r| r.state == State::Open).collect();
+    if open.is_empty() {
+        return Ok(());
+    }
+    let mut listed = Vec::new();
+    for platform in [Platform::Android, Platform::Ios] {
+        if open.iter().any(|r| r.platform == platform) {
+            listed.extend(list_devices(t, platform)?);
+        }
+    }
+    let snapshot = recovery::Snapshot {
+        leases: open
+            .iter()
+            .map(|r| LeaseRow {
+                id: r.session.clone(),
+                device: r.device.clone(),
+                state: LeaseState::Active,
+                liveness: Liveness::Ttl { expires_at: r.expires_at_ms },
+                op_holder_alive: false,
+                resumes: 0,
+                outcome: ReleaseOutcome::SessionClose,
+                forced: false,
+                rung: None,
+                entries: Vec::new(),
+            })
+            .collect(),
+        devices: open
+            .iter()
+            .map(|r| {
+                let found = listed.iter().find(|d| d.id == r.device);
+                DeviceRow {
+                    id: r.device.clone(),
+                    exists: found.is_some(),
+                    booted: found.is_some_and(|d| d.booted),
+                    exited_unclean: false,
+                    broker_created: false,
+                    pool: None,
+                    session: Some(r.session.clone()),
+                }
+            })
+            .collect(),
+        runs: Vec::new(),
+    };
+    let actions = recovery::decide(&snapshot, now_ms);
+    for action in &actions {
+        match action {
+            Action::FailSession { session, .. } => fail(t, store, session, now_ms)?,
+            Action::BeginRelease { lease, .. } => {
+                // A lapsed lease: the session ends as a close would end it.
+                finish(t, store, lease, now_ms, "owner_lapsed")?;
+            }
+            _ => {}
+        }
+    }
+    let ended = |s: &str| {
+        actions.iter().any(|a| {
+            matches!(a, Action::FailSession { session, .. } if session == s)
+                || matches!(a, Action::BeginRelease { lease, .. } if lease == s)
+        })
+    };
+    for r in open.iter().filter(|r| !ended(&r.session)) {
+        // Reattach: the lease table may have lost the session's lease (a restart of the table).
+        if !held(t, &r.device) {
+            let left = r.expires_at_ms.saturating_sub(now_ms).div_ceil(1000).max(1);
+            let _ = lease(t, &r.device, "acquire", &r.owner, left);
+        }
+    }
+    Ok(())
+}
+
+/// The session's device is gone: its receipt ends as destroyed and the lease, if any, is let go.
+fn fail(t: &mut dyn Methods, store: &Store, session: &str, now_ms: u64) -> Result<(), String> {
+    let record = store.update(|rs| {
+        let r = rs.iter_mut().find(|r| r.session == session && r.state == State::Open)?;
+        r.state = State::Failed;
+        r.receipt.release = Some(Release {
+            disposition: "none".into(),
+            outcome: "destroyed".into(),
+            revert: RevertCounts::default(),
+            phases: Default::default(),
+            total_ms: Some(0),
+            retired: true,
+            fallback_reason: Some("device_lost".into()),
+            started_at_ms: now_ms,
+            completed_at_ms: Some(now_ms),
+        });
+        Some(r.clone())
+    })?;
+    if let Some(r) = record {
+        let _ = lease(t, &r.device, "release", &r.owner, 1);
+    }
+    Ok(())
+}
+
+fn unix_now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    let state = crate::state_dir().ok_or(NO_STATE)?;
+    match method {
+        "session_open" => open(s, &state, p, unix_now_ms()),
+        "session_close" => close(s, &state, p, unix_now_ms()),
+        "sessions" => list(s, &state, p, unix_now_ms()),
+        other => Err(format!("unknown session method `{other}`")),
+    }
+}
+
+#[cfg(test)]
+mod tests;

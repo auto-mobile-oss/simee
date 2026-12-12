@@ -24,6 +24,8 @@ pub const VIEW_TOOL: &str = "device_view";
 pub const LONG_RUNNING: &[&str] = &[
     // Waits up to 15 s for the DHU's handshake, and again after one server restart (#3353).
     "car_start",
+    // Boots a device when none matching is running (#3434).
+    "session_open",
     // Installs Android Auto's splits (a large app): copying and optimizing take seconds (#3354).
     "car_prepare",
     // `await_event` waits up to 300 s for a prototype's tap or input (#3330).
