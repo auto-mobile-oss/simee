@@ -299,6 +299,25 @@ opt-level = 3
 [profile.dev.package.miniz_oxide]
 opt-level = 3
 
+# The encode tests (simee-encode's offline takes and recorder, simee-api's scene recorder) cost
+# ~51 s of a CI run at opt-level 0. `test` and `ci` inherit these overrides (#3524). simee-encode's
+# own Rust (the frame conversion and the rate loops around the encoder) is most of that time.
+[profile.dev.package.simee-encode]
+opt-level = 2
+# OpenH264's C++: `openh264-sys2` compiles it with `cc`, which takes the package's opt-level.
+[profile.dev.package.openh264-sys2]
+opt-level = 3
+[profile.dev.package.openh264]
+opt-level = 3
+# `screenshot`'s JPEG encode of a full-size framebuffer.
+[profile.dev.package.jpeg-encoder]
+opt-level = 3
+# Device bundles hash and compress every chunk of a disk image.
+[profile.dev.package.blake3]
+opt-level = 3
+[profile.dev.package.lz4_flex]
+opt-level = 3
+
 [profile.dev.build-override]
 opt-level = 0
 debug = false

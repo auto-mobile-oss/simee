@@ -480,6 +480,9 @@ pub fn plan_yaml(plan: &Plan) -> String {
         if !s.expectations.is_empty() {
             let _ = writeln!(out, "    expectations: {}", Value::Array(s.expectations.clone()));
         }
+        if s.expect_fail {
+            out.push_str("    expectation: fail\n");
+        }
     }
     out
 }

@@ -76,7 +76,8 @@ fn the_pane_table_is_in_order_and_complete() {
             "Camera sources",
             "Events",
             "Storyboard",
-            "Health"
+            "Health",
+            "Failures"
         ]
     );
     assert_eq!(PaneId::Logs.help(), "Logs (⌘⌥2, ⌘⌥L)");
@@ -190,6 +191,7 @@ fn every_pane_builds_on_both_platforms() {
             // No recording plays in these scenes: the pane lists the device's SDK events.
             (PaneId::Events, _) => &["panel-events", "sdk-search", "sdk-kind-crash"],
             (PaneId::Storyboard, _) => &["panel-storyboard", "storyboard-path", "storyboard-play", "storyboard-step"],
+            (PaneId::Failures, _) => &["panel-failures", "failures-row-0", "failures-row-1", "failures-hint"],
             (PaneId::Health, _) => &["panel-health", "health-summary", "health-area-android", "health-fix-android-images"],
         }
     };

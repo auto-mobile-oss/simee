@@ -102,6 +102,8 @@ impl Env {
         let mut child = command
             .arg("mcp")
             .args(flags)
+            .env_remove("SIMEE_MCP_TOOLS")
+            .env_remove("SIMEE_MCP_DISABLED_TOOLS")
             .env("HOME", self.root.join("home"))
             .env("SIMEE_STATE_DIR", self.state())
             .env("SIMEE_ANY_GUEST", "1")
@@ -271,6 +273,21 @@ fn the_default_server_serves_core_and_says_where_the_rest_is() {
     assert!(mcp.close().success());
     // An unknown toolset stops the server before it serves anything.
     assert!(!e.mcp_with(Some("core,nope")).close().success());
+}
+
+#[test]
+fn exact_tools_are_added_to_and_removed_from_the_toolsets_by_name() {
+    let e = Env::new("tools");
+    let mut mcp = e.spawn(None, None, &["--admission", "ignore", "--tools", "create", "--disable-tools", "tap"]);
+    let tools = mcp.request("tools/list", json!({}), false)["result"]["tools"].clone();
+    let names: Vec<&str> = tools.as_array().expect("tools").iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(names.contains(&"create") && !names.contains(&"tap") && names.contains(&"swipe") && !names.contains(&"erase"), "{names:?}");
+    let removed = mcp.request("tools/call", json!({"name": "tap", "arguments": {"device": "x", "x": 1, "y": 1}}), false);
+    assert!(removed["error"]["message"].as_str().is_some_and(|m| m.contains("SIMEE_MCP_DISABLED_TOOLS")), "{removed}");
+    assert!(mcp.close().success());
+    // An unknown name stops the server before it serves anything.
+    assert!(!e.spawn(None, None, &["--admission", "ignore", "--tools", "crate"]).close().success());
+    assert!(!e.spawn(None, None, &["--admission", "ignore", "--disable-tools", "tap,nope"]).close().success());
 }
 
 #[test]
