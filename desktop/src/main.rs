@@ -2610,6 +2610,7 @@ scene_sets![
     device_menu::SCENES,
     disk_use::SCENES,
     events::SCENES,
+    failures_pane::SCENES,
     health::SCENES,
     host_look::PANE_SCENES,
     host_look::SCENES,
