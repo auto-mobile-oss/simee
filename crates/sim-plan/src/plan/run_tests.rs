@@ -751,3 +751,47 @@ fn the_corpus_section_plans_run() {
         assert!(rec.steps.iter().any(|s| s.section.is_some()), "{name}");
     }
 }
+
+#[test]
+fn a_cancel_during_a_barrier_wait_ends_the_run_within_one_slice() {
+    use std::sync::Arc;
+    /// Flips the cancel flag once a sleep has passed 1 s.
+    struct CancelingClock(FakeClock, Arc<AtomicBool>);
+    impl Clock for CancelingClock {
+        fn now_ms(&mut self) -> u64 {
+            self.0.now_ms()
+        }
+        fn sleep_ms(&mut self, ms: u64) {
+            assert!(ms <= 250, "a sleep of {ms} ms outlasts the cancel check");
+            self.0.sleep_ms(ms);
+            if self.0.now_ms() >= 1_000 {
+                self.1.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+    let mut rig = Rig::new();
+    let plan = Plan::parse(&format!("name: t\ndevices: [A, B]\nsteps:\n{}", section("A", "L", 2, "", &[open("A", "a-in")]))).unwrap();
+    let mapped = plan.map(None).unwrap();
+    let devices = BTreeMap::from([("A".to_string(), &mut rig.a as &mut dyn StepPort), ("B".to_string(), &mut rig.b as &mut dyn StepPort)]);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut clock = CancelingClock(rig.clock.clone(), cancel.clone());
+    let rec = run(&mapped, &RunOptions::default(), &mut Ports { default: &mut rig.default, devices }, &mut clock, &cancel);
+    assert_eq!(rec.outcome, Outcome::Canceled);
+    assert_eq!(rec.end_ms, 1_000, "the 30 s timeout was not waited out");
+}
+
+#[test]
+fn an_optional_section_that_times_out_is_skipped_and_its_track_goes_on() {
+    let mut rig = Rig::new();
+    let plan = format!(
+        "  - tool: criticalSection\n    device: A\n    optional: true\n    params: {{lock: L, deviceCount: 2, timeout: 500, steps: [{}]}}\n{}",
+        open("A", "a-in"),
+        plain("A", "a-after")
+    );
+    let rec = rig.run(&plan);
+    assert_eq!(rec.outcome, Outcome::Passed, "{:?}", rec.error);
+    assert_eq!(rec.error, None);
+    assert_eq!(rec.steps[0].status, StepStatus::Skipped);
+    assert_eq!(sec(&rec.steps[0]).wait_ms, 500);
+    assert_eq!(rig.urls(), ["a-after"]);
+}

@@ -255,6 +255,9 @@ struct Track<'a> {
     arrived_ms: u64,
 }
 
+/// The longest a barrier wait sleeps before the run looks at its cancel flag again.
+const CANCEL_SLICE_MS: u64 = 250;
+
 /// The run of a plan with `criticalSection` steps (AutoMobile's coordinator, `c3d9a7e29f`): each
 /// device's steps are a track. A track that reaches a section waits until `deviceCount` tracks
 /// have reached a section with that lock, or its `timeout` fails it; the lock then admits one
@@ -321,8 +324,14 @@ fn run_tracks(
                 hold_ms: 0,
                 steps: Vec::new(),
             });
-            tracks[i].state = TrackState::Done;
-            note_failure(&mut record, step, &rec);
+            // Like a failure inside the section: an optional section is skipped and its track goes on.
+            if step.optional {
+                rec.status = StepStatus::Skipped;
+                advance(&mut tracks[i]);
+            } else {
+                tracks[i].state = TrackState::Done;
+                note_failure(&mut record, step, &rec);
+            }
             record.steps.push(rec);
         }
         if !timed_out.is_empty() {
@@ -355,7 +364,8 @@ fn run_tracks(
                 .filter_map(|t| if let TrackState::Waiting { deadline_ms } = t.state { Some(deadline_ms) } else { None })
                 .min();
             match next_deadline {
-                Some(d) => clock.sleep_ms(d.saturating_sub(now).max(1)),
+                // In slices, so a cancel is seen within one slice of a long wait.
+                Some(d) => clock.sleep_ms(d.saturating_sub(now).clamp(1, CANCEL_SLICE_MS)),
                 None => break,
             }
             continue;
