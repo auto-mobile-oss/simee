@@ -7,6 +7,7 @@
 - `android-jank.sh` (frame pacing under launcher swipes)
 - `arm64-kvm-run.sh` (one run on an arm64 Linux KVM host, once per host kind: host record, `kvm-smoke.sh --native`, headless Android boots per API through `bench/android-boot.sh`) (#2240)
 - `automobile-farm.sh` (every device through one private AutoMobile daemon; `automobile-daemon.sh` starts, joins and stops it, and the harnesses join it through `AM_DAEMON_ENV`)
+- `automobile-gate.sh` (the no-adb/no-simctl gate, #3346: `run -- <cmd>` puts the `automobile-gate/` shims first on PATH, `report <log>` lists the escaped calls and exits 1 if any; `automobile-gate/` holds the `adb` and `xcrun` shims and their `gate-lib.sh`; `test-automobile-gate.sh` tests it)
 - `automobile-harness-android.sh`
 - `automobile-harness.sh`
 - `bench/android-balloon.sh` (a memory balloon target per Android device, #2719: the emu process's `footprint` a set time after boot with no balloon, free page reporting alone and `memory {target_mib}`, plus lowmemorykiller kills, the guest's available memory and the first app launch after the inflate; clones of the image's golden, one at a time)
