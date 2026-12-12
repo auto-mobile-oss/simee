@@ -1820,16 +1820,24 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// iOS: CtrlProxy's XCTest runner on a simulator: install, start (waits for its /health), status
-    /// or stop; prints the result
+    /// CtrlProxy on a device; prints the result. iOS: the XCTest runner on a simulator (install, start
+    /// (waits for its /health), status or stop). Android: its APK and accessibility service over adb
+    /// (install, enable, status or remove)
     Ctrlproxy {
         device: String,
-        /// install, start, status (default) or stop.
+        /// iOS: install, start, status (default) or stop. Android: install, enable, status (default) or remove.
         action: Option<String>,
         /// The runner's .xctestrun from `scripts/ondevice-build.sh ios` (install and start).
         #[arg(long)]
         xctestrun: Option<String>,
-        /// The host port the runner serves on (start: the first free one from 8765 by default).
+        /// Android: the APK from `scripts/ondevice-build.sh android` (install).
+        #[arg(long)]
+        apk: Option<String>,
+        /// Android: the versionName status expects; another one reads as version_mismatch.
+        #[arg(long)]
+        version: Option<String>,
+        /// iOS: the host port the runner serves on (start: the first free one from 8765 by default).
+        /// Android: the host port status forwards to the service's (a free one by default).
         #[arg(long)]
         port: Option<u16>,
         /// How long a start waits for the runner, in milliseconds (180000).
@@ -3882,8 +3890,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Keyboard(a) => observe_cli::keyboard(a, &mut call, out)?,
         Cmd::ImeAction(a) => observe_cli::ime_action(a, &mut call, out)?,
-        Cmd::Ctrlproxy { device, action, xctestrun, port, timeout_ms, bundle_id, backend } => {
-            let params = json!({"device": device, "action": action, "xctestrun": xctestrun, "port": port,
+        Cmd::Ctrlproxy { device, action, xctestrun, apk, version, port, timeout_ms, bundle_id, backend } => {
+            let params = json!({"device": device, "action": action, "xctestrun": xctestrun, "apk": apk, "version": version, "port": port,
                 "timeout_ms": timeout_ms, "bundle_id": bundle_id, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("ctrlproxy", params)?)?)?;
         }
@@ -6667,6 +6675,10 @@ mod tests {
         ));
         assert!(matches!(parse(&["ctrlproxy", "d"]), Ok(Cmd::Ctrlproxy { action: None, .. })), "status by default");
         assert!(parse(&["ctrlproxy", "d", "stop", "--port", "70000"]).is_err(), "a port is 16 bits");
+        assert!(matches!(
+            parse(&["ctrlproxy", "d", "install", "--apk", "/a.apk", "--version", "0.0.1"]),
+            Ok(Cmd::Ctrlproxy { apk: Some(a), version: Some(v), .. }) if a == "/a.apk" && v == "0.0.1"
+        ));
     }
 
     #[test]

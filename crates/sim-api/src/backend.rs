@@ -235,6 +235,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // it with `xcodebuild test-without-building`, the one way an XCUITest runs (simee has no
     // testmanagerd client), and read `/health` on the host's loopback.
     ("ctrlproxy", Platform::Ios, Support::All, Support::All),
+    // `ctrlproxy` on Android (#3324): CtrlProxy's APK and accessibility service. Both paths are adb's
+    // `install -r`, `settings` and `dumpsys`: native over simee's own adb client (a device simee's emu
+    // runs), stock through the `adb` binary. The status probe's port forward is the binary's on both.
+    ("ctrlproxy", Platform::Android, Support::All, Support::All),
     // `containers`, `certs` and `cert_remove` on iOS (#2743). Native: the in-process bplist reader
     // for each container's metadata and rusqlite on trustd's `TrustStore.sqlite3`, no host tool.
     // Stock: the host's `plutil` per container and the `sqlite3` CLI. Android's have one path (adb)
@@ -376,8 +380,9 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "wait_for_app_state" | "background_app" => &["waited_ms"],
         // A crash is of a new process each run: its pid and report differ.
         "crash_app" => &["waited_ms", "pid", "report"],
-        // Each start is a new xcodebuild with its own pid, wait and log file (#2458).
-        "ctrlproxy" => &["pid", "waited_ms", "log"],
+        // Each start is a new xcodebuild with its own pid, wait and log file (#2458); a status
+        // probe forwards a free host port of its own (#3324).
+        "ctrlproxy" => &["pid", "waited_ms", "log", "port"],
         _ => &[],
     }
 }
@@ -435,6 +440,7 @@ mod tests {
                         include_str!("android_app_ops.rs"),
                         include_str!("android_background.rs"),
                         include_str!("android_screen_lock.rs"),
+                        include_str!("android_ctrlproxy.rs"),
                         include_str!("android_haptics.rs"),
                         include_str!("android_transfer.rs"),
                         include_str!("android_wake_unlock.rs"),

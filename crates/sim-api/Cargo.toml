@@ -88,6 +88,8 @@ sim-winpipe = { workspace = true, features = ["testing"] }
 
 [dev-dependencies]
 sim-android = { workspace = true, features = ["testing"] }
+# `ctrlproxy` status tests: a WebSocket server that greets.
+tungstenite = { workspace = true }
 # `network_inspect`'s image path plans a patch over a fixture system image.
 emu-avd = { workspace = true, features = ["testing"] }
 # `tooling_stage` and `tooling_apply` tests build local archives.

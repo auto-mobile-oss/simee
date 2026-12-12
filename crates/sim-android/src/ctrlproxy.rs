@@ -17,6 +17,8 @@ use tungstenite::{Error as WsError, Message};
 
 use crate::apps::Adb;
 
+pub mod setup;
+
 /// How many unclaimed push events are kept; older ones are dropped first.
 const EVENT_BACKLOG: usize = 256;
 

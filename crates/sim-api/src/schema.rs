@@ -322,6 +322,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "dpi" => Int,
         // ctrlproxy (#2458): the runner's .xctestrun, and the host port it serves on.
         "xctestrun" => Str,
+        "apk" | "version" if method == "ctrlproxy" => Str,
         "port" if method == "ctrlproxy" => Int,
         // accessibility (#674): a size name or index, a filter name, and the on/off fields.
         "text_size" => Doc,
