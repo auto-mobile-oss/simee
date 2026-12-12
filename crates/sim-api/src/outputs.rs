@@ -1191,6 +1191,19 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             results: [{index: number, kind: string, status: "pass"|"fail"|"error"|"judge", passed: boolean, detail: string, observed?: any,
             via?: "root"}]}"#,
     ),
+    (
+        "plan_run",
+        r#"{run: string, device: string, plan: string, status: "passed"|"failed"|"canceled"|"interrupted", error?: string, started_ms: number,
+            ended_ms: number, duration_ms: number, pid: number, steps: [{index: number, tool: string, label?: string,
+            status: "passed"|"skipped"|"failed"|"interrupted", attempts: number, start_ms: number, end_ms: number, duration_ms: number,
+            calls: [{method: string, args: object}], error?: string, capture_file?: string, capture_error?: string}]}"#,
+    ),
+    (
+        "plan_status",
+        r#"{run: string, device?: string, plan?: string, status: "running"|"passed"|"failed"|"canceled"|"interrupted", error?: string,
+            started_ms?: number, ended_ms?: number, duration_ms?: number, steps?: [object]}"#,
+    ),
+    ("plan_cancel", r#"{run: string, canceled: boolean, status: "running"}"#),
     ("screen_compare", "{same: boolean, score: number, reasons: [string], threshold: number, keep_text: boolean, a: string, b: string}"),
     (
         "audio_transcribe",
