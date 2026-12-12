@@ -163,6 +163,31 @@ fn wait_node(udid: &str, matches: impl Fn(&serde_json::Value) -> bool) -> Option
     }
 }
 
+/// What a failed wait saw: the app in front and each window's on-screen labels, for its message.
+fn screen(udid: &str) -> String {
+    fn labels(n: &serde_json::Value, out: &mut Vec<String>) {
+        if let Some(label) = n["label"].as_str().filter(|_| on_screen(n)) {
+            out.push(format!("{}:{label}", n["role"].as_str().unwrap_or("?")));
+        }
+        for c in n["children"].as_array().into_iter().flatten() {
+            labels(c, out);
+        }
+    }
+    let front = String::from_utf8_lossy(&sim(&["foreground", udid, "--json"]).stdout).trim().to_owned();
+    let frame: serde_json::Value = serde_json::from_slice(&sim(&["observe", udid]).stdout).unwrap_or_default();
+    let windows: Vec<String> = frame["windows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| {
+            let mut out = Vec::new();
+            labels(&w["root"], &mut out);
+            (!out.is_empty()).then(|| format!("{}: {}", w["app"].as_str().unwrap_or("?"), out.join(", ")))
+        })
+        .collect();
+    format!("front {front}; errors {}; {}", frame["errors"], windows.join(" | "))
+}
+
 /// Whether an observe node's box is on an iPhone 17's screen (1206x2622 pixels).
 fn on_screen(n: &serde_json::Value) -> bool {
     let b = &n["bounds"];
@@ -185,9 +210,32 @@ fn act_until(udid: &str, matches: impl Fn(&serde_json::Value) -> bool, action: &
             let err = String::from_utf8_lossy(&out.stderr);
             assert!(err.contains("stale"), "act {action}: {err}");
         }
-        assert!(std::time::Instant::now() < until, "no node to {action}: {found:?}");
+        assert!(std::time::Instant::now() < until, "no node to {action}: {found:?}; {}", screen(udid));
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
+}
+
+/// [`act_until`] `action` on the node `from` matches, then wait for one `to` matches: the next page.
+/// An accepted action can still go nowhere (a press that lands while the page is still moving), so
+/// one whose page doesn't come is sent again, up to three times, while `from` is still on screen.
+fn step(
+    udid: &str,
+    from: impl Fn(&serde_json::Value) -> bool,
+    action: &str,
+    to: impl Fn(&serde_json::Value) -> bool,
+    what: &str,
+) -> (serde_json::Value, (i64, String, serde_json::Value)) {
+    for _ in 0..3 {
+        let acted = act_until(udid, &from, action);
+        assert_eq!(acted["accepted"], true, "{what}: {acted}");
+        if let Some(arrived) = wait_node(udid, |n| on_screen(n) && to(n)) {
+            return (acted, arrived);
+        }
+        if node_key(udid, |n| on_screen(n) && from(n)).is_none() {
+            break;
+        }
+    }
+    panic!("{what}: never arrived; {}", screen(udid))
 }
 
 /// `act` on iOS (#2429): Settings' General row by its key (`click`; `expect` guards it), the Text Size
@@ -204,35 +252,42 @@ fn act_runs_accessibility_actions_on_ios_nodes() {
     std::thread::sleep(std::time::Duration::from_secs(3));
     // iOS 27.2's Settings reopens on the page it was on: `dismiss` back to its root.
     let general = |n: &serde_json::Value| on_screen(n) && n["role"] == "button" && n["label"] == "General";
-    for _ in 0..5 {
+    // Three pages deep at most (Larger Text), and a back that lands while the page still moves can
+    // go nowhere: room for each to be sent twice.
+    for _ in 0..8 {
         if wait_node(&udid, general).is_some() {
             break;
         }
         act_until(&udid, |n| n["role"] == "button" && n["label"].is_string(), "dismiss");
         wait();
     }
-    let (window, key, _) = wait_node(&udid, general).expect("General");
+    let (window, key, _) = wait_node(&udid, general).unwrap_or_else(|| panic!("General: {}", screen(&udid)));
     let stock = sim(&["act", &udid, &window.to_string(), &key, "click", "--backend", "stock"]);
     assert!(String::from_utf8_lossy(&stock.stderr).contains("unsupported"), "{stock:?}");
     let guarded = sim(&["act", &udid, &window.to_string(), &key, "click", "--expect", r#"{"label":"Privacy"}"#]);
     assert!(String::from_utf8_lossy(&guarded.stderr).contains("stale"), "expect guards the row: {guarded:?}");
-    let acted = act_until(&udid, |n| n["role"] == "button" && n["label"] == "General", "click");
-    assert_eq!((&acted["accepted"], &acted["backend_used"]), (&serde_json::json!(true), &serde_json::json!("native")), "{acted}");
+    let (acted, _) = step(&udid, general, "click", |n| n["role"] == "button" && n["label"] == "About", "General opened");
+    assert_eq!(acted["backend_used"], "native", "{acted}");
     wait();
-    assert!(wait_node(&udid, |n| n["label"] == "About").is_some(), "General opened");
     let gone = sim(&["act", &udid, &window.to_string(), &key, "click"]);
     assert!(String::from_utf8_lossy(&gone.stderr).contains("stale"), "{gone:?}");
     // `dismiss` (escape) goes back (a relaunch wouldn't: iOS 27.2's Settings reopens where it was).
-    let back = act_until(&udid, |n| n["role"] == "button" && n["label"] == "About", "dismiss");
-    assert_eq!(back["accepted"], true, "{back}");
+    step(&udid, |n| n["role"] == "button" && n["label"] == "About", "dismiss", general, "back to the root");
     wait();
-    // Accessibility > Display & Text Size > Larger Text, then its slider.
-    for label in ["Accessibility", "Display & Text Size", "Larger Text"] {
-        let acted = act_until(&udid, |n| n["label"] == label, "click");
-        assert_eq!(acted["accepted"], true, "{label}: {acted}");
-        wait();
-    }
-    let slider = |udid: &str| wait_node(udid, |n| n["role"] == "slider" && n["label"].is_null()).expect("the text size slider");
+    // Accessibility > Display & Text Size > Larger Text, then its slider: each click is checked by
+    // the next page's row. Any role: a row's button can carry its value too ("Larger Text, Off"),
+    // where its text node is the label alone.
+    let row = |label: &'static str| move |n: &serde_json::Value| n["label"] == label;
+    step(&udid, row("Accessibility"), "click", row("Display & Text Size"), "Accessibility opened");
+    wait();
+    step(&udid, row("Display & Text Size"), "click", row("Larger Text"), "Display & Text Size opened");
+    wait();
+    step(&udid, row("Larger Text"), "click", |n| n["role"] == "slider" && n["label"].is_null(), "Larger Text opened");
+    wait();
+    let slider = |udid: &str| {
+        wait_node(udid, |n| n["role"] == "slider" && n["label"].is_null())
+            .unwrap_or_else(|| panic!("the text size slider: {}", screen(udid)))
+    };
     let (window, key, before) = slider(&udid);
     let up = json(&["act", &udid, &window.to_string(), &key, "increment"]);
     assert_eq!((&up["accepted"], &up["via"]), (&serde_json::json!(true), &serde_json::json!("ax")), "{up}");
@@ -243,9 +298,18 @@ fn act_runs_accessibility_actions_on_ios_nodes() {
     wait();
     assert_eq!(slider(&udid).2["value"], before["value"], "decrement moved it back");
     // SpringBoard's icons list custom actions.
-    ok(&["button", &udid, "home"]);
-    wait();
-    let (window, key, _) = wait_node(&udid, |n| n["role"] == "button" && n["label"] == "Settings").expect("the Settings icon");
+    // A home press can be dropped while Settings is still animating: press again if no icon comes.
+    let icon = |n: &serde_json::Value| on_screen(n) && n["role"] == "button" && n["label"] == "Settings";
+    let mut found = None;
+    for _ in 0..3 {
+        ok(&["button", &udid, "home"]);
+        wait();
+        found = wait_node(&udid, icon);
+        if found.is_some() {
+            break;
+        }
+    }
+    let (window, key, _) = found.unwrap_or_else(|| panic!("the Settings icon: {}", screen(&udid)));
     let custom = json(&["act", &udid, &window.to_string(), &key, "custom:no such action"]);
     assert_eq!((&custom["accepted"], &custom["offered"]), (&serde_json::json!(false), &serde_json::json!(false)), "{custom}");
     assert!(custom["custom_actions"].as_array().is_some_and(|a| a.iter().any(|n| n == "Edit mode")), "{custom}");
