@@ -4,7 +4,7 @@
 //! stage is for the first: the selected device's panes. The others are not about that device, so
 //! they leave its tab bar for a place of their own: a page in the left pane's bottom group, next
 //! to Resources and API ([`crate::view::sidebar_bottom`]), shown in the stage's place ([`page`]).
-//! Tooling (#1349), Recordings and Camera sources (#1372) and Health (#2382) are such pages in every layout with a
+//! Tooling (#1349), Recordings and Camera sources (#1372) Health (#2382) and Failures (#3495) are such pages in every layout with a
 //! left pane ([`pages_in`]); past [`GROUP_MAX`] entries the group folds them into a disclosure
 //! ([`folds`]). docs/design/desktop-layouts.md has the whole inventory and the reasoning; the
 //! headless `placed-*` scenes ([`SCENES`]) render it at 5, 30 and 100 devices.
@@ -56,11 +56,13 @@ pub fn scope(pane: PaneId) -> Scope {
         PaneId::CameraSources => Scope::Host,
         // What `doctor` found on this host and how to fix it (#2382).
         PaneId::Health => Scope::Host,
+        // Crashes and ANRs grouped across every device that was watched (#3495).
+        PaneId::Failures => Scope::Host,
     }
 }
 
 /// The most entries the left pane's bottom group shows unfolded: Resources, its pages and API. Six
-/// since the Health page (#2382) made four pages; a fifth folds them.
+/// since the Health page (#2382) made four pages; a fifth, Failures (#3495), folds them.
 pub const GROUP_MAX: usize = 6;
 
 /// Whether the bottom group folds `pages` pages into a disclosure: past [`GROUP_MAX`] entries
@@ -142,6 +144,7 @@ pub fn page_help(pane: PaneId) -> &'static str {
         PaneId::Health => {
             "What simee checked on this host (Xcode, the Android SDK, the hypervisor, disk space) and the fix for each problem"
         }
+        PaneId::Failures => "Crashes, ANRs and native crashes from the watched devices, grouped by cause across devices",
         _ => "",
     }
 }
@@ -202,7 +205,7 @@ mod tests {
         assert!(!panes.contains(&PaneId::Tooling));
         assert_eq!(panes.len() + pages().len(), PaneId::ALL.len());
         assert!(panes.iter().all(|p| scope(*p) == Scope::Device));
-        assert_eq!(pages(), [PaneId::Tooling, PaneId::Recordings, PaneId::CameraSources, PaneId::Health]);
+        assert_eq!(pages(), [PaneId::Tooling, PaneId::Recordings, PaneId::CameraSources, PaneId::Health, PaneId::Failures]);
         assert_eq!(scope(PaneId::Tooling), Scope::Host);
         assert_eq!(scope(PaneId::Recordings), Scope::Host);
         // #1372: the Camera pane splits: the device's links stay, the host's catalog is a page.
@@ -226,7 +229,11 @@ mod tests {
         }
         for layout in [Layout::Rail, Layout::Panes, Layout::Tabs, Layout::Placed] {
             s.layout = layout;
-            assert_eq!(pages_in(&s), [PaneId::Tooling, PaneId::Recordings, PaneId::CameraSources, PaneId::Health], "{layout:?}");
+            assert_eq!(
+                pages_in(&s),
+                [PaneId::Tooling, PaneId::Recordings, PaneId::CameraSources, PaneId::Health, PaneId::Failures],
+                "{layout:?}"
+            );
             assert!(offered(&s).iter().all(|p| scope(*p) == Scope::Device), "{layout:?}: no host tab");
         }
         s.layout = Layout::Grid;
@@ -286,7 +293,10 @@ mod tests {
     #[test]
     fn tooling_is_a_left_page_and_not_an_inspector_tab() {
         for scene in SCENES {
-            let rt = window(scene);
+            let mut rt = window(scene);
+            // Five pages fold under a disclosure (Failures, #3495): unfold it to see the entries.
+            rt.update(|s, _| s.layouts.pages_open = true);
+            crate::registry::testing::settle(&mut rt);
             let name = scene.0;
             assert!(rt.find("fleet-page-title").is_some(), "{name}: the page");
             assert!(rt.find("panel-tooling").is_some(), "{name}: the pane body");
@@ -331,6 +341,7 @@ mod tests {
                 crate::tooling_pane::demo(&mut s.tooling);
                 s.selected = Some("A1".into());
                 s.prefs.current.inspector.visible = true;
+                s.layouts.pages_open = true;
             }));
             rt.update(|s, _| s.layout = layout);
             for _ in 0..4 {
@@ -367,10 +378,10 @@ mod tests {
     }
 
     /// #1372: the bottom group (Resources, its pages, API) folds its pages into a disclosure past
-    /// six entries; today's four pages fit unfolded.
+    /// six entries; four pages fit unfolded, five (Failures, #3495) fold.
     #[test]
     fn the_group_folds_its_pages_past_five_entries() {
-        assert!(!folds(pages().len()), "Resources, Tooling, Recordings, Camera sources, Health and API fit");
+        assert!(folds(pages().len()), "Resources, Tooling, Recordings, Camera sources, Health, Failures and API fold");
         assert!(!folds(4) && folds(5));
         fn five(s: &State, _: &mut rune::Cx<State>) -> El {
             let pages = [PaneId::Tooling, PaneId::Recordings, PaneId::CameraSources, PaneId::Health, PaneId::Memory];
@@ -392,10 +403,10 @@ mod tests {
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.layouts.page, Some(PaneId::CameraSources));
-        // Four pages: no disclosure.
+        // Five pages (Failures, #3495, is the fifth): the real window folds them.
         let rt = window(SCENES[0]);
-        assert!(rt.find("pages-disclosure").is_none());
-        assert!(rt.find("recordings-toggle").is_some() && rt.find("camera-sources-toggle").is_some());
+        assert!(rt.find("pages-disclosure").is_some());
+        assert!(rt.find("recordings-toggle").is_none() && rt.find("camera-sources-toggle").is_none());
     }
 
     /// The open page loads in every layout with a left pane, while the window shows (#1372).

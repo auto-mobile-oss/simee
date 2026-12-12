@@ -115,18 +115,31 @@ impl Filter {
 }
 
 /// One device's feed as a front end holds it.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Feed {
     pub entries: Vec<Entry>,
     /// The cursor to ask for the next page with.
     pub cursor: Option<String>,
     /// Whether the last answer found a channel; `None` before any.
     pub connected: Option<bool>,
-    /// Whether the oldest entries were let go at [`MAX_ENTRIES`].
+    /// Whether the oldest entries were let go at the cap.
     pub trimmed: bool,
+    /// The entries kept; [`MAX_ENTRIES`] unless [`Feed::with_cap`] says otherwise.
+    cap: usize,
+}
+
+impl Default for Feed {
+    fn default() -> Self {
+        Self::with_cap(MAX_ENTRIES)
+    }
 }
 
 impl Feed {
+    /// An empty feed that keeps at most `cap` entries.
+    pub fn with_cap(cap: usize) -> Self {
+        Self { entries: Vec::new(), cursor: None, connected: None, trimmed: false, cap }
+    }
+
     /// Appends one `sdk_events` result: a gap row for its `dropped`, then its events in the order
     /// served (the cursor's).
     pub fn absorb(&mut self, page: &Value) -> Result<(), String> {
@@ -141,8 +154,8 @@ impl Feed {
             self.entries.push(Entry::Gap(dropped));
         }
         self.entries.extend(rows.into_iter().map(Entry::Event));
-        if self.entries.len() > MAX_ENTRIES {
-            self.entries.drain(..self.entries.len() - MAX_ENTRIES);
+        if self.entries.len() > self.cap {
+            self.entries.drain(..self.entries.len() - self.cap);
             self.trimmed = true;
         }
         Ok(())

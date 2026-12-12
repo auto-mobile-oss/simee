@@ -102,11 +102,23 @@ fn a_malformed_answer_is_refused_whole() {
 
 #[test]
 fn the_oldest_entries_go_past_the_most() {
-    let mut f = Feed::default();
+    let mut f = Feed::with_cap(10);
     let one = [GOLDEN[4]];
-    for i in 0..MAX_ENTRIES + 3 {
-        f.absorb(&page("b", i as u64, &one, 0, true)).unwrap();
+    for i in 0..10 {
+        f.absorb(&page("b", i, &one, 0, true)).unwrap();
     }
-    assert_eq!(f.entries.len(), MAX_ENTRIES);
+    assert_eq!(f.entries.len(), 10);
+    assert!(!f.trimmed, "at the cap is not past it");
+    for i in 10..13 {
+        f.absorb(&page("b", i, &one, 0, true)).unwrap();
+    }
+    assert_eq!(f.entries.len(), 10);
     assert!(f.trimmed);
+    // The first three absorbed went; the 4th is the oldest kept.
+    assert_eq!(f.entries.first(), Some(&Entry::Event(Row::from_json(&page("b", 3, &one, 0, true)["events"][0]).unwrap())));
+}
+
+#[test]
+fn a_default_feed_keeps_the_most() {
+    assert_eq!(Feed::default(), Feed::with_cap(MAX_ENTRIES));
 }
