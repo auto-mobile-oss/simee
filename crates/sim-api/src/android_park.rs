@@ -180,7 +180,7 @@ pub(crate) fn park(
     park_in(&Records::default_records()?, android, d, p, settle)
 }
 
-fn park_in(
+pub(crate) fn park_in(
     records: &Records,
     android: &Android,
     d: &Device,
@@ -211,19 +211,28 @@ fn park_in(
         }
         None => None,
     };
-    // A park that fails after inflating gives the prior target back, best effort.
-    let deflate = |why: String| -> String {
+    // A park that fails or loses the race after inflating gives the prior target back, best effort.
+    let release_balloon = || {
         if let Some((before, _)) = &inflated {
             let _ = d.memory(android, Some(*before));
         }
+    };
+    let deflate = |why: String| -> String {
+        release_balloon();
         why
     };
     let _parking = BOARD.begin_park(|f| names(android, f, &avd)).map_err(|e| deflate(format!("{} is {e}", d.info.name)))?;
     let wall_skew_s = guest_skew_s(android, d);
-    let lock = records.lock(&avd)?;
+    let lock = records.lock(&avd).map_err(deflate)?;
     // Another process may have parked it while this one settled: checked again under the lock.
-    if already_parked(records, d, &avd, pid)? {
-        return Ok(already_parked_answer(&avd));
+    match already_parked(records, d, &avd, pid) {
+        Ok(false) => {}
+        // Parked by the other call, which holds its own balloon: this one's inflation is undone.
+        Ok(true) => {
+            release_balloon();
+            return Ok(already_parked_answer(&avd));
+        }
+        Err(e) => return Err(deflate(e)),
     }
     let started = Instant::now();
     let status = clock(d, "freeze").map_err(deflate)?;
@@ -262,7 +271,7 @@ fn already_parked_answer(avd: &str) -> Value {
 }
 
 /// The guest's wall clock minus the host's, in seconds, as adb reads it; `None` when it can't.
-fn guest_skew_s(android: &Android, d: &Device) -> Option<i64> {
+pub(crate) fn guest_skew_s(android: &Android, d: &Device) -> Option<i64> {
     let adb = d.adb(android).ok()?;
     let state = crate::android_system::clock(&adb, ClockRequest::Read, crate::android_system::host_epoch_s()).ok()?;
     state["skew_s"].as_i64()
@@ -277,7 +286,7 @@ pub(crate) fn unpark(android: &Android, d: &Device, p: &Value) -> Result<Value, 
     unpark_device(&Records::default_records()?, android, d, wait, timeout)
 }
 
-fn unpark_device(records: &Records, android: &Android, d: &Device, wait: bool, timeout: Duration) -> Result<Value, String> {
+pub(crate) fn unpark_device(records: &Records, android: &Android, d: &Device, wait: bool, timeout: Duration) -> Result<Value, String> {
     let avd = d.info.udid.clone();
     let lock = records.lock(&avd)?;
     // An unparsable record is reported and dropped (its guest is continued if frozen), not fatal.
@@ -389,7 +398,7 @@ pub(crate) fn ensure_unparked(s: &mut crate::android::Session, avd: &str, method
     ensure_unparked_in(&records, &android, avd, method, passive)
 }
 
-fn ensure_unparked_in(records: &Records, android: &Android, avd: &str, method: &str, passive: bool) -> Result<Prior, String> {
+pub(crate) fn ensure_unparked_in(records: &Records, android: &Android, avd: &str, method: &str, passive: bool) -> Result<Prior, String> {
     use sim_core::park::Before;
     let before = sim_core::park::before(method);
     if before == Before::Nothing {
@@ -527,11 +536,11 @@ mod tests {
         android: &Android,
         d: &Device,
         p: &Value,
-        settle: fn(&Value) -> Result<Value, String>,
+        settle: impl Fn(&Value) -> Result<Value, String>,
     ) -> Result<Value, String> {
         let until = std::time::Instant::now() + Duration::from_secs(60);
         loop {
-            let result = park_in(records, android, d, p, settle);
+            let result = park_in(records, android, d, p, &settle);
             if !result.as_ref().is_err_and(|e| e.contains("busy: ")) || std::time::Instant::now() >= until {
                 return result;
             }
@@ -607,6 +616,33 @@ mod tests {
             let e = park_unbusy(&records, &android, &d, &json!({"force": true, "balloon_mib": bad}), unsettled).expect_err("bad");
             assert!(e.contains("balloon_mib"), "{e}");
         }
+    }
+
+    /// A park that loses the race (another process parked the device while this one settled) gives
+    /// back the balloon target it inflated, as a park that fails after inflating does.
+    #[test]
+    #[cfg(unix)]
+    fn a_park_that_loses_the_race_gives_the_balloon_back() {
+        let (android, _root, records) = rig("lost");
+        let n = "pk-lost";
+        let emu = fake_emulator(&android, n);
+        let d = android.device(n).expect(n);
+        let pid = emu_pid(&d).expect("pid");
+        let r = park_unbusy(&records, &android, &d, &json!({"balloon_mib": 512}), |_| {
+            // The other process: records the park and freezes the guest, before this one locks.
+            let lock = records.lock(n).expect("lock");
+            records
+                .write(&Record { avd: n.into(), pid, since_s: 1, lead_ns: 0, wall_skew_s: None, balloon_before_mib: Some(0) })
+                .expect("write");
+            drop(lock);
+            emu.clock.lock().expect("clock").0 = true;
+            Ok(json!({"settle_s": 0.1}))
+        })
+        .expect("park");
+        assert_eq!(r["note"], json!("already parked"), "{r}");
+        let console = emu.console.lock().expect("console").clone();
+        let targets: Vec<&str> = console.iter().filter(|c| c.starts_with("memory target")).map(String::as_str).collect();
+        assert_eq!(targets, ["memory target 512", "memory target 0"], "inflated, then given back: {console:?}");
     }
 
     #[test]

@@ -178,6 +178,9 @@ mod storage_trim;
 mod stream;
 mod system_alert;
 mod tasks;
+/// What the Tear models (`tear/`) reach private code by.
+#[cfg(feature = "tear")]
+pub mod tear_seams;
 mod thumbnail;
 mod tooling;
 mod touch_latency;

@@ -50,6 +50,7 @@ the JSON-lines unix socket API:
 - `system_alert.rs` (`system_alert` on Android, #3433: reads the alert on top through the UI reader (native) or `uiautomator dump` (stock) and presses the button `sim_core::system_alert::pick` chooses, with `act click` or `input tap`; a press is refused before anything is sent when there is no alert or no such button)
 - `system_alert_tests.rs` (`system_alert.rs`' tests: both paths on a fake reader, on the recorded location prompt and a system ANR)
 - `tasks.rs` (`tasks` and `window_mode` on Android, #2483: stock only; the dump read, the plan run candidate by candidate with the dump read back after each, and the freeform settings turned on and reported)
+- `tear_seams.rs` (the `tear` feature's seams for the Tear models in `tear/`: the Android park functions at a records directory, the guest's skew reading, and the lease table's `device_lease` actions; never built in a release)
 - `wear.rs` (`wear` on Android, #2523: stock only; ambient by the power keys read back from `dumpsys power`, and the tile, complication and watch face broadcasts with their answers read)
 - `METHODS` table and dispatcher (`methods.rs`)
 - parameter parsing (`params`, `progress`, `transport` and the signal shutdown's core are `crates/sim-api-core`'s; `lib.rs` re-exports them)
