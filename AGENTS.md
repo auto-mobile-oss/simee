@@ -193,7 +193,8 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `crates/emu-fdt`: the flattened device tree writer; modules in [crates/emu-fdt/MAP.md](crates/emu-fdt/MAP.md).
 - `crates/emu-ext4`: the ext4 formatter, reader and editor, an EROFS editor, and the device tree writer; modules in [crates/emu-ext4/MAP.md](crates/emu-ext4/MAP.md).
 - `crates/sim-winpipe`: Windows only: the `unsafe` behind the pipe transport and Job Objects; modules in [crates/sim-winpipe/MAP.md](crates/sim-winpipe/MAP.md).
-- `crates/sim-api-core`: below `sim-api`: argument parsing, call progress, the transport, the signal shutdown and the `Methods` seam a method calls the table through (#3380); `sim-api` re-exports it; modules in [crates/sim-api-core/MAP.md](crates/sim-api-core/MAP.md).
+- `crates/sim-api-core`: below `sim-api`: argument parsing, call progress, the transport, the signal shutdown, a simulator launchd's inserted libraries and the `Methods` seam a method calls the table through (#3380); `sim-api` re-exports it; modules in [crates/sim-api-core/MAP.md](crates/sim-api-core/MAP.md).
+- `crates/sim-api-camera`: below `sim-api`: `camera_sources`, `camera_link`, `camera_unlink` and `camera_links`, their feeds and `device:` sources (#3423); `sim-api` fills in the `Ctx`, `Process` and `IosHost` traits and re-exports it; modules in [crates/sim-api-camera/MAP.md](crates/sim-api-camera/MAP.md).
 - `crates/sim-api`: the JSON-lines socket API: method table, dispatcher and every backend method; modules in [crates/sim-api/MAP.md](crates/sim-api/MAP.md).
 - `crates/sim-mcp`: the MCP server behind `simee mcp` (stdio and Streamable HTTP); modules in [crates/sim-mcp/MAP.md](crates/sim-mcp/MAP.md).
 - `apps/simee`: the CLI, a thin front over `sim-api`'s method table; modules in [apps/simee/MAP.md](apps/simee/MAP.md).
@@ -204,7 +205,7 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `website`: the public site, a Rune app in web document mode (separate workspace); modules in [website/MAP.md](website/MAP.md).
 - `xtask`: `cargo xtask check`: `scripts/check.sh`'s steps as a Rust program; modules in [xtask/MAP.md](xtask/MAP.md).
 - `scripts`: build, check, bench and harness scripts; modules in [scripts/MAP.md](scripts/MAP.md).
-- `docs/research/` — `network-shaping.md`, `audio-camera.md` (its microphone sample app in `mic-input/`), `swiftui-updates.md` (counting SwiftUI body evaluations; its sample app in `swiftui-updates/`), `universal-links.md` (how swcd keeps iOS universal-link associations, and the override `app_links` writes; its sample app in `universal-links/`); `icon-lift.md` (home-screen icon drags, XCUITest against simee; its UI tests in `icon-lift/`); `docs/automobile-tool-matrix.md`.
+- `docs/research/` — `network-shaping.md`, `audio-camera.md` (its microphone sample app in `mic-input/`), `swiftui-updates.md` (counting SwiftUI body evaluations; its sample app in `swiftui-updates/`), `ios-app-frames.md` (iOS `frame_stats` from Core Animation commit signposts; its janky test app in `ios-app-frames/`), `universal-links.md` (how swcd keeps iOS universal-link associations, and the override `app_links` writes; its sample app in `universal-links/`); `icon-lift.md` (home-screen icon drags, XCUITest against simee; its UI tests in `icon-lift/`); `docs/automobile-tool-matrix.md`.
   `docs/architecture.md` (layers, process model, shared logic, the conflict decisions),
   `docs/form-factors.md` (support matrix, profiles, inference, launching each kind, known gaps),
   `docs/ios-versions.md` (each feature on each iOS and tvOS runtime),

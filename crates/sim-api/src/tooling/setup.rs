@@ -37,10 +37,9 @@ pub struct Options {
 pub fn options(p: &Value) -> Result<Options, String> {
     match str_param(p, "platform") {
         None | Some("ios") => {}
-        Some("android") => {
-            return Err("guided setup is Apple's: Android's SDK is provisioned by `emu -provision 36` (docs/android.md)".into());
-        }
-        Some(other) => return Err(format!("`platform` is ios, not '{other}'")),
+        // `tooling.rs` sends Android's to `android_setup`.
+        Some("android") => return Err("`platform: android` is Android's setup (`android_setup::options`)".into()),
+        Some(other) => return Err(format!("`platform` is ios or android, not '{other}'")),
     }
     let xcode = str_param(p, "xcode").map(setup::parse_xcode).transpose()?;
     let runtimes = match p.get("runtimes") {
@@ -149,7 +148,7 @@ pub fn setup_dir(state: &Path) -> PathBuf {
 }
 
 /// `<state>/tooling/setup/plans`: each plan under its token.
-fn plans_dir(state: &Path) -> PathBuf {
+pub(super) fn plans_dir(state: &Path) -> PathBuf {
     setup_dir(state).join("plans")
 }
 
@@ -186,7 +185,7 @@ fn save_plan(state: &Path, token: &str, req: &Request, p: &Plan) {
 }
 
 /// Drops saved plans older than [`PLAN_AGE`] and all but the newest [`PLANS_KEPT`]; `keep` stays.
-fn prune_plans(dir: &Path, keep: &str, now: SystemTime) {
+pub(super) fn prune_plans(dir: &Path, keep: &str, now: SystemTime) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let keep = format!("{keep}.json");
     let mut plans: Vec<(SystemTime, PathBuf)> = entries
@@ -273,7 +272,7 @@ pub fn log_path(state: &Path) -> PathBuf {
 }
 
 /// Appends `line` to the log, which only this user can read (0600, in a 0700 directory).
-fn log(state: &Path, line: &Value) {
+pub(super) fn log(state: &Path, line: &Value) {
     if sim_core::perf::private_dir(&setup_dir(state)).is_err() {
         return;
     }
@@ -288,7 +287,7 @@ pub fn lock_path(state: &Path) -> PathBuf {
 }
 
 /// Takes the run lock (an OS file lock, released when the file drops), or says who holds it.
-fn lock_run(state: &Path) -> Result<std::fs::File, String> {
+pub(super) fn lock_run(state: &Path) -> Result<std::fs::File, String> {
     let path = lock_path(state);
     sim_core::perf::private_dir(&setup_dir(state)).map_err(|e| format!("{}: {e}", setup_dir(state).display()))?;
     let f = sim_core::perf::private_file()
@@ -325,7 +324,7 @@ fn lock_run(state: &Path) -> Result<std::fs::File, String> {
     }
 }
 
-fn unix(t: SystemTime) -> u64 {
+pub(super) fn unix(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
