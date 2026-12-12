@@ -214,6 +214,16 @@ impl Farm {
         for &seq in &texts {
             let text_path = self.dir.join(format!("{PREFIX}{seq:012}"));
             let lock_path = self.dir.join(format!("{PREFIX}{seq:012}{LOCK_SUFFIX}"));
+            #[cfg(feature = "tear")]
+            if let Some(alive) = tear::by_age(&text_path) {
+                if alive {
+                    live.extend(fs::read_to_string(&text_path).ok().map(|t| (seq, TicketText::parse(&t))));
+                } else {
+                    let _ = fs::remove_file(&text_path);
+                    let _ = fs::remove_file(&lock_path);
+                }
+                continue;
+            }
             let f = match OpenOptions::new().read(true).open(&lock_path) {
                 Ok(f) => f,
                 // Text with no lock file: nobody can hold it.
@@ -311,6 +321,40 @@ impl Ticket {
         }
         // Under `queue.lock`, so no reader sees it half written.
         fs::write(&self.path, text)
+    }
+}
+
+#[cfg(feature = "tear")]
+impl Ticket {
+    /// The holder's process dies: the kernel drops its lock and nothing else changes, so the
+    /// ticket's text (with `keep_text`) and lock file stay on disk. A seam for the Tear model.
+    pub fn crash(mut self, keep_text: bool) {
+        self.cleaned = true;
+        if !keep_text {
+            let _ = fs::remove_file(&self.path);
+        }
+        let _ = self.lock.unlock();
+    }
+}
+
+/// What the Tear model turns on: the planted bug, which sweeps by a ticket's age.
+#[cfg(feature = "tear")]
+pub mod tear {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Sweep a ticket by its file's age, not by its lock (the planted bug).
+    pub static SWEEP_BY_AGE: AtomicBool = AtomicBool::new(false);
+    /// How old a ticket's text may grow before the planted sweep takes it for dead.
+    pub const STALE_MS: u128 = 20;
+
+    /// `Some(alive)` under the planted bug: a ticket is alive while its text is young.
+    pub(super) fn by_age(text: &Path) -> Option<bool> {
+        if !SWEEP_BY_AGE.load(Ordering::Relaxed) {
+            return None;
+        }
+        let age = std::fs::metadata(text).and_then(|m| m.modified()).ok()?.elapsed().ok()?;
+        Some(age.as_millis() < STALE_MS)
     }
 }
 

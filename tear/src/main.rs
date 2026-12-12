@@ -8,6 +8,7 @@ mod adb_wire;
 mod audio_tee;
 mod clock_gate;
 mod ext4_image;
+mod farm;
 mod flock;
 mod hpack;
 mod journal;
@@ -37,6 +38,7 @@ fn main() {
         Box::new(log_ring::LogRingTest),
         Box::new(ext4_image::Ext4ImageTest),
         Box::new(sparse::SparseTest),
+        Box::new(farm::FarmTest),
     ];
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");

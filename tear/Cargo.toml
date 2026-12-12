@@ -1,6 +1,6 @@
 [package]
 name = "simee-tear"
-description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate, the audio tee ring, the mutation journal, the adb wire protocol and the two HPACK decoders, the performance store's segments across crashes, the log stream's ring and the ext4 image editor, driven against the real code."
+description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate, the audio tee ring, the boot queue, the mutation journal, the adb wire protocol and the two HPACK decoders, the performance store's segments across crashes, the log stream's ring and the ext4 image editor, driven against the real code."
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
@@ -28,3 +28,4 @@ sim-android = { package = "simee-android", path = "../crates/sim-android" }
 sim-recording = { package = "simee-recording", path = "../crates/sim-recording" }
 sim-core = { package = "simee-core", path = "../crates/sim-core" }
 sim-netshape = { package = "simee-netshape", path = "../crates/sim-netshape" }
+sim-host = { package = "simee-host", path = "../crates/sim-host", features = ["tear"] }

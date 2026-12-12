@@ -2099,6 +2099,7 @@ dependencies = [
  "simee-emu-ext4",
  "simee-emu-sparse",
  "simee-emu-vmm",
+ "simee-host",
  "simee-netshape",
  "simee-recording",
  "tear-host",
