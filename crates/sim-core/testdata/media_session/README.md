@@ -23,9 +23,8 @@ the Android 9 dump layout have no captured case.
 
 Captured 2026-11-22 from AutoMobile source commit `6989f73a914` by running the commands below with
 `adb -s <serial> shell ...` (or `adb -s <serial> emu ...`) on Android emulator 37.2.13.0 (arm64, Apple
-silicon host), one fresh AVD per row. Each file is the command's stdout with CRLF normalised to LF; no
-other byte was changed. The files do not go through the fixture capture harness
-([fixture capture mode](../../../docs/how-it-works/fixture-capture.md)), so they carry no
+silicon host), one fresh AVD per row. Each file is the command's stdout with CRLF normalized to LF; no
+other byte was changed. The files do not go through the fixture capture harness, so they carry no
 `.provenance.json` sidecar; this table is the record.
 
 | Suffix             | AVD image                                                | `ro.build.fingerprint`                                                                      |
