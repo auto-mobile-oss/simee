@@ -28,6 +28,9 @@ const EMULATOR_ONLY: &str = "a physical device isn't an AVD: simee creates, boot
 const CONSOLE_ONLY: &str = "it drives the emulator console, which a physical device doesn't have";
 const VIRTUAL_DEVICE_ONLY: &str =
     "it uses the emulator's own virtual devices (camera scene, audio device, display socket), which a physical device doesn't have";
+const HYPERVISOR_ONLY: &str = "it samples from simee's emulator (emu) and its hypervisor, which a physical device doesn't have";
+const EMU_CHANNEL_ONLY: &str =
+    "it runs through simee's emulator (emu): its clipboard pipe or its display frames, which a physical device doesn't have";
 const SHAPER_ONLY: &str = "shaping goes through the emulator console's network speed and delay, which a physical device doesn't have";
 
 /// The methods that can't run on a physical device, with the reason.
@@ -80,6 +83,12 @@ pub(crate) const UNSUPPORTED: &[(&str, &str)] = &[
     ("stream_status", VIRTUAL_DEVICE_ONLY),
     ("stream_stop", VIRTUAL_DEVICE_ONLY),
     ("streams", VIRTUAL_DEVICE_ONLY),
+    ("profile_vm", HYPERVISOR_ONLY),
+    ("memory", CONSOLE_ONLY),
+    ("frames", CONSOLE_ONLY),
+    ("clipboard_get", EMU_CHANNEL_ONLY),
+    ("clipboard_set", EMU_CHANNEL_ONLY),
+    ("touch_latency", EMU_CHANNEL_ONLY),
     ("network_shape", SHAPER_ONLY),
 ];
 
@@ -144,7 +153,6 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "screenshot",
     "thumbnail",
     "wait_idle",
-    "frames",
     "frame_stats",
     "record_start",
     "record_stop",
@@ -215,8 +223,6 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "display_profile",
     "screen_lock",
     "haptics",
-    "clipboard_get",
-    "clipboard_set",
     "locale",
     "add_media",
     "add_files",
@@ -241,8 +247,6 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "mem_alloc_sites",
     "ui_updates",
     "method_trace",
-    "profile_vm",
-    "touch_latency",
     "containers",
     "ls",
     "read",
@@ -301,7 +305,6 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "audio_transcribe",
     "environment",
     "device_finish",
-    "memory",
     "rotate",
     "select",
 ];
@@ -436,5 +439,46 @@ mod tests {
             let on_android = row["platforms"].as_array().expect("platforms").contains(&json!("android"));
             assert_eq!(row.get("physical").is_some(), on_android, "{}", row["method"]);
         }
+    }
+
+    /// Methods whose help text names emu only as an optional faster path, an extra, or a host check;
+    /// each works on a physical device through adb or on the host alone.
+    const EMU_MENTIONED_ONLY_AS_OPTIONAL: &[&str] = &[
+        // Host-side: report on this machine and its devices.
+        "doctor",
+        "devices",
+        "devices_usage",
+        "link",
+        "audio_state",
+        // Android's adb path stands on its own; emu adds rows or audio.
+        "record_start",
+        "connections",
+        "network_inspect",
+        "network_clear",
+    ];
+
+    /// Whether the method has an adb path on Android beside any emu one (`backend::DECLARED`).
+    fn has_stock_path(method: &str) -> bool {
+        crate::backend::declared(method, Platform::Android).is_some_and(|d| d.stock != sim_core::backend::Support::Missing)
+    }
+
+    /// A method whose help text names simee's emulator or its hypervisor, with no adb path beside it, can't run on a physical device.
+    #[test]
+    fn methods_documented_as_needing_emu_are_unsupported() {
+        let needs_emu = |doc: &str| {
+            let words: Vec<&str> = doc.split(|c: char| !c.is_alphanumeric()).collect();
+            words.contains(&"emu") || words.contains(&"VMM") || words.contains(&"hypervisor")
+        };
+        let wrong: Vec<&str> = METHODS
+            .iter()
+            .filter(|(m, _, doc)| {
+                needs_emu(doc)
+                    && matches!(physical(m), Some(Physical::Supported))
+                    && !has_stock_path(m)
+                    && !EMU_MENTIONED_ONLY_AS_OPTIONAL.contains(m)
+            })
+            .map(|(m, ..)| *m)
+            .collect();
+        assert!(wrong.is_empty(), "these docs name emu, the VMM or the hypervisor, so mark them UNSUPPORTED in physical.rs: {wrong:?}");
     }
 }
