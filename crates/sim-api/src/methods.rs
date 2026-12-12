@@ -1675,7 +1675,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Android's screen lock (#2473): set a PIN (digits, 4+) or a password (printable ASCII, 4+), or clear the lock with \
          none: true; exactly one of the three. old is the credential in force now, which the framework needs to change or \
          clear a lock that is set. `locksettings` exits 0 on failure, so its output is read. A credential is a secret: it is \
-         never logged or echoed, and `commands` shows it as ***. Returns {lock: pin|password|none, commands, backend_used}. \
+         never logged or echoed, and `commands` shows it as ***. A set credential is kept in memory for this serve session (never on disk): old may then be left out (#3614). Returns {lock: pin|password|none, commands, backend_used}. \
          backend: native runs `locksettings` over simee's own adb client (no `adb` binary), stock through the `adb` binary; the same words either way. Not on iOS",
     ),
     (
@@ -2284,7 +2284,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Wake the screen, dismiss the lock screen and say what the screen shows after: {unlocked: true, was_asleep, \
          was_locked, steps (wake, dismiss, enter_pin, in the order they ran), state (as foreground answers it; on iOS only \
          its lock and screen fields)}. A device already awake and unlocked is left alone. A secure lock (Android: a PIN, \
-         pattern or password) needs pin (digits), typed only once SystemUI says the PIN bouncer is on screen (waited for \
+         pattern or password) needs pin (digits; on Android `screen_lock`'s, kept for this serve session, if left out), typed only once SystemUI says the PIN bouncer is on screen (waited for \
          up to 5 s) and never retried, logged or echoed; it is on no host process's command line (native sends it over \
          simee's adb socket, stock on `adb shell`'s input), but inside the guest `input text`'s command line holds it \
          while it runs. A secure lock without one, a PIN bouncer that never shows (a pattern or password lock; nothing \
