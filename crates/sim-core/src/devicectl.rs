@@ -459,6 +459,58 @@ mod tests {
         assert!(parse_failure(HINGE).is_some());
     }
 
+    /// Every `*.json` capture in the fixture directory, found by listing it, so a new fixture
+    /// can't be missed. `manifest.json` describes the captures and isn't one.
+    #[test]
+    fn every_fixture_in_the_directory_parses() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/devicectl");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if !name.ends_with(".json") || name == "manifest.json" {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let doc: Value = serde_json::from_str(&text).unwrap();
+            let command = doc["info"]["commandType"].as_str().unwrap_or_else(|| panic!("{name}"));
+            let failed = doc["info"]["outcome"] != "success";
+            let ok = match command {
+                LIST_DEVICES => parse_devices(&text).map(drop),
+                INFO_DISPLAYS => parse_displays(&text).map(drop),
+                INFO_LOCK_STATE => parse_lock_state(&text).map(drop),
+                INFO_FILES => parse_files(&text).map(drop),
+                // No parser for the command: the failure envelope is all there is to read.
+                _ => match parse_failure(&text) {
+                    Some(f) => Err(Error::Failed(f)),
+                    None => Ok(()),
+                },
+            };
+            match (failed, ok) {
+                (false, Ok(())) => {}
+                (true, Err(e @ Error::Failed(_))) => assert_ne!(e.class(), FailureClass::Other, "{name}"),
+                (_, other) => panic!("{name}: {other:?}"),
+            }
+            seen += 1;
+        }
+        assert!(seen >= 12, "found only {seen} fixtures in {}", dir.display());
+    }
+
+    #[test]
+    fn hinge_angle_failures_are_unavailable() {
+        for name in ["booted-nonduo", "shutdown"] {
+            let text = std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("testdata/devicectl/motion-hinge-angle-{name}-simulator-1001.json")),
+            )
+            .unwrap();
+            let f = parse_failure(&text).unwrap();
+            assert_eq!(f.command.as_deref(), Some("devicectl.device.motion.hinge-angle"));
+            assert_eq!(f.class(), FailureClass::Unavailable, "{name}");
+            assert_eq!(f.capability.as_deref(), Some("com.apple.coredevice.feature.monitormotion"));
+        }
+    }
+
     #[test]
     fn simulator_only_list_has_no_physical_device() {
         for text in [LIST, LIST_OMIT] {
