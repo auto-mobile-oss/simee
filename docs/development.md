@@ -653,7 +653,13 @@ crate ships the Apache-2.0 text through a `LICENSE` symlink to the root one. The
 2. `scripts/release.sh 0.2.0` branches from `origin/main`, bumps the workspace version and the
    pins (and both lockfiles), moves the fragments (deleting them) and any Unreleased entries under `## [0.2.0] - <date>`, pushes
    `release/v0.2.0` and opens the PR.
-3. Merging it runs [release.yml](../.github/workflows/release.yml): binaries for
+3. Wait for the PR's Release dry run to pass before merging. [release.yml](../.github/workflows/release.yml)
+   runs on a release PR (and on any PR that changes it or `scripts/release/`): it builds and
+   packages every target, launches each macOS archive's `simee` and `emu` on macOS 15 (the oldest
+   macOS simee supports, so a binary built against the newest SDK that needs a newer system fails
+   here), and uploads nothing. Merging is the release, so this is where a target that can't build
+   shows: v0.5.0's failed only after its tag.
+4. Merging it runs [release.yml](../.github/workflows/release.yml): binaries for
    `aarch64-apple-darwin` (`emu` ad-hoc signed with `scripts/hypervisor.entitlements`), `x86_64-apple-darwin` and Linux
    x86_64 and aarch64, `cargo package --workspace` on macOS (each crate built from its `.crate`),
    `scripts/publish.sh` with a crates.io token from trusted publishing, then the `v0.2.0` tag and
@@ -662,7 +668,8 @@ crate ships the Apache-2.0 text through a `LICENSE` symlink to the root one. The
 Every step can be rerun: `scripts/publish.sh` skips crates whose version is already on crates.io,
 and an existing release gets its assets replaced. Dry runs: `scripts/publish.sh --dry-run`
 (packages and verifies what is missing, uploads nothing), or run the Release workflow by hand
-(builds and packages on any branch, publishes nothing).
+(`gh workflow run release.yml --ref <branch>`: builds and packages on any branch, publishes
+nothing), which a release PR also does by itself.
 
 Trusted publishing (no long-lived token in the repository): the `publish` job runs in the
 `crates-io` GitHub environment with `id-token: write`, and `rust-lang/crates-io-auth-action`
