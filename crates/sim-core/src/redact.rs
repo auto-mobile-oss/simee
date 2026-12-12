@@ -108,7 +108,7 @@ fn scrub(value: &mut Value, depth: usize) {
     }
 }
 
-fn is_secret_key(key: &str) -> bool {
+pub fn is_secret_key(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     SECRET_KEYS.iter().any(|w| key.contains(w))
 }

@@ -92,6 +92,8 @@ pub mod device_stuck;
 pub mod device_system;
 pub mod device_trim;
 pub mod devicectl;
+pub mod devtools;
+pub mod devtools_store;
 pub mod diff;
 pub mod display_inventory;
 pub mod display_profile;

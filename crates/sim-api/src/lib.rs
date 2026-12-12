@@ -81,6 +81,7 @@ mod certs;
 mod compare;
 mod contrast;
 mod db;
+mod devtools;
 mod doctor;
 #[cfg(target_os = "macos")]
 mod duo;

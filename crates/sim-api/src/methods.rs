@@ -35,6 +35,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and a known one holds the verdict as `host_daemon:<name>` (Linux; `hogs_unavailable` says why not on macOS yet)",
     ),
     (
+        "devtools",
+        "panel?, min_level?(trace|debug|info|warn|error), target?, find?, regex?, case?, limit?",
+        "A panel of the desktop's DevTools host (#3862), as its JSON snapshot: the host docks in simee's own window in a desktop built \
+         with the `devtools` feature (`--features devtools`; release builds don't contain it) and publishes its panels under `<state dir>/devtools/` \
+         (private files) while it runs. With no `panel`, lists them (`console`: simee's own log) with the host's pid and the age of what \
+         it published. `console` returns its event ring from launch: ring {capacity, len, dropped, next_seq}, the filter applied, `shown` \
+         and the newest `limit` (default 200, at most 1000) events {seq, at_ms, level, target, message, fields}; `min_level` shows that level and \
+         worse, `target` (comma separated) only targets containing one of the texts, `find` only events containing the text (`regex: true`: \
+         matching the pattern; `case: true`: case sensitive). Events were redacted as they entered the ring: credential-shaped fields and \
+         token-shaped strings are masked, so no snapshot carries one. With no host running, or none for 15 s, it fails and says how to \
+         start one. Read only; one path (the host's own files): no stock tool has one, so `backend` does not apply",
+    ),
+    (
         "doctor",
         "",
         "This host against the support matrix and the setup both platforms need (#2382): read only, nothing changes and nothing touches \
@@ -3285,6 +3298,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "identity",
     "host",
     "doctor",
+    "devtools",
     "devices_usage",
     "form_factors",
     "devices",
@@ -5435,6 +5449,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         "identity" => Ok(crate::identity().clone()),
         m if m == crate::certs::HOST_METHOD => crate::certs::host_report(),
         "doctor" => crate::doctor::call(s, p),
+        m if crate::devtools::is_method(m) => crate::devtools::call(p),
         "host" => serde_json::to_value(sim_host::global().report(sim_host::Thresholds::default())).map_err(|e| e.to_string()),
         "devices_usage" => crate::usage::devices_usage(s),
         m if crate::ios_memory::is_method(m) => crate::ios_memory::call(m, p),
@@ -8785,6 +8800,10 @@ pub(crate) mod tests {
         ),
         ("record_save", "needs an armed ring, which starts an encoder: record/ring_tests.rs runs it on fakes"),
         ("farm_ceiling", "writes the host's farm state: the farm tests run it on a directory of their own"),
+        (
+            "devtools",
+            "reads the desktop host's published file, which a test machine has none of: devtools.rs runs it on a directory of its own",
+        ),
         ("boot", "starts or stops emulators: the fake's advertisement names this process"),
         ("boot_many", "starts emulators"),
         (

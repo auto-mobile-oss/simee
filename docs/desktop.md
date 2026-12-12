@@ -1922,3 +1922,33 @@ unchanged. The pop-outs open at quit reopen at launch (`popout_windows`). The wi
 `open_window`, which headless runs don't do: the `popped` scene shows the main window with its
 device out, and the pop-out's own view is checked in the tests.
 
+
+## DevTools host (#3862, part of #3842)
+
+A debug-build host that inspects simee's own window, docked beside it. It holds a registry of
+panels (each a type with a view and a JSON `snapshot`); the first is a Console over simee's own
+log. It is behind the `devtools` Cargo feature, which release builds leave off:
+
+```bash
+cd desktop && cargo run --features devtools      # ⌘⌥J (Ctrl+Shift+J on Windows) opens it
+scripts/check-devtools-absent.sh --build         # builds the release desktop and proves it has none of the host
+```
+
+- **The log.** The window's own lines go through `dlog!` (an `eprintln!` that also records the line),
+  into a bounded ring (5,000 events) that fills from launch, so the Console shows what happened
+  before it opened. No `tracing` dependency yet: the ring is `sim_core::devtools`, and a `tracing`
+  layer can feed it later.
+- **Redaction at capture.** Credential-shaped fields are replaced, and secrets in messages and
+  field values are masked (`redact`'s rules plus `ghp_`/`sk-`/`xox`/AWS/JWT shapes and long mixed
+  runs) before the ring stores an event, so no view, snapshot or export can show one.
+- **The Console.** Level chips, a target filter, a find box (text or regex, case option), pause and
+  clear, and a command line over a closed language (`help`, `clear`, `reset`, `level`, `show`,
+  `hide`, `target`, `find`, `regex`, `case`, `pause`, `resume`, `export`). Nothing is evaluated.
+- **Free while closed.** Closed, the host draws nothing, polls nothing and wakes nothing.
+- **Persistence.** Dock side, size and the selected panel are the settings' `devtools`.
+- **The API.** The `devtools` method returns a panel's snapshot (`console`: filtered with
+  `min_level`, `target`, `find`, `regex`, `case`, `limit`). The window publishes its snapshots to
+  `<state dir>/devtools/host.json`; with no host running (every release build) the method says so.
+
+Not yet: a detached window, the palette's commands and a chord scoped to focus inside the host,
+and panels beyond the Console (#3843, #3849, #3850, #3851).

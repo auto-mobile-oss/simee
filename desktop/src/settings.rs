@@ -204,6 +204,26 @@ pub struct Settings {
     /// a warning or a failure ([`crate::health::first_run`], #2382): never again by itself.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub health_first_run_done: bool,
+    /// The DevTools host's dock side, size and selected panel ([`crate::devtools`], #3862). Kept
+    /// whether or not this build has the host, so a debug build's choices survive a release run.
+    #[serde(skip_serializing_if = "DevtoolsPrefs::is_default")]
+    pub devtools: DevtoolsPrefs,
+}
+
+/// Where the DevTools host docks, how big it is and which panel shows. A size of 0 is the
+/// default for the dock side; an empty panel is the first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DevtoolsPrefs {
+    pub dock: sim_core::devtools::Dock,
+    pub size: f32,
+    pub panel: String,
+}
+
+impl DevtoolsPrefs {
+    fn is_default(&self) -> bool {
+        *self == DevtoolsPrefs::default()
+    }
 }
 
 impl Default for Settings {
@@ -248,6 +268,7 @@ impl Default for Settings {
             settings_page: String::new(),
             keymap: BTreeMap::new(),
             health_first_run_done: false,
+            devtools: DevtoolsPrefs::default(),
         }
     }
 }
