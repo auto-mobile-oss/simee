@@ -56,6 +56,7 @@ emu-sdk = { package = "simee-emu-sdk", path = "crates/emu-sdk", version = "=0.5.
 emu-vmm = { package = "simee-emu-vmm", path = "crates/emu-vmm", version = "=0.5.1" }
 sim-trace = { package = "simee-trace", path = "crates/sim-trace", version = "=0.5.1" }
 sim-hostclock = { package = "simee-hostclock", path = "crates/sim-hostclock", version = "=0.5.1" }
+sim-seqlock = { package = "simee-seqlock", path = "crates/sim-seqlock", version = "=0.5.1" }
 # Without its `pipe` feature (and so without sim-core): the crates that use the pipes turn it on.
 sim-winpipe = { package = "simee-winpipe", path = "crates/sim-winpipe", version = "=0.5.1", default-features = false }
 # Not published: the synthetic device display and Chromium harness; `sim-api`'s record tests use its display.
@@ -95,6 +96,7 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runt
 # Host entropy (sim-core's `entropy`): one call on unix and Windows, which has no /dev/urandom.
 getrandom = { version = "0.4", default-features = false }
 libc = { version = "0.2", default-features = false }
+loom = { version = "0.7", default-features = false }
 # Safe syscall wrappers (plain fsync: std's sync_data is F_FULLFSYNC on macOS; the adb bridge's
 # non-blocking send).
 rustix = { version = "1", default-features = false, features = ["event", "fs", "mount", "net", "param", "process", "shm", "std", "thread", "time"] }
@@ -225,8 +227,8 @@ unused_must_use = "deny"
 # `simee_no_apple_sdk`: the macOS cross-lint from a host with no Apple SDK (`scripts/check.sh`,
 # `cargo xtask check`, docs/development.md "Linting macOS code from Linux"). It swaps out the two
 # dependencies that build Apple-SDK code in their build scripts (blake3's NEON C, str0m's CryptoKit
-# shim); nothing shipped sets it. `kani`: the model checker's harnesses (`cargo kani -p simee-core`).
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)", "cfg(kani)"] }
+# shim); nothing shipped sets it. `kani`: the model checker's harnesses (`cargo kani -p simee-core`).  `loom`: the schedule-exploring models (docs/verification.md).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)", "cfg(kani)", "cfg(loom)"] }
 
 [workspace.lints.clippy]
 dbg_macro = "deny"
