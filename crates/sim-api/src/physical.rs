@@ -172,6 +172,10 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "screenshot_compare",
     "screen_compare",
     "gym_check",
+    // Each step is a call that declares its own support (#3339).
+    "plan_run",
+    "plan_status",
+    "plan_cancel",
     "a11y_tree",
     "a11y_element",
     "tap",

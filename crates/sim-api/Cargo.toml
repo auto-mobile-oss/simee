@@ -46,6 +46,7 @@ sim-core.workspace = true
 # Below this crate: argument parsing, call progress, the transport and the signal shutdown, and the
 # seam a method reaches the table through (`simee-api-core`, #3380).
 sim-api-core.workspace = true
+sim-plan.workspace = true
 sim-trace.workspace = true
 sim-recording.workspace = true
 sim-apple-tooling.workspace = true

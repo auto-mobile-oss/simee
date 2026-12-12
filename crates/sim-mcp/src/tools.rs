@@ -40,6 +40,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "touch_latency",
     // A cold `observe` starts the UI reader (up to ~35 s) and `db_query` reads run `sqlite3` in the guest (#2563).
     "gym_check",
+    // Runs a whole plan: every step is a device call, with retries and waits (#3339).
+    "plan_run",
     "boot",
     "boot_many",
     // `memory_pressure` waits up to 120 s for the holder to fill its memory (#2514).
