@@ -19,6 +19,8 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 | `device-queue` | `sim_api::device_queue`'s `take`, `ready` and `leave` (the steps `enter` is built from): four callers entering, being admitted, leaving and timing out; not the `Condvar` wake-up | `fifo`, `one-in`, `no-stall` | none |
 | `adb-wire` | `emu_proto::adb_wire`'s `Decoder`, `Handshake` and `Stream` as `sim-android`'s native transport composes them, against a fake adbd; bytes split anywhere, streams one after another on a connection | `split-invariant`, `auth-order`, `data-in-order`, `ack-each`, `flow-control` | none yet |
 | `hpack` | `emu_proto::grpc::hpack` and `sim_netshape::hpack`, block after block, against a reference RFC 7541 dynamic table | `same-fields`, `no-panic` | none yet |
+| `perf-store` | `sim_core::perf::Store`'s raw segments: writes, flushes, hour rolls, clock ticks, prunes, reopens and crashes with a torn tail, on an injected clock | `no-garbage`, `durable`, `prune-bounds` | none yet |
+| `log-ring` | `sim_core::log_stream::Ring`: stamped and continuation lines past a byte budget, windows of the last 5 s to 10 min | `budget`, `no-gap-no-repeat`, `evicted-counted` | none yet |
 
 ## Running and writing models
 
@@ -30,4 +32,4 @@ model, Tear's limits, and the nightly CI job.
 
 `clock-gate` runs real threads: its `--plant-bug` (a rejoin with a reused `Seen`) fails within 100 runs, but a replay of its token reproduces the failure about a third of the time (the gate loses track of the worker only until its guest section ends).
 
-`audio-tee`, `journal`, `device-queue`, `adb-wire` and `hpack` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+`audio-tee`, `journal`, `device-queue`, `adb-wire`, `hpack`, `perf-store` and `log-ring` run no threads: their interleavings are in the actions, so a replay of a token is exact.

@@ -475,6 +475,15 @@ Refusals carry a code, `retryable` and, when retryable, `retry_after_ms`: `inval
 retryable); `session_cap`, `device_cap`, `host_hold`, `host_backoff`, `catalog_unavailable`,
 `broker_maintenance`, `broker_busy` (retryable).
 
+As built (#3434): the first cut of `session_open`, `session_close` and `sessions` (`sim-api`'s
+`session_broker`) takes `requirements`, `ttl_s` (1-3600) and `all`. It matches the `devices` rows
+directly (there is no catalog or defaults source yet), takes the lease through `device_lease`,
+boots a shut-down match when `farm_status` admits it, and stores sessions and receipts as JSON
+lines in `<state dir>/broker/sessions.jsonl`. Every call runs `recovery::decide` over the open
+sessions first. Not yet: `request_id`, `pool`, `owner`, `bind`, `admission: wait`, `apps`
+installation, a device created for a requirement nothing matches, the session and device caps,
+and a lease token (the lease's owner is `session:<id>`).
+
 ### Pools (#2466)
 
 | Method | Effect | Parameters | Result |
