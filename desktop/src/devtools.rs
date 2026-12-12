@@ -250,23 +250,23 @@ fn host_panel(s: &State, t: Theme, side: Dock) -> El {
         };
         chip(key, label, help, Some(d == side), t, press)
     }));
-    let header = row()
-        .key("devtools-header")
-        .w_full()
-        .px(8.0)
-        .py(4.0)
-        .gap(8.0)
-        .center_y()
-        .child(tabs)
-        .child(row().grow(1.0))
-        .child(docks)
-        .child(
-            chip("devtools-copy", "Copy", "Copy this panel's snapshot as JSON", None, t, |_| {})
-                .on_press(|s: &mut State, tx: &mut Tx| tx.copy(serde_json::to_string_pretty(&(selected(s).snapshot)(s)).unwrap_or_default())),
-        )
-        .child(chip("devtools-smaller", "−", "Make DevTools smaller", None, t, |s| resize(s, -40.0)))
-        .child(chip("devtools-larger", "+", "Make DevTools larger", None, t, |s| resize(s, 40.0)))
-        .child(chip("devtools-close", "×", "Close DevTools", None, t, toggle));
+    let header =
+        row()
+            .key("devtools-header")
+            .w_full()
+            .px(8.0)
+            .py(4.0)
+            .gap(8.0)
+            .center_y()
+            .child(tabs)
+            .child(row().grow(1.0))
+            .child(docks)
+            .child(chip("devtools-copy", "Copy", "Copy this panel's snapshot as JSON", None, t, |_| {}).on_press(
+                |s: &mut State, tx: &mut Tx| tx.copy(serde_json::to_string_pretty(&(selected(s).snapshot)(s)).unwrap_or_default()),
+            ))
+            .child(chip("devtools-smaller", "−", "Make DevTools smaller", None, t, |s| resize(s, -40.0)))
+            .child(chip("devtools-larger", "+", "Make DevTools larger", None, t, |s| resize(s, 40.0)))
+            .child(chip("devtools-close", "×", "Close DevTools", None, t, toggle));
     col()
         .key("devtools")
         .role("region")
