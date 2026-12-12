@@ -1,0 +1,27 @@
+{
+  "provenance": "captured",
+  "summary": "dumpsys wear_service on a Wear OS 7.0 (API 37) emulator, from AutoMobile's Wear captures (test/fixtures/wear/provenance.jsonc at dc532afcc5, trimmed to the wear-service parts)",
+  "source": "PR #17505, PR #17569, issue #17518, issue #17519",
+  "capturedOn": [
+    {
+      "device": "Wear OS emulator (android-wear-signed, wearos_small_round, 384x384)",
+      "os": "Wear OS 7.0 (API 37)",
+      "formFactor": "watch",
+    },
+    {
+      "device": "Wear OS round emulator (android-wear-signed, 454x454)",
+      "os": "Wear OS 7.0 (API 37)",
+      "formFactor": "watch",
+    },
+  ],
+  "date": "2026-11-05",
+  "parts": {
+    "issue-17518-watch-faces-excerpt.txt": {
+      "provenance": "derived",
+      "summary": "watch_faces section excerpt of dumpsys wear_service",
+      "source": "PR #17569, issue #17518",
+      "derivedFrom": "dumpsys wear_service on the Wear OS 7.0 / API 37 emulator, quoted in issue #17518",
+      "edits": "excerpt only; extracted byte-for-byte from the issue's code block",
+    },
+  },
+}
