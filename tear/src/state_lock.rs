@@ -6,6 +6,8 @@
 //! workers take and release the real lock, and two takes in one step race on real OS threads.
 //!
 //! Invariant `one-holder`: two workers never hold the lock at once.
+//!
+//! `--plant-bug` takes by opening the lock file without locking it, so two racing takes both get it.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -19,6 +21,7 @@ use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, Wor
 
 const FILE: &str = "links.json";
 const WORKERS: [&str; 3] = ["a", "b", "c"];
+const BUG: &str = "take-without-lock";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Act {
@@ -26,9 +29,13 @@ pub enum Act {
     Release { w: String },
 }
 
+/// A holder's guard, kept only to be dropped: the real lock, or the planted bug's open file.
+type Guard = Box<dyn std::any::Any + Send>;
+
 pub struct Saves {
     dir: PathBuf,
-    held: Mutex<BTreeMap<String, StateLock>>,
+    planted: bool,
+    held: Mutex<BTreeMap<String, Guard>>,
 }
 
 pub struct SavesHost;
@@ -45,7 +52,7 @@ impl Host for SavesHost {
         let n = TRIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = PathBuf::from(&ctx.data_dir).join(format!("state-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        Ok(Saves { dir, held: Mutex::default() })
+        Ok(Saves { dir, planted: ctx.bug.as_deref() == Some(BUG), held: Mutex::default() })
     }
 
     fn act(&self, app: &mut Saves, action: Act, _ctx: &HostCtx) -> Result<Value, Failure> {
@@ -75,12 +82,22 @@ impl Host for SavesHost {
     }
 }
 
-fn held(app: &Saves) -> std::sync::MutexGuard<'_, BTreeMap<String, StateLock>> {
+fn held(app: &Saves) -> std::sync::MutexGuard<'_, BTreeMap<String, Guard>> {
     app.held.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// `StateLock::take`, or with the planted bug the lock file opened and never locked.
+fn take_lock(dir: &std::path::Path, planted: bool) -> Result<Guard, String> {
+    if !planted {
+        return StateLock::take(dir, FILE).map(|l| Box::new(l) as Guard);
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{FILE}.lock"));
+    std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(path).map(|f| Box::new(f) as Guard).map_err(|e| e.to_string())
+}
+
 fn take(app: &Saves, w: &str) -> Value {
-    match StateLock::take(&app.dir, FILE) {
+    match take_lock(&app.dir, app.planted) {
         Ok(lock) => {
             held(app).insert(w.to_owned(), lock);
             json!({ "took": true })
@@ -96,9 +113,9 @@ fn race(app: &Saves, who: [&String; 2]) -> Vec<Value> {
     std::thread::scope(|s| {
         for (i, _) in who.iter().enumerate() {
             let tx = tx.clone();
-            let dir = &app.dir;
+            let (dir, planted) = (&app.dir, app.planted);
             s.spawn(move || {
-                let _ = tx.send((i, StateLock::take(dir, FILE)));
+                let _ = tx.send((i, take_lock(dir, planted)));
             });
         }
         drop(tx);
@@ -149,6 +166,7 @@ impl Test for StateLockTest {
             id: "state-lock".into(),
             description: Some("sim_android::StateLock: takes, releases and racing takes".into()),
             max_steps: Some(10),
+            bug: Some(BUG.into()),
             hosts: vec!["saves".into()],
             concurrency: Some(2),
             ..TestInfo::default()

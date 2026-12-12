@@ -178,6 +178,7 @@ jobs:
       - run: bash scripts/ci/test-cache-usage.sh
       - run: bash scripts/ci/test-cache-prune.sh
       - run: bash scripts/ci/test-cache-mtimes.sh
+      - run: bash scripts/test-tear.sh
       - run: bash scripts/test-desktop-app.sh
       - run: bash scripts/bench/test-environment.sh
       - run: bash scripts/bench/test-checkpoint.sh

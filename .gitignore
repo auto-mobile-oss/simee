@@ -15,6 +15,7 @@ junit.xml
 !ondevice/samples/**/*.png
 !ondevice/test/fixtures/**/*.png
 /desktop/target
+/tear/target
 /scratch
 /bench
 __pycache__/
