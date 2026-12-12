@@ -444,7 +444,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("scene_tap", "@scene_point"),
     ("settle", "{settle_s: number, ...@load, ...@ui_ready}"),
     ("profile", "{name: string, failed: [string], disabled?: number, already?: number, not_loaded?: [string], enabled?: number}"),
-    ("clone", "{...@device_fields, admission?: @admission}"),
+    (
+        "clone",
+        "{...@device_fields, admission?: @admission, relocated?: {files: number, links: number, checkpointed: number, verified: number,
+            relocate_s: number, checkpoint_failed?: [string], reindexed?: [string]}}",
+    ),
     (
         "export",
         "{device: string, to: string, summary: object, identity: object, captures: {disks: boolean, ram: boolean}, resume: string,
