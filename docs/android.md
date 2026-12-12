@@ -430,7 +430,7 @@ Typed keys go through the input method like a hardware keyboard's: in a field th
 
 The `prefs_*` methods ([docs/api.md "App preferences"](api.md#app-preferences-prefs_)) read,
 write and watch an app's preferences with no SDK in the app. On Android they reach the files the
-app keeps in its data dir, over adb (`crates/sim-api/src/prefs/android.rs`):
+app keeps in its data dir, over adb (`crates/sim-prefs-links/src/prefs/android.rs`):
 
 | Store | File in the app's data dir | Store id | Read and written as |
 | --- | --- | --- | --- |

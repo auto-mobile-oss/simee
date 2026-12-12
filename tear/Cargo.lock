@@ -1738,6 +1738,7 @@ dependencies = [
  "simee-hostclock",
  "simee-netshape",
  "simee-plan",
+ "simee-prefs-links",
  "simee-prototype",
  "simee-recording",
  "simee-rtc",
@@ -2055,6 +2056,19 @@ dependencies = [
  "serde_json",
  "simee-a11y",
  "simee-core",
+]
+
+[[package]]
+name = "simee-prefs-links"
+version = "0.5.1"
+dependencies = [
+ "base64 0.23.1",
+ "serde_json",
+ "simee-android",
+ "simee-api-core",
+ "simee-core",
+ "simee-coresim",
+ "simee-netshape",
 ]
 
 [[package]]

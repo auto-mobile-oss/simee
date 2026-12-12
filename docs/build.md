@@ -792,3 +792,48 @@ appends one comment line to `crates/sim-api/src/lib.rs`, then the same command, 
 The edit rebuild is the number that decides whether leaf extraction pays: its median drops 9 s
 (the lib and test units together lose 6.7 s of 83 s), about the share of the unit that left. With
 three rebuilds a side on a shared VM that is a direction, not a result.
+
+### Split step 2b: `simee-prefs-links` (#3424)
+
+`prefs` (with its Android and iOS backends, `plist` and the feed) and `links` (with `records` and
+`wear`) moved to one crate below `sim-api` (`simee-prefs-links`, about 11,000 lines with their
+tests), together because `links` uses `prefs`' dates. `sim-api` re-exports both, so no path in it
+or in a caller changed. What reached back up became a seam:
+
+- `links` already ran against two host traits, `PairHost` (CoreSimulator's pairs) and `RecordHost`
+  (devices, files, forwards and adb). The traits, every method and the Wear OS code moved; the
+  `Hosts` adapter over `Session`, `resolve` through the table, `reconcile`, the export's hints and
+  `delete`/`companion`/`link_new` stay in `sim-api`'s `links.rs`.
+- `prefs`' session picks the backend of a non-default iOS device set from `ios::Session`'s set and
+  connection opener. The crate takes the set and the opener (`Session::backend_in_set`);
+  `sim-api`'s `SessionExt::backend_on` reads them off its iOS session. `PerSet`, `MAX_SETS` and
+  `Opener` moved with it.
+- Tests that call the method table (`help`, `defaults_read`'s deprecation warning, the schemas, a
+  session with the fake backend) stay in `sim-api` (`prefs_tests.rs`, `links.rs`'s two registry
+  tests); the fake backend reaches them through the crate's `testing` feature. The rest moved with
+  their modules.
+- The in-device tool `native/prefstool.m` and `prefs/ios/prefswatch.m` moved with the crate and
+  keep their relative `include_str!` paths; the macOS-only test that builds `prefswatch_test.m`
+  from `CARGO_MANIFEST_DIR/src/prefs/ios/` finds it in the new crate (not run on this Linux host;
+  it is in `.config/macos-tests.txt`'s run).
+
+`cargo test -p simee-api --no-run -j 4 --timings`, a clean target dir (dependencies fetched
+first), a 4-CPU, 7 GB Linux VM, 2026-12-12, no incremental output and no debug info
+(`scripts/low-disk.sh env`), one clean run each, both trees built one after the other on the same
+VM and day (a development log, not the quiet-host protocol). The edit rebuild appends one comment
+line to `crates/sim-api/src/lib.rs`, then the same command, three runs:
+
+| Measurement | Before (`782bfd39`) | After | Change |
+|---|---|---|---|
+| Clean `simee-api` test build, wall | 151 s | 142 s | none claimed (one run each) |
+| `simee-api` lib unit | 23.1 s | 22.1 s | |
+| `simee-api` test unit | 64.0 s | 53.3 s | 10.7 s less |
+| `simee-prefs-links` lib unit | | 3.2 s | |
+| `simee-api` edit rebuild, 3 runs | 89, 88, 92 s (median 89) | 77, 76, 73 s (median 76) | 13 s less (15%) |
+| `simee-api` edit rebuild, lib unit (3 runs, median) | 25.3, 24.9, 26.7 s (25.3) | 22.2, 22.2, 20.5 s (22.2) | |
+| `simee-api` edit rebuild, test unit (3 runs, median) | 62.7, 62.8, 64.3 s (62.8) | 55.2, 53.1, 51.9 s (53.1) | |
+
+The edit rebuild is the first row where a split pays: a `sim-api` edit no longer recompiles the
+moved modules' lib and test code, and the new crate's own test unit (not built by this command)
+only rebuilds when it changes. `cargo nextest run -p simee-api -p simee-prefs-links` passes 2,110
+tests on the merged tree.
