@@ -6,11 +6,18 @@
 
 mod flock;
 mod redir;
+mod signpost;
 mod state_lock;
+mod transcode;
 
 fn main() {
-    let tests: Vec<Box<dyn tear_host::ErasedTest>> =
-        vec![Box::new(flock::InstanceLockTest), Box::new(state_lock::StateLockTest), Box::new(redir::RedirTest)];
+    let tests: Vec<Box<dyn tear_host::ErasedTest>> = vec![
+        Box::new(flock::InstanceLockTest),
+        Box::new(state_lock::StateLockTest),
+        Box::new(redir::RedirTest),
+        Box::new(signpost::SignpostTest),
+        Box::new(transcode::TranscodeTest),
+    ];
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");
         std::process::exit(1);
