@@ -108,7 +108,7 @@ pub fn write(value: &Plist) -> Result<Vec<u8>, Error> {
     if flat.len() as u64 > MAX_OBJECTS {
         return Err(Error::TooLarge);
     }
-    let ref_size = if flat.len() <= 0xFF { 1 } else { 2 };
+    let ref_size = int_size(flat.len() as u64);
     let mut out = MAGIC.to_vec();
     let mut offsets = Vec::with_capacity(flat.len());
     for object in &flat {
@@ -415,6 +415,15 @@ mod tests {
     fn more_than_256_objects_use_two_byte_references() {
         let v = Plist::Array((0..300).map(Plist::Int).collect());
         assert_eq!(read(&write(&v).unwrap()).unwrap(), v);
+    }
+
+    #[test]
+    fn more_than_65535_objects_use_wider_references() {
+        let v = Plist::Array((0..70_000).map(Plist::Int).collect());
+        assert_eq!(read(&write(&v).unwrap()).unwrap(), v);
+        let archive = crate::plist::archive::Obj::Array((0..70_000).map(crate::plist::archive::Obj::Int).collect());
+        let bytes = crate::plist::archive::encode_bytes(&archive).unwrap();
+        assert_eq!(crate::plist::archive::decode_bytes(&bytes).unwrap(), archive);
     }
 
     #[test]
