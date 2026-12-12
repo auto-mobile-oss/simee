@@ -1330,6 +1330,13 @@ impl Device {
         start(&program, &adb, &self.simee_dir()?, options)
     }
 
+    /// The tail of this device's `dhu.log` (up to 64 lines), empty when there is none yet.
+    pub fn car_log_tail(&self) -> String {
+        let text = self.simee_dir().ok().and_then(|d| std::fs::read_to_string(log_path(&d)).ok()).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        lines[lines.len().saturating_sub(64)..].join("\n")
+    }
+
     /// Stops this device's head unit and removes its forward.
     pub fn car_stop(&self, android: &Android) -> Result<Stopped, String> {
         let adb = self.adb(android).ok();
