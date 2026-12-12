@@ -1032,7 +1032,8 @@ mod tests {
 
     #[test]
     fn the_docs_table_names_every_flag_of_the_tables() {
-        let docs = include_str!("../../../docs/android.md");
+        // Read at run time, not include_str!ed: an include would make a docs edit scope CI's jobs.
+        let docs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/android.md")).expect("the docs file");
         let section = docs.split("## SDK emulator flags").nth(1).and_then(|s| s.split("\n## ").next()).expect("section");
         for names in [
             stock_flags::HARMLESS_VALUE,
