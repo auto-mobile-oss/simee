@@ -238,6 +238,8 @@ pub struct Host {
     pub kvm: Option<Kvm>,
     /// Windows: the Windows Hypervisor Platform is enabled; `None` when it couldn't be told.
     pub whpx: Option<bool>,
+    /// Windows: which of the platform's four states the probe found, and why (#3671).
+    pub whpx_state: Option<crate::whpx::Report>,
     pub chip: Option<Chip>,
     pub macos: Option<Version>,
     /// The selected Xcode's version; `None` with no Xcode (or only the Command Line Tools).
@@ -297,12 +299,14 @@ fn off_reason_elsewhere(f: &Floor, os: HostOs, host: &Host) -> Option<String> {
             ),
             _ => None,
         },
-        HostOs::Windows => match host.whpx {
-            Some(false) => Some(
+        HostOs::Windows => match (&host.whpx_state, host.whpx) {
+            (Some(r), _) if r.state != crate::whpx::State::Enabled => Some(r.reason.clone()),
+            (Some(_), _) => None,
+            (None, Some(false)) => Some(
                 "the Windows Hypervisor Platform is off: as an administrator run `Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform`, then restart"
                     .to_owned(),
             ),
-            _ => None,
+            (None, _) => None,
         },
         HostOs::MacOs => None,
     }
@@ -368,7 +372,9 @@ fn on_reason(f: &Floor, host: &Host) -> String {
             };
         }
         (Some(HostOs::Windows), "android") => {
-            return if host.whpx == Some(true) {
+            return if let Some(r) = &host.whpx_state {
+                r.reason.clone()
+            } else if host.whpx == Some(true) {
                 "the Windows Hypervisor Platform is on".to_owned()
             } else {
                 "WHPX (not checked)".to_owned()
@@ -536,6 +542,17 @@ mod tests {
         let off = evaluate(&win(Some(false)));
         assert!(!off[2].on && off[2].reason.contains("HypervisorPlatform"), "{off:?}");
         assert!(!off[3].on, "{off:?}");
+        // The probe's state outranks the library's presence: on disk but waiting for a restart is off.
+        let state = |state, reason: &str| Host {
+            os: Some(HostOs::Windows),
+            whpx: Some(true),
+            whpx_state: Some(crate::whpx::Report { state, reason: reason.into() }),
+            ..Host::default()
+        };
+        let pending = evaluate(&state(crate::whpx::State::RestartPending, "waiting for a restart"));
+        assert!(!pending[2].on && pending[2].reason == "waiting for a restart", "{pending:?}");
+        let enabled = evaluate(&state(crate::whpx::State::Enabled, "a partition was created"));
+        assert!(enabled[2].on && enabled[2].reason == "a partition was created", "{enabled:?}");
     }
 
     fn on(statuses: &[Status]) -> Vec<&'static str> {

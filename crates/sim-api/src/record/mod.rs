@@ -350,6 +350,10 @@ pub(crate) struct Recorders {
     /// The ffmpeg the stock path remuxes with: the host's; a test's.
     stock_ffmpeg: std::sync::RwLock<fn() -> Result<std::path::PathBuf, String>>,
     start_timeout: Duration,
+    /// How long a stop waits for queued flows, and for the guest clock pair, in ms (`DRAIN`,
+    /// `STOP_PAIR_WAIT`; a test shortens them).
+    drain_ms: std::sync::atomic::AtomicU64,
+    stop_pair_wait_ms: std::sync::atomic::AtomicU64,
     takes: Mutex<HashMap<String, Arc<Take>>>,
     /// The takes of the stock path (`adb shell screenrecord`, #3436), by id.
     stock: Mutex<HashMap<String, Arc<stock::StockTake>>>,
@@ -492,6 +496,8 @@ impl Recorders {
             ffmpeg: sim_core::ffmpeg::status,
             stock_ffmpeg: std::sync::RwLock::new(stock::host_ffmpeg),
             start_timeout: START_TIMEOUT,
+            drain_ms: std::sync::atomic::AtomicU64::new(DRAIN.as_millis() as u64),
+            stop_pair_wait_ms: std::sync::atomic::AtomicU64::new(STOP_PAIR_WAIT.as_millis() as u64),
             takes: Mutex::default(),
             stock: Mutex::default(),
             screens: std::sync::RwLock::new(Arc::new(stock::host_screen)),
@@ -547,10 +553,25 @@ impl Recorders {
         match rx.recv_timeout(wait) {
             Ok(pair) => pair,
             Err(RecvTimeoutError::Timeout) => {
-                Err(format!("no answer within {} s (adb may be wedged); lines keep the start pair's mapping", wait.as_secs()))
+                Err(format!("no answer within {} ms (adb may be wedged); lines keep the start pair's mapping", wait.as_millis()))
             }
             Err(RecvTimeoutError::Disconnected) => Err("the guest pair's reader ended without an answer".into()),
         }
+    }
+
+    fn drain(&self) -> Duration {
+        Duration::from_millis(self.drain_ms.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn stop_pair_wait(&self) -> Duration {
+        Duration::from_millis(self.stop_pair_wait_ms.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Tests: how long a stop waits for queued flows and for the guest clock pair, from now on.
+    #[cfg(test)]
+    pub(crate) fn set_stop_waits(&self, drain: Duration, stop_pair_wait: Duration) {
+        self.drain_ms.store(drain.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+        self.stop_pair_wait_ms.store(stop_pair_wait.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Reads a device's guest clock pair from now on (tests: fakes).
@@ -994,7 +1015,7 @@ impl Recorders {
         // Flows queued for this take are appended first: they need the take registered.
         if let Some(take) = self.take(id) {
             let mark = self.backlog(&take);
-            self.drain_local(&take, mark, Instant::now() + DRAIN);
+            self.drain_local(&take, mark, Instant::now() + self.drain());
         }
         let taken = self.takes().remove(id);
         let ours = taken.is_some();
@@ -1002,7 +1023,7 @@ impl Recorders {
             // The stop first: the guest pair again (#1043) is best-effort, read while the take
             // winds down and for at most STOP_PAIR_WAIT, so a wedged adbd holds up neither.
             take.request_stop();
-            let pair = take.has_guest_pair().then(|| self.guest_pair_within(&take.device, Platform::Android, STOP_PAIR_WAIT));
+            let pair = take.has_guest_pair().then(|| self.guest_pair_within(&take.device, Platform::Android, self.stop_pair_wait()));
             take.join();
             if let Some(pair) = pair {
                 take.stop_guest(pair);
@@ -1236,7 +1257,7 @@ impl Recorders {
         self.stop_all_stock();
         let all: Vec<Arc<Take>> = self.takes().values().cloned().collect();
         // One deadline for all of them, each take waiting on its own thread.
-        let deadline = Instant::now() + DRAIN;
+        let deadline = Instant::now() + self.drain();
         let marks: Vec<_> = all.iter().map(|take| self.backlog(take)).collect();
         std::thread::scope(|scope| {
             for (take, mark) in all.iter().zip(marks) {

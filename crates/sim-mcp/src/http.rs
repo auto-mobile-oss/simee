@@ -100,6 +100,11 @@ pub struct Limits {
     pub session_idle: Duration,
     /// The longest one write to a video viewer may block before the viewer is dropped.
     pub stall: Duration,
+    /// How often an open video stream checks that the credential it was opened under still holds.
+    pub recheck: Duration,
+    /// How long a closing connection keeps reading and dropping input after it stops writing, so
+    /// the client can still read the last response (a 413 written before its body).
+    pub linger: Duration,
 }
 
 impl Default for Limits {
@@ -116,6 +121,8 @@ impl Default for Limits {
             ping: Duration::from_secs(15),
             session_idle: Duration::from_secs(3600),
             stall: viewer::STALL,
+            recheck: viewer::RECHECK,
+            linger: Duration::from_millis(500),
         }
     }
 }
@@ -123,7 +130,11 @@ impl Default for Limits {
 /// How to serve.
 #[derive(Clone)]
 pub struct Config {
+    /// The address to bind: the first port tried.
     pub addr: SocketAddr,
+    /// The last port tried: a port busy ([`io::ErrorKind::AddrInUse`]) moves on to the next one up
+    /// to here. [`Config::new`] makes it `addr`'s port, so one port is one try.
+    pub last_port: u16,
     /// Bearer tokens, one per line (default: [`default_token_file`], created if missing). Every
     /// request must carry one unless [`Config::no_auth`].
     pub token_file: Option<PathBuf>,
@@ -167,6 +178,7 @@ impl Config {
     pub fn new(addr: SocketAddr) -> Config {
         Config {
             addr,
+            last_port: addr.port(),
             token_file: None,
             no_auth: false,
             insecure_remote: false,
@@ -178,6 +190,56 @@ impl Config {
             clock: Clock::default(),
         }
     }
+}
+
+/// The most ports a bind range may name.
+pub const MAX_PORT_RANGE: u16 = 64;
+
+/// Parses `simee mcp --http`'s address: `HOST:PORT`, or `HOST:FIRST-LAST` (at most
+/// [`MAX_PORT_RANGE`] ports, `FIRST <= LAST`). The address has the first port, and the second
+/// value is the last. A host name resolves to its first address.
+pub fn parse_bind(spec: &str) -> Result<(SocketAddr, u16), String> {
+    use std::net::ToSocketAddrs as _;
+    let (host, ports) = spec.rsplit_once(':').ok_or_else(|| format!("--http {spec}: expected HOST:PORT or HOST:FIRST-LAST"))?;
+    let (first, last) = match ports.split_once('-') {
+        None => (ports, ports),
+        Some(pair) => pair,
+    };
+    let port = |text: &str| text.parse::<u16>().map_err(|_| format!("--http {spec}: {text:?} is not a port (0-65535)"));
+    let (first, last) = (port(first)?, port(last)?);
+    if ports.contains('-') {
+        if first > last {
+            return Err(format!("--http {spec}: the range {first}-{last} runs backward (FIRST must not exceed LAST)"));
+        }
+        if first == 0 {
+            return Err(format!("--http {spec}: a range starts at a real port, not 0"));
+        }
+        if last - first >= MAX_PORT_RANGE {
+            return Err(format!("--http {spec}: the range {first}-{last} has more than {MAX_PORT_RANGE} ports"));
+        }
+    }
+    let addr = format!("{host}:{first}")
+        .to_socket_addrs()
+        .map_err(|e| format!("--http {spec}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("--http {spec}: no address"))?;
+    Ok((addr, last))
+}
+
+/// Binds the first free port from `config.addr`'s up to `config.last_port`. Only a busy port moves
+/// on; any other error is the answer.
+fn bind_first_free(config: &Config) -> io::Result<TcpListener> {
+    let first = config.addr.port();
+    for port in first..=config.last_port {
+        match TcpListener::bind(SocketAddr::new(config.addr.ip(), port)) {
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse && port < config.last_port => {}
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse && first != port => {
+                return Err(io::Error::new(e.kind(), format!("every port in {}:{first}-{} is in use", config.addr.ip(), config.last_port)));
+            }
+            other => return other,
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::InvalidInput, format!("the port range {first}-{} is empty", config.last_port)))
 }
 
 /// Where a TLS server gets its certificate.
@@ -211,6 +273,8 @@ pub fn default_token_file() -> io::Result<PathBuf> {
 /// Serves until the process ends.
 pub fn serve(backend: Arc<dyn Backend>, config: Config) -> io::Result<()> {
     let running = start(backend, config)?;
+    let scheme = if running.tls_fingerprint().is_some() { "https" } else { "http" };
+    eprintln!("simee mcp: listening on {scheme}://{}{ENDPOINT}", running.addr());
     match running.tls_fingerprint() {
         Some(fingerprint) => {
             eprintln!("simee mcp: Streamable HTTP over TLS 1.3 on https://{}{ENDPOINT}", running.addr());
@@ -238,7 +302,7 @@ pub fn start(backend: Arc<dyn Backend>, config: Config) -> io::Result<Running> {
     let tokens = prepare_auth(&config, default_token_file)?;
     let oauth = config.oauth.as_ref().map(oauth::Validator::new).transpose()?;
     let tls = config.tls.as_ref().map(|tls| tls::Server::new(tls, config.addr.ip())).transpose()?;
-    let listener = TcpListener::bind(config.addr)?;
+    let listener = bind_first_free(&config)?;
     let addr = listener.local_addr()?;
     let router = Arc::new(Router::default());
     let viewer = Viewer::new(stream_origin(addr, tls.is_some()));
@@ -1498,7 +1562,7 @@ fn connection(shared: &Arc<Shared>, slot: &mut Slot, stream: TcpStream, accepted
     let first = accepted + limits.request_timeout;
     let conn = match &shared.tls {
         None => Conn::plain(stream),
-        Some(tls) => match tls.accept(stream, first) {
+        Some(tls) => match tls.accept(stream, first, limits.linger) {
             Ok(conn) => conn,
             // The handshake failed and its connection is closed.
             Err(_) => return,
@@ -1531,7 +1595,7 @@ fn connection(shared: &Arc<Shared>, slot: &mut Slot, stream: TcpStream, accepted
         }
         when = HeadDeadline::FirstByteBy(Instant::now() + limits.keep_alive);
     }
-    reader.get_ref().close();
+    reader.get_ref().close(limits.linger);
 }
 
 /// One request on a connection. Each method returns whether the connection can carry another.
@@ -1713,7 +1777,7 @@ impl Exchange<'_> {
             if now >= expires {
                 return Some("the stream ticket's lifetime ended: `device_view` gives a new one");
             }
-            if now.saturating_duration_since(checked.get()) >= viewer::RECHECK {
+            if now.saturating_duration_since(checked.get()) >= self.shared.config.limits.recheck {
                 checked.set(now);
                 if credential.as_deref().is_some_and(|c| !valid(c)) {
                     return Some("the credential this stream was opened under is no longer valid");

@@ -56,7 +56,7 @@ pub(crate) fn set(launchctl: &mut Launchctl<'_>, data_dir: &Path, shim: Option<&
 mod tests {
     use super::*;
 
-    use crate::launchd_env::tests::Launchd;
+    use crate::launchd_env::testing::Launchd;
 
     const SHIM: &str = "/data/simee/icondrag-1/libsimee-icondrag.dylib";
     const CAMERA: &str = "/data/simee/camera-1/libsimee-camera.dylib";

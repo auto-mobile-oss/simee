@@ -1660,6 +1660,7 @@ dependencies = [
  "roxmltree",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -1697,6 +1698,7 @@ dependencies = [
  "serde_json",
  "simee-a11y",
  "simee-android",
+ "simee-api-camera",
  "simee-api-core",
  "simee-apple-tooling",
  "simee-audio",
@@ -1720,6 +1722,18 @@ dependencies = [
  "simee-rtc",
  "simee-trace",
  "simee-winpipe",
+]
+
+[[package]]
+name = "simee-api-camera"
+version = "0.5.1"
+dependencies = [
+ "serde_json",
+ "simee-android",
+ "simee-api-core",
+ "simee-camera",
+ "simee-core",
+ "simee-coresim",
 ]
 
 [[package]]
@@ -2025,9 +2039,12 @@ dependencies = [
 name = "simee-prototype"
 version = "0.5.1"
 dependencies = [
+ "crc32fast",
  "fancy-regex",
+ "flate2",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
 ]
 
@@ -2058,6 +2075,7 @@ dependencies = [
  "simee-core",
  "simee-emu-avd",
  "simee-emu-vmm",
+ "simee-netshape",
  "simee-recording",
  "tear-host",
 ]
