@@ -139,6 +139,12 @@ impl Hypervisor {
         Ok(())
     }
 
+    /// Ignores the API level: KVM runs the guest with the host's ID registers, and only
+    /// Hypervisor.framework masks BTI by level ([`crate::vcpu::guest_id_aa64pfr1`]).
+    pub fn use_api_level(&self, api: Option<u32>) {
+        let _ = api;
+    }
+
     /// Leaves `clock` unbound: KVM doesn't drive the guest clock yet, so `clock` commands say
     /// nothing was applied. What it needs is in [`crate::clock::ClockBackend`]'s docs: the gate
     /// before each `KVM_RUN` and `KVM_ARM_SET_COUNTER_OFFSET` with every vCPU held.

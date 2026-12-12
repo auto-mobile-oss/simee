@@ -180,6 +180,15 @@ A round screen adds `emulator.circular=1`.
   `hw.sensor.hinge.count`), and heart rate and wrist tilt forced on for Wear at API 28+
   (android/hw-sensors.cpp).
 
+## CPU features (beyond stock)
+
+Stock shows the guest the host's `ID_AA64PFR1_EL1` with BTI (`BT`, bits 3:0) cleared at every
+API level: an M3 guest's `/proc/cpuinfo` has no `bti`. emu keeps the host's BT field from API 33
+up and clears it below 33 and when the AVD's level is unknown (`guest_id_aa64pfr1` in
+`crates/emu-vmm/src/vcpu.rs`). Below 33 it stays hidden because API 31's bionic maps BTI-marked
+libraries with `PROT_BTI`, which WebView 91's renderer sandbox kills (#2178). Every other field
+is the host's. Decided 2026-12-07 (#2271); the API 30/33/36 boots are not yet checked on a device.
+
 ## Facts that cost time to find
 
 - Fresh userdata is a qcow2 image that already contains an **empty ext4 filesystem**. The

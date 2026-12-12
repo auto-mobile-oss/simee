@@ -394,6 +394,8 @@ impl crate::display::SharedSurface for emu_gfxstream::metal::MetalSurface {
 
 pub struct MachineConfig {
     pub cpus: u32,
+    /// The image's Android API level; sets whether the guest sees BTI (`None` hides it).
+    pub api_level: Option<u32>,
     pub ram_bytes: u64,
     pub kernel: PathBuf,
     /// Where an inflated gzip kernel is cached between launches (none: inflate every launch).
@@ -614,6 +616,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     }
     crate::launch::mark("machine setup started");
     let vm = Arc::new(Hypervisor::new(cfg.cpus)?);
+    vm.use_api_level(cfg.api_level);
     if cfg.launched.is_some() {
         let why = match vm.granule_kib() {
             4 => "",
