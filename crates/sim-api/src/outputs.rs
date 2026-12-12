@@ -1007,6 +1007,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             reset?: boolean, missed?: number}",
     ),
     (
+        "sdk_events",
+        r#"{events: [{bundle_id: string, kind: string, seq: number, event: object}], cursor: string|null, dropped: number,
+            connected: boolean, backend_used: "native"}"#,
+    ),
+    (
         "observe",
         r#"{wire: number, frame: string, platform: string, device: string, epoch: string, seq: number, captured_ns: number,
             device_uptime_ms: number, source: string, read_ms: number, automation?: boolean, displays: [object], focus: object|null,
