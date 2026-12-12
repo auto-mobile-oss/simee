@@ -9,6 +9,11 @@
 //! device yet (the kind is #2502's), so [`DeviceInfo::physical`](sim_core::device::DeviceInfo) is
 //! never set and nothing here changes a call on an emulator. iOS physical support (#2426) will use
 //! the same field.
+//!
+//! iOS has its own tables ([`IOS_UNSUPPORTED`], [`IOS_SUPPORTED`], [`physical_ios`]) because a method
+//! on both platforms (`boot`) can differ: on an iPhone, `devicectl` or the runner covers the app,
+//! process, log and file methods, and what only CoreSimulator, the simulator framebuffer and HID,
+//! the injected shaper or a `simctl` override can do is refused with its reason (#3484).
 
 use serde_json::{Value, json};
 use sim_core::platform::Platform;
@@ -32,6 +37,13 @@ const HYPERVISOR_ONLY: &str = "it samples from simee's emulator (emu) and its hy
 const EMU_CHANNEL_ONLY: &str =
     "it runs through simee's emulator (emu): its clipboard pipe or its display frames, which a physical device doesn't have";
 const SHAPER_ONLY: &str = "shaping goes through the emulator console's network speed and delay, which a physical device doesn't have";
+
+const NEEDS_CORESIMULATOR: &str = "it creates, boots, erases or exports a simulator through CoreSimulator, which a physical iPhone isn't";
+const NEEDS_SIM_DISPLAY: &str = "it needs the simulator's framebuffer and HID ports, which a physical iPhone doesn't have";
+const NEEDS_SHAPER: &str = "it injects simee's shaper and proxy settings into the simulator's processes, which a physical iPhone can't run";
+const NEEDS_SIM_PROCESS: &str =
+    "it reads the simulator's processes, sockets, audio or cameras from the host, which a physical iPhone doesn't expose to it";
+const NEEDS_SIMCTL_OVERRIDE: &str = "it is a `simctl` override of the simulator's own services, which a physical iPhone doesn't have";
 
 /// The methods that can't run on a physical device, with the reason.
 pub(crate) const UNSUPPORTED: &[(&str, &str)] = &[
@@ -333,13 +345,289 @@ pub fn physical(method: &str) -> Option<Physical> {
     SUPPORTED.contains(&method).then_some(Physical::Supported)
 }
 
+/// The iOS methods that can't run on a physical iPhone, with the reason.
+pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
+    ("runtimes", NEEDS_CORESIMULATOR),
+    ("device_types", NEEDS_CORESIMULATOR),
+    ("create", NEEDS_CORESIMULATOR),
+    ("delete", NEEDS_CORESIMULATOR),
+    ("boot", NEEDS_CORESIMULATOR),
+    ("boot_many", NEEDS_CORESIMULATOR),
+    ("park", NEEDS_CORESIMULATOR),
+    ("unpark", NEEDS_CORESIMULATOR),
+    ("admission_check", NEEDS_CORESIMULATOR),
+    ("clone", NEEDS_CORESIMULATOR),
+    ("golden_ensure", NEEDS_CORESIMULATOR),
+    ("golden_list", NEEDS_CORESIMULATOR),
+    ("rename", NEEDS_CORESIMULATOR),
+    ("export", NEEDS_CORESIMULATOR),
+    ("import", NEEDS_CORESIMULATOR),
+    ("shutdown", NEEDS_CORESIMULATOR),
+    ("erase", NEEDS_CORESIMULATOR),
+    ("reset", NEEDS_CORESIMULATOR),
+    ("app_export", NEEDS_CORESIMULATOR),
+    ("app_import", NEEDS_CORESIMULATOR),
+    ("frames", NEEDS_SIM_DISPLAY),
+    ("frame_stats", NEEDS_SIM_DISPLAY),
+    ("stream_start", NEEDS_SIM_DISPLAY),
+    ("stream_status", NEEDS_SIM_DISPLAY),
+    ("stream_stop", NEEDS_SIM_DISPLAY),
+    ("streams", NEEDS_SIM_DISPLAY),
+    ("record_start", NEEDS_SIM_DISPLAY),
+    ("record_stop", NEEDS_SIM_DISPLAY),
+    ("record_status", NEEDS_SIM_DISPLAY),
+    ("record_mark", NEEDS_SIM_DISPLAY),
+    ("record_ring", NEEDS_SIM_DISPLAY),
+    ("record_save", NEEDS_SIM_DISPLAY),
+    ("wait_idle", NEEDS_SIM_DISPLAY),
+    ("settle", NEEDS_SIM_DISPLAY),
+    ("highlight", NEEDS_SIM_DISPLAY),
+    ("pinch", NEEDS_SIM_DISPLAY),
+    ("multi_touch", NEEDS_SIM_DISPLAY),
+    ("drag_path", NEEDS_SIM_DISPLAY),
+    ("drag_and_drop", NEEDS_SIM_DISPLAY),
+    ("touch", NEEDS_SIM_DISPLAY),
+    ("pointer", NEEDS_SIM_DISPLAY),
+    ("remote_swipe", NEEDS_SIM_DISPLAY),
+    ("watch_gesture", NEEDS_SIM_DISPLAY),
+    ("stylus", NEEDS_SIM_DISPLAY),
+    ("rotary", NEEDS_SIM_DISPLAY),
+    ("fold", NEEDS_SIM_DISPLAY),
+    ("shake", NEEDS_SIM_DISPLAY),
+    ("siri", NEEDS_SIM_DISPLAY),
+    ("dynamic_island", NEEDS_SIM_DISPLAY),
+    ("backlight", NEEDS_SIM_DISPLAY),
+    ("carplay", NEEDS_SIM_DISPLAY),
+    ("vision", NEEDS_SIM_DISPLAY),
+    ("repair_input", NEEDS_SIM_DISPLAY),
+    ("rotate", NEEDS_SIM_DISPLAY),
+    ("exec", NEEDS_SIM_PROCESS),
+    ("connections", NEEDS_SIM_PROCESS),
+    ("traffic", NEEDS_SIM_PROCESS),
+    ("mem_leaks", NEEDS_SIM_PROCESS),
+    ("mem_heap", NEEDS_SIM_PROCESS),
+    ("mem_vmmap", NEEDS_SIM_PROCESS),
+    ("mem_history", NEEDS_SIM_PROCESS),
+    ("memory_sample", NEEDS_SIM_PROCESS),
+    ("hang_watch", NEEDS_SIM_PROCESS),
+    ("ui_updates", NEEDS_SIM_PROCESS),
+    ("audio_state", NEEDS_SIM_PROCESS),
+    ("audio_volume", NEEDS_SIM_PROCESS),
+    ("audio_route", NEEDS_SIM_PROCESS),
+    ("audio_capture_start", NEEDS_SIM_PROCESS),
+    ("audio_capture_stop", NEEDS_SIM_PROCESS),
+    ("audio_mute", NEEDS_SIM_PROCESS),
+    ("mic_source", NEEDS_SIM_PROCESS),
+    ("audio_wait", NEEDS_SIM_PROCESS),
+    ("camera_sources", NEEDS_SIM_PROCESS),
+    ("camera_link", NEEDS_SIM_PROCESS),
+    ("camera_unlink", NEEDS_SIM_PROCESS),
+    ("camera_links", NEEDS_SIM_PROCESS),
+    ("network_shape", NEEDS_SHAPER),
+    ("network_env", NEEDS_SHAPER),
+    ("network_state", NEEDS_SHAPER),
+    ("network_flows", NEEDS_SHAPER),
+    ("network_mock", NEEDS_SHAPER),
+    ("network_mocks", NEEDS_SHAPER),
+    ("network_breakpoints", NEEDS_SHAPER),
+    ("network_paused", NEEDS_SHAPER),
+    ("network_release", NEEDS_SHAPER),
+    ("network_har", NEEDS_SHAPER),
+    ("network_replay", NEEDS_SHAPER),
+    ("network_inspect", NEEDS_SHAPER),
+    ("network_clear", NEEDS_SHAPER),
+    ("location", NEEDS_SIMCTL_OVERRIDE),
+    ("location_route", NEEDS_SIMCTL_OVERRIDE),
+    ("privacy", NEEDS_SIMCTL_OVERRIDE),
+    ("push", NEEDS_SIMCTL_OVERRIDE),
+    ("status_bar", NEEDS_SIMCTL_OVERRIDE),
+    ("clear_status_bar", NEEDS_SIMCTL_OVERRIDE),
+    ("content_size", NEEDS_SIMCTL_OVERRIDE),
+    ("locale", NEEDS_SIMCTL_OVERRIDE),
+    ("add_media", NEEDS_SIMCTL_OVERRIDE),
+    ("increase_contrast", NEEDS_SIMCTL_OVERRIDE),
+    ("accessibility", NEEDS_SIMCTL_OVERRIDE),
+    ("accessibility_reset", NEEDS_SIMCTL_OVERRIDE),
+    ("appearance", NEEDS_SIMCTL_OVERRIDE),
+    ("screen_awake", NEEDS_SIMCTL_OVERRIDE),
+    ("memory_warning", NEEDS_SIMCTL_OVERRIDE),
+    ("notify", NEEDS_SIMCTL_OVERRIDE),
+    ("app_links", NEEDS_SIMCTL_OVERRIDE),
+    ("biometric", NEEDS_SIMCTL_OVERRIDE),
+    ("clipboard_get", NEEDS_SIMCTL_OVERRIDE),
+    ("clipboard_set", NEEDS_SIMCTL_OVERRIDE),
+    ("ca_debug", NEEDS_SIMCTL_OVERRIDE),
+    ("ca_debug_state", NEEDS_SIMCTL_OVERRIDE),
+    ("reset_keychain", NEEDS_SIMCTL_OVERRIDE),
+    ("defaults_read", NEEDS_SIMCTL_OVERRIDE),
+    ("defaults_write", NEEDS_SIMCTL_OVERRIDE),
+    ("hardware_keyboard", NEEDS_SIMCTL_OVERRIDE),
+    ("keyboard_layout", NEEDS_SIMCTL_OVERRIDE),
+    ("keyboard_language", NEEDS_SIMCTL_OVERRIDE),
+    ("inspect_ca", NEEDS_SIMCTL_OVERRIDE),
+    ("certs", NEEDS_SIMCTL_OVERRIDE),
+    ("cert_install", NEEDS_SIMCTL_OVERRIDE),
+    ("cert_remove", NEEDS_SIMCTL_OVERRIDE),
+    ("ctrlproxy", NEEDS_SIMCTL_OVERRIDE),
+    ("prototype_launch", NEEDS_SIMCTL_OVERRIDE),
+];
+
+/// The other methods that reach iOS: `devicectl`, the runner or the host alone covers them on an iPhone.
+pub(crate) const IOS_SUPPORTED: &[&str] = &[
+    "help",
+    "identity",
+    "host",
+    "doctor",
+    "devices_usage",
+    "form_factors",
+    "devices",
+    "tooling_inventory",
+    "tooling_check",
+    "tooling_stage",
+    "tooling_apply",
+    "tooling_cleanup",
+    "storage",
+    "reclaim",
+    "storage_mark",
+    "tooling_setup_plan",
+    "tooling_xcode",
+    "tooling_setup",
+    "tooling_pin",
+    "scene_get",
+    "scene_set",
+    "scene_play",
+    "scene_record",
+    "scene_describe",
+    "scene_render",
+    "scene_locate",
+    "scene_tap",
+    "farm_status",
+    "farm_ceiling",
+    "device_lease",
+    "profile",
+    "link",
+    "unlink",
+    "links",
+    "link_status",
+    "perf_series",
+    "perf_metrics",
+    "perf_records",
+    "perf_record",
+    "perf_record_open",
+    "perf_record_delete",
+    "mem_artifacts",
+    "mem_artifact",
+    "mem_artifact_delete",
+    "perf_retention",
+    "perf_check",
+    "perf_baseline",
+    "perf_baselines",
+    "screen",
+    "safe_area",
+    "screenshot",
+    "thumbnail",
+    "recordings",
+    "recording",
+    "recording_events",
+    "recording_frame",
+    "recording_attach",
+    "recording_export",
+    "recording_delete",
+    "contrast_check",
+    "screenshot_compare",
+    "screen_compare",
+    "gym_check",
+    "plan_run",
+    "plan_status",
+    "plan_cancel",
+    "sdk_capabilities",
+    "sdk_request",
+    "pools",
+    "pool_run",
+    "a11y_tree",
+    "a11y_element",
+    "tap",
+    "swipe",
+    "scroll",
+    "button",
+    "type",
+    "key",
+    "open_url",
+    "install",
+    "uninstall",
+    "launch",
+    "terminate",
+    "app_state",
+    "wait_for_app_state",
+    "background_app",
+    "crash_app",
+    "startup_time",
+    "apps",
+    "app_info",
+    "add_files",
+    "logs",
+    "processes",
+    "kill",
+    "containers",
+    "ls",
+    "read",
+    "write",
+    "rm",
+    "du",
+    "clear_container",
+    "prefs_stores",
+    "prefs_read",
+    "prefs_write",
+    "prefs_delete",
+    "prefs_batch",
+    "prefs_watch",
+    "sdk_events",
+    "observe",
+    "watch",
+    "observe_stop",
+    "act",
+    "global_action",
+    "hit_test",
+    "foreground",
+    "wake_and_unlock",
+    "keyboard",
+    "ime_action",
+    "db_list",
+    "db_tables",
+    "db_query",
+    "db_exec",
+    "crash_reports",
+    "info",
+    "audio_transcribe",
+    "environment",
+    "device_finish",
+    "select",
+];
+
+/// How `method` fares on a physical iPhone; `None` for a method iOS devices don't have.
+pub fn physical_ios(method: &str) -> Option<Physical> {
+    if let Some((_, why)) = IOS_UNSUPPORTED.iter().find(|(m, _)| *m == method) {
+        return Some(Physical::Unsupported(why));
+    }
+    IOS_SUPPORTED.contains(&method).then_some(Physical::Supported)
+}
+
+fn support_json(support: Physical) -> Value {
+    match support {
+        Physical::Supported => json!({"supported": true}),
+        Physical::Unsupported(why) => json!({"supported": false, "reason": why}),
+    }
+}
+
+/// `help`'s `physical_ios` entry, the iOS counterpart of [`help`]; absent where the method doesn't reach iOS.
+pub(crate) fn help_ios(method: &str) -> Option<Value> {
+    physical_ios(method).map(support_json)
+}
+
 /// `help`'s `physical` entry: `{supported: true}` or `{supported: false, reason}`; absent where the
 /// method doesn't reach Android.
 pub(crate) fn help(method: &str) -> Option<Value> {
-    Some(match physical(method)? {
-        Physical::Supported => json!({"supported": true}),
-        Physical::Unsupported(why) => json!({"supported": false, "reason": why}),
-    })
+    physical(method).map(support_json)
 }
 
 /// docs/api.md's cell: `yes`, `no: <reason>`, or empty for a method Android doesn't have.
@@ -351,24 +639,45 @@ pub fn cell(method: &str) -> String {
     }
 }
 
-/// Refuses an unsupported method called on a physical Android device. Only methods that can't run
-/// there look the device up, so every other call costs nothing.
+/// Refuses an unsupported method called on a physical device, Android or iOS. Only methods that
+/// can't run there look the device up, so every other call costs nothing.
 pub(crate) fn refuse(s: &mut Session, method: &str, p: &Value) -> Result<(), String> {
-    let Some(Physical::Unsupported(why)) = physical(method) else { return Ok(()) };
-    if !platforms(method).contains(&Platform::Android) || p.get("device").is_none() {
+    if p.get("device").is_none() {
+        return Ok(());
+    }
+    let reaches = platforms(method);
+    let android = match physical(method) {
+        Some(Physical::Unsupported(why)) if reaches.contains(&Platform::Android) => Some(why),
+        _ => None,
+    };
+    let ios = match physical_ios(method) {
+        Some(Physical::Unsupported(why)) if reaches.contains(&Platform::Ios) => Some(why),
+        _ => None,
+    };
+    if android.is_none() && ios.is_none() {
         return Ok(());
     }
     let name = str_param(p, "device").unwrap_or("booted");
+    let refused = |why: &str| Err(format!("unsupported: `{method}` isn't available on the physical device `{name}`: {why}"));
     // A device that doesn't resolve is the method's own error to report.
     #[cfg(test)]
-    if s.fake_physical.iter().any(|u| u == name) {
-        return Err(format!("unsupported: `{method}` isn't available on the physical device `{name}`: {why}"));
+    {
+        if let Some(why) = ios
+            && s.fake_physical_ios.iter().any(|u| u == name)
+        {
+            return refused(why);
+        }
+        if let Some(why) = android
+            && s.fake_physical.iter().any(|u| u == name)
+        {
+            return refused(why);
+        }
     }
-    let Ok((Platform::Android, udid)) = resolve(s, p) else { return Ok(()) };
-    if is_physical(s, &udid) {
-        return Err(format!("unsupported: `{method}` isn't available on the physical device `{name}`: {why}"));
+    match resolve(s, p) {
+        Ok((Platform::Android, udid)) if android.is_some_and(|_| is_physical(s, &udid)) => refused(android.unwrap_or_default()),
+        Ok((Platform::Ios, udid)) if ios.is_some_and(|_| is_physical_ios(s, &udid)) => refused(ios.unwrap_or_default()),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn is_physical(s: &mut Session, udid: &str) -> bool {
@@ -377,6 +686,15 @@ fn is_physical(s: &mut Session, udid: &str) -> bool {
         return true;
     }
     s.android.backend().device(udid).is_ok_and(|d| d.info.physical)
+}
+
+/// No iOS backend lists a physical iPhone yet (#2426), so only the test hook says so.
+fn is_physical_ios(_s: &mut Session, _udid: &str) -> bool {
+    #[cfg(test)]
+    if _s.fake_physical_ios.iter().any(|u| u == _udid) {
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -454,6 +772,53 @@ mod tests {
         for row in table.as_array().expect("rows") {
             let on_android = row["platforms"].as_array().expect("platforms").contains(&json!("android"));
             assert_eq!(row.get("physical").is_some(), on_android, "{}", row["method"]);
+        }
+    }
+
+    #[test]
+    fn every_ios_method_declares_physical_support() {
+        let missing: Vec<&str> =
+            METHODS.iter().map(|(m, ..)| *m).filter(|m| platforms(m).contains(&Platform::Ios) && physical_ios(m).is_none()).collect();
+        assert!(missing.is_empty(), "declare physical support (IOS_SUPPORTED or IOS_UNSUPPORTED in physical.rs) for: {missing:?}");
+    }
+
+    #[test]
+    fn ios_declarations_name_real_ios_methods_once() {
+        let mut seen = std::collections::HashSet::new();
+        for m in IOS_UNSUPPORTED.iter().map(|(m, _)| m).chain(IOS_SUPPORTED) {
+            assert!(seen.insert(*m), "`{m}` is declared twice");
+            assert!(METHODS.iter().any(|(name, ..)| name == m), "`{m}` is not a method");
+            assert!(platforms(m).contains(&Platform::Ios), "`{m}` doesn't reach iOS");
+        }
+        assert!(IOS_UNSUPPORTED.iter().all(|(_, why)| !why.is_empty()));
+    }
+
+    #[test]
+    fn a_physical_iphone_refuses_boot_but_not_install() {
+        let mut s = Session::default();
+        s.fake_physical_ios.push("my-iphone".into());
+        let err = crate::call_method(&mut s, "boot", &json!({"device": "my-iphone"})).expect_err("refused");
+        assert!(err.starts_with("unsupported: `boot` isn't available on the physical device `my-iphone`: "), "{err}");
+        assert!(err.contains(NEEDS_CORESIMULATOR), "{err}");
+        assert_eq!(refuse(&mut s, "install", &json!({"device": "my-iphone"})), Ok(()));
+        // Neighboring behavior: another device isn't refused, and an iPhone isn't an Android device.
+        assert_eq!(refuse(&mut s, "boot", &json!({"device": "other"})), Ok(()));
+        assert_eq!(refuse(&mut s, "console", &json!({"device": "my-iphone"})), Ok(()));
+    }
+
+    #[test]
+    fn help_carries_physical_ios_beside_physical() {
+        let table = crate::call_method(&mut Session::default(), "help", &json!({})).expect("help");
+        let rows = table.as_array().expect("rows");
+        let find = |m: &str| rows.iter().find(|r| r["method"] == m).expect("row").clone();
+        let boot = find("boot");
+        assert_eq!(boot["physical_ios"]["supported"], json!(false));
+        assert!(boot["physical_ios"]["reason"].as_str().is_some_and(|r| !r.is_empty()));
+        assert_eq!(boot["physical"]["supported"], json!(false));
+        assert_eq!(find("install")["physical_ios"], json!({"supported": true}));
+        for row in rows {
+            let on_ios = row["platforms"].as_array().expect("platforms").contains(&json!("ios"));
+            assert_eq!(row.get("physical_ios").is_some(), on_ios, "{}", row["method"]);
         }
     }
 
