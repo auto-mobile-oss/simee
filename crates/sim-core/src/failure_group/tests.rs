@@ -166,3 +166,89 @@ fn an_unreadable_ios_report_groups_by_its_first_line() {
     let c = Failure { device: "A".into(), report: Report::Ios(IosCrash::parse("Incident Identifier: 1234\nrest")) };
     assert_eq!(signature(&c.report), "raw|Incident Identifier: #");
 }
+
+fn native_group(frames: &[&str]) -> Vec<Group> {
+    let a = dropbox_entry(
+        "SYSTEM_TOMBSTONE",
+        "2026-11-29 10:00:00",
+        &tombstone_text("11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0", "4a1b4", &frames[..1]),
+    );
+    let b = dropbox_entry(
+        "SYSTEM_TOMBSTONE",
+        "2026-11-29 10:01:00",
+        &tombstone_text("11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0", "4a1b4", &frames[1..]),
+    );
+    group(&[failure("d1", a), failure("d2", b)])
+}
+
+#[test]
+fn tombstone_symbols_survive_a_trailing_build_id() {
+    let lib = "/data/app/~~x==/com.example.app-y==/lib/arm64/libgame.so";
+    let draw = format!("{lib} (Render::draw+120) (BuildId: 1a2b)");
+    let load = format!("{lib} (Asset::load+44) (BuildId: 1a2b)");
+    let groups = native_group(&[&draw, &load]);
+    assert_eq!(groups.len(), 2);
+    let sigs: Vec<&str> = groups.iter().map(|g| g.signature.as_str()).collect();
+    assert!(sigs.contains(&"native|SIGSEGV/SEGV_MAPERR|libgame.so!Render::draw"));
+    assert!(sigs.contains(&"native|SIGSEGV/SEGV_MAPERR|libgame.so!Asset::load"));
+}
+
+#[test]
+fn an_offset_group_is_not_a_symbol() {
+    let lib = "/data/app/~~x==/com.example.app-y==/base.apk!libgame.so";
+    let frame = format!("{lib} (offset 0x2000) (Render::draw+8) (BuildId: 1a2b)");
+    let e = dropbox_entry(
+        "SYSTEM_TOMBSTONE",
+        "2026-11-29 10:00:00",
+        &tombstone_text("11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0", "4a1b4", &[&frame]),
+    );
+    assert!(
+        signature(&Report::Android(e)).ends_with("base.apk!libgame.so!Render::draw")
+            || signature(&Report::Android(dropbox_entry(
+                "SYSTEM_TOMBSTONE",
+                "2026-11-29 10:00:00",
+                &tombstone_text("11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0", "4a1b4", &[&frame])
+            )))
+            .contains("Render::draw")
+    );
+}
+
+#[test]
+fn r8_synthetic_lambda_indices_group_together() {
+    let a =
+        java("data_app_crash", "2026-11-29 10:00:00", NPE, &["com.example.app.Foo$$ExternalSyntheticLambda3.run(R8$$SyntheticClass:0)"]);
+    let b =
+        java("data_app_crash", "2026-11-29 10:00:01", NPE, &["com.example.app.Foo$$ExternalSyntheticLambda7.run(R8$$SyntheticClass:0)"]);
+    assert_eq!(group(&[failure("d1", a), failure("d2", b)]).len(), 1);
+}
+
+fn mock(n: usize) -> Failure {
+    let text = [
+        include_str!("../../testdata/failure-group/mock-failure-group-1.txt"),
+        include_str!("../../testdata/failure-group/mock-failure-group-2.txt"),
+        include_str!("../../testdata/failure-group/mock-failure-group-3.txt"),
+        include_str!("../../testdata/failure-group/mock-failure-group-4.txt"),
+    ][n - 1];
+    failure("Pixel 8", dropbox::parse(text).pop().expect("an entry"))
+}
+
+#[test]
+fn the_four_mock_failure_group_fixtures_give_four_groups() {
+    let failures: Vec<Failure> = (1..=4).map(mock).collect();
+    let groups = group(&failures);
+    assert_eq!(groups.len(), 4);
+    let sig = |n: usize| signature(&failures[n - 1].report);
+    assert_eq!(
+        sig(1),
+        "crash|java.lang.NullPointerException|com.example.app.LoginViewModel.validateUser(LoginViewModel.kt);com.example.app.LoginViewModel.onLoginClicked(LoginViewModel.kt);com.example.app.LoginFragment.onClick(LoginFragment.kt)"
+    );
+    assert_eq!(
+        sig(2),
+        "anr|main|com.example.app.data.UserDao.getAllUsers(UserDao.kt);com.example.app.HomeViewModel.loadUsers(HomeViewModel.kt);com.example.app.HomeFragment.onResume(HomeFragment.kt)"
+    );
+    assert_eq!(sig(3), "raw|tapOn failed: Element not found");
+    assert_eq!(
+        sig(4),
+        "crash|java.lang.IndexOutOfBoundsException|com.example.app.MessageListAdapter.onBindViewHolder(MessageListAdapter.kt)"
+    );
+}

@@ -242,11 +242,7 @@ fn tombstone(text: &str) -> Option<String> {
         .map(|l| {
             let mut words = l.split_whitespace().skip(3); // `#00 pc <offset>`
             let lib = words.next().unwrap_or("");
-            let symbol = l
-                .rfind(" (")
-                .map(|i| &l[i + 2..])
-                .and_then(|s| s.split(['+', ')']).next())
-                .filter(|s| !s.is_empty() && !s.starts_with("BuildId"));
+            let symbol = native_symbol(l);
             let base = lib.rsplit('/').next().unwrap_or(lib);
             let app = !["/system/", "/apex/", "/vendor/", "/product/", "/system_ext/"].iter().any(|p| lib.starts_with(p));
             (
@@ -262,6 +258,14 @@ fn tombstone(text: &str) -> Option<String> {
         return None;
     }
     Some(join("native", &names.join("/"), &top(frames)))
+}
+
+/// A native frame's symbol: the first parenthesized group after the library path that isn't a
+/// `(BuildId: ...)` or `(offset 0x...)`, without its `+NNN`.
+fn native_symbol(frame: &str) -> Option<&str> {
+    let groups = frame.split(" (").skip(1).filter_map(|g| g.split(')').next());
+    let symbol = groups.into_iter().find(|g| !g.starts_with("BuildId") && !g.starts_with("offset"))?;
+    Some(symbol.split('+').next().unwrap_or(symbol)).filter(|s| !s.is_empty())
 }
 
 fn ios(text: &str) -> Option<String> {
@@ -297,7 +301,7 @@ fn ios(text: &str) -> Option<String> {
 }
 
 static HEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"0x[0-9a-fA-F]+|@[0-9a-fA-F]{4,}").expect("a valid regex"));
-static LAMBDA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([$#])\d+").expect("a valid regex"));
+static LAMBDA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(ExternalSyntheticLambda|[$#])\d+").expect("a valid regex"));
 static DIGITS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").expect("a valid regex"));
 
 /// A frame without what changes between builds and runs: hex addresses and ids, lambda and
@@ -305,7 +309,7 @@ static DIGITS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").expect("a v
 fn normalize_frame(frame: &str) -> String {
     let s = HEX.replace_all(frame, "0x");
     let s = LAMBDA.replace_all(&s, "${1}N");
-    s.replace("$$ExternalSyntheticLambda", "$$Lambda")
+    s.into_owned()
 }
 
 /// A line without its numbers, for reports with no stack to read.
