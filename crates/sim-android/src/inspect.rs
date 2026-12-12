@@ -64,6 +64,12 @@ pub(crate) const FOREIGN: &str = "@simee-ca:foreign";
 /// What it prints when simee's own mount stayed because another covers it.
 pub(crate) const COVERED: &str = "@simee-ca:covered";
 
+/// What it prints, followed by the pids (and `store` for the system store), when simee's own mount
+/// was still there after it unmounted everything it found: a process that forked from one still
+/// holding the bind, or one that kept the mount busy, while the script walked `/proc` (#3188).
+/// Nothing covers it: a second pass takes it.
+pub(crate) const STUCK: &str = "@simee-ca:stuck";
+
 /// What it prints when the top mount over the system store isn't simee's and still holds the CA.
 pub(crate) const BLOCKED: &str = "@simee-ca:blocked";
 
@@ -133,6 +139,13 @@ pub(crate) fn as_root(adb: &Adb, mark: &str, script: &str) -> Result<String, Str
         return Err(format!(
             "CA {mark}: the top mount over {SYSTEM_STORE} isn't simee's (mounted by an older simee for a CA it no longer \
              lists, or by another tool), so simee leaves it and the CA stays trusted; reboot the device to clear it"
+        ));
+    }
+    if let Some(line) = out.lines().find(|l| l.starts_with(STUCK)) {
+        let left = line[STUCK.len()..].trim();
+        return Err(format!(
+            "CA {mark}: simee's own mount over {SYSTEM_STORE} or {APEX_STORE} was still there after it unmounted, in: {left} \
+             (a process forked or held it during the unmount); calling again takes it"
         ));
     }
     if out.contains(COVERED) {
@@ -283,12 +296,14 @@ impl Adb {
                nsenter --mount=$C/ns/mnt -- sh -c \"while grep \\\" {apex} \\\" /proc/self/mounts | tail -n 1 | grep -Eq \\\"^($R) \\\"; do umount {apex} || break; done\"; \
              done"
         );
+        // What still has one of simee's mounts after the unmounts: `$S`, pids and `store`. Nothing
+        // covered those (that was checked first), so they are stragglers, not another's (#3188).
         let check = format!(
             "for C in /proc/[0-9]*; do \
-               grep -q \"^{src} {apex} \" $C/mounts 2>/dev/null && left=1; \
+               grep -q \"^{src} {apex} \" $C/mounts 2>/dev/null && S=\"$S ${{C#/proc/}}\"; \
                grep \" {apex} \" $C/mounts 2>/dev/null | grep -vq \"^{src} \" && foreign=1; \
              done; \
-             grep -q \"^{src} {store} \" /proc/mounts && left=1; \
+             grep -q \"^{src} {store} \" /proc/mounts && S=\"$S store\"; \
              grep \" {store} \" /proc/mounts | grep -vq \"^{src} \" && foreign=1"
         );
         // Before anything changes, when this removal would take the mounts (the last CA): a
@@ -308,7 +323,7 @@ impl Adb {
         // The list and the store change only once every check passed: a CA simee can't take
         // out stays listed and in place, so a retry still knows it as simee's.
         let script = format!(
-            "left=0; foreign=0; stale=0; top=0; blocked=0; last=0; R={src}; B=$(cat {BOOT_ID}); \
+            "left=0; foreign=0; stale=0; top=0; blocked=0; last=0; S=; R={src}; B=$(cat {BOOT_ID}); \
              if [ -f {ADDED} ] && [ \"$(cat {ADDED_BOOT} 2>/dev/null)\" != \"$B\" ]; then stale=1; rm -f {ADDED} {ADDED_BOOT}; fi; \
              {legacy} && R=\"{LEGACY_SOURCES}\"; \
              grep \" {store} \" /proc/mounts | tail -n 1 | grep -Eq \"^($R) \" && top=1; \
@@ -327,12 +342,22 @@ impl Adb {
                rm -rf /data/local/tmp/simee-ca {ADDED} {ADDED_BOOT}; \
                {check}; \
                [ $foreign = 1 ] && echo {FOREIGN}; \
+               [ -n \"$S\" ] && echo \"{STUCK}$S\"; \
              fi; \
              [ $left = 1 ] && echo {COVERED}; \
              [ $blocked = 1 ] && echo {BLOCKED}; \
-             [ ! -e {store}/{name} ] && [ $left = 0 ] && echo {OK}"
+             [ ! -e {store}/{name} ] && [ $left = 0 ] && [ -z \"$S\" ] && echo {OK}"
         );
-        let out = as_root(self, &format!("remove system {name}"), &script)?;
+        let mark = format!("remove system {name}");
+        // A straggler (`STUCK`) is a race with a fork or a busy mount, not a cover: one more pass,
+        // which finds the list gone and so takes simee's mounts again, finishes it.
+        let out = match as_root(self, &mark, &script) {
+            Err(e) if e.contains("was still there after it unmounted") => {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                as_root(self, &mark, &script)?
+            }
+            other => other?,
+        };
         Ok(out.contains(FOREIGN).then_some(FOREIGN_NOTE))
     }
 
@@ -587,7 +612,7 @@ mod tests {
         // Removal reaches every process's namespace and checks the APEX store too.
         let remove = calls.iter().find(|c| c.contains("@simee-ca:remove")).expect("remove");
         assert!(remove.contains("for C in /proc/[0-9]*; do grep -Eq \"^($R) /apex/com.android.conscrypt/cacerts \" $C/mounts"), "{remove}");
-        assert!(remove.contains("[ $left = 0 ] && echo @simee-ca:ok"), "{remove}");
+        assert!(remove.contains("[ $left = 0 ] && [ -z \"$S\" ] && echo @simee-ca:ok"), "{remove}");
         assert!(!remove.contains("PPid"), "not only zygote's direct children: {remove}");
     }
 
@@ -710,6 +735,29 @@ mod tests {
         let err = adb.distrust_ca("1a2b3c4d.0").expect_err("covered");
         assert!(err.contains("another mount covers simee's"), "{err}");
         assert_eq!(rig.fake.ca_apex_mounts(), ["simee-ca", "tmpfs"], "both stay");
+        assert_scripts_parse(&rig);
+    }
+
+    /// #3188: a process forked while the removal walked `/proc` still has simee's bind after the
+    /// unmounts. That is no other tool's cover: one more pass takes it, and when that one finds
+    /// another straggler too, the error names the processes and says to call again.
+    #[test]
+    fn a_straggling_bind_takes_one_more_pass_and_is_named_when_it_stays() {
+        let rig = AdbRig::new("inspect-stuck");
+        let adb = rig.adb("emulator-5584");
+        adb.trust_ca("1a2b3c4d.0", PEM).expect("trust");
+        rig.fake.ca_stuck(&["4321"]);
+        assert_eq!(adb.distrust_ca("1a2b3c4d.0"), Ok(None), "the second pass finishes");
+        let removes = rig.fake.calls().into_iter().filter(|c| c.contains("@simee-ca:remove system")).count();
+        assert_eq!(removes, 2, "one pass more");
+        assert!(rig.fake.ca_apex_mounts().is_empty() && !rig.fake.ca_trusted(), "everything went");
+
+        adb.trust_ca("1a2b3c4d.0", PEM).expect("trust again");
+        rig.fake.ca_stuck(&["4321", "4322 store"]);
+        let err = adb.distrust_ca("1a2b3c4d.0").expect_err("stuck twice");
+        assert!(err.contains("simee's own mount") && err.contains("4322 store") && err.contains("calling again"), "{err}");
+        assert!(!err.contains("another mount covers"), "no other mount is blamed: {err}");
+        assert_eq!(adb.distrust_ca("1a2b3c4d.0"), Ok(None), "a later call finishes");
         assert_scripts_parse(&rig);
     }
 
