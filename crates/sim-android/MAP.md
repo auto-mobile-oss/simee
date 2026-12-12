@@ -16,6 +16,7 @@ the Android backend's client: AVDs as labeled devices, system images as runtimes
 - `files/app.rs` (`app_export` and `app_import` over adb: tar through `exec-out`, upload through the checked `write_file`, the destination's uid and `restorecon`)
 - `foreground.rs` (`foreground`'s stock path, #2447: one `adb shell` of `sim_core::foreground::ANDROID_COMMAND` (activities, window policy, power, displays), read by `sim_core::foreground::android`)
 - `forward.rs` (`adb forward` and `reverse`)
+- `grpc_audio.rs` (a blocking HTTP/2 client for the emulator's gRPC `injectAudio`, #3480: streams a WAV or PCM buffer as 20 ms `AudioPacket`s paced in real time, with the Bearer token when set, and maps a non-OK `grpc-status` to its code and message; built from `emu_proto::grpc`, serves emu and stock; tests against a loopback fake server)
 - `guest_clock.rs` (the guest's `CLOCK_MONOTONIC` over a persistent `adb shell` behind `ShellRunner`: 8 bracketed reads into `sim_core::clock`'s pair, reads a `clock` control event outdates dropped; #1043)
 - `install.rs` (`install` with options, #2441: the stock path (`adb install`/`install-multiple`/`pm install-existing` through the binary) and the native one (files pushed over simee's own adb client, one `pm install-create`/`write`/`commit` session); the commands are `sim_core::android_install`'s; tests against a fake adb and a fake device)
 - `mem.rs` (one app's smaps, meminfo, unreachable scan, `am dumpheap` and `debuggerd -b` native stacks (`native_stacks`) over adb)
