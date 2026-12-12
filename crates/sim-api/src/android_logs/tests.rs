@@ -385,7 +385,18 @@ mod adb {
     const B: &str = "emulator-5556";
 
     fn read(streams: &mut Streams, rig: &AdbRig, serial: &str, boot: i32) -> Vec<String> {
-        streams.lines(serial, boot, DAY, 100, &AdbSource(rig.adb(serial))).expect("lines")
+        // A new stream's first call waits only `FIRST_LINE` for the fake adb to print: a loaded host
+        // (coverage) can take longer, and the stream stays up to answer a later call.
+        let start = Instant::now();
+        loop {
+            match streams.lines(serial, boot, DAY, 100, &AdbSource(rig.adb(serial))) {
+                Ok(lines) => return lines,
+                Err(e) => {
+                    assert!(e.contains("printed nothing yet") && start.elapsed() < Duration::from_secs(30), "lines: {e:?}");
+                    sleep(Duration::from_millis(10));
+                }
+            }
+        }
     }
 
     #[test]
