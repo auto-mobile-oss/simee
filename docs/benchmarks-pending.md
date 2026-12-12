@@ -422,3 +422,5 @@ conflict. Don't put tables, headings or text that depends on order here.
   shared 4-core Linux VM (not a quiet host, one round, not publishable): 0.4 µs in memory, 1.4 µs for the `stat`, 35 µs
   (one caller) and 39 µs (four threads) per call through the file. Needs a quiet-host run on the Mac:
   `cargo test -p simee-core --release --lib device_lease_store::tests::gate_cost -- --ignored --nocapture`.
+
+- What relocating an iOS clone adds to its time (#3278): `clone` now rewrites the template's UDID in the copy's data directory before returning (`relocated.relocate_s` in the reply; `boot_many {clone_from}`'s `clone_s` includes it), so `docs/farm.md`'s "clone of a booted-once template" and `boot-many` clone rows need re-timing with `scripts/bench/ios-settle.sh` and `ios-farm.sh` on a release build under the quiet-host protocol. Only a smoke reading exists: a debug build took 47 s and 54 s per clone of a 1.5 GB iOS 27.2 template (2026-12-12, M3 Max, 1-minute load 90-155, quiet gate not run); AutoMobile reported 3-10 s for its relocator on a 2 GB directory.
