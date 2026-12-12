@@ -63,7 +63,8 @@ Android's reader needs only adb and the shell user, so it runs on any device adb
 | A physical phone or tablet (USB, or `adb connect` over Wi-Fi) | its adb serial, exactly as `adb devices` prints it (case doesn't matter) |
 
 - A physical device is named by serial only, never by its model; `adb devices` lists the serials
-  (`devices` doesn't list phones yet, #2502). One adb lists but can't use (`unauthorized`,
+  (`devices` doesn't list phones yet, #2502). simee asks only an adb server that is already
+  running (a serial lookup never starts one), so run `adb devices` once first. One adb lists but can't use (`unauthorized`,
   `offline`, `no permissions`) answers `not_booted`, saying to run `adb devices` and accept the
   debugging prompt on the device.
 - Nothing is installed: the reader's dex goes to `/data/local/tmp` and runs as shell through

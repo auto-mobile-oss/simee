@@ -3731,16 +3731,26 @@ fn could_be_serial(query: &str) -> bool {
     !(query.eq_ignore_ascii_case("booted") || query.is_empty() || query.contains(char::is_whitespace))
 }
 
-/// The adb serial of a physical device `query` names exactly (#2116), asked of adb's list.
+/// The adb serial of a physical device `query` names exactly (#2116), asked of adb's list. Only a
+/// running adb server is asked: `adb devices` with none starts one, and on Windows that server
+/// inherits this process's handles, so a caller reading simee's output waits on it forever. A
+/// phone that is on adb has a server; a typo never starts one.
 fn physical_serial(s: &mut Session, query: &str) -> Option<String> {
     #[cfg(test)]
     if let Some(serial) = s.fake_physical.iter().find(|u| u.eq_ignore_ascii_case(query)) {
         return Some(serial.clone());
     }
-    if !could_be_serial(query) {
+    if !could_be_serial(query) || !adb_server_listening() {
         return None;
     }
     s.android.backend().physical_serial(query)
+}
+
+/// Whether an adb server listens on its port (`ANDROID_ADB_SERVER_PORT`, else 5037) on loopback.
+fn adb_server_listening() -> bool {
+    let port = std::env::var("ANDROID_ADB_SERVER_PORT").ok().and_then(|p| p.trim().parse::<u16>().ok()).unwrap_or(5037);
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()
 }
 
 /// The UDID a `scene_set` that turns a device names: `device` resolved like any method's (a name
