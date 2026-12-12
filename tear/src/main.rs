@@ -15,6 +15,7 @@ mod hpack;
 mod journal;
 mod lease;
 mod log_ring;
+mod mcp_tasks;
 mod perf_store;
 mod redir;
 mod sdk_channel;
@@ -39,6 +40,7 @@ fn main() {
         Box::new(adb_wire::AdbWireTest),
         Box::new(hpack::HpackTest),
         Box::new(device_queue::DeviceQueueTest),
+        Box::new(mcp_tasks::TasksTest),
         Box::new(perf_store::PerfStoreTest),
         Box::new(log_ring::LogRingTest),
         Box::new(ext4_image::Ext4ImageTest),

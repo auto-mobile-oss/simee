@@ -2033,6 +2033,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-mcp"
+version = "0.5.1"
+dependencies = [
+ "base64 0.23.1",
+ "rustix",
+ "serde_json",
+ "simee-api",
+ "simee-core",
+ "simee-recording",
+]
+
+[[package]]
 name = "simee-netshape"
 version = "0.5.1"
 dependencies = [
@@ -2099,6 +2111,7 @@ dependencies = [
  "simee-emu-ext4",
  "simee-emu-sparse",
  "simee-emu-vmm",
+ "simee-mcp",
  "simee-netshape",
  "simee-recording",
  "tear-host",
