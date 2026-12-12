@@ -2,7 +2,7 @@
  "updated": "20261211T085016Z",
  "build_commit": "20d298243",
  "harness_commit": "730c6c1f2 with this PR's harness, uncommitted",
- "note": "cert_remove's three rows pass: verified after the run with its fixture fix; app_info native (api, cli, mcp) and crash_app stock on iOS pass: verified on an iOS 27.2 device with #3188's fixes",
+ "note": "cert_remove's three rows pass: verified after the run with its fixture fix; app_info native (api, cli, mcp) and crash_app stock on iOS pass: verified on an iOS 27.2 device with #3188's fixes; Android a11y_tree#while_observing passes because it now expects the error naming the UiAutomation holder (#2114), not a tree",
  "results": {
   "api|android|a11y_element|-": "pass",
   "api|android|a11y_tree#while_observing|-": "pass",

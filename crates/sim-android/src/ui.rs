@@ -261,7 +261,7 @@ fn probe_script() -> String {
     format!(
         "echo api $(getprop ro.build.version.sdk); \
          if [ -f {PID_FILE} ]; then read p v < {PID_FILE}; echo pid $p $v; \
-         if tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q {CLASS}; then echo alive; fi; fi; \
+         if tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q '^app_process[0-9]* /system/bin {CLASS} '; then echo alive; fi; fi; \
          ps -A -o ARGS 2>/dev/null | grep -q '^app_process[0-9]* /system/bin {CLASS} ' && echo starting; \
          [ -f {DEVICE_TMP}/{dex} ] && echo pushed; true",
         dex = dex_name()
