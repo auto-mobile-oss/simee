@@ -64,6 +64,8 @@ fn streaming_with_stall(
         c.no_auth = false;
         c.token_file = Some(path.clone());
         c.limits.stall = stall;
+        // A revoked token ends its stream at the next check: soon, here.
+        c.limits.recheck = Duration::from_millis(20);
     });
     let token = std::fs::read_to_string(&path).expect("token").trim().to_owned();
     rig.fake.answer("screen", Ok(json!({"width": 1080, "height": 2400})));

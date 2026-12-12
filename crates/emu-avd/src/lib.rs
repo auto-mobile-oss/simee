@@ -483,7 +483,8 @@ pub fn try_lock_settled(lock: &std::fs::File) -> bool {
     try_lock_within(lock, SETTLE)
 }
 
-fn try_lock_within(lock: &std::fs::File, wait: std::time::Duration) -> bool {
+/// [`try_lock_settled`] waiting `wait` instead of the settle, for a caller whose tests can't pay it.
+pub fn try_lock_within(lock: &std::fs::File, wait: std::time::Duration) -> bool {
     let deadline = std::time::Instant::now() + wait;
     loop {
         if lock.try_lock().is_ok() {
@@ -514,8 +515,7 @@ fn held_settled(lock: &std::fs::File, wait: std::time::Duration) -> bool {
 
 /// Lock files the stock emulator keeps in an AVD directory while it runs it: `multiinstance.lock`
 /// (a file lock) and `hardware-qemu.ini.lock` (holds its PID). Also simee's own.
-fn held_lock(dir: &Path, settle: bool) -> Option<PathBuf> {
-    let wait = if settle { SETTLE } else { std::time::Duration::ZERO };
+fn held_lock(dir: &Path, wait: std::time::Duration) -> Option<PathBuf> {
     let candidates = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -577,17 +577,34 @@ pub fn running_blocker(name: &str, dir: &Path, running: Option<&Path>) -> Option
 /// [`running_blocker`] with the command line of a process given by `args` (`None` when it has
 /// gone) instead of asked of the host. A stock advertisement counts only when [`advertised_live`].
 pub fn running_blocker_with(name: &str, dir: &Path, running: Option<&Path>, args: &dyn Fn(i32) -> Option<String>) -> Option<Busy> {
-    blocker(name, dir, running, args, true)
+    running_blocker_within(name, dir, running, args, SETTLE)
+}
+
+/// [`running_blocker_with`] waiting out a phantom lock holder for `settle` instead of `SETTLE`.
+pub fn running_blocker_within(
+    name: &str,
+    dir: &Path,
+    running: Option<&Path>,
+    args: &dyn Fn(i32) -> Option<String>,
+    settle: std::time::Duration,
+) -> Option<Busy> {
+    blocker(name, dir, running, args, settle)
 }
 
 /// [`running_blocker_with`] for a listing: a held lock is reported as it is seen, without waiting out
 /// a phantom holder (a forked child's copy), so a listing never pays `SETTLE` per running AVD.
 /// Erase, delete and export use the settled one.
 pub fn running_blocker_now_with(name: &str, dir: &Path, running: Option<&Path>, args: &dyn Fn(i32) -> Option<String>) -> Option<Busy> {
-    blocker(name, dir, running, args, false)
+    blocker(name, dir, running, args, std::time::Duration::ZERO)
 }
 
-fn blocker(name: &str, dir: &Path, running: Option<&Path>, args: &dyn Fn(i32) -> Option<String>, settle: bool) -> Option<Busy> {
+fn blocker(
+    name: &str,
+    dir: &Path,
+    running: Option<&Path>,
+    args: &dyn Fn(i32) -> Option<String>,
+    settle: std::time::Duration,
+) -> Option<Busy> {
     let real = dir.canonicalize().ok();
     let advertised = running.map(running_instances_in).unwrap_or_default().into_iter().find(|r| {
         let this_avd = match r.avd_dir.as_deref() {
@@ -1718,13 +1735,13 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(100));
             drop(phantom);
         });
-        assert_eq!(held_lock(&dir, true), None, "free once the phantom is gone");
+        assert_eq!(held_lock(&dir, SETTLE), None, "free once the phantom is gone");
         releaser.join().expect("join");
         // A lock that is held stays a refusal after the wait.
         let holder = std::fs::File::create(&path).expect("open");
         holder.lock().expect("hold");
-        assert_eq!(held_lock(&dir, false), Some(path.clone()), "a listing doesn't wait");
-        assert_eq!(held_lock(&dir, true), Some(path));
+        assert_eq!(held_lock(&dir, std::time::Duration::ZERO), Some(path.clone()), "a listing doesn't wait");
+        assert_eq!(held_lock(&dir, SETTLE), Some(path));
         drop(holder);
         let _ = std::fs::remove_dir_all(&dir);
     }

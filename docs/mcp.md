@@ -591,6 +591,25 @@ API. An unknown toolset name stops `simee mcp` with the names there are. The def
 pinned in `crates/sim-mcp/src/snapshots/tools-list-core.json` (`SIMEE_MCP_UPDATE_SNAPSHOT=1` rewrites
 it), so a change to what most agents see shows up in review.
 
+#### Exact tools
+
+On top of the toolsets, a server adds or removes single tools by name (#3533): `SIMEE_MCP_TOOLS`
+(or `simee mcp --tools`) adds tools whatever toolset has them, and `SIMEE_MCP_DISABLED_TOOLS` (or
+`--disable-tools`) removes them, toolsets and additions alike. Names are separated by commas; a flag
+replaces its variable. The server serves (toolsets ∪ added) − removed, so a name in both is removed.
+
+```sh
+simee mcp --tools exec,logs               # core, plus two debug tools without the rest of debug
+SIMEE_MCP_DISABLED_TOOLS=erase simee mcp   # core without erase
+```
+
+A name that isn't a tool stops `simee mcp` before it serves anything, with the tools close to it
+(for `--tools exce`: "unknown tool `exce` in --tools (did you mean exec?)"). Removing a `core` tool is allowed and said on
+stderr. A call to a removed tool is refused (`-32602`) naming the setting, and a client's policy
+(docs/mcp-safety.md) narrows within what the server serves, so its `toolsets` can't bring a removed
+tool back; an added tool outside a client's toolsets isn't served to that client either. Nothing is
+added unless asked for, so the default list and its budget don't change.
+
 #### Size budget
 
 The `core` `tools/list` is in every agent's context on every turn, so its size is budgeted in

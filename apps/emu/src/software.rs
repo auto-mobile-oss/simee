@@ -12,8 +12,7 @@ use emu_vmm::soft::Accel;
 use crate::{args, console, display_server, instance};
 
 /// What to tell someone without a usable QEMU.
-const NEED_QEMU: &str =
-    "software mode runs the guest's CPU in QEMU 11.1 or newer: install it (qemu-system-x86) or point EMU_QEMU at a qemu-system-x86_64";
+const NEED_QEMU: &str = "software mode runs the guest's CPU in QEMU 11.1 or newer, which distro packages don't ship: build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh)) or point EMU_QEMU at a qemu-system-x86_64 that is 11.1 or newer (docs/install.md, \"Linux: Android in software mode\")";
 
 /// `-accel-check` in software mode: usable when a new enough QEMU is there, with what runs the
 /// guest, as stock prints its accelerator.
@@ -225,6 +224,30 @@ mod tests {
         assert_eq!(accel_line(found, Ok(())), (true, "software mode: QEMU 11.1 on KVM at /q/qemu-system-x86_64 with emu's devices".into()));
         let (ok, line) = accel_line(Err(NEED_QEMU.to_string()), Ok(()));
         assert!(!ok && line.contains("QEMU 11.1 or newer"), "{line}");
+    }
+
+    #[test]
+    fn a_missing_qemu_names_the_build_script_and_the_docs() {
+        for want in ["11.1 or newer", "scripts/qemu-build.sh", "EMU_QEMU", "docs/install.md"] {
+            assert!(NEED_QEMU.contains(want), "{want} missing from: {NEED_QEMU}");
+        }
+        assert!(!NEED_QEMU.contains("install it"), "distro packages are older than 11.1");
+        let (ok, line) = accel_line(Err(NEED_QEMU.to_string()), Err("/dev/kvm doesn't exist".into()));
+        assert!(!ok && line.contains("scripts/qemu-build.sh"), "{line}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_qemu_older_than_the_minimum_says_what_it_found() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("emu-old-qemu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let q = dir.join("qemu-system-x86_64");
+        std::fs::write(&q, "#!/bin/sh\necho 'QEMU emulator version 6.2.0 (Debian 1:6.2+dfsg)'\n").expect("write");
+        std::fs::set_permissions(&q, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let err = emu_vmm::soft::check_qemu(&q).expect_err("6.2 is too old").to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(err.contains("QEMU 6.2") && err.contains("11.1 or newer"), "{err}");
     }
 
     #[test]

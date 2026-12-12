@@ -9,6 +9,8 @@ extend-exclude = [
   "crates/sim-debug/fixtures/",
   "crates/sim-api/tests/fixtures/",
   "crates/emu-sdk/testdata/",
+  # AutoMobile's Wear OS captures (#3712): view ids are hashes.
+  "crates/sim-core/testdata/wear-tray/",
   # AttributeGraph traces (binary) and xctrace exports, as the tools wrote them.
   "*.ag-trace",
   "crates/sim-trace/testdata/xctrace-*.xml",
@@ -18,13 +20,23 @@ extend-exclude = [
   "crates/sim-core/testdata/compose-inspector-*.txt",
   # dumpsys captured from API 29 to 36 emulators (#2447): framework field names as they print them.
   "crates/sim-core/testdata/foreground/",
+  # dumpsys captured from API 30 to 37 emulators (#3638): framework key names as they print them.
+  # The README beside them is still checked.
+  "crates/sim-core/testdata/media_session/dumpsys-media-session-*.txt",
   # swcd's database from an iOS 27.2 simulator (#3052): base64 data in a keyed archive.
   "crates/sim-core/testdata/swc/",
+  # dumpsys activity activities from an API 36 tablet (#2483): framework field names as they print them.
+  "crates/sim-core/testdata/tasks/",
   # Accessibility trees captured from real pages, in the languages those pages are written in.
   "crates/sim-a11y/testdata/a11y-axserver-*.json",
   "crates/sim-a11y/testdata/a11y-observe-*.jsonl",
   # An API 36 guest's settings tables as `settings list` prints them (Android's own key names).
   "crates/sim-core/testdata/settings-list-*.txt",
+  # WindowManager dumps captured from API 25 to 36 emulators and kept verbatim (#3714): object hashes
+  # (`9c4ede8`) and Configuration's `smll` as the framework prints them. The README beside them is
+  # still checked.
+  "crates/sim-core/testdata/window-rotation/windowDumps/*.log",
+  "crates/sim-core/testdata/window-rotation/windowDumps/*.txt",
   # The Actions API's answers that scripts/test-pr-wall-time.sh reads, saved as they came: GitHub's node
   # IDs are random base64, not words. The README beside them is still checked.
   "scripts/ci/testdata/pr-wall-time/*.json",

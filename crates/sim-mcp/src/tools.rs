@@ -180,11 +180,24 @@ pub const TOOLSETS_ENV: &str = "SIMEE_MCP_TOOLSETS";
 /// The toolset a server serves when none is named: the methods of [`catalog::CORE`] and the view.
 pub const CORE: &str = "core";
 
-/// Which tools a server serves: `core`, any of `sim-api`'s groups, or all of them.
+/// The environment variable that adds exact tools to the toolsets: names separated by commas
+/// (`simee mcp --tools`; AutoMobile's `AUTOMOBILE_ENABLED_TOOLS`).
+pub const TOOLS_ENV: &str = "SIMEE_MCP_TOOLS";
+
+/// The environment variable that removes exact tools from what the server serves, toolsets and
+/// [`TOOLS_ENV`] alike (`simee mcp --disable-tools`; AutoMobile's `AUTOMOBILE_DISABLED_TOOLS`).
+pub const DISABLED_TOOLS_ENV: &str = "SIMEE_MCP_DISABLED_TOOLS";
+
+/// Which tools a server serves: `core`, any of `sim-api`'s groups, or all of them, plus the exact
+/// tools [`TOOLS_ENV`] adds, less those [`DISABLED_TOOLS_ENV`] removes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toolsets {
     core: bool,
     groups: Vec<Group>,
+    /// Tools served beyond the toolsets, sorted.
+    include: Vec<&'static str>,
+    /// Tools never served, whichever toolset or `include` names them, sorted.
+    exclude: Vec<&'static str>,
     /// A narrower set this one is limited to: a client's own toolsets within the server's.
     limit: Option<Box<Toolsets>>,
 }
@@ -192,14 +205,14 @@ pub struct Toolsets {
 impl Default for Toolsets {
     /// `core`: what a general agent needs to drive a device.
     fn default() -> Toolsets {
-        Toolsets { core: true, groups: Vec::new(), limit: None }
+        Toolsets { core: true, groups: Vec::new(), include: Vec::new(), exclude: Vec::new(), limit: None }
     }
 }
 
 impl Toolsets {
     /// Every tool.
     pub fn all() -> Toolsets {
-        Toolsets { core: true, groups: Group::ALL.to_vec(), limit: None }
+        Toolsets { groups: Group::ALL.to_vec(), ..Toolsets::default() }
     }
 
     /// Reads `core,debug` (names separated by commas or spaces; `all` is every one). Empty is the
@@ -209,7 +222,7 @@ impl Toolsets {
         if names.is_empty() {
             return Ok(Toolsets::default());
         }
-        let mut sets = Toolsets { core: false, groups: Vec::new(), limit: None };
+        let mut sets = Toolsets { core: false, ..Toolsets::default() };
         let mut all = false;
         for name in names {
             match name {
@@ -225,9 +238,30 @@ impl Toolsets {
         Ok(if all { Toolsets::all() } else { sets })
     }
 
-    /// The toolsets `SIMEE_MCP_TOOLSETS` names.
+    /// The toolsets `SIMEE_MCP_TOOLSETS` names, with the tools `SIMEE_MCP_TOOLS` adds and
+    /// `SIMEE_MCP_DISABLED_TOOLS` removes.
     pub fn from_env() -> Result<Toolsets, String> {
-        Toolsets::parse(&std::env::var(TOOLSETS_ENV).unwrap_or_default())
+        let var = |name| std::env::var(name).unwrap_or_default();
+        Toolsets::parse(&var(TOOLSETS_ENV))?.with_tools(&var(TOOLS_ENV), TOOLS_ENV, &var(DISABLED_TOOLS_ENV), DISABLED_TOOLS_ENV)
+    }
+
+    /// These toolsets plus the tools `add` names, less those `remove` names (names separated by
+    /// commas or spaces; `add_from` and `remove_from` name the settings in errors). A name that
+    /// isn't a tool is refused with the tools it is close to. A tool in both is removed.
+    pub fn with_tools(mut self, add: &str, add_from: &str, remove: &str, remove_from: &str) -> Result<Toolsets, String> {
+        self.include = tool_names(add, add_from)?;
+        self.exclude = tool_names(remove, remove_from)?;
+        Ok(self)
+    }
+
+    /// What a person starting the server should know about its tool lists: a `core` tool removed
+    /// (allowed, but the agent loses something the default gives it), for stderr.
+    pub fn notes(&self) -> Vec<String> {
+        let core: Vec<&str> = self.exclude.iter().copied().filter(|t| in_core(t)).collect();
+        if core.is_empty() {
+            return Vec::new();
+        }
+        vec![format!("simee mcp: {DISABLED_TOOLS_ENV} removes core tools: {} (an agent can't call them on this server)", core.join(", "))]
     }
 
     /// Every toolset's name, for messages.
@@ -237,8 +271,13 @@ impl Toolsets {
 
     /// Whether `tool` is served.
     pub fn contains(&self, tool: &str) -> bool {
-        let own = (self.core && in_core(tool)) || group(tool).is_some_and(|g| self.groups.contains(&g));
-        own && self.limit.as_ref().is_none_or(|l| l.contains(tool))
+        let own = (self.core && in_core(tool)) || group(tool).is_some_and(|g| self.groups.contains(&g)) || self.include.contains(&tool);
+        own && !self.disabled(tool) && self.limit.as_ref().is_none_or(|l| l.contains(tool))
+    }
+
+    /// Whether [`DISABLED_TOOLS_ENV`] removes `tool` (a client's limit can't bring it back).
+    pub fn disabled(&self, tool: &str) -> bool {
+        self.exclude.contains(&tool)
     }
 
     /// These toolsets, limited to the tools `other` serves too.
@@ -264,6 +303,59 @@ impl Toolsets {
         let core = self.core.then_some(CORE);
         core.into_iter().chain(self.groups.iter().map(|g| g.name())).collect::<Vec<_>>().join(",")
     }
+}
+
+/// The tools `text` names (commas or spaces between them), sorted and each once, as the table
+/// spells them. A name that isn't a tool is refused, naming `setting` and the tools close to it.
+fn tool_names(text: &str, setting: &str) -> Result<Vec<&'static str>, String> {
+    let mut names = Vec::new();
+    for name in text.split([',', ' ']).map(str::trim).filter(|n| !n.is_empty()) {
+        let Some(tool) = all_tools().find(|t| *t == name) else {
+            let close = close_tools(name);
+            let hint = if close.is_empty() { String::new() } else { format!(" (did you mean {}?)", close.join(", ")) };
+            return Err(format!("unknown tool `{name}` in {setting}{hint}; `simee help` lists the methods, each a tool"));
+        };
+        names.push(tool);
+    }
+    names.sort_unstable();
+    names.dedup();
+    Ok(names)
+}
+
+/// Every tool's name: the method table's, then the view.
+fn all_tools() -> impl Iterator<Item = &'static str> {
+    METHODS.iter().map(|(method, ..)| *method).chain([VIEW_TOOL])
+}
+
+/// The tools whose names are close to `name`: one contains the other, or a few edits apart. The
+/// closest first, at most five.
+fn close_tools(name: &str) -> Vec<&'static str> {
+    let wanted = name.to_ascii_lowercase();
+    let mut close: Vec<(usize, &'static str)> = all_tools()
+        .filter_map(|tool| {
+            let distance = edit_distance(&wanted, tool);
+            let near = distance <= (wanted.len() / 4).max(2) || (wanted.len() >= 3 && tool.contains(wanted.as_str()));
+            near.then_some((distance, tool))
+        })
+        .collect();
+    close.sort_unstable();
+    close.into_iter().take(5).map(|(_, tool)| tool).collect()
+}
+
+/// The fewest single-character insertions, deletions and substitutions that turn `a` into `b`.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (above + 1).min(row[j] + 1).min(diagonal + usize::from(ca != *cb));
+            diagonal = above;
+        }
+    }
+    row[b.len()]
 }
 
 /// Whether `tool` is in the `core` toolset.
@@ -1105,6 +1197,14 @@ pub fn toolset_of(tool: &str) -> &'static str {
 /// resource that reads through a tool is refused the same way.
 pub fn not_enabled(tool: &str, toolsets: &Toolsets) -> RpcError {
     let set = toolset_of(tool);
+    // The server's own removal first: no policy can bring the tool back.
+    if toolsets.disabled(tool) {
+        return RpcError::invalid_params(format!(
+            "Tool `{tool}` is disabled on this server: {DISABLED_TOOLS_ENV} (`simee mcp --disable-tools`) removes it. \
+             Start it without `{tool}` there to serve it"
+        ))
+        .with_data(json!({"tool": tool, "toolset": set, "disabled": true}));
+    }
     if let Some(limit) = toolsets.limit().filter(|l| !l.contains(tool)) {
         return RpcError::invalid_params(format!(
             "Tool `{tool}` isn't allowed for this client: it is in the `{set}` toolset, and this client's policy allows `{}`. \
@@ -1115,7 +1215,7 @@ pub fn not_enabled(tool: &str, toolsets: &Toolsets) -> RpcError {
     }
     RpcError::invalid_params(format!(
         "Tool `{tool}` isn't enabled on this server: it is in the `{set}` toolset, and this server serves `{}`. \
-         Start it with {TOOLSETS_ENV}={},{set} (or all)",
+         Start it with {TOOLSETS_ENV}={},{set} (or all), or add just this tool with {TOOLS_ENV}={tool}",
         toolsets.label(),
         toolsets.label()
     ))
@@ -1152,3 +1252,5 @@ pub fn as_task(name: &str, ctx: &Ctx) -> bool {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_by_name;

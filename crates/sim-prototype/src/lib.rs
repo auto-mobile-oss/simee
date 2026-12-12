@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod a11y;
 pub mod budget;
 pub mod bundle;
 pub mod capability;

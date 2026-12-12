@@ -143,6 +143,11 @@ fn redact_row(track: Track, row: &Value) -> Value {
 impl Recorders {
     /// `recording_events`.
     pub(super) fn events(&self, p: &Value) -> Result<Value, String> {
+        self.events_scanning(p, MAX_SCAN)
+    }
+
+    /// `events` with the most rows one call examines as a parameter, so a test checks the limit on a short track.
+    pub(super) fn events_scanning(&self, p: &Value, max_scan: usize) -> Result<Value, String> {
         // The id is checked last: the schema test reads each required parameter before it.
         let track = Track::parse(need_str(p, "track")?)?;
         let limit = match opt_int(p, "limit")? {
@@ -183,7 +188,7 @@ impl Recorders {
             let ordered: Box<dyn Iterator<Item = &sim_recording::recording::track::Row>> =
                 if reverse { Box::new(page.rows.iter().rev()) } else { Box::new(page.rows.iter()) };
             for row in ordered {
-                if scanned == MAX_SCAN {
+                if scanned == max_scan {
                     more = true;
                     break 'pages;
                 }
@@ -211,7 +216,7 @@ impl Recorders {
         // Where the next call goes on: after the last row going forward, before the first going back.
         // When the scan limit ended the call the next page goes on from the last row examined, which
         // can be past the last row returned (or no row was).
-        let next = if more && scanned == MAX_SCAN && rows.len() < limit {
+        let next = if more && scanned == max_scan && rows.len() < limit {
             last_scanned
         } else {
             more.then(|| if reverse { rows.first() } else { rows.last() }).flatten().map(|(c, _)| *c)
