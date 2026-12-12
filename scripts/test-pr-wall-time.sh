@@ -24,7 +24,10 @@ expect() {
   fi
 }
 
-python3 -I "$script" --from "$data" --json >"$work/real.json" || { echo "FAIL the saved runs: exit $?"; exit 1; }
+python3 -I "$script" --from "$data" --json >"$work/real.json" || {
+  echo "FAIL the saved runs: exit $?"
+  exit 1
+}
 # Hand-read from the saved jobs: run 48923482322 was created 03:09:57Z and ci-ok completed 03:16:39Z.
 expect "wall time of a saved run" "$work/real.json" \
   "[x['wall'] for x in r['runs'] if x['run']==48923482322]==[402]"
@@ -45,7 +48,10 @@ expect "tiny jobs are never named last or longest" "$work/real.json" \
 expect "a job skipped in some runs counts only the runs it ran" "$work/real.json" \
   "r['summary']['jobs']['ondevice-android']['runs']==2"
 
-out=$(python3 -I "$script" --from "$data") || { echo "FAIL table: exit $?"; fails=$((fails + 1)); }
+out=$(python3 -I "$script" --from "$data") || {
+  echo "FAIL table: exit $?"
+  fails=$((fails + 1))
+}
 if [[ $out == *"median"* && $out == *"48923482322"* && $out == *"linux-coverage"* ]]; then
   echo "ok   the table"
 else
@@ -68,7 +74,10 @@ cat >"$work/synth/jobs-7.json" <<'J'
  {"name":"skip","conclusion":"skipped","created_at":"2026-12-01T10:00:11Z","started_at":"2026-12-01T10:08:00Z","completed_at":"2026-12-01T10:08:59Z"},
  {"name":"ci-ok","conclusion":"success","created_at":"2026-12-01T10:05:41Z","started_at":"2026-12-01T10:05:42Z","completed_at":"2026-12-01T10:05:50Z"}]}
 J
-python3 -I "$script" --from "$work/synth" --json >"$work/synth.json" || { echo "FAIL synthetic run: exit $?"; exit 1; }
+python3 -I "$script" --from "$work/synth" --json >"$work/synth.json" || {
+  echo "FAIL synthetic run: exit $?"
+  exit 1
+}
 expect "skipped jobs do not end the wall time or the job list" "$work/synth.json" \
   "r['runs'][0]['wall']==350 and sorted(j['name'] for j in r['runs'][0]['jobs'])==['big','ci-ok','plan','small']"
 expect "skipped jobs are not named last or longest" "$work/synth.json" \
@@ -86,4 +95,7 @@ if python3 -I "$script" --from "$work/none" >/dev/null 2>&1; then
 else
   echo "ok   a run without ci-ok is an error"
 fi
-[ "$fails" = 0 ] || { echo "$fails failed"; exit 1; }
+[ "$fails" = 0 ] || {
+  echo "$fails failed"
+  exit 1
+}
