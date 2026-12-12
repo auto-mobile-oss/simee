@@ -82,7 +82,7 @@ fn request(host: &SdkHost, device: &str, p: &Value) -> Result<Value, String> {
     let answer = host.request(bundle, Some(&c.process), kind.as_str(), payload, deadline_ms).map_err(|e| format!("not_connected: {e}"))?;
     let outcome = answer
         .recv_timeout(Duration::from_millis(deadline_ms) + GRACE)
-        .map_err(|_| format!("timeout: no answer within {deadline_ms} ms"))?;
+        .map_err(|_| format!("timeout: the connection gave no answer within {deadline_ms} ms plus its grace"))?;
     match outcome {
         Ok(body) => Ok(json!({
             "device": device, "bundle_id": bundle, "process": c.process, "kind": kind.as_str(), "body": body.unwrap_or(Value::Null),

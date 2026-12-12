@@ -4,6 +4,8 @@
 #![allow(clippy::unwrap_used)]
 
 use std::io::{BufRead, BufReader, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -169,18 +171,33 @@ fn sdk_request_refuses_a_payload_missing_a_field_with_nothing_on_the_wire() {
 }
 
 #[test]
-fn sdk_request_with_a_fake_that_never_answers_times_out() {
-    let mut rig = rig(None);
-    let asker = ask_later(&rig.host, json!({"kind": "screen_identity", "timeout_ms": 150}));
-    let req = rig.sdk.recv();
-    assert_eq!(req["deadline_ms"], 150);
+fn sdk_request_with_a_fake_that_never_answers_times_out_on_an_explicit_clock() {
+    let clock = Arc::new(AtomicU64::new(0));
+    let dir = Scratch::short("sdk-request-clock");
+    std::fs::create_dir_all(&dir).unwrap();
+    let host = SdkHost::with_manual_clock(DEVICE, clock.clone());
+    let token = host.arm(APP).unwrap();
+    let listener = host.listen_unix(&dir.path().join("sdk.sock")).unwrap();
+    let mut sdk = Sdk::connect(&listener);
+    sdk.hello(&token, None);
+    let asker = ask_later(&host, json!({"kind": "screen_identity", "timeout_ms": 1000}));
+    let req = sdk.recv();
+    assert_eq!(req["deadline_ms"], 1000);
+    // Just short of the deadline: still waiting. Past it: the connection's own `timeout`, with
+    // the real time spent far under the 5 s fallback.
+    clock.store(999, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!asker.is_finished(), "answered before the deadline");
+    let started = std::time::Instant::now();
+    clock.store(1000, Ordering::SeqCst);
     let e = asker.join().unwrap().unwrap_err();
-    assert!(e.starts_with("timeout:"), "{e}");
+    assert_eq!(e, "timeout: the app didn't answer in time");
+    assert!(started.elapsed() < Duration::from_secs(4), "the fallback answered, not the connection");
     // A late `res` is dropped: it answers nothing and the connection stays up.
     let mut late = golden("msg-res-ok.jsonl");
     late["id"] = req["id"].clone();
-    rig.sdk.send(&late);
-    assert!(capabilities(&rig.host).is_ok());
+    sdk.send(&late);
+    assert!(capabilities(&host).is_ok());
 }
 
 #[test]

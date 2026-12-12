@@ -80,10 +80,17 @@ struct State {
 
 struct Inner {
     device: String,
-    start: Instant,
+    clock: Clock,
     next_conn: AtomicU64,
     next_request: AtomicU64,
     state: Mutex<State>,
+}
+
+/// Where the host reads time from: the real clock, or a test's, advanced by hand.
+enum Clock {
+    Real(Instant),
+    #[cfg(test)]
+    Manual(Arc<AtomicU64>),
 }
 
 /// One device's channel: its armed apps, their event logs and live connections.
@@ -112,9 +119,19 @@ impl SdkHost {
     }
 
     pub fn new(device: &str) -> Self {
+        Self::with_clock(device, Clock::Real(Instant::now()))
+    }
+
+    /// A host whose time is `millis`, which a test advances: every deadline is measured on it.
+    #[cfg(test)]
+    pub(crate) fn with_manual_clock(device: &str, millis: Arc<AtomicU64>) -> Self {
+        Self::with_clock(device, Clock::Manual(millis))
+    }
+
+    fn with_clock(device: &str, clock: Clock) -> Self {
         let inner = Inner {
             device: device.to_owned(),
-            start: Instant::now(),
+            clock,
             next_conn: AtomicU64::new(1),
             next_request: AtomicU64::new(1),
             state: Mutex::new(State::default()),
@@ -230,7 +247,11 @@ impl SdkHost {
     }
 
     fn now(&self) -> Duration {
-        self.inner.start.elapsed()
+        match &self.inner.clock {
+            Clock::Real(start) => start.elapsed(),
+            #[cfg(test)]
+            Clock::Manual(millis) => Duration::from_millis(millis.load(Ordering::SeqCst)),
+        }
     }
 
     fn run<S: Stream>(&self, mut reader: S, mut writer: S) {
