@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Tests for scripts/ci/slow-tests.py on a real nextest report and a hand-edited copy
+# (scripts/ci/testdata/slow-tests/README.md):
+#
+#   bash scripts/ci/test-slow-tests.sh
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+script="$here/slow-tests.py"
+data="$here/testdata/slow-tests"
+work=$(mktemp -d "${TMPDIR:-/tmp}/test-slow-tests.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "skip slow-tests test: python3 not installed"
+  exit 0
+fi
+fails=0
+slow() { python3 -I "$script" "$@"; }
+# check <description> <expected exit> <output pattern or ""> <slow-tests.py args...>
+check() {
+  local desc=$1 want=$2 pat=$3 out rc
+  shift 3
+  out=$(slow "$@" 2>&1)
+  rc=$?
+  if [ "$rc" = "$want" ] && { [ -z "$pat" ] || grep -Eq -- "$pat" <<<"$out"; }; then
+    echo "ok   $desc"
+  else
+    echo "FAIL $desc: exit $rc (want $want), pattern '$pat'"
+    printf '     %s\n' "${out//$'\n'/$'\n'     }"
+    fails=$((fails + 1))
+  fi
+}
+none="$work/none"
+slow_test="simee-hostclock tests::mono_ns_advances_with_real_time"
+
+# The real report: slowest first (0.036, 0.019, then a 0.018 s tie broken by name).
+# shellcheck disable=SC2016 # the backticks are literal, for sed
+order=$(slow --report "$data/junit.xml" --baseline "$none" --top 3 | grep -E '^\| [0-9]' | sed -E 's/^\| ([0-9]+) .*`([^`]+)`.*/\1 \2/')
+if [ "$order" = $'1 tests::mono_ns_advances_with_real_time\n2 tests::the_timebase_is_a_ratio_and_known_on_this_host\n3 tests::header_and_layout' ]; then
+  echo "ok   the real report lists its slowest tests in order"
+else
+  echo "FAIL the real report order: $order"
+  fails=$((fails + 1))
+fi
+check "the real report passes with no baseline" 0 "Slowest tests \(7 run\)" --report "$data/junit.xml" --baseline "$none"
+check "--top limits the rows" 0 "" --report "$data/junit.xml" --baseline "$none" --top 2
+
+# The edited copy.
+check "a new test over the budget fails" 1 "mono_ns_advances_with_real_time. took 4.250 s" --report "$data/junit-slow.xml" --baseline "$none"
+echo "$slow_test 4.250" >"$work/allowed"
+check "the same test in the baseline passes" 0 "baseline" --report "$data/junit-slow.xml" --baseline "$work/allowed"
+echo "$slow_test 3.000" >"$work/grown"
+check "a baseline test that grew past the margin fails" 1 "grew from 3.000 s to 4.250 s" --report "$data/junit-slow.xml" --baseline "$work/grown"
+check "a wider margin lets it pass" 0 "" --report "$data/junit-slow.xml" --baseline "$work/grown" --margin 0.5
+check "a larger budget lets a new test pass" 0 "" --report "$data/junit-slow.xml" --baseline "$none" --budget 5
+
+# GitHub annotations only under GITHUB_ACTIONS.
+out=$(GITHUB_ACTIONS=true slow --report "$data/junit-slow.xml" --baseline "$none")
+if grep -q '^::warning title=Slow test::' <<<"$out" && ! slow --report "$data/junit-slow.xml" --baseline "$none" | grep -q '^::warning'; then
+  echo "ok   ::warning:: lines only under GITHUB_ACTIONS"
+else
+  echo "FAIL ::warning:: lines"
+  fails=$((fails + 1))
+fi
+
+# --write-baseline regenerates the baseline, and it then accepts the report.
+check "--write-baseline writes the slow tests" 0 "wrote 1 tests" --report "$data/junit-slow.xml" --baseline "$work/written" --write-baseline
+if [ "$(cat "$work/written")" = "$slow_test 4.250" ]; then
+  echo "ok   the written baseline is one sorted line per test"
+else
+  echo "FAIL the written baseline: $(cat "$work/written")"
+  fails=$((fails + 1))
+fi
+check "the written baseline accepts the report" 0 "" --report "$data/junit-slow.xml" --baseline "$work/written"
+
+# Bad input exits 2 with a message.
+: >"$work/empty.xml"
+echo '<testsuites/>' >"$work/nocases.xml"
+echo '<testsuites><testcase name="t" classname="b" time="fast"/></testsuites>' >"$work/badtime.xml"
+echo 'only two' >"$work/badbaseline"
+check "an empty report exits 2" 2 "cannot read the JUnit report" --report "$work/empty.xml"
+check "a report with no tests exits 2" 2 "no test cases" --report "$work/nocases.xml"
+check "a malformed time exits 2" 2 "no numeric time" --report "$work/badtime.xml"
+check "a missing report exits 2" 2 "cannot read the JUnit report" --report "$work/missing.xml"
+check "a malformed baseline exits 2" 2 "expected .binary test seconds." --report "$data/junit.xml" --baseline "$work/badbaseline"
+
+[ "$fails" = 0 ] && echo "all slow-tests checks passed" || echo "$fails check(s) failed"
+[ "$fails" = 0 ]

@@ -443,6 +443,19 @@ Every change recompiles 18 crates (`simee-core` and the 17 that depend on it, as
 whichever module it is in; that is the number the split lowers. Wall time varied with the other
 lanes' load (17 to 39 s for the same change); CPU did not (74-84 s).
 
+## Slow tests (#3474)
+
+`python3 -I scripts/ci/slow-tests.py` reads the JUnit report `cargo nextest run --profile ci`
+writes (`target/nextest/ci/junit.xml`) and prints the 10 slowest tests as a Markdown table (binary,
+test, seconds), ready for a job summary. It exits 1 when a test that is not in
+`scripts/ci/slow-tests.baseline` took longer than 3 s (`--budget`), or one that is took more than
+25% (`--margin`) past its recorded time, and prints a `::warning::` line per test under
+`GITHUB_ACTIONS`. A report that is missing, empty or malformed exits 2. `--write-baseline` rewrites
+the baseline from the report (one sorted `binary test seconds` line per test over the budget), which
+is how a slow test is accepted. Tested by `scripts/ci/test-slow-tests.sh` on a real report and an
+edited copy (`scripts/ci/testdata/slow-tests/`). No workflow runs it yet; wiring it into `ci.yml` is
+the workflow side's follow-up.
+
 ## The module coupling scan
 
 `python3 -I scripts/sim-core-modules.py` (`--json`, `--detail`, `--with-tests`) lists, per
