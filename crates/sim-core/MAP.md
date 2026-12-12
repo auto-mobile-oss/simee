@@ -61,6 +61,7 @@
 - `entropy.rs` (OS random bytes: tokens, ids, the guest's rng; Windows has no `/dev/urandom`)
 - `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere)
 - `failure_feed.rs` (`failures_watch`'s cursor, #2469: DropBox crashes after a time-and-count cursor, oldest first, no state on the host)
+- `failure_group.rs` (failure groups, #3344: signatures for DropBox crashes, ANRs, tombstones and iOS `.ips` reports, normalized so one bug on many devices is one group; an unparsable report groups by its first line)
 - `ffmpeg.rs` (the host's own ffmpeg for recordings, never provisioned: `SIMEE_FFMPEG` then `PATH`, probed once for version and the VP9/Opus encoders, install hints per host, #1047)
 - `fingerprint_enroll.rs` (`biometric {action: enroll}` on Android, #2473: Settings' enroll flow as a step plan over the `Enroll` trait (open `FINGERPRINT_ENROLL`, confirm the screen lock's `Pin`, tap through intro and consent, touch the sensor until `dumpsys fingerprint`'s count rises, Home), its screens told apart by resource id then English text, every message without the PIN; a fake Settings in `fingerprint_enroll/tests.rs`)
 - `focus_nav.rs` (focus navigation, #3351: `FocusFinder`'s beam rule over an observe frame's focusable nodes as `next`, the shortest D-pad or remote presses to a target as `plan` (breadth-first over `next`, capped at 40, `Unreachable` with the closest node past it, a refused unfocusable target), `confirm` on the frame after; tests in `focus_nav/tests.rs`)
