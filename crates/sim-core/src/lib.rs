@@ -157,6 +157,7 @@ pub mod media;
 pub mod mem_artifacts;
 pub mod multitouch;
 pub mod native_bridge;
+pub mod nav_graph;
 pub mod net;
 pub mod netsim;
 pub mod network;
