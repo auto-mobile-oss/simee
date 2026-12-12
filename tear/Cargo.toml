@@ -1,6 +1,6 @@
 [package]
 name = "simee-tear"
-description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream and the recording transcode queue, driven against the real code."
+description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, driven against the real code."
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"

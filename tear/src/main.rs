@@ -6,6 +6,7 @@
 
 mod flock;
 mod redir;
+mod sdk_channel;
 mod signpost;
 mod state_lock;
 mod transcode;
@@ -17,6 +18,7 @@ fn main() {
         Box::new(redir::RedirTest),
         Box::new(signpost::SignpostTest),
         Box::new(transcode::TranscodeTest),
+        Box::new(sdk_channel::SdkChannelTest),
     ];
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");
