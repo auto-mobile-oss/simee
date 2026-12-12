@@ -120,6 +120,8 @@ pub struct Hypervisor {
     /// The profiler's marks and the RAM its walks read ([`Hypervisor::use_profiler`]). After
     /// `vm`, so the VM goes before this hold on guest RAM does.
     profiler: OnceLock<(Arc<Bound>, Arc<GuestRam>)>,
+    /// The image's API level ([`Hypervisor::use_api_level`]): what the guest's `ID_AA64PFR1_EL1` shows.
+    api_level: OnceLock<Option<u32>>,
 }
 
 /// What the guest clock drives the vCPUs through ([`crate::clock`]): `mach_absolute_time`'s
@@ -161,7 +163,15 @@ impl Hypervisor {
             slots: (0..n).map(|_| CpuSlot { power: Mutex::new(Power::Off), cv: Condvar::new() }).collect(),
             clock: OnceLock::new(),
             profiler: OnceLock::new(),
+            api_level: OnceLock::new(),
         })
+    }
+
+    /// Tells the vCPUs the image's API level, which decides whether the guest sees BTI
+    /// ([`crate::vcpu::guest_id_aa64pfr1`]). Call before [`Hypervisor::start_vcpus`]; unset reads
+    /// as unknown.
+    pub fn use_api_level(&self, api: Option<u32>) {
+        let _ = self.api_level.set(api);
     }
 
     /// Lets `clock` drive this VM's guest time: binds it (the counter starts at zero now) and
@@ -310,7 +320,7 @@ impl VcpuThread<'_> {
         let vcpu = Vcpu::new()?;
         vcpu.set_sys_reg(SysReg::MPIDR_EL1, idx as u64)?;
         let pfr1 = vcpu.sys_reg(SysReg::ID_AA64PFR1_EL1)?;
-        vcpu.set_sys_reg(SysReg::ID_AA64PFR1_EL1, crate::vcpu::guest_id_aa64pfr1(pfr1))?;
+        vcpu.set_sys_reg(SysReg::ID_AA64PFR1_EL1, crate::vcpu::guest_id_aa64pfr1(pfr1, self.hv.api_level.get().copied().flatten()))?;
         vcpu.set_vtimer_offset(self.vtimer_offset.get())?;
         let sctlr_reset = vcpu.sys_reg(SysReg::SCTLR_EL1)?;
         let slot = &self.hv.slots[idx];

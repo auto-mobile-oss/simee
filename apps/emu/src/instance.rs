@@ -488,6 +488,7 @@ impl Instance {
 
         Ok(emu_vmm::MachineConfig {
             cpus: plan.cpus,
+            api_level: self.avd.api_level(),
             ram_bytes: plan.ram_bytes,
             kernel: plan.kernel,
             // Inflated gzip kernels, beside vkprobe's verdicts.
