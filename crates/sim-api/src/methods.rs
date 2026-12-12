@@ -3130,6 +3130,9 @@ pub struct Session {
     /// Android devices (by UDID) to treat as physical: no backend lists one yet.
     #[cfg(test)]
     pub(crate) fake_physical: Vec<String>,
+    /// iOS devices (by UDID or name) to treat as physical iPhones: no backend lists one yet (#3484).
+    #[cfg(test)]
+    pub(crate) fake_physical_ios: Vec<String>,
 }
 
 /// Under test every session is private: the process's own state directory (park ledgers, farm,
@@ -3153,6 +3156,7 @@ impl Default for Session {
             fake_state_dir: None,
             fake_processes: None,
             fake_physical: Vec::new(),
+            fake_physical_ios: Vec::new(),
         }
     }
 }
@@ -3704,6 +3708,9 @@ fn help_table() -> &'static Value {
                 // What a physical Android device can do of it, stated by every method that reaches Android (#3347).
                 if let Some(physical) = crate::physical::help(m) {
                     entry["physical"] = physical;
+                }
+                if let Some(physical) = crate::physical::help_ios(m) {
+                    entry["physical_ios"] = physical;
                 }
                 // Two backends (#2428): each platform's native and stock paths, `missing` where one isn't yet.
                 if let Some(backends) = crate::backend::help(m) {
