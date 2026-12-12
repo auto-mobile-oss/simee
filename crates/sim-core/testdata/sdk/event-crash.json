@@ -1,0 +1,1 @@
+{"type":"crash","timestamp":1700000000300,"applicationId":"com.example.app","exceptionClass":"java.lang.NullPointerException","exceptionMessage":null,"stackTrace":"java.lang.NullPointerException\n\tat com.example.Foo.bar(Foo.kt:2)","threadName":"main","currentScreen":"home","appVersion":"1.2.3","deviceInfo":null}

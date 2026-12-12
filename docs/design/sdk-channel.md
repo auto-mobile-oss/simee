@@ -144,6 +144,15 @@ Request kinds (#2482) are exactly the in-app-only rows: `capabilities`, `screen_
 `car.action`, `accessibility.focus`, `accessibility.magic_tap`, and `keystore.reset` with #2517.
 `sim-core` validates kinds and payload shapes before anything is sent.
 
+`sim_core::sdk_channel` (#3322) is that validation. Every payload is an object, and these string
+fields are required: `trigger` (`trigger`), `observation.action` and `car.action` (`action`),
+`webview.snapshot` (`webview`), `webview.action` (`webview`, `action`), `accessibility.focus` (`id`)
+and `keystore.reset` (`scope`). An app-defined capability id (1-128 of `a-z`, `0-9`, `.`, `_`, `-`) is
+a `Custom` kind with any object payload; `network.capture`, `network.control`, `storage.read` and
+`storage.mutation` are refused, since the host serves them. Events #2481 drops decode to `Dropped`
+(only the `type` is read), and `interaction`, `hang` and custom events stay raw until #2481 models
+them.
+
 ### Back pressure
 
 - App to host: the SDK keeps its bounded buffer, its `BackPressureStrategy`, disk persistence and

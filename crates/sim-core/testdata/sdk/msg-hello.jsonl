@@ -1,0 +1,1 @@
+{"t":"hello","v":[1],"token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","bundle_id":"com.example.app","pid":4242,"process":"com.example.app","sdk":{"platform":"android","version":"1.0.0"},"capabilities":{"capabilities":[{"id":"observation","version":1}]},"pending":2}

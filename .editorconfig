@@ -9,6 +9,13 @@ switch_case_indent = true
 binary_next_line = false
 space_redirects = false
 
+[scripts/automobile-gate/*]
+indent_style = space
+indent_size = 2
+switch_case_indent = true
+binary_next_line = false
+space_redirects = false
+
 [.githooks/*]
 indent_style = space
 indent_size = 2
