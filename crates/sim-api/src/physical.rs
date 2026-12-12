@@ -117,6 +117,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "tooling_inventory",
     "tooling_check",
     "tooling_install",
+    "tooling_sdk",
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",

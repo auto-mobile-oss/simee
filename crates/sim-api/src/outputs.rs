@@ -266,6 +266,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             totals: {*: {count: number, bytes?: number}}, bytes?: number, note?: string, apple?: object}"#,
     ),
     (
+        "tooling_sdk",
+        r#"{setting: {path: string, exists: boolean}|null, sdk_root: string|null, source: string, warnings: [string],
+            state_file: string, unreadable?: string, changed?: boolean, note?: string}"#,
+    ),
+    (
         "tooling_install",
         r#"{platform: "android", method: string, done: number, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string}"#,
     ),
