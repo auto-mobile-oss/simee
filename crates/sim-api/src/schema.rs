@@ -230,6 +230,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "params" if method == "plan_run" => Obj,
         "screenshots" if method == "plan_run" => Str,
         "run" if matches!(method, "plan_run" | "plan_status" | "plan_cancel") => Str,
+        // pools, pool_run (#3435): a pool's name.
+        "name" if matches!(method, "pools" | "pool_run") => Str,
         // sdk_request (#3338): its object payload, a deadline in ms, one of the app's processes.
         "payload" if method == "sdk_request" => Obj,
         "timeout_ms" if method == "sdk_request" => Int,

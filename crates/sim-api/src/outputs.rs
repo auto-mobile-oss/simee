@@ -1210,6 +1210,20 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("plan_cancel", r#"{run: string, canceled: boolean, status: "running"}"#),
     (
+        "pools",
+        r#"{pools: [{name: string, platform?: "android"|"ios", warm_min?: number, max?: number|null, idle_ttl_s?: number, max_uses?: number,
+            park?: boolean, quarantine_after?: number, candidates?: [string], verdict?: "admit"|"hold"|"backoff", held_by?: string|null,
+            members?: [{id: string, state: "creating"|"warming"|"idle"|"assigned"|"resetting"|"quarantined"|"destroying",
+            platform: "android"|"ios", uses: number, idle_since_s: number, parked: boolean, lost: boolean, failures: number}],
+            next?: [{action: "boot"|"park"|"unpark"|"shutdown"|"retire"|"replace", count?: number, id?: string, reason?: string}],
+            error?: string}]}"#,
+    ),
+    (
+        "pool_run",
+        r#"{passes: [{pool: string, verdict?: "admit"|"hold"|"backoff", held_by?: string, actions?: [object], booted?: [string],
+            failed?: [{device: string, error: string}], quarantined?: [string], removed?: [string], errors?: [string], error?: string}]}"#,
+    ),
+    (
         "sdk_capabilities",
         r#"{device: string, bundle_id: string, process: string, declared: [string], capabilities: {capabilities: [{id: string, version: number}]},
             backend_used: "native"}"#,
