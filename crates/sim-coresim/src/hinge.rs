@@ -312,7 +312,7 @@ mod tests {
 
     #[test]
     fn a_relay_that_never_answers_is_killed_on_drop() {
-        let (mut child, relay) = fake("echo ready; read l; sleep 600");
+        let (mut child, relay) = fake("echo ready; read l; exec sleep 600");
         assert!(relay.set(90.0).is_err(), "no answer");
         let start = std::time::Instant::now();
         drop(relay);
