@@ -1124,6 +1124,31 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Needs no device",
     ),
     (
+        "sdk_capabilities",
+        "device, bundle_id, process?, backend?(auto|native|stock)",
+        "What the app's SDK declared over the SDK channel (#3338, docs/design/sdk-channel.md): the capability document from its `hello` (or its \
+         latest `capabilities` message) and `declared`, the ids in it. Answers {device, bundle_id, process, declared, capabilities, backend_used}. \
+         Reads the host's end of the channel, so it needs the app running with the SDK armed: an app with no connection is refused \
+         (`not_connected`). `process` names one of the app's processes (default: the newest connection). One path (simee's channel): \
+         `backend: stock` answers `unsupported`",
+    ),
+    (
+        "sdk_request",
+        "device, bundle_id, kind, payload?, timeout_ms?, process?, backend?(auto|native|stock)",
+        "Asks the app's SDK something over the SDK channel and answers its reply (#3338, docs/design/sdk-channel.md): the in-app-only state and \
+         actions a host can't reach. `kind` is `screen_identity` (the screen the app named), `trigger` ({trigger}), `observation.snapshot`, \
+         `observation.action` ({action}), `webview.snapshot` ({webview}), `webview.action` ({webview, action}), `car.templates`, `car.action` \
+         ({action}), `accessibility.focus` ({id}), `accessibility.magic_tap`, `keystore.reset` ({scope}), `capabilities`, or an app-defined \
+         capability id (lowercase letters, digits, `.`, `_`, `-`; any object `payload`). `payload` defaults to `{}`. Checked before anything is sent: \
+         an invalid kind or payload is refused as `invalid_payload`, naming the field, and a kind the app doesn't declare (see \
+         `sdk_capabilities`; `screen_identity` and `capabilities` need none) as `capability_missing`, listing what it does. The error text \
+         starts with its code: `not_connected`, `busy` (the connection already has its limit of requests in flight), `timeout` (no `res` within \
+         `timeout_ms`, default 10000, at most 30000; a late `res` is dropped), or the app's own `not_registered`, `unknown_kind`, `failed`. \
+         Answers {device, bundle_id, process, kind, body, backend_used}. It goes to the newest connection of the app (an app that restarted \
+         answers from its new process), or the `process` named. Not kinds: preferences, SQL, the keychain and network rules, which the host does \
+         itself: `prefs_*`, `db_*`, `reset_keychain` and `network_*`. One path (simee's channel): `backend: stock` answers `unsupported`",
+    ),
+    (
         "a11y_tree",
         "device, display?(main), flat?(false), interactive_only?(false), max_nodes?(2000), app?; iOS: set?, backend?(auto|native|stock)",
         "The screen's accessibility tree (#671; iOS: through observe's in-device helper, or with backend stock Apple's host-side AXPTranslator, #2746; Android: from the host, no agent in the device): each element has id (its path, `0.2.1`), \
@@ -3382,6 +3407,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "plan_run",
     "plan_status",
     "plan_cancel",
+    // What an app's SDK answers over the SDK channel (`sdk_request.rs`, #3338).
+    "sdk_capabilities",
+    "sdk_request",
     // Device links: iOS watch pairs through CoreSimulator, headset-phone links on both (#535).
     "link",
     "unlink",
@@ -5230,6 +5258,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::gym_check::is_method(m) => crate::gym_check::call(s, m, p),
         // Runs its steps through this table, each on the device the call names; the record methods need none (#3339).
         m if crate::plan_run::is_method(m) => crate::plan_run::call(s, m, p),
+        // Resolves `device` itself, then asks the app's connection on the SDK channel (#3338).
+        m if crate::sdk_request::is_method(m) => crate::sdk_request::call(s, m, p),
         // The device's own id keys its saved finish: resolved there.
         m if crate::finish::is_method(m) => crate::finish::call(s, m, p),
         // The device's own id keys its saved environment: resolved there.
@@ -8398,6 +8428,9 @@ pub(crate) mod tests {
             // `plan`: a plan's YAML; the run id is the one `plan_status` and `plan_cancel` need.
             "plan_run" => vec![("plan", json!("name: t\nsteps:\n  - tool: pressButton\n    button: home\n"))],
             "plan_status" | "plan_cancel" => vec![("run", json!("nosuchrun"))],
+            // `bundle_id`, and `kind` for a request: no app is connected to the channel.
+            "sdk_capabilities" => vec![("bundle_id", json!("com.example.app"))],
+            "sdk_request" => vec![("bundle_id", json!("com.example.app")), ("kind", json!("screen_identity"))],
             // `mode | follow_host`: none is required alone, and the host's appearance is macOS's only.
             "appearance" => vec![("mode", json!("dark"))],
             _ => Vec::new(),

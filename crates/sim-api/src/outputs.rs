@@ -1209,6 +1209,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             started_ms?: number, ended_ms?: number, duration_ms?: number, steps?: [object]}"#,
     ),
     ("plan_cancel", r#"{run: string, canceled: boolean, status: "running"}"#),
+    (
+        "sdk_capabilities",
+        r#"{device: string, bundle_id: string, process: string, declared: [string], capabilities: {capabilities: [{id: string, version: number}]},
+            backend_used: "native"}"#,
+    ),
+    (
+        "sdk_request",
+        r#"{device: string, bundle_id: string, process: string, kind: string, body: any, backend_used: "native"}"#,
+    ),
     ("screen_compare", "{same: boolean, score: number, reasons: [string], threshold: number, keep_text: boolean, a: string, b: string}"),
     (
         "audio_transcribe",

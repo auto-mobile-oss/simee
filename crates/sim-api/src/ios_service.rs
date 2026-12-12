@@ -75,6 +75,9 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "plan_run",
     "plan_status",
     "plan_cancel",
+    // The SDK channel's host end: this process's connections (#3338).
+    "sdk_capabilities",
+    "sdk_request",
     // The host's inspection CA: simee's state directory (#1372).
     "inspect_ca",
     "audio_capture_stop",
@@ -154,7 +157,7 @@ mod tests {
         assert_eq!(
             problems("NO_SERVICE", &appended),
             [
-                "NO_SERVICE must follow METHODS' order (methods.rs), the order the macOS tests meet the methods in: move `inspect_ca` to just after `plan_cancel`"
+                "NO_SERVICE must follow METHODS' order (methods.rs), the order the macOS tests meet the methods in: move `inspect_ca` to just after `sdk_request`"
             ]
         );
         assert_eq!(
