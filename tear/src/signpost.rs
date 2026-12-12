@@ -286,10 +286,7 @@ impl Test for SignpostTest {
     fn reply(&self, _w: &mut World<'_, ()>, sent: &Sent, reply: Value) -> Result<(), Failure> {
         let status = &reply["status"];
         if reply["race"] == json!(true) {
-            return Err(Failure::assert(
-                "join-fed",
-                "a join that landed in the watchdog's window got a stream that was then stopped",
-            ));
+            return Err(Failure::assert("join-fed", "a join that landed in the watchdog's window got a stream that was then stopped"));
         }
         let joiners = status["joiners"].as_u64().unwrap_or(0);
         if joiners > 0 && status["stopped"] == json!(true) && status["ended"] != json!(true) {
