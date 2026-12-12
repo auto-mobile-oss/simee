@@ -164,8 +164,13 @@ relocates each clone after copying it (`clone`, and `boot_many {clone_from}`'s c
 template's UDID becomes the clone's in place, in every file (ASCII and UTF-16) and symlink target
 outside `var/db/diagnostics`, with each SQLite write-ahead log checkpointed first (WAL frames are
 checksummed). Both are UDIDs, so no byte moves, and only the changed bytes are written, so the
-clone still shares every other block with its template. A clone that can't be relocated is
-deleted. Defaults written with `defaults write` were never affected: cfprefsd resolves the
+clone still shares every other block with its template. A rewritten key can change its place in a
+SQLite index's order (the two UDIDs sort differently against other IDs), so each rewritten
+database is checked with `PRAGMA integrity_check` and reindexed when that fails. A read-only file
+(or a link's read-only directory) is made writable for the rewrite and its mode put back, and a
+link target is rewritten as bytes. Mixed-case and UTF-16BE spellings and the UDID in file names
+are left as they are. A clone that can't be relocated is deleted, and the error names the file,
+the step and the OS error. Defaults written with `defaults write` were never affected: cfprefsd resolves the
 device's own `Library/Preferences`. What relocation adds to a clone's time is under "Not yet
 measured".
 

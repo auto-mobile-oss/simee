@@ -99,12 +99,38 @@ impl Relocation {
         found.len()
     }
 
-    /// A symlink target with the template's UDID replaced, or `None` when it has none.
-    pub fn retarget(&self, target: &str) -> Option<String> {
-        let rewritten =
-            target.replace(&self.template, &self.clone).replace(&self.template.to_ascii_lowercase(), &self.clone.to_ascii_lowercase());
-        (rewritten != target).then_some(rewritten)
+    /// A symlink target with the template's UDID replaced, or `None` when it has none. It works
+    /// on the target's bytes, so a target that isn't UTF-8 keeps every other byte exactly.
+    pub fn retarget(&self, target: &Path) -> Option<PathBuf> {
+        let mut bytes = crate::hostfs::os_bytes(target.as_os_str()).into_owned();
+        (self.rewrite(&mut bytes) > 0).then(|| PathBuf::from(crate::hostfs::os_from_bytes(bytes)))
     }
+}
+
+/// An I/O error with the step that met it and the path it was on: "opening x for writing:
+/// Permission denied (os error 13)".
+fn failed(step: impl std::fmt::Display, path: &Path) -> impl FnOnce(std::io::Error) -> String {
+    let at = format!("{step} {}", path.display());
+    move |e| format!("{at}: {e}")
+}
+
+/// Runs `write` on `path`, first giving it its owner's write permission when it lacks it (a
+/// read-only file that holds the UDID, a read-only directory holding a link) and putting its
+/// mode back afterwards, whether `write` succeeded or not.
+fn writable<T>(path: &Path, write: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let restore = crate::hostfs::make_owner_writable(path).map_err(failed("making writable", path))?;
+    let result = write();
+    let Some(mode) = restore else { return result };
+    match (result, std::fs::set_permissions(path, mode).map_err(failed("restoring the mode of", path))) {
+        (Ok(v), Ok(())) => Ok(v),
+        (Err(e), Ok(())) | (Ok(_), Err(e)) => Err(e),
+        (Err(e), Err(r)) => Err(format!("{e}; {r}")),
+    }
+}
+
+fn is_sqlite(path: &Path) -> bool {
+    let mut head = [0u8; 16];
+    File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"SQLite format 3\0"
 }
 
 /// What [`relocate`] changed.
@@ -120,46 +146,80 @@ pub struct Report {
     /// drops its frames from the first rewritten one on (uncheckpointed rows lost, the database
     /// consistent, the clone still isolated).
     pub checkpoint_failed: Vec<String>,
+    /// Rewritten SQLite databases that passed the caller's integrity check.
+    pub verified: usize,
+    /// Those whose check failed until their indexes were rebuilt (a rewritten key that changed
+    /// its place in an index's order).
+    pub reindexed: Vec<PathBuf>,
+}
+
+/// The SQLite work [`relocate`] asks of its caller (sim-core links no SQLite).
+pub trait Databases {
+    /// Folds `db`'s write-ahead log into it, before anything is rewritten.
+    fn checkpoint(&mut self, db: &Path) -> Result<(), String>;
+    /// Checks a rewritten database (`PRAGMA integrity_check`); when that fails, rebuilds its
+    /// indexes (`REINDEX`) and checks again. `Ok(true)` when it had to reindex; an error when it
+    /// still fails, saying what the check found.
+    fn verify(&mut self, db: &Path) -> Result<bool, String>;
 }
 
 /// Rewrites the template's UDID to the clone's under `root` (the clone's data directory, shut
 /// down): files that contain it, symlinks that point through it, write-ahead logs first folded
-/// into their databases by `checkpoint` (given the database's path). An I/O error stops it; the
-/// caller discards the half-relocated clone.
-pub fn relocate(root: &Path, r: &Relocation, checkpoint: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Report, String> {
+/// into their databases by `db.checkpoint`, and every rewritten SQLite database then checked by
+/// `db.verify`. An I/O error or a database that fails its check stops it, naming the step, the
+/// path and the OS error; the caller discards the half-relocated clone. A read-only file (or a
+/// link's read-only directory) is made writable for the rewrite and its mode put back.
+pub fn relocate(root: &Path, r: &Relocation, db: &mut dyn Databases) -> Result<Report, String> {
     let (files, links) = scan(root, r)?;
     let mut report = Report::default();
     let mut rewrite: Vec<PathBuf> = files.clone();
     for wal in files.iter().filter(|f| f.to_string_lossy().ends_with(WAL_SUFFIX)) {
-        let name = wal.to_string_lossy();
-        let db = PathBuf::from(&name[..name.len() - WAL_SUFFIX.len()]);
-        if !db.is_file() {
+        let Some(base) = wal_database(wal) else { continue };
+        if !base.is_file() {
             continue;
         }
-        match checkpoint(&db) {
+        match db.checkpoint(&base) {
             Ok(()) => {
                 report.checkpointed += 1;
                 // Closing the last connection deletes a folded-in log: nothing left to rewrite.
                 if !wal.exists() {
                     rewrite.retain(|f| f != wal);
                 }
-                if !rewrite.contains(&db) {
-                    rewrite.push(db);
+                if !rewrite.contains(&base) {
+                    rewrite.push(base);
                 }
             }
-            Err(e) => report.checkpoint_failed.push(format!("{}: {e}", db.display())),
+            Err(e) => report.checkpoint_failed.push(format!("checkpointing {}: {e}", base.display())),
         }
     }
+    let mut databases = Vec::new();
     for file in &rewrite {
-        if patch(file, r).map_err(|e| format!("rewriting {}: {e}", file.display()))? > 0 {
+        if patch(file, r)? > 0 {
             report.files += 1;
+            // A rewritten log's database is checked too: opening it replays the log.
+            let base = wal_database(file).unwrap_or_else(|| file.clone());
+            if is_sqlite(&base) && !databases.contains(&base) {
+                databases.push(base);
+            }
         }
+    }
+    for base in &databases {
+        if db.verify(base).map_err(|e| format!("checking {}: {e}", base.display()))? {
+            report.reindexed.push(base.clone());
+        }
+        report.verified += 1;
     }
     for link in &links {
-        retarget_link(link, r).map_err(|e| format!("retargeting {}: {e}", link.display()))?;
+        retarget_link(link, r)?;
         report.links += 1;
     }
     Ok(report)
+}
+
+/// The database a write-ahead log belongs to (`x.db-wal` → `x.db`).
+fn wal_database(wal: &Path) -> Option<PathBuf> {
+    let name = wal.file_name()?.to_str()?;
+    Some(wal.with_file_name(name.strip_suffix(WAL_SUFFIX)?))
 }
 
 /// The regular files under `root` that contain the template's UDID and the symlinks whose target
@@ -169,22 +229,22 @@ fn scan(root: &Path, r: &Relocation) -> Result<(Vec<PathBuf>, Vec<PathBuf>), Str
     let (mut files, mut links) = (Vec::new(), Vec::new());
     let mut dirs = vec![root.to_path_buf()];
     while let Some(dir) = dirs.pop() {
-        let entries = std::fs::read_dir(&dir).map_err(|e| format!("reading {}: {e}", dir.display()))?;
-        let mut entries: Vec<_> = entries.collect::<Result<_, _>>().map_err(|e| format!("reading {}: {e}", dir.display()))?;
+        let entries = std::fs::read_dir(&dir).map_err(failed("listing", &dir))?;
+        let mut entries: Vec<_> = entries.collect::<Result<_, _>>().map_err(failed("listing", &dir))?;
         entries.sort_by_key(std::fs::DirEntry::file_name);
         for entry in entries.into_iter().rev() {
             let path = entry.path();
-            let kind = entry.file_type().map_err(|e| format!("reading {}: {e}", path.display()))?;
+            let kind = entry.file_type().map_err(failed("reading the type of", &path))?;
             if kind.is_symlink() {
-                let target = std::fs::read_link(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
-                if r.retarget(&target.to_string_lossy()).is_some() {
+                let target = std::fs::read_link(&path).map_err(failed("reading the link", &path))?;
+                if r.retarget(&target).is_some() {
                     links.push(path);
                 }
             } else if kind.is_dir() {
                 if !skipped.contains(&path) {
                     dirs.push(path);
                 }
-            } else if kind.is_file() && !offsets(&path, r).map_err(|e| format!("reading {}: {e}", path.display()))?.is_empty() {
+            } else if kind.is_file() && !offsets(&path, r).map_err(failed("reading", &path))?.is_empty() {
                 files.push(path);
             }
         }
@@ -225,24 +285,31 @@ fn offsets(path: &Path, r: &Relocation) -> std::io::Result<Vec<(u64, Vec<u8>)>> 
 }
 
 /// Writes each replacement at its occurrence's offset, leaving every other byte (and block)
-/// untouched; how many it wrote.
-fn patch(path: &Path, r: &Relocation) -> std::io::Result<usize> {
-    let found = offsets(path, r)?;
+/// untouched; how many it wrote. A read-only file is made writable for it and its mode put back.
+fn patch(path: &Path, r: &Relocation) -> Result<usize, String> {
+    let found = offsets(path, r).map_err(failed("reading", path))?;
     if found.is_empty() {
         return Ok(0);
     }
-    let file = std::fs::OpenOptions::new().write(true).open(path)?;
-    for (at, to) in &found {
-        file.write_all_at(to, *at)?;
-    }
-    Ok(found.len())
+    writable(path, || {
+        let file = std::fs::OpenOptions::new().write(true).open(path).map_err(failed("opening for writing", path))?;
+        for (at, to) in &found {
+            file.write_all_at(to, *at).map_err(failed(format_args!("writing {} bytes at offset {at} of", to.len()), path))?;
+        }
+        Ok(found.len())
+    })
 }
 
-fn retarget_link(link: &Path, r: &Relocation) -> std::io::Result<()> {
-    let target = std::fs::read_link(link)?;
-    let Some(new) = r.retarget(&target.to_string_lossy()) else { return Ok(()) };
-    std::fs::remove_file(link)?;
-    crate::hostfs::symlink(Path::new(&new), link)
+/// Points `link` at its target with the UDID replaced (remove, then link again), its directory
+/// made writable for that when it isn't.
+fn retarget_link(link: &Path, r: &Relocation) -> Result<(), String> {
+    let target = std::fs::read_link(link).map_err(failed("reading the link", link))?;
+    let Some(new) = r.retarget(&target) else { return Ok(()) };
+    let dir = link.parent().unwrap_or(Path::new("."));
+    writable(dir, || {
+        std::fs::remove_file(link).map_err(failed("removing the link", link))?;
+        crate::hostfs::symlink(&new, link).map_err(failed(format_args!("linking to {} at", new.display()), link))
+    })
 }
 
 /// Runs `relocate` on a device `made` by a clone and returns it with the report; when relocation
@@ -285,6 +352,24 @@ mod tests {
         s.encode_utf16().flat_map(u16::to_le_bytes).collect()
     }
 
+    /// The caller's SQLite work as two closures: checkpoint, then verify.
+    struct Hooks<C, V>(C, V);
+
+    impl<C: FnMut(&Path) -> Result<(), String>, V: FnMut(&Path) -> Result<bool, String>> Databases for Hooks<C, V> {
+        fn checkpoint(&mut self, db: &Path) -> Result<(), String> {
+            (self.0)(db)
+        }
+
+        fn verify(&mut self, db: &Path) -> Result<bool, String> {
+            (self.1)(db)
+        }
+    }
+
+    /// No log to fold in, and every database passes.
+    fn none() -> impl Databases {
+        Hooks(|_: &Path| Ok(()), |_: &Path| Ok(false))
+    }
+
     #[test]
     fn udids_are_validated_and_must_differ() {
         assert!(is_udid(T) && is_udid(&T.to_lowercase()));
@@ -322,10 +407,10 @@ mod tests {
     fn link_targets_are_retargeted() {
         let r = reloc();
         assert_eq!(
-            r.retarget(&format!("/Users/me/Library/Logs/CoreSimulator/{T}")),
-            Some(format!("/Users/me/Library/Logs/CoreSimulator/{C}"))
+            r.retarget(Path::new(&format!("/Users/me/Library/Logs/CoreSimulator/{T}"))),
+            Some(PathBuf::from(format!("/Users/me/Library/Logs/CoreSimulator/{C}")))
         );
-        assert_eq!(r.retarget("IMG_0006.HEIC/5005.JPG"), None);
+        assert_eq!(r.retarget(Path::new("IMG_0006.HEIC/5005.JPG")), None);
     }
 
     #[test]
@@ -363,10 +448,17 @@ mod tests {
         }
         let plain_before = std::fs::metadata(&plain).expect("stat").modified().expect("mtime");
         let mut checkpoints = Vec::new();
-        let report = relocate(root, &reloc(), &mut |db| {
-            checkpoints.push(db.to_path_buf());
-            Ok(())
-        })
+        let report = relocate(
+            root,
+            &reloc(),
+            &mut Hooks(
+                |db: &Path| {
+                    checkpoints.push(db.to_path_buf());
+                    Ok(())
+                },
+                |_: &Path| Ok(false),
+            ),
+        )
         .expect("relocate");
         assert_eq!(report.files, 1);
         assert!(checkpoints.is_empty(), "no WAL, no checkpoint");
@@ -390,19 +482,26 @@ mod tests {
         // A WAL with no database beside it is only rewritten.
         let orphan = write(root, "Library/orphan.db-wal", format!("frame {T}").as_bytes());
         let mut order = Vec::new();
-        let report = relocate(root, &reloc(), &mut |at| {
-            // The checkpoint folds the log into the database: the database now holds the UDID,
-            // and the log is empty. Nothing was rewritten yet.
-            assert_eq!(
-                std::fs::read(&wal).expect("wal"),
-                format!("frame {T}").into_bytes(),
-                "the WAL is untouched when its checkpoint runs"
-            );
-            std::fs::write(at, format!("SQLite format 3\0 {T}")).expect("fold");
-            std::fs::write(&wal, b"").expect("truncate");
-            order.push(at.to_path_buf());
-            Ok(())
-        })
+        let report = relocate(
+            root,
+            &reloc(),
+            &mut Hooks(
+                |at: &Path| {
+                    // The checkpoint folds the log into the database: the database now holds the UDID,
+                    // and the log is empty. Nothing was rewritten yet.
+                    assert_eq!(
+                        std::fs::read(&wal).expect("wal"),
+                        format!("frame {T}").into_bytes(),
+                        "the WAL is untouched when its checkpoint runs"
+                    );
+                    std::fs::write(at, format!("SQLite format 3\0 {T}")).expect("fold");
+                    std::fs::write(&wal, b"").expect("truncate");
+                    order.push(at.to_path_buf());
+                    Ok(())
+                },
+                |_: &Path| Ok(false),
+            ),
+        )
         .expect("relocate");
         assert_eq!(order, vec![db.clone()]);
         assert_eq!(report.checkpointed, 1);
@@ -417,11 +516,18 @@ mod tests {
         let root = s.path();
         let db = write(root, "a.db", b"db");
         let wal = write(root, "a.db-wal", format!("frame {T}").as_bytes());
-        let report = relocate(root, &reloc(), &mut |at| {
-            std::fs::write(at, format!("db {T}")).expect("fold");
-            std::fs::remove_file(&wal).expect("last close deletes the log");
-            Ok(())
-        })
+        let report = relocate(
+            root,
+            &reloc(),
+            &mut Hooks(
+                |at: &Path| {
+                    std::fs::write(at, format!("db {T}")).expect("fold");
+                    std::fs::remove_file(&wal).expect("last close deletes the log");
+                    Ok(())
+                },
+                |_: &Path| Ok(false),
+            ),
+        )
         .expect("relocate");
         assert_eq!((report.checkpointed, report.files), (1, 1));
         assert_eq!(std::fs::read(&db).expect("db"), format!("db {C}").into_bytes());
@@ -433,7 +539,8 @@ mod tests {
         let root = s.path();
         write(root, "a.db", b"db");
         let wal = write(root, "a.db-wal", format!("frame {T}").as_bytes());
-        let report = relocate(root, &reloc(), &mut |_| Err("database is locked".into())).expect("relocate");
+        let report =
+            relocate(root, &reloc(), &mut Hooks(|_: &Path| Err("database is locked".into()), |_: &Path| Ok(false))).expect("relocate");
         assert_eq!(report.checkpointed, 0);
         assert_eq!(report.checkpoint_failed.len(), 1);
         assert!(report.checkpoint_failed[0].ends_with("a.db: database is locked"));
@@ -443,7 +550,7 @@ mod tests {
     #[test]
     fn a_missing_root_is_an_error() {
         let s = Scratch::new("clone-relocate-missing");
-        let err = relocate(&s.join("nope"), &reloc(), &mut |_| Ok(())).expect_err("no root");
+        let err = relocate(&s.join("nope"), &reloc(), &mut none()).expect_err("no root");
         assert!(err.contains("nope"), "{err}");
     }
 
@@ -467,5 +574,103 @@ mod tests {
 
         let (made, report) = relocate_or_discard("clone", |_| Ok(3), |_| panic!("kept")).expect("relocated");
         assert_eq!((made, report), ("clone", 3));
+    }
+
+    #[test]
+    fn rewritten_databases_are_verified_and_a_failed_check_stops_it() {
+        let s = Scratch::new("clone-relocate-verify");
+        let root = s.path();
+        let db = write(root, "Library/a.db", format!("SQLite format 3\0 {T}").as_bytes());
+        // A database whose only copy of the UDID was in its log: the log is rewritten (its
+        // checkpoint failed), so the database it replays into is checked.
+        let logged = write(root, "Library/b.db", b"SQLite format 3\0 clean");
+        write(root, "Library/b.db-wal", format!("frame {T}").as_bytes());
+        write(root, "Library/plain.plist", T.as_bytes());
+        write(root, "Library/clean.db", b"SQLite format 3\0 no udid");
+        let mut checked = Vec::new();
+        let report = relocate(
+            root,
+            &reloc(),
+            &mut Hooks(
+                |_: &Path| Err("locked".into()),
+                |at: &Path| {
+                    checked.push(at.to_path_buf());
+                    Ok(at == db)
+                },
+            ),
+        )
+        .expect("relocate");
+        assert_eq!(checked, vec![db.clone(), logged.clone()], "rewritten SQLite files only, each once");
+        assert_eq!((report.verified, report.reindexed.clone()), (2, vec![db.clone()]));
+
+        let s = Scratch::new("clone-relocate-verify-fail");
+        let bad = write(s.path(), "x.db", format!("SQLite format 3\0 {T}").as_bytes());
+        let err = relocate(s.path(), &reloc(), &mut Hooks(|_: &Path| Ok(()), |_: &Path| Err("row 2 missing from index i".into())))
+            .expect_err("still corrupt");
+        assert_eq!(err, format!("checking {}: row 2 missing from index i", bad.display()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_files_and_link_directories_are_rewritten_and_keep_their_modes() {
+        use crate::hostfs::PermissionsExt;
+        let s = Scratch::new("clone-relocate-readonly");
+        let root = s.path();
+        let file = write(root, "Library/Spotlight/0.indexDirectory", format!("/Devices/{T}/data").as_bytes());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).expect("chmod");
+        let dir = root.join("Library/Locked");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        crate::hostfs::symlink(Path::new(&format!("/Devices/{T}/data/x")), &dir.join("link")).expect("link");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+        let report = relocate(root, &reloc(), &mut none());
+        // Put the directory back first, so the scratch directory can be removed whatever happened.
+        let dir_mode = std::fs::metadata(&dir).expect("stat").permissions().mode() & 0o777;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let report = report.expect("relocate");
+        assert_eq!((report.files, report.links), (1, 1));
+        assert_eq!(std::fs::read(&file).expect("read"), format!("/Devices/{C}/data").into_bytes());
+        assert_eq!(std::fs::metadata(&file).expect("stat").permissions().mode() & 0o777, 0o400, "the file's mode is put back");
+        assert_eq!(dir_mode, 0o555, "the directory's mode is put back");
+        assert_eq!(std::fs::read_link(dir.join("link")).expect("link"), PathBuf::from(format!("/Devices/{C}/data/x")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_target_that_is_not_utf8_is_rewritten_as_bytes() {
+        let r = reloc();
+        let mut target = b"/Devices/".to_vec();
+        target.extend_from_slice(T.as_bytes());
+        target.extend_from_slice(b"/name\xe9");
+        let mut want = b"/Devices/".to_vec();
+        want.extend_from_slice(C.as_bytes());
+        want.extend_from_slice(b"/name\xe9");
+        let path = PathBuf::from(crate::hostfs::os_from_bytes(target));
+        let got = r.retarget(&path).expect("retargeted");
+        assert_eq!(crate::hostfs::os_bytes(got.as_os_str()).into_owned(), want, "every other byte kept exactly");
+        let s = Scratch::new("clone-relocate-bytes-link");
+        let link = s.join("link");
+        crate::hostfs::symlink(&path, &link).expect("link");
+        let report = relocate(s.path(), &r, &mut none()).expect("relocate");
+        assert_eq!(report.links, 1);
+        assert_eq!(crate::hostfs::os_bytes(std::fs::read_link(&link).expect("link").as_os_str()).into_owned(), want);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_error_names_the_step_the_path_and_the_os_error() {
+        use crate::hostfs::PermissionsExt;
+        let s = Scratch::new("clone-relocate-error");
+        let file = write(s.path(), "secret.db", T.as_bytes());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        let result = relocate(s.path(), &reloc(), &mut none());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        // Root reads a mode-0 file anyway; there is no error to name then.
+        if let Err(e) = result {
+            assert_eq!(e, format!("reading {}: Permission denied (os error 13)", file.display()));
+        }
+        let e =
+            failed(format_args!("writing {} bytes at offset {} of", 36, 4096), Path::new("/d/x.db"))(std::io::Error::from_raw_os_error(28));
+        assert!(e.starts_with("writing 36 bytes at offset 4096 of /d/x.db: "), "{e}");
+        assert!(e.ends_with("(os error 28)"), "{e}");
     }
 }

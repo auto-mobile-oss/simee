@@ -83,6 +83,46 @@ pub fn symlink(target: &std::path::Path, link: &std::path::Path) -> std::io::Res
     ));
 }
 
+/// Gives `path` (a file or directory, not followed through a link) its owner's write permission
+/// when it lacks it, and returns the permissions to put back afterwards (`None`: it was writable
+/// already). Unix adds `u+w` only; Windows clears the read-only attribute.
+pub fn make_owner_writable(path: &std::path::Path) -> std::io::Result<Option<std::fs::Permissions>> {
+    let before = std::fs::symlink_metadata(path)?.permissions();
+    #[cfg(unix)]
+    let writable = (before.mode() & 0o200 == 0).then(|| std::fs::Permissions::from_mode(before.mode() | 0o200));
+    #[cfg(not(unix))]
+    let writable = before.readonly().then(|| {
+        let mut p = before.clone();
+        // Only the read-only attribute: Windows has no group or other write bits to widen.
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(false);
+        p
+    });
+    match writable {
+        Some(p) => std::fs::set_permissions(path, p).map(|()| Some(before)),
+        None => Ok(None),
+    }
+}
+
+/// A path's raw bytes: exact on unix; Windows (UTF-16 paths) gives them as UTF-8, lossily.
+pub fn os_bytes(s: &std::ffi::OsStr) -> std::borrow::Cow<'_, [u8]> {
+    #[cfg(unix)]
+    return std::borrow::Cow::Borrowed(std::os::unix::ffi::OsStrExt::as_bytes(s));
+    #[cfg(not(unix))]
+    return match s.to_string_lossy() {
+        std::borrow::Cow::Borrowed(b) => std::borrow::Cow::Borrowed(b.as_bytes()),
+        std::borrow::Cow::Owned(o) => std::borrow::Cow::Owned(o.into_bytes()),
+    };
+}
+
+/// The path [`os_bytes`] read: exact on unix; Windows reads the bytes as UTF-8, lossily.
+pub fn os_from_bytes(bytes: Vec<u8>) -> std::ffi::OsString {
+    #[cfg(unix)]
+    return std::os::unix::ffi::OsStringExt::from_vec(bytes);
+    #[cfg(not(unix))]
+    return String::from_utf8_lossy(&bytes).into_owned().into();
+}
+
 /// Bytes the filesystem allocated to the file (`st_blocks`), so a sparse file counts its data
 /// only. Windows reports the length: std has no allocated size there.
 pub fn allocated_bytes(meta: &Metadata) -> u64 {
