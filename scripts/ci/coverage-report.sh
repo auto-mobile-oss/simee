@@ -6,9 +6,13 @@
 # unreadable profile fails the whole merge after every test passed (#758). Checking every profile
 # first cost 48-76 s per run (`llvm-profdata show` on 9653 files) and dropped nothing in 7 sampled
 # runs (#3233), so the check now runs after a failed report: prune, then report once more. The
-# step's status is the second report's, so a run under the floor still fails, and a run whose only
-# problem was a truncated profile passes with a warning naming the dropped files (scripts/
-# coverage-prune.sh prints each one's name, size, write time and first bytes).
+# step's status is the second report's, so a run whose only problem was a truncated profile passes
+# with a warning naming the dropped files (scripts/coverage-prune.sh prints each one's name, size,
+# write time and first bytes).
+#
+# Only a report that never got to its table (the merge failed) is retried. One that printed its
+# TOTAL row and then failed is under the floor: every profile merged, so pruning and merging a
+# second time would cost minutes (#3426) and change nothing.
 #
 #   scripts/ci/coverage-report.sh <profraw dir>
 #
@@ -29,14 +33,18 @@ report() { # output file
   return "${PIPESTATUS[0]}"
 }
 
+t0=$SECONDS
 report "$work/report.txt"
 status=$?
+echo "coverage-report: report took $((SECONDS - t0)) s (status $status)"
 pruned=
-if [ "$status" -ne 0 ]; then
+if [ "$status" -ne 0 ] && ! grep -q '^TOTAL' "$work/report.txt"; then
   echo "coverage-report: report failed (status $status); pruning unreadable profiles (#758) and retrying once"
   "$prune" "$dir" 2>&1 | tee "$work/prune.txt"
+  t0=$SECONDS
   report "$work/report.txt"
   status=$?
+  echo "coverage-report: second report took $((SECONDS - t0)) s (status $status)"
   pruned=$(grep 'coverage-prune: dropping unreadable profile' "$work/prune.txt" || true)
 fi
 

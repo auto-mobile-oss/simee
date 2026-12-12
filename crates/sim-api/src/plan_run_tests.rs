@@ -13,6 +13,9 @@ struct Fake {
     /// Cancel this run when `tap` is called.
     cancel_on_tap: Option<String>,
     fail_tap: bool,
+    /// Cancel this run through another process's file on the Nth `observe`.
+    file_cancel_on_observe: Option<(String, PathBuf, usize)>,
+    observes: usize,
 }
 
 impl Dispatch for Fake {
@@ -26,7 +29,17 @@ impl Dispatch for Fake {
                 }
                 Ok(json!({"ok": true}))
             }
-            "observe" => Ok(serde_json::from_str(FRAME).expect("frame")),
+            "observe" => {
+                self.observes += 1;
+                if let Some((run, state, n)) = &self.file_cancel_on_observe
+                    && self.observes == *n
+                {
+                    let me = std::process::id() + 1;
+                    cancel_as(&Some(state.clone()), &json!({"run": run}), me).expect("cancel from another process");
+                }
+                Ok(serde_json::from_str(FRAME).expect("frame"))
+            }
+            "unused_observe" => Ok(serde_json::from_str(FRAME).expect("frame")),
             "button" | "swipe" | "scroll" => Ok(json!({})),
             other => Err(format!("fake: no method {other}")),
         }
@@ -185,4 +198,104 @@ fn plan_run_records_each_steps_duration_as_one_series_and_keeps_typed_text_out()
     assert_eq!(rec["status"], "passed");
     let metrics = store.metrics("A1").expect("metrics");
     assert!(metrics.contains_key("plan.perf_run.step_ms"), "{:?}", metrics.keys().collect::<Vec<_>>());
+}
+
+/// A clock that only counts: a poll's sleep costs nothing.
+#[derive(Default)]
+struct Ticks(u64, u64);
+
+impl Clock for Ticks {
+    fn now_ms(&mut self) -> u64 {
+        self.0
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        self.0 += ms;
+        self.1 += 1;
+    }
+}
+
+const LONG_WAIT: &str = "name: l\nsteps:\n  - tool: observe\n    waitFor:\n      text: NeverThere\n      timeout: 15000\n  - tool: pressButton\n    button: home\n";
+
+#[test]
+fn plan_cancel_from_another_process_stops_a_wait_for_and_ends_canceled() {
+    let d = dir("plan-cancel-file");
+    // The run's own pid is "another process" to the canceler: the fake cancels as pid + 1.
+    let mut f = Fake { file_cancel_on_observe: Some(("file_run".into(), d.path().to_owned(), 3)), ..Fake::default() };
+    let mut clock = Ticks::default();
+    let rec =
+        execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, request("file_run", LONG_WAIT), &mut clock).expect("run");
+    assert_eq!(rec["status"], "canceled", "{rec}");
+    assert!(rec.get("error").is_none_or(Value::is_null), "{rec}");
+    assert_eq!(clock.1, 3, "the cancel left during the third poll stops the fourth, not the 15 s timeout");
+    assert!(!f.calls.iter().any(|(m, _)| m == "button"), "no step after the cancel");
+    assert!(!cancel_path(d.path(), "file_run").exists(), "the request is removed with the final record");
+}
+
+#[test]
+fn plan_run_removes_a_cancel_file_when_the_run_ends() {
+    let d = dir("plan-cancel-late");
+    let run = "late_run";
+    let yaml = "name: p\nsteps:\n  - tool: pressButton\n    button: home\n";
+    write_atomic(&cancel_path(d.path(), run), b"cancel").expect("write");
+    // A request already there ends the run canceled; the file goes with the final record.
+    let rec = go(&mut Fake::default(), d.path(), run, yaml);
+    assert_ne!(rec["status"], "running");
+    assert!(!cancel_path(d.path(), run).exists());
+}
+
+#[test]
+fn plan_cancel_that_loses_the_race_with_the_run_ending_says_it_finished_and_leaves_no_file() {
+    let d = dir("plan-cancel-race");
+    let run = "race_run";
+    let known = json!({"run": run, "status": "running", "pid": 7, "started_ms": 1});
+    write_atomic(&record_path(d.path(), run), known.to_string().as_bytes()).expect("write");
+    // The run ends after the cancel file is written and before the record is read again.
+    let e = leave_cancel(d.path(), run, &known, || {
+        let done = json!({"run": run, "status": "passed", "pid": 7, "started_ms": 1});
+        write_atomic(&record_path(d.path(), run), done.to_string().as_bytes()).expect("finish");
+    })
+    .expect_err("finished");
+    assert!(e.contains("already finished (passed)"), "{e}");
+    assert!(!cancel_path(d.path(), run).exists());
+    // Still running at the re-read: the request stands.
+    write_atomic(&record_path(d.path(), "other_run"), known.to_string().as_bytes()).expect("write");
+    let ok = leave_cancel(d.path(), "other_run", &known, || {}).expect("still running");
+    assert_eq!(ok["canceled"], true);
+    assert!(cancel_path(d.path(), "other_run").exists());
+}
+#[test]
+fn plan_cancel_file_between_steps_ends_the_run_before_the_next_step() {
+    let d = dir("plan-cancel-between");
+    let yaml = "name: c\nsteps:\n  - tool: tapOn\n    text: Settings\n  - tool: pressButton\n    button: home\n";
+    let run = "between_run";
+    // The first step's tap leaves the file, as a second process would.
+    struct Leaver(Fake, PathBuf);
+    impl Dispatch for Leaver {
+        fn call(&mut self, method: &str, args: &Value) -> Result<Value, String> {
+            if method == "tap" {
+                write_atomic(&self.1, b"cancel")?;
+            }
+            self.0.call(method, args)
+        }
+
+        fn platform(&mut self) -> Option<PlanPlatform> {
+            self.0.platform()
+        }
+    }
+    let mut l = Leaver(Fake::default(), cancel_path(d.path(), run));
+    let rec = execute(&mut l, d.path(), None, "A1", &json!({"device": "A1"}), None, request(run, yaml)).expect("run");
+    assert_eq!(rec["status"], "canceled", "{rec}");
+    assert_eq!(rec["steps"].as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn plan_cancel_refuses_a_run_whose_process_is_gone_without_contradicting_itself() {
+    let d = dir("plan-cancel-gone");
+    let rec = json!({"run": "dead_run", "status": "running", "pid": 2147483646, "started_ms": 1});
+    write_atomic(&record_path(d.path(), "dead_run"), rec.to_string().as_bytes()).expect("write");
+    let e = cancel(&Some(d.path().to_owned()), &json!({"run": "dead_run"})).expect_err("gone");
+    assert!(e.contains("not running (interrupted)"), "{e}");
+    assert!(!e.contains("(running)"), "{e}");
+    assert!(!cancel_path(d.path(), "dead_run").exists());
 }

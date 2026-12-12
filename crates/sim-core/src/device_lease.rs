@@ -7,6 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 /// The ttl a lease gets when the call gives none.
 pub const DEFAULT_TTL_MS: u64 = 60_000;
 /// The longest ttl a lease may ask for.
@@ -16,6 +18,18 @@ pub const MAX_OBSERVERS: usize = 32;
 
 /// A connection (one socket client, one MCP worker): a lease taken without `persist` ends with it.
 pub type ConnId = u64;
+
+/// The process a connection belongs to: the high half of its id. Leases shared between processes
+/// (`device_lease_store`) name a connection by process and number, so two processes' first
+/// connections differ.
+pub const fn conn_process(conn: ConnId) -> u32 {
+    (conn >> 32) as u32
+}
+
+/// The id of connection `n` of the process `process`.
+pub const fn conn_id(process: u32, n: u32) -> ConnId {
+    ((process as u64) << 32) | n as u64
+}
 
 /// Who is calling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +42,7 @@ pub struct Caller<'a> {
 }
 
 /// The holder of a lease.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Holder {
     pub owner: String,
     /// The connection whose close ends the lease; `None`: only the ttl or a release does.
@@ -82,13 +96,14 @@ pub struct Status {
     pub observers: usize,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Entry {
     holder: Option<Holder>,
     observers: BTreeSet<ConnId>,
 }
 
 /// Every device's lease, by device id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Leases {
     devices: BTreeMap<String, Entry>,
 }
@@ -223,6 +238,27 @@ impl Leases {
         let status = self.live(device, now).map(|e| Status { holder: e.holder.clone(), observers: e.observers.len() });
         self.tidy(device);
         status.unwrap_or(Status { holder: None, observers: 0 })
+    }
+
+    /// Ends what the connections `dead` names held (a process that exited without closing them):
+    /// their leases and observations, as [`Leases::drop_conn`] does for one. Returns the devices
+    /// whose lease ended.
+    pub fn drop_where(&mut self, mut dead: impl FnMut(ConnId) -> bool) -> Vec<String> {
+        let mut ended = Vec::new();
+        for (device, entry) in &mut self.devices {
+            entry.observers.retain(|c| !dead(*c));
+            if entry.holder.as_ref().is_some_and(|h| h.conn.is_some_and(&mut dead)) {
+                entry.holder = None;
+                ended.push(device.clone());
+            }
+        }
+        self.devices.retain(|_, e| e.holder.is_some() || !e.observers.is_empty());
+        ended
+    }
+
+    /// Every connection a holder or an observer names.
+    pub fn conns(&self) -> BTreeSet<ConnId> {
+        self.devices.values().flat_map(|e| e.holder.iter().filter_map(|h| h.conn).chain(e.observers.iter().copied())).collect()
     }
 
     /// Ends what a closed connection held: its leases (those bound to it) and observations.
@@ -418,5 +454,31 @@ mod tests {
         l.sweep(500);
         l.sweep(2000);
         assert!(l.is_empty());
+    }
+
+    #[test]
+    fn dead_connections_lose_their_leases_and_observations() {
+        let mut l = Leases::default();
+        let (live, dead) = (conn_id(1, 1), conn_id(2, 1));
+        l.acquire("a", "alice", Some(dead), 10_000, 0).expect("a");
+        l.acquire("b", "bob", Some(live), 10_000, 0).expect("b");
+        l.acquire("c", "carol", None, 10_000, 0).expect("persisting");
+        l.observe("b", dead).expect("observe");
+        assert_eq!(l.conns(), [live, dead].into());
+        assert_eq!(l.drop_where(|c| conn_process(c) == 2), vec!["a".to_owned()]);
+        assert_eq!(l.status("a", 1).holder, None);
+        assert_eq!(l.status("b", 1).observers, 0);
+        assert_eq!(l.status("b", 1).holder.map(|h| h.owner), Some("bob".into()));
+        assert_eq!(l.status("c", 1).holder.map(|h| h.owner), Some("carol".into()), "a lease with no connection lasts to its ttl");
+        assert_eq!(conn_process(conn_id(7, 9)), 7);
+    }
+
+    #[test]
+    fn the_table_round_trips_through_json() {
+        let mut l = Leases::default();
+        l.acquire(D, "alice", Some(conn_id(3, 4)), 10_000, 5).expect("acquire");
+        l.observe(D, conn_id(5, 1)).expect("observe");
+        let back: Leases = serde_json::from_str(&serde_json::to_string(&l).expect("write")).expect("read");
+        assert_eq!(back, l);
     }
 }

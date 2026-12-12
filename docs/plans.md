@@ -17,7 +17,8 @@ simee plan-cancel <run>
   selector that matches nothing fails the step and names itself.
 - `plan_run` blocks until the run ends (MCP runs it as a task). Give it a `run` name (lowercase
   letters, digits, `_`) and another connection can `plan_cancel` it: the step in progress finishes,
-  then the run ends `canceled`.
+  then the run ends `canceled`. A `waitFor` in progress stops polling at once. A run started by
+  another process (the CLI) is reached through a `cancel` file beside its `record.json`.
 - The record is kept in memory (the last 64 runs of a process) and in
   `<state dir>/broker/plans/<run>/record.json`, with each failure capture beside it
   (`step-<n>.capture.json`). A record file whose process is gone reads as `interrupted` and is never
