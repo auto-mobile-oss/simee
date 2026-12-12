@@ -3133,6 +3133,9 @@ pub struct Session {
     /// iOS devices (by UDID or name) to treat as physical iPhones: no backend lists one yet (#3484).
     #[cfg(test)]
     pub(crate) fake_physical_ios: Vec<String>,
+    /// Simulators `resolve` sees on the no-AVD path instead of the host's (#2116).
+    #[cfg(test)]
+    pub(crate) fake_simulators: Vec<sim_core::device::DeviceInfo>,
 }
 
 /// Under test every session is private: the process's own state directory (park ledgers, farm,
@@ -3157,6 +3160,7 @@ impl Default for Session {
             fake_processes: None,
             fake_physical: Vec::new(),
             fake_physical_ios: Vec::new(),
+            fake_simulators: Vec::new(),
         }
     }
 }
@@ -3612,12 +3616,20 @@ pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), 
         }
     };
     if !any && only != Some(Platform::Android) {
-        // A host with no AVDs can still have a phone on adb: a serial (no space, unlike most
-        // simulator names) is asked of adb's list before the query goes to iOS.
-        if only.is_none()
-            && let Some(serial) = physical_serial(s, query)
-        {
-            return Ok((Platform::Android, serial));
+        // A host with no AVDs can still have a phone on adb. A simulator wins: adb is asked only
+        // for a query that could be a serial (not `booted`, no space) and no simulator names, so
+        // the common calls (`booted`, `iPhone 16`, a UDID) never list or spawn anything extra.
+        if only.is_none() && could_be_serial(query) {
+            #[cfg(test)]
+            let sims = s.fake_simulators.clone();
+            #[cfg(not(test))]
+            // No simulator service (no Xcode): nothing to win over adb.
+            let sims = crate::ios::selection_infos(&mut s.ios).unwrap_or_default();
+            if matches!(select(&sims, query), Selection::None)
+                && let Some(serial) = physical_serial(s, query)
+            {
+                return Ok((Platform::Android, serial));
+            }
         }
         return Ok((Platform::Ios, query.to_owned()));
     }
@@ -3636,14 +3648,18 @@ pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), 
     }
 }
 
-/// The adb serial of a physical device `query` names exactly (#2116): adb's list is asked only for
-/// a query that could be one (not `booted`, no space), so a miss on a simulator's name costs nothing.
+/// Whether `query` could be an adb serial: not `booted`, no space (most simulator names have one).
+fn could_be_serial(query: &str) -> bool {
+    !(query.eq_ignore_ascii_case("booted") || query.is_empty() || query.contains(char::is_whitespace))
+}
+
+/// The adb serial of a physical device `query` names exactly (#2116), asked of adb's list.
 fn physical_serial(s: &mut Session, query: &str) -> Option<String> {
     #[cfg(test)]
     if let Some(serial) = s.fake_physical.iter().find(|u| u.eq_ignore_ascii_case(query)) {
         return Some(serial.clone());
     }
-    if query.eq_ignore_ascii_case("booted") || query.is_empty() || query.contains(char::is_whitespace) {
+    if !could_be_serial(query) {
         return None;
     }
     s.android.backend().physical_serial(query)
@@ -6508,10 +6524,27 @@ pub(crate) mod tests {
     fn an_adb_serial_resolves_to_the_physical_device_it_names() {
         let (mut s, root) = android_session("adb-serial");
         s.fake_physical.push("R58M123ABC".into());
-        // No AVD on the host: the serial is asked of adb before the query goes to iOS.
+        // No AVD on the host: the serial is asked of adb once no simulator names it.
         assert_eq!(resolve(&mut s, &json!({"device": "r58m123abc"})), Ok((Platform::Android, "R58M123ABC".into())));
         assert_eq!(resolve(&mut s, &json!({"device": "iPhone 16"})), Ok((Platform::Ios, "iPhone 16".into())));
         assert_eq!(resolve(&mut s, &json!({"device": "R58M123ABC", "platform": "ios"})), Ok((Platform::Ios, "R58M123ABC".into())));
+        // A simulator named like the serial wins: it goes to iOS and adb is never asked.
+        let sim = sim_core::device::DeviceInfo {
+            udid: "0000AAAA-BBBB-CCCC-DDDD-EEEEFFFF0001".into(),
+            name: "R58M123ABC".into(),
+            state: sim_core::device::DeviceState::Shutdown,
+            runtime_id: String::new(),
+            device_type_id: String::new(),
+            available: true,
+            platform: Platform::Ios,
+            form_factor: None,
+            sub_platform: None,
+            runner: None,
+            physical: false,
+        };
+        s.fake_simulators.push(sim);
+        assert_eq!(resolve(&mut s, &json!({"device": "R58M123ABC"})), Ok((Platform::Ios, "R58M123ABC".into())));
+        s.fake_simulators.clear();
         // With AVDs: after no AVD matched.
         let mobile = "system-images;android-36;google_apis;arm64-v8a";
         call(&mut s, "create", &json!({"platform": "android", "name": "phone", "system_image": mobile})).expect("phone");
