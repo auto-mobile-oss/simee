@@ -729,13 +729,13 @@ mod tests {
 
     /// A plan with every key `Plan` keeps, zeroed positions, for comparing a re-parse.
     fn unplaced(mut p: Plan) -> Plan {
-        fn clear(steps: &mut [sim_plan::plan::Step]) {
+        fn zero(steps: &mut [sim_plan::plan::Step]) {
             for s in steps {
                 s.at = Default::default();
-                clear(&mut s.nested);
+                zero(&mut s.nested);
             }
         }
-        clear(&mut p.steps);
+        zero(&mut p.steps);
         p
     }
 
