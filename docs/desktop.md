@@ -1783,6 +1783,26 @@ Scenes: `health` (a Mac with a failure, warnings and each kind of fix), `health-
 same with the checklist) and `health-windows` (a Windows host under the Windows look). The bottom
 group folds its pages into a disclosure past six entries (Resources, the pages, API).
 
+## Failures page (#3495, #3438)
+
+Failures is the fifth page of the left pane's bottom group, so the group now folds its pages
+under the "Host pages" disclosure. It lists the crashes, ANRs and native crashes of every watched
+device, grouped by cause across devices (`failure_group`): a row a group with its count, kind,
+title, devices and first and last seen. Pressing a row selects the group (again to unselect) and
+shows its timeline (equal slices of its first-to-last span), its occurrences, newest first, and
+Open report, which calls `crash_reports` for the group's app on the device on the stage.
+
+- **Feed.** `failures_watch` runs on the debug panel's worker for the device on the stage when the
+  page opens and on reload, from the cursor the last answer left for that device. A failure the
+  pane already has is kept once. No wait is used, so a crash that happens while the page is open
+  appears on the next reload; there is no live follow yet.
+- **Not yet.** Open report asks for the reports and says "Open report: done"; showing the entry
+  isn't built. iOS devices have no `failures_watch`, so the page lists Android failures only.
+
+Scenes: `pane-failures` (and its light, Android and Android-light variants) lists two groups,
+`pane-failures-selected` has the first group picked and `pane-failures-empty` shows the empty text.
+The answers are inline (`failures_pane::fixture`), so the headless tests need no device.
+
 ## Events, Logs and Network while a recording plays (#1056)
 
 While a recording plays, the inspector's **Events** pane lists its input, device, app and marker

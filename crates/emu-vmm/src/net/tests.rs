@@ -250,6 +250,18 @@ struct Guest {
 
 impl Guest {
     fn new(cfg: Config) -> Guest {
+        Guest::on(nat(cfg))
+    }
+
+    /// A guest whose NAT's smoltcp clock stands still (`Nat::freeze_clock`).
+    fn frozen_nat(cfg: Config) -> Guest {
+        let mut n = Nat::new(cfg).expect("nat");
+        n.freeze_clock();
+        n.attach(RxReady::new(Arc::new(Doorbell::default())));
+        Guest::on(n)
+    }
+
+    fn on(nat: Nat) -> Guest {
         let mut wire = Wire::new(true, None);
         let mut c = IfaceConfig::new(HardwareAddress::Ethernet(EthernetAddress(DEFAULT_MAC)));
         c.random_seed = 7;
@@ -259,7 +271,7 @@ impl Guest {
             a.push(IpCidr::new(IpAddress::Ipv4(GUEST), 24)).expect("addr");
         });
         iface.routes_mut().add_default_ipv4_route(GW).expect("route");
-        Guest { nat: nat(cfg), iface, sockets: SocketSet::new(vec![]), wire, epoch }
+        Guest { nat, iface, sockets: SocketSet::new(vec![]), wire, epoch }
     }
 
     fn pump(&mut self) {
@@ -302,14 +314,22 @@ impl Guest {
 fn tcp_handshake_transfer_both_ways_and_teardown() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
-    let upload: Vec<u8> = (0..1_000_000u32).map(|i| (i * 7) as u8).collect();
-    let download: Vec<u8> = (0..1_500_000u32).map(|i| (i * 13) as u8).collect();
+    // The guest socket's buffers are 64 KiB each way (`Guest::connect`): 4 windows up and 6 down
+    // still cross many receive windows and segment boundaries; more only costs time at opt-level 0.
+    // The guest closes after the download; closing first is
+    // `a_guest_that_closed_its_half_still_gets_the_whole_reply_at_once`.
+    const UP: usize = 4 * 65536;
+    let upload: Vec<u8> = (0..UP as u32).map(|i| (i * 7) as u8).collect();
+    let download: Vec<u8> = (0..6 * 65536u32).map(|i| (i * 13) as u8).collect();
     let reply = download.clone();
     let server = std::thread::spawn(move || {
         let (mut s, peer) = listener.accept().expect("accept");
-        let mut got = Vec::new();
-        s.read_to_end(&mut got).expect("read to the guest's FIN");
+        let mut got = vec![0; UP];
+        s.read_exact(&mut got).expect("the upload");
         s.write_all(&reply).expect("write");
+        let mut eof = Vec::new();
+        s.read_to_end(&mut eof).expect("read to the guest's FIN");
+        assert!(eof.is_empty(), "nothing after the upload");
         (got, peer)
     });
     let mut g = Guest::new(Config::default());
@@ -324,7 +344,6 @@ fn tcp_handshake_transfer_both_ways_and_teardown() {
         }
         sent == upload.len()
     });
-    g.sock(h).close(); // FIN: the server's read_to_end returns
     let mut got = Vec::new();
     g.until("download and the server's FIN", |g| {
         let s = g.sock(h);
@@ -335,8 +354,10 @@ fn tcp_handshake_transfer_both_ways_and_teardown() {
             })
             .expect("recv");
         }
-        matches!(s.state(), tcp::State::TimeWait | tcp::State::Closed)
+        got.len() == download.len()
     });
+    g.sock(h).close(); // FIN: the server's read_to_end returns
+    g.until("the server's FIN", |g| matches!(g.sock(h).state(), tcp::State::TimeWait | tcp::State::Closed));
     let (uploaded, peer) = server.join().expect("server");
     assert!(peer.ip().is_loopback(), "10.0.2.2 is the host's loopback");
     assert_eq!(uploaded.len(), upload.len());
@@ -348,6 +369,51 @@ fn tcp_handshake_transfer_both_ways_and_teardown() {
         g.pump();
         deadline("the flow is reaped", start);
     }
+}
+
+/// A guest that sends its request and shuts its half (FIN) before reading the reply, which the
+/// host writes and closes after (#3718): the NAT's socket then holds data for the guest with
+/// both FINs to come. The reply crosses six of the guest's 64 KiB windows, so the guest's window
+/// fills and reopens with the NAT in CLOSE-WAIT. Before the fix the NAT closed at the host's EOF
+/// (LAST-ACK), where smoltcp drops a window update that acknowledges nothing new, and only its
+/// zero-window probe moved the transfer on, a second later. The NAT's clock is frozen, so no
+/// timer of its own can: only the guest's segments do.
+#[test]
+fn a_guest_that_closed_its_half_still_gets_the_whole_reply_at_once() {
+    const REQUEST: &[u8] = b"GET / HTTP/1.0\r\n\r\n";
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let reply: Vec<u8> = (0..6 * 65536u32).map(|i| (i * 13) as u8).collect();
+    let written = reply.clone();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().expect("accept");
+        let mut request = Vec::new();
+        s.read_to_end(&mut request).expect("the request, to the guest's FIN");
+        s.write_all(&written).expect("write");
+        request // and the host's half closes here
+    });
+    let mut g = Guest::frozen_nat(Config::default());
+    let h = g.connect(port, 49171);
+    g.until("established", |g| g.sock(h).state() == tcp::State::Established);
+    assert_eq!(g.sock(h).send_slice(REQUEST).expect("send"), REQUEST.len());
+    g.sock(h).close();
+
+    let mut got = Vec::new();
+    g.until("the reply and the host's FIN", |g| {
+        let s = g.sock(h);
+        while s.can_recv() {
+            s.recv(|b| {
+                got.extend_from_slice(b);
+                (b.len(), ())
+            })
+            .expect("recv");
+        }
+        matches!(s.state(), tcp::State::TimeWait | tcp::State::Closed)
+    });
+    assert_eq!(server.join().expect("server"), REQUEST);
+    assert_eq!(got.len(), reply.len());
+    assert!(got == reply, "reply intact");
+    g.until("the flow is reaped", |g| g.nat.flows() == 0);
 }
 
 /// A connection's start goes in the shared log when its SYN reaches the NAT, by the guest's ends,
