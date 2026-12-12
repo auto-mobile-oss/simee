@@ -185,9 +185,11 @@ pub(crate) fn logs(android: &Android, d: &sim_android::Device, p: &Value) -> Res
     let live = match (stream, &d.running) {
         (true, Some(running)) => d.adb(android).ok().and_then(|adb| {
             let (serial, source) = (running.serial(), AdbSource(adb));
-            let (tail, fresh, clock) =
-                with_streams(|streams| streams.acquire(&serial, running.pid, &source).map(|(t, f)| (t, f, streams.clock.clone()))).ok()?;
-            answer(&tail, fresh, &serial, last, rest, &clock).ok()
+            let (tail, fresh, clock, first_line) = with_streams(|streams| {
+                streams.acquire(&serial, running.pid, &source).map(|(t, f)| (t, f, streams.clock.clone(), streams.first_line()))
+            })
+            .ok()?;
+            answer(&tail, fresh, first_line, &serial, last, rest, &clock).ok()
         }),
         _ => None,
     };
@@ -648,6 +650,18 @@ fn line_pid(line: &str) -> Option<i32> {
     line.split_whitespace().nth(2)?.parse().ok()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test's shorter [`FIRST_LINE`] for the global registry, so a silent adb isn't waited out for 1.5 s.
+    static TEST_FIRST_LINE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// Shortens [`FIRST_LINE`] for the calling test thread.
+#[cfg(all(test, unix))]
+pub(crate) fn first_line_for_test(d: Duration) {
+    TEST_FIRST_LINE.set(Some(d));
+}
+
 /// Each running device's stream (by adb serial), owned by this process.
 static STREAMS: Mutex<Option<Streams>> = Mutex::new(None);
 
@@ -761,12 +775,23 @@ struct Streams {
     capacity: usize,
     idle: Duration,
     silent: Duration,
+    /// How long a new stream's first call waits for its first line.
+    first_line: Duration,
     clock: Clock,
 }
 
 impl Streams {
     fn new(capacity: usize, idle: Duration, clock: Clock) -> Streams {
-        Streams { kept: HashMap::new(), capacity, idle, silent: SILENT, clock }
+        Streams { kept: HashMap::new(), capacity, idle, silent: SILENT, first_line: FIRST_LINE, clock }
+    }
+
+    /// [`Streams::first_line`]'s wait, or the calling test thread's shorter one for the global registry.
+    fn first_line(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(d) = TEST_FIRST_LINE.get() {
+            return d;
+        }
+        self.first_line
     }
 
     /// The newest `n` lines of the window `last` from `serial`'s stream, starting it (and ending one
@@ -776,7 +801,7 @@ impl Streams {
     #[cfg(all(test, unix))]
     fn lines(&mut self, serial: &str, boot: i32, last: Duration, n: usize, source: &impl Source) -> Result<Vec<String>, String> {
         let (tail, fresh) = self.acquire(serial, boot, source)?;
-        answer(&tail, fresh, serial, last, n, &self.clock)
+        answer(&tail, fresh, self.first_line(), serial, last, n, &self.clock)
     }
 
     /// `serial`'s running stream for this boot, and whether it was started by this call.
@@ -860,9 +885,17 @@ impl Streams {
 /// The newest `n` lines of the window `last` in `tail`. A new stream's first call waits for its
 /// first line (adb answers within a moment). `Err`: it ended with nothing read, or hasn't printed
 /// anything yet, on this call and on every later one until it does (or is stopped for it).
-fn answer(tail: &SharedTail, fresh: bool, serial: &str, last: Duration, n: usize, clock: &Clock) -> Result<Vec<String>, String> {
+fn answer(
+    tail: &SharedTail,
+    fresh: bool,
+    first_line: Duration,
+    serial: &str,
+    last: Duration,
+    n: usize,
+    clock: &Clock,
+) -> Result<Vec<String>, String> {
     if fresh {
-        let deadline = Instant::now() + FIRST_LINE;
+        let deadline = Instant::now() + first_line;
         loop {
             let t = lock(tail);
             if t.ended || !t.ring.lines.is_empty() || Instant::now() >= deadline {

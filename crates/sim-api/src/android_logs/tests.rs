@@ -530,6 +530,7 @@ mod adb {
     fn a_silent_stream_is_answered_by_the_caller_on_every_call_and_kept() {
         let rig = AdbRig::new("logs-silent");
         let mut streams = Streams::new(RING_BYTES, Duration::from_secs(60), Arc::new(Instant::now));
+        streams.first_line = Duration::from_millis(50);
         let source = AdbSource(rig.adb(A));
         // Two reads, as a window that polls makes: neither is an empty answer that blanks its view.
         for call in 1..=3 {
@@ -560,7 +561,7 @@ mod adb {
         while alive(pid) {
             assert!(start.elapsed() < Duration::from_secs(5), "the silent adb logcat is stopped");
             clock.advance(Duration::from_millis(50));
-            let _ = answer(&tail, false, A, DAY, 10, &clock.reader());
+            let _ = answer(&tail, false, FIRST_LINE, A, DAY, 10, &clock.reader());
             sleep(Duration::from_millis(20));
         }
         let started = || rig.fake.calls().iter().filter(|c| c.starts_with("logcat ")).count();
