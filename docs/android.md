@@ -660,7 +660,7 @@ Most of a system image is zeros: TV 34's 8.6 GB `system.img` takes 1.4 GB and re
 byte-identical. Unpacking TV 34 took 64 s instead of 4 min 48 s (unzip writing 8.6 GB, then a pass
 reading it back to punch holes) on a Linux VM, against a 40 s floor for inflating it at all. The SDK is `$ANDROID_HOME` (stock's preference), then `$ANDROID_SDK_ROOT`, else Android Studio's default
 (`~/Library/Android/sdk` on macOS, `~/Android/Sdk` on Linux). `SDK_TEST_BASE_URL` (the variable sdkmanager honors) points provisioning at another repository,
-a mirror or a `file://` copy. An API level a tag publishes only
+a mirror or a `file://` copy. `SIMEE_SDK_CACHE` names a directory of archives keyed by sha1 shared by several hosts (docs/farm-android.md "One download cache"). An API level a tag publishes only
 at extension levels (Automotive's API 34 and 35) resolves to the newest of them. Provisioning
 works on Linux too: on x86_64 `-provision` installs the renderer (software mode renders with it), on
 hosts that render no guests yet (arm64 Linux) it skips it, and `-provision-renderer` installs it
