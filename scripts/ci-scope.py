@@ -1296,6 +1296,11 @@ CI_SCOPES = None
 JOBS = ("lint", "mac", "desktop", "desktop_mac", "emu", "streaming", "streaming_mac", "kvm", "arm64", "ondevice", "linux")
 # The crates whose tests a change reaches go under this key, ALL for every crate.
 TESTS, ALL = "tests", "all"
+# What a Linux host's own test step runs (scripts/check.sh, `cargo xtask check`): `tests`, except that
+# a path reaching `linux` but not `lint` (a Linux-only crate: emu-kvm, sim-camera's v4l2.rs) makes it
+# `all`, since `tests` only follows a change that reaches `lint` and the crate's own tests would drop
+# out beside another crate's. Not a ci.yml output: CI's `linux` job always tests everything.
+TESTS_LINUX = "tests_linux"
 
 # The files outside the crates that the streaming tests read: MediaMTX's test config and the
 # scripts that fetch (or run) MediaMTX and Chrome. `simee-whep-tests` is the crate they live in.
@@ -1430,6 +1435,7 @@ def tree_scopes(paths):
                         unresolved.append("%s:%d includes %s" % (f, ln, p or "a path ci-scope can't read"))
     need = {k: ["(unresolved: %s)" % u for u in dict.fromkeys(unresolved)] for k in JOBS}
     need[TESTS] = [ALL] if unresolved else []
+    need[TESTS_LINUX] = list(need[TESTS])
     here = set()
     for p in paths:
         if not os.path.lexists(os.path.join(ROOT, p)):
@@ -1520,6 +1526,8 @@ def tree_scopes(paths):
         for k in hit:
             need[k].append(p)
         need[TESTS] += [ALL] if tested is None else sorted(tested)
+        linux_only = "linux" in hit and "lint" not in hit
+        need[TESTS_LINUX] += [ALL] if tested is None or linux_only else sorted(tested)
     return need, here
 
 
@@ -1540,7 +1548,7 @@ def scopes(paths, trees=None):
     so a renamed, deleted or newly gated file is judged by what it was too. A path no tree has
     can't be judged and needs every job."""
     paths = [p.strip() for p in paths if p.strip()]
-    need, seen = {k: [] for k in JOBS + (TESTS,)}, set()
+    need, seen = {k: [] for k in JOBS + (TESTS, TESTS_LINUX)}, set()
     global CI_SCOPES
     CI_SCOPES = ci_yml_scopes(trees or [ROOT]) if CI_YML in paths else None
     for tree in trees or [ROOT]:
@@ -1553,6 +1561,7 @@ def scopes(paths, trees=None):
             for k in JOBS:
                 need[k].append(p)
             need[TESTS].append(ALL)
+            need[TESTS_LINUX].append(ALL)
     return need
 
 
@@ -1619,6 +1628,8 @@ def cmd_changes(args):
     print("macos=%s" % ("true" if need["desktop"] or need["emu"] else "false"))
     tests = need.get(TESTS, [ALL])
     print("%s=%s" % (TESTS, ALL if ALL in tests else " ".join(sorted(set(tests)))))
+    tests_linux = need.get(TESTS_LINUX, [ALL])
+    print("%s=%s" % (TESTS_LINUX, ALL if ALL in tests_linux else " ".join(sorted(set(tests_linux)))))
     return 0
 
 

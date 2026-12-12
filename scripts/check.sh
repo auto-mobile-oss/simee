@@ -16,7 +16,9 @@
 # website/'s Cargo.lock still match the root crates they link (`cargo metadata --locked`); clippy for this host; rustdoc with warnings denied; clippy for the other platform's target when its std is
 # installed (macOS code from Linux: `rustup target add aarch64-apple-darwin`, and the reverse),
 # and for x86_64-pc-windows-msvc when its std and cargo-xwin are (CI's windows job; a skip line otherwise),
-# which type-checks code this host never compiles; the workspace tests (nextest if installed);
+# which type-checks code this host never compiles; the tests (nextest if installed) of the crates the
+# change can reach (ci-scope's `tests=`; the whole workspace with --all, SIMEE_CHECK_ALL_TESTS=1, or
+# when the scope can't be computed or names no crate);
 # the desktop workspace when desktop/ changed (or with --all), and from Linux its macOS code
 # type-checked too when clang is installed. A change that touches only docs
 # runs the linters and nothing else.
@@ -140,6 +142,29 @@ scope_open() { # scope label
     return 1
   fi
   return 0
+}
+# The crates whose tests the change can reach (ci-scope's `tests=`: the changed crates and every
+# crate that depends on them), as `-p <crate>` words in test_scope; none (the whole workspace) for
+# `all`, an empty list (a Linux-only crate's reach isn't in cargo metadata), a line that doesn't
+# parse, no scope, or SIMEE_CHECK_ALL_TESTS set. CI's linux job tests the whole workspace anyway.
+test_scope=()
+test_scope_crates() {
+  test_scope=()
+  [[ -z ${SIMEE_CHECK_ALL_TESTS:-} || ${SIMEE_CHECK_ALL_TESTS} == 0 ]] || return 0
+  [[ -f $tmp/scope.txt ]] || return 0
+  local line crate
+  # A Linux host reads `tests_linux=`: `tests=` follows a change only when it reaches `lint`, so a
+  # Linux-only crate (emu-kvm) beside another crate's change would drop out of it.
+  local key=tests
+  [[ $host_scope == linux ]] && key=tests_linux
+  line=$(command grep -m1 "^$key=" "$tmp/scope.txt") || return 0
+  for crate in ${line#"$key"=}; do
+    [[ $crate =~ ^[A-Za-z0-9_-]+$ && $crate != all ]] || {
+      test_scope=()
+      return 0
+    }
+    test_scope+=(-p "$crate")
+  done
 }
 # The scope this host's own clippy, rustdoc and tests stand for: CI's linux job on Linux, the macOS
 # lint (`lint` is the superset of what `mac` narrows it to) on a Mac, none elsewhere (Windows has
@@ -371,10 +396,16 @@ if scope_open "$host_scope" tests; then
   # The tests run alone: timing-sensitive ones (adb handshakes, deadlines) fail when linters and
   # python checks take the CPUs, and a red gate costs a rerun of the whole suite.
   join_lanes
+  test_scope_crates
+  test_target=(--workspace)
+  if ((${#test_scope[@]})); then
+    test_target=("${test_scope[@]}")
+    printf 'check: %-40snote: %d crates (ci-scope)\n' tests $((${#test_scope[@]} / 2))
+  fi
   if cargo nextest --version >/dev/null 2>&1; then
-    step tests bash scripts/check-tmp-leaks.sh -- cargo nextest run --workspace --no-fail-fast --status-level fail --final-status-level fail --hide-progress-bar
+    step tests bash scripts/check-tmp-leaks.sh -- cargo nextest run "${test_target[@]}" --no-fail-fast --status-level fail --final-status-level fail --hide-progress-bar
   else
-    step tests bash scripts/check-tmp-leaks.sh -- cargo test --workspace --no-fail-fast --quiet
+    step tests bash scripts/check-tmp-leaks.sh -- cargo test "${test_target[@]}" --no-fail-fast --quiet
   fi
 fi
 # A strong import newer than macOS 11.0 stops dyld from loading emu or simee on older macOS.

@@ -917,6 +917,13 @@ fn log_tail(dir: &Path) -> String {
     if lines.is_empty() { "it printed nothing".to_owned() } else { lines[from..].join(" | ") }
 }
 
+/// The last 64 lines of `dhu.log` in `dir`: a start truncates the log, so they are the current head unit's.
+pub fn log_text(dir: &Path) -> String {
+    let text = std::fs::read_to_string(log_path(dir)).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(64)..].join("\n")
+}
+
 /// What a start or stop waits for another one on the same device to finish.
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 /// How many host ports a start tries when adb refuses one as taken.
@@ -1088,6 +1095,8 @@ pub fn start(program: &Path, adb: &Adb, dir: &Path, options: &Options) -> Result
         // The DHU died, or its PID names another process now: forget it.
         clear(dir, &p, Some(adb));
     }
+    // One log per start: what an earlier head unit wrote must not decide this one's handshake (#3353).
+    std::fs::write(log_path(dir), b"").map_err(|e| format!("{}: {e}", log_path(dir).display()))?;
     if cfg!(target_os = "linux") {
         let listed = Process::new(&options.ldd).arg(program).stdin(Stdio::null()).output();
         let missing = listed.map(|o| sim_core::xvfb::missing_libraries(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default();
@@ -1328,6 +1337,11 @@ impl Device {
             ));
         }
         start(&program, &adb, &self.simee_dir()?, options)
+    }
+
+    /// The tail of this device's `dhu.log` since its last start (up to 64 lines), empty when there is none yet.
+    pub fn car_log_tail(&self) -> String {
+        self.simee_dir().map(|d| log_text(&d)).unwrap_or_default()
     }
 
     /// Stops this device's head unit and removes its forward.
@@ -1814,6 +1828,19 @@ while :; do sleep 1; done
             let pid = running(&dir).expect("running").pid;
             stop(&dir, Some(&adb), Duration::from_secs(2)).expect("stop");
             assert!(!group_alive(pid), "the shell's `cat` went with it: group {pid} still has members");
+            std::fs::remove_dir_all(root).ok();
+        }
+
+        #[test]
+        fn a_start_reads_only_its_own_log() {
+            let (root, adb, program, dir, _) = fixture("freshlog", "echo 'connected.'\nwhile read -r line; do :; done\n");
+            std::fs::create_dir_all(&dir).expect("dir");
+            std::fs::write(dir.join("dhu.log"), "Phone reported protocol version 1.7\nFailed to read from transport\n").expect("stale");
+            start(&program, &adb, &dir, &quick()).expect("start");
+            let log = log_text(&dir);
+            assert!(!log.contains("protocol version") && !log.contains("Failed to read"), "{log}");
+            assert_eq!(log.trim(), "connected.");
+            stop(&dir, Some(&adb), Duration::from_secs(2)).expect("stop");
             std::fs::remove_dir_all(root).ok();
         }
 

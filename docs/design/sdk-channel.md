@@ -179,6 +179,7 @@ and are told apart by `bundle_id` and token (each app gets its own token).
 | Part | Owner |
 | --- | --- |
 | The channel's wire types | `sim-core` (a `sdk_channel` module, #2479), with golden JSON lines in `crates/sim-core/testdata/sdk/` that the Kotlin and Swift tests read, so the three implementations can't drift |
+| The connection protocol and event log | `sim-core` (`sdk_channel::conn`, a state machine with `now` passed in, and `sdk_channel::ring`, #3323); the socket thread is `sim-api`'s `sdk_host.rs` |
 | The event JSON inside `batch` | AutoMobile's `protocol/SdkEvent.kt` and `Events/SdkEvent.swift`, unchanged; `sim-core` decodes them and keeps unknown types raw |
 | `ios/sdk-wire` | stays AutoMobile's. Its in-app-only models (capabilities, observation, WebView, CarPlay, triggers) move into `ondevice/ios` with the iOS SDK's port; `SdkRoute` and `SdkSimulatorPort` don't, since the new SDK serves no routes |
 | `ios/sdk-port-contract.json` | stays AutoMobile's, for its runner-era SDK server; simee's channel doesn't read it |
