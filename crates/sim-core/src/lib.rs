@@ -152,6 +152,7 @@ pub mod journal;
 pub mod kernel;
 pub mod keyboard_layout;
 pub mod keys;
+pub mod keystore;
 pub mod launch;
 pub mod launchctl_helper;
 pub mod launchd;
