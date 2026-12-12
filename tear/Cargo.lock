@@ -2109,6 +2109,7 @@ dependencies = [
  "simee-core",
  "simee-emu-avd",
  "simee-emu-ext4",
+ "simee-emu-proto",
  "simee-emu-sparse",
  "simee-emu-vmm",
  "simee-mcp",

@@ -13,6 +13,7 @@ mod ext4_image;
 mod device_queue;
 mod farm;
 mod flock;
+mod guest_time;
 mod hpack;
 mod journal;
 mod lease;
@@ -44,6 +45,7 @@ fn main() {
         Box::new(hpack::HpackTest),
         Box::new(device_queue::DeviceQueueTest),
         Box::new(mcp_tasks::TasksTest),
+        Box::new(guest_time::GuestTimeTest),
         Box::new(perf_store::PerfStoreTest),
         Box::new(log_ring::LogRingTest),
         Box::new(ext4_image::Ext4ImageTest),
