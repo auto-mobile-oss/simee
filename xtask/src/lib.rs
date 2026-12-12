@@ -743,7 +743,7 @@ const LOCK_FIX_DESKTOP: &str = "a root crate's dependencies changed and desktop/
 const LOCK_FIX_WEBSITE: &str = "a root crate's dependencies changed and website/Cargo.lock didn't follow: run 'cargo update --workspace --manifest-path website/Cargo.toml' (or any cargo build there) and commit the lock; CI's --locked jobs fail on it";
 
 /// [`fix_hint`] for sim-core's wasm check (#1604).
-const WASM_FIX: &str = "the website builds sim-core and sim-body for wasm (the 3D device view, #3655): gate a module that needs threads, files, processes or OS entropy with cfg(not(target_family = \"wasm\")) on its mod line in the crate's lib.rs (crates/sim-core, crates/sim-body), as recording is, and so the modules that use it";
+const WASM_FIX: &str = "the website builds sim-core and sim-body for wasm (the 3D device view, #3655): gate a module that needs threads, files, processes or OS entropy with cfg(not(target_family = \"wasm\")) on its mod line in the lib.rs of crates/sim-core, crates/sim-body), as recording is, and so the modules that use it";
 
 /// The labels in `plan`'s output, in order (for tests and for `--list`-style output).
 pub fn labels(steps: &[Planned]) -> Vec<&str> {
