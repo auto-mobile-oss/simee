@@ -179,7 +179,7 @@ fn detached_within(launchctl: &mut Launchctl<'_>, wait: Duration) -> Result<(), 
 mod tests {
     use super::*;
 
-    use crate::launchd_env::tests::Launchd;
+    use crate::launchd_env::testing::Launchd;
 
     const SHIM: &str = "/data/simee/carplay-1/libsimee-carplay.dylib";
 

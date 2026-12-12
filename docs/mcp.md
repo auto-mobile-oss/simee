@@ -363,6 +363,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `observe_stop`
   - `hit_test`
   - `foreground`
+  - `logs_watch`
   - `device_view`
 - `settings`
   - `appearance`
@@ -590,6 +591,25 @@ is refused (`-32602`) with the toolset that has it and the setting to add it, an
 API. An unknown toolset name stops `simee mcp` with the names there are. The default list is
 pinned in `crates/sim-mcp/src/snapshots/tools-list-core.json` (`SIMEE_MCP_UPDATE_SNAPSHOT=1` rewrites
 it), so a change to what most agents see shows up in review.
+
+#### Exact tools
+
+On top of the toolsets, a server adds or removes single tools by name (#3533): `SIMEE_MCP_TOOLS`
+(or `simee mcp --tools`) adds tools whatever toolset has them, and `SIMEE_MCP_DISABLED_TOOLS` (or
+`--disable-tools`) removes them, toolsets and additions alike. Names are separated by commas; a flag
+replaces its variable. The server serves (toolsets ∪ added) − removed, so a name in both is removed.
+
+```sh
+simee mcp --tools exec,logs               # core, plus two debug tools without the rest of debug
+SIMEE_MCP_DISABLED_TOOLS=erase simee mcp   # core without erase
+```
+
+A name that isn't a tool stops `simee mcp` before it serves anything, with the tools close to it
+(for `--tools exce`: "unknown tool `exce` in --tools (did you mean exec?)"). Removing a `core` tool is allowed and said on
+stderr. A call to a removed tool is refused (`-32602`) naming the setting, and a client's policy
+(docs/mcp-safety.md) narrows within what the server serves, so its `toolsets` can't bring a removed
+tool back; an added tool outside a client's toolsets isn't served to that client either. Nothing is
+added unless asked for, so the default list and its budget don't change.
 
 #### Size budget
 
@@ -900,6 +920,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `car_prepare`
 - `prototype`
 - `failures_watch`
+- `logs_watch`
 - `prototype_launch`
 - `type`
 - `mem_alloc_sites`
@@ -1085,7 +1106,16 @@ simee mcp --http 0.0.0.0:8377 --tls-cert cert.pem --tls-key key.pem   # every in
 simee mcp --http 0.0.0.0:8377 --tls-self-signed --tls-name box.lan      # HTTPS, a development certificate
 simee mcp --http 0.0.0.0:8377 --insecure-remote   # every interface, plain HTTP (see Security)
 simee mcp --http --no-auth             # loopback, no token: any local user or process can connect
+simee mcp --http 127.0.0.1:8377-8387   # the first free port in the range (at most 64 ports)
 ```
+
+Given `HOST:FIRST-LAST`, the server tries each port in order and binds the first free one. Only a
+busy port moves on to the next; any other error fails at once, and a range with every port busy is
+refused, naming the range. The bound address is on stderr in one stable line, `simee mcp: listening
+on http://127.0.0.1:8379/mcp` (`https://` with TLS), so several private servers on one host (one per
+CI job) need no agreed ports. The TLS and non-loopback rules apply to every port in the range.
+`simee mcp install --http URL` writes one fixed URL, so a range there is refused: give it the URL
+the server printed.
 
 Every request carries `Authorization: Bearer <token>`. On its first run the server writes a random
 token to its default token file and prints the file's path (never the token); later runs reuse it.

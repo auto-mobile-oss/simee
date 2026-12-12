@@ -1,6 +1,6 @@
 //! Helpers for tests here and in crates that provision (feature `testing`).
 
-/// A zip of stored (uncompressed) entries, which unzip reads like any other.
+/// A zip of stored (uncompressed) entries, which the installer reads like any other.
 pub fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let entries: Vec<_> = entries.iter().map(|(n, d)| (*n, *d, 0o100644)).collect();
     stored_zip_modes(&entries)
@@ -55,7 +55,7 @@ pub fn stored_zip_modes(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
 /// on `PATH` by the host's rules: `.exe` and `PATHEXT` on Windows). A missing tool in CI panics,
 /// since CI images have them and a broken image must not read as a pass; elsewhere it prints a
 /// `SKIP` line to stderr and returns false. Here so every crate whose tests provision skips alike:
-/// the installer unpacks with the host's `unzip` (#1583).
+/// the installer downloads with the host's `curl` (#1583).
 pub fn have_tools(test: &str, tools: &[&str]) -> bool {
     let found = |tool: &str| {
         let path = std::path::Path::new(tool);

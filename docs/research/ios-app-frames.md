@@ -31,6 +31,11 @@ on #676 (2026-12-04, default: ground truth is the cadence or the app's own stall
 (the device filters), waits up to 3 s for commits and reads the window. The stream stops after 2
 minutes without a call.
 
+On iOS 27.2 both signposts are `event`s, not begin/end pairs: the message starts with the
+interval's begin time in mach ticks and the line's `machTimestamp` is its end. A commit counts at
+its line's time; an `UpdateSequence` lasts `machTimestamp` less that begin, converted with the
+host's mach timebase (simulator processes are host processes). Begin/end pairs are taken too.
+
 Rules, the same as Android's and AutoMobile's:
 
 - A frame is the interval between two consecutive commits of the app.
@@ -50,14 +55,39 @@ Not derivable, absent from the result and named with the reason in `unavailable`
 `high_input_latency`, `slow_bitmap_uploads`, `slow_draw_commands` (no input or render-thread stage
 timing in the log) and `deadline_missed` (no frame timeline outside Instruments).
 
+## Device check (2026-12-12)
+
+The janky test app is `docs/research/ios-app-frames/` (`build.sh <out dir> release`, bundle
+`dev.simee.research.stall`): a layer moved every display frame, and the main thread asleep 60 ms
+every 500 ms, each stall logged with its wall times to `<tmp>/stalls.log`. `-stallMs 0` makes it
+steady; `-stallIn layout` stalls inside a view's `layoutSubviews` (UIKit's update sequence) instead
+of in a timer. Instruments' Animation Hitches doesn't run on a simulator, so the app's own log is
+the ground truth (the owner's decision on #676, 2026-12-08).
+
+Checked on an iPhone 17 simulator, iOS 27.2, Xcode 27.2, through `simee serve` and
+`simee call frame_stats '{"device":…,"bundle_id":"dev.simee.research.stall","window_s":…}'`,
+each read against the stalls the app logged in the same window:
+
+| App mode | Window | `frame_stats` | App's log |
+|---|---|---|---|
+| timer stalls | 10 s | 518 frames, 20 janky, 81 missed, p50 16.67 ms, p99 82.4 ms, slow_ui_thread 0 | 20 stalls, 61.6 ms mean |
+| layout stalls | 5 s | 269 frames, 10 janky, 40 missed, slow_ui_thread 10 | 10 stalls |
+| steady (`-stallMs 0`) | 5 s | 299 frames, 0 janky, worst 18.3 ms | no stalls |
+
+Each stall is one janky frame of about 83 ms (5 periods, 4 missed). The host was loaded (load
+average 95 to 360 during the runs) and the steady app still had no janky frame, so a janky frame
+here is the app's, not the host's. Before this check `slow_ui_thread` was always 0 on a device:
+the parser paired begin and end lines, which iOS 27.2 doesn't send; it now measures the events.
+
+`crates/sim-core/testdata/hitches-commit-stall-ios27.ndjson` is a capture from that run (1.1 s,
+two logged stalls; only `backtrace` and `senderImagePath` dropped and the user's home renamed), and
+`sim_core::hitches`' tests read it. The older synthetic fixture stays for the begin/end shape.
+
 ## Limits and what isn't measured
 
-- The parser's fixture (`crates/sim-core/testdata/hitches-commit-stall-synthetic.ndjson`) is
-  synthetic: ndjson signpost lines in the shape of the log's, with the cadence measured above. It is
-  not a capture. The unit tests prove the arithmetic and the stream handling, not that a device's
-  lines parse; the device check is open.
-- Not measured: the host CPU of the in-device `log` under a busy app (run
-  `scripts/bench/quiet.sh`, then sample the simulator's `log` process while an app animates), and
-  agreement against a jank app's own stall log. Neither is in `docs/benchmarks.md` until it is.
+- Not measured: the host CPU of the in-device `log` under a busy app on a quiet host (run
+  `scripts/bench/quiet.sh`, then sample the simulator's `log` process while an app animates). It
+  isn't in `docs/benchmarks.md` until it is.
 - The `signpostName` filter is applied in simee's parser, not in the predicate, so the device sends
   every signpost of the two subsystems.
+- Not checked on iOS 26.5 or 18.6, whose signposts may be begin/end pairs (both shapes parse).
