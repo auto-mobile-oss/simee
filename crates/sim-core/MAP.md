@@ -116,7 +116,7 @@
 - `overlay.rs` (the desktop's dev overlays as geometry and color: grid steps, the screen model's keep-out, ruler readings and edge snapping, hex/RGB/HSL and WCAG labels).
 - `park_emu.rs` (parking an Android device on simee's emu, #2717: the record a `clock freeze` park leaves, the frozen time from `clock status`'s lead, which reads answer while parked)
 - `paste.rs` (`type_text`: which characters are typed and which pasted, and the hex form of the exact clipboard)
-- `pixels.rs` (framebuffer pixel conversion shared by the iOS framebuffer (BGRA `IOSurface`) and the Android scanout (virtio-gpu formats): `PixelFormat`, conversion to RGBA, red/blue swaps and downscaling; not the screenshot diff, which is `diff/pixels.rs`)
+- `pixels.rs` (framebuffer pixel conversion shared by the iOS framebuffer (BGRA `IOSurface`) and the Android scanout (virtio-gpu formats): `PixelFormat`, conversion to RGBA, red/blue swaps, downscaling and nearest-neighbor resizing; not the screenshot diff, which is `diff/pixels.rs`)
 - `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in `store.rs`, record manifests and their index in `record.rs`; the one module here that does file I/O; `examples/perf_bench.rs`, docs/research/perf-store.md; `live.rs`, budget rules over an in-memory head for the desktop's live alerts, #670, no file I/O)
 - `pipe.rs` (Windows named-pipe names, the SID-based default name and the owner-only SDDL: text only, tested everywhere)
 - `platform.rs` (Android vs iOS, Apple and Android sub-platforms)

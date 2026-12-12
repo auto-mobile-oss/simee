@@ -145,6 +145,10 @@ pub struct Instance {
     /// What gRPC `injectAudio` feeds the card's capture (served on the hypervisor's boots).
     #[cfg_attr(not(hv), allow(dead_code))]
     pub audio_inject: std::sync::Arc<emu_vmm::audio::inject::Inject>,
+    /// Whether the guest has finished booting: set by its `bootcomplete` event, cleared when it
+    /// resets. gRPC `getStatus` reports it.
+    #[cfg_attr(not(hv), allow(dead_code))]
+    pub booted: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Android XR images: the guest's XR service link.
     pub xr: Option<std::sync::Arc<emu_vmm::pipe::xr::Xr>>,
     /// The vehicle HAL channel, for Automotive images only (as stock).
@@ -410,6 +414,7 @@ impl Instance {
             redirects: std::sync::Arc::default(),
             audio_tap: Default::default(),
             audio_inject: Default::default(),
+            booted: Default::default(),
             xr: is_xr(avd).then(Default::default),
             car: avd.is_car().then(Default::default),
             balloon: (cfg!(hv) && opts.balloon).then(Default::default),
@@ -540,12 +545,14 @@ impl Instance {
                 }
                 let authorize = self.first_boot_key.clone().filter(|f| f.pending());
                 let serial = format!("emulator-{}", self.console_port);
+                let booted = self.booted.clone();
                 Some(std::sync::Arc::new(move |event: &str| {
                     if event == "bootcomplete" {
                         if let Some(a) = &authorize {
                             let _ = a.on_boot_completed(serial.clone(), started.elapsed());
                             return;
                         }
+                        booted.store(true, std::sync::atomic::Ordering::Release);
                         // On stdout, like the launch line: tools can watch for it.
                         println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
                         // What the boot cost the vCPUs (scripts/android-bench.sh reads vcpu0's).

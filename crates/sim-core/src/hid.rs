@@ -304,6 +304,34 @@ pub struct KeyStroke {
     pub shift: bool,
 }
 
+/// The key stroke for a DOM `KeyboardEvent.key` value: a named key ("Enter", "ArrowLeft") or a
+/// single character (through [`keystroke`]). `None` for names without a keyboard usage here.
+pub fn dom_key(name: &str) -> Option<KeyStroke> {
+    let usage = match name {
+        "Enter" => KEY_RETURN,
+        "Escape" => 0x29,
+        "Backspace" => 0x2a,
+        "Tab" => 0x2b,
+        "Home" => 0x4a,
+        "PageUp" => 0x4b,
+        "Delete" => 0x4c,
+        "End" => 0x4d,
+        "PageDown" => 0x4e,
+        "ArrowRight" => 0x4f,
+        "ArrowLeft" => 0x50,
+        "ArrowDown" => 0x51,
+        "ArrowUp" => 0x52,
+        _ => {
+            let mut chars = name.chars();
+            return match (chars.next(), chars.next()) {
+                (Some(c), None) => keystroke(c),
+                _ => None,
+            };
+        }
+    };
+    Some(KeyStroke { usage, shift: false })
+}
+
 /// Maps a character to a US-layout key stroke. `None` for characters with no key.
 pub fn keystroke(c: char) -> Option<KeyStroke> {
     let plain = |usage| Some(KeyStroke { usage, shift: false });
@@ -527,6 +555,15 @@ impl Orientation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dom_key_names_and_characters() {
+        assert_eq!(dom_key("Enter"), Some(KeyStroke { usage: KEY_RETURN, shift: false }));
+        assert_eq!(dom_key("ArrowUp").and_then(|k| linux_keycode(k.usage)), Some(103));
+        assert_eq!(dom_key("A"), Some(KeyStroke { usage: 0x04, shift: true }));
+        assert_eq!(dom_key("F13"), None);
+        assert_eq!(dom_key(""), None);
+    }
 
     /// A screen's `uiOrientation` numbers landscape the other way from the orientation event:
     /// 3 is the device's landscape-right (simctl names it the interface's "Landscape Left").
