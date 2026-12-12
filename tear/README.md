@@ -18,6 +18,7 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 | `journal` | `sim_core::journal::Journal`, carried out as `sim-api`'s `revert_one` and `settle_where` do, against a fake device: setters, outside writes, lease hand-overs, settles, reverts, failing writes and reads | `restore`, `never-overwrite-foreign`, `first-prior-wins`, `backoff`, `prune-keeps-open` | #3746 (open, masked) |
 | `adb-wire` | `emu_proto::adb_wire`'s `Decoder`, `Handshake` and `Stream` as `sim-android`'s native transport composes them, against a fake adbd; bytes split anywhere, streams one after another on a connection | `split-invariant`, `auth-order`, `data-in-order`, `ack-each`, `flow-control` | none yet |
 | `hpack` | `emu_proto::grpc::hpack` and `sim_netshape::hpack`, block after block, against a reference RFC 7541 dynamic table | `same-fields`, `no-panic` | none yet |
+| `guest-time` | `emu_proto::guest_time::GuestTime`: `freeze`, `resume`, `set_rate`, `advance`, `rebase`, `release` and `host_reaching` across rates 0.001 to 1000 and host steps around the 10 ms quantum | `monotonic`, `frozen-is-flat`, `inverse`, `release-never-back` | `host_reaching` one quantum late at a slow rate, on a whole number of guest quanta (fixed with the model) |
 
 ## Running and writing models
 
@@ -29,4 +30,4 @@ model, Tear's limits, and the nightly CI job.
 
 `clock-gate` runs real threads: its `--plant-bug` (a rejoin with a reused `Seen`) fails within 100 runs, but a replay of its token reproduces the failure about a third of the time (the gate loses track of the worker only until its guest section ends).
 
-`audio-tee`, `journal`, `adb-wire` and `hpack` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+`audio-tee`, `journal`, `adb-wire`, `hpack` and `guest-time` run no threads: their interleavings are in the actions, so a replay of a token is exact.
