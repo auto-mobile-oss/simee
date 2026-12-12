@@ -1,0 +1,5 @@
+{
+  "reuse": {
+    "ios": { "mode": "keep-booted", "maxUses": 10, "fallback": "erase" }
+  }
+}

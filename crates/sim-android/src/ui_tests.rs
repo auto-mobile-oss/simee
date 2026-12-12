@@ -838,6 +838,10 @@ case "$1" in
       "cat "*)
         n=$(( $(cat "$D/cats" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/cats"
         if [ -f "$D/log.$n" ]; then cat "$D/log.$n"; else cat "$D/log" 2>/dev/null; fi ;;
+      "i=0; while "*)
+        n=$(( $(cat "$D/waits" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/waits"
+        if [ "$(cat "$D/wait.$n" 2>/dev/null)" = hang ]; then touch "$D/hung"; exec sleep 600; fi
+        if [ -f "$D/wait.$n" ]; then cat "$D/wait.$n"; else cat "$D/wait" 2>/dev/null; fi ;;
     esac ;;
 esac
 exit 0
@@ -1036,5 +1040,98 @@ fn installing_the_dex_removes_only_other_versions() {
     left.sort();
     assert_eq!(left, [dex_name(), "simee-ui.log".to_owned()]);
     assert_eq!(std::fs::read(dir.join(dex_name())).expect("dex"), b"new");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #2104: on a loaded host one `adb shell` of the stop's exit check timed out after the query
+/// limit, and `ui_stop` failed though the server had exited. The guest now waits for the exit in
+/// one call, and a call that times out is asked again.
+#[cfg(unix)]
+#[test]
+fn a_stop_whose_exit_check_times_out_asks_again() {
+    let mut d = FakeDevice::new("stop-hang");
+    d.set("probe", &format!("api 36\npid 812 {}\nalive\npushed\n", version()));
+    d.set("wait.1", "hang");
+    d.set("wait", "gone\n");
+    // The first check's deadline passes once the fake adb hangs: not before, however long a loaded
+    // host takes to start it.
+    d.adb.deadlines.query = crate::clock::LIMIT;
+    let hung = d.dir.join("hung");
+    let _jump = crate::clock::jump_when(crate::clock::Scope::Call, move || hung.exists());
+    assert_eq!(d.adb.ui_stop(), Ok(true));
+    let waits: Vec<String> = d.calls().into_iter().filter(|c| c.starts_with("shell i=0; while ")).collect();
+    assert_eq!(waits.len(), 2, "one check per call, asked again after the timeout: {:?}", d.calls());
+    assert!(waits.iter().all(|c| c == &format!("shell {}", stop_wait_script(812, STOP_POLLS))), "{waits:?}");
+}
+
+/// A server that outlives the guest's wait is an error naming it; the host never polls.
+#[cfg(unix)]
+#[test]
+fn a_server_that_outlives_the_stop_says_so() {
+    let d = FakeDevice::new("stop-alive");
+    d.set("probe", &format!("api 36\npid 812 {}\nalive\npushed\n", version()));
+    d.set("wait", "alive\n");
+    let err = d.adb.ui_stop().expect_err("still running");
+    assert_eq!(err, format!("the UI server (pid 812) didn't exit within {STOP_LIMIT:?}"));
+    assert_eq!(d.calls().iter().filter(|c| c.starts_with("shell i=0; while ")).count(), 1, "{:?}", d.calls());
+}
+
+/// The wait on a real shell, with `/proc` and the pid file in a directory of the test's own:
+/// gone at once when no process has the pid or another program reuses it, `alive` after its
+/// polls while the server runs; only `gone` removes the pid file.
+#[cfg(unix)]
+#[test]
+fn the_stop_wait_reads_proc_on_a_real_shell() {
+    let dir = std::env::temp_dir().join(format!("simee-ui-stop-wait-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let proc_dir = dir.join("proc");
+    std::fs::create_dir_all(&proc_dir).expect("dir");
+    let pid_file = dir.join("simee-ui.pid");
+    let run = |cmdline: Option<&[u8]>| {
+        let _ = std::fs::remove_dir_all(proc_dir.join("812"));
+        if let Some(cmdline) = cmdline {
+            std::fs::create_dir_all(proc_dir.join("812")).expect("pid dir");
+            std::fs::write(proc_dir.join("812/cmdline"), cmdline).expect("cmdline");
+        }
+        std::fs::write(&pid_file, "812 v\n").expect("pid file");
+        let script =
+            stop_wait_script(812, 2).replace("/proc/", &format!("{}/", proc_dir.display())).replace(PID_FILE, &pid_file.to_string_lossy());
+        let out = Command::new("/bin/sh").arg("-c").arg(&script).output().expect("sh");
+        (String::from_utf8_lossy(&out.stdout).trim().to_owned(), pid_file.exists())
+    };
+    assert_eq!(run(None), ("gone".to_owned(), false));
+    assert_eq!(run(Some(b"/system/bin/sh\0-c\0sleep\0")), ("gone".to_owned(), false), "a reused pid isn't the server");
+    assert_eq!(run(Some(b"app_process\0/system/bin\0SimeeUi\0")), ("alive".to_owned(), true));
+    assert_eq!(
+        run(Some(b"/system/bin/sh\0-c\0ps -A | grep SimeeUi\0")),
+        ("gone".to_owned(), false),
+        "a shell that mentions SimeeUi isn't the server"
+    );
+    // A pid file another caller's server wrote survives the old server's exit.
+    let _ = std::fs::remove_dir_all(proc_dir.join("812"));
+    std::fs::write(&pid_file, "900 v\n").expect("pid file");
+    let script =
+        stop_wait_script(812, 2).replace("/proc/", &format!("{}/", proc_dir.display())).replace(PID_FILE, &pid_file.to_string_lossy());
+    let out = Command::new("/bin/sh").arg("-c").arg(&script).output().expect("sh");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "gone");
+    assert_eq!(std::fs::read_to_string(&pid_file).expect("kept"), "900 v\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The kill guard on a real shell: it kills only a process whose command line is the server's.
+#[cfg(unix)]
+#[test]
+fn the_kill_guard_spares_a_shell_that_mentions_the_server() {
+    let dir = std::env::temp_dir().join(format!("simee-ui-kill-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("812")).expect("dir");
+    let run = |cmdline: &[u8]| {
+        std::fs::write(dir.join("812/cmdline"), cmdline).expect("cmdline");
+        let script = kill_script(812).replace("/proc/", &format!("{}/", dir.display())).replace("kill 812", "echo killed");
+        let out = Command::new("/bin/sh").arg("-c").arg(&script).output().expect("sh");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    assert_eq!(run(b"/system/bin/sh\0-c\0ps -A | grep SimeeUi\0"), "");
+    assert_eq!(run(b"app_process\0/system/bin\0SimeeUi\0"), "killed");
     let _ = std::fs::remove_dir_all(&dir);
 }

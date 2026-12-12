@@ -266,6 +266,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             totals: {*: {count: number, bytes?: number}}, bytes?: number, note?: string, apple?: object}"#,
     ),
     (
+        "tooling_sdk",
+        r#"{setting: {path: string, exists: boolean}|null, sdk_root: string|null, source: string, warnings: [string],
+            state_file: string, unreadable?: string, changed?: boolean, note?: string}"#,
+    ),
+    (
         "tooling_install",
         r#"{platform: "android", method: string, done: number, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string}"#,
     ),
@@ -1071,6 +1076,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             through: "sqlite_locking", note: string}"#,
     ),
     ("crash_reports", "[string]"),
+    ("logs_watch", "{cursor: string, lines: [string], more?: boolean}"),
     (
         "failures_watch",
         "{cursor: string, failures: [{at: string, kind: \"crash\"|\"anr\"|\"native_crash\", tag: string, process: string|null, pid: number|null,
@@ -1214,7 +1220,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             ended_ms: number, duration_ms: number, pid: number, steps: [{index: number, tool: string, label?: string,
             status: "passed"|"skipped"|"failed"|"interrupted", attempts: number, start_ms: number, end_ms: number, duration_ms: number,
             calls: [{method: string, args: object}], error?: string, expected_failure?: boolean,
-            expectations?: [{label: string, passed: boolean, error?: string}], capture_file?: string, capture_error?: string}]}"#,
+            expectations?: [{label: string, passed: boolean, error?: string}], capture_file?: string, capture_error?: string,
+            device?: string, section?: {lock: string, device_count: number, wait_ms: number, hold_ms: number,
+            steps: [{index: number, tool: string, status: string, attempts: number, error?: string}]}}]}"#,
     ),
     (
         "plan_status",
@@ -1235,6 +1243,21 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "pool_run",
         r#"{passes: [{pool: string, verdict?: "admit"|"hold"|"backoff", held_by?: string, actions?: [object], booted?: [string],
             failed?: [{device: string, error: string}], quarantined?: [string], removed?: [string], errors?: [string], error?: string}]}"#,
+    ),
+    (
+        "session_open",
+        r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",
+            requirement: object, lease: {owner: string, expires_at_ms: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}}"#,
+    ),
+    (
+        "session_close",
+        r#"{session: string, state: "closed", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create", requirement: object,
+            lease: {owner: string, expires_at_ms: number}, receipt: object, released: boolean, reset: boolean, close_reason: string, reset_error?: string}"#,
+    ),
+    (
+        "sessions",
+        r#"{sessions: [{session: string, state: "open"|"closed"|"failed", device: string, platform: "android"|"ios", owner: string,
+            admission?: "reuse"|"create", requirement: object, lease: {owner: string, expires_at_ms: number}, receipt: object}]}"#,
     ),
     (
         "sdk_capabilities",

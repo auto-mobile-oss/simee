@@ -103,6 +103,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          installed)",
     ),
     (
+        "tooling_sdk",
+        "path?, clear?",
+        "Which Android SDK simee uses, and the SDK location setting every front end shares (#3863, part of #2385): with no \
+         parameters it reads `setting` (the saved folder and whether it still exists, or null), `sdk_root` and `source` (the SDK in \
+         use and what chose it: `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the setting or the standard location), `warnings` and \
+         `state_file`. `path` (an absolute, existing directory) saves it in `<state dir>/android-sdk.json`; `clear` removes it. \
+         The order is `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the setting, then the standard location; a saved folder that no longer \
+         exists adds a warning and falls through, and a file that can't be read is a warning, never a failure. A change applies to \
+         the next process and the next `doctor` or `tooling_sdk`; a `simee serve` or desktop whose session has already made an \
+         Android call keeps the SDK it resolved until it restarts. Returns `changed` for a set or clear",
+    ),
+    (
         "tooling_install",
         "platform?(android), api?, tag?, abi?, items?, channel?(stable|beta|dev|canary), dry_run?, confirm?, accept_android_sdk_license?",
         "Install what the SDK lacks, from nothing (#2374, part of #2361): an Android system image (`api`, such as 36; `tag` default \
@@ -1196,6 +1208,28 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          removed, errors}`. A second `pool_run` on a pool mid-pass answers busy; a device another owner leases is never booted, parked or shut down. Needs no device",
     ),
     (
+        "session_open",
+        "requirements, ttl_s?",
+        "Open a broker session (#3434, docs/design/session-broker.md \"Session\"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, apps?, state?} and take its \
+         lease (owner `session:<id>`, `ttl_s`: 1-3600, default 3600). A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second \
+         open of one requirement gets the next device. Refused with a retryable code and `retry_after_ms` when every match is held (`device_cap`), or the host is on `hold` (`host_hold`) or `backoff` \
+         (`host_backoff`); `unsupported_hardware` when no device matches and `invalid_requirement` for a malformed one. Returns session, device, platform, owner, admission, lease {owner, expires_at_ms} \
+         and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. \
+         Not yet: `apps` and `state` are recorded, not installed or restored; no device is created for a requirement nothing matches; `admission: wait` queues nothing. Android and iOS",
+    ),
+    (
+        "session_close",
+        "session",
+        "Close a broker session (#3434): `reset` `apply` the device under the session's lease, then release the lease. A reset that fails (no captured baseline) still releases the lease; the receipt's \
+         release outcome is `pending` and `reset_error` says why. Returns the session as `sessions` shows it plus released, reset and close_reason. Closing twice is an error",
+    ),
+    (
+        "sessions",
+        "all?",
+        "The broker's open sessions (#3434), each as `session_open` returned it; `all` (default false) adds the closed and failed ones, kept as receipts for the retention (30 days). Recovery runs first: a lapsed lease closes \
+         its session, a device that is gone fails it (`failed`, its receipt `destroyed`), a live one is reattached. Needs no device",
+    ),
+    (
         "a11y_tree",
         "device, display?(main), flat?(false), interactive_only?(false), max_nodes?(2000), app?; iOS: set?, backend?(auto|native|stock)",
         "The screen's accessibility tree (#671; iOS: through observe's in-device helper, or with backend stock Apple's host-side AXPTranslator, #2746; Android: from the host, no agent in the device): each element has id (its path, `0.2.1`), \
@@ -1705,7 +1739,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Android's screen lock (#2473): set a PIN (digits, 4+) or a password (printable ASCII, 4+), or clear the lock with \
          none: true; exactly one of the three. old is the credential in force now, which the framework needs to change or \
          clear a lock that is set. `locksettings` exits 0 on failure, so its output is read. A credential is a secret: it is \
-         never logged or echoed, and `commands` shows it as ***. Returns {lock: pin|password|none, commands, backend_used}. \
+         never logged or echoed, and `commands` shows it as ***. A set credential is kept in memory for this serve session (never on disk): old may then be left out (#3614). Returns {lock: pin|password|none, commands, backend_used}. \
          backend: native runs `locksettings` over simee's own adb client (no `adb` binary), stock through the `adb` binary; the same words either way. Not on iOS",
     ),
     (
@@ -2314,7 +2348,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Wake the screen, dismiss the lock screen and say what the screen shows after: {unlocked: true, was_asleep, \
          was_locked, steps (wake, dismiss, enter_pin, in the order they ran), state (as foreground answers it; on iOS only \
          its lock and screen fields)}. A device already awake and unlocked is left alone. A secure lock (Android: a PIN, \
-         pattern or password) needs pin (digits), typed only once SystemUI says the PIN bouncer is on screen (waited for \
+         pattern or password) needs pin (digits; on Android `screen_lock`'s, kept for this serve session, if left out), typed only once SystemUI says the PIN bouncer is on screen (waited for \
          up to 5 s) and never retried, logged or echoed; it is on no host process's command line (native sends it over \
          simee's adb socket, stock on `adb shell`'s input), but inside the guest `input text`'s command line holds it \
          while it runs. A secure lock without one, a PIN bouncer that never shows (a pattern or password lock; nothing \
@@ -2423,6 +2457,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          device's DropBox filed after it, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor. Each failure is \
          {at, kind(crash|anr|native_crash), tag, process, pid, package, summary, report}; bundle_id keeps one app's; missed_possible: true says the cursor is older than every entry DropBox still holds, so some may have rotated out unread; incomplete says a \
          tag's dump was cut (as in crash_reports) and its newest failures may be missing: read `logs` for them. Android only, one path (adb, as crash_reports); iOS has no feed yet",
+    ),
+    (
+        "logs_watch",
+        "device, cursor?, wait_ms?, bundle_id?, tag?, min_level?",
+        "Logcat as a feed, a long poll like `failures_watch` that keeps no state on the host: without a cursor it answers {cursor, lines: []} \
+         (where the log stands now; `logs` has the past); with the cursor, the lines logged after it, oldest first, as `logs` prints them, \
+         waiting up to wait_ms (at most 60000) for one, and the next cursor (at most 2000 lines an answer; more: true says call again). \
+         bundle_id, tag and min_level (default info) filter as in `logs`. The cursor is the newest timestamp seen and how many lines carry it, \
+         across New Year's Eve too. Android only, one path (`adb logcat -T`; no native path yet), and it reads the guest's log, never a kept `logs` stream",
     ),
     ("info", "device; iOS: set?", "Paths and identity, with the device's links"),
     (
@@ -3482,6 +3525,9 @@ const ALL_PLATFORMS: &[&str] = &[
     // The device pools' members and their runner, over `devices`, `boot_many`, `park` and `shutdown` (`pool_runner.rs`, #3435).
     "pools",
     "pool_run",
+    "session_open",
+    "session_close",
+    "sessions",
     // What an app's SDK answers over the SDK channel (`sdk_request.rs`, #3338).
     "sdk_capabilities",
     "sdk_request",
@@ -3503,6 +3549,8 @@ const ANDROID_ONLY: &[&str] = &[
     "system_alert",
     // The crash feed over DropBox (#2469).
     "failures_watch",
+    // logcat as a feed (#3574).
+    "logs_watch",
     // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
     "journal",
     "journal_revert",
@@ -3578,6 +3626,8 @@ const ANDROID_ONLY: &[&str] = &[
     "tooling_rollback",
     // Install what the SDK lacks: a system image, platform-tools, the renderer (#2374).
     "tooling_install",
+    // The Android SDK location every front end shares (#3863).
+    "tooling_sdk",
 ];
 
 /// The notice a deprecated method's replies carry (the `warning` field), for one release before it
@@ -5343,6 +5393,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::plan_run::is_method(m) => crate::plan_run::call(s, m, p),
         // Calls the table for `devices`, `farm_status` and each boot, park and shutdown; names no device (#3435).
         m if crate::pool_runner::is_method(m) => crate::pool_runner::call(s, m, p),
+        // Calls the table for `devices`, `farm_status`, `boot`, `reset` and `device_lease`; names no device itself (#3434).
+        m if crate::session_broker::is_method(m) => crate::session_broker::call(s, m, p),
         // Resolves `device` itself, then asks the app's connection on the SDK channel (#3338).
         m if crate::sdk_request::is_method(m) => crate::sdk_request::call(s, m, p),
         // The device's own id keys its saved finish: resolved there.
@@ -8533,6 +8585,9 @@ pub(crate) mod tests {
             // `plan`: a plan's YAML; the run id is the one `plan_status` and `plan_cancel` need.
             "plan_run" => vec![("plan", json!("name: t\nsteps:\n  - tool: pressButton\n    button: home\n"))],
             "plan_status" | "plan_cancel" => vec![("run", json!("nosuchrun"))],
+            // A requirement no device matches, refused before the broker's store is written.
+            "session_open" => vec![("requirements", json!({"platform": "android", "hardware": {"exact": "no-such-profile"}}))],
+            "session_close" => vec![("session", json!("nosuchsession"))],
             // `bundle_id`, and `kind` for a request: no app is connected to the channel.
             "sdk_capabilities" => vec![("bundle_id", json!("com.example.app"))],
             "sdk_request" => vec![("bundle_id", json!("com.example.app")), ("kind", json!("screen_identity"))],
@@ -8712,6 +8767,10 @@ pub(crate) mod tests {
         (
             "failures_watch",
             "runs `dumpsys dropbox` in the guest, which the shared fake adb's host sh lacks: android_crash.rs runs it on a fake guest",
+        ),
+        (
+            "logs_watch",
+            "runs `logcat -T` in the guest, which the shared fake adb's host sh lacks: android_logs/watch_tests.rs runs it on a fake guest",
         ),
         (
             "record_start",
