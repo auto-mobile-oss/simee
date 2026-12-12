@@ -672,7 +672,7 @@ newest two tags are kept; `Sdk::prune` removes older ones.
 
 Which loads: `SIMEE_RENDERER_SOURCE=prebuilt|fork`, else Google's prebuilt, except on arm64
 Linux (Google ships none), which defaults to the fork. A preferred source that isn't installed
-falls back to the other, and `Choice::skipped` says so. `SIMEE_RENDERER` still wins over both.
+falls back to the other, and `Choice::skipped` says so; so does an invalid value (ignored for the default). Only the pinned tag loads as the fork, so pinning back to an older installed tag rolls a bad release back; `prune` keeps the pinned tag. `SIMEE_RENDERER` still wins over both.
 `SIMEE_GFXSTREAM_BASE_URL` points the download at a mirror (the pin still checks it).
 `fork.rs` is the library side; not yet wired: `emu -provision-renderer` calling it, and
 `tooling_inventory` naming the source. The fork's `simee/exports.txt` is checked in as

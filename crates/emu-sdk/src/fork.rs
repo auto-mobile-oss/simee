@@ -286,9 +286,15 @@ pub fn installed(sdk_root: &Path) -> Vec<Installed> {
     out
 }
 
-/// The installs retention lets go of: all but the newest [`KEEP`].
+/// The installs retention lets go of: all but the newest [`KEEP`] and the pinned one, which a
+/// pin moved back to an older release still loads.
 pub fn expired(sdk_root: &Path) -> Vec<Installed> {
-    installed(sdk_root).into_iter().skip(KEEP).collect()
+    expired_with(sdk_root, pin().ok().map(|p| p.release).as_deref())
+}
+
+/// [`expired`] with the pinned release given.
+pub fn expired_with(sdk_root: &Path, pinned: Option<&str>) -> Vec<Installed> {
+    installed(sdk_root).into_iter().skip(KEEP).filter(|i| Some(i.marker.release.as_str()) != pinned).collect()
 }
 
 /// The base `lib64` an overlay starts from, and the marker's name for it: what loads when Google's
@@ -593,10 +599,13 @@ mod tests {
             sdk.install_renderer_fork(&pin_for("simee-2027.02.01", file3, size3, &sha3), MAC, &base3).expect("third");
             let tags: Vec<String> = installed(sdk.root()).into_iter().map(|i| i.marker.release).collect();
             assert_eq!(tags, ["simee-2027.02.01", "simee-2027.01.05", "simee-2026.12.12"]);
-            let gone: Vec<String> = expired(sdk.root()).into_iter().map(|i| i.marker.release).collect();
+            let gone: Vec<String> = expired_with(sdk.root(), Some("simee-2027.02.01")).into_iter().map(|i| i.marker.release).collect();
             assert_eq!(gone, ["simee-2026.12.12"]);
+            // The pinned release is kept even when older, so pinning back to it still loads.
+            assert!(expired_with(sdk.root(), Some("simee-2026.12.12")).is_empty());
+            // `prune` follows the compiled-in pin, which is simee-2026.12.12.
             sdk.prune(SystemTime::now());
-            assert_eq!(installed(sdk.root()).len(), KEEP);
+            assert_eq!(installed(sdk.root()).len(), 3, "the pinned tag is never pruned");
             let _ = std::fs::remove_dir_all(work);
         }
 
@@ -683,6 +692,64 @@ mod tests {
         // A fork install that isn't complete (no marker for its tag) never loads.
         std::fs::write(fork.parent().expect("dir").join(MARKER), "").expect("clear");
         assert_eq!(pick(Preference::Fork).lib64, own);
+        let _ = std::fs::remove_dir_all(work);
+    }
+
+    /// The pin, not the newest install, names the fork that loads: pinning back to an older
+    /// installed tag rolls a bad release back; an unpinned tag never loads while Google's does.
+    #[test]
+    fn the_pinned_tag_loads_not_the_newest() {
+        let work = scratch("pinned");
+        let sdk = work.join("sdk");
+        let google = sdk.join("emulator/lib64");
+        std::fs::create_dir_all(&google).expect("mkdir");
+        std::fs::write(google.join(BACKEND), b"").expect("backend");
+        for tag in ["simee-2026.12.12", "simee-2027.01.05"] {
+            let d = dir(&sdk, tag);
+            std::fs::create_dir_all(d.join("lib64")).expect("mkdir");
+            std::fs::write(d.join("lib64").join(BACKEND), b"").expect("backend");
+            let m = Marker { release: tag.into(), asset: "a".into(), sha256: "0".repeat(64), base: "none".into() };
+            std::fs::write(d.join(MARKER), m.to_string()).expect("marker");
+        }
+        let pick = |pinned: Option<&str>| renderer::choose_pinned(&sdk, None, Preference::Fork, pinned).expect("ok").expect("choice");
+        let new = dir(&sdk, "simee-2027.01.05").join("lib64");
+        let old = dir(&sdk, "simee-2026.12.12").join("lib64");
+        assert_eq!(pick(Some("simee-2027.01.05")).lib64, new);
+        let c = pick(Some("simee-2026.12.12"));
+        assert_eq!((c.source, c.lib64), (renderer::Source::Fork, old.clone()));
+        assert!(c.reason.contains("simee-2026.12.12"), "{}", c.reason);
+        // A pinned tag that isn't installed: Google's loads, and the choice names what was passed over.
+        let c = pick(Some("simee-2027.02.01"));
+        assert_eq!((c.source, c.lib64), (renderer::Source::SdkPackage, google.clone()));
+        assert!(
+            c.skipped.iter().any(|s| s.contains("simee-2027.02.01") && s.contains("simee-2027.01.05") && s.contains("not installed")),
+            "{:?}",
+            c.skipped
+        );
+        // With no Google renderer the newest installed tag is better than none, and says so.
+        std::fs::remove_dir_all(sdk.join("emulator")).expect("rm");
+        let c = pick(Some("simee-2027.02.01"));
+        assert_eq!((c.source, c.lib64), (renderer::Source::Fork, new));
+        assert!(c.skipped.iter().any(|s| s.contains("using the newest installed")), "{:?}", c.skipped);
+        let _ = std::fs::remove_dir_all(work);
+    }
+
+    /// An invalid `SIMEE_RENDERER_SOURCE` is ignored in favor of the host's default, and the
+    /// choice says so with the valid values.
+    #[test]
+    fn an_invalid_source_setting_is_recorded() {
+        let work = scratch("invalid");
+        let google = work.join("sdk/emulator/lib64");
+        std::fs::create_dir_all(&google).expect("mkdir");
+        std::fs::write(google.join(BACKEND), b"").expect("backend");
+        let sdk = work.join("sdk");
+        let c = renderer::choose_for_source(&sdk, None, Some("both")).expect("ok").expect("choice");
+        let note = c.skipped.iter().find(|s| s.contains(SOURCE_ENV)).unwrap_or_else(|| panic!("{:?}", c.skipped));
+        assert!(note.contains("\"both\"") && note.contains("prebuilt or fork") && note.contains("ignored"), "{note}");
+        for ok in [None, Some(""), Some("fork"), Some("prebuilt")] {
+            let c = renderer::choose_for_source(&sdk, None, ok).expect("ok").expect("choice");
+            assert!(!c.skipped.iter().any(|s| s.contains(SOURCE_ENV)), "{ok:?}: {:?}", c.skipped);
+        }
         let _ = std::fs::remove_dir_all(work);
     }
 }
