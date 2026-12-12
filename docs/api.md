@@ -1118,8 +1118,14 @@ says what an agent needs to choose and call it. The rest is here.
   answers each phase's time and the distance.
   A home-screen icon (#1841): on iOS 26.5 the defaults move it, as does a hold of 2000 ms (the longest measured); a first move between
   about 740 and 1,770 ms after the press (while the icon's context menu is presenting) doesn't. On iOS 27.2 no hold moves
-  one, and XCUITest's `press(forDuration:thenDragTo:)` doesn't either: SpringBoard never starts the drag for a synthesized
-  touch. In-app drags work on both. The measurements are in docs/research/icon-lift.md.
+  one, and XCUITest's `press(forDuration:thenDragTo:)` doesn't either: SpringBoard pauses every icon view and refuses to
+  start a drag from a paused one, whatever touch arrives. In-app drags work on both. `drag_and_drop` takes an opt-in for
+  27.2 (iOS only, not `drag_path`): `icon_drags: true` (CLI `--icon-drags true`) installs a small library in SpringBoard
+  that clears that pause, after which icons drag (measured on an iPhone 17: Calendar dropped on Settings made a folder).
+  The first call that installs it restarts SpringBoard and waits for it, about 13 s (12.7 s measured, the MCP task allows
+  up to 33 s); later drags take about 2 s. `icon_drags: false` removes it and restarts SpringBoard; without the
+  parameter nothing changes, and the device's shutdown ends it. Every process started while it is installed loads it, and
+  it does nothing outside SpringBoard. Not run on the iPhone Duo runtime. The measurements are in docs/research/icon-lift.md.
 - `screen`: `display` car is Android Auto's head unit (`car_start`); carplay is an iPhone's CarPlay screen. A folded Android foldable reports the size its guest lays out for (a Pixel Fold's 1080x2092, as uiautomator's
   bounds). `main` is the screen in use (an unfolded iPhone Duo's inner one); `outer` and `inner` are an iPhone Duo's two.
 - `screenshot`: a folded Android foldable gives its outer screen as the scanout shows it (a Pixel Fold's 949x1840).
