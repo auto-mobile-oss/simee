@@ -95,8 +95,8 @@ impl AsFd for Stream {
 
 /// WinSock sockets are `AsSocket`, which rustix's `AsFd` stands for there.
 #[cfg(windows)]
-impl rustix::fd::AsSocket for Stream {
-    fn as_socket(&self) -> rustix::fd::BorrowedSocket<'_> {
+impl AsSocket for Stream {
+    fn as_socket(&self) -> std::os::windows::io::BorrowedSocket<'_> {
         match self {
             Stream::Tcp(s) => s.as_socket(),
         }
