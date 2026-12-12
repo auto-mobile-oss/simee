@@ -150,6 +150,10 @@ impl Lifecycle for Native<'_> {
         state_of(pid, suspended, || in_front(&foreground(s, d)?, bundle))
     }
 
+    fn running_pid(&mut self) -> Result<Option<i32>, String> {
+        Native::pid(self)
+    }
+
     fn home(&mut self) -> Result<(), String> {
         super::call(self.s, "button", &home_params(self.p)).map(|_| ())
     }
@@ -221,6 +225,11 @@ impl Lifecycle for Stock<'_> {
         };
         let (d, bundle) = (self.d, self.bundle);
         state_of(pid, suspended, || in_front(&foreground_stock(d)?, bundle))
+    }
+
+    /// The job's pid alone: no `ps`, no front read (#3188).
+    fn running_pid(&mut self) -> Result<Option<i32>, String> {
+        Ok(self.job()?.and_then(|(_, pid)| pid))
     }
 
     fn home(&mut self) -> Result<(), String> {
