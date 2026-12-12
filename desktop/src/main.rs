@@ -85,6 +85,7 @@ mod ios;
 mod jobs;
 mod keyboard_follow;
 mod keys;
+mod layout_pane;
 mod layouts;
 mod link_control;
 mod list;
