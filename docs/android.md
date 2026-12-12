@@ -578,6 +578,20 @@ emu -create-avd NAME -sysdir ... -no-golden             # a pristine first boot:
 emu -create-avd NAME -sysdir ... -profile software-lite # a phone for software mode: 540x960, 30 Hz (below)
 ```
 
+**The license (#3029, #3622).** Every package `-provision`, `-provision-package` and
+`-provision-renderer` downloads from Google is under a license the repository manifest names
+(the [Android Software Development Kit License](https://developer.android.com/studio/terms), or a
+preview or vendor license that names itself). Before the first download emu prints its name and
+URL. At a terminal it asks once; with no terminal it downloads nothing and refuses naming
+`-accept-licenses` and `SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1` (`simee tooling install` and
+`simee create --install`: `--accept-android-sdk-license`; the API and MCP:
+`accept_android_sdk_license: true`). An acceptance is recorded the way `sdkmanager --licenses`
+records it: `<sdk>/licenses/<license id>` gets a line holding the SHA-1 of the license text as
+sdkmanager reads it (whitespace trimmed and collapsed; `24333f8a63b6825ea9c5514f83c2829b004d1fee`
+for the current Android SDK License). So an SDK set up by Android Studio or `sdkmanager` needs no
+flag, a later simee run isn't asked again, and the stock tools see simee's acceptance. A revised
+license text has a new hash and asks again. `-dry-run` names the license and needs no acceptance.
+
 `-create-avd` (and `-provision ... -create-avd`) also keeps one settled "golden" user data per
 system image: the first AVD of an image boots to the launcher (with adb, twice: #2720) and is stopped, and every later
 AVD of that image starts from a copy-on-write clone of it, skipping the first boot's extra minutes
@@ -646,7 +660,7 @@ Most of a system image is zeros: TV 34's 8.6 GB `system.img` takes 1.4 GB and re
 byte-identical. Unpacking TV 34 took 64 s instead of 4 min 48 s (unzip writing 8.6 GB, then a pass
 reading it back to punch holes) on a Linux VM, against a 40 s floor for inflating it at all. The SDK is `$ANDROID_HOME` (stock's preference), then `$ANDROID_SDK_ROOT`, else Android Studio's default
 (`~/Library/Android/sdk` on macOS, `~/Android/Sdk` on Linux). `SDK_TEST_BASE_URL` (the variable sdkmanager honors) points provisioning at another repository,
-a mirror or a `file://` copy. An API level a tag publishes only
+a mirror or a `file://` copy. `SIMEE_SDK_CACHE` names a directory of archives keyed by sha1 shared by several hosts (docs/farm-android.md "One download cache"). An API level a tag publishes only
 at extension levels (Automotive's API 34 and 35) resolves to the newest of them. Provisioning
 works on Linux too: on x86_64 `-provision` installs the renderer (software mode renders with it), on
 hosts that render no guests yet (arm64 Linux) it skips it, and `-provision-renderer` installs it
@@ -2574,7 +2588,7 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
       with apps: 284 MB idle, 462 MB with six apps open, 367 to 390 MB once they closed. At this
       screen size it is larger than at 720x1280 (214 MB above).
   - For farm density, an idle emu device here takes about 2.0 GB, and stock takes 2.4 to
-    2.9 GB. Admission seeds Android at 2.8 GB and then moves toward the `footprint_bytes` of
+    2.9 GB. Admission seeds Android at 2.8 GB (a seed value from an undated farm run, docs/benchmarks.md) and then moves toward the `footprint_bytes` of
     the idle devices it sees, about 4 GB here, so it would admit fewer devices than the host
     can hold. A figure that counts each page once needs the guest RAM's resident size. emu
     takes it with `mincore` over its own mapping (#1004) and reports it as

@@ -2046,3 +2046,85 @@ fn a_pinned_file_is_fetched_verified_and_kept() {
     std::fs::remove_file(&src).expect("rm");
     assert_eq!(sdk.fetch_pinned(&url, 7, &sha, &dest).expect("kept"), dest);
 }
+
+/// An SDK at `root` sharing `cache`, counting the downloads it starts.
+#[cfg(unix)]
+fn caching_sdk(root: PathBuf, cache: &Path) -> (Sdk, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let fetches = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = fetches.clone();
+    let mut sdk = Sdk::new(root).expect("sdk");
+    sdk.cache = Some(cache.to_path_buf());
+    sdk.hooks.progress = Some(std::sync::Arc::new(move |m: &str| {
+        if m.starts_with("downloading") {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }));
+    (sdk, fetches)
+}
+
+/// A second host sharing the cache installs with the source gone: nothing is downloaded.
+#[cfg(unix)]
+#[test]
+fn a_cache_hit_installs_without_a_download() {
+    if !have_tools("a_cache_hit_installs_without_a_download", &["curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("cache-hit");
+    let d = platform_tools(&work, "37.0.3");
+    let cache = work.join("cache");
+    let (first, first_fetches) = caching_sdk(work.join("host-a"), &cache);
+    first.install(&d).expect("first install");
+    assert_eq!(first_fetches.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(cache::entry(&cache, &d.sha1).is_file(), "the download was written back");
+    std::fs::remove_file(work.join("platform-tools_r37.0.3.zip")).expect("rm source");
+    let (second, second_fetches) = caching_sdk(work.join("host-b"), &cache);
+    second.install(&d).expect("second install");
+    assert_eq!(second_fetches.load(std::sync::atomic::Ordering::SeqCst), 0, "served from the cache");
+    assert_eq!(adb_of(&second), "adb 37.0.3\n");
+}
+
+/// A cached archive with the right name and the wrong bytes is removed, the archive is fetched
+/// and the cache holds the good copy afterwards.
+#[cfg(unix)]
+#[test]
+fn a_cache_hit_with_a_bad_sha1_is_evicted_then_downloaded() {
+    if !have_tools("a_cache_hit_with_a_bad_sha1_is_evicted_then_downloaded", &["curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("cache-bad");
+    let d = platform_tools(&work, "37.0.3");
+    let cache = work.join("cache");
+    std::fs::create_dir_all(&cache).expect("cache");
+    let bad = vec![0u8; d.size as usize];
+    std::fs::write(cache::entry(&cache, &d.sha1), &bad).expect("plant");
+    let (sdk, fetches) = caching_sdk(work.join("host"), &cache);
+    sdk.install(&d).expect("install");
+    assert_eq!(fetches.load(std::sync::atomic::Ordering::SeqCst), 1, "downloaded after the eviction");
+    assert_eq!(sha1_file(&cache::entry(&cache, &d.sha1)).expect("sha1"), d.sha1, "the good copy replaced it");
+    assert_eq!(adb_of(&sdk), "adb 37.0.3\n");
+}
+
+/// Two hosts installing one package into one cache at once both succeed and leave one complete
+/// entry and no temporary file.
+#[cfg(unix)]
+#[test]
+fn concurrent_installs_on_two_hosts_share_one_cache_entry() {
+    if !have_tools("concurrent_installs_on_two_hosts_share_one_cache_entry", &["curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("cache-race");
+    let d = platform_tools(&work, "37.0.3");
+    let cache = work.join("cache");
+    let hosts = [caching_sdk(work.join("host-a"), &cache).0, caching_sdk(work.join("host-b"), &cache).0];
+    std::thread::scope(|s| {
+        for sdk in &hosts {
+            s.spawn(|| sdk.install(&d).expect("install"));
+        }
+    });
+    let names: Vec<_> = std::fs::read_dir(&cache).expect("cache").flatten().map(|e| e.file_name()).collect();
+    assert_eq!(names, [std::ffi::OsString::from(&d.sha1)]);
+    assert_eq!(sha1_file(&cache::entry(&cache, &d.sha1)).expect("sha1"), d.sha1);
+    for sdk in &hosts {
+        assert_eq!(adb_of(sdk), "adb 37.0.3\n");
+    }
+}

@@ -45,8 +45,44 @@ unsafe extern "C" {
     pub fn hv_vcpu_set_reg(vcpu: u64, reg: u32, value: u64) -> i32;
     pub fn hv_vcpu_get_sys_reg(vcpu: u64, reg: u16, value: *mut u64) -> i32;
     pub fn hv_vcpu_set_sys_reg(vcpu: u64, reg: u16, value: u64) -> i32;
+    pub fn hv_vcpu_set_trap_debug_exceptions(vcpu: u64, enable: bool) -> i32;
+    pub fn hv_vcpu_set_trap_debug_reg_accesses(vcpu: u64, enable: bool) -> i32;
+    pub fn hv_vcpu_get_simd_fp_reg(vcpu: u64, reg: u32, value: *mut u128) -> i32;
+    /// `hv_vcpu_set_simd_fp_reg` takes its `hv_simd_fp_uchar16_t` by value in a SIMD register,
+    /// which stable Rust can't declare in an `extern` signature: call it through
+    /// [`set_simd_fp_reg`].
+    #[link_name = "hv_vcpu_set_simd_fp_reg"]
+    fn simd_fp_reg_setter();
     pub fn hv_vcpu_set_vtimer_mask(vcpu: u64, masked: bool) -> i32;
     pub fn hv_vcpu_set_vtimer_offset(vcpu: u64, offset: u64) -> i32;
+}
+
+/// `hv_vcpu_set_simd_fp_reg(vcpu, reg, value)`: the AAPCS64 passes `vcpu` in `x0`, `reg` in `w1`
+/// and the 128-bit vector in `v0`, which is what this call sets up before branching to the
+/// framework's function.
+///
+/// # Safety
+/// Called on the vCPU's owning thread with a live `vcpu` and `reg` in `0..=31`.
+pub unsafe fn set_simd_fp_reg(vcpu: u64, reg: u32, value: u128) -> i32 {
+    let mut rc = vcpu as i64;
+    // SAFETY: both are 16 bytes and every bit pattern is a valid `uint8x16_t`; the lanes keep
+    // the bytes' little-endian memory order.
+    let lanes = unsafe { std::mem::transmute::<u128, std::arch::aarch64::uint8x16_t>(value) };
+    // SAFETY: the registers hold exactly the arguments of the C function at `simd_fp_reg_setter`
+    // (AAPCS64: x0, w1, v0); `clobber_abi("C")` declares every register a C call may change and
+    // the call returns its `int` in w0, which is read back from x0. It doesn't touch the stack
+    // beyond what the callee's own frame does.
+    unsafe {
+        std::arch::asm!(
+            "blr {f}",
+            f = in(reg) simd_fp_reg_setter as unsafe extern "C" fn() as usize,
+            inout("x0") rc,
+            in("x1") u64::from(reg),
+            in("v0") lanes,
+            clobber_abi("C"),
+        );
+    }
+    rc as i32
 }
 
 unsafe extern "C" {
