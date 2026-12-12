@@ -140,6 +140,7 @@ mod type_ramp;
 mod video_sink;
 mod view;
 mod vision_nav;
+mod vision_sim;
 mod wheel_scroll;
 mod window_frame;
 mod windows;
