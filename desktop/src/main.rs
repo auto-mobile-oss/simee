@@ -95,6 +95,7 @@ mod look;
 mod mark;
 mod menubar;
 mod mocks;
+mod nav_pane;
 mod new_device;
 mod overlays;
 mod palette;
