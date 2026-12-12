@@ -127,6 +127,14 @@ fn tasks_list_two_apps_back_stacks_and_window_modes() {
     assert_eq!((&task["mode"], &task["bounds"]), (&serde_json::json!("freeform"), &moved["bounds"]), "{now}");
     let back = json(&["window-mode", &avd, "fullscreen", "--task", &id]);
     assert_eq!(back["windowing_mode"], "fullscreen", "{back}");
+    // Leave the shared AVD's freeform settings as they were: window_mode returns, not applies, them.
+    for call in moved["restore"].as_array().into_iter().flatten() {
+        let (ns, key) = (call["namespace"].as_str().expect("namespace"), call["key"].as_str().expect("key"));
+        match call["value"].as_str() {
+            Some(v) if call["action"] == "put" => ok(&["settings", &avd, "put", ns, key, v]),
+            _ => ok(&["settings", &avd, "delete", ns, key]),
+        };
+    }
     for app in ["com.android.settings", SECOND] {
         ok(&["terminate", &avd, app]);
     }
