@@ -1034,14 +1034,8 @@ fn concurrent_sessions_are_isolated() {
     let updated = a_stream.event("notifications/resources/updated");
     assert_eq!(updated["params"]["uri"], "simee://devices/phone");
     // B's stream has had only pings meanwhile.
-    b_stream.reader.get_ref().tcp().set_read_timeout(Some(Duration::from_millis(400))).expect("timeout");
-    let mut seen = String::new();
-    while let Ok(Some(chunk)) = b_stream.try_chunk() {
-        seen.push_str(&chunk);
-        if seen.len() > 200 {
-            break;
-        }
-    }
+    b_stream.reader.get_ref().tcp().set_read_timeout(Some(WAIT)).expect("timeout");
+    let seen = b_stream.try_chunk().expect("B's stream pings").unwrap_or_default();
     assert!(events_of(&seen).is_empty(), "{seen}");
     // Ending A leaves B working, and ends A's stream.
     a.write_request("DELETE", &[], b"");

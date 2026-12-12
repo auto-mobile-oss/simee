@@ -49,10 +49,21 @@ impl Drop for Endless {
 /// A rig whose backend streams [`Endless`] video of `size`-byte units, with a token on the MCP
 /// endpoint; the devices it was asked for, and the flag the last feed sets when dropped.
 fn streaming(scratch: &Scratch, size: usize, every: Duration) -> (Rig, String, Arc<Mutex<Vec<String>>>, Arc<AtomicBool>) {
+    streaming_with_stall(scratch, size, every, viewer::STALL)
+}
+
+/// `streaming`, with a viewer's write allowed to block for `stall` before it is dropped.
+fn streaming_with_stall(
+    scratch: &Scratch,
+    size: usize,
+    every: Duration,
+    stall: Duration,
+) -> (Rig, String, Arc<Mutex<Vec<String>>>, Arc<AtomicBool>) {
     let path = scratch.0.join("state/mcp-token");
     let rig = Rig::with(|c| {
         c.no_auth = false;
         c.token_file = Some(path.clone());
+        c.limits.stall = stall;
     });
     let token = std::fs::read_to_string(&path).expect("token").trim().to_owned();
     rig.fake.answer("screen", Ok(json!({"width": 1080, "height": 2400})));
@@ -238,12 +249,13 @@ fn a_backend_with_no_video_is_a_503_that_says_why() {
 fn a_viewer_that_stops_reading_is_dropped() {
     let scratch = Scratch::new("stream-slow");
     // 256 KB a unit as fast as it can: the socket's buffers fill within a few units.
-    let (rig, token, _, gone) = streaming(&scratch, 256 << 10, Duration::from_millis(1));
+    let stall = Duration::from_millis(200);
+    let (rig, token, _, gone) = streaming_with_stall(&scratch, 256 << 10, Duration::from_millis(1), stall);
     let url = view_url(&rig, &token, "phone");
     let (stream, status, _) = get(rig.running.addr(), path_of(&url), "");
     assert_eq!(status, 200);
-    // Never read again; the server gives up on the write after `STALL`.
-    let deadline = Instant::now() + viewer::STALL + WAIT;
+    // Never read again; the server gives up on the write after the stall limit.
+    let deadline = Instant::now() + stall + WAIT;
     while !gone.load(Ordering::SeqCst) || rig.running.shared.viewer.active() > 0 {
         assert!(Instant::now() < deadline, "a viewer that stopped reading was never dropped");
         std::thread::sleep(Duration::from_millis(20));
