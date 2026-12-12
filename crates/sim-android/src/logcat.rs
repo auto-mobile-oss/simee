@@ -73,7 +73,7 @@ mod tests {
     }
 
     fn stand_in() -> (u32, LogcatHandle) {
-        let child = Command::new("sh").args(["-c", "sleep 600"]).stdout(Stdio::piped()).spawn().unwrap();
+        let child = Command::new("sh").args(["-c", "exec sleep 600"]).stdout(Stdio::piped()).spawn().unwrap();
         (child.id(), LogcatHandle { child: Arc::new(Mutex::new(Reaped(child))) })
     }
 

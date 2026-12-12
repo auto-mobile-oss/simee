@@ -2,6 +2,10 @@
 # Fail fast locally: the first failing test is usually all you need.
 fail-fast = true
 slow-timeout = { period = "10s", terminate-after = 3 }
+# A test that leaves a child holding its stdout or stderr fails (#3378): a stand-in process that
+# outlives its test is orphaned on a runner that never reboots, and killed mid-write when it runs
+# under coverage (#758). Stand-ins `exec` their last command so killing the shell kills the program.
+leak-timeout = { period = "500ms", result = "fail" }
 
 # The Metal copy test passes on a GPU emu refuses (a macOS VM's, like CI's) and says on stderr why,
 # and where the copy fails there with the gate off: show that output when it passes too. Overrides
