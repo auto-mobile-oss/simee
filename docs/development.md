@@ -1100,6 +1100,10 @@ the desktop for macOS from Linux (`mac-cross-lint`) when it can reach it, and th
 WHEP steps keep their narrow scopes (`desktop_mac`, `streaming_mac`), so a shared file the Linux
 desktop or MediaMTX job used to cover on the pull request is now covered on main.
 
+The Tear models (`tear/`) run nightly only, in `tear-nightly.yml` (owner decision 2026-12-11):
+every model at a fixed seed, then every model's planted bug, which must fail. Run them on the pull
+request that changes modeled code; [tear.md](tear.md) has the commands.
+
 None of these is in `ci-ok` or required, and none blocks a merge. Each workflow has its own
 `workflow_dispatch`, so one of them runs alone on any branch, from a local or a cloud worklane,
 without the rest:
