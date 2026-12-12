@@ -16,9 +16,12 @@ include = ["/Cargo.toml", "/LICENSE", "/NOTICE.md", "/src", "/contract"]
 doctest = false
 
 [dependencies]
+crc32fast.workspace = true
+flate2.workspace = true
 fancy-regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

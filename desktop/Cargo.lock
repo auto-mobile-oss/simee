@@ -4794,9 +4794,12 @@ dependencies = [
 name = "simee-prototype"
 version = "0.5.1"
 dependencies = [
+ "crc32fast",
  "fancy-regex",
+ "flate2",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
 ]
 

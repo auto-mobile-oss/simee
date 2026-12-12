@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod budget;
+pub mod bundle;
 pub mod capability;
 mod chat_scroll;
 mod check_pattern;
