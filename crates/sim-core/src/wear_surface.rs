@@ -228,5 +228,7 @@ pub fn result(ambient: Option<Ambient>, wakefulness: Option<&str>, surface: Opti
     out
 }
 
+pub mod providers;
+
 #[cfg(test)]
 mod tests;

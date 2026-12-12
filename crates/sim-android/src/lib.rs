@@ -40,6 +40,7 @@ pub mod mem_wedge;
 pub mod method_trace;
 pub mod net;
 pub mod notify;
+pub mod physical;
 pub mod procs;
 pub mod profile;
 pub mod settings;
@@ -505,6 +506,18 @@ impl Android {
     /// Resolves a UDID-or-name query (`booted` is the only running device) to a device. An exact
     /// AVD name loads just that AVD.
     pub fn device(&self, query: &str) -> Result<Device, String> {
+        self.resolve(query, true)
+    }
+
+    /// [`Android::device`] among AVDs alone: a miss never asks adb for a physical phone. For a
+    /// caller whose query is an AVD's name by construction (a capture id's tail).
+    pub fn avd_device(&self, query: &str) -> Result<Device, String> {
+        self.resolve(query, false)
+    }
+
+    /// The lookup behind both: `physical` asks adb's list only after no AVD matched at all, never
+    /// for an AVD name, a serial a running emulator owns, or an ambiguous match.
+    fn resolve(&self, query: &str, physical: bool) -> Result<Device, String> {
         // An adb serial names the AVD running on that console port, unless an AVD has that very
         // name ([`Android::avd_of_serial`]).
         let query = match self.avd_of_serial(query) {
@@ -521,7 +534,9 @@ impl Android {
         let infos: Vec<DeviceInfo> = devices.iter().map(|d| d.info.clone()).collect();
         match select(&infos, query) {
             Selection::One(i) => devices.into_iter().nth(i).ok_or_else(|| format!("no device matches `{query}`")),
-            Selection::None => Err(format!("no device matches `{query}`")),
+            Selection::None => {
+                physical.then(|| self.physical_device(query)).flatten().ok_or_else(|| format!("no device matches `{query}`"))
+            }
             Selection::Ambiguous => Err(format!("`{query}` matches several devices; use a UDID")),
         }
     }
