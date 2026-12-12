@@ -1704,8 +1704,12 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   another reader already read that frame), `ring_write` (the frame is in the ring slot or socket
   buffer), `sent` (the announcement is on the socket) in `emu`; `recv` (the client took up the
   announcement), `ready` (its pixels copied out of the ring), `handed` (given to the toolkit's
-  `Pixels`) and `shown` (the window's view was built with the frame: the nearest the desktop
-  sees to the draw, since the draw itself is inside Rune) in the desktop. To capture on the Mac:
+  `Pixels`), `shown` (the window's view was built with the frame; a build is not a draw, so
+  don't count frames by it) and `presented` (a main-window frame that drew it reached the
+  display, from Rune's `on_frame_presented`, Metal's presented handler on macOS; stamped once, at
+  the first presentation, #3858) in the desktop. The report's first line counts the frames
+  reaching each stage, so `sent` against `handed` against `presented` says where frames went
+  missing. To capture on the Mac:
 
   ```bash
   SIMEE_FRAME_TRACE=/tmp/ft emu -avd <name> &            # or: simee start <avd> with it exported
@@ -1721,7 +1725,7 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   times; a stage that more than one stream stamped for a frame is left out of that frame's
   report, since the desktop's stages can't be matched to one of them. The desktop does the same
   on its side: each device's display connection takes a lane when it connects
-  (`frame_trace::client_lane`, 1 up in connection order; a reconnect takes a new one) and stamps `recv` to `shown` on it, so
+  (`frame_trace::client_lane`, 1 up in connection order; a reconnect takes a new one) and stamps `recv` to `presented` on it, so
   two devices' frames with one number keep separate times. Joined whole, a desktop file with two
   devices leaves out the stages both stamped for a frame number; `Trace::only_lane` keeps one
   device's lane to join with its `emu` file. Past seven lanes in one process the lane numbers
