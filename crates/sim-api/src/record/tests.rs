@@ -505,10 +505,14 @@ fn a_recording_another_process_is_writing_is_read_and_controlled_through_its_own
 
 #[test]
 fn a_take_that_cannot_write_its_manifest_finishes_as_partial_and_can_be_deleted() {
-    let rig = Rig::new();
+    let rig = Rig::with_media(CountingMedia::scripted(ms(5000)));
     let id = id_of(&rig.start(json!({})));
     let take = rig.rec.take(&id).expect("running");
-    std::thread::sleep(ms(1500));
+    wait_until("the take to hold a unit", || {
+        let units = take.progress().units;
+        rig.media.consumed.store(units, Ordering::SeqCst);
+        units > 0
+    });
     // The next tick's write fails, as on a full disk.
     take.fail_tick.store(true, Ordering::SeqCst);
     wait_until("the take to give up", || take.progress().ended);
@@ -533,11 +537,19 @@ fn a_take_that_cannot_write_its_manifest_finishes_as_partial_and_can_be_deleted(
 fn a_child_recorder_for_the_crash_test() {
     let Some(root) = std::env::var_os("SIMEE_RECORD_CHILD_ROOT").map(PathBuf::from) else { return };
     let clock = Arc::new(FakeClock(Mutex::new(Instant::now())));
-    let rec = Recorders::new(root.join("recordings"), clock, Arc::new(CountingMedia::default()), Arc::new(Hubs::new()), Arc::new(devices));
+    let media = Arc::new(CountingMedia::scripted(ms(5000)));
+    let rec = Recorders::new(root.join("recordings"), clock, media.clone(), Arc::new(Hubs::new()), Arc::new(devices));
     let started = rec.call("record_start", &json!({"lease_s": 0}), &mut devices).expect("start");
-    std::fs::write(root.join("id.txt.tmp"), id_of(&started)).unwrap();
+    let id = id_of(&started);
+    std::fs::write(root.join("id.txt.tmp"), &id).unwrap();
     std::fs::rename(root.join("id.txt.tmp"), root.join("id.txt")).unwrap();
-    std::thread::sleep(Duration::from_secs(120));
+    // The scripted producer waits on what the take has read; the parent kills this process.
+    for _ in 0..12_000 {
+        let units =
+            rec.call("record_status", &json!({"id": id}), &mut devices).ok().and_then(|s| s["video"]["units"].as_u64()).unwrap_or(0);
+        media.consumed.store(units, Ordering::SeqCst);
+        std::thread::sleep(ms(10));
+    }
 }
 
 #[cfg(unix)]
@@ -937,7 +949,8 @@ mod with_a_stream {
         let started = rig.start(json!({}));
         assert_eq!(started["shared_encoder"], true, "{started}");
         let id = id_of(&started);
-        std::thread::sleep(ms(2500));
+        let take = rig.rec.take(&id).expect("running");
+        wait_until("the take to hold a unit", || take.progress().units > 0);
         rig.call("record_stop", json!({"id": id})).unwrap();
         let m = rig.manifest(&id);
         assert!(m.video.as_ref().unwrap().shared_encoder, "the manifest says a stream's encoder fed it");
@@ -1600,7 +1613,10 @@ mod owners {
                 .map(|l| serde_json::from_str::<Value>(l).unwrap())
                 .collect::<Vec<_>>()
         };
-        wait_until("the events to reach the file", || read().len() == 3);
+        wait_until("the events to reach the file", || {
+            take.flush_events();
+            read().len() == 3
+        });
         let rows = read();
         for (n, row) in rows.iter().enumerate() {
             let t = row["t"].as_u64().unwrap();
@@ -1932,6 +1948,7 @@ mod flows {
     #[test]
     fn flows_still_unsent_at_stop_are_counted_in_the_recording_and_other_takes_keep_theirs() {
         let rig = Rig::new();
+        rig.rec.set_stop_waits(Duration::from_millis(100), STOP_PAIR_WAIT);
         let id = id_of(&rig.start(json!({})));
         let gate = stuck_flows(&rig);
         // One in flight and two queued behind it when the stop comes: all three are lost to the take.
@@ -1951,6 +1968,7 @@ mod flows {
     #[test]
     fn stop_all_drains_every_take_at_once() {
         let rig = Rig::new();
+        rig.rec.set_stop_waits(Duration::from_millis(100), STOP_PAIR_WAIT);
         let ids = [id_of(&rig.start(json!({}))), id_of(&rig.start(json!({})))];
         let gate = stuck_flows(&rig);
         queue_flows(&rig, 2);
@@ -2498,6 +2516,7 @@ mod guest_clock {
     #[test]
     fn a_stop_pair_that_never_answers_delays_the_stop_by_at_most_its_wait_and_keeps_the_take() {
         let rig = Rig::new();
+        rig.rec.set_stop_waits(DRAIN, Duration::from_millis(100));
         let host0 = sim_hostclock::mono_ns();
         let start = pair(100 * S, host0);
         // The second read (at stop) blocks until the test ends: a wedged adbd.
@@ -2516,10 +2535,10 @@ mod guest_clock {
         let began = Instant::now();
         let stopped = rig.call("record_stop", json!({"id": id})).unwrap();
         let took = began.elapsed();
-        assert!(took < STOP_PAIR_WAIT + Duration::from_secs(3), "the stop waited {took:?} on adb");
+        assert!(took < rig.rec.stop_pair_wait() + Duration::from_secs(3), "the stop waited {took:?} on adb");
         assert_eq!(reads.load(Ordering::SeqCst), 2, "read at start and at stop");
         let w = warnings(&stopped);
-        assert!(w.iter().any(|w| w.starts_with("error: guest clock at stop: no answer within 2 s")), "{w:?}");
+        assert!(w.iter().any(|w| w.starts_with("error: guest clock at stop: no answer within 100 ms")), "{w:?}");
         let m = rig.manifest(&id);
         assert!(!m.state.is_live(), "the take finished: {:?}", m.state);
         let guest = m.clock.guest.unwrap();

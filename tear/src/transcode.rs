@@ -3,12 +3,14 @@
 //! encode replaced by a counting job (the seam is `sim_api`'s `tear` feature).
 //!
 //! Actions: `Finish` (a take ends and its process kicks a worker), `Own` and `Disown` (a take
-//! still being written by a live process, then ended: it kicks a worker), `Stall` (the next job
+//! still being written by a live process, its live lock held from its start, then ended: it kicks
+//! a worker), `Stall` (the next job
 //! of a process blocks, holding the host lock: a long encode), `Arm` (when process A's worker has
 //! scanned the last time with the lock held, a take arrives and another process takes the lock
 //! the instant A lets go: `settled`, then the retake), `Release` (stalls and the squatter let go;
 //! the squatter's process scans), `Shutdown` (the stop flag, then the wait the server's shutdown
-//! does) and `Settle` (everything let go, wait for both workers).
+//! does, then both processes' startup scans) and `Settle` (everything let go, wait for both
+//! workers).
 //!
 //! Invariants: `drained-once`: after `Settle`, every finished take no live process owns was
 //! transcoded exactly once; `no-job-under-owner`: no job starts on a take a live process owns;
@@ -89,11 +91,25 @@ pub struct Queues {
 
 impl Queues {
     fn make_take(store: &RecordingStore, n: usize) -> Result<(String, String), Failure> {
+        Queues::make_take_held(store, n, None).map(|(take, _)| take)
+    }
+
+    /// A take, made pending (complete, with segments) last. With `root`, its live lock is taken
+    /// before that, as a recorder holds it from the start: no scan ever sees it pending and unowned.
+    fn make_take_held(
+        store: &RecordingStore,
+        n: usize,
+        root: Option<&std::path::Path>,
+    ) -> Result<((String, String), Option<File>), Failure> {
         let device = Device { id: format!("dev{n}"), name: format!("dev{n}"), platform: Some(Platform::Android), ..Device::default() };
         let rec = store
             .create(device, Origin { kind: OriginKind::Manual, reason: None }, Clock::start("CLOCK_MONOTONIC", 1, 1))
             .map_err(|e| Failure::assert("open", e.to_string()))?;
         let (device, id) = (rec.manifest.device.id.clone(), rec.manifest.id.clone());
+        let held = match root {
+            Some(root) => Some(tq::hold_live(root, &device, &id).map_err(|e| Failure::assert("open", e.to_string()))?),
+            None => None,
+        };
         store
             .update(&device, &id, |m| {
                 m.state = State::Complete;
@@ -105,7 +121,7 @@ impl Queues {
                 });
             })
             .map_err(|e| Failure::assert("open", e.to_string()))?;
-        Ok((device, id))
+        Ok(((device, id), held))
     }
 
     fn job(&self, proc: usize) -> tq::Job {
@@ -244,14 +260,16 @@ impl Host for QueueHost {
                 q.kick(usize::from(proc));
             }
             Act::Own { take } => {
+                // A take a live process is still writing: it holds the take's live lock from its
+                // start, before the take is pending (taking it on a finished take would race a
+                // worker that already chose it, which no recorder does).
                 let n = usize::from(take);
-                // Only a take no job has started on: its owner is writing it.
-                if let Some((device, id)) = q.takes[n].clone()
-                    && !q.owners.contains_key(&take)
-                    && !lock(&q.shared.jobs).contains_key(&id)
-                    && let Ok(file) = tq::hold_live(&q.root, &device, &id)
-                {
-                    q.owners.insert(take, file);
+                if q.takes[n].is_none() {
+                    let (made, file) = Queues::make_take_held(&q.store, n, Some(&q.root))?;
+                    q.takes[n] = Some(made);
+                    if let Some(file) = file {
+                        q.owners.insert(take, file);
+                    }
                 }
             }
             Act::Disown { take } => {
@@ -273,6 +291,10 @@ impl Host for QueueHost {
                 let idle = q.queue[0].wait_idle(tq::SHUTDOWN_WAIT) || stalled;
                 reply = json!({ "idle": idle, "waited_ms": start.elapsed().as_millis() as u64 });
                 tq::set_stop(false);
+                // The next start's startup scan: a take whose kick the stop flag swallowed (its
+                // worker hadn't scanned yet) is found then.
+                q.kick(0);
+                q.kick(1);
                 q.settle(Duration::from_secs(20));
             }
             Act::Settle => {
