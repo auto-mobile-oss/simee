@@ -11,6 +11,8 @@ mod clock_gate;
 mod flock;
 mod hpack;
 mod journal;
+mod log_ring;
+mod perf_store;
 mod recording_feed;
 mod recording_ring;
 mod redir;
@@ -35,6 +37,8 @@ fn main() {
         Box::new(recording_ring::RecordingRingTest),
         Box::new(recording_feed::RecordingFeedTest),
         Box::new(avcc_stream::AvccStreamTest),
+        Box::new(perf_store::PerfStoreTest),
+        Box::new(log_ring::LogRingTest),
     ];
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");

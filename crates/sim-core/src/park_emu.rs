@@ -24,9 +24,14 @@ pub struct Record {
     /// `clock status`'s `lead_ns` right after the freeze. Frozen, the lead falls by the host time
     /// that passes, so the lead at resume says how long the guest stood still.
     pub lead_ns: i64,
-    /// The guest's wall clock minus the host's, in seconds, read just before the freeze (`None`
-    /// when adb didn't answer). An unpark sets the guest to host time plus this, so a clock Android
-    /// corrected meanwhile isn't stepped twice.
+    /// The guest's wall clock minus the host's, in milliseconds, read just before the freeze
+    /// (`None` when adb didn't answer). An unpark sets the guest to host time plus this, so a clock
+    /// Android corrected meanwhile isn't stepped twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_skew_ms: Option<i64>,
+    /// The same in whole seconds, as a park by an older simee wrote it; read only when
+    /// `wall_skew_ms` is missing. Seconds lost up to a second each park and unpark, and the losses
+    /// added up: the guest fell about half a second further behind the host every cycle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_skew_s: Option<i64>,
     /// When the park inflated the balloon (`balloon_mib`, #2719), the target it had before in MiB,
@@ -53,8 +58,27 @@ impl Record {
     /// The Unix time, in milliseconds, an unpark sets the guest's wall clock to at host time
     /// `host_ms`: host time plus the recorded skew. `None` for a record that has no skew.
     pub fn wall_target_ms(&self, host_ms: i64) -> Option<i64> {
-        self.wall_skew_s.map(|skew| host_ms.saturating_add(skew.saturating_mul(1000)))
+        let skew_ms = self.wall_skew_ms.or_else(|| self.wall_skew_s.map(|s| s.saturating_mul(1000)));
+        skew_ms.map(|skew| host_ms.saturating_add(skew))
     }
+}
+
+/// The guest command a park reads the guest's wall clock with, to the nanosecond.
+pub const SKEW_READ: [&str; 2] = ["date", "+%s.%N"];
+
+/// The guest's wall clock minus the host's, in milliseconds, from what [`SKEW_READ`] printed and
+/// the host's Unix time in milliseconds just before and just after the read (the guest's time is
+/// taken against their midpoint). A `date` without `%N` (it prints the letters, or nothing after
+/// the point) is read as the middle of its second. `None` when it printed no time.
+pub fn skew_ms(date_out: &str, host_before_ms: i64, host_after_ms: i64) -> Option<i64> {
+    let line = date_out.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let (secs, frac) = line.split_once('.').unwrap_or((line, ""));
+    let secs = secs.parse::<i64>().ok().filter(|s| *s >= 0)?;
+    let digits: String = frac.chars().take(3).collect();
+    let frac_ms = if digits.len() == 3 && digits.bytes().all(|b| b.is_ascii_digit()) { digits.parse::<i64>().ok()? } else { 500 };
+    let guest_ms = secs.checked_mul(1000)?.checked_add(frac_ms)?;
+    let host_ms = host_before_ms + (host_after_ms - host_before_ms) / 2;
+    Some(guest_ms - host_ms)
 }
 
 /// The record file of `avd`: `<name>.json`. AVD names are `[A-Za-z0-9._-]` (the SDK's rule); any
@@ -97,7 +121,15 @@ mod tests {
     use super::*;
 
     fn record(lead_ns: i64) -> Record {
-        Record { avd: "spare-1".into(), pid: 4242, since_s: 1_795_000_000, lead_ns, wall_skew_s: None, balloon_before_mib: None }
+        Record {
+            avd: "spare-1".into(),
+            pid: 4242,
+            since_s: 1_795_000_000,
+            lead_ns,
+            wall_skew_ms: None,
+            wall_skew_s: None,
+            balloon_before_mib: None,
+        }
     }
 
     #[test]
@@ -115,11 +147,51 @@ mod tests {
         let mut r = record(0);
         assert_eq!(r.wall_target_ms(1_800_000_000_500), None, "no skew recorded: no target");
         r.wall_skew_s = Some(-3);
-        assert_eq!(r.wall_target_ms(1_800_000_000_500), Some(1_799_999_997_500));
+        assert_eq!(r.wall_target_ms(1_800_000_000_500), Some(1_799_999_997_500), "an older simee's seconds");
+        r.wall_skew_ms = Some(-380);
+        assert_eq!(r.wall_target_ms(1_800_000_000_500), Some(1_800_000_000_120), "milliseconds win over seconds");
         // A record from before the skew was kept still parses.
         let old: Record = serde_json::from_str(r#"{"avd":"a","pid":1,"since_s":2,"lead_ns":3}"#).expect("old record");
-        assert_eq!(old.wall_skew_s, None);
-        assert!(!serde_json::to_string(&record(0)).expect("json").contains("wall_skew_s"));
+        assert_eq!((old.wall_skew_ms, old.wall_skew_s), (None, None));
+        let old: Record = serde_json::from_str(r#"{"avd":"a","pid":1,"since_s":2,"lead_ns":3,"wall_skew_s":-1}"#).expect("seconds");
+        assert_eq!(old.wall_target_ms(10_000), Some(9_000));
+        assert!(!serde_json::to_string(&record(0)).expect("json").contains("wall_skew"));
+    }
+
+    #[test]
+    fn the_skew_is_read_to_the_millisecond_against_the_reads_midpoint() {
+        // The 2026-12-12 device run: the guest 384 ms behind.
+        assert_eq!(skew_ms("1800000000.366123456\n", 1_800_000_000_740, 1_800_000_000_760), Some(-384));
+        assert_eq!(skew_ms("\r\n1800000002.000000000\r\n", 1_800_000_000_000, 1_800_000_000_000), Some(2_000));
+        // A `date` without %N: the middle of its second.
+        assert_eq!(skew_ms("1800000000.%N", 1_800_000_000_000, 1_800_000_000_000), Some(500));
+        assert_eq!(skew_ms("1800000000.N", 1_800_000_000_000, 1_800_000_000_000), Some(500));
+        assert_eq!(skew_ms("1800000000", 1_800_000_000_000, 1_800_000_000_000), Some(500));
+        for bad in ["", "date: bad format", "-5.000000000", "x.123"] {
+            assert_eq!(skew_ms(bad, 0, 0), None, "{bad:?}");
+        }
+    }
+
+    /// A spare is parked and unparked again and again. Each unpark sets the guest's clock to host
+    /// time plus the skew read at the park; in milliseconds that holds the skew where it was. In
+    /// whole seconds (`date +%s` against the host's seconds, the target from the host's whole
+    /// second) each cycle lost the host's and the guest's fractions of a second, and the guest
+    /// drifted behind by about 0.5 s a cycle (-0.38 s to -0.96 s in one 20 s park on a device).
+    #[test]
+    fn parking_over_and_over_keeps_the_guest_clock_where_it_was() {
+        let mut guest_minus_host_ms = -384_i64;
+        // Host times with varied fractions of a second, as a farm's parks and unparks fall.
+        let mut host_ms = 1_800_000_000_123_i64;
+        for cycle in 0..200 {
+            let guest_ms = host_ms + guest_minus_host_ms;
+            let out = format!("{}.{:03}000000", guest_ms / 1000, guest_ms % 1000);
+            let mut r = record(0);
+            r.wall_skew_ms = skew_ms(&out, host_ms - 15, host_ms + 15);
+            host_ms += 120_000 + (cycle * 337) % 1000;
+            guest_minus_host_ms = r.wall_target_ms(host_ms).expect("target") - host_ms;
+            host_ms += 30_000 + (cycle * 571) % 1000;
+        }
+        assert!((guest_minus_host_ms + 384).abs() <= 1, "drifted to {guest_minus_host_ms} ms");
     }
 
     #[test]
