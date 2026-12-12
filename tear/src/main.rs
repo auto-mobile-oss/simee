@@ -6,6 +6,7 @@
 
 mod adb_wire;
 mod android_park;
+mod audio_ring;
 mod audio_tee;
 mod clock_gate;
 mod ext4_image;
@@ -37,6 +38,7 @@ fn main() {
         Box::new(audio_tee::AudioTeeTest),
         Box::new(android_park::AndroidParkTest),
         Box::new(lease::LeaseTest),
+        Box::new(audio_ring::AudioRingTest),
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(hpack::HpackTest),
