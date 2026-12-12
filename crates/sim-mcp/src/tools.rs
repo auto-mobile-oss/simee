@@ -22,6 +22,8 @@ pub const VIEW_TOOL: &str = "device_view";
 /// handle for these, and everything else a progress heartbeat while the call blocks. A method not
 /// listed runs inline. (`provision` and `record` aren't API methods, so they aren't tools.)
 pub const LONG_RUNNING: &[&str] = &[
+    // `await_event` waits up to 300 s for a prototype's tap or input (#3330).
+    "prototype",
     // Waits up to 60 s for a crash after its cursor (#2469).
     "failures_watch",
     // Launches the app, then waits up to 20 s for the prototype agent to listen and 5 s for its hello (#2528).

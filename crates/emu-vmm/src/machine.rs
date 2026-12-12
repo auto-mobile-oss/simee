@@ -901,7 +901,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         registry.register("clipboard", Box::new(pipe::clipboard::ClipboardService { clipboard: cfg.clipboard.clone() }));
         registry
             .register("qemud:fingerprintlisten", Box::new(pipe::fingerprint::FingerprintService { fingerprint: cfg.fingerprint.clone() }));
-        registry.register("qemud:gps", Box::new(pipe::gps::GpsService { gps: cfg.gps.clone() }));
+        registry.register("qemud:gps", Box::new(pipe::gps::GpsService::new(cfg.gps.clone())));
         if let Some(xr) = &cfg.xr {
             registry.register("qemud:xr_service", Box::new(pipe::xr::XrService { xr: xr.clone() }));
         }

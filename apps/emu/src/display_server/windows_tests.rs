@@ -14,7 +14,17 @@ use super::*;
 
 /// A frame's pixels, distinct per frame number.
 fn pixels(w: u32, h: u32, frame: u64) -> Vec<u8> {
-    (0..w * h * 4).map(|i| (u64::from(i).wrapping_mul(2_654_435_761) >> 7) as u8 ^ frame as u8).collect()
+    // One period of the pattern, then copies of it: building a 10 MB frame byte by byte costs
+    // seconds unoptimized. The period (a prime) doesn't divide a row or a pixel, so rows and
+    // turns still differ.
+    const PERIOD: usize = 65_521;
+    let n = (w * h * 4) as usize;
+    let period: Vec<u8> = (0..PERIOD.min(n) as u64).map(|i| (i.wrapping_mul(2_654_435_761) >> 7) as u8 ^ frame as u8).collect();
+    let mut out = Vec::with_capacity(n);
+    while out.len() < n {
+        out.extend_from_slice(&period[..period.len().min(n - out.len())]);
+    }
+    out
 }
 
 struct Rig {

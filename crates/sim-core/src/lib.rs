@@ -78,6 +78,7 @@ pub mod device_snapshot;
 pub mod device_stuck;
 pub mod device_system;
 pub mod device_trim;
+pub mod devicectl;
 pub mod diff;
 pub mod display_profile;
 pub mod dns;

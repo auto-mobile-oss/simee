@@ -414,6 +414,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `jobs`
   - `alarms`
   - `haptics`
+  - `prototype`
   - `ca_debug`
   - `ca_debug_state`
   - `exec`
@@ -884,6 +885,7 @@ A client that declares `io.modelcontextprotocol/tasks` gets a task, instead of a
 these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `cargo xtask docs`):
 
 <!-- generated:tasks -->
+- `prototype`
 - `failures_watch`
 - `prototype_launch`
 - `type`

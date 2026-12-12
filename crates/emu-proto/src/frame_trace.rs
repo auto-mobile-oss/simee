@@ -333,19 +333,33 @@ pub fn client_lane() -> u16 {
 /// The environment variable that turns the trace on: the path prefix of its files.
 pub const ENV: &str = "SIMEE_FRAME_TRACE";
 
+/// The environment variable that sets how often the trace file is written, in milliseconds
+/// (default [`PERIOD`]): tests shorten it to see a writer's first write sooner.
+pub const PERIOD_ENV: &str = "SIMEE_FRAME_TRACE_PERIOD_MS";
+
+/// How often the trace file is written unless [`PERIOD_ENV`] says otherwise.
+pub const PERIOD: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The write period [`PERIOD_ENV`]'s value asks for: a positive whole number of milliseconds,
+/// else [`PERIOD`].
+pub fn period_from(value: Option<&str>) -> std::time::Duration {
+    value.and_then(|v| v.trim().parse::<u64>().ok()).filter(|&ms| ms > 0).map_or(PERIOD, std::time::Duration::from_millis)
+}
+
 /// Where `process`'s trace goes for a prefix: `<prefix>-<process>-<pid>.jsonl`.
 pub fn file_for(prefix: &str, process: &str, pid: u32) -> String {
     format!("{prefix}-{process}-{pid}.jsonl")
 }
 
 /// With [`ENV`] set, turns the trace on and keeps `<prefix>-<process>-<pid>.jsonl` current (see
-/// [`keep_written`]). Returns whether it is on.
+/// [`keep_written`], every [`PERIOD_ENV`]). Returns whether it is on.
 #[cfg(not(target_family = "wasm"))]
 pub fn enable_from_env(process: &'static str, clock: fn() -> u64) -> bool {
     let Some(prefix) = std::env::var(ENV).ok().filter(|p| !p.is_empty()) else { return false };
     let trace = enable(clock);
     let pid = std::process::id();
-    keep_written(trace, process, pid, file_for(&prefix, process, pid), std::time::Duration::from_secs(1));
+    let period = period_from(std::env::var(PERIOD_ENV).ok().as_deref());
+    keep_written(trace, process, pid, file_for(&prefix, process, pid), period);
     true
 }
 
@@ -622,6 +636,16 @@ mod tests {
 
     fn zero() -> u64 {
         0
+    }
+
+    #[test]
+    fn the_write_period_is_a_second_unless_the_environment_says_otherwise() {
+        assert_eq!(period_from(None), PERIOD);
+        assert_eq!(period_from(Some("50")), std::time::Duration::from_millis(50));
+        assert_eq!(period_from(Some(" 50 ")), std::time::Duration::from_millis(50));
+        for bad in ["", "0", "-5", "soon", "1.5"] {
+            assert_eq!(period_from(Some(bad)), PERIOD, "{bad:?}");
+        }
     }
 
     #[test]

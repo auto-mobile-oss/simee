@@ -4,7 +4,7 @@
 AGENTS.md's Map is one line per crate; the module-by-module description lives in
 <crate>/MAP.md, one bullet per module, sorted by file name. This checks that
 
-  - every workspace member (and desktop, website, xtask, scripts) has a MAP.md, and AGENTS.md's
+  - every workspace member (and desktop, website, tear, xtask, scripts) has a MAP.md, and AGENTS.md's
     Map links it;
   - every top-level module under src/ (scripts/: every script) is named in the crate's MAP.md,
     unless scripts/check-map-baseline.txt lists it (modules that predate the check; the list only
@@ -28,7 +28,7 @@ def members():
         for d in sorted(os.listdir(base)):
             if os.path.isfile(os.path.join(base, d, "Cargo.toml")):
                 out.append(f"{top}/{d}")
-    return out + ["desktop", "website", "xtask", "scripts"]
+    return out + ["desktop", "website", "tear", "xtask", "scripts"]
 
 
 def modules(crate):
