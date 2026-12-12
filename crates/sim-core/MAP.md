@@ -55,6 +55,7 @@
 - `diff/tree.rs` (match and diff two devices' observe frames, #2585: windows paired by kind and app, nodes by identifier or resource id, then unique (role, label), then parents and children, never by runtime key; reports added, missing, changed and moved nodes and window-level differences; tests in `diff/tree/tests.rs`)
 - `display_profile.rs` (Android's display profile: the cutout and navigation-bar overlays (`cmd overlay`), OEM personas' display facets as data, force dark and the rotation lock; the commands and the reading of what they print)
 - `documents.rs` (`add_files`' documents, #3047: the formats by extension and by first bytes (PDF, text, RTF, zip-based Office, OpenDocument and EPUB, OLE Office, gzip, tar, 7z), which must agree, their MIME types, the downloads and documents locations on each platform, iOS's names and `file://` URIs)
+- `dtx.rs` (the DTX message codec of `testmanagerd`, #3350: the fragment header, reassembly that refuses out-of-order fragments, the payload header, the auxiliary argument section, and selector and arguments as keyed archives)
 - `doctor.rs` (`doctor`, #2382: a host's facts as `{area, id, status, finding, fix}` rows: the support matrix per feature (KVM on Linux, WHPX on Windows, a Mac's chip and Xcode), Android's SDK, adb, renderer, images and `emu`, Xcode's license and first launch, free disk and the console ports; every warn and fail has a fix; tested on fake hosts)
 - `emu_help.rs` (what to say when `emu` is missing or unsigned, #2368: the places looked, the install route per package type, the embedded hypervisor entitlements plist written to the state dir, the full `codesign` command)
 - `entropy.rs` (OS random bytes: tokens, ids, the guest's rng; Windows has no `/dev/urandom`)
@@ -110,6 +111,7 @@
 - `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in `store.rs`, record manifests and their index in `record.rs`; the one module here that does file I/O; `examples/perf_bench.rs`, docs/research/perf-store.md; `live.rs`, budget rules over an in-memory head for the desktop's live alerts, #670, no file I/O)
 - `pipe.rs` (Windows named-pipe names, the SID-based default name and the owner-only SDDL: text only, tested everywhere)
 - `platform.rs` (Android vs iOS, Apple and Android sub-platforms)
+- `plist.rs` (flat XML plists and `xml_to_json`; `plist/binary.rs`: `bplist00` reader and writer; `plist/archive.rs`: the NSKeyedArchiver encoder and decoder for NSString, NSNumber, NSArray, NSDictionary, NSNull, NSUUID, NSURL, NSData and other classes such as `XCTCapabilities`, #3350)
 - `pointing.rs` (what a press on a drawn screen becomes per form factor: a touch, `vision pinch` on a Vision Pro, `xr hand` on Android XR; #1220)
 - privacy service names
 - `prototype_agent.rs` (`prototype_launch` on iOS, #2528: AutoMobile's prototype agent dylib's launch contract: the port and token environment, the `hello` frame and `hello_result` parse with its protocol version, the refusal of Apple's system apps, where the built dylib is looked for)
