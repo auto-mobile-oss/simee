@@ -143,6 +143,10 @@ fn session_open_refuses_what_no_device_matches() {
     assert!(err.starts_with("unsupported_hardware:"), "{err}");
     let err = open(&mut t, &dir, &json!({"requirements": {"platform": "android", "bogus": 1}}), 1).expect_err("bad requirement");
     assert!(err.starts_with("invalid_requirement:"), "{err}");
+    for ttl in [json!(0), json!(7200), json!(1.5), json!("9")] {
+        let err = open(&mut t, &dir, &json!({"requirements": {"platform": "android"}, "ttl_s": ttl}), 1).expect_err("bad ttl");
+        assert!(err.starts_with("invalid_requirement:") && err.contains("ttl_s must be 1-3600"), "{ttl}: {err}");
+    }
 }
 
 #[test]
@@ -214,6 +218,19 @@ fn session_recovery_closes_a_session_whose_lease_lapsed() {
     assert_eq!(all["sessions"][0]["state"], "closed");
     assert_eq!(all["sessions"][0]["session"], id.as_str());
     assert_eq!(t.called("reset").len(), 1);
+}
+
+#[test]
+fn session_recovery_fails_a_lapsed_session_whose_device_is_gone_without_a_reset() {
+    let dir = state_dir("lapsed-gone");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    open(&mut t, &dir, &json!({"requirements": {"platform": "android"}, "ttl_s": 10}), 1_000).expect("opens");
+    let mut after = Fake::new(&[]);
+    let all = list(&mut after, &dir, &json!({"all": true}), 20_000).expect("lists");
+    assert_eq!(all["sessions"][0]["state"], "failed", "{all}");
+    assert_eq!(all["sessions"][0]["receipt"]["release"]["outcome"], "destroyed");
+    assert_eq!(all["sessions"][0]["receipt"]["release"]["fallback_reason"], "device_lost");
+    assert!(after.called("reset").is_empty());
 }
 
 #[test]

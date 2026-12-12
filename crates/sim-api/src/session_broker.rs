@@ -239,7 +239,10 @@ pub(crate) fn open(t: &mut dyn Methods, state: &Path, p: &Value, now_ms: u64) ->
     // AutoMobile's `SessionDeviceRequirement` names its `schemaVersion`; simee's own form doesn't.
     let req = if wire.get("schemaVersion").is_some() { from_automobile_v1(wire) } else { Requirement::from_json(wire) }
         .map_err(|r| refuse(r.code.into(), &r.message))?;
-    let ttl_s = p.get("ttl_s").and_then(Value::as_u64).filter(|t| (1..=3600).contains(t)).unwrap_or(DEFAULT_TTL_S);
+    let ttl_s = match p.get("ttl_s") {
+        None | Some(Value::Null) => DEFAULT_TTL_S,
+        Some(v) => v.as_u64().filter(|t| (1..=3600).contains(t)).ok_or_else(|| refuse(Code::InvalidRequirement, "ttl_s must be 1-3600"))?,
+    };
     let devices = list_devices(t, req.platform)?;
     let open_devices: Vec<String> = store.read()?.into_iter().filter(|r| r.state == State::Open).map(|r| r.device).collect();
     let mut candidates: Vec<&Listed> = devices.iter().filter(|d| satisfies(&req, d) && !open_devices.contains(&d.id)).collect();
@@ -440,14 +443,21 @@ fn recover(t: &mut dyn Methods, store: &Store, now_ms: u64) -> Result<(), String
         runs: Vec::new(),
     };
     let actions = recovery::decide(&snapshot, now_ms);
+    // A lost device ends the session as destroyed, whatever its lease did: fail first, and skip the
+    // release (a `reset` of a device that is gone) for those sessions.
+    let mut failed = Vec::new();
     for action in &actions {
-        match action {
-            Action::FailSession { session, .. } => fail(t, store, session, now_ms)?,
-            Action::BeginRelease { lease, .. } => {
-                // A lapsed lease: the session ends as a close would end it.
-                finish(t, store, lease, now_ms, "owner_lapsed")?;
-            }
-            _ => {}
+        if let Action::FailSession { session, .. } = action {
+            fail(t, store, session, now_ms)?;
+            failed.push(session.as_str());
+        }
+    }
+    for action in &actions {
+        if let Action::BeginRelease { lease, .. } = action
+            && !failed.contains(&lease.as_str())
+        {
+            // A lapsed lease: the session ends as a close would end it.
+            finish(t, store, lease, now_ms, "owner_lapsed")?;
         }
     }
     let ended = |s: &str| {
