@@ -10,6 +10,7 @@ mod clock_gate;
 mod flock;
 mod hpack;
 mod journal;
+mod loss;
 mod redir;
 mod sdk_channel;
 mod signpost;
@@ -27,6 +28,7 @@ fn main() {
         Box::new(clock_gate::ClockGateTest),
         Box::new(audio_tee::AudioTeeTest),
         Box::new(journal::JournalTest),
+        Box::new(loss::LossTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(hpack::HpackTest),
     ];
