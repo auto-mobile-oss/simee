@@ -347,8 +347,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "tooling_setup",
         r#"{platform: "ios"|"android", executed: boolean, plan_token: string,
-            status?: "replanned"|"complete"|"needs_restart"|"declined"|"failed"|"cancelled", note?: string,
-            results?: [{command: string, status: "done"|"already_done"|"needs_terminal"|"needs_sign_in"|"needs_restart"|"declined"|"failed"|"cancelled"|"not_run",
+            status?: "replanned"|"complete"|"needs_restart"|"needs_license"|"declined"|"failed"|"cancelled", note?: string,
+            results?: [{command: string, status: "done"|"already_done"|"needs_terminal"|"needs_sign_in"|"needs_restart"|"needs_license"|"declined"|"failed"|"cancelled"|"not_run",
                 id?: string, reason?: string, exit?: string, output_tail?: string}],
             done?: number, complete?: boolean, stopped?: string, log?: string,
             licenses_accepted?: [{name: string, license_id: string|null, xcode: string, version: string|null, build: string|null, accepted_at: number}],

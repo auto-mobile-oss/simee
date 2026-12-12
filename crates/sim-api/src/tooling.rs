@@ -171,7 +171,14 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
                 state: &state,
                 facts: &|req| Ok(android_setup_facts(&root, req)),
                 elevate: &android_setup::host_elevate,
-                install: &|params| install_into(&root, params),
+                // The license stays the caller's to accept (#3029): setup passes their answer on, never its own.
+                install: &|params| {
+                    let mut params = params.clone();
+                    if let Some(yes) = p.get("accept_android_sdk_license") {
+                        params["accept_android_sdk_license"] = yes.clone();
+                    }
+                    install_into(&root, &params)
+                },
             };
             if method == "tooling_setup" { android_setup::run(&v, &req, token.as_deref()) } else { android_setup::plan(&v, &req) }
         }
@@ -212,6 +219,8 @@ fn install_into(root: &Path, p: &Value) -> Result<Value, String> {
         minute: change::local_minute(),
         have: &|item, o| install::host_have(&sdk, item, o),
         resolve: &|item, o| install::host_resolve(&sdk, item, o),
+        terms: &|d| install::host_terms(&sdk, d),
+        env_accepts: emu_sdk::license::env_accepts(),
     };
     install::run(&view, &o)
 }
@@ -231,6 +240,7 @@ fn android_setup_facts(root: &Path, req: &sim_core::android_setup::Request) -> s
         channel: "stable",
         confirm: false,
         dry_run: true,
+        accept_license: false,
     };
     let mut ids = vec!["platform-tools", install::IMAGE];
     if HostOs::HOST != HostOs::Windows {
@@ -273,6 +283,8 @@ impl Changing {
             sdk,
             avd_home: &self.env.avd_home,
             state: &self.state,
+            terms: |sdk, d| sdk.terms_of(d),
+            env_accepts: emu_sdk::license::env_accepts(),
             // Fresh each time: the processes are listed again, so a device that started or stopped
             // since the last look is seen.
             inventory: Box::new(|| inventory(&scan_for(&self.env, Sizes::None).0, None).unwrap_or_else(|_| json!({"items": []}))),

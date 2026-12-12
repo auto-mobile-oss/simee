@@ -169,6 +169,14 @@ fn run_step(v: &AndroidSetupView, s: &Step) -> (Value, Option<(&'static str, Str
                         .collect();
                     if results.iter().any(|i| i["status"] == "canceled") {
                         Some(("cancelled", "the call was cancelled; a partial download is kept to resume".to_owned()))
+                    } else if let Some(i) = results.iter().find(|i| i["status"] == "needs_license") {
+                        Some((
+                            "needs_license",
+                            format!(
+                                "{}: read the license, then repeat this call with the same `plan_token` and `accept_android_sdk_license: true` (or set SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1 where simee runs); simee never accepts it for you",
+                                i["reason"].as_str().unwrap_or("the download's license isn't accepted")
+                            ),
+                        ))
                     } else if bad.is_empty() && !results.is_empty() {
                         None
                     } else {

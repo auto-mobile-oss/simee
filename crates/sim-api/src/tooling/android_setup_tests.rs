@@ -158,6 +158,26 @@ fn a_declined_prompt_stops_before_any_download() {
     );
 }
 
+/// A download whose license isn't accepted stops the run with `needs_license`; setup never
+/// accepts it on the caller's behalf.
+#[test]
+fn an_unaccepted_license_stops_with_needs_license() {
+    let h = Host::new("license", State::Enabled);
+    let req = Request::default();
+    let token = with(&h, |v| plan(v, &req)).expect("plan")["plan_token"].as_str().expect("token").to_owned();
+    let facts = |_: &Request| Ok(h.facts());
+    let elevate = |s: &str| h.elevate(s);
+    let install = |p: &Value| {
+        assert!(p.get("accept_android_sdk_license").is_none(), "{p}");
+        Ok(json!({"results": [{"id": p["items"][0], "status": "needs_license", "reason": "the Android SDK License isn't accepted"}]}))
+    };
+    let v = AndroidSetupView { state: &h.state, facts: &facts, elevate: &elevate, install: &install };
+    let r = run(&v, &req, Some(&token)).expect("run");
+    assert_eq!(r["status"], "needs_license", "{r}");
+    assert!(r["stopped"].as_str().is_some_and(|s| s.contains("accept_android_sdk_license: true")), "{r}");
+    assert_eq!(statuses(&r), pairs(&[("platform-tools", "needs_license"), ("system-image", "not_run")]));
+}
+
 #[test]
 fn firmware_off_is_blocked_and_runs_nothing() {
     let h = Host::new("firmware", State::FirmwareOff);

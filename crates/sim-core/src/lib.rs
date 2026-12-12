@@ -52,6 +52,7 @@ pub mod ca_trust;
 pub mod car_handshake;
 pub mod car_redir;
 pub mod car_state;
+pub mod car_templates;
 pub mod carplay;
 pub mod cert;
 pub mod clipboard;
@@ -147,6 +148,7 @@ pub mod input_nodes;
 pub mod inspector;
 pub mod install_identity;
 pub mod intent;
+pub mod ios_cover_sheet;
 pub mod ios_display;
 pub mod ios_memory;
 pub mod ivf;
@@ -169,6 +171,7 @@ pub mod logcat;
 pub mod logline;
 pub mod logview;
 pub mod media;
+pub mod media_session;
 // Not on wasm: it builds on the perf store's records.
 #[cfg(not(target_family = "wasm"))]
 pub mod mem_artifacts;

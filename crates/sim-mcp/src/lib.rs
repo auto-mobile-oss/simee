@@ -58,12 +58,17 @@ pub fn stdout_sink() -> tasks::Sink {
 }
 
 /// Serves one client on stdin and stdout until stdin closes, with the toolsets
-/// `SIMEE_MCP_TOOLSETS` names (default `core`) and the subscription pace `SIMEE_MCP_SCREEN_FPS`
-/// sets. Nothing else may be written to stdout.
+/// `SIMEE_MCP_TOOLSETS` names (default `core`), the tools `SIMEE_MCP_TOOLS` adds and
+/// `SIMEE_MCP_DISABLED_TOOLS` removes, and the subscription pace `SIMEE_MCP_SCREEN_FPS` sets.
+/// Nothing else may be written to stdout.
 pub fn serve_stdio(backend: Arc<dyn Backend>) -> std::io::Result<()> {
-    let invalid = |e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e);
-    let toolsets = Toolsets::from_env().map_err(invalid)?;
-    let timing = server::Timing::from_env().map_err(invalid)?;
+    let toolsets = Toolsets::from_env().map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    serve_stdio_with(backend, toolsets)
+}
+
+/// [`serve_stdio`] serving `toolsets` (`simee mcp --tools`, `--disable-tools`).
+pub fn serve_stdio_with(backend: Arc<dyn Backend>, toolsets: Toolsets) -> std::io::Result<()> {
+    let timing = server::Timing::from_env().map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     serve_with(backend, std::io::stdin().lock(), stdout_sink(), toolsets, timing)
 }
 
