@@ -1,0 +1,41 @@
+name: Feature or improvement
+description: Something simee should do, or do faster or with less memory
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Title it `area: what simee should do`, for example `api: set the battery level on a physical Android device`.
+
+        Search [open and closed issues](https://github.com/auto-mobile-oss/simee/issues?q=is%3Aissue) first, and comment on a match instead of filing a new one.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you're trying to do, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: exists
+    attributes:
+      label: What already exists
+      description: The closest simee command, API method or setting, and what the stock tools offer. Permalinks help.
+  - type: textarea
+    id: ask
+    attributes:
+      label: Ask
+      description: What you'd like, in order of preference if there is more than one way. A sketch of the command or API is enough.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Measured or read
+      description: For speed or memory, the numbers, the machine and the command. Mark estimates as estimates.
+  - type: textarea
+    id: done-when
+    attributes:
+      label: Done when
+      description: One sentence that says how to tell it's finished.
+    validations:
+      required: true
