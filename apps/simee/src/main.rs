@@ -1820,6 +1820,22 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// iOS simulator: launch an app with AutoMobile's prototype agent inserted (`scripts/ondevice-build.sh
+    /// ios:prototype-agent` builds it) and check its handshake; prints the result: the pid, and the
+    /// agent's port, token, version and capabilities
+    PrototypeLaunch {
+        device: String,
+        bundle_id: String,
+        /// Environment for the app, `KEY=VALUE` (repeatable).
+        #[arg(long = "env", value_name = "KEY=VALUE")]
+        env: Vec<String>,
+        /// auto (default) or native; stock is unsupported (no stock tool inserts the agent).
+        #[arg(long)]
+        backend: Option<String>,
+        /// Arguments for the app.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// CtrlProxy on a device; prints the result. iOS: the XCTest runner on a simulator (install, start
     /// (waits for its /health), status or stop). Android: its APK and accessibility service over adb
     /// (install, enable, status or remove)
@@ -1847,6 +1863,43 @@ enum Cmd {
         #[arg(long)]
         bundle_id: Option<String>,
         /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android: show, patch, dismiss, inspect or await events of a prototype spec through CtrlProxy;
+    /// prints the result
+    Prototype {
+        device: String,
+        /// show, patch, dismiss, status, inspect or await_event.
+        action: String,
+        /// show: the spec as a file path or JSON text.
+        #[arg(long)]
+        spec: Option<String>,
+        /// patch, dismiss, status and await_event: the prototype's id.
+        #[arg(long)]
+        id: Option<String>,
+        /// patch: the ops as a file path or JSON text (an array).
+        #[arg(long)]
+        patch: Option<String>,
+        /// patch: the revision the patch was built on (needed when an op touches /state).
+        #[arg(long)]
+        base_revision: Option<u64>,
+        /// dismiss: every prototype on the device.
+        #[arg(long)]
+        all: bool,
+        /// await_event: how long to wait, in milliseconds (10000).
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// await_event: only an event of this name.
+        #[arg(long)]
+        name: Option<String>,
+        /// await_event: only an event of this kind (emit, change, ...).
+        #[arg(long)]
+        kind: Option<String>,
+        /// await_event: only an event after this sequence number.
+        #[arg(long)]
+        after_sequence: Option<u64>,
+        /// auto (default) or native; stock answers unsupported.
         #[arg(long)]
         backend: Option<String>,
     },
@@ -3890,10 +3943,21 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Keyboard(a) => observe_cli::keyboard(a, &mut call, out)?,
         Cmd::ImeAction(a) => observe_cli::ime_action(a, &mut call, out)?,
+        Cmd::PrototypeLaunch { device, bundle_id, env, backend, args } => {
+            let r = call("prototype_launch", prototype_launch_params(&device, &bundle_id, &env, backend.as_deref(), &args))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        }
         Cmd::Ctrlproxy { device, action, xctestrun, apk, version, port, timeout_ms, bundle_id, backend } => {
             let params = json!({"device": device, "action": action, "xctestrun": xctestrun, "apk": apk, "version": version, "port": port,
                 "timeout_ms": timeout_ms, "bundle_id": bundle_id, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("ctrlproxy", params)?)?)?;
+        }
+        Cmd::Prototype { device, action, spec, id, patch, base_revision, all, timeout_ms, name, kind, after_sequence, backend } => {
+            let ops = patch.as_deref().map(prototype_ops).transpose()?;
+            let params = json!({"device": device, "action": action, "spec": spec, "id": id, "patch": ops, "base_revision": base_revision,
+                "all": all.then_some(true), "timeout_ms": timeout_ms, "name": name, "kind": kind, "after_sequence": after_sequence,
+                "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("prototype", params)?)?)?;
         }
         Cmd::Siri { device, phrase, backend } => {
             let r = call("siri", json!({"device": device, "phrase": phrase, "backend": backend}))?;
@@ -4911,6 +4975,16 @@ fn wake_and_unlock_params(device: &str, pin: Option<String>, timeout: Option<u64
     params
 }
 
+/// `prototype --patch`: the ops, from JSON text or the file that holds it.
+fn prototype_ops(arg: &str) -> Result<Value> {
+    let text = if arg.trim_start().starts_with('[') {
+        arg.to_owned()
+    } else {
+        std::fs::read_to_string(arg).with_context(|| format!("reading {arg}"))?
+    };
+    serde_json::from_str(&text).with_context(|| "--patch isn't a JSON array of ops")
+}
+
 /// `screen_lock`'s parameters: each credential given, `none` when asked, and the backend.
 fn screen_lock_params(device: &str, creds: [(&str, Option<String>); 3], none: bool, backend: Option<&str>) -> Value {
     let mut params = json!({"device": device});
@@ -5014,6 +5088,23 @@ fn key_params(
     }
     if let Some(h) = hold {
         params["hold_ms"] = json!(h);
+    }
+    if let Some(b) = backend {
+        params["backend"] = json!(b);
+    }
+    params
+}
+
+/// `simee prototype-launch`'s parameters: `env` as an object, and only what was given.
+fn prototype_launch_params(device: &str, bundle_id: &str, env: &[String], backend: Option<&str>, args: &[String]) -> Value {
+    let mut params = json!({"device": device, "bundle_id": bundle_id});
+    if !env.is_empty() {
+        let env: serde_json::Map<String, Value> =
+            env.iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_owned(), Value::from(v))).collect();
+        params["env"] = Value::Object(env);
+    }
+    if !args.is_empty() {
+        params["args"] = json!(args);
     }
     if let Some(b) = backend {
         params["backend"] = json!(b);
@@ -6665,6 +6756,29 @@ mod tests {
         );
     }
 
+    /// #2528: `simee prototype-launch` sends only what was given, `env` as an object.
+    #[test]
+    fn prototype_launch_sends_its_parameters() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let Ok(Cmd::PrototypeLaunch { device, bundle_id, env, backend, args }) =
+            parse(&["prototype-launch", "d", "dev.example", "--env", "A=1", "--backend", "native", "--", "-flag", "x"])
+        else {
+            panic!("prototype-launch didn't parse");
+        };
+        assert_eq!(
+            prototype_launch_params(&device, &bundle_id, &env, backend.as_deref(), &args),
+            json!({"device": "d", "bundle_id": "dev.example", "env": {"A": "1"}, "backend": "native", "args": ["-flag", "x"]})
+        );
+        let Ok(Cmd::PrototypeLaunch { device, bundle_id, env, backend, args }) = parse(&["prototype-launch", "d", "dev.example"]) else {
+            panic!("bare prototype-launch didn't parse");
+        };
+        assert_eq!(
+            prototype_launch_params(&device, &bundle_id, &env, backend.as_deref(), &args),
+            json!({"device": "d", "bundle_id": "dev.example"})
+        );
+        assert!(parse(&["prototype-launch", "d"]).is_err(), "the bundle id is required");
+    }
+
     #[test]
     fn ctrlproxy_takes_an_action_and_the_runners_xctestrun() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
@@ -6679,6 +6793,23 @@ mod tests {
             parse(&["ctrlproxy", "d", "install", "--apk", "/a.apk", "--version", "0.0.1"]),
             Ok(Cmd::Ctrlproxy { apk: Some(a), version: Some(v), .. }) if a == "/a.apk" && v == "0.0.1"
         ));
+    }
+
+    #[test]
+    fn prototype_takes_an_action_and_its_parts() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(
+            parse(&["prototype", "d", "patch", "--id", "home", "--patch", "[]", "--base-revision", "3"]),
+            Ok(Cmd::Prototype { action, id: Some(id), patch: Some(_), base_revision: Some(3), all: false, .. }) if action == "patch" && id == "home"
+        ));
+        assert!(matches!(parse(&["prototype", "d", "dismiss", "--all"]), Ok(Cmd::Prototype { all: true, .. })));
+        assert!(matches!(
+            parse(&["prototype", "d", "await_event", "--id", "h", "--timeout-ms", "50"]),
+            Ok(Cmd::Prototype { timeout_ms: Some(50), .. })
+        ));
+        assert!(parse(&["prototype", "d"]).is_err(), "an action is required");
+        assert_eq!(prototype_ops(r#"[{"op":"remove","path":"/data/a"}]"#).expect("ops")[0]["op"], "remove");
+        assert!(prototype_ops("{}").is_err());
     }
 
     #[test]

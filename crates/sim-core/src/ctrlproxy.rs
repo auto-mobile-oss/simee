@@ -8,6 +8,7 @@
 use serde_json::{Map, Value};
 
 pub mod android;
+pub mod artifact;
 pub mod ios;
 mod spec;
 

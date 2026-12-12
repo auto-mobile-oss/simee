@@ -47,6 +47,7 @@ mod android_method_trace;
 mod android_net;
 mod android_notify;
 mod android_park;
+mod android_prototype;
 mod android_screen_lock;
 mod android_settings;
 mod android_settings_provider;

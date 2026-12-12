@@ -178,7 +178,7 @@ crate:
 - Annotations follow what the method does, from one table in `crates/sim-api/src/catalog.rs` that
   classifies every method (a test fails for one that isn't listed). Read-only means it changes
   nothing on the device or the host: listings, reads, screenshots. Settings are idempotent;
-  `exec`, `launch`, `startup_time`, `push`, `notify`, `intent`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, `network_inspect`, `network_replay`, `cert_install`, `console`, `kill`, `background_app` and `crash_app` (an app's unsaved state can go with its process), `ctrlproxy` (installs and runs an XCTest runner that drives the device), `fault`, `locale` (an Android language change restarts the framework), `export`, `app_export` and `app_import` (an app's files, signed-in state included, written to a host file or over what is on the device),
+  `exec`, `launch`, `prototype_launch`, `startup_time`, `push`, `notify`, `intent`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, `network_inspect`, `network_replay`, `cert_install`, `console`, `kill`, `background_app` and `crash_app` (an app's unsaved state can go with its process), `ctrlproxy` (installs and runs an XCTest runner that drives the device), `fault`, `locale` (an Android language change restarts the framework), `export`, `app_export` and `app_import` (an app's files, signed-in state included, written to a host file or over what is on the device),
   `audio_capture_start`, `stream_start`, `stream_stop` and `network_har` (it replaces the file it writes) are marked destructive (they run code, reboot or restart
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `reset`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`, `push_file`, `pull_file`,
@@ -299,6 +299,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `wear`
   - `intent`
   - `app_links`
+  - `prototype_launch`
   - `ctrlproxy`
 - `input`
   - `tap`
@@ -413,6 +414,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `jobs`
   - `alarms`
   - `haptics`
+  - `prototype`
   - `ca_debug`
   - `ca_debug_state`
   - `exec`
@@ -883,7 +885,9 @@ A client that declares `io.modelcontextprotocol/tasks` gets a task, instead of a
 these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `cargo xtask docs`):
 
 <!-- generated:tasks -->
+- `prototype`
 - `failures_watch`
+- `prototype_launch`
 - `type`
 - `mem_alloc_sites`
 - `profile_vm`

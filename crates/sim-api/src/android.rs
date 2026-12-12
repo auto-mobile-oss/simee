@@ -25,17 +25,19 @@ pub struct Session {
     /// ([`Session::with`]) is a front end's test of its own code, which makes AVDs of either
     /// architecture on any host, so it doesn't. A `boot_many` worker's session copies its caller's.
     pub(crate) check_guest: bool,
+    /// What `prototype` shows keeps between calls (#3330): revisions, events and connections.
+    pub(crate) prototype: crate::android_prototype::State,
 }
 
 impl Default for Session {
     fn default() -> Self {
-        Session { android: None, check_guest: true }
+        Session { android: None, check_guest: true, prototype: Default::default() }
     }
 }
 
 impl Session {
     pub fn with(android: Android) -> Session {
-        Session { android: Some(android), check_guest: false }
+        Session { android: Some(android), check_guest: false, prototype: Default::default() }
     }
 
     /// Whether an image this host can't run is refused ([`Android::create_blocker`]).
@@ -1762,6 +1764,8 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::android_screen_lock::METHODS.contains(&m) => crate::android_screen_lock::call(&android, &d, p),
         // Vibrations apps asked for (#2954): `dumpsys vibrator_manager` over simee's adb client or the `adb` binary.
         m if crate::android_haptics::METHODS.contains(&m) => crate::android_haptics::call(&android, &d, p),
+        // A prototype shown, patched and read over CtrlProxy's WebSocket (#3330).
+        m if crate::android_prototype::METHODS.contains(&m) => crate::android_prototype::call(&android, &d, &mut s.prototype, p),
         // Audio focus taken and given back (#2953): the guest agent's AudioService calls.
         m if crate::android_audio_event::METHODS.contains(&m) => crate::android_audio_event::call(&android, &d, p),
         // Two backends (#2589): native is `cmd activity compat` over simee's adb client, stock `am compat` through adb.
@@ -2551,6 +2555,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn prototype_has_one_path_and_stock_says_what_is_missing() {
+        let (mut s, root, _adb, _emulator) = session_with("prototype-call", |_, _| {});
+        let stock = run(&mut s, "prototype", json!({"action": "status", "backend": "stock"})).expect_err("no stock path");
+        assert!(stock.contains("no stock path") && stock.contains("CtrlProxy"), "{stock}");
+        // `status` answers from the host's records, so no connection is needed.
+        for backend in ["native", "auto"] {
+            let out = run(&mut s, "prototype", json!({"action": "status", "backend": backend})).expect("status");
+            assert_eq!((out["backend_used"].as_str(), out["connected"].as_bool()), (Some("native"), Some(false)), "{backend}: {out}");
+            assert_eq!(out["prototypes"], json!([]));
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// Every method that declares two backends on Android answers through `backend::run`, with each
     /// path it declares: the result says which one ran (#2428).
     ///
@@ -2591,6 +2609,8 @@ mod tests {
                         | "display_profile"
                         | "screen_lock"
                         | "haptics"
+                        // Native only, over CtrlProxy's WebSocket: `android_prototype/tests.rs` drives it on a fake CtrlProxy.
+                        | "prototype"
                         | "push_file"
                         | "pull_file"
                         | "wake_and_unlock"

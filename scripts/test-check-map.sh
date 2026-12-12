@@ -10,16 +10,16 @@ here="$(cd "$(dirname "$0")" && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 root="$tmp/r"
-mkdir -p "$root/crates/a/src" "$root/apps" "$root/desktop/src" "$root/website/src" "$root/xtask/src" "$root/scripts"
+mkdir -p "$root/crates/a/src" "$root/apps" "$root/desktop/src" "$root/website/src" "$root/tear/src" "$root/xtask/src" "$root/scripts"
 touch "$root/crates/a/Cargo.toml" "$root/crates/a/src/lib.rs" "$root/crates/a/src/foo.rs"
 mkdir -p "$root/crates/a/src/bar"
 # shellcheck disable=SC2016 # the fixture's backticks are MAP.md's bullet syntax; nothing to expand
 printf '# map\n\n- `bar/`: bar\n- `foo.rs`: foo\n' >"$root/crates/a/MAP.md"
-for d in desktop website xtask scripts; do printf '# map\n' >"$root/$d/MAP.md"; done
+for d in desktop website tear xtask scripts; do printf '# map\n' >"$root/$d/MAP.md"; done
 {
   # shellcheck disable=SC2016 # the bullet's backticks are MAP.md's syntax; nothing to expand
   echo '- `crates/a`: a; [crates/a/MAP.md](crates/a/MAP.md)'
-  for d in desktop website xtask scripts; do echo "- \`$d\`: x; [$d/MAP.md]($d/MAP.md)"; done
+  for d in desktop website tear xtask scripts; do echo "- \`$d\`: x; [$d/MAP.md]($d/MAP.md)"; done
 } >"$root/AGENTS.md"
 : >"$root/scripts/check-map-baseline.txt"
 check() { SIMEE_MAP_ROOT="$root" python3 "$here/check-map.py" 2>&1; }

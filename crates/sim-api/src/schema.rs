@@ -114,6 +114,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "restore_clipboard" | "clear" => Bool,
         // iOS input (#1177): repair a dtuhidd input switch before sending.
         "repair" => Bool,
+        // prototype (#3330): the spec (an object, JSON text or a path), the patch's ops, the host revision it builds on, an event cursor.
+        "spec" => Doc,
+        "patch" => Objects,
+        "base_revision" | "after_sequence" => Int,
         // siri (#2486): the words said to Siri.
         "phrase" => Str,
         // select (#1120): what to extend the selection over, and by how many steps.

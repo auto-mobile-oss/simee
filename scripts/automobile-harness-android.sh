@@ -6,6 +6,7 @@
 #   scripts/automobile-harness-android.sh emulator-5554 [auto-mobile checkout]   # attach to a running simee
 #   scripts/automobile-harness-android.sh @<avd> [auto-mobile checkout]          # AutoMobile boots it (via `make shim`)
 #
+# --gate runs it under the no-adb/no-simctl gate (scripts/automobile-gate.sh) and fails on any escaped call.
 # The checkout is the argument, else $AUTO_MOBILE_DIR, else ../auto-mobile, and runs from source (bun src/index.ts).
 # HARNESS_ONLY=<regex> limits the run to matching tool lines.
 #
@@ -19,6 +20,20 @@
 # asked for: a device AutoMobile boots here gets SIMEE_EMU_GRPC=1; a running one must have been
 # started with `-grpc <port>` or SIMEE_EMU_GRPC=1 (its running-instance file then has grpc.port).
 set -euo pipefail
+# --gate: run the whole harness under the no-adb/no-simctl gate (scripts/automobile-gate.sh, #3346)
+# and fail if any call escaped to adb, simctl, devicectl or xctrace. Off by default until #2489 passes.
+if [ "${1:-}" = --gate ]; then
+  shift
+  gate=$(cd "$(dirname "$0")" && pwd)/automobile-gate.sh
+  # install_fixtures runs the real adb (the one stock-tool step); the shim must not stand in for it.
+  ADB=${ADB:-$(command -v adb || true)}
+  if [ -n "$ADB" ]; then export ADB; else unset ADB; fi
+  export SIMEE_GATE_LOG=${SIMEE_GATE_LOG:-$(mktemp "${TMPDIR:-/tmp}/simee-gate.XXXXXX")}
+  rc=0
+  "$gate" run -- "$0" "$@" || rc=$?
+  "$gate" report "$SIMEE_GATE_LOG" || rc=$?
+  exit "$rc"
+fi
 target=${1:?usage: scripts/automobile-harness-android.sh <emulator-PORT|@avd> [auto-mobile checkout]}
 repo=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=am-checkout.sh

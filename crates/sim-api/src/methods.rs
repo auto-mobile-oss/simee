@@ -1624,6 +1624,26 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          binary. Not on iOS yet (#2948's in-process shim)",
     ),
     (
+        "prototype",
+        "device, action(show|patch|dismiss|status|inspect|await_event), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, backend?(auto|native|stock)",
+        "Android only (#3330): a prototype spec shown, patched, dismissed and read on the device through CtrlProxy's WebSocket \
+         (the CtrlProxy app must be running; the host reaches it over an `adb forward`). show: spec (an object, JSON text or a file \
+         path) is validated first and sent as show_prototype; an invalid one is refused with its JSON path before anything is sent. \
+         Returns {id, revision (the host's: 1 for the first show, one more for each show or landed patch), device}. patch: id and \
+         patch (an array of add, replace, remove, test and replaceNode ops on /data and /state) apply to the stored spec on the host \
+         and the result is validated, then patch_prototype is sent. base_revision is the revision the patch was built on: it is \
+         required when an op touches /state, and a revision that isn't the latest is refused as stale (with the latest) before \
+         anything is sent. Returns {id, revision, device_revision}. A device's own conflict answer comes back as its error text. \
+         dismiss: id, or all: true, sends dismiss_prototype and drops the events kept for it; returns {dismissed}. status: what the host \
+         knows without asking the device: the prototypes this session shows on it (or id's), each with its kept revisions (20 at most) and \
+         its event counts, and whether a connection is open. inspect: inspect_prototypes, the device's own list. await_event: id, \
+         waits up to timeout_ms (10000; at most 300000) for the prototype's next pushed event (a tap's emit, a change) that matches \
+         name, kind and after_sequence, each event delivered once in order; returns {event: {sequence, kind, name, payload}} or \
+         {event: null, timed_out: true}. One connection per device, kept between calls; a broken one is reported and dropped, never \
+         replayed (the request may have run), and the next call connects afresh. Native only: stock answers unsupported, since adb has \
+         no command for a prototype. iOS answers unsupported until its agent lands (#3321). Returns {backend_used}",
+    ),
+    (
         "clipboard_get",
         "device; iOS: set?",
         "The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: `simctl pbpaste`. Android: emu's \
@@ -2817,6 +2837,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `simctl` has no Siri button or assistant command. Returns {backend_used}",
     ),
     (
+        "prototype_launch",
+        "device, bundle_id, args?, env?, backend?(auto|native|stock), set?",
+        "iOS simulator only: launch an app (terminating it first) with AutoMobile's prototype agent inserted, the dylib \
+         `scripts/ondevice-build.sh ios:prototype-agent` builds (SIMEE_PROTOTYPE_AGENT in the server's environment, else the \
+         newer of a copy beside simee and the checkout's ondevice/out), with its own loopback port and token, and check the agent's handshake. Apple's system \
+         apps are refused. Returns {pid, prototype: {port, token, agent_version, protocol_version, capabilities, \
+         app_instance_id?}, backend_used}: a client connects to 127.0.0.1:port and sends {type: \"hello\", token} first. \
+         simee's in-app shim is inserted before it when it applies (a mic source), as `launch` does; like `launch {ui_trace}`, \
+         the app's own library list replaces a boot-injected shaper's for the app. Up to about 25 s (20 s for the agent to \
+         listen, 5 s for its hello). Stock: unsupported, since no stock tool inserts or talks to the agent",
+    ),
+    (
         "ctrlproxy",
         "device, port?, backend?(auto|native|stock); iOS: action?(install|start|status|stop), xctestrun?, timeout_ms?, bundle_id?, set?; Android: action?(install|enable|status|remove), apk?, version?",
         "CtrlProxy on a device. Android: the APK (`scripts/ondevice-build.sh android`) and its accessibility service, over adb. install is `adb install -r` of apk; enable adds the service to enabled_accessibility_services after the services already there (twice changes nothing) and turns accessibility on; status reads whether it is installed (version_name, version_mismatch against version), enabled, bound by the system and answering `connected` on its WebSocket port (forwarded to a free host port, or port); remove takes the service out, leaving the other services as they were, and uninstalls. Native runs adb over simee's own client (a device simee's emu runs); stock through the `adb` binary, which the status probe's port forward needs on both. Returns {state, installed, version_name, version_code, version_mismatch, enabled, bound, answering, services, port, supported_commands, probe_error, changed, services_before, disabled, uninstalled, apk, backend_used} as the action has them. iOS: CtrlProxy's XCTest runner (ondevice/ios/control-proxy) on a simulator. xctestrun is the runner's .xctestrun \
@@ -3335,6 +3367,8 @@ const ANDROID_ONLY: &[&str] = &[
     "screen_lock",
     // The vibrations apps ask for (#2954); iOS comes with the in-process shim (#2948).
     "haptics",
+    // A prototype shown over CtrlProxy's WebSocket (#3330); iOS comes with its agent (#2528).
+    "prototype",
     // Audio focus changes and interruptions (#2953); iOS comes with the in-process shim (#2948).
     "audio_event",
     "push_file",
@@ -3488,6 +3522,7 @@ fn not_on_platform(platform: Platform, m: &str) -> String {
         Platform::Ios => match m {
             "touch_latency" => Some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
             "audio_event" => Some(sim_core::audio_event::IOS_UNSUPPORTED_WHY),
+            "prototype" => Some("an iOS prototype needs its on-device agent (#2528, `prototype_launch` inserts it)"),
             _ => None,
         },
     };
@@ -5543,6 +5578,13 @@ pub(crate) mod tests {
         let err = not_on_platform(Platform::Ios, "audio_event");
         assert!(err.starts_with("`audio_event` isn't available on iOS devices (it works on Android): "), "{err}");
         assert!(err.contains("#2948"), "{err}");
+    }
+
+    #[test]
+    fn an_ios_prototype_is_unsupported_and_says_why() {
+        let err = not_on_platform(Platform::Ios, "prototype");
+        assert!(err.starts_with("`prototype` isn't available on iOS devices (it works on Android): "), "{err}");
+        assert!(err.contains("#2528"), "{err}");
     }
 
     #[test]
@@ -8398,6 +8440,10 @@ pub(crate) mod tests {
              android_wake_unlock.rs runs it on a fake guest",
         ),
         ("pull_file", "copies over adb sync, which the shared fake adb lacks: android_transfer.rs runs it on a fake guest"),
+        (
+            "prototype",
+            "its native path is CtrlProxy's WebSocket, which the fake emulator doesn't serve: android_prototype/tests.rs runs it on a fake CtrlProxy",
+        ),
         (
             "haptics",
             "runs the guest's `date` and `dumpsys vibrator_manager`, which the shared fake adb's host sh lacks: android_haptics.rs runs it on a fake guest",

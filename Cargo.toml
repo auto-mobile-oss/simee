@@ -4,8 +4,8 @@ resolver = "3"
 # backend (an emulator on Hypervisor.framework); apps: the simee CLI and the emu emulator binary.
 members = ["crates/*", "apps/simee", "apps/emu", "xtask"]
 # The Rune desktop app is its own workspace: a large git dependency and a GPU stack stay out of
-# `cargo check`/`test` here.
-exclude = ["desktop"]
+# `cargo check`/`test` here. So are the Tear models (`tear/`), whose tear-host is a git dependency.
+exclude = ["desktop", "tear"]
 
 [workspace.package]
 version = "0.4.0"

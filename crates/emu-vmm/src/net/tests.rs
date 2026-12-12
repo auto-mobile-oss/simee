@@ -980,11 +980,16 @@ fn tcp_through_the_shaper_finishes_at_the_set_rates() {
 
 // Control replies under a full download queue (`network speed gsm`: 14.4 kbit/s each way).
 
-/// Long enough for the shaper to take the burst's first frames through its opening allowance and
-/// hold two more behind them (a second frame leaves 0.8 s after the first): the queue is full
-/// until about 1.6 s, and it is then that a reply needs the reserve.
-fn settle() {
-    std::thread::sleep(Duration::from_millis(1000));
+/// Waits for the shaper to take the burst's first frames through its opening allowance and hold
+/// more behind them until its download queue has no room for another full frame (a second frame
+/// leaves 0.8 s after the first): the queue stays full until about 1.6 s, and it is then that a
+/// reply needs the reserve.
+fn until_download_full(n: &Nat) {
+    let start = Instant::now();
+    while n.download_room() != Some(0) {
+        assert!(start.elapsed() < Duration::from_secs(5), "the download queue never filled: room {:?}", n.download_room());
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 /// A datagram payload that makes a 1500-byte frame: at 14.4 kbit/s the queue (24288 bits)
@@ -996,7 +1001,7 @@ fn full_download_queue() -> (Nat, std::thread::JoinHandle<()>) {
     let (port, server) = burst_server(40, FILL);
     let (_, mut n) = shaped(cond(14_400.0, 14_400.0, 0, 0));
     n.transmit(&udp_frame(SocketAddrV4::new(GUEST, 40020), SocketAddrV4::new(GW, port), b"go"));
-    settle();
+    until_download_full(&n);
     (n, server)
 }
 
@@ -1028,7 +1033,7 @@ fn a_syn_gets_its_syn_ack_though_the_download_queue_is_full() {
     g.until("established", |g| g.sock(warm).state() == tcp::State::Established);
     let (port_udp, server) = burst_server(40, FILL);
     g.nat.transmit(&udp_frame(SocketAddrV4::new(GUEST, 40021), SocketAddrV4::new(GW, port_udp), b"go"));
-    settle();
+    until_download_full(&g.nat);
     let _h = g.connect(port, 49180);
     g.send_once(); // one SYN, never retransmitted: the SYN-ACK must be the NAT's first answer
     let f = next_frame(&mut g.nat, Duration::from_secs(20), |f| tcp_flags(f) == Some((true, true)));
@@ -1051,7 +1056,7 @@ fn a_guests_data_gets_its_ack_though_the_download_queue_is_full() {
     g.until("established", |g| g.sock(h).state() == tcp::State::Established);
     let (port_udp, burst) = burst_server(40, FILL);
     g.nat.transmit(&udp_frame(SocketAddrV4::new(GUEST, 40022), SocketAddrV4::new(GW, port_udp), b"go"));
-    settle();
+    until_download_full(&g.nat);
     g.sock(h).send_slice(&[9u8; 32]).expect("send");
     g.send_once();
     let ack = next_frame(&mut g.nat, Duration::from_secs(20), |f| packet::is_control(f) && tcp_flags(f) == Some((false, true)));
@@ -1075,10 +1080,10 @@ fn control_frames_past_a_full_queue_hold_a_bounded_reserve_and_bulk_is_still_ref
     for _ in 0..2000 {
         n.transmit(&arp_request(GW));
     }
-    settle();
     // Drain until the first reply comes out from behind the bulk (about 2 s at 14.4 kbit/s: the
-    // two full frames ahead of it), then a moment more. Draining the whole reserve would take
-    // 13 s at this rate (#795); how many replies the reserve takes is `shape`'s
+    // two full frames ahead of it), then a moment more (a 42-byte reply leaves every 23 ms).
+    // Draining the whole reserve would take 13 s at this rate (#795); how many replies the
+    // reserve takes is `shape`'s
     // `control_frames_use_a_bounded_reserve_when_bulk_finds_the_queue_full`.
     let (mut arp, mut bulk) = (0, 0);
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -1092,7 +1097,7 @@ fn control_frames_past_a_full_queue_hold_a_bounded_reserve_and_bulk_is_still_ref
             }
         }
         if arp > 0 && more.is_none() {
-            more = Some(Instant::now() + Duration::from_millis(200));
+            more = Some(Instant::now() + Duration::from_millis(50));
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -1114,6 +1119,14 @@ fn lossy(up: f64, down: f64, seed: u64) -> (Arc<std::sync::Mutex<sim_core::netwo
 
 fn is_echo_reply(f: &[u8]) -> bool {
     f.len() > 34 && f[23] == packet::PROTO_ICMP && f[34] == packet::ICMP_ECHO_REPLY
+}
+
+/// The next payload a host UDP server reads within `limit`: a positive check ends at its
+/// datagram instead of waiting out a quiet window.
+fn received_one(server: &UdpSocket, limit: Duration) -> Option<Vec<u8>> {
+    server.set_read_timeout(Some(limit)).expect("timeout");
+    let mut b = [0u8; 64];
+    server.recv_from(&mut b).ok().map(|(n, _)| b[..n].to_vec())
 }
 
 /// The payloads a host UDP server reads until it has been quiet for `quiet`.
@@ -1145,7 +1158,7 @@ fn full_upload_loss_drops_the_guests_datagrams_and_pings_but_never_arp() {
     assert_eq!(shared.lock().expect("network").set_loss("none"), Ok(()));
     std::thread::sleep(Duration::from_millis(120));
     n.transmit(&udp_frame(src, dst, b"back"));
-    assert_eq!(received(&server, Duration::from_secs(2)), [b"back".to_vec()]);
+    assert_eq!(received_one(&server, Duration::from_secs(5)), Some(b"back".to_vec()));
     n.transmit(&ping_frame(GW, 0x99, 2, b"back"));
     assert!(next_frame(&mut n, Duration::from_secs(5), is_echo_reply).is_some());
 }
@@ -1168,7 +1181,7 @@ fn a_shut_data_gate_drops_the_guests_traffic_until_it_opens() {
     gate.store(false, std::sync::atomic::Ordering::Relaxed);
     std::thread::sleep(Duration::from_millis(120));
     n.transmit(&udp_frame(src, dst, b"on"));
-    assert_eq!(received(&server, Duration::from_secs(2)), [b"on".to_vec()]);
+    assert_eq!(received_one(&server, Duration::from_secs(5)), Some(b"on".to_vec()));
     n.transmit(&ping_frame(GW, 0x98, 2, b"on"));
     assert!(next_frame(&mut n, Duration::from_secs(5), is_echo_reply).is_some());
 }
