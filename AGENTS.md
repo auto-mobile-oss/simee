@@ -200,7 +200,7 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `apps/emu`: the Android emulator binary, a drop-in for the SDK's `emulator`; modules in [apps/emu/MAP.md](apps/emu/MAP.md).
 - `ondevice`: what runs inside a device: the Android Gradle build (CtrlProxy and the modules imported with it from AutoMobile) and the iOS xcodegen project; Apache-2.0 like the rest of simee (`ondevice/android` imported from AutoMobile, `ondevice/NOTICE`); modules in [ondevice/MAP.md](ondevice/MAP.md).
 - `desktop`: the Rune desktop app, one window for both platforms (separate workspace); modules in [desktop/MAP.md](desktop/MAP.md).
-- `tear`: Tear model tests (seeded action sequences, shrunk counterexamples, replay tokens) against real simee code: lock files, state locks, the console's redir table (separate workspace; `tear test tear/Cargo.toml`); modules in [tear/MAP.md](tear/MAP.md).
+- `tear`: Tear model tests (seeded action sequences, shrunk counterexamples, replay tokens) against real simee code: locks, queues, the mutation journal, protocol state machines and decoders (separate workspace; run with `scripts/tear.sh test`, never a bare `tear test`, which can run a stale binary; nightly in CI, not on pull requests; [docs/tear.md](docs/tear.md)); modules in [tear/MAP.md](tear/MAP.md).
 - `website`: the public site, a Rune app in web document mode (separate workspace); modules in [website/MAP.md](website/MAP.md).
 - `xtask`: `cargo xtask check`: `scripts/check.sh`'s steps as a Rust program; modules in [xtask/MAP.md](xtask/MAP.md).
 - `scripts`: build, check, bench and harness scripts; modules in [scripts/MAP.md](scripts/MAP.md).
