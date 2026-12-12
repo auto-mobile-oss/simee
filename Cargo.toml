@@ -92,6 +92,9 @@ crc32fast = { version = "1", default-features = false, features = ["std"] }
 # zlib-rs: ~2x miniz_oxide's inflate on a gzip kernel; runtime_detection lets it use the CPU's
 # crc32 instructions.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+# Reading the SDK's zip archives (emu-sdk's `archive`, #3671): one code path on every host, so
+# Windows (no `unzip`) and minimal Linux images provision too. Inflate through flate2 above.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # Host entropy (sim-core's `entropy`): one call on unix and Windows, which has no /dev/urandom.
 getrandom = { version = "0.4", default-features = false }
 libc = { version = "0.2", default-features = false }

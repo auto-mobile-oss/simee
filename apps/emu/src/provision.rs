@@ -560,9 +560,8 @@ mod tests {
 
     #[test]
     fn accepting_the_android_sdk_license_installs_the_dhu_and_a_second_run_keeps_it() {
-        // curl fetches the archive and unzip unpacks it.
-        if !emu_sdk::testing::have_tools("accepting_the_android_sdk_license_installs_the_dhu_and_a_second_run_keeps_it", &["curl", "unzip"])
-        {
+        // curl fetches the archive.
+        if !emu_sdk::testing::have_tools("accepting_the_android_sdk_license_installs_the_dhu_and_a_second_run_keeps_it", &["curl"]) {
             return;
         }
         let (work, sdk) = dhu_sandbox("dhu-accept");

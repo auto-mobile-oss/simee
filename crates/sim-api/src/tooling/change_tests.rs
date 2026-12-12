@@ -1,6 +1,5 @@
 //! `tooling_stage`, `tooling_apply` and `tooling_rollback` over local `file://` archives: no
-//! network, and an inventory the test controls. They unpack with `unzip`, so Unix only.
-#![cfg(unix)]
+//! network, and an inventory the test controls.
 
 use std::cell::Cell;
 use std::fs;
@@ -17,14 +16,8 @@ use crate::progress::{CallHooks, with_call_hooks};
 
 const ID: &str = "platform-tools";
 
-fn have_unzip(test: &str) -> bool {
-    let on_path = |tool: &str| std::env::var_os("PATH").is_some_and(|dirs| std::env::split_paths(&dirs).any(|d| d.join(tool).is_file()));
-    let found = on_path("unzip") && on_path("curl");
-    if !found {
-        assert!(std::env::var_os("CI").is_none(), "{test}: curl and unzip are missing on a CI host");
-        eprintln!("SKIP {test}: curl or unzip missing");
-    }
-    found
+fn have_curl(test: &str) -> bool {
+    emu_sdk::testing::have_tools(test, &["curl"])
 }
 
 fn archive(work: &Path, revision: &str) -> Download {
@@ -145,7 +138,7 @@ fn status(r: &Value) -> &str {
 
 #[test]
 fn stage_asks_first_and_changes_nothing_installed() {
-    if !have_unzip("stage_asks_first_and_changes_nothing_installed") {
+    if !have_curl("stage_asks_first_and_changes_nothing_installed") {
         return;
     }
     let w = World::new("stage-asks");
@@ -169,7 +162,7 @@ fn stage_asks_first_and_changes_nothing_installed() {
 
 #[test]
 fn stage_skips_what_is_not_an_update_and_refuses_a_downgrade_by_name() {
-    if !have_unzip("stage_skips_what_is_not_an_update_and_refuses_a_downgrade_by_name") {
+    if !have_curl("stage_skips_what_is_not_an_update_and_refuses_a_downgrade_by_name") {
         return;
     }
     let w = World::new("stage-skip");
@@ -191,7 +184,7 @@ fn stage_skips_what_is_not_an_update_and_refuses_a_downgrade_by_name() {
 
 #[test]
 fn stage_refuses_without_room_and_says_the_numbers() {
-    if !have_unzip("stage_refuses_without_room_and_says_the_numbers") {
+    if !have_curl("stage_refuses_without_room_and_says_the_numbers") {
         return;
     }
     let w = World::new("stage-space");
@@ -207,7 +200,7 @@ fn stage_refuses_without_room_and_says_the_numbers() {
 
 #[test]
 fn a_pin_and_never_refuse_even_with_a_persons_yes() {
-    if !have_unzip("a_pin_and_never_refuse_even_with_a_persons_yes") {
+    if !have_curl("a_pin_and_never_refuse_even_with_a_persons_yes") {
         return;
     }
     let w = World::new("pin-never");
@@ -225,7 +218,7 @@ fn a_pin_and_never_refuse_even_with_a_persons_yes() {
 
 #[test]
 fn auto_stages_unasked_only_what_the_lock_names() {
-    if !have_unzip("auto_stages_unasked_only_what_the_lock_names") {
+    if !have_curl("auto_stages_unasked_only_what_the_lock_names") {
         return;
     }
     let w = World::new("auto-lock");
@@ -256,7 +249,7 @@ fn staged_world(name: &str) -> World {
 
 #[test]
 fn apply_asks_then_switches_keeps_the_old_copy_and_rollback_restores_it() {
-    if !have_unzip("apply_asks_then_switches_keeps_the_old_copy_and_rollback_restores_it") {
+    if !have_curl("apply_asks_then_switches_keeps_the_old_copy_and_rollback_restores_it") {
         return;
     }
     let w = staged_world("apply-roll");
@@ -289,7 +282,7 @@ fn apply_asks_then_switches_keeps_the_old_copy_and_rollback_restores_it() {
 
 #[test]
 fn apply_never_downgrades_and_a_pin_refuses_it() {
-    if !have_unzip("apply_never_downgrades_and_a_pin_refuses_it") {
+    if !have_curl("apply_never_downgrades_and_a_pin_refuses_it") {
         return;
     }
     let w = World::new("apply-down");
@@ -310,7 +303,7 @@ fn apply_never_downgrades_and_a_pin_refuses_it() {
 
 #[test]
 fn a_running_device_blocks_a_switch_and_idle_waits_for_it() {
-    if !have_unzip("a_running_device_blocks_a_switch_and_idle_waits_for_it") {
+    if !have_curl("a_running_device_blocks_a_switch_and_idle_waits_for_it") {
         return;
     }
     let w = staged_world("apply-busy");
@@ -335,7 +328,7 @@ fn a_running_device_blocks_a_switch_and_idle_waits_for_it() {
 
 #[test]
 fn unknown_use_switches_now_but_cannot_promise_idle() {
-    if !have_unzip("unknown_use_switches_now_but_cannot_promise_idle") {
+    if !have_curl("unknown_use_switches_now_but_cannot_promise_idle") {
         return;
     }
     let w = staged_world("apply-unknown");
@@ -349,7 +342,7 @@ fn unknown_use_switches_now_but_cannot_promise_idle() {
 
 #[test]
 fn a_wait_ends_when_the_caller_cancels_or_the_time_is_up() {
-    if !have_unzip("a_wait_ends_when_the_caller_cancels_or_the_time_is_up") {
+    if !have_curl("a_wait_ends_when_the_caller_cancels_or_the_time_is_up") {
         return;
     }
     let w = staged_world("apply-wait");
@@ -366,7 +359,7 @@ fn a_wait_ends_when_the_caller_cancels_or_the_time_is_up() {
 
 #[test]
 fn auto_applies_unasked_only_to_an_idle_target_a_lock_names() {
-    if !have_unzip("auto_applies_unasked_only_to_an_idle_target_a_lock_names") {
+    if !have_curl("auto_applies_unasked_only_to_an_idle_target_a_lock_names") {
         return;
     }
     let w = staged_world("apply-auto");
@@ -386,7 +379,7 @@ fn auto_applies_unasked_only_to_an_idle_target_a_lock_names() {
 
 #[test]
 fn a_rollback_copy_past_its_seven_days_is_refused_and_pruned() {
-    if !have_unzip("a_rollback_copy_past_its_seven_days_is_refused_and_pruned") {
+    if !have_curl("a_rollback_copy_past_its_seven_days_is_refused_and_pruned") {
         return;
     }
     let w = staged_world("rollback-aged");
@@ -419,7 +412,7 @@ fn a_rollback_copy_past_its_seven_days_is_refused_and_pruned() {
 
 #[test]
 fn rollback_with_nothing_to_restore_says_so() {
-    if !have_unzip("rollback_with_nothing_to_restore_says_so") {
+    if !have_curl("rollback_with_nothing_to_restore_says_so") {
         return;
     }
     let w = World::new("rollback-none");

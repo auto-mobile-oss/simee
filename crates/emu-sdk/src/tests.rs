@@ -178,7 +178,7 @@ fn sha1_known_values() {
 /// unpacked and moved into place.
 #[test]
 fn installs_from_a_local_archive() {
-    if !have_tools("installs_from_a_local_archive", &["curl", "unzip"]) {
+    if !have_tools("installs_from_a_local_archive", &["curl"]) {
         return;
     }
     let work = scratch("install");
@@ -277,23 +277,14 @@ fn revisions_parse() {
 }
 
 #[test]
-fn renderer_unzip_patterns() {
-    let args: Vec<String> =
-        renderer::unzip_args(Path::new("/dl/e.zip.part"), Path::new("/tmp/u")).iter().map(|a| a.to_string_lossy().into_owned()).collect();
-    assert_eq!(
-        args,
-        [
-            "-q",
-            "/dl/e.zip.part",
-            "emulator/lib64/*",
-            "emulator/LICENSE",
-            "emulator/NOTICE.txt",
-            "-x",
-            "emulator/lib64/qt/*",
-            "-d",
-            "/tmp/u"
-        ]
-    );
+fn renderer_member_patterns() {
+    for name in ["emulator/lib64/libgfxstream_backend.so", "emulator/lib64/vulkan/libvulkan.so", "emulator/LICENSE", "emulator/NOTICE.txt"]
+    {
+        assert!(renderer::wanted(name), "{name}");
+    }
+    for name in ["emulator/lib64/qt/lib/QtCore.dylib", "emulator/emulator", "emulator/lib/advancedFeatures.ini", "emulator/LICENSE.old"] {
+        assert!(!renderer::wanted(name), "{name}");
+    }
     let m = renderer::Marker { revision: "37.3.10".parse().expect("rev"), sha1: "ab".repeat(20), url: "https://x/e.zip".into() };
     assert_eq!(m.to_string().parse::<renderer::Marker>().expect("marker round trip"), m);
     assert!("Pkg.Revision=37\n".parse::<renderer::Marker>().is_err());
@@ -443,15 +434,29 @@ fn renderer_choice_skips_a_foreign_arch_prefers_newer_and_honors_the_override() 
     let _ = std::fs::remove_dir_all(custom);
 }
 
-/// Zips `<work>/<src>/emulator` with `/usr/bin/zip -y` (symlinks stored as links) and returns its
-/// `Download` for revision `rev`.
-#[cfg(unix)]
+/// Zips `<work>/<src>/emulator` as `zip -y` would (symlinks stored as links, mode 0120777) and
+/// returns its `Download` for revision `rev`.
 fn zip_emulator(work: &Path, src: &str, rev: &str) -> Download {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>, u32)>) {
+        for e in std::fs::read_dir(dir).expect("ls").flatten() {
+            let p = e.path();
+            let rel = p.strip_prefix(base).expect("prefix").to_string_lossy().replace('\\', "/");
+            let t = e.file_type().expect("type");
+            if t.is_symlink() {
+                out.push((rel, std::fs::read_link(&p).expect("readlink").to_string_lossy().into_owned().into_bytes(), 0o120_777));
+            } else if t.is_dir() {
+                walk(base, &p, out);
+            } else {
+                out.push((rel, std::fs::read(&p).expect("read"), 0o100_644));
+            }
+        }
+    }
     let zip = work.join(format!("emulator-darwin_aarch64-{src}.zip"));
-    let _ = std::fs::remove_file(&zip);
-    let ok = Command::new("/usr/bin/zip").current_dir(work.join(src)).arg("-qry").arg(&zip).arg("emulator").status().expect("zip");
-    assert!(ok.success());
-    let bytes = std::fs::read(&zip).expect("read zip");
+    let mut entries = Vec::new();
+    walk(&work.join(src), &work.join(src).join("emulator"), &mut entries);
+    let entries: Vec<(&str, &[u8], u32)> = entries.iter().map(|(n, d, m)| (n.as_str(), d.as_slice(), *m)).collect();
+    let bytes = crate::testing::stored_zip_modes(&entries);
+    std::fs::write(&zip, &bytes).expect("write zip");
     Download {
         path: renderer::PACKAGE.into(),
         revision: rev.parse().expect("rev"),
@@ -465,7 +470,6 @@ fn zip_emulator(work: &Path, src: &str, rev: &str) -> Download {
 }
 
 /// A tree shaped like the emulator package under `<work>/<src>/emulator`.
-#[cfg(unix)]
 fn fake_emulator_tree(work: &Path, src: &str, backend: bool) {
     let e = work.join(src).join("emulator");
     for d in ["lib64/qt/lib", "lib64/vulkan/layers", "lib64/gles_angle", "lib", "bin64"] {
@@ -497,13 +501,12 @@ fn fake_emulator_tree(work: &Path, src: &str, backend: bool) {
     std::os::windows::fs::symlink_file("libprotobuf.28.4.0.dylib", e.join("lib64/libprotobuf.dylib")).expect("symlink");
 }
 
-/// Files under `dir`, relative, sorted; symlinks as `name -> target`.
-#[cfg(unix)]
+/// Files under `dir`, relative with `/`, sorted; symlinks as `name -> target`.
 fn tree(dir: &Path) -> Vec<String> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
         for e in std::fs::read_dir(dir).expect("ls").flatten() {
             let p = e.path();
-            let rel = p.strip_prefix(base).expect("prefix").to_string_lossy().into_owned();
+            let rel = p.strip_prefix(base).expect("prefix").to_string_lossy().replace('\\', "/");
             let t = e.file_type().expect("type");
             if t.is_symlink() {
                 out.push(format!("{rel} -> {}", std::fs::read_link(&p).expect("readlink").display()));
@@ -522,12 +525,11 @@ fn tree(dir: &Path) -> Vec<String> {
 
 /// The renderer install path, offline: only lib64 (minus Qt) and the license files are
 /// unpacked, symlinks survive, a marker and `current` are written, the archive is deleted, and a
-/// newer revision replaces the older one. Unix only: it zips with `/usr/bin/zip` and unpacks with
-/// `unzip`, neither on a Windows host.
-#[cfg(unix)]
+/// newer revision replaces the older one. On Windows a link member is unpacked as a copy of its
+/// target.
 #[test]
 fn installs_renderer_from_a_local_archive() {
-    if !have_tools("installs_renderer_from_a_local_archive", &["/usr/bin/zip", "curl", "unzip"]) {
+    if !have_tools("installs_renderer_from_a_local_archive", &["curl"]) {
         return;
     }
     let work = scratch("renderer");
@@ -550,7 +552,7 @@ fn installs_renderer_from_a_local_archive() {
         "lib64/libemugl_common.dylib",
         backend.as_str(),
         "lib64/libprotobuf.28.4.0.dylib",
-        "lib64/libprotobuf.dylib -> libprotobuf.28.4.0.dylib",
+        if cfg!(windows) { "lib64/libprotobuf.dylib" } else { "lib64/libprotobuf.dylib -> libprotobuf.28.4.0.dylib" },
         "lib64/vulkan/MoltenVK_icd.json",
         "lib64/vulkan/layers/VkLayer_khronos_validation.json",
         "lib64/vulkan/libvulkan.dylib",
@@ -692,14 +694,9 @@ fn write_sparse_skips_zero_blocks_and_keeps_contents() {
     assert_eq!((len, written), (0, 0));
 }
 
-/// A system image installs with its disk images sparse and everything else as unzip leaves it.
-/// Unix only: it unpacks with `unzip`, which a Windows host doesn't have.
-#[cfg(unix)]
+/// A system image installs with its disk images sparse and everything else unpacked as is.
 #[test]
 fn installs_system_images_with_sparse_disks() {
-    if !have_tools("installs_system_images_with_sparse_disks", &["unzip"]) {
-        return;
-    }
     let work = scratch("sparse-install");
     let mut system = vec![0u8; 2 << 20];
     system[4096..8192].fill(7);
@@ -827,8 +824,8 @@ mod dhu_tests {
     }
 
     /// A DHU download of `zip` bytes served from a file; `rev` names its file.
-    /// What an install through [`served`] runs: curl fetches the `file://` URL, unzip unpacks it.
-    const INSTALL_TOOLS: &[&str] = &["curl", "unzip"];
+    /// What an install through [`served`] runs: curl fetches the `file://` URL.
+    const INSTALL_TOOLS: &[&str] = &["curl"];
 
     fn served(work: &Path, zip: &[u8]) -> Download {
         let file = work.join("desktop-head-unit-linux_r2.0.zip");
@@ -1113,7 +1110,7 @@ mod dhu_tests {
         }
         let work = scratch("dhu-symlink");
         // The program is a symlink (mode 0120777) to a file in the archive: a relative target,
-        // which every unzip creates, so the refusal is ours and not the extractor's.
+        // which the unpack creates on unix, so the refusal is ours and not the extractor's.
         let zip =
             crate::testing::stored_zip_modes(&[("auto/real", b"#!/bin/sh\n", 0o100600), ("auto/desktop-head-unit", b"real", 0o120777)]);
         let sdk = sdk_in(&work);
@@ -1141,7 +1138,6 @@ mod dhu_tests {
 }
 
 /// A `platform-tools` archive at `revision` (written under `work`) and its download.
-#[cfg(unix)]
 fn platform_tools(work: &Path, revision: &str) -> Download {
     let zip = work.join(format!("platform-tools_r{revision}.zip"));
     let props = format!("Pkg.Revision={revision}\n");
@@ -1160,18 +1156,16 @@ fn platform_tools(work: &Path, revision: &str) -> Download {
     }
 }
 
-#[cfg(unix)]
 fn adb_of(sdk: &Sdk) -> String {
     std::fs::read_to_string(sdk.root().join("platform-tools/adb")).expect("adb")
 }
 
 /// Stage leaves the install alone; apply switches it and keeps the replaced copy; the next apply
 /// replaces that copy; rollback swaps back (and can itself be rolled back); every switch is in the
-/// history. Unix only: it unpacks with `unzip`.
-#[cfg(unix)]
+/// history.
 #[test]
 fn stage_apply_and_rollback_keep_one_previous_copy() {
-    if !have_tools("stage_apply_and_rollback_keep_one_previous_copy", &["curl", "unzip"]) {
+    if !have_tools("stage_apply_and_rollback_keep_one_previous_copy", &["curl"]) {
         return;
     }
     let work = scratch("stage");
@@ -1260,7 +1254,7 @@ fn stage_apply_and_rollback_keep_one_previous_copy() {
 #[cfg(unix)]
 #[test]
 fn apply_discards_an_incomplete_install_and_redoes_an_interrupted_stage() {
-    if !have_tools("apply_discards_an_incomplete_install_and_redoes_an_interrupted_stage", &["curl", "unzip"]) {
+    if !have_tools("apply_discards_an_incomplete_install_and_redoes_an_interrupted_stage", &["curl"]) {
         return;
     }
     let work = scratch("stage-incomplete");
@@ -1349,7 +1343,7 @@ fn platform_tools_xml_only(work: &Path, name: &str, adb: &str) -> Download {
 #[cfg(unix)]
 #[test]
 fn rollback_to_the_same_revision_keeps_the_copy_it_replaced() {
-    if !have_tools("rollback_to_the_same_revision_keeps_the_copy_it_replaced", &["curl", "unzip"]) {
+    if !have_tools("rollback_to_the_same_revision_keeps_the_copy_it_replaced", &["curl"]) {
         return;
     }
     let work = scratch("stage-same-rev");
@@ -1397,7 +1391,7 @@ fn rollback_to_the_same_revision_keeps_the_copy_it_replaced() {
 #[cfg(unix)]
 #[test]
 fn concurrent_installs_of_one_package_leave_it_complete() {
-    if !have_tools("concurrent_installs_of_one_package_leave_it_complete", &["curl", "unzip"]) {
+    if !have_tools("concurrent_installs_of_one_package_leave_it_complete", &["curl"]) {
         return;
     }
     let work = scratch("stage-concurrent");
@@ -1503,10 +1497,9 @@ fn prune_removes_what_interrupted_runs_left() {
 
 /// A renderer install whose rollback record can't be written still succeeds: the switch has
 /// happened, and the history says so.
-#[cfg(unix)]
 #[test]
 fn renderer_install_survives_a_failed_previous_record() {
-    if !have_tools("renderer_install_survives_a_failed_previous_record", &["/usr/bin/zip", "curl", "unzip"]) {
+    if !have_tools("renderer_install_survives_a_failed_previous_record", &["curl"]) {
         return;
     }
     let work = scratch("renderer-previous-fails");
@@ -1525,7 +1518,6 @@ fn renderer_install_survives_a_failed_previous_record() {
     let _ = std::fs::remove_dir_all(work);
 }
 
-#[cfg(unix)]
 /// A plan for a local AAR whose size and SHA-256 are its own, as `file://`.
 fn tracing_plan(work: &Path, entries: &[(&str, &[u8])]) -> tracing::Plan {
     let aar = work.join("tracing-perfetto-binary-1.0.1.aar");
@@ -1565,7 +1557,6 @@ fn sha256_of_a_file_is_streamed_and_lowercase() {
 }
 
 /// An archive that isn't the pinned one is deleted and never unpacked.
-#[cfg(unix)]
 #[test]
 fn a_tracing_archive_that_differs_from_its_pin_is_refused_and_deleted() {
     if !have_tools("a_tracing_archive_that_differs_from_its_pin_is_refused_and_deleted", &["curl"]) {
@@ -1588,11 +1579,10 @@ fn a_tracing_archive_that_differs_from_its_pin_is_refused_and_deleted() {
 }
 
 /// A verified archive unpacks to one library per ABI and a marker; installing again replaces it;
-/// an archive without a required ABI installs nothing. Unix only: it unpacks with `unzip`.
-#[cfg(unix)]
+/// an archive without a required ABI installs nothing.
 #[test]
 fn installs_the_tracing_library_per_abi_from_a_local_archive() {
-    if !have_tools("installs_the_tracing_library_per_abi_from_a_local_archive", &["curl", "unzip"]) {
+    if !have_tools("installs_the_tracing_library_per_abi_from_a_local_archive", &["curl"]) {
         return;
     }
     let work = scratch("tracing-ok");
@@ -1638,7 +1628,7 @@ fn a_canceled_stage_stops_the_download_and_leaves_the_install_alone() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    if !have_tools("a_canceled_stage_stops_the_download_and_leaves_the_install_alone", &["curl", "unzip", "sh"]) {
+    if !have_tools("a_canceled_stage_stops_the_download_and_leaves_the_install_alone", &["curl", "sh"]) {
         return;
     }
     let work = scratch("cancel");
@@ -1678,10 +1668,9 @@ fn a_canceled_stage_stops_the_download_and_leaves_the_install_alone() {
 
 /// Rolling the renderer back points `current` at the revision it replaced, which becomes the
 /// rollback copy in turn; with no rollback copy installed it says so.
-#[cfg(unix)]
 #[test]
 fn renderer_rollback_swaps_current_and_its_rollback_copy() {
-    if !have_tools("renderer_rollback_swaps_current_and_its_rollback_copy", &["/usr/bin/zip", "curl", "unzip"]) {
+    if !have_tools("renderer_rollback_swaps_current_and_its_rollback_copy", &["curl"]) {
         return;
     }
     let work = scratch("renderer-rollback");
@@ -1746,7 +1735,7 @@ fn arm64_linux_gets_the_pinned_adb_only_where_google_has_none() {
 #[cfg(unix)]
 #[test]
 fn install_adb_checks_the_sha256_pin_and_installs_as_platform_tools() {
-    if !have_tools("install_adb_checks_the_sha256_pin", &["curl", "unzip"]) {
+    if !have_tools("install_adb_checks_the_sha256_pin", &["curl"]) {
         return;
     }
     let work = scratch("adb-pin");
@@ -1776,7 +1765,7 @@ fn install_adb_checks_the_sha256_pin_and_installs_as_platform_tools() {
 #[cfg(unix)]
 #[test]
 fn install_adb_takes_the_package_lock_before_fetching() {
-    if !have_tools("install_adb_takes_the_package_lock_before_fetching", &["curl", "unzip"]) {
+    if !have_tools("install_adb_takes_the_package_lock_before_fetching", &["curl"]) {
         return;
     }
     let work = scratch("adb-lock-order");
@@ -1803,7 +1792,7 @@ fn install_adb_takes_the_package_lock_before_fetching() {
 #[cfg(unix)]
 #[test]
 fn install_new_rechecks_right_after_the_lock() {
-    if !have_tools("install_new_rechecks_right_after_the_lock", &["curl", "unzip"]) {
+    if !have_tools("install_new_rechecks_right_after_the_lock", &["curl"]) {
         return;
     }
     let work = scratch("new-recheck");
@@ -1833,7 +1822,7 @@ fn install_new_rechecks_right_after_the_lock() {
 #[cfg(unix)]
 #[test]
 fn concurrent_installs_of_a_missing_package_download_once() {
-    if !have_tools("concurrent_installs_of_a_missing_package_download_once", &["curl", "unzip"]) {
+    if !have_tools("concurrent_installs_of_a_missing_package_download_once", &["curl"]) {
         return;
     }
     let work = scratch("new-once");

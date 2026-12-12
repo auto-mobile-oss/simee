@@ -7,7 +7,6 @@
 //! (`apps/emu/build.rs`) can name a stable path. Installing a revision keeps the others: the one
 //! `current` named before is the rollback copy ([`PREVIOUS`]) and [`crate::Sdk::prune`] removes
 //! superseded revisions past retention.
-use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -70,15 +69,11 @@ pub fn sdk_arch_mismatch(sdk_root: &Path) -> Option<String> {
     (have != host).then(|| format!("the SDK's emulator/lib64 is built for {have}, this host runs {host}"))
 }
 
-/// `/usr/bin/unzip` arguments that unpack just the renderer from `archive` into `dest`.
-pub fn unzip_args(archive: &Path, dest: &Path) -> Vec<OsString> {
-    let mut args: Vec<OsString> = vec!["-q".into(), archive.into()];
-    args.extend(INCLUDE.iter().map(OsString::from));
-    args.push("-x".into());
-    args.extend(EXCLUDE.iter().map(OsString::from));
-    args.push("-d".into());
-    args.push(dest.into());
-    args
+/// Whether the archive member `name` is part of the renderer: it matches one of [`INCLUDE`] and
+/// none of [`EXCLUDE`] (`unzip`-style wildcards, a `*` crossing directories).
+pub fn wanted(name: &str) -> bool {
+    use crate::archive::wildcard;
+    INCLUDE.iter().any(|p| wildcard(p, name)) && !EXCLUDE.iter().any(|p| wildcard(p, name))
 }
 
 /// The contents of [`MARKER`].

@@ -290,13 +290,11 @@ if [[ $mode == changed && -n $changed ]] && ! command grep -qvE '\.md$|^docs/|\.
   finish
 fi
 
-# Without zip and unzip, the tests that install or provision from an archive (emu-sdk's installer
-# and dhu tests, emu's provision tests) print SKIP and return instead of running (#1583).
-if [[ $(uname -s) == Linux ]]; then
-  missing=$(for t in zip unzip; do command -v "$t" >/dev/null 2>&1 || printf '%s ' "$t"; done)
-  if [[ -n $missing ]]; then
-    echo "check: warning: ${missing}missing (apt-get install zip unzip): the tests that install from an archive (emu-sdk's installer and dhu tests, emu's provision tests) will SKIP, and CI runs them" >&2
-  fi
+# Without curl, the tests that install or provision from an archive (emu-sdk's installer and dhu
+# tests, emu's provision tests) print SKIP and return instead of running (#1583). Archives unpack
+# in-process (#3671), so neither zip nor unzip is needed.
+if [[ $(uname -s) == Linux ]] && ! command -v curl >/dev/null 2>&1; then
+  echo "check: warning: curl missing (apt-get install curl): the tests that install from an archive (emu-sdk's installer and dhu tests, emu's provision tests) will SKIP, and CI runs them" >&2
 fi
 
 # The python checks (they read the tree, not the build) run in a lane beside the cargo steps.
