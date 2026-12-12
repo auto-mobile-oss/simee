@@ -71,6 +71,7 @@ the JSON-lines unix socket API:
   - `segments.rs` the 2 s fMP4 segments (`Cutter` in memory, shared with the ring), `init.mp4` and `index.jsonl`;
   - `ring.rs` `record_ring` and `record_save` (#1049: the ring's worker in the owner, saves rebased through `tfdt_base_ns`, admission's reservation);
   - `status.rs`;
+  - `stock.rs` the stock path of `record_start` and `record_stop` on Android, #3436 (`adb shell screenrecord` chained past its 180 s limit, the files pulled and cut into the same segments with the host's ffmpeg; `stock_tests.rs` on a fake adb);
   - tests on fake media everywhere unix and, with `--features openh264`, on the real encoder and `simee-whep-tests`' synthetic display),
 - server and client (`lib.rs`)
 - the performance store's `perf_*` (`perf.rs`)
