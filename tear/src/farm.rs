@@ -8,7 +8,8 @@
 //! stays, or, with `keep_text` false, a death between taking the lock and writing the text leaves
 //! a lock file alone; the seam is `sim-host`'s `tear` feature), `Boot` (the host loop of
 //! `crates/sim-api/src/farm.rs`: admit through `hold_for_queue` and `apply_ceiling`, and only then
-//! `Ticket::booting`), `Ceiling` (set or clear it, read it back), `Wait` (time passes) and `Queue`
+//! `Ticket::booting`; the device it starts keeps running after its ticket goes), `Stop` (a device
+//! ends), `Ceiling` (set or clear it, read it back), `Wait` (time passes) and `Queue`
 //! (read the order).
 //!
 //! Invariants: `fifo`: the boots ahead of a ticket are the live ones that joined before it, in
@@ -16,8 +17,10 @@
 //! exactly the live tickets' files (a dead holder's text and lock file are gone, a live one's
 //! stay); `seq-unique`: a new ticket's number is higher than every ticket and lock file present;
 //! `ceiling`: a boot the host loop starts never makes more devices run than the ceiling.
+//! The `farm-ceiling` test is the same model with its own planted bug.
 //!
-//! `--plant-bug` (`sweep-by-age`) sweeps a ticket by its text's age (20 ms) instead of by its lock.
+//! `--plant-bug`: `farm` (`sweep-by-age`) sweeps a ticket by its text's age (20 ms) instead of by
+//! its lock; `farm-ceiling` (`ignore-ceiling`) makes `apply_ceiling` admit anything.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -33,6 +36,7 @@ use sim_host::verdict::{Decision, Verdict};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World};
 
 const BUG: &str = "sweep-by-age";
+const CEILING_BUG: &str = "ignore-ceiling";
 const PROCS: u8 = 3;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -41,6 +45,7 @@ pub enum Act {
     Drop { proc: u8 },
     Kill { proc: u8, keep_text: bool },
     Boot { proc: u8 },
+    Stop { proc: u8 },
     Ceiling { n: u8 },
     Wait,
     Queue,
@@ -52,6 +57,8 @@ pub struct Farms {
     tickets: [Option<Ticket>; PROCS as usize],
     /// Processes whose boot the host loop started and that still hold their ticket.
     booting: BTreeSet<u8>,
+    /// Devices running on the host: they outlive their ticket, until a `Stop`.
+    devices: BTreeSet<u8>,
 }
 
 fn io(e: std::io::Error) -> Failure {
@@ -105,7 +112,8 @@ impl Host for FarmHost {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(io)?;
         seam::SWEEP_BY_AGE.store(ctx.bug.as_deref() == Some(BUG), Ordering::Relaxed);
-        Ok(Farms { farm: Farm::at(&dir), dir, tickets: Default::default(), booting: BTreeSet::new() })
+        seam::IGNORE_CEILING.store(ctx.bug.as_deref() == Some(CEILING_BUG), Ordering::Relaxed);
+        Ok(Farms { farm: Farm::at(&dir), dir, tickets: Default::default(), booting: BTreeSet::new(), devices: BTreeSet::new() })
     }
 
     fn act(&self, app: &mut Farms, action: Act, _ctx: &HostCtx) -> Result<Value, Failure> {
@@ -141,7 +149,7 @@ impl Host for FarmHost {
             }
             Act::Boot { proc } => {
                 let Some(t) = app.tickets[usize::from(proc)].as_mut() else { return Ok(json!({ "booted": false })) };
-                if app.booting.contains(&proc) {
+                if app.booting.contains(&proc) || app.devices.contains(&proc) {
                     return Ok(json!({ "booted": false }));
                 }
                 let ahead = t.ahead().map_err(io)?;
@@ -150,15 +158,20 @@ impl Host for FarmHost {
                 farm::hold_for_queue(&mut a, &ahead);
                 let ceiling = app.farm.ceiling().map_err(io)?;
                 if let Some(c) = ceiling {
-                    farm::apply_ceiling(&mut a, app.booting.len(), c);
+                    farm::apply_ceiling(&mut a, app.devices.len(), c);
                 }
                 let booted = a.verdict == Verdict::Admit;
                 if booted {
                     t.booting().map_err(io)?;
                     app.booting.insert(proc);
+                    app.devices.insert(proc);
                 }
                 let ahead: Vec<u64> = ahead.iter().filter_map(|q| proc_of(&q.devices)).collect();
-                json!({ "booted": booted, "ahead": ahead, "running": app.booting.len(), "ceiling": ceiling })
+                json!({ "booted": booted, "ahead": ahead, "running": app.devices.len(), "ceiling": ceiling })
+            }
+            Act::Stop { proc } => {
+                app.devices.remove(&proc);
+                json!({})
             }
             Act::Ceiling { n } => {
                 app.farm.set_ceiling((n > 0).then_some(usize::from(n))).map_err(io)?;
@@ -184,7 +197,10 @@ pub struct Model {
     live: Vec<(u8, u64)>,
 }
 
-pub struct FarmTest;
+/// The model, twice: one id per planted bug.
+pub struct FarmTest {
+    pub ceiling: bool,
+}
 
 impl Test for FarmTest {
     type State = Model;
@@ -192,10 +208,10 @@ impl Test for FarmTest {
 
     fn info(&self) -> TestInfo {
         TestInfo {
-            id: "farm".into(),
+            id: if self.ceiling { "farm-ceiling" } else { "farm" }.into(),
             description: Some("sim-host's boot queue over one directory: joins, holders that die, the ceiling".into()),
             max_steps: Some(12),
-            bug: Some(BUG.into()),
+            bug: Some(if self.ceiling { CEILING_BUG } else { BUG }.into()),
             hosts: vec!["farm".into()],
             ..TestInfo::default()
         }
@@ -216,13 +232,16 @@ impl Test for FarmTest {
                 c.push(Choice::exact(Act::Drop { proc }));
                 c.push(Choice::exact(Act::Kill { proc, keep_text: true }).weight(2));
                 c.push(Choice::exact(Act::Kill { proc, keep_text: false }));
-                c.push(Choice::exact(Act::Boot { proc }).weight(2));
+                c.push(Choice::exact(Act::Boot { proc }).weight(4));
             } else {
                 c.push(Choice::exact(Act::Join { proc }).weight(3));
             }
         }
+        for proc in 0..PROCS {
+            c.push(Choice::exact(Act::Stop { proc }));
+        }
         for n in 0..4 {
-            c.push(Choice::exact(Act::Ceiling { n }));
+            c.push(Choice::exact(Act::Ceiling { n }).weight(if n == 0 { 1 } else { 3 }));
         }
         c
     }

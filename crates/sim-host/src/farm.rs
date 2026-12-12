@@ -337,7 +337,7 @@ impl Ticket {
     }
 }
 
-/// What the Tear model turns on: the planted bug, which sweeps by a ticket's age.
+/// What the Tear models turn on: the planted bugs, a sweep by a ticket's age and a ceiling nobody applies.
 #[cfg(feature = "tear")]
 pub mod tear {
     use std::path::Path;
@@ -345,6 +345,8 @@ pub mod tear {
 
     /// Sweep a ticket by its file's age, not by its lock (the planted bug).
     pub static SWEEP_BY_AGE: AtomicBool = AtomicBool::new(false);
+    /// Admit past the ceiling (the planted bug of the `farm-ceiling` model).
+    pub static IGNORE_CEILING: AtomicBool = AtomicBool::new(false);
     /// How old a ticket's text may grow before the planted sweep takes it for dead.
     pub const STALE_MS: u128 = 20;
 
@@ -434,6 +436,10 @@ fn hold(a: &mut Admission, reason: String, admissible: usize) {
 /// of its devices are admissible, and a call that asks for more is held. No change when the new
 /// devices fit (or there are none).
 pub fn apply_ceiling(a: &mut Admission, running: usize, ceiling: usize) {
+    #[cfg(feature = "tear")]
+    if tear::IGNORE_CEILING.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let new = a.predicted.devices;
     if new == 0 || running + new <= ceiling {
         return;

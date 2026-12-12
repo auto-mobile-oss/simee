@@ -38,7 +38,8 @@ fn main() {
         Box::new(log_ring::LogRingTest),
         Box::new(ext4_image::Ext4ImageTest),
         Box::new(sparse::SparseTest),
-        Box::new(farm::FarmTest),
+        Box::new(farm::FarmTest { ceiling: false }),
+        Box::new(farm::FarmTest { ceiling: true }),
     ];
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");
