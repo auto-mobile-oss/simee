@@ -97,6 +97,7 @@ pub mod exe;
 pub mod fault;
 pub mod ffmpeg;
 pub mod fingerprint_enroll;
+pub mod focus_nav;
 pub mod fold;
 pub mod foreground;
 pub mod form_factor;
