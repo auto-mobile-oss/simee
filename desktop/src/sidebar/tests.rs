@@ -187,8 +187,8 @@ fn every_pane_builds_on_both_platforms() {
             (PaneId::CameraSources, _) => {
                 &["panel-camera-sources", "camera-sources", "camera-thumb:pattern:testcard", "camera-used:pattern:testcard"]
             }
-            // No recording plays in these scenes: the pane says how to get one.
-            (PaneId::Events, _) => &["panel-events", "rec-events-empty"],
+            // No recording plays in these scenes: the pane lists the device's SDK events.
+            (PaneId::Events, _) => &["panel-events", "sdk-search", "sdk-kind-crash"],
             (PaneId::Storyboard, _) => &["panel-storyboard", "storyboard-path", "storyboard-play", "storyboard-step"],
             (PaneId::Health, _) => &["panel-health", "health-summary", "health-area-android", "health-fix-android-images"],
         }
