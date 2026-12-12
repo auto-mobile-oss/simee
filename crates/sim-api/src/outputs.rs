@@ -266,6 +266,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             totals: {*: {count: number, bytes?: number}}, bytes?: number, note?: string, apple?: object}"#,
     ),
     (
+        "tooling_sdk",
+        r#"{setting: {path: string, exists: boolean}|null, sdk_root: string|null, source: string, warnings: [string],
+            state_file: string, unreadable?: string, changed?: boolean, note?: string}"#,
+    ),
+    (
         "tooling_install",
         r#"{platform: "android", method: string, done: number, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string}"#,
     ),
@@ -1238,6 +1243,21 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "pool_run",
         r#"{passes: [{pool: string, verdict?: "admit"|"hold"|"backoff", held_by?: string, actions?: [object], booted?: [string],
             failed?: [{device: string, error: string}], quarantined?: [string], removed?: [string], errors?: [string], error?: string}]}"#,
+    ),
+    (
+        "session_open",
+        r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",
+            requirement: object, lease: {owner: string, expires_at_ms: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}}"#,
+    ),
+    (
+        "session_close",
+        r#"{session: string, state: "closed", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create", requirement: object,
+            lease: {owner: string, expires_at_ms: number}, receipt: object, released: boolean, reset: boolean, close_reason: string, reset_error?: string}"#,
+    ),
+    (
+        "sessions",
+        r#"{sessions: [{session: string, state: "open"|"closed"|"failed", device: string, platform: "android"|"ios", owner: string,
+            admission?: "reuse"|"create", requirement: object, lease: {owner: string, expires_at_ms: number}, receipt: object}]}"#,
     ),
     (
         "sdk_capabilities",
