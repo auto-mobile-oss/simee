@@ -1,0 +1,599 @@
+//! The stock path of `record_start` and `record_stop` on Android (#3436, backends #2428): the
+//! device records itself with `adb shell screenrecord`, and the files it leaves become the
+//! recording the native path writes (2 s fMP4 segments under `video/`, a manifest), so
+//! `record_status`, `recording_frame` and the exporters read both alike.
+//!
+//! `screenrecord` ends at its own time limit (180 s), so a [`Chain`] starts the next file when one
+//! ends, pulling each finished file off the device as it goes. `record_stop` interrupts the running
+//! one with SIGINT, which makes `screenrecord` finalize its file, then pulls it. The chain is
+//! driven by a clock it is handed ([`Chain::tick`]): the process's reaper thread ticks every stock
+//! take once a second, and a test moves a fake clock and ticks. The pulled files are remuxed with
+//! the host's ffmpeg to fragmented MP4 (`-c copy`, no re-encode), whose samples are cut into
+//! segments by the same [`Segmenter`] the native path uses. What differs from the native path:
+//! frame times are the encoder's own (`screenrecord` stamps each frame as the device composed it),
+//! there is no lease, no shared encoder and no events, logs or audio tracks.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use sim_encode::stream::AccessUnit;
+use sim_recording::fmp4_read;
+use sim_recording::recording::track::{DiskSink, TrackSink};
+use sim_recording::recording::{Clock as RecordingClock, Device, EventsTrack, Origin, OriginKind, State, Transcode, Video, VideoState};
+
+use super::segments::Segmenter;
+use super::{CLOCK_SOURCE, Options, Recorders, take};
+use crate::stream::Target;
+use crate::transcode::Preset;
+
+/// `screenrecord`'s own limit on one file, in seconds (`--time-limit` takes up to this).
+pub(crate) const LIMIT_S: u64 = 180;
+/// How long past the limit a file may keep running before the chain interrupts it.
+const GRACE: Duration = Duration::from_secs(10);
+/// How long a stopped `screenrecord` gets to finalize its file before its adb is killed.
+const FINALIZE: Duration = Duration::from_secs(15);
+/// How long one pull may take.
+const PULL: Duration = Duration::from_secs(120);
+/// Where on the device each file is written.
+const REMOTE_DIR: &str = "/data/local/tmp";
+/// The manifest's mark of a recording the stock path made (in `video`'s extra fields).
+const MARK: &str = "backend";
+
+/// The device's `screenrecord` file `n` of recording `id`.
+pub(crate) fn remote_path(id: &str, n: u32) -> String {
+    format!("{REMOTE_DIR}/simee-rec-{id}-{n}.mp4")
+}
+
+/// `screenrecord`'s arguments (after `adb shell`) for one file.
+pub(crate) fn argv(bitrate: u32, size: Option<(u32, u32)>, remote: &str) -> Vec<String> {
+    let mut args = vec!["screenrecord".to_owned(), "--bit-rate".into(), bitrate.to_string()];
+    if let Some((w, h)) = size {
+        args.extend(["--size".to_owned(), format!("{w}x{h}")]);
+    }
+    args.extend(["--time-limit".to_owned(), LIMIT_S.to_string(), remote.to_owned()]);
+    args
+}
+
+/// The size to record a `screen` at: scaled to fit `max` on its longest side (never up), each side
+/// even (the encoder wants it).
+pub(crate) fn fit(screen: (u32, u32), max: Option<u32>) -> (u32, u32) {
+    let (w, h) = screen;
+    let (w, h) = match max {
+        Some(m) if m > 0 && w.max(h) > m => {
+            let scale = f64::from(m) / f64::from(w.max(h));
+            ((f64::from(w) * scale).round() as u32, (f64::from(h) * scale).round() as u32)
+        }
+        _ => (w, h),
+    };
+    ((w & !1).max(2), (h & !1).max(2))
+}
+
+/// What the chain needs of the device: adb's `shell screenrecord`, `pull` and `rm`.
+pub(crate) trait Screen: Send + Sync {
+    /// Starts `adb shell <argv>`.
+    fn spawn(&self, argv: &[String]) -> Result<Box<dyn Running>, String>;
+    /// Sends SIGINT to the `screenrecord` writing `remote`.
+    fn interrupt(&self, remote: &str) -> Result<(), String>;
+    fn pull(&self, remote: &str, local: &Path) -> Result<(), String>;
+    /// Best effort: a file left on the device is cleaned by the next boot.
+    fn remove(&self, remote: &str);
+}
+
+/// A started `screenrecord`.
+pub(crate) trait Running: Send {
+    /// Whether it has ended (its time limit, an interrupt, a failure).
+    fn exited(&mut self) -> Result<bool, String>;
+    /// Waits for it to end, killing it after a while.
+    fn wait(&mut self);
+}
+
+/// Finds a device's [`Screen`] by the id it is named by.
+pub(crate) type Opener = dyn Fn(&str) -> Result<Box<dyn Screen>, String> + Send + Sync;
+
+/// The host's: the `adb` binary on the running device (never simee's own client, which doesn't
+/// hold a shell open: this is the stock path).
+pub(crate) fn host_screen(device: &str) -> Result<Box<dyn Screen>, String> {
+    let android = sim_android::Android::from_env();
+    Ok(Box::new(AdbScreen(android.device(device)?.adb_stock(&android)?)))
+}
+
+struct AdbScreen(sim_android::apps::Adb);
+
+impl Screen for AdbScreen {
+    fn spawn(&self, argv: &[String]) -> Result<Box<dyn Running>, String> {
+        let adb = self.0.binary()?;
+        let child = Command::new(adb)
+            .args(["-s", &self.0.serial, "shell"])
+            .args(argv)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("couldn't run {}: {e}", adb.display()))?;
+        Ok(Box::new(AdbRunning(child)))
+    }
+
+    fn interrupt(&self, remote: &str) -> Result<(), String> {
+        let command = format!("pkill -SIGINT -f {}", sim_android::apps::shell_quote(remote));
+        self.0.shell_output(&command, self.0.deadlines.query).map(drop)
+    }
+
+    fn pull(&self, remote: &str, local: &Path) -> Result<(), String> {
+        self.0.pull_file(remote, local, PULL)
+    }
+
+    fn remove(&self, remote: &str) {
+        let _ = self.0.shell_output(&format!("rm -f {}", sim_android::apps::shell_quote(remote)), self.0.deadlines.query);
+    }
+}
+
+struct AdbRunning(Child);
+
+impl Running for AdbRunning {
+    fn exited(&mut self) -> Result<bool, String> {
+        self.0.try_wait().map(|s| s.is_some()).map_err(|e| format!("adb shell screenrecord: {e}"))
+    }
+
+    fn wait(&mut self) {
+        let deadline = Instant::now() + FINALIZE;
+        while Instant::now() < deadline {
+            if self.exited().unwrap_or(true) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The file being recorded on the device.
+struct Segment {
+    proc: Box<dyn Running>,
+    remote: String,
+    started: Duration,
+    interrupted: bool,
+}
+
+/// Records file after file until stopped: what `record_start` runs and `record_stop` ends.
+pub(crate) struct Chain {
+    screen: Box<dyn Screen>,
+    id: String,
+    bitrate: u32,
+    size: Option<(u32, u32)>,
+    /// Where pulled files go.
+    dir: PathBuf,
+    next: u32,
+    running: Option<Segment>,
+    pulled: Vec<PathBuf>,
+    /// Why the chain stopped before it was asked to.
+    failed: Option<String>,
+}
+
+impl Chain {
+    /// A chain recording `id` into `dir`, and its first file started at `now`.
+    pub(crate) fn begin(
+        screen: Box<dyn Screen>,
+        id: &str,
+        bitrate: u32,
+        size: Option<(u32, u32)>,
+        dir: &Path,
+        now: Duration,
+    ) -> Result<Chain, String> {
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let mut chain = Chain {
+            screen,
+            id: id.to_owned(),
+            bitrate,
+            size,
+            dir: dir.to_owned(),
+            next: 0,
+            running: None,
+            pulled: Vec::new(),
+            failed: None,
+        };
+        chain.spawn(now)?;
+        Ok(chain)
+    }
+
+    fn spawn(&mut self, now: Duration) -> Result<(), String> {
+        let remote = remote_path(&self.id, self.next);
+        let proc = self.screen.spawn(&argv(self.bitrate, self.size, &remote))?;
+        self.next += 1;
+        self.running = Some(Segment { proc, remote, started: now, interrupted: false });
+        Ok(())
+    }
+
+    /// Waits for the running file to end and pulls it.
+    fn close(&mut self) -> Result<(), String> {
+        let Some(mut seg) = self.running.take() else { return Ok(()) };
+        seg.proc.wait();
+        let local = self.dir.join(format!("part-{:04}.mp4", self.pulled.len()));
+        let pulled = self.screen.pull(&seg.remote, &local);
+        self.screen.remove(&seg.remote);
+        pulled.map_err(|e| format!("pulling {}: {e}", seg.remote))?;
+        self.pulled.push(local);
+        Ok(())
+    }
+
+    /// Moves the chain to `now` (since its recording began): a file that has ended is pulled and the
+    /// next one started; one that outlives its limit by [`GRACE`] is interrupted. A failure ends the
+    /// chain (what was pulled stays); `record_stop` reports it.
+    pub(crate) fn tick(&mut self, now: Duration) {
+        if self.failed.is_some() {
+            return;
+        }
+        let Some(seg) = self.running.as_mut() else { return };
+        let ended = match seg.proc.exited() {
+            Ok(ended) => ended,
+            Err(e) => {
+                self.failed = Some(e);
+                return;
+            }
+        };
+        if ended {
+            let step = self.close().and_then(|()| self.spawn(now));
+            if let Err(e) = step {
+                self.failed = Some(e);
+            }
+        } else if !seg.interrupted && now.saturating_sub(seg.started) >= Duration::from_secs(LIMIT_S) + GRACE {
+            seg.interrupted = true;
+            let remote = seg.remote.clone();
+            if let Err(e) = self.screen.interrupt(&remote) {
+                self.failed = Some(e);
+            }
+        }
+    }
+
+    /// Ends the chain: SIGINT to the running file, which finalizes it, then the pull. The files
+    /// pulled in all, in order, and why the chain failed if it did.
+    pub(crate) fn finish(&mut self) -> (Vec<PathBuf>, Option<String>) {
+        if let Some(seg) = self.running.as_mut()
+            && let Err(e) = self.screen.interrupt(&seg.remote)
+        {
+            self.failed.get_or_insert(e);
+        }
+        if let Err(e) = self.close() {
+            self.failed.get_or_insert(e);
+        }
+        (std::mem::take(&mut self.pulled), self.failed.take())
+    }
+}
+
+/// A recording of this process made by the stock path.
+pub(super) struct StockTake {
+    pub id: String,
+    pub device: String,
+    pub dir: PathBuf,
+    /// When the chain's clock is zero.
+    epoch: Instant,
+    chain: Mutex<Chain>,
+    /// The live lock of the recording's directory, held until it is finished.
+    live: Mutex<Option<fs::File>>,
+    keep: bool,
+    preset: Preset,
+    max_size_requested: u32,
+    fps: u32,
+}
+
+impl StockTake {
+    /// This take's chain, moved to what `now` says.
+    fn tick(&self, now: Instant) {
+        self.chain.lock().unwrap_or_else(|p| p.into_inner()).tick(now.saturating_duration_since(self.epoch));
+    }
+}
+
+/// The host's ffmpeg, or why there is none.
+pub(super) fn host_ffmpeg() -> Result<PathBuf, String> {
+    ffmpeg_path(&sim_core::ffmpeg::status())
+}
+
+/// The ffmpeg that remuxes, or the error that names it.
+fn ffmpeg_path(status: &sim_core::ffmpeg::Status) -> Result<PathBuf, String> {
+    match status {
+        sim_core::ffmpeg::Status::Found(r) => Ok(r.path.clone()),
+        sim_core::ffmpeg::Status::Missing { why } => Err(format!(
+            "the stock recorder needs ffmpeg to cut screenrecord's files into segments, and {why}; {}",
+            sim_core::ffmpeg::install_hint_for(std::env::consts::OS)
+        )),
+    }
+}
+
+impl Recorders {
+    /// Whether the stock path can run here: ffmpeg is found, and the device's adb is. Does no work on the device.
+    pub(super) fn stock_check(&self, target: &Target) -> Result<(PathBuf, Box<dyn Screen>), String> {
+        let ffmpeg = self.find_stock_ffmpeg()?;
+        let opener = self.screens.read().unwrap_or_else(|p| p.into_inner()).clone();
+        Ok((ffmpeg, opener(&target.udid)?))
+    }
+
+    /// `record_start`'s stock path: the recording is created and the first file started.
+    pub(super) fn start_stock(
+        &self,
+        options: &Options,
+        target: &Target,
+        (_ffmpeg, screen): (PathBuf, Box<dyn Screen>),
+        screen_note: Option<String>,
+    ) -> Result<Value, String> {
+        self.recover_dead(&target.udid);
+        self.make_room()?;
+        let (origin_mono, origin_unix) = ((self.mono)(), (self.wall)());
+        let clock = RecordingClock::start(CLOCK_SOURCE, origin_mono, origin_unix);
+        let device = Device {
+            id: target.udid.clone(),
+            name: target.name.clone(),
+            platform: Some(target.platform),
+            form_factor: None,
+            sub_platform: None,
+            runtime: None,
+            screen: None,
+            extra: Default::default(),
+        };
+        let (recording, live) = self
+            .store
+            .create_with(device, Origin { kind: OriginKind::Manual, reason: None }, clock, take::hold_live)
+            .map_err(|e| format!("recording: {e}"))?;
+        let (id, dir) = (recording.manifest.id.clone(), recording.dir.clone());
+        let discard = |why: String| {
+            let _ = self.store.delete(&target.udid, &id);
+            why
+        };
+        let keep = options.keep.unwrap_or(recording.manifest.keep);
+        if keep != recording.manifest.keep {
+            self.store.update(&target.udid, &id, |m| m.keep = keep).map_err(|e| discard(format!("manifest: {e}")))?;
+        }
+        let size = target.screen.map(|s| fit(s, options.max_size));
+        let epoch = self.clock.now();
+        let chain = Chain::begin(screen, &id, options.bitrate, size, &dir.join("stock"), Duration::ZERO).map_err(discard)?;
+        let take = Arc::new(StockTake {
+            id: id.clone(),
+            device: target.udid.clone(),
+            dir: dir.clone(),
+            epoch,
+            chain: Mutex::new(chain),
+            live: Mutex::new(Some(live)),
+            keep,
+            preset: options.preset,
+            max_size_requested: options.max_size.unwrap_or(0),
+            fps: options.fps,
+        });
+        self.stock().insert(id.clone(), take);
+        let mut started = json!({
+            "id": id,
+            "lease_token": null,
+            "state": "recording",
+            "shared_encoder": false,
+            "device": target.udid,
+            "lease_s": null,
+            "max_size": size.map(|(w, h)| w.max(h)),
+            "segment_s": LIMIT_S,
+            "dir": dir,
+        });
+        if let Some((w, h)) = size {
+            started["size"] = json!(format!("{w}x{h}"));
+        }
+        if let Some(note) = screen_note {
+            started["screen_note"] = json!(note);
+        }
+        Ok(started)
+    }
+
+    /// Moves every stock take's chain to the clock's now: the reaper's second tick.
+    pub(super) fn tick_stock(&self) {
+        let now = self.clock.now();
+        let takes: Vec<Arc<StockTake>> = self.stock().values().cloned().collect();
+        for take in takes {
+            take.tick(now);
+        }
+    }
+
+    /// Whether `id` is a stock take of this process still running.
+    pub(super) fn is_stock_take(&self, id: &str) -> bool {
+        self.stock().contains_key(id)
+    }
+
+    /// `record_stop`'s stock path: SIGINT, the pull, and the files made into the recording.
+    pub(super) fn stop_stock(&self, id: &str) -> Result<Value, String> {
+        let take = self.stock().remove(id).ok_or_else(|| format!("recording `{id}` isn't a stock take of this process"))?;
+        let (files, failed) = take.chain.lock().unwrap_or_else(|p| p.into_inner()).finish();
+        let finished = self.finish_stock(&take, &files, failed);
+        // Dropped last: a reader that finds the manifest finished never finds it held.
+        drop(take.live.lock().unwrap_or_else(|p| p.into_inner()).take());
+        self.release_if_idle(&take.device);
+        finished?;
+        if let Ok(limits) = &self.limits {
+            let _ = self.store.prune(limits.quota);
+        }
+        if self.transcode_worker && crate::holds_across_calls() {
+            crate::transcode::kick(self.store.root().to_owned());
+        }
+        let (_, manifest) = self.read(id)?;
+        serde_json::to_value(manifest).map_err(|e| e.to_string())
+    }
+
+    /// Cuts the pulled `files` into `video/` and completes the manifest; with nothing to cut, the
+    /// recording is deleted and the failure is the answer.
+    fn finish_stock(&self, take: &StockTake, files: &[PathBuf], failed: Option<String>) -> Result<(), String> {
+        let (id, device) = (&take.id, &take.device);
+        let warn = |why: &str| {
+            let _ = self.store.update(device, id, |m| {
+                m.state = State::Partial;
+                m.warnings.push(format!("error: {why}"));
+            });
+        };
+        let written = self.find_stock_ffmpeg().and_then(|ffmpeg| write_video(&ffmpeg, files, &take.dir));
+        let written = match written {
+            Ok(written) => written,
+            Err(e) => {
+                let why = failed.map_or(e.clone(), |f| format!("{f}; {e}"));
+                if files.is_empty() {
+                    let _ = self.store.delete(device, id);
+                } else {
+                    warn(&why);
+                }
+                return Err(format!("recording `{id}`: {why}"));
+            }
+        };
+        let mut sink = DiskSink::open(&take.dir.join("events.jsonl")).map_err(|e| format!("events.jsonl: {e}"))?;
+        sink.flush();
+        let (width, height) = (written.width, written.height);
+        let _ = self.store.update(device, id, |m| {
+            m.span.t0_ns = 0;
+            m.span.t1_ns = written.end_ns;
+            let mut video = Video {
+                state: VideoState::Segments,
+                codec: "h264".into(),
+                width,
+                height,
+                max_size: width.max(height),
+                max_size_requested: take.max_size_requested,
+                fps_max: take.fps,
+                keyframe_interval_ms: 1000,
+                bytes: written.bytes,
+                transcode: Some(Transcode { preset: take.preset.as_str().into(), ..Transcode::default() }),
+                ..Video::default()
+            };
+            video.extra.insert(MARK.into(), json!("stock"));
+            m.video = Some(video);
+            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: 0 });
+            m.keep = take.keep;
+            if let Some(why) = &failed {
+                m.warnings.push(format!("error: the chain ended early: {why}"));
+            }
+            m.state = if failed.is_some() { State::Partial } else { State::Complete };
+        });
+        Ok(())
+    }
+
+    /// Whether the recording `id` was made by the stock path, read from its manifest.
+    pub(super) fn made_by_stock(&self, id: &str) -> bool {
+        self.read(id).ok().and_then(|(_, m)| m.video).is_some_and(|v| v.extra.get(MARK).and_then(Value::as_str) == Some("stock"))
+    }
+
+    pub(super) fn stock_ids_on(&self, device: &str) -> Vec<String> {
+        let mut ids: Vec<String> = self.stock().values().filter(|t| t.device == device).map(|t| t.id.clone()).collect();
+        ids.sort();
+        ids
+    }
+
+    /// Ends every stock take of this process, finishing its files: for the server's exit.
+    pub(super) fn stop_all_stock(&self) {
+        let ids: Vec<String> = self.stock().keys().cloned().collect();
+        for id in ids {
+            let _ = self.stop_stock(&id);
+        }
+    }
+}
+
+/// What [`write_video`] wrote.
+struct Written {
+    bytes: u64,
+    end_ns: u64,
+    width: u32,
+    height: u32,
+}
+
+/// Remuxes each of `files` to fragmented MP4 with `ffmpeg` and cuts their samples into
+/// `<take_dir>/video/`, the files one after another on one timeline.
+fn write_video(ffmpeg: &Path, files: &[PathBuf], take_dir: &Path) -> Result<Written, String> {
+    if files.is_empty() {
+        return Err("screenrecord left no file to pull".into());
+    }
+    let mut segmenter: Option<Segmenter> = None;
+    let (mut size, mut offset_ns, mut last_end) = ((0, 0), 0u64, 0u64);
+    for file in files {
+        let out = file.with_extension("frag.mp4");
+        remux(ffmpeg, file, &out)?;
+        let bytes = fs::read(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        let (init, fragments) = split(&bytes)?;
+        let init = fmp4_read::read_init(init).map_err(|e| format!("{}: {}", file.display(), e.0))?;
+        let mut base: Option<u64> = None;
+        for fragment in fragments {
+            let seg = fmp4_read::read_segment(fragment).map_err(|e| format!("{}: {}", file.display(), e.0))?;
+            for sample in &seg.samples {
+                let first = *base.get_or_insert(sample.ticks);
+                let ns = ticks_ns(sample.ticks.saturating_sub(first), init.timescale);
+                let data = fmp4_read::access_unit(&init, fragment, sample).map_err(|e| format!("{}: {}", file.display(), e.0))?;
+                let unit = Arc::new(AccessUnit {
+                    data,
+                    pts: Duration::from_nanos(offset_ns + ns),
+                    keyframe: sample.keyframe,
+                    heartbeat: false,
+                    encode_time: Duration::ZERO,
+                });
+                if segmenter.is_none() {
+                    if !unit.keyframe {
+                        continue;
+                    }
+                    let (made, picture) = Segmenter::create(take_dir, &unit)?;
+                    size = picture;
+                    segmenter = Some(made);
+                }
+                if let Some(s) = segmenter.as_mut() {
+                    s.push(unit, offset_ns + ns)?;
+                }
+                last_end = offset_ns + ns + ticks_ns(u64::from(sample.duration), init.timescale);
+            }
+        }
+        offset_ns = last_end;
+        let _ = fs::remove_file(&out);
+        let _ = fs::remove_file(file);
+    }
+    let mut segmenter = segmenter.ok_or("screenrecord's files hold no keyframe")?;
+    segmenter.seal(last_end)?;
+    let _ = fs::remove_dir(take_dir.join("stock"));
+    Ok(Written { bytes: segmenter.bytes, end_ns: segmenter.end_ns, width: size.0, height: size.1 })
+}
+
+fn ticks_ns(ticks: u64, timescale: u32) -> u64 {
+    u64::try_from(u128::from(ticks) * 1_000_000_000 / u128::from(timescale.max(1))).unwrap_or(u64::MAX)
+}
+
+/// `ffmpeg -c copy` of `input` into one fragmented MP4 (an `ftyp` and `moov`, then `moof` and
+/// `mdat` per keyframe), the layout [`split`] reads.
+fn remux(ffmpeg: &Path, input: &Path, output: &Path) -> Result<(), String> {
+    let run = Command::new(ffmpeg)
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(input)
+        .args(["-an", "-sn", "-c:v", "copy", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4"])
+        .arg(output)
+        .output()
+        .map_err(|e| format!("couldn't run {}: {e}", ffmpeg.display()))?;
+    if run.status.success() {
+        return Ok(());
+    }
+    Err(format!("ffmpeg couldn't read {}: {}", input.display(), String::from_utf8_lossy(&run.stderr).trim()))
+}
+
+/// A fragmented MP4's init (`ftyp` and `moov`) and each fragment (`moof` through its `mdat`).
+fn split(data: &[u8]) -> Result<(&[u8], Vec<&[u8]>), String> {
+    let (mut at, mut init_end, mut fragment_start) = (0usize, None, None);
+    let mut fragments = Vec::new();
+    while at + 8 <= data.len() {
+        let size = u32::from_be_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]) as usize;
+        if size < 8 || at + size > data.len() {
+            return Err("ffmpeg's fragmented MP4 has a box that runs past its end".into());
+        }
+        match &data[at + 4..at + 8] {
+            b"moov" => init_end = Some(at + size),
+            b"moof" => fragment_start = Some(at),
+            b"mdat" => {
+                if let Some(start) = fragment_start.take() {
+                    fragments.push(&data[start..at + size]);
+                }
+            }
+            _ => {}
+        }
+        at += size;
+    }
+    let init = init_end.map(|end| &data[..end]).ok_or("ffmpeg's fragmented MP4 has no moov")?;
+    Ok((init, fragments))
+}
+
+#[cfg(test)]
+#[path = "stock_tests.rs"]
+mod tests;

@@ -925,7 +925,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("streams", "device?; iOS: set?", "This process's streams (or one device's), each as stream_status shows it, without renewing a lease"),
     (
         "record_start",
-        "device, video?, lease_s?(120), keep?, logs?(true), audio?(false); iOS: set?",
+        "device, video?, lease_s?(120), keep?, logs?(true), audio?(false); Android: backend?(auto|native|stock); iOS: set?",
         "Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, \
          `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and \
          other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what \
@@ -936,14 +936,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          a process tap of its own, macOS 14.2 or later, as the audio tools; Android through a hold on emu's audio tee (simee's emu only), each \
          buffer stamped with the host time the sound card plays it. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); \
          ended with record_stop, its lease or the process's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by \
-         OpenH264 in a build with `--features openh264` (Android devices only)",
+         OpenH264 in a build with `--features openh264` (Android devices only). Android has two paths (`backend`, #3436): native is the above \
+         (emu's display socket); stock runs `adb shell screenrecord --bit-rate <b> --size <WxH> --time-limit 180`, starts the next file when one ends, \
+         and on record_stop pulls them and cuts them with the host's ffmpeg into the same 2 s segments (an error names ffmpeg when the host has none), so \
+         every reader reads either. `auto` takes stock on an emulator with no simee display socket (the stock emulator). The stock path has no lease, \
+         shared encoder, logs, audio or events (lease_token and lease_s are null; `video.fps`, `lease_s`, `logs` and `audio` are ignored), takes `video.max_size` and \
+         `video.bitrate`, and its frame times are the device's own; it answers backend_used and, after a fallback, fallback_reason",
     ),
     (
         "record_stop",
-        "id | device; iOS: set?",
+        "id | device; Android: backend?(auto|native|stock); iOS: set?",
         "Stop a recording started in this process: seals its last segment and completes the manifest, which it returns (stopping a stopped \
          recording returns it again). With device instead of id it stops nothing: the error names the device's recordings, and how to \
-         disarm its ring",
+         disarm its ring. Android (#3436): a recording stops on the path that made it, so `backend` only checks it: a stock recording gets SIGINT to \
+         its `screenrecord` (which finalizes the file), the pull and the cut into segments, and the answer says backend_used",
     ),
     (
         "record_status",
@@ -1463,8 +1469,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          index}]}]}. A task's activities run from its root (index 0) to its top. mode is the windowing mode as Android prints \
          it (fullscreen, freeform, pinned for picture in picture, multi-window for split screen from API 32, \
          split-screen-primary and -secondary below, undefined); API 24-27 print none, so mode is null there. bounds is the \
-         window's resolved rectangle (API 30+), else its override. backend: stock is adb; native (ActivityTaskManager's \
-         calls) isn't built yet, so auto runs stock. Not on iOS",
+         window's resolved rectangle (API 30+), else its override. backend: stock is adb; native (API 30+) is simee's guest \
+         agent asking the activity service for the same dump with no shell, the same result. Not on iOS",
     ),
     (
         "window_mode",
@@ -2335,6 +2341,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          an ime_action refusal for a hidden keyboard says so); it has no stock path",
     ),
     (
+        "system_alert",
+        "device, press?(accept|deny|<label>), backend?(auto|native|stock)",
+        "Android: the system alert on top of the screen (an ANR or crash dialog, a runtime permission prompt, any AlertDialog), \
+         and with press the button that answers it. Without press: {alert: null | {kind(anr|crash|permission|location|other), \
+         title, message, buttons: [{label, kind(allow|allow_once|deny|other), window, key, id, bounds}], window, process, \
+         system_process}}. press is accept (the first allow button, else the first allow-once one), deny (the first deny one), or a \
+         button's label matched whole, ignoring case; the result adds {pressed: the button, via}. A crash dialog has only a \
+         close button, which accept and deny both press. An ANR of a system process (System UI, the launcher, the phone), or of one \
+         the frame doesn't name, is answered with Wait only: accept, deny and `Wait` press it, and a label that names Close app or \
+         App info is refused, so the method never kills a process the device needs. A press with no alert showing, or one that \
+         names no button, is refused before anything is sent (and doesn't fall back to the other path, which would read the same \
+         screen). Native reads the UI reader's frame and presses with `act click` on the button's node; stock reads `uiautomator \
+         dump` (about 2 s) and taps the node's bounds with `input tap`. Both report backend_used. iOS answers unsupported until \
+         its alerts land (#2449)",
+    ),
+    (
         "db_list",
         "device, bundle_id; iOS: set?",
         "An app's SQLite databases (Room, Core Data, GRDB, raw SQLite): {path, name, container, bytes, wal_bytes}, path as the file \
@@ -3112,6 +3134,9 @@ pub struct Session {
     /// Android devices (by UDID) to treat as physical: no backend lists one yet.
     #[cfg(test)]
     pub(crate) fake_physical: Vec<String>,
+    /// iOS devices (by UDID or name) to treat as physical iPhones: no backend lists one yet (#3484).
+    #[cfg(test)]
+    pub(crate) fake_physical_ios: Vec<String>,
 }
 
 /// Under test every session is private: the process's own state directory (park ledgers, farm,
@@ -3135,6 +3160,7 @@ impl Default for Session {
             fake_state_dir: None,
             fake_processes: None,
             fake_physical: Vec::new(),
+            fake_physical_ios: Vec::new(),
         }
     }
 }
@@ -3449,6 +3475,8 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
+    // The system alert on top of the screen, and pressing its button (#3433).
+    "system_alert",
     // The crash feed over DropBox (#2469).
     "failures_watch",
     // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
@@ -3684,6 +3712,9 @@ fn help_table() -> &'static Value {
                 // What a physical Android device can do of it, stated by every method that reaches Android (#3347).
                 if let Some(physical) = crate::physical::help(m) {
                     entry["physical"] = physical;
+                }
+                if let Some(physical) = crate::physical::help_ios(m) {
+                    entry["physical_ios"] = physical;
                 }
                 // Two backends (#2428): each platform's native and stock paths, `missing` where one isn't yet.
                 if let Some(backends) = crate::backend::help(m) {
@@ -5579,6 +5610,16 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             let result = crate::keyboard::call(s, platform, &udid, m, p);
             note_input(s, platform, &udid, m, result)
         }
+        // The system alert on top of the screen (#3433): the UI reader's frames, or `uiautomator dump`.
+        m if crate::system_alert::is_method(m) => {
+            let (platform, udid) = resolve(s, p)?;
+            if platform != Platform::Android {
+                ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
+                return Err(not_on_platform(platform, m));
+            }
+            let result = crate::system_alert::call(s, platform, &udid, p);
+            note_input(s, platform, &udid, m, result)
+        }
         // The device's resident UI reader (#2121); the feed `watch` polls outlives the call.
         m if crate::observe::is_method(m) => {
             let (platform, udid) = resolve(s, p)?;
@@ -5813,7 +5854,7 @@ pub(crate) mod tests {
         use crate::catalog::{Group, group};
         let mut s = Session::default();
         let inputs: Vec<&str> = METHODS.iter().map(|(m, ..)| *m).filter(|m| group(m) == Some(Group::Input)).collect();
-        for m in ["act", "global_action", "ime_action", "rotate", "fold", "wake_and_unlock", "touchpad", "xr", "keyboard"] {
+        for m in ["act", "global_action", "ime_action", "rotate", "fold", "wake_and_unlock", "touchpad", "xr", "keyboard", "system_alert"] {
             assert!(inputs.contains(&m), "{m} is in the catalog's input group");
         }
         for m in inputs.iter().filter(|m| **m != "repair_input") {
@@ -8574,6 +8615,10 @@ pub(crate) mod tests {
         (
             "keyboard",
             "reads through the device's UI reader or dumpsys, which the shared fake adb can't run: keyboard_tests.rs runs both paths on fakes",
+        ),
+        (
+            "system_alert",
+            "reads through the device's UI reader or `uiautomator dump`, which the shared fake adb can't run: system_alert_tests.rs runs both paths on a fake reader",
         ),
         (
             "ime_action",
