@@ -542,7 +542,7 @@ fn registry(
     r.register("qemud:sensors", Box::new(pipe::sensors::SensorService { sensors: cfg.sensors.clone(), clock: None }));
     r.register("clipboard", Box::new(pipe::clipboard::ClipboardService { clipboard: cfg.clipboard.clone() }));
     r.register("qemud:fingerprintlisten", Box::new(pipe::fingerprint::FingerprintService { fingerprint: cfg.fingerprint.clone() }));
-    r.register("qemud:gps", Box::new(pipe::gps::GpsService { gps: cfg.gps.clone() }));
+    r.register("qemud:gps", Box::new(pipe::gps::GpsService::new(cfg.gps.clone())));
     if let Some(xr) = &cfg.xr {
         r.register("qemud:xr_service", Box::new(pipe::xr::XrService { xr: xr.clone() }));
     }

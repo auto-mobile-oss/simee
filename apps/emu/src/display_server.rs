@@ -939,7 +939,17 @@ mod tests {
 
     /// A frame's pixels, distinct per frame number.
     fn pixels(w: u32, h: u32, frame: u64) -> Vec<u8> {
-        (0..w * h * 4).map(|i| (u64::from(i).wrapping_mul(2_654_435_761) >> 7) as u8 ^ frame as u8).collect()
+        // One period of the pattern, then copies of it: building a 10 MB frame byte by byte costs
+        // seconds unoptimized. The period (a prime) doesn't divide a row or a pixel, so rows and
+        // turns still differ.
+        const PERIOD: usize = 65_521;
+        let n = (w * h * 4) as usize;
+        let period: Vec<u8> = (0..PERIOD.min(n) as u64).map(|i| (i.wrapping_mul(2_654_435_761) >> 7) as u8 ^ frame as u8).collect();
+        let mut out = Vec::with_capacity(n);
+        while out.len() < n {
+            out.extend_from_slice(&period[..period.len().min(n - out.len())]);
+        }
+        out
     }
 
     /// A short directory (a unix socket address is at most 104 bytes on macOS), in memory where
@@ -1261,35 +1271,37 @@ mod tests {
     #[test]
     fn rotating_a_frame_stream_creates_no_new_ring() {
         let rig = Rig::new("turn");
-        let (_d, reader) = rig.connect(true, 1080);
+        let (_d, reader) = rig.connect(true, 270);
         let mut frames = Frames::new(reader);
-        // Landscape first: with a 1080 wide client it is sent a third of the size, so the first
-        // frame is much smaller than what portrait sends next.
-        rig.store.posted(2424, 1080);
+        // A 2424 x 1080 panel at a quarter of each side: the turns and the ring are the same, at a
+        // sixteenth of the pixels to fill and downscale. Landscape first: with a 270 wide client
+        // it is sent a third of the size, so the first frame is much smaller than what portrait
+        // sends next.
+        rig.store.posted(606, 270);
         let (h, _) = frames.next_frame().expect("landscape");
-        assert_eq!((h.width, h.height), (808, 360));
+        assert_eq!((h.width, h.height), (202, 90));
         let first = rig.rings();
         assert_eq!(first.len(), 1, "{first:?}");
-        rig.store.posted(1080, 2424);
+        rig.store.posted(270, 606);
         let (h, rgba) = frames.next_frame().expect("portrait");
-        assert_eq!((h.width, h.height, h.frame), (1080, 2424, 2));
-        assert_eq!(rgba, pixels(1080, 2424, 2));
+        assert_eq!((h.width, h.height, h.frame), (270, 606, 2));
+        assert_eq!(rgba, pixels(270, 606, 2));
         assert_eq!(rig.rings(), first, "the portrait frame fits the ring the landscape one made");
         for n in 3..=6u64 {
-            let (w, h) = if n % 2 == 1 { (2424, 1080) } else { (1080, 2424) };
+            let (w, h) = if n % 2 == 1 { (606, 270) } else { (270, 606) };
             rig.store.posted(w, h);
             assert_eq!(frames.next_frame().expect("frame").0.frame, n);
         }
         assert_eq!(rig.rings(), first, "and every turn after");
         // A fold clips the frame to a view: smaller again, the same ring.
-        rig.store.set_view(Some((0, 0, 540, 1200)));
-        rig.store.posted(1080, 2424);
+        rig.store.set_view(Some((0, 0, 135, 300)));
+        rig.store.posted(270, 606);
         // (A view counts the frame again, so the numbers skip.)
         assert!(frames.next_frame().expect("folded").0.frame >= 7);
         assert_eq!(rig.rings(), first);
         // A screen that grows past what the ring was made for (a resolution change) gets a new one.
         rig.store.set_view(None);
-        rig.store.posted(1080, 3000);
+        rig.store.posted(270, 750);
         assert!(frames.next_frame().expect("grown").0.frame >= 8);
         assert_ne!(rig.rings(), first);
         assert_eq!(frames.torn, 0);
