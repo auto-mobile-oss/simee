@@ -12,6 +12,8 @@ mod flock;
 mod hpack;
 mod journal;
 mod lease;
+mod log_ring;
+mod perf_store;
 mod redir;
 mod sdk_channel;
 mod signpost;
@@ -33,6 +35,8 @@ fn main() {
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(hpack::HpackTest),
+        Box::new(perf_store::PerfStoreTest),
+        Box::new(log_ring::LogRingTest),
     ];
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");

@@ -103,6 +103,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          installed)",
     ),
     (
+        "tooling_sdk",
+        "path?, clear?",
+        "Which Android SDK simee uses, and the SDK location setting every front end shares (#3863, part of #2385): with no \
+         parameters it reads `setting` (the saved folder and whether it still exists, or null), `sdk_root` and `source` (the SDK in \
+         use and what chose it: `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the setting or the standard location), `warnings` and \
+         `state_file`. `path` (an absolute, existing directory) saves it in `<state dir>/android-sdk.json`; `clear` removes it. \
+         The order is `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the setting, then the standard location; a saved folder that no longer \
+         exists adds a warning and falls through, and a file that can't be read is a warning, never a failure. A change applies to \
+         the next process and the next `doctor` or `tooling_sdk`; a `simee serve` or desktop whose session has already made an \
+         Android call keeps the SDK it resolved until it restarts. Returns `changed` for a set or clear",
+    ),
+    (
         "tooling_install",
         "platform?(android), api?, tag?, abi?, items?, channel?(stable|beta|dev|canary), dry_run?, confirm?, accept_android_sdk_license?",
         "Install what the SDK lacks, from nothing (#2374, part of #2361): an Android system image (`api`, such as 36; `tag` default \
@@ -3614,6 +3626,8 @@ const ANDROID_ONLY: &[&str] = &[
     "tooling_rollback",
     // Install what the SDK lacks: a system image, platform-tools, the renderer (#2374).
     "tooling_install",
+    // The Android SDK location every front end shares (#3863).
+    "tooling_sdk",
 ];
 
 /// The notice a deprecated method's replies carry (the `warning` field), for one release before it

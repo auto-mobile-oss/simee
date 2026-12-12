@@ -1,6 +1,6 @@
 [package]
 name = "simee-tear"
-description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate, the audio tee ring, Android park and unpark, the session broker's leases, the mutation journal, the adb wire protocol and the two HPACK decoders, driven against the real code."
+description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate, the audio tee ring, Android park and unpark, the session broker's leases, the mutation journal, the adb wire protocol and the two HPACK decoders, the performance store's segments across crashes, and the log stream's ring, driven against the real code."
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"

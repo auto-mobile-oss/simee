@@ -515,6 +515,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `memory_sample`
   - `tooling_inventory`
   - `tooling_check`
+  - `tooling_sdk`
   - `tooling_install`
   - `tooling_stage`
   - `tooling_apply`
