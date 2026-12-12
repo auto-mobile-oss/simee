@@ -13,7 +13,8 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata")
 }
 
-fn fixtures(dir: &str) -> Vec<(String, Value)> {
+/// The fixture files of `dir`, sorted by name.
+fn fixture_files(dir: &str) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(root().join("prototype-spec").join(dir))
         .expect("fixture directory")
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -21,15 +22,55 @@ fn fixtures(dir: &str) -> Vec<(String, Value)> {
         .collect();
     files.sort();
     files
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().expect("name").to_string_lossy().into_owned()
+}
+
+fn read_fixtures(files: Vec<PathBuf>) -> Vec<(String, Value)> {
+    files
         .into_iter()
         .map(|p| {
-            let name = p.file_name().expect("name").to_string_lossy().into_owned();
             let text = std::fs::read_to_string(&p).expect("readable fixture");
             // Valid specs stay text (one has a byte-order mark); the rest are fixture envelopes.
             let value = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or(Value::String(text));
-            (name, value)
+            (file_name(&p), value)
         })
         .collect()
+}
+
+fn fixtures(dir: &str) -> Vec<(String, Value)> {
+    read_fixtures(fixture_files(dir))
+}
+
+/// How many tests share each corpus walk: no one test reads every fixture, so nextest runs the
+/// shards side by side.
+const SHARDS: usize = 8;
+
+/// The shard a fixture belongs to: FNV-1a of its file name, so adding a file moves no other.
+fn shard_of(name: &str) -> usize {
+    let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    (hash % SHARDS as u64) as usize
+}
+
+/// The fixtures of `dir` that `shard` checks; the others are not read.
+fn shard_fixtures(dir: &str, shard: usize) -> Vec<(String, Value)> {
+    read_fixtures(fixture_files(dir).into_iter().filter(|p| shard_of(&file_name(p)) == shard).collect())
+}
+
+/// Every fixture is in exactly one shard of each walk, and no shard is empty.
+#[test]
+fn every_fixture_falls_in_exactly_one_shard() {
+    for dir in ["valid", "invalid"] {
+        let all: Vec<String> = fixture_files(dir).iter().map(|p| file_name(p)).collect();
+        let mut dealt = vec![0; SHARDS];
+        for name in &all {
+            dealt[shard_of(name)] += 1;
+        }
+        assert!(dealt.iter().all(|n| *n > 0), "{dir}: a shard has no fixtures: {dealt:?}");
+        assert_eq!(dealt.iter().sum::<usize>(), all.len(), "{dir}: the shards drop or repeat fixtures");
+    }
 }
 
 fn options(fixture: &Value) -> ValidationOptions {
@@ -54,11 +95,10 @@ fn baseline() -> BTreeSet<String> {
         .collect()
 }
 
-#[test]
-fn valid_specs_are_accepted() {
+fn valid_specs_are_accepted(shard: usize) {
     let mut rejected = Vec::new();
     let valid = baseline_valid();
-    for (name, _) in fixtures("valid") {
+    for (name, _) in shard_fixtures("valid", shard) {
         let text = std::fs::read_to_string(root().join("prototype-spec/valid").join(&name)).expect("fixture");
         let result = validate_spec(&text, &ValidationOptions::default());
         if let Err(e) = &result {
@@ -132,11 +172,15 @@ fn invalid_mismatch(name: &str, fixture: &Value) -> Option<String> {
     }
 }
 
-#[test]
-fn invalid_specs_are_rejected_as_the_corpus_says() {
+fn invalid_specs_are_rejected_as_the_corpus_says(shard: usize) {
+    // Rewriting the baseline needs every fixture: shard 0 walks them all and the rest stand down.
+    let report = std::env::var_os("PROTOTYPE_CORPUS_REPORT").is_some();
+    if report && shard != 0 {
+        return;
+    }
     let known = baseline();
     let (mut unexpected, mut stale, mut mismatches) = (Vec::new(), Vec::new(), 0);
-    let all = fixtures("invalid");
+    let all = if report { fixtures("invalid") } else { shard_fixtures("invalid", shard) };
     for (name, fixture) in &all {
         let key = format!("invalid/{name}");
         match (invalid_mismatch(name, fixture), known.contains(&key)) {
@@ -147,7 +191,7 @@ fn invalid_specs_are_rejected_as_the_corpus_says() {
         }
     }
     eprintln!("invalid corpus: {} of {} match; {mismatches} in the baseline", all.len() - mismatches - unexpected.len(), all.len());
-    if std::env::var_os("PROTOTYPE_CORPUS_REPORT").is_some() {
+    if report {
         let header: String = std::fs::read_to_string(root().join("corpus-baseline.txt"))
             .unwrap_or_default()
             .lines()
@@ -173,17 +217,26 @@ fn invalid_specs_are_rejected_as_the_corpus_says() {
     assert!(stale.is_empty(), "now matching; remove from corpus-baseline.txt:\n{}", stale.join("\n"));
 }
 
-/// The gate table names exactly the capabilities the corpus records for every valid spec, and the
-/// corpus records one entry (possibly empty) for every valid spec and nothing else.
+fn inventory() -> Value {
+    serde_json::from_str(&std::fs::read_to_string(root().join("prototype-spec/corpus.json")).expect("inventory")).expect("JSON")
+}
+
+/// The corpus records one entry (possibly empty) for every valid spec and nothing else.
 #[test]
-fn capability_gates_agree_with_the_corpus() {
-    let inventory: Value =
-        serde_json::from_str(&std::fs::read_to_string(root().join("prototype-spec/corpus.json")).expect("inventory")).expect("JSON");
-    let valid = fixtures("valid");
+fn the_corpus_records_capabilities_for_every_valid_spec() {
+    let inventory = inventory();
     let recorded_names: BTreeSet<&str> =
         inventory["validCapabilities"].as_object().expect("validCapabilities").keys().map(String::as_str).collect();
-    let fixture_names: BTreeSet<&str> = valid.iter().map(|(name, _)| name.as_str()).collect();
+    let fixture_names: Vec<String> = fixture_files("valid").iter().map(|p| file_name(p)).collect();
+    let fixture_names: BTreeSet<&str> = fixture_names.iter().map(String::as_str).collect();
     assert_eq!(recorded_names, fixture_names, "validCapabilities and valid/ name different specs");
+}
+
+/// The gate table names exactly the capabilities the corpus records for each valid spec of the
+/// shard.
+fn capability_gates_agree_with_the_corpus(shard: usize) {
+    let inventory = inventory();
+    let valid = shard_fixtures("valid", shard);
     let mut mismatched = Vec::new();
     let mut named = 0;
     for (name, spec) in &valid {
@@ -208,3 +261,43 @@ fn capability_gates_agree_with_the_corpus() {
     // The comparison is not vacuous: most valid specs need at least one capability.
     assert!(named > valid.len() / 2, "only {named} of {} valid specs name a capability", valid.len());
 }
+
+/// The test per shard, named for it as `sim-api`'s backend shards are (`SHARDS` is 8).
+macro_rules! sharded {
+    ($walk:ident: $($test:ident = $n:literal),+) => {
+        $(
+            #[test]
+            fn $test() {
+                $walk($n - 1);
+            }
+        )+
+    };
+}
+
+sharded!(valid_specs_are_accepted:
+    valid_specs_are_accepted_1_of_8 = 1,
+    valid_specs_are_accepted_2_of_8 = 2,
+    valid_specs_are_accepted_3_of_8 = 3,
+    valid_specs_are_accepted_4_of_8 = 4,
+    valid_specs_are_accepted_5_of_8 = 5,
+    valid_specs_are_accepted_6_of_8 = 6,
+    valid_specs_are_accepted_7_of_8 = 7,
+    valid_specs_are_accepted_8_of_8 = 8);
+sharded!(invalid_specs_are_rejected_as_the_corpus_says:
+    invalid_specs_are_rejected_as_the_corpus_says_1_of_8 = 1,
+    invalid_specs_are_rejected_as_the_corpus_says_2_of_8 = 2,
+    invalid_specs_are_rejected_as_the_corpus_says_3_of_8 = 3,
+    invalid_specs_are_rejected_as_the_corpus_says_4_of_8 = 4,
+    invalid_specs_are_rejected_as_the_corpus_says_5_of_8 = 5,
+    invalid_specs_are_rejected_as_the_corpus_says_6_of_8 = 6,
+    invalid_specs_are_rejected_as_the_corpus_says_7_of_8 = 7,
+    invalid_specs_are_rejected_as_the_corpus_says_8_of_8 = 8);
+sharded!(capability_gates_agree_with_the_corpus:
+    capability_gates_agree_with_the_corpus_1_of_8 = 1,
+    capability_gates_agree_with_the_corpus_2_of_8 = 2,
+    capability_gates_agree_with_the_corpus_3_of_8 = 3,
+    capability_gates_agree_with_the_corpus_4_of_8 = 4,
+    capability_gates_agree_with_the_corpus_5_of_8 = 5,
+    capability_gates_agree_with_the_corpus_6_of_8 = 6,
+    capability_gates_agree_with_the_corpus_7_of_8 = 7,
+    capability_gates_agree_with_the_corpus_8_of_8 = 8);

@@ -92,10 +92,17 @@ struct Inner {
     /// The size caps of each bundle's log.
     limits: (usize, usize),
     changed: Condvar,
-    start: Instant,
+    clock: Clock,
     next_conn: AtomicU64,
     next_request: AtomicU64,
     state: Mutex<State>,
+}
+
+/// Where the host reads time from: the real clock, or a test's, advanced by hand.
+enum Clock {
+    Real(Instant),
+    #[cfg(all(test, unix))]
+    Manual(Arc<AtomicU64>),
 }
 
 /// One device's channel: its armed apps, their event logs and live connections.
@@ -119,12 +126,22 @@ impl SdkHost {
 
     /// A host whose logs keep at most `max_events` events or `max_bytes` of encoded JSON each.
     pub fn with_limits(device: &str, max_events: usize, max_bytes: usize) -> Self {
+        Self::with_clock(device, max_events, max_bytes, Clock::Real(Instant::now()))
+    }
+
+    /// A host whose time is `millis`, which a test advances: every deadline is measured on it.
+    #[cfg(all(test, unix))]
+    pub(crate) fn with_manual_clock(device: &str, millis: Arc<AtomicU64>) -> Self {
+        Self::with_clock(device, ring::MAX_EVENTS, ring::MAX_BYTES, Clock::Manual(millis))
+    }
+
+    fn with_clock(device: &str, max_events: usize, max_bytes: usize, clock: Clock) -> Self {
         let inner = Inner {
             device: device.to_owned(),
             generation: sim_core::entropy::hex(8).unwrap_or_else(|_| format!("{:x}", std::process::id())),
             limits: (max_events, max_bytes),
             changed: Condvar::new(),
-            start: Instant::now(),
+            clock,
             next_conn: AtomicU64::new(1),
             next_request: AtomicU64::new(1),
             state: Mutex::new(State::default()),
@@ -202,6 +219,18 @@ impl SdkHost {
         self.state().logs.get(bundle_id).map(Ring::cursor)
     }
 
+    /// The newest connection of `bundle_id` (the one named by `process`, when given): the one
+    /// `request` sends to, so an app that restarted answers from its new process.
+    pub fn newest(&self, bundle_id: &str, process: Option<&str>) -> Option<Connected> {
+        let state = self.state();
+        let (_, c) = state
+            .conns
+            .iter()
+            .filter(|(_, c)| c.bundle == bundle_id && process.is_none_or(|p| c.process == p))
+            .max_by_key(|(id, _)| **id)?;
+        Some(Connected { bundle_id: c.bundle.clone(), process: c.process.clone(), capabilities: c.capabilities.clone() })
+    }
+
     /// The live connections.
     pub fn connected(&self) -> Vec<Connected> {
         let state = self.state();
@@ -273,7 +302,11 @@ impl SdkHost {
     }
 
     fn now(&self) -> Duration {
-        self.inner.start.elapsed()
+        match &self.inner.clock {
+            Clock::Real(start) => start.elapsed(),
+            #[cfg(all(test, unix))]
+            Clock::Manual(millis) => Duration::from_millis(millis.load(Ordering::SeqCst)),
+        }
     }
 
     fn run<S: Stream>(&self, mut reader: S, mut writer: S) {

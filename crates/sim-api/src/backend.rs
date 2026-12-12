@@ -275,6 +275,13 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // after a native failure (`widgets` is classed as acting): only a failed native check, such as
     // no agent on this host, runs stock; a failed dump or observe frame is the error.
     ("widgets", Platform::Android, Support::Since(30), Support::All),
+    // `sdk_request` and `sdk_capabilities` (#3338). Native: simee's SDK channel (emu's NAT redirect, a
+    // simulator's loopback port, or an `adb reverse` port the SDK dials). Stock: none; adb and simctl
+    // have no way to ask an app's SDK, so `backend: stock` answers `unsupported`.
+    ("sdk_request", Platform::Android, Support::All, Support::Missing),
+    ("sdk_request", Platform::Ios, Support::All, Support::Missing),
+    ("sdk_capabilities", Platform::Android, Support::All, Support::Missing),
+    ("sdk_capabilities", Platform::Ios, Support::All, Support::Missing),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
@@ -493,8 +500,10 @@ mod tests {
             // `highlight` is host drawing, the same on both platforms: one call in its own module.
             let highlight =
                 crate::highlight::is_method(m) && include_str!("highlight.rs").contains("crate::backend::run(\n        \"highlight\",");
+            // `sdk_request` and `sdk_capabilities` run through one call, given the method's name.
+            let sdk = crate::sdk_request::is_method(m) && include_str!("sdk_request.rs").contains("crate::backend::run(\n        method,");
             assert!(
-                source.contains(&arm) || call || keyboard || highlight || a11y,
+                source.contains(&arm) || call || keyboard || highlight || a11y || sdk,
                 "{m} declares two backends on {} but its arm doesn't call backend::run",
                 platform.as_str()
             );

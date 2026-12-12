@@ -153,6 +153,27 @@ a `Custom` kind with any object payload; `network.capture`, `network.control`, `
 (only the `type` is read), and `interaction`, `hang` and custom events stay raw until #2481 models
 them.
 
+### `sdk_request` and `sdk_capabilities` (#3338)
+
+`sdk_capabilities {device, bundle_id}` answers the capability document from the newest connection's
+`hello` (or its latest `capabilities` message) and the ids in it. `sdk_request {device, bundle_id,
+kind, payload?, timeout_ms?, process?}` checks, before any `req` is sent
+(`sim_core::sdk_channel::capability`):
+
+1. the kind and payload (`invalid_payload`, naming the field);
+2. that the app declares the capability the kind needs (`capability_missing`, listing what it does
+   declare): `trigger` needs `trigger`, `observation.*` `observation`, `webview.*` `webview`,
+   `car.*` `car`, `accessibility.*` `accessibility`, `keystore.reset` `keystore`, an app-defined kind
+   its own id. `capabilities` and `screen_identity` need none;
+3. the deadline: `timeout_ms`, default 10 s, at most the channel's 30 s (`MAX_DEADLINE_MS`).
+
+Then `max_requests` (`busy`) and the deadline (`timeout`; a late `res` is dropped) are the
+connection's own. The request goes to the newest `welcome`d connection of the bundle, or the
+`process` named, so an app that restarted answers from its new process. The error text starts with
+its code. The channel is the one path: `backend: stock` answers `unsupported`. Preferences, SQL, the
+keychain and network rules are not kinds: `prefs_*`, `db_*`, `reset_keychain` and `network_*` do them
+from the host.
+
 ### Back pressure
 
 - App to host: the SDK keeps its bounded buffer, its `BackPressureStrategy`, disk persistence and
