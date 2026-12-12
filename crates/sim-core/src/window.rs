@@ -10,12 +10,17 @@
 
 use crate::rotation::Rotation;
 
-/// The default display's rotation state, from `dumpsys window displays`.
+/// A display's rotation state, from `dumpsys window displays` (display 0 unless asked for).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WindowState {
-    /// The display's rotation (`DisplayRotation`'s `mRotation=`, a number, as
-    /// [`Rotation::from_surface`] turns it).
+    /// The display's rotation: [`applied`](Self::applied) when the dump has it, else the requested
+    /// one (`DisplayRotation`'s `mRotation=`, a number, as [`Rotation::from_surface`] turns it).
     pub rotation: Option<Rotation>,
+    /// The rotation the display's configuration applies (the first `mDisplayRotation=ROTATION_n`
+    /// of its `Display:` section). It differs from the requested rotation when an app fixes its
+    /// orientation while the policy says otherwise. `None` on a dump with no `Display:` header
+    /// (API 24-28) or whose first `mDisplayRotation` is `undefined`.
+    pub applied: Option<Rotation>,
     /// The package of the focused app (`mFocusedApp=ActivityRecord{… u0 <package>/<activity> …}`,
     /// else the focused window's).
     pub package: Option<String>,
@@ -32,20 +37,39 @@ impl WindowState {
     /// that doesn't print one): activity configurations dumped beside it carry their own,
     /// possibly stale, `mRotation=ROTATION_n`, which is why only the number form is read.
     pub fn parse(text: &str) -> WindowState {
-        let display = display_zero(text);
+        Self::parse_section(text, display_zero(text))
+    }
+
+    /// Reads display `id` the way [`parse`](Self::parse) reads display 0. A display the dump has
+    /// no `mDisplayId=<id>` section for reads as the default (nothing known); display 0 keeps
+    /// `parse`'s fallbacks for dumps whose headers carry no id.
+    pub fn parse_display(text: &str, id: u32) -> WindowState {
+        if id == 0 {
+            return Self::parse(text);
+        }
+        display_section(text, id).map_or_else(WindowState::default, |section| Self::parse_section(text, section))
+    }
+
+    fn parse_section(text: &str, display: &str) -> WindowState {
         let mut s = WindowState::default();
         let (mut rotation, mut locked) = (None, None);
-        for field in rotation_block(display).split_whitespace() {
+        let has_block = display.lines().any(|line| line.trim() == "DisplayRotation");
+        let block = rotation_block(display);
+        for field in block.split_whitespace() {
             let Some((key, value)) = field.split_once('=') else { continue };
             match key {
-                "mRotation" if rotation.is_none() => rotation = Some(value.parse::<u32>().ok().and_then(Rotation::from_surface)),
+                "mRotation" if rotation.is_none() && has_block => rotation = value.parse::<u32>().ok().and_then(Rotation::from_surface),
                 "mLastOrientation" if s.orientation.is_none() => s.orientation = value.parse().ok(),
                 "mCurrentAppOrientation" if s.orientation.is_none() => s.orientation = orientation_named(value),
                 "mUserRotationMode" if locked.is_none() => locked = Some(value == "USER_ROTATION_LOCKED" || value == "1"),
                 _ => {}
             }
         }
-        s.rotation = rotation.flatten();
+        if !has_block {
+            rotation = legacy_rotation(block);
+        }
+        s.applied = has_display_header(text).then(|| applied_rotation(display)).flatten();
+        s.rotation = s.applied.or(rotation);
         s.user_locked = locked.unwrap_or(false);
         s.package = focused_package(display, "mFocusedApp=").or_else(|| focused_package(display, "mCurrentFocus="));
         s
@@ -105,6 +129,66 @@ pub(crate) fn display_zero(text: &str) -> &str {
         (None, false) => &text[..starts.get(1).map_or(text.len(), |next| next.0)],
         (None, true) => text,
     }
+}
+
+/// The requested rotation of a guest whose dump has no `DisplayRotation` block (API 24-33): the
+/// `mRotation=<n>` that starts a line (API 25-28) or sits on the `mDisplayFrozen=` line (API 29-33).
+/// A task snapshot's `mRotation=<n>` is a stale one and a configuration's is `ROTATION_n`, so
+/// neither counts.
+fn legacy_rotation(text: &str) -> Option<Rotation> {
+    text.lines().find_map(|line| {
+        let line = line.trim();
+        let field = if line.starts_with("mRotation=") {
+            line
+        } else if line.starts_with("mDisplayFrozen=") {
+            &line[line.find(" mRotation=")? + 1..]
+        } else {
+            return None;
+        };
+        let value = field.strip_prefix("mRotation=")?.split_whitespace().next()?;
+        value.parse::<u32>().ok().and_then(Rotation::from_surface)
+    })
+}
+
+/// The section whose `Display:` header says `mDisplayId=<id>`.
+fn display_section(text: &str, id: u32) -> Option<&str> {
+    let want = format!("mDisplayId={id}");
+    let mut found: Option<usize> = None;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with("Display: ") {
+            if let Some(start) = found {
+                return Some(&text[start..offset]);
+            }
+            if line.split_whitespace().any(|w| w == want) {
+                found = Some(offset);
+            }
+        }
+        offset += line.len();
+    }
+    found.map(|start| &text[start..])
+}
+
+fn has_display_header(text: &str) -> bool {
+    text.lines().any(|line| line.trim_start().starts_with("Display: "))
+}
+
+/// The first `mDisplayRotation=` of a display's section decides, `undefined` included: later
+/// ones are windows' configurations, which can be stale.
+fn applied_rotation(section: &str) -> Option<Rotation> {
+    let value = section.split_whitespace().find_map(|w| w.strip_prefix("mDisplayRotation="))?;
+    let degrees: u32 = value.strip_prefix("ROTATION_")?.trim_end_matches('}').parse().ok()?;
+    degrees.is_multiple_of(90).then(|| Rotation::from_surface(degrees / 90)).flatten()
+}
+
+/// `SurfaceOrientation:` from `dumpsys input`: the default display's applied rotation on API 24-27
+/// images whose `dumpsys window` has no `mRotation=`. The first value is the default display's
+/// viewport.
+pub fn input_surface_orientation(text: &str) -> Option<Rotation> {
+    text.lines().find_map(|line| {
+        let value = line.trim().strip_prefix("SurfaceOrientation:")?.trim();
+        value.parse::<u32>().ok().and_then(Rotation::from_surface)
+    })
 }
 
 /// The lines under the first `DisplayRotation` header, as deep as they are indented below it;
@@ -227,6 +311,9 @@ pub fn anr_dialog(text: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+mod rotation_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -347,6 +434,8 @@ mod tests {
         );
         // Display 0 turned: its number is read, not display 2's.
         let turned = both.replacen("    mRotation=0 mDeferredRotationPauseCount=0", "    mRotation=3 mDeferredRotationPauseCount=0", 1);
+        // (The edit leaves the applied rotation behind; that one is `rotation_tests`'.)
+        let turned = turned.replace("mDisplayRotation=", "mDisplayRotationOff=");
         assert_eq!(WindowState::parse(&turned).rotation, Some(Rotation::Deg90));
         // No section names id 0: the first one, as before.
         let anonymous =
@@ -370,6 +459,8 @@ mod tests {
         // The block itself turned: the display's rotation follows it, not the stale configuration.
         let turned =
             REAL_SETTINGS.replace("    mRotation=0 mDeferredRotationPauseCount=0", "    mRotation=3 mDeferredRotationPauseCount=0");
+        // (The edit leaves the applied rotation behind; that one is `rotation_tests`'.)
+        let turned = turned.replace("mDisplayRotation=", "mDisplayRotationOff=");
         assert_eq!(WindowState::parse(&turned).rotation, Some(Rotation::Deg90));
     }
 
