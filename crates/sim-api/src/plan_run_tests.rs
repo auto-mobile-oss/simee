@@ -40,7 +40,7 @@ impl Dispatch for Fake {
                 Ok(serde_json::from_str(FRAME).expect("frame"))
             }
             "unused_observe" => Ok(serde_json::from_str(FRAME).expect("frame")),
-            "button" | "swipe" | "scroll" => Ok(json!({})),
+            "button" | "swipe" | "scroll" | "highlight" | "vehicle" => Ok(json!({})),
             other => Err(format!("fake: no method {other}")),
         }
     }
@@ -298,4 +298,49 @@ fn plan_cancel_refuses_a_run_whose_process_is_gone_without_contradicting_itself(
     assert!(e.contains("not running (interrupted)"), "{e}");
     assert!(!e.contains("(running)"), "{e}");
     assert!(!cancel_path(d.path(), "dead_run").exists());
+}
+
+#[test]
+fn plan_run_reports_each_expectation_and_an_expected_failure() {
+    let d = dir("plan-expect");
+    let yaml = "name: e\nsteps:\n  - tool: tapOn\n    text: Settings\n    expectations:\n      - type: elementVisible\n        selector:\n          text: Settings\n";
+    let rec = go(&mut Fake::default(), d.path(), "expect_ok", yaml);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(rec["steps"][0]["expectations"], json!([{"label": "elementVisible text=\"Settings\"", "passed": true}]));
+    assert!(rec["steps"][0].get("expected_failure").is_none());
+
+    let miss = yaml.replace("          text: Settings\n", "          text: Nope\n");
+    let miss = format!("{miss}        timeoutMs: 200\n");
+    let rec = go(&mut Fake::default(), d.path(), "expect_miss", &miss);
+    assert_eq!(rec["status"], "failed", "{rec}");
+    assert_eq!(rec["steps"][0]["expectations"][0]["passed"], false);
+    assert!(rec["steps"][0]["expectations"][0]["error"].as_str().is_some_and(|e| e.contains("Nope")));
+
+    let fail = "name: f\nsteps:\n  - tool: tapOn\n    text: Settings\n    expectation: fail\n";
+    let mut f = Fake { fail_tap: true, ..Fake::default() };
+    let rec = go(&mut f, d.path(), "expect_fail", fail);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(rec["steps"][0]["status"], "passed");
+    assert_eq!(rec["steps"][0]["expected_failure"], true);
+    assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("tap refused")));
+}
+
+#[test]
+fn plan_run_highlight_fills_the_shape_bounds_from_the_element_and_vehicle_sets_run_in_order() {
+    let d = dir("plan-highlight");
+    let yaml = "name: h\nsteps:\n  - tool: highlight\n    text: Settings\n  - tool: setDeviceState\n    deviceCondition:\n      vehicle:\n        motion: parked\n";
+    let mut f = Fake::default();
+    let rec = go(&mut f, d.path(), "highlight_run", yaml);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(
+        f.calls.iter().find(|(m, _)| m == "highlight").expect("highlight").1["shapes"],
+        json!([{"type": "hand_drawn_circle", "bounds": {"x": 100, "y": 200, "width": 200, "height": 100}}])
+    );
+    let props: Vec<_> =
+        f.calls.iter().filter(|(m, _)| m == "vehicle").map(|(_, a)| a["property"].as_str().expect("property").to_owned()).collect();
+    assert_eq!(props, ["GEAR_SELECTION", "PERF_VEHICLE_SPEED", "PARKING_BRAKE_ON"]);
+
+    let miss = "name: h\nsteps:\n  - tool: highlight\n    text: Missing\n";
+    let rec = go(&mut Fake::default(), d.path(), "highlight_miss", miss);
+    assert_eq!(rec["status"], "failed");
 }

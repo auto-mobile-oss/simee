@@ -842,6 +842,18 @@ impl FakeAdb {
         std::fs::write(self.log.with_file_name(format!("wear.{what}.{serial}")), text).expect("wear flag");
     }
 
+    /// What `adb devices -l` lists (its rows, without the header), as the physical phones a test
+    /// plugs in.
+    pub fn devices(&self, rows: &str) {
+        std::fs::write(self.log.with_file_name("devices"), rows).expect("devices file");
+    }
+
+    /// What phone `serial` answers the getprop shell of `sim_android::physical` with: the API
+    /// level, model and characteristics lines.
+    pub fn props(&self, serial: &str, text: &str) {
+        std::fs::write(self.log.with_file_name(format!("props.{serial}")), text).expect("props file");
+    }
+
     /// Removes `wear.<what>.<serial>`: a guest state that a reboot ends (`root`, `gms.listen`).
     pub fn wear_clear(&self, what: &str, serial: &str) {
         let _ = std::fs::remove_file(self.log.with_file_name(format!("wear.{what}.{serial}")));
@@ -1411,8 +1423,17 @@ install)
 install-multiple)
   echo "Performing Streamed Install"
   echo "Success";;
+# `devices -l` answers the `devices` file beside the script (adb's own header first), as the server's
+# list does; no file: no device.
+devices)
+  echo "List of devices attached"
+  cat "$(dirname "$0")/devices" 2>/dev/null; true;;
 shell)
   case "$2" in
+    # sim_android::physical: the one getprop shell of a phone, answered from `props.<serial>`
+    # (API level, model and characteristics, a line each); a call with no such file fails.
+    "getprop ro.build.version.sdk; getprop ro.product.model; getprop ro.build.characteristics")
+      cat "$(dirname "$0")/props.$serial" 2>/dev/null || { echo "error: device '$serial' not found" >&2; exit 1; };;
     # sim_android::wear: Play services' pairing broadcasts, the watch's companion choice, the
     # package versions and the companion's activity, answered per serial from `wear.<what>.<serial>`
     # files beside the script (FakeAdb::wear). Text here is spelled out, not shared with the code.
@@ -2410,7 +2431,7 @@ impl FakeSettingsAgent {
 
     /// The `svc` op (#2472): the service's shell command or dump, as the stock command line it is
     /// (`appops get 'pkg' 'OP'`, `cmd notification allow_dnd 'pkg'`, `pm grant 'pkg' 'perm'`,
-    /// `dumpsys notification --noredact`), run on the guest. A shell command's exit status is its
+    /// `dumpsys notification --noredact`, `dumpsys activity activities`), run on the guest. A shell command's exit status is its
     /// result code; a dump that fails is the agent's error, as the binder lookup's would be.
     /// Anything about `com.example.guarded` is refused with a SecurityException, as a service that
     /// lets stock's caller through but not the agent's.
@@ -2433,6 +2454,7 @@ impl FakeSettingsAgent {
             ("shell", "alarm", ["set-time", ms]) => format!("cmd alarm set-time {ms}"),
             ("dump", "notification", args) => format!("dumpsys notification {}", args.join(" ")),
             ("dump", "package", args) => format!("dumpsys package {}", quoted(args)),
+            ("dump", "activity", ["activities"]) => "dumpsys activity activities".to_owned(),
             _ => return json!({"ok": false, "code": "bad", "error": format!("this agent doesn't serve `{label}`")}),
         };
         // The alarm service's `set-time` (#2661) moves the fake guest's clock, as its `cmd` shim does.

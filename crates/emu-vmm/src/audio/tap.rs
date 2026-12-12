@@ -116,6 +116,10 @@ pub struct Tap {
     active: AtomicBool,
     card: AtomicBool,
     capacity: usize,
+    /// How long `stop` lets a stalled reader hold the writer; [`STOP_BUDGET`] in production.
+    stop_budget: Duration,
+    /// How often a WAV's sizes are patched while capturing; [`PATCH_EVERY`] in production.
+    patch_every: Duration,
     /// The queue's sending end and the capture's counters; locked by `offer` with `try_lock`.
     feed: Mutex<Option<(Sender<Chunk>, Arc<Shared>)>>,
     /// The running capture; control path only.
@@ -191,6 +195,8 @@ impl Tap {
             active: AtomicBool::new(false),
             card: AtomicBool::new(false),
             capacity,
+            stop_budget: STOP_BUDGET,
+            patch_every: PATCH_EVERY,
             feed: Mutex::new(None),
             running: Mutex::new(None),
             listening: AtomicUsize::new(0),
@@ -238,6 +244,12 @@ impl Tap {
         self.start_with(|| Ok(sink), container)
     }
 
+    /// A tap with its own stop budget and patch interval, so tests need not wait out the real ones.
+    #[cfg(test)]
+    fn with_timing(stop_budget: Duration, patch_every: Duration) -> Tap {
+        Tap { stop_budget, patch_every, ..Tap::new(DEFAULT_QUEUE_BYTES) }
+    }
+
     /// Like [`start`](Tap::start), but `open` makes the sink only after the check that no capture
     /// is running, under the same lock: a refused start never creates or truncates a file.
     pub fn start_with(&self, open: impl FnOnce() -> Result<Sink, String>, container: Container) -> Result<(), String> {
@@ -250,9 +262,10 @@ impl Tap {
         let (tx, rx) = channel();
         let writer = {
             let shared = shared.clone();
+            let patch_every = self.patch_every;
             std::thread::Builder::new()
                 .name("snd-tap".into())
-                .spawn(move || write_capture(rx, sink, container, &shared))
+                .spawn(move || write_capture(rx, sink, container, patch_every, &shared))
                 .map_err(|e| e.to_string())?
         };
         *self.feed.lock().unwrap_or_else(|e| e.into_inner()) = Some((tx, shared.clone()));
@@ -268,7 +281,7 @@ impl Tap {
         let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
         let r = running.take()?;
         self.active.store(false, Ordering::Release);
-        *r.shared.deadline.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + STOP_BUDGET);
+        *r.shared.deadline.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + self.stop_budget);
         // Dropping the sender ends the writer once the queue is empty.
         *self.feed.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let _ = r.writer.join();
@@ -436,13 +449,13 @@ fn patch_sizes(w: &mut dyn WriteSeek, f: PcmFormat, data_bytes: u64) -> std::io:
 }
 
 /// The writer thread: drains the queue into `sink` until the sender is dropped.
-fn write_capture(rx: Receiver<Chunk>, mut sink: Sink, container: Container, shared: &Shared) {
+fn write_capture(rx: Receiver<Chunk>, mut sink: Sink, container: Container, patch_every: Duration, shared: &Shared) {
     let mut format: Option<PcmFormat> = None;
     let mut data_bytes: u64 = 0;
     let mut patched = (Instant::now(), 0u64);
     let fail = |e: std::io::Error| shared.state.lock().unwrap_or_else(|p| p.into_inner()).error = Some(e.to_string());
     loop {
-        let chunk = match rx.recv_timeout(PATCH_EVERY) {
+        let chunk = match rx.recv_timeout(patch_every) {
             Ok(c) => c,
             Err(RecvTimeoutError::Timeout) => {
                 if let (Sink::Seekable(w), Some(f), Container::Wav) = (&mut sink, format, container)
@@ -500,7 +513,7 @@ fn write_capture(rx: Receiver<Chunk>, mut sink: Sink, container: Container, shar
                 }
             }
             if let (Sink::Seekable(w), Some(f), Container::Wav) = (&mut sink, format, container)
-                && patched.0.elapsed() >= PATCH_EVERY
+                && patched.0.elapsed() >= patch_every
             {
                 let _ = patch_sizes(w.as_mut(), f, data_bytes);
                 patched = (Instant::now(), data_bytes);
@@ -881,15 +894,19 @@ mod tests {
 
     #[test]
     fn a_wav_file_never_finalized_still_has_its_sizes() {
-        let tap = Tap::default();
+        let tap = Tap::with_timing(STOP_BUDGET, Duration::from_millis(50));
         let file = Mem::default();
         tap.start(Sink::Seekable(Box::new(file.clone())), Container::Wav).expect("start");
         let pcm = [5u8; 16];
         tap.offer(S16, &pcm);
-        // Past the patch interval, with the capture still running (as if emu were killed now).
-        std::thread::sleep(PATCH_EVERY + Duration::from_millis(600));
+        // Wait for the periodic patch, with the capture still running (as if emu were killed now).
+        let want = [wav_header(S16, 16), pcm.to_vec()].concat();
+        let until = Instant::now() + Duration::from_secs(2);
+        while file.bytes() != want && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let live = file.bytes();
-        assert_eq!(live, [wav_header(S16, 16), pcm.to_vec()].concat(), "readable without a stop");
+        assert_eq!(live, want, "readable without a stop");
         tap.stop();
         assert_eq!(file.bytes(), live);
     }
@@ -900,21 +917,22 @@ mod tests {
         struct Never;
         impl Write for Never {
             fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(30));
                 Err(ErrorKind::TimedOut.into())
             }
             fn flush(&mut self) -> std::io::Result<()> {
                 Ok(())
             }
         }
-        let tap = Tap::default();
+        let budget = Duration::from_millis(150);
+        let tap = Tap::with_timing(budget, PATCH_EVERY);
         tap.start(Sink::Stream(Box::new(Never)), Container::Raw).expect("start");
         for _ in 0..100 {
-            tap.offer(S16, &[0; 8]); // 100 chunks: 20 s of timeouts if each had to be tried
+            tap.offer(S16, &[0; 8]); // 100 chunks: 3 s of timeouts if each had to be tried
         }
         let began = Instant::now();
         let status = tap.stop().expect("running");
-        assert!(began.elapsed() < STOP_BUDGET + Duration::from_secs(2), "stop took {:?}", began.elapsed());
+        assert!(began.elapsed() < budget + Duration::from_millis(400), "stop took {:?}", began.elapsed());
         assert_eq!((status.captured_frames, status.dropped_frames, status.error), (0, 200, None), "all counted");
     }
 

@@ -67,6 +67,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // without); an editor action is input, as `act` is.
         "keyboard" => Set,
         "ime_action" => Act,
+        // The system alert (#3433): reads, or with `press` presses one of its buttons (`call_effect`: a read without).
+        "system_alert" => Set,
         // An app's lifecycle (#2442): its state and a wait read; Home with an optional kill, and a crash,
         // change what's running and may lose the app's unsaved state, as `kill` does.
         "app_state" | "wait_for_app_state" => Read,
@@ -446,6 +448,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "keyboard" && params.get("hide").and_then(serde_json::Value::as_bool) != Some(true) {
         return Some(Effect::Read);
     }
+    // `system_alert` presses a button only with `press` (#3433).
+    if method == "system_alert" && params.get("press").is_none_or(serde_json::Value::is_null) {
+        return Some(Effect::Read);
+    }
     // `settings` changes the device only with put and delete (#2444).
     if method == "settings" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("get" | "list")) {
         return Some(Effect::Read);
@@ -627,7 +633,7 @@ pub fn group(method: &str) -> Option<Group> {
         // Wake and unlock (#2450): the wake key or Home, then a dismissal and the PIN.
         "wake_and_unlock" => Input,
         "act" | "global_action" => Input,
-        "keyboard" | "ime_action" => Input,
+        "keyboard" | "ime_action" | "system_alert" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "app_info" | "tasks" | "window_mode" | "wear" | "intent" | "app_links" => Apps,

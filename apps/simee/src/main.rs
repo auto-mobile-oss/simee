@@ -1871,6 +1871,10 @@ enum Cmd {
     /// Perform the focused text field's editor action (go, search, send, done, next), as its
     /// return key does; refused when no keyboard is shown or its return key is another action
     ImeAction(observe_cli::ImeActionArgs),
+    /// Android: the system alert on top of the screen (an ANR or crash dialog, a permission prompt)
+    /// as one JSON line, or `null`; `--press accept|deny|<label>` presses its button. An ANR of a
+    /// system process is only ever answered with Wait
+    SystemAlert(observe_cli::SystemAlertArgs),
     /// What is in front: the foreground app and pid, Android's resumed activity and task, whether
     /// the screen is on and the device locked, the rotation or orientation, and on iOS whether the
     /// App Switcher is up. Prints one `field: value` line per known field
@@ -2512,6 +2516,8 @@ struct Transport {
     autostart: Option<Starter>,
     /// Auto-start was asked for and failed: a method that could go to a server fails, saying why.
     start_failed: bool,
+    /// How long the handshake waits for an answer (a test sets a short one).
+    handshake: Duration,
 }
 
 impl Transport {
@@ -2527,6 +2533,7 @@ impl Transport {
             owner: None,
             autostart: None,
             start_failed: false,
+            handshake: sim_api::HANDSHAKE_TIMEOUT,
         }
     }
 
@@ -2547,7 +2554,7 @@ impl Transport {
     /// Whether methods that may be forwarded go to a server (handshaking first if not yet tried).
     fn connected(&mut self) -> bool {
         if let Some(socket) = self.socket.take() {
-            match sim_api::Client::handshake(&socket, sim_api::HANDSHAKE_TIMEOUT) {
+            match sim_api::Client::handshake(&socket, self.handshake) {
                 Ok(client) => self.server = Some(client),
                 Err(e) if e.starts_with(sim_api::NO_SERVER) => match self.autostart.as_mut().map(|start| start.start(&socket)) {
                     None => self.unused = Some(e),
@@ -4061,6 +4068,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Keyboard(a) => observe_cli::keyboard(a, &mut call, out)?,
         Cmd::ImeAction(a) => observe_cli::ime_action(a, &mut call, out)?,
+        Cmd::SystemAlert(a) => observe_cli::system_alert(a, &mut call, out)?,
         Cmd::PrototypeLaunch { device, bundle_id, env, backend, args } => {
             let r = call("prototype_launch", prototype_launch_params(&device, &bundle_id, &env, backend.as_deref(), &args))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
@@ -7150,9 +7158,9 @@ mod tests {
         let mut local = Transport::local();
         let expected = outputs(&mut local, &["form-factors"]);
         let start = std::time::Instant::now();
-        let mut transport = Transport::open(&socket);
+        let mut transport = Transport { handshake: Duration::from_millis(100), ..Transport::open(&socket) };
         assert_eq!(outputs(&mut transport, &["form-factors"]), expected);
-        assert!(start.elapsed() < Duration::from_millis(1500), "{:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_millis(600), "{:?}", start.elapsed());
         assert!(!transport.connected());
         assert_eq!(*seen.lock().expect("lock"), ["identity"], "only the handshake reached it");
         std::fs::remove_dir_all(root).ok();
