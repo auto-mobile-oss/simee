@@ -485,7 +485,7 @@ macro_rules! windows_panes {
 }
 
 /// The Windows look of every inspector pane and page.
-pub static PANE_SCENES: [crate::Scene; 17] = windows_panes![
+pub static PANE_SCENES: [crate::Scene; 18] = windows_panes![
     Tools "tools",
     Logs "logs",
     Network "network",
@@ -503,6 +503,7 @@ pub static PANE_SCENES: [crate::Scene; 17] = windows_panes![
     Events "events",
     Storyboard "storyboard",
     Failures "failures",
+    Accessibility "accessibility",
 ];
 
 /// The Windows 11 look of the main window (#2019) and the scenes of
@@ -558,7 +559,7 @@ mod tests {
         for n in ["windows-text-150", "windows-text-225", "windows-pane-tools", "windows-pane-logs", "windows-pane-storyboard"] {
             assert!(names.contains(&n), "{n}");
         }
-        assert_eq!(PANE_SCENES.len(), 17);
+        assert_eq!(PANE_SCENES.len(), 18);
     }
 
     #[test]

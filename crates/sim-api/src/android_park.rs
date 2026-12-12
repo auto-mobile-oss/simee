@@ -681,10 +681,12 @@ mod tests {
             park.join().expect("park thread")
         });
         assert_eq!(reparked.expect("park")["frozen"], json!(true));
-        // Within a loaded host's seconds of 0, as the auto-unpark test allows; never near -30.
+        // Within a loaded host's seconds of 0, as the auto-unpark test allows; never near -30 s.
+        // The park runs while the unpark steps the clock, so a loaded Mac lags it by up to
+        // 1.6 s (measured), which the millisecond skew shows: allow -5 s.
         let slack = crate::android_system::host_epoch_s() - parked_at + 1;
         let record = records.read(n).expect("read").expect("parked again");
-        assert!(record.wall_skew_ms.is_some_and(|s| (-1000..=slack * 1000).contains(&s)), "the lag was recorded: {record:?}");
+        assert!(record.wall_skew_ms.is_some_and(|s| (-5000..=slack * 1000).contains(&s)), "the lag was recorded: {record:?}");
         // Frozen another 30 s: the unpark sets host time plus that skew.
         emu.clock.lock().expect("clock").1 = -60_000_000_000;
         fake_adb(&android).guest_clock_offset(-30);
@@ -794,7 +796,7 @@ mod tests {
         // one: up to the seconds the park took, plus 1.
         let slack = crate::android_system::host_epoch_s() - parked_at + 1;
         assert!(
-            record.wall_skew_ms.is_some_and(|s| (-1000..=slack * 1000).contains(&s)),
+            record.wall_skew_ms.is_some_and(|s| (-5000..=slack * 1000).contains(&s)),
             "the fake guest's `date` reads the host's time (within {slack} s): {record:?}"
         );
         // A guest that is really 100 s ahead is told apart from that.

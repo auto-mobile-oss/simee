@@ -195,10 +195,11 @@ pub fn shown(s: &State) -> bool {
     s.overlays.any() && s.showing_screen() && !popped
 }
 
-/// Whether a press or the pointer over the screen is the overlays' (ruler or magnifier mode)
-/// rather than the device's: then no touch, edge swipe or stylus hover reaches it.
+/// Whether a press or the pointer over the screen is the overlays' (ruler or magnifier mode) or
+/// the Accessibility pane's Pick (#671) rather than the device's: then no touch, edge swipe or
+/// stylus hover reaches it.
 pub fn takes_pointer(s: &State) -> bool {
-    s.overlays.mode != Mode::Touch && shown(s)
+    (s.overlays.mode != Mode::Touch && shown(s)) || crate::a11y_pane::picking(s)
 }
 
 /// Each poll: drops the snapshot once nothing can read it (the overlays hidden or back to
@@ -318,6 +319,11 @@ pub fn on_drag(s: &mut State, d: &Drag) -> bool {
 /// One phase of a measuring or picking drag at screen pixel `p`: the flat view's drag and the 3D
 /// view's, whose pointer reaches the pixel through the projection (#1220), both end here.
 pub fn on_point(s: &mut State, phase: Phase, p: (f32, f32)) {
+    // Pick takes the press before the ruler and the magnifier (#671).
+    if crate::a11y_pane::picking(s) {
+        crate::a11y_pane::on_point(s, phase, p);
+        return;
+    }
     if phase == Phase::Down {
         s.overlays.snapshot = snapshot(s);
     }
@@ -361,6 +367,11 @@ fn pick(picks: &mut Vec<Rgb>, c: Rgb) {
 /// The pointer over the screen: the loupe follows it in magnifier mode. Hovering reads no pixels:
 /// the loupe draws the screen as it is drawn.
 pub fn on_pointer(s: &mut State, p: &PointerEvent) {
+    if crate::a11y_pane::picking(s) {
+        let (w, h) = s.screen_size();
+        crate::a11y_pane::on_hover(s, (p.x / p.w.max(1.0) * w as f32, p.y / p.h.max(1.0) * h as f32));
+        return;
+    }
     if s.overlays.mode == Mode::Loupe && shown(s) {
         mark(s);
         let (w, h) = s.screen_size();
@@ -375,6 +386,7 @@ pub fn follows_pointer(s: &State) -> bool {
 
 /// The pointer over the drawn screen in the 3D view, at screen pixel `p`: the loupe follows it.
 pub fn on_hover(s: &mut State, p: (f32, f32)) {
+    crate::a11y_pane::on_hover(s, p);
     if follows_pointer(s) {
         mark(s);
         s.overlays.pointer = Some(p);
@@ -383,6 +395,7 @@ pub fn on_hover(s: &mut State, p: (f32, f32)) {
 
 /// The pointer left the screen: the loupe goes.
 pub fn on_leave(s: &mut State) {
+    crate::a11y_pane::on_leave(s);
     s.overlays.pointer = None;
 }
 
@@ -503,6 +516,10 @@ fn safe_color() -> Color {
     rune::oklcha(0.78, 0.18, 150.0, 0.9)
 }
 
+fn ripple_color(alpha: f32) -> Color {
+    rune::oklcha(0.8, 0.12, 240.0, alpha)
+}
+
 fn ruler_color() -> Color {
     rune::oklch(0.82, 0.17, 85.0)
 }
@@ -528,9 +545,32 @@ fn line(down: bool, at: f32, key: String) -> El {
     }
 }
 
+/// The touch ripples (#3443): rings where a tap, or a gesture's start and end, landed, timed by
+/// the poll's frame clock. None under reduce motion, and inert like every layer here.
+fn ripples(device: El, s: &State) -> El {
+    let (w, h) = s.screen_size();
+    let (vw, vh) = s.screen_points;
+    let frames = s.ripple.frames(s.ripple.now);
+    if frames.is_empty() || vw <= 0.0 || w == 0 || h == 0 {
+        return device;
+    }
+    device.children(frames.into_iter().enumerate().map(|(i, f)| {
+        let (x, y) = (f.at.0 * vw / w as f32, f.at.1 * vh / h as f32);
+        el().key(format!("overlay-ripple{i}"))
+            .absolute(x - f.radius, y - f.radius)
+            .size(f.radius * 2.0, f.radius * 2.0)
+            .radius(f.radius)
+            .border(2.0, ripple_color(f.alpha))
+            .fill(ripple_color(f.alpha * 0.3))
+            .instant_changes()
+            .inert()
+    }))
+}
+
 /// The grid's lines, the cutout and the safe area, and the ruler and the loupe: children of the
 /// screen element, inert.
 pub fn layer(device: El, s: &State) -> El {
+    let device = ripples(device, s);
     if !shown(s) {
         return device;
     }
@@ -787,6 +827,13 @@ fn scene_report(rotation: Rotation) -> sim_core::safe_area::SafeArea {
     }
 }
 
+/// `--scene ripple`: the iPhone a moment after a tap (#3443).
+pub fn scene_ripple(s: &mut State) {
+    crate::demo(s);
+    s.ripple.touch(0.0, sim_core::gesture::Phase::Down, 200.0, 420.0);
+    s.ripple.now = 0.1;
+}
+
 /// The dev overlays' headless scenes (#190).
 pub static SCENES: &[crate::Scene] = &[
     ("overlays", scene),
@@ -795,6 +842,7 @@ pub static SCENES: &[crate::Scene] = &[
     ("overlays-android-os", scene_android_os),
     ("overlays-loupe", scene_loupe),
     ("overlays-loupe-light", scene_loupe_light),
+    ("ripple", scene_ripple),
 ];
 
 #[cfg(test)]
@@ -833,6 +881,29 @@ mod tests {
         rt.state.actions.push(Action::Overlay(c));
         rt.frame(1.0 / 60.0);
         rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn ripple_scene_draws_its_ring_and_it_ends_with_its_life() {
+        let mut rt = window(scene_ripple);
+        assert_eq!(keys(&rt, "overlay-ripple"), 1, "a ring is over the screen");
+        // The poll's clock moves on past the ripple's life: the ring goes.
+        rt.frame(5.0);
+        rt.frame(5.0 + 1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(keys(&rt, "overlay-ripple"), 0);
+    }
+
+    #[test]
+    fn ripple_none_under_reduce_motion_in_the_window() {
+        let mut s = crate::init();
+        scene_ripple(&mut s);
+        let mut rt = Runtime::new(s, crate::view::view, (1240.0, 870.0), Env::new(true, 2.0));
+        rt.set_system_reduced_motion(true);
+        rt.poll = Some(crate::poll);
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(keys(&rt, "overlay-ripple"), 0);
     }
 
     #[test]

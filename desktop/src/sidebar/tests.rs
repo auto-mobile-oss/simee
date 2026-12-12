@@ -77,7 +77,8 @@ fn the_pane_table_is_in_order_and_complete() {
             "Events",
             "Storyboard",
             "Health",
-            "Failures"
+            "Failures",
+            "Accessibility"
         ]
     );
     assert_eq!(PaneId::Logs.help(), "Logs (⌘⌥2, ⌘⌥L)");
@@ -98,7 +99,9 @@ fn the_tab_bar_plans_names_then_icons_then_overflow() {
     let wide = plan(&all, PaneId::Logs, Some(2000.0));
     assert!(wide.more.is_empty() && wide.tabs.iter().all(|p| p.named), "{wide:?}");
     let default = plan(&all, PaneId::Network, Some(INSPECTOR_W));
-    assert!(default.more.is_empty(), "the default width holds every tab: {default:?}");
+    // The default width holds every tab up to Performance; the Accessibility pane (#671), the
+    // fourteenth device pane, sends the last three into the … menu.
+    assert_eq!(default.more, [PaneId::Events, PaneId::Storyboard, PaneId::Accessibility], "{default:?}");
     assert_eq!(
         default.tabs.iter().filter(|p| p.named).map(|p| p.pane).collect::<Vec<_>>(),
         [PaneId::Network],
@@ -193,6 +196,7 @@ fn every_pane_builds_on_both_platforms() {
             (PaneId::Storyboard, _) => &["panel-storyboard", "storyboard-path", "storyboard-play", "storyboard-step"],
             (PaneId::Failures, _) => &["panel-failures", "failures-row-0", "failures-row-1", "failures-hint"],
             (PaneId::Health, _) => &["panel-health", "health-summary", "health-area-android", "health-fix-android-images"],
+            (PaneId::Accessibility, _) => &["panel-accessibility", "a11y-search", "a11y-pick", "a11y-row-0", "a11y-hint"],
         }
     };
     for pane in PaneId::ALL {
