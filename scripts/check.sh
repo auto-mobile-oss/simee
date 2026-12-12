@@ -263,6 +263,8 @@ stub_lane() {
   step "cache-usage test" bash scripts/ci/test-cache-usage.sh
   # The pull-request wall time report (#3428), against saved Actions responses.
   step "pr-wall-time test" bash scripts/test-pr-wall-time.sh
+  # The Tear models' wrapper (docs/tear.md), with a stub cargo and tear.
+  step "tear script test" bash scripts/test-tear.sh
   # ci.yml's path scoping (scripts/ci-scope.py `changes`) on this tree's paths.
   step "ci-scope test" bash scripts/test-ci-scope.sh
   # The linters against seeded defects, in a fixture repository (each one not installed is a skip line).
