@@ -1714,6 +1714,8 @@ fn a_bind_range_parses_and_a_malformed_one_is_refused() {
     let (addr, last) = parse_bind("127.0.0.1:8377-8387").expect("a range");
     assert_eq!((addr, last), ("127.0.0.1:8377".parse().expect("addr"), 8387));
     assert_eq!(parse_bind("127.0.0.1:9000-9063").expect("64 ports").1, 9063);
+    assert_eq!(parse_bind("[::1]:8377").expect("v6"), ("[::1]:8377".parse().expect("addr"), 8377));
+    assert_eq!(parse_bind("[::1]:8377-8378").expect("v6 range"), ("[::1]:8377".parse().expect("addr"), 8378));
     for bad in [
         "127.0.0.1",
         "127.0.0.1:",

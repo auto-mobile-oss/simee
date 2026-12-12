@@ -211,7 +211,7 @@ pub fn parse_bind(spec: &str) -> Result<(SocketAddr, u16), String> {
             return Err(format!("--http {spec}: the range {first}-{last} has more than {MAX_PORT_RANGE} ports"));
         }
     }
-    let addr = (host, first)
+    let addr = format!("{host}:{first}")
         .to_socket_addrs()
         .map_err(|e| format!("--http {spec}: {e}"))?
         .next()
