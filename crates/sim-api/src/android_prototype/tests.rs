@@ -284,3 +284,34 @@ fn parameters_are_checked_per_action() {
     assert_eq!(parse(&json!({"action": "await_event", "id": "h", "timeout_ms": 9_999_999})).unwrap().wait, AWAIT_MAX);
     assert!(parse(&json!({"action": "dismiss", "all": true})).unwrap().id.is_none());
 }
+
+#[test]
+fn a_connection_that_dies_during_a_wait_is_dropped_not_kept() {
+    let (client, seen) = fake(vec![], answering());
+    let mut state = state_with(client);
+    call(&mut state, json!({"action": "show", "spec": spec("one")})).unwrap();
+    // The device's socket closes while a wait is reading it.
+    state.adopt("emulator-5554", fake_closing());
+    call(&mut state, json!({"action": "await_event", "id": "home", "after_sequence": 1, "timeout_ms": 2000})).map(|_| ()).unwrap_err();
+    assert!(state.clients.is_empty(), "the dead connection is dropped, so the next call connects afresh");
+    let e = call(&mut state, json!({"action": "await_event", "id": "home", "timeout_ms": 100})).unwrap_err();
+    assert!(e.contains("no CtrlProxy to connect to"), "the next call asks for a new connection: {e}");
+    drop(state);
+    seen.join().unwrap();
+}
+
+/// A client whose server closes the socket as soon as the client has connected.
+fn fake_closing() -> Client {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut ws = tungstenite::accept(stream).unwrap();
+        let hello = json!({"type": "connected", "id": 1, "supportedCommands": [], "timestamp": 1});
+        ws.send(Message::text(hello.to_string())).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        let _ = ws.close(None);
+        let _ = ws.flush();
+    });
+    Client::connect(port, Timeouts { connect: Duration::from_secs(5), call: Duration::from_millis(500) }).unwrap()
+}

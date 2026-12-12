@@ -405,7 +405,11 @@ fn await_event(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce
         match open.next_event(left) {
             Ok(Some(Incoming::Message { kind, body, .. })) if kind == "prototype_event" => record_event(state, device, &body),
             Ok(_) => {}
-            Err(e @ (CtrlError::Closed(_) | CtrlError::Io(_))) => break Err(lost(&e)),
+            Err(e @ (CtrlError::Closed(_) | CtrlError::Io(_))) => {
+                // Dead: dropped with the local, never put back, so the next call connects afresh.
+                client = None;
+                break Err(lost(&e));
+            }
             Err(e) => {
                 state.clients.extend(client.take().map(|c| (device.to_owned(), c)));
                 return Err(format!("prototype: {e}"));
