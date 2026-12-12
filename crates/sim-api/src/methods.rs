@@ -2933,7 +2933,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (its PID is kept in the AVD's simee directory). Needs Android Auto on the phone (6.0 or newer) with its head unit server running \
          (developer mode, then \"Start head unit server\"); each phone gets its own host port, a redirect on that phone's console (`redir add`) to port 5277, and its own head unit; only a console that refuses `redir` falls back to `adb forward`, and then `redir_fallback` says why. Then \
          tap/swipe/screenshot with display=car, and `vehicle` sets speed, gear, night and parking-brake. Returns pid, serial, \
-         forward_port, forward (console_redir or adb_forward), resolution, dpi, input and headless. On Linux, `headless` with no DISPLAY or WAYLAND_DISPLAY \
+         forward_port, forward (console_redir or adb_forward), resolution, dpi, input and headless. It then waits up to 15 s for the handshake (`handshake`: connected, pending or unchecked); one that stalls restarts the phone's head unit server and connects once more (`server_restarted`, `steps`), and a second stall is an error. On Linux, `headless` with no DISPLAY or WAYLAND_DISPLAY \
          runs the head unit under a private Xvfb with software rendering (stopped by car_stop), or refuses and names the package to \
          install when Xvfb is missing",
     ),

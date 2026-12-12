@@ -25,6 +25,7 @@
 - `boot_watch.rs` (an iOS boot's stages and deadline, #2380: `Watchdog`, the watchdog threads blocking service calls run on and the count of abandoned ones that refuses a retry, `Budget`, the one deadline a boot's steps share, `Stage`/`Seen`, how far the wait got from each look, and the stalled-call and timed-out messages)
 - BGRA→RGBA conversion
 - `ca_image.rs` (a CA as an Android system image carries it: the store file's name and contents, API 34+'s init script, which files an image gets; #713)
+- `car_handshake.rs` (a DHU's handshake with the phone, #3353: `classify` reads `dhu.log` and `ss` output as connected, stalled, dropped or pending)
 - `car_redir.rs` (`car`'s console redirect, #2336: the console port an `emulator-<n>` serial names, `redir add|del|list` command lines, a refusal read as a taken port (retry) or an unavailable console (adb forward), and whether `redir list` shows the redirect)
 - `carplay.rs` (StarkConfig, runtime gate)
 - `clock.rs` (the recording clock, #1034: `Instant` and wall-time mappings, the Android guest's adb pair and HVF vtimer, staleness after a `clock` step/freeze/rate and the tightest fresh pair; the raw reading is injected, callers pass `sim_hostclock::mono_ns`)
