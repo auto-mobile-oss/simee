@@ -1459,8 +1459,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          index}]}]}. A task's activities run from its root (index 0) to its top. mode is the windowing mode as Android prints \
          it (fullscreen, freeform, pinned for picture in picture, multi-window for split screen from API 32, \
          split-screen-primary and -secondary below, undefined); API 24-27 print none, so mode is null there. bounds is the \
-         window's resolved rectangle (API 30+), else its override. backend: stock is adb; native (ActivityTaskManager's \
-         calls) isn't built yet, so auto runs stock. Not on iOS",
+         window's resolved rectangle (API 30+), else its override. backend: stock is adb; native (API 30+) is simee's guest \
+         agent asking the activity service for the same dump with no shell, the same result. Not on iOS",
     ),
     (
         "window_mode",
