@@ -5,19 +5,13 @@
 
 use super::*;
 
-macro_rules! fixture {
-    ($name:literal) => {
-        include_str!(concat!("../../testdata/display-inventory/android-display/", $name))
-    };
-}
-
-const FOLD_SF: &str = fixture!("fold-surfaceflinger.txt");
-const FOLD_OPEN_INFO: &str = fixture!("fold-open-display-device-info.txt");
-const FOLD_STATES: &str = fixture!("fold-states.txt");
-const DUAL_INFO: &str = fixture!("dual-display-device-info.txt");
-const PHONE_SF: &str = fixture!("phone-surfaceflinger.txt");
-const PHONE_INFO: &str = fixture!("phone-display-device-info.txt");
-const PHONE_STATES: &str = fixture!("phone-states.txt");
+const FOLD_SF: &str = include_str!("../../testdata/display-inventory/android-display/fold-surfaceflinger.txt");
+const FOLD_OPEN_INFO: &str = include_str!("../../testdata/display-inventory/android-display/fold-open-display-device-info.txt");
+const FOLD_STATES: &str = include_str!("../../testdata/display-inventory/android-display/fold-states.txt");
+const DUAL_INFO: &str = include_str!("../../testdata/display-inventory/android-display/dual-display-device-info.txt");
+const PHONE_SF: &str = include_str!("../../testdata/display-inventory/android-display/phone-surfaceflinger.txt");
+const PHONE_INFO: &str = include_str!("../../testdata/display-inventory/android-display/phone-display-device-info.txt");
+const PHONE_STATES: &str = include_str!("../../testdata/display-inventory/android-display/phone-states.txt");
 const NO_STATES: &str = "Supported states: []";
 
 const INNER: u64 = 4619827259835644672;
@@ -48,20 +42,20 @@ fn finds_both_pixel_fold_panels_when_only_the_inner_one_has_a_logical_display() 
 #[test]
 fn the_logical_ids_follow_the_fold_in_the_pixel_10_pro_fold_captures() {
     let open = inventory(
-        fixture!("fold-pixel10pf-api36/fold-open-displays.txt"),
+        include_str!("../../testdata/display-inventory/android-display/fold-pixel10pf-api36/fold-open-displays.txt"),
         include_str!("../../testdata/display-inventory/android-fold-displays/fold-open-get-displays.txt"),
-        fixture!("fold-pixel10pf-api36/fold-open-surfaceflinger.txt"),
-        fixture!("fold-pixel10pf-api36/fold-print-states.txt"),
+        include_str!("../../testdata/display-inventory/android-display/fold-pixel10pf-api36/fold-open-surfaceflinger.txt"),
+        include_str!("../../testdata/display-inventory/android-display/fold-pixel10pf-api36/fold-print-states.txt"),
     )
     .unwrap();
     assert_eq!(open.panels[0], panel(INNER, Some(0), 2076, 2152, Role::Inner));
     assert_eq!(open.panels[1], panel(COVER, None, 1080, 2364, Role::Cover));
 
     let closed = inventory(
-        fixture!("fold-pixel10pf-api36/fold-closed-displays.txt"),
+        include_str!("../../testdata/display-inventory/android-display/fold-pixel10pf-api36/fold-closed-displays.txt"),
         include_str!("../../testdata/display-inventory/android-fold-displays/fold-closed-get-displays.txt"),
-        fixture!("fold-pixel10pf-api36/fold-closed-surfaceflinger.txt"),
-        fixture!("fold-pixel10pf-api36/fold-print-states.txt"),
+        include_str!("../../testdata/display-inventory/android-display/fold-pixel10pf-api36/fold-closed-surfaceflinger.txt"),
+        include_str!("../../testdata/display-inventory/android-display/fold-pixel10pf-api36/fold-print-states.txt"),
     )
     .unwrap();
     assert_eq!(closed.panels[0], panel(INNER, None, 2076, 2152, Role::Inner));
@@ -120,12 +114,13 @@ fn a_record_that_is_not_a_state_is_skipped() {
 
 #[test]
 fn reads_the_committed_base_and_override_states() {
-    let report = parse_state_report(fixture!("foldpf-2-rear-display-override-state.txt"));
+    let report =
+        parse_state_report(include_str!("../../testdata/display-inventory/android-display/foldpf-2-rear-display-override-state.txt"));
     assert_eq!(report.committed.as_ref().map(|s| s.id), Some(3));
     assert_eq!(report.override_state.as_ref().map(|s| s.name.as_str()), Some("REAR_DISPLAY_MODE"));
     assert_eq!(report.base.as_ref().map(|s| s.name.as_str()), Some("OPENED"));
 
-    let plain = parse_state_report(fixture!("foldpf-1-default-state.txt"));
+    let plain = parse_state_report(include_str!("../../testdata/display-inventory/android-display/foldpf-1-default-state.txt"));
     assert_eq!(plain.committed.as_ref().map(|s| s.id), Some(2));
     assert_eq!((plain.base, plain.override_state), (None, None));
 }
@@ -134,22 +129,48 @@ fn reads_the_committed_base_and_override_states() {
 fn reads_the_committed_identifier_through_the_override_sequence() {
     // The Pixel 10 Pro Fold API 36 sequence (#8468): `state` and `print-state` agree at each step.
     let steps = [
-        (fixture!("foldpf-1-default-state.txt"), fixture!("foldpf-1-default-print-state.txt"), 2),
-        (fixture!("foldpf-2-rear-display-override-state.txt"), fixture!("foldpf-2-rear-display-override-print-state.txt"), 3),
-        (fixture!("foldpf-3-unfold-while-override-state.txt"), fixture!("foldpf-3-unfold-while-override-print-state.txt"), 3),
-        (fixture!("foldpf-4-fold-while-override-state.txt"), fixture!("foldpf-4-fold-while-override-print-state.txt"), 0),
-        (fixture!("foldpf-5-after-reset-state.txt"), fixture!("foldpf-5-after-reset-print-state.txt"), 0),
         (
-            fixture!("foldpf-6-fold-from-closed-base-while-override-state.txt"),
-            fixture!("foldpf-6-fold-from-closed-base-while-override-print-state.txt"),
+            include_str!("../../testdata/display-inventory/android-display/foldpf-1-default-state.txt"),
+            include_str!("../../testdata/display-inventory/android-display/foldpf-1-default-print-state.txt"),
+            2,
+        ),
+        (
+            include_str!("../../testdata/display-inventory/android-display/foldpf-2-rear-display-override-state.txt"),
+            include_str!("../../testdata/display-inventory/android-display/foldpf-2-rear-display-override-print-state.txt"),
             3,
         ),
         (
-            fixture!("foldpf-7-unfold-from-closed-base-while-override-state.txt"),
-            fixture!("foldpf-7-unfold-from-closed-base-while-override-print-state.txt"),
+            include_str!("../../testdata/display-inventory/android-display/foldpf-3-unfold-while-override-state.txt"),
+            include_str!("../../testdata/display-inventory/android-display/foldpf-3-unfold-while-override-print-state.txt"),
             3,
         ),
-        (fixture!("foldpf-8-after-reset-opened-base-state.txt"), fixture!("foldpf-8-after-reset-opened-base-print-state.txt"), 2),
+        (
+            include_str!("../../testdata/display-inventory/android-display/foldpf-4-fold-while-override-state.txt"),
+            include_str!("../../testdata/display-inventory/android-display/foldpf-4-fold-while-override-print-state.txt"),
+            0,
+        ),
+        (
+            include_str!("../../testdata/display-inventory/android-display/foldpf-5-after-reset-state.txt"),
+            include_str!("../../testdata/display-inventory/android-display/foldpf-5-after-reset-print-state.txt"),
+            0,
+        ),
+        (
+            include_str!("../../testdata/display-inventory/android-display/foldpf-6-fold-from-closed-base-while-override-state.txt"),
+            include_str!("../../testdata/display-inventory/android-display/foldpf-6-fold-from-closed-base-while-override-print-state.txt"),
+            3,
+        ),
+        (
+            include_str!("../../testdata/display-inventory/android-display/foldpf-7-unfold-from-closed-base-while-override-state.txt"),
+            include_str!(
+                "../../testdata/display-inventory/android-display/foldpf-7-unfold-from-closed-base-while-override-print-state.txt"
+            ),
+            3,
+        ),
+        (
+            include_str!("../../testdata/display-inventory/android-display/foldpf-8-after-reset-opened-base-state.txt"),
+            include_str!("../../testdata/display-inventory/android-display/foldpf-8-after-reset-opened-base-print-state.txt"),
+            2,
+        ),
     ];
     for (n, (state, print_state, want)) in steps.into_iter().enumerate() {
         assert_eq!(parse_committed_state_id(state), Some(want), "state, step {}", n + 1);
@@ -159,7 +180,11 @@ fn reads_the_committed_identifier_through_the_override_sequence() {
 
 #[test]
 fn a_dying_device_state_service_reads_as_no_state() {
-    for text in [fixture!("api37-fold-rear-display-broken-pipe.txt"), fixture!("api37-fold-restarting-device-state.txt"), ""] {
+    for text in [
+        include_str!("../../testdata/display-inventory/android-display/api37-fold-rear-display-broken-pipe.txt"),
+        include_str!("../../testdata/display-inventory/android-display/api37-fold-restarting-device-state.txt"),
+        "",
+    ] {
         assert_eq!(parse_committed_state_id(text), None);
         assert_eq!(parse_state_report(text), StateReport::default());
     }
