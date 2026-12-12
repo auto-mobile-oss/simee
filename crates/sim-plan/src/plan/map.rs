@@ -23,6 +23,9 @@ pub enum Resolve {
     /// Fills the method's coordinates. For `swipe`, `direction` is the way the finger moves; for
     /// `scroll`, the way the content scrolls (AutoMobile's `scrollTowardsDirection`).
     Gesture { direction: String, container: Option<Map<String, Value>>, look_for: Option<Map<String, Value>>, max_swipes: u32 },
+    /// Fill `shapes[0].bounds` (`x`, `y`, `width`, `height`) with the bounds of the element the
+    /// selector finds in the `a11y_tree`: `highlight` circles an element, not a point.
+    ShapeBounds { selector: Map<String, Value> },
 }
 
 /// One call of a `sim-api` method.
@@ -199,8 +202,6 @@ const DIRECTIONS: &[&str] = &["up", "down", "left", "right"];
 const UNSUPPORTED: &[(&str, &str)] = &[
     ("criticalSection", "simee has no cross-device lock: a plan synchronizes devices in the runner"),
     ("barrier", "simee has no cross-device barrier: a plan synchronizes devices in the runner"),
-    ("highlight", "simee draws no highlight overlay on a device"),
-    ("setDeviceState", "no single method sets AutoMobile's device state bundle (clock, network, biometrics, do not disturb)"),
     ("getDeviceState", "no single method reads AutoMobile's device state bundle"),
     ("setNotificationPolicy", "simee has no notification policy method"),
     ("getNotificationPolicy", "simee has no notification policy method"),
@@ -248,12 +249,77 @@ pub(super) fn map_step(plan: &Plan, target: Target, index: usize, step: &Step) -
         }
         "pinchOn" => pinch(&mut p)?,
         "auditAccessibility" => audit(&mut p)?,
+        "setDeviceState" => set_device_state(&mut p)?,
+        "highlight" => highlight(&mut p)?,
         tool => {
             let why = UNSUPPORTED.iter().find(|(t, _)| *t == tool).map_or("simee has no method for it", |(_, w)| w);
             return Err(unsupported(step.at, tool, format!("tool `{tool}` is not supported: {why}")));
         }
     };
     Ok(p.finish(calls, index))
+}
+
+/// AutoMobile's `setDeviceState` with `deviceCondition.vehicle.motion`: the properties it sets, in
+/// its order (`MOTION_TARGETS` in `src/features/deviceCondition/vehicleStateInjectors.ts`):
+/// gear, speed (m/s), parking brake. AutoMobile also renews a speed stream every 4 s while
+/// driving, because its injection through adb decays; simee's `vehicle` sets the property in the
+/// HAL, which holds the value until changed, so one set each is enough. Every other
+/// `deviceCondition` kind (the status bar, the clock, the network, `vehicle.nightMode`, ...) has
+/// no single method and stays unsupported, naming the kind.
+fn set_device_state(p: &mut Params) -> Result<Vec<Call>, PlanError> {
+    let at = p.step.at;
+    let no = |what: String| {
+        unsupported(
+            at,
+            "setDeviceState",
+            format!("setDeviceState with {what} is not supported: only `deviceCondition.vehicle.motion` (driving or parked) is mapped"),
+        )
+    };
+    let Some(Value::Object(mut cond)) = p.take(&["deviceCondition"]) else {
+        return Err(p.bad("needs a `deviceCondition` mapping"));
+    };
+    let Some(Value::Object(mut vehicle)) = cond.remove("vehicle") else {
+        let kinds: Vec<&str> = cond.keys().map(String::as_str).collect();
+        return Err(no(format!("`deviceCondition.{}`", kinds.join("`, `"))));
+    };
+    if let Some(kind) = cond.keys().next() {
+        return Err(no(format!("`deviceCondition.{kind}` beside `vehicle`")));
+    }
+    let motion = vehicle.remove("motion");
+    if let Some(kind) = vehicle.keys().next() {
+        return Err(no(format!("`deviceCondition.vehicle.{kind}`")));
+    }
+    let values: [(&str, &str); 3] = match motion.as_ref().and_then(Value::as_str) {
+        Some("parked") => [("GEAR_SELECTION", "4"), ("PERF_VEHICLE_SPEED", "0.0"), ("PARKING_BRAKE_ON", "1")],
+        Some("driving") => [("GEAR_SELECTION", "8"), ("PERF_VEHICLE_SPEED", "10.0"), ("PARKING_BRAKE_ON", "0")],
+        Some("unset") => {
+            return Err(no(
+                "`deviceCondition.vehicle.motion: unset` (simee does not remember the values read before the first change)".into()
+            ));
+        }
+        _ => return Err(p.bad("`deviceCondition.vehicle.motion` is driving or parked")),
+    };
+    Ok(values.iter().map(|(property, value)| call("vehicle", object(json!({"property": property, "value": value})))).collect())
+}
+
+/// AutoMobile's `highlight`: a red hand-drawn circle around the element its selector finds
+/// (`text`, `elementId`, or `selector`), or around an explicit `shape` bounds. The other keys
+/// (`timeoutMs`, `description`, `container`, `selectionStrategy`, ...) stay in `ignored`: simee's
+/// `highlight` has no equivalent.
+fn highlight(p: &mut Params) -> Result<Vec<Call>, PlanError> {
+    let selector = p.selector()?;
+    let shape = p.take(&["shape"]);
+    let mut shape = match shape {
+        None => Map::new(),
+        Some(Value::Object(m)) => m,
+        Some(_) => return Err(p.bad("`shape` is a mapping")),
+    };
+    if selector.is_empty() == shape.is_empty() {
+        return Err(p.bad("needs a selector or a `shape`, not both"));
+    }
+    shape.entry("type").or_insert_with(|| json!("hand_drawn_circle"));
+    let resolve = (!selector.is_empty()).then_some(Resolve::ShapeBounds { selector });
+    Ok(vec![Call { method: "highlight", args: object(json!({"shapes": [shape]})), resolve }])
 }
 
 fn launch(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanError> {
