@@ -29,8 +29,9 @@
 #      `screenshot` call's median time.
 # A screenshot of an unchanged screen is a cache hit (1 to 2 ms at any size), so the screen is changed
 # first. The two scales are different device models (an older identity with its own daemons): read
-# the arms' differences with that in mind. Reduce Motion's effect is not proven in an app: the
-# read-back says the setting was written, not that iOS animated less.
+# the arms' differences with that in mind. Reduce Motion changes what iOS animates (on iOS 27.2 an
+# app opened from the home screen cross-fades in instead of zooming, checked by eye); this script
+# measures its cost, not the animation itself.
 #
 # Defaults: --scale3-type "iPhone 17", --scale2-type "iPhone 11", --runtime the newest iOS runtime,
 # --simee this checkout's release build, --rounds 5. --quick: one round, --settle 20, --idle 10,
@@ -310,4 +311,4 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     bench_stop_pid "$SERVE_PID"
   done
 done
-bench_finish "s3-motion-off,s3-motion-on,s2-motion-off,s2-motion-on" "s3 = $t3 (@3), s2 = $t2 (@2, a different device model), $runtime, warm boots with simee boot, ${settle} s settle; idle CPU and footprint of the process tree over ${idle} s with Settings open; ${swipes} Settings swipes, ${launches} restarting launches, ${shots} screenshots of a changed screen per arm; CPU-s from ps over the device's process tree polled every 0.5 s (a process that starts and exits between polls is undercounted); Reduce Motion is the ReduceMotionEnabled preference plus its notification, read back but not proven to change what iOS animates."
+bench_finish "s3-motion-off,s3-motion-on,s2-motion-off,s2-motion-on" "s3 = $t3 (@3), s2 = $t2 (@2, a different device model), $runtime, warm boots with simee boot, ${settle} s settle; idle CPU and footprint of the process tree over ${idle} s with Settings open; ${swipes} Settings swipes, ${launches} restarting launches, ${shots} screenshots of a changed screen per arm; CPU-s from ps over the device's process tree polled every 0.5 s (a process that starts and exits between polls is undercounted); Reduce Motion is the ReduceMotionEnabled preference plus its notification, read back; on iOS 27.2 it turns the app-open zoom into a cross-fade (checked by eye), and this measures its cost, not the animation."
