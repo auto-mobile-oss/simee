@@ -221,6 +221,7 @@ mod tests {
             "act",
             "global_action",
             "ime_action",
+            "system_alert",
             "rotate",
             "fold",
             "wake_and_unlock",

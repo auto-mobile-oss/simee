@@ -95,6 +95,7 @@ pub mod dtuhidd;
 pub mod dtx;
 pub mod duo;
 pub mod dyld;
+pub mod emu_flags;
 pub mod emu_help;
 pub mod failure_feed;
 pub mod failure_group;

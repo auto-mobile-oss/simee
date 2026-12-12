@@ -170,7 +170,7 @@ fn text_buttons_links_and_gestures() {
 
 #[test]
 fn unsupported_steps_are_named_with_their_line() {
-    for (tool, line) in [("criticalSection", 3), ("highlight", 3), ("setDeviceState", 3), ("fooBar", 3)] {
+    for (tool, line) in [("criticalSection", 3), ("fooBar", 3)] {
         let e = Plan::parse(&format!("name: t\nsteps:\n  - tool: {tool}\n")).unwrap().map(None).unwrap_err();
         assert_eq!((e.line, &e.kind), (line, &ErrorKind::Unsupported { tool: tool.into() }), "{e}");
         assert!(e.message.contains(tool), "{e}");
@@ -244,12 +244,10 @@ fn every_corpus_plan_parses_and_maps_or_names_its_unsupported_step() {
 
 fn unsupported_in_corpus() -> Vec<String> {
     [
-        "automotive-garage-flow.yaml: setDeviceState",
         "ios-corpus-accessibility-combined-a11y-audit.yaml: auditAccessibility",
         "ios-corpus-accessibility-tap-targets-audit.yaml: auditAccessibility",
         "ios-corpus-dual-device-critical-section.yaml: criticalSection",
         "res-yaml-anchors-test.yaml: criticalSection",
-        "slides-bug-repro.yaml: highlight",
     ]
     .map(String::from)
     .to_vec()
@@ -408,4 +406,63 @@ fn send_keys_reports_fields_it_does_not_use() {
     assert_eq!(m[0].ignored, ["commands[0].count", "commands[1].delay", "commands[2].text"]);
     let m = mapped("  - tool: sendKeys\n    commands:\n      - action: type\n        text: hi\n        operation: replace\n");
     assert!(m[0].ignored.is_empty());
+}
+
+#[test]
+fn set_device_state_vehicle_motion_sets_gear_speed_and_parking_brake() {
+    let motion = |m: &str| mapped(&format!("  - tool: setDeviceState\n    deviceCondition:\n      vehicle:\n        motion: {m}\n"));
+    let sets = |m: &MappedStep| {
+        m.calls
+            .iter()
+            .map(|c| (c.method, c.args["property"].as_str().unwrap().to_string(), c.args["value"].as_str().unwrap().to_string()))
+            .collect::<Vec<_>>()
+    };
+    let want = |v: [(&str, &str); 3]| v.map(|(p, v)| ("vehicle", p.to_string(), v.to_string())).to_vec();
+    let m = motion("driving");
+    assert_eq!(sets(&m[0]), want([("GEAR_SELECTION", "8"), ("PERF_VEHICLE_SPEED", "10.0"), ("PARKING_BRAKE_ON", "0")]));
+    assert!(m[0].ignored.is_empty() && m[0].calls.iter().all(|c| c.resolve.is_none()));
+    assert_eq!(sets(&motion("parked")[0]), want([("GEAR_SELECTION", "4"), ("PERF_VEHICLE_SPEED", "0.0"), ("PARKING_BRAKE_ON", "1")]));
+}
+
+#[test]
+fn set_device_state_other_conditions_stay_unsupported_and_named() {
+    for (cond, named) in [
+        ("statusBar:\n        time: \"9:41\"", "statusBar"),
+        ("vehicle:\n          nightMode: \"on\"", "vehicle.nightMode"),
+        ("vehicle:\n          motion: unset", "motion: unset"),
+        ("vehicle:\n          motion: parked\n          nightMode: \"on\"", "vehicle.nightMode"),
+        ("vehicle:\n          motion: parked\n      statusBar:\n        wifiBars: 1", "statusBar"),
+    ] {
+        let e = map_err(&format!("name: t\nsteps:\n  - tool: setDeviceState\n    deviceCondition:\n      {cond}\n"));
+        assert_eq!(e.kind, ErrorKind::Unsupported { tool: "setDeviceState".into() }, "{cond}: {e}");
+        assert!(e.message.contains(named), "{e}");
+    }
+    for step in ["tool: setDeviceState", "tool: setDeviceState\n    deviceCondition:\n      vehicle:\n        motion: flying"] {
+        assert_eq!(map_err(&format!("name: t\nsteps:\n  - {step}\n")).kind, ErrorKind::Invalid, "{step}");
+    }
+}
+
+#[test]
+fn highlight_by_selector_fills_a_circle_around_the_element() {
+    let m = mapped("  - tool: highlight\n    action: tap\n    text: Displayed\n    timeoutMs: 3000\n");
+    let c = &m[0].calls[0];
+    assert_eq!(c.method, "highlight");
+    assert_eq!(c.args, args(json!({"shapes": [{"type": "hand_drawn_circle"}]})));
+    assert_eq!(c.resolve, Some(Resolve::ShapeBounds { selector: args(json!({"text": "Displayed"})) }));
+    assert_eq!(m[0].ignored, vec!["action".to_string(), "timeoutMs".to_string()]);
+}
+
+#[test]
+fn highlight_by_shape_needs_no_resolve_and_one_of_the_two() {
+    let m = mapped("  - tool: highlight\n    shape:\n      bounds: {x: 1, y: 2, width: 3, height: 4}\n");
+    let c = &m[0].calls[0];
+    assert_eq!(c.args, args(json!({"shapes": [{"bounds": {"x": 1, "y": 2, "width": 3, "height": 4}, "type": "hand_drawn_circle"}]})));
+    assert_eq!(c.resolve, None);
+    for step in [
+        "tool: highlight",
+        "tool: highlight\n    text: A\n    shape: {bounds: {x: 1, y: 2, width: 3, height: 4}}",
+        "tool: highlight\n    shape: 3",
+    ] {
+        assert_eq!(map_err(&format!("name: t\nsteps:\n  - {step}\n")).kind, ErrorKind::Invalid, "{step}");
+    }
 }

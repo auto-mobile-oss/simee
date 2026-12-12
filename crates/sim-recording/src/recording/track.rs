@@ -848,35 +848,40 @@ mod tests {
 
     #[test]
     fn paging_both_ways_returns_each_row_once() {
-        let tmp = Tmp::new("paging");
-        let rows = model(5_000);
-        write(&tmp.track(), &rows);
-        let mut r = TrackReader::open(&tmp.track()).unwrap();
-        let want: Vec<Vec<u8>> = rows.iter().map(|(_, l)| l.clone()).collect();
-        for limit in [1, 2, 7, 256, 257, 10_000] {
-            let fwd: Vec<Vec<u8>> = all(&mut r, 0, i64::MAX, limit).into_iter().map(|r| r.line).collect();
-            assert_eq!(fwd, want, "forward, limit {limit}");
-            let mut back: Vec<Vec<Vec<u8>>> = Vec::new();
-            let mut cursor = None;
-            loop {
-                let page = r.range_rev(0, i64::MAX, limit, cursor).unwrap();
-                assert!(page.rows.len() <= limit);
-                back.push(page.rows.into_iter().map(|r| r.line).collect());
-                match page.next {
-                    Some(c) => cursor = Some(c),
-                    None => break,
+        // The small limits prove each row once and cursors that meet, which a few
+        // hundred rows show; the large ones need rows past a 256-row page.
+        for (n, limits) in [(600, &[1, 2, 7][..]), (5_000, &[256, 257, 10_000][..])] {
+            let tmp = Tmp::new("paging");
+            let rows = model(n);
+            write(&tmp.track(), &rows);
+            let mut r = TrackReader::open(&tmp.track()).unwrap();
+            let want: Vec<Vec<u8>> = rows.iter().map(|(_, l)| l.clone()).collect();
+            for &limit in limits {
+                let fwd: Vec<Vec<u8>> = all(&mut r, 0, i64::MAX, limit).into_iter().map(|r| r.line).collect();
+                assert_eq!(fwd, want, "forward, limit {limit}");
+                let mut back: Vec<Vec<Vec<u8>>> = Vec::new();
+                let mut cursor = None;
+                loop {
+                    let page = r.range_rev(0, i64::MAX, limit, cursor).unwrap();
+                    assert!(page.rows.len() <= limit);
+                    back.push(page.rows.into_iter().map(|r| r.line).collect());
+                    match page.next {
+                        Some(c) => cursor = Some(c),
+                        None => break,
+                    }
                 }
+                let joined: Vec<Vec<u8>> = back.into_iter().rev().flatten().collect();
+                assert_eq!(joined, want, "backward, limit {limit}");
             }
-            let joined: Vec<Vec<u8>> = back.into_iter().rev().flatten().collect();
-            assert_eq!(joined, want, "backward, limit {limit}");
+            // From a cursor in the middle: the rows before and after meet at it.
+            let at = n / 5;
+            let mid = r.range(0, i64::MAX, at, None).unwrap().next.unwrap();
+            let before = r.range_rev(0, i64::MAX, 5, Some(mid)).unwrap();
+            let after = r.range(0, i64::MAX, 5, Some(mid)).unwrap();
+            assert!(before.rows.iter().all(|x| x.cursor < mid) && after.rows.iter().all(|x| x.cursor > mid));
+            assert_eq!(before.rows.last().unwrap().line, want[at - 2]);
+            assert_eq!(after.rows.first().unwrap().line, want[at]);
         }
-        // From a cursor in the middle: the rows before and after meet at it.
-        let mid = r.range(0, i64::MAX, 1000, None).unwrap().next.unwrap();
-        let before = r.range_rev(0, i64::MAX, 5, Some(mid)).unwrap();
-        let after = r.range(0, i64::MAX, 5, Some(mid)).unwrap();
-        assert!(before.rows.iter().all(|x| x.cursor < mid) && after.rows.iter().all(|x| x.cursor > mid));
-        assert_eq!(before.rows.last().unwrap().line, want[999 - 1]);
-        assert_eq!(after.rows.first().unwrap().line, want[1000]);
     }
 
     #[test]

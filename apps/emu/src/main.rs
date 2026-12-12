@@ -37,7 +37,6 @@ mod provision;
 mod sdk_root;
 #[cfg(soft)]
 mod software;
-mod stock_flags;
 #[cfg(hv_hvf)]
 mod vkprobe;
 
@@ -324,6 +323,11 @@ fn main() -> ExitCode {
     }
     match real_main() {
         Ok(code) => code,
+        // An unknown flag: stock's own two lines and exit status 1, so a script sees what stock says.
+        Err(e) if e.downcast_ref::<args::UnknownOption>().is_some() => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
         Err(e) => {
             eprintln!("emu: error: {e:#}");
             // An unsigned emu: the full command, with a plist that exists outside a checkout (#2368).

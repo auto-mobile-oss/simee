@@ -118,6 +118,12 @@ fn the_whole_corpus_passes_when_every_call_succeeds() {
         let (clock, log) = fixtures();
         let mut port = FakePort::new(&clock, &log);
         let opts = RunOptions { secret_parameters: plan.secret_parameters.clone(), ..RunOptions::default() };
+        // A step that expects to fail needs its call to fail: the fake refuses that one call.
+        for (i, step) in mapped.iter().enumerate().filter(|(_, s)| s.expect_fail) {
+            let method = step.calls[0].method;
+            let nth = mapped[..=i].iter().flat_map(|s| &s.calls).filter(|c| c.method == method).count() as u32;
+            port.fail.push((method, nth, failed("blocked")));
+        }
         let mut device_ports: Vec<(String, FakePort)> =
             plan.devices.iter().map(|d| (d.label.clone(), FakePort::new(&clock, &log))).collect();
         let devices = device_ports.iter_mut().map(|(l, p)| (l.clone(), p as &mut dyn StepPort)).collect();
