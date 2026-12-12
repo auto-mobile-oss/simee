@@ -797,6 +797,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             source: string, limits: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "prototype",
+        r#"{id: string, revision: number, device?: object, device_revision?: number|null, dismissed?: [string],
+            event?: {sequence: number, kind: string, name: string|null, payload: any}|null, timed_out?: boolean, waited_ms?: number,
+            connected?: boolean, supported_commands?: [string]|null,
+            prototypes?: [{id: string, shown: boolean, revision: number|null, revisions: [{revision: number, operation: "show"|"patch",
+            device_revision: number|null, time_ms: number, bytes: number}], events: {pending: number, last_sequence: number|null, dropped: number}|null}]|object,
+            backend_used: "native"}"#,
+    ),
+    (
         "push_file",
         r#"{host_path: string, device_path: string, bytes: number, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),

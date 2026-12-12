@@ -133,6 +133,22 @@ impl Client {
         self.events.drain(..).collect()
     }
 
+    /// The next push event: one kept while a call waited, else the next frame that answers no
+    /// request, waiting up to `timeout` for it. `None` when none came. A reply that arrives after
+    /// its call gave up is skipped.
+    pub fn next_event(&mut self, timeout: Duration) -> Result<Option<Incoming>, Error> {
+        if let Some(event) = self.events.iter().position(|m| m.request_id().is_none()).and_then(|at| self.events.remove(at)) {
+            return Ok(Some(event));
+        }
+        let end = Instant::now() + timeout;
+        while let Some(message) = self.read(end)? {
+            if message.request_id().is_none() {
+                return Ok(Some(message));
+            }
+        }
+        Ok(None)
+    }
+
     /// How many text frames were dropped because they weren't a JSON object with a `type`. A call
     /// waiting on its reply goes on past one; it never fails the call.
     pub fn skipped_frames(&self) -> u64 {

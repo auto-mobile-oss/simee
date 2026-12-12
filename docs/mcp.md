@@ -414,6 +414,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `jobs`
   - `alarms`
   - `haptics`
+  - `prototype`
   - `ca_debug`
   - `ca_debug_state`
   - `exec`
@@ -885,6 +886,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 
 <!-- generated:tasks -->
 - `car_start`
+- `prototype`
 - `failures_watch`
 - `prototype_launch`
 - `type`

@@ -69,7 +69,8 @@ cases = [
     ("crates/emu-vmm/src/acpi.rs", {"lint", "emu", "arm64", "linux"}),
     ("crates/emu-vmm/src/display.rs", {"lint", "mac", "emu", "arm64", "linux"}),  # a cfg that differs
     ("crates/emu-vmm/Cargo.toml", {"lint", "mac", "emu", "arm64", "linux"}),
-    ("crates/sim-prototype/src/lib.rs", {"lint", "linux"}),
+    # `sim-api` links it (`prototype`, #3330): the crates that depend on `sim-api` build and test it.
+    ("crates/sim-prototype/src/lib.rs", {"lint", "mac", "desktop", "streaming", "arm64", "linux"}),
     ("scripts/ci/apt-install.sh", {"lint", "mac", "desktop", "desktop_mac", "emu", "kvm", "arm64", "linux"}),
     # No CI job runs it. Spelled in two parts: a script ci.yml runs (this one) that names another
     # makes that one a script CI runs too.
