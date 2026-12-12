@@ -643,6 +643,42 @@ pub fn prefs_poll(backend: &dyn Backend, device: &str, bundle_id: &str, store: O
     Some(PrefsPoll { cursor: (!ended).then_some(next), changed: cursor.is_some() && (events || reset), reset })
 }
 
+/// What one `sdk_events` poll of an app's log said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SdkPoll {
+    /// The cursor to poll with next; `None` when the log can't be read.
+    pub cursor: Option<String>,
+    /// Events arrived since the cursor (or were dropped unread, or the log restarted).
+    pub changed: bool,
+    /// What a subscriber holds may be stale: events were dropped unread, or the log started over.
+    pub reset: bool,
+}
+
+/// One `sdk_events` call for an SDK events resource, never waiting. With no `cursor` it reads the
+/// log and nothing counts as changed (the baseline); with one it answers whether events came after
+/// it, however many pages the log has grown by. A cursor of an older log (the host restarted) or
+/// events dropped unread are a reset. `None` when the log can't be read.
+pub fn sdk_events_poll(backend: &dyn Backend, device: &str, bundle_id: &str, cursor: Option<&str>) -> Option<SdkPoll> {
+    let mut params = json!({"device": device, "bundle_id": bundle_id, "wait_ms": 0});
+    if let Some(cursor) = cursor {
+        params["cursor"] = cursor.into();
+    }
+    match passive_call(backend, "sdk_events", params) {
+        Ok(answer) => {
+            let next = answer["cursor"].as_str().map(str::to_owned);
+            let events = answer["events"].as_array().is_some_and(|e| !e.is_empty());
+            let reset = cursor.is_some() && answer["dropped"].as_u64().is_some_and(|n| n > 0);
+            Some(SdkPoll { cursor: next, changed: cursor.is_some() && (events || reset), reset })
+        }
+        // A cursor of an older log: start over from the log as it is now.
+        Err(e) if cursor.is_some() && e.contains("older log") => {
+            let again = sdk_events_poll(backend, device, bundle_id, None)?;
+            Some(SdkPoll { changed: true, reset: true, ..again })
+        }
+        Err(_) => None,
+    }
+}
+
 /// What one poll of a database resource found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DbPoll {
