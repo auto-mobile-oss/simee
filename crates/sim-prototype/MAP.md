@@ -3,6 +3,7 @@
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
 - `budget.rs`: node and image budgets per stack screen and for the whole spec (the screen that is drawn is charged its own subtree plus what is drawn with it).
+- `bundle.rs`: `verify`, an imported bundle zip read strictly (hand-parsed zip, caps, CRC and SHA-256, manifest, referenced images and fonts, the spec through the validator) and refused with AutoMobile's error codes; `bundle/` holds its zip, JSON, manifest and spec-reference parts.
 - `capability.rs`: the capability gate table (`GATES` in AutoMobile's order, `table` with the generated platform module gates), `required_capabilities`, `gate_capabilities` and the "Unsupported capabilities" refusal (gate capabilities sorted, then the declared ones).
 - `chat_scroll.rs`: chat lists: the chat options need a vertical scroll and a `scrollTo` names exactly one scroll id, ported from AutoMobile's `prototypeChatScroll.ts`.
 - `check_pattern.rs`: the `prototype_checks_v1` portable regex grammar a `pattern` check may use (no lookaround, backreferences or nested variable repetition, at most two variable quantifiers, bounds up to 100), ported from AutoMobile's `prototypeCheckPattern.ts`.

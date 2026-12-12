@@ -3677,10 +3677,13 @@ name = "simee-prototype"
 version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
+ "crc32fast",
  "fancy-regex 0.16.2",
+ "flate2",
  "proptest",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
 ]
 
