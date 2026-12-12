@@ -1,6 +1,6 @@
 [package]
 name = "simee-tear"
-description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate, the audio tee ring, the mutation journal, the adb wire protocol and the two HPACK decoders, the guest clock, the performance store's segments across crashes, and the log stream's ring, driven against the real code."
+description = "Tear model tests for simee: lock files, state locks, the console's redir table, the iOS signpost stream, the recording transcode queue and the SDK channel's host end, the guest clock's vCPU gate, the audio tee ring, the mutation journal, the adb wire protocol and the two HPACK decoders, the guest clock, the performance store's segments across crashes, the log stream's ring and the ext4 image editor, driven against the real code."
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
@@ -20,6 +20,8 @@ tear-host = { git = "https://github.com/anomalyco/tear", rev = "0ec1fd441f5b0ab7
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 emu-avd = { package = "simee-emu-avd", path = "../crates/emu-avd" }
+emu-ext4 = { package = "simee-emu-ext4", path = "../crates/emu-ext4" }
+emu-sparse = { package = "simee-emu-sparse", path = "../crates/emu-sparse" }
 emu-proto = { package = "simee-emu-proto", path = "../crates/emu-proto" }
 emu-vmm = { package = "simee-emu-vmm", path = "../crates/emu-vmm" }
 sim-api = { package = "simee-api", path = "../crates/sim-api", features = ["tear"] }
