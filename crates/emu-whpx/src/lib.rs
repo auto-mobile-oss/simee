@@ -10,7 +10,7 @@
 //! turn it on, never a loader failure. The instruction emulator (`winhvemulation.dll`, part of the
 //! same feature) is looked up the same way.
 //!
-//! What is here: the probe ([`available`]), a [`Partition`] (processor count, the local APIC mode,
+//! What is here: the probes ([`available`], and [`probe`]: what `doctor` and setup report), a [`Partition`] (processor count, the local APIC mode,
 //! the extended exits and the CPUID exit list, all set before setup; guest memory mappings;
 //! interrupt injection with [`Partition::request_interrupt`]) and its [`Vcpu`]s (registers, the
 //! 64-bit entry state with [`Vcpu::set_long_mode`], run, the exits decoded into [`Exit`] and
@@ -43,11 +43,13 @@ mod exit;
 #[cfg(test)]
 mod guest_tests;
 mod policy;
+mod probe;
 mod regs;
 
 pub use emulate::{IoAccess, MmioAccess};
 pub use exit::Exit;
 pub use policy::{CPUID_EXIT_LEAVES, cpuid_policy, msr_read_policy};
+pub use probe::{Probe, probe};
 pub use regs::{GpRegs, LongMode, Register, Segment, Table, Value};
 
 #[derive(Debug, thiserror::Error)]
@@ -191,6 +193,15 @@ impl Api {
 /// Whether this host can run a WHPX guest: the DLL loads and the hypervisor is present. `Err` is
 /// [`Error::Unavailable`] saying what to turn on; a host that has the platform answers `Ok(())`.
 pub fn available() -> Result<()> {
+    if !hypervisor_present()? {
+        return Err(Error::Unavailable(format!("the hypervisor isn't running; {HOW_TO_ENABLE}")));
+    }
+    Ok(())
+}
+
+/// The platform's `HypervisorPresent` capability: whether the hypervisor runs. `Err` when the
+/// platform's DLL doesn't load or the call fails.
+pub fn hypervisor_present() -> Result<bool> {
     let api = Api::get()?;
     let mut present = WHV_CAPABILITY::default();
     let mut written = 0u32;
@@ -205,10 +216,7 @@ pub fn available() -> Result<()> {
     };
     check("WHvGetCapability", hr)?;
     // SAFETY: HypervisorPresent is the member the call filled for this capability code.
-    if unsafe { present.HypervisorPresent } == 0 {
-        return Err(Error::Unavailable(format!("the hypervisor isn't running; {HOW_TO_ENABLE}")));
-    }
-    Ok(())
+    Ok(unsafe { present.HypervisorPresent } != 0)
 }
 
 /// Who emulates the local APIC: the platform in the kernel (the fast path, and the one the x86

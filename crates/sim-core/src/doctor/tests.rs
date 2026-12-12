@@ -98,6 +98,14 @@ fn a_healthy_mac_has_nothing_to_fix() {
 }
 
 #[test]
+fn the_saved_setting_is_named_when_it_chose_the_sdk() {
+    let mut facts = mac();
+    facts.android.sdk_source = "simee's SDK location setting".into();
+    let all = findings(&facts);
+    assert_eq!(find(&all, "sdk").finding, "Android SDK at /sdk (chosen by simee's SDK location setting)");
+}
+
+#[test]
 fn linux_reports_kvm_not_a_macs_advice() {
     let ok = findings(&linux(kvm(true, true), "x86_64", "x86_64"));
     assert_eq!(find(&ok, "android").status, Level::Ok);
@@ -123,6 +131,23 @@ fn windows_reports_the_hypervisor_platform() {
     assert!(matches!(&find(&f, "android").fix, Some(Fix::Command { command }) if command.contains("HypervisorPlatform")), "{f:#?}");
     w.host.whpx = Some(true);
     assert_eq!(find(&findings(&w), "android").status, Level::Ok);
+
+    // The probe's four states, each with its own fix.
+    let state = |w: &mut Facts, state| {
+        w.host.whpx = Some(state == crate::whpx::State::Enabled);
+        w.host.whpx_state = Some(crate::whpx::Report { state, reason: format!("{} here", state.as_str()) });
+        find(&findings(w), "android").clone()
+    };
+    let on = state(&mut w, crate::whpx::State::Enabled);
+    assert_eq!((on.status, on.finding.as_str()), (Level::Ok, "Android emulator (emu): enabled here"));
+    let off = state(&mut w, crate::whpx::State::FeatureOff);
+    assert_eq!(off.status, Level::Fail);
+    assert!(matches!(&off.fix, Some(Fix::Command { command }) if command.starts_with("simee tooling setup --platform android")), "{off:?}");
+    let pending = state(&mut w, crate::whpx::State::RestartPending);
+    assert!(pending.finding.contains("restart_pending here"), "{pending:?}");
+    assert!(matches!(&pending.fix, Some(Fix::Command { command }) if command.starts_with("Restart-Computer")), "{pending:?}");
+    let firmware = state(&mut w, crate::whpx::State::FirmwareOff);
+    assert!(matches!(&firmware.fix, Some(Fix::Doc { doc }) if doc.contains("install.md")), "{firmware:?}");
 }
 
 #[test]

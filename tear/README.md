@@ -19,6 +19,8 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 | `adb-wire` | `emu_proto::adb_wire`'s `Decoder`, `Handshake` and `Stream` as `sim-android`'s native transport composes them, against a fake adbd; bytes split anywhere, streams one after another on a connection | `split-invariant`, `auth-order`, `data-in-order`, `ack-each`, `flow-control` | none yet |
 | `hpack` | `emu_proto::grpc::hpack` and `sim_netshape::hpack`, block after block, against a reference RFC 7541 dynamic table | `same-fields`, `no-panic` | none yet |
 | `mcp-tasks` | `sim_mcp::tasks::Tasks`: create, poll, cancel, finish, expire and result, with each task's work held at a gate the model opens | `terminal-once`, `cancel-or-complete`, `expired-gone`, `at-most-8` | none yet |
+| `perf-store` | `sim_core::perf::Store`'s raw segments: writes, flushes, hour rolls, clock ticks, prunes, reopens and crashes with a torn tail, on an injected clock | `no-garbage`, `durable`, `prune-bounds` | none yet |
+| `log-ring` | `sim_core::log_stream::Ring`: stamped and continuation lines past a byte budget, windows of the last 5 s to 10 min | `budget`, `no-gap-no-repeat`, `evicted-counted` | none yet |
 
 ## Running and writing models
 
@@ -33,3 +35,4 @@ model, Tear's limits, and the nightly CI job.
 `mcp-tasks` runs `Tasks`' own threads, one per call, but holds each call at a gate the model opens, so its order is in the actions and a replay is exact. Its planted bug goes through `simee-mcp`'s `tear` feature (`tasks::plant`).
 
 `audio-tee`, `journal`, `adb-wire` and `hpack` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+`audio-tee`, `journal`, `adb-wire`, `hpack`, `perf-store` and `log-ring` run no threads: their interleavings are in the actions, so a replay of a token is exact.
