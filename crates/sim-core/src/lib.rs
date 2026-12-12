@@ -8,6 +8,7 @@ pub use emu_proto::script;
 pub use emu_proto::{adb_wire, frame_trace, grpc, guest_time, memory, segment, vhal};
 pub use sim_a11y as a11y;
 pub mod accessibility;
+pub mod adb_devices;
 pub mod adb_server;
 pub use sim_trace::agtrace;
 pub mod android_hw;

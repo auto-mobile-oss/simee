@@ -93,7 +93,12 @@ pub struct DeviceInfo {
 impl DeviceInfo {
     /// The validated platform and form factor, when known.
     pub fn kind(&self) -> Option<Kind> {
-        Some(Kind { platform: self.platform, form_factor: self.form_factor?, sub_platform: self.sub_platform? })
+        Some(Kind {
+            platform: self.platform,
+            form_factor: self.form_factor?,
+            sub_platform: self.sub_platform?,
+            hardware: Default::default(),
+        })
     }
 
     /// Sets the form factor and sub-platform from `kind` (the platform stays).

@@ -2,6 +2,7 @@
 
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
+- `adb_devices.rs` (physical Android discovery: `adb devices -l` rows, `adb mdns services` rows, serial transports, #3348)
 - `adb_server.rs` (whether an adb in the process table runs from a `platform-tools` directory, #859)
 - `android_hw.rs` (hardware options of an Android `boot` and `create`, #2515: `cold`, `wipe_data`, `gpu`, `memory_mb`, `cores` checked and turned into emu flags; `lcd`, `ram_mb`, `heap_mb`, `cores`, `disk_mb` checked and turned into `config.ini` values)
 - `android_install.rs` (Android `install` options, #2441: `downgrade`, `grant_all`, `test`, `user` as `adb install` / `install-multiple` arguments, `pm install-existing`, and the `pm install-create`/`write`/`commit` session commands of the native path; pm's `Failure [CODE]` mapped to what to do, a refused downgrade first)
