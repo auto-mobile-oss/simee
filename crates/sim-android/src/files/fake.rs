@@ -132,6 +132,11 @@ pub fn fake_files_adb(android: &Android, root: Root) -> FakeFiles {
 }
 
 impl FakeFiles {
+    /// The reverses the device holds, `<serial> tcp:<device> tcp:<host>` per line.
+    pub fn reverses(&self) -> Vec<String> {
+        std::fs::read_to_string(self.tools.join("reverses")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
     /// Each invocation's arguments, in order, without the leading `-s <serial>`.
     pub fn calls(&self) -> Vec<String> {
         let text = std::fs::read_to_string(self.tools.join("adb.log")).unwrap_or_default();
@@ -416,7 +421,8 @@ exit $rc
 
 const FAKE_ADB: &str = r#"here=$(dirname "$0")
 printf '%s\n' "$*" >> "$here/adb.log"
-[ "$1" = "-s" ] && shift 2
+serial=
+[ "$1" = "-s" ] && serial=$2 && shift 2
 dev="$here/device"
 mode=$(cat "$here/root")
 rooted() { [ "$mode" = adbd ] || [ -e "$here/rooted" ]; }
@@ -427,6 +433,19 @@ root)
   if [ "$mode" = adb-root ]; then touch "$here/rooted"; echo "restarting adbd as root"; exit 0; fi
   echo "adbd cannot run as root in production builds"; exit 1;;
 wait-for-device) exit 0;;
+reverse)
+  # `reverse <remote> <local>`, `reverse --remove <remote>` and `reverse --list` on `reverses`,
+  # `<serial> <remote> <local>` per line, as the stock fake in `testing` keeps them.
+  shift
+  f="$here/reverses"; touch "$f"
+  case "$1" in
+    --list) grep "^$serial " "$f" | while read -r _ a b; do echo "UsbFfs $a $b"; done;;
+    --remove)
+      grep -q "^$serial $2 " "$f" || { echo "adb: error: listener '$2' not found" >&2; exit 1; }
+      grep -v "^$serial $2 " "$f" > "$f.$$"; mv "$f.$$" "$f";;
+    *) grep -v "^$serial $1 " "$f" > "$f.$$"; echo "$serial $1 $2" >> "$f.$$"; mv "$f.$$" "$f";;
+  esac
+  exit 0;;
 install|install-multiple)
   # Installs as the package named by `install-as`: the files (every one given) under a new APK dir.
   pkg=$(cat "$here/install-as" 2>/dev/null)

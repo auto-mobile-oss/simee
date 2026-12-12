@@ -1,0 +1,185 @@
+//! Arming the SDK channel for one app on one Android device (#3430, docs/design/sdk-channel.md
+//! "Arming and discovery"): a fresh token from [`SdkHost::arm`], an `adb reverse` from a free
+//! device port to the device's loopback listener, and `files/simee/sdk-channel.json` written into
+//! the app's data with `run-as` (or as root) through the same helpers the app-file methods use.
+//!
+//! It is the function `sdk_events`, `sdk_request` and `launch` call, not an API method. emu's
+//! first endpoint is `10.0.2.2:41000` (its NAT sends that to `<avd>/simee/sdk.sock`); every device's
+//! stock endpoint is `127.0.0.1:<device port>`, a port in 41001-41999 that simee holds no reverse
+//! on. The reverses simee made are tracked here and through `port_reverse`'s record, never read
+//! back from `adb reverse --list`. Apps on one device share the listener and each get a token and
+//! a device port of their own.
+
+use std::collections::HashMap;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+
+use serde_json::json;
+use sim_android::files::{Allow, locate};
+use sim_android::{Android, Device};
+use sim_core::sdk_channel::{ChannelFile, Endpoint};
+
+use crate::sdk_host::SdkHost;
+
+/// The device ports simee picks from for the stock endpoint.
+const DEVICE_PORTS: RangeInclusive<u16> = 41001..=41999;
+
+/// emu's native endpoint: the guest-side address its NAT redirects to simee's own socket.
+const EMU_HOST: &str = "10.0.2.2";
+const EMU_PORT: u16 = 41000;
+
+/// The loopback listener of one device's host, and the device ports reversed to it.
+struct Bridge {
+    host_port: u16,
+    /// App to the device port made for it.
+    ports: HashMap<String, u16>,
+    stop: Arc<AtomicBool>,
+    accept: Option<JoinHandle<()>>,
+}
+
+impl Bridge {
+    fn open(host: &SdkHost) -> Result<Self, String> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| format!("the SDK channel's listener: {e}"))?;
+        let host_port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (host, flag) = (host.clone(), stop.clone());
+        let accept = std::thread::Builder::new()
+            .name("sdk-accept".into())
+            .spawn(move || {
+                for stream in listener.incoming() {
+                    if flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if let Ok(stream) = stream {
+                        // A failed spawn drops this one connection; the SDK reconnects.
+                        let _ = host.serve(stream);
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self { host_port, ports: HashMap::new(), stop, accept: Some(accept) })
+    }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // `accept` blocks: one connection wakes it to see the flag.
+        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.host_port));
+        if let Some(accept) = self.accept.take() {
+            let _ = accept.join();
+        }
+    }
+}
+
+/// The bridges of this process, by device serial.
+static BRIDGES: LazyLock<Mutex<HashMap<String, Bridge>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn bridges() -> MutexGuard<'static, HashMap<String, Bridge>> {
+    BRIDGES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Where the channel file is, as the app-file methods name it.
+fn file_path(bundle_id: &str) -> Result<String, String> {
+    let plain = !bundle_id.is_empty() && bundle_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.');
+    if !plain || bundle_id.starts_with('.') {
+        return Err(format!("`{bundle_id}` isn't an Android package name"));
+    }
+    Ok(format!("data/data/{bundle_id}/files/simee/sdk-channel.json"))
+}
+
+/// The lowest port of [`DEVICE_PORTS`] not in `taken`.
+fn free_port(taken: &[u16]) -> Option<u16> {
+    DEVICE_PORTS.into_iter().find(|p| !taken.contains(p))
+}
+
+fn reverse(android: &Android, d: &Device, p: serde_json::Value) -> Result<(), String> {
+    crate::android_net::call(android, d, "port_reverse", &p).map(|_| ())
+}
+
+/// Arms `bundle_id` on the running device `d`: the app can read the returned file, which is also
+/// what was written to its data. Arming again keeps the app's device port and replaces its token.
+/// An app that is not debuggable, on a device with no root, is refused with the reason before
+/// anything is changed.
+pub fn arm(android: &Android, d: &Device, bundle_id: &str, allow: Allow) -> Result<ChannelFile, String> {
+    let path = file_path(bundle_id)?;
+    let running = d.running.as_ref().ok_or_else(|| format!("{} isn't running", d.info.name))?;
+    let (device, emu) = (running.serial(), running.simee);
+    let adb = d.adb(android)?;
+    adb.access(&locate(&path)?, allow)?;
+
+    let host = SdkHost::of(&device).unwrap_or_else(|| {
+        let host = SdkHost::new(&device);
+        host.install(&device);
+        host
+    });
+    let mut all = bridges();
+    if !all.contains_key(&device) {
+        all.insert(device.clone(), Bridge::open(&host)?);
+    }
+    let bridge = all.get_mut(&device).ok_or("the SDK channel's listener is gone")?;
+    let (device_port, new_port) = match bridge.ports.get(bundle_id) {
+        Some(port) => (*port, false),
+        None => {
+            let mut taken: Vec<u16> = crate::android_net::read_reverses(d)?.iter().map(|r| r.device_port).collect();
+            taken.extend(bridge.ports.values());
+            let port = free_port(&taken).ok_or("every device port from 41001 to 41999 already has a reverse")?;
+            (port, true)
+        }
+    };
+    reverse(android, d, json!({"action": "add", "device_port": device_port, "host_port": bridge.host_port}))?;
+    let token = host.arm(bundle_id).map_err(|e| e.to_string())?;
+    let mut endpoints = Vec::new();
+    if emu {
+        endpoints.push(Endpoint { host: EMU_HOST.to_owned(), port: EMU_PORT });
+    }
+    endpoints.push(Endpoint { host: "127.0.0.1".to_owned(), port: device_port });
+    let file = ChannelFile::new(&device, &token, endpoints);
+    if let Err(e) = adb.write_file(&path, file.encode().as_bytes(), allow) {
+        // Take back what this call made; a bridge with no app left goes with it.
+        host.disarm(bundle_id);
+        if new_port {
+            let _ = reverse(android, d, json!({"action": "remove", "device_port": device_port}));
+        }
+        if bridge.ports.is_empty() {
+            all.remove(&device);
+        }
+        return Err(e);
+    }
+    bridge.ports.insert(bundle_id.to_owned(), device_port);
+    Ok(file)
+}
+
+/// Disarms `bundle_id` on `d`: its channel file and the reverse simee made for it go, and its
+/// token stops working. Disarming twice is not an error.
+pub fn disarm(android: &Android, d: &Device, bundle_id: &str, allow: Allow) -> Result<(), String> {
+    let path = file_path(bundle_id)?;
+    let running = d.running.as_ref().ok_or_else(|| format!("{} isn't running", d.info.name))?;
+    let device = running.serial();
+    let mut all = bridges();
+    let port = all.get(&device).and_then(|b| b.ports.get(bundle_id).copied());
+    // An app whose data was cleared has no file to remove.
+    let removed = match d.adb(android)?.remove(&path, allow) {
+        Err(e) if e.contains("No such file") => Ok(()),
+        other => other,
+    };
+    if let Some(port) = port {
+        reverse(android, d, json!({"action": "remove", "device_port": port}))?;
+    }
+    if let Some(host) = SdkHost::of(&device) {
+        host.disarm(bundle_id);
+    }
+    if let Some(bridge) = all.get_mut(&device) {
+        bridge.ports.remove(bundle_id);
+        if bridge.ports.is_empty() {
+            all.remove(&device);
+        }
+    }
+    removed
+}
+
+#[cfg(all(test, unix))]
+mod tests;
