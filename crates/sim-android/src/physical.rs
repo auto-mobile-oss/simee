@@ -35,20 +35,38 @@ impl Android {
     /// read. Empty when the SDK has no adb or the list can't be read (it isn't in `devices()`'s hot
     /// path, #2502).
     pub fn physical_devices(&self) -> Vec<PhysicalDevice> {
-        let Some(adb) = self.env.sdk_adb() else { return Vec::new() };
-        let what = "adb devices -l";
-        let Ok((true, text, _)) = output_within(Command::new(&adb).args(["devices", "-l"]), LIMIT, what) else { return Vec::new() };
-        let owned: Vec<u16> = self.running().iter().map(|r| r.adb_port).collect();
-        adb_devices::parse_devices(&text)
-            .into_iter()
-            .filter(|row| row.transport().is_physical() && !owned_by_emulator(row, &owned))
-            .map(|row| describe(&adb, row))
-            .collect()
+        let Some((adb, rows)) = self.physical_rows() else { return Vec::new() };
+        rows.into_iter().map(|row| describe(&adb, row)).collect()
     }
 
-    /// The physical device whose serial is `serial` (case-insensitive), if adb lists it.
-    pub(crate) fn physical_device(&self, serial: &str) -> Option<Device> {
-        let found = self.physical_devices().into_iter().find(|d| d.info.udid.eq_ignore_ascii_case(serial))?;
+    /// The physical rows of `adb devices -l` and the adb that listed them: one adb call, no getprop.
+    fn physical_rows(&self) -> Option<(std::path::PathBuf, Vec<AdbDevice>)> {
+        let adb = self.env.sdk_adb()?;
+        let Ok((true, text, _)) = output_within(Command::new(&adb).args(["devices", "-l"]), LIMIT, "adb devices -l") else { return None };
+        let owned: Vec<u16> = self.running().iter().map(|r| r.adb_port).collect();
+        let rows = adb_devices::parse_devices(&text)
+            .into_iter()
+            .filter(|row| row.transport().is_physical() && !owned_by_emulator(row, &owned))
+            .collect();
+        Some((adb, rows))
+    }
+
+    /// The physical device `query` names, by serial or by adb's model (`Pixel_6` or `Pixel 6`),
+    /// case-insensitive. The match is found in the list first and only that row's props are read,
+    /// so a miss costs one `adb devices -l` and no getprop.
+    pub(crate) fn physical_device(&self, query: &str) -> Option<Device> {
+        let (adb, rows) = self.physical_rows()?;
+        let by_serial = rows.iter().position(|r| r.serial.eq_ignore_ascii_case(query));
+        let at = by_serial.or_else(|| {
+            let mut named = rows.iter().enumerate().filter(|(_, r)| {
+                r.model.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(query) || m.replace('_', " ").eq_ignore_ascii_case(query))
+            });
+            match (named.next(), named.next()) {
+                (Some((i, _)), None) => Some(i),
+                _ => None,
+            }
+        })?;
+        let found = describe(&adb, rows.into_iter().nth(at)?);
         Some(Device { info: found.info, avd: None, load_error: None, running: None })
     }
 }
@@ -166,7 +184,25 @@ ZY22  unauthorized usb:1-3 transport_id:6\n\
         assert!(device.info.physical);
         assert_eq!(device.info.name, "SM-G973F");
         assert!(device.avd.is_none() && device.running.is_none());
+        let by_model = rig.android.device("Pixel 6").expect("model resolves");
+        assert_eq!(by_model.info.udid, "192.168.1.5:5555");
+    }
+
+    #[test]
+    fn a_miss_runs_no_getprop() {
+        let rig = rig("physical-miss");
         assert!(rig.android.device("NOPE").is_err());
+        let log = std::fs::read_to_string(rig.root.join("sdk/platform-tools/adb.log")).unwrap_or_default();
+        assert!(!log.contains("getprop"), "a miss read props:\n{log}");
+    }
+
+    #[test]
+    fn a_hit_reads_props_of_that_phone_alone() {
+        let rig = rig("physical-hit");
+        rig.android.device("R58M123ABC").expect("resolves");
+        let log = std::fs::read_to_string(rig.root.join("sdk/platform-tools/adb.log")).expect("adb log");
+        assert_eq!(log.lines().filter(|l| l.contains("getprop")).count(), 1, "{log}");
+        assert!(log.contains("-s R58M123ABC"), "{log}");
     }
 
     #[test]
