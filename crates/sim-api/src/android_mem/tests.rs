@@ -393,7 +393,8 @@ fn a_native_dump_that_hangs_on_a_deadlocked_app_relaunches_it() {
     let (mut s, root, adb, _emulator) = session_at("sites-deadlock", 34);
     adb.put("nativeheap.hang", b"");
     adb.put("stacks.txt", DEADLOCKED_STACKS.as_bytes());
-    let e = run(&mut s, "mem_alloc_sites", json!({"pid": 4321, "timeout_s": 1})).expect_err("timed out");
+    let _jump = sim_android::jump_when(sim_android::Scope::Call, adb.has_call("shell am dumpheap -n", true));
+    let e = run(&mut s, "mem_alloc_sites", json!({"pid": 4321, "timeout_s": 3600})).expect_err("timed out");
     assert!(e.starts_with("mem_alloc_sites on pid 4321 (com.example.app): the native heap dump timed out ("), "{e}");
     assert!(e.contains("stopped it. ") && e.contains("simee relaunched com.example.app"), "{e}");
     assert!(adb.calls().iter().any(|c| c.starts_with("shell pkill -f 'dumpheap -n 4321 ")), "{:?}", adb.calls());
@@ -431,7 +432,8 @@ fn a_native_dump_timeout_whose_stacks_cannot_be_read_records_nothing_and_a_retry
     let (mut s, root, adb, _emulator) = session_at("sites-unreadable", 34);
     adb.put("nativeheap.hang", b"");
     adb.put("stacks.unreadable", b"");
-    let e = run(&mut s, "mem_alloc_sites", json!({"pid": 4321, "timeout_s": 1})).expect_err("timed out");
+    let _jump = sim_android::jump_when(sim_android::Scope::Call, adb.has_call("shell am dumpheap -n", true));
+    let e = run(&mut s, "mem_alloc_sites", json!({"pid": 4321, "timeout_s": 3600})).expect_err("timed out");
     assert!(e.contains("the native heap dump timed out") && e.contains("stacks were unreadable"), "{e}");
     assert!(e.contains("larger `timeout_s`") && !e.contains("refuses"), "{e}");
     assert!(wedge_log(&root).load().is_empty(), "nothing is recorded for a dump");
@@ -760,16 +762,10 @@ fn refusals_leave_no_record_behind_and_say_what_aosp_says() {
     let mut half = hprof();
     half.truncate(half.len() - 30);
     adb.put("hprof.sample", &half);
-    // The one second is each adb call's limit too: a loaded host may take longer than that to run
-    // the fake adb once, which says nothing about the dump, so the dump is asked for again.
-    let mut asked = 0;
-    let e = loop {
-        let e = run(&mut s, "mem_heap", json!({"pid": 4321, "timeout_s": 1})).expect_err("truncated");
-        asked += 1;
-        if !e.contains("timed out after") || asked == 10 {
-            break e;
-        }
-    };
+    // The wait ends once the guest has been asked for the dump's size once: the clock jumps past the
+    // limit then, not after however long a loaded host takes to get there.
+    let _jump = sim_android::jump_when(sim_android::Scope::Wait, adb.has_call("shell s=$(stat", true));
+    let e = run(&mut s, "mem_heap", json!({"pid": 4321, "timeout_s": 3600})).expect_err("truncated");
     assert!(e.contains("didn't finish") && e.contains("no HEAP DUMP END record"), "{e}");
     assert!(std::fs::read_dir(records_of(&device())).map_or(true, |d| d.count() == 0), "no record directory is left");
     std::fs::remove_dir_all(records_of(&device())).ok();

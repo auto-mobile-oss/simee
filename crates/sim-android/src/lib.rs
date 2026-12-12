@@ -15,6 +15,9 @@ pub mod apps;
 pub mod audio;
 pub mod certs;
 mod clock;
+/// The clock hook, for tests of crates above this one (`clock::jump_when`).
+#[cfg(all(feature = "testing", unix))]
+pub use clock::{Jump, LIMIT, Scope, jump_when};
 pub mod compat;
 pub mod compose_inspector;
 pub mod compose_trace;

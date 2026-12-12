@@ -8,7 +8,7 @@ use std::time::Instant;
 /// for something to show up (`Wait`). A test that jumps a wait doesn't expire the calls the wait
 /// makes meanwhile.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Scope {
+pub enum Scope {
     Call,
     Wait,
 }
@@ -41,8 +41,8 @@ const JUMP: std::time::Duration = std::time::Duration::from_secs(10 * 3600);
 
 /// The limit a test gives a call or a wait it will expire by [`jump_when`]: it never passes
 /// before the trigger, and always has once the trigger holds.
-#[cfg(all(test, unix))]
-pub(crate) const LIMIT: std::time::Duration = std::time::Duration::from_secs(3600);
+#[cfg(all(any(test, feature = "testing"), unix))]
+pub const LIMIT: std::time::Duration = std::time::Duration::from_secs(3600);
 
 #[cfg(any(test, feature = "testing"))]
 type Hook = (Scope, Box<dyn Fn() -> bool>);
@@ -54,13 +54,13 @@ thread_local! {
 
 /// Until the guard drops, this thread's deadlines of `scope` see the clock jump once `trigger` holds.
 #[cfg(all(unix, any(test, feature = "testing")))]
-pub(crate) fn jump_when(scope: Scope, trigger: impl Fn() -> bool + 'static) -> Jump {
+pub fn jump_when(scope: Scope, trigger: impl Fn() -> bool + 'static) -> Jump {
     HOOK.with(|h| *h.borrow_mut() = Some((scope, Box::new(trigger))));
     Jump
 }
 
 #[cfg(all(unix, any(test, feature = "testing")))]
-pub(crate) struct Jump;
+pub struct Jump;
 
 #[cfg(all(unix, any(test, feature = "testing")))]
 impl Drop for Jump {
