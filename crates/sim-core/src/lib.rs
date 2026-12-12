@@ -256,6 +256,7 @@ pub mod wake_unlock;
 pub mod wav;
 pub mod wear;
 pub mod wear_direct;
+pub mod wear_service;
 pub mod wear_surface;
 pub mod wear_tray;
 pub mod wer;
