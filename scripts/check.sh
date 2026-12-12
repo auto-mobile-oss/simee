@@ -238,6 +238,8 @@ stub_lane() {
   step "release-changelog test" bash scripts/test-release-changelog.sh
   # The no-adb/no-simctl gate (#3346): shims that record and fail, and its escape report.
   step "automobile-gate test" bash scripts/test-automobile-gate.sh
+  # The harness's method steps (#3466): each passes only on simee's call trace, never on adb.
+  step "automobile-method-steps test" bash scripts/test-automobile-method-steps.sh
   step "check-new-crates test" bash scripts/test-check-new-crates.sh
   # The crate maps checker, on a fixture tree (needs python3 like the step below).
   step "crate maps test" bash scripts/test-check-map.sh

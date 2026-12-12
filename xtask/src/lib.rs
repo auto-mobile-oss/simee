@@ -322,7 +322,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 40] = [
+pub const SHARED_LABELS: [&str; 41] = [
     "xcode-env test",
     "mac pool test",
     "nightly red issue test",
@@ -332,6 +332,7 @@ pub const SHARED_LABELS: [&str; 40] = [
     "bench checkpoint test",
     "release-changelog test",
     "automobile-gate test",
+    "automobile-method-steps test",
     "check-new-crates test",
     "crate maps test",
     "e2e harness test",
@@ -366,7 +367,7 @@ pub const SHARED_LABELS: [&str; 40] = [
 ];
 
 /// How many of [`SHARED_LABELS`], from the first, are the stub tests of the scripts.
-const STUB_TESTS: usize = 26;
+const STUB_TESTS: usize = 27;
 
 /// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
@@ -442,6 +443,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("bench checkpoint test", "bash", &["scripts/bench/test-checkpoint.sh"]));
         steps.push(step("release-changelog test", "bash", &["scripts/test-release-changelog.sh"]));
         steps.push(step("automobile-gate test", "bash", &["scripts/test-automobile-gate.sh"]));
+        steps.push(step("automobile-method-steps test", "bash", &["scripts/test-automobile-method-steps.sh"]));
         steps.push(step("check-new-crates test", "bash", &["scripts/test-check-new-crates.sh"]));
         // Needs python3 too: with none it says it skipped and passes.
         steps.push(step("crate maps test", "bash", &["scripts/test-check-map.sh"]));
@@ -1125,6 +1127,7 @@ mod tests {
                 "bench checkpoint test",
                 "release-changelog test",
                 "automobile-gate test",
+                "automobile-method-steps test",
                 "check-new-crates test",
                 "crate maps test",
                 "e2e harness test",
