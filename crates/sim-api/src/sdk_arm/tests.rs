@@ -189,3 +189,21 @@ fn sdk_arm_writes_a_release_app_as_root_where_the_image_gives_it() {
     assert!(f.fake.on_device("data/user/0/com.example.release/files/simee/sdk-channel.json").exists());
     f.disarm(OTHER).unwrap();
 }
+
+#[test]
+fn sdk_arm_two_first_arms_at_once_share_one_host_and_both_apps_get_welcome() {
+    let f = fixture("race", Root::None);
+    f.fake.debuggable(OTHER);
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| f.arm(APP).unwrap());
+        let b = s.spawn(|| f.arm(OTHER).unwrap());
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    let ports: Vec<u16> = [&a, &b].iter().map(|c| c.endpoints.last().unwrap().port).collect();
+    let host_port = f.host_port(ports[0]);
+    assert_eq!(host_port, f.host_port(ports[1]));
+    assert_eq!(hello(host_port, APP, &a.token)["t"], "welcome");
+    assert_eq!(hello(host_port, OTHER, &b.token)["t"], "welcome");
+    f.disarm(APP).unwrap();
+    f.disarm(OTHER).unwrap();
+}

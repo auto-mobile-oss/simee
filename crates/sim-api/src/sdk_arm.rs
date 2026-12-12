@@ -33,6 +33,8 @@ const EMU_PORT: u16 = 41000;
 
 /// The loopback listener of one device's host, and the device ports reversed to it.
 struct Bridge {
+    /// The device's host, which this bridge's listener serves and every arm goes through.
+    host: SdkHost,
     host_port: u16,
     /// App to the device port made for it.
     ports: HashMap<String, u16>,
@@ -41,11 +43,18 @@ struct Bridge {
 }
 
 impl Bridge {
-    fn open(host: &SdkHost) -> Result<Self, String> {
+    /// Opens the listener for `device`'s host: the installed one, or a new one installed now. The
+    /// caller holds the bridges' lock, so two first arms can't each make a host.
+    fn open(device: &str) -> Result<Self, String> {
+        let host = SdkHost::of(device).unwrap_or_else(|| {
+            let host = SdkHost::new(device);
+            host.install(device);
+            host
+        });
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| format!("the SDK channel's listener: {e}"))?;
         let host_port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let stop = Arc::new(AtomicBool::new(false));
-        let (host, flag) = (host.clone(), stop.clone());
+        let (served, flag) = (host.clone(), stop.clone());
         let accept = std::thread::Builder::new()
             .name("sdk-accept".into())
             .spawn(move || {
@@ -55,12 +64,12 @@ impl Bridge {
                     }
                     if let Ok(stream) = stream {
                         // A failed spawn drops this one connection; the SDK reconnects.
-                        let _ = host.serve(stream);
+                        let _ = served.serve(stream);
                     }
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self { host_port, ports: HashMap::new(), stop, accept: Some(accept) })
+        Ok(Self { host, host_port, ports: HashMap::new(), stop, accept: Some(accept) })
     }
 }
 
@@ -111,16 +120,12 @@ pub fn arm(android: &Android, d: &Device, bundle_id: &str, allow: Allow) -> Resu
     let adb = d.adb(android)?;
     adb.access(&locate(&path)?, allow)?;
 
-    let host = SdkHost::of(&device).unwrap_or_else(|| {
-        let host = SdkHost::new(&device);
-        host.install(&device);
-        host
-    });
     let mut all = bridges();
     if !all.contains_key(&device) {
-        all.insert(device.clone(), Bridge::open(&host)?);
+        all.insert(device.clone(), Bridge::open(&device)?);
     }
     let bridge = all.get_mut(&device).ok_or("the SDK channel's listener is gone")?;
+    let host = bridge.host.clone();
     let (device_port, new_port) = match bridge.ports.get(bundle_id) {
         Some(port) => (*port, false),
         None => {
@@ -169,10 +174,8 @@ pub fn disarm(android: &Android, d: &Device, bundle_id: &str, allow: Allow) -> R
     if let Some(port) = port {
         reverse(android, d, json!({"action": "remove", "device_port": port}))?;
     }
-    if let Some(host) = SdkHost::of(&device) {
-        host.disarm(bundle_id);
-    }
     if let Some(bridge) = all.get_mut(&device) {
+        bridge.host.disarm(bundle_id);
         bridge.ports.remove(bundle_id);
         if bridge.ports.is_empty() {
             all.remove(&device);
