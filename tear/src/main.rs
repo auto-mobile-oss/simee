@@ -1,0 +1,18 @@
+//! simee's Tear models, served to `tear test tear/Cargo.toml` (tear/README.md).
+//!
+//! Each model drives real simee code (or, where the code sits in a binary crate, the exact lock
+//! discipline the cited lines use) through seeded sequences of actions and checks one or two named
+//! invariants at quiet.
+
+mod flock;
+mod redir;
+mod state_lock;
+
+fn main() {
+    let tests: Vec<Box<dyn tear_host::ErasedTest>> =
+        vec![Box::new(flock::InstanceLockTest), Box::new(state_lock::StateLockTest), Box::new(redir::RedirTest)];
+    if let Err(err) = tear_host::serve_tests(tests) {
+        eprintln!("simee-tear: {err}");
+        std::process::exit(1);
+    }
+}

@@ -1,0 +1,1 @@
+{"type":"websocket_frame","timestamp":1,"connectionId":"c1","url":"wss://example.com/","direction":"sent","frameType":"text"}
