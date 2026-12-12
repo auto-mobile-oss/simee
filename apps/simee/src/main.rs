@@ -2052,7 +2052,7 @@ enum Cmd {
         /// `install` writes a client's MCP config; `config` prints it (docs/mcp-clients.md).
         #[command(subcommand)]
         action: Option<mcp_install::McpAction>,
-        /// Serve Streamable HTTP on ADDR (default 127.0.0.1:8377). Every request needs a bearer
+        /// Serve Streamable HTTP on ADDR (default 127.0.0.1:8377; HOST:FIRST-LAST binds the first free port). Every request needs a bearer
         /// token (see `--token-file`); a non-loopback ADDR also needs TLS (`--tls-cert` and
         /// `--tls-key`, or `--tls-self-signed`) or `--insecure-remote`.
         #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = sim_mcp::http::DEFAULT_ADDR)]
@@ -2271,7 +2271,7 @@ impl McpOauth {
     }
 }
 
-/// `simee mcp --http`'s settings: the address (`host:port`, a name resolved to its first address),
+/// `simee mcp --http`'s settings: the address (`host:port` or `host:first-last`, a name resolved to its first address),
 /// the token file (or none, `--no-auth`), TLS, the toolsets `SIMEE_MCP_TOOLSETS` names and the screen
 /// subscription pace `SIMEE_MCP_SCREEN_FPS` sets.
 fn mcp_http_config(
@@ -2281,13 +2281,9 @@ fn mcp_http_config(
     insecure_remote: bool,
     tls: &McpTls,
 ) -> Result<sim_mcp::http::Config> {
-    use std::net::ToSocketAddrs as _;
-    let addr = addr
-        .to_socket_addrs()
-        .with_context(|| format!("--http {addr}: expected HOST:PORT"))?
-        .next()
-        .with_context(|| format!("--http {addr}: no address"))?;
+    let (addr, last_port) = sim_mcp::http::parse_bind(addr).map_err(anyhow::Error::msg)?;
     let mut config = sim_mcp::http::Config::new(addr);
+    config.last_port = last_port;
     config.token_file = token_file;
     config.no_auth = no_auth;
     config.insecure_remote = insecure_remote;
