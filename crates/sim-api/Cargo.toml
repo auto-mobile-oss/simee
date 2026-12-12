@@ -16,6 +16,9 @@ include = ["/Cargo.toml", "/LICENSE", "/examples", "/native", "/src", "/tests"]
 doctest = false
 
 [features]
+# The seams the Tear models (`tear/`) drive: the signpost stream's idle limit and watchdog tick, the
+# transcode queue with its job replaced by a function. Nothing else turns it on.
+tear = []
 # The Linux H.264 encoder for `stream_start` (`simee-encode`'s `openh264`: OpenH264 built from its
 # C++ source, which needs a C++ compiler) and decoder for `video:` camera sources (`simee-camera`'s).
 # Off by default; macOS has VideoToolbox and AVFoundation without it.

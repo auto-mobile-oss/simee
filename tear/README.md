@@ -10,6 +10,8 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 | `instance-lock` | `emu_avd::Unlocking`, `try_lock_settled`, emu's boot take | `refused-only-while-held`, `exclusive` | #3260 (fixed by #3302) |
 | `state-lock` | `sim_android::StateLock` | `one-holder` | #3261 (fixed by #3301) |
 | `redir` | `emu_vmm::net::redirect::Redirects` with a running `Nat` | `add-free-port`, `del-listed` | none open (#3333 fixed) |
+| `signpost` | `sim_api::frames::signposts`: `frame_stats`, `join`, `stop_all`, the idle watchdog | `join-fed` | #3412 (open, masked) |
+| `transcode` | `sim_api`'s transcode queue: two processes' workers, the host lock, a shutdown | `drained-once`, `no-job-under-owner`, `shutdown-prompt` | #3413 (open, masked) |
 
 ## Running
 
@@ -27,6 +29,8 @@ tear test tear/Cargo.toml --test redir --masks run        # fail on a known bug 
 tear test tear/Cargo.toml --test instance-lock --plant-bug  # the planted bug: must fail
 tear test tear/Cargo.toml --test <id> --replay tpbt1_...  # one failure, exactly (add --twice)
 ```
+
+`signpost` and `transcode` reach private code through `simee-api`'s `tear` feature (a seam only the models turn on): the signpost stream's idle limit and watchdog tick, and the transcode queue with its job replaced by a counting function. `transcode` waits real seconds (a shutdown's 5 s) when it hits its known bug.
 
 Exit codes: 0 pass, 1 a failure, 2 inconclusive, 3 a build or usage error.
 
