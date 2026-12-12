@@ -25,12 +25,22 @@ pub(crate) fn crash_reports(android: &Android, d: &sim_android::Device, p: &Valu
 /// others past [`DUMP`]'s cap. A tag whose dump was cut there (DropBox prints oldest first, so
 /// its newest entries are the ones missing) puts a line starting `incomplete:` first in the list.
 fn reports(adb: &sim_android::apps::Adb, app: Option<&str>, limits: sim_android::procs::ExecLimits) -> Result<Value, String> {
-    let (mut entries, cut) = entries(adb, app, limits)?;
-    // Newest first across tags, as one dump of every tag would sort them.
+    let (entries, cut) = entries(adb, app, limits)?;
+    Ok(listing(entries, &cut, limits))
+}
+
+/// The list `reports` answers: `entries` newest first across tags, as one dump of every tag would
+/// sort them, after the note when some `cut` tag's dump reached `limits`' cap.
+fn listing(mut entries: Vec<sim_core::dropbox::Entry>, cut: &[&str], limits: sim_android::procs::ExecLimits) -> Value {
     entries.sort_by(|a, b| b.time.cmp(&a.time));
-    let note = (!cut.is_empty()).then(|| Value::String(incomplete(&cut, limits)));
+    let note = (!cut.is_empty()).then(|| Value::String(incomplete(cut, limits)));
     let reports = entries.into_iter().map(|e| Value::String(e.report()));
-    Ok(Value::Array(note.into_iter().chain(reports).collect()))
+    Value::Array(note.into_iter().chain(reports).collect())
+}
+
+/// The entries of one tag's dump `out`, `app`'s alone when given.
+fn parsed(out: &str, app: Option<&str>) -> Vec<sim_core::dropbox::Entry> {
+    sim_core::dropbox::parse(out).into_iter().filter(|e| app.is_none_or(|a| e.is_of(a))).collect()
 }
 
 /// Every crash entry DropBox holds (`app`'s alone when given), in no order, and the tags whose
@@ -50,7 +60,7 @@ fn entries(
         if ran.truncated {
             cut.push(*tag);
         }
-        entries.extend(sim_core::dropbox::parse(&ran.stdout).into_iter().filter(|e| app.is_none_or(|a| e.is_of(a))));
+        entries.extend(parsed(&ran.stdout, app));
     }
     Ok((entries, cut))
 }
@@ -207,8 +217,16 @@ mod tests {
             )
         );
         assert!(list.iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("2026-11-29 10:16:00 system_app_crash "))), "a later tag");
-        // An app's list keeps the note: what it misses may be the app's.
-        let mine = reports(&rig.adb(SERIAL), Some("com.android.systemui"), CUT).expect("mine");
+        // An app's list keeps the note: what it misses may be the app's. Checked on the pure
+        // listing, without another seven guest calls.
+        let dump = |tag: &str, process: &str| {
+            format!(
+                "========================================\n2026-11-29 10:16:00 {tag} (text, 300 bytes)\nProcess: {process}\nPID: 900\n\nboom\n\n"
+            )
+        };
+        let both = format!("{}{}", dump("system_app_crash", "com.android.systemui"), dump("data_app_crash", "com.example.app"));
+        let mine = listing(parsed(&both, Some("com.android.systemui")), &["data_app_anr"], CUT);
+        assert_eq!(mine.as_array().map(Vec::len), Some(2), "{mine}");
         assert!(mine[0].as_str().is_some_and(|n| n.starts_with("incomplete: ")), "{}", mine[0]);
         assert_eq!(incomplete(&["a", "b"], CUT).rsplit(" of ").next(), Some("those tags are missing"));
     }
