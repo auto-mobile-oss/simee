@@ -257,7 +257,7 @@ the screen 12° up; the app's own presets are unchanged.
   The low mesh draws its materials at low quality (no leather grain, rim light, spill or clear coat),
   and so does a body with small parts on a CPU adapter even when `SIMEE_SCENE_DETAIL=high` asks for
   the High mesh (#1532): the mesh is what was asked for, the effects are not. `SIMEE_SCENE_QUALITY=low|medium|high`
-  forces the materials' quality on any adapter. Both variables are the process's: a headless scene
+  forces the materials' quality on any adapter. A take (a frame-exact clip, `SIMEE_SCENE_TAKE=1`) never steps down for a CPU adapter: it renders at its scripted detail and quality (#3658). Both variables are the process's: a headless scene
   that sets its own 3D view still draws at them, unless the scene names its own detail
   (`carplay-3d-low`). Whether the adapter is a CPU is read before the first frame builds its mesh,
   so that frame is meshed and shaded like every later one (#1551). Every sculpt of a role is one
