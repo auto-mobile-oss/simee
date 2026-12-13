@@ -2901,6 +2901,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `--features transcribe`: without it the call says so",
     ),
     (
+        "audio_synthesize",
+        "text, path(.wav), voice?, rate?",
+        "Speak text into a WAV file on the host (#2950): needs no device, and is what audio_speak will inject as microphone input. \
+         path: an absolute path to write (an existing file is overwritten; not one inside simee's speech cache). voice: the engine's voice name (default en-us; `en+f3` is a female variant); rate: words per \
+         minute, 80 to 450 (default 175); text: up to 4000 bytes. Engines by host: Linux runs `espeak-ng` from PATH \
+         (`apt install espeak-ng`) and answers `unsupported` naming the package when it is missing; macOS and Windows answer \
+         `unsupported` for now (AVSpeechSynthesizer and Windows speech, #2950). A phrase's WAV is cached under simee's state \
+         directory by a hash of engine, voice, rate and text, so the same phrase is synthesized once and then copied. Returns path, \
+         duration_ms (from the WAV header), engine, voice, rate and cached",
+    ),
+    (
         "audio_wait",
         "device, until(sound|silence|tone), tone_hz?, threshold_dbfs?, min_ms?, timeout_ms?; iOS: set?",
         "Wait for the device's audio output to start (sound) or stop (silence) making sound, or to play a tone at tone_hz \
@@ -3282,6 +3293,9 @@ pub struct Session {
     /// (#951); `None` records nothing.
     #[cfg(test)]
     pub(crate) fake_state_dir: Option<std::path::PathBuf>,
+    /// When each iOS device set was last offered to the registry, whether or not it was written,
+    /// so a call on a custom set costs one lookup instead of a registry read (or a failing write).
+    pub(crate) sets_noted: std::collections::HashMap<std::path::PathBuf, std::time::Instant>,
     /// The processes the tooling inventory (and `storage`, `reclaim`) lists instead of the host's
     /// `ps` (`tooling::host_processes`); `Some(None)`: they can't be listed.
     #[cfg(test)]
@@ -3316,6 +3330,7 @@ impl Default for Session {
             fake_farm_dir: None,
             fake_running: None,
             fake_state_dir: None,
+            sets_noted: Default::default(),
             fake_processes: None,
             fake_physical: Vec::new(),
             fake_physical_ios: Vec::new(),
@@ -3611,6 +3626,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "audio_capture_stop",
     // Needs no device: a WAV file's speech as text (`transcribe.rs`, #2952).
     "audio_transcribe",
+    // Needs no device: text spoken by the host into a WAV file (`synthesize.rs`, #2950).
+    "audio_synthesize",
     // Waits on the device's audio tap (iOS process tap, Android emu tee) for sound, silence or a tone (`audio_wait.rs`, #2951).
     "audio_wait",
     // Two images or two observe frames compared on the host; a device only as a source of a fresh capture (`compare.rs`, #3044).
@@ -4057,7 +4074,7 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
         let query = str_param(p, "device").unwrap_or("booted");
         crate::park::BOARD.board_call(method, query, set.clone().ok().flatten())
     });
-    s.ios.use_set(set);
+    s.ios.use_set(set.clone());
     // Checked before anything is made; `create` checks its own (its AVD is written tagged).
     let created_by = if matches!(method, "clone" | "import") { crate::storage::created_by_param(p)? } else { None };
     let prior = ensure_unparked(s, method, p, passive)?;
@@ -4070,7 +4087,7 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
         (result, _) => result,
     };
     if let Ok(made) = &result {
-        remember_home(s, method, p, made);
+        remember_home(s, method, made, &set);
     }
     match prior {
         Prior::Untouched => result,
@@ -4136,29 +4153,40 @@ fn tag_made(s: &mut Session, method: &str, mut result: Value, tag: &str) -> Resu
     Ok(result)
 }
 
-/// After a device was made (`create`, `clone`, `import`), records where it lives in the tooling
-/// registry (`tooling::registry`): its AVD home, or its iOS device set when the call named one. Best
+/// After a successful call, records where its devices live in the tooling registry
+/// (`tooling::registry`): the AVD home a device was made in (`create`, `clone`, `import`), and the
+/// iOS device set any call used when it isn't the default one (`--set`, the process's or
+/// `SIMEE_IOS_DEVICE_SET`), so `reclaim` knows a device made by another tool in that set is live
+/// (#2748). Reads of the registry's own (`tooling_*`, `storage`, `reclaim`) record nothing. Best
 /// effort: an unwritable state directory only means the inventory doesn't know the home.
-fn remember_home(s: &mut Session, method: &str, p: &Value, made: &Value) {
+/// How often a call on a custom iOS device set offers it to the registry again.
+const SET_NOTE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn remember_home(s: &mut Session, method: &str, made: &Value, set: &Result<Option<String>, String>) {
     use crate::tooling::registry::{Kind, remember};
-    if !matches!(method, "create" | "clone" | "import") {
+    if method.starts_with("tooling_") || matches!(method, "storage" | "reclaim") {
         return;
     }
+    let made_one = matches!(method, "create" | "clone" | "import");
+    let platform = made.get("platform").and_then(Value::as_str);
     #[cfg(test)]
     let state = s.fake_state_dir.clone();
     #[cfg(not(test))]
     let state = crate::state_dir();
     let Some(state) = state else { return };
-    match made.get("platform").and_then(Value::as_str) {
-        Some("android") => {
-            note_unrecorded(remember(&state, Kind::AvdHome, &s.android.backend().env.avd_home));
+    if made_one && platform == Some("android") {
+        note_unrecorded(remember(&state, Kind::AvdHome, &s.android.backend().env.avd_home));
+    }
+    if platform != Some("android")
+        && let Ok(Some(set)) = set
+    {
+        let set = std::path::Path::new(set);
+        // One attempt a minute per set, a failed one included (an unwritable state directory).
+        let due = s.sets_noted.get(set).is_none_or(|at| at.elapsed() >= SET_NOTE_EVERY);
+        if due && set.is_dir() {
+            s.sets_noted.insert(set.to_path_buf(), std::time::Instant::now());
+            note_unrecorded(remember(&state, Kind::DeviceSet, set));
         }
-        Some("ios") => {
-            if let Ok(Some(set)) = device_set(s, p) {
-                note_unrecorded(remember(&state, Kind::DeviceSet, std::path::Path::new(&set)));
-            }
-        }
-        _ => {}
     }
 }
 
@@ -5565,6 +5593,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::perf::is_method(m) => crate::perf::call(m, p),
         // Needs no device: reads a WAV file on the host.
         m if crate::transcribe::is_method(m) => crate::transcribe::call(m, p),
+        // Needs no device: the host's speech engine writes a WAV file (#2950).
+        m if crate::synthesize::is_method(m) => crate::synthesize::call(m, p),
         // Resolves `device` itself, then reads its audio tap until the wait is met (#2951).
         m if crate::audio_wait::is_method(m) => crate::audio_wait::call(s, p),
         // Reads two images or two observe frames on the host; `device` only as a source of a fresh capture (#3044).
@@ -6370,6 +6400,49 @@ pub(crate) mod tests {
         let reg = crate::tooling::registry::read(&state).expect("registry");
         assert_eq!(reg.avd_homes.len(), 1);
         assert_eq!(reg.avd_homes[0].path, root.join("avd"));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_call_using_a_custom_device_set_records_it_and_the_default_set_records_nothing() {
+        let (mut s, root) = android_session("custom-set");
+        let state = root.join("state");
+        s.fake_state_dir = Some(state.clone());
+        let sets = |s: &Session| crate::tooling::registry::read(s.fake_state_dir.as_ref().expect("state")).expect("registry").device_sets;
+        s.fake_env_set = Some(None);
+        call(&mut s, "devices", &json!({})).expect("devices on the default set");
+        assert!(sets(&s).is_empty(), "the default set is known without the registry");
+
+        let custom = root.join("lane-set");
+        std::fs::create_dir_all(&custom).expect("set");
+        call(&mut s, "devices", &json!({"set": custom.display().to_string()})).expect("devices in a custom set");
+        let paths: Vec<_> = sets(&s).into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, [custom.canonicalize().expect("real path")], "a call other than create, clone and import records it");
+
+        // A read of the registry's own records nothing, and a set that isn't there is no set.
+        let other = root.join("read-only-set");
+        std::fs::create_dir_all(&other).expect("set");
+        call(&mut s, "storage", &json!({"set": other.display().to_string()})).ok();
+        call(&mut s, "devices", &json!({"set": root.join("typo").display().to_string()})).ok();
+        assert_eq!(sets(&s).len(), 1);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn an_unwritable_state_dir_is_tried_once_for_a_set_not_once_per_call() {
+        let (mut s, root) = android_session("unwritable");
+        let blocker = root.join("blocker");
+        std::fs::write(&blocker, "a file").expect("file");
+        s.fake_state_dir = Some(blocker.join("state"));
+        s.fake_env_set = Some(None);
+        let custom = root.join("lane-set");
+        std::fs::create_dir_all(&custom).expect("set");
+        let params = json!({"set": custom.display().to_string()});
+        call(&mut s, "devices", &params).expect("devices");
+        let key = custom.canonicalize().expect("real path");
+        let first = *s.sets_noted.get(&key).expect("the first call tried");
+        call(&mut s, "devices", &params).expect("devices again");
+        assert_eq!(s.sets_noted.get(&key), Some(&first), "the second call made no attempt");
         std::fs::remove_dir_all(root).ok();
     }
 

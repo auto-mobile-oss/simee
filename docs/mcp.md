@@ -496,6 +496,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `audio_mute`
   - `mic_source`
   - `audio_transcribe`
+  - `audio_synthesize`
   - `audio_wait`
 - `stream`
   - `stream_start`
@@ -945,6 +946,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `boot_many`
 - `fault`
 - `audio_transcribe`
+- `audio_synthesize`
 - `audio_wait`
 - `foreground`
 - `a11y_tree`

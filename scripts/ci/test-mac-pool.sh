@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# needs: jq
 # Tests for scripts/ci/mac-pool-routing.sh, scripts/ci/mac-queue-watchdog.sh and
 # scripts/ci/self-hosted-mac.sh against stub gh, timeout, clock, sleep and xcrun (jq is the real
 # one), plus checks of how ci.yml and the actions wire them, so they run on any host

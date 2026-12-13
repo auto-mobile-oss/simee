@@ -5295,6 +5295,10 @@ esac
         started: std::sync::Mutex<Vec<(usize, Duration)>>,
         launched: std::sync::Mutex<Vec<usize>>,
         finished: std::sync::Mutex<Vec<(usize, Duration, bool)>>,
+        /// Whether `slow` (0) had finished when f3 (3) started, once it has.
+        slow_done_at_f3: std::sync::Mutex<Option<bool>>,
+        /// A file written as f3 starts; set only when `slow` waits for it.
+        f3_flag: std::sync::OnceLock<std::path::PathBuf>,
     }
 
     impl BootHook for Watch {
@@ -5303,6 +5307,13 @@ esac
                 return Err("not started: stopped".into());
             }
             self.started.lock().expect("started").push((i, self.t0.elapsed()));
+            if i == 3 {
+                let slow_done = self.finished.lock().expect("finished").iter().any(|f| f.0 == 0);
+                *self.slow_done_at_f3.lock().expect("slow_done_at_f3") = Some(slow_done);
+                if let Some(flag) = self.f3_flag.get() {
+                    std::fs::write(flag, "").map_err(|e| format!("flag: {e}"))?;
+                }
+            }
             Ok(())
         }
 
@@ -5317,8 +5328,9 @@ esac
     }
 
     /// `slow`, `f1`, `f2` and `f3` booted two at a time by a fresh fixture `tag` with `hook`:
-    /// `slow` takes 0.45 s, the others 0.08 s each.
-    fn boot_hooked(tag: &str, hook: &Watch) -> Vec<BootOutcome> {
+    /// `slow` takes 0.45 s, the others 0.08 s each. With `slow_waits_for_f3`, `slow` instead
+    /// prints its boot line only once f3 has started (or after 15 s), so no timing decides it.
+    fn boot_hooked(tag: &str, hook: &Watch, slow_waits_for_f3: bool) -> Vec<BootOutcome> {
         let f = fixture(tag);
         let names: Vec<String> = ["slow", "f1", "f2", "f3"].iter().map(|s| s.to_string()).collect();
         for n in &names {
@@ -5334,10 +5346,19 @@ esac
         // and the fake adb says every device booted, so an advertisement up during the boot let
         // adb's fallback (a second in) take `slow` as booted 0.5 s early: on a loaded runner that
         // came before f3 started (#795).
+        let flag = f.root.join("f3_started");
+        if slow_waits_for_f3 {
+            hook.f3_flag.set(flag.clone()).expect("flag set once");
+        }
         let launch = |d: &Device, _port: u16| {
             let took = if d.info.udid == "slow" { 0.45 } else { 0.08 };
+            let wait = if slow_waits_for_f3 && d.info.udid == "slow" {
+                format!("n=0; while [ ! -e {} ] && [ $n -lt 300 ]; do sleep 0.05; n=$((n+1)); done", flag.display())
+            } else {
+                format!("sleep {took}")
+            };
             sh(&format!(
-                "sleep {took}; printf 'port.serial={console}\\navd.name={}\\nemulator=simee\\n' > {}/pid_$$.ini; \
+                "{wait}; printf 'port.serial={console}\\navd.name={}\\nemulator=simee\\n' > {}/pid_$$.ini; \
                  echo 'emu: boot completed in {took}s'; sleep 3",
                 d.info.udid,
                 run.display()
@@ -5347,20 +5368,32 @@ esac
     }
 
     fn watch(stop_after: usize) -> Watch {
-        Watch { t0: Instant::now(), stop_after, started: Default::default(), launched: Default::default(), finished: Default::default() }
+        Watch {
+            t0: Instant::now(),
+            stop_after,
+            started: Default::default(),
+            launched: Default::default(),
+            finished: Default::default(),
+            slow_done_at_f3: Default::default(),
+            f3_flag: Default::default(),
+        }
     }
 
     #[test]
     fn a_hooked_boot_many_refills_its_window_as_each_device_finishes() {
         let all = watch(usize::MAX);
-        let out = boot_hooked("hooked", &all);
+        let out = boot_hooked("hooked", &all, true);
         assert!(out.iter().all(|o| o.result.is_ok()), "{out:?}");
         let started = all.started.into_inner().expect("started");
         let finished = all.finished.into_inner().expect("finished");
-        let at = |i: usize| started.iter().find(|s| s.0 == i).expect("started").1;
-        let slow_done = finished.iter().find(|f| f.0 == 0).expect("slow finished").1;
-        // f1, f2 and f3 boot one after another beside `slow`, not after it.
-        assert!(at(3) < slow_done, "f3 started as f2 finished, not after slow: {started:?} {finished:?}");
+        // `slow` prints its boot line only once f3 has started, so f3 starts while `slow` is still
+        // booting exactly when f1, f2 and f3 boot one after another beside it, not after it. The
+        // check is by event order, not two clock readings.
+        assert_eq!(
+            *all.slow_done_at_f3.lock().expect("slow_done_at_f3"),
+            Some(false),
+            "f3 started after slow finished: {started:?} {finished:?}"
+        );
         // Every device finished. Which one finishes last depends on the fake's polling, not the
         // window (a loaded CI runner finished `slow` before f3), so the order isn't asserted.
         assert_eq!(finished.len(), 4, "{finished:?}");
@@ -5405,7 +5438,7 @@ esac
     fn a_hooked_boot_many_starts_no_more_once_told_to_stop() {
         // Stopped once one has finished: f1 is done, `slow` (in flight) finishes, f2 and f3 never start.
         let one = watch(1);
-        let out = boot_hooked("hookstop", &one);
+        let out = boot_hooked("hookstop", &one, false);
         let mut started: Vec<usize> = one.started.into_inner().expect("started").iter().map(|s| s.0).collect();
         started.sort_unstable();
         assert_eq!(started, [0, 1]);

@@ -218,6 +218,7 @@
     {"method": "stream_stop", "phase": "act", "params": {"stream_id": "e2e-none"}, "expect_error": "no stream|unknown|not found"},
     {"method": "audio_capture_start", "phase": "act", "params": {"device": "{device}", "path": "{files}/audio.wav"}, "save": {"cap_id": "capture_id"}},
     {"method": "audio_capture_stop", "phase": "act", "params": {"capture_id": "{cap_id}"}},
+    {"method": "audio_synthesize", "phase": "act", "params": {"text": "hello", "path": "{files}/speech.wav"}, "skip_if_error": ["unsupported"]},
     {"method": "audio_transcribe", "phase": "act", "params": {"path": "{files}/audio.wav"}, "timeout": 300, "skip_if_error": ["model|whisper|not installed|unavailable"]},
     {"method": "audio_volume", "phase": "act", "params": {"device": "{device}", "level": 50}},
     {"method": "audio_mute", "phase": "act", "params": {"device": "{device}", "on": true}, "after": [{"method": "audio_mute", "params": {"device": "{device}", "on": false}}]},
