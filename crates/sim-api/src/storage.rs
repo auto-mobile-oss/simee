@@ -553,6 +553,10 @@ pub(crate) fn avd_snapshots(items: &[Item], sized: bool) -> Vec<Item> {
             for (i, b) in out.iter_mut().zip(sizes) {
                 i.bytes = Some(b);
             }
+            // What deleting each alone frees (macOS, APFS clones), as for the AVDs and goldens.
+            for (i, private) in out.iter_mut().zip(crate::tooling::measure_private(&paths)) {
+                i.private_bytes = private;
+            }
         }
     }
     out
