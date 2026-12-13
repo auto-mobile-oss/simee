@@ -1123,6 +1123,27 @@ CI job) need no agreed ports. The TLS and non-loopback rules apply to every port
 `simee mcp install --http URL` writes one fixed URL, so a range there is refused: give it the URL
 the server printed.
 
+### Private daemon
+
+A harness that starts `simee mcp --http` for its own use can have it clean up after itself
+([#3537](https://github.com/auto-mobile-oss/simee/issues/3537)):
+
+```bash
+simee mcp --http 127.0.0.1:8377-8387 --pid-file "$RUN/mcp.pid" --launcher-pid $$ --orphan-idle 60
+```
+
+- `--pid-file PATH` writes `{"pid", "addr", "version", "token_file"}` once the server listens, so a
+  harness reads the port that was bound (the one a range chose) and the token file from it. The file is
+  written under a temporary name and renamed (atomic), mode 0600. A file left by a process that is gone
+  is replaced; one naming a running process is refused: the server binds, then exits with an error. The server
+  removes it on a clean exit and on the SIGINT/SIGTERM drain (not on a second signal or `SIGKILL`;
+  the next start replaces it). Removing the file yourself makes the server drain and exit.
+- `--launcher-pid PID` with `--orphan-idle SECS` (default 900) makes the server drain and exit, as
+  SIGTERM does (exit code 143), once that process is gone and no MCP session has been open for
+  `SECS`. A session its client abandoned without closing it counts until it has been idle for the
+  server's session idle limit (an hour), so it adds up to that to the wait. It checks every second (`kill(pid, 0)`; a process another user owns counts as alive). An open
+  session, or the launcher coming back, restarts the window. Unix only: on Windows the flag is refused.
+
 Every request carries `Authorization: Bearer <token>`. On its first run the server writes a random
 token to its default token file and prints the file's path (never the token); later runs reuse it.
 
