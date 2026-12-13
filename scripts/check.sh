@@ -400,7 +400,7 @@ if [[ $mode != quick ]] && touches '^desktop/'; then
 fi
 # tear/ is a workspace of its own no other clippy covers: lint it, `--locked` (which also fails on a
 # stale lock), without running a model (#3778). Its own files, a crate, or the root manifests changed.
-if [[ $mode != quick ]] && touches '^(tear/|crates/|Cargo\.(toml|lock)$)'; then
+if [[ $mode != quick ]] && touches '^(tear/|crates/|\.cargo/|rust-toolchain(\.toml)?$|Cargo\.(toml|lock)$)'; then
   step "tear clippy" cargo clippy --locked --manifest-path tear/Cargo.toml --all-targets --quiet -- -D warnings
 fi
 finish

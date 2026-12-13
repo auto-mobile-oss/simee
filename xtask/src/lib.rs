@@ -1535,6 +1535,7 @@ mod tests {
         assert!(has(Mode::Changed, &["tear/src/signpost.rs"]));
         assert!(has(Mode::Changed, &["crates/emu-ext4/src/lib.rs"]));
         assert!(has(Mode::Changed, &["Cargo.lock"]));
+        assert!(has(Mode::Changed, &["rust-toolchain.toml"]) && has(Mode::Changed, &[".cargo/config.toml"]));
         assert!(!has(Mode::Changed, &["docs/tear.md"]));
         assert!(!has(Mode::Changed, &["apps/simee/src/main.rs"]));
         assert!(!has(Mode::Quick, &["tear/src/main.rs"]));

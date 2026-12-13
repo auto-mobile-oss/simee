@@ -32,6 +32,9 @@ check "check.sh lints tear/ with --locked and -D warnings" \
 check "check.sh's fix hint for the lint says how to refresh the lock" \
   grep -q "\"tear clippy\") echo '.*cargo metadata --format-version 1 --manifest-path tear/Cargo.toml" "$repo/scripts/check.sh"
 
+# The fixture lives outside the repository: pin the same toolchain, or rustup picks the host's default.
+cp "$repo/rust-toolchain.toml" "$work/"
+
 # A fixture workspace: tear/src/main.rs with a model module, no dependencies.
 mkdir -p "$work/tear/src"
 cat >"$work/tear/Cargo.toml" <<'TOML'
