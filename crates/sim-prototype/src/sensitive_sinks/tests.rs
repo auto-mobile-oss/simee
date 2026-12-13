@@ -135,3 +135,41 @@ fn the_sink_index_follows_segment_prefixes_and_index_wildcards() {
     let literal = SinkIndex::new(&["/rows/3/code".to_owned()], &budget);
     assert!(literal.overlaps("/rows/{index}/code", true) && !literal.overlaps("/rows/{index}/code", false));
 }
+
+#[test]
+fn request_sink_kinds_are_refused_and_opaque_or_untainted_bindings_are_accepted() {
+    let request = |extra: Value| {
+        let mut action = json!({"type": "request", "url": "https://example.com/submit", "via": "device"});
+        for (key, value) in extra.as_object().into_iter().flatten() {
+            action[key] = value.clone();
+        }
+        let mut spec = spec_with(json!({"value": 1}), json!({}));
+        spec["root"]["children"][1]["onTap"] = json!([action]);
+        spec
+    };
+    let code = json!({"data": "/code"});
+    for (sink, suffix) in [
+        (json!({"query": {"q": code}}), "query.q"),
+        (json!({"headers": {"Authorization": code}}), "headers.Authorization"),
+        (json!({"method": "POST", "body": code}), "body"),
+        (json!({"method": "POST", "body": {"form": {"q": code}}}), "body.form.q"),
+        (json!({"method": "POST", "body": {"multipart": [{"name": "q", "value": code}]}}), "body.multipart[0].value"),
+        (json!({"url": "https://example.com/{data:/code}"}), "url"),
+        (json!({"headers": {"X-Code": "{data:/code}"}}), "headers[\"X-Code\"]"),
+        (json!({"query": {"q": "{data:/code}"}}), "query.q"),
+    ] {
+        assert_eq!(sinks(&request(sink)), vec![(format!("root.children[1].onTap[0].{suffix}"), REQUEST.to_owned())], "{suffix}");
+    }
+    assert_eq!(sinks(&request(json!({"query": {"q": {"value": "{data:/code}"}}}))), vec![]);
+    assert_eq!(sinks(&request(json!({"query": {"q": {"data": "/other"}}}))), vec![]);
+}
+
+#[test]
+fn a_repeat_item_copy_is_clean_once_the_tainted_row_is_not_read() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/prototype-spec/library-sensitive/repeat-item-copy.json");
+    let text = std::fs::read_to_string(dir).expect("fixture");
+    assert!(text.contains("/data/rows/0/code"));
+    let clean: Value = serde_json::from_str(&text.replace("/data/rows/0/code", "/data/other")).expect("json");
+    validate_value(&clean["spec"], &ValidationOptions::default()).expect("accepted");
+    assert_eq!(sinks(&clean["spec"]), vec![]);
+}
