@@ -310,7 +310,9 @@ boot_arm() {
   port_clear
   LAUNCH_LOAD=$(load1)
   BOOT_T0=$(now)
-  android_boot "emu${envs:+:$envs}" "$AVD" "$port" "$log" -gpu "$(arm_gpu "$a")" "$@"
+  # -renderer, not SIMEE_RENDERER: android_boot runs emu under `env -i`, which drops the caller's
+  # environment, so the boots load the lib64 the cold init timed (--lib64, or emu's own choice).
+  android_boot "emu${envs:+:$envs}" "$AVD" "$port" "$log" -gpu "$(arm_gpu "$a")" -renderer "$lib64" "$@"
   local rc=$?
   gate_release
   INIT_MS=$(sed -n 's/.*renderer initialized in \([0-9]*\) ms.*/\1/p' "$log" | head -1)

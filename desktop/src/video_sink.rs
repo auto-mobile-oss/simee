@@ -245,14 +245,7 @@ impl FrameSink for VideoSink {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         std::fs::write(path, [init, seg.media].concat()).map_err(|e| format!("{}: {e}", path.display()))?;
-        eprintln!(
-            "simee-desktop: wrote {} ({} frames, {}x{}, H.264 from {}, in process)",
-            path.display(),
-            self.units.len(),
-            w,
-            h,
-            H264::NAME
-        );
+        dlog!("simee-desktop: wrote {} ({} frames, {}x{}, H.264 from {}, in process)", path.display(), self.units.len(), w, h, H264::NAME);
         Ok(())
     }
 }

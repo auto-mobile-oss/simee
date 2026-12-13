@@ -402,15 +402,22 @@ front of every IDR, and the heartbeat re-encode on a static screen. A build with
 fails `stream_start` with `unsupported: this build of simee has no H.264 encoder; rebuild with
 ... --features openh264`, leaving nothing running.
 
-**Why `simee` doesn't enable it by default.** The owner approved the dependency on 2026-11-27
-behind an off-by-default feature. Three things keep the feature opt-in rather than on for Linux
-builds of `simee`: the patent point below (Cisco's coverage is for its own binary, not for source
-a product compiles), the C++ toolchain every Linux build and CI job would then need, and
-`scripts/check.sh`'s Linux cross-clippy from macOS, which stops in `openh264-sys2`'s build script
-with the feature on. Turning it on for `simee`'s Linux release binaries is one line in the CLI's
-`[features]` (`default = ["openh264"]`) and a decision on the patent point, not a code change;
-`simee-api` and `simee` forward the feature (`simee-api/openh264`, `simee/openh264`) so a
-packager can do it either way.
+**Release builds.** Owner decision, 2026-12-12 (#3657): the Linux and Windows `simee` release
+binaries and the Linux desktop will ship OpenH264 built from source, the code path above, once
+`release.yml` builds with `--features openh264` (#3657); until then, `cargo install simee --features
+openh264` as above. The feature
+stays off in a plain `cargo build`, because of the C++ toolchain it needs (`g++`, and `nasm` on
+x86_64) and because `scripts/check.sh`'s Linux cross-clippy from macOS stops in `openh264-sys2`'s
+build script with it on. `simee-api` and `simee` forward the feature (`simee-api/openh264`,
+`simee/openh264`) so a packager can turn it on either way, and `simee doctor` reports under
+`encoder` whether the build in hand has an H.264 encoder.
+
+**H.264 patents.** OpenH264's source is BSD-2-Clause, but Cisco's H.264 patent license covers only
+the binaries Cisco builds and distributes, not a build from source. simee's release binaries compile
+the source, so Cisco's coverage does not apply to them, and H.264 patent licensing is the
+distributor's and the user's responsibility. The alternative that keeps Cisco's coverage, loading
+Cisco's prebuilt `libopenh264` at run time (the `libloading` feature in the table below), is a
+follow-up. A packager who needs the license can build without the feature.
 
 **Install `nasm` on x86_64.** `openh264-sys2` assembles OpenH264's SIMD with `nasm`, and without it
 silently builds the plain C++: the encoder is 2.4 times slower (61.8 ms against 26.1 ms per

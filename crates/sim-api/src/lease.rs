@@ -189,7 +189,7 @@ fn call_table(s: &mut Session, p: &Value) -> Result<Value, String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn table_action<'o>(
+pub(crate) fn table_action<'o>(
     table: &mut Leases,
     action: &str,
     device: &str,

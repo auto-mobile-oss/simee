@@ -981,46 +981,6 @@ fn with_captures<T>(f: impl FnOnce(&mut std::collections::HashMap<String, sim_au
     f(guard.get_or_insert_with(Default::default))
 }
 
-/// How many device sets a session keeps a connection (or a preferences backend) for (#409): the
-/// ones used last. A farm works in a few; a long-lived server asked about many more reconnects to
-/// one it let go of.
-pub(crate) const MAX_SETS: usize = 8;
-
-/// Something kept per device set (`None`: the default set) for the [`MAX_SETS`] sets used last.
-pub(crate) struct PerSet<T>(Vec<(Option<String>, T)>);
-
-impl<T> Default for PerSet<T> {
-    fn default() -> PerSet<T> {
-        PerSet(Vec::new())
-    }
-}
-
-impl<T> PerSet<T> {
-    /// `set`'s, made by `make` when it isn't kept; the set used longest ago is let go of first.
-    pub(crate) fn get_or_try(&mut self, set: &Option<String>, make: impl FnOnce() -> Result<T, String>) -> Result<&mut T, String> {
-        match self.0.iter().position(|(s, _)| s == set) {
-            // The most recently used set is last.
-            Some(i) => {
-                let entry = self.0.remove(i);
-                self.0.push(entry);
-            }
-            None => {
-                let made = make()?;
-                if self.0.len() >= MAX_SETS {
-                    self.0.remove(0);
-                }
-                self.0.push((set.clone(), made));
-            }
-        }
-        Ok(&mut self.0.last_mut().expect("just pushed").1)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
-    }
-}
-
 /// One simulator service connection, created on first use.
 pub struct Session {
     /// A connection per device set used (`None`: the default set), each made on first use.
@@ -1030,9 +990,7 @@ pub struct Session {
     open: Opener,
 }
 
-/// Connects to the simulator service on a device set (`None`: the default set): [`service`], or a
-/// test's fake. Input workers and boot threads connect with their session's.
-pub(crate) type Opener = Arc<dyn Fn(Option<&str>) -> Result<Context, String> + Send + Sync>;
+pub(crate) use sim_prefs_links::{Opener, PerSet};
 
 /// The simulator service on `set`.
 fn service(set: Option<&str>) -> Result<Context, String> {
@@ -1929,22 +1887,24 @@ fn foreground(s: &Session, device: &Device) -> Result<Value, String> {
     let interface =
         sim_core::rotation::ios_fallback_interface(info.form_factor, read, known_interface(&info.udid), known_orientation(&info.udid));
     let o = s.set().and_then(|set| crate::observe_ios::on_screen(set, &info.udid));
-    foreground_native_answer(lockstate, blanked, interface.as_str(), o)
+    foreground_native_answer(lockstate, blanked, interface.as_str(), info.form_factor, o)
 }
 
-/// `foreground`'s native answer from its reads: a failed one nulls its own fields (the lock state:
+/// `foreground`'s native answer from its reads on a device of `form_factor` (an iPad's live
+/// windows aren't the App Switcher, #3747): a failed read nulls its own fields (the lock state:
 /// `locked` and `keyguard_showing`; the apps: `bundle_id`, `pid` and `app_switcher`), and only both
 /// failing fails the call.
 fn foreground_native_answer(
     lockstate: Result<u64, String>,
     blanked: Option<u64>,
     interface: &str,
+    form_factor: Option<FormFactor>,
     o: Result<sim_a11y::ios_ax::Observation, String>,
 ) -> Result<Value, String> {
     if let (Err(lock), Err(apps)) = (&lockstate, &o) {
         return Err(format!("SpringBoard's lock state: {lock}; the apps on screen: {apps}"));
     }
-    Ok(sim_core::foreground::ios(lockstate.ok(), blanked, Some(interface), o.ok().as_ref()).to_json())
+    Ok(sim_core::foreground::ios(lockstate.ok(), blanked, Some(interface), form_factor, o.ok().as_ref()).to_json())
 }
 
 /// `wake_and_unlock`'s native path on iOS (#2450): `sim_core::wake_unlock`'s plan with Home to
@@ -1977,7 +1937,7 @@ impl sim_core::wake_unlock::Unlock for IosUnlock<'_> {
         use sim_core::foreground::{IOS_BLANKED, IOS_LOCKSTATE};
         let lockstate = self.device.notification_state(IOS_LOCKSTATE).map_err(|e| format!("SpringBoard's lock state: {e}"))?;
         let blanked = self.device.notification_state(IOS_BLANKED).ok();
-        Ok(sim_core::foreground::ios(Some(lockstate), blanked, None, None))
+        Ok(sim_core::foreground::ios(Some(lockstate), blanked, None, None, None))
     }
 
     fn wake(&mut self) -> Result<(), String> {
@@ -2760,6 +2720,30 @@ impl crate::a11y::Target for A11yTarget<'_> {
         let tree = sim_a11y::ax::convert(&root, scale);
         Ok(crate::a11y::Reading { tree, source: "ax", scale: Some(scale) })
     }
+}
+
+/// `a11y_audit` on a simulator: `a11y_tree`'s reader and `contrast_check`'s screenshot.
+struct AuditTarget<'a>(A11yTarget<'a>);
+
+impl crate::a11y_audit::Target for AuditTarget<'_> {
+    fn read(&mut self, app: Option<&str>) -> Result<crate::a11y::Reading, String> {
+        crate::a11y::Target::read(&mut self.0, app)
+    }
+
+    fn capture(&mut self) -> Result<sim_core::frame::Frame, String> {
+        capture(self.0.s, self.0.p)
+    }
+
+    fn scale(&mut self) -> Option<f64> {
+        self.0.s.device(self.0.p).ok()?.device_type().ok().map(|t| t.screen_scale).filter(|s| *s > 0.0)
+    }
+}
+
+/// `a11y_audit` through `reader`. The device is resolved first, on the call's set, so a bad
+/// parameter is refused after the service answers, as for every iOS method (#409).
+fn audit(s: &mut Session, p: &Value, reader: A11yReader) -> Result<Value, String> {
+    s.device(p)?;
+    crate::a11y_audit::run_stored(&mut AuditTarget(A11yTarget { s, p, reader }), p)
 }
 
 /// One series pass over the booted simulators (#664, `crate::frames::record_series`): each one's
@@ -5788,6 +5772,16 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             (|_| Ok(()), |s, ()| crate::a11y::run(&mut A11yTarget { s, p, reader: A11yReader::Helper }, method, p)),
             (|_| Ok(()), |s, ()| crate::a11y::run(&mut A11yTarget { s, p, reader: A11yReader::Translator }, method, p)),
         ),
+        // The same two readers as `a11y_tree`, then a screenshot.
+        "a11y_audit" => crate::backend::run(
+            method,
+            sim_core::platform::Platform::Ios,
+            p,
+            s,
+            |_| None,
+            (|_| Ok(()), |s, ()| audit(s, p, A11yReader::Helper)),
+            (|_| Ok(()), |s, ()| audit(s, p, A11yReader::Translator)),
+        ),
         m if INPUT_METHODS.contains(&m) => input(s, m, p),
         "rotate" => {
             let device = s.device(p)?;
@@ -6658,24 +6652,26 @@ mod tests {
             helper_ms: 0.0,
         };
         let failed = || Err::<Observation, String>("the helper didn't start".into());
-        let f = super::foreground_native_answer(Ok(0), Some(0), "portrait", Ok(o())).expect("both read");
+        let f = super::foreground_native_answer(Ok(0), Some(0), "portrait", Some(FormFactor::Phone), Ok(o())).expect("both read");
         assert_eq!(
             (f["bundle_id"].as_str(), f["pid"].as_i64(), f["locked"].as_bool()),
             (Some("com.apple.Preferences"), Some(812), Some(false))
         );
         // The apps failed: their fields are null, the lock state stands.
-        let f = super::foreground_native_answer(Ok(1), Some(0), "portrait", failed()).expect("lock state read");
+        let f = super::foreground_native_answer(Ok(1), Some(0), "portrait", Some(FormFactor::Phone), failed()).expect("lock state read");
         assert!(f["bundle_id"].is_null() && f["pid"].is_null() && f["app_switcher"].is_null(), "{f}");
         assert_eq!(
             (f["keyguard_showing"].as_bool(), f["locked"].as_bool(), f["screen_on"].as_bool()),
             (Some(true), Some(true), Some(true))
         );
         // The lock state failed: locked and keyguard_showing are null, the front app stands.
-        let f = super::foreground_native_answer(Err("notify".into()), None, "portrait", Ok(o())).expect("apps read");
+        let f =
+            super::foreground_native_answer(Err("notify".into()), None, "portrait", Some(FormFactor::Phone), Ok(o())).expect("apps read");
         assert!(f["locked"].is_null() && f["keyguard_showing"].is_null() && f["screen_on"].is_null(), "{f}");
         assert_eq!((f["bundle_id"].as_str(), f["orientation"].as_str()), (Some("com.apple.Preferences"), Some("portrait")));
         // Both failed: the call fails, naming both.
-        let e = super::foreground_native_answer(Err("notify".into()), None, "portrait", failed()).expect_err("both failed");
+        let e = super::foreground_native_answer(Err("notify".into()), None, "portrait", Some(FormFactor::Phone), failed())
+            .expect_err("both failed");
         assert!(e.contains("lock state: notify") && e.contains("didn't start"), "{e}");
     }
 
@@ -7234,29 +7230,6 @@ mod tests {
         assert!(dir.is_dir(), "create made the set");
         let real = dir.canonicalize().expect("real").display().to_string();
         assert_eq!(*seen.lock().expect("seen"), [Some(real)]);
-    }
-
-    /// #409: what a session keeps per device set is bounded: the sets used last stay, the one used
-    /// longest ago goes first and is made again when asked for; a failed make keeps nothing.
-    #[test]
-    fn per_set_keeps_the_sets_used_last() {
-        let mut kept = PerSet::default();
-        let made = std::cell::Cell::new(0);
-        let get = |kept: &mut PerSet<usize>, n: usize| {
-            let set = Some(format!("/s/{n}"));
-            *kept.get_or_try(&set, || Ok(made.replace(made.get() + 1))).expect("made")
-        };
-        for n in 0..MAX_SETS {
-            get(&mut kept, n);
-        }
-        // `/s/0` used again: `/s/1` is now the one used longest ago.
-        assert_eq!(get(&mut kept, 0), 0, "kept, not made again");
-        get(&mut kept, MAX_SETS);
-        assert_eq!(kept.len(), MAX_SETS);
-        assert_eq!(get(&mut kept, 0), 0, "still kept");
-        assert_eq!(get(&mut kept, 1), MAX_SETS + 1, "let go of, so made again");
-        assert!(kept.get_or_try(&None, || Err("refused".into())).is_err());
-        assert_eq!(kept.len(), MAX_SETS);
     }
 
     #[test]

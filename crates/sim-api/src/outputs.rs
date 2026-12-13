@@ -221,8 +221,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("help", "[{method: string, params: string, doc: string, platforms: [string], physical?: {supported: boolean, reason?: string}}]"),
     ("identity", "{build: string, exe: string|null, env: string}"),
     (
+        "devtools",
+        "{host: {pid: number, age_ms: number, version?: number}, panels?: [{id: string, name: string, summary: string, published: boolean}], panel?: string, snapshot?: object}",
+    ),
+    (
         "doctor",
         r#"{os: "mac_os"|"linux"|"windows", arch: string, chip: object, macos: object, xcode: object, hypervisor: object, health: object|null,
+            encoder: {h264: boolean, encoder: string|null, reason: string|null},
             features: [{id: string, name: string, platform: string, on: boolean, reason: string}], floors: [object],
             findings: [{area: string, id: string, status: "ok"|"info"|"warn"|"fail", finding: string,
                 fix: {kind: "command", command: string} | {kind: "method", method: string, params: object} | {kind: "doc", doc: string}|null}],
@@ -232,8 +237,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "host",
         r#"{snapshot: object, averages: [object], load_trend: string, thermal_state: string|null, thresholds: object,
             verdict: {verdict: "admit"|"hold"|"backoff", reason: string, reasons: [string], load_limit: number|null}, reasons: [string],
-            hogs: [{process: string, pid: number, cpu_pct: number, respawns_per_min: number, since: number, hint?: string}],
-            hogs_unavailable?: string, history_note?: string}"#,
+            hogs: [{process: string, pid: number, cpu_pct?: number, respawns_per_min: number, since: number, hint?: string}],
+            hogs_unavailable?: string, hogs_note?: string, history_note?: string}"#,
     ),
     (
         "devices_usage",
@@ -256,7 +261,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string, availability_error?: string, availability_fix?: string, supported_device_types?: [string]}]"),
     (
         "tooling_inventory",
-        r#"@apple_inventory | {platform: "android", sdk_root: string|null, renderer_lib64: string|null, renderer_override_error: string|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
+        r#"@apple_inventory | {platform: "android", sdk_root: string|null, renderer_lib64: string|null, renderer_override_error: string|null,
+            renderer_source: {selected: "prebuilt"|"fork"|"override"|null, preference: "prebuilt"|"fork", reason: string|null, skipped: [string], installed: {prebuilt: boolean, fork: [string]}, fork_pin: string|null}|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
             running: [{serial: string, avd: string, pid: number, emulator: "simee"|"stock"}],
             items: [{kind: "system_image"|"renderer"|"ffmpeg"|"sdk_emulator"|"platform_tools"|"downloads"|"avd"|"orphan_avd_dir"|"golden",
                 id: string, path: string, revision?: string, bytes?: number, last_used_unix?: number, referenced_by: [object],
@@ -434,7 +440,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "scene_render",
-        "{width: number, height: number, png?: string, path?: string, device: string, body: string, frame: boolean, frame_error?: string, scene_revision: number, progress?: number}",
+        "{width: number, height: number, png?: string, path?: string, device: string, body: string, frame: boolean, frame_error?: string, renderer: string, renderer_note?: string, handed_off?: string, scene_revision: number, progress?: number}",
     ),
     (
         "scene_play",
@@ -445,7 +451,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "scene_record",
         r#"{state?: "planned"|"finished"|"stopped", device?: string, name?: string, steps?: number, frames?: number, rendered?: number,
-            fps?: number, width?: number, height?: number, duration_ms?: number, renderer?: "software", source?: "synthetic"|"live"|"recording",
+            fps?: number, width?: number, height?: number, duration_ms?: number, renderer?: "software"|"gpu", renderer_note?: string, handed_off?: string, source?: "synthetic"|"live"|"recording",
             path?: string, bytes?: number, frames_dir?: string, encoder?: boolean, warnings?: [string], running?: boolean, done?: number,
             stopping?: boolean, stopped?: boolean}"#,
     ),
@@ -632,6 +638,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "a11y_element",
         "{source: \"ax\"|\"uiautomator\", read_ms: number, x: number, y: number, element: object|null, ancestors: [object], center?: {x: number, y: number}}",
+    ),
+    (
+        "a11y_audit",
+        r#"{source: string, passed: boolean, fail_on: "error"|"warning"|"never", findings: [object], summary: {*: number}, truncated?: {total: number, omitted: number, omitted_by_rule: {*: number}}, not_evaluated: [{rule: string, reason: string}], scale?: number, baseline?: {name: string, mode: "record"|"compare"}, baseline_diff?: {new: [object], fixed: [object], unchanged: number}, backend_used?: string, fallback_reason?: string}"#,
     ),
     ("tap", r#"null|{backend_used: string, fallback_reason?: string}"#),
     ("swipe", r#"null|{backend_used: string, fallback_reason?: string}"#),
@@ -1235,6 +1245,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("plan_cancel", r#"{run: string, canceled: boolean, status: "running"}"#),
     (
+        "demo_list",
+        r#"{dir: string, benchmarks: string, invalid: number, clips: [{path: string, feature?: string, title?: string, duration_s?: number,
+            needs?: ["macos"|"ios-simulator"|"android-emulator"|"synthetic"], synthetic?: boolean, steps?: number, error?: string}]}"#,
+    ),
+    (
         "pools",
         r#"{pools: [{name: string, platform?: "android"|"ios", warm_min?: number, max?: number|null, idle_ttl_s?: number, max_uses?: number,
             park?: boolean, quarantine_after?: number, candidates?: [string], verdict?: "admit"|"hold"|"backoff", held_by?: string|null,
@@ -1248,6 +1263,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{passes: [{pool: string, verdict?: "admit"|"hold"|"backoff", held_by?: string, actions?: [object], booted?: [string],
             failed?: [{device: string, error: string}], quarantined?: [string], removed?: [string], errors?: [string], error?: string}]}"#,
     ),
+    ("pool_set", r#"{name: string, created: boolean, path: string, pool: {platform: "android"|"ios", candidates: [string], warm_min: number, max?: number, idle_ttl_s: number, max_uses: number, park: boolean, quarantine_after: number}}"#),
+    ("pool_delete", r#"{name: string, shut_down: [string], removed: [string]}"#),
     (
         "session_open",
         r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",

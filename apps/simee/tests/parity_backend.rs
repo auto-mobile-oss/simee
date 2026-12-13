@@ -1176,6 +1176,91 @@ fn observe_native_and_stock_agree_on_android() {
     call("observe_stop", json!({"device": avd})).expect("stop");
 }
 
+/// The alert window in an observe frame, if one is up.
+fn alert_window(frame: &Value) -> Option<Value> {
+    frame["windows"].as_array()?.iter().find(|w| w["kind"] == "alert").cloned()
+}
+
+/// A system alert both ways (#2431, #2449): Camera's location prompt (its data cleared, so it asks
+/// again) is an `alert` window of the permission controller in simee's reader and in `uiautomator
+/// dump`, with the same box and buttons, and `system_alert` reads it alike on both paths once each
+/// path's own window ids and node keys are left out. Stock's Don't allow answers it.
+#[test]
+#[ignore = "needs a booted AVD (API 36) in SIMEE_E2E_AVD with Camera (com.android.camera2) installed"]
+fn system_alert_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_AVD", "a booted AVD");
+    };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p);
+    let camera = "com.android.camera2";
+    let mut cleanup = DenyCameraPrompt { avd: avd.clone(), camera, answered: false };
+    call("exec", json!({"device": avd, "program": "pm", "args": ["clear", camera]})).expect("pm clear");
+    call("exec", json!({"device": avd, "program": "am", "args": ["start", "-a", "android.media.action.STILL_IMAGE_CAMERA"]}))
+        .expect("camera");
+    // Camera asks about photo locations first; its Next raises the prompt.
+    let next = "com.android.camera2:id/confirm_button";
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let native = loop {
+        let frame = call("observe", json!({"device": avd, "backend": "native"})).expect("observe");
+        if alert_window(&frame).is_some() {
+            break frame;
+        }
+        let f = sim_a11y::wire::ObserveFrame::from_value(&frame).expect("frame");
+        let found = f.windows.iter().find_map(|w| {
+            w.root.as_ref()?.walk().into_iter().find(|n| n.identifier.as_deref() == Some(next)).map(|n| (w.id, n.key.clone()))
+        });
+        if let Some((window, key)) = found {
+            call("act", json!({"device": avd, "window": window, "key": key, "action": "click"})).expect("next");
+        }
+        assert!(std::time::Instant::now() < deadline, "no prompt came up: {frame}");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    let read_native = call("system_alert", json!({"device": avd, "backend": "native"})).expect("native read");
+    call("observe_stop", json!({"device": avd})).expect("stop");
+    let stock = call("observe", json!({"device": avd, "backend": "stock"})).expect("stock");
+    let read_stock = call("system_alert", json!({"device": avd, "backend": "stock"})).expect("stock read");
+    let (n, s) = (alert_window(&native).expect("native alert"), alert_window(&stock).expect("stock alert"));
+    for field in ["app", "bounds"] {
+        assert_eq!(n[field], s[field], "{field}");
+    }
+    assert!(s["app"].as_str().is_some_and(|a| a.ends_with(".permissioncontroller")), "{}", s["app"]);
+    let diffs = sim_core::backend::parity_diff(&read_native, &read_stock, sim_api::backend::parity_ignored("system_alert"));
+    assert!(diffs.is_empty(), "system_alert disagrees: {diffs:?}\nnative {read_native}\nstock {read_stock}");
+    assert_eq!(read_native["alert"]["kind"], "location", "{read_native}");
+    eprintln!("system_alert parity on {avd}: {}", read_stock["alert"]);
+    let denied = call("system_alert", json!({"device": avd, "press": "deny", "backend": "stock"})).expect("deny");
+    assert_eq!(denied["via"], "input tap", "{denied}");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let after = call("observe", json!({"device": avd, "backend": "stock"})).expect("after");
+    assert!(alert_window(&after).is_none(), "the prompt was answered: {after}");
+    cleanup.answered = true;
+    call("terminate", json!({"device": avd, "bundle_id": camera})).ok();
+}
+
+/// Answers Camera's pending permission prompt (stock `system_alert` press deny, errors ignored) and
+/// force-stops Camera when dropped, so a failed test leaves no prompt over the guest. It does
+/// nothing once the test has answered the prompt itself.
+struct DenyCameraPrompt {
+    avd: String,
+    camera: &'static str,
+    answered: bool,
+}
+
+impl Drop for DenyCameraPrompt {
+    fn drop(&mut self) {
+        if self.answered {
+            return;
+        }
+        let mut session = sim_api::Session::default();
+        let deny = json!({"device": self.avd, "press": "deny", "backend": "stock"});
+        sim_api::call_method(&mut session, "system_alert", &deny).ok();
+        let stop = json!({"device": self.avd, "program": "am", "args": ["force-stop", self.camera]});
+        sim_api::call_method(&mut session, "exec", &stop).ok();
+    }
+}
+
 /// `act` both ways (#2432): a click on Settings' search bar opens search, whether the reader
 /// performs it or `input` taps the bar's center; both answer accepted and offered, and each path's
 /// next read shows the search field.

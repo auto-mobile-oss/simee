@@ -1743,3 +1743,51 @@ fn a_bind_range_parses_and_a_malformed_one_is_refused() {
         assert!(e.contains(bad), "{e}");
     }
 }
+
+#[test]
+fn pid_file_names_the_port_a_range_bound_not_the_first_one_asked_for() {
+    for _ in 0..50 {
+        let probe = held(1).remove(0);
+        let first = probe.local_addr().expect("addr").port();
+        let Some(last) = first.checked_add(1) else { continue };
+        let mut config = Config::new(format!("127.0.0.1:{first}").parse().expect("addr"));
+        config.last_port = last;
+        config.no_auth = true;
+        let Ok(running) = start(Arc::new(Fake::with_devices()), config) else { continue };
+        let dir = Scratch::new("pid-range");
+        let path = dir.0.join("mcp.pid");
+        let file = crate::daemon::PidFile::write(&path, &crate::daemon::Record::of(&running), |_| false).expect("written");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("JSON");
+        assert_eq!(v["addr"], format!("127.0.0.1:{last}"));
+        assert_eq!(v["pid"], std::process::id());
+        assert_eq!(v["token_file"], Value::Null, "no token file with --no-auth");
+        assert_eq!(running.sessions(), (running.session_counter())());
+        drop(file);
+        assert!(!path.exists());
+        return;
+    }
+    panic!("no adjacent free ports in 50 tries");
+}
+
+#[test]
+fn orphan_watchdog_fires_after_the_idle_bound_when_a_harness_dies_with_a_session_open() {
+    const IDLE: Duration = Duration::from_secs(600);
+    const WINDOW: Duration = Duration::from_secs(30);
+    let clock = Clock::default();
+    let rig = Rig::with(|c| {
+        c.limits.session_idle = IDLE;
+        c.clock = clock.clone();
+    });
+    let mut client = rig.client();
+    client.initialize("2025-11-25");
+    // The harness dies: no DELETE, no more requests. The session is still in the table.
+    let count = rig.running.session_counter();
+    assert_eq!(count(), 1);
+    let t0 = Instant::now();
+    let mut dog = crate::daemon::Watchdog::new(WINDOW);
+    let mut look = |after: Duration| dog.tick(t0 + after, false, count(), true);
+    assert_eq!(look(Duration::ZERO), None, "the abandoned session is not expired yet");
+    clock.advance(IDLE);
+    assert_eq!(look(IDLE), None, "expired: the idle window starts now");
+    assert_eq!(look(IDLE + WINDOW), Some(crate::daemon::Reason::Orphaned));
+}

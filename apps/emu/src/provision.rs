@@ -272,7 +272,27 @@ fn installed_and_current(
 /// then, unless it's a dry run, initializes it once so the first boot finds Metal's shader
 /// cache warm ([`warm_renderer`]).
 fn renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
-    install_renderer(sdk, opts, update)?;
+    let prefer = emu_sdk::fork::preference();
+    let fork_wanted = prefer == emu_sdk::fork::Preference::Fork;
+    match install_renderer(sdk, opts, update) {
+        Ok(()) => {}
+        // arm64 Linux: Google publishes no emulator package, and the fork's backend alone serves.
+        Err(e) if fork_wanted && matches!(e.downcast_ref::<emu_sdk::Error>(), Some(emu_sdk::Error::NoArchive(..))) => {
+            println!("note: no Google renderer for this host ({e}); installing the fork's alone");
+        }
+        Err(e) => return Err(e),
+    }
+    // `-provision-renderer` installs the pinned fork release beside Google's (a 2 MB overlay that
+    // changes nothing until SIMEE_RENDERER_SOURCE=fork picks it); plain `-provision` only when the
+    // fork is the source in force. A failure is fatal only then: otherwise Google's still loads.
+    if (update || fork_wanted)
+        && let Err(e) = install_fork(sdk, opts)
+    {
+        if fork_wanted {
+            return Err(e);
+        }
+        eprintln!("emu: the gfxstream fork release wasn't installed: {e:#}; Google's renderer, the default, is unaffected");
+    }
     if !opts.dry_run {
         warm_renderer(sdk.root());
     }
@@ -297,6 +317,45 @@ fn warm_renderer(root: &std::path::Path) {
 
 #[cfg(not(hv_hvf))]
 fn warm_renderer(_: &std::path::Path) {}
+
+/// Installs the pinned gfxstream fork release (`emu_sdk::fork`, `renderer-pin.txt`) as an overlay
+/// of Google's `lib64`, unless it is installed over the base an install now would use. Verified
+/// by the pin's size and SHA-256; staged and swapped in whole, keeping the previous tag.
+fn install_fork(sdk: &Sdk, opts: &Opts) -> Result<()> {
+    use emu_sdk::fork;
+    let root = sdk.root();
+    let pin = fork::pin()?;
+    let host = renderer::host();
+    let Some(asset) = pin.asset_for(host) else {
+        println!("skipping the gfxstream fork release {}: it has no build for {host}", pin.release);
+        return Ok(());
+    };
+    let prefer = fork::preference();
+    let have = fork::current_install(root, &pin.release);
+    if opts.dry_run {
+        let state = if have.is_some() { " (installed)" } else { "" };
+        let d = fork::download(&pin, asset, &fork::base_url());
+        println!("renderer fork: gfxstream {}{state}, selected by {}=fork (in force: {prefer})", pin.release, fork::SOURCE_ENV);
+        println!("  url    {}", d.url);
+        println!("  size   {} ({})", d.size, emu_sdk::format_size(d.size));
+        println!("  sha256 {}", asset.sha256);
+        println!("  over   {} (Google's lib64, the fallback)", fork::overlay_base(root));
+        println!("  into   {}", fork::dir(root, &pin.release).join("lib64").display());
+        return Ok(());
+    }
+    if let Some(i) = have {
+        println!("have renderer fork {} ({}, over {})", pin.release, i.lib64().display(), i.marker.base);
+    } else {
+        println!("installing renderer fork {} ({}, {})", pin.release, asset.file, emu_sdk::format_size(asset.size));
+        let i = sdk.install_renderer_fork(&pin, host, &fork::base_url())?;
+        println!("installed renderer fork {} at {} (over {})", pin.release, i.lib64().display(), i.marker.base);
+    }
+    if let Some(c) = renderer::choose_lenient(root) {
+        let how = if prefer == fork::Preference::Fork { String::new() } else { format!("; {}=fork selects the fork", fork::SOURCE_ENV) };
+        println!("emu will use {} ({}{how})", c.lib64.display(), c.reason);
+    }
+    Ok(())
+}
 
 /// Installs the gfxstream renderer out of the `emulator` package. With `update` the newest
 /// stable revision is installed unless it already is; without it (plain `-provision`) any

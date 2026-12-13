@@ -1459,13 +1459,32 @@ struct Keeper {
 /// device.
 const ADVERTISEMENT_REFRESH: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// The ports and instance id an advertisement shows.
+#[derive(Clone, Copy)]
+pub(crate) struct Ports<'a> {
+    pub console: u16,
+    pub adb: u16,
+    pub id: Option<&'a str>,
+}
+
 impl Advertisement {
+    /// `adb_port`: where adb listens (`-ports`); `id`: `-id`, else the AVD name is the instance id.
     /// `extra`: more `key=value` lines (the gRPC service's `grpc.port` and `grpc.token`).
-    pub fn write(avd_name: &str, avd_dir: &std::path::Path, console_port: u16, extra: &str) -> Option<Advertisement> {
-        Self::write_in(&emu_avd::running_dir()?, avd_name, avd_dir, console_port, extra, ADVERTISEMENT_REFRESH)
+    pub fn write(
+        avd_name: &str,
+        avd_dir: &std::path::Path,
+        console_port: u16,
+        adb_port: u16,
+        id: Option<&str>,
+        extra: &str,
+    ) -> Option<Advertisement> {
+        let who = Ports { console: console_port, adb: adb_port, id };
+        Self::write_with(&emu_avd::running_dir()?, avd_name, avd_dir, who, extra, ADVERTISEMENT_REFRESH)
     }
 
-    /// [`Advertisement::write`] into `dir`, restored every `every` while it lives.
+    /// [`Advertisement::write`] into `dir` with adb at the console port + 1 and no `-id`, restored
+    /// every `every` while it lives.
+    #[cfg(test)]
     pub(crate) fn write_in(
         dir: &std::path::Path,
         avd_name: &str,
@@ -1474,13 +1493,27 @@ impl Advertisement {
         extra: &str,
         every: std::time::Duration,
     ) -> Option<Advertisement> {
+        let who = Ports { console: console_port, adb: console_port + 1, id: None };
+        Self::write_with(dir, avd_name, avd_dir, who, extra, every)
+    }
+
+    pub(crate) fn write_with(
+        dir: &std::path::Path,
+        avd_name: &str,
+        avd_dir: &std::path::Path,
+        who: Ports<'_>,
+        extra: &str,
+        every: std::time::Duration,
+    ) -> Option<Advertisement> {
         std::fs::create_dir_all(dir).ok()?;
         prune_stale(dir);
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         let cmdline: Vec<String> = std::env::args().collect();
         let body = format!(
-            "port.serial={console_port}\nport.adb={}\navd.name={avd_name}\navd.id={avd_name}\navd.dir={}\ncmdline=\"{}\"\nemulator=simee\n{}={}\n{extra}",
-            console_port + 1,
+            "port.serial={}\nport.adb={}\navd.name={avd_name}\navd.id={}\navd.dir={}\ncmdline=\"{}\"\nemulator=simee\n{}={}\n{extra}",
+            who.console,
+            who.adb,
+            who.id.unwrap_or(avd_name),
             avd_dir.display(),
             cmdline.join("\" \""),
             sim_core::stream::ADVERTISED_INPUT_KEY,
@@ -3098,6 +3131,21 @@ mod tests {
 
     /// Where the directory can be watched (macOS, Linux), the period never runs: an hour-long
     /// one still restores the advertisement at once (#2722, no wakeups on an idle device).
+    #[test]
+    fn the_advertisement_shows_ports_and_id() {
+        let dir = std::env::temp_dir().join(format!("emu-advert-ports-{}", std::process::id())).join("running");
+        let who = Ports { console: 5600, adb: 5700, id: Some("farm-7") };
+        let ad =
+            Advertisement::write_with(&dir, "Ports_AVD", std::path::Path::new("/avds/Ports_AVD.avd"), who, "", Duration::from_secs(3600))
+                .expect("ad");
+        let text = std::fs::read_to_string(dir.join(format!("pid_{}.ini", std::process::id()))).expect("ini");
+        for line in ["port.serial=5600", "port.adb=5700", "avd.name=Ports_AVD", "avd.id=farm-7"] {
+            assert!(text.lines().any(|l| l == line), "{line} in {text}");
+        }
+        drop(ad);
+        let _ = std::fs::remove_dir_all(dir.parent().expect("root"));
+    }
+
     #[test]
     fn the_advertisement_is_kept_while_emu_runs() {
         let dir = running_dir("keep");

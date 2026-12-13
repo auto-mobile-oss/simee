@@ -170,6 +170,7 @@ pub fn storage(a: StorageArgs, call: Call<'_>, out: &mut dyn Write, status: Opti
     // Without sizes (`--no-sizes`) the totals count items only.
     let bytes = |v: &Value| v.as_u64().map_or_else(|| "-".to_owned(), human_bytes);
     for (kind, t) in r["totals"].as_object().into_iter().flatten() {
+        let kind = short_source(kind);
         writeln!(
             out,
             "{kind:<9} {:>4}  {:>9}  reclaimable {}",
@@ -178,7 +179,9 @@ pub fn storage(a: StorageArgs, call: Call<'_>, out: &mut dyn Write, status: Opti
             bytes(&t["reclaimable_bytes"])
         )?;
     }
-    writeln!(out, "total     {:>4}  {:>9}  reclaimable {}", items.len(), bytes(&r["bytes"]), bytes(&r["reclaimable_bytes"]))?;
+    // An AVD's snapshots are inside its bytes: the total leaves them out, as the byte totals do.
+    let whole = items.iter().filter(|i| i["source"] != "avd_snapshot").count();
+    writeln!(out, "total     {:>4}  {:>9}  reclaimable {}", whole, bytes(&r["bytes"]), bytes(&r["reclaimable_bytes"]))?;
     let suggestions = r["suggestions"].as_array().map(Vec::as_slice).unwrap_or_default();
     if !suggestions.is_empty() {
         writeln!(out, "\nsuggestions (each a dry run first):")?;
@@ -411,6 +414,7 @@ fn short_source(s: &str) -> &str {
     match s {
         "orphan_avd_dir" => "orphan",
         "dangling_ini" => "ini",
+        "avd_snapshot" => "avd snap",
         "system_image" => "image",
         "sim_device" => "simulator",
         "sim_runtime" => "runtime",

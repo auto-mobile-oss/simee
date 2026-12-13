@@ -6,6 +6,9 @@
 //! into the slot. The body is shaded as glass and metal under a studio fixed to the camera, over
 //! a floor that carries its contact shadow (scene.wgsl; the materials are `layout::material`). Nothing is cached between frames: the window draws only when something changed
 //! (a device frame, input, a resize), so a still scene costs nothing.
+//!
+//! The pass takes its target's size and screen picture from a [`Stage`], which the window builds from Rune's
+//! effect slot and `offscreen` builds from a frame (#3887), so a take draws with the same pass and shader.
 
 /// Black at its own alpha over an opaque target: color blends by alpha, alpha accumulates to 1.
 const FLOOR_SHADOW_BLEND: wgpu::BlendState = wgpu::BlendState {
@@ -57,9 +60,14 @@ use super::pick::{Pick, Solid, Target};
 use super::{MARK, Placement};
 use crate::State;
 
+#[path = "offscreen.rs"]
+mod offscreen;
 mod target;
 
 const SAMPLES: u32 = 4;
+/// The color format the window draws the scene in: sRGB-encoded on store, so the shader's linear
+/// output blends and shows as the window's own surface does. An offscreen take draws in
+/// [`offscreen::COLOR`] instead (a [`Gpu`]'s `color`).
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Bytes of the frame uniform (`Frame` in scene.wgsl) and of one draw's (`Draw`).
@@ -660,13 +668,13 @@ impl Scene {
             return;
         }
         let key = f.device_key();
-        if self.gpu.as_ref().is_none_or(|g| g.key != key) {
-            self.gpu = Some(Gpu::new(f.device, key));
+        if self.gpu.as_ref().is_none_or(|g| g.key != Some(key)) {
+            self.gpu = Some(Gpu::new(f.device, Some(key), COLOR, false));
         }
-        self.panes.retain(|(_, g)| g.key == key);
+        self.panes.retain(|(_, g)| g.key == Some(key));
         for (mark, ..) in &panes {
             if !self.panes.iter().any(|(m, _)| m == mark) {
-                self.panes.push((*mark, Gpu::new(f.device, key)));
+                self.panes.push((*mark, Gpu::new(f.device, Some(key), COLOR, false)));
             }
         }
         let (device, queue) = (f.device, f.queue);
@@ -733,7 +741,12 @@ impl MeshKey {
 }
 
 struct Gpu {
-    key: DeviceKey,
+    /// The Rune device it was made for: none for an offscreen take's own device.
+    key: Option<DeviceKey>,
+    /// The format its pipelines and targets draw in.
+    color: wgpu::TextureFormat,
+    /// Whether its resolved picture can be copied out ([`offscreen`]); the window's can't.
+    readable: bool,
     pipeline: wgpu::RenderPipeline,
     /// An environment's surroundings behind the body (#1530; a runner's trail, #1383): one triangle
     /// over the target, drawn first, testing and writing no depth.
@@ -902,8 +915,63 @@ fn flat(m: &Mat4) -> impl Iterator<Item = f32> + '_ {
     m.iter().flatten().copied()
 }
 
+/// What one draw of the scene is given besides the job: the size of its target and the picture its
+/// screens show. The window builds it from Rune's effect slot and backdrop ([`Stage::of_site`]); an
+/// offscreen take builds it from a frame ([`offscreen`]). One pass and one shader serve both.
+struct Stage<'a> {
+    /// The target's size, pixels.
+    size: (u32, u32),
+    /// The texture the screens sample.
+    screen: &'a wgpu::TextureView,
+    /// The first body's screen picture on `screen`: x, y, width and height in texels.
+    rect: [f32; 4],
+    /// The second body's, for a pair.
+    mate_rect: Option<[f32; 4]>,
+    /// Where the flat screen lies in the target: its center off the target's center and its
+    /// height, pixels. The camera frames it ([`Job::solve`]).
+    flat: [f32; 3],
+    /// Whether `screen` holds sRGB-encoded values the shader must decode: Rune's backdrop does when
+    /// the surface blends in sRGB space; a texture of an sRGB format is decoded by the sampler.
+    srgb: bool,
+}
+
+impl<'a> Stage<'a> {
+    /// The window's: the slot's size, the flat screen as the stage lays it out (its margins, and
+    /// a pair's second screen beside it) on Rune's backdrop copy.
+    fn of_site(site: &EffectSite<'_>, backdrop: &'a wgpu::TextureView, job: &Job) -> Stage<'a> {
+        Stage::slot(site.instance.rect, site.scale, site.data, site.origin, site.srgb_blend, backdrop, job)
+    }
+
+    /// The window's stage for a slot `r` (x, y, width, height, window pixels) at `scale`, carrying
+    /// `data` ([`super::slot`]'s payload), on a backdrop whose pixel (0, 0) is at `origin` in the
+    /// window; `srgb` when the backdrop holds sRGB-encoded values.
+    fn slot(
+        r: [f32; 4],
+        scale: f32,
+        data: [f32; 4],
+        origin: [f32; 2],
+        srgb: bool,
+        backdrop: &'a wgpu::TextureView,
+        job: &Job,
+    ) -> Stage<'a> {
+        let size = ((r[2].round() as u32).max(1), (r[3].round() as u32).max(1));
+        // The stage's right margin: the one `data` carries for a body alone, a pair's own.
+        let right = if job.mate.is_some() { job.bleed()[1] } else { data[2] };
+        let [x, y, w, h] = super::screen_rect_sides(r, scale, data, right);
+        let on_backdrop = |[x, y, w, h]: [f32; 4]| [x - origin[0], y - origin[1], w, h];
+        Stage {
+            size,
+            screen: backdrop,
+            rect: on_backdrop([x, y, w, h]),
+            mate_rect: job.mate.as_ref().map(|m| on_backdrop(super::companion_rect(r, scale, data, right, m.aspect))),
+            flat: [x + w / 2.0 - (r[0] + r[2] / 2.0), y + h / 2.0 - (r[1] + r[3] / 2.0), h],
+            srgb,
+        }
+    }
+}
+
 impl Gpu {
-    fn new(device: &wgpu::Device, key: DeviceKey) -> Gpu {
+    fn new(device: &wgpu::Device, key: Option<DeviceKey>, color: wgpu::TextureFormat, readable: bool) -> Gpu {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("simee scene"),
             source: wgpu::ShaderSource::Wgsl(SCENE_WGSL.into()),
@@ -948,7 +1016,7 @@ impl Gpu {
                 // Every surface is opaque (alpha 1); the floor's shadow is black at its own alpha,
                 // so it darkens whatever is behind it: the stage's color or the backdrop (#1530).
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: COLOR,
+                    format: color,
                     blend: Some(FLOOR_SHADOW_BLEND),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -983,7 +1051,7 @@ impl Gpu {
                 module: &module,
                 entry_point: Some("fs_backdrop"),
                 compilation_options: Default::default(),
-                targets: &[Some(COLOR.into())],
+                targets: &[Some(color.into())],
             }),
             multiview_mask: None,
             cache: None,
@@ -1001,6 +1069,8 @@ impl Gpu {
         });
         Gpu {
             key,
+            color,
+            readable,
             pipeline,
             backdrop,
             frame_u: uniform_buffer(device, "simee scene frame", FRAME_BYTES),
@@ -1013,6 +1083,8 @@ impl Gpu {
                 label: Some("simee scene"),
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
+                // A picture with mips (an offscreen take's) is read from the level near its drawn size.
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
                 ..Default::default()
             }),
             mesh: None,
@@ -1049,9 +1121,10 @@ impl Gpu {
                 })
                 .create_view(&Default::default())
         };
-        let msaa = texture(SAMPLES, COLOR, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let msaa = texture(SAMPLES, self.color, wgpu::TextureUsages::RENDER_ATTACHMENT);
         let depth = texture(SAMPLES, DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT);
-        let resolve = texture(1, COLOR, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+        let copy = if self.readable { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
+        let resolve = texture(1, self.color, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | copy);
         let blit = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("simee scene blit"),
             layout: &self.blit_layout,
@@ -1122,8 +1195,24 @@ impl Gpu {
         (env, metered): (Option<&super::environment::Draw>, bool),
     ) {
         let Some(backdrop) = site.backdrop else { return };
-        let r = site.instance.rect;
-        let size = ((r[2].round() as u32).max(1), (r[3].round() as u32).max(1));
+        let stage = Stage::of_site(site, backdrop, job);
+        self.draw(device, queue, encoder, &stage, job, (env, metered));
+    }
+
+    /// Renders the body into the MSAA targets and resolves it: `stage` says how big the target is
+    /// and where the picture the screens show is, `env` lights it when it has one, and the pass is
+    /// timed for the governor when the frame is `metered` (an offscreen take never is).
+    fn draw(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        stage: &Stage<'_>,
+        job: &Job,
+        (env, metered): (Option<&super::environment::Draw>, bool),
+    ) {
+        let backdrop = stage.screen;
+        let size = stage.size;
         self.targets(device, size);
         Gpu::buffers(device, &mut self.mesh, &job.body, &job.mesh);
         match &job.mate {
@@ -1134,13 +1223,11 @@ impl Gpu {
         let parts = job.mesh.parts.len();
         let mate_parts = job.mate.as_ref().map_or(0, |m| m.mesh.parts.len());
         self.draws(device, parts + mate_parts + 1);
-        // The stage's right margin: the one `data` carries for a body alone, a pair's own.
-        let right = if job.mate.is_some() { job.bleed()[1] } else { site.data[2] };
-        let [x, y, w, h] = super::screen_rect_sides(r, site.scale, site.data, right);
+        let [x, y, w, h] = stage.rect;
         // A foldable keeps each display's last lit frame for its face while the other is live, and
         // for the live face through a posture change's blank frames.
         if job.body.fold.is_some() {
-            self.cache_live(device, encoder, backdrop, job, [x - site.origin[0], y - site.origin[1], w, h]);
+            self.cache_live(device, encoder, backdrop, job, stage.rect);
         } else {
             // A body that doesn't fold keeps no last frames: a foldable's go with it.
             self.cache.clear();
@@ -1148,8 +1235,7 @@ impl Gpu {
         let (Some(t), Some(mesh), Some((_, draw_u, draw_group))) = (&self.targets, &self.mesh, &self.draws) else { return };
 
         let root = job.root();
-        let flat_screen = [x + w / 2.0 - (r[0] + r[2] / 2.0), y + h / 2.0 - (r[1] + r[3] / 2.0), h];
-        let Solved { view_proj, eye, turn, shift, body: (center, half), .. } = job.solve(size, flat_screen);
+        let Solved { view_proj, eye, turn, shift, body: (center, half), .. } = job.solve(size, stage.flat);
         // The studio is fixed to the camera: its axes in the world.
         let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|v| job.camera.world(v, job.back));
         // The floor lies just under the turned body, which casts its footprint on it.
@@ -1161,7 +1247,6 @@ impl Gpu {
         let sheen = screen_sheen(&job.camera);
         let bd = backdrop.texture();
         let (bw, bh) = (bd.width().max(1) as f32, bd.height().max(1) as f32);
-        let (x, y) = (x - site.origin[0], y - site.origin[1]);
         // A body's frame uniform: the scene's, and where its screen is in the backdrop.
         // A car cabin (#1450): where its pad overhangs the fascia (the shader's shadow under it),
         // and the quality its materials are drawn at (the job's, else the environment's, else high).
@@ -1175,7 +1260,7 @@ impl Gpu {
                 frame.extend([a[0], a[1], a[2], w]);
             }
             frame.extend([uv[0] / bw, uv[1] / bh, uv[2] / bw, uv[3] / bh]);
-            frame.extend([if site.srgb_blend { 1.0 } else { 0.0 }, quarters as f32, if cabin.is_some() { 1.0 } else { 0.0 }, quality]);
+            frame.extend([if stage.srgb { 1.0 } else { 0.0 }, quarters as f32, if cabin.is_some() { 1.0 } else { 0.0 }, quality]);
             frame.extend([bg[0], bg[1], bg[2], SHADOW]);
             frame.extend(floor.foot);
             frame.extend(job.studio.uniform());
@@ -1183,13 +1268,8 @@ impl Gpu {
             bytes(&frame)
         };
         queue.write_buffer(&self.frame_u, 0, &frame([x, y, w, h], job.placement.quarters, overhang));
-        if let Some(m) = &job.mate {
-            let [mx, my, mw, mh] = super::companion_rect(r, site.scale, site.data, right, m.aspect);
-            queue.write_buffer(
-                &self.mate_frame_u,
-                0,
-                &frame([mx - site.origin[0], my - site.origin[1], mw, mh], m.placement.quarters, m.body.cabin_overhang()),
-            );
+        if let (Some(m), Some(rect)) = (&job.mate, stage.mate_rect) {
+            queue.write_buffer(&self.mate_frame_u, 0, &frame(rect, m.placement.quarters, m.body.cabin_overhang()));
         }
         let mut draws = vec![0u8; (parts + mate_parts + 1) * self.draw_stride as usize];
         let mut put = |i: usize, model: &Mat4, m: &layout::Material, extra: f32| {
