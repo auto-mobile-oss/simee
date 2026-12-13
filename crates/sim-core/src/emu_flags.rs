@@ -159,7 +159,6 @@ pub const UNSUPPORTED_VALUE: &[&str] = &[
     "dns-server",
     "http-proxy",
     "timezone",
-    "shell-serial",
     "snapshot",
     "snapstorage",
     "selinux",
@@ -212,12 +211,10 @@ pub const UNSUPPORTED_VALUE: &[&str] = &[
 ];
 
 pub const UNSUPPORTED_SWITCH: &[&str] = &[
-    "shell",
     "snapshot-list",
     "no-passive-gps",
     "no-sim",
     "webcam-list",
-    "delay-adb",
     "force-snapshot-load",
     "netsim",
     "no-netsim",
@@ -314,6 +311,16 @@ pub fn parse_serialno(v: &str) -> Result<String, String> {
     Ok(v.to_owned())
 }
 
+/// `-shell-serial <device>` (#3594): whether it asks for the console on this terminal. Only
+/// `stdio` (stock: "identical to `-shell`") is supported; stock's other character devices
+/// (`tcp::4444,server,nowait`, `fdpair:3:6`, ...) are refused, naming what is.
+pub fn parse_shell_serial(v: &str) -> Result<bool, String> {
+    match v {
+        "stdio" => Ok(true),
+        _ => Err(format!("-shell-serial {v}: emu supports only stdio (the same as -shell), not stock's other character devices")),
+    }
+}
+
 /// `-id <name>` (#3594): the instance id discovery files show. Same alphabet as an AVD name, since
 /// it lands in an `.ini` line.
 pub fn parse_instance_id(v: &str) -> Result<String, String> {
@@ -325,6 +332,14 @@ pub fn parse_instance_id(v: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shell_serial_takes_stdio_only() {
+        assert_eq!(parse_shell_serial("stdio"), Ok(true));
+        for v in ["tcp::4444,server,nowait", "fdpair:3:6", "", "STDIO"] {
+            assert!(parse_shell_serial(v).is_err_and(|e| e.contains("only stdio")), "{v}");
+        }
+    }
+
     #[test]
     fn ports_are_two_distinct_ports() {
         assert_eq!(parse_ports("5600,5601"), Ok((5600, 5601)));

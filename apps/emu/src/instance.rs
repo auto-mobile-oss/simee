@@ -163,6 +163,9 @@ pub struct Instance {
     pub balloon: Option<std::sync::Arc<emu_vmm::virtio::balloon::Control>>,
     /// The adb port, bound for the life of the process so a guest reset reboots on it.
     adb: std::sync::Arc<emu_vmm::pipe::adb::AdbListener>,
+    /// `-shell`: host input for the guest console, which each boot's UART attaches to.
+    #[cfg_attr(not(hv), allow(dead_code))]
+    pub console_in: Option<std::sync::Arc<emu_vmm::devices::pl011::ConsoleIn>>,
     _lock: Option<File>,
     /// This process's claim on its console port ([`claim_port`]).
     _port_claim: File,
@@ -432,6 +435,7 @@ impl Instance {
             car: avd.is_car().then(Default::default),
             balloon: (cfg!(hv) && opts.balloon).then(Default::default),
             adb: std::sync::Arc::new(adb),
+            console_in: opts.shell.then(Default::default),
             _lock: lock,
             _port_claim: port_claim,
             console_log,
@@ -496,7 +500,8 @@ impl Instance {
         }
         let initrd = plan.initrd()?;
         let log = self.console_log.try_clone().context("console.log")?;
-        let console: Box<dyn Write + Send> = if opts.show_kernel { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
+        let console: Box<dyn Write + Send> =
+            if opts.show_kernel || opts.shell { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
         let logcat = self.logcat.clone();
 
         Ok(emu_vmm::MachineConfig {
@@ -561,8 +566,14 @@ impl Instance {
                 let authorize = self.first_boot_key.clone().filter(|f| f.pending());
                 let serial = format!("emulator-{}", self.console_port);
                 let booted = self.booted.clone();
+                let adb = self.delay_adb(opts);
                 Some(std::sync::Arc::new(move |event: &str| {
                     if event == "bootcomplete" {
+                        // `-delay-adb`: held clients go to adbd now (the first-boot key push
+                        // below needs adb too).
+                        if let Some(adb) = &adb {
+                            adb.open();
+                        }
                         if let Some(a) = &authorize {
                             let _ = a.on_boot_completed(serial.clone(), started.elapsed());
                             return;
@@ -584,6 +595,7 @@ impl Instance {
                 Some(std::sync::Arc::new(move |i| *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(i)))
             },
             console,
+            console_in: self.console_in.clone(),
             logcat,
             launched: opts.verbose.then_some(launched),
         })
@@ -614,7 +626,8 @@ impl Instance {
         }
         let initrd = plan.initrd()?;
         let log = self.console_log.try_clone().context("console.log")?;
-        let console: Box<dyn Write + Send> = if opts.show_kernel { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
+        let console: Box<dyn Write + Send> =
+            if opts.show_kernel || opts.shell { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
         let icd = if opts.gpu.as_deref() == Some("lavapipe") { emu_gfxstream::Icd::Lavapipe } else { emu_gfxstream::Icd::SwiftShader };
         let (w, h, _) = self.avd.lcd();
         let gpu = self.gpu_lib64.as_ref().zip(self.display.as_ref()).map(|(lib64, display)| emu_vmm::soft::Gpu {
@@ -626,6 +639,7 @@ impl Instance {
             verbose: opts.verbose,
         });
         let started = std::time::Instant::now();
+        let adb = self.delay_adb(opts);
         Ok(emu_vmm::soft::Config {
             qemu,
             // Short: unix socket paths are limited to 108 bytes.
@@ -642,6 +656,9 @@ impl Instance {
             boot_props: plan.boot_props,
             on_guest_event: Some(std::sync::Arc::new(move |event: &str| {
                 if event == "bootcomplete" {
+                    if let Some(adb) = &adb {
+                        adb.open();
+                    }
                     // On stdout, like the launch line: tools can watch for it.
                     println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
                 }
@@ -1415,6 +1432,18 @@ fn intel_hda(avd: &Avd, virtio_snd: bool, hda_override: Option<&str>) -> bool {
     }
 }
 
+#[cfg(boots)]
+impl Instance {
+    /// `-delay-adb`: holds adb clients from now (a boot starting) until the guest reports boot
+    /// completed, and returns the listener to open then; None without the flag.
+    fn delay_adb(&self, opts: &Opts) -> Option<std::sync::Arc<emu_vmm::pipe::adb::AdbListener>> {
+        opts.delay_adb.then(|| {
+            self.adb.hold();
+            self.adb.clone()
+        })
+    }
+}
+
 /// The guest's `ro.serialno` unless `-android-serialno` says otherwise.
 const DEFAULT_SERIALNO: &str = "EMULATOR0EMURS0";
 
@@ -1433,6 +1462,10 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
         .set("androidboot.qemu.vsync", avd.vsync_hz().to_string())
         .set("androidboot.qemu.settings.system.screen_off_timeout", "2147483647")
         .set("androidboot.opengles.version", "196609");
+    if opts.shell {
+        // `-shell`: init starts its `console` service on this tty (stock 37.2.13 sets the same).
+        bc.set("androidboot.console", if avd.is_x86_64() { "ttyS0" } else { "ttyAMA0" });
+    }
     if graphics {
         if pipe_gles(avd) {
             // The GLES encoder over the goldfish pipe, no virtio-gpu (see `pipe_gles`), with
@@ -2481,6 +2514,10 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert_eq!(bc(&normal, "androidboot.serialno").as_deref(), Some(DEFAULT_SERIALNO));
         let serial = Opts { serialno: Some("FARM-7".into()), ..Opts::default() };
         assert_eq!(bc(&BootPlan::new(&avd, &serial, None), "androidboot.serialno").as_deref(), Some("FARM-7"));
+        // `-shell` names the console tty, as stock does; without it there is none.
+        assert_eq!(bc(&normal, "androidboot.console"), None);
+        let shell = Opts { shell: true, ..Opts::default() };
+        assert_eq!(bc(&BootPlan::new(&avd, &shell, None), "androidboot.console").as_deref(), Some("ttyAMA0"));
         let initrd = normal.initrd().expect("initrd");
         assert!(initrd.starts_with(b"x") && initrd.ends_with(b"#BOOTCONFIG\n"), "ramdisk, then bootconfig");
 
