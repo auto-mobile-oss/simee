@@ -105,5 +105,46 @@ check "a malformed time exits 2" 2 "no numeric time" --report "$work/badtime.xml
 check "a missing report exits 2" 2 "cannot read the JUnit report" --report "$work/missing.xml"
 check "a malformed baseline exits 2" 2 "expected .binary test seconds." --report "$data/junit-real.xml" --baseline "$work/badbaseline"
 
+# scripts/ci/flaky-report.sh: the step a workflow runs after each nextest run (#3943).
+wrap="$here/flaky-report.sh"
+summary="$work/summary.md"
+: >"$summary"
+cp "$data/junit-flaky.xml" "$work/run1.xml"
+out=$(GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY="$summary" bash "$wrap" "$work/run1.xml")
+rc=$?
+if [ "$rc" = 0 ] && grep -q '^::warning title=Flaky test::flk tests::passes_on_retry' <<<"$out" &&
+  grep -q 'flk tests::passes_on_retry' "$summary" && ! grep -q '^::warning' "$summary" && [ ! -e "$work/run1.xml" ]; then
+  echo "ok   the wrapper annotates, writes the summary, exits 0 and consumes the report"
+else
+  echo "FAIL the wrapper on a flaky report: exit $rc: $out"
+  fails=$((fails + 1))
+fi
+# A second run in the same job: the first one's flaky test was reported and is not reported again.
+cp "$data/junit-real.xml" "$work/run1.xml"
+out=$(GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY="$summary" bash "$wrap" "$work/run1.xml")
+if grep -q "(0 of 7 run)" <<<"$out" && ! grep -q '^::warning' <<<"$out"; then
+  echo "ok   a later run reports its own report only"
+else
+  echo "FAIL the wrapper on a second run: $out"
+  fails=$((fails + 1))
+fi
+out=$(GITHUB_ACTIONS=true bash "$wrap" "$work/missing.xml")
+rc=$?
+if [ "$rc" = 0 ] && grep -q "no JUnit report" <<<"$out"; then
+  echo "ok   the wrapper on a missing report says so and exits 0"
+else
+  echo "FAIL the wrapper on a missing report: exit $rc: $out"
+  fails=$((fails + 1))
+fi
+echo '<testsuites/>' >"$work/nocases2.xml"
+out=$(GITHUB_ACTIONS=true bash "$wrap" "$work/nocases2.xml")
+rc=$?
+if [ "$rc" = 0 ] && grep -q '^::warning title=Flaky-test report::' <<<"$out"; then
+  echo "ok   the wrapper on an unreadable report warns and exits 0"
+else
+  echo "FAIL the wrapper on a bad report: exit $rc: $out"
+  fails=$((fails + 1))
+fi
+
 [ "$fails" = 0 ] && echo "all slow-tests checks passed" || echo "$fails check(s) failed"
 [ "$fails" = 0 ]

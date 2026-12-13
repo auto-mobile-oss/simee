@@ -11,3 +11,8 @@ fail-fast = false
 retries = 1
 failure-output = "immediate-final"
 slow-timeout = { period = "30s", terminate-after = 4 }
+
+# The JUnit report scripts/ci/flaky-report.sh reads after the run (#3943): the tests that passed
+# only on the retry. It lands in desktop/target/nextest/ci/junit.xml.
+[profile.ci.junit]
+path = "junit.xml"
