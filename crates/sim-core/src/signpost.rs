@@ -26,7 +26,12 @@ pub fn predicate(pid: u32) -> String {
 
 /// The arguments of the in-device `log` that streams `pid`'s commits as JSON lines.
 pub fn log_args(pid: u32) -> Vec<String> {
-    ["stream", "--signpost", "--style", "ndjson", "--predicate"].iter().map(|a| (*a).to_owned()).chain([predicate(pid)]).collect()
+    stream_args(&predicate(pid))
+}
+
+/// The arguments of the in-device `log` that streams the signposts `predicate` keeps, as JSON lines.
+pub fn stream_args(predicate: &str) -> Vec<String> {
+    ["stream", "--signpost", "--style", "ndjson", "--predicate"].iter().map(|a| (*a).to_owned()).chain([predicate.to_owned()]).collect()
 }
 
 /// Mach ticks to nanoseconds: `ticks * numer / denom` (24 MHz here: 125 / 3).

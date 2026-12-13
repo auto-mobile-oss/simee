@@ -238,6 +238,31 @@ fn the_device_list_order_is_chosen_from_the_lists_sorts() {
     assert!(has(&rt, "settings-sort-name", "checked"));
 }
 
+/// #1642: the Android page chooses emu's renderer for the window's boots: Metal makes them pass
+/// `-gpu metal` (frames come as IOSurfaces, drawn zero-copy), Default takes it away. Kept in the
+/// settings; off macOS the choice is shown but can't be made. (The process-wide flag it sets is
+/// left unchecked here: every test window's start sets it from its own settings, in parallel;
+/// `android::tests` checks the flags.)
+#[test]
+fn the_android_page_chooses_the_metal_renderer_for_boots() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rt = demo_window();
+    cmd(&mut rt, ',');
+    press(&mut rt, "settings-tab-android");
+    assert!(has(&rt, "settings-android-gpu-default", "checked"), "the default renderer unless set");
+    assert!(info(&rt, "settings-android-gpu-note").is_some());
+    if !cfg!(target_os = "macos") {
+        assert!(has(&rt, "settings-android-gpu-metal", "disabled"), "no Metal renderer off macOS");
+        return;
+    }
+    press(&mut rt, "settings-android-gpu-metal");
+    assert!(rt.state.prefs.current.android_gpu_metal, "kept in the settings");
+    assert!(has(&rt, "settings-android-gpu-metal", "checked"));
+    assert!(rt.state.status.as_deref().is_some_and(|s| s.contains("-gpu metal")), "{:?}", rt.state.status);
+    press(&mut rt, "settings-android-gpu-default");
+    assert!(!rt.state.prefs.current.android_gpu_metal);
+}
+
 #[test]
 fn the_layout_changes_at_once_unless_simee_layout_chose_it() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

@@ -13,6 +13,13 @@ annotation.
 The baseline has one `binary test seconds` line per allowed slow test, sorted; blank lines and
 lines starting with # are ignored. --write-baseline rewrites it from the report's tests over the
 budget, which is how a slow test is accepted (or its recorded time raised).
+
+    python3 -I scripts/ci/slow-tests.py --flaky [--report ...]
+
+Lists the tests that failed and then passed on nextest's retry (a `<flakyFailure>` in the report,
+#3943): a Markdown list for a job summary and, with GITHUB_ACTIONS set, a ::warning:: annotation
+each. It warns only: exit 0 whether or not there are any, 2 for a report that is missing, empty or
+malformed. A test that failed every try is a failure nextest already reports, not a flaky one.
 """
 
 import argparse
@@ -28,12 +35,14 @@ class Bad(Exception):
 
 
 def read_report(path):
-    """Every executed test in the report as {(binary, test): seconds}."""
+    """The executed tests in the report as ({(binary, test): seconds}, [(binary, test)] that passed
+    only on a retry, sorted)."""
     try:
         root = ET.parse(path).getroot()
     except (OSError, ET.ParseError) as e:
         raise Bad(f"cannot read the JUnit report {path}: {e}")
     tests = {}
+    flaky = set()
     for case in root.iter("testcase"):
         if case.find("skipped") is not None:
             continue
@@ -46,9 +55,11 @@ def read_report(path):
             raise Bad(f"{path}: a testcase has no classname or name: {case.attrib}")
         key = (binary, name)
         tests[key] = max(secs, tests.get(key, 0.0))
+        if case.find("flakyFailure") is not None:
+            flaky.add(key)
     if not tests:
         raise Bad(f"{path}: the report has no test cases")
-    return tests
+    return tests, sorted(flaky)
 
 
 def read_baseline(path):
@@ -74,6 +85,20 @@ def read_baseline(path):
     return allowed
 
 
+def report_flaky(tests, flaky):
+    print(f"### Tests that passed only on a retry ({len(flaky)} of {len(tests)} run)\n")
+    if not flaky:
+        print("None.")
+        return 0
+    for b, t in flaky:
+        print(f"- `{b} {t}`")
+        if os.environ.get("GITHUB_ACTIONS"):
+            print(f"::warning title=Flaky test::{b} {t} failed, then passed on nextest's retry")
+    print(f"\n{len(flaky)} test(s) passed only on a retry. Fix them in the pull request that added "
+          f"them, or file an issue (docs/development.md \"Flaky tests\").")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--report", default=DEFAULT_REPORT)
@@ -82,10 +107,13 @@ def main():
     ap.add_argument("--margin", type=float, default=0.25, help="how far past its recorded time a baseline test may grow (fraction)")
     ap.add_argument("--baseline", default="scripts/ci/slow-tests.baseline")
     ap.add_argument("--write-baseline", action="store_true")
+    ap.add_argument("--flaky", action="store_true", help="list the tests that passed only on a retry; warn only")
     args = ap.parse_args()
 
     try:
-        tests = read_report(args.report)
+        tests, flaky = read_report(args.report)
+        if args.flaky:
+            return report_flaky(tests, flaky)
         if args.write_baseline:
             slow = sorted((k, s) for k, s in tests.items() if s > args.budget)
             with open(args.baseline, "w") as f:

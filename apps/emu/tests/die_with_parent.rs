@@ -51,9 +51,10 @@ fn a_parent_that_is_already_gone_is_an_error_not_an_orphan() {
 }
 
 /// The wrapper isn't the emulator: with `SIMEE_FRAME_TRACE` set it must not start a trace writer
-/// (a header-only file that the analysis glob would pick up). The wrapper has to outlive a
-/// writer's first write: `SIMEE_FRAME_TRACE_PERIOD_MS` brings that to 50 ms, and a shell parent
-/// runs the wrapper around a `sleep` ten times as long, a margin a loaded host keeps.
+/// (a header-only file that the analysis glob would pick up). This catches only a wrapper that
+/// stays alive instead of calling `exec`: the wrapper `exec`s at once and a writer sleeps a period
+/// before its first write, so a writer started too early never writes here. The order of the
+/// wrapper dispatch and the trace start is pinned by `early_steps`' unit tests in `main.rs`.
 #[test]
 fn the_wrapper_writes_no_frame_trace() {
     let emu = env!("CARGO_BIN_EXE_emu");

@@ -43,6 +43,17 @@ too (what a failed create or delete leaves):
   unmounted disk) can't be told, so it isn't listed as a stub. Whether one is in use comes from the
   same running check as its AVD's.
 
+An AVD's emulator snapshots (`<avd>/snapshots/<name>`) are listed too, one `snapshot` item each with
+`source: avd_snapshot`, the id `<avd>/<name>`, its size, and its directory's modification time as
+last use. Their bytes are inside the AVD's `bytes` already, so `totals` counts them apart under
+`avd_snapshot` and leaves them out of the grand `bytes`, `private_bytes` and `reclaimable_bytes`.
+They are reclaimable, but simee never removes one on its own: no rule (`unused_days`, `orphaned`,
+`created_by`, a `kinds` filter) selects a snapshot, only naming it in `items` does
+(`simee reclaim <avd>/<name>`). A running or kept AVD protects its snapshots, and the removal
+checks again that the AVD isn't running (a lock, or an emulator's advertisement: a `-read-only` boot holds no lock) and that the path is a plain directory directly in a
+`snapshots/` directory. Removing a snapshot deletes only that directory; the AVD and its other
+snapshots stay. A reclaim that chooses an AVD and its snapshot removes the AVD and counts its bytes once. The desktop lists them in their own `AVD snapshots` group, out of the bar. A boot that used the removed snapshot is a cold boot.
+
 Last use comes from the tools' own records (simctl's `lastBootedAt`, the AVD's files), or from
 simee's own when it is later: every device `boot` boots and every one `boot_many` boots or finds
 running is recorded in `<state dir>/storage/booted.json` (the newest 2000), because simctl reports
@@ -239,4 +250,3 @@ until it is fixed, rather than forgetting what was kept.
 ## Not yet
 
 - `private_bytes` counts every file whose blocks are shared as shared, even when the clone it was shared with is gone (APFS keeps the flag), and doesn't group a clone family to count each shared block once.
-- Emulator snapshots inside an AVD count as part of that device; they aren't listed apart.

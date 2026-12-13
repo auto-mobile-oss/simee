@@ -100,6 +100,7 @@ pub fn boot(
     if opts.net_segment.is_some() {
         anyhow::bail!("-net-segment isn't available in software mode yet (a second NIC would need QEMU's vhost-user net; #539)");
     }
+    crate::quit_after_boot::in_software_mode(opts.quit_after_boot.is_some(), opts.strict_flags).map_err(anyhow::Error::msg)?;
     let qemu = emu_vmm::soft::find_qemu(std::env::var("EMU_QEMU").ok().as_deref(), &std::env::var("PATH").unwrap_or_default())
         .context(NEED_QEMU)?;
     let (major, minor) = emu_vmm::soft::check_qemu(&qemu)?;
@@ -112,6 +113,10 @@ pub fn boot(
         eprintln!("emu: software mode: QEMU {major}.{minor} at {}, guest CPU on {on}", qemu.display());
     }
     opts.warn_ignored();
+    if opts.shell {
+        // The console's output is shown; QEMU's serial port isn't fed from stdin yet.
+        eprintln!("emu: -shell: software mode shows the guest console but doesn't send it stdin");
+    }
 
     let stop = Arc::new(AtomicBool::new(false));
     let held = Arc::new(crate::Held::default());
@@ -142,7 +147,7 @@ pub fn boot(
         .for_each(|(f, s)| emu_vmm::pipe::camera::Cameras::global().link(f, s));
     // While an adb server lists this instance the thread follows its device list with no timer
     // (#2722, #2814); once the server goes away or drops it, it re-announces every few seconds.
-    let (console_port, adb_port) = (inst.console_port, inst.console_port + 1);
+    let (console_port, adb_port) = (inst.console_port, inst.adb_port);
     let _ = std::thread::Builder::new().name("adb-announce".into()).spawn(move || {
         loop {
             crate::adb_announce_turn(
@@ -189,10 +194,15 @@ pub fn boot(
             profile_dir: emu_avd::private::private_state_dir(&avd.dir).ok(),
         },
     )?;
+    // `-report-console`: the bound port to the script that asked, before the guest starts.
+    if let Some(spec) = &opts.report_console {
+        crate::report_console::report(spec, inst.console_port).map_err(anyhow::Error::msg)?;
+    }
     // The stop watcher holds `held` for the life of the process: an early return removes the
     // advertisement through the guard.
     let _advert_guard = crate::AdvertGuard(&held);
-    *held.advert.lock().unwrap_or_else(|e| e.into_inner()) = console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, "");
+    *held.advert.lock().unwrap_or_else(|e| e.into_inner()) =
+        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, inst.adb_port, inst.instance_id.as_deref(), "");
     let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
     println!("emu: {} on emulator-{} (adb port {adb_port})", avd.name, inst.console_port);

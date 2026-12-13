@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::bus::{Bus, ExitProfile, le_value};
@@ -24,6 +25,27 @@ pub enum StopReason {
 /// out of any host-side wait, so it sees the stop. Callable from any thread.
 pub trait ForceExit: Send + Sync {
     fn force_exit_all(&self);
+}
+
+/// Starts vCPU threads `0..cpus.count()` with `spawn`, which a backend wraps around
+/// `thread::Builder::spawn`. When the host fails to start thread `k`, the `k` already running are
+/// stopped (the stop is requested with the failure as its fault, which kicks them out of the
+/// guest) and joined, and the spawn's own error is returned: no vCPU thread outlives the call.
+pub fn spawn_vcpus(cpus: &Cpus, mut spawn: impl FnMut(usize) -> std::io::Result<JoinHandle<()>>) -> anyhow::Result<Vec<JoinHandle<()>>> {
+    let mut threads = Vec::with_capacity(cpus.count());
+    for idx in 0..cpus.count() {
+        match spawn(idx) {
+            Ok(t) => threads.push(t),
+            Err(e) => {
+                cpus.request_stop(StopReason::Fault(format!("vcpu{idx}: starting its thread: {e}")));
+                for t in threads {
+                    let _ = t.join();
+                }
+                return Err(anyhow::Error::new(e).context(format!("starting vCPU thread {idx}")));
+            }
+        }
+    }
+    Ok(threads)
 }
 
 /// Per-vCPU exit counters, each vCPU's alone in its cache line (128 bytes on Apple silicon):
@@ -432,6 +454,59 @@ mod tests {
         let mut sorted = firsts.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, (0..40).collect::<Vec<_>>());
+    }
+
+    /// Spawns a thread that runs until `cpus` is stopping, like a vCPU's run loop.
+    fn spin_until_stopped(cpus: &Arc<Cpus>, joined: &Arc<AtomicUsize>) -> std::io::Result<JoinHandle<()>> {
+        let (cpus, joined) = (cpus.clone(), joined.clone());
+        std::thread::Builder::new().spawn(move || {
+            while !cpus.is_stopping() {
+                std::thread::yield_now();
+            }
+            joined.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+
+    #[test]
+    fn a_failed_spawn_stops_and_joins_the_threads_already_started() {
+        let cpus = Arc::new(cpus(4));
+        let joined = Arc::new(AtomicUsize::new(0));
+        let err =
+            spawn_vcpus(
+                &cpus,
+                |idx| {
+                    if idx == 2 { Err(std::io::Error::other("no threads left")) } else { spin_until_stopped(&cpus, &joined) }
+                },
+            )
+            .expect_err("thread 2 fails");
+        // Both earlier threads ran to their end before the call returned.
+        assert_eq!(joined.load(Ordering::SeqCst), 2);
+        assert!(cpus.is_stopping());
+        assert!(format!("{err:#}").contains("no threads left"), "{err:#}");
+        assert!(format!("{err:#}").contains("vCPU thread 2"), "{err:#}");
+        let Some(StopReason::Fault(why)) = cpus.wait_stop(Duration::ZERO) else { panic!("no fault") };
+        assert!(why.contains("vcpu2") && why.contains("no threads left"), "{why}");
+    }
+
+    #[test]
+    fn the_first_spawn_failing_has_nothing_to_join() {
+        let cpus = cpus(2);
+        let err = spawn_vcpus(&cpus, |_| Err(std::io::Error::other("nope"))).expect_err("fails");
+        assert!(format!("{err:#}").contains("nope"));
+    }
+
+    #[test]
+    fn every_spawn_succeeding_returns_every_thread_and_does_not_stop() {
+        let cpus = Arc::new(cpus(3));
+        let joined = Arc::new(AtomicUsize::new(0));
+        let threads = spawn_vcpus(&cpus, |_| spin_until_stopped(&cpus, &joined)).expect("all start");
+        assert_eq!(threads.len(), 3);
+        assert!(!cpus.is_stopping());
+        cpus.request_stop(StopReason::Requested);
+        for t in threads {
+            t.join().expect("thread");
+        }
+        assert_eq!(joined.load(Ordering::SeqCst), 3);
     }
 
     fn cpus(n: usize) -> Cpus {
