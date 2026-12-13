@@ -204,6 +204,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "pool_delete",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
+    "demo_render",
     "session_open",
     "session_close",
     "sessions",
@@ -569,6 +570,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "pool_delete",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
+    "demo_render",
     "session_open",
     "session_close",
     "sessions",

@@ -65,6 +65,11 @@ fn read_clips(dir: &Path) -> Result<Vec<Found>, String> {
     Ok(files)
 }
 
+/// Each step's `action` is a method of the table (a device step) or a scene step (a scene step).
+pub(crate) fn check_actions(clip: &demo::Clip) -> Result<(), demo::DemoError> {
+    clip.check_actions(|a| crate::methods::METHODS.iter().any(|(name, ..)| *name == a), |a| sim_body::scene::timeline::KINDS.contains(&a))
+}
+
 fn entry_json(path: &str, clip: &Result<demo::Clip, String>) -> Value {
     match clip {
         Ok(c) => json!({
@@ -84,7 +89,11 @@ pub(crate) fn list(dir: &Path, benchmarks: &Path) -> Result<Value, String> {
     let mut entries: Vec<(String, Result<demo::Clip, String>)> = files
         .into_iter()
         .map(|(path, text)| {
-            let clip = text.and_then(|t| demo::catalog(&[(path.clone(), t)], &md).remove(0).clip.map_err(|e| e.to_string()));
+            let clip = text.and_then(|t| {
+                let clip = demo::catalog(&[(path.clone(), t)], &md).remove(0).clip.map_err(|e| e.to_string())?;
+                check_actions(&clip).map_err(|e| e.to_string())?;
+                Ok(clip)
+            });
             (path, clip)
         })
         .collect();

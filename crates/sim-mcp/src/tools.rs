@@ -25,6 +25,8 @@ pub const LONG_RUNNING: &[&str] = &[
     // An Instruments record is read through up to three `xctrace export`s, each allowed 120 s (#4120).
     "perf_record_query",
     "perf_record_compare",
+    // Draws every frame of a clip in software and encodes them (#3605).
+    "demo_render",
     // Waits up to 15 s for the DHU's handshake, and again after one server restart (#3353).
     "car_start",
     // Boots a device when none matching is running (#3434).

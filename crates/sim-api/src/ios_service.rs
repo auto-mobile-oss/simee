@@ -82,6 +82,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "sdk_request",
     // Reads clip files and the benchmarks file (#3605).
     "demo_list",
+    "demo_render",
     // Pool files in the state directory and calls through the table (#3435).
     "pools",
     "pool_run",
