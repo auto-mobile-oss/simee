@@ -362,3 +362,17 @@ fn a_feed_that_ended_with_an_error_says_so_and_stops_following() {
     assert_eq!(i.error_on(Some("A")), Some("the UI server closed"));
     assert!(!i.following);
 }
+
+#[test]
+fn a_reset_answer_replaces_the_tree_and_keeps_the_selection_by_key() {
+    let (a, b) = (read("A", 1, "Wi-Fi"), read("A", 7, "Safari"));
+    let mut i = Inspector::default();
+    i.took("A", &joined(&a));
+    let key = i.model.rows().into_iter().find(|r| r.title.contains("Bluetooth")).expect("row").key;
+    i.model.select(Some(&key));
+    i.took("A", &json!({"cursor": "2:0", "reset": true, "frames": [b]}));
+    let t = labels(&i);
+    assert!(t.iter().any(|t| t.contains("Safari")) && !t.iter().any(|t| t.contains("Wi-Fi")), "{t:?}");
+    assert_eq!(i.model.selected(), Some(key.as_str()));
+    assert_eq!(i.cursor.as_deref(), Some("2:0"));
+}
