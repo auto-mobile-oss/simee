@@ -36,6 +36,10 @@ const MAX_NAME: usize = 64;
 
 #[derive(Serialize, Deserialize)]
 struct File {
+    /// The rules that ran when it was recorded: a compare judges only these. Empty in a file that
+    /// predates the field.
+    #[serde(default)]
+    rules: Vec<Rule>,
     findings: Vec<Entry>,
 }
 
@@ -100,12 +104,20 @@ fn valid_name(name: &str) -> Result<(), String> {
     let ok = !name.is_empty()
         && name.len() <= MAX_NAME
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        && !name.starts_with('.');
+        && !name.starts_with('.')
+        && !reserved(name);
     if ok {
         Ok(())
     } else {
         Err(format!("a baseline name is 1 to {MAX_NAME} letters, digits, `-`, `_` or `.`, not starting with `.`: `{name}`"))
     }
+}
+
+/// A name Windows keeps for a device (`con`, `nul`, `com1`), with or without an extension.
+fn reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_lowercase();
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || (stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && matches!(stem.as_bytes()[3], b'1'..=b'9'))
 }
 
 /// Where baselines live.
@@ -119,7 +131,7 @@ fn file(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.json"))
 }
 
-fn load(dir: &Path, name: &str) -> Result<Vec<Entry>, String> {
+fn load(dir: &Path, name: &str) -> Result<File, String> {
     let path = file(dir, name);
     let text = std::fs::read_to_string(&path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -128,12 +140,13 @@ fn load(dir: &Path, name: &str) -> Result<Vec<Entry>, String> {
             format!("can't read baseline `{name}`: {e}")
         }
     })?;
-    serde_json::from_str::<File>(&text).map(|f| f.findings).map_err(|e| format!("baseline `{name}` is damaged: {e}"))
+    serde_json::from_str::<File>(&text).map_err(|e| format!("baseline `{name}` is damaged: {e}"))
 }
 
-fn save(dir: &Path, name: &str, findings: &[Finding]) -> Result<(), String> {
+fn save(dir: &Path, name: &str, rules: &[Rule], findings: &[Finding]) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
-    let body = serde_json::to_vec_pretty(&File { findings: baseline::record(findings) }).map_err(|e| e.to_string())?;
+    let body =
+        serde_json::to_vec_pretty(&File { rules: rules.to_vec(), findings: baseline::record(findings) }).map_err(|e| e.to_string())?;
     let (path, tmp) = (file(dir, name), dir.join(format!(".{name}.tmp")));
     std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| format!("can't write baseline `{name}`: {e}"))
 }
@@ -161,9 +174,12 @@ pub fn run(t: &mut dyn Target, p: &Value, dir: &Path) -> Result<Value, String> {
         findings.extend(f);
         not_evaluated.extend(n);
     }
-    findings.retain(|f| o.rules.contains(&f.rule));
+    // The rules that ran: asked for, and not left out for want of a scale. Findings, the summary
+    // and a baseline's compare cover these and nothing else.
+    let ran: Vec<Rule> = o.rules.iter().copied().filter(|r| scale.is_some() || !not_evaluated.iter().any(|n| n.rule == *r)).collect();
+    findings.retain(|f| ran.contains(&f.rule));
     not_evaluated.retain(|n| o.rules.contains(&n.rule));
-    report(&o, source, scale, findings, not_evaluated, known, dir)
+    report(&o, source, scale, findings, not_evaluated, known, &ran, dir)
 }
 
 fn report(
@@ -172,13 +188,21 @@ fn report(
     scale: Option<f64>,
     findings: Vec<Finding>,
     not_evaluated: Vec<NotEvaluated>,
-    known: Option<Vec<Entry>>,
+    known: Option<File>,
+    ran: &[Rule],
     dir: &Path,
 ) -> Result<Value, String> {
-    let diff = known.as_ref().map(|k| baseline::compare(&findings, k));
+    // Only the rules that ran now and when the baseline was recorded can say a finding is new or fixed.
+    let compared: Vec<Rule> =
+        known.as_ref().map_or_else(Vec::new, |k| ran.iter().copied().filter(|r| k.rules.is_empty() || k.rules.contains(r)).collect());
+    let diff = known.as_ref().map(|k| {
+        let entries: Vec<Entry> = k.findings.iter().filter(|e| compared.contains(&e.rule)).cloned().collect();
+        let now: Vec<Finding> = findings.iter().filter(|f| compared.contains(&f.rule)).cloned().collect();
+        baseline::compare(&now, &entries)
+    });
     let recorded = match &o.baseline {
         Some((name, Mode::Record)) => {
-            save(dir, name, &findings)?;
+            save(dir, name, ran, &findings)?;
             Some(name.clone())
         }
         _ => None,
@@ -195,7 +219,7 @@ fn report(
         "passed": passed,
         "fail_on": match o.fail_on { FailOn::Error => "error", FailOn::Warning => "warning", FailOn::Never => "never" },
         "findings": capped.findings,
-        "summary": capped.summary,
+        "summary": capped.summary.iter().filter(|(r, _)| ran.contains(r)).collect::<std::collections::BTreeMap<_, _>>(),
         "not_evaluated": capped.not_evaluated,
     });
     if let Some(s) = scale {
@@ -205,7 +229,7 @@ fn report(
         r["truncated"] = serde_json::to_value(t).map_err(|e| e.to_string())?;
     }
     if let (Some((name, _)), Some(d)) = (&o.baseline, &diff) {
-        r["baseline"] = json!({"name": name, "mode": "compare"});
+        r["baseline"] = json!({"name": name, "mode": "compare", "rules": compared});
         r["baseline_diff"] = json!({"new": d.new, "fixed": d.fixed, "unchanged": d.unchanged});
     }
     if let Some(name) = recorded {

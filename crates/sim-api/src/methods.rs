@@ -1291,7 +1291,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          errors come first and at most 50 are listed (truncated says what was left out). rules narrows the run to the named ones. A rule that couldn't run says why in not_evaluated (an unknown scale). \
          baseline names a baseline kept in simee's state directory: mode record saves the run's findings and passes; mode compare (the default with a baseline) adds baseline_diff {new, fixed, unchanged} and fails on new findings only. \
          passed is false when a finding at fail_on (error by default; warning also fails on warnings; never) is present, or new against the baseline. Not yet: Dynamic Type or font-scale sweeps (text_sizes), appearance both, a region, \
-         WCAG level, and the findings boxed on a screenshot. Reads like a11y_tree (iOS: through observe's helper, or with backend stock the host's accessibility translator; Android: `uiautomator dump`, about 2 s) and takes one screenshot. \
+         WCAG level, and the findings boxed on a screenshot. Reads like a11y_tree (iOS: through observe's helper, or with backend stock the host's accessibility translator; Android: stock path only, `uiautomator dump` over adb, about 2 s, and it refuses backend; native: #2104) and takes one screenshot. \
+         summary lists the rules that ran; a compare judges only the rules that ran now and when the baseline was recorded (baseline.rules), so a narrowed run never reports the others fixed. \
          Answers {source, passed, fail_on, findings, summary, truncated?, not_evaluated, scale?, baseline?, baseline_diff?}",
     ),
     (

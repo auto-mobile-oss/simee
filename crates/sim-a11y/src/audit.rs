@@ -132,7 +132,8 @@ pub struct Truncated {
 pub struct Report {
     /// At most [`MAX_FINDINGS`], errors before warnings, detection order within each.
     pub findings: Vec<Finding>,
-    /// Findings per rule before the cap.
+    /// Findings per rule before the cap, with a 0 for each rule that found nothing. Every rule is
+    /// listed; a caller that ran fewer filters it.
     pub summary: BTreeMap<Rule, usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub truncated: Option<Truncated>,
@@ -144,7 +145,7 @@ pub fn android_scale(density_dpi: u32) -> Option<f64> {
     (density_dpi > 0).then(|| f64::from(density_dpi) / 160.0)
 }
 
-/// Runs the three rules over a tree. `px_per_unit` is the pixels per dp/pt, `None` when unknown.
+/// Runs the tree rules over a tree (contrast needs pixels: `sim_core::a11y_contrast`). `px_per_unit` is the pixels per dp/pt, `None` when unknown.
 pub fn audit(root: &A11yNode, px_per_unit: Option<f64>) -> Report {
     let (findings, not_evaluated) = evaluate(root, px_per_unit);
     cap(findings, not_evaluated)

@@ -191,7 +191,51 @@ fn a_damaged_baseline_is_named() {
 }
 
 #[test]
-fn the_method_table_describes_it_for_both_platforms() {
+fn the_method_table_says_where_each_platform_reads() {
     let row = crate::METHODS.iter().find(|(n, ..)| *n == "a11y_audit").expect("a11y_audit is a method");
-    assert!(row.1.starts_with("device"), "{}", row.1);
+    assert!(row.1.starts_with("device") && row.1.contains("iOS: set?, backend?"), "{}", row.1);
+    assert!(row.2.contains("Android: stock path only") && row.2.contains("#2104"), "{}", row.2);
+    assert_eq!(crate::backend::help("a11y_audit"), Some(json!({"ios": {"native": "all", "stock": "all"}})));
+}
+
+#[test]
+fn a_narrowed_compare_never_calls_the_other_rules_fixed() {
+    let d = dir("narrow");
+    run(&mut android(), &json!({"baseline": "all", "mode": "record"}), &d).expect("record");
+    let r = run(&mut android(), &json!({"baseline": "all", "rules": ["touch-target-too-small"]}), &d).expect("compare");
+    assert_eq!(r["baseline_diff"]["fixed"], json!([]));
+    assert_eq!((r["baseline_diff"]["unchanged"].as_u64(), r["passed"].as_bool()), (Some(1), Some(true)));
+    assert_eq!(r["summary"], json!({"touch-target-too-small": 1}));
+    // A narrowed record, then a full compare: the rules it never ran aren't new.
+    run(&mut android(), &json!({"baseline": "few", "mode": "record", "rules": ["touch-target-too-small"]}), &d).expect("record");
+    let r = run(&mut android(), &json!({"baseline": "few"}), &d).expect("compare");
+    assert_eq!((r["baseline_diff"]["new"].clone(), r["baseline_diff"]["unchanged"].as_u64()), (json!([]), Some(1)));
+    assert_eq!(r["baseline"]["rules"], json!(["touch-target-too-small"]));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn rules_left_out_for_want_of_a_scale_are_not_compared() {
+    let d = dir("noscale");
+    run(&mut android(), &json!({"baseline": "all", "mode": "record"}), &d).expect("record");
+    let mut blind = android();
+    blind.scale = None;
+    let r = run(&mut blind, &json!({"baseline": "all"}), &d).expect("compare");
+    // Only the label rule ran: its two findings are unchanged and nothing is called fixed.
+    assert_eq!(r["baseline_diff"]["fixed"], json!([]));
+    assert_eq!(r["baseline_diff"]["unchanged"], 2);
+    assert_eq!(r["summary"], json!({"missing-content-description": 2}));
+    let skipped: Vec<_> = r["not_evaluated"].as_array().expect("list").iter().map(|n| n["rule"].as_str().expect("rule")).collect();
+    assert!(skipped.contains(&"touch-target-too-small"), "{skipped:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn reserved_and_uppercase_names_are_refused() {
+    for name in ["con", "NUL", "aux.txt", "com1", "LPT9", "prn"] {
+        assert!(valid_name(name).is_err(), "{name}");
+    }
+    for name in ["com", "com10", "console", "lpt0", "home"] {
+        assert!(valid_name(name).is_ok(), "{name}");
+    }
 }
