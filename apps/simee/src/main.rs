@@ -1033,6 +1033,41 @@ enum Cmd {
     Pools { name: Option<String> },
     /// One pass of the pool runner over each pool (or one): boots, parks, reaps and replaces members; prints what it did.
     PoolRun { name: Option<String> },
+    /// Make or replace a device pool: writes its file after checking the settings.
+    PoolSet {
+        name: String,
+        /// `android` or `ios`.
+        #[arg(long)]
+        platform: String,
+        /// The devices the pool may boot and hold, in the order it takes them.
+        #[arg(long = "candidate")]
+        candidates: Vec<String>,
+        /// Members to keep booted or booting.
+        #[arg(long)]
+        warm_min: Option<u32>,
+        /// The most members the pool holds.
+        #[arg(long)]
+        max: Option<u32>,
+        /// Seconds an idle member stays booted.
+        #[arg(long)]
+        idle_ttl_s: Option<u64>,
+        /// Sessions a member serves before it is replaced.
+        #[arg(long)]
+        max_uses: Option<u32>,
+        /// Park idle members when the host is under pressure (default true).
+        #[arg(long)]
+        park: Option<bool>,
+        /// Failed boots in a row before a member is left alone.
+        #[arg(long)]
+        quarantine_after: Option<u64>,
+    },
+    /// Delete a device pool: shuts down its idle members and removes its files; refused while any member is assigned.
+    PoolDelete {
+        name: String,
+        /// Confirm the delete.
+        #[arg(long)]
+        confirm: bool,
+    },
     /// Open a broker session on a device matching a requirement (JSON), as JSON.
     SessionOpen { requirements: String, ttl_s: Option<u64> },
     /// Reset a broker session's device and release its lease.
@@ -3610,6 +3645,19 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::PlanStatus { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_status", json!({"run": run}))?)?)?,
         Cmd::Pools { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pools", json!({"name": name}))?)?)?,
+        Cmd::PoolSet { name, platform, candidates, warm_min, max, idle_ttl_s, max_uses, park, quarantine_after } => {
+            let mut params = json!({"name": name, "platform": platform, "warm_min": warm_min, "max": max, "idle_ttl_s": idle_ttl_s,
+                "max_uses": max_uses, "park": park, "quarantine_after": quarantine_after});
+            if !candidates.is_empty() {
+                params["candidates"] = json!(candidates);
+            }
+            // An unset flag is left out, so the pool's file gets the default.
+            params.as_object_mut().into_iter().for_each(|o| o.retain(|_, v| !v.is_null()));
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_set", params)?)?)?
+        }
+        Cmd::PoolDelete { name, confirm } => {
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_delete", json!({"name": name, "confirm": confirm}))?)?)?
+        }
         Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
         Cmd::SessionOpen { requirements, ttl_s } => {

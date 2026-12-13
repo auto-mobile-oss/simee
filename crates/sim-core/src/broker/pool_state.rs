@@ -2,7 +2,7 @@
 //! members. Pure: the text of a file in, a value out; `sim-api`'s `pool_runner` reads and writes
 //! the files and carries out [`super::pool::plan`]'s actions.
 //!
-//! A pool's file is JSON, written by hand until `pool_set` (#2466) lands:
+//! A pool's file is JSON, written by `pool_set` (#2466) or by hand:
 //! `{"platform": "android", "candidates": ["Pixel_A", "Pixel_B"], "warm_min": 2, "max": 3,
 //! "idle_ttl_s": 1800, "max_uses": 20, "park": true, "quarantine_after": 3}`. Only `platform`
 //! is required. `candidates` are the devices the pool may boot and hold; a pool never boots a
@@ -93,6 +93,65 @@ impl PoolConfig {
     }
 }
 
+/// The parameters `pool_set` takes besides the name.
+const SET_KEYS: &[&str] = &["platform", "candidates", "warm_min", "max", "idle_ttl_s", "max_uses", "park", "quarantine_after"];
+
+/// A whole positive number; `parse` would read a typo as the default, a `pool_set` refuses it.
+fn strict_positive(v: &Value, what: &str) -> Result<(), String> {
+    match v {
+        Value::Null => Ok(()),
+        Value::Number(n) if n.as_u64().is_some_and(|n| n > 0) => Ok(()),
+        _ => Err(format!("{what} must be a whole number above 0")),
+    }
+}
+
+impl PoolConfig {
+    /// The file's content for `pool_set`'s parameters: checked as [`PoolConfig::parse`] reads the
+    /// file (and the name by [`valid_name`]), stricter where `parse` falls back to a default
+    /// (`idle_ttl_s` and `quarantine_after` must be whole numbers above 0, `max` at least
+    /// `warm_min`, no unknown parameter, no candidate twice), and written in full with every
+    /// default filled in, so the file says what the pool does.
+    pub fn render(name: &str, params: &Value) -> Result<(Self, String), String> {
+        let fields = params.as_object().ok_or("the pool's settings are an object")?;
+        if let Some(k) = fields.keys().find(|k| !SET_KEYS.contains(&k.as_str())) {
+            return Err(format!("pool `{name}`: unknown setting `{k}` (settings: {})", SET_KEYS.join(", ")));
+        }
+        for k in ["idle_ttl_s", "quarantine_after"] {
+            if let Some(v) = fields.get(k) {
+                strict_positive(v, k).map_err(|e| format!("pool `{name}`: {e}"))?;
+            }
+        }
+        let config = Self::parse(name, &params.to_string())?;
+        if let Some(max) = config.pool.max
+            && max < config.pool.warm_min
+        {
+            return Err(format!("pool `{name}`: max ({max}) is below warm_min ({})", config.pool.warm_min));
+        }
+        if let Some(dup) = config.candidates.iter().enumerate().find(|(i, c)| config.candidates[..*i].contains(c)).map(|(_, c)| c) {
+            return Err(format!("pool `{name}`: candidate `{dup}` is listed twice"));
+        }
+        let text = serde_json::to_string_pretty(&config.to_json()).map_err(|e| e.to_string())?;
+        Ok((config, text))
+    }
+
+    /// The settings as the file holds them; `max` is left out when the pool has none.
+    pub fn to_json(&self) -> Value {
+        let mut v = serde_json::json!({
+            "platform": self.platform,
+            "candidates": self.candidates,
+            "warm_min": self.pool.warm_min,
+            "idle_ttl_s": self.pool.idle_ttl_s,
+            "max_uses": self.pool.max_uses,
+            "park": self.pool.park,
+            "quarantine_after": self.quarantine_after,
+        });
+        if let Some(max) = self.pool.max {
+            v["max"] = max.into();
+        }
+        v
+    }
+}
+
 /// One member as the book keeps it: the policy's view and the boots that failed in a row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
@@ -178,6 +237,35 @@ mod tests {
         assert!(PoolConfig::parse("p", r#"{"platform":"ios","max":-1}"#).is_err());
         assert!(PoolConfig::parse("p", r#"{"platform":"ios","park":"yes"}"#).is_err());
         assert!(PoolConfig::parse("p", r#"{"platform":"ios","candidates":"a"}"#).is_err());
+    }
+
+    #[test]
+    fn render_fills_the_defaults_and_round_trips() {
+        let (c, text) = PoolConfig::render("p", &serde_json::json!({"platform": "android", "warm_min": 1, "max": 2})).expect("renders");
+        assert_eq!(PoolConfig::parse("p", &text).expect("parses"), c);
+        let v: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(
+            (v["platform"].as_str(), v["idle_ttl_s"].as_u64(), v["park"].as_bool()),
+            (Some("android"), Some(DEFAULT_IDLE_TTL_S), Some(true))
+        );
+        assert_eq!(v["candidates"], serde_json::json!([]));
+        let (_, none) = PoolConfig::render("p", &serde_json::json!({"platform": "ios"})).expect("renders");
+        assert!(!none.contains("\"max\""), "{none}");
+    }
+
+    #[test]
+    fn render_refuses_what_parse_would_default() {
+        let bad = |v: Value| PoolConfig::render("p", &v).expect_err("refused");
+        assert!(bad(serde_json::json!({"platform": "ios", "idle_ttl_s": 0})).contains("idle_ttl_s"));
+        assert!(bad(serde_json::json!({"platform": "ios", "idle_ttl_s": "30abc"})).contains("idle_ttl_s"));
+        assert!(bad(serde_json::json!({"platform": "ios", "quarantine_after": -1})).contains("quarantine_after"));
+        assert!(bad(serde_json::json!({"platform": "ios", "warm_min": 3, "max": 2})).contains("below warm_min"));
+        assert!(bad(serde_json::json!({"platform": "ios", "candidates": ["a", "b", "a"]})).contains("twice"));
+        assert!(bad(serde_json::json!({"platform": "ios", "color": "red"})).contains("unknown setting `color`"));
+        assert!(bad(serde_json::json!({"platform": "tv"})).contains("platform"));
+        assert!(bad(serde_json::json!({})).contains("platform"));
+        assert!(bad(serde_json::json!([])).contains("object"));
+        assert!(PoolConfig::render("Bad Name", &serde_json::json!({"platform": "ios"})).is_err());
     }
 
     #[test]
