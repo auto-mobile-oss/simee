@@ -332,7 +332,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 20] = [
+pub const SHARED_LABELS: [&str; 21] = [
     "script tests",
     "fmt",
     "fmt (desktop)",
