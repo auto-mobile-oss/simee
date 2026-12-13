@@ -20,10 +20,10 @@ use crate::{A11yNode, Role};
 /// What identifies a screen. Equal `hash` and similar `content` is the same screen: see [`same_screen`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenFingerprint {
-    /// 16 hex digits over the chrome: the tree outside scrolling containers, in order.
+    /// 16 hex digits over the chrome (the tree outside scrolling containers, in order) and the
+    /// selected tabs inside them.
     pub hash: String,
-    /// The distinct kinds of element inside scrolling containers (role, class, identifier, no
-    /// text): which rows a scroll shows changes, their kinds mostly don't.
+    /// The distinct kinds of element inside scrolling containers (role and class, no text or id): which rows a scroll shows changes, their kinds mostly don't.
     pub content: BTreeSet<String>,
 }
 
@@ -82,17 +82,22 @@ fn is_tab_like(n: &A11yNode) -> bool {
     n.role == Role::Tab || class.contains("TabBar") || class.contains("BottomNavigationItem") || class.contains("TabView")
 }
 
-/// Whether the node's text names the screen: a heading, or text in a title bar. Not inside a
-/// scrolling container, where `title` is every row's.
-fn is_title(n: &A11yNode) -> bool {
+/// Whether the node's text names the screen: a heading, text in a title bar, or the text an
+/// AppCompat or Material toolbar draws (a `TextView` without an id under a `Toolbar`). Not inside
+/// a scrolling container, where `title` is every row's.
+fn is_title(n: &A11yNode, parent: Option<&A11yNode>) -> bool {
     if n.label.as_deref().is_none_or(str::is_empty) {
         return false;
     }
     if n.heading == Some(true) || n.role == Role::Heading {
         return true;
     }
-    n.role == Role::Text
-        && n.identifier
+    if n.role != Role::Text {
+        return false;
+    }
+    let in_bar = parent.and_then(|p| native_str(p, "class")).is_some_and(|c| c.contains("Toolbar") || c.contains("ActionBar"));
+    in_bar
+        || n.identifier
             .as_deref()
             .map(|i| short_id(i).to_ascii_lowercase())
             .is_some_and(|i| i.contains("title") && !i.contains("summary") || i == "toolbar" || i == "action_bar")
@@ -104,34 +109,53 @@ fn kind(n: &A11yNode) -> String {
     format!("{}|{}|{}", n.role.as_str(), class, n.identifier.as_deref().unwrap_or_default())
 }
 
-fn walk(n: &A11yNode, depth: usize, in_scroll: bool, chrome: &mut Vec<String>, content: &mut BTreeSet<String>) {
+/// What the walk collects: the chrome in order, the kinds of what scrolls (role and class only: a
+/// row's id is per row or per datum, so a scroll shows others), and the selected tabs inside
+/// scrolling bars, which stay part of the identity.
+#[derive(Default)]
+struct Lines {
+    chrome: Vec<String>,
+    content: BTreeSet<String>,
+    selected: BTreeSet<String>,
+}
+
+fn walk(n: &A11yNode, parent: Option<&A11yNode>, depth: usize, in_scroll: bool, out: &mut Lines) {
     if is_keyboard(n) {
         return;
     }
     if in_scroll {
-        content.insert(kind(n));
+        out.content.insert(format!("{}|{}", n.role.as_str(), native_str(n, "class").unwrap_or_default()));
+        if is_tab_like(n) && n.selected == Some(true) {
+            out.selected.insert(format!("{}|{}", kind(n), n.label.as_deref().unwrap_or_default()));
+        }
     } else {
         let mut line = format!("{depth}|{}", kind(n));
-        if is_title(n) || is_tab_like(n) {
+        if is_title(n, parent) || is_tab_like(n) {
             line.push('|');
             line.push_str(n.label.as_deref().unwrap_or_default());
         }
         if is_tab_like(n) && n.selected == Some(true) {
             line.push_str("|selected");
         }
-        chrome.push(line);
+        out.chrome.push(line);
     }
     let inside = in_scroll || scrolls(n);
     for c in &n.children {
-        walk(c, depth + 1, inside, chrome, content);
+        walk(c, Some(n), depth + 1, inside, out);
     }
 }
 
 /// The fingerprint of a screen's tree (an app window's root).
 pub fn fingerprint(root: &A11yNode) -> ScreenFingerprint {
-    let (mut chrome, mut content) = (Vec::new(), BTreeSet::new());
-    walk(root, 0, false, &mut chrome, &mut content);
-    let digest = Sha256::digest(chrome.join("\n").as_bytes());
+    let mut lines = Lines::default();
+    walk(root, None, 0, false, &mut lines);
+    let Lines { chrome, content, selected } = lines;
+    let mut text = chrome.join("\n");
+    for s in &selected {
+        text.push_str("\n~");
+        text.push_str(s);
+    }
+    let digest = Sha256::digest(text.as_bytes());
     let hash = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
     ScreenFingerprint { hash, content }
 }
@@ -155,22 +179,23 @@ pub fn same_screen(a: &ScreenFingerprint, b: &ScreenFingerprint) -> bool {
 /// Names a screen from its title, else its selected tab, else `activity`. A title is more likely
 /// than a tab to be what a person calls the screen; an activity is a class name, the least.
 pub fn name(root: &A11yNode, activity: Option<&str>) -> ScreenName {
-    fn first<'a>(n: &'a A11yNode, want: &dyn Fn(&A11yNode) -> bool, in_scroll: bool) -> Option<&'a str> {
+    type Want<'w> = &'w dyn Fn(&A11yNode, Option<&A11yNode>) -> bool;
+    fn first<'a>(n: &'a A11yNode, parent: Option<&A11yNode>, want: Want, in_scroll: bool) -> Option<&'a str> {
         if is_keyboard(n) {
             return None;
         }
-        if !in_scroll && want(n) {
+        if !in_scroll && want(n, parent) {
             return n.label.as_deref();
         }
         let inside = in_scroll || scrolls(n);
-        n.children.iter().find_map(|c| first(c, want, inside))
+        n.children.iter().find_map(|c| first(c, Some(n), want, inside))
     }
     let guess = |name: &str, source, confidence| ScreenName { name: name.trim().to_string(), source, confidence, inferred: true };
-    if let Some(t) = first(root, &is_title, false) {
+    if let Some(t) = first(root, None, &is_title, false) {
         return guess(t, NameSource::Title, 0.9);
     }
     if let Some(t) =
-        first(root, &|n| is_tab_like(n) && n.selected == Some(true) && n.label.as_deref().is_some_and(|l| !l.is_empty()), false)
+        first(root, None, &|n, _| is_tab_like(n) && n.selected == Some(true) && n.label.as_deref().is_some_and(|l| !l.is_empty()), false)
     {
         return guess(t, NameSource::Tab, 0.6);
     }
