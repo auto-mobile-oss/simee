@@ -11,8 +11,10 @@
 //!   runs the rest in order. Closing the host resumes. At most 500 are held: a queue that refills while paused drops the newest past that and counts them (`overflowed`).
 //! - The host's own buttons are not `Action`s, so they never enter the ring.
 
+#[cfg(not(test))]
+use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
 use rune::tok::{Theme, type_};
