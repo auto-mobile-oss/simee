@@ -206,8 +206,7 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
 - No Android snapshots, so every boot is a full boot.
 - `emu` doesn't implement some of the SDK emulator's flags: `-snapshot`, `-dns-server`, `-http-proxy`,
   `-timezone`, `-ports`, `-feature`, `-selinux`, `-wifi-*`, and the ones that change what boots
-  (`-kernel`, `-ramdisk`, `-system`, `-vendor`, `-data`, `-initdata`, `-sdcard`, `-partition-size`,
-  `-cache`, `-datadir`, `-encryption-key`). It refuses the ones that change
+  (`-initdata`, `-sdcard`, `-partition-size`, `-cache`, `-datadir`, `-encryption-key`). It refuses the ones that change
   what boots, naming each (`-simee-lenient-flags` ignores them with a warning instead), and ignores
   the rest with a warning on stderr; `-strict-flags` refuses all of them
   ([the table](docs/android.md#sdk-emulator-flags-3274)). Its gRPC service (`-grpc`) carries audio
