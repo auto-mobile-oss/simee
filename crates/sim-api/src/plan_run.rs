@@ -258,8 +258,10 @@ fn parse_request(p: &Value) -> Result<Request, String> {
         // A plan file's includes are read from its directory and below, never outside it.
         Some(path) => {
             let file = Path::new(path);
-            let root =
-                file.parent().filter(|d| !d.as_os_str().is_empty()).ok_or_else(|| format!("plan_run: `{path}` is not an absolute path"))?;
+            if !file.is_absolute() {
+                return Err(format!("{path}: give an absolute path"));
+            }
+            let root = file.parent().ok_or_else(|| format!("{path}: has no directory"))?;
             Plan::load(root, file).map_err(|e| format!("plan: {e}"))?
         }
     };

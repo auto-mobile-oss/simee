@@ -379,4 +379,8 @@ fn plan_run_includes_come_from_the_plans_directory_and_inline_yaml_has_none() {
 
     let e = parse_request(&json!({"plan": "name: m\nsteps:\n  - include: login.yaml\n", "run": "x"})).err().expect("refused");
     assert!(e.contains("`include` needs `plan` to be a file path"), "{e}");
+
+    // A relative path is refused, not resolved against the plan's own directory.
+    let e = parse_request(&json!({"plan": "dir/plan.yaml", "run": "x"})).err().expect("refused");
+    assert!(e.contains("give an absolute path"), "{e}");
 }
