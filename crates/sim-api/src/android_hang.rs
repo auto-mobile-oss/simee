@@ -310,6 +310,14 @@ mod tests {
         );
     }
 
+    /// Waits (up to 10 s) until `done` holds; a loaded host may run the watcher late.
+    fn wait_until(done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn events(w: &Watches, device: &str, pid: i32, n: usize) -> Vec<Value> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -506,7 +514,7 @@ mod tests {
         let w = Watches::default();
         start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, Some(150), stalling(proc_dir)).expect("start");
         let before = rig.adb_calls().len();
-        std::thread::sleep(Duration::from_millis(200));
+        wait_until(|| rig.adb_calls()[before..].iter().any(|c| c.contains("==stat")));
         let calls = rig.adb_calls().split_off(before);
         assert!(!calls.is_empty() && calls.iter().any(|c| c.contains("==stat")), "{calls:?}");
         // The proc files go with the app: no event, and no more reads of them.
