@@ -119,7 +119,9 @@ mod tests {
 
     #[test]
     fn a_dropped_guard_reaps_its_child() {
-        let child = sh("sleep 30").spawn().expect("spawned");
+        // `exec`: a shell that forks `sleep` (dash) would leave it running past the kill, holding
+        // the test's output pipes (nextest's leak check); the guard reaps its child, not grandchildren.
+        let child = sh("exec sleep 30").stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("spawned");
         let pid = child.id();
         drop(StockChild::new(child));
         assert!(!exists(pid), "{pid} is reaped");

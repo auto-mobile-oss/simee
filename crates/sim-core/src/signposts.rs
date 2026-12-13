@@ -10,7 +10,7 @@
 //! The lines in the tests follow `log`'s ndjson fields (`signpostType`, `signpostID`,
 //! `signpostName`, `machTimestamp`); they were written from that description, not recorded.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::Value;
 
@@ -177,7 +177,8 @@ pub struct Dropped {
     pub intervals: u64,
     pub events: u64,
     pub unpaired_ends: u64,
-    /// Begins not held open: the open begins were at the cap, so their ends will come unpaired.
+    /// Open begins let go at the cap, the oldest first, to hold the newer one: their ends will
+    /// come unpaired.
     pub open: u64,
 }
 
@@ -190,9 +191,14 @@ impl Dropped {
 /// Pairs lines as they arrive; [`Pairer::finish`] reports what is still open. A
 /// [`Pairer::bounded`] one keeps at most `cap` of each list (intervals, events, unpaired ends and
 /// open begins) and counts the rest in `dropped`, so a collection left on holds bounded memory.
+/// At the cap of open begins the oldest is let go, so begins that never end (a crashed app, a
+/// long-lived system span) don't stop the pairing of newer ones.
 pub struct Pairer {
-    open: HashMap<Key, Vec<Signpost>>,
-    open_n: usize,
+    /// Open begins by key, each with its arrival number.
+    open: HashMap<Key, Vec<(u64, Signpost)>>,
+    /// The open begins by arrival: the oldest is the first let go.
+    order: BTreeMap<u64, Key>,
+    next: u64,
     out: Collected,
     cap: usize,
     /// Lines taken, for `status`.
@@ -211,7 +217,16 @@ impl Default for Pairer {
 impl Pairer {
     /// A pairer that keeps at most `cap` of each list.
     pub fn bounded(cap: usize) -> Self {
-        Pairer { open: HashMap::new(), open_n: 0, out: Collected::default(), cap, seen: 0, closed_n: 0, dropped: Dropped::default() }
+        Pairer {
+            open: HashMap::new(),
+            order: BTreeMap::new(),
+            next: 0,
+            out: Collected::default(),
+            cap,
+            seen: 0,
+            closed_n: 0,
+            dropped: Dropped::default(),
+        }
     }
 
     /// Takes one line; a closed interval comes back as a perf [`Point`], kept or not.
@@ -242,17 +257,22 @@ impl Pairer {
                 None
             }
             Kind::Begin => {
-                if self.open_n < self.cap {
-                    self.open.entry(key).or_default().push(sp);
-                    self.open_n += 1;
-                } else {
+                if self.cap == 0 {
                     self.dropped.open += 1;
+                    return None;
                 }
+                while self.order.len() >= self.cap {
+                    self.evict_oldest();
+                }
+                let n = self.next;
+                self.next += 1;
+                self.order.insert(n, key.clone());
+                self.open.entry(key).or_default().push((n, sp));
                 None
             }
             Kind::End => match self.open.get_mut(&key).and_then(Vec::pop) {
-                Some(b) => {
-                    self.open_n -= 1;
+                Some((n, b)) => {
+                    self.order.remove(&n);
                     if self.open.get(&key).is_some_and(Vec::is_empty) {
                         self.open.remove(&key);
                     }
@@ -280,6 +300,18 @@ impl Pairer {
         }
     }
 
+    /// Lets the oldest open begin go, counted in `dropped.open`.
+    fn evict_oldest(&mut self) {
+        let Some((n, key)) = self.order.pop_first() else { return };
+        if let Some(stack) = self.open.get_mut(&key) {
+            stack.retain(|(m, _)| *m != n);
+            if stack.is_empty() {
+                self.open.remove(&key);
+            }
+        }
+        self.dropped.open += 1;
+    }
+
     /// Counts a closed interval and keeps it under the cap: its perf point either way.
     fn close(&mut self, i: Interval) -> Point {
         self.closed_n += 1;
@@ -299,7 +331,7 @@ impl Pairer {
 
     /// Begins open now.
     pub fn open_count(&self) -> usize {
-        self.open_n
+        self.order.len()
     }
 
     /// Unpaired ends and events kept so far.
@@ -313,7 +345,7 @@ impl Pairer {
 
     /// Ends the collection: still-open begins are reported in `open`.
     pub fn finish(mut self) -> Collected {
-        let mut open: Vec<Signpost> = self.open.into_values().flatten().collect();
+        let mut open: Vec<Signpost> = self.open.into_values().flatten().map(|(_, s)| s).collect();
         open.sort_by(|a, b| a.at_s.total_cmp(&b.at_s));
         self.out.open = open;
         self.out.intervals.sort_by(|a, b| a.end_s.total_cmp(&b.end_s));
@@ -330,22 +362,28 @@ pub fn collect(text: &str, filters: &Filters, clock: StreamClock) -> Collected {
     p.finish()
 }
 
-/// The perf metric an interval kind's durations are stored under, in ms:
-/// `signpost.<subsystem>.<category>.<name>.ms` with other characters `_`, and a name past the
-/// store's limit cut and ended with a hash of the whole.
+/// The perf metric an interval kind's durations are stored under, in ms. The store's names are
+/// lowercase letters, digits, `_` and `.`, so a part of only lowercase letters, digits and `_` is
+/// kept as it is: `signpost.<subsystem>.<category>.<name>.ms`. Any other part (`com.acme`,
+/// `Load`, empty) is slugged (lowercased, other characters `_`) and the name gets a hash of the
+/// exact parts before `.ms`: `signpost.com_acme.net.load.<8 hex>.ms`, so `com.acme` and
+/// `com_acme`, or `Load` and `load`, are two series. A name past the store's limit is cut and
+/// ended with that hash. Distinct kinds share a metric only on a 32-bit hash collision.
 pub fn metric(subsystem: &str, category: &str, name: &str) -> String {
+    let exact = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
     let slug = |s: &str| -> String {
         let t: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c.to_ascii_lowercase() } else { '_' }).collect();
         if t.is_empty() { "_".to_owned() } else { t }
     };
-    let full = format!("signpost.{}.{}.{}.ms", slug(subsystem), slug(category), slug(name));
-    if full.len() <= MAX_METRIC {
-        return full;
-    }
     let hash = [subsystem, category, name]
         .iter()
         .flat_map(|s| s.bytes().chain([0]))
         .fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    let parts = format!("signpost.{}.{}.{}", slug(subsystem), slug(category), slug(name));
+    let full = if [subsystem, category, name].into_iter().all(exact) { format!("{parts}.ms") } else { format!("{parts}.{hash:08x}.ms") };
+    if full.len() <= MAX_METRIC {
+        return full;
+    }
     let keep = MAX_METRIC - ".ms".len() - 1 - 8;
     format!("{}_{hash:08x}.ms", &full[..keep])
 }
@@ -457,7 +495,7 @@ mod tests {
         let lines = [
             sp("begin", 1, "a", 0),
             sp("begin", 2, "a", 1),
-            // Past the cap of open begins: not held, so its end comes unpaired.
+            // Past the cap of open begins: the oldest (1) is let go, so its end comes unpaired.
             sp("begin", 3, "a", 2),
             sp("end", 1, "a", 10),
             sp("end", 2, "a", 20),
@@ -472,13 +510,44 @@ mod tests {
         ];
         let points: Vec<Point> = lines.iter().filter_map(|l| parse_line(l, CLOCK)).filter_map(|s| p.push(s)).collect();
         // Every closed interval made a point, the one past the cap too.
-        assert_eq!(points.iter().map(|p| p.value_ms.round() as i64).collect::<Vec<_>>(), [10, 19, 10]);
+        assert_eq!(points.iter().map(|p| p.value_ms.round() as i64).collect::<Vec<_>>(), [19, 28, 10]);
         assert_eq!(p.closed_n, 3);
         assert_eq!(p.dropped, Dropped { intervals: 1, events: 1, unpaired_ends: 1, open: 1 });
         assert_eq!(p.dropped.total(), 4);
         assert_eq!((p.open_count(), p.unpaired_count(), p.event_count()), (0, 2, 2));
         let c = p.finish();
         assert_eq!((c.intervals.len(), c.unpaired_ends.len(), c.events.len(), c.open.len()), (2, 2, 2, 0));
+    }
+
+    #[test]
+    fn begins_that_never_end_dont_stop_the_pairing_of_new_ones() {
+        let mut p = Pairer::bounded(3);
+        // A crashed app's begins: never ended.
+        for id in 0..10 {
+            p.push(parse_line(&sp("begin", 100 + id, "stuck", id), CLOCK).expect("begin"));
+        }
+        assert_eq!((p.open_count(), p.dropped.open), (3, 7));
+        // Newer begins still pair, each letting the oldest stuck one go.
+        for id in 0..5 {
+            p.push(parse_line(&sp("begin", id, "fresh", 100 + id), CLOCK).expect("begin"));
+            let end = p.push(parse_line(&sp("end", id, "fresh", 110 + id), CLOCK).expect("end"));
+            assert_eq!(end.map(|e| e.value_ms.round() as i64), Some(10), "{id}");
+        }
+        assert_eq!((p.closed_n, p.open_count(), p.dropped.open, p.unpaired_count()), (5, 2, 8, 0));
+        // Nested begins under one key: the oldest goes, the newest still closes first.
+        let mut q = Pairer::bounded(2);
+        for ms in [0, 10, 20] {
+            q.push(parse_line(&sp("begin", 1, "n", ms), CLOCK).expect("begin"));
+        }
+        let d: Vec<i64> = (0..3)
+            .filter_map(|_| q.push(parse_line(&sp("end", 1, "n", 50), CLOCK).expect("end")))
+            .map(|e| e.value_ms.round() as i64)
+            .collect();
+        assert_eq!((d, q.dropped.open, q.unpaired_count()), (vec![30, 40], 1, 1));
+        // A pairer of cap 0 holds nothing.
+        let mut z = Pairer::bounded(0);
+        z.push(parse_line(&sp("begin", 1, "n", 0), CLOCK).expect("begin"));
+        assert_eq!((z.open_count(), z.dropped.open), (0, 1));
     }
 
     /// UIKit's `UpdateSequence` as iOS 27.2's `log stream --signpost --style ndjson` printed it
@@ -546,13 +615,34 @@ mod tests {
     fn intervals_become_perf_points_under_store_legal_names() {
         let p = points(&collect(DATA, &Filters { category: Some("network".into()), ..Filters::default() }, CLOCK).intervals);
         assert_eq!(p.len(), 1);
-        assert_eq!(p[0].metric, "signpost.com_acme_app.network.fetch_profile.ms");
+        assert!(p[0].metric.starts_with("signpost.com_acme_app.network.fetch_profile.") && p[0].metric.ends_with(".ms"), "{}", p[0].metric);
         assert!((p[0].value_ms - 412.0).abs() < 1e-6);
         assert!(crate::perf::valid_metric(&p[0].metric));
         let long = metric(&"s".repeat(40), &"c".repeat(40), &"n".repeat(40));
         assert!(long.len() <= MAX_METRIC && long.ends_with(".ms") && crate::perf::valid_metric(&long));
         assert_ne!(long, metric(&"s".repeat(40), &"c".repeat(40), &"m".repeat(40)));
         assert!(crate::perf::valid_metric(&metric("com.my-co.app", "Net Work", "Fetch-1")));
-        assert_eq!(metric("", "", ""), "signpost._._._.ms");
+        assert!(metric("", "", "").starts_with("signpost._._._.") && crate::perf::valid_metric(&metric("", "", "")));
+    }
+
+    #[test]
+    fn metric_names_dont_collide_when_parts_are_slugged() {
+        // Parts already store-legal stay as they are.
+        assert_eq!(metric("app", "net", "load_2"), "signpost.app.net.load_2.ms");
+        let pairs = [
+            (("com.acme", "c", "n"), ("com_acme", "c", "n")),
+            (("s", "c", "Load"), ("s", "c", "load")),
+            (("a-b", "c", "n"), ("a.b", "c", "n")),
+            (("", "c", "n"), ("_", "c", "n")),
+            (("a", "b.c", "d"), ("a.b", "c", "d")),
+        ];
+        for ((a, b, c), (x, y, z)) in pairs {
+            let (m, n) = (metric(a, b, c), metric(x, y, z));
+            assert_ne!(m, n, "{a}/{b}/{c} and {x}/{y}/{z}");
+            assert!(crate::perf::valid_metric(&m) && crate::perf::valid_metric(&n), "{m} {n}");
+        }
+        let uikit = metric("com.apple.UIKit", "UpdateCycle", "UpdateSequence");
+        assert!(uikit.starts_with("signpost.com_apple_uikit.updatecycle.updatesequence.") && uikit.len() <= MAX_METRIC, "{uikit}");
+        assert_eq!(uikit, metric("com.apple.UIKit", "UpdateCycle", "UpdateSequence"), "stable");
     }
 }
