@@ -254,6 +254,30 @@ fn a_users_root_with_a_file_a_link_and_a_hidden_entry_yields_only_real_homes() {
 }
 
 #[test]
+fn a_device_only_in_the_interface_builder_set_keeps_its_directories_under_any_home() {
+    const IB: &str = "Library/Developer/Xcode/UserData/IB Support/Simulator Devices";
+    let root = temp("ib");
+    let (users, home) = (root.join("Users"), root.join("Users/me"));
+    let runner = users.join("runner");
+    fs::create_dir_all(home.join(IB).join(LIVE)).expect("own IB set");
+    fs::create_dir_all(runner.join(IB).join(FRESH)).expect("runner IB set");
+    let (tmp, logs) = (root.join("tmp"), root.join("logs"));
+    for udid in [LIVE, FRESH, GONE] {
+        aged(&tmp.join(format!("{TMP}{udid}")), 2 * DAY);
+        aged(&logs.join(udid), 2 * DAY);
+    }
+    let host = Host { tmp, logs, running: Ok(BTreeSet::new()), sets: set_paths(&home, &users), known_cache: Default::default() };
+    let n = now();
+    let (items, _) = scan(&host, false, n);
+    for place in ["coresim_tmp", "coresim_log"] {
+        assert_eq!(by_id(&items, &format!("{place}:{LIVE}")).in_use, Some(true), "the user's own IB set");
+        assert_eq!(by_id(&items, &format!("{place}:{FRESH}")).in_use, Some(true), "another home's IB set");
+        assert_eq!(by_id(&items, &format!("{place}:{GONE}")).in_use, Some(false));
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn another_users_private_library_is_skipped_with_a_note_and_the_callers_own_is_fatal() {
     use std::os::unix::fs::PermissionsExt;
     let root = temp("private");

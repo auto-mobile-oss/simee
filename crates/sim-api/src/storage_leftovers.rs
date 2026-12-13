@@ -67,14 +67,15 @@ pub(crate) fn live_host() -> Option<Host> {
     None
 }
 
-/// The sets under a home: the default, Xcode's test and preview sets. (`set_paths` is built on every
+/// The sets under a home: the default, Xcode's test, preview and Interface Builder sets. (`set_paths` is built on every
 /// host so its tests run everywhere; only macOS calls it outside them.)
 #[cfg_attr(not(any(all(test, unix), target_os = "macos")), allow(dead_code))]
-const HOME_SETS: [&str; 4] = [
+const HOME_SETS: [&str; 5] = [
     "Library/Developer/CoreSimulator/Devices",
     "Library/Developer/XCTestDevices",
     "Library/Developer/XCPGDevices",
     "Library/Developer/Xcode/UserData/Previews/Simulator Devices",
+    "Library/Developer/Xcode/UserData/IB Support/Simulator Devices",
 ];
 
 /// Every device set directory a device could be in: the default set, the process's, Xcode's test
