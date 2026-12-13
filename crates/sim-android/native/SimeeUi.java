@@ -1420,8 +1420,10 @@ public final class SimeeUi {
             if (c.closed || !c.watching) {
                 return;
             }
+            // Checked before the remove: a sole watcher that sends watch again is not the first.
+            boolean first = watchers.isEmpty();
             watchers.remove(c);
-            if (watchers.isEmpty()) {
+            if (first) {
                 // The first watcher after none: what live regions said before is forgotten, so a
                 // region that says "Saved" again now is sent again (#3048).
                 Events.forget();
