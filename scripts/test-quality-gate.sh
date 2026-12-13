@@ -19,7 +19,7 @@ src="testsrc2=size=160x120:rate=10:duration=2,format=yuv420p"
 ff -f lavfi -i "$src" -pix_fmt yuv420p -c:v ffv1 "$work/ref.mkv"
 cp "$work/ref.mkv" "$work/same.mkv"
 ff -f lavfi -i "$src" -vf "drawbox=x=0:y=0:w=80:h=60:color=red:t=fill:enable='eq(n,7)'" -c:v ffv1 "$work/one-frame.mkv"
-ff -f lavfi -i "$src" -vf "noise=alls=80:allf=t" -c:v ffv1 "$work/noisy.mkv"
+ff -f lavfi -i "$src" -vf "noise=all_strength=80:all_flags=t" -c:v ffv1 "$work/noisy.mkv"
 have_x264=0
 if [[ $(ffmpeg -hide_banner -encoders 2>/dev/null) == *" libx264 "* ]]; then
   have_x264=1
