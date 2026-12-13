@@ -10,8 +10,14 @@
 //! - **Selection** is by group id (a hash of the signature), so it survives every feed update:
 //!   a group's rows move as counts change, its id doesn't.
 //! - **Timeline** cuts a group's first-to-last span into equal buckets, empty ones included.
-//! - **Open report** names the `crash_reports` call and the entry in it that the selected group's
-//!   newest failure is: the pane never reads a report itself.
+//! - **Report** shows the selected group's newest failure's text in the page: both platforms'
+//!   groups already hold it, so showing it makes no second call.
+//! - **Follow** ([`Follow`]) is the page's feed: on open, the cursor first (`failures_watch` with
+//!   none, Android only) and then the `crash_reports` list, so a crash from before the page opened
+//!   is listed and none falls between the two; then a poll every few seconds, `failures_watch`
+//!   from the cursor on Android, `crash_reports` again on iOS (until it has a `failures_watch`
+//!   path). An answer a platform can't give is said in the page ([`FailuresPane::failed`]), never
+//!   shown as "No failures yet".
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -20,11 +26,10 @@ use rune::tok::{Theme, radius, type_};
 use rune::{El, Tx, col, el, row, text};
 use serde_json::{Value, json};
 use sim_core::dropbox::{Entry, Kind};
-use sim_core::failure_group::{self, Failure, Group, Report};
+use sim_core::failure_group::{self, Failure, Group, IosCrash, Report};
 
-use crate::debug::{DebugAction, api};
+use crate::State;
 use crate::sidebar::{PaneId, header};
-use crate::{Action, State, icons};
 
 /// One group's row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,20 +55,16 @@ pub struct Bucket {
     pub count: usize,
 }
 
-/// The `crash_reports` entry to open: call it for `device` (with `bundle_id` when the report names
-/// a package) and take the entry filed at `time` with `tag`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpenReport {
-    pub device: String,
-    pub bundle_id: Option<String>,
-    pub time: String,
-    pub tag: Option<String>,
-}
-
 #[derive(Default)]
 pub struct FailuresPane {
     failures: Vec<Failure>,
     selected: Option<String>,
+    /// Why the feed can't be read (the device's own words), until an answer comes.
+    error: Option<String>,
+    /// What an answer says is missing (`incomplete`): shown above the list.
+    note: Option<String>,
+    /// The first listing of the page is out: not "No failures yet" until it is back.
+    loading: bool,
 }
 
 impl FailuresPane {
@@ -76,6 +77,45 @@ impl FailuresPane {
     pub fn push_watch(&mut self, device: &str, answer: &Value) -> usize {
         let entries = answer.get("failures").and_then(Value::as_array).into_iter().flatten().filter_map(entry_of).collect();
         self.push(device, entries)
+    }
+
+    /// Add one answer of the feed for `device`: a `failures_watch` object or a `crash_reports`
+    /// list (an Android report's text, or an iOS report read from its file: [`read_reports`]); how
+    /// many failures were new. The first listing selects the newest group.
+    pub fn took(&mut self, device: &str, answer: &Value) -> usize {
+        let was_empty = self.failures.is_empty();
+        self.loading = false;
+        self.error = None;
+        let added = match answer.as_array() {
+            Some(list) => {
+                self.note = list.iter().filter_map(Value::as_str).find(|l| l.starts_with("incomplete:")).map(str::to_owned);
+                self.push_failures(list.iter().filter_map(|v| failure_of(device, v)).collect())
+            }
+            None => {
+                if let Some(n) = answer.get("incomplete").and_then(Value::as_str) {
+                    self.note = Some(n.to_owned());
+                }
+                self.push_watch(device, answer)
+            }
+        };
+        if was_empty && self.selected.is_none() {
+            let newest = self.groups().into_iter().max_by(|a, b| a.last.cmp(&b.last)).map(|g| g.id);
+            self.selected = newest;
+        }
+        added
+    }
+
+    /// The feed can't be read: say why in the page.
+    pub fn failed(&mut self, why: String) {
+        self.loading = false;
+        self.error = Some(why);
+    }
+
+    /// The page opened on a device: its first listing is on the way.
+    pub fn loading(&mut self) {
+        self.loading = true;
+        self.error = None;
+        self.note = None;
     }
 
     /// Add DropBox entries seen on `device`; how many were new.
@@ -96,6 +136,9 @@ impl FailuresPane {
     pub fn clear(&mut self) {
         self.failures.clear();
         self.selected = None;
+        self.error = None;
+        self.note = None;
+        self.loading = false;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -105,6 +148,22 @@ impl FailuresPane {
     /// What the pane says when there is nothing to list.
     pub fn empty_message(&self) -> Option<&'static str> {
         self.is_empty().then_some("No failures yet. Crashes, ANRs and native crashes from watched devices appear here, grouped.")
+    }
+
+    /// What the page says in the list's place: why the feed can't be read, that it is being read,
+    /// else (with nothing to list) the empty text.
+    pub fn status(&self) -> Option<String> {
+        if let Some(e) = &self.error {
+            return Some(format!("Can't read this device's failures: {e}"));
+        }
+        if self.loading && self.is_empty() {
+            return Some("Reading the device's crash reports…".to_owned());
+        }
+        self.empty_message().map(str::to_owned)
+    }
+
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
     }
 
     pub fn selected(&self) -> Option<&str> {
@@ -167,25 +226,22 @@ impl FailuresPane {
         out
     }
 
-    /// The `crash_reports` entry of the selected group's newest failure. `None` for an iOS
-    /// failure (its report is a host file, not an entry of the call) or no selection.
-    pub fn open_report(&self) -> Option<OpenReport> {
+    /// The selected group's newest failure as report text: an Android entry's first line and text,
+    /// an iOS report as the device wrote it. `None` with no selection.
+    pub fn report_text(&self) -> Option<String> {
         let id = self.selected.as_deref()?;
         let group = self.groups().into_iter().find(|g| g.id == id)?;
-        let Report::Android(e) = &group.representative.report else { return None };
-        Some(OpenReport {
-            device: group.representative.device.clone(),
-            bundle_id: e.package.clone(),
-            time: e.time.clone(),
-            tag: Some(e.tag.clone()),
+        Some(match &group.representative.report {
+            Report::Android(e) => e.report(),
+            Report::Ios(c) => c.text.clone(),
         })
     }
 
     /// The pane as text: the empty message, else one line a group (the selection `>`, count,
     /// kind, title, devices, first and last seen), then the selected group's timeline.
     pub fn text(&self) -> String {
-        if let Some(m) = self.empty_message() {
-            return format!("{m}\n");
+        if self.is_empty() || self.error.is_some() {
+            return format!("{}\n", self.status().unwrap_or_default());
         }
         let mut out = String::new();
         for r in self.rows() {
@@ -242,6 +298,191 @@ fn title_of(g: &Group) -> String {
         Report::Ios(c) => c.process.clone(),
     }
     .unwrap_or_else(|| g.signature.clone())
+}
+
+/// One item of a `crash_reports` list as a failure of `device`: an Android report's text, or an iOS
+/// report (`{"path", "text"}`, [`read_reports`]). The `incomplete:` note and anything else isn't one.
+fn failure_of(device: &str, v: &Value) -> Option<Failure> {
+    let report = match v {
+        Value::String(text) => Report::Android(Entry::from_report(text)?),
+        Value::Object(o) => {
+            let text = o.get("text")?.as_str()?;
+            let mut crash = IosCrash::parse(text);
+            // A file the report doesn't date is dated by its name's `YYYY-MM-DD-HHMMSS`.
+            if crash.time.is_empty() {
+                crash.time = o.get("path").and_then(Value::as_str).and_then(time_of_file).unwrap_or_default();
+            }
+            Report::Ios(crash)
+        }
+        _ => return None,
+    };
+    Some(Failure { device: device.to_owned(), report })
+}
+
+/// `YYYY-MM-DD HH:MM:SS` from a report file's name (`App-2026-12-11-234427.ips`).
+fn time_of_file(path: &str) -> Option<String> {
+    let name = path.rsplit('/').next()?;
+    let digits: Vec<(usize, char)> = name.char_indices().collect();
+    (0..digits.len()).find_map(|i| {
+        let w = name.get(digits[i].0..)?.get(..17)?;
+        let b = w.as_bytes();
+        let ok = b[4] == b'-'
+            && b[7] == b'-'
+            && b[10] == b'-'
+            && w.bytes().enumerate().all(|(k, c)| [4, 7, 10].contains(&k) || c.is_ascii_digit());
+        ok.then(|| format!("{} {}:{}:{}", &w[..10], &w[11..13], &w[13..15], &w[15..17]))
+    })
+}
+
+/// The largest iOS report file read, and how many of the newest.
+const REPORT_BYTES: u64 = 2 << 20;
+const REPORT_FILES: usize = 20;
+
+/// A `crash_reports` answer with its file paths (iOS's shape) read: each of the newest
+/// [`REPORT_FILES`] becomes `{"path", "text"}`; an Android answer (report text) is kept as it is.
+/// Reads files, so it runs on a worker, never the UI thread.
+pub fn read_reports(answer: Value) -> Value {
+    let Value::Array(list) = answer else { return answer };
+    let mut files = 0;
+    let read = |v: Value| match v {
+        Value::String(s) if is_report_path(&s) => {
+            files += 1;
+            if files > REPORT_FILES {
+                return None;
+            }
+            let ok = std::fs::metadata(&s).is_ok_and(|m| m.len() <= REPORT_BYTES);
+            let text = ok.then(|| std::fs::read_to_string(&s).ok()).flatten()?;
+            Some(json!({"path": s, "text": text}))
+        }
+        other => Some(other),
+    };
+    Value::Array(list.into_iter().filter_map(read).collect())
+}
+
+/// An iOS `crash_reports` item: a path to an `.ips` or `.crash` file, not a report's text.
+fn is_report_path(s: &str) -> bool {
+    !s.contains('\n') && (s.ends_with(".ips") || s.ends_with(".crash"))
+}
+
+/// How often the page reads the feed again while it shows, seconds: Android's `failures_watch` runs
+/// seven `dumpsys` calls, and iOS's `crash_reports` reads every report on the host.
+pub const POLL_ANDROID: f64 = 5.0;
+pub const POLL_IOS: f64 = 10.0;
+
+/// The page's feed: which device it follows, from which cursor, and the one poll out. A device
+/// switch or a hidden page lets go of it, and an answer it didn't ask for is dropped
+/// ([`Follow::accepts`]).
+#[derive(Debug, Default)]
+pub struct Follow {
+    device: Option<String>,
+    android: bool,
+    cursor: Option<String>,
+    /// Answers numbered at or below this are an earlier feed's.
+    since: u64,
+    /// The poll submitted and not answered: one at a time.
+    out: Option<u64>,
+    last: Option<f64>,
+    /// Reads in a row that failed; each doubles the wait, up to 8 times.
+    fails: u32,
+    /// The `crash_reports` list was taken.
+    listed: bool,
+}
+
+impl Follow {
+    /// Start over on `device`: answers numbered up to `since` are dropped from now on.
+    pub fn open(&mut self, device: &str, android: bool, since: u64) {
+        *self = Follow { device: Some(device.to_owned()), android, since, ..Follow::default() };
+    }
+
+    /// The page is gone (or the device): nothing is polled and no late answer is taken.
+    pub fn close(&mut self) {
+        *self = Follow::default();
+    }
+
+    pub fn device(&self) -> Option<&str> {
+        self.device.as_deref()
+    }
+
+    /// Whether a poll is out.
+    #[cfg(test)]
+    pub fn polling(&self) -> bool {
+        self.out.is_some()
+    }
+
+    /// Whether an answer numbered `seq` from `device` belongs to the feed as it is now.
+    pub fn accepts(&self, device: &str, seq: u64) -> bool {
+        self.device.as_deref() == Some(device) && seq > self.since
+    }
+
+    /// An answer was taken: its cursor, and whether it was the `crash_reports` list.
+    pub fn answered(&mut self, cursor: Option<&str>, list: bool) {
+        if let Some(c) = cursor {
+            self.cursor = Some(c.to_owned());
+        }
+        self.listed |= list;
+        if self.ready() {
+            self.fails = 0;
+        }
+    }
+
+    /// The opening reads are in (the list, and on Android the cursor): polling may start.
+    fn ready(&self) -> bool {
+        self.listed && (self.cursor.is_some() || !self.android)
+    }
+
+    /// A read failed: wait longer before the next.
+    pub fn failed(&mut self) {
+        self.fails = self.fails.saturating_add(1);
+    }
+
+    /// The poll numbered `seq` is back (whatever its answer was).
+    pub fn polled(&mut self, seq: u64) {
+        if self.out == Some(seq) {
+            self.out = None;
+        }
+    }
+
+    /// Seconds between reads now.
+    pub fn wait(&self) -> f64 {
+        (if self.android { POLL_ANDROID } else { POLL_IOS }) * f64::from(1u32 << self.fails.min(3))
+    }
+
+    /// The next read at `now`, if one is due: `(method, params without the device)`; and the
+    /// seconds until the next look. [`Follow::sent`] says the poll went out.
+    pub fn due(&mut self, now: f64) -> (Option<(&'static str, Value)>, f64) {
+        let wait = self.wait();
+        if self.out.is_some() || !self.ready() {
+            return (None, wait);
+        }
+        let at = self.last.map_or(now, |t| t + wait);
+        if now < at {
+            return (None, at - now);
+        }
+        let call = if !self.android {
+            ("crash_reports", json!({}))
+        } else if let Some(c) = &self.cursor {
+            ("failures_watch", json!({"cursor": c, "wait_ms": 0}))
+        } else {
+            return (None, wait);
+        };
+        self.last = Some(now);
+        (Some(call), wait)
+    }
+
+    /// The poll was submitted as `seq`.
+    pub fn sent(&mut self, seq: u64) {
+        self.out = Some(seq);
+    }
+
+    /// Whether an opening read failed, so the feed starts over once the wait is up.
+    pub fn restart_due(&self, now: f64) -> bool {
+        self.fails > 0 && !self.ready() && self.last.is_some_and(|t| now >= t + self.wait())
+    }
+
+    /// The feed's clock starts at `now` if it hasn't: the first poll and a restart wait from here.
+    pub fn touch(&mut self, now: f64) {
+        self.last.get_or_insert(now);
+    }
 }
 
 /// One `failures` item of a `failures_watch` answer as an entry. The item's `report` is the
@@ -330,13 +571,14 @@ fn group_row(r: &Row, nth: usize, t: Theme) -> El {
         )
 }
 
-/// The call the Open report button makes: the device's reports, the group's app's alone when known.
-fn open_call(open: &OpenReport) -> DebugAction {
-    let mut params = json!({});
-    if let Some(app) = &open.bundle_id {
-        params["bundle_id"] = json!(app);
+/// The most of a report the page draws: a long ANR holds every thread's stack.
+const REPORT_SHOWN: usize = 6000;
+
+fn clip(report: &str) -> String {
+    match report.char_indices().nth(REPORT_SHOWN) {
+        Some((end, _)) => format!("{}\n… {} more characters", &report[..end], report[end..].chars().count()),
+        None => report.to_owned(),
     }
-    api("Open report", "crash_reports", params)
 }
 
 fn timeline(buckets: &[Bucket], t: Theme) -> El {
@@ -354,8 +596,11 @@ pub fn body(s: &State, t: Theme) -> El {
     let m = &s.debug.failures;
     let reload = crate::debug::view_trailing::<State>(&s.debug, t);
     let mut c = col().key("panel-failures").w_full().gap(8.0).child(header(PaneId::Failures, reload, t));
-    if let Some(message) = m.empty_message() {
+    if let Some(message) = m.status().filter(|_| m.is_empty() || m.error.is_some()) {
         return c.child(text(message).key("failures-empty").font(type_::BODY).color(t.text_secondary).wrap());
+    }
+    if let Some(note) = m.note() {
+        c = c.child(text(note.to_owned()).key("failures-note").font(type_::MONO_CAPTION).color(t.text_secondary).wrap());
     }
     let mut list = col().key("failures-list").w_full().gap(4.0);
     for (i, r) in m.rows().iter().enumerate() {
@@ -380,25 +625,10 @@ pub fn body(s: &State, t: Theme) -> El {
     for (i, (device, time)) in m.occurrences().iter().enumerate() {
         c = c.child(text(format!("{time}  {device}")).key(format!("failures-occurrence-{i}")).font(type_::MONO_CAPTION).color(t.text));
     }
-    if let Some(open) = m.open_report() {
-        let call = open_call(&open);
-        c = c.child(
-            row()
-                .key("failures-open-report")
-                .role("button")
-                .label("Open report")
-                .help(format!("Read the device's crash reports and take the one filed at {}", open.time))
-                .h(28.0)
-                .px(10.0)
-                .gap(6.0)
-                .center_y()
-                .radius(radius::SM)
-                .fill(t.control_off)
-                .hover(t.hover)
-                .on_press(move |s: &mut State, _: &mut Tx| s.actions.push(Action::Debug(call.clone())))
-                .child(rune::icon(&icons::EXPORT, 15.0).color(t.text))
-                .child(text("Open report").font(type_::LABEL).color(t.text)),
-        );
+    if let Some(report) = m.report_text() {
+        c = c
+            .child(text("REPORT").font(type_::SECTION).color(t.text_secondary))
+            .child(text(clip(&report)).key("failures-report").font(type_::MONO_CAPTION).color(t.text).wrap());
     }
     c
 }
@@ -564,22 +794,6 @@ mod tests {
     }
 
     #[test]
-    fn open_report_names_the_newest_entry() {
-        let mut p = two_devices();
-        assert_eq!(p.open_report(), None);
-        p.select(Some(&p.rows()[0].id.clone()));
-        assert_eq!(
-            p.open_report(),
-            Some(OpenReport {
-                device: "emulator-5556".into(),
-                bundle_id: Some("com.example.app".into()),
-                time: "2026-11-29 10:25:00".into(),
-                tag: Some("data_app_crash".into()),
-            })
-        );
-    }
-
-    #[test]
     fn watch_answers_are_read_and_a_second_answer_adds_to_the_groups() {
         let entry = &mock(2)[0];
         let answer = json!({"cursor": "f2|x|", "failures": [{
@@ -603,7 +817,7 @@ mod tests {
     #[test]
     fn an_empty_pane_says_so() {
         let mut p = FailuresPane::new();
-        assert!(p.rows().is_empty() && p.timeline(4).is_empty() && p.open_report().is_none());
+        assert!(p.rows().is_empty() && p.timeline(4).is_empty());
         assert!(p.text().starts_with("No failures yet."), "{}", p.text());
         p.push("d", mock(1));
         assert_eq!(p.empty_message(), None);
@@ -631,6 +845,114 @@ mod tests {
         assert_eq!(epoch_secs("soon"), None);
     }
 
+    fn report(at: &str, pid: u32) -> String {
+        let (text, summary) = (
+            "Process: com.example.app\nPackage: com.example.app v1\n\njava.lang.IllegalStateException: boom\n\tat com.example.app.Main.run(Main.kt:1)",
+            "boom",
+        );
+        Entry {
+            time: at.into(),
+            tag: "data_app_crash".into(),
+            kind: Kind::Crash,
+            process: Some("com.example.app".into()),
+            pid: Some(pid),
+            package: Some("com.example.app".into()),
+            summary: Some(summary.into()),
+            text: text.into(),
+        }
+        .report()
+    }
+
+    #[test]
+    fn a_crash_reports_list_fills_the_page_and_the_newest_group_is_selected() {
+        let mut p = FailuresPane::new();
+        p.loading();
+        assert_eq!(p.status().as_deref(), Some("Reading the device's crash reports…"));
+        let list = json!(["incomplete: data_app_anr was cut", report("2026-12-12 09:20:00", 2), report("2026-12-12 09:10:00", 1)]);
+        assert_eq!(p.took("emulator-5554", &list), 2, "the note isn't a failure");
+        assert_eq!(p.note(), Some("incomplete: data_app_anr was cut"));
+        assert_eq!(p.rows().len(), 1);
+        assert_eq!(p.rows()[0].count, 2);
+        assert!(p.selected().is_some(), "the newest group is selected");
+        assert!(p.report_text().is_some_and(|t| t.contains("IllegalStateException")));
+        // The same crash from the watch feed is the one already listed.
+        let watch =
+            json!({"cursor": "c", "failures": [{"at": "2026-12-12 09:20:00", "tag": "data_app_crash", "pid": 2, "report": "x\ny"}]});
+        assert_eq!(p.took("emulator-5554", &watch), 0);
+        // A press that unselects isn't undone by a later poll.
+        p.select(None);
+        p.took("emulator-5554", &json!({"cursor": "d", "failures": []}));
+        assert_eq!(p.selected(), None);
+    }
+
+    #[test]
+    fn an_ios_report_file_is_a_failure_dated_by_its_text_or_its_name() {
+        let ips = "{\"app_name\":\"Demo\",\"timestamp\":\"2026-12-11 23:44:27.00 -0800\"}\n{\"procName\":\"Demo\",\"captureTime\":\"2026-12-11 23:44:27.1 -0800\"}";
+        let mut p = FailuresPane::new();
+        let list = json!([{"path": "/Logs/Demo-2026-12-11-234427.ips", "text": ips}, {"path": "/Logs/Old-2026-12-10-101010.ips", "text": "not json"}]);
+        assert_eq!(p.took("ios-1", &list), 2);
+        let rows = p.rows();
+        assert!(rows.iter().all(|r| r.kind == "ios"), "{rows:?}");
+        assert!(rows.iter().any(|r| r.last == "2026-12-11 23:44:27"), "{rows:?}");
+        assert!(rows.iter().any(|r| r.last == "2026-12-10 10:10:10"), "dated by its file name: {rows:?}");
+        assert_eq!(time_of_file("/x/a.ips"), None);
+    }
+
+    #[test]
+    fn report_files_are_read_on_the_worker_and_android_text_is_kept() {
+        let dir = std::env::temp_dir().join(format!("simee-failures-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("App-2026-12-11-234427.ips");
+        std::fs::write(&path, "report text").expect("file");
+        let gone = dir.join("Gone-2026-12-11-000000.ips");
+        let android = report("2026-12-12 09:20:00", 2);
+        let out = read_reports(json!([path.to_string_lossy(), gone.to_string_lossy(), android]));
+        std::fs::remove_dir_all(&dir).ok();
+        let list = out.as_array().expect("list");
+        assert_eq!(list.len(), 2, "a file that's gone is left out: {list:?}");
+        assert_eq!(list[0]["text"], "report text");
+        assert_eq!(list[1], json!(android));
+        assert_eq!(read_reports(json!({"cursor": "c"})), json!({"cursor": "c"}));
+    }
+
+    #[test]
+    fn a_failed_read_is_said_not_shown_as_no_failures() {
+        let mut p = FailuresPane::new();
+        p.failed("failures_watch isn't available on iOS devices".into());
+        let said = p.status().expect("a status");
+        assert!(said.contains("isn't available on iOS devices") && !said.contains("No failures yet"), "{said}");
+        assert!(p.text().contains("isn't available"), "{}", p.text());
+        // The next answer clears it, and an empty one then says so.
+        p.took("d", &json!([]));
+        assert!(p.status().is_some_and(|s| s.starts_with("No failures yet")));
+    }
+
+    #[test]
+    fn the_feed_follows_one_device_at_a_time() {
+        let mut f = Follow::default();
+        assert_eq!(f.due(0.0).0, None, "nothing open");
+        f.open("a", true, 10);
+        assert!(f.accepts("a", 11) && !f.accepts("a", 10) && !f.accepts("b", 11));
+        assert_eq!(f.due(0.0).0, None, "not before the cursor and the list");
+        f.answered(Some("c1"), false);
+        f.answered(None, true);
+        f.touch(0.0);
+        assert_eq!(f.due(1.0).0, None, "an interval from opening");
+        let (call, _) = f.due(POLL_ANDROID);
+        assert_eq!(call, Some(("failures_watch", json!({"cursor": "c1", "wait_ms": 0}))));
+        f.sent(20);
+        assert_eq!(f.due(POLL_ANDROID * 3.0).0, None, "one at a time");
+        f.polled(20);
+        f.failed();
+        assert_eq!(f.wait(), POLL_ANDROID * 2.0, "a failure backs off");
+        f.close();
+        assert!(!f.accepts("a", 99) && f.device().is_none());
+        f.open("i", false, 0);
+        f.answered(None, true);
+        f.touch(0.0);
+        assert_eq!(f.due(POLL_IOS).0, Some(("crash_reports", json!({}))));
+    }
+
     use crate::registry::testing::{info, press, window};
 
     fn texts(rt: &rune::Runtime<State>, key: &str) -> String {
@@ -651,7 +973,7 @@ mod tests {
     }
 
     #[test]
-    fn selecting_a_group_shows_its_timeline_and_occurrences_and_open_report() {
+    fn selecting_a_group_shows_its_timeline_occurrences_and_report() {
         let mut rt = window(|s| crate::sidebar::scene(s, PaneId::Failures, false, true));
         press(&mut rt, "failures-row-0");
         assert!(rt.state.debug.failures.selected().is_some());
@@ -659,9 +981,7 @@ mod tests {
         assert_eq!(texts(&rt, "failures-timeline-text").split(' ').next(), Some("3"));
         assert!(texts(&rt, "failures-occurrence-0").starts_with("2026-12-12 09:30:10"));
         assert!(info(&rt, "failures-occurrence-2").is_some() && info(&rt, "failures-occurrence-3").is_none());
-        press(&mut rt, "failures-open-report");
-        let call = open_call(&rt.state.debug.failures.open_report().expect("an Android group"));
-        assert!(matches!(&call, DebugAction::Api { method: "crash_reports", params, .. } if params["bundle_id"] == "com.example.shop"));
+        assert!(texts(&rt, "failures-report").contains("CartFragment.onClick"), "the report is in the page, no second call");
         press(&mut rt, "failures-row-0");
         assert!(rt.state.debug.failures.selected().is_none(), "a second press unselects");
         assert!(info(&rt, "failures-timeline").is_none());
