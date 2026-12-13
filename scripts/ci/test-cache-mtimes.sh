@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# needs: jq
 # Tests for scripts/ci/cache-mtimes.sh in a scratch git repository, with a fake `cargo` that
 # names two packages and logs its `clean` calls:
 #

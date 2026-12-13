@@ -40,6 +40,8 @@ const KNOWN_TTL: Duration = Duration::from_secs(5);
 pub(crate) struct SetPath {
     pub path: PathBuf,
     pub foreign: bool,
+    /// One simee's registry names (a set a simee call has used), as against one every host has.
+    pub registered: bool,
 }
 
 /// The host's roots, on macOS.
@@ -52,7 +54,12 @@ pub(crate) fn live_host() -> Option<Host> {
         Ok(o) => Err(format!("ps exited with {}", o.status)),
         Err(e) => Err(format!("ps: {e}")),
     };
-    let sets = set_paths(&home, Path::new("/Users"));
+    let registered = crate::state_dir().map_or(Ok(Vec::new()), |state| {
+        crate::tooling::registry::read(&state)
+            .map(|reg| reg.device_sets.into_iter().map(|e| e.path).collect())
+            .map_err(|e| format!("simee's registry of device sets: {e}"))
+    });
+    let sets = set_paths(&home, Path::new("/Users"), registered);
     Some(Host {
         tmp: PathBuf::from("/private/var/tmp"),
         logs: home.join("Library/Logs/CoreSimulator"),
@@ -79,14 +86,15 @@ const HOME_SETS: [&str; 5] = [
 ];
 
 /// Every device set directory a device could be in: the default set, the process's, Xcode's test
-/// and preview sets, simee's registry, and the same under every other home in `users` (CI
+/// and preview sets, `registered` (the sets simee's registry names) and the same under every other home in `users` (CI
 /// runners' sets, marked `foreign`). Only real, visible directories of `users` count
 /// (`.localized` is a file, a link may lead anywhere). A foreign set that can't be read at any
 /// level is skipped by [`known_udids`] with a note: its devices can't be listed, and a non-root
 /// simee couldn't remove their temp directories anyway. A registry that can't be read is an
-/// error: the sets it names are then unknown.
+/// error: the sets it names are then unknown. The registry is passed in, so a test supplies its
+/// own and never reads the real state directory.
 #[cfg_attr(not(any(all(test, unix), target_os = "macos")), allow(dead_code))]
-fn set_paths(home: &Path, users: &Path) -> Result<Vec<SetPath>, String> {
+fn set_paths(home: &Path, users: &Path, registered: Result<Vec<PathBuf>, String>) -> Result<Vec<SetPath>, String> {
     let mut out: Vec<SetPath> = Vec::new();
     let mut homes = vec![(home.to_path_buf(), false)];
     for entry in std::fs::read_dir(users).into_iter().flatten().flatten() {
@@ -96,16 +104,14 @@ fn set_paths(home: &Path, users: &Path) -> Result<Vec<SetPath>, String> {
         }
     }
     for (h, foreign) in homes {
-        out.extend(HOME_SETS.iter().map(|rel| SetPath { path: h.join(rel), foreign }));
+        out.extend(HOME_SETS.iter().map(|rel| SetPath { path: h.join(rel), foreign, registered: false }));
     }
     if let Ok(Some(set)) = crate::default_device_set() {
-        out.push(SetPath { path: PathBuf::from(set), foreign: false });
+        out.push(SetPath { path: PathBuf::from(set), foreign: false, registered: false });
     }
-    if let Some(state) = crate::state_dir() {
-        let reg = crate::tooling::registry::read(&state).map_err(|e| format!("simee's registry of device sets: {e}"))?;
-        out.extend(reg.device_sets.into_iter().map(|e| SetPath { path: e.path, foreign: false }));
-    }
-    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out.extend(registered?.into_iter().map(|path| SetPath { path, foreign: false, registered: true }));
+    // A registered set that is also a home's keeps its mark: the count is of sets simee has used.
+    out.sort_by(|a, b| a.path.cmp(&b.path).then(b.registered.cmp(&a.registered)));
     out.dedup_by(|a, b| a.path == b.path);
     Ok(out)
 }
@@ -251,6 +257,12 @@ pub(crate) fn scan(h: &Host, sizes: bool, now: u64) -> (Vec<Item>, Vec<String>) 
             Ok(bytes) => items.iter_mut().zip(bytes).for_each(|(i, b)| i.bytes = Some(b)),
             Err(e) => notes.push(format!("CoreSimulator's temp and log directories weren't measured: {e}")),
         }
+    }
+    if let (false, Ok(sets)) = (items.is_empty(), &h.sets) {
+        let registered = sets.iter().filter(|s| s.registered).count();
+        notes.push(format!(
+            "read {registered} device set(s) from simee's registry besides the default and Xcode's: a device in a set no simee call has used isn't known, and its directories are treated as a gone device's once a day old"
+        ));
     }
     (items, notes)
 }

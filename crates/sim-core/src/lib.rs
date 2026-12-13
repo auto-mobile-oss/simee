@@ -254,6 +254,7 @@ pub mod share_sheet;
 pub mod shell;
 pub mod shot;
 pub mod signpost;
+#[cfg(not(target_family = "wasm"))]
 pub mod signposts;
 pub mod simctl_failure;
 pub mod soft_keyboard;
@@ -268,6 +269,7 @@ pub mod support;
 pub mod swc;
 pub mod system_alert;
 pub use sim_trace::swift_symbols;
+pub mod speech;
 pub mod tasks;
 pub mod tcc_photos;
 pub mod textedit;

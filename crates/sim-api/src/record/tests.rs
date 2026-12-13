@@ -110,8 +110,9 @@ impl Source for VirtualSource {
     fn wait(&mut self, deadline: Instant) -> sim_encode::Result<Option<Instant>> {
         // Real time only paces the producer so the take's queue isn't flooded.
         std::thread::sleep(ms(1));
-        while self.left > 0 && self.pushed.load(Ordering::SeqCst).saturating_sub(self.consumed.load(Ordering::SeqCst)) >= LEAD {
-            std::thread::sleep(ms(1));
+        // Ahead of the take: report no frame, so the loop sees a stop even if nothing ever reads.
+        if self.left > 0 && self.pushed.load(Ordering::SeqCst).saturating_sub(self.consumed.load(Ordering::SeqCst)) >= LEAD {
+            return Ok(None);
         }
         if self.left == 0 {
             self.exhausted.store(true, Ordering::SeqCst);
@@ -545,6 +546,23 @@ fn a_take_that_cannot_write_its_manifest_finishes_as_partial_and_can_be_deleted(
     // Its producer runs unpaced: one waiting on reads nobody counts would hold `stop_all` for good.
     wait_until("the new take's producer to run past the lead", || pushed.load(Ordering::SeqCst) > before + LEAD);
     rig.rec.stop_all();
+}
+
+#[test]
+fn a_take_whose_producer_is_ahead_and_whose_reads_never_move_still_stops() {
+    let rig = Rig::with_media(CountingMedia::scripted(ms(5000)));
+    let id = id_of(&rig.start(json!({})));
+    // `consumed` is never set: the producer runs LEAD units ahead and then has nothing to wait for.
+    let pushed = &rig.media.pushed;
+    wait_until("the producer to run LEAD ahead", || pushed.load(Ordering::SeqCst) >= LEAD);
+    // The stop runs on its own thread so a hang fails this test in seconds instead of holding CI.
+    let (done, result) = std::sync::mpsc::channel();
+    let rec = rig.rec.clone();
+    std::thread::spawn(move || {
+        let _ = done.send(rec.call("record_stop", &json!({"id": id}), &mut devices));
+    });
+    let stopped = result.recv_timeout(Duration::from_secs(10)).expect("record_stop returned");
+    assert!(stopped.is_ok(), "{stopped:?}");
 }
 
 /// The child half of the crash test: records on fake media under the root it is given, says which

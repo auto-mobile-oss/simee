@@ -150,7 +150,8 @@ case $cmd in
     report start
     # Sample free disk while the command runs to find the peak use.
     min_file=$(mktemp "${TMPDIR:-/tmp}/low-disk.XXXXXX")
-    trap 'rm -f "$min_file"' EXIT
+    # Only this shell removes it: the sampler below inherits the trap and a quick kill runs it there.
+    trap '[[ $BASHPID -eq $$ ]] && rm -f "$min_file"' EXIT
     echo "$start_free" >"$min_file"
     (
       while sleep 2; do
