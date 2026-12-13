@@ -143,6 +143,7 @@ mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
 mod methods;
+mod perf_query;
 #[cfg(test)]
 mod prefs_tests;
 // `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.

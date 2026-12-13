@@ -53,6 +53,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "perf_record",
     "perf_record_open",
     "perf_record_delete",
+    "perf_record_query",
+    "perf_record_compare",
     "mem_artifacts",
     "mem_artifact",
     "mem_artifact_delete",
