@@ -35,8 +35,9 @@ pub fn refuse_trace_options(p: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// A window's summary and its length in ms.
-pub type Measured = (Summary, f64);
+/// A window's summary, its length in ms, and how many stream lines came after the kept text was
+/// full (`ui_trace::MAX_KEPT_BYTES`): the summary counts only what came before.
+pub type Measured = (Summary, f64, u64);
 
 /// Attaches the stream `open` starts, waits `window` with `wait`, and sums the signposts of
 /// process `pid` that ended between the two readings of `now_s` (seconds on the host's uptime
@@ -55,13 +56,77 @@ pub fn measure(
     let from = now_s();
     wait(window);
     let to = now_s();
-    let text = attached.finish(times.grace, times.drain);
-    Ok((uikit_updates::summarize(&text, pid, clock, from, to), (to - from) * 1e3))
+    let kept = attached.finish(times.grace, times.drain);
+    Ok((uikit_updates::summarize(&kept.text, pid, clock, from, to), (to - from) * 1e3, kept.dropped))
+}
+
+/// `ui_updates`' iOS `source`, checked before the device is asked anything: an unknown source is
+/// refused as one, and `backend` is refused for the sources with one path (`trace`, `instruments`).
+pub fn ios_source(p: &Value) -> Result<&str, String> {
+    let source = p.get("source").and_then(Value::as_str).unwrap_or("trace");
+    match source {
+        "uikit" => Ok(source),
+        "trace" | "instruments" => {
+            crate::backend::refuse_on_bypass("ui_updates", p, &format!("with source {source}"))?;
+            Ok(source)
+        }
+        other => Err(format!(
+            "source `{other}` isn't one iOS has: `trace` (SwiftUI's own graph trace; the app is launched with ui_trace) `instruments` (xctrace's SwiftUI template; a device in the default set) or `uikit` (UIKit's update cycles from the device's signposts; any running app)"
+        )),
+    }
+}
+
+/// The stock path's `xcrun simctl spawn <udid> log stream` child. It is always reaped: by
+/// [`StockChild::stop`], or on drop when the stream ended on its own (a bad udid, no `log`, the app
+/// quit) and its stop is never run, so a long-running server keeps no zombie.
+#[cfg(unix)]
+pub struct StockChild(Option<std::process::Child>);
+
+#[cfg(unix)]
+impl StockChild {
+    pub fn new(child: std::process::Child) -> Self {
+        Self(Some(child))
+    }
+
+    /// Sends SIGINT (`simctl spawn` passes it on to the device's `log`) and waits up to `drain`
+    /// for the child to exit; one still running then is killed. Either way it is reaped.
+    pub fn stop(mut self, drain: Duration) {
+        let Some(mut child) = self.0.take() else { return };
+        // Not reaped yet, so the pid is still this child's (a zombie at worst).
+        if let Some(pid) = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw) {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::INT);
+        }
+        let deadline = std::time::Instant::now() + drain;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                Ok(None) | Err(_) => break,
+            }
+        }
+        reap(child);
+    }
+}
+
+#[cfg(unix)]
+impl Drop for StockChild {
+    fn drop(&mut self) {
+        if let Some(child) = self.0.take() {
+            reap(child);
+        }
+    }
+}
+
+/// Kills `child` (a no-op once it has exited) and waits for it.
+#[cfg(unix)]
+fn reap(mut child: std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// The window as `ui_updates`' shared shape: `framework` `uikit`, `updates` and `passes` the
 /// update cycles, `frames` the commits, a node per signpost kind.
-pub fn result(app: &str, s: &Summary, window_ms: f64, top: usize) -> Value {
+pub fn result(app: &str, s: &Summary, window_ms: f64, dropped: u64, top: usize) -> Value {
     let round = |ms: f64| (ms * 1000.0).round() / 1000.0;
     let origin = s.frames.first().map_or(0.0, |f| f.t_s);
     let nodes: Vec<Value> = s
@@ -83,6 +148,12 @@ pub fn result(app: &str, s: &Summary, window_ms: f64, top: usize) -> Value {
             "the device's log stream delivered no UIKit or Core Animation signpost of the app: it did no UI work in the window (an idle screen), or the stream didn't pass them on"
         ));
     }
+    if dropped > 0 {
+        limits.push(json!(format!(
+            "the window's signposts passed the {} MiB this source keeps: the {dropped} lines after it were dropped, so the counts cover only the window's start (`stream_dropped`); ask for a shorter window",
+            crate::ui_trace::MAX_KEPT_BYTES >> 20
+        )));
+    }
     json!({
         "platform": "ios",
         "framework": "uikit",
@@ -101,6 +172,7 @@ pub fn result(app: &str, s: &Summary, window_ms: f64, top: usize) -> Value {
         "truncated": s.rows.len().saturating_sub(top),
         "per_frame": s.frames.iter().map(|f| json!({"t_ms": round((f.t_s - origin) * 1e3), "updates": f.cycles, "update_ms": round(f.cycle_ms)})).collect::<Vec<_>>(),
         "record": null,
+        "stream_dropped": dropped,
         "limits": limits,
     })
 }
@@ -148,7 +220,7 @@ mod tests {
         let lines = [cycle(7, 900), cycle(7, 1010), commit(7, 1012), cycle(7, 1030), commit(7, 1031), cycle(8, 1020), cycle(7, 2500)];
         // The window is 1.0 s to 2.0 s on the uptime clock.
         let now = Cell::new(1.0);
-        let (s, ms) = measure(
+        let (s, ms, dropped) = measure(
             7,
             Duration::from_secs(1),
             CLOCK,
@@ -160,7 +232,8 @@ mod tests {
         .expect("measured");
         assert_eq!((s.cycles, s.commits, s.instructions), (2, 2, Some(200)));
         assert!((ms - 1000.0).abs() < 1e-9);
-        let r = result("com.apple.Preferences", &s, ms, 50);
+        assert_eq!(dropped, 0);
+        let r = result("com.apple.Preferences", &s, ms, dropped, 50);
         assert_eq!(
             (r["framework"].as_str(), r["source"].as_str(), r["updates"].as_u64(), r["frames"].as_u64()),
             (Some("uikit"), Some("uikit"), Some(2), Some(2))
@@ -171,7 +244,8 @@ mod tests {
         // As many commits as cycles: the longer in all goes first.
         assert_eq!(names, ["UpdateCycle.UpdateSequence", "Transaction.Commit"]);
         assert_eq!((&r["nodes"][0]["instructions"], &r["instructions"], &r["stalls"]), (&json!(200), &json!(200), &json!(0)));
-        assert_eq!(result("a", &s, ms, 1)["truncated"], json!(1));
+        assert_eq!(result("a", &s, ms, 0, 1)["truncated"], json!(1));
+        assert_eq!(r["stream_dropped"], json!(0));
     }
 
     #[test]
@@ -186,10 +260,10 @@ mod tests {
     #[test]
     fn an_idle_app_counts_nothing_and_says_why() {
         let now = Cell::new(1.0);
-        let (s, ms) =
+        let (s, ms, dropped) =
             measure(7, Duration::from_secs(1), CLOCK, FAST, || now.get(), |_| now.set(2.0), || Ok(stream(String::new(), Arc::default())))
                 .expect("measured");
-        let r = result("com.apple.Preferences", &s, ms, 50);
+        let r = result("com.apple.Preferences", &s, ms, dropped, 50);
         assert_eq!((r["updates"].as_u64(), r["frames"].as_u64(), r["nodes"].as_array().map(Vec::len)), (Some(0), Some(0), Some(0)));
         assert!(r["limits"].as_array().expect("limits").iter().any(|l| l.as_str().is_some_and(|l| l.contains("idle screen"))));
     }
@@ -238,5 +312,104 @@ mod tests {
         };
         measure(7, Duration::ZERO, CLOCK, FAST, || 0.0, |_| {}, || Ok(open)).expect("measured");
         assert!(stopped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_stream_past_the_cap_keeps_its_start_and_counts_the_rest() {
+        let lines: Vec<String> = (0..10).map(|i| cycle(7, 1000 + i)).collect();
+        let cap = lines[0].len() * 3 + 3;
+        let attached = Attached::attach_capped(stream(lines.join("\n"), Arc::default()), FAST.ready, cap).expect("attached");
+        let kept = attached.finish(FAST.grace, FAST.drain);
+        assert_eq!((kept.text.lines().count(), kept.dropped), (3, 7));
+        assert!(kept.text.len() <= cap);
+        let s = uikit_updates::summarize(&kept.text, 7, CLOCK, 0.0, 10.0);
+        let r = result("a", &s, 1000.0, kept.dropped, 50);
+        assert_eq!((r["updates"].as_u64(), r["stream_dropped"].as_u64()), (Some(3), Some(7)));
+        assert!(
+            r["limits"].as_array().expect("limits").iter().any(|l| l.as_str().is_some_and(|l| l.contains("7 lines after it were dropped")))
+        );
+    }
+
+    #[test]
+    fn an_unknown_source_is_refused_as_one_even_with_a_backend() {
+        for backend in [None, Some("stock"), Some("native")] {
+            let p = json!({"app": "a", "source": "bogus", "backend": backend});
+            assert!(ios_source(&p).expect_err("bogus").contains("source `bogus` isn't one iOS has"), "{backend:?}");
+        }
+        assert_eq!(ios_source(&json!({"source": "uikit", "backend": "stock"})), Ok("uikit"));
+        assert_eq!(ios_source(&json!({"app": "a"})), Ok("trace"));
+        for source in ["trace", "instruments"] {
+            let err = ios_source(&json!({"source": source, "backend": "native"})).expect_err(source);
+            assert!(err.contains("has one path"), "{err}");
+        }
+    }
+
+    /// Whether `pid` is still a process (a zombie counts): false once it has been reaped.
+    #[cfg(unix)]
+    fn exists(pid: u32) -> bool {
+        let pid = rustix::process::Pid::from_raw(i32::try_from(pid).expect("pid")).expect("a pid");
+        rustix::process::test_kill_process(pid).is_ok()
+    }
+
+    #[cfg(unix)]
+    fn sh(script: &str) -> std::process::Child {
+        std::process::Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("sh")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stock_stream_that_ends_on_its_own_is_reaped() {
+        // The stream prints its banner and exits: the window ends with its stop unrun, and the
+        // child it owned must still be waited for.
+        let mut child = sh("echo 'Filtering the log data'");
+        let pid = child.id();
+        let reader = child.stdout.take().expect("stdout");
+        let guard = StockChild::new(child);
+        let open = LogStream { reader: Box::new(reader), stop: Box::new(move || guard.stop(Duration::from_secs(5))) };
+        let now = Cell::new(1.0);
+        // The window outlasts the child, so its output has ended by the time it closes.
+        measure(7, Duration::ZERO, CLOCK, FAST, || now.get(), |_| std::thread::sleep(Duration::from_millis(300)), || Ok(open))
+            .expect("measured");
+        assert!(!exists(pid), "pid {pid} was left a zombie");
+        // A stream that ends before its banner is reaped too.
+        let mut child = sh("exit 3");
+        let pid = child.id();
+        let reader = child.stdout.take().expect("stdout");
+        let guard = StockChild::new(child);
+        let open = LogStream { reader: Box::new(reader), stop: Box::new(move || guard.stop(Duration::from_secs(5))) };
+        let err = measure(7, Duration::ZERO, CLOCK, FAST, || 0.0, |_| {}, || Ok(open)).expect_err("no banner");
+        assert!(err.contains("ended before it printed anything"), "{err}");
+        assert!(!exists(pid), "pid {pid} was left a zombie");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stock_stop_is_bounded_by_the_drain_then_kills() {
+        // A child that ignores SIGINT (a wedged simctl): the stop gives up after `drain`, kills
+        // and reaps it.
+        let mut child = sh("trap '' INT; echo ready; exec sleep 30");
+        let pid = child.id();
+        // The trap is set once it has printed.
+        let mut ready = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().expect("stdout")), &mut ready).expect("ready");
+        assert_eq!(ready, "ready\n");
+        let started = std::time::Instant::now();
+        StockChild::new(child).stop(Duration::from_millis(200));
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(200) && took < Duration::from_secs(5), "{took:?}");
+        assert!(!exists(pid), "pid {pid} was left running or a zombie");
+        // One that honors SIGINT exits well before the drain.
+        let child = sh("exec sleep 30");
+        let pid = child.id();
+        let started = std::time::Instant::now();
+        StockChild::new(child).stop(Duration::from_secs(10));
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(!exists(pid));
     }
 }

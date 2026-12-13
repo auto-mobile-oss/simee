@@ -702,16 +702,13 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
     let app = need_str(p, "app").or_else(|_| need_str(p, "bundle_id"))?.to_owned();
     let window = ui_trace::window(p)?;
     let top = ui_trace::top(p)?;
-    let source = str_param(p, "source").unwrap_or("trace");
     let keep_trace = crate::perf::keep_trace(p)?;
     let level = ui_trace::level(p)?;
     let relaunch = ui_trace::relaunch(p)?;
     let default_set = s.set()?.is_none();
     let device = s.device(p)?;
     let info = device.info();
-    if source != "uikit" {
-        crate::backend::refuse_on_bypass("ui_updates", p, &format!("with source {source}"))?;
-    }
+    let source = crate::ui_uikit::ios_source(p)?;
     let pid = app_pid(&device_tree(&info.udid)?, &json!({"bundle_id": app}))?;
     match source {
         "uikit" => {
@@ -728,9 +725,9 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
             let now_s = || sim_hostclock::mono_ns() as f64 / 1e9;
             let window_of = |open: &mut dyn FnMut() -> Result<ui_trace::LogStream, String>| {
                 let called = wall_ms();
-                let (summary, ms) =
+                let (summary, ms, dropped) =
                     crate::ui_uikit::measure(log_pid, window, clock, ui_trace::StreamTimes::default(), now_s, std::thread::sleep, open)?;
-                let mut result = crate::ui_uikit::result(&app, &summary, ms, top);
+                let mut result = crate::ui_uikit::result(&app, &summary, ms, dropped, top);
                 ui_trace::keep(crate::perf::host_store(), &info.udid, "simee", (called, wall_ms()), None, &mut result);
                 Ok::<Value, String>(result)
             };
@@ -760,15 +757,13 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
                             cmd.args(["spawn", &info.udid, "log"]).args(&args);
                             cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).stdin(std::process::Stdio::null());
                             let mut child = cmd.spawn().map_err(|e| format!("can't run simctl spawn log stream: {e}"))?;
-                            let reader = child.stdout.take().ok_or("simctl spawn log stream has no output")?;
-                            // `simctl spawn` passes SIGINT (2 on macOS) on to the device's `log`;
-                            // the child is reaped once it has exited.
-                            const SIGINT: i32 = 2;
-                            let child_pid = i32::try_from(child.id()).map_err(|_| "simctl's pid is out of range".to_owned())?;
-                            let stop = move || {
-                                let _ = sim_coresim::procs::signal(child_pid, SIGINT);
-                                let _ = child.wait();
-                            };
+                            let reader = child.stdout.take();
+                            // Reaped whether the stop runs (SIGINT, bounded by the drain, then a
+                            // kill) or is dropped unrun because the stream ended on its own.
+                            let child = crate::ui_uikit::StockChild::new(child);
+                            let reader = reader.ok_or("simctl spawn log stream has no output")?;
+                            let drain = ui_trace::StreamTimes::default().drain;
+                            let stop = move || child.stop(drain);
                             Ok(ui_trace::LogStream { reader: Box::new(reader), stop: Box::new(stop) })
                         })
                     },
