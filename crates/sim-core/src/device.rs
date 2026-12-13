@@ -717,6 +717,13 @@ pub fn device_set(param: Option<&str>, env: Option<&str>) -> Result<Option<Strin
     }
 }
 
+/// Whether `set` is the host's default device set, `<home>/Library/Developer/CoreSimulator/Devices`
+/// (#4172): the one a call names by leaving `set` out, so it is never a custom set to record or to
+/// ask `links` about separately.
+pub fn is_default_device_set(set: &std::path::Path, home: Option<&std::path::Path>) -> bool {
+    home.is_some_and(|h| set == h.join("Library/Developer/CoreSimulator/Devices"))
+}
+
 /// Where a device lookup looked: what `explain_no_match` says when it found nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Searched<'a> {
@@ -769,6 +776,17 @@ impl Selection {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_default_device_set_is_under_home_and_nothing_else_is() {
+        use std::path::Path;
+        let home = Path::new("/Users/me");
+        let default = Path::new("/Users/me/Library/Developer/CoreSimulator/Devices");
+        assert!(is_default_device_set(default, Some(home)));
+        assert!(!is_default_device_set(default, None));
+        assert!(!is_default_device_set(Path::new("/farm/sims"), Some(home)));
+        assert!(!is_default_device_set(Path::new("/Users/me/Library/Developer/CoreSimulator/Devices/UDID"), Some(home)));
+    }
+
     fn rt(name: &str, id: &str, available: bool) -> RuntimeInfo {
         RuntimeInfo {
             identifier: id.into(),

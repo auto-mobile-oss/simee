@@ -393,12 +393,20 @@ fn gather_sized(s: &mut dyn crate::Ctx, platform: Option<Platform>, sizes: bool)
     Ok((items, notes))
 }
 
+/// The `links` queries for `sets`: the default set's (no `set`), then each custom set's. A set that
+/// is the default one (`storage` lists its devices with its path) is not asked a second time, and
+/// is never passed as `set`, which would record it as a custom set (#4172).
+fn link_queries(sets: &[String], home: Option<&Path>) -> Vec<Value> {
+    let custom = sets.iter().filter(|set| !sim_core::device::is_default_device_set(Path::new(set), home));
+    std::iter::once(json!({})).chain(custom.map(|set| json!({"set": set}))).collect()
+}
+
 /// Each device id's links (`links`), kept links and CoreSimulator's watch pairs alike: those of
 /// the default set and of each of `sets`.
 fn links(s: &mut dyn crate::Ctx, sets: &[String]) -> Result<BTreeMap<String, Vec<String>>, String> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let queries = std::iter::once(json!({})).chain(sets.iter().map(|set| json!({"set": set})));
-    for q in queries {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    for q in link_queries(sets, home.as_deref()) {
         for link in s.call("links", &q)?.as_array().into_iter().flatten() {
             let id = link["id"].as_str().unwrap_or("a link").to_owned();
             for m in link["members"].as_array().into_iter().flatten() {
@@ -687,9 +695,9 @@ struct Live<'a> {
 
 /// The `set` a `delete` of a simulator in `home` names: empty for the default set.
 fn set_param(home: Option<&str>) -> Value {
-    let default = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Developer/CoreSimulator/Devices"));
+    let user = std::env::var_os("HOME").map(PathBuf::from);
     match home {
-        Some(h) if default.as_deref() != Some(Path::new(h)) => json!(h),
+        Some(h) if !sim_core::device::is_default_device_set(Path::new(h), user.as_deref()) => json!(h),
         _ => json!(""),
     }
 }
