@@ -129,7 +129,7 @@ fn steps_and_times_are_checked() {
 
 #[test]
 fn yaml_errors_carry_a_position_and_unknown_keys_are_refused() {
-    let e = parse(&SYNTH.replace("title:", "titel:")).expect_err("unknown key");
+    let e = parse(&SYNTH.replace("title:", "subtitle:")).expect_err("unknown key");
     assert!(e.line > 0, "{e}");
     assert!(parse(&format!("{SYNTH}\nbogus: 1\n")).is_err());
 }
