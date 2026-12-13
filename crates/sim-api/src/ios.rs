@@ -2738,6 +2738,13 @@ impl crate::a11y_audit::Target for AuditTarget<'_> {
     }
 }
 
+/// `a11y_audit` through `reader`. The device is resolved first, on the call's set, so a bad
+/// parameter is refused after the service answers, as for every iOS method (#409).
+fn audit(s: &mut Session, p: &Value, reader: A11yReader) -> Result<Value, String> {
+    s.device(p)?;
+    crate::a11y_audit::run_stored(&mut AuditTarget(A11yTarget { s, p, reader }), p)
+}
+
 /// One series pass over the booted simulators (#664, `crate::frames::record_series`): each one's
 /// frame monitor started if it isn't running (on a thread of its own, with a backoff after a
 /// failure, so the pass never waits on one), and the last `window_s` seconds of the running ones
@@ -5769,8 +5776,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             p,
             s,
             |_| None,
-            (|_| Ok(()), |s, ()| crate::a11y_audit::run_stored(&mut AuditTarget(A11yTarget { s, p, reader: A11yReader::Helper }), p)),
-            (|_| Ok(()), |s, ()| crate::a11y_audit::run_stored(&mut AuditTarget(A11yTarget { s, p, reader: A11yReader::Translator }), p)),
+            (|_| Ok(()), |s, ()| audit(s, p, A11yReader::Helper)),
+            (|_| Ok(()), |s, ()| audit(s, p, A11yReader::Translator)),
         ),
         m if INPUT_METHODS.contains(&m) => input(s, m, p),
         "rotate" => {
