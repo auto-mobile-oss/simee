@@ -22,7 +22,7 @@ printf 'exit 0\n' >"$work/scripts/sub/test-b.sh"
 printf 'exit 1\n' >"$work/scripts/test-excepted.sh"
 printf '# needs: no-such-tool-4027\nexit 1\n' >"$work/scripts/test-needs.sh"
 printf '# comment\n\nscripts/test-excepted.sh|elsewhere.yml|needs a hypervisor\n' >"$work/ex.txt"
-run() { bash "$runner" --root "$work" --exceptions "${EX:-$work/ex.txt}" --jobs 2 "$@" 2>&1; }
+run() { bash "$runner" --root "$work" --exceptions "${EX:-$work/ex.txt}" --jobs 2 2>&1; }
 
 out=$(run)
 rc=$?
@@ -62,7 +62,8 @@ check "--jobs 0 is a usage error (2)" "$([ $? = 2 ] && echo ok)"
 
 # The real list: valid, and every entry's test exists, so --list on this tree succeeds.
 check "this tree's exceptions are valid" "$(is bash "$runner" --list)"
-check "--list names a real test and no excepted one" "$(bash "$runner" --list | grep -q 'scripts/test-ci-scope.sh' && ! bash "$runner" --list | grep -q 'test-x86-boot-stage' && echo ok)"
+listed=$(bash "$runner" --list)
+check "--list names a real test and no excepted one" "$(grep -q 'scripts/test-ci-scope.sh' <<<"$listed" && ! grep -q 'test-x86-boot-stage' <<<"$listed" && echo ok)"
 
 [ "$fails" = 0 ] || {
   echo "$fails failed"

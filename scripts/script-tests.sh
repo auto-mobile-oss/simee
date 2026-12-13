@@ -31,19 +31,47 @@ fi
 
 while [ $# -gt 0 ]; do
   case $1 in
-    --jobs) jobs=${2:?--jobs needs a number}; shift 2 ;;
-    --root) root=$(cd "${2:?--root needs a directory}" && pwd); shift 2 ;;
-    --exceptions) exceptions=${2:?--exceptions needs a file}; shift 2 ;;
-    --list) list=1; shift ;;
-    -h | --help) sed -n '2,13p' "$0"; exit 0 ;;
-    *) echo "usage: scripts/script-tests.sh [--jobs N] [--root DIR] [--exceptions FILE] [--list]" >&2; exit 2 ;;
+    --jobs)
+      jobs=${2:?--jobs needs a number}
+      shift 2
+      ;;
+    --root)
+      root=$(cd "${2:?--root needs a directory}" && pwd)
+      shift 2
+      ;;
+    --exceptions)
+      exceptions=${2:?--exceptions needs a file}
+      shift 2
+      ;;
+    --list)
+      list=1
+      shift
+      ;;
+    -h | --help)
+      sed -n '2,13p' "$0"
+      exit 0
+      ;;
+    *)
+      echo "usage: scripts/script-tests.sh [--jobs N] [--root DIR] [--exceptions FILE] [--list]" >&2
+      exit 2
+      ;;
   esac
 done
-case $jobs in '' | *[!0-9]* | 0) echo "script-tests: --jobs must be a positive number" >&2; exit 2 ;; esac
+case $jobs in
+  '' | *[!0-9]* | 0)
+    echo "script-tests: --jobs must be a positive number" >&2
+    exit 2
+    ;;
+  *) ;;
+esac
 [ -n "$exceptions" ] || exceptions=$root/scripts/script-tests-exceptions.txt
 cd "$root" || exit 1
 
-trim() { local s=$1; s=${s#"${s%%[![:space:]]*}"}; printf %s "${s%"${s##*[![:space:]]}"}"; }
+trim() {
+  local s=$1
+  s=${s#"${s%%[![:space:]]*}"}
+  printf %s "${s%"${s##*[![:space:]]}"}"
+}
 
 # The exceptions: validate every line, then remember the paths.
 skip=$'\n'
@@ -52,7 +80,7 @@ n=0
 if [ -f "$exceptions" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
-    case $line in '' | '#'*) continue ;; esac
+    case $line in '' | '#'*) continue ;; *) ;; esac
     IFS='|' read -r path where why extra <<<"$line"
     path=$(trim "$path") where=$(trim "$where") why=$(trim "$why")
     if [ -z "$path" ] || [ -z "$where" ] || [ -z "$why" ] || [ -n "${extra:-}" ]; then
@@ -76,10 +104,10 @@ fi
 tests=()
 skipped=()
 while IFS= read -r t; do
-  case $skip in *$'\n'"$t"$'\n'*) continue ;; esac
+  case $skip in *$'\n'"$t"$'\n'*) continue ;; *) ;; esac
   if [ "${SCRIPT_TESTS_STRICT:-0}" != 1 ]; then
     miss=""
-    for tool in $(sed -n '1,5s/^# needs: //p' "$t"); do command -v "$tool" >/dev/null 2>&1 || miss="$miss $tool"; done
+    for tool in $(sed -n '1,5s/^# needs: //p' "$t" | tr '\n' ' '); do command -v "$tool" >/dev/null 2>&1 || miss="$miss $tool"; done
     if [ -n "$miss" ]; then
       skipped+=("$t (needs${miss})")
       continue
@@ -92,7 +120,10 @@ if [ "$list" = 1 ]; then
   exit 0
 fi
 for t in ${skipped[@]+"${skipped[@]}"}; do echo "skip         $t"; done
-[ ${#tests[@]} -gt 0 ] || { echo "script-tests: no test-*.sh found under $root/scripts" >&2; exit 1; }
+[ ${#tests[@]} -gt 0 ] || {
+  echo "script-tests: no test-*.sh found under $root/scripts" >&2
+  exit 1
+}
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/script-tests.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -113,4 +144,7 @@ for t in "${tests[@]}"; do
   fi
 done
 echo "script-tests: ${#tests[@]} tests, ${#failed[@]} failed, $(($(date +%s) - total)) s wall, $jobs at once"
-[ ${#failed[@]} -eq 0 ] || { echo "script-tests: failed: ${failed[*]}" >&2; exit 1; }
+[ ${#failed[@]} -eq 0 ] || {
+  echo "script-tests: failed: ${failed[*]}" >&2
+  exit 1
+}
