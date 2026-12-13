@@ -776,7 +776,7 @@ not a space. `simee://device/{device}…` is read as
 A resource is served only when the server serves the tool it reads through (`processes` is the
 `debug` toolset's, `prefs_read` the `prefs` toolset's, `runtimes`, `device_types` and
 `form_factors` the `lifecycle` toolset's, `links` (both link resources) the `lifecycle`
-toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` toolset's): a client of the
+toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` toolset's, and the prototype guide and starters the `debug` toolset's, since `prototype` is there): a client of the
 default `core` server can't read, list, template or subscribe to them, and a read says which
 toolset has it. `resources/list` includes each device's resources that apply to it (screens for a booted device,
 logs and processes for a booted iOS one, apps for an iOS one), and `resources/templates/list` all

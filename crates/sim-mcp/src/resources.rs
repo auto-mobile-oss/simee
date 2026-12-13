@@ -881,6 +881,13 @@ mod tests {
         assert!(parse("simee://prototype/guide/more").is_none());
         // They read through the `prototype` tool: a server without it doesn't serve them.
         assert!(canonical(prototype_guide::GUIDE, &all).is_some());
+        let core = Toolsets::default();
+        let core_list = list(&fake, &core);
+        assert!(!core_list.iter().any(|r| r["uri"].as_str().is_some_and(|u| u.starts_with("simee://prototype/"))));
+        for uri in [prototype_guide::GUIDE.to_owned(), prototype_guide::starter_uri(&prototype_guide::STARTERS[0])] {
+            assert!(canonical(&uri, &core).is_none(), "{uri}");
+            assert!(read(&fake, &core, &uri).is_err(), "{uri}");
+        }
     }
 
     #[test]
