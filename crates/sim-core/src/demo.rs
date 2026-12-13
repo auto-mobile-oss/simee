@@ -402,6 +402,23 @@ impl Clip {
         Ok(())
     }
 
+    /// Each step's `action` names something real: a device step a method of the API (`is_method`),
+    /// a scene step a change a `scene_play` step makes (`is_scene_step`). A window step's verb is
+    /// the desktop's own and has no table here, so it is not checked.
+    pub fn check_actions(&self, is_method: impl Fn(&str) -> bool, is_scene_step: impl Fn(&str) -> bool) -> Result<(), DemoError> {
+        for (i, s) in self.steps.iter().enumerate() {
+            let (known, what) = match s.target {
+                Target::Device => (is_method(&s.action), "an API method"),
+                Target::Scene => (is_scene_step(&s.action), "a scene step"),
+                Target::Window => continue,
+            };
+            if !known {
+                return Err(err(format!("step {}: action `{}` is not {what}", i + 1, s.action)));
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the clip renders with no device.
     pub fn synthetic(&self) -> bool {
         self.setup.devices.is_empty()

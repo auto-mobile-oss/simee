@@ -7,7 +7,7 @@ setup:
   layout: scene
   environment: studio
 steps:
-  - {at_s: 0.5, target: scene, action: spin, with: {degrees: 90, duration_ms: 3000, ease: in_out}}
+  - {at_s: 0.5, target: scene, action: spin, with: {degrees: 90, duration_ms: 3000, ease: in_out_cubic}}
   - {at_s: 4.0, target: scene, action: focus, with: {duration_ms: 1500}}
 camera:
   rig: orbit

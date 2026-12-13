@@ -2228,6 +2228,29 @@ enum DemoCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Renders a clip that needs no device to an MP4 (a clip that needs a device or macOS is refused).
+    Render {
+        /// The clip file, `demos/<area>/<feature>.yaml`.
+        clip: String,
+        /// The video file to write.
+        #[arg(long)]
+        out: String,
+        /// `draft` (320x180, 15 fps) or `final` (1280x720, 30 fps; the default).
+        #[arg(long)]
+        quality: Option<String>,
+        /// The benchmarks file captions are checked against (default `docs/benchmarks.md` beside `demos`).
+        #[arg(long)]
+        benchmarks: Option<String>,
+        /// Replace `--out` if it exists.
+        #[arg(long)]
+        overwrite: bool,
+        /// Plan the frames and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the method's JSON answer.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// `simee golden`'s commands.
@@ -4342,12 +4365,29 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
     Ok(())
 }
 
-/// `simee demo list`: the clips, one line each (or as JSON); relative `--dir` and `--benchmarks` are the shell's.
+/// `simee demo list` and `render`: the clips, one line each (or as JSON), or a clip rendered; relative paths are the shell's.
 fn demo(command: DemoCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write) -> Result<()> {
-    let DemoCmd::List { dir, benchmarks, json } = command;
     // The server may run elsewhere: name the paths from this shell's directory.
     let absolute = |p: Option<String>| -> Result<Option<String>> {
         p.map(|p| Ok(std::env::current_dir()?.join(p).to_string_lossy().into_owned())).transpose()
+    };
+    let (dir, benchmarks, json) = match command {
+        DemoCmd::List { dir, benchmarks, json } => (dir, benchmarks, json),
+        DemoCmd::Render { clip, out: video, quality, benchmarks, overwrite, dry_run, json } => {
+            let params = json!({
+                "clip": absolute(Some(clip))?, "out": absolute(Some(video))?, "quality": quality,
+                "benchmarks": absolute(benchmarks)?, "overwrite": overwrite, "dry_run": dry_run,
+            });
+            let r = call("demo_render", params)?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else if let Some(path) = r["path"].as_str() {
+                writeln!(out, "{path}: {} frames at {} fps, {} bytes", text(&r["frames"]), text(&r["fps"]), text(&r["bytes"]))?;
+            } else {
+                writeln!(out, "{}: {} frames at {} fps ({})", text(&r["clip"]), text(&r["frames"]), text(&r["fps"]), text(&r["state"]))?;
+            }
+            return Ok(());
+        }
     };
     let (dir, benchmarks) = (absolute(dir)?, absolute(benchmarks)?);
     let (dir, benchmarks) = match (dir, benchmarks) {
@@ -7286,6 +7326,15 @@ mod tests {
             Ok(Cmd::Golden { command: GoldenCmd::Ensure { profile: Some(ref p), rebuild: false, .. } }) if p == "slim"
         ));
         assert!(matches!(parse(&["demo", "list"]), Ok(Cmd::Demo { command: DemoCmd::List { json: false, dir: None, .. } })));
+        assert!(matches!(
+            parse(&["demo", "render", "demos/scene/spin.yaml", "--out", "o.mp4", "--quality", "draft"]),
+            Ok(Cmd::Demo { command: DemoCmd::Render { dry_run: false, overwrite: false, quality: Some(ref q), .. } }) if q == "draft"
+        ));
+        assert!(matches!(
+            parse(&["demo", "render", "demos/scene/spin.yaml", "--out", "o.mp4", "--overwrite"]),
+            Ok(Cmd::Demo { command: DemoCmd::Render { overwrite: true, .. } })
+        ));
+        assert!(parse(&["demo", "render", "demos/scene/spin.yaml"]).is_err(), "--out is required");
         assert!(matches!(parse(&["boot-many", "a"]), Ok(Cmd::BootMany { park_spare: None, .. })), "none parked unless asked");
         assert!(matches!(parse(&["park", "a"]), Ok(Cmd::Park { force: false, .. })));
         assert!(matches!(parse(&["device-lease", "a"]), Ok(Cmd::DeviceLease { ref action, ttl: None, .. }) if action == "status"));

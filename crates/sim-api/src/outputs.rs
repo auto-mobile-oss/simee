@@ -1259,6 +1259,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             needs?: ["macos"|"ios-simulator"|"android-emulator"|"synthetic"], synthetic?: boolean, steps?: number, error?: string}]}"#,
     ),
     (
+        "demo_render",
+        r#"{clip: string, quality: "draft"|"final", duration_s: number, state: "planned"|"finished", frames: number, fps: number, width: number,
+            height: number, duration_ms: number, renderer: "software", rendered?: number, path?: string, bytes?: number, warnings: [string]}"#,
+    ),
+    (
         "pools",
         r#"{pools: [{name: string, platform?: "android"|"ios", warm_min?: number, max?: number|null, idle_ttl_s?: number, max_uses?: number,
             park?: boolean, quarantine_after?: number, candidates?: [string], verdict?: "admit"|"hold"|"backoff", held_by?: string|null,
