@@ -323,3 +323,15 @@ fn unattended_fixes_are_android_installs_only() {
     assert_eq!(fixes[0]["params"]["items"], json!(["platform-tools"]));
     assert!(unattended_fixes(&json!({})).is_empty());
 }
+
+#[test]
+fn the_encoder_report_names_the_encoder_or_the_way_to_get_one() {
+    let on = encoder_report(HostOs::Linux, true);
+    assert_eq!((on["h264"].as_bool(), on["encoder"].as_str(), on["reason"].is_null()), (Some(true), Some("OpenH264"), true));
+    let off = encoder_report(HostOs::Linux, false);
+    assert_eq!((off["h264"].as_bool(), off["encoder"].is_null()), (Some(false), true));
+    assert!(off["reason"].as_str().is_some_and(|r| r.contains("openh264")), "{off}");
+    assert_eq!(encoder_report(HostOs::MacOs, true)["encoder"], "VideoToolbox");
+    let win = encoder_report(HostOs::Windows, false);
+    assert!(win["reason"].as_str().is_some_and(|r| r.contains("#250")), "{win}");
+}
