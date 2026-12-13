@@ -328,17 +328,11 @@ pub fn section(s: &State, t: Theme) -> El {
     for g in &groups {
         let k = g.key();
         c = c.child(
-            text(format!(
-                "{} · {} · {} ({} reclaimable)",
-                g.title(),
-                g.rows.len(),
-                human_bytes(g.bytes),
-                human_bytes(g.reclaimable_bytes)
-            ))
-            .key(format!("disk-group-{k}"))
-            .font(type_::SECTION)
-            .color(t.text_secondary)
-            .padding(2.0),
+            text(format!("{} · {} · {} ({} reclaimable)", g.title(), g.rows.len(), human_bytes(g.bytes), human_bytes(g.reclaimable_bytes)))
+                .key(format!("disk-group-{k}"))
+                .font(type_::SECTION)
+                .color(t.text_secondary)
+                .padding(2.0),
         );
         for (n, &i) in g.rows.iter().enumerate() {
             c = c.child(item_row(&rows[i], &format!("{k}-{n}"), d.selected.contains(rows[i].target()), idle, now, t));
