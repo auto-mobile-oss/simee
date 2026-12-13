@@ -269,6 +269,7 @@ fn the_ios_accessibility_settings_screen_has_no_chevron_or_scroll_bar_duplicates
     let dups = of(&r, Rule::DuplicateLabel);
     assert!(!dups.iter().any(|(_, m)| m.ends_with("\"chevron\"")), "an accessory inside a row is not a stop: {dups:?}");
     assert_eq!(r.summary[&Rule::DuplicateLabel], 0, "{dups:?}");
+    assert_eq!(r.summary[&Rule::FocusOrder], 0, "a cell listed twice is one stop: {:?}", of(&r, Rule::FocusOrder));
     assert!(!dups.iter().any(|(_, m)| m.contains("scroll bar")), "a scroll bar is not a control: {dups:?}");
     assert!(
         r.findings.iter().filter(|f| f.rule == Rule::DuplicateLabel).all(|f| f.severity == Severity::Warning && f.criterion == "2.4.6")
@@ -445,4 +446,14 @@ fn one_cell_listed_under_two_parents_is_one_control() {
     c.native.insert("ax_id".into(), serde_json::json!("cell-1"));
     let tree = group("0", vec![group("0.0", vec![a]), group("0.1", vec![group("0.1.0", vec![b])]), c]);
     assert_eq!(audit(&tree, Some(1.0)).summary[&Rule::DuplicateLabel], 0);
+}
+
+#[test]
+fn a_pinned_header_listed_after_its_scroller_is_not_a_jump() {
+    let mut scroller = group("0.0", vec![text("a", 100), text("b", 300)]);
+    scroller.role = Role::ScrollView;
+    scroller.bounds = Some(Bounds { x: 0, y: 0, width: 400, height: 1000 });
+    let header = text("0.1", 20);
+    let r = audit(&group("0", vec![scroller, header]), Some(1.0));
+    assert_eq!(r.summary[&Rule::FocusOrder], 0, "{:?}", r.findings);
 }

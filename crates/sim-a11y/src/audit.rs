@@ -13,7 +13,7 @@
 //! Android's `density / 160`, iOS's screen scale. The caller passes it, and when it is `None` the
 //! rules that need it say so in [`Report::not_evaluated`]; nothing is evaluated against a guess.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
@@ -186,7 +186,7 @@ pub fn evaluate(root: &A11yNode, px_per_unit: Option<f64>) -> (Vec<Finding>, Vec
     findings.extend(unlabeled_inputs(&nodes, scale, &mut not_evaluated));
     findings.extend(duplicate_labels(&nodes));
     findings.extend(missing_heading(root, &nodes, &mut not_evaluated));
-    findings.extend(focus_order(&nodes));
+    findings.extend(focus_order(root, &nodes));
     (findings, not_evaluated)
 }
 
@@ -360,16 +360,17 @@ fn nested(a: &A11yNode, b: &A11yNode) -> bool {
 /// and one box.
 fn same_control(a: &A11yNode, b: &A11yNode) -> bool {
     let ax = |n: &A11yNode| n.native.get("ax_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
-    a.bounds.is_some() && a.bounds == b.bounds || ax(a).is_some() && ax(a) == ax(b)
+    a.bounds.is_some() && a.bounds == b.bounds && a.label == b.label || ax(a).is_some() && ax(a) == ax(b)
 }
 
 /// `duplicate-label`: a clickable element whose label an earlier clickable element (in reading
 /// order) already has, unless one holds the other. A screen reader user hears two controls with the
 /// same name and can't tell them apart; the tree doesn't say what each does, so this is a warning.
 fn duplicate_labels(nodes: &[&A11yNode]) -> Vec<Finding> {
+    let ids = clickable_ids(nodes);
     let mut seen: BTreeMap<String, Vec<&A11yNode>> = BTreeMap::new();
     let mut out = Vec::new();
-    for n in nodes.iter().copied().filter(|n| clickable(n) && n.role != Role::Slider && !not_a_stop(n, nodes)) {
+    for n in nodes.iter().copied().filter(|n| clickable(n) && n.role != Role::Slider && !not_a_stop(n, &ids)) {
         let Some(label) = normalized_label(n) else { continue };
         let group = seen.entry(label).or_default();
         if let Some(first) = group.first().filter(|_| !group.iter().any(|g| nested(g, n) || same_control(g, n))) {
@@ -422,12 +423,40 @@ fn missing_heading(root: &A11yNode, nodes: &[&A11yNode], not_evaluated: &mut Vec
 /// Not a stop of its own for a screen reader: the user can't interact with it (iOS's
 /// `user_interaction_enabled`), or it isn't clickable itself and a clickable ancestor holds it,
 /// which is read as one element. A clickable element inside a clickable one is still a stop.
-fn not_a_stop(n: &A11yNode, nodes: &[&A11yNode]) -> bool {
+fn not_a_stop(n: &A11yNode, clickable_ids: &BTreeSet<&str>) -> bool {
     n.native.get("user_interaction_enabled").and_then(|v| v.as_bool()) == Some(false)
-        || (!clickable(n)
-            && nodes
-                .iter()
-                .any(|m| clickable(m) && m.id != n.id && n.id.strip_prefix(m.id.as_str()).is_some_and(|rest| rest.starts_with('.'))))
+        || (!clickable(n) && n.id.match_indices('.').any(|(i, _)| clickable_ids.contains(&n.id[..i])))
+}
+
+/// The ids of the clickable elements: ids are paths, so an ancestor's id is a prefix up to a dot.
+fn clickable_ids<'a>(nodes: &[&'a A11yNode]) -> BTreeSet<&'a str> {
+    nodes.iter().filter(|n| clickable(n)).map(|n| n.id.as_str()).collect()
+}
+
+/// The ids of elements drawn over a scroller: a sibling of a scrolling container, inside its box,
+/// at any depth (a pinned section header). They are read where the reader lists them, not where
+/// they sit, so they aren't compared against the stops around them.
+fn pinned<'a>(n: &'a A11yNode, out: &mut BTreeSet<&'a str>) {
+    for scroller in n.children.iter().filter(|c| c.role == Role::ScrollView) {
+        let Some(area) = scroller.bounds else { continue };
+        for sibling in n.children.iter().filter(|c| c.role != Role::ScrollView) {
+            overlay_inside(sibling, &area, out);
+        }
+    }
+    for c in &n.children {
+        pinned(c, out);
+    }
+}
+
+fn overlay_inside<'a>(n: &'a A11yNode, area: &Bounds, out: &mut BTreeSet<&'a str>) {
+    if n.bounds
+        .is_some_and(|b| b.x >= area.x && b.y >= area.y && b.x + b.width <= area.x + area.width && b.y + b.height <= area.y + area.height)
+    {
+        out.insert(n.id.as_str());
+    }
+    for c in &n.children {
+        overlay_inside(c, area, out);
+    }
 }
 
 /// A clickable element with a clickable one inside it: the inner ones are the stops.
@@ -445,17 +474,23 @@ fn skipped_for_order(n: &A11yNode) -> bool {
 /// `focus-order`: a content element with no content element inside it whose box sits above the
 /// previous one in reading order by more than a row. Moving sideways or down is how reading
 /// goes in either direction of writing; jumping back up is what a screen reader user can't predict.
-fn focus_order(nodes: &[&A11yNode]) -> Vec<Finding> {
-    let leaves: Vec<&A11yNode> = nodes
-        .iter()
-        .copied()
-        .filter(|n| {
-            is_content(n)
-                && !skipped_for_order(n)
-                && !not_a_stop(n, nodes)
-                && (if clickable(n) { !holds_clickable(n) } else { n.children.iter().all(|c| content_leaves(c) == 0) })
-        })
-        .collect();
+fn focus_order(root: &A11yNode, nodes: &[&A11yNode]) -> Vec<Finding> {
+    let ids = clickable_ids(nodes);
+    let mut overlays = BTreeSet::new();
+    pinned(root, &mut overlays);
+    let mut leaves: Vec<&A11yNode> = Vec::new();
+    for n in nodes.iter().copied().filter(|n| {
+        is_content(n)
+            && !skipped_for_order(n)
+            && !overlays.contains(n.id.as_str())
+            && !not_a_stop(n, &ids)
+            && (if clickable(n) { !holds_clickable(n) } else { n.children.iter().all(|c| content_leaves(c) == 0) })
+    }) {
+        // The iOS reader lists a cell under two parents: its second copy isn't another stop.
+        if !leaves.iter().any(|l| same_control(l, n)) {
+            leaves.push(n);
+        }
+    }
     let mut out = Vec::new();
     for pair in leaves.windows(2) {
         let (Some(prev), Some(next)) = (pair[0].bounds, pair[1].bounds) else { continue };
