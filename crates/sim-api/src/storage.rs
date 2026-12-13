@@ -199,6 +199,8 @@ pub(crate) const UNSIZED_NOTE: &str = "sizes weren't measured (sizes: false): as
 
 pub(crate) fn listing(items: &[Item], notes: &[String], now_unix: u64) -> Value {
     let totals = model::totals(items);
+    // An AVD's snapshots are inside its bytes already: leave them out of the grand totals.
+    let whole = totals.iter().filter(|(k, _)| **k != model::AVD_SNAPSHOT).map(|(_, t)| t);
     let listed: Vec<Value> = items
         .iter()
         .map(|i| {
@@ -214,9 +216,9 @@ pub(crate) fn listing(items: &[Item], notes: &[String], now_unix: u64) -> Value 
     json!({
         "items": listed,
         "totals": totals,
-        "bytes": totals.values().map(|t| t.bytes).sum::<u64>(),
-        "private_bytes": totals.values().map(|t| t.private_bytes).sum::<u64>(),
-        "reclaimable_bytes": totals.values().map(|t| t.reclaimable_bytes).sum::<u64>(),
+        "bytes": whole.clone().map(|t| t.bytes).sum::<u64>(),
+        "private_bytes": whole.clone().map(|t| t.private_bytes).sum::<u64>(),
+        "reclaimable_bytes": whole.map(|t| t.reclaimable_bytes).sum::<u64>(),
         "suggestions": model::suggestions(items, now_unix),
         "note": UPPER_BOUND_NOTE,
         "notes": notes,
@@ -347,6 +349,8 @@ fn gather_sized(s: &mut crate::methods::Session, platform: Option<Platform>, siz
             !(gone && dangling.iter().any(|d| d.name == i.id && d.home == i.home))
         });
         items.extend(dangling);
+        let snapshots = avd_snapshots(&items, sizes);
+        items.extend(snapshots);
         if platform.is_none() {
             crate::progress::call_progress("reading recordings");
             match recordings(sizes) {
@@ -505,6 +509,83 @@ pub(crate) fn dangling_inis(home: &Path) -> Vec<Item> {
     out
 }
 
+/// The emulator snapshots of each AVD in `items` (`<avd>/snapshots/<name>`, the stock layout), one
+/// item each with its size and its directory's modification time. They inherit the AVD's running
+/// and kept state, so a running AVD's snapshots are protected. A rule never selects one (see
+/// [`model::AVD_SNAPSHOT`]); the AVD's own `bytes` already include them.
+pub(crate) fn avd_snapshots(items: &[Item], sized: bool) -> Vec<Item> {
+    let mut out: Vec<Item> = Vec::new();
+    for avd in items.iter().filter(|i| i.source == "avd" && i.broken.is_none()) {
+        let Some(dir) = avd.path.as_deref().map(|p| Path::new(p).join("snapshots")) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+            .collect();
+        names.sort();
+        for name in names {
+            let path = dir.join(&name);
+            let t = mtime(&path);
+            out.push(Item {
+                platform: Some(Platform::Android),
+                kind: Some(Kind::Snapshot),
+                source: model::AVD_SNAPSHOT.into(),
+                id: model::avd_snapshot_id(&avd.id, &name),
+                name: format!("{} / {name}", avd.name),
+                path: Some(path.to_string_lossy().into_owned()),
+                last_used_unix: t,
+                last_used_from: t.map(|_| "mtime".to_owned()),
+                in_use: avd.in_use,
+                in_use_by: avd.in_use_by.clone(),
+                kept: avd.kept,
+                home: avd.home.clone(),
+                depends_on: Some(avd.id.clone()),
+                ..Item::default()
+            });
+        }
+    }
+    if sized {
+        let paths: Vec<PathBuf> = out.iter().filter_map(|i| i.path.as_ref().map(PathBuf::from)).collect();
+        // Silent: the progress steps are the inventory's items, and these are inside them.
+        let canceled = crate::progress::call_canceled;
+        if let Some(sizes) = crate::sizer::sizes(&paths, crate::sizer::workers(), &mut |_, _, _| {}, &canceled) {
+            for (i, b) in out.iter_mut().zip(sizes) {
+                i.bytes = Some(b);
+            }
+        }
+    }
+    out
+}
+
+/// Removes one emulator snapshot, after checking again that it is a plain directory directly in
+/// `<avd>/snapshots` and that its AVD isn't running. Returns the bytes it held.
+pub(crate) fn remove_avd_snapshot(item: &Item) -> Result<u64, String> {
+    let path = item.path.as_deref().map(PathBuf::from).ok_or("it has no path")?;
+    let snapshots = path.parent().ok_or("it has no parent directory")?;
+    if snapshots.file_name().is_none_or(|n| n != "snapshots") {
+        return Err(format!("{} isn't in an AVD's snapshots directory", path.display()));
+    }
+    if std::fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?.file_type().is_symlink() || !path.is_dir() {
+        return Err(format!("{} isn't a plain directory", path.display()));
+    }
+    if let Some(avd) = snapshots.parent()
+        && let Some(why) = running_avd(avd)
+    {
+        return Err(why);
+    }
+    let bytes = crate::tooling::allocated(&path);
+    std::fs::remove_dir_all(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(bytes)
+}
+
+/// Why the AVD in `avd` (its `<name>.avd` directory) is running, or `None`: the emulator's own check,
+/// settled the way `delete` does.
+fn running_avd(avd: &Path) -> Option<String> {
+    let name = avd.file_stem()?.to_string_lossy().into_owned();
+    emu_avd::running_blocker(&name, avd, None).map(|_| format!("its AVD {name} is running: shut it down first"))
+}
+
 /// Removes a broken stub, after checking again that it is one: a plain (non-symlink) `.avd`
 /// directory directly in its AVD home with no config and no disk, or a plain `.ini` there whose
 /// target is still gone. Returns the bytes it held.
@@ -551,6 +632,10 @@ pub(crate) trait Host {
     /// Removes a CoreSimulator per-device temp or log directory, after checking its device again.
     fn remove_leftover(&mut self, item: &Item) -> Result<u64, String>;
     fn delete_recording(&mut self, item: &Item) -> Result<(), String>;
+    /// Removes one emulator snapshot of an AVD that isn't running.
+    fn remove_snapshot(&mut self, item: &Item) -> Result<u64, String> {
+        remove_avd_snapshot(item)
+    }
     /// What a trim of the simulator `item` removes (#2751), measured.
     fn trim_plan(&mut self, item: &Item) -> Result<crate::storage_trim::Plan, String>;
     /// Removes from the simulator `item` the pieces `planned` names, after checking it again.
@@ -832,6 +917,13 @@ fn run(
     }
     for item in by(Action::RemoveStub) {
         match host.remove_stub(item) {
+            Ok(b) => record(item, "deleted", None, Some(b), &mut results),
+            Err(e) => record(item, "failed", Some(e), None, &mut results),
+        }
+    }
+    // Snapshots go before their AVDs, which a selection may hold too.
+    for item in by(Action::DeleteSnapshot) {
+        match host.remove_snapshot(item) {
             Ok(b) => record(item, "deleted", None, Some(b), &mut results),
             Err(e) => record(item, "failed", Some(e), None, &mut results),
         }

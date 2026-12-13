@@ -124,6 +124,16 @@ pub const UPPER_BOUND_NOTE: &str = "bytes are allocated bytes per item; APFS clo
      another) share blocks, so totals of bytes are an upper bound of what deleting frees. private_bytes (macOS) is what deleting \
      that item alone frees, so its total is a lower bound for deleting clones together";
 
+/// The `source` of an emulator snapshot inside an AVD (`<avd>/snapshots/<name>`). Its `bytes` are
+/// already in its AVD's, so [`totals`] counts them apart under this key, and a rule never selects
+/// one: only a named item does (#1495, owner decision 2026-12-07).
+pub const AVD_SNAPSHOT: &str = "avd_snapshot";
+
+/// The id of the snapshot `name` of the AVD `avd`.
+pub fn avd_snapshot_id(avd: &str, name: &str) -> String {
+    format!("{avd}/{name}")
+}
+
 /// What `sim-api` read beside the inventory, keyed so [`from_inventory`] can attach it.
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
@@ -383,6 +393,10 @@ pub fn matches(item: &Item, rule: &Rule, now_unix: u64) -> bool {
     if rule.platform.is_some_and(|p| item.platform != Some(p)) {
         return false;
     }
+    // An emulator snapshot is only ever removed by a person's explicit choice, never by a rule.
+    if item.source == AVD_SNAPSHOT && rule.items.is_empty() {
+        return false;
+    }
     // A trim takes data off a simulator and keeps it, and a dedupe shares a simulator's files and
     // keeps it: nothing else is trimmed or deduped (#2751, #2750).
     if (rule.trim || rule.dedupe) && !is_trimmable(item) {
@@ -468,6 +482,8 @@ pub enum Action {
     /// Removing a CoreSimulator per-device temp or log directory whose device is gone, after
     /// checking again that it is one (#2748).
     RemoveLeftover,
+    /// Removing one emulator snapshot directory of an AVD that isn't running.
+    DeleteSnapshot,
     /// `tooling_cleanup`'s plan, limited to this item (images, runtimes, goldens, caches): its own
     /// checks (pins, the lock file, Xcode's pairings) still apply.
     ToolingCleanup,
@@ -503,6 +519,7 @@ pub fn action(item: &Item) -> Action {
         "avd" | "sim_device" => Action::Delete,
         "recording" => Action::RecordingDelete,
         "coresim_tmp" | "coresim_log" => Action::RemoveLeftover,
+        AVD_SNAPSHOT => Action::DeleteSnapshot,
         _ => Action::ToolingCleanup,
     }
 }
@@ -543,11 +560,13 @@ pub struct Total {
     pub reclaimable_bytes: u64,
 }
 
+/// Totals by kind name, and `avd_snapshot` apart: those bytes are inside their AVDs' already, so a
+/// sum over every key counts them twice (leave that key out of a grand total).
 pub fn totals(items: &[Item]) -> BTreeMap<&'static str, Total> {
     let mut out: BTreeMap<&'static str, Total> = BTreeMap::new();
     for item in items {
         let Some(kind) = item.kind else { continue };
-        let t = out.entry(kind.name()).or_default();
+        let t = out.entry(if item.source == AVD_SNAPSHOT { AVD_SNAPSHOT } else { kind.name() }).or_default();
         let b = item.bytes.unwrap_or(0);
         t.count += 1;
         t.bytes += b;
@@ -898,6 +917,38 @@ mod tests {
         // Booted yesterday: `unused_days` no longer takes it.
         let rule = Rule { unused_days: Some(14), kinds: vec![Kind::Device], ..Rule::default() };
         assert!(!matches(&udid, &rule, NOW) && matches(&by("UDID-1"), &Rule { unused_days: Some(0), ..rule }, NOW));
+    }
+
+    #[test]
+    fn an_avd_snapshot_is_only_ever_chosen_by_name() {
+        let snap = Item {
+            platform: Some(Platform::Android),
+            kind: Some(Kind::Snapshot),
+            source: AVD_SNAPSHOT.into(),
+            id: avd_snapshot_id("pixel", "old"),
+            bytes: Some(10),
+            in_use: Some(false),
+            last_used_unix: Some(NOW - 90 * DAY),
+            ..Item::default()
+        };
+        for rule in [
+            Rule { unused_days: Some(1), ..Rule::default() },
+            Rule { unused_days: Some(1), kinds: vec![Kind::Snapshot], ..Rule::default() },
+            Rule { orphaned: true, ..Rule::default() },
+            Rule { created_by: Some("test".into()), ..Rule::default() },
+        ] {
+            assert!(!matches(&snap, &rule, NOW), "{rule:?}");
+        }
+        assert!(matches(&snap, &Rule { items: vec!["pixel/old".into()], ..Rule::default() }, NOW));
+        assert_eq!(action(&snap), Action::DeleteSnapshot);
+        let mut running = snap.clone();
+        running.in_use = Some(true);
+        assert!(protection(&running).is_some());
+        let t = totals(&[
+            snap.clone(),
+            Item { kind: Some(Kind::Snapshot), source: "golden".into(), bytes: Some(5), in_use: Some(false), ..Item::default() },
+        ]);
+        assert_eq!((t[AVD_SNAPSHOT].count, t["snapshot"].count), (1, 1), "apart from the goldens");
     }
 
     #[test]

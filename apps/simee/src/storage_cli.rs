@@ -411,6 +411,7 @@ fn short_source(s: &str) -> &str {
     match s {
         "orphan_avd_dir" => "orphan",
         "dangling_ini" => "ini",
+        "avd_snapshot" => "avd snap",
         "system_image" => "image",
         "sim_device" => "simulator",
         "sim_runtime" => "runtime",
