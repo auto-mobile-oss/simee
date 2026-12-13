@@ -727,7 +727,7 @@ mod tests {
         assert_eq!(reparked.expect("park")["frozen"], json!(true));
         // Within a loaded host's seconds of 0, as the auto-unpark test allows; never near -30 s.
         // The park runs while the unpark steps the clock, so a loaded Mac lags it by up to
-        // 1.6 s (measured), which the millisecond skew shows: allow -5 s.
+        // 1.6 s (measured), which the millisecond skew shows: allow -5 s, here and after the next unpark.
         let slack = crate::android_system::host_epoch_s() - parked_at + 1;
         let record = records.read(n).expect("read").expect("parked again");
         assert!(record.wall_skew_ms.is_some_and(|s| (-5000..=slack * 1000).contains(&s)), "the lag was recorded: {record:?}");
@@ -737,7 +737,7 @@ mod tests {
         let u = unpark_device(&records, &android, &d, true, Duration::from_secs(10)).expect("unpark");
         assert_eq!(u["clock_stepped_ms"], json!(30_000), "{u}");
         let skew = guest_skew_ms(&android, &d);
-        assert!(skew.is_some_and(|s| (-2000..=(slack + 1) * 1000).contains(&s)), "the guest's clock was left behind: {skew:?}");
+        assert!(skew.is_some_and(|s| (-5000..=(slack + 1) * 1000).contains(&s)), "the guest's clock was left behind: {skew:?}");
     }
 
     #[test]

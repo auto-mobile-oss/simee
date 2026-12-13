@@ -11,8 +11,10 @@
 //!   runs the rest in order. Closing the host resumes. At most 500 are held: a queue that refills while paused drops the newest past that and counts them (`overflowed`).
 //! - The host's own buttons are not `Action`s, so they never enter the ring.
 
+#[cfg(not(test))]
+use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
 use rune::tok::{Theme, type_};
@@ -31,11 +33,24 @@ pub struct Ui {
     pub tree_digest: Option<u64>,
 }
 
+#[cfg(not(test))]
 static LOG: OnceLock<Mutex<ActionLog>> = OnceLock::new();
 
 /// The process's action ring.
+#[cfg(not(test))]
 pub fn log() -> MutexGuard<'static, ActionLog> {
     lock(LOG.get_or_init(|| Mutex::new(ActionLog::default())))
+}
+
+/// Under test, one ring per thread: `cargo test` runs every test in one process, and any test's
+/// `poll` records its actions, so a shared ring would hold other tests' actions. (Each thread's
+/// ring is leaked, a few KB per test thread.)
+#[cfg(test)]
+pub fn log() -> MutexGuard<'static, ActionLog> {
+    thread_local! {
+        static LOG: &'static Mutex<ActionLog> = Box::leak(Box::new(Mutex::new(ActionLog::default())));
+    }
+    lock(LOG.with(|l| *l))
 }
 
 /// The Actions panel's snapshot: the ring and the gate.

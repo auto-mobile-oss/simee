@@ -3,9 +3,10 @@
 //! `ANDROID_AVD_HOME`, and an image only one of them uses must not look unreferenced (#859, #834).
 //!
 //! `<state dir>/tooling/registry.json`: `{"avd_homes": [entry], "device_sets": [entry]}`, each
-//! entry `{"path", "first_seen_unix", "last_seen_unix"}`. Appended by `create`, `clone` and
-//! `import`, under `registry.lock` so concurrent servers don't drop each other's entries.
-//! `tooling_inventory` only reads it (it is cataloged read-only). Nothing is removed: a home
+//! entry `{"path", "first_seen_unix", "last_seen_unix"}`. Appended by `create`, `clone`
+//! and `import`, and by any other successful call that used a non-default iOS device set (#2748),
+//! under `registry.lock` so concurrent servers don't drop each other's entries.
+//! `tooling_inventory`, `storage` and `reclaim` only read it (they are cataloged read-only). Nothing is removed: a home
 //! that's gone is reported as missing, never forgotten silently, and a file that doesn't parse is
 //! kept aside as `registry.json.corrupt-<unix time>` before a new one starts, never overwritten.
 

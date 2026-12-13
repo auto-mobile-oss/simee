@@ -213,6 +213,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "seconds" if matches!(method, "record_ring" | "record_save") => Int,
         // profile_vm (#186): the window in seconds and the sampling rate in Hz, both whole.
         "seconds" | "rate" if method == "profile_vm" => Int,
+        // audio_synthesize (#2950): words per minute, whole.
+        "rate" if method == "audio_synthesize" => Int,
         // screenshot_compare and screen_compare (#3044): two sources, an observe frame, masks and the thresholds.
         "a" | "b" | "frame" if matches!(method, "screenshot_compare" | "screen_compare") => Str,
         "mask" if method == "screenshot_compare" => Objects,
@@ -298,6 +300,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // system and clock (#2446): do not disturb's filter, one scale for the three animations, the
         // screen-off timeout, and the clock's Unix time and signed offset in seconds.
         "dnd" => Str,
+        // a11y_audit (#672): the WCAG level (aa, aaa) and a region of the screen's pixels.
+        "level" if method == "a11y_audit" => Str,
         "animation_scale" | "time_s" | "offset_s" => Num,
         "screen_timeout_ms" => Int,
         // settings (#2444): an Android user id or `current` (a number is taken too).

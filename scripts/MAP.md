@@ -52,6 +52,7 @@
 - `release/` (`install.sh` and `install.ps1`, the install line attached to every release, #3672: this host's CLI archive, checked against its `.sha256` before unpacking, into a user directory on PATH, then `simee setup`; `test-install.sh` tests install.sh against fixture archives; release.yml's packaging: `make-dmg.sh`, `simee.app` in a `.dmg` with an Applications link; `macos-sign.sh`, Developer ID signing and notarization; `windows-msi.sh`, the per-user MSI with WiX (release.yml, windows-install.yml); `windows-sign.sh`, Authenticode; each signing step skipped without its secrets, docs/release-packages.md)
 - `rust-wrappers.sh`: sourced by `cloud-env-setup.sh` and `hive-repair.sh`: the `/usr/local/bin` wrappers for `cargo`, `rustc`, `rustup` and the other toolchain tools, carrying `RUSTUP_HOME` and `CARGO_HOME`, written the same way by both
 - `sccache-env.sh`: opt-in shared sccache for local builds: `RUSTC_WRAPPER`, one cache dir, `SCCACHE_BASEDIRS`, and `--lane` for `CARGO_INCREMENTAL=0` (#2595)
+- `script-tests.sh`: runs every `scripts/**/test-*.sh` several at once, times each, names every failure; reads `script-tests-exceptions.txt` (`path|where it runs instead|why`), which it validates (#4027)
 - `sim-core-modules.py`: sim-core's module coupling (#2634): per module its lines, what it uses, what uses it, the crates outside, the cycles and the leaves; `--json`, `--detail`; each step of the split (#2633) reruns it
 - `sdk-shim.sh` (SDK overlay whose `emulator` is simee)
 - `tcg-bench.py` (an image under plain QEMU TCG with stock's disk layout: the software-mode CPU spike, no KVM or GPU needed).
@@ -71,6 +72,7 @@
 - `test-low-disk.sh`: `low-disk.sh`: when the mode applies, what it sets and prunes, and the preflight refusal
 - `test-sim-core-modules.sh`: `sim-core-modules.py` on a fixture tree: the edges, the cycle, leaves, outside crates, stable JSON
 - `test-sccache-env.sh`: `sccache-env.sh` with a fake `sccache`: what it sets and keeps, `run`, the refusal without sccache
+- `test-script-tests.sh`: `script-tests.sh` on a fixture tree: a failing new test fails the run, exceptions without a reason or for a missing file fail, `# needs:` skips
 - `test-windows-matrix-summary.sh`: `windows-matrix-summary.sh` on fixture cell files
 - `test-winget-manifest.sh`: `winget-manifest.sh`: the three files, their fields and layout, `--sha256-file`, `--url` and `--id`, and the inputs it refuses
 - `test-worktree-init.sh`: `worktree-init.sh` with fake `uname`, `cp` and `cargo`: refusals, spaces in paths, which fingerprints are stripped
