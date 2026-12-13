@@ -3,6 +3,7 @@ package prototype
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -37,8 +38,15 @@ fun ChecksScreen() {
         Button(onClick = { }, modifier = Modifier) { Text("Save") }
     }
 }
+// warning: checks is not exported (textField)
+// warning: validateOn is not exported (textField)
 // warning: node type slider is not exported
+// warning: checks is not exported (checkbox)
+// warning: validateOn is not exported (checkbox)
+// warning: checks is not exported (switch)
+// warning: validateOn is not exported (switch)
 // warning: node type radioGroup is not exported
 // warning: node type datePicker is not exported
 // warning: node type timePicker is not exported
-// warning: action emit is not exported
+// warning: enabledWhen is not exported (button)
+// warning: action emit is not exported (unsupported, unknown state key or a value that does not fit the state's type)

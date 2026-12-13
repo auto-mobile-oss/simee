@@ -3,6 +3,7 @@ package prototype
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,7 +28,7 @@ fun PrototypeScreen() {
         Card(modifier = Modifier) {
             Column {
                 Row(modifier = Modifier) {
-                    Text(text = "A", modifier = Modifier.background(MaterialTheme.colorScheme.primaryContainer).padding(start = 8.dp, top = 4.dp, end = 8.dp, bottom = 4.dp))
+                    Text(text = "A", modifier = Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer).padding(start = 8.dp, top = 4.dp, end = 8.dp, bottom = 4.dp))
                     Text(text = "Alexey", modifier = Modifier, style = MaterialTheme.typography.titleMedium)
                 }
                 Text(text = "Shipped the overlay components.", modifier = Modifier)
@@ -40,7 +41,7 @@ fun PrototypeScreen() {
         Card(modifier = Modifier) {
             Column {
                 Row(modifier = Modifier) {
-                    Text(text = "B", modifier = Modifier.background(MaterialTheme.colorScheme.primaryContainer).padding(start = 8.dp, top = 4.dp, end = 8.dp, bottom = 4.dp))
+                    Text(text = "B", modifier = Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer).padding(start = 8.dp, top = 4.dp, end = 8.dp, bottom = 4.dp))
                     Text(text = "Bea", modifier = Modifier, style = MaterialTheme.typography.titleMedium)
                 }
                 Text(text = "Reviewing the spec today.", modifier = Modifier)
@@ -61,8 +62,7 @@ fun PrototypeScreen() {
     }
 }
 // warning: visibleWhen is not exported (card)
-// warning: style.cornerRadius has no usable value
-// warning: action emit is not exported
+// warning: action emit is not exported (unsupported, unknown state key or a value that does not fit the state's type)
 // warning: visibleWhen is not exported (text)
 // warning: repeat is not exported (column)
 // warning: checkbox without a declared state key is not exported

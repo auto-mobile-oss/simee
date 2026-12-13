@@ -3,6 +3,7 @@ package prototype
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -28,7 +29,8 @@ fun VariantsScreen() {
         // bottomSheet node is not exported
     }
 }
+// warning: safeAreaPadding is not exported (column)
 // warning: node type tabBar is not exported
 // warning: node type pager is not exported
-// warning: action setPage is not exported
+// warning: action setPage is not exported (unsupported, unknown state key or a value that does not fit the state's type)
 // warning: node type bottomSheet is not exported

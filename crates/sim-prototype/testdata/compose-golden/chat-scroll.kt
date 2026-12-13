@@ -3,6 +3,7 @@ package prototype
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,7 +34,14 @@ fun ChatScrollScreen() {
         }
     }
 }
+// warning: atEndKey is not exported (scroll)
+// warning: onStartReached is not exported (scroll)
+// warning: reverse is not exported (scroll)
+// warning: stickToEnd is not exported (scroll)
 // warning: repeat is not exported (column)
 // warning: visibleWhen is not exported (button)
-// warning: action scrollTo is not exported
+// warning: action scrollTo is not exported (unsupported, unknown state key or a value that does not fit the state's type)
+// warning: safeAreaPadding is not exported (row)
+// warning: imeAction is not exported (textField)
+// warning: onSubmit is not exported (textField)
 // warning: node type iconButton is not exported

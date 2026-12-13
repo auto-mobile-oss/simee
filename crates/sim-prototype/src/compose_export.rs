@@ -164,6 +164,7 @@ pub fn export_compose(spec: &Value, options: &ComposeOptions) -> Result<ComposeE
     for import in [
         "androidx.compose.foundation.*",
         "androidx.compose.foundation.layout.*",
+        "androidx.compose.foundation.shape.CircleShape",
         "androidx.compose.foundation.shape.RoundedCornerShape",
         "androidx.compose.material3.*",
         "androidx.compose.runtime.*",
@@ -230,7 +231,7 @@ fn kotlin_string(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
             c => out.push(c),
@@ -245,13 +246,35 @@ fn comment_text(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ' ') { c } else { '?' }).take(120).collect()
 }
 
-/// A `Float`/`Dp` literal body: finite, no exponent.
+/// Largest magnitude a number literal is written for; a spec past it is warned about.
+const MAX_NUMBER: f64 = 1e9;
+
+/// A `Float`/`Dp` literal body: finite, within `MAX_NUMBER`, no exponent.
 fn number(n: f64) -> Option<String> {
-    n.is_finite().then(|| if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", n as i64) } else { format!("{n}") })
+    (n.is_finite() && n.abs() <= MAX_NUMBER)
+        .then(|| if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", n as i64) } else { format!("{n}") })
 }
 
 fn dp(v: &Value) -> Option<String> {
     number(v.as_f64()?).map(|n| format!("{n}.dp"))
+}
+
+/// The node fields each type's renderer reads (`None`: a type that is not rendered); any other
+/// field is named in the warnings.
+fn allowed_fields(ty: &str) -> Option<&'static [&'static str]> {
+    const BASE: [&str; 3] = ["type", "id", "style"];
+    Some(match ty {
+        "column" | "row" | "box" | "card" | "list" => &["type", "id", "style", "testTag", "children"],
+        "scroll" => &["type", "id", "style", "testTag", "child", "children", "axis"],
+        "text" => &["type", "id", "style", "testTag", "text", "onTap"],
+        "button" => &["type", "id", "style", "testTag", "label", "onTap", "variant"],
+        "textField" => &["type", "id", "style", "testTag", "stateKey", "label", "placeholder"],
+        "checkbox" | "switch" | "toggle" => &["type", "id", "style", "testTag", "stateKey", "key"],
+        "divider" => &["type", "id", "style", "testTag", "orientation"],
+        "spacer" => &BASE,
+        "icon" | "image" => &["type", "id", "style", "testTag", "contentDescription", "name", "asset"],
+        _ => return None,
+    })
 }
 
 /// What encloses a node, for the modifiers only a scope offers (`weight`).
@@ -266,6 +289,8 @@ struct Cx<'a> {
     spec: &'a Value,
     /// State key to identifier, in key order.
     state: BTreeMap<String, String>,
+    /// The Kotlin type of each state key's initial value; `None` when it has no Kotlin form.
+    kinds: BTreeMap<String, Option<Kind>>,
     warnings: Vec<String>,
     seen: BTreeSet<String>,
 }
@@ -273,6 +298,8 @@ struct Cx<'a> {
 impl<'a> Cx<'a> {
     fn new(spec: &'a Value) -> Self {
         let mut state = BTreeMap::new();
+        let mut kinds = BTreeMap::new();
+        let mut warnings = Vec::new();
         let mut used = BTreeSet::new();
         if let Some(keys) = spec.get("state").and_then(Value::as_object) {
             for key in keys.keys() {
@@ -285,10 +312,19 @@ impl<'a> Cx<'a> {
                     ident = format!("{base}_{n}");
                     n += 1;
                 }
+                let kind = spec.get("state").and_then(|st| st.get(key)).and_then(kind_of);
+                if kind.is_none() {
+                    warnings.push(format!(
+                        "state {} has an initial value with no Kotlin form: its actions are not exported",
+                        comment_text(key)
+                    ));
+                }
+                kinds.insert(key.clone(), kind);
                 state.insert(key.clone(), ident);
             }
         }
-        Self { spec, state, warnings: Vec::new(), seen: BTreeSet::new() }
+        let seen = warnings.iter().cloned().collect();
+        Self { spec, state, kinds, warnings, seen }
     }
 
     fn warn(&mut self, what: String) {
@@ -356,6 +392,7 @@ impl<'a> Cx<'a> {
                     _ => None,
                 },
                 "alpha" => v.as_f64().and_then(number).map(|n| format!(".alpha({n}f)")),
+                "cornerRadius" if v.as_str() == Some("full") => Some(".clip(CircleShape)".to_owned()),
                 "cornerRadius" => dp(v).map(|d| format!(".clip(RoundedCornerShape({d}))")),
                 "background" => self.color(v).map(|c| format!(".background({c})")),
                 _ => padding(v),
@@ -396,9 +433,9 @@ impl<'a> Cx<'a> {
             self.warn("nodes nested deeper than 64 levels are not exported".to_owned());
             return;
         }
-        for field in ["visibleWhen", "repeat", "transition", "animate", "attentionLoop", "sharedKey", "shared"] {
-            if obj.contains_key(field) {
-                self.warn(format!("{field} is not exported ({})", comment_text(ty)));
+        if let Some(allowed) = allowed_fields(ty) {
+            for field in obj.keys().filter(|k| !allowed.contains(&k.as_str())) {
+                self.warn(format!("{} is not exported ({})", comment_text(field), comment_text(ty)));
             }
         }
         let modifier = self.modifier(obj, scope);
@@ -541,30 +578,83 @@ impl<'a> Cx<'a> {
     /// The `onClick` lambda: the node's `onTap` actions on state keys.
     fn click(&mut self, obj: &Map<String, Value>) -> String {
         let mut lines = Vec::new();
-        for action in obj.get("onTap").and_then(Value::as_array).into_iter().flatten() {
-            match self.action(action) {
-                Some(line) => lines.push(line),
-                None => {
-                    let ty = action.get("type").and_then(Value::as_str).unwrap_or("");
-                    self.warn(format!("action {} is not exported", comment_text(ty)));
+        match obj.get("onTap") {
+            None => {}
+            Some(Value::Array(actions)) => {
+                for action in actions {
+                    match self.action(action) {
+                        Some(line) => lines.push(line),
+                        None => {
+                            let ty = action.get("type").and_then(Value::as_str).unwrap_or("");
+                            self.warn(format!(
+                                "action {} is not exported (unsupported, unknown state key or a value that does not fit the state's type)",
+                                comment_text(ty)
+                            ));
+                        }
+                    }
                 }
             }
+            Some(_) => self.warn("onTap that is not a list of actions is not exported".to_owned()),
         }
         if lines.is_empty() { "{ }".to_owned() } else { format!("{{ {} }}", lines.join("; ")) }
     }
 
+    /// One action as a Kotlin statement; `None` when it has no Kotlin form or its value's kind
+    /// does not fit the state's initial value (the generated variable has that one type).
     fn action(&self, action: &Value) -> Option<String> {
-        let ident = self.state.get(action.get("key")?.as_str()?)?;
+        let key = action.get("key")?.as_str()?;
+        let ident = self.state.get(key)?;
+        let kind = (*self.kinds.get(key)?)?;
         match action.get("type")?.as_str()? {
-            "setState" => Some(format!("{ident} = {}", value(action.get("value")?)?)),
-            "increment" => Some(format!("{ident} += {}", number(action.get("by").and_then(Value::as_f64).unwrap_or(1.0))?)),
-            "toggle" => Some(format!("{ident} = !{ident}")),
+            "setState" => {
+                let v = action.get("value")?;
+                let given = kind_of(v)?;
+                match (kind, given) {
+                    (k, g) if k == g => Some(format!("{ident} = {}", value(v)?)),
+                    (Kind::Float, Kind::Int) => Some(format!("{ident} = {}f", value(v)?)),
+                    _ => None,
+                }
+            }
+            "increment" => {
+                let by = action.get("by").unwrap_or(&Value::Null);
+                let by = if by.is_null() { Value::from(1) } else { by.clone() };
+                match (kind, kind_of(&by)?) {
+                    (Kind::Int, Kind::Int) => Some(format!("{ident} += {}", value(&by)?)),
+                    (Kind::Float, Kind::Int | Kind::Float) => {
+                        Some(format!("{ident} += {}{}", value(&by)?, if kind_of(&by) == Some(Kind::Int) { "f" } else { "" }))
+                    }
+                    _ => None,
+                }
+            }
+            "toggle" if kind == Kind::Bool => Some(format!("{ident} = !{ident}")),
             _ => None,
         }
     }
 }
 
+/// The Kotlin type a JSON state value or action value maps to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Bool,
+    Int,
+    Float,
+    String,
+}
+
+/// `None` for null, arrays, objects and numbers past `MAX_NUMBER` (no literal is written).
+fn kind_of(v: &Value) -> Option<Kind> {
+    match v {
+        Value::Bool(_) => Some(Kind::Bool),
+        Value::String(_) => Some(Kind::String),
+        Value::Number(n) if n.as_f64().is_some_and(|f| f.abs() > MAX_NUMBER) => None,
+        Value::Number(n) if n.is_i64() => Some(Kind::Int),
+        Value::Number(_) => Some(Kind::Float),
+        _ => None,
+    }
+}
+
 fn value(v: &Value) -> Option<String> {
+    kind_of(v)?;
     match v {
         Value::Bool(b) => Some(b.to_string()),
         Value::String(s) => Some(kotlin_string(s)),
@@ -686,6 +776,65 @@ mod tests {
             { "type": "videoPlayer" }, { "type": "text", "text": "x", "visibleWhen": {"state": "a"} }
         ] } }));
         assert_eq!(out.warnings, ["node type videoPlayer is not exported", "visibleWhen is not exported (text)"]);
+    }
+
+    #[test]
+    fn actions_that_do_not_fit_the_states_type_are_skipped_with_a_warning() {
+        let out = export(
+            json!({ "id": "p", "state": { "n": 1, "f": 0.5, "s": "a", "b": false, "big": 5000000000i64 }, "root": { "type": "column", "children": [
+            { "type": "button", "label": "a", "onTap": [
+                { "type": "setState", "key": "n", "value": "now a string" },
+                { "type": "setState", "key": "n", "value": 2.5 },
+                { "type": "setState", "key": "f", "value": 3 },
+                { "type": "setState", "key": "s", "value": "ok" },
+                { "type": "increment", "key": "n", "by": -0.5 },
+                { "type": "increment", "key": "f", "by": -0.5 },
+                { "type": "increment", "key": "f" },
+                { "type": "increment", "key": "s" },
+                { "type": "toggle", "key": "n" },
+                { "type": "toggle", "key": "b" },
+                { "type": "setState", "key": "big", "value": 1 }
+            ] },
+            { "type": "button", "label": "b", "onTap": { "type": "toggle", "key": "b" } }
+        ] } }),
+        );
+        let src = &out.source;
+        assert!(src.contains("{ s_f = 3f; s_s = \"ok\"; s_f += -0.5f; s_f += 1f; s_b = !s_b }"), "{src}");
+        assert!(src.contains("var s_big by remember { mutableStateOf(\"\") }"), "{src}");
+        assert!(!src.contains("s_n ="), "{src}");
+        assert!(out.warnings.iter().any(|w| w.starts_with("action setState is not exported")), "{:?}", out.warnings);
+        assert!(out.warnings.iter().any(|w| w.starts_with("state big has an initial value")), "{:?}", out.warnings);
+        assert!(out.warnings.contains(&"onTap that is not a list of actions is not exported".to_owned()));
+    }
+
+    #[test]
+    fn any_field_the_renderer_does_not_read_is_named() {
+        let out = export(json!({ "id": "p", "root": { "type": "row", "onTap": [], "swipeActions": {}, "children": [
+            { "type": "box", "styleWhen": [], "onLongPress": [], "children": [] },
+            { "type": "button", "label": "x", "enabledWhen": {}, "icon": "home", "onDoubleTap": [] },
+            { "type": "list", "header": {}, "axis": "horizontal", "children": [] }
+        ] } }));
+        for w in [
+            "onTap is not exported (row)",
+            "swipeActions is not exported (row)",
+            "styleWhen is not exported (box)",
+            "onLongPress is not exported (box)",
+            "enabledWhen is not exported (button)",
+            "icon is not exported (button)",
+            "onDoubleTap is not exported (button)",
+            "header is not exported (list)",
+            "axis is not exported (list)",
+        ] {
+            assert!(out.warnings.contains(&w.to_owned()), "{w}: {:?}", out.warnings);
+        }
+    }
+
+    #[test]
+    fn bidi_controls_are_escaped_and_full_corners_are_circles() {
+        assert_eq!(kotlin_string("a\u{202e}b\u{2066}"), "\"a\\u202eb\\u2066\"");
+        assert_eq!(number(2e9), None);
+        let out = export(json!({ "id": "p", "root": { "type": "box", "style": { "cornerRadius": "full" }, "children": [] } }));
+        assert!(out.source.contains("Modifier.clip(CircleShape)"), "{}", out.source);
     }
 
     #[test]
