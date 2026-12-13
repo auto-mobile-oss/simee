@@ -35,13 +35,15 @@ git init -q "$repo"
 git -C "$repo" config user.email t@example.com
 git -C "$repo" config user.name t
 commit() { git -C "$repo" add -A && git -C "$repo" commit -q -m "$1"; }
-mkdir -p "$repo/crates/a/src" "$repo/crates/a/tests" "$repo/crates/b/src" "$repo/desktop" "$repo/target/ci"
+mkdir -p "$repo/crates/a/src" "$repo/crates/a/tests" "$repo/crates/b/src" "$repo/desktop" "$repo/tear" "$repo/target/ci"
 printf '[package]\nname = "simee-a"\n' >"$repo/crates/a/Cargo.toml"
 echo 'pub fn a() {}' >"$repo/crates/a/src/lib.rs"
 echo 'pub fn util() {}' >"$repo/crates/a/src/util.rs"
 echo '#[test] fn t() {}' >"$repo/crates/a/tests/t.rs"
 echo 'pub fn b() {}' >"$repo/crates/b/src/lib.rs"
 echo '[package]' >"$repo/desktop/Cargo.toml"
+echo '[package]' >"$repo/tear/Cargo.toml"
+echo '# lock' >"$repo/tear/Cargo.lock"
 echo /target >"$repo/.gitignore"
 commit base
 base=$(git -C "$repo" rev-parse HEAD)
@@ -152,6 +154,8 @@ with_change "a removed test target purges" 1 'git rm -q crates/a/tests/t.rs'
 with_change "a renamed test target purges" 1 'git mv crates/a/tests/t.rs crates/a/tests/u.rs'
 with_change "a removed module does not purge" 0 'git rm -q crates/a/src/util.rs'
 with_change "the desktop's manifest does not purge" 0 'echo "# d" >>desktop/Cargo.toml'
+with_change "the tear workspace's manifest does not purge" 0 'echo "# t" >>tear/Cargo.toml'
+with_change "the tear workspace's lockfile does not purge" 0 'echo "# t" >>tear/Cargo.lock'
 with_change "an added file does not purge" 0 'echo x >crates/b/src/new.rs'
 
 [ "$fails" = 0 ] || exit 1

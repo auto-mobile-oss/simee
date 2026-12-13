@@ -286,7 +286,6 @@ scripts/cargo-recover.sh
 scripts/check-imports.sh
 scripts/check-merge.sh
 scripts/check-new-crates.sh
-scripts/check.sh
 scripts/ci-scope.py
 scripts/golden-bench.sh
 scripts/install-hooks.sh
