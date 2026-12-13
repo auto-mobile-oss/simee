@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# needs: jq
 # Tests for scripts/ci/cache-prune.sh against a saved `actions/caches` answer:
 #
 #   bash scripts/ci/test-cache-prune.sh

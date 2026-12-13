@@ -24,7 +24,8 @@
 # keep it outside the checkout.
 #   inc-a11y, inc-body, inc-recording, inc-form_factor
 #              a warm `cargo test --workspace --no-run`, then one timed after a one-line change in
-#              crates/sim-core/src/a11y/wire.rs, body/mod.rs, recording/mod.rs, form_factor.rs;
+#              crates/sim-a11y/src/wire.rs, crates/sim-body/src/lib.rs, crates/sim-recording/src/lib.rs,
+#              crates/sim-core/src/form_factor.rs (the first three moved out of sim-core in the split);
 #              also records how many crates it compiled (cargo's "Compiling" lines)
 # Whole check:
 #   check      scripts/check.sh --all, warm        (an uncounted run first, then the timed one;
@@ -70,6 +71,9 @@ done
 leaf_file=${BUILD_TIMES_LEAF_FILE:-$BENCH_REPO/apps/simee/src/main.rs}
 core_file=${BUILD_TIMES_CORE_FILE:-$BENCH_REPO/crates/sim-core/src/lib.rs}
 core_src=$BENCH_REPO/crates/sim-core/src
+a11y_file=$BENCH_REPO/crates/sim-a11y/src/wire.rs
+body_file=$BENCH_REPO/crates/sim-body/src/lib.rs
+recording_file=$BENCH_REPO/crates/sim-recording/src/lib.rs
 timings_dir=${BUILD_TIMES_TIMINGS_DIR:-}
 
 # The files a run has changed, as "file|backup|mtime reference" lines in $edited. restore_all puts
@@ -108,9 +112,9 @@ edit_file() {
 end_edit() { restore_all; }
 
 if [ "$dry_run" = 1 ]; then
-  for f in "$leaf_file" "$core_file" "$core_src/a11y/wire.rs" "$core_src/body/mod.rs" "$core_src/recording/mod.rs" "$core_src/form_factor.rs"; do
+  for f in "$leaf_file" "$core_file" "$a11y_file" "$body_file" "$recording_file" "$core_src/form_factor.rs"; do
     before=$(cksum <"$f") || bench_die "can't read $f"
-    mtime=$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f")
+    mtime=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f")
     edit_file "$f" "dry run"
     [ "$(cksum <"$f")" != "$before" ] || bench_die "$f was not changed"
     if [ -n "${BUILD_TIMES_DRY_FAIL:-}" ]; then
@@ -119,7 +123,7 @@ if [ "$dry_run" = 1 ]; then
     fi
     end_edit
     [ "$(cksum <"$f")" = "$before" ] || bench_die "$f was not restored"
-    [ "$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f")" = "$mtime" ] || bench_die "$f's modification time was not restored"
+    [ "$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f")" = "$mtime" ] || bench_die "$f's modification time was not restored"
     echo "ok: $f changed and restored"
   done
   echo "plan: builds [$only], $BENCH_ROUNDS round(s); incremental builds change $leaf_file (leaf) and $core_file (core); check runs scripts/check.sh --all"
@@ -226,9 +230,9 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
       core) incremental "sim-core incremental" "$core_file" ;;
       ci) ci_build "ci clean" "" ;;
       ci4) ci_build "ci clean -j 4" 4 ;;
-      inc-a11y) incremental_test "a11y change" "$core_src/a11y/wire.rs" ;;
-      inc-body) incremental_test "body change" "$core_src/body/mod.rs" ;;
-      inc-recording) incremental_test "recording change" "$core_src/recording/mod.rs" ;;
+      inc-a11y) incremental_test "a11y change" "$a11y_file" ;;
+      inc-body) incremental_test "body change" "$body_file" ;;
+      inc-recording) incremental_test "recording change" "$recording_file" ;;
       inc-form_factor) incremental_test "form_factor change" "$core_src/form_factor.rs" ;;
       check)
         if warm "$BENCH_REPO" scripts/check.sh --all; then
@@ -242,4 +246,4 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     rm -rf "$target"
   done
 done
-bench_finish "" "Clean builds into an empty CARGO_TARGET_DIR: workspace = cargo test --no-run, desktop = cd desktop && cargo test --no-run, emu = cargo build --release -p simee-emu. Incremental: cargo build --workspace in a warm target dir after a one-line change to apps/simee/src/main.rs (leaf) or crates/sim-core/src/lib.rs (sim-core). check = scripts/check.sh --all, warm. ci = cargo test --workspace --no-run --profile ci --timings into an empty target dir (ci clean -j 4: with -j 4). a11y/body/recording/form_factor change = cargo test --workspace --no-run in a warm target dir after a one-line change to crates/sim-core/src/a11y/wire.rs, body/mod.rs, recording/mod.rs or form_factor.rs."
+bench_finish "" "Clean builds into an empty CARGO_TARGET_DIR: workspace = cargo test --no-run, desktop = cd desktop && cargo test --no-run, emu = cargo build --release -p simee-emu. Incremental: cargo build --workspace in a warm target dir after a one-line change to apps/simee/src/main.rs (leaf) or crates/sim-core/src/lib.rs (sim-core). check = scripts/check.sh --all, warm. ci = cargo test --workspace --no-run --profile ci --timings into an empty target dir (ci clean -j 4: with -j 4). a11y/body/recording/form_factor change = cargo test --workspace --no-run in a warm target dir after a one-line change to crates/sim-a11y/src/wire.rs, crates/sim-body/src/lib.rs, crates/sim-recording/src/lib.rs or crates/sim-core/src/form_factor.rs."
