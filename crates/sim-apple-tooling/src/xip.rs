@@ -28,8 +28,8 @@ const XAR_MAGIC: u32 = 0x7861_7221;
 const XAR_HEADER_LEN: u64 = 28;
 /// A table of contents past this size is not an Xcode xip (they are a few kilobytes).
 const MAX_TOC: u64 = 64 << 20;
-/// A pbzx chunk past this size is corrupt (Xcode's are 16 MiB).
-const MAX_CHUNK: u64 = 1 << 30;
+/// A pbzx chunk past this size is refused (Xcode's are 16 MiB).
+const MAX_CHUNK: u64 = 64 << 20;
 const ODC_HEADER_LEN: usize = 76;
 const ODC_MAGIC: &[u8] = b"070707";
 const TRAILER: &str = "TRAILER!!!";
@@ -123,11 +123,15 @@ pub fn read_xar<R: Read + Seek>(r: &mut R) -> Result<Xar, XipError> {
     r.read_exact(&mut compressed).map_err(|_| XipError::NotXar("table of contents is cut short".into()))?;
     let mut xml = String::new();
     flate2::read::ZlibDecoder::new(&compressed[..])
-        .take(MAX_TOC)
+        .take(MAX_TOC + 1)
         .read_to_string(&mut xml)
         .map_err(|e| XipError::NotXar(format!("table of contents: {e}")))?;
+    if xml.len() as u64 > MAX_TOC {
+        return Err(XipError::NotXar("table of contents is implausibly large".into()));
+    }
     let files = parse_toc(&xml)?;
-    Ok(Xar { heap_start: header_len + packed, files })
+    let heap_start = header_len.checked_add(packed).ok_or_else(|| XipError::NotXar("offset out of range".into()))?;
+    Ok(Xar { heap_start, files })
 }
 
 /// The files of a xar table of contents. A small tag scanner: the table is machine-written and
@@ -242,16 +246,18 @@ struct Chunk {
 /// Reads the pbzx header, then chunks from `r`, which must end at the stream's end.
 struct PbzxReader<R> {
     r: R,
+    /// Bytes of the stream not yet read.
+    left: u64,
 }
 
 impl<R: Read> PbzxReader<R> {
-    fn new(mut r: R) -> Result<Self, XipError> {
+    fn new(mut r: R, len: u64) -> Result<Self, XipError> {
         let mut h = [0u8; 12];
         r.read_exact(&mut h).map_err(|_| XipError::Pbzx("shorter than a pbzx header".into()))?;
         if &h[..4] != b"pbzx" {
             return Err(XipError::Pbzx("no `pbzx` magic".into()));
         }
-        Ok(PbzxReader { r })
+        Ok(PbzxReader { r, left: len.saturating_sub(12) })
     }
 
     /// The next chunk, or `None` at a clean end.
@@ -267,12 +273,35 @@ impl<R: Read> PbzxReader<R> {
         }
         let size = be_u64(&h[0..8]);
         let stored_len = be_u64(&h[8..16]);
-        if size > MAX_CHUNK || stored_len > MAX_CHUNK {
+        self.left = self.left.saturating_sub(16);
+        if size > MAX_CHUNK || stored_len > MAX_CHUNK || stored_len > self.left {
             return Err(XipError::Pbzx(format!("a chunk of {size}/{stored_len} bytes")));
         }
         let mut stored = vec![0u8; stored_len as usize];
         self.r.read_exact(&mut stored).map_err(|_| XipError::Pbzx("a chunk is cut short".into()))?;
+        self.left -= stored_len;
         Ok(Some(Chunk { size, stored }))
+    }
+}
+
+/// A sink that fails once more than `cap` bytes arrive, so a chunk that expands past its declared
+/// size is stopped, not buffered.
+struct Capped {
+    buf: Vec<u8>,
+    cap: usize,
+}
+
+impl Write for Capped {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.buf.len() + data.len() > self.cap {
+            return Err(io::Error::other("a chunk expands past its declared size"));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -280,8 +309,9 @@ fn decode_chunk(c: Chunk) -> Result<Vec<u8>, XipError> {
     if c.stored.len() as u64 == c.size {
         return Ok(c.stored);
     }
-    let mut out = Vec::with_capacity(c.size as usize);
+    let mut out = Capped { buf: Vec::with_capacity(c.size as usize), cap: c.size as usize };
     lzma_rs::xz_decompress(&mut &c.stored[..], &mut out).map_err(|e| XipError::Pbzx(format!("xz: {e}")))?;
+    let out = out.buf;
     if out.len() as u64 != c.size {
         return Err(XipError::Pbzx(format!("a chunk decoded to {} bytes, not {}", out.len(), c.size)));
     }
@@ -321,8 +351,9 @@ pub fn expand<R: Read + Seek + Send>(r: &mut R, dest: &Path, opts: &ExpandOption
     if content.encoding != "application/octet-stream" && !content.encoding.is_empty() {
         return Err(XipError::Unsupported(format!("`Content` is encoded as {}", content.encoding)));
     }
-    r.seek(SeekFrom::Start(xar.heap_start + content.offset))?;
-    let pbzx = PbzxReader::new(r.take(content.length))?;
+    let start = xar.heap_start.checked_add(content.offset).ok_or_else(|| XipError::NotXar("offset out of range".into()))?;
+    r.seek(SeekFrom::Start(start))?;
+    let pbzx = PbzxReader::new(r.take(content.length), content.length)?;
     fs::create_dir_all(dest)?;
     let mut cpio = CpioWriter::new(dest.to_path_buf());
     let chunks = decode_in_order(pbzx, opts, |data| cpio.feed(data))?;
@@ -561,24 +592,26 @@ impl CpioWriter {
                     // A later name of a file already written: link it, and take the bytes if this
                     // entry carries them (newc puts them on the last name).
                     Some(first) if h.size == 0 => {
-                        remove_if_exists(&path)?;
+                        self.check_link_source(&first, name)?;
+                        self.replace(&path)?;
                         fs::hard_link(&first, &path)?;
                         self.stats.files += 1;
                         Sink::Skip
                     }
                     Some(first) => {
-                        remove_if_exists(&path)?;
+                        self.check_link_source(&first, name)?;
+                        self.replace(&path)?;
                         fs::hard_link(&first, &path)?;
                         self.stats.files += 1;
-                        Sink::File(BufWriter::with_capacity(1 << 20, fs::OpenOptions::new().write(true).truncate(true).open(&path)?), 0)
+                        Sink::File(BufWriter::with_capacity(1 << 20, open_existing(&path)?), 0)
                     }
                     None => {
-                        remove_if_exists(&path)?;
+                        self.replace(&path)?;
                         if h.nlink > 1 {
                             self.links.insert(key, path.clone());
                         }
                         self.stats.files += 1;
-                        Sink::File(BufWriter::with_capacity(1 << 20, File::create(&path)?), 0)
+                        Sink::File(BufWriter::with_capacity(1 << 20, fs::OpenOptions::new().write(true).create_new(true).open(&path)?), 0)
                     }
                 }
             }
@@ -605,15 +638,34 @@ impl CpioWriter {
             }
             Sink::Link(target) => {
                 let target = String::from_utf8(target).map_err(|_| XipError::Cpio("a symlink target is not UTF-8".into()))?;
-                remove_if_exists(&entry.path)?;
+                self.replace(&entry.path)?;
                 make_symlink(&target, &entry.path)?;
                 self.stats.symlinks += 1;
-                // A symlink may now sit where a later entry's parent is expected.
-                self.checked_parent = None;
             }
             Sink::Skip => {}
         }
         Ok(())
+    }
+
+    /// Remove whatever is at `path` and forget what was recorded at or under it: a hard-link
+    /// source, a directory mode to apply at the end, the verified parent.
+    fn replace(&mut self, path: &Path) -> io::Result<()> {
+        remove_if_exists(path)?;
+        self.links.retain(|_, p| !p.starts_with(path));
+        self.dir_modes.retain(|(p, _)| !p.starts_with(path));
+        self.checked_parent = None;
+        Ok(())
+    }
+
+    /// A hard link's source must still be a regular file with no symlink on its way.
+    fn check_link_source(&mut self, first: &Path, name: &str) -> Result<(), XipError> {
+        if let Some(parent) = first.parent() {
+            self.ensure_parent(parent, name)?;
+        }
+        match fs::symlink_metadata(first) {
+            Ok(m) if m.is_file() => Ok(()),
+            _ => Err(XipError::UnsafePath(name.to_string())),
+        }
     }
 
     /// Create `parent` if missing and refuse a path that runs through a symlink.
@@ -643,10 +695,24 @@ impl CpioWriter {
         }
         // Children before parents, so a read-only directory is sealed last.
         while let Some((path, mode)) = self.dir_modes.pop() {
-            set_dir_mode(&path, mode)?;
+            if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                set_dir_mode(&path, mode)?;
+            }
         }
         Ok(self.stats)
     }
+}
+
+/// Open a file that exists for writing from the start, never following a symlink.
+fn open_existing(path: &Path) -> io::Result<File> {
+    let mut o = fs::OpenOptions::new();
+    o.write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW);
+    }
+    o.open(path)
 }
 
 fn remove_if_exists(path: &Path) -> io::Result<()> {

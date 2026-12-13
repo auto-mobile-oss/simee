@@ -89,9 +89,30 @@ fn xip(payload: &[u8], step: usize) -> Vec<u8> {
     xar(&[("Metadata", b"<plist/>"), ("Content", &pbzx(payload, step))])
 }
 
+/// Remove a tree whose directories an expansion may have made read-only.
+fn rm(dir: &Path) {
+    #[cfg(unix)]
+    fn unseal(dir: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(m) = fs::symlink_metadata(dir) else { return };
+        if !m.is_dir() {
+            return;
+        }
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o755));
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            unseal(&e.path());
+        }
+    }
+    #[cfg(unix)]
+    unseal(dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
 fn scratch(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("simee-xip-{tag}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!("simee-xip-{tag}-{}-{n}", std::process::id()));
+    rm(&d);
     fs::create_dir_all(&d).unwrap();
     d
 }
@@ -112,10 +133,9 @@ fn sample() -> Vec<u8> {
 
 #[test]
 fn expands_files_across_chunk_boundaries_in_parallel() {
-    let dest = scratch("ok");
     let payload = sample();
-    for (threads, window, step) in [(1, 1, 61), (4, 3, 97), (8, 16, 1 << 20)] {
-        let _ = fs::remove_dir_all(&dest);
+    for (n, (threads, window, step)) in [(1, 1, 61), (4, 3, 97), (8, 16, 1 << 20)].into_iter().enumerate() {
+        let dest = scratch(&format!("ok{n}"));
         let bytes = xip(&payload, step);
         let stats = expand(&mut Cursor::new(bytes), &dest, &ExpandOptions { threads, window }).unwrap();
         let c = dest.join("Xcode.app/Contents");
@@ -128,8 +148,8 @@ fn expands_files_across_chunk_boundaries_in_parallel() {
         assert_eq!(stats.dirs, 2);
         assert_eq!(stats.files, 5);
         assert_eq!(stats.chunks, payload.len().div_ceil(step) as u64);
+        rm(&dest);
     }
-    fs::remove_dir_all(&dest).ok();
 }
 
 #[cfg(unix)]
@@ -150,7 +170,7 @@ fn modes_symlinks_and_hard_links_are_kept() {
     assert_eq!(fs::read_link(dest.join("dir/link")).unwrap(), Path::new("run"));
     assert_eq!(fs::metadata(dest.join("dir/a")).unwrap().ino(), fs::metadata(dest.join("dir/b")).unwrap().ino());
     fs::set_permissions(dest.join("dir"), fs::Permissions::from_mode(0o755)).unwrap();
-    fs::remove_dir_all(&dest).ok();
+    rm(&dest);
 }
 
 #[test]
@@ -161,7 +181,7 @@ fn an_entry_leaving_the_destination_is_refused() {
         let err = expand(&mut Cursor::new(xip(&payload, 4096)), &dest, &ExpandOptions::default()).unwrap_err();
         assert!(matches!(err, XipError::UnsafePath(_)), "{name}: {err}");
         assert!(!dest.parent().unwrap().join("escape").exists());
-        fs::remove_dir_all(&dest).ok();
+        rm(&dest);
     }
 }
 
@@ -174,14 +194,14 @@ fn a_path_through_a_symlink_is_refused() {
     let err = expand(&mut Cursor::new(xip(&payload, 4096)), &dest, &ExpandOptions::default()).unwrap_err();
     assert!(matches!(err, XipError::UnsafePath(_)), "{err}");
     assert!(!outside.join("pwned").exists());
-    fs::remove_dir_all(&dest).ok();
-    fs::remove_dir_all(&outside).ok();
+    rm(&dest);
+    rm(&outside);
 }
 
 fn fails(bytes: Vec<u8>) -> XipError {
     let dest = scratch("bad");
     let e = expand(&mut Cursor::new(bytes), &dest, &ExpandOptions { threads: 2, window: 2 }).unwrap_err();
-    fs::remove_dir_all(&dest).ok();
+    rm(&dest);
     e
 }
 
@@ -193,7 +213,8 @@ fn damaged_archives_say_what_is_wrong() {
     let payload = sample();
     let mut chunks = pbzx(&payload, 200);
     chunks.truncate(chunks.len() - 5);
-    assert!(matches!(fails(xar(&[("Content", &chunks)])), XipError::Pbzx(_)));
+    let e = fails(xar(&[("Content", &chunks)]));
+    assert!(matches!(e, XipError::Pbzx(_)), "{e}");
     // A flipped byte inside an xz chunk fails its check, not silently.
     let mut chunks = pbzx(&payload, 200);
     let at = 12 + 16 + 20;
@@ -243,4 +264,102 @@ fn a_member_with_another_encoding_is_unsupported() {
     v.extend(1u32.to_be_bytes());
     v.extend(packed);
     assert!(matches!(fails(v), XipError::Unsupported(_)));
+}
+
+/// Expand; whether it refuses or writes `b` as a fresh file, nothing outside may change.
+#[cfg(unix)]
+fn stays_inside(payload: &[u8], outside: &Path, dest: &Path) {
+    if let Err(e) = expand(&mut Cursor::new(xip(payload, 64)), dest, &ExpandOptions::default()) {
+        assert!(matches!(e, XipError::UnsafePath(_)), "{e}");
+    }
+    assert_eq!(fs::read_to_string(outside.join("victim")).unwrap(), "safe");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hard_link_cannot_be_aimed_outside_through_a_replaced_name() {
+    use std::os::unix::fs::PermissionsExt;
+    // The first name becomes a symlink to a file outside, then a second name links to it.
+    let (dest, outside) = (scratch("hl1"), scratch("hl1-out"));
+    fs::write(outside.join("victim"), "safe").unwrap();
+    let target = outside.join("victim");
+    let payload =
+        cpio(&[("a", 0o100_644, 7, 2, b""), ("a", 0o120_777, 8, 1, target.to_str().unwrap().as_bytes()), ("b", 0o100_644, 7, 2, b"PWNED")]);
+    stays_inside(&payload, &outside, &dest);
+    rm(&dest);
+    // The first name's directory becomes a symlink to a directory outside holding the same name.
+    let dest = scratch("hl2");
+    fs::write(outside.join("a"), "safe").unwrap();
+    fs::write(outside.join("victim"), "safe").unwrap();
+    let payload = cpio(&[
+        ("d", 0o040_755, 1, 2, b""),
+        ("d/a", 0o100_644, 7, 2, b""),
+        ("d", 0o120_777, 8, 1, outside.to_str().unwrap().as_bytes()),
+        ("b", 0o100_644, 7, 2, b"PWNED"),
+    ]);
+    stays_inside(&payload, &outside, &dest);
+    assert_eq!(fs::read_to_string(outside.join("a")).unwrap(), "safe");
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+    rm(&dest);
+    rm(&outside);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_deferred_directory_mode_does_not_follow_a_replacing_symlink() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dest, outside) = (scratch("mode"), scratch("mode-out"));
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o700)).unwrap();
+    let payload = cpio(&[("d", 0o040_777, 1, 2, b""), ("d", 0o120_777, 2, 1, outside.to_str().unwrap().as_bytes())]);
+    expand(&mut Cursor::new(xip(&payload, 4096)), &dest, &ExpandOptions::default()).unwrap();
+    assert_eq!(fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o700);
+    rm(&dest);
+    rm(&outside);
+}
+
+#[test]
+fn a_chunk_that_expands_past_its_declared_size_is_stopped() {
+    let mut out = Vec::new();
+    lzma_rs::xz_compress(&mut &vec![0u8; 1 << 20][..], &mut out).unwrap();
+    let mut v = b"pbzx".to_vec();
+    v.extend(0u64.to_be_bytes());
+    v.extend(100u64.to_be_bytes());
+    v.extend((out.len() as u64).to_be_bytes());
+    v.extend(out);
+    assert!(matches!(fails(xar(&[("Content", &v)])), XipError::Pbzx(m) if m.contains("past its declared size")));
+}
+
+#[test]
+fn a_chunk_larger_than_the_stream_or_the_cap_is_refused() {
+    let mut v = b"pbzx".to_vec();
+    v.extend(0u64.to_be_bytes());
+    v.extend(10u64.to_be_bytes());
+    v.extend((1u64 << 40).to_be_bytes());
+    assert!(matches!(fails(xar(&[("Content", &v)])), XipError::Pbzx(_)));
+    let mut v = b"pbzx".to_vec();
+    v.extend(0u64.to_be_bytes());
+    v.extend(10u64.to_be_bytes());
+    v.extend(1000u64.to_be_bytes());
+    v.extend([0u8; 10]);
+    assert!(matches!(fails(xar(&[("Content", &v)])), XipError::Pbzx(_)));
+}
+
+#[test]
+fn offsets_that_overflow_are_not_xar() {
+    let toc = format!(
+        "<xar><toc><file id=\"1\"><name>Content</name><data><offset>{}</offset><length>1</length><size>1</size></data></file></toc></xar>",
+        u64::MAX
+    );
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    z.write_all(toc.as_bytes()).unwrap();
+    let packed = z.finish().unwrap();
+    let mut v = Vec::new();
+    v.extend(XAR_MAGIC.to_be_bytes());
+    v.extend(28u16.to_be_bytes());
+    v.extend(1u16.to_be_bytes());
+    v.extend((packed.len() as u64).to_be_bytes());
+    v.extend((toc.len() as u64).to_be_bytes());
+    v.extend(1u32.to_be_bytes());
+    v.extend(packed);
+    assert!(matches!(fails(v), XipError::NotXar(m) if m.contains("out of range")));
 }

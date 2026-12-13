@@ -26,5 +26,9 @@ serde_json.workspace = true
 sha2.workspace = true
 sim-core.workspace = true
 
+# `xip`: O_NOFOLLOW when writing through a hard link.
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [lints]
 workspace = true
