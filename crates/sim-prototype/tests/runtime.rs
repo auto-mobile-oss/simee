@@ -245,3 +245,10 @@ fn a_pager_follows_its_state_key() {
     let moved = rt.await_event(&EventFilter { kind: Some("page_changed".into()), ..Default::default() }, 0).expect("await").expect("event");
     assert_eq!((moved.name.as_deref(), moved.payload), (Some("pg"), json!(0)));
 }
+
+#[test]
+fn awaiting_an_event_named_change_is_refused() {
+    let mut rt = Runtime::show(base(plus("p"))).expect("shows");
+    assert!(matches!(rt.await_event(&named("change"), 100), Err(RunError::Refused { .. })));
+    assert_eq!(rt.inspect().clock_ms, 0);
+}

@@ -23,11 +23,11 @@ use crate::validate::{ValidationError, ValidationOptions, validate_value};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
-/// The most timer firings one `advance` runs, so a short period over a long span can't spin.
 /// The event kinds the host produces: `emit`, a pager's `page_changed`, a stack's `screen_changed`
 /// and `dismissed`.
 const PRODUCED_EVENTS: &[&str] = &["emit", "page_changed", "screen_changed", "dismissed"];
 
+/// The most timer firings one `advance` runs, so a short period over a long span can't spin.
 const MAX_FIRINGS: usize = 100_000;
 
 /// Why the host would not run something.
@@ -113,13 +113,13 @@ pub struct Runtime {
     event_seq: u64,
 }
 
-/// A stack's screens and start, or a pager's page count, read from the spec.
 /// A node on screen and whether a condition may hide it.
 struct Shown<'a> {
     node: &'a Map<String, Value>,
     conditional: bool,
 }
 
+/// A stack's screens and start, or a pager's page count, read from the spec.
 struct Structure {
     stacks: BTreeMap<String, (String, Vec<String>)>,
     pagers: BTreeMap<String, (usize, Option<String>)>,
@@ -472,6 +472,10 @@ impl Runtime {
     pub fn await_event(&mut self, filter: &EventFilter, within_ms: u64) -> Result<Option<PrototypeEvent>, RunError> {
         if let Some(kind) = filter.kind.as_deref().filter(|k| !PRODUCED_EVENTS.contains(k)) {
             return Err(refuse(format!("waiting for `{kind}` events"), "the host never produces them"));
+        }
+        // The Android runtime reports state changes as an `emit` named `change`.
+        if filter.name.as_deref() == Some("change") {
+            return Err(refuse("waiting for `change` events", "the host never produces them"));
         }
         let deadline = self.clock.saturating_add(within_ms);
         loop {
