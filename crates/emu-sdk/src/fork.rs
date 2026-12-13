@@ -561,13 +561,13 @@ mod tests {
             }
             let work = scratch("overlay");
             let sdk = sdk_with_google(&work);
-            let (tar, size, sha) = archive(&work, "simee-2026.12.12", b"fork backend");
-            let base = serve(&work.join("srv"), "simee-2026.12.12", &tar);
+            let (tar, size, sha) = archive(&work, "simee-2026.12.13", b"fork backend");
+            let base = serve(&work.join("srv"), "simee-2026.12.13", &tar);
             let file = tar.file_name().and_then(|n| n.to_str()).expect("name");
-            let p = pin_for("simee-2026.12.12", file, size, &sha);
+            let p = pin_for("simee-2026.12.13", file, size, &sha);
 
             let inst = sdk.install_renderer_fork(&p, MAC, &base).expect("install");
-            assert_eq!(inst.dir, sdk.root().join("simee/renderer-fork/simee-2026.12.12"));
+            assert_eq!(inst.dir, sdk.root().join("simee/renderer-fork/simee-2026.12.13"));
             let lib = inst.lib64();
             assert_eq!(std::fs::read(lib.join(BACKEND)).expect("backend"), b"fork backend");
             assert_eq!(std::fs::read(lib.join("libEGL.so")).expect("angle"), b"angle");
@@ -579,14 +579,14 @@ mod tests {
             assert_eq!(std::fs::read(sdk.root().join("emulator/lib64").join(BACKEND)).expect("google"), b"google backend");
             assert_eq!(installed(sdk.root()), vec![inst.clone()]);
             assert!(!sdk.downloads().join(format!("{file}.part")).exists(), "the archive is deleted");
-            assert!(sdk.history_entries().iter().any(|h| h.package == HISTORY_PACKAGE && h.to.as_deref() == Some("simee-2026.12.12")));
+            assert!(sdk.history_entries().iter().any(|h| h.package == HISTORY_PACKAGE && h.to.as_deref() == Some("simee-2026.12.13")));
 
             // Google's prebuilt stays the default; the setting picks the fork; absent it, it falls back.
             let c = renderer::choose_with(sdk.root(), None, Preference::Prebuilt).expect("ok").expect("choice");
             assert_eq!((c.source, c.lib64), (renderer::Source::SdkPackage, sdk.root().join("emulator/lib64")));
             let c = renderer::choose_with(sdk.root(), None, Preference::Fork).expect("ok").expect("choice");
             assert_eq!((c.source, c.lib64.clone()), (renderer::Source::Fork, lib));
-            assert!(c.reason.contains("simee-2026.12.12") && c.reason.contains("sdk-package r37.3.10"), "{}", c.reason);
+            assert!(c.reason.contains("simee-2026.12.13") && c.reason.contains("sdk-package r37.3.10"), "{}", c.reason);
 
             // A later tag is installed beside it, and only the newest two are kept.
             let (tar2, size2, sha2) = archive(&work, "simee-2027.01.05", b"fork backend 2");
@@ -598,12 +598,12 @@ mod tests {
             let file3 = tar3.file_name().and_then(|n| n.to_str()).expect("name");
             sdk.install_renderer_fork(&pin_for("simee-2027.02.01", file3, size3, &sha3), MAC, &base3).expect("third");
             let tags: Vec<String> = installed(sdk.root()).into_iter().map(|i| i.marker.release).collect();
-            assert_eq!(tags, ["simee-2027.02.01", "simee-2027.01.05", "simee-2026.12.12"]);
+            assert_eq!(tags, ["simee-2027.02.01", "simee-2027.01.05", "simee-2026.12.13"]);
             let gone: Vec<String> = expired_with(sdk.root(), Some("simee-2027.02.01")).into_iter().map(|i| i.marker.release).collect();
-            assert_eq!(gone, ["simee-2026.12.12"]);
+            assert_eq!(gone, ["simee-2026.12.13"]);
             // The pinned release is kept even when older, so pinning back to it still loads.
-            assert!(expired_with(sdk.root(), Some("simee-2026.12.12")).is_empty());
-            // `prune` follows the compiled-in pin, which is simee-2026.12.12.
+            assert!(expired_with(sdk.root(), Some("simee-2026.12.13")).is_empty());
+            // `prune` follows the compiled-in pin, which is simee-2026.12.13.
             sdk.prune(SystemTime::now());
             assert_eq!(installed(sdk.root()).len(), 3, "the pinned tag is never pruned");
             let _ = std::fs::remove_dir_all(work);
@@ -675,8 +675,10 @@ mod tests {
             std::fs::write(d.join(file), marker).expect("marker");
             d
         };
-        let m = Marker { release: "simee-2026.12.12".into(), asset: "a".into(), sha256: "0".repeat(64), base: "none".into() };
-        let fork = fake("simee-2026.12.12", &root(&sdk), MARKER, m.to_string()).join("lib64");
+        // The compiled-in pin's tag, so the fork found is the one a pin bump names.
+        let tag = pin().expect("pin").release;
+        let m = Marker { release: tag.clone(), asset: "a".into(), sha256: "0".repeat(64), base: "none".into() };
+        let fork = fake(&tag, &root(&sdk), MARKER, m.to_string()).join("lib64");
         let google = sdk.join("emulator/lib64");
         std::fs::create_dir_all(&google).expect("mkdir");
         std::fs::write(google.join(BACKEND), b"").expect("backend");

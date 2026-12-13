@@ -4,19 +4,38 @@
 //! discipline the cited lines use) through seeded sequences of actions and checks one or two named
 //! invariants at quiet.
 
+mod aap_frames;
 mod adb_wire;
+mod android_park;
+mod audio_ring;
 mod audio_tee;
+mod avcc_stream;
+mod breakpoint;
+mod bundle;
 mod clock_gate;
+mod device_queue;
+mod ext4_image;
+mod farm;
 mod flock;
+mod guest_time;
 mod hpack;
+mod hub;
+mod image_caches;
 mod journal;
+mod lease;
 mod log_ring;
+mod loss;
+mod mcp_tasks;
 mod perf_store;
+mod recording_feed;
+mod recording_ring;
 mod redir;
 mod sdk_channel;
 mod signpost;
+mod sparse;
 mod state_lock;
 mod transcode;
+mod ws;
 
 fn main() {
     let tests: Vec<Box<dyn tear_host::ErasedTest>> = vec![
@@ -28,11 +47,31 @@ fn main() {
         Box::new(sdk_channel::SdkChannelTest),
         Box::new(clock_gate::ClockGateTest),
         Box::new(audio_tee::AudioTeeTest),
+        Box::new(android_park::AndroidParkTest),
+        Box::new(lease::LeaseTest),
+        Box::new(audio_ring::AudioRingTest),
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
+        Box::new(aap_frames::AapFramesTest),
         Box::new(hpack::HpackTest),
+        Box::new(device_queue::DeviceQueueTest),
+        Box::new(mcp_tasks::TasksTest),
+        Box::new(guest_time::GuestTimeTest),
+        Box::new(hub::HubTest),
+        Box::new(recording_ring::RecordingRingTest),
+        Box::new(recording_feed::RecordingFeedTest),
+        Box::new(avcc_stream::AvccStreamTest),
+        Box::new(ws::WsTest),
+        Box::new(breakpoint::BreakpointTest),
         Box::new(perf_store::PerfStoreTest),
         Box::new(log_ring::LogRingTest),
+        Box::new(loss::LossTest),
+        Box::new(ext4_image::Ext4ImageTest),
+        Box::new(sparse::SparseTest),
+        Box::new(farm::FarmTest { ceiling: false }),
+        Box::new(farm::FarmTest { ceiling: true }),
+        Box::new(bundle::BundleTest),
+        Box::new(image_caches::ImageCachesTest),
     ];
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");

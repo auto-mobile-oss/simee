@@ -302,3 +302,59 @@ fn text_is_cut_where_input_would_read_a_space() {
     assert_eq!(text_chunks("%s%s"), ["%", "s%", "s"]);
     assert_eq!(text_chunks("100%"), ["100%"]);
 }
+
+// ---- one alert read both ways (#2431) ------------------------------------------------------------
+
+/// `READ` on an API 36 emulator (720x1280, 320 dpi) showing Camera's location prompt.
+const PERMISSION: &str = include_str!("../testdata/a11y-uiautomator-read-api36-permission.txt");
+/// simee's reader on the same screen a moment before (`simee observe --backend native`).
+const PERMISSION_NATIVE: &str = include_str!("../testdata/a11y-observe-android-api36-permission.json");
+
+/// What both paths give of a frame's windows: kind, app and box, and each node visible to the user
+/// (a dump lists only those with a box) by its path among the visible ones, with its role,
+/// identifier, label, box, the flags a dump has and a text field's value (a dump has no state
+/// description, so another node's value is null there). Window ids and node keys are each path's
+/// own.
+fn shared(frame: &Value) -> Vec<Value> {
+    const FLAGS: [&str; 10] =
+        ["clickable", "long_clickable", "focusable", "focused", "scrollable", "checkable", "checked", "selected", "enabled", "password"];
+    fn visible(n: &Value) -> bool {
+        n["native"]["flags"].as_array().is_some_and(|f| f.iter().any(|x| x == "visible_to_user"))
+    }
+    fn walk(n: &Value, path: &str, out: &mut Vec<Value>) {
+        let flags: Vec<&Value> = n["native"]["flags"].as_array().into_iter().flatten().filter(|f| FLAGS.iter().any(|x| *f == *x)).collect();
+        let value = if n["role"] == "text_field" { n.get("value") } else { None };
+        out.push(json!({"path": path, "role": n["role"], "identifier": n.get("identifier"), "label": n.get("label"),
+            "value": value, "bounds": n.get("bounds"), "flags": flags}));
+        for (i, c) in n["children"].as_array().into_iter().flatten().filter(|c| visible(c)).enumerate() {
+            walk(c, &format!("{path}.{i}"), out);
+        }
+    }
+    let mut out = Vec::new();
+    for w in frame["windows"].as_array().expect("windows") {
+        out.push(json!({"kind": w["kind"], "app": w["app"], "bounds": w["bounds"]}));
+        walk(&w["root"], "0", &mut out);
+    }
+    out
+}
+
+#[test]
+fn a_permission_prompt_reads_as_the_same_alert_both_ways() {
+    let stock = frame_of(PERMISSION);
+    Frame::new(&stock).expect("valid");
+    let native: Value = serde_json::from_str(PERMISSION_NATIVE).expect("json");
+    assert_eq!(native["source"], "uiautomation");
+    let kinds = |f: &Value| f["windows"].as_array().expect("w").iter().map(|w| w["kind"].clone()).collect::<Vec<_>>();
+    assert_eq!(kinds(&stock), [json!("alert")]);
+    assert_eq!(kinds(&native), kinds(&stock));
+    assert_eq!(native["displays"], stock["displays"], "the same display");
+    let (n, s) = (shared(&native), shared(&stock));
+    assert!(s.len() > 10, "the whole prompt: {}", s.len());
+    for (a, b) in n.iter().zip(&s) {
+        assert_eq!(a, b);
+    }
+    assert_eq!(n.len(), s.len());
+    let all = nodes(&stock);
+    let labels: Vec<&str> = all.iter().filter(|n| n["role"] == "button").filter_map(|n| n["label"].as_str()).collect();
+    assert_eq!(labels, ["While using the app", "Only this time", "Don’t allow"]);
+}

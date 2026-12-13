@@ -19,7 +19,7 @@ device); its numbers go in `docs/benchmarks.md` once a quiet-host run exists.
 
 ## App preferences
 
-`prefs_*` on an iOS device (`crates/sim-api/src/prefs/ios.rs`) reads an app's user defaults from
+`prefs_*` on an iOS device (`crates/sim-prefs-links/src/prefs/ios.rs`) reads an app's user defaults from
 the simulator's files on the host, writes through the device's cfprefsd, and follows changes
 through an in-device observer of cfprefsd, with the files as the fallback.
 
@@ -51,7 +51,7 @@ With an app writing every 3 s, cfprefsd wrote the file about every 10 s: a write
 0.5 to 9.5 s after it was made (from the newest write a flush covered: median 1.5 s; from the
 oldest: median 8.5 s; n=6). `fresh: true` asks cfprefsd instead, which always has the latest values.
 
-**Writes** run `crates/sim-api/native/prefstool.m` in the device (built on first use with the
+**Writes** run `crates/sim-prefs-links/native/prefstool.m` in the device (built on first use with the
 simulator SDK and cached, as `sim-netshape`'s `scproxy` is), one spawn per batch:
 `_CFPreferencesSetAppValueWithContainer` for each key, then one
 `_CFPreferencesAppSynchronizeWithContainer`, with the store's container, so cfprefsd writes the
@@ -81,7 +81,7 @@ file. A write takes 180–187 ms (one key or ten); the device must be booted.
 **The feed** has two sources: an in-device observer, which hears about each change from cfprefsd
 as it is made, and the store files, which cfprefsd writes about every 10 s.
 
-- **The observer** (`crates/sim-api/src/prefs/ios/prefswatch.m`, built on first use and cached
+- **The observer** (`crates/sim-prefs-links/src/prefs/ios/prefswatch.m`, built on first use and cached
   like the write helper) runs in the device as its own process, started with the feed. It is not
   injected into the app: no `DYLD_INSERT_LIBRARIES`, no relaunch, and it works for an app that is
   already running. It opens each store's domain in the container cfprefsd keeps it in

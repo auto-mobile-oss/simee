@@ -46,7 +46,7 @@ pub struct Stat {
 pub const STATS: [Stat; 4] = [
     Stat { row: "Cold boot, a new device", side: Side::Android, label: "Android cold boot", stock: "SDK emulator" },
     Stat { row: "Warm boot", side: Side::Android, label: "Android warm boot", stock: "SDK emulator" },
-    Stat { row: "Peak memory, warm", side: Side::Android, label: "Android peak memory, warm", stock: "SDK emulator" },
+    Stat { row: "Peak RSS of the process tree, warm", side: Side::Android, label: "Android peak RSS, warm", stock: "SDK emulator" },
     Stat { row: "Janky frames swiping the launcher, phone", side: Side::Android, label: "Android janky frames, launcher swipe", stock: "SDK emulator" },
 ];
 

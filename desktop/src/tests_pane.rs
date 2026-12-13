@@ -761,6 +761,22 @@ mod tests {
     }
 
     #[test]
+    fn export_writes_a_critical_sections_lock_count_and_nested_steps() {
+        let plan = Plan::parse(concat!(
+            "name: t\ndevices: [A, B]\nsteps:\n",
+            "  - tool: criticalSection\n    device: A\n    params:\n      lock: L\n      deviceCount: 2\n      timeout: 500\n",
+            "      steps:\n        - tool: openLink\n          device: A\n          url: x\n",
+        ))
+        .unwrap();
+        let yaml = plan_yaml(&plan);
+        let back = Plan::parse(&yaml).unwrap_or_else(|e| panic!("{e}\n{yaml}"));
+        let s = &back.steps[0];
+        assert_eq!((s.tool.as_str(), s.params["lock"].as_str(), s.params["deviceCount"].as_u64()), ("criticalSection", Some("L"), Some(2)));
+        assert_eq!((s.nested.len(), s.nested[0].tool.as_str(), s.nested[0].device.as_deref()), (1, "openLink", Some("A")));
+        assert_eq!(unplaced(back), unplaced(plan), "{yaml}");
+    }
+
+    #[test]
     fn every_corpus_plan_exports_and_reparses() {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../crates/sim-plan/tests/plan_corpus");
         let mut n = 0;

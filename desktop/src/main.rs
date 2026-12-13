@@ -54,7 +54,20 @@
 //! Logs, ⌘⌥N Network). Resources is not a pane (#701): ⌘⌥R turns the device list into resource
 //! mode.
 
+/// `eprintln!` for the window's own log lines: prints the line as ever and, in a build with the
+/// DevTools host (`devtools.rs`, #3862), records it in the host's event ring too (redacted as it
+/// enters; the level read from what the line says, the target its module). Without the host it
+/// is `eprintln!` and nothing else.
+macro_rules! dlog {
+    ($($arg:tt)*) => {{
+        let line = format!($($arg)*);
+        eprintln!("{line}");
+        $crate::devtools::record(module_path!(), &line);
+    }};
+}
+
 // Sorted by name (a test checks): a new module goes in its place, never at the tail.
+mod a11y_pane;
 mod admission;
 mod android;
 #[cfg(any(target_os = "windows", test))]
@@ -71,8 +84,16 @@ mod data;
 mod database;
 mod debug;
 mod device;
+mod device_header;
 mod device_links;
 mod device_menu;
+// The DevTools host: in a build with the `devtools` feature, and in tests so they run everywhere;
+// every other build has `devtools_off.rs`'s stand-ins (#3862).
+#[cfg(any(feature = "devtools", test))]
+mod devtools;
+#[cfg(not(any(feature = "devtools", test)))]
+#[path = "devtools_off.rs"]
+mod devtools;
 mod disk_use;
 mod empty_state;
 mod events;
@@ -114,6 +135,7 @@ mod recordings;
 mod registry;
 mod requests;
 mod resources;
+mod ripple;
 mod scan;
 mod scene;
 mod scope;
@@ -410,6 +432,8 @@ pub struct State {
     pub tooling: tooling_pane::Tooling,
     /// The Health page: `doctor`'s findings and their fixes ([`health`], #2382).
     pub health: health::Health,
+    /// The DevTools host: open or not, and the Console's view ([`devtools`], #3862).
+    pub devtools: devtools::Host,
     /// The Performance pane's last check and its line to the API ([`perf_pane`], #670).
     pub perf: perf_pane::Perf,
     /// The Storyboard pane's script, playhead and file watch ([`storyboard`], #2161).
@@ -425,6 +449,10 @@ pub struct State {
     pub admission: admission::Gate,
     /// Who holds the selected device's lease ([`lease_notice`]).
     pub lease: lease_notice::Watch,
+    /// The selected device's foreground app ([`device_header`], #3443).
+    pub foreground: device_header::Watch,
+    /// The touch ripples ([`ripple`], #3443).
+    pub ripple: ripple::Ripples,
     /// The grid's thumbnails and their capture worker ([`thumbs`], #1351).
     pub thumbs: thumbs::Thumbs,
     /// The New device sheet and its calls ([`new_device`]).
@@ -597,7 +625,7 @@ impl State {
             self.prefs.current.prune_popouts(|u| devices.iter().any(|d| d.udid == u) || open.iter().any(|o| o == u));
         }
         if let Some(e) = scan.error {
-            self.status = Some(e);
+            self.status = Some(e.message);
         }
         if std::mem::take(&mut self.scan.resolve_pending) {
             // The refresh asked for this scan.
@@ -710,7 +738,7 @@ impl State {
             Platform::Ios => {
                 self.screen = None;
                 if self.ctx.is_none() {
-                    self.ctx = Some(device::open_context());
+                    self.ctx = Some(device::open_context().map_err(|e| e.message));
                 }
                 let (Some(Ok(ctx)), Some(waker)) = (&self.ctx, self.waker.clone()) else { return };
                 if self.live.as_ref().is_some_and(|l| l.udid == info.udid) {
@@ -949,6 +977,7 @@ fn init() -> State {
         stopping: Default::default(),
         tooling: tooling_pane::Tooling::default(),
         health: health::Health::default(),
+        devtools: devtools::Host::default(),
         perf: perf_pane::Perf::default(),
         storyboard: storyboard::State::default(),
         popouts: popout::Popouts::default(),
@@ -956,6 +985,8 @@ fn init() -> State {
         shortcuts: shortcuts::Ui::default(),
         admission: admission::Gate::default(),
         lease: lease_notice::Watch::default(),
+        foreground: device_header::Watch::default(),
+        ripple: ripple::Ripples::default(),
         thumbs: thumbs::Thumbs::default(),
         new_device: new_device::NewDevice::default(),
         sidebar: sidebar::Live::default(),
@@ -1316,6 +1347,7 @@ fn setup(s: &mut State, waker: Waker) {
     // A client's scene_set wakes the window, so it draws the change now and not at the next rescan.
     let wake = waker.clone();
     sim_api::scene::on_change(move || wake());
+    devtools::start(waker.clone());
     s.waker = Some(waker);
     if s.offline || headless() {
         s.offline = true;
@@ -1368,7 +1400,7 @@ pub fn serve_api(s: &mut State, socket: std::path::PathBuf) {
         Ok(()) => s.socket = Some(socket.display().to_string()),
         Err(e) => {
             let why = format!("API socket {}: {e}", socket.display());
-            eprintln!("simee-desktop: {why}");
+            dlog!("simee-desktop: {why}");
             s.socket_error = Some(e.to_string());
             s.status = Some(why);
         }
@@ -1533,6 +1565,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= device_menu::poll(s, tx);
     changed |= link_control::poll(s);
     changed |= lease_notice::poll(s, tx);
+    changed |= device_header::poll(s, tx, (t * 1000.0) as u64);
     if let Some(note) = s.car.take_ended() {
         s.status = Some(note.into());
         changed = true;
@@ -1802,6 +1835,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         if !lease_notice::allow_input(s) {
             continue;
         }
+        note_touch(s, &input, t);
         match input {
             Input::Key(KeyAction::Home) => press_button(s, Button::Home, t, tx),
             Input::Key(KeyAction::Lock) => press_button(s, Button::Lock, t, tx),
@@ -1819,6 +1853,13 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             input if vision_nav::input(s, &input) => {}
             input => apply(s, input),
         }
+    }
+    // The touch ripples run on the poll's clock: a frame each until the last ends (#3443).
+    s.ripple.now = t as f32;
+    changed |= s.ripple.prune(t as f32);
+    if s.ripple.active(t as f32) {
+        changed = true;
+        tx.wake_after(mark::FRAME);
     }
     // Option held or let go with the pointer still: the two touch points show or go (#1176).
     if two_fingers::on_mods(s, tx.mods()) {
@@ -2006,6 +2047,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= logs::sync_main(s);
     changed |= tooling_pane::poll(s, tx);
     changed |= health::poll(s, tx);
+    changed |= devtools::poll(s, tx);
     changed |= perf_pane::poll(s, t, tx);
     changed |= storyboard::poll(s, t, tx);
     changed |= hud::poll_main(s, t, tx);
@@ -2213,6 +2255,7 @@ fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
         || events::on_key(s, k, tx)
         || list::on_key(s, k, tx)
         || palette::on_key(s, k, tx)
+        || devtools::on_key(s, k, tx)
     {
         return true;
     }
@@ -2435,6 +2478,23 @@ pub fn live_point_of(turn: Rotation, raw: Option<(u32, u32)>, p: (f32, f32), edg
     }
 }
 
+/// An input on its way to the device: a touch rings on the screen, and the foreground app is
+/// read again soon ([`ripple`], [`device_header`], #3443).
+fn note_touch(s: &mut State, input: &Input, t: f64) {
+    let touch = match *input {
+        Input::Down(x, y) => Some((Phase::Down, x, y)),
+        Input::Up(x, y) => Some((Phase::Up, x, y)),
+        Input::Edge(x, y, phase, _) => Some((phase, x, y)),
+        _ => None,
+    };
+    if let Some((phase, x, y)) = touch {
+        s.ripple.touch(t as f32, phase, x, y);
+    }
+    if !matches!(input, Input::Hover(..) | Input::Leave | Input::Move(..)) {
+        s.foreground.header.note_input((t * 1000.0) as u64);
+    }
+}
+
 /// Sends one touch or keystroke input to the device on screen.
 fn apply(s: &State, input: Input) {
     // Another owner holds the device's lease: its input is theirs ([`lease_notice`]).
@@ -2566,13 +2626,16 @@ macro_rules! scene_sets {
 // One line per set, sorted (a test checks): a module's new scene changes only its own file.
 scene_sets![
     SCENES,
+    a11y_pane::SCENES,
     admission::SCENES,
     bodies::SCENES,
     breakpoint_rules::SCENES,
     camera_tool::SCENES,
     compare::SCENES,
     database::SCENES,
+    device_header::SCENES,
     device_menu::SCENES,
+    devtools::SCENES,
     disk_use::SCENES,
     events::SCENES,
     failures_pane::SCENES,
@@ -2636,10 +2699,10 @@ fn relaunch_disclaimed() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     match tcc::respawn_disclaimed(&exe, &args) {
         Ok(pid) => {
-            eprintln!("simee-desktop: relaunched as its own app for the camera permission (pid {pid})");
+            dlog!("simee-desktop: relaunched as its own app for the camera permission (pid {pid})");
             std::process::exit(0);
         }
-        Err(e) => eprintln!("simee-desktop: couldn't relaunch as its own app ({e}); camera access stays with the app that started it"),
+        Err(e) => dlog!("simee-desktop: couldn't relaunch as its own app ({e}); camera access stays with the app that started it"),
     }
 }
 
@@ -2661,12 +2724,12 @@ fn main() {
     let _state = match state_dir::isolate_headless(headless(), std::env::var_os("SIMEE_STATE_DIR")) {
         Ok(dir) => {
             if let Some(d) = &dir {
-                eprintln!("simee-desktop: state: {} (private to this headless run)", d.path().display());
+                dlog!("simee-desktop: state: {} (private to this headless run)", d.path().display());
             }
             dir
         }
         Err(e) => {
-            eprintln!("simee-desktop: no private state directory for a headless run: {e}; set SIMEE_STATE_DIR to choose one");
+            dlog!("simee-desktop: no private state directory for a headless run: {e}; set SIMEE_STATE_DIR to choose one");
             std::process::exit(1);
         }
     };
@@ -2676,11 +2739,11 @@ fn main() {
     // resource `build.rs` embeds. A headless run sets nothing.
     #[cfg(target_os = "windows")]
     if let Err(e) = app_id::set() {
-        eprintln!("simee-desktop: couldn't set the AppUserModelID: {e}");
+        dlog!("simee-desktop: couldn't set the AppUserModelID: {e}");
     }
     #[cfg(target_os = "windows")]
     if let Err(e) = rune::set_app_icon(include_bytes!("../../assets/brand/png/simee-icon-256.png").as_slice()) {
-        eprintln!("simee-desktop: couldn't set the window icon: {e}");
+        dlog!("simee-desktop: couldn't set the window icon: {e}");
     }
     // Live Rust editing runs the spec as it is: no saved window frame.
     #[cfg_attr(feature = "hot", allow(unused_mut))]
@@ -2714,7 +2777,7 @@ fn main() {
         let args = match scene_script_args(std::env::args().skip(1).collect()) {
             Ok(args) => rune_args(args),
             Err(e) => {
-                eprintln!("simee-desktop: {}: {e}", scene::script::FLAG);
+                dlog!("simee-desktop: {}: {e}", scene::script::FLAG);
                 drop(_state);
                 std::process::exit(2);
             }
@@ -2723,7 +2786,7 @@ fn main() {
         let (args, video) = match video_sink::plan(args, video_sink::Host::current()) {
             Ok(planned) => planned,
             Err(e) => {
-                eprintln!("simee-desktop: {e}");
+                dlog!("simee-desktop: {e}");
                 drop(_state);
                 std::process::exit(2);
             }
@@ -2732,7 +2795,7 @@ fn main() {
         // Headless runs and scenes never read or write the user's settings.
         let store = if headless() { settings::Store::default() } else { settings::Store::open_default() };
         if let Some(path) = store.path() {
-            eprintln!("simee-desktop: settings: {}", path.display());
+            dlog!("simee-desktop: settings: {}", path.display());
         }
         let opened_at = panes::open_at(&mut spec, &store);
         // With the view off the compositor draws Rune's default frame.
@@ -2768,6 +2831,8 @@ fn main() {
             Some(sink) => app.frame_sink(sink),
             None => app,
         };
+        // `SIMEE_FRAME_TRACE`: the device frames the window put on the display (#3858).
+        let app = android::trace_presented(app);
         // Mica on Windows 11 (#2019): the backdrop, and the transparent window it needs.
         let app = host_look::configure(app, opened_at);
         // Alt pressed and released on its own focuses the in-window menu bar on Windows (#2018).
@@ -2779,14 +2844,14 @@ fn main() {
         if !headless() {
             let handle = app.handle();
             if let Err(e) = signals::watch(move || handle.quit()) {
-                eprintln!("simee-desktop: not watching SIGINT/SIGTERM: {e}");
+                dlog!("simee-desktop: not watching SIGINT/SIGTERM: {e}");
             }
         }
         let app = match gpu_backend(setting.as_deref()) {
             Ok(Some(backend)) => app.gpu_backend(backend),
             Ok(None) => app,
             Err(e) => {
-                eprintln!("simee-desktop: {e}");
+                dlog!("simee-desktop: {e}");
                 app
             }
         };

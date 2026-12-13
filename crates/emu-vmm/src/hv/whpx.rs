@@ -83,20 +83,21 @@ impl Hypervisor {
         vcpu.set_long_mode(&long_mode(state)).context("setting the 64-bit entry state")?;
         vcpu.set(Register::ApicBase, LAPIC_BASE | APIC_BASE_BSP | APIC_BASE_ENABLE).context("enabling the local APIC")?;
         self.cancelers.lock().unwrap_or_else(PoisonError::into_inner).push(vcpu.canceler());
-        self.running.fetch_add(1, Ordering::SeqCst);
-        let (hv, cpus) = (self.clone(), cpus.clone());
-        let thread = std::thread::Builder::new().name("vcpu0".into()).spawn(move || {
-            let r = run(&cpus, 0, &mut vcpu, &eoi);
-            hv.running.fetch_sub(1, Ordering::SeqCst);
-            cpus.finish(0, r);
-        });
-        match thread {
-            Ok(t) => Ok(vec![t]),
-            Err(e) => {
+        let mut once = Some((vcpu, eoi));
+        crate::vcpu::spawn_vcpus(cpus, |idx| {
+            let (mut vcpu, eoi) = once.take().expect("the one vCPU is spawned once");
+            self.running.fetch_add(1, Ordering::SeqCst);
+            let (hv, cpus) = (self.clone(), cpus.clone());
+            let thread = std::thread::Builder::new().name(format!("vcpu{idx}")).spawn(move || {
+                let r = run(&cpus, idx, &mut vcpu, &eoi);
+                hv.running.fetch_sub(1, Ordering::SeqCst);
+                cpus.finish(idx, r);
+            });
+            if thread.is_err() {
                 self.running.fetch_sub(1, Ordering::SeqCst);
-                Err(e.into())
             }
-        }
+            thread
+        })
     }
 
     fn cancel_all(&self) {
