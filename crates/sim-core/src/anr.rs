@@ -58,10 +58,14 @@ fn threadtime(line: &str) -> Option<(&str, &str, &str)> {
 
 /// The main thread's block in an ART thread dump: the `"main" prio=… tid=1 <state>` line and the
 /// frames after it, up to the blank line. In a dump holding several processes (`----- pid N at
-/// … -----` sections) it is `pid`'s section's, or the first section's when `pid` has none.
+/// … -----` sections) it is `pid`'s section's, and `None` when `pid` has none (the first
+/// section is often system_server's); with no `pid`, or no section headers, the first main thread.
 /// `None` when the text has no main thread.
 pub fn main_thread_stack(text: &str, pid: Option<u32>) -> Option<String> {
-    let section = pid.and_then(|p| section_of(text, p)).unwrap_or(text);
+    let section = match pid {
+        Some(p) if text.contains("----- pid ") => section_of(text, p)?,
+        _ => text,
+    };
     let mut lines = section.lines().skip_while(|l| !is_main_header(l));
     let first = lines.next()?;
     let mut out = vec![first.trim_end()];

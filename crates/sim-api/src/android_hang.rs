@@ -83,8 +83,17 @@ fn start(watches: &Watches, device: &str, adb: Adb, package: &str, pid: i32, tim
         seen.insert(key(&a));
     }
     let target = Target { pid, bundle_id: Some(package.to_owned()), threshold_ms: SYSTEM_ANR_MS };
+    // What the device already holds of earlier ANRs (an app that ANRed before the watch started and
+    // was told to wait) is never the stack of a later one, even of the same pid.
+    let mut used = HashSet::new();
+    if let Ok((entries, _)) = crate::android_crash::entries(&adb, Some(package), DUMP) {
+        used.extend(entries.iter().filter(|e| e.kind == Kind::Anr).map(|e| (e.time.clone(), e.tag.clone())));
+    }
+    if let Some((name, _)) = newest_trace(&adb, &timing.anr_dir) {
+        used.insert((name, "trace".to_owned()));
+    }
     let package = package.to_owned();
-    watches.spawn(device, target, move |stopped, sink| watch(&adb, &package, seen, &timing, stopped, sink))
+    watches.spawn(device, target, move |stopped, sink| watch(&adb, &package, seen, used, &timing, stopped, sink))
 }
 
 fn key(a: &LogAnr) -> (String, String) {
@@ -101,8 +110,15 @@ fn read_log(adb: &Adb, package: &str) -> Result<Vec<LogAnr>, String> {
     Ok(anr::parse_log(&ran.stdout).into_iter().filter(|a| a.package == package).collect())
 }
 
-fn watch(adb: &Adb, package: &str, mut seen: HashSet<(String, String)>, timing: &Timing, stopped: &Receiver<()>, sink: &Sink) {
-    let mut used = HashSet::new();
+fn watch(
+    adb: &Adb,
+    package: &str,
+    mut seen: HashSet<(String, String)>,
+    mut used: HashSet<(String, String)>,
+    timing: &Timing,
+    stopped: &Receiver<()>,
+    sink: &Sink,
+) {
     while matches!(stopped.recv_timeout(timing.poll), Err(RecvTimeoutError::Timeout)) {
         // A failed read (the device is rebooting) is tried again next poll.
         let Ok(anrs) = read_log(adb, package) else { continue };
@@ -124,19 +140,21 @@ struct Found {
 }
 
 /// Looks for `a`'s stack until `timing.stack_wait` is up: first the newest trace file, then
-/// DropBox's `*_anr` entries not used for an earlier ANR. `None` when the watch was stopped.
+/// DropBox's newest `*_anr` entry, neither of them used for an earlier ANR or present at the start. `None` when the watch was stopped.
 fn find_stack(adb: &Adb, a: &LogAnr, timing: &Timing, used: &mut HashSet<(String, String)>, stopped: &Receiver<()>) -> Option<Found> {
     let deadline = Instant::now() + timing.stack_wait;
     let mut summary = None;
     let mut dropbox = None;
     loop {
-        if let Some(stack) = trace_stack(adb, a, &timing.anr_dir) {
+        if let Some((name, stack)) = trace_stack(adb, a, &timing.anr_dir).filter(|(n, _)| !used.contains(&(n.clone(), "trace".into()))) {
+            used.insert((name, "trace".into()));
             return Some(Found { stack: Some(stack), from: Some("trace"), summary, dropbox, error: None });
         }
         if let Ok((entries, _)) = crate::android_crash::entries(adb, Some(&a.package), DUMP) {
             let mine = entries
                 .iter()
-                .find(|e| e.kind == Kind::Anr && (a.pid.is_none() || e.pid == a.pid) && !used.contains(&(e.time.clone(), e.tag.clone())));
+                .filter(|e| e.kind == Kind::Anr && (a.pid.is_none() || e.pid == a.pid) && !used.contains(&(e.time.clone(), e.tag.clone())))
+                .max_by(|x, y| x.time.cmp(&y.time));
             if let Some(e) = mine {
                 used.insert((e.time.clone(), e.tag.clone()));
                 summary = e.summary.clone();
@@ -159,14 +177,22 @@ fn find_stack(adb: &Adb, a: &LogAnr, timing: &Timing, used: &mut HashSet<(String
     }
 }
 
-/// The main thread's stack in the newest file of `dir`, when it is a dump of `a`'s process.
-fn trace_stack(adb: &Adb, a: &LogAnr, dir: &str) -> Option<String> {
-    let line = "f=$(ls -t \"$1\" 2>/dev/null | head -n 1); [ -n \"$f\" ] && cat \"$1/$f\"";
+/// The newest file of `dir` and its text; `None` when there is none or the shell can't read it.
+fn newest_trace(adb: &Adb, dir: &str) -> Option<(String, String)> {
+    let line = "f=$(ls -t \"$1\" 2>/dev/null | head -n 1); [ -n \"$f\" ] && echo \"$f\" && cat \"$1/$f\"";
     let args = ["-c", line, "sh", dir].map(str::to_owned);
     let ran = adb.exec("sh", &args, &[], DUMP).ok()?;
-    // A trace of another process, or of an earlier ANR, isn't this one's.
+    let (name, text) = ran.stdout.split_once('\n')?;
+    Some((name.to_owned(), text.to_owned()))
+}
+
+/// The newest trace's name and its main thread's stack, when it is a dump of `a`'s process.
+fn trace_stack(adb: &Adb, a: &LogAnr, dir: &str) -> Option<(String, String)> {
+    let (name, text) = newest_trace(adb, dir)?;
+    // A trace of another process isn't this one's; one of an earlier ANR is told by its name.
     let pid = a.pid?;
-    ran.stdout.contains(&format!("----- pid {pid} at ")).then(|| anr::main_thread_stack(&ran.stdout, Some(pid)))?
+    text.contains(&format!("----- pid {pid} at ")).then_some(())?;
+    Some((name, anr::main_thread_stack(&text, Some(pid))?))
 }
 
 fn event(package: &str, a: &LogAnr, f: Found) -> Value {
@@ -262,15 +288,21 @@ mod tests {
         let rig = GuestRig::new("hang-trace");
         let dir = rig.root_dir().join("anr");
         std::fs::create_dir_all(&dir).expect("dir");
-        std::fs::write(dir.join("anr_2026-12-13-10-00-05-300"), THREADS.replace("MainActivity.block", "FromTrace.run")).expect("trace");
         rig.guest_file("logcat.txt", "");
         let w = Watches::default();
         start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, fast(&dir)).expect("start");
+        let after_start = rig.guest_calls().len();
+        // The trace ART writes for this ANR (one already there at the start is an earlier one's).
+        std::fs::write(dir.join("anr_2026-12-13-10-00-05-300"), THREADS.replace("MainActivity.block", "FromTrace.run")).expect("trace");
         rig.guest_file("logcat.txt", ANR_LOG);
         let got = events(&w, "d", 4321, 1);
         assert_eq!(got[0]["stack_from"].as_str(), Some("trace"), "{got:?}");
         assert!(got[0]["stack"].as_str().is_some_and(|s| s.contains("FromTrace.run")), "{got:?}");
-        assert!(!rig.guest_calls().iter().any(|c| c.starts_with("dumpsys ")), "a trace needs no DropBox read: {:?}", rig.guest_calls());
+        assert!(
+            !rig.guest_calls()[after_start..].iter().any(|c| c.starts_with("dumpsys ")),
+            "a trace needs no DropBox read: {:?}",
+            rig.guest_calls()
+        );
         w.stop("d", 4321).expect("stop");
     }
 
@@ -293,12 +325,42 @@ mod tests {
         rig.guest_file("logcat.txt", "");
         let w = Watches::default();
         start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, fast(&rig.root_dir().join("none"))).expect("start");
+        let before = rig.guest_calls().len();
         rig.guest_file("logcat.txt", &ANR_LOG.replace("com.example.app", "com.other"));
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(w.status("d", 4321, 0).expect("status")["events"].as_array().map(Vec::len), Some(0));
-        let calls = rig.guest_calls();
-        assert!(calls.iter().all(|c| c.starts_with("logcat ")), "only logcat while nothing hangs: {calls:?}");
-        assert!(calls[0].starts_with("logcat -d -v threadtime ActivityManager:E"), "{calls:?}");
+        let calls = rig.guest_calls().split_off(before);
+        // Adb::exec's start-time probe may run `ps` on a host without /proc; nothing else runs.
+        let guest: Vec<&String> = calls.iter().filter(|c| !c.starts_with("ps ")).collect();
+        assert!(guest.iter().all(|c| c.starts_with("logcat ")), "only logcat while nothing hangs: {calls:?}");
+        assert!(guest[0].starts_with("logcat -d -v threadtime ActivityManager:E"), "{calls:?}");
+        w.stop("d", 4321).expect("stop");
+    }
+
+    #[test]
+    fn an_older_anr_of_the_same_pid_is_not_the_stack_of_a_later_one() {
+        let rig = GuestRig::new("hang-older");
+        // The app ANRed before the watch, was told to wait, and ANRs again under the same pid.
+        let old = THREADS.replace("MainActivity.block", "OldStall.run");
+        let entry = |time: &str, threads: &str| {
+            format!(
+                "========================================\n{time} data_app_anr (text, 900 bytes)\nProcess: com.example.app\nPID: 4321\n\
+                 Subject: Input dispatching timed out\n\n{threads}\n"
+            )
+        };
+        rig.guest_file("dropbox.data_app_anr", &format!("Drop box contents: 1 entries\n\n{}", entry("2026-12-13 09:00:06", &old)));
+        rig.guest_file("logcat.txt", "");
+        let w = Watches::default();
+        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, fast(&rig.root_dir().join("none"))).expect("start");
+        // ActivityManager logs the ANR before DropBox files it: the old entry is all there is for a while.
+        rig.guest_file("logcat.txt", ANR_LOG);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(w.status("d", 4321, 0).expect("status")["events"].as_array().is_some_and(Vec::is_empty), "waiting for the new entry");
+        // Then the new entry is filed (the listing is unordered across tags and entries).
+        let new = entry("2026-12-13 10:00:06", &THREADS.replace("MainActivity.block", "NewStall.run"));
+        rig.guest_file("dropbox.data_app_anr", &format!("Drop box contents: 2 entries\n\n{new}{}", entry("2026-12-13 09:00:06", &old)));
+        let got = events(&w, "d", 4321, 1);
+        assert!(got[0]["stack"].as_str().is_some_and(|s| s.contains("NewStall.run") && !s.contains("OldStall")), "{got:?}");
         w.stop("d", 4321).expect("stop");
     }
 

@@ -66,6 +66,9 @@ fn the_main_thread_of_the_named_process_is_its_stack() {
     assert!(!stack.contains("Binder") && !stack.contains("Looper.loop"), "{stack}");
     // No pid, or one with no section, reads the first process's.
     assert!(main_thread_stack(TRACE, None).expect("first").contains("Looper.loop"));
-    assert!(main_thread_stack(TRACE, Some(7)).expect("first").contains("Looper.loop"));
+    assert_eq!(main_thread_stack(TRACE, Some(7)), None, "another process's main thread isn't pid 7's");
+    // A dump with no section headers is one process's.
+    let bare = "\"main\" prio=5 tid=1 Blocked\n  at a.B.c(B.kt:1)\n";
+    assert!(main_thread_stack(bare, Some(7)).expect("bare").contains("a.B.c"));
     assert_eq!(main_thread_stack("no threads here\n", Some(1)), None);
 }

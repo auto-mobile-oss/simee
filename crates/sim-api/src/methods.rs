@@ -2096,7 +2096,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          more for threshold_ms, captures its stack with the host's `sample`; finds CPU-bound stalls only. Android: start \
          watches logcat for the system's own ANR of the app (about 5 s; takes no threshold_ms) and answers its main-thread stack \
          from /data/anr (rooted images) or the DropBox *_anr entry, also in crash_reports. One event {seq, kind: \"hang\", \
-         pid, stack} per stall. status lists the events after `since` (a seq); stop ends the watch and answers its events",
+         pid, stack} per stall. status lists the events after `since` (a seq); stop ends the watch and answers its events. \
+         Android: one path (adb logcat and dumpsys dropbox; no native path yet, #2477)",
     ),
     (
         "mem_meminfo",
