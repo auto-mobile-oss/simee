@@ -461,3 +461,131 @@ fn devtools_the_state_panel_lists_the_tree_and_folds_a_node() {
     assert!(rt.state.devtools.state.folded.is_empty());
     OPEN.store(false, Ordering::Relaxed);
 }
+
+// ----- Elements (#3850) -------------------------------------------------------------------------
+
+fn elements_open(s: &mut State) {
+    crate::demo(s);
+    s.devtools.open = true;
+    s.prefs.current.devtools.panel = "elements".into();
+    OPEN.store(true, Ordering::Relaxed);
+}
+
+fn close_elements(rt: &mut Runtime<State>) {
+    OPEN.store(false, Ordering::Relaxed);
+    elements::release(&mut rt.state);
+}
+
+#[test]
+fn devtools_the_elements_tree_is_the_window_without_the_host() {
+    let _turn = serial();
+    let mut rt = polled(elements_open);
+    settle(&mut rt);
+    let tree = &rt.state.devtools.elements.tree;
+    assert!(tree.nodes.len() > 20, "the window's elements are read: {}", tree.nodes.len());
+    let keys: Vec<&str> = tree.nodes.iter().filter_map(|n| n.key.as_deref()).collect();
+    assert!(!keys.iter().any(|k| k.starts_with("devtools")), "the host is left out: {keys:?}");
+    assert!(tree.nodes.iter().all(|n| n.parent.is_none_or(|p| p < n.index)), "a parent comes before its children");
+    assert!(tree.nodes.iter().any(|n| n.fill.as_ref().is_some_and(|f| f.token.is_some())), "a fill in the theme names its token");
+    close_elements(&mut rt);
+}
+
+#[test]
+fn devtools_inspect_selects_the_element_under_the_pointer_and_the_panel_shows_its_box_and_styles() {
+    let _turn = serial();
+    let mut rt = polled(elements_open);
+    settle(&mut rt);
+    press(&mut rt, "devtools-elements-inspect");
+    assert!(rt.state.devtools.elements.inspect);
+    let target = {
+        let ui = &rt.state.devtools.elements;
+        ui.tree
+            .nodes
+            .iter()
+            .find(|n| n.key.is_some() && n.rect[2] > 20.0 && n.rect[3] > 12.0 && n.fill.is_some())
+            .cloned()
+            .expect("a keyed element")
+    };
+    let (x, y) = (target.visible[0] + target.visible[2] / 2.0, target.visible[1] + target.visible[3] / 2.0);
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    let hovered = rt.state.devtools.elements.hover.clone().expect("the element under the pointer is outlined");
+    assert!(rt.find("devtools-inspect-hover").is_some(), "the outline is drawn");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    let ui = &rt.state.devtools.elements;
+    assert_eq!(ui.selected.as_deref(), Some(hovered.as_str()), "a press selects what was outlined");
+    assert!(!ui.inspect, "and ends inspect");
+    let snap = elements::snapshot(&rt.state);
+    assert_eq!(snap["selected"]["path"], hovered.as_str());
+    assert!(snap["selected"]["box"]["rect"].is_array() && snap["selected"]["styles"]["radius"].is_object());
+    let shown = texts(&rt);
+    assert!(shown.contains("padding + border") && shown.contains("layer"), "the details are drawn: {shown}");
+    close_elements(&mut rt);
+}
+
+#[test]
+fn devtools_inspect_never_selects_the_host_and_search_narrows_the_tree() {
+    let _turn = serial();
+    let mut rt = polled(elements_open);
+    settle(&mut rt);
+    let panel = rt.find("devtools-elements-bar").expect("the host is on screen");
+    rt.state.devtools.elements.inspect = true;
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(panel.0, panel.1);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.devtools.elements.hover, None, "the host's own elements are not in the tree");
+    let all = rt.state.devtools.elements.tree.nodes.len();
+    let found = rt.state.devtools.elements.tree.search("sidebar").len();
+    assert!(found > 0 && found < all, "{found} of {all}");
+    close_elements(&mut rt);
+}
+
+#[test]
+fn devtools_the_elements_snapshot_reaches_the_api_while_the_panel_shows_and_leaves_with_it() {
+    let _turn = serial();
+    let mut rt = polled(elements_open);
+    settle(&mut rt);
+    let path = rt.state.devtools.elements.tree.nodes[3].path.clone();
+    rt.update(|s, _| elements::select_for_test(s, &path));
+    rt.frame(1.0 / 60.0);
+    let dir = std::env::temp_dir().join(format!("simee-devtools-elements-{}", std::process::id()));
+    publisher::write_now(&dir).expect("publish");
+    let host = sim_core::devtools_store::read(&dir, now_ms()).expect("read");
+    assert_eq!(host.panels["elements"]["selected"]["path"], path.as_str());
+    assert!(host.panels["elements"]["nodes"].as_array().is_some_and(|n| n.len() > 20));
+    // Another panel: the tree is let go and no longer published.
+    rt.update(|s, _| s.prefs.current.devtools.panel = "console".into());
+    rt.frame(1.0 / 60.0);
+    publisher::write_now(&dir).expect("publish");
+    let host = sim_core::devtools_store::read(&dir, now_ms()).expect("read");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!host.panels.contains_key("elements"));
+    assert!(rt.state.devtools.elements.tree.nodes.is_empty());
+    close_elements(&mut rt);
+}
+
+#[test]
+fn devtools_the_elements_theme_tokens_match_runes() {
+    use rune::tok::{radius, type_};
+    for (name, v) in sim_core::devtools_elements::RADII {
+        let rune_v = match *name {
+            "radius::SM" => radius::SM,
+            "radius::MD" => radius::MD,
+            _ => radius::LG,
+        };
+        assert_eq!(*v, rune_v, "{name}");
+    }
+    for (name, size, weight) in sim_core::devtools_elements::TYPES {
+        let st = match *name {
+            "type_::BODY" => type_::BODY,
+            "type_::LABEL" => type_::LABEL,
+            "type_::SECTION" => type_::SECTION,
+            "type_::TITLE" => type_::TITLE,
+            _ => type_::MONO_CAPTION,
+        };
+        assert_eq!((*size, *weight), (st.size, st.weight), "{name}");
+    }
+}

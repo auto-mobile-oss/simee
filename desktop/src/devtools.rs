@@ -34,6 +34,7 @@ use crate::shortcut_label::Shortcut;
 
 mod actions;
 mod console;
+mod elements;
 pub mod publisher;
 mod state;
 
@@ -97,6 +98,7 @@ pub struct Host {
     pub console: console::Ui,
     pub state: state::Ui,
     pub actions: actions::Ui,
+    pub elements: elements::Ui,
     /// The ring's `next_seq` the last frame drew, so a poll redraws only for new events.
     drawn_seq: u64,
 }
@@ -113,6 +115,7 @@ pub static PANELS: &[Panel] = &[
     Panel { info: &devtools::PANELS[0], view: console::view, snapshot: console::snapshot },
     Panel { info: &devtools::PANELS[1], view: state::view, snapshot: state::snapshot },
     Panel { info: &devtools::PANELS[2], view: actions::view, snapshot: actions::snapshot },
+    Panel { info: &devtools::PANELS[3], view: elements::view, snapshot: elements::snapshot },
 ];
 
 /// The selected panel: the settings' choice, or the first when it names none that exists.
@@ -146,6 +149,7 @@ pub fn toggle(s: &mut State) {
         // The API's copy of the tree goes with the host: a closed host publishes none.
         *lock(&state::PUBLISHED) = None;
         s.devtools.actions.tree_digest = None;
+        elements::release(s);
         publisher::dirty();
     }
 }
@@ -181,10 +185,11 @@ pub fn start(waker: Waker) {
 
 /// Every poll: while the host is open, a frame for events that arrived since the last one.
 /// Closed, nothing: no frame and no wake.
-pub fn poll(s: &mut State, _tx: &mut Tx) -> bool {
+pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if !s.devtools.open {
         return false;
     }
+    elements::poll(s, tx);
     let seq = ring().next_seq() + actions::log().next_seq();
     let mut changed = std::mem::replace(&mut s.devtools.drawn_seq, seq) != seq;
     // The State panel follows the state, and the API's copy of it follows the panel.
@@ -215,6 +220,11 @@ pub fn dock(root: El, s: &State, t: Theme) -> El {
     if !s.devtools.open {
         return root;
     }
+    // Inspect mode's layer and outlines sit over the app, not the host.
+    let root = match elements::overlay(s, t) {
+        Some(layer) => root.child(layer),
+        None => root,
+    };
     let (side, size) = (dock_side(s), size(s));
     let panel = host_panel(s, t, side);
     match side {
@@ -305,6 +315,7 @@ fn host_panel(s: &State, t: Theme, side: Dock) -> El {
             .px(8.0)
             .py(4.0)
             .gap(8.0)
+            .flex_wrap()
             .center_y()
             .child(tabs)
             .child(row().grow(1.0))
