@@ -217,14 +217,14 @@ fn escape_attr(s: &str, out: &mut String) {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
             c => out.push(c),
         }
     }
 }
 
 /// A glyph as SVG markup, or the reason it cannot be written (a tag outside the shape list, or an
-/// attribute name that is not plain letters, digits and `-`).
+/// attribute name outside `[a-z][a-z0-9-]*`, `viewBox` and `preserveAspectRatio`; attributes come out
+/// sorted by name, as AutoMobile writes them).
 fn shapes_markup(shapes: &[GlyphShape]) -> Result<String, String> {
     let mut out = String::new();
     for shape in shapes {
@@ -232,11 +232,16 @@ fn shapes_markup(shapes: &[GlyphShape]) -> Result<String, String> {
             return Err(format!("the element {}", crate::export_common::comment_text(&shape.tag)));
         }
         write!(out, "<{}", shape.tag).ok();
-        for (name, value) in &shape.attrs {
-            let plain = name.starts_with(|c: char| c.is_ascii_alphabetic())
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-                && !name.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("on"));
-            if !plain {
+        let mut attrs: Vec<&(String, String)> = shape.attrs.iter().collect();
+        attrs.sort();
+        if attrs.windows(2).any(|w| w[0].0 == w[1].0) {
+            return Err("a repeated attribute".into());
+        }
+        for (name, value) in attrs {
+            let plain = matches!(name.as_str(), "viewBox" | "preserveAspectRatio")
+                || (name.starts_with(|c: char| c.is_ascii_lowercase())
+                    && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+            if !plain || name.starts_with("on") {
                 return Err(format!("the attribute {}", crate::export_common::comment_text(name)));
             }
             write!(out, " {name}=\"").ok();
@@ -248,26 +253,30 @@ fn shapes_markup(shapes: &[GlyphShape]) -> Result<String, String> {
     Ok(out)
 }
 
-/// Capabilities the runtime preflight adds that are not ported, found by the window fields only.
-fn preflight_warnings(spec: &Value, warnings: &mut Vec<String>) {
+/// The preflight capabilities a spec's window fields need (`prototype_window_chrome_v1` for a
+/// fullscreen window with chrome `none`, `prototype_dead_tap_v1` for `deadTaps`), and the warning
+/// for the two that are not computed (anchors and the large budget).
+fn preflight(spec: &Value, warnings: &mut Vec<String>) -> Vec<String> {
     let window = spec.get("window");
     let fullscreen = window.and_then(|w| w.get("placement")).and_then(|p| p.get("type")).and_then(Value::as_str) == Some("fullscreen");
+    let mut caps = Vec::new();
     if fullscreen && window.and_then(|w| w.get("chrome")).and_then(Value::as_str) == Some("none") {
-        warnings.push("requires lacks the window chrome capability: window.chrome none".into());
+        caps.push("prototype_window_chrome_v1".to_owned());
     }
     if window.and_then(|w| w.get("deadTaps")) == Some(&Value::Bool(true)) {
-        warnings.push("requires lacks the dead tap capability: window.deadTaps".into());
+        caps.push("prototype_dead_tap_v1".to_owned());
     }
-    warnings.push("requires is computed from the capability gates and the declared requires only: the anchor and large budget capabilities are not computed".into());
+    warnings.push("requires lacks prototype_anchor_v1 and prototype_large_budget_v1: whether a spec needs them is not computed".into());
+    caps
 }
 
 /// The spec as an embed envelope. `glyphs` supplies the icon shapes.
 pub fn export_embed(spec: &Value, glyphs: &dyn GlyphSource) -> EmbedExport {
     let mut warnings = Vec::new();
     let mut requires: Vec<String> = required_capabilities(spec, None).into_iter().map(|r| r.capability).collect();
+    requires.extend(preflight(spec, &mut warnings));
     requires.sort();
     requires.dedup();
-    preflight_warnings(spec, &mut warnings);
     if spec.get("components").is_some_and(|c| c.as_object().is_none_or(|m| !m.is_empty())) {
         warnings.push("components are not expanded: an icon named only inside a component is missing from glyphs and iconMissing".into());
     }
@@ -316,7 +325,7 @@ pub fn export_embed(spec: &Value, glyphs: &dyn GlyphSource) -> EmbedExport {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SnippetOptions {
     /// Where the page loads `@kaeawc/auto-mobile-prototype-web` from: an `https:` or `http:` URL,
-    /// or a path starting with `/`, `./` or `../`. The package's bytes are not part of this crate.
+    /// or a path starting with `/` (not `//`: that names any host), `./` or `../`. The package's bytes are not part of this crate.
     pub module_src: String,
     /// A device frame id: lowercase letters, digits and `-`.
     pub frame: String,
@@ -344,6 +353,12 @@ pub enum SnippetError {
     Controls,
 }
 
+/// Line separators and format controls (bidirectional marks and isolates, zero-width and joiner
+/// characters, the byte order mark): written as escapes so no spec text reorders the page.
+fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}')
+}
+
 /// A string as a JavaScript literal that is also safe inside an HTML `<script>` element: `<`, `>`,
 /// `&`, U+2028 and U+2029 are written as `\u` escapes, and so is every control character and
 /// bidirectional control.
@@ -353,19 +368,10 @@ fn js_string(s: &str) -> String {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
-            '<'
-            | '>'
-            | '&'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{200e}'
-            | '\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{7f}' => {
+            '<' | '>' | '&' | '\u{7f}' => {
                 write!(out, "\\u{:04x}", c as u32).ok();
             }
-            c if (c as u32) < 0x20 => {
+            c if (c as u32) < 0x20 || is_invisible(c) => {
                 write!(out, "\\u{:04x}", c as u32).ok();
             }
             c => out.push(c),
@@ -381,7 +387,10 @@ fn json_in_script(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
-            '<' | '>' | '&' | '\u{2028}' | '\u{2029}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+            '<' | '>' | '&' => {
+                write!(out, "\\u{:04x}", c as u32).ok();
+            }
+            c if is_invisible(c) => {
                 write!(out, "\\u{:04x}", c as u32).ok();
             }
             c => out.push(c),
@@ -396,7 +405,9 @@ fn json_in_script(text: &str) -> String {
 pub fn embed_snippet(export: &EmbedExport, options: &SnippetOptions) -> Result<String, SnippetError> {
     let src = &options.module_src;
     let url_ok = src.strip_prefix("https://").or_else(|| src.strip_prefix("http://")).is_some_and(|rest| !rest.is_empty())
-        || ["/", "./", "../"].iter().any(|p| src.starts_with(p));
+        || (src.starts_with('/') && !src.starts_with("//") && !src.starts_with("/\\"))
+        || src.starts_with("./")
+        || src.starts_with("../");
     if !url_ok || src.chars().any(|c| c.is_whitespace() || c.is_control()) || src.len() > 2048 {
         return Err(SnippetError::ModuleSrc);
     }
@@ -505,9 +516,25 @@ mod tests {
     }
 
     #[test]
+    fn glyph_attributes_are_sorted_and_named_strictly() {
+        let shape = |attrs: &[(&str, &str)]| GlyphShape {
+            tag: "path".into(),
+            attrs: attrs.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(),
+        };
+        let a = shapes_markup(&[shape(&[("fill", "none"), ("d", "M0"), ("viewBox", "0 0 24 24")])]).expect("ok");
+        let b = shapes_markup(&[shape(&[("viewBox", "0 0 24 24"), ("d", "M0"), ("fill", "none")])]).expect("ok");
+        assert_eq!(a, "<path d=\"M0\" fill=\"none\" viewBox=\"0 0 24 24\"></path>");
+        assert_eq!(a, b);
+        for bad in ["Fill", "1d", "a_b", "onclick", "d d", ""] {
+            assert!(shapes_markup(&[shape(&[(bad, "x")])]).is_err(), "{bad:?}");
+        }
+        assert!(shapes_markup(&[shape(&[("d", "a"), ("d", "b")])]).is_err());
+    }
+
+    #[test]
     fn glyph_attribute_values_are_escaped() {
         let shapes = [GlyphShape { tag: "path".into(), attrs: vec![("d".into(), "\"><x onerror='1'>&".into())] }];
-        assert_eq!(shapes_markup(&shapes).expect("ok"), "<path d=\"&quot;&gt;&lt;x onerror=&#39;1&#39;&gt;&amp;\"></path>");
+        assert_eq!(shapes_markup(&shapes).expect("ok"), "<path d=\"&quot;&gt;&lt;x onerror='1'&gt;&amp;\"></path>");
     }
 
     #[test]
@@ -517,9 +544,13 @@ mod tests {
         s["window"] = json!({ "placement": { "type": "fullscreen" }, "chrome": "none", "deadTaps": true });
         let w = export_embed(&s, &NoGlyphs).warnings;
         assert!(w.iter().any(|w| w.starts_with("components are not expanded")));
-        assert!(w.iter().any(|w| w.contains("window chrome")));
-        assert!(w.iter().any(|w| w.contains("dead tap")));
-        assert!(w.iter().any(|w| w.contains("anchor and large budget")));
+        assert!(w.iter().any(|w| w.contains("prototype_anchor_v1 and prototype_large_budget_v1")));
+        let requires = export_embed(&s, &NoGlyphs).requires;
+        assert_eq!(requires, ["prototype_dead_tap_v1", "prototype_window_chrome_v1"]);
+        s["window"] = json!({ "placement": { "type": "fullscreen" }, "chrome": "none" });
+        assert_eq!(export_embed(&s, &NoGlyphs).requires, ["prototype_window_chrome_v1"]);
+        s["window"] = json!({ "chrome": "none", "deadTaps": false });
+        assert!(export_embed(&s, &NoGlyphs).requires.is_empty());
     }
 
     #[test]
@@ -529,7 +560,7 @@ mod tests {
         assert_eq!(export_embed(&s, &NoGlyphs).requires, ["alpha_v1", "zeta_v1"]);
     }
 
-    const HOSTILE: &str = "a\"b\\c</script><!--\u{2028}\u{2029}\u{202e}\u{200f}'\n&";
+    const HOSTILE: &str = "a\"b\\c</script><!--\u{2028}\u{2029}\u{202e}\u{200f}\u{61c}\u{2060}'\n&";
 
     #[test]
     fn hostile_spec_text_stays_inside_the_json_script() {
@@ -539,7 +570,7 @@ mod tests {
         // Only the three tags the snippet itself writes; none from the spec.
         assert_eq!(page.matches("<script").count(), 2);
         assert_eq!(page.matches("</script>").count(), 2);
-        for bad in ["<!--", "\u{2028}", "\u{2029}", "\u{202e}", "\u{200f}"] {
+        for bad in ["<!--", "\u{2028}", "\u{2029}", "\u{202e}", "\u{200f}", "\u{61c}", "\u{2060}"] {
             assert!(!page.contains(bad), "{bad:?} is escaped");
         }
         // The browser reads the escapes back: the JSON text parses to the same spec.
@@ -562,6 +593,8 @@ mod tests {
         assert_eq!(with("data:text/javascript,1", "pixel-9", &[]), Err(SnippetError::ModuleSrc));
         assert_eq!(with("https://x/a b.js", "pixel-9", &[]), Err(SnippetError::ModuleSrc));
         assert_eq!(with("https://", "pixel-9", &[]), Err(SnippetError::ModuleSrc));
+        assert_eq!(with("//evil.example/p.js", "pixel-9", &[]), Err(SnippetError::ModuleSrc));
+        assert_eq!(with("/\\evil.example/p.js", "pixel-9", &[]), Err(SnippetError::ModuleSrc));
         assert_eq!(with("/p.js", "pixel\"9", &[]), Err(SnippetError::Frame));
         assert_eq!(with("/p.js", "", &[]), Err(SnippetError::Frame));
         assert_eq!(with("/p.js", "pixel-9", &["rotate", "x\"]"]), Err(SnippetError::Controls));
@@ -574,6 +607,9 @@ mod tests {
 
     #[test]
     fn js_strings_escape_every_control() {
-        assert_eq!(js_string("a\u{0}\u{1f}\u{7f}\u{202e}\u{2067}"), "\"a\\u0000\\u001f\\u007f\\u202e\\u2067\"");
+        assert_eq!(
+            js_string("a\u{0}\u{1f}\u{7f}\u{202e}\u{2067}\u{61c}\u{2060}\u{2064}"),
+            "\"a\\u0000\\u001f\\u007f\\u202e\\u2067\\u061c\\u2060\\u2064\""
+        );
     }
 }
