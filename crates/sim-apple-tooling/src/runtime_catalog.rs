@@ -13,8 +13,10 @@
 //! - `architectures` lists `arm64` and `x86_64`, or only `arm64`, or is absent. Where a build
 //!   has a universal and an arm64-only asset, the arm64-only one is smaller.
 //! - One version can list several builds at the same level (27.2 has two final builds, two
-//!   release candidates and two of beta 4), so a version whose best level names several is
-//!   [`ResolveError::Ambiguous`] at any level, and a build is exact.
+//!   release candidates and two of beta 4), so a version whose best level names several builds
+//!   drops the device-specific ones ([`device_specific_build`]: 24B91016s runs on iPhone Duo
+//!   only) and picks the one left. With none or several left it is [`ResolveError::Ambiguous`].
+//!   A build is exact, so a device-specific build still resolves by its own name.
 
 use std::fmt;
 
@@ -247,6 +249,19 @@ impl Request {
     }
 }
 
+/// Whether a build number looks like the device-specific build of a release that ships two.
+///
+/// Inferred, not documented: in the 27.2 entries (beta 4, the candidate and the final) the
+/// build for iPhone Duo is `24B91011`, `24B91014` and `24B91016s`, five digits starting with 91,
+/// while the general build is `24B5110a`, `24B114` and `24B8117`. The `s` suffix alone isn't the
+/// signal (the first two lack it), nor is the highest build (24B91016s sorts above the older
+/// general one). Revisit when a catalog shows another pair.
+fn device_specific_build(build: &str) -> bool {
+    let digits: String =
+        build.chars().skip_while(|c| c.is_ascii_digit()).skip_while(|c| c.is_ascii_uppercase()).take_while(char::is_ascii_digit).collect();
+    digits.len() == 5 && digits.starts_with("91")
+}
+
 /// Why nothing was resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolveError {
@@ -296,8 +311,14 @@ impl Catalog {
         let mut builds: Vec<String> = top.iter().map(|a| a.build.clone()).collect();
         builds.sort();
         builds.dedup();
+        let mut top = top;
         if builds.len() > 1 {
-            return Err(ResolveError::Ambiguous(builds));
+            let general: Vec<&String> = builds.iter().filter(|b| !device_specific_build(b)).collect();
+            let [only] = general.as_slice() else {
+                return Err(ResolveError::Ambiguous(builds));
+            };
+            let only = (*only).clone();
+            top.retain(|a| a.build == only);
         }
         // Arm64-only before universal before unspecified; the catalog's order breaks a tie.
         Ok(top
@@ -392,11 +413,37 @@ mod tests {
     }
 
     #[test]
-    fn a_release_beats_a_candidate_and_two_final_builds_are_ambiguous() {
+    fn a_release_beats_a_candidate_and_the_general_final_build_beats_the_device_specific_one() {
         let c = catalog();
-        assert_eq!(c.resolve(&version(AppleOs::Ios, "27.2")), Err(ResolveError::Ambiguous(vec!["24B8117".into(), "24B91016s".into()])));
+        assert_eq!(c.resolve(&version(AppleOs::Ios, "27.2")).unwrap().build, "24B8117");
+        for b in ["24B91016s", "24B91014"] {
+            assert_eq!(c.resolve(&ask(AppleOs::Ios, Selector::Build(b.into()))).unwrap().build, b);
+        }
         let rc = c.resolve(&ask(AppleOs::Ios, Selector::Build("24B114".into()))).unwrap();
         assert_eq!(rc.stability, Stability::ReleaseCandidate);
+    }
+
+    #[test]
+    fn two_general_builds_at_one_level_are_ambiguous() {
+        let c = catalog();
+        let mut dup = c.clone();
+        let mut extra = dup.assets.iter().find(|a| a.build == "24B8117").unwrap().clone();
+        extra.build = "24B8200".into();
+        dup.assets.push(extra);
+        assert_eq!(
+            dup.resolve(&version(AppleOs::Ios, "27.2")),
+            Err(ResolveError::Ambiguous(vec!["24B8117".into(), "24B8200".into(), "24B91016s".into()]))
+        );
+    }
+
+    #[test]
+    fn only_a_91_build_with_five_digits_is_device_specific() {
+        for b in ["24B91011", "24B91014", "24B91016s"] {
+            assert!(device_specific_build(b), "{b}");
+        }
+        for b in ["24B8117", "24B114", "24B5110a", "24B5084k", "22G86", "23A343"] {
+            assert!(!device_specific_build(b), "{b}");
+        }
     }
 
     #[test]
