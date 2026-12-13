@@ -19,6 +19,10 @@ check() { # description, condition result
     fails=$((fails + 1))
   fi
 }
+# The test's own git must not read the caller's repository or user config.
+# shellcheck disable=SC2046 # a list of variable names
+unset $(git rev-parse --local-env-vars)
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
 g() { git "$@"; }
 
@@ -28,14 +32,20 @@ g -C "$work/repo" remote add origin "$work/remote.git"
 mkdir -p "$work/repo/.githooks" "$work/repo/scripts"
 cp "$hook" "$work/repo/.githooks/pre-push"
 # Stub checks: each commits in a scratch repository named by $SCRATCH, as check-merge.sh and
-# test-lint.sh do, and leaves a marker so the test knows the hook ran them.
-for s in check check-merge; do
-  cat >"$work/repo/scripts/$s.sh" <<'S'
+# test-lint.sh do, and leaves a marker so the test knows the hook ran them. check-merge.sh's
+# stub also moves origin/main and sets core.bare there, as test-lint.sh's fixture did.
+cat >"$work/repo/scripts/check.sh" <<'S'
 #!/usr/bin/env bash
-git -C "$SCRATCH" commit -q --allow-empty -m "stub $0" && touch "$SCRATCH/../ran-$(basename "$0")"
+git -C "$SCRATCH" commit -q --allow-empty -m "stub check" && touch "$SCRATCH/../ran-check.sh"
 S
-  chmod +x "$work/repo/scripts/$s.sh"
-done
+cat >"$work/repo/scripts/check-merge.sh" <<'S'
+#!/usr/bin/env bash
+git -C "$SCRATCH" commit -q --allow-empty -m "stub check-merge" &&
+  git -C "$SCRATCH" update-ref refs/remotes/origin/main HEAD &&
+  git -C "$SCRATCH" config core.bare true &&
+  touch "$SCRATCH/../ran-check-merge.sh"
+S
+chmod +x "$work/repo/scripts/check.sh" "$work/repo/scripts/check-merge.sh"
 g -C "$work/repo" add -A
 g -C "$work/repo" commit -q -m base
 g -C "$work/repo" push -q origin main
@@ -52,8 +62,13 @@ before_main=$(git -C "$work/repo" rev-parse origin/main)
 before_scratch=$(git -C "$work/scratch" rev-parse HEAD)
 before_bare=$(git -C "$work/repo" config --get core.bare)
 
-SCRATCH=$work/scratch git -C "$work/wt" push -q origin feature >"$work/out" 2>&1
-check "the push succeeds" "$([ $? -eq 0 ] && echo ok || { cat "$work/out" >&2; echo no; })"
+if SCRATCH=$work/scratch git -C "$work/wt" push -q origin feature >"$work/out" 2>&1; then
+  pushed=ok
+else
+  cat "$work/out" >&2
+  pushed=no
+fi
+check "the push succeeds" "$pushed"
 check "check.sh and check-merge.sh ran" "$([ -e "$work/ran-check.sh" ] && [ -e "$work/ran-check-merge.sh" ] && echo ok || echo no)"
 check "the scratch repository got the stubs' commits" "$([ "$(git -C "$work/scratch" rev-parse HEAD)" != "$before_scratch" ] && echo ok || echo no)"
 check "the pushing branch didn't move" "$([ "$(git -C "$work/wt" rev-parse HEAD)" = "$before_head" ] && echo ok || echo no)"
@@ -61,5 +76,8 @@ check "origin/main didn't move" "$([ "$(git -C "$work/repo" rev-parse origin/mai
 check "core.bare didn't change" "$([ "$(git -C "$work/repo" config --get core.bare)" = "$before_bare" ] && echo ok || echo no)"
 check "the remote got the branch" "$([ "$(git -C "$work/remote.git" rev-parse feature)" = "$before_head" ] && echo ok || echo no)"
 
-[ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
+[ "$fails" -eq 0 ] || {
+  echo "$fails failed"
+  exit 1
+}
 echo "all passed"
