@@ -968,21 +968,12 @@ pub fn preferences(d: &Debug, t: Theme) -> El {
     let mut c = col().key("panel-preferences").w_full().gap(6.0);
     let about = if d.android {
         "Shared preferences and DataStore, live. A write stops the app if it runs (it would write its old values back); it \
-         reads the change when it launches again. Pick an app:"
+         reads the change when it launches again."
     } else {
-        "User defaults and app-group suites, live. Pick an app:"
+        "User defaults and app-group suites, live."
     };
     c = c.child(text(about).key("prefs-about").font(type_::LABEL).color(t.text_secondary).wrap());
-    let mut chips = row().key("prefs-apps").w_full().gap(4.0).flex_wrap();
-    let apps = picker_order(&p.apps);
-    for app in apps.iter().take(60) {
-        let on = p.app.as_deref() == Some(app.as_str());
-        chips = chips.child(chip(format!("prefs-app-{app}"), app, on, t, act::<State>(DebugAction::PrefsApp(app.clone()))));
-    }
-    if apps.is_empty() {
-        chips = chips.child(note("prefs-no-apps", "No apps listed yet", t));
-    }
-    c = c.child(chips);
+    c = c.child(crate::app_follow::picker_row(d, "prefs-apps", t));
     let Some(app) = &p.app else { return c };
     // A change for another app (an answer that landed after the pick) is never shown under this one.
     let change = p.change.as_ref().filter(|ch| ch.bundle == *app);

@@ -112,6 +112,11 @@ pub fn poll(s: &mut State, tx: &mut Tx, now_ms: u64) -> bool {
         s.foreground.busy = false;
         if s.foreground.device.as_deref() == Some(device.as_str()) {
             changed |= s.foreground.header.apply(answer);
+            // The app panes follow the app in front ([`crate::app_follow`]).
+            if s.debug.for_udid.as_deref() == Some(device.as_str()) {
+                let front = s.foreground.header.app().map(|a| a.bundle_id.clone());
+                changed |= s.debug.front_changed(front.as_deref());
+            }
         }
     }
     let selected = s.selected.clone().filter(|_| !s.offline);
