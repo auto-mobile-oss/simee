@@ -3,19 +3,22 @@
 //! observers, a closed connection (`drop_conn`) and a dead process's connections (`drop_where`).
 //!
 //! The model keeps its own table of what the replies must have made of each device: the holder
-//! (owner, connection or none, end) and the observers. Every action sweeps first, as the shared
-//! store does before an update, then runs one call and checks its reply and the table after it
-//! against the reference. Two devices, three owners' connections and a pool of 32 filler observers
+//! (owner, connection or none, end) and the observers. A lease past its ttl stays in both tables
+//! until a call that looks at the device drops it (`live()`: acquire, renew, release, force,
+//! check, status) or a `Sweep` runs, so each call meets expired holders the way the store's calls do
+//! (it runs only `drop_where` before one). The reference decides liveness by `expires_ms > now` at
+//! each call, then checks the reply and the table after it. Two devices, three owners' connections and a pool of 32 filler observers
 //! that fills a device to `MAX_OBSERVERS`.
 //!
 //! Actions: `Acquire` (bound to a connection or not, a ttl of 1 s or 60 s), `Renew`, `Release`,
-//! `Force`, `Observe`, `Unobserve`, `Fill`, `DropConn`, `Tick` and `Check`.
+//! `Force`, `Observe`, `Unobserve`, `Fill`, `DropConn`, `Tick`, `Sweep` and `Check`.
 //!
 //! Invariant `one-holder`: the holder after a call is the one the replies made it, before and after
 //! a `force` (which returns the holder it replaced). Invariant `expired-refuses-nobody`: a lease
 //! past its ttl never refuses an acquire, a force or a mutation. Invariant `dropped-conn-gone`: after
 //! `drop_conn`, no holder or observer names that connection, a lease bound to another connection
-//! (a renew by `acquire` rebinds it) or to none survives, and `drop_where` over the same connection
+//! (a renew by `acquire` rebinds it) or to none survives, an expired holder bound to it still counts as
+//! ended, and `drop_where` over the same connection
 //! ends in the same table with the same devices. Invariant `observers-capped`: a refused `observe`
 //! changes nothing.
 //!
@@ -81,6 +84,8 @@ pub enum Act {
     Tick {
         ms: u32,
     },
+    /// `Leases::sweep`: drops every expired holder.
+    Sweep,
     Check {
         dev: u8,
         owner: Option<u8>,
@@ -126,15 +131,21 @@ impl Table {
         self.reference.entry(DEVICES[usize::from(i) % 2]).or_default()
     }
 
+    /// The device's holder as a call that looks at it finds it: one past its ttl is dropped.
     fn live(&mut self, i: u8) -> Option<Held> {
-        self.dev(i).holder.clone()
+        let now = self.now;
+        let d = self.dev(i);
+        if d.holder.as_ref().is_some_and(|h| h.expires_ms <= now) {
+            d.holder = None;
+        }
+        d.holder.clone()
     }
 
-    /// What the store does before every update.
     fn sweep(&mut self) {
         self.real.sweep(self.now);
+        let now = self.now;
         for d in self.reference.values_mut() {
-            if d.holder.as_ref().is_some_and(|h| h.expires_ms <= self.now) {
+            if d.holder.as_ref().is_some_and(|h| h.expires_ms <= now) {
                 d.holder = None;
             }
         }
@@ -143,10 +154,8 @@ impl Table {
     fn step(&mut self, act: Act) -> Result<(), Breach> {
         let now = self.now;
         match act {
-            Act::Tick { ms } => {
-                self.now += u64::from(ms);
-                self.sweep();
-            }
+            Act::Tick { ms } => self.now += u64::from(ms),
+            Act::Sweep => self.sweep(),
             Act::Acquire { dev, owner, conn, bound, long } => {
                 let (device, owner) = (DEVICES[usize::from(dev) % 2], OWNERS[usize::from(owner) % 2]);
                 let conn = bound.then(|| conn_of(conn));
@@ -247,10 +256,9 @@ impl Table {
                 let device = DEVICES[usize::from(dev) % 2];
                 let owner = owner.map(|o| OWNERS[usize::from(o) % 2]);
                 let conn = conn.map(conn_of);
-                let (holder, observing) = {
-                    let d = self.dev(dev);
-                    (d.holder.clone(), conn.is_some_and(|c| d.observers.contains(&c)))
-                };
+                // A read doesn't look at the device, so it leaves an expired holder where it is.
+                let holder = if mutating { self.live(dev) } else { self.dev(dev).holder.clone() };
+                let observing = conn.is_some_and(|c| self.dev(dev).observers.contains(&c));
                 let reply = self.real.check(device, Caller { conn, owner }, mutating, now);
                 let allowed = !mutating || holder.as_ref().is_none_or(|h| owner == Some(h.owner) || (h.conn.is_some() && h.conn == conn));
                 match (allowed, observing, &reply) {
@@ -308,18 +316,23 @@ impl Table {
     fn agree(&mut self) -> Result<(), Breach> {
         let now = self.now;
         for (i, device) in DEVICES.iter().enumerate() {
-            let status = self.real.status(device, now);
+            // A copy: `status` drops an expired holder, which the reference keeps until a call does.
+            let mut copy = self.real.clone();
+            let status = copy.status(device, now);
             let d = self.dev(i as u8).clone();
             let got = status.holder.map(|h| (h.owner, h.conn, h.expires_ms));
-            let want = d.holder.map(|h| (h.owner.to_owned(), h.conn, h.expires_ms));
+            let want = d.holder.filter(|h| h.expires_ms > now).map(|h| (h.owner.to_owned(), h.conn, h.expires_ms));
             if got != want {
                 return Err(("one-holder", format!("{device}'s holder is {got:?}; the replies made it {want:?}")));
             }
-            if status.observers != d.observers.len() {
-                return Err((
-                    "observers-capped",
-                    format!("{device} has {} observers; the replies made it {}", status.observers, d.observers.len()),
-                ));
+            let mut seen = BTreeSet::new();
+            for c in CONNS.iter().copied().chain(FILL..FILL + MAX_OBSERVERS as u64) {
+                if copy.unobserve(device, c) {
+                    seen.insert(c);
+                }
+            }
+            if seen != d.observers {
+                return Err(("observers-capped", format!("{device}'s observers are {seen:?}; the replies made them {:?}", d.observers)));
             }
         }
         let named: BTreeSet<ConnId> =
@@ -342,7 +355,6 @@ impl Host for LeaseConnsHost {
     }
 
     fn act(&self, app: &mut Table, action: Act, _ctx: &HostCtx) -> Result<Value, Failure> {
-        app.sweep();
         Ok(match app.step(action) {
             Ok(()) => json!({"act": format!("{action:?}")}),
             Err((name, msg)) => json!({"act": format!("{action:?}"), "breach": {"name": name, "msg": msg}}),
@@ -382,6 +394,7 @@ impl Test for LeaseConnsTest {
         for ms in [1_000, 1_500, 90_000] {
             c.push(Choice::exact(Act::Tick { ms }));
         }
+        c.push(Choice::exact(Act::Sweep));
         for dev in 0..2u8 {
             c.push(Choice::exact(Act::Fill { dev }));
             for conn in 0..4u8 {
@@ -404,6 +417,7 @@ impl Test for LeaseConnsTest {
                 for conn in [None, Some(0), Some(1)] {
                     c.push(Choice::exact(Act::Check { dev, owner: Some(owner), conn, mutating: true }));
                 }
+                c.push(Choice::exact(Act::Check { dev, owner: Some(owner), conn: None, mutating: false }));
             }
             for conn in [None, Some(0), Some(1), Some(2)] {
                 c.push(Choice::exact(Act::Check { dev, owner: None, conn, mutating: true }));

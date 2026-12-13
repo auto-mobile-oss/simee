@@ -56,7 +56,7 @@ model, Tear's limits, and the nightly CI job.
 
 `clock-gate` runs real threads: its `--plant-bug` (a rejoin with a reused `Seen`) fails within 100 runs, but a replay of its token reproduces the failure about a third of the time (the gate loses track of the worker only until its guest section ends).
 
-`lease-conns` (its `--plant-bug`, `drop-keeps-observers`, is the model's copy of a `drop_conn` that leaves the observers), `aap-frames`, `adb-wire`, `audio-ring`, `audio-tee`, `avcc-stream`, `breakpoint`, `bundle-roundtrip`, `device-queue`, `ext4-image`, `guest-time`, `hpack`, `hub`, `image-caches`, `journal`, `log-ring`, `loss`, `perf-store`, `recording-feed`, `recording-ring`, `sparse` and `ws` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+`aap-frames`, `adb-wire`, `audio-ring`, `audio-tee`, `avcc-stream`, `breakpoint`, `bundle-roundtrip`, `device-queue`, `ext4-image`, `guest-time`, `hpack`, `hub`, `image-caches`, `journal`, `lease-conns`, `log-ring`, `loss`, `perf-store`, `recording-feed`, `recording-ring`, `sparse` and `ws` run no threads: their interleavings are in the actions, so a replay of a token is exact.
 `hub`'s encode loop runs on the hub's own thread, but each action finishes its unit before the next, so it runs no model threads.
 
 `bundle-roundtrip` writes megabytes per step into a temp directory, so the dev profile builds `simee-bundle`, `blake3`, `lz4_flex` and the model optimized (tear/Cargo.toml); 2000 runs take about 8 minutes.
