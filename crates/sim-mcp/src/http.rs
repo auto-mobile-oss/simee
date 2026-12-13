@@ -272,6 +272,12 @@ pub fn default_token_file() -> io::Result<PathBuf> {
 
 /// Serves until the process ends.
 pub fn serve(backend: Arc<dyn Backend>, config: Config) -> io::Result<()> {
+    serve_with(backend, config, |_| Ok(()))
+}
+
+/// [`serve`], calling `listening` once the server listens and has said where: the PID file and
+/// the orphan watchdog start there (`daemon.rs`). Its error ends the server.
+pub fn serve_with(backend: Arc<dyn Backend>, config: Config, listening: impl FnOnce(&Running) -> io::Result<()>) -> io::Result<()> {
     let running = start(backend, config)?;
     let scheme = if running.tls_fingerprint().is_some() { "https" } else { "http" };
     eprintln!("simee mcp: listening on {scheme}://{}{ENDPOINT}", running.addr());
@@ -293,6 +299,7 @@ pub fn serve(backend: Arc<dyn Backend>, config: Config) -> io::Result<()> {
     if let Some(url) = running.oauth_metadata_url() {
         eprintln!("simee mcp: OAuth access tokens accepted; protected resource metadata at {url}");
     }
+    listening(&running)?;
     running.wait();
     Ok(())
 }
@@ -352,6 +359,12 @@ impl Running {
     /// How many sessions are open.
     pub fn sessions(&self) -> usize {
         lock(&self.shared.sessions).len()
+    }
+
+    /// [`Running::sessions`] for a thread of its own: it keeps counting while the server serves.
+    pub fn session_counter(&self) -> impl Fn() -> usize + Send + 'static {
+        let shared = self.shared.clone();
+        move || lock(&shared.sessions).len()
     }
 
     /// The SHA-256 fingerprint of the certificate clients see, as `AB:CD:…` (`None` without TLS).

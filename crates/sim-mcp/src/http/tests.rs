@@ -1743,3 +1743,28 @@ fn a_bind_range_parses_and_a_malformed_one_is_refused() {
         assert!(e.contains(bad), "{e}");
     }
 }
+
+#[test]
+fn pid_file_names_the_port_a_range_bound_not_the_first_one_asked_for() {
+    for _ in 0..50 {
+        let probe = held(1).remove(0);
+        let first = probe.local_addr().expect("addr").port();
+        let Some(last) = first.checked_add(1) else { continue };
+        let mut config = Config::new(format!("127.0.0.1:{first}").parse().expect("addr"));
+        config.last_port = last;
+        config.no_auth = true;
+        let Ok(running) = start(Arc::new(Fake::with_devices()), config) else { continue };
+        let dir = Scratch::new("pid-range");
+        let path = dir.0.join("mcp.pid");
+        let file = crate::daemon::PidFile::write(&path, &crate::daemon::Record::of(&running), |_| false).expect("written");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("JSON");
+        assert_eq!(v["addr"], format!("127.0.0.1:{last}"));
+        assert_eq!(v["pid"], std::process::id());
+        assert_eq!(v["token_file"], Value::Null, "no token file with --no-auth");
+        assert_eq!(running.sessions(), (running.session_counter())());
+        drop(file);
+        assert!(!path.exists());
+        return;
+    }
+    panic!("no adjacent free ports in 50 tries");
+}
