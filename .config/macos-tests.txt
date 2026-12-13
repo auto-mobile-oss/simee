@@ -12,6 +12,7 @@ simee-android
 simee-api
 simee-api-camera
 simee-api-core
+simee-api-tooling
 simee-apple-tooling
 simee-audio
 simee-body
@@ -33,6 +34,7 @@ simee-hostclock
 simee-mcp
 simee-netshape
 simee-plan
+simee-prefs-links
 simee-recording
 simee-rtc
 simee-whep-tests # its browser tests run in their own lint-test step, for streaming changes (ci-scope.py `streaming`)

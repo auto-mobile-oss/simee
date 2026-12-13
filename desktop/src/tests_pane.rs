@@ -729,9 +729,13 @@ mod tests {
 
     /// A plan with every key `Plan` keeps, zeroed positions, for comparing a re-parse.
     fn unplaced(mut p: Plan) -> Plan {
-        for s in &mut p.steps {
-            s.at = Default::default();
+        fn zero(steps: &mut [sim_plan::plan::Step]) {
+            for s in steps {
+                s.at = Default::default();
+                zero(&mut s.nested);
+            }
         }
+        zero(&mut p.steps);
         p
     }
 
@@ -754,6 +758,22 @@ mod tests {
         let back = Plan::parse(&yaml).unwrap_or_else(|e| panic!("{e}\n{yaml}"));
         assert_eq!(unplaced(back), unplaced(plan), "{yaml}");
         assert_eq!(p.export("other"), None);
+    }
+
+    #[test]
+    fn export_writes_a_critical_sections_lock_count_and_nested_steps() {
+        let plan = Plan::parse(concat!(
+            "name: t\ndevices: [A, B]\nsteps:\n",
+            "  - tool: criticalSection\n    device: A\n    params:\n      lock: L\n      deviceCount: 2\n      timeout: 500\n",
+            "      steps:\n        - tool: openLink\n          device: A\n          url: x\n",
+        ))
+        .unwrap();
+        let yaml = plan_yaml(&plan);
+        let back = Plan::parse(&yaml).unwrap_or_else(|e| panic!("{e}\n{yaml}"));
+        let s = &back.steps[0];
+        assert_eq!((s.tool.as_str(), s.params["lock"].as_str(), s.params["deviceCount"].as_u64()), ("criticalSection", Some("L"), Some(2)));
+        assert_eq!((s.nested.len(), s.nested[0].tool.as_str(), s.nested[0].device.as_deref()), (1, "openLink", Some("A")));
+        assert_eq!(unplaced(back), unplaced(plan), "{yaml}");
     }
 
     #[test]

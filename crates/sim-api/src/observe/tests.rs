@@ -712,6 +712,50 @@ fn ui_events_come_beside_the_frames_once_each_and_filtered_by_kind() {
 }
 
 #[test]
+fn an_event_of_a_kind_the_caller_filtered_out_doesnt_end_its_wait() {
+    let mut fake = Fake::default();
+    let feed = Feed::start(fake.watch("x", Automation::Off).expect("stream"), FEED_BYTES, FEED_IDLE).expect("feed");
+    let c0 = feed.poll(None, Duration::ZERO, &Kind::ALL)["cursor"].as_str().expect("cursor").to_owned();
+    // Taken before the wait starts: the caller is already behind a toast it doesn't want.
+    assert!(feed.state().event(ui_event(Kind::Toast, "Saved", 10)));
+    let poller = feed.clone();
+    let at = c0.clone();
+    let waiting = std::thread::spawn(move || {
+        let started = Instant::now();
+        let answer = poller.poll(Some(&at), Duration::from_secs(10), &[Kind::Announcement]);
+        (answer, started.elapsed())
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    // Another toast comes during the wait, then a diff wakes it.
+    assert!(feed.state().event(ui_event(Kind::Toast, "Sent", 5000)));
+    feed.changed.notify_all();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!waiting.is_finished(), "a toast woke a caller that reads only announcements");
+    feed.state().push(diff(2), Frame::new(&frame(2, "second")).expect("frame"));
+    feed.changed.notify_all();
+    let (answer, took) = waiting.join().expect("the waiting caller");
+    assert!(took < Duration::from_secs(5), "the diff should have woken it: {took:?}");
+    assert_eq!(answer["events"], json!([]), "{answer}");
+    assert_eq!(answer["frames"], json!([diff(2)]), "{answer}");
+    // An event of a kind it reads wakes it alone.
+    let c1 = answer["cursor"].as_str().expect("cursor").to_owned();
+    let poller = feed.clone();
+    let waiting = std::thread::spawn(move || poller.poll(Some(&c1), Duration::from_secs(10), &[Kind::Announcement]));
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(feed.state().event(ui_event(Kind::Announcement, "Copied", 9000)));
+    feed.changed.notify_all();
+    let answer = waiting.join().expect("the waiting caller");
+    assert_eq!(answer["events"][0]["text"], "Copied", "{answer}");
+    // With no wait, the cursor still moves past what the caller filtered out.
+    let c2 = answer["cursor"].as_str().expect("cursor").to_owned();
+    assert!(feed.state().event(ui_event(Kind::Toast, "Later", 20000)));
+    let quick = feed.poll(Some(&c2), Duration::ZERO, &[Kind::Announcement]);
+    assert_eq!(quick["events"], json!([]));
+    assert_ne!(quick["cursor"].as_str(), Some(c2.as_str()));
+    feed.end(None);
+}
+
+#[test]
 fn events_outlive_a_reset_and_a_caller_behind_the_kept_ones_is_told() {
     let mut fake = Fake::default();
     let feed = Feed::start(fake.watch("x", Automation::Off).expect("stream"), FEED_BYTES, FEED_IDLE).expect("feed");
@@ -812,6 +856,7 @@ fn stop_ends_the_feed_now_and_a_stale_cursor_stops_nothing() {
     assert!(watch(&mut fake, &dev, json!({"cursor": c0})).get("ended").is_none(), "a stale cursor stopped the feed");
     let stopped = watch(&mut fake, &dev, json!({"cursor": c0, "stop": true}));
     assert_eq!((stopped["ended"].clone(), stopped["stopped"].clone(), stopped["frames"].clone()), (json!(true), json!(true), json!([])));
+    assert_eq!(stopped["events"], json!([]), "every answer carries `events`: {stopped}");
     // Stopping it again stops nothing, and says the feed had ended.
     let again = watch(&mut fake, &dev, json!({"cursor": c0, "stop": true}));
     assert!(again.get("ended").is_none() && again["stopped"] == false, "{again}");

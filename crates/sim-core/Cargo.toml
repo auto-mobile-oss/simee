@@ -63,6 +63,8 @@ emu-proto = { workspace = true, features = ["testing"] }
 # `environment`'s metering tests count the allocations a frame makes (none); installs the test
 # binaries' global allocator.
 allocation-counter.workspace = true
+# `broker/conformance.rs`: random action sequences of docs/specs/BrokerLease.tla.
+proptest.workspace = true
 
 [lints]
 workspace = true

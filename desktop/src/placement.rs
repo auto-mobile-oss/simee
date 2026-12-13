@@ -4,7 +4,7 @@
 //! stage is for the first: the selected device's panes. The others are not about that device, so
 //! they leave its tab bar for a place of their own: a page in the left pane's bottom group, next
 //! to Resources and API ([`crate::view::sidebar_bottom`]), shown in the stage's place ([`page`]).
-//! Tooling (#1349), Recordings and Camera sources (#1372) Health (#2382) and Failures (#3495) are such pages in every layout with a
+//! Tooling (#1349), Recordings and Camera sources (#1372) Health (#2382) and Failures (#3495) and Navigation (#3439) are such pages in every layout with a
 //! left pane ([`pages_in`]); past [`GROUP_MAX`] entries the group folds them into a disclosure
 //! ([`folds`]). docs/design/desktop-layouts.md has the whole inventory and the reasoning; the
 //! headless `placed-*` scenes ([`SCENES`]) render it at 5, 30 and 100 devices.
@@ -43,6 +43,8 @@ pub fn scope(pane: PaneId) -> Scope {
         | PaneId::Camera
         | PaneId::Performance
         | PaneId::Storyboard
+        // The device's accessibility tree (#671).
+        | PaneId::Accessibility
         // The playing recording's events: what was done to the device on the stage (#1056).
         | PaneId::Events => Scope::Device,
         // The host's SDKs: Android system images, emulator and platform-tools, their updates and
@@ -58,6 +60,8 @@ pub fn scope(pane: PaneId) -> Scope {
         PaneId::Health => Scope::Host,
         // Crashes and ANRs grouped across every device that was watched (#3495).
         PaneId::Failures => Scope::Host,
+        // The app's screen graph (#3439): the SDK's navigation events, not one device's pane.
+        PaneId::Navigation => Scope::Host,
     }
 }
 
@@ -144,6 +148,7 @@ pub fn page_help(pane: PaneId) -> &'static str {
         PaneId::Health => {
             "What simee checked on this host (Xcode, the Android SDK, the hypervisor, disk space) and the fix for each problem"
         }
+        PaneId::Navigation => "The app's screens and the transitions between them, with the current screen marked",
         PaneId::Failures => "Crashes, ANRs and native crashes from the watched devices, grouped by cause across devices",
         _ => "",
     }
@@ -205,7 +210,10 @@ mod tests {
         assert!(!panes.contains(&PaneId::Tooling));
         assert_eq!(panes.len() + pages().len(), PaneId::ALL.len());
         assert!(panes.iter().all(|p| scope(*p) == Scope::Device));
-        assert_eq!(pages(), [PaneId::Tooling, PaneId::Recordings, PaneId::CameraSources, PaneId::Health, PaneId::Failures]);
+        assert_eq!(
+            pages(),
+            [PaneId::Tooling, PaneId::Recordings, PaneId::CameraSources, PaneId::Health, PaneId::Failures, PaneId::Navigation]
+        );
         assert_eq!(scope(PaneId::Tooling), Scope::Host);
         assert_eq!(scope(PaneId::Recordings), Scope::Host);
         // #1372: the Camera pane splits: the device's links stay, the host's catalog is a page.
@@ -231,7 +239,7 @@ mod tests {
             s.layout = layout;
             assert_eq!(
                 pages_in(&s),
-                [PaneId::Tooling, PaneId::Recordings, PaneId::CameraSources, PaneId::Health, PaneId::Failures],
+                [PaneId::Tooling, PaneId::Recordings, PaneId::CameraSources, PaneId::Health, PaneId::Failures, PaneId::Navigation],
                 "{layout:?}"
             );
             assert!(offered(&s).iter().all(|p| scope(*p) == Scope::Device), "{layout:?}: no host tab");

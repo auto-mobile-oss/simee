@@ -261,7 +261,7 @@ fn probe_script() -> String {
     format!(
         "echo api $(getprop ro.build.version.sdk); \
          if [ -f {PID_FILE} ]; then read p v < {PID_FILE}; echo pid $p $v; \
-         if tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q {CLASS}; then echo alive; fi; fi; \
+         if tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q '^app_process[0-9]* /system/bin {CLASS} '; then echo alive; fi; fi; \
          ps -A -o ARGS 2>/dev/null | grep -q '^app_process[0-9]* /system/bin {CLASS} ' && echo starting; \
          [ -f {DEVICE_TMP}/{dex} ] && echo pushed; true",
         dex = dex_name()
@@ -387,6 +387,37 @@ fn holders(ps: &str) -> Vec<String> {
         .collect()
 }
 
+/// What a reader says when another UiAutomation client holds the connection and the device
+/// couldn't be asked which one.
+pub const HELD: &str = "another UiAutomation client holds the device's accessibility connection: simee's UI server \
+                        (`observe_stop` releases it), a uiautomator or an instrumentation test";
+
+/// The marker between [`holder_script`]'s probe lines and its process table.
+const PS_MARK: &str = "--ps--";
+
+/// One shell line that asks who holds UiAutomation (#2114): [`probe_script`]'s answers (the UI
+/// server's pid file, and whether that process is the server), then the process table.
+fn holder_script() -> String {
+    format!("{}; echo {PS_MARK}; ps -A -o PID,ARGS", probe_script())
+}
+
+/// Who holds the device's one UiAutomation connection, from [`holder_script`]'s output: simee's
+/// UI server first (it holds the connection for as long as it runs), then the `uiautomator` and
+/// instrumentation processes running now. `None` when neither is found. Every answer starts with
+/// [`HELD`]'s first words, which `sim-api`'s `reader_error` codes `busy`.
+pub(crate) fn holder(out: &str) -> Option<String> {
+    let (probe, ps) = out.split_once(PS_MARK).unwrap_or((out, ""));
+    if let Some((pid, _, true)) = parse_probe(probe).running {
+        return Some(format!(
+            "another UiAutomation client holds the device's accessibility connection: simee's UI server (pid {pid}, \
+             started by `observe` or `watch`); `observe_stop` releases it"
+        ));
+    }
+    let found = holders(ps.trim_start_matches('\n'));
+    (!found.is_empty())
+        .then(|| format!("another UiAutomation client holds the device's accessibility connection; running now: {}", found.join(", ")))
+}
+
 impl Adb {
     /// Starts the UI server unless this version already runs: builds and pushes it when needed,
     /// stops a server of another version, and waits for it to serve. When another UiAutomation
@@ -492,13 +523,24 @@ impl Adb {
         }
     }
 
+    /// Why a start was refused. A refusal to connect UiAutomation asks the device who holds the
+    /// connection (#2114): API 36's refusal is a bare `RemoteException` that the server can't tell
+    /// from another failure, so a holder found here makes it `busy`, named.
     fn start_refusal(&self, why: &str) -> String {
-        if !why.starts_with("busy") {
+        if !why.starts_with("busy") && !why.starts_with("connect") {
             return format!("the UI server couldn't start: {why}");
         }
-        let found = self.shell("ps -A -o PID,ARGS", self.deadlines.query).map(|ps| holders(&ps)).unwrap_or_default();
-        let named = if found.is_empty() { String::new() } else { format!("; running now: {}", found.join(", ")) };
-        format!("the UI server couldn't start: {}{named}", why.trim_start_matches("busy: "))
+        match self.uiautomation_holder() {
+            Some(holder) => format!("the UI server couldn't start: {holder}"),
+            None => format!("the UI server couldn't start: {}", why.trim_start_matches("busy: ")),
+        }
+    }
+
+    /// Who holds the device's UiAutomation connection now (#2114), in one adb call: simee's UI
+    /// server, or the `uiautomator` and instrumentation processes running. `None` when the device
+    /// shows neither or couldn't be asked.
+    pub fn uiautomation_holder(&self) -> Option<String> {
+        holder(&self.shell(&holder_script(), self.deadlines.query).ok()?)
     }
 
     /// Whether a UI server serves now (`ui_stop` would stop one), without starting or touching it.

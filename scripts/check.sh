@@ -13,7 +13,7 @@
 # one); the scripts' stub tests when a script, a workflow or a hook changed (CI runs all but two
 # on every pull request: docs/development.md "What a pull request runs"); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
 # installed (`rustup target add wasm32-unknown-unknown`; a skip line otherwise); that desktop/'s and
-# website/'s Cargo.lock still match the root crates they link (`cargo metadata --locked`); clippy for this host; rustdoc with warnings denied; clippy for the other platform's target when its std is
+# website/'s Cargo.lock still match the root crates they link (`cargo metadata --locked`); clippy for this host; rustdoc with warnings denied, plain as CI runs it and then with private items; clippy for the other platform's target when its std is
 # installed (macOS code from Linux: `rustup target add aarch64-apple-darwin`, and the reverse),
 # and for x86_64-pc-windows-msvc when its std and cargo-xwin are (CI's windows job; a skip line otherwise),
 # which type-checks code this host never compiles; the tests (nextest if installed) of the crates the
@@ -58,6 +58,8 @@ fix_hint() {
     "sim-core, sim-body (wasm32-unknown-unknown)") echo 'the website builds sim-core and sim-body for wasm (the 3D device view, #3655): gate a module that needs threads, files, processes or OS entropy with cfg(not(target_family = "wasm")) on its mod line in the lib.rs of crates/sim-core, crates/sim-body), as recording is, and so the modules that use it' ;;
     "desktop lockfile") echo 'a root crate'"'"'s dependencies changed and desktop/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path desktop/Cargo.toml'"'"' (or any cargo build there) and commit the lock; CI'"'"'s --locked jobs fail on it' ;;
     "website lockfile") echo 'a root crate'"'"'s dependencies changed and website/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path website/Cargo.toml'"'"' (or any cargo build there) and commit the lock; CI'"'"'s --locked jobs fail on it' ;;
+    "tear lockfile") echo 'a root crate'"'"'s dependencies changed and tear/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path tear/Cargo.toml'"'"' (or any cargo build there) and commit the lock; the Tear nightly'"'"'s --locked build fails on it' ;;
+    "fmt (tear)") echo 'a file under tear/src isn'"'"'t rustfmt-clean: run '"'"'rustfmt --edition 2024 tear/src/main.rs'"'"' (it follows every model'"'"'s mod) and commit' ;;
     *) ;;
   esac
 }
@@ -224,6 +226,7 @@ stub_lane() {
   if command -v jq >/dev/null 2>&1; then
     step "mac pool test" bash scripts/ci/test-mac-pool.sh
     step "nightly red issue test" bash scripts/ci/test-nightly-red-issue.sh
+    step "main red issue test" bash scripts/ci/test-main-red-issue.sh
   else
     printf 'check: %-40sskipped: %s not installed\n' "mac pool test" jq
   fi
@@ -241,6 +244,8 @@ stub_lane() {
   step "check-new-crates test" bash scripts/test-check-new-crates.sh
   # The crate maps checker, on a fixture tree (needs python3 like the step below).
   step "crate maps test" bash scripts/test-check-map.sh
+  # The release-binary scan for the DevTools host (#3862), on fixture binaries.
+  step "devtools-absent test" bash scripts/test-check-devtools-absent.sh
   # The end-to-end harness's pure logic (no device): params, substitution, result paths, compare.
   step "e2e harness test" bash scripts/test-e2e-harness.sh
   # The sim-core module coupling scan (#2634), on a fixture tree.
@@ -256,6 +261,8 @@ stub_lane() {
   step "windows-matrix test" bash scripts/test-windows-matrix-summary.sh
   # The winget manifests a release renders (#2013), from a fixture version and sha256.
   step "winget-manifest test" bash scripts/test-winget-manifest.sh
+  # The install line (#3672): install.sh against fixture archives over file://.
+  step "install.sh test" bash scripts/release/test-install.sh
   step "golden-cache test" bash scripts/ci/test-golden-complete.sh
   # CI's bounded apt installs (#1716), with a stub apt-get.
   step "apt-install test" bash scripts/ci/test-apt-install.sh
@@ -319,10 +326,13 @@ no_bundled_sqlite='env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"'
 
 step fmt cargo fmt --all --check
 step "fmt (desktop)" rustfmt --check --edition 2024 desktop/src/main.rs
+# tear/ is a third workspace; its models are mods of main.rs, which rustfmt follows (#3778).
+step "fmt (tear)" rustfmt --check --edition 2024 tear/src/main.rs
 # desktop/ and website/ are their own workspaces linking root crates: a dependency change there
 # leaves their Cargo.lock stale though neither directory changed (#1636). Builds nothing.
 step "desktop lockfile" cargo metadata --locked --format-version 1 --manifest-path desktop/Cargo.toml
 step "website lockfile" cargo metadata --locked --format-version 1 --manifest-path website/Cargo.toml
+step "tear lockfile" cargo metadata --locked --format-version 1 --manifest-path tear/Cargo.toml
 # The website builds sim-core for wasm (#1604): a module not gated off it breaks only that build.
 # One crate, seconds warm, so before the workspace's clippy.
 if [[ $mode != quick ]]; then
@@ -336,7 +346,9 @@ if scope_open "$host_scope" clippy; then
   step clippy cargo clippy --all-targets --quiet -- -D warnings
 fi
 if scope_open "$host_scope" rustdoc; then
-  step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --quiet
+  # CI's command first: it warns of a public item's link to a private one, which the second hides.
+  step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --quiet
+  step "rustdoc (private items)" env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --quiet
 fi
 # `audio_transcribe`'s Whisper engine (candle) is behind sim-api's off-by-default `transcribe`
 # feature, so the clippy above never compiles it (#2952). A heavy first build: run with --all, or
@@ -432,7 +444,8 @@ if [[ $mode != quick ]] && touches '^desktop/'; then
         --config 'env.CC_aarch64_apple_darwin="clang"' --config "$no_bundled_sqlite" --all-targets --quiet -- -D warnings
     fi
   fi
-  step "desktop rustdoc" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items --quiet'
+  step "desktop rustdoc" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --quiet'
+  step "desktop rustdoc (private items)" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items --quiet'
   step "desktop tests" bash -c 'cd desktop && cargo test --quiet'
   if [[ $(uname -s) != Darwin ]]; then
     printf 'check: %-40snote: its macOS-only tests (the window'"'"'s own drag) did not run here: CI'"'"'s lint-test runs them\n' "desktop tests"

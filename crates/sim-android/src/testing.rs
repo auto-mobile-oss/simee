@@ -10,6 +10,10 @@ use sim_core::frame::Frame;
 
 use crate::Android;
 
+#[path = "testing_adbd.rs"]
+mod adbd;
+pub use adbd::{Answer, FakeAdbd};
+
 /// What a fake emulator received.
 pub struct FakeEmulator {
     /// Console commands, in order.
@@ -51,8 +55,20 @@ pub struct FakeEmulator {
     /// nanoseconds. `clock freeze` and `clock resume` set the first; a test moves the lead to stand
     /// for host time passing while the guest is frozen.
     pub clock: Arc<Mutex<(bool, i64)>>,
+    /// The advertised adb port (the console's plus one), bound and held so nothing else takes it
+    /// until [`FakeEmulator::adbd`] serves it.
+    adb_listener: Mutex<Option<std::net::TcpListener>>,
     /// [`fake_exiting_emulator`]'s process, ended when the fake goes if `kill` didn't end it.
     _stand_in: StandIn,
+}
+
+impl FakeEmulator {
+    /// Serves the emulator's advertised adb port with a fake adbd answering each shell line with
+    /// `handler`. Once: the port is held for one.
+    pub fn adbd(&self, handler: impl Fn(&str, &FakeAdbd) -> Answer + Send + Sync + 'static) -> FakeAdbd {
+        let listener = self.adb_listener.lock().unwrap_or_else(|p| p.into_inner()).take().expect("the adb port is served once");
+        adbd::serve(listener, handler)
+    }
 }
 
 type Exiting = Arc<Mutex<Option<(std::process::Child, std::path::PathBuf)>>>;
@@ -186,10 +202,12 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
     // ephemeral port the OS hands out now and then): bind again, keeping the unusable one held so
     // the next bind gets another.
     let mut skipped = Vec::new();
-    let listener = loop {
+    let (listener, adb_listener) = loop {
         let l = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("console");
-        if l.local_addr().expect("addr").port() < u16::MAX {
-            break l;
+        let port = l.local_addr().expect("addr").port();
+        // The adb port is held too, for [`FakeEmulator::adbd`]; a taken one is another try.
+        if let Some(adb) = port.checked_add(1).and_then(|p| std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, p)).ok()) {
+            break (l, adb);
         }
         skipped.push(l);
     };
@@ -400,6 +418,10 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                     at.lock().expect("at").push((std::time::Instant::now(), line.clone()));
                     log.lock().expect("log").push(line);
                     let _ = out.write_all(format!("{reply}\r\n").as_bytes());
+                    // Like emu, hang up after the kill reply.
+                    if reply.starts_with("OK: killing") {
+                        break;
+                    }
                 }
             });
         }
@@ -457,6 +479,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
         trail,
         console_at,
         clock,
+        adb_listener: Mutex::new(Some(adb_listener)),
         _stand_in: StandIn(exiting),
     }
 }
@@ -619,6 +642,13 @@ impl Hardware {
 /// running a whole workspace's tests at once can starve the fake's reader threads for seconds
 /// (#284), and a 5 s limit turned that into a failure of whichever test was waiting.
 const WAIT_FOR_LIMIT: Duration = Duration::from_secs(60);
+
+/// Until the guard drops, a process this thread runs under a time limit (`exec`'s `timeout_s`)
+/// is past it once `trigger` holds: a test sets a one-second limit and expires it the moment the
+/// program has started, instead of waiting the second out.
+pub fn expire_call_when(trigger: impl Fn() -> bool + 'static) -> impl Drop {
+    crate::clock::jump_when(crate::clock::Scope::Call, trigger)
+}
 
 /// `lines` once it holds `n` entries (or after [`WAIT_FOR_LIMIT`], whatever it holds).
 pub fn wait_for(lines: &Mutex<Vec<String>>, n: usize) -> Vec<String> {
@@ -1005,6 +1035,13 @@ impl FakeAdb {
         t.push_str(source);
         t.push('\n');
         std::fs::write(path, t).expect("apex mounts");
+    }
+
+    /// The next removals that take simee's mounts each find them still in the processes of one
+    /// line of `pids` afterwards (a process forked from one still holding the bind).
+    pub fn ca_stuck(&self, pids: &[&str]) {
+        let t: String = pids.iter().map(|p| format!("{p}\n")).collect();
+        std::fs::write(self.log.with_file_name("ca.stuck"), t).expect("stuck");
     }
 
     /// Unmounts the top mount over the fake guest's APEX store (another tool's going away).
@@ -2087,6 +2124,14 @@ case "$2" in
                     { grep -vqx simee-ca "$m" 2>/dev/null || [ -s "$sys" ]; } && echo @simee-ca:foreign
                     grep -qx simee-ca "$m" 2>/dev/null && echo @simee-ca:covered && fail=1;;
                   *) rm -f "$m";;
+                esac
+                # `ca.stuck`: lines of pids that still had simee's bind after the unmounts, one
+                # line taken per removal (a process that forked from one holding it, #3188).
+                case "$cmd" in *'@simee-ca:stuck'*)
+                  if [ -s "$d/ca.stuck" ]; then
+                    echo "@simee-ca:stuck $(head -n 1 "$d/ca.stuck")"; fail=1
+                    tail -n +2 "$d/ca.stuck" > "$d/ca.stuck.n"; mv "$d/ca.stuck.n" "$d/ca.stuck"
+                  fi;;
                 esac
               fi
               fi

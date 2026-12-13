@@ -1404,7 +1404,7 @@ fn flush_fold(dest: &Dest, angle: f32, call: crate::admission::Call, mailbox: Ar
         if call(&mut session, "fold", &params).is_err()
             && let Err(e) = call(&mut session, "fold", &params)
         {
-            eprintln!("simee: fold {params}: {e}");
+            dlog!("simee: fold {params}: {e}");
         }
     });
 }

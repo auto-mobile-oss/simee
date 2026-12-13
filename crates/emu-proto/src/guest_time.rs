@@ -247,7 +247,11 @@ impl GuestTime {
         let gq = self.guest_quantum();
         let m = guest - self.anchor_guest;
         let (k, rem) = (m / gq, m % gq);
-        let at = if rem <= self.quantum {
+        let at = if rem == 0 && k > 0 && gq < self.quantum {
+            // A whole number of guest quanta: a slow rate reached it at the end of the previous
+            // quantum's run, not at the start of this quantum's.
+            (k - 1).checked_mul(self.quantum).and_then(|t| t.checked_add(gq))
+        } else if rem <= self.quantum {
             k.checked_mul(self.quantum).and_then(|t| t.checked_add(rem))
         } else {
             k.checked_add(1).and_then(|k| k.checked_mul(self.quantum))
@@ -585,6 +589,11 @@ mod tests {
         assert_eq!(t.release(10 * MS, 5 * MS / 2), Release::Now { offset: 10 * MS - 5 * MS / 2 });
         assert_eq!(t.guest_at(4 * S), S);
         assert_eq!(t.host_reaching(S + MS, 0), Some(4 * S + MS));
+        // A value the guest reaches at the end of a quantum's run is reached then, not 7.5 ms
+        // later at the next quantum's start.
+        assert_eq!(t.host_reaching(5 * MS / 2, 0), Some(5 * MS / 2));
+        assert_eq!(t.host_reaching(5 * MS, 0), Some(12 * MS + MS / 2));
+        assert_eq!(t.guest_at(12 * MS + MS / 2), 5 * MS);
     }
 
     #[test]

@@ -6,7 +6,8 @@
 //! Android reads one `adb shell` ([`ANDROID_COMMAND`]): `dumpsys activity activities` (the
 //! resumed activity on display 0 and the pid of its process), `dumpsys window policy` (the
 //! keyguard: showing, occluded, secure, and the screen's state), `dumpsys power`'s wakefulness
-//! and `dumpsys window displays` (the rotation, [`crate::window::WindowState`]). iOS's native path
+//! and `dumpsys window displays` (the rotation, [`crate::window::WindowState`]; API 24-27 print
+//! none there, and a second read of `dumpsys input` ([`ANDROID_INPUT_COMMAND`]) gives it). iOS's native path
 //! is put together from the accessibility helper's apps on screen ([`ios_front`], [`app_switcher`])
 //! and SpringBoard's Darwin notification states ([`IOS_LOCKSTATE`], [`IOS_BLANKED`]); its stock
 //! path ([`ios_stock`]) reads the same states with `notifyutil -g` ([`notify_states`]), the running
@@ -18,6 +19,7 @@ use serde_json::Value;
 
 use crate::a11y::ios_ax::{Observation, Window, WindowKind};
 use crate::a11y::{A11yNode, Bounds, Role};
+use crate::form_factor::FormFactor;
 
 /// What is in front of a device. `None` is "this platform doesn't say" or "the read didn't say".
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -67,6 +69,10 @@ const MARK: &str = "@@simee-foreground:";
 pub const ANDROID_COMMAND: &str = "dumpsys -t 3 activity activities; echo @@simee-foreground:policy; dumpsys -t 3 window policy; \
      echo @@simee-foreground:power; dumpsys -t 3 power | grep -E 'mWakefulness=|Display Power: state='; \
      echo @@simee-foreground:displays; dumpsys -t 3 window displays; echo @@simee-foreground:end";
+
+/// The read for a guest whose `dumpsys window` has no rotation (API 24-27): `dumpsys input`'s
+/// `SurfaceOrientation:` line ([`crate::window::input_surface_orientation`]). Run only then.
+pub const ANDROID_INPUT_COMMAND: &str = "dumpsys -t 3 input | grep SurfaceOrientation; true";
 
 /// Reads [`ANDROID_COMMAND`]'s output.
 pub fn android(out: &str) -> Foreground {
@@ -347,13 +353,19 @@ fn drop_empty(node: &mut A11yNode) {
 ///   0.15 of the content view's width and wholly inside it; opening the switcher moves them partly
 ///   off screen and enlarges them. A content view showing a strip card isn't the switcher.
 ///
+/// On an iPad (`form_factor` [`FormFactor::Tablet`]) a card with no value doesn't count either:
+/// it is a live window (Windowed Apps), the floating one in front scaled like a switcher card,
+/// while the open switcher's card in front reads `Active` (#3747). An iPhone's switcher cards can
+/// read with no value, so a phone, or an unknown form factor, keeps them.
+///
 /// The rules follow AutoMobile's App Switcher classifier and its captures
 /// (`testdata/app-switcher/`).
-pub fn app_switcher(o: &Observation) -> bool {
+pub fn app_switcher(o: &Observation, form_factor: Option<FormFactor>) -> bool {
+    let live_windows = form_factor == Some(FormFactor::Tablet);
     let mut content: Vec<Bounds> = Vec::new();
     let mut cards: Vec<Bounds> = Vec::new();
     for w in o.windows.iter().filter(|w| w.kind != WindowKind::Application) {
-        collect(&w.root, &mut content, &mut cards);
+        collect(&w.root, live_windows, &mut content, &mut cards);
     }
     content.iter().any(|c| !stage_manager_strip(c, &cards) && cards.iter().any(|k| k.width * 10 < c.width * 9))
 }
@@ -366,32 +378,41 @@ fn stage_manager_strip(content: &Bounds, cards: &[Bounds]) -> bool {
     cards.iter().any(|k| k.x >= content.x && k.x + k.width <= content.x + content.width && k.width * 20 < content.width * 3)
 }
 
-fn collect(n: &A11yNode, content: &mut Vec<Bounds>, cards: &mut Vec<Bounds>) {
+/// Gathers the content views and the cards that count under `n`: not a `Stashed` card, nor, with
+/// `live_windows` (an iPad), one with no value.
+fn collect(n: &A11yNode, live_windows: bool, content: &mut Vec<Bounds>, cards: &mut Vec<Bounds>) {
     if let (Some(id), Some(b)) = (n.identifier.as_deref(), n.bounds)
         && b.width > 0
         && b.height > 0
     {
         if id == "AppSwitcherContentView" {
             content.push(b);
-        } else if id.starts_with("card:") && n.value.as_deref() != Some(STASHED) {
+        } else if id.starts_with("card:") && n.value.as_deref() != Some(STASHED) && !(live_windows && n.value.is_none()) {
             cards.push(b);
         }
     }
     for c in &n.children {
-        collect(c, content, cards);
+        collect(c, live_windows, content, cards);
     }
 }
 
 /// An iOS device's [`Foreground`]: SpringBoard's `lockstate` and `hasBlankedScreen` states, the
-/// interface orientation, and the observation's apps (`None`: not read).
-pub fn ios(lockstate: Option<u64>, blanked: Option<u64>, orientation: Option<&str>, o: Option<&Observation>) -> Foreground {
+/// interface orientation, and the observation's apps (`None`: not read), read on a device of
+/// `form_factor` ([`app_switcher`]).
+pub fn ios(
+    lockstate: Option<u64>,
+    blanked: Option<u64>,
+    orientation: Option<&str>,
+    form_factor: Option<FormFactor>,
+    o: Option<&Observation>,
+) -> Foreground {
     let mut f = Foreground { orientation: orientation.map(str::to_owned), ..Foreground::default() };
     if let Some(o) = o {
         if let Some((bundle, pid)) = ios_front(o) {
             f.bundle_id = Some(bundle);
             f.pid = Some(pid);
         }
-        f.app_switcher = Some(app_switcher(o));
+        f.app_switcher = Some(app_switcher(o, form_factor));
     }
     ios_lock(&mut f, lockstate, blanked);
     f
@@ -693,18 +714,18 @@ mod tests {
         let behind =
             node(Some("AppSwitcherContentView"), (1179, 2556), vec![node(Some("card:com.apple.Preferences:"), (1179, 2556), vec![])]);
         let o = observation(vec![springboard(behind.clone()), app.clone()]);
-        let f = ios(Some(0), Some(0), Some("portrait"), Some(&o));
+        let f = ios(Some(0), Some(0), Some("portrait"), Some(FormFactor::Phone), Some(&o));
         assert_eq!((f.bundle_id.as_deref(), f.pid, f.app_switcher), (Some("com.apple.Preferences"), Some(812), Some(false)));
         assert_eq!((f.locked, f.screen_on, f.orientation.as_deref()), (Some(false), Some(true), Some("portrait")));
         // The switcher: scaled cards.
         let up = node(Some("AppSwitcherContentView"), (1179, 2556), vec![node(Some("card:com.apple.Preferences:"), (700, 1500), vec![])]);
-        assert!(app_switcher(&observation(vec![springboard(up)])));
+        assert!(app_switcher(&observation(vec![springboard(up)]), Some(FormFactor::Phone)));
         // The lock screen: no app window, SpringBoard in front, locked and blanked.
         let o = observation(vec![springboard(node(None, (1179, 2556), vec![]))]);
-        let f = ios(Some(1), Some(1), None, Some(&o));
+        let f = ios(Some(1), Some(1), None, None, Some(&o));
         assert_eq!((f.bundle_id.as_deref(), f.pid, f.locked, f.screen_on), (Some(SPRINGBOARD), Some(40), Some(true), Some(false)));
         assert_eq!(f.keyguard_showing, Some(true));
-        assert_eq!(ios(None, None, None, None), Foreground::default());
+        assert_eq!(ios(None, None, None, None, None), Foreground::default());
     }
 
     /// SpringBoard's tree from a capture in `testdata/app-switcher/` (PROVENANCE.md), as its
@@ -715,8 +736,14 @@ mod tests {
         crate::a11y::xcui_debug::parse(&dump).unwrap_or_else(|e| panic!("{path}: {e}"))
     }
 
+    /// Whether `root`, SpringBoard's system window, shows the switcher on a device of unknown form
+    /// factor.
     fn springboard_shows_switcher(root: A11yNode) -> bool {
-        app_switcher(&observation(vec![window(40, SPRINGBOARD, WindowKind::System, root)]))
+        springboard_shows_switcher_on(root, None)
+    }
+
+    fn springboard_shows_switcher_on(root: A11yNode, form_factor: Option<FormFactor>) -> bool {
+        app_switcher(&observation(vec![window(40, SPRINGBOARD, WindowKind::System, root)]), form_factor)
     }
 
     /// Calls `f` on every `card:` node under `n`.
@@ -730,36 +757,74 @@ mod tests {
     }
 
     /// AutoMobile's 13 recent-apps captures (11 files: two of its captures are byte-identical
-    /// copies) give AutoMobile's answer.
+    /// copies) give AutoMobile's answers: its TypeScript classifier's on a device of unknown form
+    /// factor, its Swift twin's on the device each was read on.
     #[test]
     fn app_switcher_captures() {
+        let (phone, tablet) = (Some(FormFactor::Phone), Some(FormFactor::Tablet));
+        // (capture, read on, unknown form factor, its own form factor)
         let cases = [
-            ("ios26_5-safari-foreground-no-switcher", false),
-            ("ios26_5-safari-switcher-open", true),
-            ("ios27_0-home-screen-no-switcher", false),
-            ("ios27_0-safari-foreground-no-switcher", false),
-            ("ios27_0-safari-switcher-open", true),
-            ("ios27_2-ipad-stage-manager-files-focused", false),
-            ("ios27_2-ipad-stage-manager-reminders-focused", false),
-            ("ios27_2-ipad-stage-manager-strip-no-switcher", false),
-            ("ios27_2-ipad-stage-manager-switcher-open", true),
-            // A floating window in front, with a scaled card and no value. AutoMobile's
-            // TypeScript classifier reads it as the switcher too; its Swift twin doesn't, by an
-            // iPad-only rule (a card with no value is a live window) this check can't apply
-            // without knowing it runs on an iPad (#3747).
-            ("ios27_2-ipad-windowed-files-floating-focused", true),
-            ("ios27_2-ipad-windowed-files-parked-after-home", false),
+            ("ios26_5-safari-foreground-no-switcher", phone, false, false),
+            ("ios26_5-safari-switcher-open", phone, true, true),
+            ("ios27_0-home-screen-no-switcher", phone, false, false),
+            ("ios27_0-safari-foreground-no-switcher", phone, false, false),
+            ("ios27_0-safari-switcher-open", phone, true, true),
+            ("ios27_2-ipad-stage-manager-files-focused", tablet, false, false),
+            ("ios27_2-ipad-stage-manager-reminders-focused", tablet, false, false),
+            ("ios27_2-ipad-stage-manager-strip-no-switcher", tablet, false, false),
+            ("ios27_2-ipad-stage-manager-switcher-open", tablet, true, true),
+            // A floating window in front, its scaled card with no value: only on an iPad is that
+            // a live window rather than a switcher card (#3747).
+            ("ios27_2-ipad-windowed-files-floating-focused", tablet, true, false),
+            ("ios27_2-ipad-windowed-files-parked-after-home", tablet, false, false),
         ];
-        for (name, open) in cases {
+        for (name, form_factor, unknown, own) in cases {
             let root = capture(name);
-            assert_eq!(springboard_shows_switcher(root.clone()), open, "{name}");
-            // The runner reads some switchers' cards with no value; the answer holds without them.
-            if name != "ios27_2-ipad-windowed-files-parked-after-home" {
-                let mut bare = root;
-                each_card(&mut bare, &mut |c| c.value = None);
-                assert_eq!(springboard_shows_switcher(bare), open, "{name} without card values");
+            assert_eq!(springboard_shows_switcher(root.clone()), unknown, "{name}");
+            assert_eq!(springboard_shows_switcher_on(root.clone(), form_factor), own, "{name} on its device");
+            // The runner reads some iPhone switchers' cards with no value; the answer holds
+            // without them there.
+            let mut bare = root;
+            each_card(&mut bare, &mut |c| c.value = None);
+            if !name.contains("parked") {
+                assert_eq!(springboard_shows_switcher(bare.clone()), unknown, "{name} without card values");
+            }
+            if form_factor == phone {
+                assert_eq!(springboard_shows_switcher_on(bare, phone), own, "{name} without card values on its device");
             }
         }
+    }
+
+    /// An observation from simee's own accessibility helper, recorded on an iPad Pro 13-inch (M5)
+    /// simulator, iOS 27.2 (`testdata/app-switcher/axserver-*`, PROVENANCE.md).
+    fn ipad_axserver(name: &str) -> Observation {
+        use crate::a11y::ios_ax::{Reply, Screen, parse};
+        let path = format!("{}/testdata/app-switcher/axserver-{name}.json", env!("CARGO_MANIFEST_DIR"));
+        let json = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let screen = Screen { scale: 2.0, width_px: 2064, height_px: 2752 };
+        match parse(&json, screen) {
+            Ok(Reply::Observation(o)) => o,
+            other => panic!("{path}: {other:?}"),
+        }
+    }
+
+    /// Windowed Apps on an iPad, as simee's helper reads it (#3747): a floating Files window in front
+    /// keeps a scaled card with no value, which is no switcher on an iPad; the open switcher's card
+    /// in front reads `Active` (the one off screen beside it has no value).
+    #[test]
+    fn app_switcher_ipad_floating_window_is_not_the_switcher() {
+        let floating = ipad_axserver("ios27_2-ipad-windowed-files-floating");
+        assert!(!app_switcher(&floating, Some(FormFactor::Tablet)));
+        // Without the form factor the floating window's card reads as the switcher.
+        assert!(app_switcher(&floating, None));
+        let f = ios(Some(0), Some(0), Some("portrait"), Some(FormFactor::Tablet), Some(&floating));
+        assert_eq!((f.bundle_id.as_deref(), f.app_switcher), (Some("com.apple.DocumentsApp"), Some(false)));
+
+        let open = ipad_axserver("ios27_2-ipad-windowed-switcher-open");
+        assert!(app_switcher(&open, Some(FormFactor::Tablet)));
+        assert!(app_switcher(&open, None));
+        let f = ios(Some(0), Some(0), Some("portrait"), Some(FormFactor::Tablet), Some(&open));
+        assert_eq!(f.app_switcher, Some(true));
     }
 
     /// The window Home parked: its scaled card is a switcher card but for its `Stashed` value.
@@ -824,7 +889,7 @@ mod tests {
     fn app_switcher_needs_a_content_view_and_a_scaled_card() {
         assert!(!springboard_shows_switcher(node(Some("card:com.apple.Preferences:"), (275, 599), vec![])));
         assert!(!springboard_shows_switcher(node(None, (402, 874), vec![])));
-        assert!(!app_switcher(&observation(vec![])));
+        assert!(!app_switcher(&observation(vec![]), None));
         let at = |w| node(Some("AppSwitcherContentView"), (400, 874), vec![node(Some("card:a"), (w, 599), vec![])]);
         assert!(!springboard_shows_switcher(at(360)));
         assert!(springboard_shows_switcher(at(359)));
@@ -836,7 +901,7 @@ mod tests {
     fn ios_home_screen_widgets_are_springboard() {
         let widgets = window(76417, "com.apple.chrono.WidgetRenderer-Default", WindowKind::Application, node(None, (1206, 2622), vec![]));
         let springboard = window(40, SPRINGBOARD, WindowKind::System, node(None, (1206, 2622), vec![]));
-        let f = ios(Some(0), Some(0), None, Some(&observation(vec![widgets, springboard])));
+        let f = ios(Some(0), Some(0), None, None, Some(&observation(vec![widgets, springboard])));
         assert_eq!((f.bundle_id.as_deref(), f.pid), (Some(SPRINGBOARD), Some(40)));
     }
 
@@ -854,7 +919,7 @@ mod tests {
         };
         let mut o = observation(vec![springboard()]);
         o.errors = vec![failed(28099, Some("com.apple.Preferences"))];
-        let f = ios(Some(0), Some(0), None, Some(&o));
+        let f = ios(Some(0), Some(0), None, None, Some(&o));
         assert_eq!((f.bundle_id.as_deref(), f.pid, f.locked), (Some("com.apple.Preferences"), Some(28099), Some(false)));
         // Not apps in front: SpringBoard's own failure, a widget renderer's, one without a bundle id.
         o.errors = vec![failed(40, Some(SPRINGBOARD)), failed(76417, Some("com.apple.chrono.WidgetRenderer-Default")), failed(5, None)];
@@ -876,7 +941,7 @@ mod tests {
     #[test]
     fn ios_an_app_over_the_lock_screen_is_not_locked() {
         let camera = window(900, "com.apple.camera", WindowKind::Application, node(None, (1206, 2622), vec![]));
-        let f = ios(Some(1), Some(0), None, Some(&observation(vec![camera])));
+        let f = ios(Some(1), Some(0), None, None, Some(&observation(vec![camera])));
         assert_eq!(
             (f.bundle_id.as_deref(), f.keyguard_showing, f.locked, f.screen_on),
             (Some("com.apple.camera"), Some(true), Some(false), Some(true))

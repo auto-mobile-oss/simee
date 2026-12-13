@@ -9,6 +9,8 @@ extend-exclude = [
   "crates/sim-debug/fixtures/",
   "crates/sim-api/tests/fixtures/",
   "crates/emu-sdk/testdata/",
+  # AutoMobile's API 37 pen captures (#3793): raw hex values such as abd.
+  "crates/sim-core/testdata/getevent-pen/",
   # AutoMobile's Wear OS captures (#3712): view ids are hashes.
   "crates/sim-core/testdata/wear-tray/",
   # AttributeGraph traces (binary) and xctrace exports, as the tools wrote them.

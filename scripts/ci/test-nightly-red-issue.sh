@@ -77,6 +77,9 @@ check "no green nightly: says the range is unknown" "$(is grep -qF 'range is unk
 echo '{"jobs":[{"name":"lint-test","conclusion":"cancelled","steps":[]}]}' >"$work/jobs.json"
 run NIGHTLY_ISSUE_DRY_RUN=1
 check "no failed step: says so" "$(is grep -qF 'no step failed' <<<"$out")"
+echo '{"jobs":[{"name":"other","conclusion":"failure","steps":[{"number":2,"name":"X","conclusion":"failure"}]}]}' >"$work/jobs.json"
+run NIGHTLY_ISSUE_DRY_RUN=1
+check "the nightly job missing: unknown, not another job's step" "$(is grep -qF 'First failing: unknown' <<<"$out")"
 run GH_TOKEN= NIGHTLY_ISSUE_DRY_RUN=1
 check "missing token fails" "$(is grep -q 'GH_TOKEN is not set' <<<"$out")"
 
