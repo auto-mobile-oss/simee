@@ -1,9 +1,9 @@
 //! The sidebar's app-data panes (#662): Preferences, Memory, Database and Certificates.
 //!
 //! - **Preferences** lives in [`crate::prefs_pane`] (#180).
-//! - **Memory:** iOS runs the host's memory tools on a process (`mem_leaks`, `mem_heap`,
-//!   `mem_vmmap`) and shows their summary. Android's tools are #415; keeping the dumps and reports
-//!   as artifacts is #686.
+//! - **Memory:** both platforms run the host's memory tools on a process (`mem_leaks`, `mem_heap`,
+//!   `mem_vmmap`), show their summary and list the dumps and reports kept for the device
+//!   (`mem_artifacts`).
 //! - **Certificates** (#685): the device's trusted CAs on both platforms (`certs`): whether it
 //!   trusts this host's simee inspection CA, the CAs added to it (each with Remove, which asks
 //!   first: `cert_remove`), then the system's own. Install takes a PEM or DER file's path
@@ -13,15 +13,10 @@
 use rune::tok::{self, Theme, radius, type_};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use serde_json::{Value, json};
-use sim_core::platform::Platform;
 
 use crate::State;
 use crate::debug::{Debug, DebugAction, act, bytes};
-use crate::sidebar::{PaneId, empty_state};
-
-/// The issues the empty states link.
-pub const ANDROID_MEMORY_ISSUE: u32 = 415;
-pub const ARTIFACTS_ISSUE: u32 = 686;
+use crate::sidebar::PaneId;
 
 fn section(title: &str, t: Theme) -> El {
     text(title.to_owned()).font(type_::SECTION).color(t.text_secondary).padding(2.0)
@@ -71,6 +66,30 @@ pub struct Memory {
     /// The last answer, with its tool and process.
     pub result: Option<(Tool, i32, Value)>,
     pub error: Option<String>,
+    /// The dumps and reports kept for the device, newest first as `mem_artifacts` lists them.
+    pub artifacts: Vec<Artifact>,
+    /// Why the last `mem_artifacts` listing failed, shown in place of the list.
+    pub artifacts_error: Option<String>,
+}
+
+/// One kept memory artifact.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Artifact {
+    pub id: String,
+    pub kind: String,
+    pub app: String,
+    pub bytes: u64,
+}
+
+/// A `mem_artifacts` answer's rows, in its order.
+pub fn artifact_rows(v: &Value) -> Vec<Artifact> {
+    let s = |a: &Value, k: &str| a[k].as_str().unwrap_or_default().to_owned();
+    v["artifacts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|a| Artifact { id: s(a, "id"), kind: s(a, "kind"), app: s(a, "app"), bytes: a["bytes"].as_u64().unwrap_or(0) })
+        .collect()
 }
 
 /// The lines a tool's answer sums up as: label and value.
@@ -129,7 +148,7 @@ pub fn summary(tool: Tool, v: &Value) -> Vec<(String, String)> {
 }
 
 /// The Memory pane on iOS: the processes (largest first), each with the tools to run on it, the
-/// last answer's summary, and the artifacts line (#686).
+/// last answer's summary, and the artifacts kept for the device.
 pub fn memory(d: &Debug, t: Theme) -> El {
     let m = &d.mem;
     let mut c = col().key("panel-memory").w_full().gap(4.0);
@@ -164,14 +183,29 @@ pub fn memory(d: &Debug, t: Theme) -> El {
         }
         c = c.child(card);
     }
-    c = c.child(
-        text(format!("Heap dumps and reports aren't kept yet (#{ARTIFACTS_ISSUE}): each answer shows here until the next."))
-            .key("mem-artifacts")
-            .help(format!("Tracked in #{ARTIFACTS_ISSUE}: https://github.com/auto-mobile-oss/simee/issues/{ARTIFACTS_ISSUE}"))
-            .font(type_::LABEL)
-            .color(t.text_secondary)
-            .wrap(),
-    );
+    c = c.child(section(&format!("KEPT ({})", m.artifacts.len()), t));
+    if let Some(e) = &m.artifacts_error {
+        c = c.child(
+            text(format!("Couldn't list the kept dumps: {e}"))
+                .key("mem-artifacts-error")
+                .font(type_::LABEL)
+                .color(tok::accent(2, true))
+                .wrap(),
+        );
+    } else if m.artifacts.is_empty() {
+        c = c.child(note("mem-artifacts", "Heap dumps and reports the tools keep are listed here.", t));
+    }
+    for (i, a) in m.artifacts.iter().take(20).enumerate() {
+        let what = if a.app.is_empty() { a.kind.clone() } else { format!("{} · {}", a.kind, a.app) };
+        c = c.child(
+            row()
+                .key(format!("mem-artifact-{i}"))
+                .w_full()
+                .gap(8.0)
+                .child(text(what).font(type_::MONO_CAPTION).color(t.text).grow(1.0).min_w(0.0).truncate())
+                .child(text(bytes(a.bytes)).font(type_::MONO_CAPTION).color(t.text_secondary).w(60.0).min_w(60.0)),
+        );
+    }
     let mut procs: Vec<_> = d.processes.iter().collect();
     procs.sort_by_key(|p| std::cmp::Reverse(p.rss_kb));
     c = c.child(section(&format!("PROCESSES ({})", procs.len()), t));
@@ -204,37 +238,6 @@ pub fn memory(d: &Debug, t: Theme) -> El {
         c = c.child(r);
     }
     c
-}
-
-/// A pane simee can't fill yet on a platform: what it will show, why it's empty and the issue.
-pub struct Placeholder {
-    pub what: &'static str,
-    pub why: &'static str,
-    pub issue: u32,
-}
-
-/// What `pane` is on `platform` while it has no data to show, or `None` once it has some. The
-/// pane's empty state and the palette's line under its name both read this, so they agree.
-pub fn placeholder(pane: PaneId, platform: Platform) -> Option<Placeholder> {
-    let android = platform == Platform::Android;
-    match pane {
-        PaneId::Memory if android => Some(Placeholder {
-            what: "Leaks, heap and memory regions for an app, as iOS has",
-            why: "Android's memory tools aren't built yet: dumpsys meminfo, heap dumps and their artifacts come with them.",
-            issue: ANDROID_MEMORY_ISSUE,
-        }),
-        _ => None,
-    }
-}
-
-fn placeholder_state(pane: PaneId, platform: Platform, t: Theme) -> El {
-    let p = placeholder(pane, platform).expect("a placeholder pane");
-    empty_state(pane, p.what, p.why, p.issue, t)
-}
-
-/// The Memory pane on Android: its tools are #415.
-pub fn memory_android(t: Theme) -> El {
-    placeholder_state(PaneId::Memory, Platform::Android, t)
 }
 
 // ----- Certificates -----------------------------------------------------------------------------
@@ -591,7 +594,7 @@ pub fn demo(d: &mut Debug, pane: PaneId, android: bool) {
                 process(141, if android { "surfaceflinger" } else { "backboardd" }, 1.4, 41_000),
                 process(77, if android { "logd" } else { "cfprefsd" }, 0.2, 9_800),
             ];
-            if pane == PaneId::Memory && !android {
+            if pane == PaneId::Memory {
                 d.mem.result = Some((
                     Tool::Heap,
                     812,
@@ -601,6 +604,9 @@ pub fn demo(d: &mut Debug, pane: PaneId, android: bool) {
                         {"class": "Shop.CartItem", "count": 188, "bytes": 30_080}
                     ]}),
                 ));
+                d.mem.artifacts = artifact_rows(&json!({"artifacts": [
+                    {"id": "hprof-1", "kind": if android { "hprof" } else { "memgraph" }, "app": "com.example.shop", "bytes": 4_200_000u64}
+                ]}));
             }
         }
         PaneId::Certificates => {

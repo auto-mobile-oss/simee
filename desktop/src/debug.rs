@@ -66,6 +66,8 @@ pub enum Tag {
     PrefsChange(bool),
     /// A memory tool's answer.
     Mem,
+    /// `mem_artifacts`: the dumps and reports kept for the device.
+    MemArtifacts,
     /// `certs`: the device's trusted CAs.
     Certs,
     /// `failures_watch`: the crashes and ANRs since the device's cursor, for the Failures pane.
@@ -342,7 +344,7 @@ impl Tag {
             Tag::Logs | Tag::Tail => "Logs",
             Tag::SafeArea => "Safe area",
             Tag::Apps | Tag::Prefs | Tag::PrefsWatch | Tag::PrefsStop | Tag::PrefsStores | Tag::PrefsChange(_) => "Preferences",
-            Tag::Mem => "Memory",
+            Tag::Mem | Tag::MemArtifacts => "Memory",
             Tag::Certs | Tag::CertChange => "Certificates",
             Tag::Failures | Tag::FailuresPoll => "Failures",
             Tag::Observe | Tag::ObservePoll | Tag::ObserveStop => "Accessibility",
@@ -381,6 +383,7 @@ impl Tag {
             | Tag::CameraLinks
             | Tag::CameraAllLinks
             | Tag::CameraDone
+            | Tag::MemArtifacts
             | Tag::CertChange => Lane::Quick,
             // A replay waits on a server (up to 30 s): never in front of the quick commands.
             Tag::Mem | Tag::Replay(_) => Lane::Tools,
@@ -616,10 +619,12 @@ impl Debug {
             }
             PaneId::Storage => self.submit(udid, Tag::Containers, "containers", json!({"sizes": true})),
             PaneId::Processes => self.submit(udid, Tag::Processes, "processes", json!({})),
-            PaneId::Memory if !self.android => {
+            PaneId::Memory => {
                 self.submit(udid, Tag::Processes, "processes", json!({}));
-                // The app in front, measured at once; Leaks and Heap wait for a press.
-                if !self.sync_app(udid, false) {
+                self.submit(udid, Tag::MemArtifacts, "mem_artifacts", json!({"device": udid}));
+                // The app in front, measured at once; Leaks and Heap wait for a press. Android's
+                // `mem_vmmap` reads /proc/<pid>/smaps, which needs root, so there it waits for a press too.
+                if !self.android && !self.sync_app(udid, false) {
                     self.read_footprint(udid);
                 }
             }
@@ -658,8 +663,7 @@ impl Debug {
             }
             // The Performance pane reads on its own worker ([`crate::perf_pane`]).
             // The Events pane reads the playing recording through its session ([`crate::events`]).
-            PaneId::Memory
-            | PaneId::Tooling
+            PaneId::Tooling
             | PaneId::Performance
             | PaneId::Events
             | PaneId::Storyboard
@@ -1570,6 +1574,10 @@ impl Debug {
                     }
                     continue;
                 }
+                Err(e) if tag == Tag::MemArtifacts => {
+                    self.mem.artifacts_error = Some(e);
+                    continue;
+                }
                 // The Failures page says what the device couldn't answer; a feed it let go of or a
                 // device it left is dropped.
                 Err(e) if tag == Tag::Failures => {
@@ -1724,7 +1732,13 @@ impl Debug {
                     {
                         let pid = value["pid"].as_i64().and_then(|p| i32::try_from(p).ok()).unwrap_or(pid);
                         self.mem.result = Some((tool, pid, value));
+                        // A heap dump the tool kept is listed now.
+                        self.submit(&device, Tag::MemArtifacts, "mem_artifacts", json!({}));
                     }
+                }
+                Tag::MemArtifacts => {
+                    self.mem.artifacts = crate::data::artifact_rows(&value);
+                    self.mem.artifacts_error = None;
                 }
                 Tag::CameraSources => self.camera.set_sources(&value),
                 Tag::CameraLinks => self.camera.set_links(&value, &device),
@@ -3176,19 +3190,30 @@ mod tests {
             (PaneId::Storage, &["containers"]),
             (PaneId::Processes, &["processes"]),
             (PaneId::Preferences, &["apps"]),
-            (PaneId::Memory, &["processes"]),
+            (PaneId::Memory, &["mem_artifacts", "processes"][..]),
             (PaneId::Database, &["apps"]),
             (PaneId::Certificates, &["certs"]),
         ] {
             d.perform("A", DebugAction::Showing(Some(pane)));
             wait_idle(&mut d);
-            assert_eq!(take(), want, "{pane:?}");
+            // Two lanes answer at once: the order they are called in isn't fixed.
+            let mut got = take();
+            got.sort();
+            let mut want = want.to_vec();
+            want.sort_unstable();
+            assert_eq!(got, want, "{pane:?}");
         }
         // Android's log is the API's `logs` stream (#656): its Logs pane asks for just that.
         d.aim("B", true);
         d.perform("B", DebugAction::Showing(Some(PaneId::Logs)));
         wait_idle(&mut d);
         assert_eq!(take(), ["logs"]);
+        // Its Memory pane loads the processes and the kept artifacts, as iOS's does (#4023).
+        d.perform("B", DebugAction::Showing(Some(PaneId::Memory)));
+        wait_idle(&mut d);
+        let mut got = take();
+        got.sort();
+        assert_eq!(got, ["mem_artifacts", "processes"]);
     }
 
     static FAILURE_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
