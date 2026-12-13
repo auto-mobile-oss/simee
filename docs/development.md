@@ -803,6 +803,29 @@ in a config while another branch owns it carries a TODO naming that branch: drop
 when it merges.
 
 
+## Advisory audit
+
+`deny.toml` configures [cargo-deny](https://github.com/EmbarkStudios/cargo-deny)'s advisories check
+(RustSec only: no license or duplicate-version checks, #3944). `scripts/ci/audit.sh` runs it over
+every tracked `Cargo.lock` (the root's, `desktop/`, `website/` and `tear/`; found with `git ls-files`):
+
+```bash
+cargo install cargo-deny --locked      # once
+scripts/ci/audit.sh                    # or name lockfiles: scripts/ci/audit.sh desktop/Cargo.lock
+```
+
+Each lockfile is `clean`, `advisories` (it names each ID and crate) or `not checked`: cargo-deny
+failed without naming an advisory (a bad `deny.toml`, no network for the advisory database). A
+broken run never reads as an advisory. The exit status is the worst result: 0 clean, 1 advisories,
+2 not checked. It fetches the advisory database, so it needs the network and isn't in
+`scripts/check.sh`. The daily workflow and the pull-request run (only when a lockfile or `deny.toml`
+changes; not in `ci-ok`) are the workflows owner's.
+
+When it reports an advisory: update the crate (`cargo update -p <crate>` in that lockfile's
+workspace, then `scripts/ci/audit.sh`). With no fix, add the ID to `deny.toml`'s `ignore` with a
+reason and what pulls the crate in; an ignore without both doesn't merge. When it reports `not
+checked`, run `cargo deny` by hand on that lockfile (see the script header for the flags) and fix the config or the network.
+
 ## Seeding a new worktree's target
 
 Each worktree builds into its own `target/`, so its first build repeats every dependency
