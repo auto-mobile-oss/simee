@@ -81,9 +81,8 @@ sim-debug.workspace = true
 sim-netshape.workspace = true
 sim-audio.workspace = true
 sim-host.workspace = true
-# Streams (`stream_*`): the encoder and the WHIP publisher.
+# Streams (`stream_*`) and recordings: the H.264 encoder.
 sim-encode.workspace = true
-sim-rtc.workspace = true
 # Recordings (`record_*`): the host's monotonic clock, the recording clock's source.
 sim-hostclock.workspace = true
 # `serve`'s accept loop waits on its listener and its shutdown's own fd at once (`poll`).
@@ -106,6 +105,8 @@ sim-prefs-links = { workspace = true, features = ["testing"] }
 sim-api-camera = { workspace = true, features = ["testing"] }
 sim-api-tooling = { workspace = true, features = ["testing"] }
 sim-api-stream = { workspace = true, features = ["testing"] }
+# `record_*` tests: the WHIP publisher types of a stream.
+sim-rtc.workspace = true
 sim-android = { workspace = true, features = ["testing"] }
 # `prototype`'s tests: a fake CtrlProxy on a loopback socket.
 tungstenite.workspace = true

@@ -36,7 +36,7 @@ sim-rtc.workspace = true
 sim-coresim.workspace = true
 
 [dev-dependencies]
-emu-avd = { workspace = true, features = ["testing"] }
+emu-avd.workspace = true
 
 [lints]
 workspace = true
