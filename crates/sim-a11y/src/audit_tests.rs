@@ -268,6 +268,7 @@ fn the_ios_accessibility_settings_screen_has_no_chevron_or_scroll_bar_duplicates
     let r = audit(&app_window(ACCESSIBILITY), Some(3.0));
     let dups = of(&r, Rule::DuplicateLabel);
     assert!(!dups.iter().any(|(_, m)| m.ends_with("\"chevron\"")), "an accessory inside a row is not a stop: {dups:?}");
+    assert_eq!(r.summary[&Rule::DuplicateLabel], 0, "{dups:?}");
     assert!(!dups.iter().any(|(_, m)| m.contains("scroll bar")), "a scroll bar is not a control: {dups:?}");
     assert!(
         r.findings.iter().filter(|f| f.rule == Rule::DuplicateLabel).all(|f| f.severity == Severity::Warning && f.criterion == "2.4.6")
@@ -398,4 +399,50 @@ fn heading_is_not_evaluated_the_same_way_with_or_without_a_scale() {
         assert!(r.not_evaluated.iter().any(|n| n.rule == Rule::MissingHeading));
         assert_eq!(r.summary[&Rule::MissingHeading], 0);
     }
+}
+
+#[test]
+fn a_clickable_screen_root_does_not_hide_the_buttons_inside_it() {
+    let mut a = button("Delete", 0, 0, 200, 100);
+    a.id = "0.0".into();
+    let mut b = button("Delete", 0, 100, 200, 100);
+    b.id = "0.1".into();
+    let mut up = button("Back", 0, 0, 200, 100);
+    up.id = "0.2".into();
+    let mut root = group("0", vec![a, b, up]);
+    root.actions = vec!["click".into()];
+    root.bounds = Some(Bounds { x: 0, y: 0, width: 400, height: 2000 });
+    let r = audit(&root, Some(1.0));
+    assert_eq!(r.summary[&Rule::DuplicateLabel], 1, "{:?}", r.findings);
+    assert_eq!(r.summary[&Rule::FocusOrder], 1, "{:?}", r.findings);
+}
+
+#[test]
+fn two_clickable_cards_each_holding_a_clickable_share_button_are_duplicates() {
+    let card = |id: &str, y: i32| {
+        let mut c = button(&format!("card{id}"), 0, y, 400, 200);
+        c.id = id.into();
+        let mut share = button("Share", 300, y + 100, 80, 80);
+        share.id = format!("{id}.0");
+        c.children.push(share);
+        c
+    };
+    let tree = group("x", vec![card("0.0", 0), card("0.1", 300)]);
+    let r = audit(&tree, Some(1.0));
+    assert_eq!(of(&r, Rule::DuplicateLabel), [("0.1.0", "Another control (0.0.0) has the same label \"Share\"")]);
+}
+
+#[test]
+fn one_cell_listed_under_two_parents_is_one_control() {
+    let mut a = button("Motion", 0, 0, 300, 100);
+    a.id = "0.0.0".into();
+    a.native.insert("ax_id".into(), serde_json::json!("cell-1"));
+    let mut b = a.clone();
+    b.id = "0.1.0.0".into();
+    let mut c = button("Motion", 0, 0, 300, 100);
+    c.id = "0.2".into();
+    c.bounds = Some(Bounds { x: 0, y: 500, width: 300, height: 100 });
+    c.native.insert("ax_id".into(), serde_json::json!("cell-1"));
+    let tree = group("0", vec![group("0.0", vec![a]), group("0.1", vec![group("0.1.0", vec![b])]), c]);
+    assert_eq!(audit(&tree, Some(1.0)).summary[&Rule::DuplicateLabel], 0);
 }

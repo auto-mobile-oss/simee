@@ -78,7 +78,7 @@ impl Rule {
         }
     }
 
-    /// The WCAG success criterion.
+    /// The WCAG success criterion; a rule that serves two names both, as a comma list (`1.3.1, 2.4.6`).
     pub fn criterion(self) -> &'static str {
         match self {
             Rule::MissingContentDescription => "1.1.1",
@@ -356,6 +356,13 @@ fn nested(a: &A11yNode, b: &A11yNode) -> bool {
     inside(x, y) || inside(y, x)
 }
 
+/// The same control listed twice: the iOS reader gives a cell under two parents, with one `ax_id`
+/// and one box.
+fn same_control(a: &A11yNode, b: &A11yNode) -> bool {
+    let ax = |n: &A11yNode| n.native.get("ax_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
+    a.bounds.is_some() && a.bounds == b.bounds || ax(a).is_some() && ax(a) == ax(b)
+}
+
 /// `duplicate-label`: a clickable element whose label an earlier clickable element (in reading
 /// order) already has, unless one holds the other. A screen reader user hears two controls with the
 /// same name and can't tell them apart; the tree doesn't say what each does, so this is a warning.
@@ -365,7 +372,7 @@ fn duplicate_labels(nodes: &[&A11yNode]) -> Vec<Finding> {
     for n in nodes.iter().copied().filter(|n| clickable(n) && n.role != Role::Slider && !not_a_stop(n, nodes)) {
         let Some(label) = normalized_label(n) else { continue };
         let group = seen.entry(label).or_default();
-        if let Some(first) = group.first().filter(|_| !group.iter().any(|g| nested(g, n))) {
+        if let Some(first) = group.first().filter(|_| !group.iter().any(|g| nested(g, n) || same_control(g, n))) {
             let message =
                 format!("Another control ({}) has the same label \"{}\"", first.id, n.label.as_deref().unwrap_or_default().trim());
             out.push(finding(Rule::DuplicateLabel, n, message, None, None));
@@ -413,10 +420,19 @@ fn missing_heading(root: &A11yNode, nodes: &[&A11yNode], not_evaluated: &mut Vec
 }
 
 /// Not a stop of its own for a screen reader: the user can't interact with it (iOS's
-/// `user_interaction_enabled`), or a clickable ancestor holds it and is read as one element.
+/// `user_interaction_enabled`), or it isn't clickable itself and a clickable ancestor holds it,
+/// which is read as one element. A clickable element inside a clickable one is still a stop.
 fn not_a_stop(n: &A11yNode, nodes: &[&A11yNode]) -> bool {
     n.native.get("user_interaction_enabled").and_then(|v| v.as_bool()) == Some(false)
-        || nodes.iter().any(|m| clickable(m) && m.id != n.id && n.id.strip_prefix(m.id.as_str()).is_some_and(|rest| rest.starts_with('.')))
+        || (!clickable(n)
+            && nodes
+                .iter()
+                .any(|m| clickable(m) && m.id != n.id && n.id.strip_prefix(m.id.as_str()).is_some_and(|rest| rest.starts_with('.'))))
+}
+
+/// A clickable element with a clickable one inside it: the inner ones are the stops.
+fn holds_clickable(n: &A11yNode) -> bool {
+    n.children.iter().any(|c| clickable(c) || holds_clickable(c))
 }
 
 /// A scroll bar (a slider the system adds, read wherever the platform puts it) or a labeled
@@ -437,7 +453,7 @@ fn focus_order(nodes: &[&A11yNode]) -> Vec<Finding> {
             is_content(n)
                 && !skipped_for_order(n)
                 && !not_a_stop(n, nodes)
-                && (clickable(n) || n.children.iter().all(|c| content_leaves(c) == 0))
+                && (if clickable(n) { !holds_clickable(n) } else { n.children.iter().all(|c| content_leaves(c) == 0) })
         })
         .collect();
     let mut out = Vec::new();

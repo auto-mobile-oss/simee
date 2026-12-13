@@ -239,3 +239,29 @@ fn reserved_and_uppercase_names_are_refused() {
         assert!(valid_name(name).is_ok(), "{name}");
     }
 }
+
+#[test]
+fn a_platform_with_no_headings_leaves_missing_heading_out_of_the_summary_even_with_a_scale() {
+    let section = |i: i32| {
+        let text = |id: &str, y: i32| {
+            let mut n = A11yNode::new(Role::Text);
+            n.id = id.into();
+            n.label = Some(id.into());
+            n.bounds = Some(Bounds { x: 0, y, width: 400, height: 40 });
+            n
+        };
+        let mut g = A11yNode::new(Role::Group);
+        g.id = format!("0.{i}");
+        g.children = vec![text(&format!("a{i}"), i * 100), text(&format!("b{i}"), i * 100 + 50)];
+        g
+    };
+    let mut d = android();
+    d.tree = A11yNode::new(Role::Application);
+    d.tree.id = "0".into();
+    d.tree.children = (0..3).map(section).collect();
+    assert!(d.scale.is_some());
+    let r = run(&mut d, &json!({}), &dir("noheading")).expect("audit");
+    assert!(r["summary"].get("missing-heading").is_none(), "{}", r["summary"]);
+    let skipped: Vec<_> = r["not_evaluated"].as_array().expect("list").iter().map(|n| n["rule"].as_str().expect("rule")).collect();
+    assert!(skipped.contains(&"missing-heading"), "{skipped:?}");
+}
