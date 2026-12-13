@@ -45,6 +45,8 @@ regex.workspace = true
 serde-saphyr.workspace = true
 # `perf::budget`: budget documents written in TOML.
 toml_edit.workspace = true
+# `living_world`: the same `log`, `sin` and `cos` on every host, so a replay matches the take.
+libm.workspace = true
 
 # `entropy`: not for wasm, where getrandom needs a JS backend this crate has no use for.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

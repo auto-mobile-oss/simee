@@ -103,6 +103,7 @@ lzma-rs = { version = "0.3", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # Host entropy (sim-core's `entropy`): one call on unix and Windows, which has no /dev/urandom.
 getrandom = { version = "0.4", default-features = false }
+libm = { version = "0.2", default-features = false }
 libc = { version = "0.2", default-features = false }
 # Safe syscall wrappers (plain fsync: std's sync_data is F_FULLFSYNC on macOS; the adb bridge's
 # non-blocking send).
