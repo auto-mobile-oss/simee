@@ -6,7 +6,8 @@
 # Each round boots a new AVD per arm (the order alternates), proves from /proc/<emu>/maps which
 # library it loaded, then scrolls the Settings app with HWUI on GL, on Vulkan, and on Vulkan with
 # every thread of the emu process (not QEMU) confined to CPU 0. CPU is the emu process's own:
-# the renderer, lavapipe and the devices, without QEMU and its vCPUs. It ends with starts and
+# the renderer, SwiftShader and the devices, without QEMU and its vCPUs. gfxstream's own threads
+# (RenderThread) are also counted alone, in ns: SwiftShader's workers are nearly all of the rest. It ends with starts and
 # force-stops of a Vulkan app and a shutdown, and records crashes and exit statuses.
 set -uo pipefail
 export SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1
@@ -34,45 +35,41 @@ bad=0
 problem() { bad=$((bad + 1)); echo "round $BENCH_ROUND $ARM: $*" | tee -a "$evidence/problems.txt" >&2; }
 sh_() { with_timeout "$BENCH_ADB" -s "$serial" shell "$@" 2>/dev/null | tr -d '\r'; }
 shot() { with_timeout "$BENCH_ADB" -s "$serial" exec-out screencap -p >"$evidence/$BENCH_ROUND-$ARM-$1.png" 2>/dev/null; }
-# threads FILE: CPU ticks of every live thread, and of the whole process (ended threads included).
+# threads FILE: CPU ns of every live thread (schedstat), and of the whole process (ticks, ended threads included).
 threads() {
   python3 -I - "$BOOT_PID" >"$1" <<'PY'
 import json, os, sys
 pid = sys.argv[1]
-def ticks(path):
-    s = open(path).read()
-    comm = s[s.index('(') + 1:s.rindex(')')]
-    f = s[s.rindex(')') + 2:].split()
-    return comm, int(f[11]) + int(f[12])
-out = {'process': ticks(f'/proc/{pid}/stat')[1], 'threads': {}}
+s = open(f'/proc/{pid}/stat').read()
+f = s[s.rindex(')') + 2:].split()
+out = {'process': (int(f[11]) + int(f[12])) / os.sysconf('SC_CLK_TCK'), 'threads': {}}
 for t in os.listdir(f'/proc/{pid}/task'):
     try:
-        out['threads'][t] = ticks(f'/proc/{pid}/task/{t}/stat')
+        d = f'/proc/{pid}/task/{t}/'
+        out['threads'][t] = open(d + 'comm').read().strip(), int(open(d + 'schedstat').read().split()[0])
     except OSError:
         pass
 json.dump(out, sys.stdout)
 PY
 }
-# cpu_between A B: "process llvmpipe other" CPU seconds; the threads' breakdown goes to $3.
+# cpu_between A B: "process RenderThread" CPU seconds; the threads' breakdown goes to $3.
 cpu_between() {
   python3 -I - "$1" "$2" "$3" <<'PY'
-import collections, json, os, re, sys
+import collections, json, re, sys
 a, b = (json.load(open(p)) for p in sys.argv[1:3])
-tck = os.sysconf('SC_CLK_TCK')
 by = collections.Counter()
 for t, (comm, n) in b['threads'].items():
     old = a['threads'].get(t)
     by[re.sub(r'[-:]?\d+$', '', comm)] += n - (old[1] if old else 0)
-total = (b['process'] - a['process']) / tck
-lp = sum(n for c, n in by.items() if 'llvmpipe' in c) / tck
-json.dump({c: n / tck for c, n in by.most_common()}, open(sys.argv[3], 'w'))
-print(f'{total:.2f} {lp:.2f} {total - lp:.2f}')
+total = b['process'] - a['process']
+json.dump({c: n / 1e9 for c, n in by.most_common()}, open(sys.argv[3], 'w'))
+print(f"{total:.2f} {by['RenderThread'] / 1e9:.5f}")
 PY
 }
 app=com.android.settings
 # scroll NAME HWUI: the Settings app, restarted on that HWUI pipeline, scrolled.
 scroll() {
-  local name=$1 hwui=$2 i stats pipe frames total lp other p t="$evidence/$BENCH_ROUND-$ARM-$1"
+  local name=$1 hwui=$2 i stats pipe frames total rt p t="$evidence/$BENCH_ROUND-$ARM-$1"
   sh_ setprop debug.hwui.renderer "$hwui"
   sh_ am force-stop $app
   sh_ am start -W -n $app/.Settings >/dev/null
@@ -89,17 +86,17 @@ scroll() {
   threads "$BENCH_WORK/b.json"
   stats=$(sh_ dumpsys gfxinfo $app)
   printf '%s\n' "$stats" >"$t.gfxinfo.txt"
-  read -r total lp other < <(cpu_between "$BENCH_WORK/a.json" "$BENCH_WORK/b.json" "$t.threads.json")
+  read -r total rt < <(cpu_between "$BENCH_WORK/a.json" "$BENCH_WORK/b.json" "$t.threads.json")
   pipe=$(printf '%s\n' "$stats" | sed -n 's/^ *Pipeline=//p' | head -1)
   frames=$(printf '%s\n' "$stats" | sed -n 's/^Total frames rendered: //p' | head -1)
   echo "$BENCH_ROUND $ARM $name pipeline: $pipe" >>"$evidence/facts.txt"
   case $hwui:$pipe in skiavk:*Vulkan* | skiagl:*OpenGL*) ;; *) problem "$name ran on pipeline '$pipe'" ;; esac
   bench_sample "$ARM" "$name: emu CPU, s" "${total:-failed}"
-  bench_sample "$ARM" "$name: emu CPU without lavapipe's threads, s" "${other:-failed}"
+  bench_sample "$ARM" "$name: gfxstream threads' CPU, s" "${rt:-failed}"
   bench_sample "$ARM" "$name: frames" "${frames:-failed}"
   if [ "${frames:-0}" -gt 0 ]; then
     bench_sample "$ARM" "$name: emu CPU per frame, ms" "$(awk -v c="$total" -v f="$frames" 'BEGIN { printf "%.3f", c * 1000 / f }')"
-    bench_sample "$ARM" "$name: emu CPU per frame without lavapipe's threads, ms" "$(awk -v c="$other" -v f="$frames" 'BEGIN { printf "%.3f", c * 1000 / f }')"
+    bench_sample "$ARM" "$name: gfxstream threads' CPU per frame, ms" "$(awk -v c="$rt" -v f="$frames" 'BEGIN { printf "%.3f", c * 1000 / f }')"
   else
     problem "$name: no frames"
   fi
