@@ -2,13 +2,13 @@
 
 use super::*;
 
-const CLIP: &str = "feature: scene/spin\ntitle: A phone turns\ncaption: Boots in 9.5 s.\nduration_s: 8\nsteps:\n  - {at_s: 1, target: scene, action: spin}\n";
+const CLIP: &str = "feature: scene/spin\ntitle: A phone turns\nbenchmark: Boot\ncaption: Boots in 9.5 s.\nduration_s: 8\nsteps:\n  - {at_s: 1, target: scene, action: spin}\n";
 
 fn tree() -> sim_core::scratch::Scratch {
     let t = sim_core::scratch::Scratch::new("demo-list");
     std::fs::create_dir_all(t.path().join("demos/scene")).unwrap();
     std::fs::create_dir_all(t.path().join("docs")).unwrap();
-    std::fs::write(t.path().join("docs/benchmarks.md"), "| a | 9.5 s |\n").unwrap();
+    std::fs::write(t.path().join("docs/benchmarks.md"), "| [Boot](#b) | 9.5 s | 2026-11-24 | `x` |\n").unwrap();
     std::fs::write(t.path().join("demos/scene/spin.yaml"), CLIP).unwrap();
     t
 }
@@ -61,4 +61,34 @@ fn the_shipped_clips_are_valid() {
     assert_eq!(out["invalid"], 0, "{out:#}");
     let needs = |n: &str| clips.iter().any(|c| c["needs"].as_array().unwrap().iter().any(|v| v == n));
     assert!(needs("synthetic") && needs("ios-simulator") && needs("android-emulator"), "one clip of each kind: {out:#}");
+}
+
+#[test]
+fn an_unreadable_clip_is_listed_with_its_error_and_links_are_skipped() {
+    let t = tree();
+    std::fs::write(t.path().join("demos/scene/binary.yaml"), [0xff, 0xfe, 0x00]).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(t.path().join("demos/scene/spin.yaml"), t.path().join("demos/scene/link.yaml")).unwrap();
+        std::os::unix::fs::symlink(t.path().join("demos/scene"), t.path().join("demos/linked")).unwrap();
+    }
+    let out = list(&t.path().join("demos"), &t.path().join("docs/benchmarks.md")).unwrap();
+    let clips = out["clips"].as_array().unwrap();
+    assert_eq!(clips.len(), 2, "{out:#}");
+    assert_eq!(clips[0]["path"], "demos/scene/binary.yaml");
+    assert!(clips[0]["error"].as_str().unwrap().contains("UTF-8"));
+    assert_eq!(out["invalid"], 1);
+}
+
+#[test]
+fn a_relative_dir_and_no_dir_resolve_from_the_working_directory() {
+    // `cargo test` runs from the crate's directory: the repository's clips are two levels up.
+    let mut s = crate::methods::Session::default();
+    let out = call(&mut s, "demo_list", &json!({"dir": "../../demos"})).unwrap();
+    assert_eq!(out["invalid"], 0, "{out:#}");
+    assert!(out["dir"].as_str().unwrap().starts_with('/') || cfg!(windows));
+    // No `dir` is `demos` here, which this crate has none of: a clear error, not a refused relative path.
+    let e = call(&mut s, "demo_list", &json!({})).unwrap_err();
+    assert!(e.contains("demos"), "{e}");
+    assert!(!e.contains("absolute"), "{e}");
 }

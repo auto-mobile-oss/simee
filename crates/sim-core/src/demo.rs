@@ -135,6 +135,10 @@ pub struct Clip {
     pub feature: String,
     pub title: String,
     pub caption: String,
+    /// The `docs/benchmarks.md` table row the caption's numbers come from, by its first cell's
+    /// text (a link's text for `[Frame pacing](#frame-pacing)`). Required when the caption has a number.
+    #[serde(default)]
+    pub benchmark: Option<String>,
     pub duration_s: f64,
     #[serde(default)]
     pub setup: Setup,
@@ -210,9 +214,61 @@ pub fn numbers(text: &str) -> Vec<String> {
     out
 }
 
-/// The numbers in `docs/benchmarks.md`'s table rows: the ones a caption may quote.
-pub fn benchmark_numbers(benchmarks_md: &str) -> BTreeSet<String> {
-    benchmarks_md.lines().filter(|l| l.trim_start().starts_with('|')).flat_map(numbers).collect()
+/// A table cell's text with a Markdown link reduced to its text.
+fn cell_text(cell: &str) -> String {
+    let cell = cell.trim();
+    match (cell.strip_prefix('['), cell.find("](")) {
+        (Some(_), Some(end)) if cell.ends_with(')') => cell[1..end].to_owned(),
+        _ => cell.to_owned(),
+    }
+}
+
+/// A table row's cells: split at each `|` an escaping `\` doesn't hold.
+fn cells(row: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut prev = ' ';
+    for c in row.chars() {
+        if c == '|' && prev != '\\' {
+            out.push(String::new());
+        } else if let Some(cell) = out.last_mut() {
+            if c == '|' {
+                cell.pop();
+            }
+            cell.push(c);
+        }
+        prev = c;
+    }
+    out
+}
+
+/// The numbers in the row of `docs/benchmarks.md`'s tables whose first cell is `label`: those of
+/// the cells between the label and the last one (the reproduce command), dates left out. `Err`
+/// says the row is missing or named twice.
+pub fn row_numbers(benchmarks_md: &str, label: &str) -> Result<BTreeSet<String>, String> {
+    let rows: Vec<Vec<String>> = benchmarks_md
+        .lines()
+        .filter(|l| l.trim_start().starts_with('|'))
+        .map(|l| cells(l.trim().trim_matches('|')))
+        .filter(|cells| cells.len() > 2 && cell_text(&cells[0]).eq_ignore_ascii_case(label.trim()))
+        .collect();
+    match rows.as_slice() {
+        [] => Err(format!("benchmark `{label}` is the first cell of no row of docs/benchmarks.md")),
+        [cells] => Ok(cells[1..cells.len() - 1].iter().flat_map(|c| numbers(&without_dates(c))).collect()),
+        _ => Err(format!("benchmark `{label}` names {} rows of docs/benchmarks.md", rows.len())),
+    }
+}
+
+/// `text` with each `YYYY-MM-DD` blanked: a date isn't a measurement.
+fn without_dates(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = text.to_owned();
+    for i in 0..b.len().saturating_sub(9) {
+        let w = &b[i..i + 10];
+        if w.iter().enumerate().all(|(k, c)| if k == 4 || k == 7 { *c == b'-' } else { c.is_ascii_digit() }) {
+            out.replace_range(i..i + 10, "          ");
+        }
+    }
+    out
 }
 
 impl Clip {
@@ -352,17 +408,23 @@ impl Clip {
     }
 
     /// The rules that need the file's place and `docs/benchmarks.md`: `feature` is the path's area
-    /// and file name, and every number in the caption is a number in one of the benchmarks' rows.
+    /// and file name, and every number in the caption is a number in the benchmarks row the clip names.
     pub fn check(&self, path: &str, benchmarks_md: &str) -> Result<(), DemoError> {
         let (area, name) = place(path).ok_or_else(|| err(format!("`{path}` is not demos/<area>/<feature>.yaml")))?;
         if self.feature != format!("{area}/{name}") {
             return Err(err(format!("feature is `{}` but the file is demos/{area}/{name}.yaml", self.feature)));
         }
-        let known = benchmark_numbers(benchmarks_md);
-        for n in numbers(&self.caption) {
-            if !known.contains(&n) {
+        let in_caption = numbers(&self.caption);
+        let row = match &self.benchmark {
+            Some(label) => Some(row_numbers(benchmarks_md, label).map_err(err)?),
+            None if in_caption.is_empty() => None,
+            None => return Err(err("the caption has a number: name its row of docs/benchmarks.md as `benchmark`")),
+        };
+        for n in in_caption {
+            if !row.as_ref().is_some_and(|r| r.contains(&n)) {
+                let label = self.benchmark.as_deref().unwrap_or_default();
                 return Err(err(format!(
-                    "the caption's number `{n}` is in no row of docs/benchmarks.md: measure it there first, or leave it out"
+                    "the caption's number `{n}` is not in the `{label}` row of docs/benchmarks.md: measure it there first, or leave it out"
                 )));
             }
         }

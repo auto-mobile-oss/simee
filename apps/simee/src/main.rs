@@ -4333,10 +4333,21 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
     Ok(())
 }
 
-/// `simee certs ...`: the certificate methods, printed one line per CA (or as JSON).
-/// `simee golden ensure|list`.
+/// `simee demo list`: the clips, one line each (or as JSON); relative `--dir` and `--benchmarks` are the shell's.
 fn demo(command: DemoCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write) -> Result<()> {
     let DemoCmd::List { dir, benchmarks, json } = command;
+    // The server may run elsewhere: name the paths from this shell's directory.
+    let absolute = |p: Option<String>| -> Result<Option<String>> {
+        p.map(|p| Ok(std::env::current_dir()?.join(p).to_string_lossy().into_owned())).transpose()
+    };
+    let (dir, benchmarks) = (absolute(dir)?, absolute(benchmarks)?);
+    let (dir, benchmarks) = match (dir, benchmarks) {
+        (None, b) => {
+            let cwd = std::env::current_dir()?;
+            (Some(cwd.join("demos").to_string_lossy().into_owned()), b)
+        }
+        other => other,
+    };
     let r = call("demo_list", json!({"dir": dir, "benchmarks": benchmarks}))?;
     if json {
         writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
@@ -4368,6 +4379,8 @@ fn demo(command: DemoCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, ou
     }
 }
 
+/// `simee certs ...`: the certificate methods, printed one line per CA (or as JSON).
+/// `simee golden ensure|list`.
 fn golden(command: GoldenCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     match command {
         GoldenCmd::Ensure { device_type, runtime, name, rebuild, profile, settle_timeout, json } => {

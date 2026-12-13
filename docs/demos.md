@@ -12,7 +12,7 @@ simee demo list                  # every clip: feature, duration, needs; invalid
 simee demo list --json           # the method's answer
 ```
 
-`simee demo list` exits non-zero when a clip fails a check, so CI can run it.
+`simee demo list` reads `demos/` in the current directory (`--dir`, `--benchmarks` name others; the method takes a relative path from the server's directory). Symbolic links are skipped, and a file that can't be read is listed as invalid. It exits non-zero when a clip fails a check, so CI can run it.
 
 ## The format
 
@@ -44,7 +44,7 @@ Unknown keys are errors. A YAML error names its line and column.
 | --- | --- |
 | `feature` | `<area>/<feature>`, lowercase letters, digits, `_` and `-`, equal to the file's path under `demos/`. |
 | `duration_s` | Between 5 and 15. |
-| `caption` | Every number in it is a number in a row of [benchmarks.md](benchmarks.md)'s tables. Prose outside a table names nothing. Digits after a letter (`h264`, `x86_64`) are part of a name. A caption with a number no row holds fails: measure it there first. |
+| `caption`, `benchmark` | A caption with a number names its row: `benchmark` is the text of the row's first cell (`Frame pacing` for `[Frame pacing](#frame-pacing)`), which must be one row, and every number in the caption is in that row's measurement cells (not its label, date or reproduce command). Prose outside a table names nothing. Digits after a letter (`h264`, `x86_64`) are part of a name. A caption with a number no row holds fails: measure it there first. |
 | `setup.devices[].fixture` | `<area>:fixtures` or `<area>:fixtures/<app>`, with the clip's own area. A clip never uses a user's AVD or simulator, and a device with no fixture is an error. |
 | `steps[]` | `at_s` inside the clip, in order; `target` is `window`, `device` or `scene`; a device step names a `device` listed in `setup.devices` (optional when there is exactly one). |
 | `camera.moments[]`, `cut_points` | Inside the clip; `in_s` before `out_s`. |

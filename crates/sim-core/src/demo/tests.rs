@@ -1,12 +1,12 @@
 use super::*;
 
-const BENCH: &str =
-    "| Benchmark | simee |\n| --- | --- |\n| [Android boot, API 36](#x) | 9.5 s cold, 3.5 s warm, 2.09 GB |\n\nprose with 77 in it\n";
+const BENCH: &str = "| Benchmark | simee |\n| --- | --- |\n| [Android boot, API 36](#x) | 9.5 s cold, 3.5 s warm, 2.09 GB | M3, 2026-11-24 | `run.sh --rounds 3 a\\|b` |\n| [Other](#o) | 77 s | x | `y` |\n\nprose with 77 in it\n";
 
 const SYNTH: &str = r#"
 feature: scene/spin
 title: A phone turns
-caption: Boots in 9.5 s on API 36.
+benchmark: Android boot, API 36
+caption: Boots in 9.5 s.
 duration_s: 8
 steps:
   - {at_s: 0.5, target: scene, action: spin, with: {degrees: 90}}
@@ -68,24 +68,42 @@ fn duration_is_five_to_fifteen_seconds() {
 }
 
 #[test]
-fn caption_numbers_must_name_a_benchmark_row() {
-    let c = parse(SYNTH).expect("clip");
-    let e = c.check("demos/scene/spin.yaml", "| a | 9.5 |\n").expect_err("36 is no row's number");
-    assert!(e.message.contains("`36`"), "{e}");
-    // A number in prose, outside a table row, names nothing.
-    let mut c = c;
+fn caption_numbers_must_be_in_the_named_row() {
+    let mut c = parse(SYNTH).expect("clip");
+    c.check("demos/scene/spin.yaml", BENCH).expect("9.5 is in the row");
+    // A number another row holds is no number of this one.
     c.caption = "Done in 77 s".to_owned();
-    assert!(c.check("demos/scene/spin.yaml", BENCH).is_err());
+    assert!(c.check("demos/scene/spin.yaml", BENCH).expect_err("77 is the other row's").message.contains("`77`"));
+    // Neither is the row's date, nor its reproduce command's numbers, nor a number in prose.
+    for n in ["2026", "11", "3"] {
+        c.caption = format!("About {n} s");
+        assert!(c.check("demos/scene/spin.yaml", BENCH).is_err(), "{n}");
+    }
     c.caption = "No figures here, only h264 and x86_64.".to_owned();
     c.check("demos/scene/spin.yaml", BENCH).expect("names with digits are not figures");
+}
+
+#[test]
+fn a_caption_number_needs_a_benchmark_that_exists_once() {
+    let mut c = parse(SYNTH).expect("clip");
+    c.benchmark = None;
+    assert!(c.check("demos/scene/spin.yaml", BENCH).expect_err("no row named").message.contains("`benchmark`"));
+    c.benchmark = Some("No such row".to_owned());
+    assert!(c.check("demos/scene/spin.yaml", BENCH).expect_err("no such row").message.contains("no row"));
+    c.benchmark = Some("Other".to_owned());
+    assert!(c.check("demos/scene/spin.yaml", &format!("{BENCH}| Other | 1 | 2 | 3 |\n")).expect_err("twice").message.contains("2 rows"));
+    // A caption with no number may name no row.
+    c.benchmark = None;
+    c.caption = "Words only".to_owned();
+    c.check("demos/scene/spin.yaml", BENCH).expect("no figures");
 }
 
 #[test]
 fn numbers_are_read_as_written() {
     assert_eq!(numbers("9.5 s, 2.09 GB, 1,000 and 610."), ["9.5", "2.09", "1000", "610"]);
     assert_eq!(numbers("API36 h264 3x"), ["3"]);
-    assert!(benchmark_numbers(BENCH).contains("2.09"));
-    assert!(!benchmark_numbers(BENCH).contains("77"));
+    let row = row_numbers(BENCH, "Android boot, API 36").expect("row");
+    assert!(row.contains("2.09") && !row.contains("36") && !row.contains("2026") && !row.contains("3") && !row.contains("77"));
 }
 
 #[test]

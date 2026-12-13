@@ -1,7 +1,7 @@
 # A synthetic clip: no device. A phone body turns in the 3D view.
 feature: scene/spin
 title: A phone body turns in the 3D view
-caption: Every device is a 3D body you can turn and light.
+caption: Every device is a body you can turn and light in the scene view.
 duration_s: 8
 setup:
   layout: scene

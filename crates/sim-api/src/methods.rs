@@ -1212,8 +1212,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "dir?, benchmarks?",
         "Every demo clip under `dir` (default `demos`; `<area>/<feature>.yaml`, #3605, docs/demos.md) with its feature, title, duration, step count and `needs` (`macos`, `ios-simulator`, \
          `android-emulator`, or `synthetic` for a clip that boots no device). Each file is parsed and checked: a duration of 5 to 15 s, steps and camera moments inside it, \
-         fixtures from the area's own `<area>:fixtures`, `needs` matching the devices, and every number in the caption naming a row of `benchmarks` (default `docs/benchmarks.md` beside `demos`). A clip that fails is \
-         listed with its `error` (line and column for YAML) and counted in `invalid`. Reads files; renders nothing and needs no device",
+         fixtures from the area's own `<area>:fixtures`, `needs` matching the devices, and every number in the caption found in the row of `benchmarks` the clip names as `benchmark` (default `docs/benchmarks.md` beside `demos`). A clip that fails is \
+         listed with its `error` (line and column for YAML) and counted in `invalid`. A relative `dir` is from the server's directory; symbolic links are skipped. Reads files; renders nothing and needs no device",
     ),
     (
         "pools",
@@ -3586,6 +3586,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "pool_run",
     "pool_set",
     "pool_delete",
+    // Reads clip files on the host; no device (#3605).
     "demo_list",
     "session_open",
     "session_close",
