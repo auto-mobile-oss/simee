@@ -7,10 +7,14 @@
 //! actions that bind an item, index or object, `removeData` with `where`, `emit` with `context`),
 //! never skipped: the state a caller sees stays what the spec says it should be.
 //!
-//! Not modeled: `visibleWhen`, `enabledWhen`, `onAppear`, control gestures other than a tap (a
-//! switch toggling itself), and the `page_changed` and `change` events, whose payloads the
-//! contract doesn't name. The shared action traces are the checked behavior
-//! (`tests/action_traces.rs`).
+//! `run` and `tap` are all or nothing: an action that errors, or a state or `/data` write the
+//! spec no longer validates with, leaves everything as it was (the Android runtime skips a
+//! refused data write and runs the rest; the host stops and says why).
+//!
+//! Not modeled: `visibleWhen` and `openWhen` (a node under one is listed with `conditional` set
+//! and `tap` and `type_text` refuse it), `repeat` (a template is listed once, not per item), `enabledWhen`, `onAppear`, route params, control
+//! gestures other than a tap (a switch toggling itself), and the `change` events. The shared
+//! action traces are the checked behavior (`tests/action_traces.rs`).
 
 use crate::events::{EventBuffer, EventFilter, PrototypeEvent};
 use crate::patch::{PatchOptions, apply_patch};
@@ -20,6 +24,10 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 /// The most timer firings one `advance` runs, so a short period over a long span can't spin.
+/// The event kinds the host produces: `emit`, a pager's `page_changed`, a stack's `screen_changed`
+/// and `dismissed`.
+const PRODUCED_EVENTS: &[&str] = &["emit", "page_changed", "screen_changed", "dismissed"];
+
 const MAX_FIRINGS: usize = 100_000;
 
 /// Why the host would not run something.
@@ -61,6 +69,9 @@ pub struct NodeView {
     pub test_tag: Option<String>,
     /// The `text` (or `label`) with `{state}` placeholders filled from the live state.
     pub text: Option<String>,
+    /// The node is under a `visibleWhen` or `openWhen` the host doesn't evaluate: it is listed
+    /// as if shown, and a device may hide it. `tap` and `type_text` refuse it.
+    pub conditional: bool,
 }
 
 /// Everything `inspect` reports.
@@ -87,7 +98,7 @@ struct Timer {
 }
 
 /// One spec running in the host.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Runtime {
     spec: Value,
     state: Map<String, Value>,
@@ -103,9 +114,15 @@ pub struct Runtime {
 }
 
 /// A stack's screens and start, or a pager's page count, read from the spec.
+/// A node on screen and whether a condition may hide it.
+struct Shown<'a> {
+    node: &'a Map<String, Value>,
+    conditional: bool,
+}
+
 struct Structure {
     stacks: BTreeMap<String, (String, Vec<String>)>,
-    pagers: BTreeMap<String, usize>,
+    pagers: BTreeMap<String, (usize, Option<String>)>,
 }
 
 const NODE_SKIP_KEYS: &[&str] = &["style", "styleWhen", "window", "theme", "data", "state", "visibleWhen", "semantics"];
@@ -147,7 +164,8 @@ fn structure(spec: &Value) -> Structure {
             }
             "pager" => {
                 let count = node.get("children").and_then(Value::as_array).map_or(0, Vec::len);
-                found.pagers.insert(id.to_owned(), count);
+                let key = node.get("stateKey").and_then(Value::as_str).map(str::to_owned);
+                found.pagers.insert(id.to_owned(), (count, key));
             }
             _ => {}
         }
@@ -229,11 +247,19 @@ impl Runtime {
                 (id.clone(), kept.unwrap_or_else(|| vec![start.clone()]))
             })
             .collect();
-        self.pages = found
-            .pagers
-            .iter()
-            .map(|(id, count)| (id.clone(), self.pages.get(id).copied().unwrap_or(0).clamp(0, (*count as i64 - 1).max(0))))
-            .collect();
+        // A pager's page comes from its state key when that holds a number (written back clamped,
+        // as the Android runtime's `normalizePagerState` does), else from where it was, else 0.
+        let mut pages = BTreeMap::new();
+        for (id, (count, key)) in &found.pagers {
+            let last = (*count as i64 - 1).max(0);
+            let from_state = key.as_ref().and_then(|k| self.state.get(k)).and_then(Value::as_f64).filter(|v| v.is_finite());
+            let page = from_state.map_or_else(|| self.pages.get(id).copied().unwrap_or(0), |v| v as i64).clamp(0, last);
+            if let (Some(key), true) = (key, from_state.is_some_and(|v| v.fract() == 0.0)) {
+                self.state.insert(key.clone(), json!(page));
+            }
+            pages.insert(id.clone(), page);
+        }
+        self.pages = pages;
     }
 
     /// The spec as it stands: `state` and `data` are the live values.
@@ -265,31 +291,48 @@ impl Runtime {
         Ok(())
     }
 
-    /// The nodes on screen, document order.
-    fn visible(&self) -> Vec<&Map<String, Value>> {
-        fn walk<'a>(rt: &'a Runtime, node: &'a Value, out: &mut Vec<&'a Map<String, Value>>) {
-            let Some(object) = node.as_object() else { return };
-            out.push(object);
-            let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
-            match object.get("type").and_then(Value::as_str) {
-                Some("stack") => {
-                    if let Some(top) = rt.stacks.get(id).and_then(|p| p.last()) {
-                        walk(rt, &object["screens"][top], out);
+    /// The nodes on screen, parents first: every node-bearing slot of a node (`children`,
+    /// `child`, a list's `header` and `footer`, the adaptive slots, as the contract names them),
+    /// the top screen of each stack and the current page of each pager.
+    fn visible(&self) -> Vec<Shown<'_>> {
+        fn walk<'a>(rt: &'a Runtime, value: &'a Value, conditional: bool, out: &mut Vec<Shown<'a>>) {
+            match value {
+                Value::Array(items) => items.iter().for_each(|item| walk(rt, item, conditional, out)),
+                Value::Object(object) if is_node(object) => {
+                    let conditional = conditional || object.contains_key("visibleWhen") || object.contains_key("openWhen");
+                    out.push(Shown { node: object, conditional });
+                    let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
+                    match object.get("type").and_then(Value::as_str) {
+                        Some("stack") => {
+                            if let Some(top) = rt.stacks.get(id).and_then(|p| p.last()) {
+                                walk(rt, &object["screens"][top], conditional, out);
+                            }
+                        }
+                        Some("pager") => {
+                            let page = rt.pages.get(id).copied().unwrap_or(0) as usize;
+                            walk(rt, &object["children"][page], conditional, out);
+                        }
+                        _ => {
+                            for (key, child) in object {
+                                if !NODE_SKIP_KEYS.contains(&key.as_str()) {
+                                    walk(rt, child, conditional, out);
+                                }
+                            }
+                        }
                     }
                 }
-                Some("pager") => {
-                    let page = rt.pages.get(id).copied().unwrap_or(0) as usize;
-                    walk(rt, &object["children"][page], out);
-                }
-                _ => {
-                    if let Some(children) = object.get("children").and_then(Value::as_array) {
-                        children.iter().for_each(|child| walk(rt, child, out));
+                Value::Object(object) => {
+                    for (key, child) in object {
+                        if !NODE_SKIP_KEYS.contains(&key.as_str()) {
+                            walk(rt, child, conditional, out);
+                        }
                     }
                 }
+                _ => {}
             }
         }
         let mut out = Vec::new();
-        walk(self, &self.spec["root"], &mut out);
+        walk(self, &self.spec["root"], false, &mut out);
         out
     }
 
@@ -307,7 +350,8 @@ impl Runtime {
             nodes: self
                 .visible()
                 .into_iter()
-                .map(|n| NodeView {
+                .map(|Shown { node: n, conditional }| NodeView {
+                    conditional,
                     kind: str_of(n, "type").unwrap_or_default(),
                     id: str_of(n, "id"),
                     test_tag: str_of(n, "testTag"),
@@ -317,11 +361,34 @@ impl Runtime {
         }
     }
 
+    /// The on-screen node with this id or test tag; refused when a condition the host doesn't
+    /// evaluate may hide it.
     fn find(&self, node: &str) -> Result<&Map<String, Value>, RunError> {
-        self.visible()
+        let found = self
+            .visible()
             .into_iter()
-            .find(|n| n.get("id").and_then(Value::as_str) == Some(node) || n.get("testTag").and_then(Value::as_str) == Some(node))
-            .ok_or_else(|| RunError::NoNode(node.to_owned()))
+            .find(|s| s.node.get("id").and_then(Value::as_str) == Some(node) || s.node.get("testTag").and_then(Value::as_str) == Some(node))
+            .ok_or_else(|| RunError::NoNode(node.to_owned()))?;
+        if found.conditional {
+            return Err(refuse(format!("node `{node}`"), "it sits under a visibleWhen or openWhen the host doesn't evaluate"));
+        }
+        Ok(found.node)
+    }
+
+    /// Runs `f`; on an error, or when the state or `/data` it wrote no longer validates, nothing
+    /// it did is kept.
+    fn transact<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, RunError>) -> Result<T, RunError> {
+        let saved = self.clone();
+        let result = f(self).and_then(|value| {
+            if self.state != saved.state || self.data != saved.data {
+                validate_value(&self.live_spec(), &ValidationOptions::default()).map_err(RunError::Invalid)?;
+            }
+            Ok(value)
+        });
+        if result.is_err() {
+            *self = saved;
+        }
+        result
     }
 
     /// Taps the node with this id or test tag: runs its `onTap` actions in order.
@@ -338,18 +405,21 @@ impl Runtime {
         self.run(&actions)
     }
 
-    /// Runs actions as one tap would.
+    /// Runs actions as one tap would: all or nothing. An action that errors, or a state write
+    /// the spec's controls would not accept, leaves everything as it was.
     pub fn run(&mut self, actions: &[Value]) -> Result<(), RunError> {
         if !self.shown {
             return Err(RunError::Dismissed);
         }
-        for action in actions {
-            if !self.shown {
-                break;
+        self.transact(|rt| {
+            for action in actions {
+                if !rt.shown {
+                    break;
+                }
+                rt.action(action)?;
             }
-            self.action(action)?;
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Types into the text field with this id or test tag: its `stateKey` becomes `text`,
@@ -367,8 +437,10 @@ impl Runtime {
         };
         let limit = field.get("maxLength").and_then(Value::as_u64).map(|n| n as usize);
         let typed: String = limit.map_or_else(|| text.to_owned(), |n| text.chars().take(n).collect());
-        self.state.insert(key, Value::String(typed));
-        Ok(())
+        self.transact(|rt| {
+            rt.state.insert(key, Value::String(typed));
+            Ok(())
+        })
     }
 
     /// Moves the fake clock forward, firing due timers in time order (ties by start order).
@@ -398,6 +470,9 @@ impl Runtime {
     /// The first pending event the filter accepts. When none is pending, the clock runs forward
     /// up to `within_ms`, stopping at the first timer firing that produces one.
     pub fn await_event(&mut self, filter: &EventFilter, within_ms: u64) -> Result<Option<PrototypeEvent>, RunError> {
+        if let Some(kind) = filter.kind.as_deref().filter(|k| !PRODUCED_EVENTS.contains(k)) {
+            return Err(refuse(format!("waiting for `{kind}` events"), "the host never produces them"));
+        }
         let deadline = self.clock.saturating_add(within_ms);
         loop {
             if let Some(event) = self.events.take(filter) {
@@ -454,7 +529,7 @@ impl Runtime {
             "dismiss" => {
                 self.shown = false;
                 self.timers.clear();
-                self.emit("dismissed", None, Value::Null);
+                self.emit("dismissed", None, json!({ "reason": "user" }));
             }
             "hideKeyboard" => {}
             "push" | "replace" | "pop" | "popToRoot" | "setStack" => self.navigate(&kind, action)?,
@@ -494,23 +569,27 @@ impl Runtime {
         Ok(())
     }
 
+    /// A stack action, as the Android runtime does it: an unknown stack or screen changes
+    /// nothing, and `screen_changed` (named by the stack) is reported only when the top screen
+    /// or the depth changed. Route params aren't carried by the host and are refused.
     fn navigate(&mut self, kind: &str, action: &Value) -> Result<(), RunError> {
+        let has_params = |entry: &Value| entry.get("params").and_then(Value::as_object).is_some_and(|p| !p.is_empty());
+        if has_params(action) || action.get("path").and_then(Value::as_array).is_some_and(|p| p.iter().any(has_params)) {
+            return Err(refuse(format!("a `{kind}` action with route params"), "the host doesn't carry route params"));
+        }
         let stack = Self::text(action, "stack")?;
         let found = structure(&self.spec);
-        let (start, screens) = found.stacks.get(&stack).ok_or_else(|| bad(format!("no stack `{stack}`")))?;
-        let known = |screen: &str| {
-            screens
-                .iter()
-                .any(|s| s == screen)
-                .then(|| screen.to_owned())
-                .ok_or_else(|| bad(format!("stack `{stack}` has no screen `{screen}`")))
-        };
-        let path = self.stacks.entry(stack.clone()).or_insert_with(|| vec![start.clone()]);
+        let Some((start, screens)) = found.stacks.get(&stack) else { return Ok(()) };
+        let known = |screen: &str| screens.iter().any(|s| s == screen).then(|| screen.to_owned());
+        let before = self.stacks.get(&stack).cloned().unwrap_or_else(|| vec![start.clone()]);
+        let mut path = before.clone();
+        let screen = || known(action.get("screen").and_then(Value::as_str).unwrap_or_default());
         match kind {
-            "push" => path.push(known(&Self::text(action, "screen")?)?),
+            "push" => path.extend(screen()),
             "replace" => {
-                let screen = known(&Self::text(action, "screen")?)?;
-                *path.last_mut().ok_or_else(|| bad("empty stack"))? = screen;
+                if let (Some(screen), Some(last)) = (screen(), path.last_mut()) {
+                    *last = screen;
+                }
             }
             "pop" => {
                 if path.len() > 1 {
@@ -519,22 +598,28 @@ impl Runtime {
             }
             "popToRoot" => path.truncate(1),
             _ => {
-                let entries = action.get("path").and_then(Value::as_array).ok_or_else(|| bad("setStack needs `path`"))?;
-                let next = entries
-                    .iter()
-                    .map(|e| known(e.get("screen").and_then(Value::as_str).unwrap_or_default()))
-                    .collect::<Result<Vec<_>, _>>()?;
-                *path = next;
+                let entries = action.get("path").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+                let next: Option<Vec<String>> =
+                    entries.iter().map(|e| known(e.get("screen").and_then(Value::as_str).unwrap_or_default())).collect();
+                if let Some(next) = next.filter(|n| !n.is_empty() && n.len() <= 32) {
+                    path = next;
+                }
             }
         }
+        let moved = path.last() != before.last() || path.len() != before.len();
         let (screen, depth) = (path.last().cloned().unwrap_or_default(), path.len());
-        self.emit("screen_changed", None, json!({ "screen": screen, "depth": depth }));
+        self.stacks.insert(stack.clone(), path);
+        if moved {
+            self.emit("screen_changed", Some(stack), json!({ "screen": screen, "depth": depth }));
+        }
         Ok(())
     }
 
+    /// `setPage`: an unknown pager changes nothing; the page is clamped, written to the pager's
+    /// `stateKey` when it has one, and reported as `page_changed` (named by the pager) when it moved.
     fn set_page(&mut self, action: &Value) -> Result<(), RunError> {
         let pager = Self::text(action, "pager")?;
-        let count = *structure(&self.spec).pagers.get(&pager).ok_or_else(|| bad(format!("no pager `{pager}`")))? as i64;
+        let Some((count, key)) = structure(&self.spec).pagers.get(&pager).cloned() else { return Ok(()) };
         let current = self.pages.get(&pager).copied().unwrap_or(0);
         let want = match action.get("page") {
             Some(Value::String(s)) if s == "next" => current + 1,
@@ -542,7 +627,15 @@ impl Runtime {
             Some(n) => n.as_i64().ok_or_else(|| bad("setPage `page` is not next, prev or an index"))?,
             None => return Err(bad("setPage needs `page`")),
         };
-        self.pages.insert(pager, want.clamp(0, (count - 1).max(0)));
+        let page = want.clamp(0, (count as i64 - 1).max(0));
+        if page == current {
+            return Ok(());
+        }
+        if let Some(key) = key {
+            self.state.insert(key, json!(page));
+        }
+        self.pages.insert(pager.clone(), page);
+        self.emit("page_changed", Some(pager), json!(page));
         Ok(())
     }
 

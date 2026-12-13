@@ -133,3 +133,115 @@ fn dismiss_ends_the_prototype() {
     assert_eq!(rt.tap("plus"), Err(RunError::Dismissed));
     assert!(!rt.inspect().shown);
 }
+
+fn base(root: Value) -> Value {
+    json!({ "id": "t", "window": { "placement": { "type": "fullscreen" } }, "state": { "n": 0 }, "root": root })
+}
+
+fn plus(id: &str) -> Value {
+    json!({ "type": "button", "id": id, "label": id, "onTap": [{ "type": "increment", "key": "n" }] })
+}
+
+#[test]
+fn nodes_in_child_and_list_header_slots_are_reachable() {
+    let mut scroll =
+        Runtime::show(base(json!({ "type": "scroll", "child": { "type": "column", "children": [plus("b")] } }))).expect("shows");
+    scroll.tap("b").expect("tap in a scroll's child");
+    assert_eq!(scroll.inspect().state["n"], json!(1));
+    let mut spec = base(json!({
+        "type": "list", "header": plus("head"), "footer": plus("foot"),
+        "repeat": { "items": { "path": "/rows" }, "as": "row", "key": "id" },
+        "children": [{ "type": "text", "text": "{row.id}" }]
+    }));
+    spec["data"] = json!({ "rows": [{ "id": "a" }] });
+    let mut list = Runtime::show(spec).expect("shows");
+    list.tap("head").expect("tap in a list header");
+    list.tap("foot").expect("tap in a list footer");
+    assert_eq!(list.inspect().state["n"], json!(2));
+}
+
+#[test]
+fn a_node_under_an_unevaluated_condition_is_flagged_and_refused() {
+    let mut hidden = plus("maybe");
+    hidden["visibleWhen"] = json!({ "key": "n", "equals": 5 });
+    let mut rt = Runtime::show(base(json!({ "type": "column", "children": [hidden, plus("sure")] }))).expect("shows");
+    let flags: Vec<(Option<String>, bool)> = rt.inspect().nodes.into_iter().map(|n| (n.id, n.conditional)).collect();
+    assert!(flags.contains(&(Some("maybe".into()), true)) && flags.contains(&(Some("sure".into()), false)), "{flags:?}");
+    let error = rt.tap("maybe").expect_err("refused");
+    assert!(matches!(&error, RunError::Refused { what, .. } if what.contains("maybe")), "{error}");
+    rt.tap("sure").expect("an unconditional sibling still taps");
+}
+
+#[test]
+fn a_failing_action_list_applies_nothing() {
+    let mut rt = Runtime::show(base(plus("p"))).expect("shows");
+    let before = rt.inspect();
+    let list = [
+        json!({ "type": "increment", "key": "n" }),
+        json!({ "type": "removeData", "path": "/data/items/3" }),
+        json!({ "type": "increment", "key": "n" }),
+    ];
+    assert!(rt.run(&list).is_err());
+    assert_eq!(rt.inspect(), before);
+}
+
+#[test]
+fn a_state_write_the_spec_rejects_is_rolled_back() {
+    let root = json!({ "type": "slider", "id": "s", "stateKey": "n", "min": 0, "max": 10 });
+    let mut rt = Runtime::show(base(root)).expect("shows");
+    let error = rt.run(&[json!({ "type": "setState", "key": "n", "value": "text" })]);
+    assert!(matches!(error, Err(RunError::Invalid(_))), "{error:?}");
+    assert_eq!(rt.inspect().state["n"], json!(0));
+}
+
+#[test]
+fn awaiting_events_the_host_never_produces_is_refused() {
+    let mut rt = Runtime::show(base(plus("p"))).expect("shows");
+    let filter = EventFilter { kind: Some("change".into()), ..Default::default() };
+    assert!(matches!(rt.await_event(&filter, 100), Err(RunError::Refused { .. })));
+    assert_eq!(rt.inspect().clock_ms, 0, "the clock didn't move");
+}
+
+#[test]
+fn stack_events_name_the_stack_and_report_only_moves() {
+    let spec = json!({
+        "id": "t", "window": { "placement": { "type": "fullscreen" } },
+        "root": { "type": "stack", "id": "nav", "start": "a", "screens": {
+            "a": { "type": "text", "text": "A" }, "b": { "type": "text", "text": "B" } } }
+    });
+    let mut rt = Runtime::show(spec).expect("shows");
+    rt.run(&[
+        json!({ "type": "pop", "stack": "nav" }),
+        json!({ "type": "push", "stack": "ghost", "screen": "b" }),
+        json!({ "type": "push", "stack": "nav", "screen": "nowhere" }),
+        json!({ "type": "push", "stack": "nav", "screen": "b" }),
+    ])
+    .expect("unknown names and a pop at the root change nothing");
+    let any = EventFilter { kind: Some("screen_changed".into()), ..Default::default() };
+    let event = rt.await_event(&any, 0).expect("await").expect("one move");
+    assert_eq!((event.name.as_deref(), event.payload), (Some("nav"), json!({ "screen": "b", "depth": 2 })));
+    assert_eq!(rt.await_event(&any, 0).expect("await"), None, "only the push moved");
+}
+
+#[test]
+fn dismissed_says_why() {
+    let mut rt = Runtime::show(base(plus("p"))).expect("shows");
+    rt.run(&[json!({ "type": "dismiss" })]).expect("dismiss");
+    let event = rt.await_event(&EventFilter { kind: Some("dismissed".into()), ..Default::default() }, 0).expect("await").expect("event");
+    assert_eq!(event.payload, json!({ "reason": "user" }));
+}
+
+#[test]
+fn a_pager_follows_its_state_key() {
+    let mut spec = base(json!({ "type": "pager", "id": "pg", "stateKey": "page", "children": [
+        { "type": "text", "text": "One" }, { "type": "text", "text": "Two" }, { "type": "text", "text": "Three" }] }));
+    spec["state"] = json!({ "page": 7 });
+    let mut rt = Runtime::show(spec).expect("shows");
+    let seen = rt.inspect();
+    assert_eq!((seen.pages["pg"], seen.state["page"].clone()), (2, json!(2)), "the state key sets the page, clamped");
+    rt.run(&[json!({ "type": "setPage", "pager": "pg", "page": 0 })]).expect("setPage");
+    let seen = rt.inspect();
+    assert_eq!((seen.pages["pg"], seen.state["page"].clone()), (0, json!(0)), "setPage writes the state key");
+    let moved = rt.await_event(&EventFilter { kind: Some("page_changed".into()), ..Default::default() }, 0).expect("await").expect("event");
+    assert_eq!((moved.name.as_deref(), moved.payload), (Some("pg"), json!(0)));
+}
