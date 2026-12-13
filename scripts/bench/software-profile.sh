@@ -128,21 +128,29 @@ pss_mb() {
     [ -r "/proc/$p/smaps_rollup" ] && awk '/^Pss:/ { s += $2 } END { print s + 0 }' "/proc/$p/smaps_rollup"
   done | awk '{ s += $1 } END { printf "%d\n", s / 1024 }'
 }
-# swipe_run LABEL: one scripts/android-jank.sh run, sampled.
+# swipe_run LABEL: one scripts/android-jank.sh run, sampled. A run that failed records `failed` for
+# every field (its reason is in jank.log), not a 0 from the sums below.
 swipe_run() {
   local label=$1 t0 out secs frames cpu
   t0=$(now)
-  out=$("$BENCH_REPO/scripts/android-jank.sh" "emulator-$port" "$BOOT_PID" 2>/dev/null)
+  out=$(bench_jank "$BENCH_WORK/jank.log" "emulator-$port" "$BOOT_PID") || bench_log "$a: android-jank.sh failed: $(tail -1 "$BENCH_WORK/jank.log" 2>/dev/null)"
   secs=$(since "$t0" 1)
-  field() { printf '%s\n' "$out" | tr ' ' '\n' | sed -n "s/^$1=//p"; }
-  frames=$(field frames)
-  cpu=$(field host_cpu_pct)
-  bench_sample "$a" "$label: frames rendered in 20 swipes" "${frames:-0}"
-  bench_sample "$a" "$label: frames per second of the run" "$(awk -v f="${frames:-0}" -v s="$secs" 'BEGIN { printf "%.2f", f / s }')"
-  bench_sample "$a" "$label: janky frames, %" "$(field janky_pct)"
-  bench_sample "$a" "$label: frame time p50, ms" "$(field p50)"
-  bench_sample "$a" "$label: frame time p90, ms" "$(field p90)"
-  bench_sample "$a" "$label: host cores while swiping" "$(awk -v c="${cpu:-0}" 'BEGIN { printf "%.2f", c / 100 }')"
+  frames=$(jank_field frames "$out")
+  cpu=$(jank_field host_cpu_pct "$out")
+  bench_sample "$a" "$label: frames rendered in 20 swipes" "$frames"
+  if [ "$frames" = failed ]; then
+    bench_sample "$a" "$label: frames per second of the run" failed
+  else
+    bench_sample "$a" "$label: frames per second of the run" "$(awk -v f="$frames" -v s="$secs" 'BEGIN { printf "%.2f", f / s }')"
+  fi
+  bench_sample "$a" "$label: janky frames, %" "$(jank_field janky_pct "$out")"
+  bench_sample "$a" "$label: frame time p50, ms" "$(jank_field p50 "$out")"
+  bench_sample "$a" "$label: frame time p90, ms" "$(jank_field p90 "$out")"
+  if [ "$cpu" = failed ] || [ -z "$cpu" ]; then
+    bench_sample "$a" "$label: host cores while swiping" failed
+  else
+    bench_sample "$a" "$label: host cores while swiping" "$(awk -v c="$cpu" 'BEGIN { printf "%.2f", c / 100 }')"
+  fi
 }
 
 # warm_up AVD LOG: the AVD's first boot after it was made, then a minute settling; not counted.
