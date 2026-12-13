@@ -283,4 +283,64 @@ mod sdk_dir {
             .expect("nothing");
         assert_eq!(none["done"], 0);
     }
+    fn spare_image(w: &World, api: &str) {
+        let dir = w.dir(&format!("android-{api}/default/arm64-v8a"));
+        write(&dir.join("system.img"), b"system");
+        write(&dir.join("source.properties"), b"Pkg.Revision=3\n");
+    }
+
+    fn reference(w: &World, name: &str, api: &str) {
+        let avd = w.home.join(format!("{name}.avd"));
+        write(&w.home.join(format!("{name}.ini")), format!("path={}\n", avd.display()).as_bytes());
+        write(&avd.join("config.ini"), format!("image.sysdir.1=system-images/android-{api}/default/arm64-v8a/\n").as_bytes());
+    }
+
+    fn run_with(w: &World, names: &[&str], token: &str) -> Value {
+        let p = json!({"action": "remove", "images": names, "dry_run": false, "plan_token": token, "confirm": true});
+        remove(&w.view(), &opts(p, &Ok(None))).expect("run")
+    }
+
+    #[test]
+    fn a_token_reviewed_for_one_image_cannot_remove_another() {
+        let w = World::new("bound");
+        spare_image(&w, "33");
+        let plan = remove(&w.view(), &opts(json!({"action": "remove", "images": ["35/aosp"]}), &Ok(None))).expect("plan");
+        let token = plan["plan_token"].as_str().expect("token");
+        let other = run_with(&w, &["33/aosp"], token);
+        assert_eq!(other["status"], "replanned", "{other:#}");
+        assert_eq!(other["executed"], false);
+        assert!(w.dir("android-33/default/arm64-v8a").is_dir() && w.dir("android-35/default/arm64-v8a").is_dir());
+        // A bare `tooling_cleanup` token of the same plan doesn't work either.
+        let bare = token.split_once('.').expect("bound").0;
+        assert_eq!(run_with(&w, &["33/aosp"], bare)["status"], "replanned");
+        assert!(w.dir("android-33/default/arm64-v8a").is_dir());
+        // The images it was reviewed for still go.
+        assert_eq!(run_with(&w, &["35/aosp"], token)["done"], 1);
+    }
+
+    #[test]
+    fn an_image_an_avd_took_since_the_dry_run_is_not_removed() {
+        let w = World::new("taken");
+        let plan = remove(&w.view(), &opts(json!({"action": "remove", "images": ["35/aosp"]}), &Ok(None))).expect("plan");
+        assert_eq!(row(&plan, "35/aosp")["status"], "would_remove");
+        reference(&w, "late", "35");
+        let out = run_with(&w, &["35/aosp"], plan["plan_token"].as_str().expect("token"));
+        assert_eq!(row(&out, "35/aosp")["status"], "refused", "{out:#}");
+        assert_eq!(out["done"], 0);
+        assert!(w.dir("android-35/default/arm64-v8a").is_dir());
+    }
+
+    #[test]
+    fn an_image_that_became_removable_since_the_dry_run_replans() {
+        let w = World::new("freed");
+        reference(&w, "early", "35");
+        let plan = remove(&w.view(), &opts(json!({"action": "remove", "images": ["35/aosp"]}), &Ok(None))).expect("plan");
+        assert_eq!(row(&plan, "35/aosp")["status"], "refused");
+        fs::remove_file(w.home.join("early.ini")).expect("ini");
+        fs::remove_dir_all(w.home.join("early.avd")).expect("avd");
+        let out = run_with(&w, &["35/aosp"], plan["plan_token"].as_str().expect("token"));
+        assert_eq!(out["status"], "replanned", "{out:#}");
+        assert_eq!(row(&out, "35/aosp")["status"], "would_remove");
+        assert!(w.dir("android-35/default/arm64-v8a").is_dir());
+    }
 }

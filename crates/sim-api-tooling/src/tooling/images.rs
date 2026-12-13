@@ -224,6 +224,19 @@ pub fn install(h: &InstallView, o: &Options) -> Result<Value, String> {
     Ok(out)
 }
 
+/// What a `remove` plan token binds besides cleanup's plan: the images the dry run named (FNV-1a
+/// of their sorted packages), so a token reviewed for one set of images can't remove another.
+fn binding(images: &[(String, ImageSpec)]) -> String {
+    let mut packages: Vec<String> = images.iter().map(|(_, s)| s.package()).collect();
+    packages.sort();
+    packages.dedup();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in packages.join("\n").bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
 /// `remove`: `tooling_cleanup`'s plan limited to the named images. The dry run says per image
 /// whether it would go (`would_remove`), isn't there (`not_installed`) or is `refused` with why
 /// (naming the AVDs and goldens that use it); the run takes the dry run's `plan_token` and runs
@@ -256,7 +269,8 @@ pub fn remove(v: &CleanView, o: &Options) -> Result<Value, String> {
     let mut out = envelope("remove");
     out["dry_run"] = json!(o.dry_run);
     out["executed"] = json!(false);
-    out["plan_token"] = plan["plan_token"].clone();
+    let bound = binding(&o.images);
+    out["plan_token"] = json!(format!("{}.{bound}", plan["plan_token"].as_str().unwrap_or("")));
     if let Some(n) = plan.get("policy_note") {
         out["policy_note"] = n.clone();
     }
@@ -278,6 +292,24 @@ pub fn remove(v: &CleanView, o: &Options) -> Result<Value, String> {
     let Some(token) = o.plan_token.as_deref() else {
         return Err("tooling_images remove deletes only a plan that was reviewed: call it with `dry_run: true` (the default) first, then repeat with `dry_run: false` and the `plan_token` it returned".into());
     };
+    // A plan that changed, or that was reviewed for other images: nothing runs, the fresh plan comes back.
+    let replanned = |mut out: Value, results: &[Value], why: &str| {
+        out["status"] = json!("replanned");
+        out["note"] = json!(format!("{why}: nothing was changed. Review this plan, then repeat with its `plan_token`"));
+        out["done"] = json!(0);
+        out["needs_confirmation"] = json!(false);
+        out["results"] = json!(results);
+        Ok(out)
+    };
+    let cleanup_token = match token.rsplit_once('.') {
+        Some((t, b)) if b == bound => t,
+        _ => return replanned(out, &results, "that token wasn't reviewed for these images"),
+    };
+    if let Some(reviewed) = cleanup::load_plan(v.host.state, cleanup_token, &plan_opts.canonical())
+        && go.iter().any(|g| !reviewed.iter().any(|c| c.kind == "system_image" && c.id == *g))
+    {
+        return replanned(out, &results, "an image the reviewed plan didn't offer can go now");
+    }
     if go.is_empty() {
         out["done"] = json!(0);
         out["needs_confirmation"] = json!(false);
@@ -285,17 +317,16 @@ pub fn remove(v: &CleanView, o: &Options) -> Result<Value, String> {
         out["results"] = json!(results);
         return Ok(out);
     }
-    let run_opts =
-        cleanup::Options { dry_run: false, plan_token: Some(token.to_owned()), only: Some(go), confirm: o.confirm, ..Default::default() };
+    let run_opts = cleanup::Options {
+        dry_run: false,
+        plan_token: Some(cleanup_token.to_owned()),
+        only: Some(go),
+        confirm: o.confirm,
+        ..Default::default()
+    };
     let ran = cleanup::cleanup(v, &run_opts)?;
     if ran["status"] == "replanned" {
-        out["status"] = json!("replanned");
-        out["plan_token"] = ran["plan_token"].clone();
-        out["note"] = ran["note"].clone();
-        out["done"] = json!(0);
-        out["needs_confirmation"] = json!(false);
-        out["results"] = json!(results);
-        return Ok(out);
+        return replanned(out, &results, "that plan isn't known any more");
     }
     for r in &mut results {
         if r["status"] != "would_remove" {
@@ -315,7 +346,7 @@ pub fn remove(v: &CleanView, o: &Options) -> Result<Value, String> {
         }
     }
     out["executed"] = json!(true);
-    out["plan_token"] = ran["plan_token"].clone();
+    out["plan_token"] = json!(token);
     out["done"] = json!(count(&results, "deleted"));
     out["freed_bytes"] = ran["freed_bytes"].clone();
     out["needs_confirmation"] = ran["needs_confirmation"].clone();
