@@ -240,6 +240,18 @@ fn garbage_collection_is_the_cause_when_it_overlaps_a_quarter_of_the_frame() {
 }
 
 #[test]
+fn frame_timeline_counts_only_the_apps_own_frames() {
+    let event = |pid: u64, jank: u64| {
+        let surface = message(&[(4, pid), (9, jank)], &[]);
+        message(&[(8, 1_000)], &[(76, &message(&[], &[(4, &surface)]))])
+    };
+    let frames = prints(&[(0, 7, "B|7|Choreographer#doFrame 1"), (5 * MS, 7, "E|7")]);
+    let t = read(&trace(&[frames, event(7, 0x40), event(99, 0x40), event(99, 0x80)])).expect("trace");
+    let Maybe::Value(j) = android_frames(&t, 60.0, 5).frame_timeline else { panic!("recorded") };
+    assert_eq!((j.frames, j.janky), (1, 1), "pid 99's frames aren't the app's");
+}
+
+#[test]
 fn a_trace_with_no_slices_says_the_gc_share_is_unavailable() {
     let empty = read(&trace(&[message(&[(10, 1)], &[])])).expect("trace");
     let f = android_frames(&empty, 60.0, 5);

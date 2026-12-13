@@ -82,11 +82,27 @@ impl Xctrace {
 
     /// Exports the table `schema` of `trace` and returns the XML.
     pub fn export(&self, trace: &Path, schema: &str) -> Result<String, String> {
-        let xml = trace.with_extension(format!("{schema}.xml"));
+        self.export_bounded(trace, schema, u64::MAX)
+    }
+
+    /// [`Xctrace::export`], refusing an export over `max_bytes` before it is read into memory. The
+    /// export is written to a name of its own, so two reads of one recording don't share a file.
+    pub fn export_bounded(&self, trace: &Path, schema: &str, max_bytes: u64) -> Result<String, String> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let xml = trace.with_extension(format!("{schema}.{}-{n}.xml", std::process::id()));
         let args = xctrace::export_args(&trace.display().to_string(), schema, &xml.display().to_string());
-        let out = self.run(&args, EXPORT_TIMEOUT)?;
-        let text = std::fs::read_to_string(&xml);
+        let out = self.run(&args, EXPORT_TIMEOUT);
+        let size = std::fs::metadata(&xml).map(|m| m.len());
+        let text = match (&size, max_bytes) {
+            (Ok(len), max) if *len > max => {
+                let _ = std::fs::remove_file(&xml);
+                return Err(format!("xctrace's export of `{schema}` is {} MiB, over the {} MiB a query reads", len >> 20, max >> 20));
+            }
+            _ => std::fs::read_to_string(&xml),
+        };
         let _ = std::fs::remove_file(&xml);
+        let out = out?;
         match (out.code, text) {
             (Some(0), Ok(text)) => Ok(text),
             _ => Err(format!("xctrace export of `{schema}` failed ({}): {}", code(&out), said(&out))),

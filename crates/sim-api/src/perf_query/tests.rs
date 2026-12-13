@@ -89,6 +89,32 @@ impl Rig {
         self.keep("trace", Platform::Android, t0, "t.perfetto-trace", |p| std::fs::write(p, &bytes).expect("write"))
     }
 
+    /// A `ui_updates` window kept the way the methods keep one: its JSON answer, and `raw` (a bundle
+    /// directory or a file) moved in beside it, named in `summary.trace_file`.
+    fn keep_window(&self, t0: i64, raw: Option<&str>, make: impl FnOnce(&std::path::Path)) -> String {
+        // The store prunes a record older than its retention as it commits: keep it recent.
+        let t0 = sim_core::perf::store::wall_ms() - 10_000 + t0;
+        let scratch = self._dir.join(format!("raw-{t0}"));
+        std::fs::create_dir_all(&scratch).expect("scratch");
+        let raw = raw.map(|name| {
+            let path = scratch.join(name);
+            make(&path);
+            crate::perf::RawTrace::new(path, scratch.clone())
+        });
+        let mut result = json!({"app": "com.example", "framework": "swiftui", "source": "instruments", "duration_ms": 1000,
+            "updates": 1, "nodes": []});
+        crate::perf::keep_ui_updates(
+            Ok(Store::new(self.store.root())),
+            "UDID-1",
+            Platform::Ios,
+            "xctrace",
+            (t0, t0 + 1000),
+            raw,
+            &mut result,
+        );
+        result["record"].as_str().expect("kept").to_owned()
+    }
+
     fn call(&self, method: &str, p: Value) -> Result<Value, String> {
         call_in(&self.store, method, &p, &Xctrace::default())
     }
@@ -205,8 +231,10 @@ fn bad_arguments_and_foreign_records_are_refused_with_a_reason() {
         std::fs::write(p, trace(&[(MS, 7, "B|7|x"), (2 * MS, 7, "E|7")])).expect("write")
     });
     assert!(e(json!({"id": ios, "query": "frames"})).contains("Android"));
-    let ag = r.keep("ui_updates", Platform::Ios, 8_000, "ui_updates.ag-trace", |p| std::fs::write(p, b"ag").expect("write"));
+    let ag = r.keep_window(8_000, Some("graph.ag-trace"), |p| std::fs::write(p, b"ag").expect("write"));
     assert!(e(json!({"id": ag})).contains("AttributeGraph"));
+    let none = r.keep_window(9_000, None, |_| {});
+    assert!(e(json!({"id": none})).contains("keep_trace"));
 }
 
 #[test]
@@ -255,7 +283,7 @@ esac
     }
 
     fn bundle(r: &Rig, t0: i64) -> String {
-        r.keep("ui_updates", Platform::Ios, t0, "ui_updates.trace", |p| std::fs::create_dir_all(p).expect("bundle"))
+        r.keep_window(t0, Some("swiftui.trace"), |p| std::fs::create_dir_all(p).expect("bundle"))
     }
 
     #[test]
@@ -294,6 +322,23 @@ esac
         let tool = Xctrace { program: "/nonexistent/xctrace".into(), prefix: Vec::new() };
         let e = call_in(&r.store, "perf_record_query", &json!({"id": id}), &tool).expect_err("no tool");
         assert!(e.contains("xctrace export") && e.contains("Mac"), "{e}");
+    }
+
+    #[test]
+    fn an_export_over_the_cap_is_refused_before_it_is_read() {
+        let r = rig("bigexport");
+        let id = bundle(&r, 1_000);
+        let m = record(&r.store, &id).expect("record");
+        let bundle = trace_path(&r.store, &m).expect("bundle");
+        assert!(bundle.is_dir(), "the bundle the window kept: {}", bundle.display());
+        let e = fake(&r, true).export_bounded(&bundle, "time-profile", 10).expect_err("over 10 bytes");
+        assert!(e.contains("over the 0 MiB"), "{e}");
+        // The export's file is gone.
+        let xml = std::fs::read_dir(bundle.parent().expect("dir"))
+            .expect("ls")
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().ends_with(".xml"));
+        assert!(!xml, "no export left beside the bundle");
     }
 
     #[test]

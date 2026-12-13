@@ -2947,7 +2947,7 @@ directory of the store), and `perf_record_compare {id, other}` sets two records 
 
 A part the trace can't answer says `unavailable` and why (no FrameTimeline events: the emulator's
 images record none; no slices to find a collection in; no stall that long). `limit` is at most 100
-rows. A trace over 256 MiB is refused (it is read whole), and a trace with more than two million
+rows. A trace, or one table of an Instruments export, over 256 MiB is refused (it is read whole), and a trace with more than two million
 samples or slices is read up to that and says `truncated`. An Instruments `.trace` bundle (an iOS
 `ui_updates` record kept with `keep_trace`) is read through `xctrace export`, so it needs Xcode on
 a Mac; a Perfetto trace is read in-process.

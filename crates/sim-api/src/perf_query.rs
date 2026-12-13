@@ -7,13 +7,13 @@
 //! - A Perfetto trace (an Android `trace` record) is read in-process, no `trace_processor_shell`.
 //! - An Instruments `.trace` bundle (an iOS `ui_updates` record kept with `keep_trace`) is read
 //!   through `xctrace export`, which needs a Mac with Xcode.
-//! - A trace over [`MAX_TRACE_BYTES`] is refused: it is read whole before it can be windowed.
+//! - A trace, or one table's export, over [`MAX_TRACE_BYTES`] is refused: it is read whole before it can be windowed.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::{Value, json};
-use sim_core::perf::record::Manifest;
+use sim_core::perf::record::{self, Manifest};
 use sim_core::perf::store::Store;
 use sim_core::platform::Platform;
 use sim_trace::perfetto;
@@ -44,10 +44,25 @@ fn record(store: &Store, id: &str) -> Result<Manifest, String> {
     store.records().get(id).map_err(err)?.ok_or_else(|| format!("no performance record `{id}` (perf_records lists them)"))
 }
 
-/// Reads record `m`'s artifact: a Perfetto file, or an Instruments bundle through `tool`.
+/// The file of record `m` a query reads: the trace a `ui_updates` record kept (its
+/// `summary.trace_file`, one plain file name beside its JSON answer), else the record's own artifact.
+fn trace_path(store: &Store, m: &Manifest) -> Result<PathBuf, String> {
+    let dir = store.records().dir(&m.device, &m.id).map_err(err)?;
+    match m.summary.get("trace_file").and_then(Value::as_str) {
+        Some(name) if record::valid_path(name) => Ok(dir.join(name)),
+        Some(name) => Err(format!("record {}'s trace file `{name}` isn't a plain file name", m.id)),
+        None if m.kind == "ui_updates" => Err(format!(
+            "record {} kept no trace (its window was read without `keep_trace`): ui_updates {{keep_trace: true}} keeps the Instruments or AttributeGraph trace",
+            m.id
+        )),
+        None => store.records().artifact(m).map_err(err),
+    }
+}
+
+/// Reads record `m`'s trace: a Perfetto file, or an Instruments bundle through `tool`.
 fn load(store: &Store, m: &Manifest, tool: &Xctrace) -> Result<Loaded, String> {
-    let artifact = store.records().artifact(m).map_err(err)?;
-    let meta = std::fs::metadata(&artifact).map_err(|e| format!("record {}'s artifact {} can't be read: {e}", m.id, artifact.display()))?;
+    let artifact = trace_path(store, m)?;
+    let meta = std::fs::metadata(&artifact).map_err(|e| format!("record {}'s trace {} can't be read: {e}", m.id, artifact.display()))?;
     if meta.is_dir() {
         return instruments(&artifact, tool, m).map(|p| Loaded::Instruments(Box::new(p)));
     }

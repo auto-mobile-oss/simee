@@ -99,17 +99,39 @@ pub fn time_profile(xml: &str) -> Result<Vec<Sample>, String> {
     Ok(out)
 }
 
-/// The `potential-hangs` rows of an export.
+/// The `potential-hangs` rows of an export. A cell's element is named by its engineering type
+/// (`start-time`, `duration`, `string`), so the hang's kind is found by its column's mnemonic
+/// (`hang-type`), the others by mnemonic or, failing that, by element name.
 pub fn potential_hangs(xml: &str) -> Result<Vec<Hang>, String> {
     let doc = export(xml)?;
     let ids = ids(&doc);
     let mut out = Vec::new();
-    for row in doc.descendants().filter(|n| n.has_tag_name("row")) {
-        let (Some(start), Some(duration)) = (number(child(&ids, row, "start-time")), number(child(&ids, row, "duration"))) else {
+    for table in doc.descendants().filter(|n| n.has_tag_name("node")) {
+        let Some(schema) = table.children().find(|n| n.has_tag_name("schema")) else { continue };
+        if schema.attribute("name") != Some(POTENTIAL_HANGS) {
             continue;
-        };
-        let kind = child(&ids, row, "hang-type").map(|n| n.attribute("fmt").map_or_else(|| text(n), str::to_owned)).unwrap_or_default();
-        out.push(Hang { start, duration, kind });
+        }
+        let mnemonics: Vec<String> = schema
+            .children()
+            .filter(|n| n.has_tag_name("col"))
+            .map(|c| c.children().find(|n| n.has_tag_name("mnemonic")).map(text).unwrap_or_default())
+            .collect();
+        let at = |name: &str| mnemonics.iter().position(|m| m == name);
+        for row in table.children().filter(|n| n.has_tag_name("row")) {
+            let cells: Vec<Node<'_, '_>> = row.children().filter(Node::is_element).map(|c| resolve(&ids, c)).collect();
+            let by_column = |name: &str, tag: &str| {
+                at(name).and_then(|i| cells.get(i).copied()).or_else(|| cells.iter().copied().find(|c| c.has_tag_name(tag)))
+            };
+            let (Some(start), Some(duration)) = (number(by_column("start", "start-time")), number(by_column("duration", "duration")))
+            else {
+                continue;
+            };
+            let kind = at("hang-type")
+                .and_then(|i| cells.get(i))
+                .map(|n| n.attribute("fmt").map_or_else(|| text(*n), str::to_owned))
+                .unwrap_or_default();
+            out.push(Hang { start, duration, kind });
+        }
     }
     Ok(out)
 }

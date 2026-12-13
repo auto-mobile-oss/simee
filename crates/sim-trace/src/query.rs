@@ -808,19 +808,30 @@ pub fn android_frames(trace: &Trace, refresh_hz: f64, limit: usize) -> Frames {
     worst.sort_by(|a, b| b.duration_ms.total_cmp(&a.duration_ms).then(a.start_ms.total_cmp(&b.start_ms)));
     worst.truncate(limit);
 
-    let frame_timeline = if trace.frame_timeline.is_empty() {
+    // FrameTimeline judges every app's frames: keep the app's own, the process whose main thread
+    // ran the `doFrame` slices (a main thread's tid is its pid).
+    let app_pid = {
+        let mut by: HashMap<u32, usize> = HashMap::new();
+        for t in frames.iter().filter_map(|f| f.tid) {
+            *by.entry(t).or_default() += 1;
+        }
+        by.into_iter().max_by_key(|(t, n)| (*n, std::cmp::Reverse(*t))).map(|(t, _)| t)
+    };
+    let judged: Vec<&crate::perfetto::FrameJank> =
+        trace.frame_timeline.iter().filter(|f| app_pid.is_none_or(|p| f.pid == Some(p))).collect();
+    let frame_timeline = if judged.is_empty() {
         unavailable(
             "the trace has no FrameTimeline events: the image doesn't record them, so a late frame's reason comes from what ran in it",
         )
     } else {
         let mut counts: HashMap<u32, usize> = HashMap::new();
-        for f in &trace.frame_timeline {
+        for f in &judged {
             *counts.entry(f.jank_type).or_default() += 1;
         }
-        let janky = trace.frame_timeline.iter().filter(|f| f.jank_type > 1).count();
+        let janky = judged.iter().filter(|f| f.jank_type > 1).count();
         let mut jank_types: Vec<JankCount> = counts.into_iter().map(|(jank_type, frames)| JankCount { jank_type, frames }).collect();
         jank_types.sort_by(|a, b| b.frames.cmp(&a.frames).then(a.jank_type.cmp(&b.jank_type)));
-        Maybe::Value(Jank { frames: trace.frame_timeline.len(), janky, jank_types })
+        Maybe::Value(Jank { frames: judged.len(), janky, jank_types })
     };
 
     let closed: Vec<&Slice> = all.iter().filter(|s| s.closed()).collect();
