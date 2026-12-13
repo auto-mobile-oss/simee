@@ -78,6 +78,7 @@ fn the_pane_table_is_in_order_and_complete() {
             "Storyboard",
             "Health",
             "Failures",
+            "Navigation",
             "Accessibility"
         ]
     );
@@ -196,6 +197,7 @@ fn every_pane_builds_on_both_platforms() {
             (PaneId::Storyboard, _) => &["panel-storyboard", "storyboard-path", "storyboard-play", "storyboard-step"],
             (PaneId::Failures, _) => &["panel-failures", "failures-row-0", "failures-row-1", "failures-hint"],
             (PaneId::Health, _) => &["panel-health", "health-summary", "health-area-android", "health-fix-android-images"],
+            (PaneId::Navigation, _) => &["panel-navigation", "nav-canvas", "nav-node-0", "nav-zoom-in"],
             (PaneId::Accessibility, _) => &["panel-accessibility", "a11y-search", "a11y-pick", "a11y-row-0", "a11y-hint"],
         }
     };

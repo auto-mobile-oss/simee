@@ -2648,6 +2648,7 @@ scene_sets![
     list::SCENES,
     logs::SCENES,
     look::SCENES,
+    nav_pane::SCENES,
     new_device::SCENES,
     overlays::SCENES,
     palette::SCENES,

@@ -1803,6 +1803,25 @@ Scenes: `pane-failures` (and its light, Android and Android-light variants) list
 `pane-failures-selected` has the first group picked and `pane-failures-empty` shows the empty text.
 The answers are inline (`failures_pane::fixture`), so the headless tests need no device.
 
+## Navigation page (#3439, #3343)
+
+Navigation is the sixth page of the left pane's bottom group (a host page, like Failures). It
+draws the app's screen graph from `sim_core::nav_graph`: a box per screen in the graph's layered
+layout, a line per transition, the current screen outlined in the accent color and the selected
+one in the text color. Pressing a box selects the screen (again to unselect); selection is by
+screen id, so it survives updates. Zoom in, Zoom out, four Pan buttons and Reset view move the
+view, which updates never reset. Below the canvas a status line names the current screen and the
+zoom, and the transitions are listed as text (`home to list  1x`, `item/{id} back to list  1x`).
+
+- **Feed.** None yet: the page shows the demo graph in scenes and the empty text otherwise. Live
+  data from `sdk_events` and the Playground check stay in #2496. The model already saves a graph
+  per app under the state dir and reads it back (`NavPane::save`, `NavPane::load`).
+
+Scenes: `pane-navigation` (and its light, Android and Android-light variants) shows a graph of
+four screens, `pane-navigation-selected` has the list screen picked and `pane-navigation-empty`
+shows the empty text. The demo events are the golden `event-navigation.json` line with other
+destinations. The accessibility audit covers every scene.
+
 ## Events, Logs and Network while a recording plays (#1056)
 
 While a recording plays, the inspector's **Events** pane lists its input, device, app and marker
