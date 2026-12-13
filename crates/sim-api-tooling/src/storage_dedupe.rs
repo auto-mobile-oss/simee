@@ -31,7 +31,7 @@
 //! The plan's walk and each run remove those whose name is exactly that pattern, whose process is
 //! gone and whose bytes are the file beside it's; the plan counts them per device
 //! (`temps_removed`) and names the ones it kept (`temps_kept`). When a swap back fails, the
-//! original is renamed to `.<name>.simee-dedupe-original-<pid>-<seq>` ([`kept_name`]), which no
+//! original is renamed to `.<name>.simee-dedupe-original-<pid>-<seq>` (`kept_name`), which no
 //! sweep matches, and the device's result names it.
 
 use std::collections::BTreeMap;
@@ -222,7 +222,7 @@ fn walk(_data: &Path) -> Result<(Vec<Found>, Swept), String> {
 #[cfg(unix)]
 fn stale_temp(path: &Path, name: &str, m: &std::fs::Metadata) -> Option<bool> {
     use std::os::unix::fs::MetadataExt;
-    if !(m.is_file() && m.nlink() == 1 && dd::temp_pid(name).is_some_and(|pid| !crate::inspect::alive(pid))) {
+    if !(m.is_file() && m.nlink() == 1 && dd::temp_pid(name).is_some_and(|pid| !sim_api_core::process::alive(pid))) {
         return None;
     }
     let same = || -> std::io::Result<bool> {

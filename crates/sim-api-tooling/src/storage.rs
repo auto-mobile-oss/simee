@@ -39,7 +39,7 @@ pub fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
 }
 
-pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<Value, String> {
+pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, String> {
     match method {
         "storage" => storage(s, p),
         "reclaim" => {
@@ -115,7 +115,7 @@ fn known_keys(p: &Value) -> Result<(), String> {
     ))
 }
 
-pub(crate) fn reclaim_options(p: &Value) -> Result<Options, String> {
+pub fn reclaim_options(p: &Value) -> Result<Options, String> {
     known_keys(p)?;
     if p.get("items").is_some_and(|v| !v.is_null() && !v.is_array()) {
         return Err("`items` is a list of ids or paths".into());
@@ -158,7 +158,7 @@ pub(crate) fn reclaim_options(p: &Value) -> Result<Options, String> {
 
 /// `storage`: every item, totals by kind, and one-click suggestions; `sizes: false` lists them
 /// without measuring any (a quick look: no directory is walked).
-fn storage(s: &mut crate::methods::Session, p: &Value) -> Result<Value, String> {
+fn storage(s: &mut dyn crate::Ctx, p: &Value) -> Result<Value, String> {
     let (platform, kinds, sized) = storage_options(p)?;
     let (mut items, mut notes) = gather_sized(s, platform, sized)?;
     let runtime_advice = crate::storage_runtimes::for_listing(&items, platform, &kinds, sized, &mut notes);
@@ -174,7 +174,7 @@ fn storage(s: &mut crate::methods::Session, p: &Value) -> Result<Value, String> 
 }
 
 /// `storage`'s `platform`, `kinds` and `sizes` (default true).
-pub(crate) fn storage_options(p: &Value) -> Result<(Option<Platform>, Vec<Kind>, bool), String> {
+pub fn storage_options(p: &Value) -> Result<(Option<Platform>, Vec<Kind>, bool), String> {
     Ok((opt_platform(p)?, kinds(p)?, opt_bool(p, "sizes")?.unwrap_or(true)))
 }
 
@@ -195,9 +195,9 @@ fn without_sizes(out: &mut Value) {
 }
 
 /// The note of a listing asked for with `sizes: false`.
-pub(crate) const UNSIZED_NOTE: &str = "sizes weren't measured (sizes: false): ask without it for bytes, totals and what a reclaim frees";
+pub const UNSIZED_NOTE: &str = "sizes weren't measured (sizes: false): ask without it for bytes, totals and what a reclaim frees";
 
-pub(crate) fn listing(items: &[Item], notes: &[String], now_unix: u64) -> Value {
+pub fn listing(items: &[Item], notes: &[String], now_unix: u64) -> Value {
     let totals = model::totals(items);
     // An AVD's snapshots are inside its bytes already: leave them out of the grand totals.
     let whole = totals.iter().filter(|(k, _)| **k != model::AVD_SNAPSHOT).map(|(_, t)| t);
@@ -242,18 +242,18 @@ fn set_private_bytes(items: &mut [Item]) {
 
 /// The inventory kinds `storage` lists ([`model::from_inventory`]), the only ones it measures: an
 /// Xcode, the SDK's `emulator` and `platform-tools` are never walked for it (#1546).
-const SIZED_KINDS: &[&str] =
+pub const SIZED_KINDS: &[&str] =
     &["avd", "orphan_avd_dir", "golden", "system_image", "renderer", "downloads", "sim_runtime", "sim_device", "ios_golden"];
 
 /// The items on this host, with what was read beside the inventory, and notes on what couldn't be.
-fn gather(s: &mut crate::methods::Session, platform: Option<Platform>) -> Result<(Vec<Item>, Vec<String>), String> {
+fn gather(s: &mut dyn crate::Ctx, platform: Option<Platform>) -> Result<(Vec<Item>, Vec<String>), String> {
     gather_sized(s, platform, true)
 }
 
 /// [`gather`], without sizes when `sizes` is false (what `storage_mark` needs: which ids exist, and
 /// `storage {sizes: false}`). Sizes are measured in parallel, each directory once (`crate::sizer`),
 /// and the caller hears each step (`crate::progress`).
-fn gather_sized(s: &mut crate::methods::Session, platform: Option<Platform>, sizes: bool) -> Result<(Vec<Item>, Vec<String>), String> {
+fn gather_sized(s: &mut dyn crate::Ctx, platform: Option<Platform>, sizes: bool) -> Result<(Vec<Item>, Vec<String>), String> {
     let mut notes = Vec::new();
     crate::progress::call_progress("listing devices, images, runtimes and caches");
     let measured = if sizes { crate::tooling::Sizes::Kinds(SIZED_KINDS) } else { crate::tooling::Sizes::None };
@@ -353,7 +353,7 @@ fn gather_sized(s: &mut crate::methods::Session, platform: Option<Platform>, siz
         items.extend(snapshots);
         if platform.is_none() {
             crate::progress::call_progress("reading recordings");
-            match recordings(sizes) {
+            match recordings(s, sizes) {
                 Ok(r) => items.extend(r),
                 Err(e) => notes.push(format!("recordings couldn't be read: {e}")),
             }
@@ -375,11 +375,11 @@ fn gather_sized(s: &mut crate::methods::Session, platform: Option<Platform>, siz
 
 /// Each device id's links (`links`), kept links and CoreSimulator's watch pairs alike: those of
 /// the default set and of each of `sets`.
-fn links(s: &mut crate::methods::Session, sets: &[String]) -> Result<BTreeMap<String, Vec<String>>, String> {
+fn links(s: &mut dyn crate::Ctx, sets: &[String]) -> Result<BTreeMap<String, Vec<String>>, String> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let queries = std::iter::once(json!({})).chain(sets.iter().map(|set| json!({"set": set})));
     for q in queries {
-        for link in crate::methods::call(s, "links", &q)?.as_array().into_iter().flatten() {
+        for link in s.call("links", &q)?.as_array().into_iter().flatten() {
             let id = link["id"].as_str().unwrap_or("a link").to_owned();
             for m in link["members"].as_array().into_iter().flatten() {
                 if let Some(d) = m["device"].as_str() {
@@ -396,8 +396,8 @@ fn links(s: &mut crate::methods::Session, sets: &[String]) -> Result<BTreeMap<St
 
 /// The recordings on this host, one item each: in use while a process writes it, kept as its
 /// manifest says; `bytes` only when `sizes`.
-fn recordings(sizes: bool) -> Result<Vec<Item>, String> {
-    let root = crate::perf::host_store()?.root().join("recordings");
+fn recordings(s: &dyn crate::Ctx, sizes: bool) -> Result<Vec<Item>, String> {
+    let root = s.recordings_root()?;
     if !root.is_dir() {
         return Ok(Vec::new());
     }
@@ -412,7 +412,7 @@ fn recordings(sizes: bool) -> Result<Vec<Item>, String> {
                 kind: Some(Kind::Recording),
                 source: "recording".into(),
                 name: format!("{} on {}", u.id, u.device),
-                in_use: Some(crate::record::has_live_owner(&store, &u.device, &u.id)),
+                in_use: Some(s.has_live_owner(&store, &u.device, &u.id)),
                 last_used_unix: dir.as_deref().and_then(mtime),
                 last_used_from: dir.as_ref().map(|_| "mtime".into()),
                 path: dir.map(|d| d.display().to_string()),
@@ -431,7 +431,7 @@ fn mtime(path: &Path) -> Option<u64> {
 
 /// Every entry under an `.avd` directory, links not followed, up to one past
 /// [`model::STUB_MAX_ENTRIES`]; anything unreadable makes the facts incomplete (never a stub).
-pub(crate) fn avd_dir_facts(dir: &Path) -> AvdDirFacts {
+pub fn avd_dir_facts(dir: &Path) -> AvdDirFacts {
     let mut f = AvdDirFacts::default();
     let mut todo = vec![PathBuf::new()];
     while let Some(rel) = todo.pop() {
@@ -477,7 +477,7 @@ fn is_dir(p: &Path) -> bool {
 /// The `<name>.ini` files in an AVD home that lead nowhere, resolved the way every tool boots them
 /// (`model::ini_target`): whether one is in use is left unknown here (`gather` takes it from the
 /// inventory's running check).
-pub(crate) fn dangling_inis(home: &Path) -> Vec<Item> {
+pub fn dangling_inis(home: &Path) -> Vec<Item> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -513,7 +513,7 @@ pub(crate) fn dangling_inis(home: &Path) -> Vec<Item> {
 /// item each with its size and its directory's modification time. They inherit the AVD's running
 /// and kept state, so a running AVD's snapshots are protected. A rule never selects one (see
 /// [`model::AVD_SNAPSHOT`]); the AVD's own `bytes` already include them.
-pub(crate) fn avd_snapshots(items: &[Item], sized: bool) -> Vec<Item> {
+pub fn avd_snapshots(items: &[Item], sized: bool) -> Vec<Item> {
     let mut out: Vec<Item> = Vec::new();
     for avd in items.iter().filter(|i| i.source == "avd" && i.broken.is_none()) {
         let Some(dir) = avd.path.as_deref().map(|p| Path::new(p).join("snapshots")) else { continue };
@@ -564,12 +564,12 @@ pub(crate) fn avd_snapshots(items: &[Item], sized: bool) -> Vec<Item> {
 
 /// Removes one emulator snapshot, after checking again that it is a plain directory directly in
 /// `<avd>/snapshots` and that its AVD isn't running. Returns the bytes it held.
-pub(crate) fn remove_avd_snapshot(item: &Item) -> Result<u64, String> {
+pub fn remove_avd_snapshot(item: &Item) -> Result<u64, String> {
     remove_avd_snapshot_in(item, emu_avd::running_dir().as_deref())
 }
 
 /// [`remove_avd_snapshot`] looking for running emulators' advertisements in `running`.
-pub(crate) fn remove_avd_snapshot_in(item: &Item, running: Option<&Path>) -> Result<u64, String> {
+pub fn remove_avd_snapshot_in(item: &Item, running: Option<&Path>) -> Result<u64, String> {
     let path = item.path.as_deref().map(PathBuf::from).ok_or("it has no path")?;
     let snapshots = path.parent().ok_or("it has no parent directory")?;
     if snapshots.file_name().is_none_or(|n| n != "snapshots") {
@@ -598,7 +598,7 @@ fn running_avd(avd: &Path, running: Option<&Path>) -> Option<String> {
 /// Removes a broken stub, after checking again that it is one: a plain (non-symlink) `.avd`
 /// directory directly in its AVD home with no config and no disk, or a plain `.ini` there whose
 /// target is still gone. Returns the bytes it held.
-pub(crate) fn remove_stub(item: &Item) -> Result<u64, String> {
+pub fn remove_stub(item: &Item) -> Result<u64, String> {
     let (Some(path), Some(home)) = (item.path.as_deref().map(PathBuf::from), item.home.as_deref().map(PathBuf::from)) else {
         return Err("it has no path or AVD home".into());
     };
@@ -660,7 +660,7 @@ pub(crate) trait Host {
 }
 
 struct Live<'a> {
-    s: &'a mut crate::methods::Session,
+    s: &'a mut dyn crate::Ctx,
     /// The host's leftover roots and what runs, read once at the first removal of a run.
     leftovers: Option<Option<crate::storage_leftovers::Host>>,
 }
@@ -680,7 +680,7 @@ impl Host for Live<'_> {
         if item.platform == Some(Platform::Ios) {
             p["set"] = set_param(item.home.as_deref());
         }
-        crate::methods::call(self.s, "delete", &p).map(|_| ())
+        self.s.call("delete", &p).map(|_| ())
     }
 
     fn remove_stub(&mut self, item: &Item) -> Result<u64, String> {
@@ -694,7 +694,7 @@ impl Host for Live<'_> {
     }
 
     fn delete_recording(&mut self, item: &Item) -> Result<(), String> {
-        crate::methods::call(self.s, "recording_delete", &json!({"id": item.id})).map(|_| ())
+        self.s.call("recording_delete", &json!({"id": item.id})).map(|_| ())
     }
 
     fn trim_plan(&mut self, item: &Item) -> Result<crate::storage_trim::Plan, String> {
@@ -996,18 +996,11 @@ fn run(
 }
 
 /// `<state dir>/storage/<name>`.
-fn storage_file(s: &crate::methods::Session, name: &str) -> Result<PathBuf, String> {
-    #[cfg(test)]
-    let state = s.fake_state_dir.clone();
-    #[cfg(not(test))]
-    let state = {
-        let _ = s;
-        crate::state_dir()
-    };
-    state.map(|d| d.join("storage").join(name)).ok_or_else(|| "no state directory: set SIMEE_STATE_DIR or HOME".into())
+fn storage_file(s: &dyn crate::Ctx, name: &str) -> Result<PathBuf, String> {
+    s.state_dir().map(|d| d.join("storage").join(name)).ok_or_else(|| "no state directory: set SIMEE_STATE_DIR or HOME".into())
 }
 
-fn marks_path(s: &crate::methods::Session) -> Result<PathBuf, String> {
+fn marks_path(s: &dyn crate::Ctx) -> Result<PathBuf, String> {
     storage_file(s, "marks.json")
 }
 
@@ -1038,7 +1031,7 @@ fn write_whole(path: &Path, text: &str) -> Result<(), String> {
 
 /// When simee last booted each device: `<state dir>/storage/booted.json`. None recorded when
 /// there is no file or no state directory.
-fn read_booted(s: &crate::methods::Session) -> Result<BTreeMap<String, u64>, String> {
+fn read_booted(s: &dyn crate::Ctx) -> Result<BTreeMap<String, u64>, String> {
     let Ok(path) = storage_file(s, "booted.json") else { return Ok(BTreeMap::new()) };
     match std::fs::read_to_string(&path) {
         Ok(text) => model::parse_booted(&text).map_err(|e| format!("{e} ({})", path.display())),
@@ -1050,7 +1043,7 @@ fn read_booted(s: &crate::methods::Session) -> Result<BTreeMap<String, u64>, Str
 /// Records that simee booted `ids` (of `platform`) now, for `storage`'s last use (#1495). A record
 /// that can't be written loses only that: the boot happened, and the tool's own record and the
 /// directory's time still stand in. A record that doesn't parse is started again.
-pub(crate) fn note_booted(s: &crate::methods::Session, platform: Platform, ids: &[String]) {
+pub fn note_booted(s: &dyn crate::Ctx, platform: Platform, ids: &[String]) {
     if ids.is_empty() {
         return;
     }
@@ -1065,7 +1058,7 @@ pub(crate) fn note_booted(s: &crate::methods::Session, platform: Platform, ids: 
 }
 
 /// `create`'s `created_by`: a tag, checked before anything is made.
-pub(crate) fn created_by_param(p: &Value) -> Result<Option<&str>, String> {
+pub fn created_by_param(p: &Value) -> Result<Option<&str>, String> {
     match p.get("created_by") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(t)) if model::valid_tag(t) => Ok(Some(t)),
@@ -1075,7 +1068,7 @@ pub(crate) fn created_by_param(p: &Value) -> Result<Option<&str>, String> {
 
 /// Tags device `id`, just created, with who made it: the `storage_mark` tag `reclaim
 /// {created_by}` reads. No listing first: the device is this call's own.
-pub(crate) fn tag_created(s: &crate::methods::Session, id: &str, tag: &str) -> Result<(), String> {
+pub fn tag_created(s: &dyn crate::Ctx, id: &str, tag: &str) -> Result<(), String> {
     let path = marks_path(s)?;
     let _lock = lock_marks(&path)?;
     let mut marks = read_marks(s)?;
@@ -1086,7 +1079,7 @@ pub(crate) fn tag_created(s: &crate::methods::Session, id: &str, tag: &str) -> R
 }
 
 /// The marks; none when there is no state directory (nothing could have been marked).
-fn read_marks(s: &crate::methods::Session) -> Result<Marks, String> {
+fn read_marks(s: &dyn crate::Ctx) -> Result<Marks, String> {
     let Ok(path) = marks_path(s) else { return Ok(Marks::default()) };
     match std::fs::read_to_string(&path) {
         Ok(text) => Marks::parse(&text).map_err(|e| format!("{e} ({})", path.display())),
@@ -1096,7 +1089,7 @@ fn read_marks(s: &crate::methods::Session) -> Result<Marks, String> {
 }
 
 /// `storage_mark`: keep items out of every reclaim, or record who created them.
-fn mark(s: &mut crate::methods::Session, p: &Value) -> Result<Value, String> {
+fn mark(s: &mut dyn crate::Ctx, p: &Value) -> Result<Value, String> {
     let ids = strings(p, "items");
     if ids.is_empty() {
         return Err("give `items`: the ids `storage` lists".into());

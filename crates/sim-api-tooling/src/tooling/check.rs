@@ -225,20 +225,20 @@ fn claim(flag: &std::sync::atomic::AtomicBool) -> bool {
 /// Starts the daily background check on a thread of its own, once per process (a second call does
 /// nothing): at most one a day, from the manifest cache only (#834), nothing fetched. It only
 /// reports: `simee serve` calls it; a server a test starts doesn't.
-pub fn start_daily() {
+pub fn start_daily(session: fn() -> Box<dyn crate::Ctx>) {
     if std::env::var_os("SIMEE_TOOLING_CHECK").is_some_and(|v| v == "0" || v == "off") || !claim(&DAILY_STARTED) {
         return;
     }
-    let _ = std::thread::Builder::new().name("simee-tooling-check".into()).spawn(|| {
+    let _ = std::thread::Builder::new().name("simee-tooling-check".into()).spawn(move || {
         // Not at once: a short-lived process never gets here.
         std::thread::sleep(std::time::Duration::from_secs(60));
         loop {
             if let Some(state) = crate::state_dir()
                 && due(&state)
             {
-                let mut session = crate::methods::Session::default();
+                let mut session = session();
                 // `offline`: no network at all. A failure waits for the next lap.
-                let _ = crate::tooling::call(&mut session, "tooling_check", &json!({"offline": true}));
+                let _ = crate::tooling::call(&mut *session, "tooling_check", &json!({"offline": true}));
             }
             std::thread::sleep(std::time::Duration::from_secs(3600));
         }

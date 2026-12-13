@@ -674,9 +674,9 @@ impl Drop for ActiveGroup {
 const EXIT_GRACE: Duration = Duration::from_secs(2);
 
 /// What a hard exit (a second signal) does for the step running: SIGTERM to its group, SIGKILL
-/// after [`EXIT_GRACE`] if members remain. Allocation-free, and a no-op with no step.
+/// after `EXIT_GRACE` if members remain. Allocation-free, and a no-op with no step.
 #[cfg(unix)]
-pub(crate) fn signal_active_group() {
+pub fn signal_active_group() {
     signal_group(ACTIVE_PGID.load(std::sync::atomic::Ordering::SeqCst), EXIT_GRACE);
 }
 

@@ -40,6 +40,7 @@ on:
       - "crates/sim-api-core/**"
       - "crates/sim-prefs-links/**"
       - "crates/sim-api-camera/**"
+      - "crates/sim-api-tooling/**"
       - "crates/sim-apple-tooling/**"
       - "crates/sim-audio/**"
       - "crates/sim-bundle/**"

@@ -92,23 +92,9 @@ fn kvm() -> Option<Kvm> {
     Some(Kvm { present: node.exists(), accessible })
 }
 
-/// Windows: the Hypervisor Platform's state from `emu-whpx`'s probe (#3671): its answer, a
-/// partition created and deleted, firmware virtualization and a pending restart, all read without
-/// elevation. `None` off Windows.
+/// Windows: the Hypervisor Platform's state from `emu-whpx`'s probe (#3671); `None` off Windows.
 pub(crate) fn whpx_report() -> Option<sim_core::whpx::Report> {
-    #[cfg(windows)]
-    {
-        let p = emu_whpx::probe();
-        Some(sim_core::whpx::classify(&sim_core::whpx::Facts {
-            platform_loads: p.platform_loads,
-            hypervisor_present: p.hypervisor_present,
-            partition: p.partition,
-            firmware_virtualization: p.firmware_virtualization,
-            restart_pending: p.restart_pending,
-        }))
-    }
-    #[cfg(not(windows))]
-    None
+    crate::tooling::whpx_report()
 }
 
 /// The first line `adb version` prints, as its version (`1.0.41`).
