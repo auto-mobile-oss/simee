@@ -105,17 +105,18 @@ if ! counts="$(jq -e -r -s --arg want "$label" '
 fi
 read -r free online <<<"$counts"
 
-# How many `simee-mac` jobs are queued in this workflow's running pull request runs (this run's
-# left out), counting no further than $1. Prints the count; fails on a failed call or an
+# How many `simee-mac` jobs are queued in this workflow's unfinished pull request runs (this run's
+# left out; a run with a queued job is `queued`, not `in_progress`, so the list takes every status
+# and drops the completed runs here), counting no further than $1. Prints the count; fails on a failed call or an
 # unreadable answer.
 waiting_jobs() { # limit
   local limit=$1 runs run jobs n count=0
   runs="$(GH_TOKEN="$MAC_QUEUE_READ_TOKEN" timeout --foreground --signal=KILL "${timeout_seconds}s" \
-    gh api "/repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?status=in_progress&event=pull_request&per_page=$max_runs" 2>/dev/null)" || return 1
+    gh api "/repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?event=pull_request&per_page=$max_runs" 2>/dev/null)" || return 1
   runs="$(jq -e -r --arg self "${GITHUB_RUN_ID:-}" '
     if type == "object" and (.workflow_runs | type == "array") then
-      .workflow_runs[] | if type == "object" and (.id | type == "number") then .id else error("invalid run") end
-      | select((. | tostring) != $self)
+      .workflow_runs[] | if type == "object" and (.id | type == "number") and (.status | type == "string") then . else error("invalid run") end
+      | select(.status != "completed" and (.id | tostring) != $self) | .id
     else error("invalid runs response") end' <<<"$runs" 2>/dev/null)" || return 1
   for run in $runs; do
     jobs="$(GH_TOKEN="$MAC_QUEUE_READ_TOKEN" timeout --foreground --signal=KILL "${timeout_seconds}s" \
