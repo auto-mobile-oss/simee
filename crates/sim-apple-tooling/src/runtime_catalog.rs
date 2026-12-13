@@ -12,8 +12,9 @@
 //!   verifies against the image's signature, and a cache keys on the build and the bytes it saw.
 //! - `architectures` lists `arm64` and `x86_64`, or only `arm64`, or is absent. Where a build
 //!   has a universal and an arm64-only asset, the arm64-only one is smaller.
-//! - One version can list several builds (27.2 has `24B114` as a release candidate and two final
-//!   builds), so a version that names several is [`ResolveError::Ambiguous`] and a build is exact.
+//! - One version can list several builds at the same level (27.2 has two final builds, two
+//!   release candidates and two of beta 4), so a version whose best level names several is
+//!   [`ResolveError::Ambiguous`] at any level, and a build is exact.
 
 use std::fmt;
 
@@ -89,7 +90,7 @@ pub struct Asset {
     /// The runtime build (`simulatorVersion.buildUpdate`: `22G86`).
     pub build: String,
     /// The catalog's own four-part asset version (`18.6.0.0`), as numbers; orders re-releases.
-    pub asset_version: Vec<u32>,
+    pub asset_version: Vec<u64>,
     pub size: u64,
     pub delivery: Delivery,
     /// Empty when the catalog doesn't say.
