@@ -310,6 +310,24 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     }
     let (platform, device) = crate::methods::resolve(s, p)?;
     let plan = crate::scene_play::plan_of(p)?;
+    record(s, p, platform, &device, &plan, None)
+}
+
+/// A body drawn with no device behind it, from the default scene: what `demo_render` records for a
+/// synthetic clip (#3605). Its steps name `device` as the one body.
+pub(crate) struct Stand {
+    pub body: Arc<sim_body::body::Body>,
+}
+
+/// The take `p` asks for of `plan` on `device`, or on `stand`'s body when there is no device.
+pub(crate) fn record(
+    s: &mut Session,
+    p: &Value,
+    platform: Platform,
+    device: &str,
+    plan: &timeline::Plan,
+    stand: Option<&Stand>,
+) -> Result<Value, String> {
     let out = output_of(p)?;
     let source = source_of(p)?;
     if out.renderer == Request::Gpu && scene_renderer::current().is_none() {
@@ -345,7 +363,7 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
             .map_err(|e| format!("`output.codec`: {e}; give `output.frames_dir` with `png_depth` 16 for a master an editor can import"))?;
     }
     let mut warnings = Vec::new();
-    let mut take = Take::new(s, p, platform, &device, &plan, &source, out.size, &mut warnings)?;
+    let mut take = Take::new(s, p, platform, device, plan, &source, out.size, stand, &mut warnings)?;
     // Software refuses these before anything else of the take is worked out, as it always has.
     if out.renderer == Request::Software
         && let Some(refused) = take.unsupported.first()
@@ -374,7 +392,7 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     }
     let supersample = if pick == Pick::Gpu { 1 } else { out.supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE) };
     let mut answer = json!({
-        "device": device, "name": plan.name, "steps": plan.steps, "frames": frames, "fps": out.fps, "duration_ms": plan.total_ms,
+        "device": device, "name": &plan.name, "steps": plan.steps, "frames": frames, "fps": out.fps, "duration_ms": plan.total_ms,
         "width": out.size.0, "height": out.size.1, "renderer": pick.name(), "source": source.name(),
         "supersample": supersample,
     });
@@ -470,17 +488,26 @@ impl Take {
         plan: &timeline::Plan,
         source: &Source,
         size: (u32, u32),
+        stand: Option<&Stand>,
         warnings: &mut Vec<String>,
     ) -> Result<Take, String> {
-        let body = crate::finish::device_body(s, platform, device, p)?.ok_or_else(|| format!("no 3D body for `{device}`"))?;
-        let choice = crate::finish::store().and_then(|st| st.read(device)).unwrap_or(sim_body::finish::Choice::Default);
+        let (body, choice, scene) = match stand {
+            Some(st) => (st.body.clone(), sim_body::finish::Choice::Default, sim_body::scene::Scene::default()),
+            None => (
+                crate::finish::device_body(s, platform, device, p)?.ok_or_else(|| format!("no 3D body for `{device}`"))?,
+                crate::finish::store().and_then(|st| st.read(device)).unwrap_or(sim_body::finish::Choice::Default),
+                crate::scene::snapshot(),
+            ),
+        };
         let finish = sim_body::finish::resolve(&body, &choice).unwrap_or(body.finish);
-        let scene = crate::scene::snapshot();
         // The step devices, as the dispatcher would resolve each (a name or `booted`).
         let mut resolved = std::collections::BTreeMap::new();
         for raw in plan.devices() {
             let ask = json!({"device": raw, "platform": p.get("platform"), "set": p.get("set")});
-            let (_, id) = crate::methods::resolve(s, &ask).map_err(|e| format!("script device `{raw}`: {e}"))?;
+            let (_, id) = match stand {
+                Some(_) => (platform, raw.clone()),
+                None => crate::methods::resolve(s, &ask).map_err(|e| format!("script device `{raw}`: {e}"))?,
+            };
             resolved.insert(raw, id);
         }
         let mut edits = Vec::with_capacity(plan.actions.len());

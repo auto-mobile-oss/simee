@@ -313,6 +313,9 @@ pub struct Db {
     /// What the last write did.
     pub change: Option<String>,
     pub error: Option<String>,
+    /// While the pane opens a table by itself: the index (among the tables, views left out) of
+    /// the one shown. It moves on while a table has no rows.
+    probe: Option<usize>,
     /// Calls waiting to be sent.
     asks: Vec<Ask>,
     /// Each kind's newest submission and what it was asked for: only its answer applies, and only
@@ -403,7 +406,21 @@ impl Db {
         }
     }
 
+    /// Opens the `i`th table (views left out) for the first-table probe; false: there is none.
+    fn open_probe(&mut self, i: usize) -> bool {
+        let Some(name) = self.tables.iter().filter(|t| !t.is_view()).nth(i).map(|t| t.name.clone()) else {
+            self.probe = None;
+            return false;
+        };
+        self.probe = Some(i);
+        self.view = Some(View::Table { name, page: 0 });
+        self.clear_rows();
+        self.ask_rows(false);
+        true
+    }
+
     pub fn perform(&mut self, op: Op) {
+        self.probe = None;
         match op {
             Op::App(app) => {
                 let (apps, query) = (std::mem::take(&mut self.apps), std::mem::take(&mut self.query));
@@ -462,6 +479,7 @@ impl Db {
     }
 
     fn pick_database(&mut self, path: String) {
+        self.probe = None;
         self.path = Some(path.clone());
         self.tables.clear();
         self.tables_read = false;
@@ -566,16 +584,18 @@ impl Db {
                     self.view = None;
                     self.clear_rows();
                 }
-                // One database: it is the one shown.
+                // The only database is the one shown; of several, the one in use (a WAL means a
+                // connection has it open), then the largest. `db_list` has no write time to ask.
                 if self.path.is_none()
-                    && let [only] = self.files.as_slice()
+                    && let Some(best) = self.files.iter().max_by_key(|f| (f.wal_bytes.is_some(), f.bytes))
                 {
-                    let path = only.path.clone();
+                    let path = best.path.clone();
                     self.pick_database(path);
                 }
                 true
             }
             Kind::Tables => {
+                let first = !self.tables_read;
                 self.tables = tables(v);
                 self.tables_read = true;
                 if let Some(View::Table { name, .. }) = &self.view
@@ -583,6 +603,10 @@ impl Db {
                 {
                     self.view = None;
                     self.clear_rows();
+                }
+                // Nothing chosen yet: open the first table that has rows.
+                if first && self.view.is_none() {
+                    self.open_probe(0);
                 }
                 true
             }
@@ -602,6 +626,13 @@ impl Db {
                     self.query_error = None;
                 }
                 let rows = Rows::of(v);
+                if let Some(i) = self.probe
+                    && rows.rows.is_empty()
+                    && self.open_probe(i + 1)
+                {
+                    return true;
+                }
+                self.probe = None;
                 if self.rows.as_ref() == Some(&rows) {
                     return false;
                 }
@@ -955,21 +986,12 @@ pub fn database(d: &Debug, t: Theme) -> El {
     let db = &d.db;
     let mut c = col().key("panel-database").w_full().gap(6.0);
     let about = if d.android {
-        "SQLite databases in the app's data directory, live (a debuggable build: read through run-as). Pick an app:"
+        "SQLite databases in the app's data directory, live (a debuggable build: read through run-as)."
     } else {
-        "SQLite databases in the app's data and app-group containers, live. Pick an app:"
+        "SQLite databases in the app's data and app-group containers, live."
     };
     c = c.child(text(about).key("db-about").font(type_::LABEL).color(t.text_secondary).wrap());
-    let mut chips = row().key("db-apps").w_full().gap(4.0).flex_wrap();
-    let apps = crate::prefs_pane::picker_order(&db.apps);
-    for app in apps.iter().take(60) {
-        let on = db.app.as_deref() == Some(app.as_str());
-        chips = chips.child(chip(format!("db-app-{app}"), app, on, t, op(Op::App(app.clone()))));
-    }
-    if apps.is_empty() {
-        chips = chips.child(note("db-no-apps", "No apps listed yet", t));
-    }
-    c = c.child(chips);
+    c = c.child(crate::app_follow::picker_row(d, crate::app_follow::Pane::Db, db.app.as_deref(), "db-apps", t));
     let Some(app) = &db.app else { return c };
     c = c.child(section(&app.to_uppercase(), t));
     if let Some(e) = &db.error {

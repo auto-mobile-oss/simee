@@ -97,6 +97,7 @@ mod device_queue;
 #[cfg(feature = "tear")]
 pub use device_queue::tear as tear_device_queue;
 mod demo_list;
+mod demo_render;
 mod device_reset;
 mod farm;
 mod finish;
@@ -181,10 +182,17 @@ pub mod sdk_events;
 pub mod sdk_host;
 pub mod settle;
 mod shrink;
+// `signposts` (#3305): the iOS backend starts them; the sessions and their tests build on every host.
 pub mod shutdown;
 #[cfg(all(test, unix))]
 mod shutdown_tests;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod signposts;
 mod startup;
+// A stock tool's stream child (`simctl spawn .. log stream`), reaped: only macOS's iOS backend runs one.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod stock_stream;
 #[cfg(all(test, unix))]
 mod storage_tests;
 // Streams, below the table (#1656).

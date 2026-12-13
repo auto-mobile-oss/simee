@@ -100,6 +100,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "ui_updates" | "a11y_tree" | "a11y_element" => Read,
         // The same read, and a baseline file of simee's own that only `mode: record` writes (#672).
         "a11y_audit" => Read,
+        // An in-device `log stream` read into the server and kept as a record of simee's own, as
+        // `frame_stats` reads: nothing on the device changes (#3305).
+        "signposts" => Read,
         // ART's method tracing of the app for the window: a profiler on the app, nothing kept on the device.
         "method_trace" => Read,
         // Samples the vCPUs from the hypervisor: nothing changes in the guest but kptr_restrict,
@@ -214,6 +217,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "pools" => Read,
         // Reads the clip files and `docs/benchmarks.md`; nothing is written or rendered (#3605).
         "demo_list" => Read,
+        // Writes the video at `out`; reads the clip and draws on the host's CPU (#3605).
+        "demo_render" => Act,
         "pool_run" => Act,
         // `pool_set` writes the pool's file, replacing the one there; `pool_delete` shuts down its idle members and removes its files (#2466).
         "pool_set" => Set,
@@ -637,12 +642,12 @@ pub fn group(method: &str) -> Option<Group> {
         "golden_ensure" | "golden_list" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
-        "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs"
-        | "logs_watch" | "ui_updates" | "a11y_tree" | "a11y_element" | "a11y_audit" | "method_trace" | "observe" | "watch"
+        "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "signposts" | "contrast_check"
+        | "logs" | "logs_watch" | "ui_updates" | "a11y_tree" | "a11y_element" | "a11y_audit" | "method_trace" | "observe" | "watch"
         | "observe_stop" | "profile_vm" | "sdk_events" | "hit_test" | "foreground" | "highlight" | "screenshot_compare"
         | "screen_compare" | "gym_check" => Observe,
-        "plan_run" | "plan_status" | "plan_cancel" | "pools" | "demo_list" | "pool_run" | "pool_set" | "pool_delete" | "session_open"
-        | "session_close" | "sessions" => Host,
+        "plan_run" | "plan_status" | "plan_cancel" | "pools" | "demo_list" | "demo_render" | "pool_run" | "pool_set" | "pool_delete"
+        | "session_open" | "session_close" | "sessions" => Host,
         "sdk_request" | "sdk_capabilities" => Debug,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"

@@ -581,6 +581,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             vsync_hz: number, total: number, since_s: number}",
     ),
     (
+        "signposts",
+        "{device: string, platform: string, on: boolean, via?: string, filters?: object, predicate?: string, started_ms?: number, duration_ms?: number, lines?: number, \
+            signposts?: number, intervals?: number, listed?: [object], kinds?: [object], open?: number|[object], unpaired_ends?: number, events?: number, dropped?: object, \
+            long_lines?: number, series?: {written: number, refused: number, error: string|null}, stream_ended?: boolean, record?: string|null, trace_file?: string|null, \
+            limits?: [string], backend_used?: string, fallback_reason?: string}",
+    ),
+    (
         "frame_stats",
         "{device: string, platform: string, source: string, reset: boolean, age_ms: number, package: string, total_frames: number, janky_frames: number, \
             janky_pct: number|null, p50_ms: number|null, p90_ms: number|null, p95_ms: number|null, p99_ms: number|null, missed_vsync: number, \
@@ -1232,17 +1239,17 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "plan_run",
-        r#"{run: string, device: string, plan: string, status: "passed"|"failed"|"canceled"|"interrupted", error?: string, started_ms: number,
+        r#"{run: string, device: string, plan: string, status: "passed"|"failed"|"canceled"|"interrupted"|"skipped", error?: string, started_ms: number,
             ended_ms: number, duration_ms: number, pid: number, steps: [{index: number, tool: string, label?: string,
             status: "passed"|"skipped"|"failed"|"interrupted", attempts: number, start_ms: number, end_ms: number, duration_ms: number,
             calls: [{method: string, args: object}], error?: string, expected_failure?: boolean,
             expectations?: [{label: string, passed: boolean, error?: string}], capture_file?: string, capture_error?: string,
-            device?: string, section?: {lock: string, device_count: number, wait_ms: number, hold_ms: number,
-            steps: [{index: number, tool: string, status: string, attempts: number, error?: string}]}}]}"#,
+            device?: string, skip_reason?: string, source?: string, section?: {lock: string, device_count: number, wait_ms: number, hold_ms: number,
+            steps: [{index: number, tool: string, status: string, attempts: number, error?: string, skip_reason?: string}]}}]}"#,
     ),
     (
         "plan_status",
-        r#"{run: string, device?: string, plan?: string, status: "running"|"passed"|"failed"|"canceled"|"interrupted", error?: string,
+        r#"{run: string, device?: string, plan?: string, status: "running"|"passed"|"failed"|"canceled"|"interrupted"|"skipped", error?: string,
             started_ms?: number, ended_ms?: number, duration_ms?: number, steps?: [object]}"#,
     ),
     ("plan_cancel", r#"{run: string, canceled: boolean, status: "running"}"#),
@@ -1250,6 +1257,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "demo_list",
         r#"{dir: string, benchmarks: string, invalid: number, clips: [{path: string, feature?: string, title?: string, duration_s?: number,
             needs?: ["macos"|"ios-simulator"|"android-emulator"|"synthetic"], synthetic?: boolean, steps?: number, error?: string}]}"#,
+    ),
+    (
+        "demo_render",
+        r#"{clip: string, quality: "draft"|"final", duration_s: number, state: "planned"|"finished", frames: number, fps: number, width: number,
+            height: number, duration_ms: number, renderer: "software", rendered?: number, path?: string, bytes?: number, warnings: [string]}"#,
     ),
     (
         "pools",

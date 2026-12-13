@@ -347,6 +347,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `wait_idle`
   - `frames`
   - `frame_stats`
+  - `signposts`
   - `contrast_check`
   - `screenshot_compare`
   - `screen_compare`
@@ -546,6 +547,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `plan_status`
   - `plan_cancel`
   - `demo_list`
+  - `demo_render`
   - `pools`
   - `pool_run`
   - `pool_set`
@@ -745,6 +747,8 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://form-factors` | The form-factor matrix, with inputs or why one is unsupported |
 | `simee://camera/sources` | Every source a device camera can link to, and the host's camera permission (`camera_sources`) |
 | `simee://links` | Every device link with its kind, members and state, derived when read (`links`) |
+| `simee://prototype/guide` | What a prototype spec can say: fields, nodes, actions, events, platform modules with the runtimes that serve each, limits; printed from the validator's contract, so a test fails when it drifts (`prototype`) |
+| `simee://prototype/starters/{chat,ride,band}` | Valid starter specs (a messaging app, ride-hailing, a fitness-band companion) to show with `prototype` and edit (#4062) |
 | `simee://devices/{device}/links` | The links the device is in (`links` with `device`); a subscription says when one goes `active`, `pending` or `broken` |
 | `simee://devices/{device}` | The device's info (`info`): identity, form factor, sub-platform, profile, paths |
 | `simee://devices/{device}/screen` | The screen now, a PNG shrunk so its longest side is at most 1024 px (a 1206×2622 iPhone is 402×874): what an agent reads (a booted device) |
@@ -774,7 +778,7 @@ not a space. `simee://device/{device}…` is read as
 A resource is served only when the server serves the tool it reads through (`processes` is the
 `debug` toolset's, `prefs_read` the `prefs` toolset's, `runtimes`, `device_types` and
 `form_factors` the `lifecycle` toolset's, `links` (both link resources) the `lifecycle`
-toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` toolset's): a client of the
+toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` toolset's, and the prototype guide and starters the `debug` toolset's, since `prototype` is there): a client of the
 default `core` server can't read, list, template or subscribe to them, and a read says which
 toolset has it. `resources/list` includes each device's resources that apply to it (screens for a booted device,
 logs and processes for a booted iOS one, apps for an iOS one), and `resources/templates/list` all
@@ -926,6 +930,7 @@ A client that declares `io.modelcontextprotocol/tasks` gets a task, instead of a
 these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `cargo xtask docs`):
 
 <!-- generated:tasks -->
+- `demo_render`
 - `car_start`
 - `session_open`
 - `car_prepare`
