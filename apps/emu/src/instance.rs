@@ -1502,12 +1502,14 @@ fn system_ca(avd: &Avd, image: &Path) -> Option<std::result::Result<emu_avd::sys
     Some(emu_avd::system_ca::for_image(avd, image, &certs))
 }
 
+#[cfg_attr(not(boots), allow(dead_code))]
 /// What `-wipe-data` removes from `<avd>/simee/`: user data, and `-writable-system`'s copies and
 /// their source records, as stock 37.2.13 starts its `system.img.qcow2` and `vendor.img.qcow2`
 /// over (#3593).
 const WIPED: [&str; 7] =
     ["userdata.img", "cache.img", "encryptionkey.img", "system.img", "vendor.img", "system.img.source", "vendor.img.source"];
 
+#[cfg(boots)]
 /// `-wipe-data` in `dir` (`<avd>/simee/`): [`WIPED`], and the partial copies a killed first
 /// writable boot left (`.system.img.partial-<pid>-<n>`, [`emu_avd::golden::clone_file_atomic`]).
 fn wipe(dir: &Path) -> Result<()> {
@@ -1525,6 +1527,7 @@ fn wipe(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(boots)]
 /// What identifies the SDK image a writable copy was made from: its size and modification time.
 /// A new SDK revision (or anything else that rewrites the image) changes it.
 fn source_stamp(image: &Path) -> Result<String> {
@@ -1533,6 +1536,7 @@ fn source_stamp(image: &Path) -> Result<String> {
     Ok(format!("size {} mtime {}.{:09}\n", meta.len(), mtime.as_secs(), mtime.subsec_nanos()))
 }
 
+#[cfg(boots)]
 /// `-writable-system`'s copy of `image` at `copy` (#3593): made at the first such boot, with the
 /// source's [`source_stamp`] beside it (`<copy>.source`). A later boot keeps the copy, which holds
 /// the guest's writes; when the source changed since (a new SDK revision), it still boots the copy
@@ -3095,6 +3099,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(matches!(BootPlan::new(&avd, &Opts::default(), None).system_ca, Some(Ok(_))));
     }
 
+    #[cfg(boots)]
     /// The writable copy records its source; a source changed since (a new SDK revision) keeps the
     /// copy and warns, and a copy without a record adopts the current one.
     #[test]
@@ -3121,6 +3126,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(boots)]
     /// -wipe-data removes user data, the writable copies and their records, and the partial copies a
     /// killed first writable boot left, and nothing else.
     #[test]
