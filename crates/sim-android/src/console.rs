@@ -66,35 +66,26 @@ pub fn send(port: u16, commands: &[String]) -> Result<Vec<String>, String> {
 }
 
 fn send_with(port: u16, commands: &[String], token: Option<&str>) -> Result<Vec<String>, String> {
-    let mut s = connect(port)?;
-    let mut script = String::new();
-    if let Some(t) = token {
-        script.push_str(&format!("auth {t}\r\n"));
-    }
-    for c in commands {
-        script.push_str(c);
-        script.push_str("\r\n");
-    }
-    script.push_str("quit\r\n");
-    s.write_all(script.as_bytes()).map_err(|e| e.to_string())?;
-    let lines: Vec<String> = BufReader::new(s).lines().map_while(Result::ok).map(|l| l.trim_end_matches('\r').to_owned()).collect();
-    parse_replies(lines)
-}
-
-/// Drops the banner (everything up to the last `Android Console: type 'help'` line and its `OK`)
-/// and the `OK`s; turns the first `KO:` into an error.
-fn parse_replies(lines: Vec<String>) -> Result<Vec<String>, String> {
-    let skip = lines.iter().rposition(|l| l.starts_with("Android Console: type 'help'")).map_or(0, |i| i + 2);
+    let mut session = Session::open_with(port, token)?;
     let mut out = Vec::new();
-    for l in lines.into_iter().skip(skip) {
-        if let Some(reason) = l.strip_prefix("KO:") {
-            return Err(reason.trim().to_owned());
-        }
-        if l != "OK" {
-            out.push(l);
+    for c in commands {
+        match session.command_raw(c) {
+            Ok(lines) => out.extend(lines),
+            Err(Failure::Refused(reason)) => return Err(reason),
+            // The console went quiet or hung up: the guest may have acted on the command already,
+            // so say so and let the caller decide whether a retry is safe.
+            Err(Failure::Transport(why)) => {
+                return Err(format!("console {port} stopped answering `{c}` ({why}); the command may have run"));
+            }
         }
     }
     Ok(out)
+}
+
+/// Why a command got no `OK`: the console said `KO:`, or the connection failed or timed out.
+enum Failure {
+    Refused(String),
+    Transport(String),
 }
 
 /// One console session, kept open across commands: each [`command`](Session::command) writes a
@@ -135,24 +126,35 @@ impl Session {
 
     /// Reads up to and including the next `OK`, or fails at a `KO:` line.
     fn read_reply(&mut self) -> Result<Vec<String>, String> {
+        self.read_reply_raw().map_err(|f| match f {
+            Failure::Refused(r) | Failure::Transport(r) => r,
+        })
+    }
+
+    fn read_reply_raw(&mut self) -> Result<Vec<String>, Failure> {
         let mut out = Vec::new();
         let mut line = String::new();
         loop {
             line.clear();
             match self.reader.read_line(&mut line) {
-                Ok(0) => return Err("console closed the session".into()),
-                Err(e) => return Err(e.to_string()),
+                Ok(0) => return Err(Failure::Transport("console closed the session".into())),
+                Err(e) => return Err(Failure::Transport(e.to_string())),
                 Ok(_) => {}
             }
             let l = line.trim_end_matches(['\r', '\n']);
             if let Some(reason) = l.strip_prefix("KO:") {
-                return Err(reason.trim().to_owned());
+                return Err(Failure::Refused(reason.trim().to_owned()));
             }
             if l == "OK" {
                 return Ok(out);
             }
             out.push(l.to_owned());
         }
+    }
+
+    fn command_raw(&mut self, command: &str) -> Result<Vec<String>, Failure> {
+        self.writer.write_all(format!("{command}\r\n").as_bytes()).map_err(|e| Failure::Transport(e.to_string()))?;
+        self.read_reply_raw()
     }
 
     /// Sends one command and returns its reply lines (without the `OK`).
@@ -228,11 +230,63 @@ mod tests {
         assert_eq!(send(port, &["dance".into()]), Err("unknown command".into()));
     }
 
+    /// A console that greets, then reads one line and answers per `reply` (`None` stalls past the
+    /// client's read timeout by going silent without closing).
+    fn scripted_console(reply: Option<&'static str>, hang_up: bool) -> u16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    s.write_all(b"Android Console: type 'help' for a list of commands\r\nOK\r\n").expect("banner");
+                    let mut line = String::new();
+                    let _ = BufReader::new(s.try_clone().expect("clone")).read_line(&mut line);
+                    if let Some(r) = reply {
+                        let _ = s.write_all(r.as_bytes());
+                    }
+                    if !hang_up {
+                        std::thread::sleep(Duration::from_secs(30));
+                    }
+                });
+            }
+        });
+        port
+    }
+
     #[test]
-    fn auth_banners_are_skipped() {
-        let lines =
-            ["Android Console: Authentication required", "OK", "Android Console: type 'help' for a list of commands", "OK", "x", "OK"];
-        assert_eq!(parse_replies(lines.iter().map(|l| (*l).to_owned()).collect()), Ok(vec!["x".to_owned()]));
+    fn a_console_that_hangs_up_mid_reply_is_an_error_that_says_the_command_may_have_run() {
+        // The reply text arrives but its `OK` never does.
+        let port = scripted_console(Some("I am alive!\r\n"), true);
+        let err = send_with(port, &["event send EV_KEY:KEY_HOME:1".into()], None).expect_err("no OK");
+        assert!(err.contains("may have run"), "{err}");
+    }
+
+    #[test]
+    fn a_missing_ok_per_command_is_an_error() {
+        let port = scripted_console(None, true);
+        assert!(send_with(port, &["ping".into()], None).is_err());
+    }
+
+    #[test]
+    fn a_stalled_console_times_out_as_an_error() {
+        let port = scripted_console(Some("partial\r\n"), false);
+        let mut session = Session::open_with(port, None).expect("open");
+        session.reader.get_ref().set_read_timeout(Some(Duration::from_millis(200))).expect("timeout");
+        assert!(matches!(session.command_raw("ping"), Err(Failure::Transport(_))));
+    }
+
+    #[test]
+    fn each_command_needs_its_own_ok() {
+        let port = fake_console();
+        assert_eq!(
+            send(port, &["ping".into(), "event send EV_KEY:1:1".into(), "avd name".into()]),
+            Ok(vec!["I am alive!".to_owned(), "pixel".to_owned()])
+        );
+        assert_eq!(
+            send(port, &["ping".into(), "dance".into()]),
+            Err("unknown command".into()),
+            "a KO is the console's answer, not a transport failure"
+        );
     }
 
     #[test]
