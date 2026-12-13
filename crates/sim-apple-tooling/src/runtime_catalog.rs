@@ -14,7 +14,7 @@
 //!   has a universal and an arm64-only asset, the arm64-only one is smaller.
 //! - One version can list several builds at the same level (27.2 has two final builds, two
 //!   release candidates and two of beta 4), so a version whose best level names several builds
-//!   drops the device-specific ones ([`device_specific_build`]: 24B91016s runs on iPhone Duo
+//!   drops the device-specific ones (`device_specific_build`: 24B91016s runs on iPhone Duo
 //!   only) and picks the one left. With none or several left it is [`ResolveError::Ambiguous`].
 //!   A build is exact, so a device-specific build still resolves by its own name.
 
