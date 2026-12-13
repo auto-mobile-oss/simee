@@ -53,7 +53,7 @@ impl Filters {
 
     /// The arguments of the in-device `log` that streams the matching signposts.
     pub fn log_args(&self) -> Vec<String> {
-        ["stream", "--signpost", "--style", "ndjson", "--predicate"].iter().map(|a| (*a).to_owned()).chain([self.predicate()]).collect()
+        crate::signpost::stream_args(&self.predicate())
     }
 
     /// Whether `line` passes the filters (the stream's predicate already did on the device).
@@ -98,7 +98,7 @@ pub fn parse_line(line: &str, clock: StreamClock) -> Option<Signpost> {
     // `log` prints the id as a number, or as a hex string on some versions.
     let id = match &v["signpostID"] {
         Value::Number(n) => n.as_u64()?,
-        Value::String(s) => u64::from_str_radix(s.trim_start_matches("0x"), 16).ok()?,
+        Value::String(s) => u64::from_str_radix(s.strip_prefix("0x").unwrap_or(s), 16).ok()?,
         _ => return None,
     };
     Some(Signpost {
@@ -211,8 +211,7 @@ pub fn collect(text: &str, filters: &Filters, clock: StreamClock) -> Collected {
 /// store's limit cut and ended with a hash of the whole.
 pub fn metric(subsystem: &str, category: &str, name: &str) -> String {
     let slug = |s: &str| -> String {
-        let t: String =
-            s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') { c.to_ascii_lowercase() } else { '_' }).collect();
+        let t: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c.to_ascii_lowercase() } else { '_' }).collect();
         if t.is_empty() { "_".to_owned() } else { t }
     };
     let full = format!("signpost.{}.{}.{}.ms", slug(subsystem), slug(category), slug(name));
@@ -283,6 +282,13 @@ mod tests {
     }
 
     #[test]
+    fn an_id_reused_after_its_end_makes_two_intervals() {
+        let c = run(&[sp("begin", 1, "a", 0), sp("end", 1, "a", 10), sp("begin", 1, "a", 20), sp("end", 1, "a", 50)]);
+        assert_eq!(c.intervals.len(), 2);
+        assert!(c.open.is_empty() && c.unpaired_ends.is_empty());
+    }
+
+    #[test]
     fn interleaved_ids_and_names_pair_apart() {
         let c = run(&[
             sp("begin", 1, "a", 0),
@@ -340,13 +346,19 @@ mod tests {
         let args = f.log_args();
         assert_eq!(&args[..5], ["stream", "--signpost", "--style", "ndjson", "--predicate"]);
         assert_eq!(args[5], f.predicate());
+        let b = Filters { name: Some(r"a\\b".into()), ..Filters::default() };
+        assert_eq!(b.predicate(), r#"signpostName == "a\\\\b""#);
     }
 
     #[test]
     fn filters_narrow_a_recorded_stream() {
         let all = collect(DATA, &Filters::default(), CLOCK);
-        assert_eq!(all.intervals.len(), 3);
+        assert_eq!(all.intervals.len(), 5);
         assert_eq!((all.unpaired_ends.len(), all.open.len(), all.events.len()), (1, 1, 1));
+        assert_eq!(
+            all.intervals.iter().filter(|i| i.name == "retry").map(|i| i.duration_ms().round() as i64).collect::<Vec<_>>(),
+            [20, 80]
+        );
         let net = collect(DATA, &Filters { category: Some("network".into()), ..Filters::default() }, CLOCK);
         assert_eq!(net.intervals.len(), 1);
         assert!((net.intervals[0].duration_ms() - 412.0).abs() < 1e-6);
@@ -365,6 +377,7 @@ mod tests {
         let long = metric(&"s".repeat(40), &"c".repeat(40), &"n".repeat(40));
         assert!(long.len() <= MAX_METRIC && long.ends_with(".ms") && crate::perf::valid_metric(&long));
         assert_ne!(long, metric(&"s".repeat(40), &"c".repeat(40), &"m".repeat(40)));
+        assert!(crate::perf::valid_metric(&metric("com.my-co.app", "Net Work", "Fetch-1")));
         assert_eq!(metric("", "", ""), "signpost._._._.ms");
     }
 }

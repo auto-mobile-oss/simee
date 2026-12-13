@@ -8,3 +8,7 @@ Filtering the log data using "TRUEPREDICATE"
 {"subsystem": "com.apple.UIKit", "category": "layout", "signpostName": "LayoutPass", "signpostType": "end", "signpostID": 5, "processID": 8, "machTimestamp": 36168000, "eventMessage": "LayoutPass"}
 {"subsystem": "com.acme.app", "category": "ui", "signpostName": "late_end", "signpostType": "end", "signpostID": 6, "processID": 7, "machTimestamp": 38400000, "eventMessage": "late_end"}
 {"subsystem": "com.acme.app", "category": "ui", "signpostName": "never_ends", "signpostType": "begin", "signpostID": 7, "processID": 7, "machTimestamp": 40800000, "eventMessage": "never_ends"}
+{"subsystem": "com.acme.app", "category": "ui", "signpostName": "retry", "signpostType": "begin", "signpostID": 8, "processID": 7, "machTimestamp": 43200000, "eventMessage": "retry"}
+{"subsystem": "com.acme.app", "category": "ui", "signpostName": "retry", "signpostType": "begin", "signpostID": 8, "processID": 7, "machTimestamp": 43440000, "eventMessage": "retry"}
+{"subsystem": "com.acme.app", "category": "ui", "signpostName": "retry", "signpostType": "end", "signpostID": 8, "processID": 7, "machTimestamp": 43920000, "eventMessage": "retry"}
+{"subsystem": "com.acme.app", "category": "ui", "signpostName": "retry", "signpostType": "end", "signpostID": 8, "processID": 7, "machTimestamp": 45120000, "eventMessage": "retry"}
