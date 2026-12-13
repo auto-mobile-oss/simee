@@ -292,6 +292,15 @@ opt-level = 1
 [profile.dev.package.simee-body]
 opt-level = 2
 
+# simee-prototype's tests sweep every corpus spec and every hostile tree the contract allows. At
+# opt-level 0 the widget check's 10 s budget failed when the runner shared its CPUs, and the corpus
+# embed tests ran to nextest's 30 s kill. The sweeps parse and print specs with serde_json, so it is
+# optimized too. The assertions keep their budgets. `test` and `ci` inherit these.
+[profile.dev.package.simee-prototype]
+opt-level = 2
+[profile.dev.package.serde_json]
+opt-level = 3
+
 # Tests don't run guests: build the VMM crates unoptimized there, which takes the incremental
 # test build after a sim-core change from ~17 s to ~10 s (opt-level 1 is for running `emu`).
 [profile.test.package.simee-emu-vmm]
