@@ -362,7 +362,9 @@ pub fn plan(files: &Files, opts: &Options) -> Answer {
             "{CATALOG} already has a library named {ANDROID_CATALOG_ALIAS} with other coordinates; add the dependency by its coordinates"
         ));
     }
-    if !uses_kotlin(&code) {
+    // AGP 9's built-in Kotlin applies no plugin, so Kotlin sources in the module count too.
+    let src = join(module.dir, "src/");
+    if !uses_kotlin(&code) && !files.keys().any(|p| p.starts_with(&src) && p.ends_with(".kt")) {
         return fail(&format!("{build_path} doesn't apply a Kotlin plugin, and the initializer is Kotlin source"));
     }
 
@@ -449,6 +451,7 @@ fn has_maven_central(files: &Files) -> bool {
 }
 
 fn catalog_entry_edit(text: &str) -> TextEdit {
+    let eol = scan::eol(text);
     let mut offset = 0;
     let mut in_libs = false;
     let mut after_last = None;
@@ -466,12 +469,12 @@ fn catalog_entry_edit(text: &str) -> TextEdit {
     }
     match after_last {
         Some(at) => {
-            let lead = if text[..at].ends_with('\n') { "" } else { "\n" };
-            TextEdit { at, text: format!("{lead}{}\n", catalog_entry()) }
+            let lead = if text[..at].ends_with('\n') { "" } else { eol };
+            TextEdit { at, text: format!("{lead}{}{eol}", catalog_entry()) }
         }
         None => {
-            let lead = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
-            TextEdit { at: text.len(), text: format!("{lead}\n[libraries]\n{}\n", catalog_entry()) }
+            let lead = if text.is_empty() || text.ends_with('\n') { "" } else { eol };
+            TextEdit { at: text.len(), text: format!("{lead}{eol}[libraries]{eol}{}{eol}", catalog_entry()) }
         }
     }
 }

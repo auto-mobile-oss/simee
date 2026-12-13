@@ -620,3 +620,28 @@ fn the_diff_keeps_crlf_and_marks_a_missing_final_newline() {
     let after = change(&plan_of(&f, &Options::default()), "Package.swift").after();
     assert!(!after.replace("\r\n", "").contains('\n'), "mixed endings");
 }
+
+#[test]
+fn kotlin_sources_count_as_kotlin_without_a_plugin() {
+    // AGP 9's built-in Kotlin: no plugin line, but the module has .kt files.
+    let app = APP_KTS.replace("    id(\"org.jetbrains.kotlin.android\")\n", "");
+    let mut f = files(&[("settings.gradle.kts", SETTINGS_KTS), ("app/build.gradle.kts", &app)]);
+    f.insert("app/src/main/kotlin/com/example/shop/Main.kt".into(), "class Main\n".into());
+    assert!(matches!(plan(&f, &Options::default()), Answer::Plan(_)));
+    // A .kt file in another module doesn't count.
+    let mut g = files(&[("settings.gradle.kts", SETTINGS_KTS), ("app/build.gradle.kts", &app)]);
+    g.insert("lib/src/main/kotlin/Lib.kt".into(), "class Lib\n".into());
+    assert!(matches!(plan(&g, &Options::default()), Answer::Manual(_)));
+}
+
+#[test]
+fn a_crlf_catalog_gets_crlf_entries_and_a_char_literal_brace_stays_in_its_template() {
+    let cat = CATALOG_TOML.replace('\n', "\r\n");
+    let f = files(&[("settings.gradle.kts", SETTINGS_KTS), ("gradle/libs.versions.toml", &cat), ("app/build.gradle.kts", APP_CATALOG_KTS)]);
+    let after = change(&plan_of(&f, &Options::default()), "gradle/libs.versions.toml").after();
+    assert!(!after.replace("\r\n", "").contains('\n'), "mixed endings: {after:?}");
+    let app = kotlin_app("val c = \"${'}'}\"\n");
+    let f = files(&[("settings.gradle.kts", SETTINGS_KTS), ("app/build.gradle.kts", &app)]);
+    let after = change(&plan_of(&f, &Options::default()), "app/build.gradle.kts").after();
+    assert_eq!(after.matches("dependencies {").count(), 1, "{after}");
+}

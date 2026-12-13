@@ -110,7 +110,7 @@ fn skip_group(b: &[u8], i: usize, open: u8, close: u8) -> usize {
                     return j + 1;
                 }
             }
-            b'"' => {
+            b'"' | b'\'' => {
                 j = skip_string(b, j);
                 continue;
             }
