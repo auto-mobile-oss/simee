@@ -7,6 +7,7 @@ fn poll(state: char, run_ms: u64, slices: u64, idle_wait: Option<bool>) -> Poll 
         stat: Stat { tid: 4321, comm: "main".into(), state },
         sched: Sched { run_ns: run_ms * 1_000_000, wait_ns: 0, slices },
         idle_wait,
+        frozen: false,
     }
 }
 
@@ -34,14 +35,32 @@ fn a_wait_channel_is_idle_only_when_it_is_epoll() {
 
 #[test]
 fn the_script_output_is_split_into_its_sections() {
-    let out = format!("==stat\n{STAT}==schedstat\n5000000 100 7\n==wchan\nfutex_wait_queue\n\n");
-    let p = parse_poll(&out).expect("poll");
-    assert_eq!((p.stat.state, p.sched.slices, p.idle_wait), ('S', 7, Some(false)));
-    // The thread's files are gone with the app: no reading, not a stall.
-    assert_eq!(parse_poll("==stat\n==schedstat\n==wchan\n\n"), None);
-    // No wait channel (the file isn't readable) is a reading of an unknown wait.
-    let hidden = parse_poll(&format!("==stat\n{STAT}==schedstat\n1 2 3\n==wchan\n\n")).expect("poll");
-    assert_eq!(hidden.idle_wait, None);
+    let out = format!("==stat\n{STAT}==schedstat\n5000000 100 7\n==wchan\nfutex_wait_queue\n==frozen\n0\n\n");
+    let Read::Thread(p) = parse_poll(&out) else { panic!("{:?}", parse_poll(&out)) };
+    assert_eq!((p.stat.state, p.sched.slices, p.idle_wait, p.frozen), ('S', 7, Some(false), false));
+    let frozen = out.replace("==frozen\n0", "==frozen\n1");
+    assert!(matches!(parse_poll(&frozen), Read::Thread(p) if p.frozen));
+    // The thread's files are gone with the app: the app exited.
+    assert_eq!(parse_poll("==stat\n==schedstat\n==wchan\n==frozen\n\n"), Read::Gone);
+    // A half-written file or a torn read is skipped, not the app's exit.
+    assert_eq!(parse_poll("==stat\n4321 (com.exa\n==schedstat\n1 2 3\n==wchan\n==frozen\n"), Read::Unreadable);
+    assert_eq!(parse_poll(&format!("==stat\n{STAT}==schedstat\n\n==wchan\n==frozen\n")), Read::Unreadable);
+    assert_eq!(parse_poll("nonsense"), Read::Unreadable);
+    // No wait channel or cgroup file is a reading of an unknown wait, not frozen.
+    let Read::Thread(hidden) = parse_poll(&format!("==stat\n{STAT}==schedstat\n1 2 3\n==wchan\n\n==frozen\n\n")) else { panic!() };
+    assert_eq!((hidden.idle_wait, hidden.frozen), (None, false));
+}
+
+#[test]
+fn a_frozen_app_is_idle_not_blocked() {
+    let frozen = |state, run_ms| Poll { frozen: true, ..poll(state, run_ms, 10, Some(false)) };
+    let mut d = Detector::new(500);
+    for t in 0..10 {
+        assert_eq!(d.observe(t * 500, frozen('D', 100)), None, "the freezer reports a frozen task as D");
+    }
+    // Thawed and still, it starts counting from the thaw, not from the freeze.
+    assert_eq!(d.observe(5000, poll('D', 100, 10, None)), None);
+    assert!(d.observe(5500, poll('D', 100, 10, None)).is_some());
 }
 
 #[test]
@@ -108,6 +127,11 @@ fn a_runnable_thread_that_never_runs_is_starved_and_a_spinning_one_is_busy() {
     assert_eq!(d.observe(0, poll('R', 0, 1, None)), None);
     assert_eq!(d.observe(500, poll('R', 480, 2, None)), None);
     assert_eq!(d.observe(1000, poll('R', 960, 3, None)).map(|h| h.kind), Some(Kind::Busy));
+    // Half a core is no longer busy.
+    let mut d = Detector::new(500);
+    for t in 0..10u64 {
+        assert_eq!(d.observe(t * 500, poll('R', t * 250, t, None)), None);
+    }
     // A thread that runs at 10% of a core (a normal frame's work) is neither.
     let mut d = Detector::new(500);
     for t in 0..10u64 {

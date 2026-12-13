@@ -25,7 +25,7 @@ use sim_android::apps::Adb;
 use sim_android::procs::ExecLimits;
 use sim_core::anr::{self, LogAnr};
 use sim_core::dropbox::Kind;
-use sim_core::thread_stall::{self, Detector};
+use sim_core::thread_stall::{self, Detector, Read};
 
 use crate::ios_hang::{Action, Sink, Target, Watches};
 use crate::params::str_param;
@@ -51,8 +51,9 @@ pub(crate) struct Timing {
     pub anr_dir: String,
     /// Between main-thread readings; `None` is `thread_stall::interval` of the threshold.
     pub stall_interval: Option<Duration>,
-    /// Where the guest's `/proc` is.
+    /// Where the guest's `/proc` and its cgroup v2 root are.
     pub proc_dir: String,
+    pub cgroup_dir: String,
 }
 
 impl Default for Timing {
@@ -64,6 +65,7 @@ impl Default for Timing {
             anr_dir: "/data/anr".into(),
             stall_interval: None,
             proc_dir: "/proc".into(),
+            cgroup_dir: "/sys/fs/cgroup".into(),
         }
     }
 }
@@ -75,7 +77,10 @@ pub(crate) fn call(android: &sim_android::Android, d: &sim_android::Device, p: &
     let resolve = || WATCHES.resolve(udid, pid_param.and_then(|n| i32::try_from(n).ok()), str_param(p, "bundle_id"));
     // Android's threshold is its own (under the system's ANR), checked before the iOS one.
     let stall = if str_param(p, "action").unwrap_or("start") == "start" {
-        thread_stall::threshold(p.get("threshold_ms").filter(|v| !v.is_null()).map(|v| v.as_i64().unwrap_or(-1)))?
+        thread_stall::threshold(match p.get("threshold_ms").filter(|v| !v.is_null()) {
+            None => None,
+            Some(v) => Some(v.as_i64().ok_or("threshold_ms must be an integer number of milliseconds")?),
+        })?
     } else {
         None
     };
@@ -157,16 +162,17 @@ fn watch(
             return;
         }
         if let Some(s) = stall.as_mut() {
-            match read_thread(adb, s.pid, &timing.proc_dir) {
+            match read_thread(adb, s.pid, timing) {
                 // The app exited: its ANR lines may still come, its thread can't be read again.
-                Some(None) => stall = None,
-                Some(Some(poll)) => {
+                Some(Read::Gone) => stall = None,
+                Some(Read::Thread(poll)) => {
                     let at_ms = begun.elapsed().as_millis() as u64;
                     if let Some(h) = s.detector.observe(at_ms, poll) {
                         sink.emit(stall_event(package, s, &h));
                     }
                 }
-                None => {}
+                // A failed or torn read is tried again next interval.
+                Some(Read::Unreadable) | None => {}
             }
         }
         if Instant::now() < next_log {
@@ -182,9 +188,9 @@ fn watch(
     }
 }
 
-/// One reading of the main thread of `pid`: `None` when adb failed, `Some(None)` when the thread is gone.
-fn read_thread(adb: &Adb, pid: i32, proc_dir: &str) -> Option<Option<thread_stall::Poll>> {
-    let args = ["-c", thread_stall::POLL_SCRIPT, "sh", &pid.to_string(), proc_dir].map(str::to_owned);
+/// One reading of the main thread of `pid`; `None` when adb failed.
+fn read_thread(adb: &Adb, pid: i32, timing: &Timing) -> Option<Read> {
+    let args = ["-c", thread_stall::POLL_SCRIPT, "sh", &pid.to_string(), &timing.proc_dir, &timing.cgroup_dir].map(str::to_owned);
     let ran = adb.exec("sh", &args, &[], LOG).ok()?;
     Some(thread_stall::parse_poll(&ran.stdout))
 }
@@ -297,6 +303,7 @@ mod tests {
             anr_dir: dir.display().to_string(),
             stall_interval: None,
             proc_dir: "/nonexistent".into(),
+            cgroup_dir: "/nonexistent".into(),
         }
     }
 
@@ -467,14 +474,22 @@ mod tests {
     fn proc_thread(rig: &GuestRig, state: char, run_ns: u64, slices: u64, wchan: &str) -> String {
         let dir = rig.root_dir().join("proc/4321/task/4321");
         std::fs::create_dir_all(&dir).expect("proc dir");
-        std::fs::write(dir.join("stat"), STAT.replacen(") S ", &format!(") {state} "), 1)).expect("stat");
-        std::fs::write(dir.join("schedstat"), format!("{run_ns} 0 {slices}\n")).expect("schedstat");
-        std::fs::write(dir.join("wchan"), wchan).expect("wchan");
+        // Written beside and renamed over, so a poll never reads a file emptied mid-write.
+        let put = |path: std::path::PathBuf, text: String| {
+            let tmp = path.with_extension("tmp");
+            std::fs::write(&tmp, text).expect("write");
+            std::fs::rename(tmp, path).expect("rename");
+        };
+        put(dir.join("stat"), STAT.replacen(") S ", &format!(") {state} "), 1));
+        put(dir.join("schedstat"), format!("{run_ns} 0 {slices}\n"));
+        put(dir.join("wchan"), wchan.to_owned());
+        put(rig.root_dir().join("proc/4321/cgroup"), "0::/uid_10123/pid_4321\n".to_owned());
         rig.root_dir().join("proc").display().to_string()
     }
 
     fn stalling(proc_dir: String) -> Timing {
-        Timing { stall_interval: Some(Duration::from_millis(10)), proc_dir, ..fast(std::path::Path::new("/nonexistent")) }
+        let cgroup_dir = proc_dir.replace("proc", "cgroup");
+        Timing { stall_interval: Some(Duration::from_millis(10)), proc_dir, cgroup_dir, ..fast(std::path::Path::new("/nonexistent")) }
     }
 
     #[test]
@@ -519,12 +534,40 @@ mod tests {
         assert!(!calls.is_empty() && calls.iter().any(|c| c.contains("==stat")), "{calls:?}");
         // The proc files go with the app: no event, and no more reads of them.
         std::fs::remove_dir_all(rig.root_dir().join("proc")).expect("exit");
+        let reads = || rig.adb_calls().iter().filter(|c| c.contains("==stat")).count();
+        // The reads stop once the watcher sees the thread gone: wait until none lands for a while.
+        let mut n = reads();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            std::thread::sleep(Duration::from_millis(100));
+            let now = reads();
+            if now == n || Instant::now() > deadline {
+                break;
+            }
+            n = now;
+        }
         std::thread::sleep(Duration::from_millis(100));
-        let after_exit = rig.adb_calls().len();
-        std::thread::sleep(Duration::from_millis(100));
-        let late = rig.adb_calls().split_off(after_exit);
-        assert!(late.iter().all(|c| !c.contains("==stat")), "only the ANR watch goes on: {late:?}");
+        assert_eq!(reads(), n, "no more reads of the gone thread");
         assert_eq!(w.status("d", 4321, 0).expect("status")["events"].as_array().map(Vec::len), Some(0));
+        w.stop("d", 4321).expect("stop");
+    }
+
+    #[test]
+    fn a_frozen_app_makes_no_stall_event_and_a_thawed_one_does() {
+        let rig = GuestRig::new("hang-frozen");
+        rig.guest_file("logcat.txt", "");
+        // The freezer reports a frozen task as D, with no run time.
+        let proc_dir = proc_thread(&rig, 'D', 5_000_000, 40, "0\n");
+        let cg = rig.root_dir().join("cgroup/uid_10123/pid_4321");
+        std::fs::create_dir_all(&cg).expect("cgroup");
+        std::fs::write(cg.join("cgroup.freeze"), "1\n").expect("freeze");
+        let w = Watches::default();
+        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, Some(100), stalling(proc_dir)).expect("start");
+        let reads = || rig.adb_calls().iter().filter(|c| c.contains("==stat")).count();
+        wait_until(|| reads() >= 30);
+        assert_eq!(w.status("d", 4321, 0).expect("status")["events"].as_array().map(Vec::len), Some(0));
+        std::fs::write(cg.join("cgroup.freeze"), "0\n").expect("thaw");
+        assert_eq!(events(&w, "d", 4321, 1).len(), 1, "the same D thread, thawed, is a stall");
         w.stop("d", 4321).expect("stop");
     }
 }

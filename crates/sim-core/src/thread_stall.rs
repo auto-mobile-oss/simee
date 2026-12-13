@@ -5,8 +5,8 @@
 //! (its tid is the pid) with one `sh` over adb, no root. A [`Detector`] compares each reading with
 //! the one before. A main thread is stalled while it makes no progress, no run time and no new
 //! timeslice, and is not just an idle looper (so it is runnable but never scheduled, in
-//! uninterruptible sleep, or asleep somewhere other than `epoll`), or while it runs at half a core
-//! or more. It is a stall once that has held for `threshold_ms`. A thread asleep with no readable
+//! uninterruptible sleep, or asleep somewhere other than `epoll`), or while it runs at 90% of a core
+//! or more (with no frame check: a long animation on a pegged thread counts). It is a stall once that has held for `threshold_ms`. A thread asleep with no readable
 //! wait channel (an app image that hides `wchan`) is taken as idle: such a stall waits for the
 //! system's own ANR.
 
@@ -23,8 +23,10 @@ const MIN_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_INTERVAL: Duration = Duration::from_millis(1000);
 /// A run time step under this is no progress (a timer tick the scheduler accounted, not work).
 const PROGRESS_NS: u64 = 1_000_000;
-/// The share of a core, in thousandths, from which a running main thread counts as busy.
-const BUSY_PERMILLE: u64 = 500;
+/// The share of a core, in thousandths, from which a running main thread counts as busy: 90%, as
+/// the plan on #184 says. There is no frame check yet, so an animation that pegs the main thread
+/// for the whole threshold reads as a stall.
+const BUSY_PERMILLE: u64 = 900;
 
 /// The stall threshold of an Android `hang_watch` call: `None` (no `threshold_ms`) watches the
 /// system's ANR only; a value is at least [`MIN_THRESHOLD_MS`] and under [`SYSTEM_ANR_MS`].
@@ -47,10 +49,13 @@ pub fn interval(threshold_ms: u64) -> Duration {
     Duration::from_millis(threshold_ms / 2).clamp(MIN_INTERVAL, MAX_INTERVAL)
 }
 
-/// The shell line that reads the main thread of pid `$1` under the proc directory `$2`: three
-/// sections, each headed by its name. A missing file leaves its section empty.
+/// The shell line that reads the main thread of pid `$1` under the proc directory `$2` and the
+/// cgroup v2 root `$3`: four sections, each headed by its name. A missing file leaves its section
+/// empty. `frozen` is the app's `cgroup.freeze` (the cached-app freezer): a kernel from 6.1 reports
+/// a frozen task as `D`, which isn't a stall.
 pub const POLL_SCRIPT: &str = "t=\"$2/$1/task/$1\"; echo ==stat; cat \"$t/stat\" 2>/dev/null; \
-     echo ==schedstat; cat \"$t/schedstat\" 2>/dev/null; echo ==wchan; cat \"$t/wchan\" 2>/dev/null; echo";
+     echo ==schedstat; cat \"$t/schedstat\" 2>/dev/null; echo ==wchan; cat \"$t/wchan\" 2>/dev/null; \
+     echo ==frozen; c=$(sed -n 's/^0:://p' \"$2/$1/cgroup\" 2>/dev/null); cat \"$3$c/cgroup.freeze\" 2>/dev/null; echo";
 
 /// `/proc/<pid>/task/<tid>/stat`: the fields a stall needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,20 +103,38 @@ pub struct Poll {
     pub sched: Sched,
     /// See [`idle_wchan`].
     pub idle_wait: Option<bool>,
+    /// The app's cgroup is frozen.
+    pub frozen: bool,
 }
 
-/// The reading in a [`POLL_SCRIPT`] output; `None` when the thread's files are gone (the app exited).
-pub fn parse_poll(out: &str) -> Option<Poll> {
-    let section = |name: &str, next: Option<&str>| {
-        let start = out.find(&format!("=={name}\n"))? + name.len() + 3;
-        let end = next.and_then(|n| out[start..].find(&format!("=={n}\n"))).map_or(out.len(), |i| start + i);
-        Some(&out[start..end])
+/// What a [`POLL_SCRIPT`] run found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Read {
+    Thread(Poll),
+    /// The thread's `stat` is empty: the app exited.
+    Gone,
+    /// Something is there but doesn't parse (a read of a file as it changes): skip it.
+    Unreadable,
+}
+
+/// The reading in a [`POLL_SCRIPT`] output.
+pub fn parse_poll(out: &str) -> Read {
+    let (Some(stat), Some(sched)) = (section(out, "stat", Some("schedstat")), section(out, "schedstat", Some("wchan"))) else {
+        return Read::Unreadable;
     };
-    Some(Poll {
-        stat: parse_stat(section("stat", Some("schedstat"))?)?,
-        sched: parse_schedstat(section("schedstat", Some("wchan"))?)?,
-        idle_wait: idle_wchan(section("wchan", None).unwrap_or("")),
-    })
+    if stat.trim().is_empty() {
+        return Read::Gone;
+    }
+    let (Some(stat), Some(sched)) = (parse_stat(stat), parse_schedstat(sched)) else { return Read::Unreadable };
+    let idle_wait = idle_wchan(section(out, "wchan", Some("frozen")).unwrap_or(""));
+    let frozen = section(out, "frozen", None).is_some_and(|f| f.trim() == "1");
+    Read::Thread(Poll { stat, sched, idle_wait, frozen })
+}
+
+fn section<'a>(out: &'a str, name: &str, next: Option<&str>) -> Option<&'a str> {
+    let start = out.find(&format!("=={name}\n"))? + name.len() + 3;
+    let end = next.and_then(|n| out[start..].find(&format!("=={n}\n"))).map_or(out.len(), |i| start + i);
+    Some(&out[start..end])
 }
 
 /// Why the main thread counts as stalled.
@@ -121,7 +144,7 @@ pub enum Kind {
     Starved,
     /// In uninterruptible sleep, or asleep outside the looper's `epoll` (a lock, a sleep, I/O).
     Blocked,
-    /// Running at half a core or more.
+    /// Running at 90% of a core or more.
     Busy,
 }
 
@@ -178,6 +201,9 @@ impl Detector {
 }
 
 fn classify(prev_at: u64, prev: &Poll, at: u64, now: &Poll) -> Option<Kind> {
+    if now.frozen || prev.frozen {
+        return None;
+    }
     let ran = now.sched.run_ns.saturating_sub(prev.sched.run_ns);
     let progressed = ran >= PROGRESS_NS || now.sched.slices != prev.sched.slices;
     match (now.stat.state, progressed) {

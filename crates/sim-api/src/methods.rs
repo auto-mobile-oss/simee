@@ -2111,7 +2111,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "hang_watch",
-        "device, bundle_id | pid, action?(start), since?; threshold_ms?(iOS 2000, at least 250; Android off, 500 to 4999), iOS: set?",
+        "device, bundle_id | pid, action?(start), since?; iOS: threshold_ms?(2000, at least 250), set?; Android: threshold_ms?(500 to 4999)",
         "Watch a running app for hangs. iOS: start reads the main thread's scheduler state through libproc (a poll costs \
          microseconds; every second, or twice per threshold under 2 s) and, once it has been running at 50% of a core or \
          more for threshold_ms, captures its stack with the host's `sample`; finds CPU-bound stalls only. Android: start \
