@@ -1768,16 +1768,18 @@ said in the window and not only in a terminal.
   `health_first_run_done` in the settings file is set, so it happens once. A read that finds
   nothing wrong, or none at all, leaves the flag alone. The read happens at startup in the real
   window, never in a headless run.
-- **Empty device list.** The empty states for a missing Android SDK and an Xcode the simulator
-  service can't use (#2385) now open this page (Open Health, Check Xcode); other scan errors still
-  open Tooling.
+- **Empty device list.** The empty state for an Xcode the simulator service can't use (#2385) opens
+  this page (Check Xcode); other scan errors open Tooling. A missing Android SDK offers "Choose
+  SDK folder…": the host's folder dialog, then `tooling_sdk {path}` saves it for every front end
+  and the next scan finds the SDK, with no restart. When `ANDROID_HOME` or `ANDROID_SDK_ROOT` is
+  set, the page says it wins over the saved folder.
 - **Other hosts.** On Linux and Windows the page is the same read-only list of what `doctor`
   reports there: the Android SDK's path, KVM or the Windows Hypervisor Platform (WHPX) with the
   PowerShell command that turns it on, disk space and ports. Apple's checks aren't reported off a
   Mac.
 - **Not yet.** ffmpeg (the `--video-encoder ffmpeg` path) isn't a `doctor` finding, so the page
-  doesn't list it; it needs a finding in `sim_core::doctor` first. There is no setting for the
-  Android SDK's location yet, so a missing SDK's fix is a guide, not a field.
+  doesn't list it; it needs a finding in `sim_core::doctor` first. The Settings page has no
+  field for the Android SDK's location yet; the empty state's picker is the only one.
 
 Scenes: `health` (a Mac with a failure, warnings and each kind of fix), `health-first-run` (the
 same with the checklist) and `health-windows` (a Windows host under the Windows look). The bottom

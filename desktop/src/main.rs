@@ -422,6 +422,8 @@ pub struct State {
     pub mark: mark::Clock,
     /// The saved settings ([`settings`]) and the panes' own state ([`panes`]).
     pub prefs: settings::Store,
+    /// The SDK folder picker on the empty state ([`empty_state`], #2385).
+    pub sdk_pick: empty_state::SdkPick,
     pub panes: panes::Panes,
     /// Resource mode's samples and its line to the API ([`resources`]).
     pub resources: resources::Resources,
@@ -972,6 +974,7 @@ fn init() -> State {
         media: std::env::var("SIMEE_MEDIA").is_ok_and(|v| v == "1"),
         previews: shot_preview::Previews::default(),
         prefs: settings::Store::default(),
+        sdk_pick: empty_state::SdkPick::default(),
         panes: panes::Panes::default(),
         resources: resources::Resources::default(),
         stopping: Default::default(),
@@ -1353,8 +1356,7 @@ fn setup(s: &mut State, waker: Waker) {
         s.offline = true;
         return;
     }
-    s.android_backend = Some(sim_android::Android::from_env());
-    s.booter = Some(live_booter(s.android_backend.clone()));
+    connect_android(s);
     // Devices are listed on the scanner thread, so the window paints before the simulator
     // service has answered. Android devices start and stop outside this window (the CLI,
     // AutoMobile, a crash): it rescans every two seconds, following the selected device's
@@ -1378,6 +1380,7 @@ fn setup(s: &mut State, waker: Waker) {
         s.resources.connect(w.clone());
         s.tooling.connect(w.clone());
         s.health.connect(w.clone());
+        s.sdk_pick.connect(w.clone());
         s.perf.connect(w.clone());
         s.new_device.connect(w.clone());
         s.device_menu.connect(w.clone());
@@ -1944,6 +1947,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if let Some(scan) = s.scan.scanner.as_ref().and_then(scan::Scanner::take) {
         changed |= s.apply_scan(scan);
     }
+    changed |= empty_state::drain(s);
     // Fit the window to the device once its screen size is known.
     let live_size = s
         .live
@@ -2101,6 +2105,16 @@ fn boot(s: &mut State, udids: &[String]) {
             s.stopping.forget(udid);
         }
     }
+}
+
+/// Makes the live window's Android backend and booter from the environment and the saved SDK
+/// location; again after one is chosen on the empty state (#2385). Headless windows keep theirs.
+pub(crate) fn connect_android(s: &mut State) {
+    if s.offline || headless() {
+        return;
+    }
+    s.android_backend = Some(sim_android::Android::from_env());
+    s.booter = Some(live_booter(s.android_backend.clone()));
 }
 
 /// What boots a device in the live window: the simulator service for iOS, the emulator for an AVD.
