@@ -224,6 +224,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // A request can run a trigger or reset the app's keystore; the capabilities are a read (#3338).
         "sdk_request" => Danger,
         "sdk_capabilities" => Read,
+        // Adds the SDK to a project's build and source files when `apply` is set (a dry run reads only); it inserts, never replaces, and repeating it changes nothing more (#3892).
+        "sdk_add" => Set,
         // Replaces whatever host file is at the caller's path (like `export`); with bodies or reveal
         // it writes secrets too (`call_effect`).
         "network_har" => Danger,
@@ -641,8 +643,8 @@ pub fn group(method: &str) -> Option<Group> {
         | "logs_watch" | "ui_updates" | "a11y_tree" | "a11y_element" | "a11y_audit" | "method_trace" | "observe" | "watch"
         | "observe_stop" | "profile_vm" | "sdk_events" | "hit_test" | "foreground" | "highlight" | "screenshot_compare"
         | "screen_compare" | "gym_check" => Observe,
-        "plan_run" | "plan_status" | "plan_cancel" | "pools" | "demo_list" | "pool_run" | "pool_set" | "pool_delete" | "session_open"
-        | "session_close" | "sessions" => Host,
+        "plan_run" | "plan_status" | "plan_cancel" | "pools" | "demo_list" | "sdk_add" | "pool_run" | "pool_set" | "pool_delete"
+        | "session_open" | "session_close" | "sessions" => Host,
         "sdk_request" | "sdk_capabilities" => Debug,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"

@@ -75,6 +75,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "plan_run",
     "plan_status",
     "plan_cancel",
+    // Edits a project directory on the host; no device (#3892).
+    "sdk_add",
     // The SDK channel's host end: this process's connections (#3338).
     "sdk_capabilities",
     "sdk_request",

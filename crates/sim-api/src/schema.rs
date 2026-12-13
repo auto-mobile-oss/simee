@@ -236,6 +236,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "params" if method == "plan_run" => Obj,
         "screenshots" if method == "plan_run" => Str,
         "run" if matches!(method, "plan_run" | "plan_status" | "plan_cancel") => Str,
+        // sdk_add (#3892): the project's directory, its platform and module, and the two switches.
+        "module" if method == "sdk_add" => Str,
+        "apply" | "allow_dirty" if method == "sdk_add" => Bool,
         // demo_list (#3605): the clips' directory and the benchmarks file their captions are checked against.
         "dir" | "benchmarks" if method == "demo_list" => Str,
         // pools, pool_run (#3435): a pool's name.

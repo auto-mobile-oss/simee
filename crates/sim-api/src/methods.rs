@@ -1193,6 +1193,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Needs no device",
     ),
     (
+        "sdk_add",
+        "path?, platform?(android|ios), module?, apply?, allow_dirty?",
+        "Adds the in-app SDK to the Android or iOS project at `path` (default the server's directory; #3892). A dry run by default: answers {status: \"plan\", changes: [{path, created, diff}], manual, warnings} and \
+         writes nothing. `apply: true` writes the plan and never commits; it refuses a file with uncommitted changes (git status: staged, unstaged or untracked), naming it, unless `allow_dirty: true`. \
+         Android: a `debugImplementation` dependency (a `libs.versions.toml` entry when the project has a catalog, Kotlin or Groovy DSL) and an initializer in the `debug` source set, so a release build holds no SDK code; \
+         several application modules answer `status: choose` with `options` (pass `module`). iOS: a Swift package dependency in `Package.swift` or XcodeGen's `project.yml` and an `#if DEBUG` initialize call; \
+         an `.xcodeproj` answers `status: manual` with the exact steps (`project.pbxproj` is never edited). A shape it doesn't recognize answers `manual` with the exact lines and where they go, and `no_project` when there is \
+         no Gradle or Xcode project. Running it twice changes nothing: the second answer is `already_added`. Reads and writes files on the host; no device, and `backend` doesn't apply. The SDK's published version is a placeholder until #3203 and #3304",
+    ),
+    (
         "sdk_capabilities",
         "device, bundle_id, process?, backend?(auto|native|stock)",
         "What the app's SDK declared over the SDK channel (#3338, docs/design/sdk-channel.md): the capability document from its `hello` (or its \
@@ -3604,6 +3614,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "pool_delete",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
+    // Edits a project directory on the host; no device (#3892).
+    "sdk_add",
     "session_open",
     "session_close",
     "sessions",
@@ -5549,6 +5561,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Calls the table for `devices`, `farm_status` and each boot, park and shutdown; names no device (#3435).
         m if crate::pool_runner::is_method(m) => crate::pool_runner::call(s, m, p),
         m if crate::demo_list::is_method(m) => crate::demo_list::call(s, m, p),
+        // Reads and edits the project directory named by `path`; names no device (#3892).
+        m if crate::sdk_add::is_method(m) => crate::sdk_add::call(s, m, p),
         // Calls the table for `devices`, `farm_status`, `boot`, `reset` and `device_lease`; names no device itself (#3434).
         m if crate::session_broker::is_method(m) => crate::session_broker::call(s, m, p),
         // Resolves `device` itself, then asks the app's connection on the SDK channel (#3338).
@@ -8875,6 +8889,8 @@ pub(crate) mod tests {
                 ("dir", json!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../demos"))),
                 ("benchmarks", json!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/benchmarks.md"))),
             ],
+            // A directory that holds no project, so the call plans nothing and writes nothing.
+            "sdk_add" => vec![("path", json!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs")))],
             // `plan`: a plan's YAML; the run id is the one `plan_status` and `plan_cancel` need.
             "plan_run" => vec![("plan", json!("name: t\nsteps:\n  - tool: pressButton\n    button: home\n"))],
             "plan_status" | "plan_cancel" => vec![("run", json!("nosuchrun"))],

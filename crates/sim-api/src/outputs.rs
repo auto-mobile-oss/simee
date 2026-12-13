@@ -1247,6 +1247,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("plan_cancel", r#"{run: string, canceled: boolean, status: "running"}"#),
     (
+        "sdk_add",
+        r#"{status: "plan"|"applied"|"already_added"|"choose"|"manual"|"no_project", applied: boolean, root: string, written: [string], platform?: "android"|"ios",
+            module?: string, changes?: [{path: string, created: boolean, diff: string}], dirty?: [string], manual?: [{file: string, place: string, lines: [string]}],
+            warnings?: [string], text?: string, reason?: string, options?: [string]}"#,
+    ),
+    (
         "demo_list",
         r#"{dir: string, benchmarks: string, invalid: number, clips: [{path: string, feature?: string, title?: string, duration_s?: number,
             needs?: ["macos"|"ios-simulator"|"android-emulator"|"synthetic"], synthetic?: boolean, steps?: number, error?: string}]}"#,

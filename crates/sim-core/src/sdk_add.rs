@@ -31,37 +31,39 @@ pub use scan::TextEdit;
 
 /// Where the SDK is published and how it starts: the one place these are named.
 ///
-/// PLACEHOLDERS until #3203 (the Android SDK) and #3304 (the iOS SDK) publish. The SDK on Maven
-/// Central today talks to CtrlProxy, not to simee's channel, so nothing here may reach a user's
-/// build file before the published names are settled.
+/// The names are the owner's phase 1 decision (#3893, 2026-12-13): `dev.simee:simee-sdk`, the
+/// package `dev.simee.sdk` with entry point `Simee`, the Swift package `simee-sdk` with module
+/// `SimeeSDK`. The versions, `minSdk` and the Swift package's URL stay placeholders until #3203 (the
+/// Android SDK) and #3304 (the iOS SDK) publish. The SDK on Maven Central today talks to CtrlProxy,
+/// not to simee's channel, so nothing here may name it.
 pub mod coords {
-    /// The Maven group (placeholder until #3203).
+    /// The Maven group (owner decision, #3893).
     pub const ANDROID_GROUP: &str = "dev.simee";
-    /// The Maven artifact (placeholder until #3203).
+    /// The Maven artifact (owner decision, #3893).
     pub const ANDROID_ARTIFACT: &str = "simee-sdk";
     /// The version matching this simee (placeholder until #3203).
     pub const ANDROID_VERSION: &str = "0.1.0";
     /// The lowest `minSdk` the SDK supports (placeholder until #3203).
     pub const ANDROID_MIN_SDK: u32 = 24;
-    /// The class the debug initializer imports (placeholder until #3203).
-    pub const ANDROID_INIT_IMPORT: &str = "dev.simee.sdk.SimeeSdk";
-    /// The statement that starts the SDK in a `ContentProvider.onCreate` (placeholder until #3203).
-    pub const ANDROID_INIT_STATEMENT: &str = "SimeeSdk.initialize(context!!)";
+    /// The class the debug initializer imports (owner decision, #3893).
+    pub const ANDROID_INIT_IMPORT: &str = "dev.simee.sdk.Simee";
+    /// The statement that starts the SDK in a `ContentProvider.onCreate` (owner decision, #3893).
+    pub const ANDROID_INIT_STATEMENT: &str = "Simee.initialize(context!!)";
     /// The catalog entry's name, `libs.simee.sdk` in a build file.
     pub const ANDROID_CATALOG_ALIAS: &str = "simee-sdk";
 
     /// The Swift package's URL (placeholder until #3304).
-    pub const IOS_PACKAGE_URL: &str = "https://github.com/auto-mobile-oss/simee-sdk-ios";
+    pub const IOS_PACKAGE_URL: &str = "https://github.com/auto-mobile-oss/simee-sdk";
     /// The package's name as `.product(package:)` and XcodeGen's `packages:` key spell it
-    /// (placeholder until #3304).
-    pub const IOS_PACKAGE_NAME: &str = "simee-sdk-ios";
+    /// (owner decision, #3893).
+    pub const IOS_PACKAGE_NAME: &str = "simee-sdk";
     /// The version matching this simee (placeholder until #3304).
     pub const IOS_PACKAGE_VERSION: &str = "0.1.0";
-    /// The package's library product (placeholder until #3304).
+    /// The package's library product (owner decision, #3893).
     pub const IOS_PRODUCT: &str = "SimeeSDK";
-    /// The module the initialize call imports (placeholder until #3304).
+    /// The module the initialize call imports (owner decision, #3893).
     pub const IOS_IMPORT: &str = "SimeeSDK";
-    /// The statement that starts the SDK (placeholder until #3304).
+    /// The statement that starts the SDK (owner decision, #3893).
     pub const IOS_INIT_STATEMENT: &str = "Simee.initialize()";
 }
 
