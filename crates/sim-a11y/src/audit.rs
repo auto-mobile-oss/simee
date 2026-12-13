@@ -435,8 +435,8 @@ fn clickable_ids<'a>(nodes: &[&'a A11yNode]) -> BTreeSet<&'a str> {
 
 /// The ids of headings drawn over a scroller: a non-clickable heading that is a sibling of a
 /// scrolling container, inside its box, at any depth (a pinned section header). A clickable
-/// sibling (a Back button, a toolbar) is still a stop, so is any other text. They are read where the reader lists them, not where
-/// they sit, so they aren't compared against the stops around them.
+/// sibling (a Back button, a toolbar) is still a stop, and so is any other text. A header is read where the reader lists it, not where
+/// it sits, so it isn't compared against the stops around it.
 fn pinned<'a>(n: &'a A11yNode, out: &mut BTreeSet<&'a str>) {
     for scroller in n.children.iter().filter(|c| c.role == Role::ScrollView) {
         let Some(area) = scroller.bounds else { continue };
@@ -450,8 +450,11 @@ fn pinned<'a>(n: &'a A11yNode, out: &mut BTreeSet<&'a str>) {
 }
 
 fn overlay_inside<'a>(n: &'a A11yNode, area: &Bounds, out: &mut BTreeSet<&'a str>) {
-    if n.bounds
-        .is_some_and(|b| b.x >= area.x && b.y >= area.y && b.x + b.width <= area.x + area.width && b.y + b.height <= area.y + area.height)
+    let header = !clickable(n) && (n.role == Role::Heading || n.heading == Some(true));
+    if header
+        && n.bounds.is_some_and(|b| {
+            b.x >= area.x && b.y >= area.y && b.x + b.width <= area.x + area.width && b.y + b.height <= area.y + area.height
+        })
     {
         out.insert(n.id.as_str());
     }
