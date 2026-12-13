@@ -131,7 +131,7 @@ pub struct SdkPick {
     /// What the last pick said, shown under the empty state's cause.
     pub message: Option<String>,
     /// Which variable wins over a saved folder, read once.
-    env_note: Option<String>,
+    pub env_note: Option<String>,
 }
 
 impl Default for SdkPick {

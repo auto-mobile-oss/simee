@@ -263,6 +263,36 @@ fn the_android_page_chooses_the_metal_renderer_for_boots() {
     assert!(!rt.state.prefs.current.android_gpu_metal);
 }
 
+/// The Android page's SDK folder button runs the empty state's picker: the dialog, then
+/// `tooling_sdk {path}`; the answer and the variable that wins show under it.
+#[test]
+fn the_android_page_picks_the_sdk_folder() {
+    fn call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        assert_eq!(method, "tooling_sdk");
+        assert_eq!(params["path"], "/opt/sdk");
+        Ok(json!({}))
+    }
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rt = demo_window();
+    rt.state.sdk_pick = crate::empty_state::SdkPick::with(|_| Ok(Some("/opt/sdk".into())), call);
+    rt.state.sdk_pick.env_note = Some("ANDROID_HOME is set and wins over a saved folder".into());
+    cmd(&mut rt, ',');
+    press(&mut rt, "settings-tab-android");
+    assert!(info(&rt, "settings-android-sdk-note").is_some());
+    assert!(info(&rt, "settings-android-sdk-env").is_some(), "the winning variable is named");
+    assert!(info(&rt, "settings-android-sdk-said").is_none(), "nothing picked yet");
+    press(&mut rt, "settings-android-sdk-choose");
+    for _ in 0..200 {
+        if crate::empty_state::drain(&mut rt.state) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(rt.state.sdk_pick.message.as_deref(), Some("Saved /opt/sdk as the Android SDK location."));
+    settle(&mut rt);
+    assert!(info(&rt, "settings-android-sdk-said").is_some(), "the answer is on the page");
+}
+
 #[test]
 fn the_layout_changes_at_once_unless_simee_layout_chose_it() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

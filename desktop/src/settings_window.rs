@@ -159,6 +159,9 @@ pub enum Change {
     EmuPorts(Option<String>),
     /// The window's Android boots start emu with `-gpu metal` (`true`) or its default renderer.
     AndroidGpuMetal(bool),
+    /// Choose the Android SDK's folder with the host's dialog and save it
+    /// ([`crate::empty_state::SdkPick`], the same picker as the empty state's).
+    ChooseSdkFolder,
     /// The page the window is on, to reopen there.
     Page(Page),
 }
@@ -175,6 +178,9 @@ pub struct Facts {
     pub ports_env: Option<String>,
     /// The range this process's boots use now (the setting is read at start).
     pub ports_now: String,
+    /// What the last SDK folder pick said, and which variable wins over a saved folder.
+    pub sdk_message: Option<String>,
+    pub sdk_env: Option<String>,
     /// Where this window serves the API, or why it couldn't.
     pub socket: Option<String>,
     pub socket_error: Option<String>,
@@ -193,6 +199,8 @@ pub fn facts(s: &State) -> Facts {
         layout_env: s.settings_ui.layout_env.clone(),
         ports_env: s.settings_ui.ports_env.clone(),
         ports_now: s.settings_ui.ports_now.clone(),
+        sdk_message: s.sdk_pick.message.clone(),
+        sdk_env: s.sdk_pick.env_note.clone(),
         socket: s.socket.clone(),
         socket_error: s.socket_error.clone(),
         settings_file: s.prefs.path().map(std::path::Path::to_path_buf),
@@ -259,6 +267,10 @@ pub fn apply(s: &mut State, change: Change) {
             c.android_gpu_metal = on;
             crate::android::set_gpu_metal(on);
             Some(gpu_line(on).to_owned())
+        }
+        Change::ChooseSdkFolder => {
+            s.sdk_pick.start();
+            None
         }
         Change::Page(page) => {
             c.settings_page = if page == Page::default() { String::new() } else { page.id().to_owned() };
@@ -1357,7 +1369,23 @@ fn android<W: Host>(m: &Model, t: Theme) -> El {
     } else {
         "emu's Metal renderer, whose frames this window shows zero-copy, needs macOS: boots here use the default renderer."
     };
-    col().w_full().gap(18.0).child(group("ports", "Emulator ports", ports, t)).child(group(
+    let mut sdk = vec![
+        row()
+            .gap(8.0)
+            .child(button::<W>("android-sdk-choose", "Choose SDK folder…", true, t, |m| m.outbox.push(Change::ChooseSdkFolder))),
+        note(
+            "android-sdk-note",
+            "The Android SDK simee, the CLI and the MCP server use, saved in simee's own config. ANDROID_HOME and ANDROID_SDK_ROOT win over it.",
+            t,
+        ),
+    ];
+    if let Some(env) = &f.sdk_env {
+        sdk.push(note("android-sdk-env", env.clone(), t));
+    }
+    if let Some(said) = &f.sdk_message {
+        sdk.push(note("android-sdk-said", said.clone(), t));
+    }
+    col().w_full().gap(18.0).child(group("sdk", "SDK location", sdk, t)).child(group("ports", "Emulator ports", ports, t)).child(group(
         "android-gpu",
         "Screen frames",
         vec![renderers, note("android-gpu-note", about, t)],
