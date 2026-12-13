@@ -1027,7 +1027,11 @@ everything it does is the API's `camera_sources`, `camera_links`, `camera_link` 
 
 The Logs pane shows the device's log in whichever window has the device: the main window's sidebar,
 or the device's own pop-out. On iOS it is the unified log, loaded by its Last 30s and Last 2m
-buttons. On Android it is the guest's console (its critical lines) and logcat (info and up), kept
+buttons, then followed while the pane shows (#4020): every 2 seconds a `logs` read of the device's kept
+stream (`stream` on, the last 15 s) adds the lines the pane doesn't have, and Last 2m is more history,
+not a reload. The Processes pane and iOS's Memory pane read the process list again every 2.5 seconds
+while they show, keeping the rows in place (an ended process leaves, a new one goes last); neither
+counts as busy, and a failed read marks the list as stale. A pane that isn't on screen reads nothing. On Android it is the guest's console (its critical lines) and logcat (info and up), kept
 current (`desktop/src/debug.rs`, #656): the window asks the API's `logs` method with `stream` on its
 own API lane, for its own device, and again every 2 seconds while the pane shows, so a pop-out reads
 the log of the device it shows while the main window reads another's, and two Android devices in
