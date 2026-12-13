@@ -74,7 +74,7 @@ impl FailOn {
     pub fn passes<'a>(self, findings: impl IntoIterator<Item = &'a Finding>) -> bool {
         match self {
             FailOn::Never => true,
-            FailOn::Warning => findings.into_iter().next().is_none(),
+            FailOn::Warning => !findings.into_iter().any(|f| f.severity <= Severity::Warning),
             FailOn::Error => !findings.into_iter().any(|f| f.severity == Severity::Error),
         }
     }

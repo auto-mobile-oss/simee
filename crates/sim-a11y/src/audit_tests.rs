@@ -180,9 +180,9 @@ fn a_container_named_by_its_descendants_is_not_missing_a_description() {
 fn the_cap_keeps_errors_first_and_counts_what_it_left_out() {
     let mut root = A11yNode::new(Role::Application);
     // 55 small, named buttons (warnings), then 10 unnamed ones that are small too (an error each).
-    root.children = (0..55).map(|i| button("b", 0, i * 10, 10, 10)).collect();
+    root.children = (0..55).map(|i| button(&format!("b{i}"), 0, i * 10, 10, 10)).collect();
     root.children.extend((0..10).map(|i| {
-        let mut b = button("u", 0, 1000 + i * 10, 10, 10);
+        let mut b = button(&format!("u{i}"), 0, 1000 + i * 10, 10, 10);
         b.label = None;
         b
     }));
@@ -215,4 +215,153 @@ fn fingerprints_are_stable_across_reads_and_pinned() {
     let c = audit(&moved, API36_SCALE);
     let moved_print = &c.findings.iter().find(|f| f.rule == Rule::TouchTargetTooSmall).expect("small").fingerprint;
     assert_ne!(moved_print, &small.fingerprint);
+}
+
+fn new_rules(r: &Report) -> [usize; 3] {
+    [Rule::DuplicateLabel, Rule::MissingHeading, Rule::FocusOrder].map(|rule| r.summary[&rule])
+}
+
+fn text(id: &str, y: i32) -> A11yNode {
+    let mut n = A11yNode::new(Role::Text);
+    n.id = id.into();
+    n.label = Some(id.into());
+    n.bounds = Some(Bounds { x: 0, y, width: 400, height: 40 });
+    n
+}
+
+fn group(id: &str, children: Vec<A11yNode>) -> A11yNode {
+    let mut n = A11yNode::new(Role::Group);
+    n.id = id.into();
+    n.children = children;
+    n
+}
+
+/// A screen of `n` sections, each a group of two texts, whose headings are `known` (`Some(false)`
+/// on every node, as a reader that reports them gives) or not reported (`None`).
+fn sectioned(n: usize, known: Option<bool>) -> A11yNode {
+    let mut root = group(
+        "0",
+        (0..n)
+            .map(|i| group(&format!("0.{i}"), vec![text(&format!("a{i}"), i as i32 * 100), text(&format!("b{i}"), i as i32 * 100 + 50)]))
+            .collect(),
+    );
+    if known.is_some() {
+        let mut stack = vec![&mut root];
+        while let Some(node) = stack.pop() {
+            node.heading = known;
+            stack.extend(node.children.iter_mut());
+        }
+    }
+    root
+}
+
+#[test]
+fn recorded_forms_and_settings_have_none_of_the_new_findings() {
+    let settings = uiautomator::parse(SETTINGS_API34).expect("settings dump");
+    for (tree, scale) in [(android_form(), API36_SCALE), (ios_form(), Some(3.0)), (settings, Some(2.625))] {
+        assert_eq!(new_rules(&audit(&tree, scale)), [0, 0, 0]);
+    }
+}
+
+#[test]
+fn the_ios_accessibility_settings_screen_repeats_its_chevron_label_but_not_its_scroll_bars() {
+    let r = audit(&app_window(ACCESSIBILITY), Some(3.0));
+    let dups = of(&r, Rule::DuplicateLabel);
+    assert!(dups.iter().filter(|(_, m)| m.ends_with("\"chevron\"")).count() >= 6, "{dups:?}");
+    assert!(!dups.iter().any(|(_, m)| m.contains("scroll bar")), "a scroll bar is not a control: {dups:?}");
+    assert!(
+        r.findings.iter().filter(|f| f.rule == Rule::DuplicateLabel).all(|f| f.severity == Severity::Warning && f.criterion == "2.4.6")
+    );
+}
+
+#[test]
+fn the_ios_keyboard_screen_reads_suggestions_after_what_is_below_it() {
+    let r = audit(&app_window(KEYBOARD), Some(3.0));
+    let jumps: Vec<&str> = r.findings.iter().filter(|f| f.rule == Rule::FocusOrder).map(|f| f.message.as_str()).collect();
+    assert_eq!(jumps.len(), 2, "{jumps:?}");
+    assert!(r.findings.iter().any(|f| f.rule == Rule::FocusOrder && f.severity == Severity::Warning && f.criterion == "2.4.3"));
+}
+
+#[test]
+fn a_repeated_label_on_separate_controls_is_flagged_once_per_repeat() {
+    let tree = group("0", vec![button("Delete", 0, 0, 200, 100), button("Keep", 0, 100, 200, 100), button("delete ", 0, 200, 200, 100)]);
+    let r = audit(&tree, Some(1.0));
+    assert_eq!(of(&r, Rule::DuplicateLabel), [("delete ", "Another control (Delete) has the same label \"delete\"")]);
+}
+
+#[test]
+fn a_clickable_row_and_the_clickable_text_inside_it_are_one_action() {
+    let mut row = button("Save", 0, 0, 200, 100);
+    row.id = "0.0".into();
+    let mut inner = button("Save", 0, 0, 100, 100);
+    inner.id = "0.0.0".into();
+    row.children.push(inner);
+    let mut other = button("Save", 0, 200, 200, 100);
+    other.id = "0.10".into();
+    let tree = group("0", vec![row, other]);
+    let r = audit(&tree, Some(1.0));
+    assert_eq!(of(&r, Rule::DuplicateLabel).iter().map(|(n, _)| *n).collect::<Vec<_>>(), ["0.10"], "0.10 is not inside 0.0");
+}
+
+#[test]
+fn a_screen_with_three_sections_and_no_heading_gets_an_info() {
+    let r = audit(&sectioned(3, Some(false)), Some(1.0));
+    assert_eq!(of(&r, Rule::MissingHeading), [("0", "The screen has 3 sections and no heading")]);
+    assert_eq!(r.findings[0].severity, Severity::Info);
+    assert_eq!(r.findings[0].criterion, "1.3.1");
+    assert_eq!(new_rules(&audit(&sectioned(2, Some(false)), Some(1.0))), [0, 0, 0], "two sections don't need one");
+}
+
+#[test]
+fn one_heading_anywhere_satisfies_the_rule() {
+    let mut tree = sectioned(4, Some(false));
+    tree.children[1].children[0].heading = Some(true);
+    assert_eq!(audit(&tree, Some(1.0)).summary[&Rule::MissingHeading], 0);
+    let mut by_role = sectioned(4, Some(false));
+    by_role.children[2].children[1].role = Role::Heading;
+    assert_eq!(audit(&by_role, Some(1.0)).summary[&Rule::MissingHeading], 0);
+}
+
+#[test]
+fn a_platform_that_reports_no_headings_is_not_evaluated_for_them() {
+    let r = audit(&sectioned(3, None), Some(1.0));
+    assert_eq!(r.summary[&Rule::MissingHeading], 0);
+    assert_eq!(
+        r.not_evaluated,
+        [NotEvaluated { rule: Rule::MissingHeading, reason: "the platform doesn't report which elements are headings".into() }]
+    );
+}
+
+#[test]
+fn reading_order_that_jumps_back_up_is_a_warning_and_going_down_or_sideways_is_not() {
+    let mut a = text("a", 100);
+    a.bounds = Some(Bounds { x: 0, y: 100, width: 100, height: 40 });
+    let mut b = text("b", 100);
+    b.bounds = Some(Bounds { x: 200, y: 105, width: 100, height: 40 });
+    let c = text("c", 300);
+    let d = text("d", 0);
+    let ok = group("0", vec![a.clone(), b.clone(), c.clone()]);
+    assert_eq!(audit(&ok, Some(1.0)).summary[&Rule::FocusOrder], 0);
+    let r = audit(&group("0", vec![a, b, c, d]), Some(1.0));
+    assert_eq!(of(&r, Rule::FocusOrder), [("d", "Reading order jumps up the screen from c to this element")]);
+    assert_eq!(r.findings[0].severity, Severity::Warning);
+}
+
+#[test]
+fn the_new_rules_need_no_scale_and_a_baseline_compares_them_by_fingerprint() {
+    let mut second = button("Delete", 0, 200, 200, 100);
+    second.id = "1".into();
+    let tree = group("0", vec![button("Delete", 0, 0, 200, 100), second]);
+    let (found, not_evaluated) = evaluate(&tree, None);
+    assert!(found.iter().any(|f| f.rule == Rule::DuplicateLabel) && not_evaluated.iter().all(|n| n.rule == Rule::TouchTargetTooSmall));
+    let again = evaluate(&tree, None).0;
+    let (a, b): (Vec<_>, Vec<_>) = (found.iter().map(|f| &f.fingerprint).collect(), again.iter().map(|f| &f.fingerprint).collect());
+    assert_eq!(a, b, "stable across runs");
+}
+
+#[test]
+fn an_info_finding_fails_neither_error_nor_warning_levels() {
+    use crate::audit_baseline::FailOn;
+    let r = audit(&sectioned(3, Some(false)), Some(1.0));
+    assert!(FailOn::Warning.passes(&r.findings) && FailOn::Error.passes(&r.findings));
 }

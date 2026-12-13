@@ -108,7 +108,7 @@ fn a_recorded_baseline_makes_a_compare_pass_until_something_new_appears() {
     let mut extra = A11yNode::new(Role::Button);
     extra.id = "9".into();
     extra.actions = vec!["click".into()];
-    extra.bounds = Some(Bounds { x: 0, y: 0, width: 400, height: 400 });
+    extra.bounds = Some(Bounds { x: 0, y: 9000, width: 400, height: 400 });
     worse.tree.children.push(extra);
     let r = run(&mut worse, &json!({"baseline": "home", "mode": "compare"}), &d).expect("compare");
     assert_eq!(r["passed"], false);
@@ -221,10 +221,10 @@ fn rules_left_out_for_want_of_a_scale_are_not_compared() {
     let mut blind = android();
     blind.scale = None;
     let r = run(&mut blind, &json!({"baseline": "all"}), &d).expect("compare");
-    // Only the label rule ran: its two findings are unchanged and nothing is called fixed.
+    // Only the label rule ran with the rules that need no scale: its two findings are unchanged and nothing is called fixed.
     assert_eq!(r["baseline_diff"]["fixed"], json!([]));
     assert_eq!(r["baseline_diff"]["unchanged"], 2);
-    assert_eq!(r["summary"], json!({"missing-content-description": 2}));
+    assert_eq!(r["summary"], json!({"missing-content-description": 2, "duplicate-label": 0, "missing-heading": 0, "focus-order": 0}));
     let skipped: Vec<_> = r["not_evaluated"].as_array().expect("list").iter().map(|n| n["rule"].as_str().expect("rule")).collect();
     assert!(skipped.contains(&"touch-target-too-small"), "{skipped:?}");
     let _ = std::fs::remove_dir_all(&d);
