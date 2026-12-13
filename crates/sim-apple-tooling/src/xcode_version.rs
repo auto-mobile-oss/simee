@@ -135,7 +135,9 @@ mod tests {
     #[test]
     fn explains_where_it_came_from() {
         let f = find(Path::new("/p"), files(&[("/p/.xcode-version", "16.0 Beta 3")])).unwrap();
-        assert_eq!(f.explain(), "16.0 Beta 3 in /p/.xcode-version");
+        // Built as `find` builds it, so the separator is the platform's (`\` on Windows).
+        let file = Path::new("/p").join(FILE_NAME);
+        assert_eq!(f.explain(), format!("16.0 Beta 3 in {}", file.display()));
     }
 
     #[test]
