@@ -92,6 +92,11 @@ options:
   -shell-serial stdio
                     the same as -shell; stock's other devices (tcp:..., fdpair:...) are refused
   -read-only        keep every disk write in memory (several instances per AVD)
+  -kernel F, -ramdisk F, -system F (or -image F), -vendor F
+                    boot these image files instead of the AVD's system image's (only read)
+  -data F           user data disk F instead of the AVD's own (created as an empty ext4
+                    filesystem of disk.dataPartition.size when missing; written in place,
+                    kept in memory with -read-only, reset by -wipe-data)
   -wipe-data        reset user data before booting
   -show-kernel      print the guest console, every kernel and init message (without it the
                     console, <avd>/simee/console.log, gets only critical ones and panics, like
@@ -174,11 +179,11 @@ options:
   -strict-flags     refuse any SDK emulator flag emu doesn't implement, instead of ignoring it
                     with a warning on stderr
   -simee-lenient-flags
-                    ignore the flags that change what boots (-kernel, -system, -data, ...) with a
+                    ignore the flags that change what boots (-sdcard, -cache, -datadir, ...) with a
                     warning on stderr, instead of refusing them
-A flag that changes what boots and that emu doesn't implement (-kernel, -ramdisk, -system, -vendor,
--data, -initdata, -sdcard, -cache, ...) is refused by name: ignoring it boots another device than
-the script asked for. Other SDK emulator flags are ignored with a warning on stderr naming them
+A flag that changes what boots and that emu doesn't implement (-initdata, -sdcard, -cache,
+-partition-size, -datadir, -encryption-key, -writable-system, ...) is refused by name: ignoring it
+boots another device than the script asked for. Other SDK emulator flags are ignored with a warning on stderr naming them
 (the table: docs/android.md, SDK emulator flags).
 A flag stock doesn't have either is refused, as stock refuses it.
 ";
@@ -301,6 +306,9 @@ pub struct Opts {
     pub delay_adb: bool,
     /// `-shell`, `-shell-serial stdio`: the guest console on this terminal.
     pub shell: bool,
+    /// `-kernel`, `-ramdisk`, `-system`/`-image`, `-vendor`, `-data` (#3592): images and disks
+    /// that replace the AVD's own.
+    pub images: Images,
     /// Flags accepted for compatibility but not implemented.
     pub ignored: Vec<String>,
     /// `-strict-flags`: any ignored flag is an error.
@@ -308,6 +316,43 @@ pub struct Opts {
     /// `-simee-lenient-flags`: the boot-changing flags emu doesn't implement are ignored with a
     /// warning, not refused.
     pub lenient_flags: bool,
+}
+
+/// The stock flags that boot another image or disk than the AVD's (#3592), each an absolute path
+/// (stock takes a relative one from the working directory). A flag wins over the AVD's `sysdir`
+/// image and its `<avd>/simee/` disk, as stock's does; the images (`-system`, `-vendor`, `-kernel`,
+/// `-ramdisk`) are only read, and `-data` is the user data disk itself (created as an empty ext4
+/// filesystem of `disk.dataPartition.size` when the file is missing, as stock does).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Images {
+    pub kernel: Option<std::path::PathBuf>,
+    pub ramdisk: Option<std::path::PathBuf>,
+    pub system: Option<std::path::PathBuf>,
+    pub vendor: Option<std::path::PathBuf>,
+    pub data: Option<std::path::PathBuf>,
+}
+
+impl Images {
+    /// The slot `-flag` fills, for the flags this implements.
+    fn slot(&mut self, flag: &str) -> Option<&mut Option<std::path::PathBuf>> {
+        Some(match flag {
+            "kernel" => &mut self.kernel,
+            "ramdisk" => &mut self.ramdisk,
+            // `-image` is stock's old name of `-system`.
+            "system" | "image" => &mut self.system,
+            "vendor" => &mut self.vendor,
+            "data" => &mut self.data,
+            _ => return None,
+        })
+    }
+}
+
+/// `v` as an absolute path: relative to the working directory, as stock reads it.
+fn image_path(flag: &str, v: &str) -> Result<std::path::PathBuf> {
+    if v.is_empty() {
+        bail!("-{flag} needs a file");
+    }
+    std::path::absolute(v).map_err(|e| anyhow::anyhow!("-{flag} {v}: {e}"))
 }
 
 /// A flag neither emu nor stock knows, as given: refused with stock's own words and exit status
@@ -498,6 +543,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "qemu" => {
                 let rest: Vec<String> = it.by_ref().collect();
                 o.ignored.push(format!("-qemu {}", rest.join(" ")));
+            }
+            "kernel" | "ramdisk" | "system" | "image" | "vendor" | "data" => {
+                let path = image_path(flag, &value(flag)?)?;
+                if let Some(slot) = o.images.slot(flag) {
+                    *slot = Some(path);
+                }
             }
             "strict-flags" => o.strict_flags = true,
             "simee-lenient-flags" => o.lenient_flags = true,
@@ -990,20 +1041,7 @@ mod tests {
 
     #[test]
     fn flags_that_change_what_boots_are_ignored_and_classed() {
-        for f in [
-            "-kernel /k",
-            "-ramdisk r",
-            "-system s",
-            "-vendor v",
-            "-data d",
-            "-initdata i",
-            "-sdcard c",
-            "-partition-size 4096",
-            "-cache c",
-            "-encryption-key k",
-            "-datadir d",
-            "-writable-system",
-        ] {
+        for f in ["-initdata i", "-sdcard c", "-partition-size 4096", "-cache c", "-encryption-key k", "-datadir d", "-writable-system"] {
             let o = p(&format!("-avd x -simee-lenient-flags {f} -port 5570"));
             assert_eq!(o.ignored, [format!("-{}", f.trim_start_matches('-'))], "{f}");
             assert_eq!(stock_flags::class_of_entry(&o.ignored[0]), Class::Boot, "{f}");
@@ -1053,33 +1091,31 @@ mod tests {
     #[test]
     fn default_mode_warns_about_harmless_and_unsupported_flags_and_refuses_boot_flags() {
         assert!(parse("-avd x -no-skin -dns-server 1.1.1.1".split(' ').map(String::from)).is_ok());
-        for f in
-            ["-kernel /k", "-system s", "-data d", "-sdcard c", "-vendor v", "-ramdisk r", "-initdata i", "-cache c", "-writable-system"]
-        {
+        for f in ["-sdcard c", "-initdata i", "-cache c", "-datadir d", "-writable-system"] {
             let e = err(&format!("-avd x -no-skin {f} -port 5570"));
             let name = f.split(' ').next().expect("name");
             assert!(e.contains(name) && e.contains("-simee-lenient-flags") && !e.contains("-no-skin"), "{f}: {e}");
             assert!(unknown(&format!("-avd x {f}")).is_none(), "{f} is refused, not unknown");
         }
         // Every offender is named at once.
-        let e = err("-avd x -kernel /k -system s");
-        assert!(e.contains("-kernel /k -system s"), "{e}");
+        let e = err("-avd x -datadir /d -sdcard s");
+        assert!(e.contains("-datadir /d -sdcard s"), "{e}");
     }
 
     #[test]
     fn lenient_flags_restores_the_warning_for_boot_flags() {
-        let o = p("-avd x -simee-lenient-flags -kernel /k -system s -port 5570");
+        let o = p("-avd x -simee-lenient-flags -datadir /d -sdcard s -port 5570");
         assert!(o.lenient_flags && o.port == Some(5570));
-        assert_eq!(o.ignored, ["-kernel /k", "-system s"]);
+        assert_eq!(o.ignored, ["-datadir /d", "-sdcard s"]);
         // The flag's position doesn't matter, and -strict-flags still refuses everything.
-        assert_eq!(p("-avd x -kernel /k -simee-lenient-flags").ignored, ["-kernel /k"]);
-        assert!(err("-avd x -strict-flags -simee-lenient-flags -kernel /k").contains("-strict-flags"));
+        assert_eq!(p("-avd x -datadir /d -simee-lenient-flags").ignored, ["-datadir /d"]);
+        assert!(err("-avd x -strict-flags -simee-lenient-flags -datadir /d").contains("-strict-flags"));
     }
 
     #[test]
     fn strict_flags_refuses_every_ignored_flag_by_name() {
-        let e = err("-avd x -strict-flags -dns-server 8.8.8.8 -no-skin -kernel /k -writable-system");
-        for f in ["-dns-server 8.8.8.8", "-no-skin", "-kernel /k", "-writable-system"] {
+        let e = err("-avd x -strict-flags -dns-server 8.8.8.8 -no-skin -datadir /d -writable-system");
+        for f in ["-dns-server 8.8.8.8", "-no-skin", "-datadir /d", "-writable-system"] {
             assert!(e.contains(f), "{f}: {e}");
         }
         let o = p("-avd x -strict-flags -port 5570");
@@ -1196,6 +1232,33 @@ mod tests {
         assert_eq!(err("-avd x -report-console bogus:1"), BAD_SCHEME);
         assert_eq!(err("-avd x -quit-after-boot 0"), crate::quit_after_boot::BAD_VALUE);
         assert!(p("-avd x -strict-flags -quit-after-boot 5").ignored.is_empty(), "-strict-flags has nothing to refuse");
+    }
+
+    /// `-kernel`, `-ramdisk`, `-system` (and its old name `-image`), `-vendor` and `-data` are
+    /// acted on (#3592): absolute paths, a relative one taken from the working directory as stock
+    /// does, and the later of `-system` and `-image` wins.
+    #[test]
+    fn image_flags_are_acted_on_as_absolute_paths() {
+        let o = p("-avd x -kernel /k/kernel-ranchu -ramdisk /k/ramdisk.img -system /s.img -vendor /v.img -data /d.img");
+        assert!(o.ignored.is_empty(), "{:?}", o.ignored);
+        let abs = |s: &str| Some(std::path::PathBuf::from(s));
+        assert_eq!(
+            o.images,
+            Images {
+                kernel: abs("/k/kernel-ranchu"),
+                ramdisk: abs("/k/ramdisk.img"),
+                system: abs("/s.img"),
+                vendor: abs("/v.img"),
+                data: abs("/d.img")
+            }
+        );
+        assert_eq!(p("-avd x -system /a.img -image /b.img").images.system, abs("/b.img"));
+        assert_eq!(p("-avd x -image /b.img").images.system, abs("/b.img"));
+        let rel = p("-avd x -data mine/userdata.img").images.data.expect("data");
+        assert_eq!(rel, std::env::current_dir().expect("cwd").join("mine/userdata.img"));
+        // -strict-flags has nothing to refuse, and a missing value is an error.
+        assert!(p("-avd x -strict-flags -kernel /k").ignored.is_empty());
+        assert!(err("-avd x -kernel").contains("-kernel needs a value"));
     }
 
     #[test]

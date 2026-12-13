@@ -166,11 +166,16 @@ pub fn patch(system_img: &Path, api: u32, certs: &[Cert]) -> Result<Patch, Strin
 /// can't take one is refused up front instead of after a reboot. Software mode (an x86_64 image)
 /// hands QEMU the image itself; an image that doesn't say its API level is taken as new.
 pub fn for_avd(avd: &crate::Avd, certs: &[Cert]) -> Result<Patch, String> {
+    for_image(avd, &avd.system_image(), certs)
+}
+
+/// [`for_avd`] for the system image at `system_img` instead of the AVD's own (`-system`, #3592).
+pub fn for_image(avd: &crate::Avd, system_img: &Path, certs: &[Cert]) -> Result<Patch, String> {
     if avd.is_x86_64() {
         return Err("software mode (x86_64) gives QEMU the system image itself, so it takes no patch".into());
     }
     let api = avd.api_level().unwrap_or(sim_core::ca_trust::APEX_STORE_SINCE);
-    patch(&avd.system_image(), api, certs)
+    patch(system_img, api, certs)
 }
 
 /// The system filesystem being edited: ext4 or EROFS, told apart by EROFS's magic.

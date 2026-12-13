@@ -253,8 +253,9 @@ impl Instance {
             if opts.read_only {
                 bail!("-wipe-data and -read-only can't be combined");
             }
-            for f in ["userdata.img", "cache.img", "encryptionkey.img"] {
-                let p = dir.join(f);
+            // `-data`'s disk is the user data this boot resets (#3592).
+            let userdata = userdata_image(avd, opts);
+            for p in [userdata, dir.join("cache.img"), dir.join("encryptionkey.img")] {
                 if p.exists() {
                     std::fs::remove_file(&p).with_context(|| format!("removing {}", p.display()))?;
                 }
@@ -263,8 +264,9 @@ impl Instance {
         // User data starts as an empty ext4 filesystem (like stock): the guest mounts it, then
         // vold sets up metadata encryption in place. The metadata partition starts blank and is
         // formatted by the guest (`formattable` in the fstab). The ext4 formatter is native
-        // (`emu-ext4`) and writes only metadata, so the image stays sparse.
-        let userdata = dir.join("userdata.img");
+        // (`emu-ext4`) and writes only metadata, so the image stays sparse. `-data` names another
+        // file, created the same way when it is missing, as stock 37.2.13 creates it (#3592).
+        let userdata = userdata_image(avd, opts);
         // A first boot, as stock tells one: no user data yet (a new AVD, or `-wipe-data`).
         let first_boot = !userdata.exists();
         // Only the hypervisor's boots rebuild their machine on a guest reset, which the
@@ -730,7 +732,8 @@ fn create_userdata(image: &std::path::Path, size: u64) -> Result<()> {
     sim_core::entropy::fill(&mut uuid).context("reading random bytes from the OS")?;
     uuid[6] = (uuid[6] & 0x0F) | 0x40; // RFC 4122 version 4 (random)
     uuid[8] = (uuid[8] & 0x3F) | 0x80;
-    let file = File::options().read(true).write(true).create_new(true).open(image)?;
+    let file =
+        File::options().read(true).write(true).create_new(true).open(image).with_context(|| format!("creating {}", image.display()))?;
     emu_ext4::format(&file, size, "userdata", uuid).with_context(|| format!("formatting {} as ext4", image.display()))
 }
 
@@ -1082,17 +1085,17 @@ impl BootPlan {
         let mut plan = BootPlan {
             avd: avd.name.clone(),
             kind: avd.profile().kind.label(),
-            kernel: avd.kernel(),
-            ramdisk: avd.ramdisk(),
+            kernel: opts.images.kernel.clone().unwrap_or_else(|| avd.kernel()),
+            ramdisk: opts.images.ramdisk.clone().unwrap_or_else(|| avd.ramdisk()),
             cmdline,
             bootconfig: BootConfig::new(),
             boot_props: boot_props(avd, &opts.props),
             disks: vec![
-                disk(slots::SYSTEM, avd.system_image(), DiskMode::Ephemeral, "system"),
+                disk(slots::SYSTEM, system_image(avd, opts), DiskMode::Ephemeral, "system"),
                 disk(slots::CACHE, dir.join("cache.img"), user_mode, "cache"),
-                disk(slots::USERDATA, dir.join("userdata.img"), user_mode, "userdata"),
+                disk(slots::USERDATA, userdata_image(avd, opts), user_mode, "userdata"),
                 disk(slots::METADATA, dir.join("encryptionkey.img"), user_mode, "metadata"),
-                disk(slots::VENDOR, avd.vendor_image(), DiskMode::Ephemeral, "vendor"),
+                disk(slots::VENDOR, opts.images.vendor.clone().unwrap_or_else(|| avd.vendor_image()), DiskMode::Ephemeral, "vendor"),
             ],
             cpus: opts.cores.unwrap_or_else(|| avd.cpus()),
             ram_bytes: opts.memory_mb.map_or_else(|| avd.ram_bytes(), |mb| mb << 20),
@@ -1115,8 +1118,8 @@ impl BootPlan {
             net_segment: opts.net_segment.clone(),
             wifi: wifi(avd),
             debug_boot: debug_boot.then(|| emu_avd::debug_boot::userdebug_image(&avd.sysdir).map_err(|e| e.to_string())),
-            system_ca: system_ca(avd),
-            vendor_fix: emu_avd::vendor_fix::for_avd(avd),
+            system_ca: system_ca(avd, &system_image(avd, opts)),
+            vendor_fix: emu_avd::vendor_fix::for_image(avd, &system_image(avd, opts)),
             // Software mode (x86_64, QEMU's TCG) has no balloon device to drive.
             balloon_driver: (opts.balloon && !avd.is_x86_64())
                 .then(|| emu_avd::balloon_driver::find(&avd.sysdir).map_err(|e| e.to_string())),
@@ -1238,8 +1241,10 @@ impl BootPlan {
         Ok(initrd)
     }
 
+    /// `<avd>/simee/`, where the AVD's own disks are: the cache's directory (`-data` moves only
+    /// the user data, #3592).
     fn state_dir(&self) -> PathBuf {
-        self.disks.iter().find(|d| d.serial == "userdata").and_then(|d| d.path.parent()).map(Path::to_path_buf).unwrap_or_default()
+        self.disks.iter().find(|d| d.serial == "cache").and_then(|d| d.path.parent()).map(Path::to_path_buf).unwrap_or_default()
     }
 
     /// The virtio devices and host services the board gives the guest.
@@ -1517,12 +1522,23 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
 /// The CAs simee declared for the AVD's image (`<avd>/simee/system-ca/`, #713) as this boot's
 /// patch over the system disk, or why the boot goes without them; None when none is declared.
 /// Software mode hands QEMU the image itself, so it can't take a patch yet.
-fn system_ca(avd: &Avd) -> Option<std::result::Result<emu_avd::system_ca::Patch, String>> {
+fn system_ca(avd: &Avd, system_img: &Path) -> Option<std::result::Result<emu_avd::system_ca::Patch, String>> {
     let (certs, problems) = emu_avd::system_ca::declared(&avd.dir);
     if certs.is_empty() {
         return (!problems.is_empty()).then(|| Err(problems.join("; ")));
     }
-    Some(emu_avd::system_ca::for_avd(avd, &certs))
+    Some(emu_avd::system_ca::for_image(avd, system_img, &certs))
+}
+
+/// The system image a boot reads: `-system` (or `-image`), else the AVD's (#3592). Only read: a
+/// boot's writes to it stay in memory, as stock's do (it attaches the system image read-only).
+fn system_image(avd: &Avd, opts: &Opts) -> PathBuf {
+    opts.images.system.clone().unwrap_or_else(|| avd.system_image())
+}
+
+/// The user data disk a boot uses: `-data`, else `<avd>/simee/userdata.img` (#3592).
+fn userdata_image(avd: &Avd, opts: &Opts) -> PathBuf {
+    opts.images.data.clone().unwrap_or_else(|| emu_avd::state_dir(&avd.dir).join("userdata.img"))
 }
 
 /// The writes a boot lays over the system disk's in-memory copy: the declared CAs' patch, then
@@ -3052,6 +3068,55 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         ] {
             assert!(text.contains(line), "{line:?} missing from\n{text}");
         }
+    }
+
+    /// `-kernel`, `-ramdisk`, `-system`, `-vendor` and `-data` (#3592) win over the AVD's image and
+    /// its `simee/` user data, each in its stock slot; the images stay read-only, `-data` follows
+    /// `-read-only`, and a missing image the flag names is reported.
+    #[test]
+    fn image_flags_replace_the_avds_images_in_their_slots() {
+        let s = sdk("image-flags");
+        let avd = s.env.load("phone").expect("load");
+        let own = BootPlan::new(&avd, &Opts::default(), None);
+        let mine = s.root.join("mine");
+        std::fs::create_dir_all(&mine).expect("dir");
+        let at = |f: &str| mine.join(f);
+        for f in ["kernel-ranchu", "ramdisk.img", "system.img", "vendor.img"] {
+            std::fs::copy(avd.sysdir.join(f), at(f)).expect("copy");
+        }
+        let images = crate::args::Images {
+            kernel: Some(at("kernel-ranchu")),
+            ramdisk: Some(at("ramdisk.img")),
+            system: Some(at("system.img")),
+            vendor: Some(at("vendor.img")),
+            data: Some(at("userdata.img")),
+        };
+        let p = BootPlan::new(&avd, &Opts { images: images.clone(), ..Opts::default() }, None);
+        assert_eq!((p.kernel.clone(), p.ramdisk.clone()), (at("kernel-ranchu"), at("ramdisk.img")));
+        let disk = |p: &BootPlan, serial: &str| {
+            p.disks.iter().find(|d| d.serial == serial).map(|d| (d.slot, d.path.clone(), d.mode)).expect("disk")
+        };
+        assert_eq!(disk(&p, "system"), (slots::SYSTEM, at("system.img"), DiskMode::Ephemeral));
+        assert_eq!(disk(&p, "vendor"), (slots::VENDOR, at("vendor.img"), DiskMode::Ephemeral));
+        assert_eq!(disk(&p, "userdata"), (slots::USERDATA, at("userdata.img"), DiskMode::Persistent));
+        // The AVD's other disks stay in its simee/ directory, and are made at boot like -data's.
+        assert_eq!(disk(&p, "cache"), disk(&own, "cache"));
+        assert_eq!(disk(&p, "metadata"), disk(&own, "metadata"));
+        assert!(p.missing().is_empty(), "{:?}", p.missing());
+        let ro = BootPlan::new(&avd, &Opts { images: images.clone(), read_only: true, ..Opts::default() }, None);
+        assert_eq!(disk(&ro, "userdata").2, DiskMode::Ephemeral);
+        // A flag only replaces its own file.
+        let only = crate::args::Images { kernel: Some(at("kernel-ranchu")), ..Default::default() };
+        let k = BootPlan::new(&avd, &Opts { images: only, ..Opts::default() }, None);
+        assert_eq!((k.kernel.clone(), k.ramdisk.clone()), (at("kernel-ranchu"), avd.ramdisk()));
+        assert_eq!(
+            k.disks.iter().map(|d| d.path.clone()).collect::<Vec<_>>(),
+            own.disks.iter().map(|d| d.path.clone()).collect::<Vec<_>>()
+        );
+        std::fs::remove_file(at("system.img")).expect("rm");
+        std::fs::remove_file(at("kernel-ranchu")).expect("rm");
+        assert_eq!(p.missing(), [at("kernel-ranchu").as_path(), at("system.img").as_path()]);
+        assert!(p.to_string().contains(&at("vendor.img").display().to_string()), "{p}");
     }
 
     #[test]

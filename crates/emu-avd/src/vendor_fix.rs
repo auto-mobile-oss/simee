@@ -35,10 +35,15 @@ impl Patch {
 /// The fixes for an AVD's image: none (without reading the image) unless one is for its API level;
 /// software mode (x86_64) hands QEMU the image itself and takes no patch.
 pub fn for_avd(avd: &crate::Avd) -> Option<Result<Patch, String>> {
+    for_image(avd, &avd.system_image())
+}
+
+/// [`for_avd`] for the system image at `system_img` instead of the AVD's own (`-system`, #3592).
+pub fn for_image(avd: &crate::Avd, system_img: &Path) -> Option<Result<Patch, String>> {
     if avd.is_x86_64() || vendor_fix::for_api(avd.api_level()).next().is_none() {
         return None;
     }
-    Some(patch(&avd.system_image(), vendor_fix::for_api(avd.api_level())))
+    Some(patch(system_img, vendor_fix::for_api(avd.api_level())))
 }
 
 /// The writes that apply `fixes` to the vendor partition of `system_img` (a GPT disk whose `super`

@@ -26,7 +26,7 @@ const REFUSAL_PREFIX: &str = "refusing stock flags that change what boots";
 
 /// The error for the `Opts::ignored` entries (`-name` or `-name value`) that stock would boot
 /// something else with (`Class::Boot`), or None when there are none. emu refuses them by default:
-/// ignoring `-kernel` or `-system` boots a different device than the script asked for.
+/// ignoring `-sdcard` or `-datadir` boots a different device than the script asked for.
 /// [`LENIENT_FLAG`] ignores them with a warning instead.
 pub fn boot_refusal(ignored: &[String]) -> Option<String> {
     let flags: Vec<&str> = ignored.iter().map(String::as_str).filter(|e| class_of_entry(e) == Class::Boot).collect();
@@ -235,21 +235,7 @@ pub const UNSUPPORTED_SWITCH: &[&str] = &[
     "share-vid",
 ];
 
-pub const BOOT_VALUE: &[&str] = &[
-    "kernel",
-    "ramdisk",
-    "system",
-    "vendor",
-    "data",
-    "initdata",
-    "sdcard",
-    "partition-size",
-    "cache",
-    "datadir",
-    "encryption-key",
-    "image",
-    "init-data",
-];
+pub const BOOT_VALUE: &[&str] = &["initdata", "sdcard", "partition-size", "cache", "datadir", "encryption-key", "init-data"];
 
 pub const BOOT_SWITCH: &[&str] = &["writable-system", "fuchsia"];
 
@@ -374,7 +360,7 @@ mod tests {
 
     #[test]
     fn lookup_classifies_each_kind() {
-        let s = lookup("kernel").expect("kernel");
+        let s = lookup("sdcard").expect("sdcard");
         assert_eq!((s.class, s.takes_value), (Class::Boot, true));
         let s = lookup("writable-system").expect("writable-system");
         assert_eq!((s.class, s.takes_value), (Class::Boot, false));
@@ -390,8 +376,8 @@ mod tests {
     fn boot_flags_are_refused_by_name_and_the_others_are_not() {
         let e = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(boot_refusal(&e(&["-no-skin", "-dns-server 8.8.8.8", "-qemu -m 2"])), None);
-        let m = boot_refusal(&e(&["-kernel /k", "-no-skin", "-writable-system"])).expect("refused");
-        assert!(m.contains("-kernel /k -writable-system") && !m.contains("-no-skin"), "{m}");
+        let m = boot_refusal(&e(&["-sdcard /k", "-no-skin", "-writable-system"])).expect("refused");
+        assert!(m.contains("-sdcard /k -writable-system") && !m.contains("-no-skin"), "{m}");
         assert!(m.contains(LENIENT_FLAG), "{m}");
         for f in BOOT_VALUE.iter().chain(BOOT_SWITCH) {
             assert!(boot_refusal(&e(&[&format!("-{f}")])).is_some(), "-{f}");
@@ -400,9 +386,9 @@ mod tests {
 
     #[test]
     fn the_flag_error_line_finds_either_refusal() {
-        let m = boot_refusal(&["-system s".to_string()]).expect("refused");
+        let m = boot_refusal(&["-sdcard s".to_string()]).expect("refused");
         let out = format!("warning\nemu: error: {m}\n");
-        assert!(flag_error_line(&out).is_some_and(|l| l.contains("-system s")));
+        assert!(flag_error_line(&out).is_some_and(|l| l.contains("-sdcard s")));
         assert_eq!(flag_error_line("unknown option: -x\nplease use -help"), Some("unknown option: -x"));
         assert_eq!(flag_error_line("booting"), None);
     }
@@ -426,7 +412,7 @@ mod tests {
     fn entries_are_classified_by_their_flag() {
         assert_eq!(class_of_entry("-timezone Europe/Paris"), Class::Unsupported);
         assert_eq!(class_of_entry("-no-skin"), Class::Harmless);
-        assert_eq!(class_of_entry("-kernel /k"), Class::Boot);
+        assert_eq!(class_of_entry("-sdcard /k"), Class::Boot);
         assert_eq!(class_of_entry("-qemu -m 2048"), Class::Unsupported);
     }
 }
