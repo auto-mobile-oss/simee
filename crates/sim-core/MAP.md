@@ -193,6 +193,7 @@
 - `tasks.rs` (Android's tasks from `dumpsys activity activities`, #2483: each task's id, user, affinity, activity stack bottom to top, windowing mode and bounds, whichever of the layouts of API 24-36 has them, and the resumed task)
 - `tcc_photos.rs` (an iOS app's Photos access from its `kTCCServicePhotos` and `kTCCServicePhotosAdd` rows: a full grant implies add-only on iOS 27+, a stored full grant is unverified; AutoMobile's iOS 27.0 and 26.5 captures in `testdata/tcc_photos/`, #3639)
 - `textedit.rs` (`type`'s `mode` (keys, paste, auto) and the `clear` and `select` key chords, #1120)
+- `thread_stall.rs` (Android stalls under the 5 s ANR for `hang_watch {threshold_ms}`, #184: the main thread's `stat`, `schedstat` and `wchan` read in one `sh`, the stall detector (no run time or timeslice while runnable or blocked outside `epoll`, or busy at half a core, for the threshold), the threshold check and the poll interval; tests in `thread_stall/tests.rs`)
 - `token.rs` (`same_token`, the constant-time token compare; no entropy source, so it builds on wasm, #3323)
 - `tooling_cleanup.rs` (a cleanup plan as data: candidates, their order, the token that binds a deletion to the reviewed plan, selection of candidates and devices; #864)
 - `tooling_policy.rs` (the tooling approval policy: ask/auto/never per class, the lock file, drift and pins, and the decision that `auto` needs a lock naming the exact revision; #863)

@@ -271,6 +271,7 @@ pub use sim_trace::swift_symbols;
 pub mod tasks;
 pub mod tcc_photos;
 pub mod textedit;
+pub mod thread_stall;
 pub mod thumbnail;
 pub mod token;
 pub mod tooling_cleanup;
