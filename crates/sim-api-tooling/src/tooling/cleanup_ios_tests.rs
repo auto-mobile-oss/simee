@@ -19,6 +19,7 @@ struct World {
     inventory: RefCell<Value>,
     deleted: Rc<RefCell<Vec<String>>>,
     delete: Delete,
+    project: RefCell<Result<sim_apple_tooling::project_pins::ProjectPins, String>>,
 }
 
 fn write(path: &Path, bytes: usize) {
@@ -37,7 +38,7 @@ impl World {
             log.borrow_mut().push(id.to_owned());
             Ok(())
         });
-        let w = World { root, state, inventory: RefCell::new(json!({})), deleted, delete };
+        let w = World { root, state, inventory: RefCell::new(json!({})), deleted, delete, project: RefCell::new(Ok(Default::default())) };
         // One device with an app: caches, tmp and a document that must stay.
         let app = w.device("U1").join("data/Containers/Data/Application/APP1");
         write(&app.join("Library/Caches/blob"), 40_000);
@@ -70,6 +71,7 @@ impl World {
             delete_runtime: &self.delete,
             minute: None,
             now: SystemTime::now(),
+            project: self.project.borrow().clone(),
         }
     }
 }
@@ -247,4 +249,43 @@ fn a_golden_is_never_planned_nor_its_caches_cleared() {
     let kept = ids(&plan, "kept");
     assert!(kept.contains(&("ios_golden", "U1")) && kept.contains(&("sim_runtime", "rt-used")), "{kept:?}");
     assert!(w.device("U1").join("data/Containers/Data/Application/APP1/Library/Caches/blob").exists());
+}
+
+#[test]
+fn a_runtime_the_project_pins_is_kept_from_the_plan_and_the_run() {
+    let w = World::new("pinned");
+    let mut items = w.inventory.borrow()["items"].clone();
+    for i in items.as_array_mut().expect("items") {
+        if i["id"] == "rt-free" {
+            i["platform"] = json!("ios");
+            i["version"] = json!("18.6");
+            i["revision"] = json!("22G86");
+        }
+    }
+    *w.inventory.borrow_mut() = json!({"items": items, "device_sets": []});
+    let token = cleanup(&w.view(), &opts(json!({}))).expect("plan")["plan_token"].as_str().expect("token").to_owned();
+    // The pin lands between the plan and the run: the run checks again.
+    *w.project.borrow_mut() = Ok(sim_apple_tooling::project_pins::parse("runtimes = [\"ios 18.6\"]").expect("pins"));
+    let out = cleanup(&w.view(), &opts(json!({"dry_run": false, "plan_token": token, "confirm": true}))).expect("run");
+    assert!(w.deleted.borrow().is_empty(), "{out}");
+    let rt = out["results"].as_array().expect("results").iter().find(|r| r["id"] == "rt-free").expect("rt-free");
+    assert_eq!(rt["status"], "skipped");
+    assert!(rt["reason"].as_str().expect("reason").contains("tooling.toml"));
+    // A fresh plan keeps it too.
+    let plan = cleanup(&w.view(), &opts(json!({}))).expect("plan");
+    // (The run above cleared U1's caches, and whether an emptied directory still counts bytes
+    // depends on the file system: only the runtime matters here.)
+    assert!(ids(&plan, "candidates").iter().all(|(kind, _)| *kind != "sim_runtime"), "{plan}");
+    let why = plan["kept"].as_array().expect("kept").iter().find(|k| k["id"] == "rt-free").expect("kept");
+    assert!(why["why"].as_str().expect("why").contains("\"ios 18.6\""));
+}
+
+#[test]
+fn a_broken_pin_file_keeps_every_runtime() {
+    let w = World::new("broken");
+    *w.project.borrow_mut() = Err("/p/.simee/tooling.toml (isn't valid TOML)".into());
+    let plan = cleanup(&w.view(), &opts(json!({}))).expect("plan");
+    assert_eq!(ids(&plan, "candidates"), [("sim_cache", "U1")]);
+    let why = plan["kept"].as_array().expect("kept").iter().find(|k| k["id"] == "rt-free").expect("kept");
+    assert!(why["why"].as_str().expect("why").contains("isn't valid TOML"));
 }

@@ -194,6 +194,23 @@ fn without_sizes(out: &mut Value) {
     out["note"] = json!(UNSIZED_NOTE);
 }
 
+/// A runtime the project pins (#3663) is in use by that pin; a pin file that can't be read puts
+/// every runtime in that state. `raw` is the inventory's items, which carry what a pin matches.
+fn pin_runtimes(items: &mut [Item], raw: &[&Value], pins: &Result<sim_apple_tooling::project_pins::ProjectPins, String>) {
+    for i in items.iter_mut().filter(|i| i.source == "sim_runtime") {
+        let pinned = match pins {
+            Ok(p) => raw
+                .iter()
+                .find(|r| r["kind"] == "sim_runtime" && r["id"].as_str() == Some(i.id.as_str()))
+                .is_some_and(|r| p.keeps(r).is_some()),
+            Err(_) => true,
+        };
+        if pinned {
+            i.used_by.push("the project's .simee/tooling.toml".into());
+        }
+    }
+}
+
 /// The note of a listing asked for with `sizes: false`.
 pub const UNSIZED_NOTE: &str = "sizes weren't measured (sizes: false): ask without it for bytes, totals and what a reclaim frees";
 
@@ -366,6 +383,9 @@ fn gather_sized(s: &mut dyn crate::Ctx, platform: Option<Platform>, sizes: bool)
         let (found, more) = crate::storage_leftovers::scan(&host, sizes, now());
         items.extend(found);
         notes.extend(more);
+    }
+    if platform != Some(Platform::Android) {
+        pin_runtimes(&mut items, &raw, &crate::tooling::project_pins());
     }
     // Marks keep every kind of item: recordings and dangling `.ini` files too.
     model::apply_marks(&mut items, &facts.marks);

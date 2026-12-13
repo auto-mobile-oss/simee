@@ -4627,6 +4627,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "simee-core",
+ "toml_edit",
 ]
 
 [[package]]

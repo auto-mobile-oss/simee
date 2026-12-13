@@ -688,3 +688,23 @@ fn snapshot_totals_stay_apart_from_the_grand_total() {
     assert_eq!(v["totals"]["device"]["bytes"], 1_000);
     assert_eq!(v["bytes"], 1_000, "the snapshot's bytes are inside its AVD's already");
 }
+
+#[test]
+fn a_pinned_runtime_is_used_and_not_reclaimable_and_a_broken_pin_file_pins_all() {
+    let inv = json!({"kind": "sim_runtime", "id": "iOS-18-6", "platform": "ios", "version": "18.6", "revision": "22G86"});
+    let other = json!({"kind": "sim_runtime", "id": "iOS-26", "platform": "ios", "version": "26.0", "revision": "23A1"});
+    let raw = [&inv, &other];
+    let pins = sim_apple_tooling::project_pins::parse("runtimes = [\"ios 18.6\"]").expect("pins");
+    let mut items = vec![item("sim_runtime", "iOS-18-6", 8000), item("sim_runtime", "iOS-26", 8000)];
+    pin_runtimes(&mut items, &raw, &Ok(pins));
+    assert!(!items[0].used_by.is_empty() && items[1].used_by.is_empty());
+    assert!(model::protection(&items[0]).expect("protected").contains("tooling.toml"));
+    assert_eq!(model::protection(&items[1]), None);
+
+    let mut items = vec![item("sim_runtime", "iOS-18-6", 8000), item("sim_runtime", "iOS-26", 8000)];
+    pin_runtimes(&mut items, &raw, &Err("tooling.toml (isn't valid TOML)".into()));
+    assert!(items.iter().all(|i| model::protection(i).is_some()));
+    let mut avd = vec![item("avd", "pixel", 1)];
+    pin_runtimes(&mut avd, &raw, &Err("x".into()));
+    assert!(avd[0].used_by.is_empty(), "only runtimes");
+}
