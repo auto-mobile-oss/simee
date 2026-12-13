@@ -1755,3 +1755,78 @@ fn network_clear_turns_inspection_off_every_time() {
     }
     ok(&["button", &avd, "home"]);
 }
+
+/// `a11y_tree` while `observe` holds UiAutomation (#3188, #2114): the dump can't connect, so the
+/// read is refused, naming simee's UI server, its pid and how to release it; after
+/// `observe_stop` the dump reads the screen again. Twice, so the two take turns.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all a11y_tree_names_observe`
+#[test]
+#[ignore = "needs a running AVD; holds UiAutomation while it runs"]
+fn a11y_tree_names_observe_as_the_holder_and_reads_once_it_stops() {
+    let Some(avd) = avd() else { return };
+    // A failure while observe holds the connection would leave the server running for the tests
+    // after this one: stop it, as the last step below does. A no-op once it stopped.
+    struct Restore<'a>(&'a str);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            let _ = sim_api::call_method(&mut sim_api::Session::default(), "observe_stop", &serde_json::json!({"device": self.0}));
+        }
+    }
+    let _restore = Restore(&avd);
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p);
+    let tree = serde_json::json!({"device": avd, "max_nodes": 500});
+    for round in 1..=2 {
+        call("observe", serde_json::json!({"device": avd, "backend": "native"})).unwrap_or_else(|e| panic!("round {round}: observe: {e}"));
+        let held = call("a11y_tree", tree.clone()).expect_err("a11y_tree can't dump while observe holds UiAutomation");
+        assert!(
+            held.contains("another UiAutomation client holds")
+                && held.contains("simee's UI server (pid ")
+                && held.contains("`observe_stop` releases it"),
+            "round {round}: names observe as the holder: {held}"
+        );
+        call("observe_stop", serde_json::json!({"device": avd})).unwrap_or_else(|e| panic!("round {round}: observe_stop: {e}"));
+        let read = call("a11y_tree", tree.clone()).unwrap_or_else(|e| panic!("round {round}: a11y_tree after observe_stop: {e}"));
+        assert!(read["source"] == "uiautomator" && read["nodes"].as_u64() > Some(0), "round {round}: the dump reads the screen: {read}");
+    }
+}
+
+/// emu keeps running while apps stop and start (#3188's emu that stopped mid-run): ten rounds of
+/// `kill {bundle_id}` (am force-stop) on Settings, then `launch` by each backend, the calls that
+/// came last before it stopped, each waiting until Settings is in front (so it has drawn, and
+/// its exit frees GPU memory). After every step the guest still answers. On the renderer of
+/// #3878, an app's GPU process exiting can crash emu (gfxstream's guest-process cleanup in
+/// MoltenVK's `vkFreeMemory`); this is the device check for it.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all emu_keeps_running`
+#[test]
+#[ignore = "needs a running AVD; can stop emu on a renderer without #3878's fix"]
+fn emu_keeps_running_while_apps_are_force_stopped_and_launched() {
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    // Leaves the launcher in front for the tests after this one, as the others that launch do.
+    struct Restore<'a>(&'a str);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            sim(&["button", self.0, "home"]);
+        }
+    }
+    let _restore = Restore(&avd);
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p);
+    let app = "com.android.settings";
+    for round in 1..=10 {
+        for backend in ["native", "stock"] {
+            let step = |what: &str| format!("round {round}, {backend}: {what}");
+            call("kill", serde_json::json!({"device": avd, "bundle_id": app})).unwrap_or_else(|e| panic!("{}: {e}", step("kill")));
+            let launched =
+                call("launch", serde_json::json!({"device": avd, "bundle_id": app, "backend": backend, "wait_foreground": true}))
+                    .unwrap_or_else(|e| panic!("{}: {e}", step("launch")));
+            assert_eq!(launched["backend_used"], backend, "{}: {launched}", step("launch"));
+            let alive = call("getprop", serde_json::json!({"device": avd, "keys": ["sys.boot_completed"]}))
+                .unwrap_or_else(|e| panic!("{}: the guest stopped answering (see <avd>/simee/emu.log): {e}", step("getprop")));
+            assert!(alive.to_string().contains('1'), "{}: {alive}", step("getprop"));
+        }
+    }
+}

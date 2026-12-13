@@ -484,12 +484,25 @@ fn app_info_reads_a_system_app_natively_as_stock_does() {
 /// `crash_app` right after `launch` (#3188): it needs only the app's pid, so the stock path no
 /// longer fails when the front app can't be told yet. Five launches and crashes by stock, then
 /// one native; each one crashed the pid it named, and the report it names, if any, still exists.
+/// Maps' location is denied first: on a new device its first launch asks for it, and the alert
+/// outlives the crashed app and covers the screen for the tests after this one.
 #[test]
 fn crash_app_crashes_an_app_right_after_launch_by_either_backend() {
     let Some(udid) = udid() else { return };
     let _front = front_app();
     let mut session = sim_api::Session::default();
     let app = "com.apple.Maps";
+    // Puts Maps' location permission back to "not asked" and leaves SpringBoard in front, even
+    // when an assertion below fails.
+    struct Restore<'a>(&'a str);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            sim(&["privacy", self.0, "reset", "location", "com.apple.Maps"]);
+            sim(&["button", self.0, "home"]);
+        }
+    }
+    let _restore = Restore(&udid);
+    ok(&["privacy", &udid, "revoke", "location", app]);
     for backend in ["stock", "stock", "stock", "stock", "stock", "native"] {
         let launched = sim_api::call_method(&mut session, "launch", &serde_json::json!({"device": udid, "bundle_id": app}))
             .unwrap_or_else(|e| panic!("launch: {e}"));
@@ -504,5 +517,4 @@ fn crash_app_crashes_an_app_right_after_launch_by_either_backend() {
             assert!(std::path::Path::new(report).exists(), "{report} is gone: {c}");
         }
     }
-    ok(&["button", &udid, "home"]);
 }
