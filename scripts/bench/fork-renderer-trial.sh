@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# One-off trial for #3886: two gfxstream fork releases under the same emu, guest and host.
+#
+#   scripts/bench/fork-renderer-trial.sh --old LIB64 --new LIB64 [--settle S] [--rounds N] [--no-quiet-gate] [--out DIR]
+#
+# Each round boots a new AVD per arm (the order alternates), proves from /proc/<emu>/maps which
+# library it loaded, then scrolls the Settings app with HWUI on GL, on Vulkan, and on Vulkan with
+# every thread of the emu process (not QEMU) confined to CPU 0. CPU is the emu process's own:
+# the renderer, lavapipe and the devices, without QEMU and its vCPUs. It ends with starts and
+# force-stops of a Vulkan app and a shutdown, and records crashes and exit statuses.
+set -uo pipefail
+export SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1
+. "$(dirname "$0")/lib.sh"
+old="" new="" settle=60 port=5700
+while [ $# -gt 0 ]; do
+  case $1 in
+    --old) old=$2; shift 2 ;;
+    --new) new=$2; shift 2 ;;
+    --settle) settle=$2; shift 2 ;;
+    *) bench_opt "$@"; shift "$BENCH_SHIFT" ;;
+  esac
+done
+for d in "$old" "$new"; do [ -f "$d/libgfxstream_backend.so" ] || bench_die "no libgfxstream_backend.so in '$d'"; done
+android_env
+image_dir system-images/android-36/default/x86_64
+android_port "$port"
+bench_start fork-renderer-trial
+emu_ready
+simee_ready
+serial=emulator-$port
+evidence="$BENCH_OUT/evidence"
+mkdir -p "$evidence"
+bad=0
+problem() { bad=$((bad + 1)); echo "round $BENCH_ROUND $ARM: $*" | tee -a "$evidence/problems.txt" >&2; }
+sh_() { with_timeout "$BENCH_ADB" -s "$serial" shell "$@" 2>/dev/null | tr -d '\r'; }
+shot() { with_timeout "$BENCH_ADB" -s "$serial" exec-out screencap -p >"$evidence/$BENCH_ROUND-$ARM-$1.png" 2>/dev/null; }
+# threads FILE: CPU ticks of every live thread, and of the whole process (ended threads included).
+threads() {
+  python3 -I - "$BOOT_PID" >"$1" <<'PY'
+import json, os, sys
+pid = sys.argv[1]
+def ticks(path):
+    s = open(path).read()
+    comm = s[s.index('(') + 1:s.rindex(')')]
+    f = s[s.rindex(')') + 2:].split()
+    return comm, int(f[11]) + int(f[12])
+out = {'process': ticks(f'/proc/{pid}/stat')[1], 'threads': {}}
+for t in os.listdir(f'/proc/{pid}/task'):
+    try:
+        out['threads'][t] = ticks(f'/proc/{pid}/task/{t}/stat')
+    except OSError:
+        pass
+json.dump(out, sys.stdout)
+PY
+}
+# cpu_between A B: "process llvmpipe other" CPU seconds; the threads' breakdown goes to $3.
+cpu_between() {
+  python3 -I - "$1" "$2" "$3" <<'PY'
+import collections, json, os, re, sys
+a, b = (json.load(open(p)) for p in sys.argv[1:3])
+tck = os.sysconf('SC_CLK_TCK')
+by = collections.Counter()
+for t, (comm, n) in b['threads'].items():
+    old = a['threads'].get(t)
+    by[re.sub(r'[-:]?\d+$', '', comm)] += n - (old[1] if old else 0)
+total = (b['process'] - a['process']) / tck
+lp = sum(n for c, n in by.items() if 'llvmpipe' in c) / tck
+json.dump({c: n / tck for c, n in by.most_common()}, open(sys.argv[3], 'w'))
+print(f'{total:.2f} {lp:.2f} {total - lp:.2f}')
+PY
+}
+app=com.android.settings
+# scroll NAME HWUI: the Settings app, restarted on that HWUI pipeline, scrolled.
+scroll() {
+  local name=$1 hwui=$2 i stats pipe frames total lp other p t="$evidence/$BENCH_ROUND-$ARM-$1"
+  sh_ setprop debug.hwui.renderer "$hwui"
+  sh_ am force-stop $app
+  sh_ am start -W -n $app/.Settings >/dev/null
+  sleep 4
+  shot "$name"
+  sh_ dumpsys gfxinfo $app reset >/dev/null
+  threads "$BENCH_WORK/a.json"
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    sh_ input swipe 360 1000 360 300 250
+    sleep 0.6
+    sh_ input swipe 360 300 360 1000 250
+    sleep 0.6
+  done
+  threads "$BENCH_WORK/b.json"
+  stats=$(sh_ dumpsys gfxinfo $app)
+  printf '%s\n' "$stats" >"$t.gfxinfo.txt"
+  read -r total lp other < <(cpu_between "$BENCH_WORK/a.json" "$BENCH_WORK/b.json" "$t.threads.json")
+  pipe=$(printf '%s\n' "$stats" | sed -n 's/^ *Pipeline=//p' | head -1)
+  frames=$(printf '%s\n' "$stats" | sed -n 's/^Total frames rendered: //p' | head -1)
+  echo "$BENCH_ROUND $ARM $name pipeline: $pipe" >>"$evidence/facts.txt"
+  case $hwui:$pipe in skiavk:*Vulkan* | skiagl:*OpenGL*) ;; *) problem "$name ran on pipeline '$pipe'" ;; esac
+  bench_sample "$ARM" "$name: emu CPU, s" "${total:-failed}"
+  bench_sample "$ARM" "$name: emu CPU without lavapipe's threads, s" "${other:-failed}"
+  bench_sample "$ARM" "$name: frames" "${frames:-failed}"
+  if [ "${frames:-0}" -gt 0 ]; then
+    bench_sample "$ARM" "$name: emu CPU per frame, ms" "$(awk -v c="$total" -v f="$frames" 'BEGIN { printf "%.3f", c * 1000 / f }')"
+    bench_sample "$ARM" "$name: emu CPU per frame without lavapipe's threads, ms" "$(awk -v c="$other" -v f="$frames" 'BEGIN { printf "%.3f", c * 1000 / f }')"
+  else
+    problem "$name: no frames"
+  fi
+  for p in 50 90 99; do
+    bench_sample "$ARM" "$name: frame time p$p, ms" "$(printf '%s\n' "$stats" | sed -n "s/^${p}th percentile: \([0-9]*\)ms.*/\1/p" | head -1)"
+  done
+}
+measure() {
+  ARM=$1
+  local lib64=$2 avd="bench-fork-$$-$BENCH_ROUND-$1" log="$evidence/$BENCH_ROUND-$1-emu.log" loaded want got i rc=running crashes
+  avd_create "$avd" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd 720x1280@320
+  if ! android_boot "emu:EMU_QEMU=$EMU_QEMU,SIMEE_RENDERER=$lib64" "$avd" "$port" "$log" -accel on; then
+    problem "no boot"
+    bench_sample "$ARM" "cold boot, s" failed
+    android_stop "$BOOT_PID" "$port"
+    avd_delete "$avd"
+    return 0
+  fi
+  bench_sample "$ARM" "cold boot, s" "$BOOT_S"
+  grep -q 'guest CPU on KVM' "$log" || problem "no 'guest CPU on KVM' line"
+  loaded=$(awk '/libgfxstream_backend/ { print $6; exit }' "/proc/$BOOT_PID/maps")
+  want=$(sha256sum <"$lib64/libgfxstream_backend.so")
+  got=$(sha256sum <"${loaded:-/dev/null}")
+  [ "$want" = "$got" ] || problem "loaded '$loaded', not $lib64's library"
+  {
+    echo "$BENCH_ROUND $ARM loaded: $loaded ${got%% *}"
+    echo "$BENCH_ROUND $ARM vulkan: $(awk '{ print $6 }' "/proc/$BOOT_PID/maps" | grep -iE 'lvp|lavapipe|swiftshader|vulkan' | sort -u | tr '\n' ' ')"
+    echo "$BENCH_ROUND $ARM guest: egl=$(sh_ getprop ro.hardware.egl) vulkan=$(sh_ getprop ro.hardware.vulkan) hwui=$(sh_ getprop debug.hwui.renderer)"
+  } >>"$evidence/facts.txt"
+  sleep "$settle"
+  shot launcher
+  with_timeout "$BENCH_SIMEE" screenshot "$avd" "$evidence/$BENCH_ROUND-$ARM-host.png" >/dev/null 2>&1 || problem "simee screenshot failed"
+  bench_sample "$ARM" "memory: RSS of the process tree, MB" "$(rss_mb "$BOOT_PID")"
+  scroll gl skiagl
+  scroll vulkan skiavk
+  # A Vulkan app killed while it starts, the shape of #3878's crash.
+  for i in 1 2 3 4 5 6; do
+    sh_ am start -n $app/.Settings >/dev/null
+    sleep 0.6
+    sh_ am force-stop $app
+  done
+  sleep 2
+  kill -0 "$BOOT_PID" 2>/dev/null || problem "emu died in the force-stop loop"
+  taskset -a -c -p 0 "$BOOT_PID" >/dev/null || problem "taskset failed"
+  scroll vulkan-one-cpu skiavk
+  [ "$(sh_ getprop sys.boot_completed)" = 1 ] || problem "the guest stopped answering"
+  sh_ logcat -d -b crash >"$evidence/$BENCH_ROUND-$ARM-crash.txt"
+  crashes=$(grep -cE 'FATAL EXCEPTION|Fatal signal' "$evidence/$BENCH_ROUND-$ARM-crash.txt")
+  bench_sample "$ARM" "guest crashes logged" "$crashes"
+  # Shutdown, and emu's exit status.
+  "$BENCH_ADB" -s "$serial" emu kill >/dev/null 2>&1
+  for i in $(seq 1 300); do kill -0 "$BOOT_PID" 2>/dev/null || break; sleep 0.1; done
+  if kill -0 "$BOOT_PID" 2>/dev/null; then problem "still running 30 s after emu kill"; else wait "$BOOT_PID"; rc=$?; fi
+  echo "$BENCH_ROUND $ARM exit status: $rc" >>"$evidence/facts.txt"
+  [ "$rc" = 0 ] || problem "exit status $rc"
+  android_stop "$BOOT_PID" "$port"
+  avd_delete "$avd"
+}
+lscpu >"$evidence/lscpu.txt"
+for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
+  if [ $((BENCH_ROUND % 2)) = 1 ]; then measure old "$old"; measure new "$new"; else measure new "$new"; measure old "$old"; fi
+  cp "$BENCH_SAMPLES" "$evidence/samples.tsv"
+done
+bench_finish old,new "GitHub runner, not publishable; $(sed -n 's/^Model name: *//p' "$evidence/lscpu.txt")"
+cat "$evidence/facts.txt"
+[ "$bad" = 0 ] || { echo "$bad problem(s):"; cat "$evidence/problems.txt"; exit 1; }
