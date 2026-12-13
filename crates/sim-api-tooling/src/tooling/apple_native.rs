@@ -11,7 +11,7 @@
 //! - **MobileAsset runtimes** (iOS 18 and later, `cryptexDiskImage`) have no link in the catalog;
 //!   that is a [`Miss::Absent`] for the catalog source, and `auto` falls back to `xcodebuild`.
 //! - **Bounds**: a download stops at the catalog's stated size, which must be at most
-//!   [`runtime_fetch::MAX_IMAGE_BYTES`].
+//!   [`MAX_IMAGE_BYTES`](sim_apple_tooling::runtime_fetch::MAX_IMAGE_BYTES).
 
 use std::cell::OnceCell;
 use std::path::Path;
