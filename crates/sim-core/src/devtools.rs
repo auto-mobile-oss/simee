@@ -621,6 +621,11 @@ pub const PANELS: &[PanelInfo] = &[
         name: "Actions",
         summary: "every dispatched action with when it ran, how long it took and whether it changed anything visible; pause and step",
     },
+    PanelInfo {
+        id: "elements",
+        name: "Elements",
+        summary: "simee's own element tree with inspect mode: the selected element's box and styles with their theme tokens",
+    },
 ];
 
 /// Where the host docks in the window.

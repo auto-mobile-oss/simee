@@ -451,6 +451,19 @@ pub const XCODE_CORE_SIMULATOR_DIRS: &[&str] = &[
 /// A framework's plists that carry its version, in the order to read them.
 pub const FRAMEWORK_VERSION_PLISTS: &[&str] = &["Versions/A/Resources/version.plist", "Versions/A/Resources/Info.plist"];
 
+/// Whether this build can encode H.264 (`simee_encode::available()`), and what a person does when
+/// it can't (#3657): `{h264, encoder, reason}`. macOS always has VideoToolbox; Linux has OpenH264
+/// when built with the `openh264` feature; Windows builds the encoder but has no frame source yet.
+pub fn encoder_report(os: HostOs, available: bool) -> Value {
+    let (encoder, reason) = match (os, available) {
+        (HostOs::MacOs, _) => (Some("VideoToolbox"), None),
+        (HostOs::Linux, true) => (Some("OpenH264"), None),
+        (HostOs::Linux, false) => (None, Some("this build has no H.264 encoder; rebuild with --features openh264")),
+        (HostOs::Windows, _) => (None, Some("H.264 encoding on Windows waits for the Android frame source (#250)")),
+    };
+    json!({"h264": available, "encoder": encoder, "reason": reason})
+}
+
 /// Dotted versions compared number by number (`1200.10` is newer than `1200.9`); `None` when
 /// either has a part that isn't a number.
 pub fn compare_versions(a: &str, b: &str) -> Option<Ordering> {

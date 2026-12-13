@@ -227,6 +227,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "doctor",
         r#"{os: "mac_os"|"linux"|"windows", arch: string, chip: object, macos: object, xcode: object, hypervisor: object, health: object|null,
+            encoder: {h264: boolean, encoder: string|null, reason: string|null},
             features: [{id: string, name: string, platform: string, on: boolean, reason: string}], floors: [object],
             findings: [{area: string, id: string, status: "ok"|"info"|"warn"|"fail", finding: string,
                 fix: {kind: "command", command: string} | {kind: "method", method: string, params: object} | {kind: "doc", doc: string}|null}],
@@ -633,6 +634,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "a11y_element",
         "{source: \"ax\"|\"uiautomator\", read_ms: number, x: number, y: number, element: object|null, ancestors: [object], center?: {x: number, y: number}}",
+    ),
+    (
+        "a11y_audit",
+        r#"{source: string, passed: boolean, fail_on: "error"|"warning"|"never", findings: [object], summary: {*: number}, truncated?: {total: number, omitted: number, omitted_by_rule: {*: number}}, not_evaluated: [{rule: string, reason: string}], scale?: number, baseline?: {name: string, mode: "record"|"compare"}, baseline_diff?: {new: [object], fixed: [object], unchanged: number}, backend_used?: string, fallback_reason?: string}"#,
     ),
     ("tap", r#"null|{backend_used: string, fallback_reason?: string}"#),
     ("swipe", r#"null|{backend_used: string, fallback_reason?: string}"#),

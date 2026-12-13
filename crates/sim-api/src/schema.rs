@@ -408,6 +408,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "settle_ms"
         | "lines"
         | "clipboard_settle_ms" => Int,
+        // a11y_audit (#672): rule names, a baseline's name and how it is used, what fails the run.
+        "rules" if method == "a11y_audit" => Strings,
+        "fail_on" => Str,
         // a11y_tree (#671)
         "flat" | "interactive_only" => Bool,
         "max_nodes" => Int,
@@ -936,7 +939,7 @@ mod tests {
 
     #[test]
     fn android_app_methods_advertise_package_as_bundle_ids_alias() {
-        for method in ["launch", "terminate", "uninstall", "mem_meminfo", "kill", "memory_warning", "privacy"] {
+        for method in ["launch", "terminate", "uninstall", "mem_meminfo", "hang_watch", "kill", "memory_warning", "privacy"] {
             let s = schema(method);
             assert_eq!(s["properties"]["package"]["type"], "string", "{method}");
             let bundle = s["properties"]["bundle_id"]["description"].as_str().unwrap_or_default();
@@ -1108,7 +1111,7 @@ mod tests {
             (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| {
                 Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?, crate::ui_trace::relaunch(p)?))
             })),
-            (Platform::Ios, "hang_watch") => text(crate::ios_hang::action(p)),
+            (_, "hang_watch") => text(crate::ios_hang::action(p)),
             // Android's `settle` reads what iOS's does.
             (Platform::Android, "settle") => text(crate::settle::options(p)),
             // It needs a platform to read the rest.
@@ -1119,6 +1122,7 @@ mod tests {
             })),
             (_, "a11y_tree") => text(crate::a11y::options(p)),
             (_, "a11y_element") => text(crate::a11y::check_display(p)),
+            (_, "a11y_audit") => text(crate::a11y_audit::options(p)),
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
             (_, "screenshot_compare") => text(crate::compare::shot_options(p)),
             (_, "screen_compare") => text(crate::compare::screen_options(p)),

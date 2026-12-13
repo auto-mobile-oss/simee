@@ -18,6 +18,7 @@
 //! macOS hosts; elsewhere they fail with a clear reason.
 
 mod a11y;
+mod a11y_audit;
 mod add_files;
 mod android;
 mod android_app_ops;
@@ -37,6 +38,7 @@ mod android_display_profile;
 mod android_fault;
 mod android_files;
 mod android_fingerprint;
+mod android_hang;
 mod android_haptics;
 mod android_ime;
 mod android_intent;

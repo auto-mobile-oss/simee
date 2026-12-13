@@ -26,12 +26,13 @@ impl Spring {
 
     /// Step `dt` seconds toward `target`. `smooth_time` is the time constant: about how long
     /// the spring takes to cover most of the distance (`omega = 2 / smooth_time`). A
-    /// non-positive `smooth_time` or `dt` snaps (resp. holds).
+    /// non-positive or non-finite `smooth_time` snaps; a non-positive or non-finite `dt`, or a
+    /// non-finite `target`, holds, so the state never turns NaN.
     pub fn step(&mut self, target: f64, smooth_time: f64, dt: f64) {
-        if dt <= 0.0 {
+        if !(dt > 0.0 && dt.is_finite()) || !target.is_finite() {
             return;
         }
-        if smooth_time <= 1e-9 {
+        if smooth_time.is_nan() || smooth_time <= 1e-9 || smooth_time.is_infinite() {
             *self = Spring::at_rest(target);
             return;
         }
@@ -161,6 +162,7 @@ impl Framing {
     /// anchor never moves the camera, and a leaving one is followed without a jump).
     pub fn correction(&self, target: [f64; 2]) -> [f64; 2] {
         let one = |t: f64, a: f64, dz: f64| {
+            let dz = if dz.is_nan() { 0.0 } else { dz.max(0.0) };
             let d = t - a;
             if d > dz {
                 d - dz
@@ -180,7 +182,10 @@ impl Framing {
         let c = self.correction(target);
         let ty = (fov_y * 0.5).tan();
         let tx = ty * aspect;
-        [(c[0] * tx).atan(), (c[1] * ty).atan()]
+        // NDC is linear in the tangent of the angle off the axis, so turn by the difference of
+        // the angles to the target and to where it should land (not the angle of the offset).
+        let turn = |t: f64, c: f64, k: f64| (t * k).atan() - ((t - c) * k).atan();
+        [turn(target[0], c[0], tx), turn(target[1], c[1], ty)]
     }
 }
 
@@ -269,9 +274,99 @@ mod tests {
         }
         let other = Handheld { seed: 8, ..h };
         assert_ne!(h.at(1.3), other.at(1.3));
-        // Smooth: a tiny step moves it a tiny amount.
-        let d = (h.at(1.0).position[0] - h.at(1.0 + 1e-4).position[0]).abs();
-        assert!(d < 1e-4);
+        // Smooth, including across a lattice point (t = k / frequency): a tiny step moves it a
+        // tiny amount.
+        for k in [1.0, 2.0, 5.0] {
+            let t = k / h.frequency;
+            for dt in [-1e-4, 1e-4] {
+                let (a, b) = (h.at(t), h.at(t + dt));
+                for i in 0..3 {
+                    assert!((a.position[i] - b.position[i]).abs() < 1e-4);
+                    assert!((a.rotation[i] - b.rotation[i]).abs() < 1e-4);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn handheld_values_are_pinned() {
+        // Exact IEEE operations only, so these hold on every platform.
+        let h = Handheld { seed: 7, position: 0.02, rotation: 0.01, frequency: 1.5 };
+        let want = [
+            (
+                0.0,
+                [-0.01708118405676603, -0.00440681006434914, -0.019328468218873757],
+                [0.008015213612137669, 0.0016586058605615617, -0.0009511620997706327],
+            ),
+            (
+                0.5,
+                [0.015622070406583087, -0.010541471159446774, 0.0038708868819149257],
+                [-0.007770131188554463, 0.007816215175509402, 0.00552480814541933],
+            ),
+            (
+                1.3,
+                [-0.01280818468332006, 0.008360915096861082, 0.007768501653664042],
+                [-0.007237548129936129, 0.009495262118059076, -0.003148108535256704],
+            ),
+        ];
+        for (t, position, rotation) in want {
+            assert_eq!(h.at(t), Shake { position, rotation }, "t {t}");
+        }
+    }
+
+    #[test]
+    fn spring_ignores_non_finite_input() {
+        let start = Spring { value: 1.0, velocity: 2.0 };
+        for dt in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut s = start;
+            s.step(5.0, 0.5, dt);
+            assert_eq!(s, start, "dt {dt}");
+        }
+        for smooth in [f64::NAN, f64::INFINITY] {
+            let mut s = start;
+            s.step(5.0, smooth, 0.1);
+            assert_eq!(s, Spring::at_rest(5.0), "smooth {smooth}");
+        }
+        for target in [f64::NAN, f64::INFINITY] {
+            let mut s = start;
+            s.step(target, 0.5, 0.1);
+            assert_eq!(s, start, "target {target}");
+        }
+    }
+
+    #[test]
+    fn dead_zone_clamps_negative_and_nan() {
+        let neg = Framing { anchor: [0.0, 0.0], dead_zone: [-0.5, f64::NAN] };
+        assert_eq!(neg.correction([0.3, -0.2]), [0.3, -0.2]);
+        assert_eq!(neg.correction([0.0, 0.0]), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn aim_delta_off_center_anchor_lands_on_zone_edge() {
+        let f = Framing { anchor: [1.0 / 3.0, 1.0 / 3.0], dead_zone: [0.1, 0.1] };
+        let (fov, aspect) = (0.9_f64, 16.0 / 9.0);
+        let ty = (fov / 2.0).tan();
+        let tx = ty * aspect;
+        let d = f.aim_delta([0.6, 0.0], fov, aspect);
+        assert!((d[0] - 0.1195).abs() < 1e-3, "{}", d[0]);
+        for target in [[0.6, -0.4], [0.95, 0.9], [-0.8, 0.0], [0.0, 0.7]] {
+            let d = f.aim_delta(target, fov, aspect);
+            // Turn by the delta and re-project: the target's NDC is tan(angle off axis) / k.
+            let after = [((target[0] * tx).atan() - d[0]).tan() / tx, ((target[1] * ty).atan() - d[1]).tan() / ty];
+            let c = f.correction(target);
+            for i in 0..2 {
+                let want = target[i] - c[i];
+                assert!((after[i] - want).abs() < 1e-9, "{target:?} axis {i}: {after:?}");
+            }
+            // And it sits on the zone's edge or inside it.
+            let rest = f.correction(after);
+            assert!(rest[0].abs() < 1e-9 && rest[1].abs() < 1e-9, "{after:?}");
+        }
+        // With no dead zone the target converges onto the anchor without oscillating.
+        let f0 = Framing { dead_zone: [0.0, 0.0], ..f };
+        let d = f0.aim_delta([0.95, 0.0], fov, aspect);
+        let after = ((0.95 * tx).atan() - d[0]).tan() / tx;
+        assert!((after - 1.0 / 3.0).abs() < 1e-9, "{after}");
     }
 
     #[test]
@@ -319,7 +414,7 @@ mod tests {
             let d = f.aim_delta(ndc, fov, aspect)[0];
             yaw.step(yaw.value + d, 0.15, dt);
         }
-        assert!(worst < 0.5, "{worst}");
+        assert!(worst < 0.1, "{worst}");
         // The camera stopped moving once the target is back inside the zone.
         assert_eq!(f.aim_delta([0.04, -0.04], fov, aspect), [0.0, 0.0]);
     }
