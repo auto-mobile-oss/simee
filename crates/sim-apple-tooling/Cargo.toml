@@ -15,6 +15,10 @@ include = ["/Cargo.toml", "/LICENSE", "/src", "/testdata"]
 [lib]
 doctest = false
 
+[features]
+# `fake_http`, a local HTTP server for other crates' tests of the runtime download.
+testing = []
+
 [dependencies]
 # `xcode_pkg` and `xip`: the xar table of contents is zlib.
 flate2.workspace = true

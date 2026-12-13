@@ -28,6 +28,7 @@
 pub mod android_setup;
 pub mod apple;
 pub mod apple_change;
+pub mod apple_native;
 pub mod change;
 pub mod check;
 pub mod cleanup;
@@ -85,13 +86,16 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
         "tooling_check" => {
             let opts = check::options(p)?;
             if opts.platform == Some("ios") {
-                return apple::check(opts.offline);
+                let mut out = apple::check(opts.offline)?;
+                add_project(&mut out);
+                return Ok(out);
             }
             let (scan, _) = scan_now(s, Sizes::None);
             let items = inventory(&scan, None)?;
             let mut out = check::run(scan.sdk_root.as_deref(), &items, &opts, crate::state_dir().as_deref())?;
             if opts.platform.is_none() && cfg!(target_os = "macos") {
                 out["apple"] = apple::check(opts.offline).unwrap_or_else(|e| json!({"error": e}));
+                add_project(&mut out["apple"]);
             }
             Ok(out)
         }
@@ -108,11 +112,13 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
         "tooling_install" => install_into(&s.android_env().sdk_or_default(), p),
         "tooling_stage" if apple_change::is_ios(p) => {
             let o = apple_change::stage_options(p)?;
-            apple_change::stage(&apple_view(&state_dir()?), &o)
+            let curl = sim_apple_tooling::runtime_fetch::Curl::default();
+            apple_change::stage(&apple_view(&state_dir()?, &curl), &o)
         }
         "tooling_apply" if apple_change::is_ios(p) => {
             let o = apple_change::apply_options(p)?;
-            apple_change::apply(&apple_view(&state_dir()?), &o)
+            let curl = sim_apple_tooling::runtime_fetch::Curl::default();
+            apple_change::apply(&apple_view(&state_dir()?, &curl), &o)
         }
         "tooling_stage" => {
             let o = change::stage_options(p)?;
@@ -195,7 +201,10 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
             sim_apple_tooling::xcode_host::invalidate();
             let out = if method == "tooling_setup" { setup::run(&v, &o) } else { setup::plan(&v, &o) };
             sim_apple_tooling::xcode_host::invalidate();
-            out
+            out.map(|mut out| {
+                add_project(&mut out);
+                out
+            })
         }
         "tooling_xcode" => {
             let (developer_dir, unpin) = xcode::options(p)?;
@@ -281,6 +290,24 @@ pub(crate) fn project_pins() -> Result<sim_apple_tooling::project_pins::ProjectP
     found.pins.clone().map_err(|_| found.explain())
 }
 
+/// The working directory's `.simee/tooling.toml` pins against what is installed: `project` in an
+/// Apple check or setup plan (#3663). Nothing when the project pins nothing; an unreadable file
+/// says so (its pins are unknown, so no drift is claimed).
+pub(crate) fn add_project(out: &mut Value) {
+    let Some(found) = std::env::current_dir().ok().and_then(|d| sim_apple_tooling::project_pins::read_up(&d)) else { return };
+    out["project"] = match &found.pins {
+        Err(_) => json!({"file": found.file, "error": found.explain()}),
+        Ok(pins) => match apple::inventory(None, Sizes::None) {
+            Ok(inv) => {
+                let mut d = pins.drift(inv["items"].as_array().map_or(&[][..], Vec::as_slice));
+                d["file"] = json!(found.file);
+                d
+            }
+            Err(e) => json!({"file": found.file, "error": e}),
+        },
+    };
+}
+
 /// What Android's setup plans from on this host: the OS, the image ABI, the Windows Hypervisor
 /// Platform's state (Windows) and which packages the SDK at `root` has. The renderer is planned
 /// where simee renders with it: not on Windows, whose boot is #2250's.
@@ -312,7 +339,7 @@ fn android_setup_facts(root: &Path, req: &sim_core::android_setup::Request) -> s
 }
 
 /// What a `tooling_stage` or `tooling_apply` with `platform: ios` reads and runs on this host.
-fn apple_view(state: &Path) -> apple_change::AppleChangeView<'_> {
+fn apple_view<'a>(state: &'a Path, fetch: &'a dyn sim_apple_tooling::runtime_fetch::Fetch) -> apple_change::AppleChangeView<'a> {
     apple_change::AppleChangeView {
         state,
         inventory: Box::new(|sized| {
@@ -324,6 +351,16 @@ fn apple_view(state: &Path) -> apple_change::AppleChangeView<'_> {
         minute: change::local_minute(),
         poll: std::time::Duration::from_secs(2),
         arm64: cfg!(target_arch = "aarch64"),
+        native: apple_native::Native {
+            fetch,
+            // A mirror of Apple's catalog, for a farm that reaches it through one.
+            catalog_url: std::env::var("SIMEE_RUNTIME_CATALOG_URL")
+                .ok()
+                .filter(|u| !u.trim().is_empty())
+                .unwrap_or_else(|| sim_apple_tooling::runtime_fetch::CATALOG_URL.to_owned()),
+            cache_default: std::env::var("SIMEE_RUNTIME_CACHE").ok(),
+            arch: sim_apple_tooling::runtime_catalog::Arch::host(),
+        },
     }
 }
 

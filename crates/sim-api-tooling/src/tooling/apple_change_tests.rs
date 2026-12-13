@@ -70,6 +70,10 @@ struct World {
     arm64: bool,
     runner: Runner,
     free_fn: Free,
+    /// Whether `xcodebuild -license check` passes.
+    license: Rc<Cell<bool>>,
+    curl: sim_apple_tooling::runtime_fetch::Curl,
+    catalog_url: RefCell<String>,
 }
 
 impl World {
@@ -81,9 +85,18 @@ impl World {
         let ran: Rc<RefCell<Vec<Vec<String>>>> = Rc::new(RefCell::new(Vec::new()));
         let download = Rc::new(Cell::new(Download::Ok));
         let (log, mode, inv) = (Rc::clone(&ran), Rc::clone(&download), Rc::clone(&inventory));
+        let license = Rc::new(Cell::new(true));
+        let lic = Rc::clone(&license);
         let runner = Box::new(move |_id: &str, argv: &[String]| {
             log.borrow_mut().push(argv.to_vec());
             match argv.first().map(String::as_str) {
+                Some("xcodebuild") if argv.get(1).map(String::as_str) == Some("-license") => {
+                    if lic.get() {
+                        Exec::Done
+                    } else {
+                        Exec::Failed { status: "exit status: 1".into(), tail: "license not accepted".into() }
+                    }
+                }
                 Some("xcodebuild") => {
                     let arm64 = argv.iter().any(|a| a == "arm64");
                     let dir = PathBuf::from(&argv[argv.iter().position(|a| a == "-exportPath").expect("exportPath") + 1]);
@@ -121,7 +134,29 @@ impl World {
         });
         let free = Rc::new(Cell::new(None));
         let f = Rc::clone(&free);
-        World { _root: root, state, inventory, ran, download, free, arm64: true, runner, free_fn: Box::new(move |_| f.get()) }
+        World {
+            _root: root,
+            state,
+            inventory,
+            ran,
+            download,
+            free,
+            arm64: true,
+            runner,
+            free_fn: Box::new(move |_| f.get()),
+            license,
+            curl: Default::default(),
+            catalog_url: RefCell::new(String::new()),
+        }
+    }
+
+    fn native(&self) -> Native<'_> {
+        Native {
+            fetch: &self.curl,
+            catalog_url: self.catalog_url.borrow().clone(),
+            cache_default: None,
+            arch: sim_apple_tooling::runtime_catalog::Arch::Arm64,
+        }
     }
 
     fn view(&self) -> AppleChangeView<'_> {
@@ -134,6 +169,7 @@ impl World {
             minute: None,
             poll: Duration::from_millis(1),
             arm64: self.arm64,
+            native: self.native(),
         }
     }
 
@@ -155,10 +191,15 @@ impl World {
     fn commands(&self) -> Vec<String> {
         self.ran.borrow().iter().map(|a| rt::command(a)).collect()
     }
+
+    /// The commands that download or add something (not the license probe).
+    fn changes(&self) -> Vec<String> {
+        self.commands().into_iter().filter(|c| !c.contains("-license")).collect()
+    }
 }
 
 fn stage_opts(items: &[&str], confirm: bool) -> StageOptions {
-    let mut p = json!({"platform": "ios", "items": items, "confirm": confirm});
+    let mut p = json!({"platform": "ios", "items": items, "confirm": confirm, "source": "xcodebuild"});
     if items.is_empty() {
         p["items"] = Value::Null;
     }
@@ -389,6 +430,7 @@ fn no_limit(_: &Path) -> Option<u64> {
 
 /// A view over `state` and the fixture's inventory that another thread can build for itself.
 fn bare_view<'a>(state: &'a Path, run: &'a dyn Fn(&str, &[String]) -> Exec) -> AppleChangeView<'a> {
+    static CURL: std::sync::OnceLock<sim_apple_tooling::runtime_fetch::Curl> = std::sync::OnceLock::new();
     AppleChangeView {
         state,
         inventory: Box::new(|_| Ok(fixture())),
@@ -398,6 +440,12 @@ fn bare_view<'a>(state: &'a Path, run: &'a dyn Fn(&str, &[String]) -> Exec) -> A
         minute: None,
         poll: Duration::from_millis(1),
         arm64: true,
+        native: Native {
+            fetch: CURL.get_or_init(Default::default),
+            catalog_url: String::new(),
+            cache_default: None,
+            arch: sim_apple_tooling::runtime_catalog::Arch::Arm64,
+        },
     }
 }
 
@@ -508,4 +556,258 @@ fn apply_with_nothing_staged_says_when_apples_tools_are_missing() {
     // On a Mac with nothing staged: no results, not an error.
     let r = apply(&w.view(), &apply_opts(json!({}))).expect("apply");
     assert_eq!(r["results"], json!([]));
+}
+
+// The catalog and cache sources (#3663), against a local server: no request leaves this machine.
+mod native_sources {
+    use sim_apple_tooling::fake_http::Server;
+
+    use super::*;
+
+    const BUILD: &str = "24K122";
+    const PATH: &str = "/downloads/AppleTVSimulatorRuntime_27.2.dmg";
+
+    /// A catalog with one tvOS runtime: a disk image on `server` of `size` bytes, or, with
+    /// `mobile_asset`, a cryptex that has no link.
+    fn catalog(server: &str, size: usize, mobile_asset: bool) -> String {
+        let delivery = if mobile_asset {
+            "<key>downloadMethod</key><string>mobileAsset</string>".to_owned()
+        } else {
+            format!("<key>source</key><string>{server}{PATH}</string>")
+        };
+        let content = if mobile_asset { "cryptexDiskImage" } else { "diskImage" };
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>downloadables</key><array><dict>
+<key>category</key><string>simulator</string><key>contentType</key><string>{content}</string>
+<key>fileSize</key><integer>{size}</integer><key>identifier</key><string>com.apple.dmg.AppleTVSimulatorSDK27_2</string>
+<key>name</key><string>tvOS 27.2 Simulator Runtime</string><key>platform</key><string>com.apple.platform.appletvos</string>
+<key>simulatorVersion</key><dict><key>buildUpdate</key><string>{BUILD}</string><key>version</key><string>27.2</string></dict>
+{delivery}<key>version</key><string>27.2.0.1</string></dict></array></dict></plist>"#
+        )
+    }
+
+    fn image() -> Vec<u8> {
+        (0..150_000u32).map(|i| (i % 253) as u8).collect()
+    }
+
+    /// A server with the image at [`PATH`] and the catalog at `/index.plist`.
+    fn serve(image: &[u8], mobile_asset: bool) -> Server {
+        let server = Server::start(Vec::new());
+        server.set(PATH, image.to_vec());
+        server.set("/index.plist", catalog(&server.base, image.len(), mobile_asset).into_bytes());
+        server
+    }
+
+    fn catalog_world(name: &str, server: &Server) -> World {
+        let w = World::new(name);
+        *w.catalog_url.borrow_mut() = server.url("/index.plist");
+        w
+    }
+
+    fn opts(extra: Value) -> StageOptions {
+        let mut p = json!({"platform": "ios", "items": [format!("tvos:{BUILD}")], "confirm": true});
+        for (k, v) in extra.as_object().expect("object") {
+            p[k] = v.clone();
+        }
+        stage_options(&p).expect("options")
+    }
+
+    fn requests_for(server: &Server, path: &str) -> usize {
+        server.requests().iter().filter(|r| *r == path).count()
+    }
+
+    #[test]
+    fn the_catalog_source_downloads_verifies_and_stages_without_xcodebuild() {
+        let img = image();
+        let server = serve(&img, false);
+        let w = catalog_world("catalog", &server);
+        let out = stage(&w.view(), &opts(json!({"source": "catalog"}))).expect("stage");
+        let r = only(&out);
+        assert_eq!(r["status"], "staged", "{out}");
+        assert_eq!(r["source"], "catalog");
+        assert_eq!(r["runtime_version"], "27.2");
+        assert_eq!(r["bytes"], img.len());
+        assert!(w.changes().is_empty(), "no xcodebuild: {:?}", w.commands());
+        let dir = w.state.join("apple-staged/tvos-24K122");
+        assert_eq!(fs::read(dir.join("AppleTVSimulatorRuntime_27.2.dmg")).expect("dmg"), img);
+        assert!(!dir.join("AppleTVSimulatorRuntime_27.2.dmg.part").exists());
+        let m: Value = serde_json::from_str(&fs::read_to_string(dir.join(rt::MANIFEST)).expect("manifest")).expect("json");
+        assert_eq!(m["source"], "catalog");
+        assert_eq!(m["sha256"].as_str().map(str::len), Some(64));
+        // The stage is the one `apply` reads.
+        assert_eq!(read_stage(&w.state, &rt::parse_item("tvos:24K122").expect("item")).map(|s| s.bytes), Some(img.len() as u64));
+    }
+
+    #[test]
+    fn a_release_resolves_through_the_catalog_to_its_build() {
+        let server = serve(&image(), false);
+        let w = catalog_world("release", &server);
+        let out = stage(&w.view(), &opts(json!({"source": "catalog", "items": ["tvos:27.2"]}))).expect("stage");
+        let r = only(&out);
+        assert_eq!(r["status"], "staged", "{out}");
+        assert_eq!(r["revision"], BUILD);
+        assert!(
+            stage_options(&json!({"platform": "ios", "items": ["ios:18.6"], "source": "xcodebuild"}))
+                .expect_err("xcodebuild")
+                .contains("catalog")
+        );
+        let missing = stage(&w.view(), &opts(json!({"source": "catalog", "items": ["tvos:19.0"]}))).expect("stage");
+        assert_eq!(only(&missing)["status"], "failed", "{missing}");
+    }
+
+    #[test]
+    fn a_size_that_differs_from_the_catalogs_is_refused_and_nothing_is_staged() {
+        let img = image();
+        let server = serve(&img, false);
+        // The catalog says one more byte than the server sends.
+        server.set("/index.plist", catalog(&server.base, img.len() + 1, false).into_bytes());
+        let w = catalog_world("short", &server);
+        let out = stage(&w.view(), &opts(json!({"source": "catalog"}))).expect("stage");
+        let r = only(&out);
+        assert_eq!(r["status"], "failed", "{out}");
+        assert!(r["reason"].as_str().is_some_and(|s| s.contains("catalog")), "{r}");
+        assert!(
+            !w.state.join("apple-staged/tvos-24K122").exists()
+                || read_stage(&w.state, &rt::parse_item("tvos:24K122").expect("item")).is_none()
+        );
+        assert!(w.changes().is_empty());
+    }
+
+    #[test]
+    fn the_catalog_waits_for_the_license() {
+        let server = serve(&image(), false);
+        let w = catalog_world("license", &server);
+        w.license.set(false);
+        let out = stage(&w.view(), &opts(json!({"source": "catalog"}))).expect("stage");
+        let r = only(&out);
+        assert_eq!(r["status"], "failed");
+        assert!(r["reason"].as_str().is_some_and(|s| s.contains("license")), "{r}");
+        assert!(server.requests().is_empty(), "nothing was requested before the license: {:?}", server.requests());
+        // `auto` goes on to xcodebuild, saying why the catalog was passed over.
+        let auto = stage(&w.view(), &opts(json!({}))).expect("stage");
+        let r = only(&auto);
+        assert_eq!(r["status"], "staged", "{auto}");
+        assert_eq!(r["source"], "xcodebuild");
+        assert!(r["native_skipped"][0].as_str().is_some_and(|s| s.contains("license")), "{r}");
+        assert!(server.requests().is_empty());
+    }
+
+    #[test]
+    fn a_runtime_without_a_link_falls_back_to_xcodebuild_under_auto_only() {
+        let server = serve(&image(), true);
+        let w = catalog_world("mobileasset", &server);
+        let only_catalog = stage(&w.view(), &opts(json!({"source": "catalog"}))).expect("stage");
+        let r = only(&only_catalog);
+        assert_eq!(r["status"], "failed");
+        assert!(r["reason"].as_str().is_some_and(|s| s.contains("MobileAsset")), "{r}");
+        assert!(w.changes().is_empty());
+        let auto = stage(&w.view(), &opts(json!({}))).expect("stage");
+        let r = only(&auto);
+        assert_eq!((r["status"].as_str(), r["source"].as_str()), (Some("staged"), Some("xcodebuild")), "{auto}");
+        assert_eq!(w.changes().len(), 1);
+    }
+
+    #[test]
+    fn a_second_host_reads_the_cache_and_asks_apple_for_nothing() {
+        let img = image();
+        let server = serve(&img, false);
+        let shared = sim_core::scratch::Scratch::new("simee-apple-cache");
+        let cache = shared.join("runtimes");
+        let cache_arg = cache.display().to_string();
+
+        let first = catalog_world("host-a", &server);
+        let out = stage(&first.view(), &opts(json!({"cache": cache_arg}))).expect("stage");
+        let r = only(&out);
+        assert_eq!((r["status"].as_str(), r["source"].as_str()), (Some("staged"), Some("catalog")), "{out}");
+        assert_eq!(r["cache_fill"]["stored"], true, "{r}");
+        let before = server.requests();
+        assert_eq!(requests_for(&server, PATH), 1);
+
+        // A second state dir: it never sees the first host's stage.
+        let second = catalog_world("host-b", &server);
+        let out = stage(&second.view(), &opts(json!({"cache": cache_arg}))).expect("stage");
+        let r = only(&out);
+        assert_eq!((r["status"].as_str(), r["source"].as_str()), (Some("staged"), Some("cache")), "{out}");
+        assert_eq!(server.requests(), before, "the second host made no request");
+        assert!(second.changes().is_empty() && !second.commands().iter().any(|c| c.contains("-license")), "{:?}", second.commands());
+        let dir = second.state.join("apple-staged/tvos-24K122");
+        assert_eq!(fs::read(dir.join("AppleTVSimulatorRuntime_27.2.dmg")).expect("dmg"), img);
+        assert_eq!(out["cache"], cache_arg.as_str());
+    }
+
+    #[test]
+    fn a_cache_entry_that_fails_verification_is_not_staged() {
+        let img = image();
+        let server = serve(&img, false);
+        let shared = sim_core::scratch::Scratch::new("simee-apple-cache-bad");
+        let cache = shared.join("runtimes");
+        let cache_arg = cache.display().to_string();
+        let a = catalog_world("bad-a", &server);
+        assert_eq!(only(&stage(&a.view(), &opts(json!({"cache": cache_arg}))).expect("stage"))["status"], "staged");
+        // Same size, one byte flipped: only the digest can tell.
+        let entry = cache.join("tvos-24K122/AppleTVSimulatorRuntime_27.2.dmg");
+        let mut bytes = fs::read(&entry).expect("entry");
+        bytes[10] ^= 0xff;
+        fs::write(&entry, bytes).expect("tamper");
+        let b = catalog_world("bad-b", &server);
+        let out = stage(&b.view(), &opts(json!({"cache": cache_arg, "source": "cache"}))).expect("stage");
+        let r = only(&out);
+        assert_eq!(r["status"], "failed", "{out}");
+        assert!(r["reason"].as_str().is_some_and(|s| s.contains("verification")), "{r}");
+        assert!(read_stage(&b.state, &rt::parse_item("tvos:24K122").expect("item")).is_none());
+        // Under `auto` the bad entry is passed over and the catalog serves the runtime.
+        let c = catalog_world("bad-c", &server);
+        let out = stage(&c.view(), &opts(json!({"cache": cache_arg}))).expect("stage");
+        let r = only(&out);
+        assert_eq!((r["status"].as_str(), r["source"].as_str()), (Some("staged"), Some("catalog")), "{out}");
+        assert!(r["native_skipped"][0].as_str().is_some_and(|s| s.contains("verification")), "{r}");
+    }
+
+    #[test]
+    fn a_manifest_that_names_a_path_outside_the_cache_is_refused() {
+        let shared = sim_core::scratch::Scratch::new("simee-apple-cache-escape");
+        let dir = shared.join("runtimes/tvos-24K122");
+        fs::create_dir_all(&dir).expect("dir");
+        fs::write(
+            dir.join("manifest.json"),
+            json!({"manifest_version": 1, "platform": "tvos", "build": BUILD, "name": "../../escape.dmg", "bytes": 4, "sha256": "0".repeat(64)})
+                .to_string(),
+        )
+        .expect("manifest");
+        let w = World::new("escape");
+        let out =
+            stage(&w.view(), &opts(json!({"cache": shared.join("runtimes").display().to_string(), "source": "cache"}))).expect("stage");
+        assert_eq!(only(&out)["status"], "failed", "{out}");
+        assert!(!shared.join("escape.dmg").exists() && !w.state.join("escape.dmg").exists());
+    }
+
+    #[test]
+    fn a_mirror_serves_a_cache_over_http() {
+        let img = image();
+        let sha = sim_apple_tooling::runtime_fetch::hash_bytes(&img);
+        let entry = sim_apple_tooling::runtime_fetch::Entry { name: "mirror.dmg".into(), bytes: img.len() as u64, sha256: sha };
+        let server = Server::start(vec![
+            ("/rt/tvos-24K122/manifest.json".into(), sim_apple_tooling::runtime_fetch::entry_manifest("tvos", BUILD, &entry).into_bytes()),
+            ("/rt/tvos-24K122/mirror.dmg".into(), img.clone()),
+        ]);
+        // The mirror is `http` on this host only; Apple's own hosts are never named.
+        let w = World::new("mirror");
+        let out = stage(&w.view(), &opts(json!({"cache": server.url("/rt"), "source": "cache"}))).expect("stage");
+        let r = only(&out);
+        assert_eq!((r["status"].as_str(), r["source"].as_str()), (Some("staged"), Some("cache")), "{out}");
+        assert_eq!(fs::read(w.state.join("apple-staged/tvos-24K122/mirror.dmg")).expect("dmg"), img);
+        assert!(r.get("cache_fill").is_none(), "a mirror is read only");
+    }
+
+    #[test]
+    fn xcodebuild_fills_a_writable_cache_and_source_xcodebuild_ignores_it() {
+        let shared = sim_core::scratch::Scratch::new("simee-apple-cache-fill");
+        let cache = shared.join("runtimes");
+        let w = World::new("fill");
+        let out = stage(&w.view(), &opts(json!({"cache": cache.display().to_string(), "source": "xcodebuild"}))).expect("stage");
+        let r = only(&out);
+        assert_eq!((r["status"].as_str(), r["source"].as_str()), (Some("staged"), Some("xcodebuild")), "{out}");
+        assert!(cache.join("tvos-24K122/manifest.json").is_file(), "{r}");
+        assert!(!w.commands().iter().any(|c| c.contains("-license")), "the license is the catalog's gate only");
+    }
 }

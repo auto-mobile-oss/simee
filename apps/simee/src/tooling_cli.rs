@@ -248,6 +248,14 @@ pub struct StageArgs {
     /// Android: accept the license of what is downloaded (see `tooling install`).
     #[arg(long)]
     pub accept_android_sdk_license: bool,
+    /// iOS: where a runtime comes from. `auto` (default): the cache, then Apple's public catalog (once the
+    /// Xcode license is accepted), then `xcodebuild`.
+    #[arg(long, value_parser = ["auto", "catalog", "xcodebuild", "cache"])]
+    pub source: Option<String>,
+    /// iOS: a shared download cache, a directory (read and filled) or an https mirror (read only);
+    /// default `SIMEE_RUNTIME_CACHE`.
+    #[arg(long)]
+    pub cache: Option<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -455,10 +463,14 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
             change("tooling_install", params, yes, json, call, out, ask)?;
         }
         ToolingCmd::Images(a) => images(a, call, out, ask)?,
-        ToolingCmd::Stage(StageArgs { items, channel, platform, yes, accept_android_sdk_license, json }) => {
+        ToolingCmd::Stage(StageArgs { items, channel, platform, yes, accept_android_sdk_license, source, cache, json }) => {
             let mut params = json!({"items": (!items.is_empty()).then_some(items), "channel": channel});
             if platform == "ios" {
                 params["platform"] = json!("ios");
+                params["source"] = json!(source);
+                params["cache"] = json!(cache);
+            } else if source.is_some() || cache.is_some() {
+                return Err(anyhow::anyhow!("--source and --cache are for iOS runtimes: add --platform ios"));
             } else {
                 license::param(&mut params, accept_android_sdk_license);
             }
@@ -1901,6 +1913,8 @@ mod tests {
                 platform: "android".into(),
                 yes: false,
                 accept_android_sdk_license: false,
+                source: None,
+                cache: None,
                 json: false,
             }),
             &mut |m, p| {
@@ -1935,6 +1949,8 @@ mod tests {
                 platform: "android".into(),
                 yes: false,
                 accept_android_sdk_license: false,
+                source: None,
+                cache: None,
                 json: false,
             }),
             &mut |_, _| {
