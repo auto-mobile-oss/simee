@@ -254,6 +254,7 @@ pub mod share_sheet;
 pub mod shell;
 pub mod shot;
 pub mod signpost;
+#[cfg(not(target_family = "wasm"))]
 pub mod signposts;
 pub mod simctl_failure;
 pub mod soft_keyboard;
