@@ -248,8 +248,8 @@ impl Tree {
                 (v.round() as i64).hash(&mut h);
             }
             ((n.opacity * 100.0) as i64, (n.layer_opacity * 100.0) as i64, (n.radius * 10.0) as i64).hash(&mut h);
-            for p in [&n.fill, &n.border, &n.text_color].into_iter().flatten() {
-                (&p.hex, &p.token).hash(&mut h);
+            for p in [&n.fill, &n.border, &n.text_color] {
+                p.as_ref().map(|p| (&p.hex, &p.token)).hash(&mut h);
             }
             if let Some(f) = &n.font {
                 ((f.size * 10.0) as i64, (f.weight * 10.0) as i64, &f.family, f.italic).hash(&mut h);

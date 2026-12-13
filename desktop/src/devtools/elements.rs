@@ -220,6 +220,7 @@ fn toggle_inspect(s: &mut State) {
     let ui = &mut s.devtools.elements;
     ui.inspect = !ui.inspect;
     ui.hover = None;
+    ui.reply = None;
     publish(s);
 }
 
@@ -237,11 +238,13 @@ fn pick(s: &mut State) {
         ui.selected = Some(path);
     }
     ui.inspect = false;
+    ui.reply = None;
     publish(s);
 }
 
 fn select(s: &mut State, path: &str) {
     s.devtools.elements.selected = Some(path.to_owned());
+    s.devtools.elements.reply = None;
     publish(s);
 }
 
@@ -286,12 +289,12 @@ pub fn overlay(s: &State) -> Option<El> {
         layer = layer.inert();
     }
     if let Some(n) = node(ui, &ui.selected) {
-        layer = layer.child(outline(n, "devtools-inspect-selected", tok::accent(0, true), false));
+        layer = layer.child(outline(n, "devtools-inspect-selected", tok::accent(0, s.dark), false));
     }
     if ui.inspect
         && let Some(n) = node(ui, &ui.hover)
     {
-        layer = layer.child(outline(n, "devtools-inspect-hover", tok::accent(3, true), true));
+        layer = layer.child(outline(n, "devtools-inspect-hover", tok::accent(3, s.dark), true));
     }
     Some(layer)
 }
@@ -345,7 +348,9 @@ pub fn select_for_test(s: &mut State, path: &str) {
     select(s, path);
 }
 
-fn find_edited(_: &mut State, _: &mut Tx) {}
+fn find_edited(s: &mut State, _: &mut Tx) {
+    s.devtools.elements.reply = None;
+}
 
 fn num(v: f32) -> String {
     if (v - v.round()).abs() < 0.05 { format!("{v:.0}") } else { format!("{v:.1}") }

@@ -179,3 +179,13 @@ fn the_digest_sees_a_style_change_with_no_geometry_change() {
     t.nodes[2].font.as_mut().expect("font").size = 14.0;
     assert_ne!(t.digest(), r);
 }
+
+#[test]
+fn the_digest_tells_which_paint_slot_a_color_is_in() {
+    let mut a = tree();
+    let mut b = tree();
+    let paint = Paint { hex: "#123456ff".into(), token: None };
+    (a.nodes[2].fill, a.nodes[2].border) = (Some(paint.clone()), None);
+    (b.nodes[2].fill, b.nodes[2].border) = (None, Some(paint));
+    assert_ne!(a.digest(), b.digest());
+}
