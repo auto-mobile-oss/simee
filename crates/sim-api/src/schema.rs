@@ -532,7 +532,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // tooling_apply {platform: ios} (#867)
         "prewarm" => Bool,
         // tooling_cleanup (#864)
-        "dry_run" | "compact" | "include_devices" | "all_devices" | "confirm_all_devices" => Bool,
+        "dry_run" | "overwrite" | "compact" | "include_devices" | "all_devices" | "confirm_all_devices" => Bool,
         "older_than_days" => Int,
         "plan_token" => Str,
         "only" => Strings,

@@ -121,6 +121,13 @@ pub(crate) fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> 
     let clip_path = str_param(p, "clip").ok_or("give `clip`: a demos/<area>/<feature>.yaml file")?;
     let out = str_param(p, "out").ok_or("give `out`: the video file to write (.mp4)")?;
     let quality = quality_of(p)?;
+    if !out.to_ascii_lowercase().ends_with(".mp4") {
+        return Err(format!("`out` is an .mp4 file, not {out}"));
+    }
+    let out_path = absolute(out)?;
+    if out_path.exists() && !opt_bool(p, "overwrite")?.unwrap_or(false) {
+        return Err(format!("`out` {} exists: give `overwrite: true` to replace it", out_path.display()));
+    }
     let clip_path = std::fs::canonicalize(absolute(clip_path)?).map_err(|e| format!("{clip_path}: {e}"))?;
     let benchmarks = match str_param(p, "benchmarks") {
         Some(b) => absolute(b)?,
@@ -148,14 +155,13 @@ pub(crate) fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> 
         return Err(format!("the clip's steps run to {} s, past its duration_s {}", plan.total_ms as f64 / 1000.0, clip.duration_s));
     }
     let body = sim_body::body::get(BODY).ok_or_else(|| format!("no 3D body `{BODY}`"))?;
-    let mut take = json!({
+    let take = json!({
         "output": {
-            "path": out, "fps": quality.fps, "width": quality.size.0, "height": quality.size.1,
+            "path": out_path, "fps": quality.fps, "width": quality.size.0, "height": quality.size.1,
             "supersample": quality.supersample, "renderer": "software", "codec": "h264",
         },
         "dry_run": opt_bool(p, "dry_run")?.unwrap_or(false),
     });
-    take["output"]["path"] = json!(out);
     let mut answer = crate::scene_record::record(s, &take, Platform::Ios, DEVICE, &plan, Some(&Stand { body: Arc::clone(&body) }))?;
     answer["clip"] = json!(clip.feature);
     answer["quality"] = json!(quality.name);

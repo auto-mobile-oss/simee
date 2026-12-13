@@ -1227,10 +1227,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "demo_render",
-        "clip, out, quality?, dry_run?, benchmarks?",
+        "clip, out, quality?, overwrite?, dry_run?, benchmarks?",
         "Renders a demo clip (#3605, docs/demos.md) to the MP4 `out`, `quality` `final` (1280x720, 30 fps; default) or `draft` (320x180, 15 fps): the clip's `scene` steps on the software \
          scene renderer from the default scene (`spin`, `focus` and the other `scene_play` changes; a step's value is `with.value`, `degrees` for `spin`), `duration_s` long, with no device or GPU. \
-         A clip that needs a device or macOS is refused, naming what it needs. The same clip and quality give the same bytes. `dry_run` plans the frames and writes nothing. Answers {clip, frames, fps, path, bytes}",
+         A clip that needs a device or macOS is refused, naming what it needs. The same clip and quality give the same bytes. `out` must be a new .mp4 (`overwrite: true` replaces one); a relative `out` or `clip` is from the server's directory. `dry_run` plans the frames and writes nothing. Answers {clip, frames, fps, path, bytes}",
     ),
     (
         "pools",
