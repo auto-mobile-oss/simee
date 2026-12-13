@@ -241,6 +241,7 @@ pub mod screen_lock;
 pub mod screen_spec;
 pub mod screenshot;
 pub mod scroll;
+pub mod sdk_add;
 pub mod sdk_channel;
 pub mod sdk_setting;
 pub mod selector;
