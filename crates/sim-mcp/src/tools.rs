@@ -22,6 +22,9 @@ pub const VIEW_TOOL: &str = "device_view";
 /// handle for these, and everything else a progress heartbeat while the call blocks. A method not
 /// listed runs inline. (`provision` and `record` aren't API methods, so they aren't tools.)
 pub const LONG_RUNNING: &[&str] = &[
+    // An Instruments record is read through up to three `xctrace export`s, each allowed 120 s (#4120).
+    "perf_record_query",
+    "perf_record_compare",
     // Waits up to 15 s for the DHU's handshake, and again after one server restart (#3353).
     "car_start",
     // Boots a device when none matching is running (#3434).

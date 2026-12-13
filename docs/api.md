@@ -2959,7 +2959,7 @@ does not apply.
 → {"method": "perf_record_query", "params": {"id": "trace-1764000000000-ab12cd", "limit": 1}}
 ← {"id":null,"ok":true,"result":{"id":"trace-…","query":"top","source":"perfetto","basis":"slices","unit":"nanos",
     "total_weight":28011585,"samples":302,"functions":[{"function":"Vulkan finish frame","self_weight":14725625,
-    "self_pct":52.57,"total_weight":15092833,"total_pct":53.88,"self_ms":14.726}],"omitted":81}}
+    "self_pct":52.57,"total_weight":15092833,"total_pct":53.88,"self_ms":14.726}],"omitted":82}}
 ```
 
 ### Budgets and regression checks (`perf_check`)
