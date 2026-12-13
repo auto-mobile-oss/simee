@@ -318,10 +318,17 @@ impl Instance {
         } else if cfg!(boots) && gpu_lib64.is_none() {
             eprintln!("emu: {NO_RENDERER_SDK}");
         }
-        if opts.verbose
-            && let Some(lib64) = &gpu_lib64
-        {
-            eprintln!("emu: gfxstream renderer from {}", lib64.display());
+        if let Some(lib64) = &gpu_lib64 {
+            // The choice is said without -verbose when it is the fork's, or when a source was
+            // passed over (SIMEE_RENDERER_SOURCE=fork with the fork not installed: Google's loads).
+            let choice = avd.sdk_root.as_deref().and_then(emu_sdk::renderer::choose_lenient).filter(|c| &c.lib64 == lib64);
+            match choice {
+                Some(c) if opts.verbose || !c.skipped.is_empty() || c.source == emu_sdk::renderer::Source::Fork => {
+                    eprintln!("emu: gfxstream renderer from {} ({})", lib64.display(), renderer_why(&c));
+                }
+                None if opts.verbose => eprintln!("emu: gfxstream renderer from {}", lib64.display()),
+                _ => {}
+            }
         }
         #[cfg(hv_hvf)]
         if let Some(lib64) = &gpu_lib64
@@ -947,6 +954,12 @@ pub fn renderer(avd: &Avd) -> Option<PathBuf> {
     avd.sdk_root.as_deref().and_then(emu_sdk::renderer::find_lib64)
 }
 
+/// Why a renderer was chosen, with what was passed over (a preferred source not installed, one
+/// built for another architecture): the boot's plan line and its stderr note.
+fn renderer_why(c: &emu_sdk::renderer::Choice) -> String {
+    if c.skipped.is_empty() { c.reason.clone() } else { format!("{}; passed over: {}", c.reason, c.skipped.join("; ")) }
+}
+
 fn is_xr(avd: &Avd) -> bool {
     avd.profile().kind.sub_platform == SubPlatform::Android(AndroidOs::Xr)
 }
@@ -1063,7 +1076,7 @@ impl BootPlan {
             screen: avd.lcd(),
             renderer_why: renderer.as_ref().and_then(|r| {
                 let c = avd.sdk_root.as_deref().and_then(emu_sdk::renderer::choose_lenient)?;
-                (&c.lib64 == r).then_some(c.reason)
+                (&c.lib64 == r).then(|| renderer_why(&c))
             }),
             renderer,
             sound: virtio_snd,
@@ -1832,6 +1845,24 @@ mod tests {
     use emu_avd::{Env, NewAvd};
 
     use super::*;
+
+    /// A fallback says what was passed over: SIMEE_RENDERER_SOURCE=fork with no fork installed
+    /// boots on Google's and the plan line says why.
+    #[test]
+    fn renderer_why_names_what_was_passed_over() {
+        let mut c = emu_sdk::renderer::Choice {
+            lib64: PathBuf::from("/sdk/emulator/lib64"),
+            source: emu_sdk::renderer::Source::SdkPackage,
+            reason: "the SDK's emulator package, r37.3.10".into(),
+            skipped: Vec::new(),
+        };
+        assert_eq!(renderer_why(&c), "the SDK's emulator package, r37.3.10");
+        c.skipped.push("the gfxstream fork release is preferred but not installed (emu -provision-renderer)".into());
+        assert_eq!(
+            renderer_why(&c),
+            "the SDK's emulator package, r37.3.10; passed over: the gfxstream fork release is preferred but not installed (emu -provision-renderer)"
+        );
+    }
 
     /// An SDK with one image per form factor (its tag, `build.prop` and `advancedFeatures.ini`
     /// as the real images have them) and an AVD made from each the way `emu -create-avd` does.

@@ -159,6 +159,26 @@ fn renderer_and_sdk_emulator_say_which_emu_loads() {
     assert_eq!(e["managed"], false, "sdkmanager's: listed, never managed");
     assert_eq!(e["in_use"], true);
 
+    // Which source loads, and which are installed (#3098): Google's by default.
+    let pin = emu_sdk::fork::pin().expect("pin").release;
+    let src = &v["renderer_source"];
+    assert_eq!(src["selected"], "prebuilt", "{src}");
+    assert_eq!(src["installed"], serde_json::json!({"prebuilt": true, "fork": []}));
+    assert_eq!(src["fork_pin"], pin.as_str());
+    // A fork install of the pinned tag is listed; Google's still loads unless the setting says fork.
+    let fork = emu_sdk::fork::dir(&f.sdk, &pin);
+    write(&fork.join("lib64").join(emu_sdk::renderer::BACKEND), "fork backend");
+    let marker =
+        emu_sdk::fork::Marker { release: pin.clone(), asset: "a.tar.gz".into(), sha256: "ab".repeat(32), base: "sdk-package r38".into() };
+    write(&fork.join(emu_sdk::fork::MARKER), &marker.to_string());
+    let v = inventory(&f.scan(false), None).expect("inventory");
+    let src = &v["renderer_source"];
+    assert_eq!(src["installed"]["fork"], serde_json::json!([pin]));
+    // The source in force loads: Google's here unless SIMEE_RENDERER_SOURCE=fork (or arm64 Linux).
+    let prefer = emu_sdk::fork::preference().to_string();
+    assert_eq!((&src["selected"], &src["preference"]), (&serde_json::json!(prefer), &serde_json::json!(prefer)), "{src}");
+    fs::remove_dir_all(emu_sdk::fork::root(&f.sdk)).expect("rm");
+
     // An older SDK package loses to simee's newer renderer, and says so.
     write(&f.sdk.join("emulator/source.properties"), "Pkg.Revision=37.2.13\n");
     let v = inventory(&f.scan(false), None).expect("inventory");

@@ -5,7 +5,8 @@
 #   - a process is signaled only while its PID still has the identity recorded at launch (a
 #     reused PID is left alone: lib.sh's identity is tested by test-lib.sh), and the console quit
 #     goes out only to the process that listens on the port;
-#   - the ports are checked right before a launch, after the wait for a boot slot;
+#   - the ports are checked right before a launch, after the wait for a boot slot, and the boot
+#     loads the lib64 given (-renderer: the launch runs under env -i);
 #   - the boot gate's waiters are stopped at exit only while they are still the ones started;
 #   - a failed run's samples are dropped and counted.
 #
@@ -199,6 +200,7 @@ gate_release() { echo release >>"$order"; }
 port_clear() { echo port_clear >>"$order"; }
 android_boot() {
   echo android_boot >>"$order"
+  printf '%s\n' "$@" >"$work/boot-args"
   BOOT_PID=4242
   BOOT_IDENT="Thu Jan  1 00:00:00 1970|/bin/emu"
   return "$stub_boot_rc"
@@ -209,12 +211,14 @@ gate_acquire() {
 }
 AVD=avd
 port=5700
+lib64=/r/lib64
 : >"$work/boot.log"
 stub_gate_rc=0
 stub_boot_rc=0
 : >"$order"
 boot_arm lavapipe "$work/boot.log"
 check "boot_arm: the slot first, then the ports, then the launch, then the slot is released" "$([ "$(tr '\n' ' ' <"$order")" = "gate_acquire port_clear android_boot release " ] && echo ok)"
+check "boot_arm: the boot loads --lib64 through -renderer (env -i drops SIMEE_RENDERER)" "$([ "$(grep -A1 -x -- -renderer "$work/boot-args" | tail -1)" = /r/lib64 ] && echo ok)"
 check "boot_arm: the identity is the one recorded at launch" "$([ "$BOOT_PID" = 4242 ] && [ "$BOOT_IDENT" = "Thu Jan  1 00:00:00 1970|/bin/emu" ] && echo ok)"
 stub_gate_rc=1
 BOOT_IDENT=old
@@ -234,13 +238,13 @@ check "a dropped run leaves no sample" "$([ ! -s "$BENCH_SAMPLES" ] && echo ok)"
 buf_begin
 bench_sample "arm A" "idle" 7
 buf_end keep
-check "a kept run's samples join the others" "$([ "$(wc -l <"$BENCH_SAMPLES")" = 1 ] && grep -q 'idle	7' "$BENCH_SAMPLES" && echo ok)"
+check "a kept run's samples join the others" "$([ "$(($(wc -l <"$BENCH_SAMPLES")))" = 1 ] && grep -q 'idle	7' "$BENCH_SAMPLES" && echo ok)"
 check "no failures: the note says none" "$([ "$(failure_note)" = "Failed runs: none." ] && echo ok)"
 : >"$BENCH_SAMPLES"
 run_failed "arm A" warm crashed
 run_failed "arm A" warm crashed
 run_failed "arm B" first never
-check "a failure is a word in the boot-time row, which the medians skip" "$([ "$(wc -l <"$BENCH_SAMPLES")" = 3 ] && grep -q 'warm boot: launch until sys.boot_completed, s	crashed' "$BENCH_SAMPLES" && echo ok)"
+check "a failure is a word in the boot-time row, which the medians skip" "$([ "$(($(wc -l <"$BENCH_SAMPLES")))" = 3 ] && grep -q 'warm boot: launch until sys.boot_completed, s	crashed' "$BENCH_SAMPLES" && echo ok)"
 check "the note counts failures per arm and kind" "$([ "$(failure_note)" = "Failed runs, left out of the medians: arm A warm boot crashed (2); arm B first boot never (1)." ] && echo ok)"
 python3 -I -B - "$here/summarize.py" "$BENCH_SAMPLES" <<'EOF' >"$work/median.out"
 import importlib.util, sys

@@ -738,8 +738,14 @@ Which loads: `SIMEE_RENDERER_SOURCE=prebuilt|fork`, else Google's prebuilt, exce
 Linux (Google ships none), which defaults to the fork. A preferred source that isn't installed
 falls back to the other, and `Choice::skipped` says so; so does an invalid value (ignored for the default). Only the pinned tag loads as the fork, so pinning back to an older installed tag rolls a bad release back; `prune` keeps the pinned tag. `SIMEE_RENDERER` still wins over both.
 `SIMEE_GFXSTREAM_BASE_URL` points the download at a mirror (the pin still checks it).
-`fork.rs` is the library side; not yet wired: `emu -provision-renderer` calling it, and
-`tooling_inventory` naming the source. The fork's `simee/exports.txt` is checked in as
+`emu -provision-renderer` installs the pinned tag after Google's renderer (its base), and redoes
+it when Google's moves to a new revision under it; `-dry-run` prints its URL, size and SHA-256.
+Plain `emu -provision` installs it only when the fork is the source in force. A failed fork
+install is a warning unless the fork is preferred: Google's still loads. A boot that loads the
+fork, or passed a source over (`SIMEE_RENDERER_SOURCE=fork` with no fork installed boots on
+Google's), says so on stderr and in its plan line. `tooling_inventory`'s `renderer_source` names
+the source selected (`prebuilt`, `fork` or `override`), the preference, what was passed over and
+the sources installed beside the pinned tag. The fork's `simee/exports.txt` is checked in as
 `crates/emu-gfxstream/exports.txt` and a test keeps it equal to the `stream_renderer_*` names
 `emu-gfxstream` looks up. Booting API 36 on the fork's build and comparing it with Google's is
 #2102.

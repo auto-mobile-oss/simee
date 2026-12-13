@@ -28,7 +28,9 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
   -channel CHANNEL  with -provision and -list-images: also take images from beta, dev or canary
   -provision-renderer
                     install or update just the renderer: lib64 of the emulator package, into
-                    $ANDROID_HOME/simee/renderer/<revision>; both then initialize the renderer
+                    $ANDROID_HOME/simee/renderer/<revision>, and the pinned gfxstream fork
+                    release over it, into simee/renderer-fork/<tag> (SHA-256 checked); Google's
+                    loads unless SIMEE_RENDERER_SOURCE=fork; both then initialize the renderer
                     once, so its Metal shaders are cached before the first boot
   -provision-dhu    install Google's Android Auto Desktop Head Unit (extras;google;auto) into
                     $ANDROID_HOME/extras/google/auto, only when asked; it is under the SDK license,
