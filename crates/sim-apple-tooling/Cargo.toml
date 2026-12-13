@@ -10,7 +10,7 @@ homepage.workspace = true
 readme = "../../README.md"
 keywords = ["ios", "xcode", "simulator", "tooling"]
 categories = ["development-tools::testing", "simulation"]
-include = ["/Cargo.toml", "/LICENSE", "/src"]
+include = ["/Cargo.toml", "/LICENSE", "/src", "/testdata"]
 
 [lib]
 doctest = false

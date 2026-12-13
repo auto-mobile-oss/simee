@@ -8,6 +8,7 @@ pub mod apple_cleanup;
 pub mod apple_setup;
 pub mod apple_tooling;
 pub mod ios_golden;
+pub mod runtime_catalog;
 pub mod tooling_apply;
 pub mod xcode;
 pub mod xcode_host;
