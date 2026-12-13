@@ -81,7 +81,9 @@ options:
                     seconds, is checked; as in stock, it never ends a boot early)
   -read-only        keep every disk write in memory (several instances per AVD)
   -writable-system  system and vendor writes persist, as stock's: `adb root` and `adb remount`
-                    make /system writable, in the AVD's own copy (<avd>/simee/system.img)
+                    make /system writable, in the AVD's own copy (<avd>/simee/system.img);
+                    with -read-only the writes stay in memory, but a missing copy is still
+                    made, without the instance lock
   -wipe-data        reset user data before booting
   -show-kernel      print the guest console, every kernel and init message (without it the
                     console, <avd>/simee/console.log, gets only critical ones and panics, like
