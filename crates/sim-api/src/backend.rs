@@ -245,6 +245,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `log show` spawned through CoreSimulator; stock is `xcrun simctl spawn <udid> log show`.
     ("logs", Platform::Android, Support::Since(30), Support::All),
     ("logs", Platform::Ios, Support::All, Support::All),
+    // `signposts {action: start}` on iOS (#3305): the in-device `log stream --signpost`. Native:
+    // spawned through CoreSimulator; stock: `xcrun simctl spawn <udid> log stream`. `status` and
+    // `stop` act on the server's session and refuse `backend`.
+    ("signposts", Platform::Ios, Support::All, Support::All),
     // `shake` on iOS (#2486): UIKit's shake notification. Native: posted through CoreSimulator.
     // Stock: `simctl spawn <udid> notifyutil -p`. Android's has one path (the console's
     // accelerometer) and refuses `backend`.

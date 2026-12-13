@@ -412,6 +412,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "settle_ms"
         | "lines"
         | "clipboard_settle_ms" => Int,
+        // signposts (#3305): its filters.
+        "subsystem" | "category" if method == "signposts" => Str,
         // a11y_audit (#672): rule names, a baseline's name and how it is used, what fails the run.
         "rules" if method == "a11y_audit" => Strings,
         "fail_on" => Str,
@@ -1127,6 +1129,7 @@ mod tests {
             (_, "a11y_tree") => text(crate::a11y::options(p)),
             (_, "a11y_element") => text(crate::a11y::check_display(p)),
             (_, "a11y_audit") => text(crate::a11y_audit::options(p)),
+            (_, "signposts") => text(crate::signposts::options(p)),
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
             (_, "screenshot_compare") => text(crate::compare::shot_options(p)),
             (_, "screen_compare") => text(crate::compare::screen_options(p)),

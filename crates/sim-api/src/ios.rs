@@ -5762,6 +5762,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(crate::frames::rollup_json(&udid, sim_core::platform::Platform::Ios, crate::frames::IOS_SOURCE, &r))
         }
         "frame_stats" => frame_stats(s, p),
+        "signposts" => signposts(s, p),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget { s, p }, p),
         // Native: observe's in-device helper; stock: the host's accessibility translator (#2746).
         "a11y_tree" | "a11y_element" => crate::backend::run(
@@ -6468,6 +6469,77 @@ fn frame_stats(s: &mut Session, p: &Value) -> Result<Value, String> {
     })
 }
 
+/// `signposts` (#3305): the device's `os_signpost` intervals on and off (`crate::signposts`).
+/// `start` opens one in-device `log stream --signpost` with the filters as its predicate, through
+/// CoreSimulator's spawn (native) or `xcrun simctl spawn` (stock): the same `log`, the same lines.
+fn signposts(s: &mut Session, p: &Value) -> Result<Value, String> {
+    // The device first, on the call's set (#409), then the parameters.
+    let device = s.device(p)?;
+    let o = crate::signposts::options(p)?;
+    let udid = device.info().udid;
+    match o.action {
+        crate::signposts::Action::Status => {
+            crate::backend::refuse_on_bypass("signposts", p, "status")?;
+            Ok(crate::signposts::status(&udid))
+        }
+        crate::signposts::Action::Stop => {
+            crate::backend::refuse_on_bypass("signposts", p, "stop")?;
+            crate::signposts::stop(&udid, o.limit, crate::signposts::DRAIN, crate::signposts::Clocks::host(), crate::perf::host_store())
+        }
+        crate::signposts::Action::Start => {
+            if device.state() != DeviceState::Booted {
+                return Err(format!("{} isn't booted", device.info().name));
+            }
+            let mut filters = o.filters;
+            if p.get("pid").is_some_and(|v| !v.is_null()) || p.get("bundle_id").is_some_and(|v| !v.is_null()) {
+                let pid = app_pid(&device_tree(&udid)?, p)?;
+                filters.pid = Some(u32::try_from(pid).map_err(|_| format!("pid {pid} isn't a process id"))?);
+            }
+            let args = filters.log_args();
+            let begin = |via: &str, open: &mut dyn FnMut() -> Result<crate::ui_trace::LogStream, String>| {
+                crate::signposts::start(
+                    &udid,
+                    filters.clone(),
+                    via,
+                    crate::signposts::Clocks::host(),
+                    crate::signposts::store_sink(&udid),
+                    open,
+                )
+            };
+            crate::backend::run(
+                "signposts",
+                sim_core::platform::Platform::Ios,
+                p,
+                &mut (),
+                |_| None,
+                (
+                    |_: &mut ()| Ok(()),
+                    |_: &mut (), ()| {
+                        begin("native", &mut || {
+                            let (log_pid, reader) = device.exec_stream("log", &args, &[]).map_err(err)?;
+                            // As frame_stats stops its stream: a signal, while the output is open (#139).
+                            let stop = move || {
+                                let _ = sim_coresim::procs::terminate(log_pid);
+                            };
+                            Ok(crate::ui_trace::LogStream { reader: Box::new(reader), stop: Box::new(stop) })
+                        })
+                    },
+                ),
+                (
+                    |_: &mut ()| simctl_found(),
+                    |_: &mut (), ()| {
+                        begin("stock", &mut || {
+                            let mut cmd = simctl_for(&device);
+                            cmd.args(["spawn", &udid, "log"]).args(&args);
+                            crate::stock_stream::spawn(cmd, "simctl spawn log stream", crate::signposts::DRAIN)
+                        })
+                    },
+                ),
+            )
+        }
+    }
+}
+
 /// The bytes of log lines a device's stream keeps (each line's overhead counted,
 /// `sim_core::log_stream::entry_cost`): about half a minute of a device that has just booted
 /// (~3,000 lines/s), an hour or more of a settled one.
@@ -6484,6 +6556,7 @@ static LOG_STREAMS: std::sync::LazyLock<LogStreams> =
 pub(crate) fn stop_log_streams() {
     LOG_STREAMS.stop_all();
     crate::frames::signposts::stop_all();
+    crate::signposts::stop_all();
 }
 
 /// The log of a device of this host.

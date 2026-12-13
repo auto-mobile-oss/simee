@@ -347,6 +347,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `wait_idle`
   - `frames`
   - `frame_stats`
+  - `signposts`
   - `contrast_check`
   - `screenshot_compare`
   - `screen_compare`

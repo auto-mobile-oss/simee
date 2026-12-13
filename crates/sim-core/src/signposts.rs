@@ -86,6 +86,25 @@ pub struct Signpost {
     /// Seconds on the host's uptime clock.
     pub at_s: f64,
     pub message: String,
+    /// An emitted interval's begin (seconds, uptime clock): an event whose format marks its first
+    /// argument `signpost.description:begin_time` (UIKit's `UpdateSequence`) ended at `at_s` and
+    /// began here. [`Pairer`] takes it as a closed interval.
+    pub begin_s: Option<f64>,
+}
+
+/// The longest an emitted interval ([`Signpost::begin_s`]) is believed to last; a longer one is a
+/// misread number, and the line stays an event.
+pub const MAX_EMITTED_S: f64 = 60.0;
+
+/// The begin of an event whose format says its first argument is the begin time (mach ticks of the
+/// continuous clock, as `machTimestamp`), when it is a plausible begin for an end at `end_s`.
+fn emitted_begin(v: &Value, end_s: f64, clock: StreamClock) -> Option<f64> {
+    if !v["formatString"].as_str()?.trim_start().starts_with("%{public, signpost.description:begin_time}") {
+        return None;
+    }
+    let ticks: u64 = v["eventMessage"].as_str()?.split_whitespace().next()?.parse().ok()?;
+    let begin = clock.seconds(ticks);
+    (begin <= end_s && end_s - begin < MAX_EMITTED_S).then_some(begin)
 }
 
 /// One signpost line, or `None` for banners, other JSON and lines missing a field.
@@ -103,6 +122,7 @@ pub fn parse_line(line: &str, clock: StreamClock) -> Option<Signpost> {
         Value::String(s) => u64::from_str_radix(s.strip_prefix("0x").unwrap_or(s), 16).ok()?,
         _ => return None,
     };
+    let at_s = clock.seconds(v["machTimestamp"].as_u64()?);
     Some(Signpost {
         kind,
         id,
@@ -110,8 +130,9 @@ pub fn parse_line(line: &str, clock: StreamClock) -> Option<Signpost> {
         subsystem: v["subsystem"].as_str().unwrap_or_default().to_owned(),
         category: v["category"].as_str().unwrap_or_default().to_owned(),
         name: v["signpostName"].as_str()?.to_owned(),
-        at_s: clock.seconds(v["machTimestamp"].as_u64()?),
+        at_s,
         message: v["eventMessage"].as_str().unwrap_or_default().to_owned(),
+        begin_s: if kind == Kind::Event { emitted_begin(&v, at_s, clock) } else { None },
     })
 }
 
@@ -149,28 +170,93 @@ pub struct Collected {
 
 type Key = (u32, String, String, String, u64);
 
-/// Pairs lines as they arrive; [`Pairer::finish`] reports what is still open.
-#[derive(Default)]
+/// What a bounded [`Pairer`] let go of once a list reached its cap (counts, not the lines).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Dropped {
+    /// Closed intervals past the cap (their perf points were still made, as they closed).
+    pub intervals: u64,
+    pub events: u64,
+    pub unpaired_ends: u64,
+    /// Begins not held open: the open begins were at the cap, so their ends will come unpaired.
+    pub open: u64,
+}
+
+impl Dropped {
+    pub fn total(&self) -> u64 {
+        self.intervals + self.events + self.unpaired_ends + self.open
+    }
+}
+
+/// Pairs lines as they arrive; [`Pairer::finish`] reports what is still open. A
+/// [`Pairer::bounded`] one keeps at most `cap` of each list (intervals, events, unpaired ends and
+/// open begins) and counts the rest in `dropped`, so a collection left on holds bounded memory.
 pub struct Pairer {
     open: HashMap<Key, Vec<Signpost>>,
+    open_n: usize,
     out: Collected,
+    cap: usize,
     /// Lines taken, for `status`.
     pub seen: u64,
+    /// Intervals closed, kept or not.
+    pub closed_n: u64,
+    pub dropped: Dropped,
+}
+
+impl Default for Pairer {
+    fn default() -> Self {
+        Self::bounded(usize::MAX)
+    }
 }
 
 impl Pairer {
-    pub fn push(&mut self, sp: Signpost) {
+    /// A pairer that keeps at most `cap` of each list.
+    pub fn bounded(cap: usize) -> Self {
+        Pairer { open: HashMap::new(), open_n: 0, out: Collected::default(), cap, seen: 0, closed_n: 0, dropped: Dropped::default() }
+    }
+
+    /// Takes one line; a closed interval comes back as a perf [`Point`], kept or not.
+    pub fn push(&mut self, sp: Signpost) -> Option<Point> {
         self.seen += 1;
         let key = (sp.pid, sp.subsystem.clone(), sp.category.clone(), sp.name.clone(), sp.id);
         match sp.kind {
-            Kind::Event => self.out.events.push(sp),
-            Kind::Begin => self.open.entry(key).or_default().push(sp),
+            Kind::Event if sp.begin_s.is_some() => {
+                let begin_s = sp.begin_s.unwrap_or(sp.at_s);
+                let i = Interval {
+                    pid: sp.pid,
+                    subsystem: sp.subsystem,
+                    category: sp.category,
+                    name: sp.name,
+                    id: sp.id,
+                    begin_s,
+                    end_s: sp.at_s,
+                    message: sp.message,
+                };
+                Some(self.close(i))
+            }
+            Kind::Event => {
+                if self.out.events.len() < self.cap {
+                    self.out.events.push(sp);
+                } else {
+                    self.dropped.events += 1;
+                }
+                None
+            }
+            Kind::Begin => {
+                if self.open_n < self.cap {
+                    self.open.entry(key).or_default().push(sp);
+                    self.open_n += 1;
+                } else {
+                    self.dropped.open += 1;
+                }
+                None
+            }
             Kind::End => match self.open.get_mut(&key).and_then(Vec::pop) {
                 Some(b) => {
+                    self.open_n -= 1;
                     if self.open.get(&key).is_some_and(Vec::is_empty) {
                         self.open.remove(&key);
                     }
-                    self.out.intervals.push(Interval {
+                    let i = Interval {
                         pid: b.pid,
                         subsystem: b.subsystem,
                         category: b.category,
@@ -179,16 +265,50 @@ impl Pairer {
                         begin_s: b.at_s,
                         end_s: sp.at_s,
                         message: b.message,
-                    });
+                    };
+                    Some(self.close(i))
                 }
-                None => self.out.unpaired_ends.push(sp),
+                None => {
+                    if self.out.unpaired_ends.len() < self.cap {
+                        self.out.unpaired_ends.push(sp);
+                    } else {
+                        self.dropped.unpaired_ends += 1;
+                    }
+                    None
+                }
             },
         }
+    }
+
+    /// Counts a closed interval and keeps it under the cap: its perf point either way.
+    fn close(&mut self, i: Interval) -> Point {
+        self.closed_n += 1;
+        let point = Point { metric: metric(&i.subsystem, &i.category, &i.name), at_ms: i.end_s * 1e3, value_ms: i.duration_ms() };
+        if self.out.intervals.len() < self.cap {
+            self.out.intervals.push(i);
+        } else {
+            self.dropped.intervals += 1;
+        }
+        point
     }
 
     /// Intervals closed so far, without ending the collection.
     pub fn closed(&self) -> &[Interval] {
         &self.out.intervals
+    }
+
+    /// Begins open now.
+    pub fn open_count(&self) -> usize {
+        self.open_n
+    }
+
+    /// Unpaired ends and events kept so far.
+    pub fn unpaired_count(&self) -> usize {
+        self.out.unpaired_ends.len()
+    }
+
+    pub fn event_count(&self) -> usize {
+        self.out.events.len()
     }
 
     /// Ends the collection: still-open begins are reported in `open`.
@@ -204,7 +324,9 @@ impl Pairer {
 /// Collects the lines of `text` that pass `filters`.
 pub fn collect(text: &str, filters: &Filters, clock: StreamClock) -> Collected {
     let mut p = Pairer::default();
-    text.lines().filter_map(|l| parse_line(l, clock)).filter(|s| filters.matches(s)).for_each(|s| p.push(s));
+    text.lines().filter_map(|l| parse_line(l, clock)).filter(|s| filters.matches(s)).for_each(|s| {
+        p.push(s);
+    });
     p.finish()
 }
 
@@ -327,6 +449,57 @@ mod tests {
         let c = run(&[sp("begin", 1, "a", 0), other]);
         assert!(c.intervals.is_empty());
         assert_eq!((c.open.len(), c.unpaired_ends.len()), (1, 1));
+    }
+
+    #[test]
+    fn a_bounded_pairer_keeps_its_cap_and_counts_the_rest() {
+        let mut p = Pairer::bounded(2);
+        let lines = [
+            sp("begin", 1, "a", 0),
+            sp("begin", 2, "a", 1),
+            // Past the cap of open begins: not held, so its end comes unpaired.
+            sp("begin", 3, "a", 2),
+            sp("end", 1, "a", 10),
+            sp("end", 2, "a", 20),
+            sp("end", 3, "a", 30),
+            sp("begin", 4, "a", 40),
+            sp("end", 4, "a", 50),
+            sp("end", 8, "a", 60),
+            sp("end", 9, "a", 70),
+            sp("event", 5, "e", 1),
+            sp("event", 6, "e", 2),
+            sp("event", 7, "e", 3),
+        ];
+        let points: Vec<Point> = lines.iter().filter_map(|l| parse_line(l, CLOCK)).filter_map(|s| p.push(s)).collect();
+        // Every closed interval made a point, the one past the cap too.
+        assert_eq!(points.iter().map(|p| p.value_ms.round() as i64).collect::<Vec<_>>(), [10, 19, 10]);
+        assert_eq!(p.closed_n, 3);
+        assert_eq!(p.dropped, Dropped { intervals: 1, events: 1, unpaired_ends: 1, open: 1 });
+        assert_eq!(p.dropped.total(), 4);
+        assert_eq!((p.open_count(), p.unpaired_count(), p.event_count()), (0, 2, 2));
+        let c = p.finish();
+        assert_eq!((c.intervals.len(), c.unpaired_ends.len(), c.events.len(), c.open.len()), (2, 2, 2, 0));
+    }
+
+    /// UIKit's `UpdateSequence` as iOS 27.2's `log stream --signpost --style ndjson` printed it
+    /// (fields cut to the ones read; recorded from Settings while scrolling).
+    const UPDATE_SEQUENCE: &str = r#"{"subsystem":"com.apple.UIKit","category":"UpdateCycle","signpostName":"UpdateSequence","signpostType":"event","signpostID":17216892719917625070,"processID":62843,"machTimestamp":3944063689212,"formatString":"%{public, signpost.description:begin_time}llu instructionCountDelta=%{public}llu","eventMessage":"3944063655725 instructionCountDelta=5359782"}"#;
+
+    #[test]
+    fn an_event_that_carries_its_begin_time_is_an_interval() {
+        let c = collect(UPDATE_SEQUENCE, &Filters::default(), CLOCK);
+        assert_eq!((c.intervals.len(), c.events.len()), (1, 0));
+        // 33,487 ticks at 24 MHz.
+        assert!((c.intervals[0].duration_ms() - 1.395_291).abs() < 1e-3, "{}", c.intervals[0].duration_ms());
+        assert_eq!(c.intervals[0].name, "UpdateSequence");
+        // A begin after the end, or a minute before it, is no begin: the line stays an event.
+        let late = UPDATE_SEQUENCE.replace("\"3944063655725 ", "\"3944063699999 ");
+        let early = UPDATE_SEQUENCE.replace("\"3944063655725 ", "\"1 ");
+        let plain = UPDATE_SEQUENCE.replace("%{public, signpost.description:begin_time}llu", "%{public}llu");
+        for line in [late, early, plain] {
+            let c = collect(&line, &Filters::default(), CLOCK);
+            assert_eq!((c.intervals.len(), c.events.len()), (0, 1), "{line}");
+        }
     }
 
     #[test]
