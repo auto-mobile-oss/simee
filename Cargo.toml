@@ -32,6 +32,7 @@ sim-debug = { package = "simee-debug", path = "crates/sim-debug", version = "=0.
 sim-api-core = { package = "simee-api-core", path = "crates/sim-api-core", version = "=0.5.1" }
 sim-prefs-links = { package = "simee-prefs-links", path = "crates/sim-prefs-links", version = "=0.5.1" }
 sim-api-tooling = { package = "simee-api-tooling", path = "crates/sim-api-tooling", version = "=0.5.1" }
+sim-api-stream = { package = "simee-api-stream", path = "crates/sim-api-stream", version = "=0.5.1" }
 sim-api-camera = { package = "simee-api-camera", path = "crates/sim-api-camera", version = "=0.5.1" }
 sim-api = { package = "simee-api", path = "crates/sim-api", version = "=0.5.1" }
 sim-mcp = { package = "simee-mcp", path = "crates/sim-mcp", version = "=0.5.1" }

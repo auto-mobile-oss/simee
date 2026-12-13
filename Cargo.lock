@@ -3287,6 +3287,7 @@ dependencies = [
  "simee-android",
  "simee-api-camera",
  "simee-api-core",
+ "simee-api-stream",
  "simee-api-tooling",
  "simee-apple-tooling",
  "simee-audio",
@@ -3341,6 +3342,19 @@ dependencies = [
  "simee-emu-proto",
  "simee-netshape",
  "simee-winpipe",
+]
+
+[[package]]
+name = "simee-api-stream"
+version = "0.5.1"
+dependencies = [
+ "serde_json",
+ "simee-api-core",
+ "simee-core",
+ "simee-coresim",
+ "simee-emu-avd",
+ "simee-encode",
+ "simee-rtc",
 ]
 
 [[package]]

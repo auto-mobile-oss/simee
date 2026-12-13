@@ -882,3 +882,40 @@ to `crates/sim-api/src/lib.rs`, then the same command, three runs:
 As in step 2b the edit rebuild is where it pays: a `sim-api` edit no longer recompiles the moved
 modules' lib and test code, and the new crate's own test unit (not built by this command) rebuilds only
 when it changes.
+
+### Split step 2d: `simee-api-stream` (#1656)
+
+`stream` (3,272 lines with its tests) moved to a crate below `sim-api` (`simee-api-stream`; `stream` is
+its `lib.rs`). `sim-api` re-exports it as `stream`, so no path in it or in a caller changed; the
+recorder (`record`, 11 modules) keeps using `Clock`, `Media`, `Target`, `lookup`, `hub_opener` and
+`opt_int` through that path, so the cluster left without dragging `record` along. What reached back up
+is one trait, `Ctx: Methods`, that `sim-api` implements in `stream_host.rs`:
+
+- `device_set`: the iOS device set of the call (`s.ios.set()`), asked before `info`.
+- `input_session`: a fresh session for a stream's input thread, which calls `touch`, `key` and the rest
+  through the table. The streams' process-wide registry is made on the first `call::<C>`, so the
+  session type is a type parameter of `call`, not of `Streams`.
+- The two lookups (`info`, `screen`) go through `Methods::call`; call cancelation is `sim-api-core`'s
+  `progress`.
+- Tests: 43 stay with the module and 3 need the real table (routing and catalog, the docs check, a
+  lookup on a session with a fake Android backend): `sim-api`'s `stream_tests.rs`. 46 `#[test]`s before
+  and 46 after. `shutdown_tests.rs` starts a fake stream in a child process; its fakes are the crate's
+  `testing` feature (`testing.rs`, unix), which also exposes `Streams::with_hubs` and
+  `Connected::new` for the recorder's tests.
+
+`cargo test -p simee-api --no-run -j 4 --timings`, a clean target dir (dependencies fetched first), a
+4-CPU, 7 GB Linux VM, 2026-12-13, no incremental output and no debug info (`scripts/low-disk.sh env`),
+one clean run each, before at `origin/main` (`62d69ed4`) and after in a separate target dir, one after
+the other (not the quiet-host protocol: a development log). The edit rebuild appends one comment line
+to `crates/sim-api/src/lib.rs`, then the same command, three runs:
+
+| Measurement | Before (`62d69ed4`) | After | Change |
+|---|---|---|---|
+| Clean `simee-api` test build, wall | 149.2 s | 154.0 s | none (one run each; the VM's spread is larger) |
+| `simee-api-stream` lib unit | | 1.1 s | |
+| `simee-api` edit rebuild, 3 runs | 74.8, 76.5, 74.8 s (median 74.8) | 71.6, 72.1, 72.7 s (median 72.1) | -2.7 s (-4%) |
+| `simee-api` edit rebuild, lib unit (3 runs, median) | 19.9, 21.4, 20.9 s (20.9) | 19.1, 19.8, 20.6 s (19.8) | |
+| `simee-api` edit rebuild, test unit (3 runs, median) | 54.7, 54.8, 53.7 s (54.7) | 52.2, 51.9, 51.9 s (51.9) | |
+
+The win is smaller than steps 2b and 2c (about 4% of an edit rebuild against 15%), as the moved
+module is a fifth the size of theirs. The clean build row is unchanged within the VM's spread.
