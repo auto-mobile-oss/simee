@@ -991,7 +991,7 @@ pub fn database(d: &Debug, t: Theme) -> El {
         "SQLite databases in the app's data and app-group containers, live."
     };
     c = c.child(text(about).key("db-about").font(type_::LABEL).color(t.text_secondary).wrap());
-    c = c.child(crate::app_follow::picker_row(d, "db-apps", t));
+    c = c.child(crate::app_follow::picker_row(d, crate::app_follow::Pane::Db, db.app.as_deref(), "db-apps", t));
     let Some(app) = &db.app else { return c };
     c = c.child(section(&app.to_uppercase(), t));
     if let Some(e) = &db.error {

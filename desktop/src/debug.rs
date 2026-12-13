@@ -596,7 +596,7 @@ impl Debug {
             PaneId::Memory if !self.android => {
                 self.submit(udid, Tag::Processes, "processes", json!({}));
                 // The app in front, measured at once; Leaks and Heap wait for a press.
-                if !self.sync_app(udid) {
+                if !self.sync_app(udid, false) {
                     self.read_footprint(udid);
                 }
             }
@@ -605,14 +605,14 @@ impl Debug {
                 self.prefs.failures = 0;
                 self.prefs.last_watch = None;
                 self.submit(udid, Tag::Apps, "apps", json!({}));
-                if !self.sync_app(udid) {
+                if !self.sync_app(udid, false) {
                     self.list_prefs(udid);
                     self.read_prefs(udid);
                 }
             }
             PaneId::Database => {
                 self.submit(udid, Tag::Apps, "apps", json!({}));
-                if !self.sync_app(udid) {
+                if !self.sync_app(udid, false) {
                     self.db.reload();
                     self.flush_db(udid);
                 }
@@ -828,13 +828,45 @@ impl Debug {
         let Some(udid) = self.for_udid.clone() else { return false };
         let Some(f) = self.follow_mut() else { return false };
         f.note_front(front);
-        self.sync_app(&udid)
+        self.sync_app(&udid, true)
+    }
+
+    /// Whether work in the pane on screen holds it on its app: an edit or an add form in
+    /// Preferences, a typed query, its result or a cell edit in Database. The app in front moves
+    /// the pane only once it is done ([`Debug::front_changed`] runs on every foreground read).
+    fn holds_app(&self) -> bool {
+        match self.pane {
+            Some(PaneId::Preferences) => self.prefs.editing.is_some() || self.prefs.adding.is_some(),
+            Some(PaneId::Database) => {
+                !self.db.query.text.trim().is_empty()
+                    || matches!(self.db.view, Some(crate::database::View::Query { .. }))
+                    || self.db.editing.is_some()
+                    || self.db.reading()
+            }
+            _ => false,
+        }
+    }
+
+    /// The pane on screen, as the one that follows an app.
+    fn follow_pane(&self) -> Option<crate::app_follow::Pane> {
+        use crate::app_follow::Pane;
+        match self.pane? {
+            PaneId::Preferences => Some(Pane::Prefs),
+            PaneId::Database => Some(Pane::Db),
+            PaneId::Memory => Some(Pane::Mem),
+            _ => None,
+        }
     }
 
     /// Points the pane on screen at the followed app, reading it afresh when that moved the pane.
+    /// `auto`: the app in front moved it, not a press, so work in progress holds it.
     /// Returns whether it did.
-    fn sync_app(&mut self, udid: &str) -> bool {
-        let Some(target) = self.follow().and_then(|f| f.target().map(str::to_owned)) else { return false };
+    fn sync_app(&mut self, udid: &str, auto: bool) -> bool {
+        let Some(pane) = self.follow_pane() else { return false };
+        let Some(target) = self.follow().and_then(|f| f.target(pane).map(str::to_owned)) else { return false };
+        if auto && self.holds_app() {
+            return false;
+        }
         match self.pane {
             Some(PaneId::Preferences) if self.prefs.app.as_deref() != Some(target.as_str()) => {
                 self.release_prefs();
@@ -846,8 +878,10 @@ impl Debug {
                 self.db.perform(crate::database::Op::App(target));
                 self.flush_db(udid);
             }
-            Some(PaneId::Memory) if !self.android && self.mem.app.as_deref() != Some(target.as_str()) => {
+            // A Leaks or Heap run is minutes long and the person's: the footprint waits for it.
+            Some(PaneId::Memory) if !self.android && self.mem.app.as_deref() != Some(target.as_str()) && !self.tool_running() => {
                 self.mem.app = Some(target);
+                self.mem.result = None;
                 self.read_footprint(udid);
             }
             _ => return false,
@@ -855,21 +889,40 @@ impl Debug {
         true
     }
 
+    /// Whether a memory tool the person pressed (not the footprint read) is out.
+    fn tool_running(&self) -> bool {
+        self.mem.running.is_some_and(|(_, pid)| pid != 0)
+    }
+
     /// Measures the Memory pane's app: `mem_vmmap` reads its footprint without pausing it.
     fn read_footprint(&mut self, udid: &str) {
-        let Some(app) = self.mem.app.clone().or_else(|| self.follow().and_then(|f| f.target().map(str::to_owned))) else { return };
+        if self.tool_running() {
+            return;
+        }
+        let target = self.follow().and_then(|f| f.target(crate::app_follow::Pane::Mem).map(str::to_owned));
+        let Some(app) = self.mem.app.clone().or(target) else { return };
         self.mem.app = Some(app.clone());
         self.mem.running = Some((crate::data::Tool::Regions, 0));
         self.mem.error = None;
         self.submit(udid, Tag::Mem, "mem_vmmap", json!({"bundle_id": app}));
     }
 
-    /// What a pane found for `app`: the followed app gives way to the last with data when it has none.
-    fn found_data(&mut self, udid: &str, app: &str, data: bool) {
-        if let Some(f) = self.follow_mut() {
-            f.found(app, data);
+    /// Whether a Memory answer applies: a footprint read's only while it is the one wanted (the
+    /// app is still the pane's), a tool's only while that tool run is the one out.
+    fn mem_answer_applies(&self, app: Option<&str>) -> bool {
+        match (self.mem.running, app) {
+            (Some((_, 0)), Some(a)) => self.mem.app.as_deref() == Some(a),
+            (Some((_, pid)), None) => pid != 0,
+            _ => false,
         }
-        self.sync_app(udid);
+    }
+
+    /// What a pane found for `app`: the followed app gives way to the last with data when it has none.
+    fn found_data(&mut self, udid: &str, pane: crate::app_follow::Pane, app: &str, data: bool) {
+        if let Some(f) = self.follow_mut() {
+            f.found(pane, app, data);
+        }
+        self.sync_app(udid, true);
     }
 
     /// Reads the chosen app's preference stores, if one is chosen.
@@ -1174,13 +1227,13 @@ impl Debug {
                 if let Some(f) = self.follow_mut() {
                     f.pin(&app);
                 }
-                self.sync_app(udid);
+                self.sync_app(udid, false);
             }
             DebugAction::Follow => {
                 if let Some(f) = self.follow_mut() {
                     f.unpin();
                 }
-                self.sync_app(udid);
+                self.sync_app(udid, false);
             }
             DebugAction::TogglePicker => {
                 self.app_picker = !self.app_picker;
@@ -1317,7 +1370,7 @@ impl Debug {
                     && let Some(app) = app.filter(|a| self.db.app.as_deref() == Some(a.as_str()))
                 {
                     let data = self.db.listed && !self.db.files.is_empty();
-                    self.found_data(&device, &app, data);
+                    self.found_data(&device, crate::app_follow::Pane::Db, &app, data);
                 }
                 continue;
             }
@@ -1388,8 +1441,10 @@ impl Debug {
                     continue;
                 }
                 Err(e) if tag == Tag::Mem => {
-                    self.mem.running = None;
-                    self.mem.error = Some(e);
+                    if self.mem_answer_applies(app.as_deref()) {
+                        self.mem.running = None;
+                        self.mem.error = Some(e);
+                    }
                     continue;
                 }
                 Err(e) if matches!(tag, Tag::Replay(_)) => {
@@ -1508,7 +1563,7 @@ impl Debug {
                     self.prefs.error = None;
                     if let Some(app) = app.filter(|a| self.prefs.app.as_deref() == Some(a.as_str())) {
                         let data = self.prefs.stores.iter().any(|s| !s.entries.is_empty());
-                        self.found_data(&device, &app, data);
+                        self.found_data(&device, crate::app_follow::Pane::Prefs, &app, data);
                     }
                 }
                 Tag::PrefsStores => self.prefs.known = crate::prefs_pane::store_list(&value),
@@ -1525,7 +1580,9 @@ impl Debug {
                 // Applied above, with the counters.
                 Tag::PrefsStop | Tag::SafeArea | Tag::Db(_) => {}
                 Tag::Mem => {
-                    if let Some((tool, pid)) = self.mem.running.take() {
+                    if self.mem_answer_applies(app.as_deref())
+                        && let Some((tool, pid)) = self.mem.running.take()
+                    {
                         let pid = value["pid"].as_i64().and_then(|p| i32::try_from(p).ok()).unwrap_or(pid);
                         self.mem.result = Some((tool, pid, value));
                     }
@@ -3632,5 +3689,67 @@ mod tests {
         // Another device has its own choice.
         d.aim("B", false);
         assert!(d.follow().is_none());
+    }
+    #[test]
+    fn the_stock_android_launcher_in_front_keeps_the_pane_on_its_app() {
+        FOLLOW_CALLS.lock().expect("calls").clear();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), follow_call);
+        d.aim("A", true);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Preferences)));
+        d.front_changed(Some("a"));
+        wait_idle(&mut d);
+        for l in ["com.google.android.apps.nexuslauncher", "com.android.launcher3", "com.android.systemui"] {
+            assert!(!d.front_changed(Some(l)), "{l}");
+            assert_eq!(d.prefs.app.as_deref(), Some("a"), "{l}");
+        }
+    }
+
+    #[test]
+    fn an_edit_or_a_typed_query_holds_the_pane_on_its_app_until_it_is_done() {
+        let mut d = followed(PaneId::Preferences);
+        d.front_changed(Some("a"));
+        wait_idle(&mut d);
+        d.prefs.adding = Some(crate::prefs_pane::Adding { store: "a.plist".into(), ty: "string".into() });
+        assert!(!d.front_changed(Some("c")), "the front app changed during the edit");
+        assert_eq!(d.prefs.app.as_deref(), Some("a"));
+        assert!(d.prefs.adding.is_some(), "the edit stays");
+        d.prefs.adding = None;
+        assert!(d.front_changed(Some("c")), "done: the next foreground read moves the pane");
+        assert_eq!(d.prefs.app.as_deref(), Some("c"));
+
+        let mut d = followed(PaneId::Database);
+        d.front_changed(Some("a"));
+        wait_idle(&mut d);
+        d.db.query = rune::TextEdit::new("SELECT 1");
+        assert!(!d.front_changed(Some("c")));
+        assert_eq!(d.db.app.as_deref(), Some("a"));
+        assert_eq!(d.db.query.text, "SELECT 1");
+        d.db.query = rune::TextEdit::default();
+        assert!(d.front_changed(Some("c")));
+        assert_eq!(d.db.app.as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn a_late_memory_answer_for_another_app_or_tool_is_dropped() {
+        let mut d = followed(PaneId::Memory);
+        d.front_changed(Some("a"));
+        wait_idle(&mut d);
+        assert_eq!(d.mem.app.as_deref(), Some("a"));
+        // Two front changes with reads in flight: only the wanted app's answer applies.
+        d.mem.running = Some((crate::data::Tool::Regions, 0));
+        d.mem.app = Some("b".into());
+        assert!(!d.mem_answer_applies(Some("a")), "A's late answer");
+        assert!(d.mem_answer_applies(Some("b")));
+        assert!(!d.mem_answer_applies(None), "a footprint read is not a pressed tool's");
+        // A pressed Leaks run: its answer is its own, a footprint answer isn't.
+        d.mem.running = Some((crate::data::Tool::Leaks, 5));
+        assert!(d.mem_answer_applies(None) && !d.mem_answer_applies(Some("b")));
+        // A front change during it starts no footprint read and keeps the run.
+        FOLLOW_CALLS.lock().expect("calls").clear();
+        assert!(!d.front_changed(Some("c")));
+        wait_idle(&mut d);
+        assert_eq!((d.mem.app.as_deref(), d.mem.running), (Some("b"), Some((crate::data::Tool::Leaks, 5))));
+        assert!(FOLLOW_CALLS.lock().expect("calls").iter().all(|(m, _)| m != "mem_vmmap"));
     }
 }

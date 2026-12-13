@@ -17,12 +17,8 @@ const SHOWN: usize = 8;
 /// Bundle ids that are the device's launcher, not an app to inspect.
 pub fn is_launcher(id: &str) -> bool {
     let l = id.to_ascii_lowercase();
-    l == "com.apple.springboard"
-        || l == "com.android.systemui"
-        || l.ends_with(".launcher")
-        || l.contains(".launcher.")
-        || l.contains("launcher3")
-        || l.ends_with(".home")
+    // Any launcher (Pixel's `nexuslauncher`, `launcher3`, a vendor's) and the shell around it.
+    l == "com.apple.springboard" || l == "com.android.systemui" || l.contains("launcher") || l.ends_with(".home")
 }
 
 /// An app's name from its bundle id: the last part, capitalized (`foreground` has no label).
@@ -63,6 +59,14 @@ pub fn picker(apps: &[String], recent: &[String]) -> Vec<String> {
     out
 }
 
+/// The panes that follow an app: what counts as "nothing to show" is each one's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    Prefs,
+    Db,
+    Mem,
+}
+
 /// The most apps remembered as recently used.
 const RECENT: usize = 8;
 
@@ -71,24 +75,25 @@ pub struct Follow {
     pinned: Option<String>,
     /// The newest app in front that wasn't the launcher.
     front: Option<String>,
-    /// The last app a pane found data for.
-    data: Option<String>,
+    /// The last app each pane found data for.
+    data: Vec<(Pane, String)>,
     /// Apps in front that a pane found nothing for.
-    empty: Vec<String>,
+    empty: Vec<(Pane, String)>,
     recent: Vec<String>,
 }
 
 impl Follow {
-    /// The app the panes show: the pinned one; else the app in front, unless it has nothing to
-    /// show and another had.
-    pub fn target(&self) -> Option<&str> {
+    /// The app `pane` shows: the pinned one; else the app in front, unless that pane found
+    /// nothing for it and had data for another.
+    pub fn target(&self, pane: Pane) -> Option<&str> {
         if let Some(p) = &self.pinned {
             return Some(p);
         }
-        match (&self.front, &self.data) {
-            (Some(f), Some(d)) if self.empty.contains(f) => Some(d),
+        let data = self.data.iter().find(|(k, _)| *k == pane).map(|(_, a)| a.as_str());
+        match (&self.front, data) {
+            (Some(f), Some(d)) if self.empty.contains(&(pane, f.clone())) => Some(d),
             (Some(f), _) => Some(f),
-            (None, d) => d.as_deref(),
+            (None, d) => d,
         }
     }
 
@@ -105,7 +110,7 @@ impl Follow {
         let Some(id) = id.filter(|i| !is_launcher(i)) else { return };
         if self.front.as_deref() != Some(id) {
             self.front = Some(id.to_owned());
-            self.empty.retain(|e| e != id);
+            self.empty.retain(|(_, e)| e != id);
             self.used(id);
         }
     }
@@ -121,13 +126,14 @@ impl Follow {
         self.pinned = None;
     }
 
-    /// A pane read `app` and found `data` or nothing.
-    pub fn found(&mut self, app: &str, data: bool) {
+    /// `pane` read `app` and found `data` or nothing.
+    pub fn found(&mut self, pane: Pane, app: &str, data: bool) {
         if data {
-            self.empty.retain(|e| e != app);
-            self.data = Some(app.to_owned());
-        } else if !self.empty.iter().any(|e| e == app) {
-            self.empty.push(app.to_owned());
+            self.empty.retain(|(k, e)| !(*k == pane && e == app));
+            self.data.retain(|(k, _)| *k != pane);
+            self.data.push((pane, app.to_owned()));
+        } else if !self.empty.contains(&(pane, app.to_owned())) {
+            self.empty.push((pane, app.to_owned()));
         }
     }
 
@@ -167,10 +173,10 @@ fn button(key: &str, label: &str, help: &str, t: Theme, a: DebugAction) -> El {
 /// The one row the Preferences, Database and Memory panes pick their app with: the app shown
 /// (icon and name, and why), Follow when another was picked, and Change, which opens a search
 /// over the device's apps, those used here first.
-pub fn picker_row(d: &Debug, key: &str, t: Theme) -> El {
+pub fn picker_row(d: &Debug, pane: Pane, shown: Option<&str>, key: &str, t: Theme) -> El {
     let follow = d.follow();
     let pinned = follow.is_some_and(Follow::pinned);
-    let app = follow.and_then(Follow::target).map(str::to_owned);
+    let app = shown.map(str::to_owned).or_else(|| follow.and_then(|f| f.target(pane)).map(str::to_owned));
     let mut head = row().key(format!("{key}-app")).w_full().gap(6.0).center_y();
     match &app {
         Some(app) => {
@@ -251,21 +257,25 @@ mod tests {
     #[test]
     fn follows_the_app_in_front() {
         let mut f = Follow::default();
-        assert_eq!(f.target(), None);
+        assert_eq!(f.target(Pane::Prefs), None);
         f.note_front(Some("com.apple.Preferences"));
-        assert_eq!(f.target(), Some("com.apple.Preferences"));
+        assert_eq!(f.target(Pane::Prefs), Some("com.apple.Preferences"));
         f.note_front(Some("com.apple.mobilesafari"));
-        assert_eq!(f.target(), Some("com.apple.mobilesafari"));
+        assert_eq!(f.target(Pane::Db), Some("com.apple.mobilesafari"));
     }
 
     #[test]
     fn the_launcher_in_front_keeps_the_app() {
         let mut f = Follow::default();
         f.note_front(Some("com.apple.mobilesafari"));
-        f.note_front(Some("com.apple.springboard"));
+        for l in ["com.apple.springboard", "com.google.android.apps.nexuslauncher", "com.android.launcher3", "com.android.systemui"] {
+            f.note_front(Some(l));
+            assert_eq!(f.target(Pane::Prefs), Some("com.apple.mobilesafari"), "{l}");
+        }
         f.note_front(None);
-        assert_eq!(f.target(), Some("com.apple.mobilesafari"));
-        assert!(is_launcher("com.google.android.apps.nexuslauncher.launcher") || is_launcher("com.android.launcher3"));
+        assert_eq!(f.target(Pane::Prefs), Some("com.apple.mobilesafari"));
+        assert!(is_launcher("com.google.android.apps.nexuslauncher"));
+        assert!(!is_launcher("com.example.shop"));
     }
 
     #[test]
@@ -275,31 +285,32 @@ mod tests {
         f.pin("b.two");
         f.note_front(Some("c.three"));
         assert!(f.pinned());
-        assert_eq!(f.target(), Some("b.two"));
+        assert_eq!(f.target(Pane::Mem), Some("b.two"));
         f.unpin();
-        assert_eq!(f.target(), Some("c.three"));
+        assert_eq!(f.target(Pane::Mem), Some("c.three"));
     }
 
     #[test]
-    fn an_app_with_nothing_gives_way_to_the_last_with_data() {
+    fn an_app_with_nothing_gives_way_to_the_last_with_data_in_that_pane_only() {
         let mut f = Follow::default();
         f.note_front(Some("a.one"));
-        f.found("a.one", true);
+        f.found(Pane::Prefs, "a.one", true);
+        f.found(Pane::Db, "a.one", true);
         f.note_front(Some("b.two"));
-        f.found("b.two", false);
-        assert_eq!(f.target(), Some("a.one"));
+        f.found(Pane::Db, "b.two", false);
+        assert_eq!(f.target(Pane::Db), Some("a.one"));
+        assert_eq!(f.target(Pane::Prefs), Some("b.two"), "Database's empty is not Preferences'");
         f.note_front(Some("a.one"));
         f.note_front(Some("b.two"));
-        // In front again, it is read again.
-        assert_eq!(f.target(), Some("b.two"));
+        assert_eq!(f.target(Pane::Db), Some("b.two"), "in front again, it is read again");
     }
 
     #[test]
     fn nothing_anywhere_still_shows_the_front_app() {
         let mut f = Follow::default();
         f.note_front(Some("b.two"));
-        f.found("b.two", false);
-        assert_eq!(f.target(), Some("b.two"));
+        f.found(Pane::Prefs, "b.two", false);
+        assert_eq!(f.target(Pane::Prefs), Some("b.two"));
     }
 
     #[test]
