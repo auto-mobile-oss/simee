@@ -460,7 +460,7 @@ fn a_scene_render_is_an_image_and_offers_no_path() {
     assert_eq!(render["inputSchema"]["properties"]["width"]["default"], 1280);
     assert_eq!(render["outputSchema"]["properties"].get("png"), None, "the PNG is an image block");
     let picture = json!({"width": 2, "height": 1, "png": "iVBOR", "device": "d", "body": "pixel_9", "frame": false,
-        "frame_error": "d isn't running", "scene_revision": 3});
+        "frame_error": "d isn't running", "renderer": "software", "scene_revision": 3});
     let out = result("scene_render", Ok(picture), Era::Modern);
     assert_eq!(out["content"][0], json!({"type": "image", "data": "iVBOR", "mimeType": "image/png"}));
     assert_eq!(out["structuredContent"]["body"], "pixel_9");

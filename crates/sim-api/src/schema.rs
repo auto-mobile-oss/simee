@@ -45,6 +45,9 @@ enum Ty {
 fn param_type(method: &str, name: &str) -> Option<Ty> {
     use Ty::*;
     Some(match name {
+        // devtools (#3862): the panel (every other `panel` is a switch), the Console's filter.
+        "panel" | "target" | "find" if method == "devtools" => Str,
+        "regex" | "case" if method == "devtools" => Bool,
         "button" if method == "stylus" => Bool,
         // app_links (#2440): a state name or a verification code.
         "state" if method == "app_links" => Doc,
@@ -164,6 +167,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "studio" if method == "scene_set" => Obj,
         "transparent" => Bool,
         "frame" if method == "scene_render" => Bool,
+        "renderer" if method == "scene_render" => Str,
         // scene_set's curve for its change, and scene_render's moment in the last change (#2154)
         "ease" if method == "scene_set" => Str,
         "at_ms" if method == "scene_render" => Int,
@@ -799,7 +803,7 @@ fn scene_output() -> Value {
             "fps": {"type": "integer", "minimum": 1, "maximum": 60, "default": 30},
             "width": {"type": "integer", "minimum": 16, "maximum": 4096, "default": 1280},
             "height": {"type": "integer", "minimum": 16, "maximum": 4096, "default": 800},
-            "renderer": {"type": "string", "enum": ["auto", "software", "gpu"], "default": "auto"},
+            "renderer": {"type": "string", "enum": ["auto", "gpu", "software"], "default": "auto"},
             "codec": {
                 "type": "string",
                 "enum": ["h264", "hevc_main10", "prores_4444", "prores_4444_xq"],

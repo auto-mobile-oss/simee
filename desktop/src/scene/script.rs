@@ -265,7 +265,7 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let due = match run.due(t, device.as_deref()) {
         Ok(due) => due,
         Err(e) => {
-            eprintln!("simee-desktop: {FLAG}: {e}; the script stops here");
+            dlog!("simee-desktop: {FLAG}: {e}; the script stops here");
             run.plan.actions.clear();
             Vec::new()
         }

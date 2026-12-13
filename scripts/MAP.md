@@ -26,6 +26,7 @@
 - `bench/test-checkpoint.sh` (the partial results and round budget of `bench/lib.sh`, on a run killed between rounds) (#2267)
 - `bench/ui-observe.sh` (`observe` and `watch` on an AVD: cold and warm time to a parsed tree, reply bytes, input to first diff, the reader's CPU, idle pushes per minute; `ui-observe-call.py` makes the calls) (#2104), beside AutoMobile's CtrlProxy and `uiautomator dump` on the same AVD and screen (`ui-observe-ref.py`: CtrlProxy's WebSocket and the dumps) (#2122)
 - `brand.sh` (redraws `assets/brand/` from `sim_body::mark`)
+- `check-devtools-absent.sh` (proves a release desktop binary has none of the DevTools host, #3862: scans for the host's own strings, or builds the release desktop first with `--build`; `--present` is the other way round, for a `--features devtools` build)
 - `check-map.py`: checks every crate's `MAP.md` against its modules (#1763); `check-map-baseline.txt` lists the modules that predate it and only shrinks
 - `check-porting-map.py`: fails when a simee method named in docs/automobile-tool-matrix.md's porting map is not in `METHODS` (#2537); CI's `checks` job runs it
 - `check-tmp-leaks.sh` (runs the workspace tests with a private `$TMPDIR` and fails when they leave `simee-*`, `sa-*`, `tlc-*`, `emu-*` or `sim-*` directories behind; the tests step of the pre-push checks, #2754)
@@ -54,6 +55,7 @@
 - `tcg-bench.py` (an image under plain QEMU TCG with stock's disk layout: the software-mode CPU spike, no KVM or GPU needed).
 - `tear.sh` (runs the Tear models in `tear/` on a binary built from this checkout: `test`, `plant` (every planted bug must fail), `build`, `install` (the CLI at `tear-host`'s pinned rev) and `summary` (a run's log as markdown for a job summary); docs/tear.md; `test-tear.sh` tests it with stub cargo and tear)
 
+- `test-check-devtools-absent.sh`: `check-devtools-absent.sh` on fixture binaries
 - `test-check-map.sh`: `check-map.py` on a fixture tree
 - `test-pr-wall-time.sh`: `ci/pr-wall-time.py` on saved Actions runs and a synthetic run with skipped jobs: wall time, the last and longest job, queue and run medians and p90
 - `test-ci-scope.sh`: `ci-scope.py changes` on this tree (and `mac-filter` on a synthetic one): which ci.yml jobs representative paths reach (docs none, macOS-only files no `linux`), and no unresolved names

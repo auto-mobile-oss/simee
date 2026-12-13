@@ -239,17 +239,14 @@ impl Hypervisor {
     /// PSCI CPU_ON. The guest counter starts near zero, identical on every vCPU.
     pub fn start_vcpus(self: &Arc<Self>, cpus: &Arc<Cpus>, entry: u64, dtb: u64) -> anyhow::Result<Vec<JoinHandle<()>>> {
         let vtimer_offset = self.clock.get().map_or_else(emu_hvf::host_ticks, |(_, gate)| gate.offset());
-        (0..cpus.count())
-            .map(|idx| {
-                let (hv, cpus) = (self.clone(), cpus.clone());
-                let boot = (idx == 0).then_some((entry, dtb));
-                std::thread::Builder::new().name(format!("vcpu{idx}")).spawn(move || {
-                    let t = VcpuThread { hv: &hv, cpus: &cpus, idx, vtimer_offset: Cell::new(vtimer_offset) };
-                    cpus.finish(idx, t.main(boot));
-                })
+        crate::vcpu::spawn_vcpus(cpus, |idx| {
+            let (hv, cpus) = (self.clone(), cpus.clone());
+            let boot = (idx == 0).then_some((entry, dtb));
+            std::thread::Builder::new().name(format!("vcpu{idx}")).spawn(move || {
+                let t = VcpuThread { hv: &hv, cpus: &cpus, idx, vtimer_offset: Cell::new(vtimer_offset) };
+                cpus.finish(idx, t.main(boot));
             })
-            .collect::<std::io::Result<_>>()
-            .map_err(Into::into)
+        })
     }
 }
 

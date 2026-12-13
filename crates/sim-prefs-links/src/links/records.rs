@@ -24,7 +24,7 @@ use sim_core::wear_direct::Facts as DirectFacts;
 use sim_core::wear_direct::PlayFacts;
 
 use super::wear::{self, WearFacts, WearSeen};
-use crate::params::{opt_bool, str_param};
+use sim_api_core::params::{opt_bool, str_param};
 
 /// What a host with no adb says of a Wear OS call.
 const NO_WEAR: &str = "Wear OS pairing runs adb on Android devices";
@@ -38,7 +38,7 @@ pub const LINK_LOCK: &str = "links";
 
 /// A device as a kept link sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Dev {
+pub struct Dev {
     pub platform: Platform,
     /// A simulator's UDID, an AVD's name.
     pub id: String,
@@ -50,7 +50,7 @@ pub(crate) struct Dev {
 }
 
 /// The devices, their copies and the adb server's forwards: the backends, or a fake.
-pub(crate) trait RecordHost {
+pub trait RecordHost {
     /// The device `id` (exact, any case) of `platform`; `None` when there is none.
     fn device(&mut self, platform: Platform, id: &str) -> Result<Option<Dev>, String>;
     /// Every device on both platforms: for `links` without a device.
@@ -153,7 +153,7 @@ pub(crate) trait RecordHost {
 
 /// The records in a member's `links.json` that name `own` (a clone's copied file names its
 /// original, so it is ignored), with a warning for each one that doesn't parse.
-pub(crate) fn parse_file(text: &str, own: (Platform, &str), file: &str) -> (Vec<Record>, Vec<String>) {
+pub fn parse_file(text: &str, own: (Platform, &str), file: &str) -> (Vec<Record>, Vec<String>) {
     let (mut links, mut warnings) = (Vec::new(), Vec::new());
     let doc: Value = match serde_json::from_str(text) {
         Ok(doc) => doc,
@@ -171,7 +171,7 @@ pub(crate) fn parse_file(text: &str, own: (Platform, &str), file: &str) -> (Vec<
 }
 
 /// A member's `links.json` with `links`; `None` (no file) when there are none.
-pub(crate) fn file_text(links: &[Record]) -> Option<String> {
+pub fn file_text(links: &[Record]) -> Option<String> {
     if links.is_empty() {
         return None;
     }
@@ -224,37 +224,37 @@ fn copies(host: &mut dyn RecordHost, devs: &[Dev]) -> Vec<Record> {
 }
 
 /// No records, for a device whose copy can't be read (`e`), said on stderr.
-pub(crate) fn skipped(d: &Dev, e: &str) -> Vec<Record> {
+pub fn skipped(d: &Dev, e: &str) -> Vec<Record> {
     eprintln!("simee: {}'s links skipped: {e}", d.name);
     Vec::new()
 }
 
 /// The records `dev` is in: its own copy and every peer's, merged. A peer's copy finds a link
 /// `dev`'s own copy lost (a write that failed, an iOS `erase` before simee kept the file).
-pub(crate) fn of_device(host: &mut dyn RecordHost, dev: &Dev) -> Result<Vec<Record>, String> {
+pub fn of_device(host: &mut dyn RecordHost, dev: &Dev) -> Result<Vec<Record>, String> {
     let mut all = host.read(dev)?;
     all.extend(all_records(host)?);
     Ok(link::merge(all).into_iter().filter(|r| !r.is_tombstone() && r.has(dev.platform, &dev.id)).collect())
 }
 
 /// Every link any device holds.
-pub(crate) fn every(host: &mut dyn RecordHost) -> Result<Vec<Record>, String> {
+pub fn every(host: &mut dyn RecordHost) -> Result<Vec<Record>, String> {
     Ok(all_records(host)?.into_iter().filter(|r| !r.is_tombstone()).collect())
 }
 
 /// Every record any device holds, tombstones too: what a bridge's port must stay clear of.
-pub(crate) fn all_records(host: &mut dyn RecordHost) -> Result<Vec<Record>, String> {
+pub fn all_records(host: &mut dyn RecordHost) -> Result<Vec<Record>, String> {
     let devs = host.all()?;
     Ok(copies(host, &devs))
 }
 
 /// The record `id` names (any case), or the error naming it.
-pub(crate) fn find(host: &mut dyn RecordHost, id: &str) -> Result<Record, String> {
+pub fn find(host: &mut dyn RecordHost, id: &str) -> Result<Record, String> {
     every(host)?.into_iter().find(|r| r.id.eq_ignore_ascii_case(id)).ok_or_else(|| format!("no link `{id}` (`links` lists them)"))
 }
 
 /// The record's members as devices, `None` for one that no longer exists, in its order.
-pub(crate) fn members_for(host: &mut dyn RecordHost, r: &Record) -> Result<Vec<(RecordMember, Option<Dev>)>, String> {
+pub fn members_for(host: &mut dyn RecordHost, r: &Record) -> Result<Vec<(RecordMember, Option<Dev>)>, String> {
     members_of(host, r)
 }
 
@@ -272,7 +272,7 @@ fn members_of(host: &mut dyn RecordHost, r: &Record) -> Result<Vec<(RecordMember
 
 /// The record's members as devices, or why it is broken (one no longer exists): what linking it
 /// again by id needs.
-pub(crate) fn existing_members(host: &mut dyn RecordHost, r: &Record) -> Result<Vec<Dev>, String> {
+pub fn existing_members(host: &mut dyn RecordHost, r: &Record) -> Result<Vec<Dev>, String> {
     members_of(host, r)?
         .into_iter()
         .map(|(m, d)| d.ok_or_else(|| format!("link {} is broken: {} no longer exists; `unlink` it", r.id, m.device)))
@@ -290,9 +290,9 @@ fn link_json(host: &mut dyn RecordHost, r: &Record, override_state: Option<(Link
     link_json_with(host, r, override_state, None)
 }
 
-/// [`link_json`], with the companion's last state of a handshake this call ran (`progress`): a
+/// `link_json`, with the companion's last state of a handshake this call ran (`progress`): a
 /// Wear OS pair's state is read from its guests ([`wear::state`]) and says what a person has to do.
-pub(crate) fn link_json_with(
+pub fn link_json_with(
     host: &mut dyn RecordHost,
     r: &Record,
     override_state: Option<(LinkState, String)>,
@@ -391,7 +391,7 @@ fn member_states<'a>(r: &Record, members: &'a [(RecordMember, Option<Dev>)]) -> 
 /// isn't running is `broken` by its own rule ([`wear::state`]), one whose devices both run is
 /// `active` here, and `links` or `link_status` read its guests.
 /// `listing` is [`RecordHost::listing`]'s answer.
-pub(crate) fn views(host: &mut dyn RecordHost, listing: Vec<(Dev, Vec<Record>)>) -> Result<Vec<link::LinkView>, String> {
+pub fn views(host: &mut dyn RecordHost, listing: Vec<(Dev, Vec<Record>)>) -> Result<Vec<link::LinkView>, String> {
     let (devs, copies): (Vec<Dev>, Vec<Vec<Record>>) = listing.into_iter().unzip();
     let mut out = Vec::new();
     for r in link::merge(copies.into_iter().flatten()).into_iter().filter(|r| !r.is_tombstone()) {
@@ -463,7 +463,7 @@ fn bluetooth_json(host: &mut dyn RecordHost, r: &Record, members: &[(RecordMembe
 /// `link` for devices whose kind `plan` found is one simee keeps (`headset-phone`): the link the
 /// members already make, set up again, or a new one. Nothing changes before every check passed;
 /// a forward this call added is removed again when a later step fails.
-pub(crate) fn link(host: &mut dyn RecordHost, kind: LinkKind, devs: &[Dev], roles: &[Role], p: &Value) -> Result<Value, String> {
+pub fn link(host: &mut dyn RecordHost, kind: LinkKind, devs: &[Dev], roles: &[Role], p: &Value) -> Result<Value, String> {
     if !matches!(kind, LinkKind::HeadsetPhone | LinkKind::Network) {
         return Err(format!("{} links aren't kept yet: only headset-phone (#535) and network (#427)", kind.as_str()));
     }
@@ -651,7 +651,7 @@ fn establish(
 /// A link with a member that no longer exists is said once per `stale` (the caller keeps it for
 /// the process), not on every boot. One line for each thing done or failed; nothing here fails
 /// the caller.
-pub(crate) fn reconcile_forwards(host: &mut dyn RecordHost, stale: &mut std::collections::BTreeSet<String>) -> Vec<String> {
+pub fn reconcile_forwards(host: &mut dyn RecordHost, stale: &mut std::collections::BTreeSet<String>) -> Vec<String> {
     let mut said = Vec::new();
     let Ok(records) = every(host) else { return said };
     for r in records.iter().filter(|r| r.mechanism == link::NET_FORWARD && !r.is_tombstone()) {
@@ -758,7 +758,7 @@ fn reforward(host: &mut dyn RecordHost, r: &Record) -> Result<Vec<String>, Strin
 
 /// Writes `r` into every member's copy, in sorted member order (so two calls take the locks in
 /// the same order), replacing the one there. A failure says whether any copy was written.
-pub(crate) fn save(host: &mut dyn RecordHost, r: &Record, devs: &[Dev]) -> Result<(), (bool, String)> {
+pub fn save(host: &mut dyn RecordHost, r: &Record, devs: &[Dev]) -> Result<(), (bool, String)> {
     let (mut saved, mut failed) = (Vec::new(), Vec::new());
     for d in sorted(devs) {
         let mut change = |links: &mut Vec<Record>| {
@@ -784,7 +784,7 @@ pub(crate) fn save(host: &mut dyn RecordHost, r: &Record, devs: &[Dev]) -> Resul
 type Live = Result<Vec<(u16, u16)>, String>;
 
 /// `devs` in the one order every call takes their locks in: platform, then id in any case.
-pub(crate) fn sorted(devs: &[Dev]) -> Vec<&Dev> {
+pub fn sorted(devs: &[Dev]) -> Vec<&Dev> {
     let mut order: Vec<&Dev> = devs.iter().collect();
     order.sort_by(|a, b| (a.platform.as_str(), a.id.to_ascii_lowercase()).cmp(&(b.platform.as_str(), b.id.to_ascii_lowercase())));
     order
@@ -795,7 +795,7 @@ pub(crate) fn sorted(devs: &[Dev]) -> Vec<&Dev> {
 ///
 /// A step that can't run for a record (a member that can't be listed, a lock that times out) stops
 /// the rest: the `Err` carries what the earlier records already did along with the error.
-pub(crate) fn unlink(host: &mut dyn RecordHost, targets: &[Record]) -> Result<(Vec<Value>, Vec<Value>), Partial> {
+pub fn unlink(host: &mut dyn RecordHost, targets: &[Record]) -> Result<(Vec<Value>, Vec<Value>), Partial> {
     let (mut unlinked, mut teardown) = (Vec::new(), Vec::new());
     match unlink_each(host, targets, &mut unlinked, &mut teardown) {
         Ok(()) => Ok((unlinked, teardown)),
@@ -805,7 +805,7 @@ pub(crate) fn unlink(host: &mut dyn RecordHost, targets: &[Record]) -> Result<(V
 
 /// An unlink that stopped partway: the records it finished and why it stopped.
 #[derive(Debug)]
-pub(crate) struct Partial {
+pub struct Partial {
     pub unlinked: Vec<Value>,
     pub teardown: Vec<Value>,
     pub error: String,
@@ -882,7 +882,7 @@ fn unlink_each(host: &mut dyn RecordHost, targets: &[Record], unlinked: &mut Vec
 }
 
 /// `links` of records (of `device`, of `kind`, in `state`), the state derived from the members.
-pub(crate) fn links(
+pub fn links(
     host: &mut dyn RecordHost,
     device: Option<&Dev>,
     kind: Option<LinkKind>,
@@ -907,7 +907,7 @@ pub(crate) fn links(
 /// listens on yet, leaves the link `pending` with that as its reason; a gone forward whose host
 /// port something else now holds (probed by binding it) leaves it `broken`: the peer dials that
 /// port, which `link` never replaces by another.
-pub(crate) fn status(host: &mut dyn RecordHost, r: &Record) -> Result<Value, String> {
+pub fn status(host: &mut dyn RecordHost, r: &Record) -> Result<Value, String> {
     if r.mechanism == link::ADB_FORWARD {
         return wear::status(host, r);
     }
@@ -1007,12 +1007,12 @@ pub(crate) fn status(host: &mut dyn RecordHost, r: &Record) -> Result<Value, Str
 }
 
 /// Whether `id` is a kept link's (`lnk-…`) rather than a CoreSimulator pair's UUID.
-pub(crate) fn is_record_id(id: &str) -> bool {
+pub fn is_record_id(id: &str) -> bool {
     id.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("lnk-"))
 }
 
 /// The `kind` a call names, if any.
-pub(crate) fn opt_kind(p: &Value) -> Result<Option<LinkKind>, String> {
+pub fn opt_kind(p: &Value) -> Result<Option<LinkKind>, String> {
     str_param(p, "kind").map(LinkKind::parse).transpose()
 }
 
@@ -1020,7 +1020,7 @@ pub(crate) fn opt_kind(p: &Value) -> Result<Option<LinkKind>, String> {
 /// and written through [`parse_file`] and [`file_text`], as the real files are), the adb server's
 /// forwards and what each device listens on.
 #[cfg(test)]
-pub(crate) mod fake {
+pub mod fake {
     use std::collections::BTreeMap;
 
     use sim_core::wear::COMPANION_PORT;
@@ -1028,7 +1028,7 @@ pub(crate) mod fake {
     use super::*;
 
     #[derive(Default)]
-    pub(crate) struct FakeRecords {
+    pub struct FakeRecords {
         pub devs: Vec<Dev>,
         /// `links.json` by `platform:id`.
         pub files: BTreeMap<String, String>,
@@ -1083,7 +1083,7 @@ pub(crate) mod fake {
         pub observed: Vec<String>,
     }
 
-    pub(crate) fn key(platform: Platform, id: &str) -> String {
+    pub fn key(platform: Platform, id: &str) -> String {
         format!("{}:{}", platform.as_str(), id.to_ascii_lowercase())
     }
 

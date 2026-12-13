@@ -81,6 +81,7 @@ mod certs;
 mod compare;
 mod contrast;
 mod db;
+mod devtools;
 mod doctor;
 #[cfg(target_os = "macos")]
 mod duo;
@@ -88,6 +89,9 @@ mod environment;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
 mod device_queue;
+/// The per-device call queue's steps for the Tear models (`tear/`).
+#[cfg(feature = "tear")]
+pub use device_queue::tear as tear_device_queue;
 mod device_reset;
 mod farm;
 mod finish;
@@ -134,6 +138,8 @@ mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
 mod methods;
+#[cfg(test)]
+mod prefs_tests;
 // `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod node_text;
@@ -160,6 +166,7 @@ mod route;
 pub mod scene;
 mod scene_play;
 mod scene_record;
+pub mod scene_renderer;
 mod scene_view;
 mod schema;
 pub mod sdk_arm;
@@ -181,6 +188,9 @@ mod storage_trim;
 mod stream;
 mod system_alert;
 mod tasks;
+/// What the Tear models (`tear/`) reach private code by.
+#[cfg(feature = "tear")]
+pub mod tear_seams;
 mod thumbnail;
 mod tooling;
 mod touch_latency;
@@ -227,6 +237,7 @@ pub use record::{
     Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, VideoStream, as_source, host_codec, note_input, open_recording,
     set_log_sources,
 };
+pub use scene_renderer::{GpuTake, RenderError, SceneRenderer, TakeSpec, register_renderer};
 pub use sim_api_camera::device::source_kind;
 pub use sim_camera::device::DeviceKind;
 

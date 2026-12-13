@@ -5,7 +5,7 @@
 /// Fake executables for other crates' tests (`write_script`); on with the `testing` feature.
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub use emu_proto::script;
-pub use emu_proto::{adb_wire, frame_trace, grpc, guest_time, memory, segment, vhal};
+pub use emu_proto::{adb_wire, frame_trace, grpc, guest_time, memory, report_console, segment, vhal};
 pub use sim_a11y as a11y;
 pub mod accessibility;
 pub mod adb_devices;
@@ -21,6 +21,7 @@ pub mod android_users;
 pub mod android_widgets;
 pub use sim_trace::androidmem;
 pub mod app_links;
+pub mod apple_device_type;
 // Not on wasm: its metric names are the store's (perf), and the store is files on the host.
 pub mod apk_sign;
 pub mod apk_splits;
@@ -91,6 +92,8 @@ pub mod device_stuck;
 pub mod device_system;
 pub mod device_trim;
 pub mod devicectl;
+pub mod devtools;
+pub mod devtools_store;
 pub mod diff;
 pub mod display_inventory;
 pub mod display_profile;
@@ -168,6 +171,7 @@ pub mod launchctl_helper;
 pub mod launchd;
 pub use sim_trace::launchd_profiles;
 pub mod link;
+pub mod lmk;
 pub mod local_network;
 pub mod locale;
 pub mod log_feed;
@@ -214,6 +218,7 @@ pub mod r8;
 pub mod redact;
 pub mod redir;
 pub mod relaunch;
+pub mod renderer;
 pub mod resample;
 pub mod reuse;
 pub mod root_access;

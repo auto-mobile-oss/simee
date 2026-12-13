@@ -17,7 +17,7 @@ use std::cell::Cell;
 use std::sync::{Mutex, MutexGuard};
 
 use serde_json::{Value, json};
-use sim_core::journal::{Change, Decision, Entry, Journal, Prior, State};
+use sim_core::journal::{Change, Decision, Entry, Journal, Prior, State, Superseded};
 use sim_core::platform::Platform;
 
 use crate::methods::Session;
@@ -282,6 +282,15 @@ fn revert_one(s: &mut Session, e: &Entry) -> Value {
         }
         row
     };
+    // A newer owner's open entry on the same setting takes this one's prior (or this one diverged):
+    // the device is not asked, since its value is that owner's.
+    if let Some(over) = journal().supersede(e.seq) {
+        let (state, outcome) = match over {
+            Superseded::HandedDown(_) => (State::Reverted, "superseded"),
+            Superseded::Diverged(_) => (State::Diverged, "diverged"),
+        };
+        return json!({"seq": e.seq, "kind": e.kind, "key": e.key, "outcome": outcome, "state": state.name(), "backend_used": null});
+    }
     // The path the setter ran on first; `auto` if that one has gone.
     let tries: Vec<Option<&str>> = vec![e.backend_used.as_deref(), None];
     let mut last = String::new();
@@ -731,6 +740,42 @@ mod tests {
         assert!(adb.calls().iter().any(|c| c.contains("settings") && c.contains("get") && c.contains("simee_f")), "{:?}", adb.calls());
         let listed = run(&mut s, "journal", json!({})).expect("journal");
         assert_eq!(listed["count"], 0, "a setter that failed leaves no entry: {listed}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A lapsed owner's entry is settled while the next holder's newer entry covers the same
+    /// setting: the device is left as the new holder has it, and his revert puts the lapsed owner's
+    /// prior back (#3746).
+    #[test]
+    fn a_lapsed_owners_change_is_undone_with_the_next_holders() {
+        let (mut s, root, _adb, _emulator, _agent) = session("stacked");
+        lease(&mut s);
+        put(&mut s, "simee_s", "1", json!({})).expect("alice puts");
+        let key =
+            crate::lease::device_key(&mut s, &json!({"device": NAME.with(|n| n.borrow().clone()), "platform": "android"})).expect("key");
+        let alice = journal().entries(&key).remove(0);
+        {
+            // The next holder's change: a write the journal didn't make, then his entry.
+            let _device = Reverting::enter();
+            put(&mut s, "simee_s", "2", json!({})).expect("bob writes");
+        }
+        journal().record(Change {
+            device: &key,
+            owner: "bob",
+            kind: &alice.kind,
+            key: &alice.key,
+            method: "settings",
+            backend_used: alice.backend_used.as_deref(),
+            prior: Prior::Value("1".into()),
+            applied: Some("2".into()),
+            target: alice.target.clone(),
+        });
+        let row = revert_one(&mut s, &alice);
+        assert_eq!((&row["outcome"], &row["state"]), (&json!("superseded"), &json!("reverted")), "{row}");
+        assert_eq!(get(&mut s, "simee_s"), json!("2"), "settling alice's entry writes nothing");
+        let out = run(&mut s, "journal_revert", json!({})).expect("revert");
+        assert_eq!(out["reverted"], 1, "{out}");
+        assert_eq!(get(&mut s, "simee_s"), Value::Null, "bob's revert puts back what alice found");
         let _ = std::fs::remove_dir_all(root);
     }
 
