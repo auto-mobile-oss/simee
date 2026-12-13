@@ -1033,6 +1033,41 @@ enum Cmd {
     Pools { name: Option<String> },
     /// One pass of the pool runner over each pool (or one): boots, parks, reaps and replaces members; prints what it did.
     PoolRun { name: Option<String> },
+    /// Make or replace a device pool: writes its file after checking the settings.
+    PoolSet {
+        name: String,
+        /// `android` or `ios`.
+        #[arg(long)]
+        platform: String,
+        /// The devices the pool may boot and hold, in the order it takes them.
+        #[arg(long = "candidate")]
+        candidates: Vec<String>,
+        /// Members to keep booted or booting.
+        #[arg(long)]
+        warm_min: Option<u32>,
+        /// The most members the pool holds.
+        #[arg(long)]
+        max: Option<u32>,
+        /// Seconds an idle member stays booted.
+        #[arg(long)]
+        idle_ttl_s: Option<u64>,
+        /// Sessions a member serves before it is replaced.
+        #[arg(long)]
+        max_uses: Option<u32>,
+        /// Park idle members when the host is under pressure (default true).
+        #[arg(long)]
+        park: Option<bool>,
+        /// Failed boots in a row before a member is left alone.
+        #[arg(long)]
+        quarantine_after: Option<u64>,
+    },
+    /// Delete a device pool: shuts down its idle members and removes its files; refused while any member is assigned.
+    PoolDelete {
+        name: String,
+        /// Confirm the delete.
+        #[arg(long)]
+        confirm: bool,
+    },
     /// Open a broker session on a device matching a requirement (JSON), as JSON.
     SessionOpen { requirements: String, ttl_s: Option<u64> },
     /// Reset a broker session's device and release its lease.
@@ -1826,9 +1861,15 @@ enum Cmd {
         #[command(subcommand)]
         command: GoldenCmd,
     },
+    /// Demo clips (`demos/<area>/<feature>.yaml`, docs/demos.md): the 5 to 15 s videos of one
+    /// feature each. `list` shows every clip with its feature, duration and needs.
+    Demo {
+        #[command(subcommand)]
+        command: DemoCmd,
+    },
     /// A device's accessibility tree, read from the host with nothing installed in the device or
     /// the app: `tree` prints each element's role, label, bounds and state in reading order;
-    /// `element` names the one at a screen pixel
+    /// `element` names the one at a screen pixel; `audit` runs the WCAG rules
     A11y {
         #[command(subcommand)]
         command: a11y_cli::A11yCmd,
@@ -2095,6 +2136,8 @@ enum Cmd {
         oauth: Box<McpOauth>,
         #[command(flatten)]
         tools: Box<McpTools>,
+        #[command(flatten)]
+        daemon: Box<McpDaemon>,
     },
     /// Read the audit log `simee mcp` keeps of every tool call: client, tool, arguments (secrets
     /// removed), how it ended and how long it took (docs/mcp-safety.md).
@@ -2159,6 +2202,24 @@ enum CameraCmd {
     /// Each linked device camera (of one device, or of every device) and its state.
     Links {
         device: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// `simee demo`'s commands.
+#[derive(Subcommand)]
+enum DemoCmd {
+    /// Every clip under `demos/` with its feature, duration and needs; a clip that fails its checks
+    /// is listed with the error, and the command exits non-zero.
+    List {
+        /// The clips' directory (default `demos`).
+        #[arg(long)]
+        dir: Option<String>,
+        /// The benchmarks file captions are checked against (default `docs/benchmarks.md` beside `demos`).
+        #[arg(long)]
+        benchmarks: Option<String>,
+        /// Print the method's JSON answer.
         #[arg(long)]
         json: bool,
     },
@@ -2250,6 +2311,63 @@ struct McpTls {
     /// `localhost`, the loopback addresses and the address bound.
     #[arg(long, value_name = "NAME", requires = "tls_self_signed")]
     tls_name: Vec<String>,
+}
+
+/// `simee mcp --http` as a harness-private daemon (docs/mcp.md "Private daemon").
+#[derive(clap::Args, Debug, Default)]
+struct McpDaemon {
+    /// Write `{pid, addr, version, token_file}` here once listening (atomically, mode 0600), and
+    /// remove it on exit. A file naming a running process is refused; a stale one is replaced.
+    /// Removing the file makes the server drain and exit.
+    #[arg(long, value_name = "PATH", requires = "http")]
+    pid_file: Option<std::path::PathBuf>,
+    /// The process that launched this server: once it is gone and no MCP session has been open for
+    /// `--orphan-idle`, drain and exit as SIGTERM does (Unix only).
+    #[arg(long, value_name = "PID", requires = "http")]
+    launcher_pid: Option<u32>,
+    /// How long the launcher may be gone, with no session open, before exiting (default 900).
+    #[arg(long, value_name = "SECS", requires = "launcher_pid")]
+    orphan_idle: Option<u64>,
+}
+
+/// What `simee mcp --http` does once it listens, for a private daemon: the PID file, then the
+/// watchdog. Nothing when no flag is given.
+fn mcp_daemon_start(d: &McpDaemon, running: &sim_mcp::http::Running) -> std::io::Result<()> {
+    use sim_mcp::daemon;
+    let launcher = d.launcher_pid;
+    // Before any file is written: a launcher that can't be watched refuses the start.
+    if let Some(pid) = launcher {
+        daemon::process_alive(pid)?;
+    }
+    let file = match &d.pid_file {
+        Some(path) => {
+            let alive = |pid| daemon::process_alive(pid).unwrap_or(true);
+            let file = daemon::PidFile::write(path, &daemon::Record::of(running), alive)?;
+            daemon::register(&file);
+            // The process ends in `exit`, which runs no destructors: the drain removes the file.
+            std::mem::forget(file);
+            Some(path.clone())
+        }
+        None => None,
+    };
+    if launcher.is_none() && file.is_none() {
+        return Ok(());
+    }
+    let watch = daemon::Watch {
+        launcher_alive: launcher.map(|pid| Box::new(move || daemon::process_alive(pid).unwrap_or(true)) as Box<dyn Fn() -> bool + Send>),
+        sessions: Box::new(running.session_counter()),
+        pid_file: file,
+        idle: d.orphan_idle.map_or(daemon::DEFAULT_ORPHAN_IDLE, std::time::Duration::from_secs),
+        poll: daemon::POLL,
+    };
+    daemon::spawn(watch, |reason| {
+        // As a SIGTERM: calls in flight cancel, and a signal that came first owns the drain.
+        if sim_api::shutdown::begin(15) {
+            eprintln!("simee mcp: {reason}: shutting down");
+            mcp_drain(15)
+        }
+    })?;
+    Ok(())
 }
 
 /// `simee mcp --http`'s OAuth flags (docs/mcp.md "OAuth"): this server as a resource server that
@@ -2407,14 +2525,16 @@ fn main() -> Result<()> {
             served?;
             return Ok(());
         }
-        Cmd::Mcp { http: Some(addr), token_file, no_auth, insecure_remote, tls, oauth, safety, tools, .. } => {
+        Cmd::Mcp { http: Some(addr), token_file, no_auth, insecure_remote, tls, oauth, safety, tools, daemon, .. } => {
             safety.install()?;
             let mut config = mcp_http_config(addr, token_file.clone(), *no_auth, *insecure_remote, tls)?;
             config.oauth = oauth.config();
             config.toolsets = tools.toolsets()?;
             mcp_shutdown_on_signal()?;
             sim_api::sweep_parked();
-            let served = sim_mcp::http::serve(std::sync::Arc::new(sim_mcp::ApiBackend::new()), config);
+            let backend = std::sync::Arc::new(sim_mcp::ApiBackend::new());
+            let served = sim_mcp::http::serve_with(backend, config, |running| mcp_daemon_start(daemon, running));
+            sim_mcp::daemon::remove_registered();
             sim_api::stop_streams();
             served?;
             return Ok(());
@@ -2465,15 +2585,19 @@ fn with_std_streams<R>(f: impl FnOnce(&mut dyn Write, &mut dyn Write) -> R) -> R
 /// 143 (a second signal exits at once). The transports answer until then, so every reply reaches
 /// the client first.
 fn mcp_shutdown_on_signal() -> Result<()> {
-    sim_api::shutdown::watch(|sig| {
-        if !sim_mcp::Drain::shared().finish(sim_mcp::drain::DRAIN) {
-            use std::io::Write as _;
-            let _ = writeln!(std::io::stderr(), "simee: calls still running after {} s: stopping anyway", sim_mcp::drain::DRAIN.as_secs());
-        }
-        sim_api::stop_streams();
-        sim_api::shutdown::exit(sig);
-    })
-    .context("watching SIGINT and SIGTERM")
+    sim_api::shutdown::watch(|sig| mcp_drain(sig)).context("watching SIGINT and SIGTERM")
+}
+
+/// The drain `simee mcp` ends with: on a signal, or (as SIGTERM) when the orphan watchdog ends
+/// a private daemon. Removes the PID file, if any, before it exits.
+fn mcp_drain(sig: i32) -> ! {
+    if !sim_mcp::Drain::shared().finish(sim_mcp::drain::DRAIN) {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), "simee: calls still running after {} s: stopping anyway", sim_mcp::drain::DRAIN.as_secs());
+    }
+    sim_api::stop_streams();
+    sim_mcp::daemon::remove_registered();
+    sim_api::shutdown::exit(sig)
 }
 
 /// `--set`'s directory as it is sent: absolute (the process that runs the method may be a server
@@ -3610,6 +3734,19 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::PlanStatus { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_status", json!({"run": run}))?)?)?,
         Cmd::Pools { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pools", json!({"name": name}))?)?)?,
+        Cmd::PoolSet { name, platform, candidates, warm_min, max, idle_ttl_s, max_uses, park, quarantine_after } => {
+            let mut params = json!({"name": name, "platform": platform, "warm_min": warm_min, "max": max, "idle_ttl_s": idle_ttl_s,
+                "max_uses": max_uses, "park": park, "quarantine_after": quarantine_after});
+            if !candidates.is_empty() {
+                params["candidates"] = json!(candidates);
+            }
+            // An unset flag is left out, so the pool's file gets the default.
+            params.as_object_mut().into_iter().for_each(|o| o.retain(|_, v| !v.is_null()));
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_set", params)?)?)?
+        }
+        Cmd::PoolDelete { name, confirm } => {
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_delete", json!({"name": name, "confirm": confirm}))?)?)?
+        }
         Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
         Cmd::SessionOpen { requirements, ttl_s } => {
@@ -4106,6 +4243,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Camera { command } => camera(command, &mut call, out, err)?,
         Cmd::Certs { command } => certs(command, &mut call, out, err)?,
         Cmd::Golden { command } => golden(command, &mut call, out, err)?,
+        Cmd::Demo { command } => demo(command, &mut call, out)?,
         Cmd::A11y { command } => a11y_cli::run(command, &mut call, out)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
         Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,
@@ -4193,6 +4331,52 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         transport.flush();
     }
     Ok(())
+}
+
+/// `simee demo list`: the clips, one line each (or as JSON); relative `--dir` and `--benchmarks` are the shell's.
+fn demo(command: DemoCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write) -> Result<()> {
+    let DemoCmd::List { dir, benchmarks, json } = command;
+    // The server may run elsewhere: name the paths from this shell's directory.
+    let absolute = |p: Option<String>| -> Result<Option<String>> {
+        p.map(|p| Ok(std::env::current_dir()?.join(p).to_string_lossy().into_owned())).transpose()
+    };
+    let (dir, benchmarks) = (absolute(dir)?, absolute(benchmarks)?);
+    let (dir, benchmarks) = match (dir, benchmarks) {
+        (None, b) => {
+            let cwd = std::env::current_dir()?;
+            (Some(cwd.join("demos").to_string_lossy().into_owned()), b)
+        }
+        other => other,
+    };
+    let r = call("demo_list", json!({"dir": dir, "benchmarks": benchmarks}))?;
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+    } else {
+        let clips = r["clips"].as_array().map(Vec::as_slice).unwrap_or_default();
+        for c in clips {
+            match c["error"].as_str() {
+                Some(e) => writeln!(out, "{}  INVALID: {e}", text(&c["path"]))?,
+                None => {
+                    let needs: Vec<&str> = c["needs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                    writeln!(
+                        out,
+                        "{:<28} {:>5.1} s  {}  {}",
+                        text(&c["feature"]),
+                        c["duration_s"].as_f64().unwrap_or(0.0),
+                        needs.join(","),
+                        text(&c["title"])
+                    )?;
+                }
+            }
+        }
+        if clips.is_empty() {
+            writeln!(out, "no clips in {}", text(&r["dir"]))?;
+        }
+    }
+    match r["invalid"].as_u64().unwrap_or(0) {
+        0 => Ok(()),
+        n => anyhow::bail!("{n} clip(s) fail their checks"),
+    }
 }
 
 /// `simee certs ...`: the certificate methods, printed one line per CA (or as JSON).
@@ -6828,9 +7012,25 @@ mod tests {
             oauth: Box::default(),
             safety: Default::default(),
             tools: Box::default(),
+            daemon: Box::default(),
         };
         let e = run(stdio, &mut transport, &mut Vec::new(), &mut Vec::new()).expect_err("served by main, not run");
         assert!(e.to_string().contains("`mcp-audit` and `ui` don't run through a transport"));
+    }
+
+    #[test]
+    fn mcp_pid_file_and_orphan_flags_need_http_and_a_launcher() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let Ok(Cmd::Mcp { daemon, .. }) =
+            parse(&["mcp", "--http", "--pid-file", "/tmp/m.pid", "--launcher-pid", "42", "--orphan-idle", "30"])
+        else {
+            panic!("parsed")
+        };
+        assert_eq!(daemon.pid_file.as_deref(), Some(std::path::Path::new("/tmp/m.pid")));
+        assert_eq!((daemon.launcher_pid, daemon.orphan_idle), (Some(42), Some(30)));
+        assert!(parse(&["mcp", "--pid-file", "/tmp/m.pid"]).is_err(), "stdio has no PID file");
+        assert!(parse(&["mcp", "--http", "--launcher-pid", "42"]).is_ok());
+        assert!(parse(&["mcp", "--http", "--orphan-idle", "30"]).is_err(), "an idle window needs a launcher");
     }
 
     #[test]
@@ -7070,6 +7270,7 @@ mod tests {
             parse(&["golden", "ensure", "iPhone 17", "iOS 27.2", "--profile", "slim"]),
             Ok(Cmd::Golden { command: GoldenCmd::Ensure { profile: Some(ref p), rebuild: false, .. } }) if p == "slim"
         ));
+        assert!(matches!(parse(&["demo", "list"]), Ok(Cmd::Demo { command: DemoCmd::List { json: false, dir: None, .. } })));
         assert!(matches!(parse(&["boot-many", "a"]), Ok(Cmd::BootMany { park_spare: None, .. })), "none parked unless asked");
         assert!(matches!(parse(&["park", "a"]), Ok(Cmd::Park { force: false, .. })));
         assert!(matches!(parse(&["device-lease", "a"]), Ok(Cmd::DeviceLease { ref action, ttl: None, .. }) if action == "status"));

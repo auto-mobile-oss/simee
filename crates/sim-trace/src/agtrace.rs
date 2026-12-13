@@ -570,6 +570,21 @@ pub fn summarize_at<R: Read + Seek>(reader: R, window: Option<(f64, f64)>, level
     summarize_with(reader, window, level, None)
 }
 
+/// The total length of the spans in milliseconds, each stretch of time counted once.
+fn union_ms(spans: &mut [(f64, f64)]) -> f64 {
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut total = 0.0;
+    let mut reach = f64::NEG_INFINITY;
+    for &(from, to) in spans.iter() {
+        let from = from.max(reach);
+        if to > from {
+            total += to - from;
+        }
+        reach = reach.max(to);
+    }
+    total * 1000.0
+}
+
 /// [`summarize_at`] with the app's [`Modules`]: each row says its module and whether it is the
 /// app's, and a name the app and SwiftUI both declare is a row for each where the rule tells them
 /// apart. `None`: one row a name, with no module, as before.
@@ -593,6 +608,8 @@ pub fn summarize_with<R: Read + Seek>(
     let mut pass: Option<Pass> = None;
     // When the outermost subgraph update began, if it began inside the window.
     let mut graph_began: Option<f64> = None;
+    // Every stretch the graph ran, merged at the end so overlapping stretches count once.
+    let mut graph_spans: Vec<(f64, f64)> = Vec::new();
     let mut by_type: HashMap<u64, Totals> = HashMap::new();
     let mut clock = 0f64;
     // Level 3: links, writes and causes.
@@ -683,7 +700,7 @@ pub fn summarize_with<R: Read + Seek>(
                 subgraph_depth = depth;
                 if subgraph_depth == 0 {
                     if let Some(began) = graph_began.take() {
-                        summary.graph_ms += (clock - began).max(0.0) * 1000.0;
+                        graph_spans.push((began, clock.max(began)));
                     }
                     if let Some(done) = pass.take().filter(|p| p.updates > 0) {
                         summary.timeline.push(done);
@@ -756,13 +773,14 @@ pub fn summarize_with<R: Read + Seek>(
                     // A body evaluated outside any subgraph update is a pass of its own.
                     summary.timeline.push(Pass { t_s: done.began_s, updates: 1, update_ms: seconds * 1000.0 });
                     if outermost {
-                        summary.graph_ms += seconds * 1000.0;
+                        graph_spans.push((done.began_s, done.began_s + seconds));
                     }
                 }
             }
             _ => {}
         }
     }
+    summary.graph_ms = union_ms(&mut graph_spans);
     summary.truncated = records.truncated;
     summary.passes = u32::try_from(summary.timeline.len()).unwrap_or(u32::MAX);
     summary.modules = modules.is_some();
@@ -967,6 +985,21 @@ mod tests {
         ty(&mut t, 1, "StaticBody<ViewBodyAccessor<V>, MainThreadFlags>");
         let s = summarize(Cursor::new(t), None).expect("summary");
         assert!(approx(s.graph_ms, 6.0), "{}", s.graph_ms);
+    }
+
+    /// A pass inside a body that ran outside any pass is one stretch of graph time, not two.
+    #[test]
+    fn graph_time_counts_overlapping_stretches_once() {
+        let mut t = Vec::new();
+        ev(&mut t, NODE_ADDED, None, &[(3, 1), (5, 1)]);
+        // A 10 ms body with a 4 ms pass inside it.
+        ev(&mut t, BEGIN_NODE_UPDATE, Some(1.0), &[(3, 1)]);
+        ev(&mut t, BEGIN_SUBGRAPH_UPDATE, Some(1.002), &[(3, 5), (4, 1)]);
+        ev(&mut t, END_SUBGRAPH_UPDATE, Some(1.006), &[(3, 5)]);
+        ev(&mut t, END_NODE_UPDATE, Some(1.010), &[(3, 1)]);
+        ty(&mut t, 1, "StaticBody<ViewBodyAccessor<V>, MainThreadFlags>");
+        let s = summarize(Cursor::new(t), None).expect("summary");
+        assert!(approx(s.graph_ms, 10.0), "{}", s.graph_ms);
     }
 
     /// A level 3 trace: `Root` (node 100) evaluates four times and owns `Child` (200). The first

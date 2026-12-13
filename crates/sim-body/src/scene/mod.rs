@@ -28,6 +28,7 @@ pub mod pick;
 pub mod post;
 pub mod raster;
 pub mod record;
+pub mod rig;
 pub mod studio;
 pub mod timeline;
 

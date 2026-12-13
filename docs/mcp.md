@@ -183,7 +183,7 @@ crate:
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `reset`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`, `push_file`, `pull_file`,
   `reset_keychain`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`, `db_exec`, `plan_run`, `sdk_request`,
-  `unlink`, `perf_baseline`, `perf_record_delete`, `mem_artifact_delete`, `perf_retention`, `recording_export`, `recording_delete`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup`, `reclaim` (`perf_retention`: a shorter retention deletes history, so a call that names a limit confirms; one that only reads doesn't). (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
+  `unlink`, `perf_baseline`, `perf_record_delete`, `mem_artifact_delete`, `perf_retention`, `recording_export`, `recording_delete`, `pool_delete`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup`, `reclaim` (`perf_retention`: a shorter retention deletes history, so a call that names a limit confirms; one that only reads doesn't). (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
   `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
   is refused it and any other confirms it, as `network_har` does with `bodies: true` or `reveal: true` ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
   from anywhere) and `stream_start` (it publishes to a WHIP server you name), `tooling_check` (it fetches Google's SDK manifests), `tooling_stage` (it downloads Google's archives) and `tooling_apply` (it fetches the renderer's archive when named). A method nobody has classified gets the specification's defaults (writes, may
@@ -353,6 +353,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `gym_check`
   - `a11y_tree`
   - `a11y_element`
+  - `a11y_audit`
   - `logs`
   - `ui_updates`
   - `method_trace`
@@ -510,6 +511,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `help`
   - `identity`
   - `host`
+  - `devtools`
   - `doctor`
   - `devices_usage`
   - `memory_sample`
@@ -542,8 +544,11 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `plan_run`
   - `plan_status`
   - `plan_cancel`
+  - `demo_list`
   - `pools`
   - `pool_run`
+  - `pool_set`
+  - `pool_delete`
   - `session_open`
   - `session_close`
   - `sessions`
@@ -722,7 +727,7 @@ reverse):
 | `storage_mark` | Android, iOS (marks items kept, out of every `reclaim`, or tags who created them (`created_by: test`); an id `storage` doesn't list is refused; [#1495](https://github.com/auto-mobile-oss/simee/issues/1495)) |
 | `tooling_setup_plan`, `tooling_setup` | iOS (guided Apple setup on macOS with the user's own tools, nothing bundled: the plan reads what is there (Homebrew, xcodes, aria2, each Xcode's license and first-launch state, paired runtimes, `xcode-select`) and lists the exact commands and every license they accept; `tooling_setup` runs that plan only with its `plan_token`, the one consent for all of it, and always asks the user first. A sudo password or an Apple ID sign-in stops the run and names the command for the user's terminal; a task; [#1357](https://github.com/auto-mobile-oss/simee/issues/1357)) |
 | `tooling_xcode` | iOS (which Xcode simee uses and simee's own pin for it, saved in the state directory and exported as `DEVELOPER_DIR` to simee's children: no `sudo`, no `xcode-select` change; a call with no parameters only reads; a pin or unpin is a setting, so a read-only client can't make it; [#866](https://github.com/auto-mobile-oss/simee/issues/866), design in [#834](https://github.com/auto-mobile-oss/simee/issues/834)) |
-| `hang_watch` | iOS (Android's ANRs are in `crash_reports`, with the blocking stack) |
+| `hang_watch` | Android, iOS (iOS: the main thread through libproc, with `sample`'s stack. Android: the system's own ANR from logcat, with the main thread's stack from `/data/anr` or DropBox, also in `crash_reports`) |
 | `mem_history` | iOS (Android records allocation stacks or addresses, never both: see [research/android-memory-tools.md](research/android-memory-tools.md)) |
 | `repair_input` | iOS (brings back the legacy HID path after Xcode 27's Device Hub switched the device's input to `dtuhidd`: clears and posts `com.apple.coredevice.dtuhidd.active`, restarts `backboardd` and waits for SpringBoard, about 10 s, as a task, which sends the app in front to the background. You rarely need it: while the flag is set, touches, keys and buttons go through `dtuhidd` itself, and only what it can't carry (3+ fingers, the pencil, pointer, Apple Pay, Action; watch, TV, CarPlay and Vision touches and keys) fails with an error naming `dtuhidd`; `repair: true` on an input call repairs first (10 to 45 s inline: only `type` runs as a task) and sends it the legacy way; see [ios-versions.md](ios-versions.md#dtuhidd-input-switch-xcode-27)) |
 | `park`, `unpark` | Android, iOS (iOS: a settled spare's processes stopped with SIGSTOP, never its `launchd_sim`, and continued; Android on simee's emu: the guest's clock frozen with the console's `clock freeze` and resumed, its wall clock then set to host time plus the skew recorded at the park; `balloon_mib` inflates the balloon of a device booted with `balloon` before the freeze, and the unpark gives the prior target back. A device tool that needs the device running unparks it first and says `unparked: true` (with a `warning` when the readiness wait ran out or the clock wasn't stepped); `info` and `screen` and `screenshot` answer with `parked: true` on iOS (`processes` answers as usual), `info` and `thumbnail` on Android, and resources, subscriptions and the server's own lookups never unpark; see docs/api.md "Parking") |
@@ -942,6 +947,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `foreground`
 - `a11y_tree`
 - `a11y_element`
+- `a11y_audit`
 - `wake_and_unlock`
 - `biometric`
 - `keyboard`
@@ -1121,6 +1127,27 @@ on http://127.0.0.1:8379/mcp` (`https://` with TLS), so several private servers 
 CI job) need no agreed ports. The TLS and non-loopback rules apply to every port in the range.
 `simee mcp install --http URL` writes one fixed URL, so a range there is refused: give it the URL
 the server printed.
+
+### Private daemon
+
+A harness that starts `simee mcp --http` for its own use can have it clean up after itself
+([#3537](https://github.com/auto-mobile-oss/simee/issues/3537)):
+
+```bash
+simee mcp --http 127.0.0.1:8377-8387 --pid-file "$RUN/mcp.pid" --launcher-pid $$ --orphan-idle 60
+```
+
+- `--pid-file PATH` writes `{"pid", "addr", "version", "token_file"}` once the server listens, so a
+  harness reads the port that was bound (the one a range chose) and the token file from it. The file is
+  written under a temporary name and renamed (atomic), mode 0600. A file left by a process that is gone
+  is replaced; one naming a running process is refused: the server binds, then exits with an error. The server
+  removes it on a clean exit and on the SIGINT/SIGTERM drain (not on a second signal or `SIGKILL`;
+  the next start replaces it). Removing the file yourself makes the server drain and exit.
+- `--launcher-pid PID` with `--orphan-idle SECS` (default 900) makes the server drain and exit, as
+  SIGTERM does (exit code 143), once that process is gone and no MCP session has been open for
+  `SECS`. A session its client abandoned without closing it counts until it has been idle for the
+  server's session idle limit (an hour), so it adds up to that to the wait. It checks every second (`kill(pid, 0)`; a process another user owns counts as alive). An open
+  session, or the launcher coming back, restarts the window. Unix only: on Windows the flag is refused.
 
 Every request carries `Authorization: Bearer <token>`. On its first run the server writes a random
 token to its default token file and prints the file's path (never the token); later runs reuse it.

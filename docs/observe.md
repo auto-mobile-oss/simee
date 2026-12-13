@@ -704,9 +704,9 @@ one CLI command), one per device, shared by every caller:
   with the ended feed's cursor reads `ended: true` too (the process remembers its last 1024 ended
   feeds), not a reset. A call without a cursor starts a new one.
 - `stop: true` with the feed's cursor ends the feed at once and lets go of its reader connection,
-  and answers `stopped: true` and `ended: true`. A cursor whose feed had already ended, or that
-  names no feed this process runs (another process's, or garbage), stops nothing: `stopped: false`
-  and a `note` saying which.
+  and answers `stopped: true`, `ended: true` and `events: []`. A cursor whose feed had already
+  ended, or that names no feed this process runs (another process's, or garbage), stops nothing:
+  `stopped: false` and a `note` saying which.
   The feed keeps at most 16 MiB of diffs for callers that are behind; one behind what it dropped is
   reset.
 
@@ -750,8 +750,9 @@ caller that polls after the toast went still reads it.
 - Every answer carries `events: [...]`, the events after the cursor, oldest first. A call without a
   cursor (a start or a join) answers none: what came before it isn't its. `kinds?` names the kinds
   to answer (all when left out); it filters events, not frames.
-- An event takes a cursor position as a diff does, so it wakes a caller waiting with `wait_ms`, but it
-  changes no frame and isn't a diff: diffs keep following each other across it. Events outlive a
+- An event takes a cursor position as a diff does, so it wakes a caller waiting with `wait_ms`
+  (unless it is of a kind the caller's `kinds` leaves out: that caller waits on), but it changes no
+  frame and isn't a diff: diffs keep following each other across it. Events outlive a
   `reset: true`: a caller reset to a whole frame still gets the events it hadn't read.
 - The feed keeps the last 256 events; a caller behind the ones it dropped gets the rest and
   `events_dropped: true`. Its repeats are dropped first: an event with the kind, text and package of

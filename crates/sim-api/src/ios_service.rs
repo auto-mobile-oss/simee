@@ -11,6 +11,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "help",
     "identity",
     "host",
+    "devtools",
     "doctor",
     // The host's process table (#3085).
     "memory_sample",
@@ -78,9 +79,13 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     // The SDK channel's host end: this process's connections (#3338).
     "sdk_capabilities",
     "sdk_request",
+    // Reads clip files and the benchmarks file (#3605).
+    "demo_list",
     // Pool files in the state directory and calls through the table (#3435).
     "pools",
     "pool_run",
+    "pool_set",
+    "pool_delete",
     "session_open",
     "session_close",
     "sessions",

@@ -175,11 +175,11 @@ fn the_add_form_checks_its_key_and_value() {
     assert!(p.add().is_err());
 }
 
-/// The answers `crates/sim-api/src/prefs/android.rs` and the iOS backend give: Android always
+/// The answers `crates/sim-prefs-links/src/prefs/android.rs` and the iOS backend give: Android always
 /// says `visible: now`, with what it did to the app; iOS says `now` and `untouched`.
 #[test]
 fn a_change_says_what_the_app_sees() {
-    // The notes the Android backend writes (crates/sim-api/src/prefs/android.rs): they say the app
+    // The notes the Android backend writes (crates/sim-prefs-links/src/prefs/android.rs): they say the app
     // was stopped, so the line says it once.
     let why = "it was running, and a running app writes its in-memory copy back over the file, so it was stopped for the write";
     let stopped = Change::of(

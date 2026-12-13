@@ -4,7 +4,7 @@
 //! the events and their bookkeeping build and test on every host.
 
 use std::collections::HashMap;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,21 @@ struct Events {
     next_seq: u64,
     /// The app exited (or the watch was stopped): no more events come.
     ended: bool,
+}
+
+/// Where a watch's thread puts its events.
+pub(crate) struct Sink(Arc<Mutex<Events>>);
+
+impl Sink {
+    /// Keeps `event` (an object) with the next `seq`; the oldest events past [`KEPT`] go.
+    pub(crate) fn emit(&self, mut event: Value) {
+        let mut ev = lock(&self.0);
+        ev.next_seq += 1;
+        event["seq"] = json!(ev.next_seq);
+        ev.list.push(event);
+        let over = ev.list.len().saturating_sub(KEPT);
+        ev.list.drain(..over);
+    }
 }
 
 struct Watch {
@@ -67,6 +82,36 @@ impl Watches {
         mut read: Read,
         mut capture: Capture,
     ) -> Result<Value, String> {
+        let (pid, bundle_id, threshold_ms) = (target.pid, target.bundle_id.clone(), target.threshold_ms);
+        let begun = Instant::now();
+        self.spawn(device, target, move |stopped, sink| {
+            let mut detector = Detector::new(threshold_ms);
+            // The wait is the stop channel's timeout, so a stop wakes the thread at once.
+            while matches!(stopped.recv_timeout(interval), Err(RecvTimeoutError::Timeout)) {
+                let Some((running, cpu_permille)) = read() else { break };
+                let at_ms = begun.elapsed().as_millis() as u64;
+                let Some(h) = detector.observe(Reading { at_ms, running, cpu_permille, presenting: None }) else { continue };
+                let (stack, error) = match capture() {
+                    Ok(s) => (Some(s), None),
+                    Err(e) => (None, Some(e)),
+                };
+                sink.emit(json!({
+                    "kind": "hang", "pid": pid, "bundle_id": bundle_id, "threshold_ms": threshold_ms,
+                    "stalled_ms": h.stalled_ms, "at_ms": wall_ms(), "stack": stack, "error": error,
+                }));
+            }
+        })
+    }
+
+    /// Runs a watch on its own thread: `run` gets the channel a stop wakes and the sink its events
+    /// go to, and the watch ends when it returns. Refused while a watch of `target.pid` runs on
+    /// `device` (one that ended is replaced); Android's `hang_watch` shares this bookkeeping.
+    pub(crate) fn spawn(
+        &self,
+        device: &str,
+        target: Target,
+        run: impl FnOnce(&Receiver<()>, &Sink) + Send + 'static,
+    ) -> Result<Value, String> {
         let key = (device.to_owned(), target.pid);
         let mut map = lock(&self.map);
         if let Some(w) = map.get(&key)
@@ -76,33 +121,13 @@ impl Watches {
         }
         let events = Arc::new(Mutex::new(Events::default()));
         let (stop, stopped) = mpsc::channel::<()>();
-        let (pid, bundle_id, threshold_ms) = (target.pid, target.bundle_id.clone(), target.threshold_ms);
-        let shared = Arc::clone(&events);
-        let begun = Instant::now();
+        let (pid, threshold_ms) = (target.pid, target.threshold_ms);
+        let sink = Sink(Arc::clone(&events));
         std::thread::Builder::new()
             .name(format!("hang-watch-{pid}"))
             .spawn(move || {
-                let mut detector = Detector::new(threshold_ms);
-                // The wait is the stop channel's timeout, so a stop wakes the thread at once.
-                while matches!(stopped.recv_timeout(interval), Err(RecvTimeoutError::Timeout)) {
-                    let Some((running, cpu_permille)) = read() else { break };
-                    let at_ms = begun.elapsed().as_millis() as u64;
-                    let Some(h) = detector.observe(Reading { at_ms, running, cpu_permille, presenting: None }) else { continue };
-                    let (stack, error) = match capture() {
-                        Ok(s) => (Some(s), None),
-                        Err(e) => (None, Some(e)),
-                    };
-                    let mut ev = lock(&shared);
-                    ev.next_seq += 1;
-                    let seq = ev.next_seq;
-                    ev.list.push(json!({
-                        "seq": seq, "kind": "hang", "pid": pid, "bundle_id": bundle_id, "threshold_ms": threshold_ms,
-                        "stalled_ms": h.stalled_ms, "at_ms": wall_ms(), "stack": stack, "error": error,
-                    }));
-                    let over = ev.list.len().saturating_sub(KEPT);
-                    ev.list.drain(..over);
-                }
-                lock(&shared).ended = true;
+                run(&stopped, &sink);
+                lock(&sink.0).ended = true;
             })
             .map_err(|e| format!("can't start the watcher: {e}"))?;
         let started = json!({"watching": true, "pid": pid, "bundle_id": target.bundle_id, "threshold_ms": threshold_ms});
