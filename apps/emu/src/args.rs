@@ -1,5 +1,5 @@
 //! The SDK emulator's command line: single-dash long flags, some taking a value.
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use emu_vmm::pipe::camera::{Facing, SourceSpec};
 use sim_core::emu_flags::{self as stock_flags, Class};
 
@@ -132,16 +132,16 @@ options:
                                      lavapipe, with stock's notice: SDK images have no
                                      in-guest renderer, so guest rendering isn't possible
                       off, none      no renderer, no graphics
-                    On Linux hosts only lavapipe runs lavapipe (the SDK's crashes late in boot,
-                    #4033): auto and host run SwiftShader, and so do the other software modes,
-                    with a notice.
-  -gpu-driver FILE  Linux: the Vulkan driver gfxstream loads, by its manifest (for example
-                    /usr/share/vulkan/icd.d/radeon_icd.json), instead of the mode's;
-                    ANDROID_EMU_VK_SELECT_GPU picks a device on it
                       metal          host, and posted frames also go to simee as IOSurfaces
                                      copied on the GPU (experimental, macOS; issue #356)
                     An AVD's hw.gpu.mode (guest, software, lavapipe, ...) applies when -gpu
                     isn't given; the flag wins.
+                    On Linux hosts only lavapipe runs lavapipe (the SDK's crashes late in boot,
+                    #4033): auto and host run SwiftShader, and so do the other software modes,
+                    with a notice.
+  -gpu-driver FILE  x86_64 Linux: the Vulkan driver gfxstream loads, by its manifest (for example
+                    /usr/share/vulkan/icd.d/radeon_icd.json), instead of the mode's;
+                    ANDROID_EMU_VK_SELECT_GPU picks a device on it
   -no-audio         the sound card stays silent and no host audio device is opened (-audio none)
   -grpc <port>      serve the gRPC service (audio only) on <port>; off without it, unless
                     SIMEE_EMU_GRPC=1 (the first free port from 8554) or =<port>
@@ -474,7 +474,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
                 emu_avd::gpu::parse_flag(&mode).map_err(|e| anyhow::anyhow!(e))?;
                 o.gpu = Some(mode);
             }
-            "gpu-driver" => o.gpu_driver = Some(std::path::PathBuf::from(value(flag)?)),
+            "gpu-driver" => o.gpu_driver = Some(gpu_driver(&value(flag)?, cfg!(soft))?),
             "netspeed" => {
                 let v = value(flag)?;
                 if !o.network.set_speed(&v) {
@@ -593,6 +593,22 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
         bail!("-profile full chooses a boot's display; -create-avd makes a full-screen AVD without -profile");
     }
     Ok(o)
+}
+
+/// `-gpu-driver FILE`: an existing manifest, made absolute. Only the software board (x86_64
+/// Linux) loads it; elsewhere it is refused rather than ignored.
+fn gpu_driver(arg: &str, supported: bool) -> Result<std::path::PathBuf> {
+    if !supported {
+        bail!("-gpu-driver {arg}: only x86_64 Linux hosts load a named Vulkan driver");
+    }
+    let path = std::path::absolute(arg).with_context(|| format!("-gpu-driver {arg}"))?;
+    if !path.is_file() {
+        bail!(
+            "-gpu-driver {}: not a file (name a Vulkan driver manifest, such as /usr/share/vulkan/icd.d/radeon_icd.json)",
+            path.display()
+        );
+    }
+    Ok(path)
 }
 
 impl Opts {
@@ -755,8 +771,21 @@ mod tests {
     }
 
     #[test]
-    fn gpu_driver_names_a_manifest() {
-        assert_eq!(p("-avd x -gpu-driver /d/radeon_icd.json").gpu_driver.as_deref(), Some(std::path::Path::new("/d/radeon_icd.json")));
+    fn gpu_driver_names_an_existing_manifest_made_absolute() {
+        let dir = std::env::temp_dir().join(format!("emu-gpu-driver-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("radeon_icd.json");
+        std::fs::write(&file, "{}").expect("file");
+        assert_eq!(gpu_driver(file.to_str().expect("utf8"), true).expect("ok"), file);
+        let abs = gpu_driver("Cargo.toml", true).expect("relative");
+        assert!(abs.is_absolute() && abs.ends_with("Cargo.toml"), "{abs:?}");
+        let missing = dir.join("nope.json");
+        let e = gpu_driver(missing.to_str().expect("utf8"), true).expect_err("missing").to_string();
+        assert!(e.contains("-gpu-driver") && e.contains("nope.json"), "{e}");
+        assert!(gpu_driver(dir.to_str().expect("utf8"), true).is_err(), "a directory isn't a manifest");
+        let e = gpu_driver(file.to_str().expect("utf8"), false).expect_err("unsupported").to_string();
+        assert!(e.contains("-gpu-driver") && e.contains("x86_64 Linux"), "{e}");
+        std::fs::remove_dir_all(&dir).ok();
         assert_eq!(p("-avd x").gpu_driver, None);
     }
 

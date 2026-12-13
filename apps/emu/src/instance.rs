@@ -2451,7 +2451,6 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     #[cfg(soft)]
     fn the_software_board_runs_lavapipe_only_for_lavapipe() {
@@ -2465,6 +2464,7 @@ mod tests {
         assert_eq!(soft_icd(Backend::Host), emu_gfxstream::Icd::SwiftShader);
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn the_host_gpu_driver_per_api_is_kosmickrisp_only_on_api_35_where_the_ui_is_skia_gl_on_angle() {
         use emu_gfxstream::Icd::{KosmicKrisp, MoltenVk};
