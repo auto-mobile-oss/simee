@@ -278,6 +278,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "mem_vmmap",
     "mem_meminfo",
     "mem_alloc_sites",
+    "hang_watch",
     "ui_updates",
     "method_trace",
     "containers",

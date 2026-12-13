@@ -1748,6 +1748,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::android_mem::METHODS.contains(&m) => crate::android_mem::call(&android, &d, m, p),
         "processes" | "kill" | "exec" => debug(&android, &d, method, p),
         "logs" => crate::android_logs::logs(&android, &d, p),
+        "hang_watch" => crate::android_hang::call(&android, &d, p),
         "crash_reports" => crate::android_crash::crash_reports(&android, &d, p),
         "failures_watch" => crate::android_crash::failures_watch(&android, &d, p),
         "logs_watch" => crate::android_logs::logs_watch(&android, &d, p),
