@@ -434,11 +434,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The 3D device view's scene, which this process owns and the desktop draws (#156): `revision` (rises with every change), \
          `camera` (`yaw` and `pitch` in degrees, `zoom` in stops, `pan_x` and `pan_y` in slot heights, `one_to_one` 0 to 1, \
          `lens_mm`, `focus` (`screen`, `device` or a distance in mm) and `f_number`, null for a pinhole), `devices` (each device turned or with a hinge set: `flip`, `spin` in quarter turns clockwise, `hinge` in degrees), `duration_ms` (how \
-         long the last change should take, null for the view's own), `ease` (how it eases, null for the view's own) and `views` (the names `scene_set` takes)",
+         long the last change should take, null for the view's own), `ease` (how it eases, null for the view's own), `views` (the names `scene_set` takes), `members` (the devices in the scene, in order), `layout` (`row`, `grid`, `fan` or `free`; `layouts` names them), `positions` (the ones set, `x_mm` and `z_mm`) and `arranged` (where each member stands, in mm, with its `yaw` and `size_mm`)",
     ),
     (
         "scene_set",
-        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, lens_mm?, focus?(screen|device), focus_mm?, f_number?, studio?, device?, flip?, spin?, hinge?, duration_ms?, ease?(linear|in_out_cubic|out_cubic|in_cubic), reset?",
+        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, lens_mm?, focus?(screen|device), focus_mm?, f_number?, studio?, devices?, layout?(row|grid|fan|free), device?, x_mm?, z_mm?, flip?, spin?, hinge?, duration_ms?, ease?(linear|in_out_cubic|out_cubic|in_cubic), reset?; iOS: set?",
         "Changes the 3D device view's scene (#156); what isn't given stays, and a value past its limit lands on it (pitch ±80°, \
          zoom ±2 stops, pan_y ±0.5, pan_x ±2, less in a narrow window). `view` sets a saved view first, then `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y` and \
          `one_to_one` override it. The camera's lens (#2156; a view keeps it): `lens_mm` the focal length (full-frame equivalent, 10 to 400; \
@@ -450,7 +450,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the device `device` names (resolved like any method's, and it must exist). `hinge` (degrees, within the device's \
          body's range; a foldable only) draws its hinge at that angle and folds the device there with `fold`, as the window's \
          hinge drag does: the answer carries `fold`'s, or `fold_error` when it didn't fold (a device that isn't running), and \
-         the scene keeps the angle either way. `duration_ms` (at most 10000) asks the desktop to take that long to get there (and an iPhone Duo's fold to sweep that long), \
+         the scene keeps the angle either way. `devices` is the list of devices in the scene (names or UDIDs, each resolved and checked; at most 32; `[]` empties it) \
+         and `layout` how they stand: `row` (side by side), `grid`, `fan` (an arc, each turned to face its middle) or `free`. The spacing comes from each body's \
+         real size, so none overlaps. Positions are in millimeters on the floor plane, `x` to the right and `z` toward the viewer, the origin \
+         at the middle of the devices; `x_mm` and `z_mm` put `device` (in `devices`) there and switch the layout to `free`, \
+         where the others stay where they stand (another layout computes positions and refuses them). A quarter-turned device is spaced by its height. The answer's `arranged` lists where each device stands (`x_mm`, `z_mm`, `yaw`, `size_mm`). \
+         `scene_describe`, `scene_render` and the window still draw one device: the scene's list and its positions are state until \
+         they draw several (#155). `duration_ms` (at most 10000) asks the desktop to take that long to get there (and an iPhone Duo's fold to sweep that long), \
          and `ease` along which curve (`linear`, `in_out_cubic`, `out_cubic` or `in_cubic`; without it the desktop picks: in-out from \
          rest, out when it interrupts a motion); `reset` returns \
          the default scene first. Returns the scene as `scene_get`; a change that changes nothing keeps the `revision`. The \
@@ -3844,15 +3850,24 @@ fn adb_port_answers(port: u16) -> bool {
 /// The UDID a `scene_set` that turns a device names: `device` resolved like any method's (a name
 /// or `booted` becomes the UDID the window looks turns up by) and checked against the devices
 /// that exist, so a made-up id is refused and never stored.
-fn scene_device(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
+pub(crate) fn scene_device(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
     if !crate::scene::turns_device(p) {
         return Ok(None);
     }
     let Some(query) = str_param(p, "device") else { return Ok(None) };
-    let (platform, udid) = resolve(s, p)?;
+    scene_device_named(s, query, p).map(Some)
+}
+
+/// The UDID `query` resolves to, checked against the devices that exist (`p` gives the `platform`).
+pub(crate) fn scene_device_named(s: &mut Session, query: &str, p: &Value) -> Result<String, String> {
+    let mut named = json!({"device": query});
+    if let Some(platform) = p.get("platform") {
+        named["platform"] = platform.clone();
+    }
+    let (platform, udid) = resolve(s, &named)?;
     if platform == Platform::Ios {
         // `resolve` hands an iOS query back as written: `booted` and names are the iOS backend's to select.
-        return pick_simulator(&crate::ios::selection_infos(&mut s.ios)?, query).map(Some);
+        return pick_simulator(&crate::ios::selection_infos(&mut s.ios)?, query);
     }
     let mut listing = json!({});
     if let Some(only) = p.get("platform") {
@@ -3860,7 +3875,7 @@ fn scene_device(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
     }
     let known = call(s, "devices", &listing)?;
     let found = known.as_array().into_iter().flatten().filter_map(|d| d["udid"].as_str()).any(|u| u.eq_ignore_ascii_case(&udid));
-    if found { Ok(Some(udid)) } else { Err(format!("no device matches `{query}`")) }
+    if found { Ok(udid) } else { Err(format!("no device matches `{query}`")) }
 }
 
 /// The UDID of the simulator `query` (a UDID, a name or `booted`) selects among `infos`.
@@ -5561,10 +5576,12 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             // A hinge is checked against the device's body first, and the device then folds to
             // it: the path the window's hinge drag takes.
             let hinge = if m == "scene_set" { crate::scene_view::hinge_to_set(s, p)? } else { None };
-            let mut out = crate::scene::call(m, p, device)?;
+            let placing = if m == "scene_set" { crate::scene_layout::placing(s, p, device.as_deref())? } else { Default::default() };
+            let mut out = crate::scene::call_placing(m, p, device, placing)?;
             if let Some(angle) = hinge {
                 crate::scene_view::fold_to(s, p, angle, &mut out);
             }
+            crate::scene_layout::annotate(s, p, &mut out);
             Ok(out)
         }
         "help" => Ok(help_table().clone()),
@@ -6494,6 +6511,69 @@ pub(crate) mod tests {
         assert!(set["devices"].get("booted").is_none());
         let set = call(&mut s, "scene_set", &json!({"device": "b", "platform": "android", "flip": true})).expect("by name");
         assert_eq!(set["devices"]["b"]["flip"], true);
+        call(&mut s, "scene_set", &json!({"reset": true})).expect("reset");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #156: the scene takes an explicit device list, lays it out from the bodies' real sizes and
+    /// keeps a position in mm; a made-up device or a stranger's position is refused.
+    #[test]
+    fn scene_set_takes_a_device_list_a_layout_and_positions() {
+        let _g = crate::scene::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut s, root) = short_android_session("scene-layout");
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        for name in ["a", "b", "c"] {
+            call(&mut s, "create", &json!({"platform": "android", "name": name, "system_image": mobile})).expect("create");
+        }
+        call(&mut s, "scene_set", &json!({"reset": true})).expect("reset");
+        let x = |set: &Value, i: usize, k: &str| set["arranged"][i][k].as_f64().expect(k);
+        let set = call(&mut s, "scene_set", &json!({"platform": "android", "devices": ["a", "b"], "layout": "row"})).expect("row");
+        assert_eq!((set["members"].clone(), set["layout"].clone()), (json!(["a", "b"]), json!("row")));
+        let width = set["arranged"][0]["size_mm"][0].as_f64().expect("width");
+        assert!((x(&set, 1, "x_mm") - x(&set, 0, "x_mm") - width - 30.0).abs() < 0.1, "a gap between real widths: {set}");
+        assert_eq!(x(&set, 0, "x_mm"), -x(&set, 1, "x_mm"), "centered");
+        // `get` answers the same placement.
+        let got = call(&mut s, "scene_get", &json!({"platform": "android"})).expect("get");
+        assert_eq!(got["arranged"], set["arranged"]);
+        // A position switches to free and moves only that device.
+        let moved = call(&mut s, "scene_set", &json!({"platform": "android", "device": "b", "x_mm": 500})).expect("place");
+        assert_eq!(moved["layout"], "free");
+        assert_eq!((x(&moved, 0, "x_mm"), x(&moved, 1, "x_mm")), (x(&set, 0, "x_mm"), 500.0));
+        assert_eq!(x(&moved, 1, "z_mm"), x(&set, 1, "z_mm"), "the coordinate not given stays");
+        // A quarter-turned device stands on its side: the row spaces by its height.
+        call(&mut s, "scene_set", &json!({"platform": "android", "devices": ["a", "b"], "layout": "row"})).expect("row");
+        let upright = call(&mut s, "scene_get", &json!({})).expect("get");
+        let (w, h) = (upright["arranged"][0]["size_mm"][0].as_f64().expect("w"), upright["arranged"][0]["size_mm"][1].as_f64().expect("h"));
+        let turned = call(&mut s, "scene_set", &json!({"platform": "android", "device": "a", "spin": 1})).expect("spin");
+        assert_eq!(turned["arranged"][0]["size_mm"][0].as_f64(), Some(h), "{turned}");
+        assert!((x(&turned, 1, "x_mm") - x(&turned, 0, "x_mm") - (h + w) / 2.0 - 30.0).abs() < 0.1, "{turned}");
+        // Members are UDIDs: a call naming a platform they aren't on still places them.
+        let other = call(&mut s, "scene_get", &json!({"platform": "ios"})).expect("get");
+        assert_eq!(other["arranged"], turned["arranged"]);
+        call(&mut s, "scene_set", &json!({"platform": "android", "device": "a", "spin": 0})).expect("upright");
+        // A computed layout has no use for a position.
+        let e =
+            call(&mut s, "scene_set", &json!({"platform": "android", "device": "a", "x_mm": 1, "layout": "grid"})).expect_err("no effect");
+        assert!(e.contains("`free` layout"), "{e}");
+        // A fan turns its ends toward each other.
+        let fan = call(&mut s, "scene_set", &json!({"platform": "android", "devices": ["a", "b", "c"], "layout": "fan"})).expect("fan");
+        assert!(x(&fan, 0, "yaw") > 0.0 && x(&fan, 2, "yaw") < 0.0, "{fan}");
+        // Refusals change nothing.
+        let before = crate::scene::snapshot();
+        for (p, want) in [
+            (json!({"platform": "android", "devices": ["a", "no-such"]}), "no device matches"),
+            (json!({"platform": "android", "devices": "a"}), "must be a list"),
+            (json!({"layout": "pile"}), "the layouts are"),
+            (json!({"platform": "android", "x_mm": 1}), "say which one"),
+            (json!({"platform": "android", "device": "a", "x_mm": "far"}), "must be a number"),
+        ] {
+            let e = call(&mut s, "scene_set", &p).expect_err("refused");
+            assert!(e.contains(want), "{p}: {e}");
+        }
+        let outsider =
+            call(&mut s, "scene_set", &json!({"platform": "android", "devices": ["a"], "device": "c", "x_mm": 1})).expect_err("not listed");
+        assert!(outsider.contains("isn't in the scene"), "{outsider}");
+        assert_eq!(crate::scene::snapshot(), before);
         call(&mut s, "scene_set", &json!({"reset": true})).expect("reset");
         std::fs::remove_dir_all(root).ok();
     }

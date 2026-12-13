@@ -169,6 +169,7 @@ pub(crate) use sim_api_core::progress;
 mod record;
 mod route;
 pub mod scene;
+mod scene_layout;
 mod scene_play;
 mod scene_record;
 pub mod scene_renderer;
