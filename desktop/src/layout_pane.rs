@@ -29,9 +29,11 @@ use sim_core::a11y::{Bounds, act};
 use sim_core::diff::tree::{self as tree_diff, TreeDiff};
 use sim_core::selector;
 
-/// A multiply-and-rotate hasher (the one rustc uses): the keys here are the pane's own strings, so
-/// SipHash's collision resistance buys nothing, and hashing every node's key and id is a large
-/// part of applying a frame.
+/// A multiply-and-rotate hasher (the one rustc uses). Its inputs are strings the device's app
+/// chose (identifiers, labels, roles), so a crafted app could force collisions; that costs only
+/// slower lookups in this pane's own maps, which hold one frame's nodes, and nothing is shared
+/// across processes or users. SipHash's protection isn't worth hashing every node's key and id
+/// with it on each applied frame.
 #[derive(Default)]
 struct Fx(u64);
 
@@ -732,7 +734,7 @@ fn hay_of(n: &Node) -> Hay {
             all.push_str(s);
             all[start..].make_ascii_lowercase();
         } else {
-            all.extend(s.chars().flat_map(char::to_lowercase));
+            all.push_str(&s.to_lowercase());
         }
         all.push('\0');
     };
@@ -859,6 +861,21 @@ mod tests {
         assert!(p.rows().iter().all(|r| !r.matched), "the renamed node no longer matches");
         p.set_query("hotspot");
         assert_eq!(p.rows().last().unwrap().title, "list_item \"Hotspot\" #bt");
+    }
+
+    #[test]
+    fn non_ascii_text_matches_its_own_query() {
+        // Word-final sigma lowercases differently per char than per string; both sides must agree.
+        let mut p = LayoutPane::new();
+        let mut f = base(false, 60);
+        f.windows[0].root.as_mut().unwrap().children[0].children[0].label = Some("ΟΔΟΣ Straße".into());
+        p.set_frame(f);
+        for q in ["ΟΔΟΣ", "οδος", "Straße"] {
+            p.set_query(q);
+            assert!(p.rows().iter().any(|r| r.matched && r.title.contains("ΟΔΟΣ")), "{q}");
+        }
+        p.set_query("strasse");
+        assert!(p.rows().iter().all(|r| !r.matched));
     }
 
     #[test]
@@ -1220,7 +1237,6 @@ mod tests {
         // budget test below should run on it too.
         let counts = fixture_node_counts();
         assert!(!counts.is_empty() && *counts.last().unwrap() < 5000, "{counts:?}");
-        println!("fixture node counts: {counts:?}");
     }
 
     fn median(mut v: Vec<f64>) -> f64 {
