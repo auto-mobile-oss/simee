@@ -246,6 +246,11 @@ after the desktop's). Two trials sit behind `windows.yml`'s `workflow_dispatch` 
 pull requests until measured: `nextest` (the tests through cargo-nextest with the `ci` profile; emu-whpx's tests one at
 a time, `.config/nextest.toml`) and `lld` (link with rust-lld, [build.md](build.md#ci-linker)).
 
+A test that reads files at run time is invisible to the module trees, so `ci-scope.py` names them:
+a changed `desktop/src/**/*.rs` that quotes a `` `simee ...` `` command in shipped code reaches `linux`
+(the CLI's `every_simee_command_in_an_error_parses` walks it), and `RUNTIME_READS` lists `docs/android.md`
+(apps/emu) and the prototype-bundle fixtures (sim-prototype). Add a test's run-time input there.
+
 The tests step runs the crates the change can reach, not the whole workspace: `scripts/ci-scope.py
 changes` prints `tests=<crates>` (the changed crates and every crate that depends on one,
 dev-dependencies included) and `tests_linux=`, the same list except that a path reaching `linux` but
