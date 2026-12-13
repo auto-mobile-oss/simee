@@ -10,8 +10,8 @@
 #
 # Steps: the script and docs linters (scripts/lint.sh: each one installed here, else a skip
 # line, a loud warning at the end, and under --all a failure: CI's checks job requires every
-# one); the script tests (scripts/script-tests.sh) when a script, a workflow or a hook changed (CI runs them
-# on every pull request: docs/development.md "What a pull request runs"); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
+# one); the script tests (scripts/script-tests.sh) when a script, a workflow or a hook changed (CI's checks job names its script tests one by one until #4027's workflow half lands:
+# docs/development.md "What a pull request runs"); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
 # installed (`rustup target add wasm32-unknown-unknown`; a skip line otherwise); that desktop/'s and
 # website/'s Cargo.lock still match the root crates they link (`cargo metadata --locked`); clippy for this host; rustdoc with warnings denied, plain as CI runs it and then with private items; clippy for the other platform's target when its std is
 # installed (macOS code from Linux: `rustup target add aarch64-apple-darwin`, and the reverse),
@@ -213,8 +213,9 @@ lint_lane() {
 }
 lane lint lint_lane
 # Every scripts/**/test-*.sh (scripts/script-tests.sh: several at once, a few seconds to about a
-# minute) only when a script, a workflow or a hook changed, or git can't say what did: CI runs them
-# on every pull request (docs/development.md "What a pull request runs").
+# minute) only when a script, a workflow or a hook changed, or git can't say what did. CI's checks job
+# names its script tests one by one until #4027's workflow half lands (docs/development.md "What a
+# pull request runs").
 stub_tests() {
   [[ $mode != changed || -z $changed ]] || touches '^(scripts/|\.github/|\.githooks/)'
 }
@@ -225,7 +226,7 @@ stub_lane() {
 if stub_tests; then
   lane stub stub_lane
 else
-  printf 'check: %-40sskipped: no script, workflow or hook changed (CI runs them)\n' "script stub tests"
+  printf 'check: %-40sskipped: no script, workflow or hook changed\n' "script tests"
 fi
 missing_linters() {
   [[ ${#skipped[@]} -gt 0 ]] || return 0

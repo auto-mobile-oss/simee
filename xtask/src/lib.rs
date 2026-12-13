@@ -299,8 +299,8 @@ pub fn docs_only(changed: &[String]) -> bool {
 }
 
 /// Whether the script tests (`scripts/script-tests.sh`) can see the change: a script, a workflow
-/// or a hook changed, or git couldn't say what changed. CI's `checks` job runs them on every pull
-/// request (docs/development.md "What a pull request runs").
+/// or a hook changed, or git couldn't say what changed. CI's `checks` job names its script tests one
+/// by one until #4027's workflow half lands (docs/development.md "What a pull request runs").
 pub fn touches_scripts(changed: &[String]) -> bool {
     changed.is_empty() || changed.iter().any(|f| f.starts_with("scripts/") || f.starts_with(".github/") || f.starts_with(".githooks/"))
 }
@@ -393,7 +393,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     let stub_skip = if !have.bash {
         Some("bash not installed")
     } else if mode == Mode::Changed && !touches_scripts(changed) {
-        Some("no script, workflow or hook changed (CI runs it)")
+        Some("no script, workflow or hook changed")
     } else {
         None
     };
@@ -1278,7 +1278,7 @@ mod tests {
         assert_eq!(ran(Mode::Changed, &["crates/sim-core/src/lib.rs"]), 0);
         assert_eq!(ran(Mode::Changed, &["README.md"]), 0);
         let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["crates/sim-core/src/lib.rs"]));
-        assert!(steps.iter().any(|s| matches!(s, Planned::Skip { label, why } if label == "script tests" && why.contains("CI runs it"))));
+        assert!(steps.iter().any(|s| matches!(s, Planned::Skip { label, why } if label == "script tests" && why.contains("no script"))));
         for changed in [&["scripts/check.sh"][..], &[".github/workflows/ci.yml"], &[".githooks/pre-push"], &[]] {
             assert_eq!(ran(Mode::Changed, changed), STUB_TESTS, "{changed:?}");
         }

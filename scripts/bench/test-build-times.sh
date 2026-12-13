@@ -37,10 +37,19 @@ out=$("$here/build-times.sh" --bogus 2>&1)
 rc=$?
 check "an unknown option is refused (2)" "$([ "$rc" = 2 ] && echo ok)"
 
-# Without the fixture overrides: every file the incremental builds change must exist in this tree (#4027).
-out=$(env -u BUILD_TIMES_LEAF_FILE -u BUILD_TIMES_CORE_FILE "$here/build-times.sh" --dry-run 2>&1)
+# Without the fixture overrides: every file the incremental builds change must exist in this tree
+# (#4027). Run in a copy of those files and scripts/bench, so the checkout's sources are never edited.
+repo=$(cd "$here/../.." && pwd)
+copy=$work/copy
+mkdir -p "$copy/scripts"
+cp -R "$repo/scripts/bench" "$copy/scripts/bench"
+for f in apps/simee/src/main.rs crates/sim-core/src/lib.rs crates/sim-a11y/src/wire.rs crates/sim-body/src/lib.rs crates/sim-recording/src/lib.rs crates/sim-core/src/form_factor.rs; do
+  mkdir -p "$copy/$(dirname "$f")"
+  [ -f "$repo/$f" ] && cp "$repo/$f" "$copy/$f"
+done
+out=$(env -u BUILD_TIMES_LEAF_FILE -u BUILD_TIMES_CORE_FILE "$copy/scripts/bench/build-times.sh" --dry-run 2>&1)
 rc=$?
-check "--dry-run on the checkout's own files exits 0" "$([ "$rc" = 0 ] && grep -q 'sim-a11y/src/wire.rs changed and restored' <<<"$out" && echo ok)"
+check "--dry-run on the tree's own files exits 0" "$([ "$rc" = 0 ] && grep -q 'sim-a11y/src/wire.rs changed and restored' <<<"$out" && echo ok)"
 [ "$rc" = 0 ] || echo "$out" | tail -3
 
 out=$("$here/build-times.sh" --dry-run --rounds 5 --only "leaf core" 2>&1)
