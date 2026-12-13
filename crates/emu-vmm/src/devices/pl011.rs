@@ -43,6 +43,29 @@ pub struct Pl011 {
     state: Mutex<State>,
     irq: Arc<dyn IrqLine>,
     out: Mutex<Box<dyn Write + Send>>,
+    /// Someone types at this console (`-shell`): output goes out byte by byte, so a prompt
+    /// without a newline shows.
+    interactive: std::sync::atomic::AtomicBool,
+}
+
+/// Host input for the guest console (`-shell`, `-shell-serial stdio`). It outlives a guest reset:
+/// each boot's UART [`attach`](Self::attach)es to it. Input before one attaches is dropped.
+#[derive(Default)]
+pub struct ConsoleIn(Mutex<std::sync::Weak<Pl011>>);
+
+impl ConsoleIn {
+    /// Sends what [`push`](Self::push) gets to `uart` from now on, and makes its output unbuffered.
+    pub fn attach(&self, uart: &Arc<Pl011>) {
+        uart.interactive.store(true, std::sync::atomic::Ordering::Relaxed);
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Arc::downgrade(uart);
+    }
+
+    /// Queues `bytes` for the guest; false when no UART is attached (they're dropped).
+    pub fn push(&self, bytes: &[u8]) -> bool {
+        let Some(uart) = self.0.lock().unwrap_or_else(|p| p.into_inner()).upgrade() else { return false };
+        uart.push_input(bytes);
+        true
+    }
 }
 
 impl Pl011 {
@@ -58,6 +81,7 @@ impl Pl011 {
             }),
             irq,
             out: Mutex::new(out),
+            interactive: Default::default(),
         }
     }
 
@@ -87,7 +111,7 @@ impl Pl011 {
     fn emit(&self, s: &mut State, b: u8) {
         // Line-buffer so concurrent writers to the host stream don't interleave mid-line.
         s.line_buf.push(b);
-        if b == b'\n' || s.line_buf.len() >= 1024 {
+        if b == b'\n' || s.line_buf.len() >= 1024 || self.interactive.load(std::sync::atomic::Ordering::Relaxed) {
             let mut out = self.out.lock().unwrap_or_else(|p| p.into_inner());
             let _ = out.write_all(&s.line_buf);
             let _ = out.flush();
@@ -208,6 +232,31 @@ mod tests {
         assert_eq!(rd(&u, FR) & FR_RXFE, 0);
         assert_eq!(rd(&u, DR), u32::from(b'a'));
         assert!(!line.level());
+    }
+
+    /// `-shell`: typed input reaches the attached UART (and the next boot's after a reset), and a
+    /// prompt with no newline is written out at once.
+    #[test]
+    fn console_input_reaches_the_attached_uart_and_its_output_is_unbuffered() {
+        let input = ConsoleIn::default();
+        assert!(!input.push(b"early"), "nothing attached yet: dropped");
+        let sink = Sink::default();
+        let u = Arc::new(Pl011::new(Arc::new(TestLine::default()), Box::new(sink.clone())));
+        input.attach(&u);
+        assert!(input.push(b"id\n"));
+        assert_eq!([rd(&u, DR), rd(&u, DR), rd(&u, DR)], [u32::from(b'i'), u32::from(b'd'), u32::from(b'\n')]);
+        for b in b"console:/ # " {
+            u.write(DR, &[*b, 0, 0, 0]);
+        }
+        assert_eq!(sink.0.lock().expect("lock").as_slice(), b"console:/ # ");
+
+        let next = Arc::new(Pl011::new(Arc::new(TestLine::default()), Box::new(std::io::sink())));
+        input.attach(&next);
+        drop(u);
+        assert!(input.push(b"x"));
+        assert_eq!(rd(&next, DR), u32::from(b'x'), "the rebooted guest's UART gets it");
+        drop(next);
+        assert!(!input.push(b"y"), "the UART is gone");
     }
 
     /// Every console byte is a DR write and every input byte a DR read: the controller is told

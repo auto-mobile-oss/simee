@@ -113,6 +113,10 @@ pub fn boot(
         eprintln!("emu: software mode: QEMU {major}.{minor} at {}, guest CPU on {on}", qemu.display());
     }
     opts.warn_ignored();
+    if opts.shell {
+        // The console's output is shown; QEMU's serial port isn't fed from stdin yet.
+        eprintln!("emu: -shell: software mode shows the guest console but doesn't send it stdin");
+    }
 
     let stop = Arc::new(AtomicBool::new(false));
     let held = Arc::new(crate::Held::default());
