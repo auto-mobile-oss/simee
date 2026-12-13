@@ -178,7 +178,7 @@ Sources: `desktop/src/sidebar.rs` (`PANES`), `registry.rs` (`SECTIONS`), `tools.
 | Preferences | device | both | App prefs; Android is a placeholder (#179). |
 | Database | device | both | Placeholder on both (#185). |
 | Certificates | device | both | The device's trust store, and whether this device trusts simee's inspection CA; **CA in Settings** opens the Network page, where the CA itself is (#1372). |
-| Memory | device | both | Android is a placeholder (#415). |
+| Memory | device | both | The same tools on both platforms. |
 | Camera | device | both | The device's links and a list of sources to link (#1372). The catalog with previews is the Camera sources page. |
 | **Camera sources** | **host** | **both** | The host camera permission and its fix, every source's live thumbnail, and which devices' cameras use each (`camera_links` with no device). Split out of Camera (#1372). |
 | **Tooling** | **host** | **Android and iOS: one section each (#1371); Apple setup later (#1357)** | Android: SDK images, emulator, platform-tools, updates, cleanup. Apple: Xcodes, simulator runtimes, SDK mismatches, simulator cleanup. The one pane that is not about the selected device; host-wide, not one platform's. |

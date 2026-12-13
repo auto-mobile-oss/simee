@@ -928,7 +928,7 @@ fn chart(c: &Chart, range: Range, w: f32, t: Theme) -> El {
 /// The pane's body in the main window.
 pub fn body(s: &State, t: Theme) -> El {
     if let Some(why) = crate::sidebar::why_empty(s, PaneId::Performance) {
-        return crate::sidebar::no_device(PaneId::Performance, &why, t);
+        return crate::sidebar::no_device_for(s, PaneId::Performance, &why, t);
     }
     let range = s.perf.range;
     let mut c =

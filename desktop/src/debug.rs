@@ -66,6 +66,8 @@ pub enum Tag {
     PrefsChange(bool),
     /// A memory tool's answer.
     Mem,
+    /// `mem_artifacts`: the dumps and reports kept for the device.
+    MemArtifacts,
     /// `certs`: the device's trusted CAs.
     Certs,
     /// `failures_watch`: the crashes and ANRs since the device's cursor, for the Failures pane.
@@ -319,7 +321,7 @@ impl Tag {
             Tag::Logs | Tag::Tail => "Logs",
             Tag::SafeArea => "Safe area",
             Tag::Apps | Tag::Prefs | Tag::PrefsWatch | Tag::PrefsStop | Tag::PrefsStores | Tag::PrefsChange(_) => "Preferences",
-            Tag::Mem => "Memory",
+            Tag::Mem | Tag::MemArtifacts => "Memory",
             Tag::Certs | Tag::CertChange => "Certificates",
             Tag::Failures => "Failures",
             Tag::Observe => "Accessibility",
@@ -357,6 +359,7 @@ impl Tag {
             | Tag::CameraLinks
             | Tag::CameraAllLinks
             | Tag::CameraDone
+            | Tag::MemArtifacts
             | Tag::CertChange => Lane::Quick,
             // A replay waits on a server (up to 30 s): never in front of the quick commands.
             Tag::Mem | Tag::Replay(_) => Lane::Tools,
@@ -581,7 +584,10 @@ impl Debug {
             }
             PaneId::Storage => self.submit(udid, Tag::Containers, "containers", json!({"sizes": true})),
             PaneId::Processes => self.submit(udid, Tag::Processes, "processes", json!({})),
-            PaneId::Memory if !self.android => self.submit(udid, Tag::Processes, "processes", json!({})),
+            PaneId::Memory => {
+                self.submit(udid, Tag::Processes, "processes", json!({}));
+                self.submit(udid, Tag::MemArtifacts, "mem_artifacts", json!({"device": udid}));
+            }
             PaneId::Preferences => {
                 // A reload is the user's retry: the feed tries again at once.
                 self.prefs.failures = 0;
@@ -608,8 +614,7 @@ impl Debug {
             }
             // The Performance pane reads on its own worker ([`crate::perf_pane`]).
             // The Events pane reads the playing recording through its session ([`crate::events`]).
-            PaneId::Memory
-            | PaneId::Tooling
+            PaneId::Tooling
             | PaneId::Performance
             | PaneId::Events
             | PaneId::Storyboard
@@ -1411,8 +1416,11 @@ impl Debug {
                 Tag::Mem => {
                     if let Some((tool, pid)) = self.mem.running.take() {
                         self.mem.result = Some((tool, pid, value));
+                        // A heap dump the tool kept is listed now.
+                        self.submit(&device, Tag::MemArtifacts, "mem_artifacts", json!({}));
                     }
                 }
+                Tag::MemArtifacts => self.mem.artifacts = crate::data::artifact_rows(&value),
                 Tag::CameraSources => self.camera.set_sources(&value),
                 Tag::CameraLinks => self.camera.set_links(&value, &device),
                 Tag::CameraAllLinks => self.camera.set_all_links(&value),
@@ -2856,7 +2864,7 @@ mod tests {
             (PaneId::Storage, &["containers"]),
             (PaneId::Processes, &["processes"]),
             (PaneId::Preferences, &["apps"]),
-            (PaneId::Memory, &["processes"]),
+            (PaneId::Memory, &["processes", "mem_artifacts"]),
             (PaneId::Database, &["apps"]),
             (PaneId::Certificates, &["certs"]),
         ] {
@@ -2869,6 +2877,10 @@ mod tests {
         d.perform("B", DebugAction::Showing(Some(PaneId::Logs)));
         wait_idle(&mut d);
         assert_eq!(take(), ["logs"]);
+        // Its Memory pane loads the processes and the kept artifacts, as iOS's does (#4023).
+        d.perform("B", DebugAction::Showing(Some(PaneId::Memory)));
+        wait_idle(&mut d);
+        assert_eq!(take(), ["processes", "mem_artifacts"]);
     }
 
     static FAILURE_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());

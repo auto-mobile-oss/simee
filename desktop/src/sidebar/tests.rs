@@ -181,8 +181,7 @@ fn every_pane_builds_on_both_platforms() {
             (PaneId::Certificates, true) => {
                 &["panel-certificates", "certs-scope-system", "certs-scope-user", "cert-0-remove", "certs-note-0"]
             }
-            (PaneId::Memory, false) => &["panel-memory", "mem-result", "mem-heap-0", "mem-artifacts"],
-            (PaneId::Memory, true) => &["pane-empty-memory", "pane-empty"],
+            (PaneId::Memory, _) => &["panel-memory", "mem-result", "mem-heap-0", "mem-artifact-0"],
             (PaneId::Camera, _) => &["panel-camera", "camera-link-back", "camera-sources", "camera-thumb:pattern:testcard"],
             (PaneId::Tooling, _) => &["panel-tooling", "tooling-inventory", "tooling-updates", "tooling-cleanup", "tooling-cand-0"],
             (PaneId::Recordings, _) => {
@@ -225,28 +224,9 @@ fn every_pane_builds_on_both_platforms() {
                     let e = info(&rt, key).unwrap_or_else(|| panic!("{what}: {key}"));
                     assert!(e.rect[0] >= host[0] - 0.5, "{what}: {key} is in the sidebar");
                 }
-                if let Some(e) = info(&rt, "pane-empty") {
-                    let help = e.help.unwrap_or_default();
-                    assert!(help.contains("github.com/auto-mobile-oss/simee/issues/"), "{what}: the empty state links its issue: {help}");
-                }
             }
         }
     }
-    // The issues the empty states name.
-    let issue = |pane: PaneId, android: bool| {
-        let mut s = crate::init();
-        scene(&mut s, pane, android, true);
-        let mut rt = Runtime::new(s, crate::view::view, (1340.0, 870.0), Env::new(true, 2.0));
-        rt.frame(0.0);
-        info(&rt, "pane-empty-issue").and_then(|e| e.text)
-    };
-    assert_eq!(issue(PaneId::Database, false), None, "the db methods exist (#1852)");
-    assert_eq!(issue(PaneId::Database, true), None);
-    assert_eq!(issue(PaneId::Certificates, true), None, "the certificates API exists (#685)");
-    assert_eq!(issue(PaneId::Memory, true).as_deref(), Some("Coming in #415"));
-    assert_eq!(issue(PaneId::Memory, false), None, "iOS has the memory tools");
-    assert_eq!(issue(PaneId::Preferences, true), None, "Android's shared preferences and DataStore (#180)");
-    assert_eq!(issue(PaneId::Preferences, false), None, "iOS has user defaults");
 }
 
 /// The canvas never hosts a data view (#662): whatever pane is selected, on either platform, the
@@ -629,5 +609,72 @@ fn a_failed_certificates_listing_shows_its_error_not_reading() {
         settle(&mut rt);
         assert!(info(&rt, "certs-error").is_some(), "the error shows");
         assert!(info(&rt, "certs-loading").is_none(), "and nothing claims to be reading");
+    }
+}
+
+/// A device the stock emulator runs, selected, with no screen on the stage (#4023).
+fn stock_device(simee: bool) -> State {
+    let mut s = crate::init();
+    let info = crate::android_info(
+        "lane",
+        sim_core::form_factor::FormFactor::Phone,
+        "android-36;google_apis",
+        sim_core::device::DeviceState::Booted,
+    );
+    s.devices.push(info.clone());
+    s.selected = Some("lane".into());
+    let running =
+        sim_android::RunningInstance { pid: 1, avd_name: "lane".into(), console_port: 5610, adb_port: 5611, avd_dir: None, simee };
+    s.scan.android = Some(sim_android::Device { info, avd: None, load_error: None, running: Some(running) });
+    s
+}
+
+/// A device in the stock emulator answers over adb: its Logs, Processes, Accessibility and the rest
+/// load, and only the panes that need simee's own emulator say so and offer Restart with simee (#4023).
+#[test]
+fn a_stock_emulator_device_gets_the_panes_that_work_over_adb() {
+    let s = stock_device(false);
+    assert_eq!(s.data_target(), Some(("lane".to_owned(), true)), "the data calls aim at it");
+    for pane in [PaneId::Logs, PaneId::Processes, PaneId::Accessibility, PaneId::Memory, PaneId::Network, PaneId::Storage] {
+        assert_eq!(why_empty(&s, pane), None, "{pane:?} works over adb");
+    }
+    for pane in [PaneId::Camera, PaneId::Performance, PaneId::Storyboard] {
+        let why = why_empty(&s, pane).unwrap_or_else(|| panic!("{pane:?} needs simee's emulator"));
+        assert!(why.contains("simee's own emulator") && !why.contains("Boot"), "{why}");
+    }
+    let mut s = s;
+    s.prefs.current.pane = Some(PaneId::Camera);
+    s.debug.pane = Some(PaneId::Camera);
+    let mut rt = Runtime::new(s, crate::view::view, (1340.0, 870.0), Env::new(true, 2.0));
+    settle(&mut rt);
+    assert!(rt.find("restart-with-simee").is_some(), "the pane offers Restart with simee, as the stage does");
+}
+
+/// A device nothing runs, or simee's own without a screen yet, still says to boot it.
+#[test]
+fn a_device_nothing_runs_still_says_boot() {
+    let mut s = stock_device(true);
+    assert_eq!(s.data_target(), None);
+    assert_eq!(why_empty(&s, PaneId::Logs).as_deref(), Some("Boot lane to see its logs here"));
+    s.scan.android = None;
+    assert_eq!(s.data_target(), None);
+    assert!(why_empty(&s, PaneId::Accessibility).is_some_and(|w| w.starts_with("Boot")));
+}
+
+/// Android's Memory pane has the tools and the kept artifacts, and no text names a closed issue (#4023).
+#[test]
+fn the_memory_pane_is_the_same_on_android_and_names_no_issue() {
+    for android in [false, true] {
+        let mut s = crate::init();
+        scene(&mut s, PaneId::Memory, android, true);
+        let mut rt = Runtime::new(s, crate::view::view, (1340.0, 870.0), Env::new(true, 2.0));
+        settle(&mut rt);
+        for key in ["mem-heap-0", "mem-leaks-0", "mem-regions-0", "mem-artifact-0"] {
+            assert!(rt.find(key).is_some(), "android={android}: {key}");
+        }
+        for e in rt.elements() {
+            let said = format!("{} {}", e.text.unwrap_or_default(), e.help.unwrap_or_default());
+            assert!(!said.contains("#415") && !said.contains("#686"), "android={android}: {said}");
+        }
     }
 }
