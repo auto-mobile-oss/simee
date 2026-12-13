@@ -28,6 +28,7 @@ png.workspace = true
 serde_json.workspace = true
 # `ui`: `captured_ns`, when simee received a frame.
 sim-hostclock.workspace = true
+sim-seqlock.workspace = true
 # `write_file`: the digest an upload is checked against on the device.
 sha2.workspace = true
 # `ctrlproxy`: CtrlProxy's WebSocket, blocking.
