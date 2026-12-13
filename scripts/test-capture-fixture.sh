@@ -68,6 +68,24 @@ out=$(printf '[ro.serialno]: [ZX1Y2W3V4U]\nserialno=QQ99ZZ88\nok 1234567\n' | py
 grep -q 'ZX1Y2W3V4U\|QQ99ZZ88' <<<"$out" && fail "an unknown serial survived --scrub: $out"
 grep -q 'ok 1234567' <<<"$out" || fail "--scrub changed an ordinary line"
 
+# What it removes and what it leaves (#4135 review).
+scrubbed() { printf '%s\n' "$1" | python3 -I "$here/capture-fixture.py" --scrub; }
+expect() { # input, wanted output
+  local got
+  got=$(scrubbed "$1")
+  [[ $got == "$2" ]] || fail "scrub of [$1] gave [$got], wanted [$2]"
+}
+expect 'serial number: R58M12ABCDE' 'serial number: SERIAL0000'
+expect 'kernel: serial console enabled' 'kernel: serial console enabled'
+expect 'https://api.example.com/v1/users/42/profile' 'https://api.example.com/v1/users/42/profile'
+expect 'at /Users/Jane Doe/Library/x' 'at /Users/user/Library/x'
+expect 'dir /home/jdoe and /Users/amy/z' 'dir /home/user and /Users/user/z'
+expect 'C:\Users\Jane Doe\AppData' 'C:\Users\user\AppData'
+expect 'Account {name=Jane Doe, type=com.google}' 'Account {name=account0, type=com.google}'
+expect 'udid 00008110-001A2B3C4D5E801E' 'udid 00000000-0000000000000000'
+expect 'id 123e4567-e89b-12d3-a456-426614174000' 'id 00000000-0000-0000-0000-000000000000'
+expect 'android_id=9774d56d682e549c' 'android_id=0000000000000000'
+
 # A command that fails stops the capture before any file is written.
 python3 -I "$here/capture-fixture.py" --adb "$tmp/adb" --device emulator-5554 --dest "$tmp/none" -- "nope" \
   >/dev/null 2>&1 && fail "a failing command passed"

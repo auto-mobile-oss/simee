@@ -13,16 +13,26 @@ directory with no such record.
 
 Scrubbed: the device's serial numbers (the one named and the ones it reports), email addresses,
 account names (`Account {name=..., type=...}`), and the user name in a host path (`/Users/x/`,
-`/home/x/`, `C:\\Users\\x\\`). Text that holds other personal data (phone numbers, ids a method
-prints) must be read before it is committed.
+`/home/x/`, `C:\\Users\\x\\`). Also scrubbed: iOS UDIDs, GUIDs and `android_id`. Limit: other personal data (phone numbers, IMEIs, MAC addresses, ids a method prints under other names) is not
+recognized and must be read before it is committed.
 """
 import argparse, datetime, json, os, re, subprocess, sys
 
 SERIAL_PLACEHOLDER = "SERIAL0000"
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
-ACCOUNT = re.compile(r"(\bname=)([^,}\s\"]+)(, type=)")
-SERIAL_KEY = re.compile(r"(?i)(\bserial(?:no|number)?\b[\"']?[\s:=\]\[]*[\"']?)([A-Za-z0-9]{6,})")
-HOST_PATH = re.compile(r"(?i)(/Users/|/home/|[A-Za-z]:\\{1,2}Users\\{1,2})([^/\\\s\"']+)")
+ACCOUNT = re.compile(r"(\bname=)([^,}]+)(, type=)")
+# `serial: X`, `serial number: X`, `serialno=X`, `[ro.serialno]: [X]`, `"serial":"X"`; a bare word
+# `serial` with no separator (a kernel `serial console` line) is not a key.
+SERIAL_KEY = re.compile(r"(?i)(\bserial(?:[\s_-]?(?:no|number))?[\"']?\]?\s*[:=]\s*[\"'\[]?)([A-Za-z0-9]{6,})")
+# A user name may hold spaces (`/Users/Jane Doe/`): up to the next separator when one follows,
+# else the one word. Only the drive letter's case is free: `/v1/users/42/` is a URL, not a home.
+_UNIX_NAME = r"[^/\\\s\"']+(?: [^/\\\s\"']+)*(?=/)|[^/\\\s\"']+"
+HOST_UNIX = re.compile(r"(/Users/|/home/)(" + _UNIX_NAME + ")")
+HOST_WIN = re.compile(r"([A-Za-z]:\\{1,2}Users\\{1,2})(" + _UNIX_NAME.replace("(?=/)", r"(?=\\)") + ")")
+# iOS UDIDs (`00008110-001A2B3C4D5E801E`), GUIDs (8-4-4-4-12) and Android's `android_id`.
+UDID = re.compile(r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}\b")
+GUID = re.compile(r"\b[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\b")
+ANDROID_ID = re.compile(r"(?i)(\bandroid_id\b[\"']?\s*[:=]\s*[\"']?)([0-9a-f]{16})\b")
 
 
 def scrub(text, serials=()):
@@ -32,7 +42,11 @@ def scrub(text, serials=()):
     text = SERIAL_KEY.sub(lambda m: m.group(1) + SERIAL_PLACEHOLDER, text)
     text = EMAIL.sub("user@example.com", text)
     text = ACCOUNT.sub(lambda m: m.group(1) + "account0" + m.group(3), text)
-    return HOST_PATH.sub(lambda m: m.group(1) + "user", text)
+    text = HOST_UNIX.sub(lambda m: m.group(1) + "user", text)
+    text = HOST_WIN.sub(lambda m: m.group(1) + "user", text)
+    text = UDID.sub("00000000-0000000000000000", text)
+    text = GUID.sub("00000000-0000-0000-0000-000000000000", text)
+    return ANDROID_ID.sub(lambda m: m.group(1) + "0000000000000000", text)
 
 
 def slug(cmd):
