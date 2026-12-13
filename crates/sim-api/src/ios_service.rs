@@ -94,6 +94,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "audio_capture_stop",
     // A WAV file on the host (#2952).
     "audio_transcribe",
+    // Text to a WAV file on the host (#2950).
+    "audio_synthesize",
     "camera_sources",
     // The 3D view's environment: a file on the host, keyed by device id (#1378).
     "environment",

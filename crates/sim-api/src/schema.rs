@@ -211,6 +211,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "seconds" if matches!(method, "record_ring" | "record_save") => Int,
         // profile_vm (#186): the window in seconds and the sampling rate in Hz, both whole.
         "seconds" | "rate" if method == "profile_vm" => Int,
+        // audio_synthesize (#2950): words per minute, whole.
+        "rate" if method == "audio_synthesize" => Int,
         // screenshot_compare and screen_compare (#3044): two sources, an observe frame, masks and the thresholds.
         "a" | "b" | "frame" if matches!(method, "screenshot_compare" | "screen_compare") => Str,
         "mask" if method == "screenshot_compare" => Objects,
