@@ -1299,10 +1299,29 @@ CI_SCOPES = None
 # What the CLI's command-parsing test looks for in the files it reads outside its own crate.
 DESKTOP_SIMEE_CMD = "`simee "
 
-# Files a workspace test opens at run time through a path the scan can't see (`concat!(env!(..), "/..")`,
-# a directory joined from a variable), found by grepping tests for CARGO_MANIFEST_DIR joined with `..` (#3951).
-# apps/emu's args.rs reads docs/android.md; sim-prototype's tests/bundle.rs reads the bundle fixtures.
-RUNTIME_READS = ("docs/android.md", "ondevice/test/fixtures/prototype-bundle/")
+# A string literal naming a file from a crate's manifest directory: `"{}/../../docs/x.md"`,
+# `concat!(env!(..), "/../../docs/x.md")`, `.join("../../docs/x.md")`. Not `include_str!("../../../x")`,
+# whose path starts at the source file and is resolved with the includes.
+MANIFEST_READ = re.compile(r'"(?:\{\})?/?\.\./\.\./([^"\n.][^"\n]*)"')
+
+
+def manifest_reads(text):
+    """The workspace paths a file with `CARGO_MANIFEST_DIR` in it reads at run time (#3951, #4008).
+
+    A literal ending in a placeholder (`fixtures/{name}`) counts its directory; one whose placeholder
+    comes first (`../../{x}`) names no path and is skipped, as is the root itself.
+    """
+    if "CARGO_MANIFEST_DIR" not in text:
+        return set()
+    out = set()
+    for m in MANIFEST_READ.finditer(text):
+        rel = m.group(1).split("{")[0]
+        if "{" in m.group(1):
+            rel = rel.rsplit("/", 1)[0] if "/" in rel else ""
+        rel = rel.rstrip("/")
+        if rel:
+            out.add(rel)
+    return out
 
 
 def names_simee_command(text):
@@ -1432,6 +1451,10 @@ def tree_scopes(paths):
             for m in REFERENCED.finditer(scan(f)[2]):
                 linux_refs.setdefault(m.group(1), set()).add(f)
     used_scripts, unresolved = script_scopes(refs, linux_refs)
+    runtime_reads = set()
+    for f, on in on_linux.items():
+        if on and f.endswith(".rs"):
+            runtime_reads |= manifest_reads(read(f))
     # What the code a job builds include_str!s or include_bytes!s counts for that job, whatever
     # the file is (a .md included is read like a source); an include it can't resolve, all jobs.
     included, includers = {}, {}
@@ -1482,7 +1505,7 @@ def tree_scopes(paths):
             hit |= {"streaming", "streaming_mac"}
         if ONDEVICE.match(p):
             hit.add("ondevice")
-        if p.startswith(RUNTIME_READS):
+        if any(p == r or p.startswith(r + "/") for r in runtime_reads):
             hit.add("linux")
         if p == CI_YML and CI_SCOPES is not None:
             hit |= CI_SCOPES
