@@ -93,7 +93,8 @@ callers=("$here/software-profile.sh" "$here/android-frames.sh" "$here/linux-kvm.
 for c in "${callers[@]}"; do
   check "$(basename "$c") runs it through bench_jank (stderr kept, status kept)" "$(yes_if grep -q 'bench_jank "' "$c")"
 done
-check "none calls it directly or pipes it into tail" "$(no_if grep -nE '"\$BENCH_REPO/scripts/android-jank.sh"' "${callers[@]}")"
+direct='[$]BENCH_REPO/scripts/android-jank.sh'
+check "none calls it directly or pipes it into tail" "$(no_if grep -nE "$direct" "${callers[@]}")"
 
 [ "$fails" = 0 ] || {
   echo "$fails failed"
