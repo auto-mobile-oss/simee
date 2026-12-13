@@ -1,8 +1,8 @@
 //! A stock tool's long-running child whose stdout is a stream (`xcrun simctl spawn <udid> log
 //! stream ...`), as a [`LogStream`]: the child is always reaped, by the stream's stop (SIGINT,
 //! bounded by a drain, then a kill) or when the guard drops because the stream ended on its own,
-//! so a long-running server keeps no zombie. Shared by the stock paths that read an in-device
-//! `log stream` (`signposts`, #3305; `ui_updates source=uikit`, #741, can move here).
+//! so a long-running server keeps no zombie. The one guard of every stock path that reads an
+//! in-device `log stream`: `signposts` (#3305) and `ui_updates source=uikit` (#741).
 
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -53,13 +53,19 @@ fn reap(mut child: Child) {
 
 /// Starts `cmd` with its stdout as the stream (stdin and stderr closed); `what` names it in errors.
 /// The stream's stop is [`StockChild::stop`] with `drain`.
-pub fn spawn(mut cmd: Command, what: &str, drain: Duration) -> Result<LogStream, String> {
+pub fn spawn(cmd: Command, what: &str, drain: Duration) -> Result<LogStream, String> {
+    spawn_pid(cmd, what, drain).map(|(_, stream)| stream)
+}
+
+/// [`spawn`], with the child's pid (tests check it was reaped).
+pub fn spawn_pid(mut cmd: Command, what: &str, drain: Duration) -> Result<(u32, LogStream), String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::null()).stdin(Stdio::null());
     let mut child = cmd.spawn().map_err(|e| format!("can't run {what}: {e}"))?;
+    let pid = child.id();
     let reader = child.stdout.take();
     let child = StockChild::new(child);
     let reader = reader.ok_or_else(|| format!("{what} has no output"))?;
-    Ok(LogStream { reader: Box::new(reader), stop: Box::new(move || child.stop(drain)) })
+    Ok((pid, LogStream { reader: Box::new(reader), stop: Box::new(move || child.stop(drain)) }))
 }
 
 #[cfg(test)]
@@ -88,14 +94,27 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_signals_then_kills_within_the_drain() {
-        // Ignores SIGINT: only the kill after the drain ends it.
-        let child = sh("trap '' INT; sleep 30").spawn().expect("spawned");
+    fn a_stop_is_bounded_by_the_drain_then_kills() {
+        // A child that ignores SIGINT (a wedged simctl): the stop gives up after `drain`, kills
+        // and reaps it.
+        let mut child = sh("trap '' INT; echo ready; exec sleep 30").stdout(Stdio::piped()).spawn().expect("spawned");
         let pid = child.id();
-        let at = Instant::now();
+        // The trap is set once it has printed.
+        let mut ready = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().expect("stdout")), &mut ready).expect("ready");
+        assert_eq!(ready, "ready\n");
+        let started = Instant::now();
         StockChild::new(child).stop(Duration::from_millis(200));
-        assert!(at.elapsed() < Duration::from_secs(10));
-        assert!(!exists(pid), "{pid} is reaped");
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(200) && took < Duration::from_secs(5), "{took:?}");
+        assert!(!exists(pid), "pid {pid} was left running or a zombie");
+        // One that honors SIGINT exits well before the drain.
+        let child = sh("exec sleep 30").spawn().expect("spawned");
+        let pid = child.id();
+        let started = Instant::now();
+        StockChild::new(child).stop(Duration::from_secs(10));
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(!exists(pid));
     }
 
     #[test]

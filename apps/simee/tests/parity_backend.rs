@@ -137,6 +137,43 @@ fn settle_ready_ui_native_and_stock_agree_on_ios() {
     assert_eq!(auto["backend_used"], "native", "auto prefers native: {auto}");
 }
 
+/// `ui_updates {source: "uikit"}` both ways on an idle Settings screen (#741): CoreSimulator's
+/// `log stream` and `simctl spawn`'s give the same result but for the window's length and its
+/// record: the same shape, and next to no update cycles on a still screen.
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn ui_updates_uikit_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_UDID", "a booted simulator");
+    };
+    let mut session = sim_api::Session::default();
+    sim_api::call_method(&mut session, "launch", &json!({"device": udid, "bundle_id": "com.apple.Preferences"})).expect("launch");
+    // Settings' launch animation, first layout and cell prefetching are over before either window
+    // opens: 3 s after `launch` it still configures cells (about 15 to 25 update cycles in 2 s).
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    let run = parity("ui_updates", &json!({"device": udid, "app": "com.apple.Preferences", "source": "uikit", "duration_s": 2}));
+    eprintln!("ui_updates uikit parity on {udid}: native {} / stock {}", run.native, run.stock);
+    // A still screen may still log a stray cycle or commit in one window and not the other (a
+    // cursor, a timer): what is counted is compared as near 0, and the rest exactly.
+    const COUNTED: &[&str] =
+        &["frames", "passes", "updates", "update_ms", "instructions", "stalls", "nodes", "truncated", "per_frame", "limits"];
+    let ignored: Vec<&str> = sim_api::backend::parity_ignored("ui_updates").iter().chain(COUNTED).copied().collect();
+    let diffs = sim_core::backend::parity_diff(&run.native, &run.stock, &ignored);
+    assert!(diffs.is_empty(), "native and stock disagree: {diffs:?}");
+    let keys = |r: &Value| r.as_object().expect("an object").keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&run.native), keys(&run.stock), "one shape");
+    let shared = |r: &Value| r["limits"].as_array().expect("limits")[..4].to_vec();
+    assert_eq!(shared(&run.native), shared(&run.stock), "the source's own limits");
+    for r in [&run.native, &run.stock] {
+        assert_eq!(r["framework"], "uikit", "{r}");
+        for counted in ["updates", "frames"] {
+            assert!(r[counted].as_u64().is_some_and(|n| n <= 3), "an idle screen has next to no {counted}: {r}");
+        }
+        assert_eq!(r["stream_dropped"], 0, "{r}");
+    }
+}
+
 /// `app_info` both ways on an iOS simulator (#2443): the bundle native finds on the host and the
 /// one `simctl get_app_container` names answer alike. The app is `SIMEE_E2E_APP`, else the first
 /// installed app that isn't Apple's (system apps have no bundle container: native can't read

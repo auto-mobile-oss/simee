@@ -249,6 +249,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // spawned through CoreSimulator; stock: `xcrun simctl spawn <udid> log stream`. `status` and
     // `stop` act on the server's session and refuse `backend`.
     ("signposts", Platform::Ios, Support::All, Support::All),
+    // `ui_updates {source: "uikit"}` on iOS (#741): UIKit's update signposts read from one
+    // `log stream --signpost` in the device. Native: `log` spawned through CoreSimulator. Stock:
+    // `xcrun simctl spawn <udid> log stream`. The same `log`, arguments and lines. iOS's other
+    // sources and Android's have one path each and refuse `backend`.
+    ("ui_updates", Platform::Ios, Support::All, Support::All),
     // `shake` on iOS (#2486): UIKit's shake notification. Native: posted through CoreSimulator.
     // Stock: `simctl spawn <udid> notifyutil -p`. Android's has one path (the console's
     // accelerometer) and refuses `backend`.
@@ -414,6 +419,9 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         // dumpsys names no keyboard window and no key label; each path says what it sent.
         "keyboard" => &["window", "return_label"],
         "ime_action" => &["via"],
+        // Each path's window is timed on the host around its own stream, and kept as its own
+        // performance record (#741).
+        "ui_updates" => &["duration_ms", "record"],
         // Each path presses its own way, and names windows and nodes its own way: the reader's window ids and
         // source node keys, or a dump's hashed window ids and path keys (#2431).
         "system_alert" => &["via", "window", "key"],

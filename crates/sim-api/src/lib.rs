@@ -220,6 +220,8 @@ mod ios_memory;
 mod ui_symbols;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ui_trace;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod ui_uikit;
 mod usage;
 pub mod video;
 // Only the iOS backend measures; the files and the runner are tested on every host.

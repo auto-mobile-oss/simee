@@ -7,15 +7,16 @@
 //! element the estimator finds no text-like region in (an image, a label drawn over a photo) has
 //! nothing to judge and no finding, which is what `contrast_check` does with the same pixels.
 
-use sim_a11y::audit::{Contrast, Finding, NotEvaluated, Rule, collect, finding};
+use sim_a11y::audit::{Contrast, Finding, Level, NotEvaluated, Rule, collect, finding};
 use sim_a11y::{A11yNode, Bounds};
 
-use crate::contrast::{self, Options, Rect, Region};
+use crate::contrast::{self, Kind, Options, Rect, Region};
 use crate::frame::Frame;
 
 /// The findings and what couldn't run, for `tree` as drawn in `frame`. `scale` is the pixels per
-/// dp/pt; without it large text can't be told from small, so nothing is judged.
-pub fn evaluate(tree: &A11yNode, frame: &Frame, scale: Option<f64>) -> (Vec<Finding>, Vec<NotEvaluated>) {
+/// dp/pt; without it large text can't be told from small, so nothing is judged. `level` picks the
+/// thresholds: AA's 1.4.3 or AAA's 1.4.6.
+pub fn evaluate(tree: &A11yNode, frame: &Frame, scale: Option<f64>, level: Level) -> (Vec<Finding>, Vec<NotEvaluated>) {
     let rule = Rule::InsufficientContrast;
     let mut nodes = Vec::new();
     collect(tree, &mut nodes);
@@ -35,9 +36,11 @@ pub fn evaluate(tree: &A11yNode, frame: &Frame, scale: Option<f64>) -> (Vec<Find
             continue;
         };
         let report = contrast::check(frame, &Options { region: Some(rect), scale });
-        let worst = report.findings().min_by(|a, b| a.ratio.total_cmp(&b.ratio));
+        let worst = report.regions.iter().filter(|r| r.ratio < required(r, level)).min_by(|a, b| a.ratio.total_cmp(&b.ratio));
         if let Some(r) = worst {
-            out.push(finding(rule, n, message(r), None, Some(detail(r))));
+            let mut f = finding(rule, n, message(r, level), None, Some(detail(r, level)));
+            f.criterion = level.contrast_criterion();
+            out.push(f);
         }
     }
     let not_evaluated =
@@ -67,20 +70,30 @@ fn clip(b: Bounds, frame: &Frame) -> Option<Rect> {
     })
 }
 
+/// The least ratio for a region at `level`.
+fn required(r: &Region, level: Level) -> f64 {
+    match r.kind {
+        Kind::Text => level.text_ratio(false),
+        Kind::LargeText => level.text_ratio(true),
+        Kind::Component => r.kind.required(),
+    }
+}
+
 /// A ratio to 2 places, never rounded up across the line a finding is under (4.499 is not 4.50).
-fn shown(r: &Region) -> f64 {
+fn shown(r: &Region, level: Level) -> f64 {
+    let need = required(r, level);
     let shown = (r.ratio * 100.0).round() / 100.0;
-    if shown >= r.kind.required() { r.kind.required() - 0.01 } else { shown }
+    if shown >= need { need - 0.01 } else { shown }
 }
 
-fn message(r: &Region) -> String {
-    format!("Contrast is {:.2}:1 (minimum: {}:1)", shown(r), r.kind.required())
+fn message(r: &Region, level: Level) -> String {
+    format!("Contrast is {:.2}:1 (minimum: {}:1)", shown(r, level), required(r, level))
 }
 
-fn detail(r: &Region) -> Contrast {
+fn detail(r: &Region, level: Level) -> Contrast {
     Contrast {
-        ratio: shown(r),
-        required: r.kind.required(),
+        ratio: shown(r, level),
+        required: required(r, level),
         foreground: contrast::hex(r.foreground),
         background: contrast::hex(r.background),
     }
