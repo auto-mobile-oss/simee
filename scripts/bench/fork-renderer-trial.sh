@@ -174,8 +174,13 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     [ $((BENCH_ROUND % 2)) = 1 ] || order=("${order[1]}" "${order[0]}")
   fi
   if [ -n "$gpu_manifest" ]; then
-    order=(new gpu gpudma)
-    [ $((BENCH_ROUND % 2)) = 1 ] || order=(gpudma gpu new)
+    # GPU_ARMS picks the arms. Each round starts one arm later, and every other set runs backwards.
+    read -r -a arms <<<"${GPU_ARMS:-new gpu gpudma}"
+    order=()
+    for i in "${!arms[@]}"; do
+      j=$(((i + BENCH_ROUND - 1) % ${#arms[@]}))
+      if [ $(((BENCH_ROUND - 1) / ${#arms[@]} % 2)) = 0 ]; then order+=("${arms[j]}"); else order=("${arms[j]}" ${order[@]+"${order[@]}"}); fi
+    done
   fi
   for arm in "${order[@]}"; do
     case $arm in
@@ -184,6 +189,8 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
       lvp) measure lvp "$new" lavapipe ;;
       mesa) measure mesa "$mesa" lavapipe ;;
       gpu) measure gpu "$new" host "EMU_TRIAL_VK_MANIFEST=$gpu_manifest" ;;
+      # The SDK's own lavapipe, dma-bufs.
+      sdkdma) measure sdkdma "$new" lavapipe "EMU_RENDERER_FEATURES=VulkanExternalMemoryMode:DmaBuf" ;;
       gpudma) measure gpudma "$new" host "EMU_TRIAL_VK_MANIFEST=$gpu_manifest,EMU_RENDERER_FEATURES=VulkanExternalMemoryMode:DmaBuf" ;;
     esac
   done
