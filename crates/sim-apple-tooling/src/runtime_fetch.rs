@@ -338,10 +338,18 @@ impl Fetch for Curl {
     }
 }
 
+/// A temp name beside `path` no other writer (process or thread) uses: `<name>.<pid>-<n>.<ext>`.
+pub fn unique_sibling(path: &Path, ext: &str) -> PathBuf {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    path.with_file_name(format!("{name}.{}-{n}.{ext}", std::process::id()))
+}
+
 /// Copies `from` to `to` (`std::fs::copy`: a clone on APFS), writing through a `.part` file so a
 /// reader never sees half an image.
 pub fn copy_atomic(from: &Path, to: &Path) -> Result<(), String> {
-    let part = to.with_extension("part");
+    let part = unique_sibling(to, "part");
     std::fs::copy(from, &part).map_err(|e| format!("copying {} to {}: {e}", from.display(), part.display()))?;
     std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
 }
@@ -351,15 +359,17 @@ pub fn copy_atomic(from: &Path, to: &Path) -> Result<(), String> {
 /// left alone.
 pub fn store(cache: &Path, os: &str, build: &str, image: &Path, entry: &Entry) -> Result<(), String> {
     let dir = cache.join(entry_dir(os, build));
+    // Present only when the manifest matches and the image has the digest: a same-size corrupt
+    // image is rewritten.
     if read_bounded(&dir.join(ENTRY_MANIFEST), MAX_MANIFEST_BYTES).ok().and_then(|t| parse_entry(&t, os, build).ok()).as_ref()
         == Some(entry)
-        && std::fs::metadata(dir.join(&entry.name)).is_ok_and(|m| m.len() == entry.bytes)
+        && verify(&dir.join(safe_name(&entry.name)?), entry.bytes, Some(&entry.sha256), &|| false).is_ok()
     {
         return Ok(());
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     copy_atomic(image, &dir.join(safe_name(&entry.name)?))?;
-    let tmp = dir.join(format!("{ENTRY_MANIFEST}.tmp"));
+    let tmp = unique_sibling(&dir.join(ENTRY_MANIFEST), "tmp");
     let mut f = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     f.write_all(entry_manifest(os, build, entry).as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, dir.join(ENTRY_MANIFEST)).map_err(|e| format!("{}: {e}", dir.display()))

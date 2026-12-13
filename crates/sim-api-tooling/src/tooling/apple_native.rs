@@ -93,7 +93,7 @@ fn load(v: &AppleChangeView, id: &str) -> Result<Catalog, Miss> {
             ));
         }
     }
-    let scratch = v.state.join(rt::DIR).join(".catalog.part");
+    let scratch = rf::unique_sibling(&v.state.join(rt::DIR).join(".catalog"), "part");
     if let Some(dir) = scratch.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -110,7 +110,9 @@ pub fn resolve_release(v: &AppleChangeView, cats: &Catalogs, os: sim_core::platf
     let mut req = rc::Request::new(os, Selector::Version(version));
     req.arch = v.native.arch;
     let asset = catalog.resolve(&req).map_err(|e| Miss::Absent(format!("{id}: {e}")))?;
-    Ok(Item { os, build: asset.build.clone() })
+    // The build becomes a directory and lock name: only what `parse_item` accepts goes on.
+    rt::parse_item(&format!("{}:{}", os.as_str(), asset.build))
+        .map_err(|e| Miss::Failed(format!("the catalog's build for {id} is unusable: {e}")))
 }
 
 /// `item` from the cache `cache`, into `dir`.
@@ -136,6 +138,12 @@ pub fn from_cache(v: &AppleChangeView, cache: &Cache, item: &Item, dir: &Path) -
     let got = match cache {
         Cache::Dir(base) => {
             let src = base.join(&key).join(&entry.name);
+            // The copy is bounded by the manifest before it starts.
+            match std::fs::metadata(&src) {
+                Ok(m) if m.is_file() && m.len() == entry.bytes => {}
+                Ok(_) => return Err(Miss::Failed(format!("the cache entry {key}: the image isn't {} bytes", entry.bytes))),
+                Err(e) => return Err(Miss::Failed(format!("the cache entry {key}: {}: {e}", src.display()))),
+            }
             call_step("copying", 0, entry.bytes, format!("{}: copying from the cache", item.id()));
             std::fs::copy(&src, &part).map(|_| ()).map_err(|e| format!("{}: {e}", src.display()))
         }
