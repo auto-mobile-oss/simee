@@ -298,13 +298,13 @@ fn package_swift_gets_the_package_the_product_and_a_debug_init() {
     let pkg = change(&p, "Package.swift").after();
     assert!(
         pkg.contains(
-            "from: \"1.1.0\"),\n        .package(url: \"https://github.com/auto-mobile-oss/simee-sdk-ios\", from: \"0.1.0\"),\n    ],"
+            "from: \"1.1.0\"),\n        .package(url: \"https://github.com/auto-mobile-oss/simee-sdk\", from: \"0.1.0\"),\n    ],"
         ),
         "{pkg}"
     );
     assert!(
         pkg.contains(
-            "package: \"swift-collections\"),\n                .product(name: \"SimeeSDK\", package: \"simee-sdk-ios\"),\n            ],"
+            "package: \"swift-collections\"),\n                .product(name: \"SimeeSDK\", package: \"simee-sdk\"),\n            ],"
         ),
         "{pkg}"
     );
@@ -368,7 +368,7 @@ fn several_executable_targets_ask_for_one() {
     assert_eq!(p.module, "Tool");
     let pkg = change(&p, "Package.swift").after();
     assert!(
-        pkg.contains(".executableTarget(name: \"Tool\", dependencies: [.product(name: \"SimeeSDK\", package: \"simee-sdk-ios\")])"),
+        pkg.contains(".executableTarget(name: \"Tool\", dependencies: [.product(name: \"SimeeSDK\", package: \"simee-sdk\")])"),
         "{pkg}"
     );
 }
@@ -385,12 +385,10 @@ fn xcodegen_gets_a_package_and_a_target_dependency() {
     assert_eq!(p.module, "Shop");
     let yml = change(&p, "project.yml").after();
     assert!(
-        yml.contains(
-            "    from: 1.1.0\n  simee-sdk-ios:\n    url: https://github.com/auto-mobile-oss/simee-sdk-ios\n    from: \"0.1.0\"\ntargets:"
-        ),
+        yml.contains("    from: 1.1.0\n  simee-sdk:\n    url: https://github.com/auto-mobile-oss/simee-sdk\n    from: \"0.1.0\"\ntargets:"),
         "{yml}"
     );
-    assert!(yml.contains("      - package: Collections\n      - package: simee-sdk-ios\n        product: SimeeSDK\n  ShopTests:"), "{yml}");
+    assert!(yml.contains("      - package: Collections\n      - package: simee-sdk\n        product: SimeeSDK\n  ShopTests:"), "{yml}");
     assert!(change(&p, "Shop/ShopApp.swift").after().contains("Simee.initialize()"));
     assert!(p.changes.iter().all(|c| c.path != "ShopTests/ShopTests.swift"));
     assert_idempotent(xcodegen_project(), &Options::default());
@@ -404,7 +402,7 @@ fn xcodegen_without_packages_or_dependencies_gets_both_keys() {
     assert_eq!(
         after,
         format!(
-            "{yml}    dependencies:\n      - package: simee-sdk-ios\n        product: SimeeSDK\n\npackages:\n  simee-sdk-ios:\n    url: https://github.com/auto-mobile-oss/simee-sdk-ios\n    from: \"0.1.0\"\n"
+            "{yml}    dependencies:\n      - package: simee-sdk\n        product: SimeeSDK\n\npackages:\n  simee-sdk:\n    url: https://github.com/auto-mobile-oss/simee-sdk\n    from: \"0.1.0\"\n"
         )
     );
     assert_idempotent(f, &Options::default());
@@ -427,7 +425,7 @@ fn an_xcodeproj_only_prints_the_manual_instructions() {
     match plan(&f, &Options::default()) {
         Answer::Manual(m) => {
             assert!(m.reason.contains("project.pbxproj"));
-            assert!(m.steps[0].lines.iter().any(|l| l.contains("https://github.com/auto-mobile-oss/simee-sdk-ios")));
+            assert!(m.steps[0].lines.iter().any(|l| l.contains("https://github.com/auto-mobile-oss/simee-sdk")));
             assert!(m.steps[1].lines.contains(&"Simee.initialize()".to_string()));
         }
         other => panic!("{other:?}"),
@@ -455,7 +453,7 @@ fn the_coordinates_live_in_one_place() {
     for (path, text) in
         [("android.rs", include_str!("android.rs")), ("ios.rs", include_str!("ios.rs")), ("swift.rs", include_str!("swift.rs"))]
     {
-        for literal in [coords::IOS_PACKAGE_URL, coords::ANDROID_INIT_IMPORT, "simee-sdk-ios\"", "dev.simee:"] {
+        for literal in [coords::IOS_PACKAGE_URL, coords::ANDROID_INIT_IMPORT, "simee-sdk\"", "dev.simee:"] {
             assert!(!text.contains(literal), "{path} spells out {literal}");
         }
     }
@@ -573,17 +571,17 @@ fn a_self_closing_application_in_the_debug_manifest_is_manual() {
 
 #[test]
 fn a_package_url_or_import_in_a_comment_is_not_already_added() {
-    let pkg = PACKAGE_SWIFT_SRC.replace("    targets: [", "    // https://github.com/auto-mobile-oss/simee-sdk-ios\n    targets: [");
+    let pkg = PACKAGE_SWIFT_SRC.replace("    targets: [", "    // https://github.com/auto-mobile-oss/simee-sdk\n    targets: [");
     let app = SWIFTUI_APP.replace("import SwiftUI", "import SwiftUI\n// import SimeeSDK");
     let f = files(&[("Package.swift", &pkg), ("Sources/Shop/ShopApp.swift", &app)]);
     let p = plan_of(&f, &Options::default());
     let after = change(&p, "Package.swift").after();
-    assert!(after.contains(".package(url: \"https://github.com/auto-mobile-oss/simee-sdk-ios\", from: \"0.1.0\")"), "{after}");
+    assert!(after.contains(".package(url: \"https://github.com/auto-mobile-oss/simee-sdk\", from: \"0.1.0\")"), "{after}");
     assert!(change(&p, "Sources/Shop/ShopApp.swift").after().contains("Simee.initialize()"));
     // Same for XcodeGen.
     let yml = format!("# {}\n{PROJECT_YML_SRC}", coords::IOS_PACKAGE_URL);
     let f = files(&[("project.yml", &yml), ("Shop/ShopApp.swift", SWIFTUI_APP)]);
-    assert!(change(&plan_of(&f, &Options::default()), "project.yml").after().contains("  simee-sdk-ios:\n"));
+    assert!(change(&plan_of(&f, &Options::default()), "project.yml").after().contains("  simee-sdk:\n"));
     // A longer module name is not the import.
     let app = SWIFTUI_APP.replace("import SwiftUI", "import SwiftUI\nimport SimeeSDKExtras");
     let f = files(&[("Package.swift", PACKAGE_SWIFT_SRC), ("Sources/Shop/ShopApp.swift", &app)]);

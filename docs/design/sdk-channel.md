@@ -210,6 +210,34 @@ other `type`); `Dropped` kinds never appear. A device with no host, or no app co
 Until the endpoints (#2479, #2480) install a host per device (`SdkHost::install`), every device has none.
 The MCP resource `simee://devices/{device}/sdk-events/{bundle_id}` reads the first page without a cursor.
 
+### `sdk_add`, putting the SDK in a project (#3892)
+
+`simee sdk add [path]` (the method `sdk_add {path?, platform?, module?, apply?, allow_dirty?}`) replaces the
+manual steps: the dependency, a debug-only start and, for iOS, the `#if DEBUG` initialize call. The
+detection and the plan are `sim_core::sdk_add`, over a project's files; `sim-api`'s `sdk_add.rs` reads the
+directory and writes the plan. The names are the owner's (#3893): `dev.simee:simee-sdk`, package
+`dev.simee.sdk` with entry point `Simee`, Swift package `simee-sdk`, module `SimeeSDK`. The versions and the
+Swift package's URL are placeholders until #3203 and #3304 publish, so do not run `--apply` on a project you
+keep until they do.
+
+- **A dry run by default.** The answer is the unified diff of each file, the lines to add by hand where a piece
+  can't be planned, and warnings (a `minSdk` below the SDK's). `--apply` writes it and never commits.
+- **Dirty files are refused.** `git status` on each existing file the plan edits: a staged, unstaged or
+  untracked change refuses the whole apply, names the file and writes nothing. `--allow-dirty` goes past it. A
+  directory outside git is edited, since nothing says what is uncommitted.
+- **Twice is once.** After an apply every piece is found, the answer is `already_added` and nothing is
+  written, even though the files are now uncommitted.
+- **Android.** The application module (several answer `choose`; pass `--module`), Kotlin or Groovy DSL, a
+  `libs.versions.toml` entry and alias when the project has a catalog, a `debugImplementation` dependency and a
+  `ContentProvider` initializer in the `debug` source set, so a release build holds no SDK code.
+- **iOS.** `Package.swift` or XcodeGen's `project.yml`: the package, the target's product and the initialize
+  call under `#if DEBUG`. An `.xcodeproj` answers `manual` with the steps: `project.pbxproj` is not edited yet
+  (slice 4).
+- **A shape it doesn't know** answers `manual` with the exact lines and where they go, never a guess.
+
+Not here yet: `simee sdk remove` and `simee sdk doctor` (slice 2's rest), and the device checks that a debug build
+reaches `sdk_events` and a release build has no SDK classes, which wait for #3203 and #3304.
+
 ## Ownership
 
 | Part | Owner |

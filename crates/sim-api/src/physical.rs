@@ -202,6 +202,8 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "pool_delete",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
+    // Edits a project directory on the host; no device (#3892).
+    "sdk_add",
     "session_open",
     "session_close",
     "sessions",
@@ -563,6 +565,8 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "pool_delete",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
+    // Edits a project directory on the host; no device (#3892).
+    "sdk_add",
     "session_open",
     "session_close",
     "sessions",

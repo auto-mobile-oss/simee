@@ -21,6 +21,7 @@ mod observe_cli;
 mod perf_cli;
 mod prefs_cli;
 mod record_cli;
+mod sdk_cli;
 mod storage_cli;
 mod stream_cli;
 mod tooling_cli;
@@ -1871,6 +1872,12 @@ enum Cmd {
     Demo {
         #[command(subcommand)]
         command: DemoCmd,
+    },
+    /// The in-app SDK in a project: `add` puts it in an Android or iOS project's debug build (a dry
+    /// run unless `--apply`)
+    Sdk {
+        #[command(subcommand)]
+        command: sdk_cli::SdkCmd,
     },
     /// A device's accessibility tree, read from the host with nothing installed in the device or
     /// the app: `tree` prints each element's role, label, bounds and state in reading order;
@@ -4254,6 +4261,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Golden { command } => golden(command, &mut call, out, err)?,
         Cmd::Demo { command } => demo(command, &mut call, out)?,
         Cmd::A11y { command } => a11y_cli::run(command, &mut call, out)?,
+        Cmd::Sdk { command } => sdk_cli::run(command, &mut call, out)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
         Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,
         Cmd::Storage(a) => {
@@ -7284,6 +7292,10 @@ mod tests {
         assert!(matches!(
             parse(&["golden", "ensure", "iPhone 17", "iOS 27.2", "--profile", "slim"]),
             Ok(Cmd::Golden { command: GoldenCmd::Ensure { profile: Some(ref p), rebuild: false, .. } }) if p == "slim"
+        ));
+        assert!(matches!(
+            parse(&["sdk", "add", "--apply", "--module", ":app"]),
+            Ok(Cmd::Sdk { command: sdk_cli::SdkCmd::Add { apply: true, allow_dirty: false, path: None, .. } })
         ));
         assert!(matches!(parse(&["demo", "list"]), Ok(Cmd::Demo { command: DemoCmd::List { json: false, dir: None, .. } })));
         assert!(matches!(parse(&["boot-many", "a"]), Ok(Cmd::BootMany { park_spare: None, .. })), "none parked unless asked");
