@@ -70,7 +70,7 @@ fn host_dialog(prompt: &str) -> Result<Option<String>, String> {
         .args(args)
         .envs(env)
         .output()
-        .map_err(|e| format!("can't open a folder dialog ({program}: {e}); run `simee tooling_sdk path=<folder>` instead"))?;
+        .map_err(|e| format!("can't open a folder dialog ({program}: {e}); run `simee tooling sdk <folder>` instead"))?;
     dialog_answer(out.status.success(), &String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
 }
 
