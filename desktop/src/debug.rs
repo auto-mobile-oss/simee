@@ -3124,13 +3124,18 @@ mod tests {
             (PaneId::Storage, &["containers"]),
             (PaneId::Processes, &["processes"]),
             (PaneId::Preferences, &["apps"]),
-            (PaneId::Memory, &["processes", "mem_artifacts"]),
+            (PaneId::Memory, &["mem_artifacts", "processes"][..]),
             (PaneId::Database, &["apps"]),
             (PaneId::Certificates, &["certs"]),
         ] {
             d.perform("A", DebugAction::Showing(Some(pane)));
             wait_idle(&mut d);
-            assert_eq!(take(), want, "{pane:?}");
+            // Two lanes answer at once: the order they are called in isn't fixed.
+            let mut got = take();
+            got.sort();
+            let mut want = want.to_vec();
+            want.sort_unstable();
+            assert_eq!(got, want, "{pane:?}");
         }
         // Android's log is the API's `logs` stream (#656): its Logs pane asks for just that.
         d.aim("B", true);
@@ -3140,7 +3145,9 @@ mod tests {
         // Its Memory pane loads the processes and the kept artifacts, as iOS's does (#4023).
         d.perform("B", DebugAction::Showing(Some(PaneId::Memory)));
         wait_idle(&mut d);
-        assert_eq!(take(), ["processes", "mem_artifacts"]);
+        let mut got = take();
+        got.sort();
+        assert_eq!(got, ["mem_artifacts", "processes"]);
     }
 
     static FAILURE_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
