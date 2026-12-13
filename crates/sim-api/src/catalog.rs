@@ -100,6 +100,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "ui_updates" | "a11y_tree" | "a11y_element" => Read,
         // The same read, and a baseline file of simee's own that only `mode: record` writes (#672).
         "a11y_audit" => Read,
+        // An in-device `log stream` read into the server and kept as a record of simee's own, as
+        // `frame_stats` reads: nothing on the device changes (#3305).
+        "signposts" => Read,
         // ART's method tracing of the app for the window: a profiler on the app, nothing kept on the device.
         "method_trace" => Read,
         // Samples the vCPUs from the hypervisor: nothing changes in the guest but kptr_restrict,
@@ -644,8 +647,8 @@ pub fn group(method: &str) -> Option<Group> {
         "golden_ensure" | "golden_list" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
-        "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs"
-        | "logs_watch" | "ui_updates" | "a11y_tree" | "a11y_element" | "a11y_audit" | "method_trace" | "observe" | "watch"
+        "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "signposts" | "contrast_check"
+        | "logs" | "logs_watch" | "ui_updates" | "a11y_tree" | "a11y_element" | "a11y_audit" | "method_trace" | "observe" | "watch"
         | "observe_stop" | "profile_vm" | "sdk_events" | "hit_test" | "foreground" | "highlight" | "screenshot_compare"
         | "screen_compare" | "gym_check" => Observe,
         "plan_run" | "plan_status" | "plan_cancel" | "pools" | "demo_list" | "pool_run" | "pool_set" | "pool_delete" | "session_open"

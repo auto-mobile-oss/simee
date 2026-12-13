@@ -590,6 +590,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             vsync_hz: number, total: number, since_s: number}",
     ),
     (
+        "signposts",
+        "{device: string, platform: string, on: boolean, via?: string, filters?: object, predicate?: string, started_ms?: number, duration_ms?: number, lines?: number, \
+            signposts?: number, intervals?: number, listed?: [object], kinds?: [object], open?: number|[object], unpaired_ends?: number, events?: number, dropped?: object, \
+            long_lines?: number, series?: {written: number, refused: number, error: string|null}, stream_ended?: boolean, record?: string|null, trace_file?: string|null, \
+            limits?: [string], backend_used?: string, fallback_reason?: string}",
+    ),
+    (
         "frame_stats",
         "{device: string, platform: string, source: string, reset: boolean, age_ms: number, package: string, total_frames: number, janky_frames: number, \
             janky_pct: number|null, p50_ms: number|null, p90_ms: number|null, p95_ms: number|null, p99_ms: number|null, missed_vsync: number, \

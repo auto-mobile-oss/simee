@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::registry::testing::{info, press, settle, typed, window};
+use sim_core::a11y::wire::Frame;
 
 fn texts(rt: &rune::Runtime<State>, key: &str) -> String {
     info(rt, key).and_then(|e| e.text).unwrap_or_default()
@@ -239,4 +240,139 @@ fn a_pick_clears_a_search_so_the_picked_row_shows() {
     assert_eq!(rt.state.debug.a11y.search.text, "");
     let row = titles(&rt).iter().position(|r| r.starts_with("switch")).expect("the picked switch's row shows");
     assert!(rt.state.debug.a11y.model.rows()[row].selected);
+}
+
+// ----- following the device's `watch` feed (#4019) ----------------------------------------------
+
+/// The demo frame as read number `seq`, its Wi-Fi row labeled `wifi`.
+fn read(device: &str, seq: u64, wifi: &str) -> Value {
+    let mut v = serde_json::to_value(demo_frame(false, device, 100, 200)).unwrap();
+    v["seq"] = json!(seq);
+    v["windows"][0]["root"]["children"][2]["children"][0]["label"] = json!(wifi);
+    v
+}
+
+/// What `watch` answers a join: the whole frame and the feed's cursor.
+fn joined(frame: &Value) -> Value {
+    json!({"cursor": "1:0", "frames": [frame]})
+}
+
+/// What `watch` answers a poll after `from`: the diff to `to`.
+fn changed(from: &Value, to: &Value, cursor: &str) -> Value {
+    let diff = Frame::new(from).unwrap().diff(&Frame::new(to).unwrap());
+    json!({"cursor": cursor, "frames": [serde_json::to_value(diff).unwrap()]})
+}
+
+fn labels(i: &Inspector) -> Vec<String> {
+    i.model.rows().into_iter().map(|r| r.title).collect()
+}
+
+#[test]
+fn a_new_frame_replaces_the_tree_with_no_press() {
+    let (a, b) = (read("A", 1, "Wi-Fi"), read("A", 2, "Safari"));
+    let mut i = Inspector::default();
+    i.took("A", &joined(&a));
+    assert!(labels(&i).iter().any(|t| t.contains("Wi-Fi")));
+    assert_eq!(i.cursor.as_deref(), Some("1:0"));
+    i.took("A", &changed(&a, &b, "1:1"));
+    let t = labels(&i);
+    assert!(t.iter().any(|t| t.contains("Safari")) && !t.iter().any(|t| t.contains("Wi-Fi")), "{t:?}");
+    assert_eq!(i.cursor.as_deref(), Some("1:1"));
+    assert!(!i.stale);
+    // A poll that found nothing changes nothing.
+    i.took("A", &json!({"cursor": "1:1", "frames": []}));
+    assert!(labels(&i).iter().any(|t| t.contains("Safari")));
+}
+
+#[test]
+fn the_selection_and_search_survive_a_frame_that_keeps_their_element() {
+    let (a, b) = (read("A", 1, "Wi-Fi"), read("A", 2, "Wi-Fi 2"));
+    let mut i = Inspector::default();
+    i.took("A", &joined(&a));
+    let key = |i: &Inspector, what: &str| i.model.rows().into_iter().find(|r| r.title.contains(what)).expect(what).key;
+    let (item, list) = (key(&i, "Bluetooth"), key(&i, "list"));
+    i.model.select(Some(&item));
+    i.model.toggle(&list);
+    i.search = TextEdit::new("bluetooth");
+    i.sync_query();
+    i.took("A", &changed(&a, &b, "1:1"));
+    assert_eq!(i.model.selected(), Some(item.as_str()));
+    assert_eq!(i.model.query(), "bluetooth");
+    assert!(i.model.is_collapsed(&list), "an open row stays as it was");
+    // The element going away takes its selection with it.
+    let mut gone = read("A", 3, "Wi-Fi 2");
+    gone["windows"][0]["root"]["children"][2]["children"] = json!([]);
+    i.search = TextEdit::default();
+    i.sync_query();
+    i.took("A", &changed(&b, &gone, "1:2"));
+    assert_eq!(i.model.selected(), None);
+}
+
+#[test]
+fn pick_holds_the_tree_still_until_one_press_goes_on() {
+    let (a, b) = (read("A", 1, "Wi-Fi"), read("A", 2, "Safari"));
+    let mut i = Inspector::default();
+    i.took("A", &joined(&a));
+    i.pick = true;
+    i.took("A", &changed(&a, &b, "1:1"));
+    assert!(i.stale);
+    assert!(labels(&i).iter().any(|t| t.contains("Wi-Fi")), "still the tree that was picked from");
+    assert_eq!(i.cursor.as_deref(), Some("1:1"), "the feed goes on");
+    i.resume();
+    assert!(!i.stale);
+    assert!(labels(&i).iter().any(|t| t.contains("Safari")));
+}
+
+#[test]
+fn the_paused_mark_shows_and_its_press_resumes() {
+    let (a, b) = (read("A", 1, "Wi-Fi"), read("A", 2, "Safari"));
+    let mut rt = window(|s| {
+        ios(s);
+        s.debug.a11y.clear();
+        let udid = s.selected.clone().unwrap();
+        let (a, b) = (read(&udid, 1, "Wi-Fi"), read(&udid, 2, "Safari"));
+        s.debug.a11y.took(&udid, &joined(&a));
+        s.debug.a11y.pick = true;
+        s.debug.a11y.took(&udid, &changed(&a, &b, "1:1"));
+    });
+    let _ = (a, b);
+    assert_eq!(texts(&rt, "a11y-paused-text"), "Paused, screen changed");
+    press(&mut rt, "a11y-resume");
+    settle(&mut rt);
+    assert!(info(&rt, "a11y-paused").is_none());
+    assert!(titles(&rt).iter().any(|t| t.contains("Safari")), "{:?}", titles(&rt));
+}
+
+#[test]
+fn a_diff_that_does_not_fit_starts_the_feed_over() {
+    let (a, b) = (read("A", 1, "Wi-Fi"), read("A", 5, "Safari"));
+    let mut i = Inspector { following: true, ..Inspector::default() };
+    i.took("A", &joined(&a));
+    let mut skipped = changed(&a, &b, "1:9");
+    skipped["frames"][0]["base_seq"] = json!(4);
+    i.took("A", &skipped);
+    assert_eq!(i.cursor, None, "the next poll joins again");
+    assert!(i.following && i.error.is_none());
+}
+
+#[test]
+fn a_feed_that_ended_with_an_error_says_so_and_stops_following() {
+    let mut i = Inspector { following: true, ..Inspector::default() };
+    i.took("A", &json!({"cursor": "1:3", "frames": [], "ended": true, "error": "the UI server closed"}));
+    assert_eq!(i.error_on(Some("A")), Some("the UI server closed"));
+    assert!(!i.following);
+}
+
+#[test]
+fn a_reset_answer_replaces_the_tree_and_keeps_the_selection_by_key() {
+    let (a, b) = (read("A", 1, "Wi-Fi"), read("A", 7, "Safari"));
+    let mut i = Inspector::default();
+    i.took("A", &joined(&a));
+    let key = i.model.rows().into_iter().find(|r| r.title.contains("Bluetooth")).expect("row").key;
+    i.model.select(Some(&key));
+    i.took("A", &json!({"cursor": "2:0", "reset": true, "frames": [b]}));
+    let t = labels(&i);
+    assert!(t.iter().any(|t| t.contains("Safari")) && !t.iter().any(|t| t.contains("Wi-Fi")), "{t:?}");
+    assert_eq!(i.model.selected(), Some(key.as_str()));
+    assert_eq!(i.cursor.as_deref(), Some("2:0"));
 }
