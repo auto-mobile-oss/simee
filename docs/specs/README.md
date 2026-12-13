@@ -17,8 +17,12 @@ lock; a connection lease's holder is gone). Expiry is an event. The maintainer c
 lease, reverts its journal under the device lock, frees the lease, and can crash and resume.
 
 Not modeled yet: host-key stacks, the release's reread-and-retry ("Lock order"), several devices,
-real time. The proptest conformance test that drives `sim_core::broker` through the spec's actions
-(#2461) is not here: that module is not on `main`.
+real time. The conformance test is `crates/sim-core/src/broker/conformance.rs`: a proptest that
+drives `recovery::decide` and a model of the device lock and journal through random sequences of the
+spec's actions and checks `RevertComplete`, `NoForeignWrite`, `NoRevive` and the resume budget after
+each step (it runs in `cargo t`). The client side and the store are its own transcription of the
+spec, so it catches a change to `decide` that breaks an invariant, not a model that drifts from the
+code elsewhere.
 
 The file-backed table (#3334) needs no change to this model. Each table operation (acquire, renew,
 release, force, a gate check) runs under one exclusive file lock after dead processes' connection
