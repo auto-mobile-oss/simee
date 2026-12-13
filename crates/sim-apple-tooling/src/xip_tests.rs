@@ -91,9 +91,29 @@ fn xip(payload: &[u8], step: usize) -> Vec<u8> {
 
 fn scratch(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("simee-xip-{tag}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
+    clear(&d);
     fs::create_dir_all(&d).unwrap();
     d
+}
+
+/// Removes `dir` and what's in it. `expand` leaves read-only directories behind (the sample has
+/// one), and a non-root user can't remove what's inside one until it's writable again.
+fn clear(dir: &Path) {
+    #[cfg(unix)]
+    make_writable(dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+fn make_writable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o755));
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            make_writable(&entry.path());
+        }
+    }
 }
 
 fn sample() -> Vec<u8> {
@@ -115,7 +135,7 @@ fn expands_files_across_chunk_boundaries_in_parallel() {
     let dest = scratch("ok");
     let payload = sample();
     for (threads, window, step) in [(1, 1, 61), (4, 3, 97), (8, 16, 1 << 20)] {
-        let _ = fs::remove_dir_all(&dest);
+        clear(&dest);
         let bytes = xip(&payload, step);
         let stats = expand(&mut Cursor::new(bytes), &dest, &ExpandOptions { threads, window }).unwrap();
         let c = dest.join("Xcode.app/Contents");
@@ -129,7 +149,7 @@ fn expands_files_across_chunk_boundaries_in_parallel() {
         assert_eq!(stats.files, 5);
         assert_eq!(stats.chunks, payload.len().div_ceil(step) as u64);
     }
-    fs::remove_dir_all(&dest).ok();
+    clear(&dest);
 }
 
 #[cfg(unix)]
