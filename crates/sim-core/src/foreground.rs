@@ -6,7 +6,8 @@
 //! Android reads one `adb shell` ([`ANDROID_COMMAND`]): `dumpsys activity activities` (the
 //! resumed activity on display 0 and the pid of its process), `dumpsys window policy` (the
 //! keyguard: showing, occluded, secure, and the screen's state), `dumpsys power`'s wakefulness
-//! and `dumpsys window displays` (the rotation, [`crate::window::WindowState`]). iOS's native path
+//! and `dumpsys window displays` (the rotation, [`crate::window::WindowState`]; API 24-27 print
+//! none there, and a second read of `dumpsys input` ([`ANDROID_INPUT_COMMAND`]) gives it). iOS's native path
 //! is put together from the accessibility helper's apps on screen ([`ios_front`], [`app_switcher`])
 //! and SpringBoard's Darwin notification states ([`IOS_LOCKSTATE`], [`IOS_BLANKED`]); its stock
 //! path ([`ios_stock`]) reads the same states with `notifyutil -g` ([`notify_states`]), the running

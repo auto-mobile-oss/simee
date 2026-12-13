@@ -2627,7 +2627,8 @@ impl Device {
     /// with why it stayed (the app in front pins its orientation or keeps to one axis, auto-rotate
     /// is off, or the turn is upside down). It returns after one read when the guest can't turn
     /// ([`WindowState::wont_turn`](sim_core::window::WindowState::wont_turn)). Read with
-    /// `dumpsys window displays` over adb: without adb, or when the guest's window manager
+    /// `dumpsys window displays` over adb (API 24-27, whose dump has no rotation, add `dumpsys
+    /// input`'s `SurfaceOrientation:`): without adb, or when the guest's window manager
     /// doesn't answer, the rotate is sent and nothing is reported.
     pub fn rotate(&self, android: &Android) -> Result<Rotated, String> {
         self.rotate_within(android, ROTATE_SETTLE)
