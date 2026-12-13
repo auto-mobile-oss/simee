@@ -40,7 +40,7 @@ case "$*" in
     [ -z "${FAKE_GH_QUEUE_FAIL:-}" ] || exit 1
     # Like GitHub: a status=<s> parameter keeps that status's runs, no parameter keeps all.
     st=$(sed -n 's/.*[?&]status=\([a-z_]*\).*/\1/p' <<<"$*")
-    jq -c --arg st "$st" '.workflow_runs |= map(select($st == "" or .status == $st))' "$FAKE_GH_RUNS" ;;
+    jq -c --arg st "$st" '.workflow_runs |= (map(select($st == "" or .status == $st)) | .[:30])' "$FAKE_GH_RUNS" ;;
   *"/jobs?filter=latest"*)
     [ -z "${FAKE_GH_QUEUE_FAIL:-}" ] || exit 1
     args="$*"
@@ -186,7 +186,7 @@ qjobs 2 "$(qjob queued self-hosted simee-mac)" "$(qjob queued macos-26)"
 qjobs 7 "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
 queue
 check "both busy, 1 job waiting: lint-test waits for the Mac" "$(is routes self-hosted)"
-check "the runs are listed with the run's token, not the runner secret" "$(is grep -q 'actions/workflows/ci.yml/runs?event=pull_request&per_page=30 token=run-token' "$FAKE_GH_LOG")"
+check "the runs are listed with the run's token, not the runner secret" "$(is grep -q 'actions/workflows/ci.yml/runs?status=queued&event=pull_request&per_page=30 token=run-token' "$FAKE_GH_LOG")"
 check "this run's own jobs are not counted" "$(is test -z "$(grep 'actions/runs/7/jobs' "$FAKE_GH_LOG")")"
 check "the summary says how many wait" "$(is grep -q '1 job(s) already waiting for one (at most 9 wait' "$work/summary")"
 
@@ -203,6 +203,11 @@ qruns 1:completed 2:completed 3:completed 4:completed 5:completed 6:queued 7
 queue
 check "completed runs are not counted: 1 waiting, the Mac" "$(is routes self-hosted)"
 check "the summary counts only the unfinished run's jobs" "$(is grep -q '1 job(s) already waiting for one' "$work/summary")"
+# The busy hour: 30 newer completed runs push the queued ones out of the newest 30 of any status.
+# The fake lists newest first and cuts a listing at per_page, like GitHub.
+qruns $(seq 101 130 | sed 's/$/:completed/') 1:queued 2:queued 3:queued 4:queued 5:queued 6 7
+queue
+check "queued runs older than 30 completed ones still count: hosted" "$(is routes hosted)"
 qruns 1 2 7
 qjobs 1 "$(qjob in_progress self-hosted simee-mac)" "$(qjob queued ubuntu-latest)"
 qjobs 2 "$(qjob queued self-hosted simee-mac)" "$(qjob queued macos-26)"
