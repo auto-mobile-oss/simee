@@ -98,7 +98,7 @@ jobs:
           gh release download "$FORK_TAG" --repo "$FORK_REPO" --pattern "$asset" --pattern SHA256SUMS --dir "$dir"
           cd "$dir"
           grep -E "^[0-9a-f]{64}  $asset\$" SHA256SUMS > asset.sum
-          [ "$(wc -l < asset.sum)" = 1 ] || { echo "SHA256SUMS has no single line for $asset"; exit 1; }
+          [ "$(wc -l < asset.sum)" -eq 1 ] || { echo "SHA256SUMS has no single line for $asset"; exit 1; }
           shasum -a 256 -c asset.sum
           mkdir unpacked
           tar -xzf "$asset" -C unpacked
@@ -193,7 +193,7 @@ jobs:
           gh release download "$FORK_TAG" --repo "$FORK_REPO" --pattern "$asset" --pattern SHA256SUMS --dir "$dir"
           cd "$dir"
           grep -E "^[0-9a-f]{64}  $asset\$" SHA256SUMS > asset.sum
-          [ "$(wc -l < asset.sum)" = 1 ] || { echo "SHA256SUMS has no single line for $asset"; exit 1; }
+          [ "$(wc -l < asset.sum)" -eq 1 ] || { echo "SHA256SUMS has no single line for $asset"; exit 1; }
           shasum -a 256 -c asset.sum
           mkdir unpacked
           tar -xzf "$asset" -C unpacked
