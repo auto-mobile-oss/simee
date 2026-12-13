@@ -35,5 +35,22 @@ pub fn dock(root: El, _s: &State, _t: rune::tok::Theme) -> El {
     root
 }
 
+/// The queued actions, all of them: no pause without the host.
+#[inline]
+pub fn take_actions(s: &mut State) -> Vec<(crate::Action, bool)> {
+    std::mem::take(&mut s.actions).into_iter().map(|a| (a, false)).collect()
+}
+
+/// What timing an action leaves behind: nothing.
+pub struct Probe;
+
+#[inline]
+pub fn before_action(_s: &State, _action: &crate::Action, _stepped: bool) -> Probe {
+    Probe
+}
+
+#[inline]
+pub fn after_action(_s: &State, _probe: Probe) {}
+
 /// No scenes: nothing to show.
 pub static SCENES: &[crate::Scene] = &[];

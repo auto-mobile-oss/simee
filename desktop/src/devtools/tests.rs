@@ -5,7 +5,7 @@ use rune::{Env, Runtime, Tx};
 use sim_core::devtools::{Dock, Level, Ring};
 
 use super::*;
-use crate::view;
+use crate::{Action, view};
 
 /// The ring and the open flag are the process's: a test that touches them takes the turn.
 fn serial() -> MutexGuard<'static, ()> {
@@ -285,4 +285,179 @@ fn devtools_scenes_can_be_written_as_pictures() {
         enc.set_depth(png::BitDepth::Eight);
         enc.write_header().expect("header").write_image_data(&px).expect("data");
     }
+}
+
+// ----- State and Actions (#3849) ----------------------------------------------------------------
+
+/// A runtime whose `poll` runs, so queued actions run.
+fn polled(scene: fn(&mut State)) -> Runtime<State> {
+    let mut rt = runtime(scene);
+    rt.poll = Some(crate::poll);
+    rt
+}
+
+/// Frames until the window's own queued actions (a pane that loads) have run.
+fn settle(rt: &mut Runtime<State>) {
+    for _ in 0..4 {
+        rt.frame(1.0 / 60.0);
+    }
+    fresh_actions();
+}
+
+fn fresh_actions() {
+    *actions::log() = sim_core::devtools_actions::ActionLog::default();
+}
+
+fn opened(s: &mut State) {
+    crate::demo(s);
+    s.devtools.open = true;
+    s.prefs.current.devtools.panel = "actions".into();
+    OPEN.store(true, Ordering::Relaxed);
+}
+
+fn names() -> Vec<(String, Option<bool>)> {
+    actions::log().iter().map(|e| (e.name.clone(), e.changed)).collect()
+}
+
+#[test]
+fn devtools_actions_are_recorded_with_a_duration_and_whether_they_changed_anything_visible() {
+    let _turn = serial();
+    fresh_actions();
+    let mut rt = polled(opened);
+    settle(&mut rt);
+    rt.state.selected = Some("A1".into());
+    rt.state.actions.push(Action::Select("B2".into()));
+    rt.frame(1.0 / 60.0);
+    rt.state.actions.push(Action::Select("B2".into()));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(names(), [("Select".to_owned(), Some(true)), ("Select".to_owned(), Some(false))], "the repeat changed nothing visible");
+    let log = actions::log();
+    let last = log.iter().last().expect("an entry");
+    assert!(last.summary.contains("B2") && last.at_ms > 0, "{last:?}");
+    let v = log.snapshot(10);
+    assert_eq!((v["measured"].as_u64(), v["unchanged"].as_u64()), (Some(2), Some(1)));
+    drop(log);
+    OPEN.store(false, Ordering::Relaxed);
+    fresh_actions();
+}
+
+#[test]
+fn devtools_a_closed_host_still_rings_the_action_but_measures_no_change() {
+    let _turn = serial();
+    fresh_actions();
+    OPEN.store(false, Ordering::Relaxed);
+    let mut rt = polled(|s| crate::demo(s));
+    settle(&mut rt);
+    rt.state.actions.push(Action::Select("B2".into()));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(names(), [("Select".to_owned(), None)]);
+    fresh_actions();
+}
+
+#[test]
+fn devtools_pause_holds_queued_actions_and_step_runs_exactly_one() {
+    let _turn = serial();
+    fresh_actions();
+    let mut rt = polled(opened);
+    settle(&mut rt);
+    press(&mut rt, "devtools-actions-pause");
+    assert!(rt.state.devtools.actions.gate.is_paused());
+    rt.state.selected = Some("A1".into());
+    rt.state.actions.push(Action::Select("B2".into()));
+    rt.state.actions.push(Action::Select("C3".into()));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.selected.as_deref(), Some("A1"), "nothing ran while paused");
+    assert_eq!(rt.state.devtools.actions.gate.held_len(), 2);
+    assert!(names().is_empty());
+    assert_eq!(actions::log().held().len(), 2, "the API's copy says what is held");
+    press(&mut rt, "devtools-actions-step");
+    assert_eq!(rt.state.selected.as_deref(), Some("B2"), "Step ran the oldest");
+    assert_eq!(rt.state.devtools.actions.gate.held_len(), 1);
+    assert_eq!(names().len(), 1);
+    assert!(actions::log().iter().next().is_some_and(|e| e.stepped));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.selected.as_deref(), Some("B2"), "and only one");
+    press(&mut rt, "devtools-actions-pause");
+    assert_eq!(rt.state.selected.as_deref(), Some("C3"), "Resume ran the rest");
+    assert_eq!(actions::log().held().len(), 0);
+    OPEN.store(false, Ordering::Relaxed);
+    fresh_actions();
+}
+
+#[test]
+fn devtools_closing_the_host_runs_what_a_pause_held() {
+    let _turn = serial();
+    fresh_actions();
+    let mut rt = polled(opened);
+    settle(&mut rt);
+    press(&mut rt, "devtools-actions-pause");
+    rt.state.actions.push(Action::Select("B2".into()));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.devtools.actions.gate.held_len(), 1);
+    rt.update(|s, _| toggle(s));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.selected.as_deref(), Some("B2"));
+    assert!(!rt.state.devtools.actions.gate.is_paused());
+    fresh_actions();
+}
+
+#[test]
+fn devtools_the_actions_ring_and_the_state_tree_reach_the_api_and_hold_no_secret() {
+    let _turn = serial();
+    fresh_actions();
+    let token = fake_token();
+    let mut rt = polled(opened);
+    settle(&mut rt);
+    rt.state.status = Some(format!("failed with {token}"));
+    rt.state.actions.push(Action::Select(format!("udid-{token}")));
+    rt.frame(1.0 / 60.0);
+    let dir = std::env::temp_dir().join(format!("simee-devtools-actions-{}", std::process::id()));
+    publisher::write_now(&dir).expect("publish");
+    let host = sim_core::devtools_store::read(&dir, now_ms()).expect("read");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(host.panels["actions"]["actions"][0]["name"], "Select");
+    assert_eq!(host.panels["state"]["tree"]["selection"]["devices"].is_number(), true);
+    // The status line of the window itself shows what it shows; the host must not.
+    rt.update(|s, _| s.prefs.current.devtools.panel = "state".into());
+    rt.frame(1.0 / 60.0);
+    let host_view: String = rt
+        .elements()
+        .iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("devtools-state")))
+        .flat_map(|e| [e.label.clone(), e.text.clone()])
+        .flatten()
+        .collect();
+    assert!(host_view.contains("selection"), "the State panel is on screen: {host_view}");
+    let all = format!("{:?}{host_view}", host.panels);
+    assert!(!all.contains(&token), "a secret reached the ring, the tree or the view: {all}");
+    OPEN.store(false, Ordering::Relaxed);
+    *state::PUBLISHED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    fresh_actions();
+}
+
+#[test]
+fn devtools_the_state_panel_lists_the_tree_and_folds_a_node() {
+    let _turn = serial();
+    let mut rt = polled(|s| {
+        opened(s);
+        s.prefs.current.devtools.panel = "state".into();
+    });
+    assert!(rt.find("devtools-state-tree").is_some());
+    let shown = texts(&rt);
+    assert!(shown.contains("selection") && shown.contains("settings"), "{shown}");
+    let before = rt
+        .elements()
+        .iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("devtools-state-") && k != "devtools-state-tree"))
+        .count();
+    press(&mut rt, "devtools-state-fold");
+    let after = rt
+        .elements()
+        .iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("devtools-state-") && k != "devtools-state-tree"))
+        .count();
+    assert!(after < before, "{after} < {before}");
+    press(&mut rt, "devtools-state-unfold");
+    assert!(rt.state.devtools.state.folded.is_empty());
+    OPEN.store(false, Ordering::Relaxed);
 }

@@ -32,8 +32,10 @@ use sim_core::devtools::{self, Dock, Level, PanelInfo, Ring};
 use crate::State;
 use crate::shortcut_label::Shortcut;
 
+mod actions;
 mod console;
 pub mod publisher;
+mod state;
 
 /// Present in the binary only when the host is (it names the publisher thread):
 /// `scripts/check-devtools-absent.sh` looks for it.
@@ -74,6 +76,11 @@ pub fn record(target: &str, line: &str) {
 pub fn record_at(level: Level, target: &str, message: &str) {
     ring().push(now_ms(), level, target, message, &[]);
     publisher::dirty();
+    wake();
+}
+
+/// Wakes the window, while the host is open.
+fn wake() {
     if OPEN.load(Ordering::Relaxed)
         && let Some(wake) = lock(&WAKER).clone()
     {
@@ -88,6 +95,8 @@ pub fn record_at(level: Level, target: &str, message: &str) {
 pub struct Host {
     pub open: bool,
     pub console: console::Ui,
+    pub state: state::Ui,
+    pub actions: actions::Ui,
     /// The ring's `next_seq` the last frame drew, so a poll redraws only for new events.
     drawn_seq: u64,
 }
@@ -100,7 +109,11 @@ pub struct Panel {
 }
 
 /// The registered panels, in tab order; `sim_core::devtools::PANELS` names the same ones.
-pub static PANELS: &[Panel] = &[Panel { info: &devtools::PANELS[0], view: console::view, snapshot: console::snapshot }];
+pub static PANELS: &[Panel] = &[
+    Panel { info: &devtools::PANELS[0], view: console::view, snapshot: console::snapshot },
+    Panel { info: &devtools::PANELS[1], view: state::view, snapshot: state::snapshot },
+    Panel { info: &devtools::PANELS[2], view: actions::view, snapshot: actions::snapshot },
+];
 
 /// The selected panel: the settings' choice, or the first when it names none that exists.
 pub fn selected(s: &State) -> &'static Panel {
@@ -127,6 +140,28 @@ pub fn size(s: &State) -> f32 {
 pub fn toggle(s: &mut State) {
     s.devtools.open = !s.devtools.open;
     OPEN.store(s.devtools.open, Ordering::Relaxed);
+    if !s.devtools.open {
+        // A pause held actions the user never sees now: they run.
+        actions::release(s);
+    }
+}
+
+/// The actions `poll` runs now, each with whether Step let it out (#3849): the queue, past the
+/// Actions panel's pause.
+pub fn take_actions(s: &mut State) -> Vec<(crate::Action, bool)> {
+    actions::take(s)
+}
+
+pub use actions::Probe;
+
+/// Starts timing an action `poll` is about to run.
+pub fn before_action(s: &State, action: &crate::Action, stepped: bool) -> Probe {
+    actions::before(s, action, stepped)
+}
+
+/// Records the action [`before_action`] timed.
+pub fn after_action(s: &State, probe: Probe) {
+    actions::after(s, probe);
 }
 
 /// Called once the window has a waker: the host wakes the window for new events while it is open,
@@ -146,8 +181,17 @@ pub fn poll(s: &mut State, _tx: &mut Tx) -> bool {
     if !s.devtools.open {
         return false;
     }
-    let seq = ring().next_seq();
-    std::mem::replace(&mut s.devtools.drawn_seq, seq) != seq
+    let seq = ring().next_seq() + actions::log().next_seq();
+    let mut changed = std::mem::replace(&mut s.devtools.drawn_seq, seq) != seq;
+    // The State panel follows the state, and the API's copy of it follows the panel.
+    let tree = state::tree(s);
+    let digest = sim_core::devtools_actions::digest(&tree);
+    if s.devtools.actions.tree_digest.replace(digest) != Some(digest) {
+        *lock(&state::PUBLISHED) = Some(tree);
+        publisher::dirty();
+        changed = true;
+    }
+    changed
 }
 
 /// ⌘⌥J.

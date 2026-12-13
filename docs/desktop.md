@@ -1947,8 +1947,8 @@ device out, and the pop-out's own view is checked in the tests.
 ## DevTools host (#3862, part of #3842)
 
 A debug-build host that inspects simee's own window, docked beside it. It holds a registry of
-panels (each a type with a view and a JSON `snapshot`); the first is a Console over simee's own
-log. It is behind the `devtools` Cargo feature, which release builds leave off:
+panels (each a type with a view and a JSON `snapshot`): a Console over simee's own log, the State
+of the window and the Actions it dispatched. It is behind the `devtools` Cargo feature, which release builds leave off:
 
 ```bash
 cd desktop && cargo run --features devtools      # ⌘⌥J (Ctrl+Shift+J on Windows) opens it
@@ -1965,11 +1965,21 @@ scripts/check-devtools-absent.sh --build         # builds the release desktop an
 - **The Console.** Level chips, a target filter, a find box (text or regex, case option), pause and
   clear, and a command line over a closed language (`help`, `clear`, `reset`, `level`, `show`,
   `hide`, `target`, `find`, `regex`, `case`, `pause`, `resume`, `export`). Nothing is evaluated.
+- **State (#3849).** A read-only, foldable tree of the window's state: selection, panes, the device
+  on stage, the queue and the settings, redacted by key and by shape before it shows or publishes.
+- **Actions (#3849).** A ring of the last 500 `Action`s `poll` ran, each with when it ran, how long
+  it took and whether it changed anything the State tree shows (a digest of the tree before and
+  after; measured only while the host is open, `–` otherwise). The ring keeps a name and a redacted
+  summary from launch, host open or not. **Pause** holds queued actions, **Step** runs the oldest
+  held one and no more, **Resume** runs the rest in order; closing the host resumes, so no action is
+  lost. The host's own buttons are not `Action`s, so they never enter the ring. Not in the panel
+  yet: the API calls each action caused (#3849's Effects), which needs the API seam to name its caller.
 - **Free while closed.** Closed, the host draws nothing, polls nothing and wakes nothing.
 - **Persistence.** Dock side, size and the selected panel are the settings' `devtools`.
 - **The API.** The `devtools` method returns a panel's snapshot (`console`: filtered with
-  `min_level`, `target`, `find`, `regex`, `case`, `limit`). The window publishes its snapshots to
+  `min_level`, `target`, `find`, `regex`, `case`, `limit`; `actions`: the ring and the gate, cut by
+  `find` (the action's name or summary) and `limit`; `state`: the tree). The window publishes its snapshots to
   `<state dir>/devtools/host.json`; with no host running (every release build) the method says so.
 
 Not yet: a detached window, the palette's commands and a chord scoped to focus inside the host,
-and panels beyond the Console (#3843, #3849, #3850, #3851).
+and panels beyond these three (#3843, #3850, #3851).
