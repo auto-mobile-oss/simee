@@ -37,7 +37,7 @@
 - `e2e-harness.sh` (every API method on a throwaway iOS simulator and Android AVD, per backend, then a smoke set through the CLI, `simee mcp` and the desktop binary, held to a baseline; docs/development.md "End-to-end harness")
 - `e2e/`: the end-to-end harness `e2e-harness.sh` runs: `harness.py` (the driver), `matrix.json` (how each method is called), `baseline.json` (the recorded result a run is held to) and `reports/` (curated `report.md`s kept in the tree)
 - `gen-ctrlproxy-spec.py`: regenerates `sim-core`'s CtrlProxy message tables and fixtures from AutoMobile's `android/protocol` Kotlin sources (#2457)
-- `gfxstream/` (`build.sh`: gfxstream's host renderer, `libgfxstream_backend.so`, built from source at the commit and Meson wheel `pins.env` pins, installed as `lib64/` and checked against the symbols `crates/emu-gfxstream` loads, `symbols.txt` being the C++ ones; docs/research/gfxstream-source-build.md, #2239)
+- `gfxstream/` (`build.sh`: gfxstream's host renderer, `libgfxstream_backend.so`, built from source at the commit and Meson wheel `pins.env` pins, installed as `lib64/` and checked against the symbols `crates/emu-gfxstream` loads, `symbols.txt` being the C++ ones; docs/research/gfxstream-source-build.md, #2239; `dedicated-exit.sh` with `dedicated-exit.c`: the renderer check for #3878, a guest process that exits holding unbound dedicated Vulkan memory, then a Settings force-stop, each round, failing when the emulator dies)
 - `hive-repair.sh`: repairs what a Hive Snapshot restore drops (rustup's proxies, dangling ones included, the mold linker config, `/usr/local/bin` links and toolchain wrappers, the `~/.bashrc` checkout path); `--check` only reports
 - `inspect-image.py` (what a system image expects of the board, unpacked without booting: fstab, modules, input names, vendor HALs)
 - `ios-matrix.sh` (every iOS feature on one device: the `docs/ios-versions.md` table)
@@ -59,6 +59,7 @@
 - `test-check-devtools-absent.sh`: `check-devtools-absent.sh` on fixture binaries
 - `test-check-map.sh`: `check-map.py` on a fixture tree
 - `test-pr-wall-time.sh`: `ci/pr-wall-time.py` on saved Actions runs and a synthetic run with skipped jobs: wall time, the last and longest job, queue and run medians and p90
+- `test-pre-push.sh`: `.githooks/pre-push` pushing from a linked worktree with stub checks that commit elsewhere: the branch, `origin/main` and `core.bare` stay put
 - `test-ci-scope.sh`: `ci-scope.py changes` on this tree (and `mac-filter` on a synthetic one): which ci.yml jobs representative paths reach (docs none, macOS-only files no `linux`), and no unresolved names
 - `test-e2e-harness.sh`: `e2e/harness.py`'s pure logic, no device: help's params, substitution, result paths, plans, the baseline compare, `matrix.json`'s shape
 - `test-farm-bench-android.sh`: `farm-bench-android.sh`'s `settle_at` on synthetic CPU traces: a trailing window, so settle time moves with the guest's tail instead of jumping a window (#2718)

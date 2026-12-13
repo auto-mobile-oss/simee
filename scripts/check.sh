@@ -276,6 +276,8 @@ stub_lane() {
   step "ci-scope test" bash scripts/test-ci-scope.sh
   # The linters against seeded defects, in a fixture repository (each one not installed is a skip line).
   step "lint test" bash scripts/test-lint.sh
+  # The pre-push hook pushing from a linked worktree: its checks' git commands stay in their repository (#3971).
+  step "pre-push test" bash scripts/test-pre-push.sh
 }
 if stub_tests; then
   lane stub stub_lane

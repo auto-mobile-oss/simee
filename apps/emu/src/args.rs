@@ -99,6 +99,11 @@ options:
                     one instance at a time, reset by -wipe-data; with -read-only kept in memory
                     and never created). Stock's files are refused: anything in the SDK, the
                     AVD directory's own files, a file under a .qcow2 overlay
+  -writable-system  system and vendor writes persist, as stock's: `adb root` and `adb remount`
+                    make /system writable, in the AVD's own copy (<avd>/simee/system.img,
+                    copied from -system F when given, and vendor.img from -vendor F);
+                    with -read-only the writes stay in memory, but a missing copy is still
+                    made, without the instance lock
   -wipe-data        reset user data before booting
   -show-kernel      print the guest console, every kernel and init message (without it the
                     console, <avd>/simee/console.log, gets only critical ones and panics, like
@@ -208,6 +213,8 @@ pub struct Opts {
     pub memory_mb: Option<u64>,
     pub port: Option<u16>,
     pub read_only: bool,
+    /// `-writable-system` (#3593): the system and vendor disks are the AVD's own copies, written.
+    pub writable_system: bool,
     pub wipe_data: bool,
     pub show_kernel: bool,
     /// `-logcat TAGS`: the guest's logcat filter, streamed to stdout.
@@ -432,6 +439,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "shell" => o.shell = true,
             "shell-serial" => o.shell = stock_flags::parse_shell_serial(&value(flag)?).map_err(anyhow::Error::msg)?,
             "read-only" => o.read_only = true,
+            "writable-system" => o.writable_system = true,
             "wipe-data" => o.wipe_data = true,
             "show-kernel" => o.show_kernel = true,
             "logcat" => o.logcat = Some(value(flag)?),
@@ -728,6 +736,13 @@ mod tests {
 
     fn p(s: &str) -> Opts {
         parse(s.split_whitespace().map(String::from)).expect("parse")
+    }
+
+    #[test]
+    fn writable_system_is_implemented_not_refused() {
+        let o = p("-avd x -writable-system -port 5570");
+        assert!(o.writable_system && o.ignored.is_empty(), "{:?}", o.ignored);
+        assert!(!p("-avd x").writable_system);
     }
 
     #[test]
@@ -1043,7 +1058,7 @@ mod tests {
 
     #[test]
     fn flags_that_change_what_boots_are_ignored_and_classed() {
-        for f in ["-initdata i", "-sdcard c", "-partition-size 4096", "-cache c", "-encryption-key k", "-datadir d", "-writable-system"] {
+        for f in ["-initdata i", "-sdcard c", "-partition-size 4096", "-cache c", "-encryption-key k", "-datadir d", "-fuchsia"] {
             let o = p(&format!("-avd x -simee-lenient-flags {f} -port 5570"));
             assert_eq!(o.ignored, [format!("-{}", f.trim_start_matches('-'))], "{f}");
             assert_eq!(stock_flags::class_of_entry(&o.ignored[0]), Class::Boot, "{f}");
@@ -1093,7 +1108,7 @@ mod tests {
     #[test]
     fn default_mode_warns_about_harmless_and_unsupported_flags_and_refuses_boot_flags() {
         assert!(parse("-avd x -no-skin -dns-server 1.1.1.1".split(' ').map(String::from)).is_ok());
-        for f in ["-sdcard c", "-initdata i", "-cache c", "-datadir d", "-writable-system"] {
+        for f in ["-sdcard c", "-initdata i", "-cache c", "-datadir d", "-fuchsia"] {
             let e = err(&format!("-avd x -no-skin {f} -port 5570"));
             let name = f.split(' ').next().expect("name");
             assert!(e.contains(name) && e.contains("-simee-lenient-flags") && !e.contains("-no-skin"), "{f}: {e}");
@@ -1116,8 +1131,8 @@ mod tests {
 
     #[test]
     fn strict_flags_refuses_every_ignored_flag_by_name() {
-        let e = err("-avd x -strict-flags -dns-server 8.8.8.8 -no-skin -datadir /d -writable-system");
-        for f in ["-dns-server 8.8.8.8", "-no-skin", "-datadir /d", "-writable-system"] {
+        let e = err("-avd x -strict-flags -dns-server 8.8.8.8 -no-skin -datadir /d -fuchsia");
+        for f in ["-dns-server 8.8.8.8", "-no-skin", "-datadir /d", "-fuchsia"] {
             assert!(e.contains(f), "{f}: {e}");
         }
         let o = p("-avd x -strict-flags -port 5570");

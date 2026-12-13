@@ -268,10 +268,12 @@ impl Instance {
         };
         if opts.wipe_data {
             // `-data`'s disk is the user data this boot resets (#3592).
-            let userdata = userdata_image(avd, opts);
-            for p in [userdata, dir.join("cache.img"), dir.join("encryptionkey.img")] {
-                if p.exists() {
-                    std::fs::remove_file(&p).with_context(|| format!("removing {}", p.display()))?;
+            wipe(&dir, &userdata_image(avd, opts))?;
+        }
+        if opts.writable_system {
+            for (image, own, copy) in writable_images(avd, opts) {
+                if let Some(warning) = writable_copy(&image, &own, &copy, !opts.read_only)? {
+                    eprintln!("emu: {warning}");
                 }
             }
         }
@@ -1088,6 +1090,22 @@ impl BootPlan {
         let dir = emu_avd::state_dir(&avd.dir);
         let user_mode = if opts.read_only { DiskMode::Ephemeral } else { DiskMode::Persistent };
         let disk = |slot, path: PathBuf, mode, serial: &str| DiskSpec { slot, path, mode, serial: serial.to_string(), patch: None };
+        // `-writable-system` (#3593): the AVD's own copies, which keep the guest's writes as stock's
+        // `system.img.qcow2` and `vendor.img.qcow2` do; without it the SDK's images, writes discarded.
+        // `-system` and `-vendor` (#3592) name other images to read, or for a writable boot, the
+        // images its copies start from. A `-read-only` writable boot whose copy came from another
+        // image boots that image itself, its writes in memory ([`writable_copy`]).
+        let [(system_src, system_own, system_copy), (vendor_src, vendor_own, vendor_copy)] = writable_images(avd, opts);
+        let pick = |src: PathBuf, own: &Path, copy: PathBuf| {
+            if !opts.writable_system || (opts.read_only && copy.exists() && !copied_from(&copy, &src, own)) { src } else { copy }
+        };
+        let image_mode = if opts.writable_system { user_mode } else { DiskMode::Ephemeral };
+        let system = pick(system_src.clone(), &system_own, system_copy);
+        let vendor = pick(vendor_src, &vendor_own, vendor_copy);
+        // What the system patches are read from: the disk the boot reads, or, for a dry run before
+        // the writable boot that (re)makes its copy, the image the copy will be cloned from.
+        let current = system == system_src || copied_from(&system, &system_src, &system_own);
+        let patch_source = if system.exists() && current { system.clone() } else { system_src };
         let mut cmdline = String::from(if avd.is_x86_64() { X86_CMDLINE } else { BASE_CMDLINE });
         if !full_console(opts) {
             cmdline.push(' ');
@@ -1109,11 +1127,11 @@ impl BootPlan {
             bootconfig: BootConfig::new(),
             boot_props: boot_props(avd, &opts.props),
             disks: vec![
-                disk(slots::SYSTEM, system_image(avd, opts), DiskMode::Ephemeral, "system"),
+                disk(slots::SYSTEM, system, image_mode, "system"),
                 disk(slots::CACHE, dir.join("cache.img"), user_mode, "cache"),
                 disk(slots::USERDATA, userdata_image(avd, opts), user_mode, "userdata"),
                 disk(slots::METADATA, dir.join("encryptionkey.img"), user_mode, "metadata"),
-                disk(slots::VENDOR, opts.images.vendor.clone().unwrap_or_else(|| avd.vendor_image()), DiskMode::Ephemeral, "vendor"),
+                disk(slots::VENDOR, vendor, image_mode, "vendor"),
             ],
             cpus: opts.cores.unwrap_or_else(|| avd.cpus()),
             ram_bytes: opts.memory_mb.map_or_else(|| avd.ram_bytes(), |mb| mb << 20),
@@ -1136,8 +1154,10 @@ impl BootPlan {
             net_segment: opts.net_segment.clone(),
             wifi: wifi(avd),
             debug_boot: debug_boot.then(|| emu_avd::debug_boot::userdebug_image(&avd.sysdir).map_err(|e| e.to_string())),
-            system_ca: system_ca(avd, &system_image(avd, opts)),
-            vendor_fix: emu_avd::vendor_fix::for_image(avd, &system_image(avd, opts)),
+            // Patches are computed from the image this boot reads (#3593): a writable boot's copy
+            // may differ from the SDK's image (the guest's writes, or an image updated since).
+            system_ca: system_ca(avd, &patch_source),
+            vendor_fix: emu_avd::vendor_fix::for_image(avd, &patch_source),
             // Software mode (x86_64, QEMU's TCG) has no balloon device to drive.
             balloon_driver: (opts.balloon && !avd.is_x86_64())
                 .then(|| emu_avd::balloon_driver::find(&avd.sysdir).map_err(|e| e.to_string())),
@@ -1175,6 +1195,13 @@ impl BootPlan {
             // The patched partition's vbmeta asks for no dm-verity, which init honors (and its
             // changed signature accepts) only on an unlocked device.
             for (k, v) in emu_avd::system_ca::BOOTCONFIG {
+                bc.set(k, v);
+            }
+        }
+        if opts.writable_system {
+            // Stock 37.2.13 adds it with -writable-system (its log's bootconfig, API 34 and 36):
+            // `adb remount` then turns verity off in vbmeta, which init accepts only unlocked.
+            for (k, v) in emu_avd::debug_boot::BOOTCONFIG {
                 bc.set(k, v);
             }
         }
@@ -1539,13 +1566,14 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
 
 /// The CAs simee declared for the AVD's image (`<avd>/simee/system-ca/`, #713) as this boot's
 /// patch over the system disk, or why the boot goes without them; None when none is declared.
-/// Software mode hands QEMU the image itself, so it can't take a patch yet.
-fn system_ca(avd: &Avd, system_img: &Path) -> Option<std::result::Result<emu_avd::system_ca::Patch, String>> {
+/// Software mode hands QEMU the image itself, so it can't take a patch yet. `image` is the system
+/// image this boot reads.
+fn system_ca(avd: &Avd, image: &Path) -> Option<std::result::Result<emu_avd::system_ca::Patch, String>> {
     let (certs, problems) = emu_avd::system_ca::declared(&avd.dir);
     if certs.is_empty() {
         return (!problems.is_empty()).then(|| Err(problems.join("; ")));
     }
-    Some(emu_avd::system_ca::for_image(avd, system_img, &certs))
+    Some(emu_avd::system_ca::for_image(avd, image, &certs))
 }
 
 /// The system image a boot reads: `-system` (or `-image`), else the AVD's (#3592). Only read: a
@@ -1632,6 +1660,133 @@ fn lock_data(dir: &Path, f: &Path) -> anyhow::Result<std::fs::File> {
         anyhow::bail!("-data {}: another emulator instance is using it (use -read-only to start another instance)", f.display());
     }
     Ok(lock)
+}
+
+#[cfg_attr(not(boots), allow(dead_code))]
+/// What `-wipe-data` removes from `<avd>/simee/` besides the user data disk: `-writable-system`'s
+/// copies and their source records, as stock 37.2.13 starts its `system.img.qcow2` and
+/// `vendor.img.qcow2` over (#3593).
+const WIPED: [&str; 6] = ["cache.img", "encryptionkey.img", "system.img", "vendor.img", "system.img.source", "vendor.img.source"];
+
+#[cfg(boots)]
+/// `-wipe-data` in `dir` (`<avd>/simee/`): `userdata` (the AVD's, or `-data`'s, #3592), [`WIPED`],
+/// and the partial copies a killed first writable boot left (`.system.img.partial-<pid>-<n>`,
+/// [`emu_avd::golden::clone_file_atomic`]).
+fn wipe(dir: &Path, userdata: &Path) -> Result<()> {
+    let partial = |name: &str| [".system.img.partial", ".vendor.img.partial"].iter().any(|p| name.starts_with(p));
+    let leftovers = std::fs::read_dir(dir)
+        .with_context(|| format!("listing {}", dir.display()))?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_str().is_some_and(partial))
+        .map(|e| e.path());
+    let wiped: Vec<PathBuf> = std::iter::once(userdata.to_path_buf()).chain(WIPED.iter().map(|f| dir.join(f))).collect();
+    for p in wiped.into_iter().chain(leftovers) {
+        if p.symlink_metadata().is_ok() {
+            std::fs::remove_file(&p).with_context(|| format!("removing {}", p.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(boots)]
+/// What identifies the image a writable copy was made from: its path (`-system`'s file, #3592, or
+/// the SDK's), then its size and modification time. A new SDK revision (or anything else that
+/// rewrites the image) changes the second line; another `-system` file changes the first.
+fn source_stamp(image: &Path) -> Result<String> {
+    let meta = std::fs::metadata(image).with_context(|| format!("reading {}", image.display()))?;
+    let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).unwrap_or_default();
+    Ok(format!("source {}\nsize {} mtime {}.{:09}\n", canonical(image).display(), meta.len(), mtime.as_secs(), mtime.subsec_nanos()))
+}
+
+/// `path` with its symlinks resolved, or as given when it can't be.
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// `copy`'s record file (`<copy>.source`).
+fn source_record(copy: &Path) -> PathBuf {
+    copy.with_file_name(format!("{}.source", copy.file_name().and_then(|n| n.to_str()).unwrap_or("copy")))
+}
+
+/// The image a writable copy's record says it was made from: its `source` line, or `own` (the
+/// AVD's image) for a record written before `-system` existed (#3593's, size and time only).
+fn recorded_source(record: &str, own: &Path) -> PathBuf {
+    record.lines().next().and_then(|l| l.strip_prefix("source ")).map_or_else(|| canonical(own), PathBuf::from)
+}
+
+/// Whether `copy` was made from `image` (`own` being the AVD's image): true when its record says
+/// so, and when it has none (a copy from before records, which adopts the current source).
+fn copied_from(copy: &Path, image: &Path, own: &Path) -> bool {
+    std::fs::read_to_string(source_record(copy)).map_or(true, |had| recorded_source(&had, own) == canonical(image))
+}
+
+#[cfg(boots)]
+/// `-writable-system`'s copy of `image` at `copy` (#3593), `own` being the AVD's own image: made at
+/// the first such boot, with the source's [`source_stamp`] beside it (`<copy>.source`). A later
+/// boot keeps the copy, which holds the guest's writes; when the source changed since (a new SDK
+/// revision), it still boots the copy and answers a warning that says so and how to start over. A
+/// copy of another image (`-system` names a different file, #3592) is copied again when `replace`
+/// (the boot holds the AVD's lock), dropping the guest's writes, and answers a warning that says
+/// so; a `-read-only` boot leaves it to the instance that may be using it and boots `image`
+/// itself ([`BootPlan::new`]). A copy made before records existed adopts the current source's.
+fn writable_copy(image: &Path, own: &Path, copy: &Path, replace: bool) -> Result<Option<String>> {
+    let record = source_record(copy);
+    let stamp = source_stamp(image)?;
+    let clone = || -> Result<()> {
+        emu_avd::golden::clone_file_atomic(image, copy).with_context(|| format!("copying {} for -writable-system", image.display()))?;
+        std::fs::write(&record, &stamp).with_context(|| format!("writing {}", record.display()))
+    };
+    if !copy.exists() {
+        clone()?;
+        return Ok(None);
+    }
+    match std::fs::read_to_string(&record) {
+        Ok(had) if had == stamp => Ok(None),
+        Ok(had) if recorded_source(&had, own) != canonical(image) => {
+            let was = recorded_source(&had, own);
+            if !replace {
+                return Ok(Some(format!(
+                    "{} was copied from {}, not {}; -read-only boots {} itself and leaves the copy",
+                    copy.display(),
+                    was.display(),
+                    image.display(),
+                    image.display()
+                )));
+            }
+            std::fs::remove_file(&record).with_context(|| format!("removing {}", record.display()))?;
+            std::fs::remove_file(copy).with_context(|| format!("removing {}", copy.display()))?;
+            clone()?;
+            Ok(Some(format!(
+                "{} was copied from {}; copied it again from {} (the guest's earlier system writes are gone)",
+                copy.display(),
+                was.display(),
+                image.display()
+            )))
+        }
+        Ok(_) => Ok(Some(format!(
+            "{} changed since {} was copied from it; booting the copy, which keeps the guest's system writes \
+             (-wipe-data starts it over from the new image)",
+            image.display(),
+            copy.display()
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::write(&record, &stamp).with_context(|| format!("writing {}", record.display()))?;
+            Ok(None)
+        }
+        Err(e) => Err(e).with_context(|| format!("reading {}", record.display())),
+    }
+}
+
+/// `-writable-system`'s images (#3593): (the image the copy starts from, the AVD's own image, the
+/// AVD's copy in `<avd>/simee/`) for the system and vendor disks. The copy starts from `-system`'s
+/// and `-vendor`'s files when given (#3592), else the AVD's; it is an APFS clone of the image,
+/// made at the first such boot.
+fn writable_images(avd: &Avd, opts: &Opts) -> [(PathBuf, PathBuf, PathBuf); 2] {
+    let dir = emu_avd::state_dir(&avd.dir);
+    [
+        (system_image(avd, opts), avd.system_image(), dir.join("system.img")),
+        (opts.images.vendor.clone().unwrap_or_else(|| avd.vendor_image()), avd.vendor_image(), dir.join("vendor.img")),
+    ]
 }
 
 /// The writes a boot lays over the system disk's in-memory copy: the declared CAs' patch, then
@@ -3125,6 +3280,116 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert_eq!(display.rotation(), Rotation::Deg0);
     }
 
+    /// `-writable-system` (#3593): the system and vendor disks are the AVD's own copies, written in
+    /// place, and the boot is unlocked as stock's is; without it, the SDK's images and no state.
+    #[test]
+    fn a_writable_system_boots_the_avds_own_copies_unlocked() {
+        let s = sdk("writable");
+        let avd = s.env.load("phone").expect("load");
+        let dir = emu_avd::state_dir(&avd.dir);
+        let image = |p: &BootPlan, serial: &str| {
+            let d = p.disks.iter().find(|d| d.serial == serial).expect("disk");
+            (d.path.clone(), d.mode)
+        };
+        let normal = BootPlan::new(&avd, &Opts::default(), None);
+        assert_eq!(image(&normal, "system"), (avd.system_image(), DiskMode::Ephemeral));
+        assert_eq!(image(&normal, "vendor"), (avd.vendor_image(), DiskMode::Ephemeral));
+        assert_eq!(normal.bootconfig.get("androidboot.verifiedbootstate"), None);
+
+        let writable = BootPlan::new(&avd, &Opts { writable_system: true, ..Opts::default() }, None);
+        assert_eq!(image(&writable, "system"), (dir.join("system.img"), DiskMode::Persistent));
+        assert_eq!(image(&writable, "vendor"), (dir.join("vendor.img"), DiskMode::Persistent));
+        assert_eq!(writable.bootconfig.get("androidboot.verifiedbootstate"), Some("orange"));
+        assert!(writable.missing().is_empty(), "the copies are made at boot");
+        assert!(writable.to_string().contains(&format!(" {}\n", dir.join("system.img").display())), "{writable}");
+        let (sys, ven) = (avd.system_image(), avd.vendor_image());
+        assert_eq!(
+            writable_images(&avd, &Opts::default()),
+            [(sys.clone(), sys, dir.join("system.img")), (ven.clone(), ven, dir.join("vendor.img"))]
+        );
+
+        // -wipe-data starts the copies over, as stock does its overlays.
+        for (_, _, copy) in writable_images(&avd, &Opts::default()) {
+            assert!(WIPED.contains(&copy.file_name().and_then(|n| n.to_str()).expect("name")), "{}", copy.display());
+        }
+
+        // -read-only keeps even a writable system's writes in memory.
+        let both = BootPlan::new(&avd, &Opts { writable_system: true, read_only: true, ..Opts::default() }, None);
+        assert_eq!(image(&both, "system"), (dir.join("system.img"), DiskMode::Ephemeral));
+    }
+
+    /// A writable boot's system patches are read from the copy it boots, not the SDK's image
+    /// (#3593): offsets from one land on the wrong bytes of the other once they differ.
+    #[test]
+    fn a_writable_boot_patches_from_the_copy_it_boots() {
+        let s = sdk("writable-patch");
+        let avd = s.env.load("phone").expect("load");
+        emu_avd::system_ca::declare(&avd.dir, ROOT).expect("declare");
+        let writable = Opts { writable_system: true, ..Opts::default() };
+        let copy = emu_avd::state_dir(&avd.dir).join("system.img");
+        let (img, _) = emu_avd::testing::system_img(&s.root, true);
+        // The copy is a disk that takes the CA; the SDK's image (the test SDK's) is none.
+        std::fs::copy(&img, &copy).expect("copy");
+        let plan = BootPlan::new(&avd, &writable, None);
+        let patch = plan.system_ca.clone().expect("declared").expect("patched from the copy");
+        assert_eq!(plan.disks.iter().find(|d| d.serial == "system").and_then(|d| d.patch.clone()).as_deref(), Some(&patch.writes));
+        assert!(matches!(BootPlan::new(&avd, &Opts::default(), None).system_ca, Some(Err(_))), "a normal boot reads the SDK's");
+        // And the other way: the SDK's image takes it, the copy doesn't, so the writable boot goes without.
+        std::fs::copy(&img, avd.system_image()).expect("image");
+        std::fs::write(&copy, b"not a disk").expect("copy");
+        assert!(matches!(BootPlan::new(&avd, &writable, None).system_ca, Some(Err(_))));
+        assert!(matches!(BootPlan::new(&avd, &Opts::default(), None).system_ca, Some(Ok(_))));
+    }
+
+    #[cfg(boots)]
+    /// The writable copy records its source; a source changed since (a new SDK revision) keeps the
+    /// copy and warns, and a copy without a record adopts the current one.
+    #[test]
+    fn a_writable_copy_notices_a_changed_source() {
+        let dir = std::env::temp_dir().join(format!("emu-writable-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (image, copy, record) = (dir.join("sdk.img"), dir.join("system.img"), dir.join("system.img.source"));
+        std::fs::write(&image, b"revision 1").expect("image");
+        assert_eq!(writable_copy(&image, &image, &copy, true).expect("first"), None);
+        assert_eq!(std::fs::read(&copy).expect("copy"), b"revision 1");
+        assert_eq!(std::fs::read_to_string(&record).expect("record"), source_stamp(&image).expect("stamp"));
+        std::fs::write(&copy, b"guest wrote").expect("guest");
+        assert_eq!(writable_copy(&image, &image, &copy, true).expect("again"), None, "same source");
+
+        std::fs::write(&image, b"revision 22").expect("new revision");
+        let warning = writable_copy(&image, &image, &copy, true).expect("changed").expect("warns");
+        assert!(warning.contains("changed since") && warning.contains("-wipe-data"), "{warning}");
+        assert_eq!(std::fs::read(&copy).expect("copy"), b"guest wrote", "the copy is kept");
+
+        std::fs::remove_file(&record).expect("rm");
+        assert_eq!(writable_copy(&image, &image, &copy, true).expect("adopt"), None);
+        assert_eq!(std::fs::read_to_string(&record).expect("record"), source_stamp(&image).expect("stamp"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(boots)]
+    /// -wipe-data removes user data, the writable copies and their records, and the partial copies a
+    /// killed first writable boot left, and nothing else.
+    #[test]
+    fn wipe_data_removes_the_copies_and_their_leftovers() {
+        let dir = std::env::temp_dir().join(format!("emu-wipe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let gone = [".system.img.partial-41-0", ".vendor.img.partial-41-1", ".system.img.partial", "system.img.source"];
+        let kept = ["console.log", "instance.lock", "system-ca"];
+        for f in WIPED.iter().chain(&["userdata.img"]).chain(&gone).chain(&kept) {
+            std::fs::write(dir.join(f), b"x").expect("file");
+        }
+        wipe(&dir, &dir.join("userdata.img")).expect("wipe");
+        let mut left: Vec<String> =
+            std::fs::read_dir(&dir).expect("ls").map(|e| e.expect("e").file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, kept);
+        wipe(&dir, &dir.join("userdata.img")).expect("idempotent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn plans_follow_the_command_line_and_find_missing_files() {
         let s = sdk("opts");
@@ -3210,6 +3475,68 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         std::fs::remove_file(at("kernel-ranchu")).expect("rm");
         assert_eq!(p.missing(), [at("kernel-ranchu").as_path(), at("system.img").as_path()]);
         assert!(p.to_string().contains(&at("vendor.img").display().to_string()), "{p}");
+    }
+
+    /// `-writable-system` with `-system` and `-vendor` (#3592): the AVD's copies start from those
+    /// files, and a `-read-only` boot whose copy came from another image boots the image itself.
+    #[test]
+    fn a_writable_system_copies_the_image_flags_files() {
+        let s = sdk("writable-image-flags");
+        let avd = s.env.load("phone").expect("load");
+        let dir = emu_avd::state_dir(&avd.dir);
+        let mine = s.root.join("mine");
+        std::fs::create_dir_all(&mine).expect("dir");
+        for f in ["system.img", "vendor.img"] {
+            std::fs::copy(avd.sysdir.join(f), mine.join(f)).expect("copy");
+        }
+        let images =
+            crate::args::Images { system: Some(mine.join("system.img")), vendor: Some(mine.join("vendor.img")), ..Default::default() };
+        let opts = Opts { images: images.clone(), writable_system: true, ..Opts::default() };
+        assert_eq!(
+            writable_images(&avd, &opts),
+            [
+                (mine.join("system.img"), avd.system_image(), dir.join("system.img")),
+                (mine.join("vendor.img"), avd.vendor_image(), dir.join("vendor.img")),
+            ]
+        );
+        let disk =
+            |p: &BootPlan, serial: &str| p.disks.iter().find(|d| d.serial == serial).map(|d| (d.path.clone(), d.mode)).expect("disk");
+        let p = BootPlan::new(&avd, &opts, None);
+        assert_eq!(disk(&p, "system"), (dir.join("system.img"), DiskMode::Persistent));
+        assert_eq!(disk(&p, "vendor"), (dir.join("vendor.img"), DiskMode::Persistent));
+        // A copy recorded from the AVD's image: -read-only boots -system's file, not the copy.
+        std::fs::create_dir_all(&dir).expect("state dir");
+        std::fs::copy(avd.system_image(), dir.join("system.img")).expect("copy");
+        std::fs::write(dir.join("system.img.source"), b"size 1 mtime 0.000000000\n").expect("legacy record");
+        assert!(copied_from(&dir.join("system.img"), &avd.system_image(), &avd.system_image()), "a legacy record is the AVD's");
+        assert!(!copied_from(&dir.join("system.img"), &mine.join("system.img"), &avd.system_image()));
+        let ro = BootPlan::new(&avd, &Opts { images, writable_system: true, read_only: true, ..Opts::default() }, None);
+        assert_eq!(disk(&ro, "system"), (mine.join("system.img"), DiskMode::Ephemeral));
+        assert_eq!(disk(&ro, "vendor"), (dir.join("vendor.img"), DiskMode::Ephemeral), "no vendor copy yet: made at boot");
+    }
+
+    #[cfg(boots)]
+    /// A writable copy of another image (`-system` names a different file, #3592) is copied again,
+    /// with a warning; a `-read-only` boot leaves the copy alone.
+    #[test]
+    fn a_writable_copy_of_another_image_is_copied_again() {
+        let dir = std::env::temp_dir().join(format!("emu-writable-recopy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (own, mine, copy) = (dir.join("sdk.img"), dir.join("mine.img"), dir.join("system.img"));
+        std::fs::write(&own, b"sdk").expect("own");
+        std::fs::write(&mine, b"mine").expect("mine");
+        assert_eq!(writable_copy(&own, &own, &copy, true).expect("first"), None);
+        std::fs::write(&copy, b"guest wrote").expect("guest");
+        let warning = writable_copy(&mine, &own, &copy, false).expect("read-only").expect("warns");
+        assert!(warning.contains("-read-only"), "{warning}");
+        assert_eq!(std::fs::read(&copy).expect("copy"), b"guest wrote", "-read-only leaves it");
+        let warning = writable_copy(&mine, &own, &copy, true).expect("recopy").expect("warns");
+        assert!(warning.contains("copied it again"), "{warning}");
+        assert_eq!(std::fs::read(&copy).expect("copy"), b"mine");
+        assert!(copied_from(&copy, &mine, &own) && !copied_from(&copy, &own, &own));
+        assert_eq!(writable_copy(&mine, &own, &copy, true).expect("again"), None, "same source");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `-data` never names stock's files (#3592): anything inside the SDK, stock's files in the

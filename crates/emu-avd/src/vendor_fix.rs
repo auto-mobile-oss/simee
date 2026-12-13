@@ -38,7 +38,8 @@ pub fn for_avd(avd: &crate::Avd) -> Option<Result<Patch, String>> {
     for_image(avd, &avd.system_image())
 }
 
-/// [`for_avd`] for the system image at `system_img` instead of the AVD's own (`-system`, #3592).
+/// [`for_avd`] computed from `system_img`, the image the boot actually reads (a
+/// `-writable-system` boot's copy, #3593).
 pub fn for_image(avd: &crate::Avd, system_img: &Path) -> Option<Result<Patch, String>> {
     if avd.is_x86_64() || vendor_fix::for_api(avd.api_level()).next().is_none() {
         return None;

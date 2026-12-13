@@ -169,7 +169,9 @@ pub fn for_avd(avd: &crate::Avd, certs: &[Cert]) -> Result<Patch, String> {
     for_image(avd, &avd.system_image(), certs)
 }
 
-/// [`for_avd`] for the system image at `system_img` instead of the AVD's own (`-system`, #3592).
+/// [`for_avd`] computed from `system_img`, the image the boot actually reads: a
+/// `-writable-system` boot reads the AVD's own copy, whose blocks the guest may have changed, so
+/// offsets taken from the SDK's image would land on the wrong bytes (#3593).
 pub fn for_image(avd: &crate::Avd, system_img: &Path, certs: &[Cert]) -> Result<Patch, String> {
     if avd.is_x86_64() {
         return Err("software mode (x86_64) gives QEMU the system image itself, so it takes no patch".into());

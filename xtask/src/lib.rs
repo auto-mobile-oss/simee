@@ -322,7 +322,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 47] = [
+pub const SHARED_LABELS: [&str; 48] = [
     "xcode-env test",
     "mac pool test",
     "nightly red issue test",
@@ -352,6 +352,7 @@ pub const SHARED_LABELS: [&str; 47] = [
     "tear script test",
     "ci-scope test",
     "lint test",
+    "pre-push test",
     "fmt",
     "fmt (desktop)",
     "fmt (tear)",
@@ -373,7 +374,7 @@ pub const SHARED_LABELS: [&str; 47] = [
 ];
 
 /// How many of [`SHARED_LABELS`], from the first, are the stub tests of the scripts.
-const STUB_TESTS: usize = 29;
+const STUB_TESTS: usize = 30;
 
 /// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
@@ -474,6 +475,8 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("ci-scope test", "bash", &["scripts/test-ci-scope.sh"]));
         // The linters against seeded defects (a fixture repository); each one it lacks is a skip line.
         steps.push(step("lint test", "bash", &["scripts/test-lint.sh"]));
+        // The pre-push hook from a linked worktree, with stub checks (#3971).
+        steps.push(step("pre-push test", "bash", &["scripts/test-pre-push.sh"]));
     }
     if mode == Mode::Changed && docs_only(changed) {
         steps.push(skip("build", "only docs changed; nothing to build"));
@@ -1170,6 +1173,7 @@ mod tests {
                 "tear script test",
                 "ci-scope test",
                 "lint test",
+                "pre-push test",
                 "build",
             ]
         );
