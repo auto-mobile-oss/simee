@@ -1927,6 +1927,11 @@ impl Device {
         #[cfg(not(test))]
         let adb_fallback = ADB_FALLBACK;
         let mut next_check = if slow { Instant::now() + adb_fallback } else { Instant::now() };
+        // An emulator simee launched earlier (a running one with a log in its state directory)
+        // is read from the log's start; a stock emulator or one without a log never prints the
+        // line, so only adb can say it booted.
+        let mut earlier_log = tail.is_none().then(|| LogTail::new(&log_path));
+        let mut logged_boot = false;
         loop {
             if let Some(c) = child.as_mut()
                 && let Ok(Some(status)) = c.try_wait()
@@ -1946,10 +1951,11 @@ impl Device {
                 next_check = Instant::now(); // confirm now
             }
             if Instant::now() >= next_check {
+                logged_boot = printed || logged_boot || earlier_log.as_mut().is_some_and(LogTail::saw_boot);
                 next_check = Instant::now() + if printed || !slow { ADB_RETRY } else { adb_fallback };
                 if let Some(r) = find() {
                     let asked = if console_instead { None } else { adb.as_deref() };
-                    match probe(&r, asked, ADB_PROBE_LIMIT) {
+                    match probe(&r, asked, ADB_PROBE_LIMIT, logged_boot) {
                         Probe::Booted => {
                             if let Some(c) = child.take() {
                                 reap_when_done(c);
@@ -2908,17 +2914,19 @@ fn anr_dialog(r: &Running, adb: &Path) -> Option<Option<String>> {
 /// Whether a running instance has finished booting.
 #[cfg(all(test, unix))]
 fn booted(r: &Running, adb: Option<&Path>) -> bool {
-    probe(r, adb, ADB_PROBE_LIMIT) == Probe::Booted
+    probe(r, adb, ADB_PROBE_LIMIT, true) == Probe::Booted
 }
 
-/// Looks at a running instance: `sys.boot_completed` through `adb` (one probe at most `limit`) when
-/// given, else the display's frame count. An adb that fails says how.
-fn probe(r: &Running, adb: Option<&Path>, limit: Duration) -> Probe {
-    probe_within(r, adb, limit, CONSOLE_GRACE)
+/// Looks at a running instance: `sys.boot_completed` through `adb` (one probe at most `limit`)
+/// when given. Without adb (none found, or a broken one) the console stands in only once emu's own
+/// `boot completed` line was read (`logged_boot`) and the console answers: the display's frame
+/// count says nothing, the boot animation presents frames. An adb that fails says how.
+fn probe(r: &Running, adb: Option<&Path>, limit: Duration, logged_boot: bool) -> Probe {
+    probe_within(r, adb, limit, CONSOLE_GRACE, logged_boot)
 }
 
 /// [`probe`] with how long a simee console may stay silent before the guest counts as not asked.
-fn probe_within(r: &Running, adb: Option<&Path>, limit: Duration, console_grace: Duration) -> Probe {
+fn probe_within(r: &Running, adb: Option<&Path>, limit: Duration, console_grace: Duration, logged_boot: bool) -> Probe {
     let started = Instant::now();
     // Only simee's console is pinged here; for the stock emulator (whose console also wants its
     // auth token first) adb alone says whether it has booted.
@@ -2950,13 +2958,9 @@ fn probe_within(r: &Running, adb: Option<&Path>, limit: Duration, console_grace:
                 Err(line) => Probe::AdbFailed { line, hard: true },
             }
         }
-        None => up(
-            console::send(r.console_port, &["frames".into()])
-                .ok()
-                .and_then(|l| l.first().and_then(|n| n.trim().parse::<u64>().ok()))
-                .is_some_and(|n| n > 0),
-            Probe::NotAsked,
-        ),
+        // The console answered above (`ping`, an error on a timeout since #3962), and emu said
+        // the guest booted: neither is true of a stalled console or a boot animation.
+        None => up(logged_boot, Probe::NotAsked),
     }
 }
 
@@ -4362,7 +4366,7 @@ mod tests {
         assert_eq!(d.rotate_within(&f.android, Duration::ZERO), Ok(Rotated::default()), "no adb: nothing to report");
         d.fold(90.0).expect("fold");
         assert_eq!(
-            wait_for(&fake.console, 11)[2..],
+            wait_for(&fake.console, 10)[1..],
             [
                 "event send EV_KEY:42:1 EV_KEY:35:1 EV_KEY:35:0 EV_KEY:42:0",
                 "event send EV_KEY:23:1 EV_KEY:23:0",
@@ -4966,11 +4970,11 @@ esac
         r.console_port = 1;
         let hang = broken_adb(&f, "sleep 30");
         let grace = Duration::from_millis(400);
-        assert_eq!(probe_within(&r, Some(&hang), Duration::from_millis(300), grace), Probe::NotAsked);
+        assert_eq!(probe_within(&r, Some(&hang), Duration::from_millis(300), grace, false), Probe::NotAsked);
         // The loop leaves what adb last said alone for it.
         let mut seen = AdbSeen::default();
         seen.see(Some("adb server version mismatch".into()), true);
-        match probe_within(&r, Some(&hang), Duration::from_millis(300), grace) {
+        match probe_within(&r, Some(&hang), Duration::from_millis(300), grace, false) {
             Probe::NotAsked => {}
             _ => seen.see(None, false),
         }
@@ -5491,8 +5495,51 @@ esac
         let d = f.android.device("phone").expect("stopped");
         let _fake = fake_emulator(&f.android, "phone");
         TEST_ADB_FALLBACK.set(Some(Duration::from_millis(20)));
-        d.boot_with(&f.android, Duration::from_secs(30), sh("echo started; sleep 20")).expect("the console says it is up");
+        d.boot_with(&f.android, Duration::from_secs(30), sh("echo started; sleep 0.5; echo 'emu: boot completed in 1 s'; sleep 20"))
+            .expect("the log line and the console say it is up");
         assert_eq!(adb_runs(&asked), 3, "adb is asked until it has failed hard three times in a row, then not again");
+    }
+
+    /// #3928: the display's frame count is not boot (the boot animation presents frames), so with
+    /// adb hung or missing only emu's own `boot completed` line lets the console stand in.
+    #[test]
+    fn without_adb_frames_alone_are_not_booted() {
+        let f = fixture("probe-no-adb");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let _fake = fake_emulator(&f.android, "phone");
+        let mut r = f.android.running().into_iter().next().expect("running");
+        r.simee = true;
+        assert_eq!(probe(&r, None, ADB_PROBE_LIMIT, false), Probe::NotAsked, "frames > 0 and no log line");
+        assert_eq!(probe(&r, None, ADB_PROBE_LIMIT, true), Probe::Booted, "the log line and a console that answers");
+        let hang = broken_adb(&f, "sleep 30");
+        let p = probe(&r, Some(&hang), Duration::from_millis(300), false);
+        assert!(matches!(p, Probe::AdbFailed { hard: true, .. }), "a hung adb is a failure, not a boot: {p:?}");
+    }
+
+    /// #3928: three hard adb failures switch to the console, which must not report `booted` while
+    /// the log hasn't said so, however many frames the guest presents.
+    #[test]
+    fn a_failing_adb_cannot_make_an_early_boot() {
+        let f = fixture("boot-adb-hung");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let asked = f.root.join("asked");
+        broken_adb(
+            &f,
+            &format!(
+                "case \"$1\" in version) echo 'Android Debug Bridge version 1.0.41';; *) echo x >> {}; echo 'error: timed out' >&2; exit 1;; esac",
+                asked.display()
+            ),
+        );
+        let d = f.android.device("phone").expect("stopped");
+        let _fake = fake_emulator(&f.android, "phone");
+        TEST_ADB_FALLBACK.set(Some(Duration::from_millis(20)));
+        // Well past the third failure, the console has taken over and frames > 0: still waiting.
+        let begun = Instant::now();
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, move || {
+            adb_runs(&asked) >= ADB_HARD_FAILS as usize && begun.elapsed() > Duration::from_secs(1)
+        });
+        let err = d.boot_with(&f.android, crate::clock::LIMIT, sh("echo started; exec sleep 20")).expect_err("no line, no boot");
+        assert!(err.contains("did not finish booting"), "{err}");
     }
 
     #[test]
@@ -5525,17 +5572,17 @@ esac
         let r = f.android.running().into_iter().next().expect("running");
         let hang = broken_adb(&f, "sleep 30");
         let t = Instant::now();
-        let p = probe(&r, Some(&hang), Duration::from_millis(300));
+        let p = probe(&r, Some(&hang), Duration::from_millis(300), false);
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         assert!(matches!(&p, Probe::AdbFailed { line, hard: true } if line.contains("timed out")), "{p:?}");
         let mismatch = broken_adb(&f, "echo \"adb server version (41) doesn't match this client (40); killing...\" >&2; exit 1");
-        assert!(matches!(probe(&r, Some(&mismatch), ADB_PROBE_LIMIT), Probe::AdbFailed { hard: true, .. }));
+        assert!(matches!(probe(&r, Some(&mismatch), ADB_PROBE_LIMIT, false), Probe::AdbFailed { hard: true, .. }));
         let unauth = broken_adb(&f, "echo 'error: device unauthorized.' >&2; exit 1");
-        assert!(matches!(probe(&r, Some(&unauth), ADB_PROBE_LIMIT), Probe::AdbFailed { hard: false, .. }));
+        assert!(matches!(probe(&r, Some(&unauth), ADB_PROBE_LIMIT, false), Probe::AdbFailed { hard: false, .. }));
         let up = broken_adb(&f, "echo 1");
-        assert_eq!(probe(&r, Some(&up), ADB_PROBE_LIMIT), Probe::Booted);
+        assert_eq!(probe(&r, Some(&up), ADB_PROBE_LIMIT, false), Probe::Booted);
         let booting = broken_adb(&f, "echo");
-        assert_eq!(probe(&r, Some(&booting), ADB_PROBE_LIMIT), Probe::Waiting);
+        assert_eq!(probe(&r, Some(&booting), ADB_PROBE_LIMIT, false), Probe::Waiting);
     }
 
     #[test]
