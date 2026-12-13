@@ -128,7 +128,7 @@ pub struct LayoutPane {
     by_key: HashMap<Arc<str>, usize>,
     collapsed: HashSet<String>,
     query: String,
-    /// `query` lowercased, once, for [`matches`].
+    /// `query` lowercased, once, for `matches`.
     needle: String,
     selected: Option<String>,
     hover: Option<String>,
