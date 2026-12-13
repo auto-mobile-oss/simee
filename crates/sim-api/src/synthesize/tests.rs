@@ -125,3 +125,51 @@ fn bad_requests_are_refused_before_any_engine_runs() {
     }
     assert!(!dir.join("runs").exists());
 }
+
+#[test]
+fn concurrent_calls_for_one_phrase_each_leave_a_whole_cached_wav() {
+    let dir = Scratch::new("synth-concurrent");
+    // A slow engine, so the calls overlap: each writes its WAV in two steps.
+    let wav = dir.join("one-second.wav");
+    std::fs::write(&wav, sim_core::wav::encode_s16(8_000, 1, &vec![100i16; 8_000])).expect("wav");
+    let body = format!("head -c 100 '{w}' > \"$2\"\nsleep 0.3\ncp '{w}' \"$2\"", w = wav.display());
+    let bin = fake_engine(&dir, &body);
+    let cache = dir.join("cache");
+    let threads: Vec<_> = (0..4)
+        .map(|i| {
+            let (bin, cache, out) = (bin.clone(), cache.clone(), dir.join(format!("o{i}.wav")));
+            std::thread::spawn(move || run(&json!({"text": "same phrase", "path": out.display().to_string()}), Some(&bin), &cache))
+        })
+        .collect();
+    for t in threads {
+        assert_eq!(t.join().expect("thread").expect("speaks")["duration_ms"], 1_000);
+    }
+    let files: Vec<_> = std::fs::read_dir(&cache).expect("cache").map(|e| e.expect("entry").path()).collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(std::fs::read(&files[0]).expect("read"), std::fs::read(&wav).expect("read"));
+}
+
+#[test]
+fn a_path_inside_the_cache_is_refused_and_a_chatty_engine_does_not_stall() {
+    let dir = Scratch::new("synth-cache-path");
+    let wav = dir.join("one-second.wav");
+    std::fs::write(&wav, sim_core::wav::encode_s16(8_000, 1, &vec![100i16; 8_000])).expect("wav");
+    // 200 KiB on stderr, over the pipe's buffer, then success.
+    let body = format!("head -c 200000 /dev/zero | tr '\\0' x >&2\ncp '{}' \"$2\"", wav.display());
+    let bin = fake_engine(&dir, &body);
+    let started = Instant::now();
+    call_with(&bin, &dir, json!({"text": "hi", "path": dir.join("a.wav").display().to_string()})).expect("speaks");
+    assert!(started.elapsed() < Duration::from_secs(20));
+    let cached = std::fs::read_dir(dir.join("cache")).expect("cache").next().expect("one").expect("entry").path();
+    let e = call_with(&bin, &dir, json!({"text": "hi", "path": cached.display().to_string()})).expect_err("refused");
+    assert!(e.contains("speech cache"), "{e}");
+}
+
+#[test]
+fn a_candidate_that_is_not_executable_is_skipped() {
+    let dir = Scratch::new("synth-noexec");
+    let bin = fake_engine(&dir, "exit 0");
+    std::fs::set_permissions(Path::new(&bin).join("espeak-ng"), std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    let e = call_with(&bin, &dir, json!({"text": "hi", "path": dir.join("a.wav").display().to_string()})).expect_err("none");
+    assert!(e.starts_with("unsupported: "), "{e}");
+}

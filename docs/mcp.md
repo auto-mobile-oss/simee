@@ -944,6 +944,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `boot_many`
 - `fault`
 - `audio_transcribe`
+- `audio_synthesize`
 - `audio_wait`
 - `foreground`
 - `a11y_tree`

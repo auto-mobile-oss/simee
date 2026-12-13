@@ -2867,7 +2867,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "audio_synthesize",
         "text, path(.wav), voice?, rate?",
         "Speak text into a WAV file on the host (#2950): needs no device, and is what audio_speak will inject as microphone input. \
-         path: an absolute path to write. voice: the engine's voice name (default en-us; `en+f3` is a female variant); rate: words per \
+         path: an absolute path to write (an existing file is overwritten; not one inside simee's speech cache). voice: the engine's voice name (default en-us; `en+f3` is a female variant); rate: words per \
          minute, 80 to 450 (default 175); text: up to 4000 bytes. Engines by host: Linux runs `espeak-ng` from PATH \
          (`apt install espeak-ng`) and answers `unsupported` naming the package when it is missing; macOS and Windows answer \
          `unsupported` for now (AVSpeechSynthesizer and Windows speech, #2950). A phrase's WAV is cached under simee's state \

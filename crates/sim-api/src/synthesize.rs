@@ -10,6 +10,7 @@ use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -43,6 +44,9 @@ pub fn call(method: &str, p: &Value) -> Result<Value, String> {
     let cache = crate::state_dir().ok_or("audio_synthesize: no state directory to cache speech in (set SIMEE_STATE_DIR)")?.join("speech");
     run(p, std::env::var_os("PATH").as_deref(), &cache)
 }
+
+/// Numbers the temp files, so two calls for one phrase in one process never share one.
+static CALLS: AtomicU64 = AtomicU64::new(0);
 
 /// What a call asks, checked.
 struct Request<'a> {
@@ -83,7 +87,7 @@ pub(crate) fn run(p: &Value, search_path: Option<&OsStr>, cache: &Path) -> Resul
                     .to_owned()
             })?;
             std::fs::create_dir_all(cache).map_err(|e| format!("{}: {e}", cache.display()))?;
-            let tmp = cache.join(format!("{key}.{}.tmp", std::process::id()));
+            let tmp = cache.join(format!("{key}.{}.{}.tmp", std::process::id(), CALLS.fetch_add(1, Ordering::Relaxed)));
             let made = speak(&exe, &r, &tmp).and_then(|()| duration_of(&tmp));
             let ms = match made {
                 Ok(ms) => ms,
@@ -96,14 +100,38 @@ pub(crate) fn run(p: &Value, search_path: Option<&OsStr>, cache: &Path) -> Resul
             ms
         }
     };
+    refuse_cache_target(cache, r.path)?;
     std::fs::copy(&cached, r.path).map_err(|e| format!("{}: {e}", r.path))?;
     Ok(json!({"path": r.path, "duration_ms": duration_ms, "engine": ENGINE, "voice": r.voice, "rate": r.rate, "cached": hit.is_some()}))
+}
+
+/// Refuses a `path` that is inside the cache (directly or through a link): the copy would overwrite a cached phrase.
+fn refuse_cache_target(cache: &Path, path: &str) -> Result<(), String> {
+    let path = Path::new(path);
+    let (Ok(cache), Some(name)) = (cache.canonicalize(), path.file_name()) else { return Ok(()) };
+    let dir = path.parent().and_then(|d| d.canonicalize().ok());
+    let target = path.canonicalize().ok().or_else(|| dir.map(|d| d.join(name)));
+    if target.is_some_and(|t| t.starts_with(&cache)) {
+        return Err(format!("{}: that is in simee's speech cache; give another path", path.display()));
+    }
+    Ok(())
 }
 
 /// The first `espeak-ng` regular file in `search_path`.
 fn find(search_path: Option<&OsStr>) -> Option<PathBuf> {
     let name = if cfg!(windows) { "espeak-ng.exe" } else { ENGINE };
-    std::env::split_paths(search_path?).map(|d| d.join(name)).find(|c| c.is_file())
+    std::env::split_paths(search_path?).map(|d| d.join(name)).find(|c| c.is_file() && executable(c))
+}
+
+#[cfg(unix)]
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn executable(_: &Path) -> bool {
+    true
 }
 
 fn duration_of(path: &Path) -> Result<u64, String> {
@@ -122,6 +150,15 @@ fn speak(exe: &Path, r: &Request<'_>, out: &Path) -> Result<(), String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("{}: {e}", exe.display()))?;
+    // Read concurrently: the first 2 KiB is kept for an error, the rest is drained so a chatty engine never fills the pipe.
+    let stderr = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut said = Vec::new();
+            let _ = (&mut e).take(2048).read_to_end(&mut said);
+            let _ = std::io::copy(&mut e, &mut std::io::sink());
+            String::from_utf8_lossy(&said).into_owned()
+        })
+    });
     let started = Instant::now();
     let status = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
@@ -137,10 +174,7 @@ fn speak(exe: &Path, r: &Request<'_>, out: &Path) -> Result<(), String> {
     if status.success() {
         return Ok(());
     }
-    let mut said = String::new();
-    if let Some(e) = child.stderr.take() {
-        let _ = e.take(2048).read_to_string(&mut said);
-    }
+    let said = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
     Err(format!("{ENGINE} failed ({status}): {}", said.trim()))
 }
 

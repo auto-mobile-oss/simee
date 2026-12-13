@@ -83,6 +83,9 @@ pub fn wav_duration_ms(bytes: &[u8]) -> Result<u64, String> {
         let size = u32_at(bytes, at + 4).ok_or("cut short")? as usize;
         let body = at + 8;
         if id == b"fmt " {
+            if size < 16 {
+                return Err(format!("a `fmt ` chunk of {size} bytes"));
+            }
             let channels = u64::from(u16_at(bytes, body + 2).ok_or("a `fmt ` chunk cut short")?);
             let rate = u64::from(u32_at(bytes, body + 4).ok_or("a `fmt ` chunk cut short")?);
             let bits = u64::from(u16_at(bytes, body + 14).ok_or("a `fmt ` chunk cut short")?);
@@ -171,5 +174,8 @@ mod tests {
         assert!(wav_duration_ms(b"RIFF\0\0\0\0WAVE").is_err());
         let wav = encode_s16(1_000, 1, &[0i16; 4]);
         assert!(wav_duration_ms(&wav[..30]).is_err());
+        let mut short = wav.clone();
+        short[16..20].copy_from_slice(&8u32.to_le_bytes());
+        assert!(wav_duration_ms(&short).is_err());
     }
 }
