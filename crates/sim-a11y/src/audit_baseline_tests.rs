@@ -41,7 +41,7 @@ fn only_a_new_finding_is_new_and_a_repaired_one_is_fixed() {
     let mut extra = A11yNode::new(Role::Button);
     extra.id = "9".into();
     extra.actions = vec!["press".into()];
-    extra.bounds = Some(Bounds { x: 0, y: 0, width: 300, height: 300 });
+    extra.bounds = Some(Bounds { x: 0, y: 9000, width: 300, height: 300 });
     screen.children.push(extra);
     let (now, _) = evaluate(&screen, Some(3.0));
     let d = compare(&now, &base);

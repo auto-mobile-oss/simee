@@ -13,7 +13,7 @@
 //! Android's `density / 160`, iOS's screen scale. The caller passes it, and when it is `None` the
 //! rules that need it say so in [`Report::not_evaluated`]; nothing is evaluated against a guess.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
@@ -39,11 +39,27 @@ pub enum Rule {
     /// 1.4.3, judged from pixels inside an element's bounds: `sim_core::a11y_contrast` makes these.
     #[serde(rename = "insufficient-contrast")]
     InsufficientContrast,
+    /// 2.4.6: different controls on one screen with the same label.
+    #[serde(rename = "duplicate-label")]
+    DuplicateLabel,
+    /// 1.3.1, 2.4.6: several sections and no heading.
+    #[serde(rename = "missing-heading")]
+    MissingHeading,
+    /// 2.4.3: reading order that jumps back up the screen.
+    #[serde(rename = "focus-order")]
+    FocusOrder,
 }
 
 impl Rule {
-    pub const ALL: [Rule; 4] =
-        [Rule::MissingContentDescription, Rule::TouchTargetTooSmall, Rule::UnlabeledFormInput, Rule::InsufficientContrast];
+    pub const ALL: [Rule; 7] = [
+        Rule::MissingContentDescription,
+        Rule::TouchTargetTooSmall,
+        Rule::UnlabeledFormInput,
+        Rule::InsufficientContrast,
+        Rule::DuplicateLabel,
+        Rule::MissingHeading,
+        Rule::FocusOrder,
+    ];
 
     /// A rule by its name (`missing-content-description`, ...).
     pub fn parse(name: &str) -> Option<Rule> {
@@ -56,22 +72,29 @@ impl Rule {
             Rule::TouchTargetTooSmall => "touch-target-too-small",
             Rule::UnlabeledFormInput => "unlabeled-form-input",
             Rule::InsufficientContrast => "insufficient-contrast",
+            Rule::DuplicateLabel => "duplicate-label",
+            Rule::MissingHeading => "missing-heading",
+            Rule::FocusOrder => "focus-order",
         }
     }
 
-    /// The WCAG success criterion.
+    /// The WCAG success criterion; a rule that serves two names both, as a comma list (`1.3.1, 2.4.6`).
     pub fn criterion(self) -> &'static str {
         match self {
             Rule::MissingContentDescription => "1.1.1",
             Rule::TouchTargetTooSmall => "2.5.5",
             Rule::UnlabeledFormInput => "3.3.2",
             Rule::InsufficientContrast => "1.4.3",
+            Rule::DuplicateLabel => "2.4.6",
+            Rule::MissingHeading => "1.3.1, 2.4.6",
+            Rule::FocusOrder => "2.4.3",
         }
     }
 
     fn severity(self) -> Severity {
         match self {
-            Rule::TouchTargetTooSmall => Severity::Warning,
+            Rule::TouchTargetTooSmall | Rule::DuplicateLabel | Rule::FocusOrder => Severity::Warning,
+            Rule::MissingHeading => Severity::Info,
             _ => Severity::Error,
         }
     }
@@ -83,6 +106,7 @@ impl Rule {
 pub enum Severity {
     Error,
     Warning,
+    Info,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -160,6 +184,9 @@ pub fn evaluate(root: &A11yNode, px_per_unit: Option<f64>) -> (Vec<Finding>, Vec
     let mut not_evaluated = Vec::new();
     findings.extend(touch_targets(&nodes, scale, &mut not_evaluated));
     findings.extend(unlabeled_inputs(&nodes, scale, &mut not_evaluated));
+    findings.extend(duplicate_labels(&nodes));
+    findings.extend(missing_heading(root, &nodes, &mut not_evaluated));
+    findings.extend(focus_order(root, &nodes));
     (findings, not_evaluated)
 }
 
@@ -314,6 +341,171 @@ fn gap(a: &Bounds, b: &Bounds) -> f64 {
     let dx = 0.max(a.x - (b.x + b.width)).max(b.x - (a.x + a.width));
     let dy = 0.max(a.y - (b.y + b.height)).max(b.y - (a.y + a.height));
     f64::from(dx).hypot(f64::from(dy))
+}
+
+fn normalized_label(n: &A11yNode) -> Option<String> {
+    let l = n.label.as_deref()?.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    (!l.is_empty()).then_some(l)
+}
+
+/// Whether `a` is `b` or one inside the other: a clickable row and the clickable text it holds
+/// are one action, not two.
+fn nested(a: &A11yNode, b: &A11yNode) -> bool {
+    let (x, y) = (a.id.as_str(), b.id.as_str());
+    let inside = |outer: &str, inner: &str| inner.strip_prefix(outer).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+    inside(x, y) || inside(y, x)
+}
+
+/// The same control listed twice: the iOS reader gives a cell under two parents, with one `ax_id`
+/// and one box.
+fn same_control(a: &A11yNode, b: &A11yNode) -> bool {
+    let ax = |n: &A11yNode| n.native.get("ax_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
+    a.bounds.is_some() && a.bounds == b.bounds && a.label == b.label || ax(a).is_some() && ax(a) == ax(b)
+}
+
+/// `duplicate-label`: a clickable element whose label an earlier clickable element (in reading
+/// order) already has, unless one holds the other. A screen reader user hears two controls with the
+/// same name and can't tell them apart; the tree doesn't say what each does, so this is a warning.
+fn duplicate_labels(nodes: &[&A11yNode]) -> Vec<Finding> {
+    let ids = clickable_ids(nodes);
+    let mut seen: BTreeMap<String, Vec<&A11yNode>> = BTreeMap::new();
+    let mut out = Vec::new();
+    for n in nodes.iter().copied().filter(|n| clickable(n) && n.role != Role::Slider && !not_a_stop(n, &ids)) {
+        let Some(label) = normalized_label(n) else { continue };
+        let group = seen.entry(label).or_default();
+        if let Some(first) = group.first().filter(|_| !group.iter().any(|g| nested(g, n) || same_control(g, n))) {
+            let message =
+                format!("Another control ({}) has the same label \"{}\"", first.id, n.label.as_deref().unwrap_or_default().trim());
+            out.push(finding(Rule::DuplicateLabel, n, message, None, None));
+        }
+        group.push(n);
+    }
+    out
+}
+
+/// Something a user reads or operates: a label or an action, with a box.
+fn is_content(n: &A11yNode) -> bool {
+    n.bounds.is_some() && (clickable(n) || n.label.as_deref().is_some_and(|s| !s.trim().is_empty()))
+}
+
+fn content_leaves(n: &A11yNode) -> usize {
+    let below: usize = n.children.iter().map(content_leaves).sum();
+    if below == 0 && is_content(n) { 1 } else { below }
+}
+
+/// The sections under `n`: the innermost groups or lists with two or more content elements.
+fn sections(n: &A11yNode) -> usize {
+    let inner: usize = n.children.iter().map(sections).sum();
+    if inner == 0 && matches!(n.role, Role::Group | Role::List) && content_leaves(n) >= 2 { 1 } else { inner }
+}
+
+/// Sections a screen needs before it should have a heading.
+pub const HEADING_SECTIONS: usize = 3;
+
+/// `missing-heading`: three or more sections and no heading anywhere. uiautomator's dump has no
+/// heading flag, so a tree where no node says either way is `not_evaluated`, not headingless.
+fn missing_heading(root: &A11yNode, nodes: &[&A11yNode], not_evaluated: &mut Vec<NotEvaluated>) -> Vec<Finding> {
+    let rule = Rule::MissingHeading;
+    let sections = sections(root);
+    if sections < HEADING_SECTIONS {
+        return Vec::new();
+    }
+    if nodes.iter().any(|n| n.heading == Some(true) || n.role == Role::Heading) {
+        return Vec::new();
+    }
+    if nodes.iter().all(|n| n.heading.is_none()) {
+        not_evaluated.push(NotEvaluated { rule, reason: "the platform doesn't report which elements are headings".into() });
+        return Vec::new();
+    }
+    vec![finding(rule, root, format!("The screen has {sections} sections and no heading"), None, None)]
+}
+
+/// Not a stop of its own for a screen reader: the user can't interact with it (iOS's
+/// `user_interaction_enabled`), or it isn't clickable itself and a clickable ancestor holds it,
+/// which is read as one element. A clickable element inside a clickable one is still a stop.
+fn not_a_stop(n: &A11yNode, clickable_ids: &BTreeSet<&str>) -> bool {
+    n.native.get("user_interaction_enabled").and_then(|v| v.as_bool()) == Some(false)
+        || (!clickable(n) && n.id.match_indices('.').any(|(i, _)| clickable_ids.contains(&n.id[..i])))
+}
+
+/// The ids of the clickable elements: ids are paths, so an ancestor's id is a prefix up to a dot.
+fn clickable_ids<'a>(nodes: &[&'a A11yNode]) -> BTreeSet<&'a str> {
+    nodes.iter().filter(|n| clickable(n)).map(|n| n.id.as_str()).collect()
+}
+
+/// The ids of headings drawn over a scroller: a non-clickable heading that is a sibling of a
+/// scrolling container, inside its box, at any depth (a pinned section header). A clickable
+/// sibling (a Back button, a toolbar) is still a stop, and so is any other text. A header is read where the reader lists it, not where
+/// it sits, so it isn't compared against the stops around it.
+fn pinned<'a>(n: &'a A11yNode, out: &mut BTreeSet<&'a str>) {
+    for scroller in n.children.iter().filter(|c| c.role == Role::ScrollView) {
+        let Some(area) = scroller.bounds else { continue };
+        for sibling in n.children.iter().filter(|c| c.role != Role::ScrollView) {
+            overlay_inside(sibling, &area, out);
+        }
+    }
+    for c in &n.children {
+        pinned(c, out);
+    }
+}
+
+fn overlay_inside<'a>(n: &'a A11yNode, area: &Bounds, out: &mut BTreeSet<&'a str>) {
+    let header = !clickable(n) && (n.role == Role::Heading || n.heading == Some(true));
+    if header
+        && n.bounds.is_some_and(|b| {
+            b.x >= area.x && b.y >= area.y && b.x + b.width <= area.x + area.width && b.y + b.height <= area.y + area.height
+        })
+    {
+        out.insert(n.id.as_str());
+    }
+    for c in &n.children {
+        overlay_inside(c, area, out);
+    }
+}
+
+/// A clickable element with a clickable one inside it: the inner ones are the stops.
+fn holds_clickable(n: &A11yNode) -> bool {
+    n.children.iter().any(|c| clickable(c) || holds_clickable(c))
+}
+
+/// A scroll bar (a slider the system adds, read wherever the platform puts it) or a labeled
+/// container (a toolbar spanning the screen) isn't a stop in the reading order.
+fn skipped_for_order(n: &A11yNode) -> bool {
+    n.role == Role::Slider
+        || (matches!(n.role, Role::Group | Role::Application | Role::ScrollView | Role::List | Role::Web) && !clickable(n))
+}
+
+/// `focus-order`: a content element with no content element inside it whose box sits above the
+/// previous one in reading order by more than a row. Moving sideways or down is how reading
+/// goes in either direction of writing; jumping back up is what a screen reader user can't predict.
+fn focus_order(root: &A11yNode, nodes: &[&A11yNode]) -> Vec<Finding> {
+    let ids = clickable_ids(nodes);
+    let mut overlays = BTreeSet::new();
+    pinned(root, &mut overlays);
+    let mut leaves: Vec<&A11yNode> = Vec::new();
+    for n in nodes.iter().copied().filter(|n| {
+        is_content(n)
+            && !skipped_for_order(n)
+            && !overlays.contains(n.id.as_str())
+            && !not_a_stop(n, &ids)
+            && (if clickable(n) { !holds_clickable(n) } else { n.children.iter().all(|c| content_leaves(c) == 0) })
+    }) {
+        // The iOS reader lists a cell under two parents: its second copy isn't another stop.
+        if !leaves.iter().any(|l| same_control(l, n)) {
+            leaves.push(n);
+        }
+    }
+    let mut out = Vec::new();
+    for pair in leaves.windows(2) {
+        let (Some(prev), Some(next)) = (pair[0].bounds, pair[1].bounds) else { continue };
+        let row = f64::from(prev.height.min(next.height)) / 2.0;
+        let (prev_mid, next_mid) = (f64::from(prev.y) + f64::from(prev.height) / 2.0, f64::from(next.y) + f64::from(next.height) / 2.0);
+        if prev_mid - next_mid > row.max(1.0) {
+            let message = format!("Reading order jumps up the screen from {} to this element", pair[0].id);
+            out.push(finding(Rule::FocusOrder, pair[1], message, None, None));
+        }
+    }
+    out
 }
 
 /// A finding on `n`.
