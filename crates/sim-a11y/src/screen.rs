@@ -1,0 +1,293 @@
+//! Telling screens apart from the accessibility tree alone (#4040): no code in the app, so a
+//! navigation graph is built from what `watch` already reads.
+//!
+//! A [`ScreenFingerprint`] keeps what makes a screen that screen (the structure, resource ids and
+//! identifiers, titles and tab labels, the selected tab) and drops what changes while the user
+//! stays on it: the text of rows and values, bounds (a scroll moves them), which rows a list
+//! currently shows, and the software keyboard. [`Detector`] settles a stream of observations into
+//! screens and transitions, each with a confidence.
+//!
+//! Every name and node this produces is *inferred*: a title or tab is what the screen shows, never
+//! the app's own route. [`ScreenName::inferred`] is always true, and [`Names`] lets the user rename.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::{A11yNode, Role};
+
+/// What identifies a screen. Equal `hash` and similar `content` is the same screen: see [`same_screen`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenFingerprint {
+    /// 16 hex digits over the chrome: the tree outside scrolling containers, in order.
+    pub hash: String,
+    /// The distinct kinds of element inside scrolling containers (role, class, identifier, no
+    /// text): which rows a scroll shows changes, their kinds mostly don't.
+    pub content: BTreeSet<String>,
+}
+
+/// Where a screen's name came from, most trustworthy first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NameSource {
+    /// The user renamed it.
+    User,
+    /// A heading or a title bar's text.
+    Title,
+    /// The selected tab's label.
+    Tab,
+    /// The foreground activity (Android), given by the caller.
+    Activity,
+    /// Nothing to name it by.
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScreenName {
+    pub name: String,
+    pub source: NameSource,
+    /// 0 to 1: how likely the name is what a person calls the screen.
+    pub confidence: f32,
+    /// A name read off the tree is a guess. Never shown as the app's route.
+    pub inferred: bool,
+}
+
+/// Whether a node is the software keyboard (its subtree is not part of the app's screen).
+fn is_keyboard(n: &A11yNode) -> bool {
+    let class = native_str(n, "class").or_else(|| native_str(n, "base_class")).unwrap_or_default();
+    let package = native_str(n, "package").unwrap_or_default();
+    class.contains("UIKeyboard")
+        || class.contains("UIRemoteKeyboard")
+        || class.contains("UIInputSetContainer")
+        || class.contains("UIInputWindowController")
+        || package.contains("inputmethod")
+}
+
+fn native_str<'a>(n: &'a A11yNode, key: &str) -> Option<&'a str> {
+    n.native.get(key).and_then(|v| v.as_str())
+}
+
+fn scrolls(n: &A11yNode) -> bool {
+    matches!(n.role, Role::ScrollView | Role::List) || n.actions.iter().any(|a| a.starts_with("scroll"))
+}
+
+/// An id's last segment: `com.app:id/title` is `title`.
+fn short_id(id: &str) -> &str {
+    id.rsplit(['/', ':', '.']).next().unwrap_or(id)
+}
+
+fn is_tab_like(n: &A11yNode) -> bool {
+    let class = native_str(n, "class").unwrap_or_default();
+    n.role == Role::Tab || class.contains("TabBar") || class.contains("BottomNavigationItem") || class.contains("TabView")
+}
+
+/// Whether the node's text names the screen: a heading, or text in a title bar. Not inside a
+/// scrolling container, where `title` is every row's.
+fn is_title(n: &A11yNode) -> bool {
+    if n.label.as_deref().is_none_or(str::is_empty) {
+        return false;
+    }
+    if n.heading == Some(true) || n.role == Role::Heading {
+        return true;
+    }
+    n.role == Role::Text
+        && n.identifier
+            .as_deref()
+            .map(|i| short_id(i).to_ascii_lowercase())
+            .is_some_and(|i| i.contains("title") && !i.contains("summary") || i == "toolbar" || i == "action_bar")
+}
+
+/// The structural line of a node: its kind, never its text or place.
+fn kind(n: &A11yNode) -> String {
+    let class = native_str(n, "class").unwrap_or_default();
+    format!("{}|{}|{}", n.role.as_str(), class, n.identifier.as_deref().unwrap_or_default())
+}
+
+fn walk(n: &A11yNode, depth: usize, in_scroll: bool, chrome: &mut Vec<String>, content: &mut BTreeSet<String>) {
+    if is_keyboard(n) {
+        return;
+    }
+    if in_scroll {
+        content.insert(kind(n));
+    } else {
+        let mut line = format!("{depth}|{}", kind(n));
+        if is_title(n) || is_tab_like(n) {
+            line.push('|');
+            line.push_str(n.label.as_deref().unwrap_or_default());
+        }
+        if is_tab_like(n) && n.selected == Some(true) {
+            line.push_str("|selected");
+        }
+        chrome.push(line);
+    }
+    let inside = in_scroll || scrolls(n);
+    for c in &n.children {
+        walk(c, depth + 1, inside, chrome, content);
+    }
+}
+
+/// The fingerprint of a screen's tree (an app window's root).
+pub fn fingerprint(root: &A11yNode) -> ScreenFingerprint {
+    let (mut chrome, mut content) = (Vec::new(), BTreeSet::new());
+    walk(root, 0, false, &mut chrome, &mut content);
+    let digest = Sha256::digest(chrome.join("\n").as_bytes());
+    let hash = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    ScreenFingerprint { hash, content }
+}
+
+/// The overlap of the two content sets: the share of the smaller one the larger holds. Scrolling
+/// shows a subset of a list's kinds, so a subset is a match (two empty sets are identical).
+pub fn content_similarity(a: &ScreenFingerprint, b: &ScreenFingerprint) -> f32 {
+    let both = a.content.intersection(&b.content).count();
+    let least = a.content.len().min(b.content.len());
+    if least == 0 { 1.0 } else { both as f32 / least as f32 }
+}
+
+/// The least [`content_similarity`] of two trees on one chrome that still reads as one screen.
+pub const SAME_SCREEN_SIMILARITY: f32 = 0.5;
+
+/// Whether two fingerprints are the same screen: the same chrome and similar kinds of content.
+pub fn same_screen(a: &ScreenFingerprint, b: &ScreenFingerprint) -> bool {
+    a.hash == b.hash && content_similarity(a, b) >= SAME_SCREEN_SIMILARITY
+}
+
+/// Names a screen from its title, else its selected tab, else `activity`. A title is more likely
+/// than a tab to be what a person calls the screen; an activity is a class name, the least.
+pub fn name(root: &A11yNode, activity: Option<&str>) -> ScreenName {
+    fn first<'a>(n: &'a A11yNode, want: &dyn Fn(&A11yNode) -> bool, in_scroll: bool) -> Option<&'a str> {
+        if is_keyboard(n) {
+            return None;
+        }
+        if !in_scroll && want(n) {
+            return n.label.as_deref();
+        }
+        let inside = in_scroll || scrolls(n);
+        n.children.iter().find_map(|c| first(c, want, inside))
+    }
+    let guess = |name: &str, source, confidence| ScreenName { name: name.trim().to_string(), source, confidence, inferred: true };
+    if let Some(t) = first(root, &is_title, false) {
+        return guess(t, NameSource::Title, 0.9);
+    }
+    if let Some(t) =
+        first(root, &|n| is_tab_like(n) && n.selected == Some(true) && n.label.as_deref().is_some_and(|l| !l.is_empty()), false)
+    {
+        return guess(t, NameSource::Tab, 0.6);
+    }
+    if let Some(a) = activity.filter(|a| !a.is_empty()) {
+        return guess(a.rsplit('.').next().unwrap_or(a), NameSource::Activity, 0.4);
+    }
+    guess("Unnamed screen", NameSource::None, 0.0)
+}
+
+/// The user's names for screens, by fingerprint hash.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Names(BTreeMap<String, String>);
+
+impl Names {
+    pub fn rename(&mut self, hash: &str, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            self.0.remove(hash);
+        } else {
+            self.0.insert(hash.to_string(), name.to_string());
+        }
+    }
+
+    /// `guess`, unless the user named the screen: theirs wins, with full confidence, but is still
+    /// not the app's own route.
+    pub fn resolve(&self, hash: &str, guess: ScreenName) -> ScreenName {
+        match self.0.get(hash) {
+            Some(n) => ScreenName { name: n.clone(), source: NameSource::User, confidence: 1.0, inferred: true },
+            None => guess,
+        }
+    }
+}
+
+/// A screen the detector has settled on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Screen {
+    /// Numbered from 0 in the order first seen.
+    pub id: usize,
+    pub fingerprint: ScreenFingerprint,
+    pub name: ScreenName,
+    pub visits: u32,
+}
+
+/// A move between two settled screens.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Transition {
+    pub from: usize,
+    pub to: usize,
+    /// 1 for a screen already known exactly, lower for a match by similarity, and 0.7 for a new one.
+    pub confidence: f32,
+    pub new_screen: bool,
+}
+
+/// Settles a stream of trees into screens. A tree counts once it is read `settle` times in a row
+/// as the same screen: mid-animation reads don't make screens.
+#[derive(Debug)]
+pub struct Detector {
+    screens: Vec<Screen>,
+    current: Option<usize>,
+    pending: Option<(ScreenFingerprint, ScreenName, u32)>,
+    settle: u32,
+}
+
+impl Detector {
+    pub fn new(settle: u32) -> Self {
+        Self { screens: Vec::new(), current: None, pending: None, settle: settle.max(1) }
+    }
+
+    pub fn screens(&self) -> &[Screen] {
+        &self.screens
+    }
+
+    pub fn current(&self) -> Option<&Screen> {
+        self.current.map(|i| &self.screens[i])
+    }
+
+    /// One read of the app's tree. Returns the transition when the screen changed and settled.
+    pub fn observe(&mut self, root: &A11yNode, activity: Option<&str>) -> Option<Transition> {
+        let fp = fingerprint(root);
+        let seen = match &mut self.pending {
+            Some((p, _, n)) if same_screen(p, &fp) => {
+                *n += 1;
+                *n
+            }
+            _ => {
+                self.pending = Some((fp.clone(), name(root, activity), 1));
+                1
+            }
+        };
+        if seen < self.settle {
+            return None;
+        }
+        let (fp, nm, _) = self.pending.take()?;
+        if self.current.is_some_and(|c| same_screen(&self.screens[c].fingerprint, &fp)) {
+            return None;
+        }
+        let best = self
+            .screens
+            .iter()
+            .filter(|s| same_screen(&s.fingerprint, &fp))
+            .map(|s| (s.id, content_similarity(&s.fingerprint, &fp)))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let (to, confidence, new_screen) = match best {
+            Some((id, sim)) => (id, sim, false),
+            None => {
+                let id = self.screens.len();
+                self.screens.push(Screen { id, fingerprint: fp, name: nm, visits: 0 });
+                (id, 0.7, true)
+            }
+        };
+        self.screens[to].visits += 1;
+        let from = self.current.replace(to);
+        // The first screen has no `from`: it moves from itself.
+        Some(Transition { from: from.unwrap_or(to), to, confidence, new_screen })
+    }
+}
+
+#[cfg(test)]
+#[path = "screen_tests.rs"]
+mod tests;
