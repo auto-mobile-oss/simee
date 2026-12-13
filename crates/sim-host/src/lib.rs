@@ -444,12 +444,16 @@ pub struct Report {
     /// Every reason the verdict is not a plain admit (the same list as `verdict.reasons`).
     pub reasons: Vec<String>,
     /// Host processes outside the devices that spin or respawn, worst first. A known daemon's
-    /// hog also holds the verdict (`host_daemon:<name>`). Judged over the last 30 s of 1 s
+    /// hog also holds the verdict (`host_daemon: ...`). Judged over the last 30 s of 1 s
     /// samples, so a cold sampler reports none yet.
     pub hogs: Vec<Hog>,
     /// Why `hogs` is always empty here (set where the host's processes can't be read).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hogs_unavailable: Option<&'static str>,
+    /// Set when some host processes' CPU time can't be read (macOS without root: other users'
+    /// processes, the system daemons among them): those are judged by respawns only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hogs_note: Option<String>,
     /// Set while the ring covers less than 15 minutes: the 15 minute average (and under 5 minutes
     /// the 5 minute one too) is partial, since the sampler runs only while read and a cold one has
     /// no history. The verdict is the newest sample's, with the kernel's own 1-minute load
@@ -461,11 +465,12 @@ pub struct Report {
 
 /// Builds a report from a snapshot and the ring behind it.
 pub fn report(snapshot: Snapshot, ring: &Ring, thresholds: Thresholds) -> Report {
-    report_with(snapshot, ring, thresholds, &[])
+    report_with(snapshot, ring, thresholds, &[], 0)
 }
 
-/// [`report`] with the hogs the sampler found.
-pub fn report_with(snapshot: Snapshot, ring: &Ring, thresholds: Thresholds, hogs: &[Hog]) -> Report {
+/// [`report`] with the hogs the sampler found, and how many host processes it couldn't read the
+/// CPU time of.
+pub fn report_with(snapshot: Snapshot, ring: &Ring, thresholds: Thresholds, hogs: &[Hog], unreadable: usize) -> Report {
     let throttled = ring.throttle_events(60).is_some_and(|n| n > 0);
     let reading = snapshot.reading(throttled);
     let mut verdict = decide(&reading, &thresholds);
@@ -492,6 +497,12 @@ pub fn report_with(snapshot: Snapshot, ring: &Ring, thresholds: Thresholds, hogs
         reasons: verdict.reasons.clone(),
         hogs: hogs.to_vec(),
         hogs_unavailable: (!hogs::AVAILABLE).then_some(hogs::UNAVAILABLE),
+        hogs_note: (unreadable > 0).then(|| {
+            format!(
+                "the CPU time of {unreadable} host processes (other users', the system daemons among them) needs root to read: \
+                 they are reported when they respawn, not when they spin"
+            )
+        }),
         verdict,
         snapshot,
     }
@@ -787,8 +798,8 @@ impl Sampler {
         self.shared.read();
         let st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         match st.latest.clone() {
-            Some(s) => report_with(s, &st.ring, thresholds, st.hogs.hogs()),
-            None => report_with(sample(), &st.ring, thresholds, &[]),
+            Some(s) => report_with(s, &st.ring, thresholds, st.hogs.hogs(), st.hogs.unreadable()),
+            None => report_with(sample(), &st.ring, thresholds, &[], 0),
         }
     }
 
@@ -1101,7 +1112,7 @@ mod tests {
             let row = |pid, name: &str, cpu: u64| hogs::Row {
                 proc: usage::Proc { pid, ppid: 1, name: name.into(), ..usage::Proc::default() },
                 start: 1,
-                cpu_ns: cpu,
+                cpu_ns: Some(cpu),
             };
             Some(hogs::Table::new(t * 1_000_000_000, t, vec![row(10, "bluetoothd", t * 800_000_000), row(11, "idle", 0)]))
         }
@@ -1123,7 +1134,7 @@ mod tests {
         assert_eq!(h.process, "bluetoothd");
         assert_eq!(r.hogs_unavailable.is_some(), !hogs::AVAILABLE);
         assert_eq!(r.verdict.verdict, Verdict::Hold);
-        assert!(r.verdict.reason.starts_with("host_daemon:bluetoothd"), "{}", r.verdict.reason);
+        assert!(r.verdict.reason.starts_with("host_daemon: bluetoothd"), "{}", r.verdict.reason);
         // Reading it again takes no sample of its own: it is the ring's.
         assert_eq!(s.report(Thresholds::default()).hogs, r.hogs);
     }

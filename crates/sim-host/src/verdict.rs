@@ -155,12 +155,12 @@ pub fn decide(r: &Reading, t: &Thresholds) -> Decision {
     Decision { verdict, reason: reasons[0].clone(), reasons, load_limit: limit }
 }
 
-/// Folds the known offenders among `hogs` into a decision: each is a hold reason named
-/// `host_daemon:<name>` (an admit becomes a hold; a hold or backoff keeps its verdict and
+/// Folds the known offenders among `hogs` into a decision: each is a hold reason that starts
+/// with its signal like the others, `host_daemon: bluetoothd is respawning 12 times a minute` (an admit becomes a hold; a hold or backoff keeps its verdict and
 /// reason and lists them after its own). A hog with no hint, a build or a user's own process, is
 /// reported by `host` but never holds: the load check already weighs it.
 pub fn apply_hogs(d: &mut Decision, hogs: &[Hog]) {
-    let held: Vec<String> = hogs.iter().filter(|h| h.hint.is_some()).map(|h| format!("host_daemon:{}: {}", h.process, h.why())).collect();
+    let held: Vec<String> = hogs.iter().filter(|h| h.hint.is_some()).map(|h| format!("host_daemon: {}", h.why())).collect();
     if held.is_empty() {
         return;
     }
@@ -417,7 +417,7 @@ mod tests {
     }
 
     fn hog(process: &str, hint: Option<&'static str>) -> Hog {
-        Hog { process: process.into(), pid: 9, cpu_pct: 80.0, respawns_per_min: 0.0, since: 1, hint }
+        Hog { process: process.into(), pid: 9, cpu_pct: Some(80.0), respawns_per_min: 0.0, since: 1, hint }
     }
 
     #[test]
@@ -427,7 +427,7 @@ mod tests {
         apply_hogs(&mut got, &[hog("bluetoothd", hogs::hint_for("bluetoothd")), hog("cargo", None)]);
         assert_eq!(got.verdict, Verdict::Hold);
         assert_eq!(got.reasons.len(), 1, "an unknown hog adds no reason: {:?}", got.reasons);
-        assert!(got.reason.starts_with("host_daemon:bluetoothd: "), "{}", got.reason);
+        assert!(got.reason.starts_with("host_daemon: bluetoothd (pid 9) is using 80%"), "{}", got.reason);
     }
 
     #[test]
@@ -440,6 +440,6 @@ mod tests {
         apply_hogs(&mut back, &[hog("mds", hogs::hint_for_os(hogs::Os::MacOs, "mds"))]);
         assert_eq!(back.verdict, Verdict::Backoff);
         assert_eq!(back.reason, first);
-        assert!(back.reasons.last().is_some_and(|r| r.starts_with("host_daemon:mds: ")));
+        assert!(back.reasons.last().is_some_and(|r| r.starts_with("host_daemon: mds (pid 9)")));
     }
 }

@@ -38,7 +38,7 @@ fn of(r: &Report, rule: Rule) -> Vec<(&str, &str)> {
 }
 
 fn counts(r: &Report) -> [usize; 3] {
-    Rule::ALL.map(|rule| r.summary[&rule])
+    [Rule::MissingContentDescription, Rule::TouchTargetTooSmall, Rule::UnlabeledFormInput].map(|rule| r.summary[&rule])
 }
 
 fn button(id: &str, x: i32, y: i32, w: i32, h: i32) -> A11yNode {

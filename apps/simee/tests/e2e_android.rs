@@ -1680,3 +1680,78 @@ fn gym_check_gives_one_verdict_for_one_state_20_times() {
     assert!(matches!(status(5), "pass" | "fail" | "error"), "{first:?}");
     assert_eq!(disagreements, 0, "the same state gave different verdicts in {disagreements} of 20 runs: {first:?}");
 }
+
+/// Whether any process on `avd` still sees one of simee's CA mounts (source `simee-ca`): the
+/// system store's tmpfs or an APEX bind of it, in any mount namespace.
+fn simee_ca_mounted(avd: &str) -> String {
+    let script = "for C in /proc/[0-9]*; do grep -l '^simee-ca ' $C/mounts 2>/dev/null; done; echo end";
+    let out = ok(&["exec", avd, "--root", "sh", "-c", script]);
+    out.lines().filter(|l| *l != "end").collect::<Vec<_>>().join(" ")
+}
+
+/// `network_clear` with inspection on (#3188): five rounds of inspection on, an app started, then
+/// `network_clear`, which turns inspection off, while apps keep coming to the front beside it (a
+/// new one is a zygote child, which copies the APEX bind if zygote still has it). Each clear succeeds the
+/// first time, and leaves no simee CA mount in any process.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all network_clear_turns_inspection_off`
+#[test]
+#[ignore = "needs a running google_apis AVD; sets the guest's proxy and CA stores while it runs"]
+fn network_clear_turns_inspection_off_every_time() {
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    let mut session = sim_api::Session::default();
+    // A failure after inspection went on would leave the guest's global proxy pointed at a host
+    // proxy that dies with this process, and the CA trusted: turn inspection off, clear the
+    // proxy and distrust the CA, as `network_clear` does. A no-op once a round already cleared.
+    struct Restore<'a>(&'a str);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            let mut session = sim_api::Session::default();
+            for method in ["network_inspect", "network_clear"] {
+                let p = if method == "network_inspect" {
+                    serde_json::json!({"device": self.0, "on": false})
+                } else {
+                    serde_json::json!({"device": self.0})
+                };
+                let _ = sim_api::call_method(&mut session, method, &p);
+            }
+        }
+    }
+    let _restore = Restore(&avd);
+    let mut call = |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p);
+    for round in 1..=5 {
+        call("network_inspect", serde_json::json!({"device": avd, "on": true})).unwrap_or_else(|e| panic!("round {round}: on: {e}"));
+        call("launch", serde_json::json!({"device": avd, "bundle_id": "com.android.settings"}))
+            .unwrap_or_else(|e| panic!("round {round}: launch: {e}"));
+        // Apps come to the front while the clear walks the processes; one not running yet is a
+        // zygote child forked with the bind, the race #3188 suspected. None is force-stopped: an
+        // app's GPU process exiting can crash emu's renderer (gfxstream's process cleanup, found
+        // by this test), which is not what this one checks.
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let churn = {
+            let (avd, stop) = (avd.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let apps = ["com.android.settings", "com.android.contacts", "com.google.android.deskclock", "com.android.dialer"];
+                let mut n = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let app = apps[n % apps.len()];
+                    sim(&["exec", &avd, "monkey", "-p", app, "-c", "android.intent.category.LAUNCHER", "1"]);
+                    n += 1;
+                }
+                n
+            })
+        };
+        let started = std::time::Instant::now();
+        let cleared = call("network_clear", serde_json::json!({"device": avd}));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let starts = churn.join().expect("churn");
+        eprintln!("round {round}: network_clear in {:?} with {starts} app launches beside it", started.elapsed());
+        cleared.unwrap_or_else(|e| panic!("round {round}: network_clear: {e}"));
+        let left = simee_ca_mounted(&avd);
+        assert!(left.is_empty(), "round {round}: simee's CA is still mounted in {left}");
+        let proxy = call("network_inspect", serde_json::json!({"device": avd, "on": false}));
+        assert!(proxy.is_ok(), "round {round}: inspection is off already, and off again succeeds: {proxy:?}");
+    }
+    ok(&["button", &avd, "home"]);
+}

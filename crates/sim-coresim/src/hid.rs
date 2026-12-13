@@ -215,11 +215,13 @@ impl Hid {
     }
 
     /// Whether the device's input switch (`sim_core::dtuhidd::ACTIVE`) is set: from now on each
-    /// input goes where `sim_core::dtuhidd::route` says. On an iPhone or iPad the main screen's
-    /// touches (one or two fingers), keys and buttons with a HID usage go through the device's
-    /// `dtuhidd` (connected on the first of them, never before a legacy send); everything else is
-    /// refused ([`Hid::take_refusal`] says why), since the legacy path would drop it while
-    /// reporting success. Other form factors never use `dtuhidd`: only their buttons are sent.
+    /// input goes where `sim_core::dtuhidd::route` says. On an iPhone, iPad or Apple Watch the main
+    /// screen's touches (one or two fingers), keys and buttons with a HID usage go through the
+    /// device's `dtuhidd` (connected on the first of them, never before a legacy send); on an Apple
+    /// TV its keys and the Siri Remote's arrows do, and its other remote buttons keep their own
+    /// service. Everything else is refused ([`Hid::take_refusal`] says why), since the legacy path
+    /// would drop it while reporting success. CarPlay and Vision never use `dtuhidd`: only their
+    /// buttons are sent.
     /// Clears the last refusal.
     pub fn use_dtuhidd(&self, on: bool) {
         self.via_dtuhidd.set(on);
@@ -624,8 +626,9 @@ impl Hid {
             return self.send_dtuhidd(&sim_core::dtuhidd::button(usage, direction), true);
         }
         if let Some(press) = button.apple_press(self.form_factor) {
-            // The route sent it the legacy way: the flag is clear, or this is a watch's or TV's
-            // button, whose service the switch leaves connected (no dtuhidd client connects there).
+            // The route sent it the legacy way: the flag is clear, or this is a TV remote's
+            // button, whose service the switch leaves connected (tvOS 27.0, even after a dtuhidd
+            // client connected), or a button of a device that never connects a dtuhidd client.
             // A press that crashes backboardd there (Siri, #3081) is refused instead.
             if let Some(why) = sim_core::hid::apple_legacy_refusal(button, self.form_factor, &self.runtime_id) {
                 return Err(Error::Unsupported(why));

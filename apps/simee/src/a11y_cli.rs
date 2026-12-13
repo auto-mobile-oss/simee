@@ -1,5 +1,5 @@
 //! `simee a11y` (#671): a device's accessibility tree over the `a11y_tree` and `a11y_element`
-//! methods (docs/api.md); `--backend` picks iOS's reader (#2746). Text output is one line per element, indented by depth, in reading order.
+//! methods, and `audit` (#672) over `a11y_audit` (docs/api.md); `--backend` picks iOS's reader (#2746). Text output is one line per element, indented by depth, in reading order.
 
 use std::io::Write;
 
@@ -27,6 +27,37 @@ pub enum A11yCmd {
         app: Option<String>,
         /// iOS: which reader: `native` (observe's in-device helper, the default), `stock` (the
         /// host's accessibility translator) or `auto` (native, else stock).
+        #[arg(long)]
+        backend: Option<String>,
+        /// The method's answer as is.
+        #[arg(long)]
+        json: bool,
+    },
+    /// WCAG rules over the screen's tree and screenshot: missing labels, small touch targets,
+    /// unlabeled inputs and low contrast per element. Exits 1 when the run fails (any error, or
+    /// with `--baseline` and `--compare` any new finding)
+    Audit {
+        device: String,
+        /// Only these rules (repeat the flag): `missing-content-description`,
+        /// `touch-target-too-small`, `unlabeled-form-input`, `insufficient-contrast`.
+        #[arg(long = "rule")]
+        rules: Vec<String>,
+        /// A baseline's name, in simee's state directory.
+        #[arg(long)]
+        baseline: Option<String>,
+        /// Save this run's findings as the baseline (it passes).
+        #[arg(long, requires = "baseline", conflicts_with = "compare")]
+        record: bool,
+        /// Report only what is new since the baseline (the default with `--baseline`).
+        #[arg(long, requires = "baseline")]
+        compare: bool,
+        /// What fails the run: `error` (the default), `warning` or `never`.
+        #[arg(long)]
+        fail_on: Option<String>,
+        /// Android: only this package's windows.
+        #[arg(long)]
+        app: Option<String>,
+        /// iOS: which reader: `native`, `stock` or `auto`.
         #[arg(long)]
         backend: Option<String>,
         /// The method's answer as is.
@@ -85,6 +116,59 @@ fn tree_lines(n: &Value, depth: usize, out: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
+/// One line per finding (new ones first under a baseline), the fixed ones, then the notes.
+fn audit_lines(r: &Value, out: &mut dyn Write) -> Result<()> {
+    let diff = &r["baseline_diff"];
+    let new: Vec<&str> = diff["new"].as_array().into_iter().flatten().filter_map(|f| f["fingerprint"].as_str()).collect();
+    for f in r["findings"].as_array().into_iter().flatten() {
+        let mark = if !diff.is_object() {
+            ""
+        } else if f["fingerprint"].as_str().is_some_and(|p| new.contains(&p)) {
+            "new "
+        } else {
+            "known "
+        };
+        writeln!(
+            out,
+            "{mark}{} {} {} {}: {}",
+            f["severity"].as_str().unwrap_or("?"),
+            f["rule"].as_str().unwrap_or("?"),
+            f["criterion"].as_str().unwrap_or("?"),
+            f["node"].as_str().unwrap_or("?"),
+            f["message"].as_str().unwrap_or("")
+        )?;
+    }
+    for f in diff["fixed"].as_array().into_iter().flatten() {
+        writeln!(
+            out,
+            "fixed {} {}: {}",
+            f["rule"].as_str().unwrap_or("?"),
+            f["node"].as_str().unwrap_or("?"),
+            f["message"].as_str().unwrap_or("")
+        )?;
+    }
+    for n in r["not_evaluated"].as_array().into_iter().flatten() {
+        writeln!(out, "not evaluated {}: {}", n["rule"].as_str().unwrap_or("?"), n["reason"].as_str().unwrap_or(""))?;
+    }
+    if let Some(t) = r["truncated"]["omitted"].as_u64() {
+        writeln!(out, "{t} more finding(s) not listed")?;
+    }
+    if diff.is_object() {
+        writeln!(
+            out,
+            "{} new, {} fixed, {} unchanged since baseline {}",
+            diff["new"].as_array().map_or(0, Vec::len),
+            diff["fixed"].as_array().map_or(0, Vec::len),
+            diff["unchanged"],
+            r["baseline"]["name"].as_str().unwrap_or("?")
+        )?;
+    } else if let Some(b) = r["baseline"]["name"].as_str() {
+        writeln!(out, "recorded baseline {b}")?;
+    }
+    writeln!(out, "{} via {}", if r["passed"].as_bool() == Some(true) { "passed" } else { "failed" }, r["source"].as_str().unwrap_or("?"))?;
+    Ok(())
+}
+
 pub fn run(command: A11yCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write) -> Result<()> {
     match command {
         A11yCmd::Tree { device, flat, interactive_only, max_nodes, app, backend, json } => {
@@ -112,6 +196,32 @@ pub fn run(command: A11yCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
             let truncated = r["truncated"].as_u64().unwrap_or(0);
             let note = if truncated > 0 { format!(", {truncated} deeper left out (--max-nodes)") } else { String::new() };
             writeln!(out, "{} elements via {} in {} ms{note}", r["nodes"], r["source"].as_str().unwrap_or("?"), r["read_ms"])?;
+        }
+        A11yCmd::Audit { device, rules, baseline, record, compare: _, fail_on, app, backend, json } => {
+            let mut params = json!({"device": device});
+            if !rules.is_empty() {
+                params["rules"] = json!(rules);
+            }
+            for (key, value) in [("baseline", baseline), ("fail_on", fail_on), ("app", app), ("backend", backend)] {
+                if let Some(v) = value {
+                    params[key] = json!(v);
+                }
+            }
+            if record {
+                params["mode"] = json!("record");
+            }
+            let r = call("a11y_audit", params)?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                audit_lines(&r, out)?;
+            }
+            if r["passed"].as_bool() != Some(true) {
+                let shown = if r["baseline_diff"].is_object() { &r["baseline_diff"]["new"] } else { &r["findings"] };
+                let n = shown.as_array().map_or(0, Vec::len);
+                let what = if r["baseline_diff"].is_object() { "new finding(s)" } else { "finding(s)" };
+                return Err(crate::perf_cli::CheckExit { code: 1, message: format!("audit failed: {n} {what}") }.into());
+            }
         }
         A11yCmd::Element { device, x, y, backend, json } => {
             let mut params = json!({"device": device, "x": x, "y": y});
@@ -210,5 +320,75 @@ mod tests {
         assert!(out.ends_with("2 elements via ax in 9 ms, 3 deeper left out (--max-nodes)\n"), "{out}");
         let (_, calls) = run_with(&["element", "booted", "1", "2", "--backend", "native"], json!({"element": null, "ancestors": []}));
         assert_eq!(calls[0].1, json!({"device": "booted", "x": 1, "y": 2, "backend": "native"}));
+    }
+
+    fn audit_answer() -> Value {
+        json!({"source": "fake", "passed": false, "findings": [
+            {"severity": "error", "rule": "missing-content-description", "criterion": "1.1.1", "node": "0.2", "message": "no label", "fingerprint": "aa"},
+            {"severity": "warning", "rule": "touch-target-too-small", "criterion": "2.5.5", "node": "0.3", "message": "small", "fingerprint": "bb"}],
+            "not_evaluated": []})
+    }
+
+    #[test]
+    fn audit_sends_its_flags_and_prints_each_finding_then_exits_1_when_it_fails() {
+        let cmd = Wrap::try_parse_from([
+            "a11y",
+            "audit",
+            "booted",
+            "--rule",
+            "insufficient-contrast",
+            "--baseline",
+            "home",
+            "--record",
+            "--fail-on",
+            "never",
+        ])
+        .expect("args")
+        .cmd;
+        let mut sent = Value::Null;
+        let mut out = Vec::new();
+        let e = run(
+            cmd,
+            &mut |_, p| {
+                Ok({
+                    sent = p;
+                    audit_answer()
+                })
+            },
+            &mut out,
+        )
+        .expect_err("failed run");
+        assert_eq!(
+            sent,
+            json!({"device": "booted", "rules": ["insufficient-contrast"], "baseline": "home", "fail_on": "never", "mode": "record"})
+        );
+        let exit = e.downcast_ref::<crate::perf_cli::CheckExit>().expect("exit");
+        assert_eq!((exit.code, exit.message.as_str()), (1, "audit failed: 2 finding(s)"));
+        let out = String::from_utf8(out).expect("utf8");
+        assert!(
+            out.starts_with("error missing-content-description 1.1.1 0.2: no label\nwarning touch-target-too-small 2.5.5 0.3: small\n"),
+            "{out}"
+        );
+        assert!(out.ends_with("failed via fake\n"), "{out}");
+    }
+
+    #[test]
+    fn a_compare_marks_new_findings_and_a_pass_exits_0() {
+        let mut answer = audit_answer();
+        answer["passed"] = json!(true);
+        answer["baseline"] = json!({"name": "home", "mode": "compare"});
+        answer["baseline_diff"] =
+            json!({"new": [], "fixed": [{"rule": "unlabeled-form-input", "node": "0.4", "message": "gone"}], "unchanged": 2});
+        let (out, calls) = run_with(&["audit", "booted", "--baseline", "home", "--compare"], answer);
+        assert_eq!(calls[0].1, json!({"device": "booted", "baseline": "home"}));
+        assert!(out.starts_with("known error missing-content-description"), "{out}");
+        assert!(out.contains("fixed unlabeled-form-input 0.4: gone\n"), "{out}");
+        assert!(out.ends_with("0 new, 1 fixed, 2 unchanged since baseline home\npassed via fake\n"), "{out}");
+    }
+
+    #[test]
+    fn record_and_compare_need_a_baseline_and_exclude_each_other() {
+        assert!(Wrap::try_parse_from(["a11y", "audit", "booted", "--record"]).is_err());
+        assert!(Wrap::try_parse_from(["a11y", "audit", "booted", "--baseline", "b", "--record", "--compare"]).is_err());
     }
 }

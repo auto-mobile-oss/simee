@@ -17,9 +17,8 @@
 //!   and no entry fails more than `MAX_ATTEMPTS` times.
 //! - `prune-keeps-open`: `prune` drops finished entries only.
 //!
-//! Known bug `stacked-owners` (#3746): an entry settled while another owner's newer open entry
-//! covers the same setting is judged against that owner's write, so its change can be lost.
-//! A `restore` breach on such a setting is reported as that known bug.
+//! An entry settled while another owner's newer open entry covers the same setting hands its prior
+//! to that entry (`Journal::supersede`, #3746), so the `restore` invariant holds for stacked owners.
 //!
 //! `--plant-bug` writes the prior back without comparing first (no `decide`).
 
@@ -27,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sim_core::journal::{Change, Decision, Entry, Journal, MAX_ATTEMPTS, Prior, State, decide};
+use sim_core::journal::{Change, Decision, Entry, Journal, MAX_ATTEMPTS, Prior, State, Superseded, decide};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World};
 
 const BUG: &str = "write-without-compare";
@@ -83,8 +82,6 @@ pub struct Bench {
     last_outside: BTreeSet<String>,
     /// Settings whose restore an entry gave up on (diverged, abandoned, or pruned while open).
     excused: BTreeSet<String>,
-    /// Settings where an entry was settled under another owner's newer open entry (#3746).
-    stacked: BTreeSet<String>,
 }
 
 pub struct JournalHost;
@@ -110,9 +107,13 @@ impl Bench {
 
     /// `revert_one`: decide, then write and mark, or count a failure.
     fn revert_one(&mut self, e: &Entry, wrote_failed: &mut bool) -> Result<(), Failure> {
-        let entries = self.journal.entries(DEVICE);
-        if entries.iter().any(|n| n.seq > e.seq && n.key == e.key && n.owner != e.owner && n.state.open()) {
-            self.stacked.insert(e.key.clone());
+        match self.journal.supersede(e.seq) {
+            Some(Superseded::HandedDown(_)) => return Ok(()),
+            Some(Superseded::Diverged(_)) => {
+                self.excused.insert(e.key.clone());
+                return Ok(());
+            }
+            None => {}
         }
         let current = self.device.get(&e.key).cloned().flatten();
         let decision = if self.planted {
@@ -184,7 +185,6 @@ impl Host for JournalHost {
             outside: BTreeSet::new(),
             last_outside: BTreeSet::new(),
             excused: BTreeSet::new(),
-            stacked: BTreeSet::new(),
         })
     }
 
@@ -266,9 +266,6 @@ impl Host for JournalHost {
                             continue;
                         }
                         let (now, was) = (b.device.get(key).cloned().flatten(), b.initial.get(key).cloned().flatten());
-                        if now != was && b.stacked.contains(key) {
-                            return Err(Failure::known_bug("stacked-owners").with_issue("#3746"));
-                        }
                         if now != was {
                             let entries: Vec<Value> = b.journal.entries(DEVICE).iter().map(|e| e.to_json(true)).collect();
                             return Err(breach(

@@ -10,6 +10,7 @@ pub mod bundle;
 pub mod capability;
 mod chat_scroll;
 mod check_pattern;
+pub mod compose_export;
 pub mod conflict;
 pub mod contract;
 mod derive;
@@ -44,6 +45,7 @@ mod strings;
 mod template;
 mod timers;
 pub mod validate;
+pub mod web_export;
 mod widgets;
 
 pub use validate::{ValidationError, ValidationOptions, validate_spec, validate_spec_bytes, validate_value};

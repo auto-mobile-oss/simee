@@ -98,6 +98,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // except `ui_updates {relaunch: true}`, which terminates an untraced app and launches it again
         // (`call_effect`).
         "ui_updates" | "a11y_tree" | "a11y_element" => Read,
+        // The same read, and a baseline file of simee's own that only `mode: record` writes (#672).
+        "a11y_audit" => Read,
         // ART's method tracing of the app for the window: a profiler on the app, nothing kept on the device.
         "method_trace" => Read,
         // Samples the vCPUs from the hypervisor: nothing changes in the guest but kptr_restrict,
@@ -190,9 +192,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // simee's own Xcode pin (#866): a read with no parameters; setting it changes only simee's and its children's `DEVELOPER_DIR`.
         "tooling_xcode" => Set,
         "perf_baseline" => Destroy,
-        "help" | "identity" | "host" | "doctor" | "devices_usage" | "memory_sample" | "form_factors" | "devices" | "runtimes"
-        | "device_types" | "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "apps"
-        | "ca_debug_state" | "logs" | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic"
+        "help" | "identity" | "host" | "doctor" | "devtools" | "devices_usage" | "memory_sample" | "form_factors" | "devices"
+        | "runtimes" | "device_types" | "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats"
+        | "apps" | "ca_debug_state" | "logs" | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic"
         | "containers" | "ls" | "read" | "du" | "crash_reports" | "failures_watch" | "logs_watch" | "info" | "defaults_read"
         | "network_state" | "network_flows" | "network_env" | "audio_state" | "settle" | "admission_check" | "camera_sources"
         | "camera_links" | "links" | "link_status" => Read,
@@ -210,7 +212,12 @@ pub fn effect(method: &str) -> Option<Effect> {
         "plan_cancel" => Set,
         // `pools` reads files and the farm; `pool_run` boots, parks and shuts down the pool's members (#3435).
         "pools" => Read,
+        // Reads the clip files and `docs/benchmarks.md`; nothing is written or rendered (#3605).
+        "demo_list" => Read,
         "pool_run" => Act,
+        // `pool_set` writes the pool's file, replacing the one there; `pool_delete` shuts down its idle members and removes its files (#2466).
+        "pool_set" => Set,
+        "pool_delete" => Destroy,
         // `sessions` reads the store; opening takes a lease and may boot, closing resets the device (#3434).
         "sessions" => Read,
         "session_open" | "session_close" => Act,
@@ -619,8 +626,8 @@ impl Group {
 pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
-        "help" | "identity" | "host" | "doctor" | "devices_usage" | "memory_sample" | "farm_status" | "farm_ceiling" | "scene_get"
-        | "scene_set" | "scene_describe" | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "scene_record"
+        "help" | "identity" | "host" | "doctor" | "devtools" | "devices_usage" | "memory_sample" | "farm_status" | "farm_ceiling"
+        | "scene_get" | "scene_set" | "scene_describe" | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "scene_record"
         | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_install"
         | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "tooling_xcode"
         | "tooling_sdk" | "storage" | "reclaim" | "storage_mark" => Host,
@@ -631,11 +638,11 @@ pub fn group(method: &str) -> Option<Group> {
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs"
-        | "logs_watch" | "ui_updates" | "a11y_tree" | "a11y_element" | "method_trace" | "observe" | "watch" | "observe_stop"
-        | "profile_vm" | "sdk_events" | "hit_test" | "foreground" | "highlight" | "screenshot_compare" | "screen_compare" | "gym_check" => {
-            Observe
-        }
-        "plan_run" | "plan_status" | "plan_cancel" | "pools" | "pool_run" | "session_open" | "session_close" | "sessions" => Host,
+        | "logs_watch" | "ui_updates" | "a11y_tree" | "a11y_element" | "a11y_audit" | "method_trace" | "observe" | "watch"
+        | "observe_stop" | "profile_vm" | "sdk_events" | "hit_test" | "foreground" | "highlight" | "screenshot_compare"
+        | "screen_compare" | "gym_check" => Observe,
+        "plan_run" | "plan_status" | "plan_cancel" | "pools" | "demo_list" | "pool_run" | "pool_set" | "pool_delete" | "session_open"
+        | "session_close" | "sessions" => Host,
         "sdk_request" | "sdk_capabilities" => Debug,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"

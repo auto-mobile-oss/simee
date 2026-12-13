@@ -139,6 +139,8 @@ struct Inner {
     base: EncoderConfig,
     runner: Mutex<Option<Runner>>,
     controls: Controls,
+    /// The longest gap requests wait out ([`KEYFRAME_GAP`] unless the hub was given another).
+    gap: Duration,
     state: Mutex<State>,
 }
 
@@ -152,6 +154,11 @@ impl Hub {
     /// A hub over the loop `runner` runs, on `config`; the thread starts with the first
     /// subscriber.
     pub fn open_with(key: impl Into<String>, config: EncoderConfig, runner: Runner) -> Hub {
+        Hub::open_with_gap(key, config, runner, KEYFRAME_GAP)
+    }
+
+    /// [`Hub::open_with`] whose requests wait `gap` (not [`KEYFRAME_GAP`]) between IDRs.
+    fn open_with_gap(key: impl Into<String>, config: EncoderConfig, runner: Runner, gap: Duration) -> Hub {
         let state = State {
             phase: Phase::Idle,
             slots: Vec::new(),
@@ -169,6 +176,7 @@ impl Hub {
                 base: config,
                 runner: Mutex::new(Some(runner)),
                 controls: Controls::default(),
+                gap,
                 state: Mutex::new(state),
             }),
         }
@@ -326,8 +334,8 @@ fn effective_interval(st: &State) -> Option<Duration> {
 
 /// The gap requests wait out: [`KEYFRAME_GAP`], or less for a subscriber that wants IDRs more
 /// often than that.
-fn keyframe_gap(st: &State) -> Duration {
-    KEYFRAME_GAP.min(effective_interval(st).unwrap_or(st.in_force.keyframe_interval))
+fn keyframe_gap(st: &State, gap: Duration) -> Duration {
+    gap.min(effective_interval(st).unwrap_or(st.in_force.keyframe_interval))
 }
 
 impl Inner {
@@ -393,7 +401,7 @@ impl Inner {
         });
         st.key_wanted |= want_key;
         // A request that waited out the gap goes to the encoder now.
-        if st.key_wanted && st.last_key.is_none_or(|last| pts.saturating_sub(last) >= keyframe_gap(&st)) {
+        if st.key_wanted && st.last_key.is_none_or(|last| pts.saturating_sub(last) >= keyframe_gap(&st, self.gap)) {
             st.key_wanted = false;
             self.controls.request_keyframe();
         }
@@ -433,7 +441,7 @@ impl Inner {
     /// waits for the first unit past the gap (see [`Inner::deliver`]), or any IDR before that.
     fn request_keyframe(&self) {
         let mut st = self.lock();
-        let due = st.last_key_at.is_none_or(|at| at.elapsed() >= keyframe_gap(&st));
+        let due = st.last_key_at.is_none_or(|at| at.elapsed() >= keyframe_gap(&st, self.gap));
         if due {
             st.key_wanted = false;
             self.controls.request_keyframe();
@@ -580,11 +588,19 @@ pub struct Unshared {
 #[derive(Default)]
 pub struct Hubs {
     hubs: Mutex<HashMap<String, Hub>>,
+    /// The gap the hubs it opens wait between requested IDRs; `None` is [`KEYFRAME_GAP`].
+    keyframe_gap: Option<Duration>,
 }
 
 impl Hubs {
     pub fn new() -> Hubs {
         Hubs::default()
+    }
+
+    /// Hubs that wait `gap` (not [`KEYFRAME_GAP`]) between requested IDRs, so a test needn't
+    /// wait out a second per request.
+    pub fn with_keyframe_gap(gap: Duration) -> Hubs {
+        Hubs { keyframe_gap: Some(gap), ..Hubs::default() }
     }
 
     /// This process's registry.
@@ -624,7 +640,7 @@ impl Hubs {
             }
         }
         let (encoder, runner) = open();
-        let hub = Hub::open_with(key, encoder, runner);
+        let hub = Hub::open_with_gap(key, encoder, runner, self.keyframe_gap.unwrap_or(KEYFRAME_GAP));
         let sub = hub.subscribe(config)?;
         hubs.insert(key.to_owned(), hub);
         Ok(Ok(sub))
@@ -1090,6 +1106,19 @@ mod tests {
         let late = hub.subscribe(SubscriberConfig::default()).expect("late");
         assert!(late.recv_timeout(WAIT).expect("an IDR").keyframe, "a join is not held to the gap");
         assert!(sub.sharing().is_shared() && late.sharing().is_shared(), "both see the encoder shared");
+    }
+
+    #[test]
+    fn hubs_open_hubs_with_the_gap_they_were_given_and_the_real_one_by_default() {
+        let gap_of = |hubs: &Hubs| {
+            let rig = rig();
+            let shared = hubs.subscribe("dev", &Want::default(), SubscriberConfig::default(), || runner_for(&rig)).expect("subscribe");
+            let Ok(_sub) = shared else { panic!("the hub is shared") };
+            let hubs = hubs.hubs.lock().expect("hubs");
+            hubs.get("dev").expect("hub").inner.gap
+        };
+        assert_eq!(gap_of(&Hubs::new()), KEYFRAME_GAP);
+        assert_eq!(gap_of(&Hubs::with_keyframe_gap(ms(100))), ms(100));
     }
 
     #[test]

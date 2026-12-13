@@ -13,6 +13,7 @@ use sim_host::admission::{Admission, Clock, HostState, Item, Limits, Paced, Prof
 
 use crate::params::{need_str, opt_bool, opt_form_factor, opt_platform, str_param};
 use crate::park::Prior;
+use crate::prefs::SessionExt as _;
 use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step, has_call_hooks, interruptible_watching};
 
 /// (method, parameters, description). `device` is a UDID, a name, or `booted`. [`platforms`]
@@ -32,14 +33,27 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          frequency caps, throttle events), power (source, battery, Low Power Mode or platform profile), 1/5/15-minute averages from a \
          1 s ring (with time spent in each thermal state), the load trend, and an admit/hold/backoff verdict with every reason; `hogs` lists host processes outside the devices that spin \
          (30% of a core for 30 s) or respawn (4+ a minute), known daemons with a `hint` for the host's OS (bluetoothd on Linux and macOS; WirelessRadioManagerd and mds/mdworker on macOS), \
-         and a known one holds the verdict as `host_daemon:<name>` (Linux; `hogs_unavailable` says why not on macOS yet)",
+         and a known one holds the verdict as `host_daemon: ...` (Linux and macOS; on macOS without root, other users' processes are judged by respawns only, as `hogs_note` says)",
+    ),
+    (
+        "devtools",
+        "panel?, min_level?(trace|debug|info|warn|error), target?, find?, regex?, case?, limit?",
+        "A panel of the desktop's DevTools host (#3862), as its JSON snapshot: the host docks in simee's own window in a desktop built \
+         with the `devtools` feature (`--features devtools`; release builds don't contain it) and publishes its panels under `<state dir>/devtools/` \
+         (private files) while it runs. With no `panel`, lists them (`console`: simee's own log; `state`: the window's state tree; `actions`: dispatched actions and the pause gate; `elements`: the window's element tree) with the host's pid and the age of what \
+         it published. `console` returns its event ring from launch: ring {capacity, len, dropped, next_seq}, the filter applied, `shown` \
+         and the newest `limit` (default 200, at most 1000) events {seq, at_ms, level, target, message, fields}; `min_level` shows that level and \
+         worse, `target` (comma separated) only targets containing one of the texts, `find` only events containing the text (`regex: true`: \
+         matching the pattern; `case: true`: case sensitive). Events were redacted as they entered the ring: credential-shaped fields and \
+         token-shaped strings are masked, so no snapshot carries one. `actions` returns ring {capacity, len, dropped, next_seq}, gate {paused, held, overflowed}, `measured`, `unchanged`, `shown` and the newest `limit` actions {seq, at_ms, name, summary, duration_us, changed, stepped} (`find` matches name or summary); `state` returns `tree`, published while the host is open. `elements` returns the presented frame's elements {index, parent, depth, path, key, role, label, text, rect} (`find` matches path, key, role, label or text, any case; `limit` default 300, at most 1500), `shown`, `count`, `truncated`, the `lint` (unkeyed controls, duplicate keys) and `selected`; `panel: styles` (not listed, answered from the Elements panel) returns the selected element's `box` (rect, padding and border, margin, clip, scroll offset, layer) and `styles` (fill, border and text colors, font, radius, each with its theme token), and fails when nothing is selected (Inspect, then press an element in the window). With no host running, or none for 15 s, it fails and says how to \
+         start one. Read only; one path (the host's own files): no stock tool has one, so `backend` does not apply",
     ),
     (
         "doctor",
         "",
         "This host against the support matrix and the setup both platforms need (#2382): read only, nothing changes and nothing touches \
          the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm \
-         {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, features (each of the matrix's rows, on or \
+         {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or \
          off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host \
          (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD \
          home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is \
@@ -459,11 +473,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "scene_record",
         "script?|demo?(phone_tour|foldable_tour|dual_screen|row), device, devices?, output, source?, dry_run?, stop?, status?",
-        "Renders a scene timeline to a video in software, with no window and no GPU (docs/research/3d-capture.md, gap 4): `scene_play`'s \
+        "Renders a scene timeline to a video, in software with no window and no GPU by default (docs/research/3d-capture.md, gap 4) or on the desktop's GPU renderer (`output.renderer`): `scene_play`'s \
          `script` or `demo`, on the take's own clock, so frame `i` is at `i / fps` and a take is the same on any host and any run, down to the MP4's bytes where OpenH264 encodes it (one encoder thread, so the host's core count can't change the slices; VideoToolbox's bytes are its own). Each step \
          is applied at its planned time over its own duration and ease, starting from the scene `scene_set` keeps (which a take leaves as it \
          is); each frame is `scene_render`'s picture of `device` at that moment (studio light, no environment). `output` is `{path?, \
-         frames_dir?, fps?(30, at most 60), width?(1280), height?(800), renderer?(auto|software), codec?(h264|hevc_main10|prores_4444|prores_4444_xq), \
+         frames_dir?, fps?(30, at most 60), width?(1280), height?(800), renderer?(auto|gpu|software), codec?(h264|hevc_main10|prores_4444|prores_4444_xq), \
          bitrate?, crf?, supersample?(1 to 4, 2), png_depth?(8|16)}`: `path` an H.264 .mp4 (VideoToolbox on macOS, \
          OpenH264 on Linux and Windows builds with the `openh264` feature; without one the answer is `unsupported`), `frames_dir` a PNG \
          sequence (`frame-000001.png`, ...), either or both. Master output (#3004): `bitrate` is the video's average in bits per second (100000 to \
@@ -473,13 +487,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          pixel). `png_depth` 16 writes `frames_dir`'s PNGs at 16 bits a channel, the shading and the supersampled mean carried in floats (a live \
          screen's picture is 8-bit). `codec` is what `path` is coded as: `h264` (an .mp4, the default), `hevc_main10` (an .mp4) or `prores_4444` and \
          `prores_4444_xq` (a .mov), and needs `path` (a PNG sequence has none); ProRes is 12-bit 4:4:4 from the 16-bit picture, with no `bitrate` or `crf`; `hevc_main10` has no encoder yet and answers `unsupported` \
-         (give `frames_dir` with `png_depth` 16). A take whose peak memory (the size, `supersample`, the frames drawn at once and the encoder, estimated) is over four fifths of what the host has available is refused before it starts, a dry run too, and the answer says what lowers it. `renderer` \"gpu\" isn't built yet. `source` is what the screen shows: \
+         (give `frames_dir` with `png_depth` 16). A take whose peak memory (the size, `supersample`, the frames drawn at once and the encoder, estimated) is over four fifths of what the host has available is refused before it starts, a dry run too, and the answer says what lowers it. `renderer` (#3888) is `auto` (the default: the GPU renderer this process has registered, which the desktop window does, when it is ready and the take needs nothing it lacks, else software, with a warning and `renderer_note` saying why; a process with none, such as the CLI, just notes it), `gpu` (that renderer, else the call goes to a running desktop's socket with its paths made absolute (the answer says `handed_off`), else it is refused) or `software` (the picture as before, byte for byte). The GPU renderer draws one frame at a time in order, draws `studio`, `environment` and `device_finish` steps (the software renderer refuses them) from the device's saved environment read when the take starts, and a device lost partway fails the take under `gpu` and `auto` alike, never switching renderers mid-video. Depth of field (`f_number`, #3003) isn't on the GPU yet: `auto` renders such a take in software and says so, `gpu` refuses it. `source` is what the screen shows: \
          \"synthetic\" (dark glass, the default), \"live\" (the device's screen as it is when the take starts) or `{recording: <id>, from_ms?}` \
          (that recording's frames, each the one at or before its time: a recording of `device`). Steps for another device aren't drawn \
          (a warning says which). Answers `state` (`finished`, `stopped` or `planned`), `path`, `bytes`, `frames_dir`, `frames`, `rendered`, \
-         `fps`, `width`, `height`, `duration_ms`, `renderer` (the one that ran), `supersample`, `codec`, `bitrate` or `crf` (as asked, with `path`), `png_depth` (with `frames_dir`) and `warnings`. `dry_run` plans without rendering; `status` \
+         `fps`, `width`, `height`, `duration_ms`, `renderer` (the one that ran), `renderer_note` (why `auto` fell back), `supersample`, `codec`, `bitrate` or `crf` (as asked, with `path`), `png_depth` (with `frames_dir`) and `warnings`. `dry_run` plans without rendering; `status` \
          says how far the take is, and `stop` ends it at its next batch of frames, keeping the PNGs written. A take moves as the desktop window does: a motion restarts only when its target changes, so overlapping steps land at the same times in both (#2309). \
-         One take at a time \
+         `status` and `stop` act on the take this process runs: a take handed to the desktop (`answer.handed_off`) is read and stopped on the desktop's own socket. One take at a time \
          per process",
     ),
     (
@@ -498,15 +512,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "scene_render",
-        "device, width?(1280), height?(800), hinge?, transparent?, frame?(true), at_ms?, path?; iOS: set?",
+        "device, width?(1280), height?(800), hinge?, transparent?, frame?(true), at_ms?, path?, renderer?(software|auto|gpu); iOS: set?",
         "A software render of `scene_describe`'s scene as PNG (#156): the device's body in its finish under the scene's camera \
          and turn, with the device's screenshot on its screen while it runs (`frame` false, or a device that isn't running: dark \
          glass, and `frame_error` says why). On the stage's color, or `transparent`. PNG to `path`, else base64 in `png`, as \
          `screenshot`; returns `body`, `frame` (whether the screen shows the device's) and `scene_revision`. `at_ms` draws the \
          scene's last change that long after it set off, along its `ease` over its `duration_ms` (the window's in-out over 250 \
          ms for none) from where the scene rested before it, and returns `progress` (0 to 1, eased); without it, where the \
-         change ends. Studio light \
-         only: none of `environment`'s glare or weather, and not the desktop's GPU pixels. Needs no window or GPU",
+         change ends. `renderer` (#3888) is `software` (the default: studio light only, none of `environment`'s glare or weather, byte for byte \
+         what it always drew; needs no window or GPU), `gpu` (the GPU renderer the desktop window registers: its environments, studio and case \
+         color; from a process with none it goes to a running desktop's socket, else is refused) or `auto` (the GPU renderer when this process has one \
+         that is ready, else software, with `renderer_note` saying why; never another process). `gpu` refuses `transparent`, `at_ms` and an open lens's \
+         depth of field (#3003), which `auto` draws in software. Answers `renderer`, the one that ran",
     ),
     (
         "scene_locate",
@@ -1191,12 +1208,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          itself: `prefs_*`, `db_*`, `reset_keychain` and `network_*`. One path (simee's channel): `backend: stock` answers `unsupported`",
     ),
     (
+        "demo_list",
+        "dir?, benchmarks?",
+        "Every demo clip under `dir` (default `demos`; `<area>/<feature>.yaml`, #3605, docs/demos.md) with its feature, title, duration, step count and `needs` (`macos`, `ios-simulator`, \
+         `android-emulator`, or `synthetic` for a clip that boots no device). Each file is parsed and checked: a duration of 5 to 15 s, steps and camera moments inside it, \
+         fixtures from the area's own `<area>:fixtures`, `needs` matching the devices, and every number in the caption found in the row of `benchmarks` the clip names as `benchmark` (default `docs/benchmarks.md` beside `demos`). A clip that fails is \
+         listed with its `error` (line and column for YAML) and counted in `invalid`. A relative `dir` is from the server's directory; symbolic links are skipped. Reads files; renders nothing and needs no device",
+    ),
+    (
         "pools",
         "name?",
         "Each device pool (#3435, docs/design/session-broker.md \"Pool\"): its settings from `<state dir>/broker/pools/<name>.json`, its members and their states \
          (`creating`, `warming`, `idle`, `assigned`, `resetting`, `quarantined`, `destroying`, with `uses`, `idle_since_s`, `parked`, `lost` and the boots that \
          `failures` in a row), the host `verdict` (`held_by` says when the farm's ceiling or an unreadable farm made it a hold) and `next`, the actions the policy \
-         plans on the next pass. Reads files and `farm_status`; boots nothing. Not yet: `pool_set` writes the file (#2466); until then write it by hand. Needs no device",
+         plans on the next pass. Reads files and `farm_status`; boots nothing. `pool_set` writes the file and `pool_delete` removes it. Needs no device",
     ),
     (
         "pool_run",
@@ -1206,6 +1231,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          past `idle_ttl_s`, replaces a member the host no longer lists, retires one at `max_uses`, quarantines a device whose boot failed `quarantine_after` times \
          in a row. A hold or backoff verdict, or a farm at its ceiling, boots nothing. Returns per pool `{verdict, held_by?, actions, booted, failed, quarantined, \
          removed, errors}`. A second `pool_run` on a pool mid-pass answers busy; a device another owner leases is never booted, parked or shut down. Needs no device",
+    ),
+    (
+        "pool_set",
+        "name, platform(android|ios), candidates?, warm_min?, max?, idle_ttl_s?, max_uses?, park?, quarantine_after?",
+        "Make or replace a device pool (#2466): checks the settings as the runner reads them (a name of lowercase letters, digits, `_` and `-`; `candidates` the devices the pool may \
+         boot, taken in order, none twice; `warm_min` and `max` whole numbers, `max` not below `warm_min`; `idle_ttl_s` (default 1800) and `quarantine_after` (default 3) above 0; \
+         `max_uses` default 20; `park` default true) and writes `<state dir>/broker/pools/<name>.json` atomically, every default filled in. A pool of that name is replaced; \
+         its members stay as the book has them. Answers {name, created, path, pool}. Needs no device",
+    ),
+    (
+        "pool_delete",
+        "name, confirm",
+        "Delete a device pool (#2466): refused without `confirm: true`, and while any member is assigned to a session (nothing is shut down then). Otherwise it shuts down the idle and \
+         warming members through `shutdown` and removes `<state dir>/broker/pools/<name>.json` and the pool's member book. It holds the pool's pass lock, so a running `pool_run` answers \
+         busy and none boots into the pool; a member another owner leases, or a shutdown that fails, stops it with the files kept, to try again. Answers {name, shut_down, removed}. Needs no device",
     ),
     (
         "session_open",
@@ -1249,6 +1289,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The deepest accessibility element at a screen pixel (the space tap takes), with its ancestors outermost first (#671): {element, ancestors, center} where \
          element and ancestors are the a11y_tree nodes without children, and center is the pixel at the middle of the element's bounds, which tap activates. \
          element is null when the pixel is outside every element. Reads the whole tree to answer, so it costs what a11y_tree does",
+    ),
+    (
+        "a11y_audit",
+        "device, app?, rules?, baseline?, mode?(compare|record), fail_on?(error|warning|never), display?(main); iOS: set?, backend?(auto|native|stock)",
+        "WCAG rules over the screen's accessibility tree and the screenshot taken with it (#672), the same rules, thresholds and result shape on both platforms: missing-content-description (1.1.1), \
+         touch-target-too-small (2.5.5, 44 dp or pt, from the device's own scale), unlabeled-form-input (3.3.2) and insufficient-contrast (1.4.3, `contrast_check`'s estimator run inside each text element's bounds). \
+         Each finding has rule, severity (error, warning), criterion, node (its a11y_tree id), message, fingerprint (stable across reads of an unchanged screen) and size or contrast {ratio, required, foreground, background}; \
+         errors come first and at most 50 are listed (truncated says what was left out). rules narrows the run to the named ones. A rule that couldn't run says why in not_evaluated (an unknown scale). \
+         baseline names a baseline kept in simee's state directory: mode record saves the run's findings and passes; mode compare (the default with a baseline) adds baseline_diff {new, fixed, unchanged} and fails on new findings only. \
+         passed is false when a finding at fail_on (error by default; warning also fails on warnings; never) is present, or new against the baseline. Not yet: Dynamic Type or font-scale sweeps (text_sizes), appearance both, a region, \
+         WCAG level, and the findings boxed on a screenshot. Reads like a11y_tree (iOS: through observe's helper, or with backend stock the host's accessibility translator; Android: stock path only, `uiautomator dump` over adb, about 2 s, and it refuses backend; native: #2104) and takes one screenshot. \
+         summary lists the rules that ran; a compare judges only the rules that ran now and when the baseline was recorded (baseline.rules), so a narrowed run never reports the others fixed. \
+         Answers {source, passed, fail_on, findings, summary, truncated?, not_evaluated, scale?, baseline?, baseline_diff?}",
     ),
     (
         "tap",
@@ -2058,12 +2111,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "hang_watch",
-        "device, bundle_id | pid, action?(start), threshold_ms?(2000, at least 250), since?, set?",
-        "Watch a running app's main thread for stalls (iOS only). start reads the thread's scheduler state through libproc (a \
-         poll costs microseconds; every second, or twice per threshold under 2 s) and, once it has been running at 50% of a core or \
-         more for threshold_ms, captures its stack with the host's `sample`: one event {seq, kind: \"hang\", pid, stalled_ms, stack} \
-         per stall. status lists the events after `since` (a seq); stop ends the watch and answers its events. Finds CPU-bound \
-         stalls only: a thread blocked on a lock or I/O looks idle. Android: its ANRs are in crash_reports, with the blocking stack",
+        "device, bundle_id | pid, action?(start), since?; iOS: threshold_ms?(2000, at least 250), set?",
+        "Watch a running app for hangs. iOS: start reads the main thread's scheduler state through libproc (a poll costs \
+         microseconds; every second, or twice per threshold under 2 s) and, once it has been running at 50% of a core or \
+         more for threshold_ms, captures its stack with the host's `sample`; finds CPU-bound stalls only. Android: start \
+         watches logcat for the system's own ANR of the app (about 5 s; takes no threshold_ms) and answers its main-thread stack \
+         from /data/anr (rooted images) or the DropBox *_anr entry, also in crash_reports. One event {seq, kind: \"hang\", \
+         pid, stack} per stall. status lists the events after `since` (a seq); stop ends the watch and answers its events. \
+         Android: one path (adb logcat and dumpsys dropbox; no native path yet, #2477)",
     ),
     (
         "mem_meminfo",
@@ -3282,6 +3337,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "identity",
     "host",
     "doctor",
+    "devtools",
     "devices_usage",
     "form_factors",
     "devices",
@@ -3378,6 +3434,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "contrast_check",
     "a11y_tree",
     "a11y_element",
+    "a11y_audit",
     "tap",
     "swipe",
     "scroll",
@@ -3408,6 +3465,8 @@ const ALL_PLATFORMS: &[&str] = &[
     // Over adb on Android (#414); crash reports from the device's DropBox (#158).
     "logs",
     "crash_reports",
+    // iOS: the app's main thread through libproc; Android: the system's ANR from logcat, the trace and DropBox (#184).
+    "hang_watch",
     "processes",
     "kill",
     "exec",
@@ -3525,6 +3584,10 @@ const ALL_PLATFORMS: &[&str] = &[
     // The device pools' members and their runner, over `devices`, `boot_many`, `park` and `shutdown` (`pool_runner.rs`, #3435).
     "pools",
     "pool_run",
+    "pool_set",
+    "pool_delete",
+    // Reads clip files on the host; no device (#3605).
+    "demo_list",
     "session_open",
     "session_close",
     "sessions",
@@ -5393,6 +5456,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::plan_run::is_method(m) => crate::plan_run::call(s, m, p),
         // Calls the table for `devices`, `farm_status` and each boot, park and shutdown; names no device (#3435).
         m if crate::pool_runner::is_method(m) => crate::pool_runner::call(s, m, p),
+        m if crate::demo_list::is_method(m) => crate::demo_list::call(s, m, p),
         // Calls the table for `devices`, `farm_status`, `boot`, `reset` and `device_lease`; names no device itself (#3434).
         m if crate::session_broker::is_method(m) => crate::session_broker::call(s, m, p),
         // Resolves `device` itself, then asks the app's connection on the SDK channel (#3338).
@@ -5432,6 +5496,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         "identity" => Ok(crate::identity().clone()),
         m if m == crate::certs::HOST_METHOD => crate::certs::host_report(),
         "doctor" => crate::doctor::call(s, p),
+        m if crate::devtools::is_method(m) => crate::devtools::call(p),
         "host" => serde_json::to_value(sim_host::global().report(sim_host::Thresholds::default())).map_err(|e| e.to_string()),
         "devices_usage" => crate::usage::devices_usage(s),
         m if crate::ios_memory::is_method(m) => crate::ios_memory::call(m, p),
@@ -8582,6 +8647,11 @@ pub(crate) mod tests {
             "reset" => vec![("action", json!("forget"))],
             // `task | checks`: a check of the agent's answer, which reads no device; a dummy task is no file.
             "gym_check" => vec![("checks", json!([{"answer": {"equals": "x"}}]))],
+            // The shipped clips and the benchmarks file: the call reads files, so it needs ones that exist.
+            "demo_list" => vec![
+                ("dir", json!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../demos"))),
+                ("benchmarks", json!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/benchmarks.md"))),
+            ],
             // `plan`: a plan's YAML; the run id is the one `plan_status` and `plan_cancel` need.
             "plan_run" => vec![("plan", json!("name: t\nsteps:\n  - tool: pressButton\n    button: home\n"))],
             "plan_status" | "plan_cancel" => vec![("run", json!("nosuchrun"))],
@@ -8782,6 +8852,10 @@ pub(crate) mod tests {
         ),
         ("record_save", "needs an armed ring, which starts an encoder: record/ring_tests.rs runs it on fakes"),
         ("farm_ceiling", "writes the host's farm state: the farm tests run it on a directory of their own"),
+        (
+            "devtools",
+            "reads the desktop host's published file, which a test machine has none of: devtools.rs runs it on a directory of its own",
+        ),
         ("boot", "starts or stops emulators: the fake's advertisement names this process"),
         ("boot_many", "starts emulators"),
         (
@@ -8816,6 +8890,7 @@ pub(crate) mod tests {
         ("mem_vmmap", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
         ("mem_meminfo", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
         ("mem_alloc_sites", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
+        ("hang_watch", "needs a running app (the probe's `a` is no package): android_hang.rs runs it on a fake guest"),
         (
             "network_flows",
             "every parameter is optional, and it lists the inspection proxy's log, which needs network_inspect on: android_net.rs runs it",

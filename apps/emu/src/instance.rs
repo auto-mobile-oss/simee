@@ -106,8 +106,12 @@ fn logcat_filter(avd: &Avd, opts: &Opts) -> String {
 #[cfg(boots)]
 pub struct Instance {
     avd: Avd,
-    /// Console port (the `emulator-<port>` serial); adb listens on port + 1.
+    /// Console port (the `emulator-<port>` serial).
     pub console_port: u16,
+    /// adb's port: the console port + 1, or the second of `-ports`.
+    pub adb_port: u16,
+    /// `-id`: the instance id the advertisement shows (the AVD name when unset).
+    pub instance_id: Option<String>,
     /// Latest guest frame, when host rendering is on.
     pub display: Option<std::sync::Arc<emu_vmm::display::FrameStore>>,
     gpu_lib64: Option<PathBuf>,
@@ -159,6 +163,9 @@ pub struct Instance {
     pub balloon: Option<std::sync::Arc<emu_vmm::virtio::balloon::Control>>,
     /// The adb port, bound for the life of the process so a guest reset reboots on it.
     adb: std::sync::Arc<emu_vmm::pipe::adb::AdbListener>,
+    /// `-shell`: host input for the guest console, which each boot's UART attaches to.
+    #[cfg_attr(not(hv), allow(dead_code))]
+    pub console_in: Option<std::sync::Arc<emu_vmm::devices::pl011::ConsoleIn>>,
     _lock: Option<File>,
     /// This process's claim on its console port ([`claim_port`]).
     _port_claim: File,
@@ -308,7 +315,7 @@ impl Instance {
         // the boot before it wrote, panic text included.
         let console_log = emu_avd::private::private_file(&dir.join("console.log"))
             .with_context(|| format!("creating {}", dir.join("console.log").display()))?;
-        let adb_port = console_port + 1;
+        let adb_port = opts.adb_port.unwrap_or(console_port + 1);
         let adb = emu_vmm::pipe::adb::AdbListener::bind(adb_port).with_context(|| format!("binding adb port {adb_port}"))?;
         // The KVM backend builds its machine without the renderer so far (#2239): there the boot
         // has no host graphics, and Android doesn't finish booting without them (#2270).
@@ -318,10 +325,17 @@ impl Instance {
         } else if cfg!(boots) && gpu_lib64.is_none() {
             eprintln!("emu: {NO_RENDERER_SDK}");
         }
-        if opts.verbose
-            && let Some(lib64) = &gpu_lib64
-        {
-            eprintln!("emu: gfxstream renderer from {}", lib64.display());
+        if let Some(lib64) = &gpu_lib64 {
+            // The choice is said without -verbose when it is the fork's, or when a source was
+            // passed over (SIMEE_RENDERER_SOURCE=fork with the fork not installed: Google's loads).
+            let choice = avd.sdk_root.as_deref().and_then(emu_sdk::renderer::choose_lenient).filter(|c| &c.lib64 == lib64);
+            match choice {
+                Some(c) if opts.verbose || !c.skipped.is_empty() || c.source == emu_sdk::renderer::Source::Fork => {
+                    eprintln!("emu: gfxstream renderer from {} ({})", lib64.display(), renderer_why(&c));
+                }
+                None if opts.verbose => eprintln!("emu: gfxstream renderer from {}", lib64.display()),
+                _ => {}
+            }
         }
         #[cfg(hv_hvf)]
         if let Some(lib64) = &gpu_lib64
@@ -397,6 +411,8 @@ impl Instance {
         Ok(Instance {
             avd: avd.clone(),
             console_port,
+            adb_port,
+            instance_id: opts.instance_id.clone(),
             display,
             gpu_lib64,
             inputs: Default::default(),
@@ -419,6 +435,7 @@ impl Instance {
             car: avd.is_car().then(Default::default),
             balloon: (cfg!(hv) && opts.balloon).then(Default::default),
             adb: std::sync::Arc::new(adb),
+            console_in: opts.shell.then(Default::default),
             _lock: lock,
             _port_claim: port_claim,
             console_log,
@@ -483,7 +500,8 @@ impl Instance {
         }
         let initrd = plan.initrd()?;
         let log = self.console_log.try_clone().context("console.log")?;
-        let console: Box<dyn Write + Send> = if opts.show_kernel { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
+        let console: Box<dyn Write + Send> =
+            if opts.show_kernel || opts.shell { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
         let logcat = self.logcat.clone();
 
         Ok(emu_vmm::MachineConfig {
@@ -548,8 +566,14 @@ impl Instance {
                 let authorize = self.first_boot_key.clone().filter(|f| f.pending());
                 let serial = format!("emulator-{}", self.console_port);
                 let booted = self.booted.clone();
+                let adb = self.delay_adb(opts);
                 Some(std::sync::Arc::new(move |event: &str| {
                     if event == "bootcomplete" {
+                        // `-delay-adb`: held clients go to adbd now (the first-boot key push
+                        // below needs adb too).
+                        if let Some(adb) = &adb {
+                            adb.open();
+                        }
                         if let Some(a) = &authorize {
                             let _ = a.on_boot_completed(serial.clone(), started.elapsed());
                             return;
@@ -571,6 +595,7 @@ impl Instance {
                 Some(std::sync::Arc::new(move |i| *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(i)))
             },
             console,
+            console_in: self.console_in.clone(),
             logcat,
             launched: opts.verbose.then_some(launched),
         })
@@ -601,7 +626,8 @@ impl Instance {
         }
         let initrd = plan.initrd()?;
         let log = self.console_log.try_clone().context("console.log")?;
-        let console: Box<dyn Write + Send> = if opts.show_kernel { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
+        let console: Box<dyn Write + Send> =
+            if opts.show_kernel || opts.shell { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
         let icd = if opts.gpu.as_deref() == Some("lavapipe") { emu_gfxstream::Icd::Lavapipe } else { emu_gfxstream::Icd::SwiftShader };
         let (w, h, _) = self.avd.lcd();
         let gpu = self.gpu_lib64.as_ref().zip(self.display.as_ref()).map(|(lib64, display)| emu_vmm::soft::Gpu {
@@ -613,6 +639,7 @@ impl Instance {
             verbose: opts.verbose,
         });
         let started = std::time::Instant::now();
+        let adb = self.delay_adb(opts);
         Ok(emu_vmm::soft::Config {
             qemu,
             // Short: unix socket paths are limited to 108 bytes.
@@ -629,6 +656,9 @@ impl Instance {
             boot_props: plan.boot_props,
             on_guest_event: Some(std::sync::Arc::new(move |event: &str| {
                 if event == "bootcomplete" {
+                    if let Some(adb) = &adb {
+                        adb.open();
+                    }
                     // On stdout, like the launch line: tools can watch for it.
                     println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
                 }
@@ -947,6 +977,12 @@ pub fn renderer(avd: &Avd) -> Option<PathBuf> {
     avd.sdk_root.as_deref().and_then(emu_sdk::renderer::find_lib64)
 }
 
+/// Why a renderer was chosen, with what was passed over (a preferred source not installed, one
+/// built for another architecture): the boot's plan line and its stderr note.
+fn renderer_why(c: &emu_sdk::renderer::Choice) -> String {
+    if c.skipped.is_empty() { c.reason.clone() } else { format!("{}; passed over: {}", c.reason, c.skipped.join("; ")) }
+}
+
 fn is_xr(avd: &Avd) -> bool {
     avd.profile().kind.sub_platform == SubPlatform::Android(AndroidOs::Xr)
 }
@@ -1063,7 +1099,7 @@ impl BootPlan {
             screen: avd.lcd(),
             renderer_why: renderer.as_ref().and_then(|r| {
                 let c = avd.sdk_root.as_deref().and_then(emu_sdk::renderer::choose_lenient)?;
-                (&c.lib64 == r).then_some(c.reason)
+                (&c.lib64 == r).then(|| renderer_why(&c))
             }),
             renderer,
             sound: virtio_snd,
@@ -1396,6 +1432,21 @@ fn intel_hda(avd: &Avd, virtio_snd: bool, hda_override: Option<&str>) -> bool {
     }
 }
 
+#[cfg(boots)]
+impl Instance {
+    /// `-delay-adb`: holds adb clients from now (a boot starting) until the guest reports boot
+    /// completed, and returns the listener to open then; None without the flag.
+    fn delay_adb(&self, opts: &Opts) -> Option<std::sync::Arc<emu_vmm::pipe::adb::AdbListener>> {
+        opts.delay_adb.then(|| {
+            self.adb.hold();
+            self.adb.clone()
+        })
+    }
+}
+
+/// The guest's `ro.serialno` unless `-android-serialno` says otherwise.
+const DEFAULT_SERIALNO: &str = "EMULATOR0EMURS0";
+
 fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
     let (w, h, _density) = avd.lcd();
     let mut bc = BootConfig::new();
@@ -1403,7 +1454,7 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
         .set("androidboot.boot_devices", if avd.is_x86_64() { emu_vmm::layout::x86::BOOT_DEVICES } else { "a003600.virtio_mmio" })
         .set("androidboot.qemu", "1")
         .set("androidboot.qemu.avd_name", avd.name.as_str())
-        .set("androidboot.serialno", "EMULATOR0EMURS0")
+        .set("androidboot.serialno", opts.serialno.as_deref().unwrap_or(DEFAULT_SERIALNO))
         .set("androidboot.veritymode", "enforcing")
         .set("androidboot.dalvik.vm.heapsize", "576m")
         .set("androidboot.logcat", logcat_filter(avd, opts))
@@ -1411,6 +1462,10 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
         .set("androidboot.qemu.vsync", avd.vsync_hz().to_string())
         .set("androidboot.qemu.settings.system.screen_off_timeout", "2147483647")
         .set("androidboot.opengles.version", "196609");
+    if opts.shell {
+        // `-shell`: init starts its `console` service on this tty (stock 37.2.13 sets the same).
+        bc.set("androidboot.console", if avd.is_x86_64() { "ttyS0" } else { "ttyAMA0" });
+    }
     if graphics {
         if pipe_gles(avd) {
             // The GLES encoder over the goldfish pipe, no virtio-gpu (see `pipe_gles`), with
@@ -1832,6 +1887,24 @@ mod tests {
     use emu_avd::{Env, NewAvd};
 
     use super::*;
+
+    /// A fallback says what was passed over: SIMEE_RENDERER_SOURCE=fork with no fork installed
+    /// boots on Google's and the plan line says why.
+    #[test]
+    fn renderer_why_names_what_was_passed_over() {
+        let mut c = emu_sdk::renderer::Choice {
+            lib64: PathBuf::from("/sdk/emulator/lib64"),
+            source: emu_sdk::renderer::Source::SdkPackage,
+            reason: "the SDK's emulator package, r37.3.10".into(),
+            skipped: Vec::new(),
+        };
+        assert_eq!(renderer_why(&c), "the SDK's emulator package, r37.3.10");
+        c.skipped.push("the gfxstream fork release is preferred but not installed (emu -provision-renderer)".into());
+        assert_eq!(
+            renderer_why(&c),
+            "the SDK's emulator package, r37.3.10; passed over: the gfxstream fork release is preferred but not installed (emu -provision-renderer)"
+        );
+    }
 
     /// An SDK with one image per form factor (its tag, `build.prop` and `advancedFeatures.ini`
     /// as the real images have them) and an AVD made from each the way `emu -create-avd` does.
@@ -2437,6 +2510,14 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         let normal = BootPlan::new(&avd, &Opts::default(), None);
         assert!(normal.debug_boot.is_none());
         assert_eq!(bc(&normal, "androidboot.verifiedbootstate"), None);
+        // `-android-serialno` is the guest's serial; without it the board's default stays.
+        assert_eq!(bc(&normal, "androidboot.serialno").as_deref(), Some(DEFAULT_SERIALNO));
+        let serial = Opts { serialno: Some("FARM-7".into()), ..Opts::default() };
+        assert_eq!(bc(&BootPlan::new(&avd, &serial, None), "androidboot.serialno").as_deref(), Some("FARM-7"));
+        // `-shell` names the console tty, as stock does; without it there is none.
+        assert_eq!(bc(&normal, "androidboot.console"), None);
+        let shell = Opts { shell: true, ..Opts::default() };
+        assert_eq!(bc(&BootPlan::new(&avd, &shell, None), "androidboot.console").as_deref(), Some("ttyAMA0"));
         let initrd = normal.initrd().expect("initrd");
         assert!(initrd.starts_with(b"x") && initrd.ends_with(b"#BOOTCONFIG\n"), "ramdisk, then bootconfig");
 

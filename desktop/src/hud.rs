@@ -9,6 +9,8 @@
 //!   console for its rollup once a second ([`Feed`]), and stops when the HUD is hidden.
 //! - **View:** the frames this window took for the device in the last second, labeled `view`,
 //!   so a slow device is told apart from a slow window.
+//! - **Zero-copy:** of those, the Android frames shown straight from emu's IOSurfaces (`emu -gpu
+//!   metal`, #1642), each a readback and a copy that didn't happen; said only when there are some.
 //!
 //! It is drawn by Rune over the stage, never into the device's frames (screenshots, streams and
 //! recordings don't have it), and it is inert: touches, drags and keys pass through it to the
@@ -39,15 +41,24 @@ pub enum Readout {
     Waiting,
     /// The device's frames: `fps` in the last second (`idle` when none), `long` over the window,
     /// and the frames this window took in the last second. `lost` is an Android device's ring
-    /// reader's `(superseded, torn)` frame counts so far (#1618), none for iOS.
-    Live { fps: u32, idle: bool, long: u32, view: Option<u32>, lost: Option<(u64, u64)> },
+    /// reader's `(superseded, torn)` frame counts so far (#1618), none for iOS. `zero_copy` is
+    /// the view's frames in the last second that came as emu's surfaces (#1642).
+    Live { fps: u32, idle: bool, long: u32, view: Option<u32>, lost: Option<(u64, u64)>, zero_copy: Option<u32> },
     /// The monitor can't be read, and why (shown as `—`, never as a different layout).
     Unavailable(String),
 }
 
 impl Readout {
     fn of(r: &Rollup, view: Option<u32>, lost: Option<(u64, u64)>) -> Readout {
-        Readout::Live { fps: r.fps.round() as u32, idle: r.idle, long: r.long, view, lost }
+        Readout::Live { fps: r.fps.round() as u32, idle: r.idle, long: r.long, view, lost, zero_copy: None }
+    }
+
+    /// This readout with the view's zero-copy rate (frames a second shown from emu's surfaces).
+    fn with_zero_copy(self, rate: Option<u32>) -> Readout {
+        match self {
+            Readout::Live { fps, idle, long, view, lost, .. } => Readout::Live { fps, idle, long, view, lost, zero_copy: rate },
+            other => other,
+        }
     }
 
     /// The first line: the rate, `idle` for a still screen, `—` when unknown.
@@ -61,6 +72,14 @@ impl Readout {
 
     /// The second line: long frames over the window and the view's rate, or why it's unknown.
     pub fn detail(&self) -> String {
+        let line = self.counts();
+        match self {
+            Readout::Live { view: Some(_), zero_copy: Some(z), .. } if *z > 0 => format!("{line} · zero-copy {z}"),
+            _ => line,
+        }
+    }
+
+    fn counts(&self) -> String {
         match self {
             Readout::Live { long, view: Some(v), lost: Some((s, t)), .. } => format!("jank {long} · view {v} · sup {s} · torn {t}"),
             Readout::Live { long, view: Some(v), lost: None, .. } => format!("jank {long} · view {v}"),
@@ -84,7 +103,8 @@ pub enum Source<'a> {
     /// An iOS device's capture-thread monitor, and the frames the window took so far.
     Ios { monitor: &'a Mutex<FrameMonitor>, view_frames: u64 },
     /// An Android device by AVD name, found through `backend` for its console.
-    Android { udid: &'a str, backend: Option<&'a sim_android::Android>, view_frames: u64, lost: (u64, u64) },
+    /// `zero_copy` is how many of `view_frames` came as emu's surfaces.
+    Android { udid: &'a str, backend: Option<&'a sim_android::Android>, view_frames: u64, lost: (u64, u64), zero_copy: u64 },
     /// A headless scene's fixed rollup.
     Fixed(Rollup),
     /// No running device.
@@ -139,6 +159,8 @@ pub struct Hud {
     sampled_at: Option<f64>,
     /// The window's frame count for the device at the last sample, and when.
     view: Option<(u64, f64)>,
+    /// Its zero-copy frame count at the last sample, and when (Android).
+    zero_copy: Option<(u64, f64)>,
     feed: Option<Feed>,
 }
 
@@ -161,6 +183,7 @@ impl Hud {
             self.feed = None;
             self.sampled_at = None;
             self.view = None;
+            self.zero_copy = None;
             return self.readout.take().is_some();
         }
         let since = self.sampled_at.map(|at| t - at);
@@ -178,11 +201,12 @@ impl Hud {
     }
 
     fn sample(&mut self, t: f64, source: Source<'_>) -> Readout {
-        let view = |hud: &mut Hud, frames: u64| {
-            let rate = hud.view.filter(|(n, at)| frames >= *n && t > *at).map(|(n, at)| ((frames - n) as f64 / (t - at)).round() as u32);
-            hud.view = Some((frames, t));
+        let per_second = |last: &mut Option<(u64, f64)>, frames: u64| {
+            let rate = last.filter(|(n, at)| frames >= *n && t > *at).map(|(n, at)| ((frames - n) as f64 / (t - at)).round() as u32);
+            *last = Some((frames, t));
             rate
         };
+        let view = |hud: &mut Hud, frames: u64| per_second(&mut hud.view, frames);
         match source {
             Source::Ios { monitor, view_frames } => {
                 self.feed = None;
@@ -193,16 +217,18 @@ impl Hud {
                     Err(_) => Readout::Unavailable("monitor unreadable".into()),
                 }
             }
-            Source::Android { udid, backend, view_frames, lost } => {
+            Source::Android { udid, backend, view_frames, lost, zero_copy } => {
                 let Some(backend) = backend else { return Readout::Unavailable("no Android SDK".into()) };
                 if self.feed.as_ref().is_none_or(|f| f.udid != udid) {
                     self.feed = Some(Feed::start(backend.clone(), udid));
                     self.view = None;
+                    self.zero_copy = None;
                 }
                 let v = view(self, view_frames);
+                let z = per_second(&mut self.zero_copy, zero_copy);
                 match self.feed.as_ref().and_then(Feed::latest) {
                     None => Readout::Waiting,
-                    Some(Ok(r)) => Readout::of(&r, v, Some(lost)),
+                    Some(Ok(r)) => Readout::of(&r, v, Some(lost)).with_zero_copy(z),
                     Some(Err(why)) => Readout::Unavailable(short_reason(&why)),
                 }
             }
@@ -228,9 +254,13 @@ pub fn poll_main(s: &mut crate::State, t: f64, tx: &mut Tx) -> bool {
     let source = match (&s.live, &s.screen) {
         _ if popped => Source::Nothing,
         (Some(l), _) => Source::Ios { monitor: &l.shared.monitor, view_frames: u64::from(l.shared.frames.load(Ordering::Relaxed)) },
-        (None, Some(sc)) => {
-            Source::Android { udid: &sc.udid, backend: s.android_backend.as_ref(), view_frames: sc.frames_read(), lost: sc.frames_lost() }
-        }
+        (None, Some(sc)) => Source::Android {
+            udid: &sc.udid,
+            backend: s.android_backend.as_ref(),
+            view_frames: sc.frames_read(),
+            lost: sc.frames_lost(),
+            zero_copy: sc.frames_zero_copy(),
+        },
         (None, None) => s.hud_scene.map_or(Source::Nothing, Source::Fixed),
     };
     s.hud.poll(on && !popped, t, source, tx)
@@ -367,6 +397,19 @@ mod tests {
         assert_eq!(clean.detail(), "jank 0 · view 60 · sup 0 · torn 0", "zero is said too: it's the evidence");
         assert_eq!(Readout::of(&rollup(60.0, 0), Some(60), None).detail(), "jank 0 · view 60");
         assert_eq!(Readout::of(&rollup(60.0, 0), None, Some((1, 1))).detail(), "jank 0", "no view rate yet: no counts either");
+    }
+
+    /// #1642: an Android device whose frames come as emu's surfaces says how many of the view's
+    /// frames were zero-copy; a device on pixels (none were) says nothing more than before.
+    #[test]
+    fn an_android_readout_says_its_zero_copy_frames_when_there_are_some() {
+        let surfaces = Readout::of(&rollup(60.0, 0), Some(58), Some((0, 0))).with_zero_copy(Some(58));
+        assert_eq!(surfaces.detail(), "jank 0 · view 58 · sup 0 · torn 0 · zero-copy 58");
+        let pixels = Readout::of(&rollup(60.0, 0), Some(58), Some((0, 0))).with_zero_copy(Some(0));
+        assert_eq!(pixels.detail(), "jank 0 · view 58 · sup 0 · torn 0");
+        let first = Readout::of(&rollup(60.0, 0), None, Some((0, 0))).with_zero_copy(Some(9));
+        assert_eq!(first.detail(), "jank 0", "no view rate yet: no zero-copy rate either");
+        assert_eq!(Readout::Waiting.with_zero_copy(Some(3)), Readout::Waiting);
     }
 
     #[test]

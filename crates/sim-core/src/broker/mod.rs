@@ -5,6 +5,8 @@
 
 pub mod admission;
 pub mod automobile_config;
+#[cfg(test)]
+mod conformance;
 pub mod disposition;
 pub mod incident;
 pub mod loss;

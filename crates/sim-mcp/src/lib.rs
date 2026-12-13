@@ -23,6 +23,7 @@
 pub mod app;
 pub mod audit;
 pub mod backend;
+pub mod daemon;
 #[cfg(test)]
 mod docs_gen;
 pub mod drain;

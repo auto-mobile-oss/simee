@@ -31,16 +31,18 @@ fn anr_frame(process: &str) -> Value {
         "hash": "h", "root": root}]})
 }
 
-/// A reader whose native and stock reads are the same `frame`, recording what each path sent.
+/// A reader whose native and stock reads are `frame` (or `stock` for the stock read when set),
+/// recording what each path sent.
 struct Fake {
     frame: Value,
+    stock: Option<Value>,
     native_fails: bool,
     sent: Vec<String>,
 }
 
 impl Fake {
     fn new(frame: Value) -> Fake {
-        Fake { frame, native_fails: false, sent: Vec::new() }
+        Fake { frame, stock: None, native_fails: false, sent: Vec::new() }
     }
 }
 
@@ -54,7 +56,7 @@ impl Reader for Fake {
     }
     fn observe_stock(&mut self, _: &str) -> Result<Value, String> {
         self.sent.push("dump".into());
-        Ok(self.frame.clone())
+        Ok(self.stock.clone().unwrap_or_else(|| self.frame.clone()))
     }
     fn watch(&mut self, _: &str, _: Automation) -> Result<Box<dyn Stream>, String> {
         Err("no watch".into())
@@ -191,4 +193,32 @@ fn the_method_table_names_android_and_both_backends() {
     assert_eq!(crate::platforms("system_alert"), [Platform::Android]);
     let d = crate::backend::declared("system_alert", Platform::Android).expect("declared");
     assert!(d.mutating, "a call with press changes the device");
+}
+
+/// Camera's location prompt on one API 36 emulator, read by simee's reader and by `uiautomator
+/// dump` (#2431): the parity harness finds no difference once each path's own window ids and node
+/// keys (`parity_ignored`) are left out, for a read and for each press.
+#[test]
+fn recorded_native_and_stock_reads_of_one_prompt_agree() {
+    let native: Value =
+        serde_json::from_str(include_str!("../../sim-a11y/testdata/a11y-observe-android-api36-permission.json")).expect("json");
+    let printed =
+        sim_a11y::uiautomator_wire::split_read(include_str!("../../sim-a11y/testdata/a11y-uiautomator-read-api36-permission.txt"));
+    let stock = sim_a11y::uiautomator_wire::observe_frame(&printed, &sim_a11y::uiautomator_wire::StockRead::default()).expect("a frame");
+    for press in [None, Some("accept"), Some("deny"), Some("Only this time")] {
+        let mut answers = Vec::new();
+        for backend in ["native", "stock"] {
+            let mut f = Fake::new(native.clone());
+            f.stock = Some(stock.clone());
+            let mut p = json!({"device": "pixel", "backend": backend});
+            if let Some(press) = press {
+                p["press"] = json!(press);
+            }
+            answers.push(call(&mut f, p).expect("answered"));
+        }
+        assert_eq!(answers[0]["alert"]["kind"], "location", "{}", answers[0]);
+        assert_ne!(answers[0]["alert"]["window"], answers[1]["alert"]["window"], "each path's own window id");
+        let diffs = sim_core::backend::parity_diff(&answers[0], &answers[1], crate::backend::parity_ignored("system_alert"));
+        assert!(diffs.is_empty(), "{press:?}: {diffs:?}\nnative {}\nstock {}", answers[0], answers[1]);
+    }
 }

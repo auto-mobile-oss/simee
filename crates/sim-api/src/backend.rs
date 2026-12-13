@@ -221,6 +221,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // one path (`uiautomator dump`) and refuses `backend`.
     ("a11y_tree", Platform::Ios, Support::All, Support::All),
     ("a11y_element", Platform::Ios, Support::All, Support::All),
+    // `a11y_audit` (#672) reads the tree as `a11y_tree` does, with the same two readers on iOS (and one on Android).
+    ("a11y_audit", Platform::Ios, Support::All, Support::All),
     // `act` on iOS: its text edits (#2434; native: a tap, key chords and typing through simee's HID,
     // read back through observe's accessibility helper) and its node actions (#2429; native: the
     // accessibility helper's actions, a long press through HID). Stock: none; simctl has no
@@ -408,8 +410,9 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         // dumpsys names no keyboard window and no key label; each path says what it sent.
         "keyboard" => &["window", "return_label"],
         "ime_action" => &["via"],
-        // Each path presses its own way, and the stock dump gives no window title or ids the other lacks.
-        "system_alert" => &["via"],
+        // Each path presses its own way, and names windows and nodes its own way: the reader's window ids and
+        // source node keys, or a dump's hashed window ids and path keys (#2431).
+        "system_alert" => &["via", "window", "key"],
         // Frame times are each encoder's own: the bytes, segments and the span differ between the paths, and so do the
         // ids, the directory and what only the native path has (a lease and a shared encoder).
         "record_start" => {
@@ -516,7 +519,7 @@ mod tests {
             let keyboard =
                 crate::keyboard::is_method(m) && include_str!("keyboard.rs").contains("crate::backend::run(\n                method,");
             // iOS's `a11y_tree` and `a11y_element` run through one call, given the method's name.
-            let a11y = matches!(*m, "a11y_tree" | "a11y_element")
+            let a11y = matches!(*m, "a11y_tree" | "a11y_element" | "a11y_audit")
                 && *platform == Platform::Ios
                 && include_str!("ios.rs")
                     .contains("crate::backend::run(\n            method,\n            sim_core::platform::Platform::Ios,");
