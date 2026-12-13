@@ -64,6 +64,7 @@
 - `test-capture-fixture.sh`: `capture-fixture.py` with a fake adb (scrubbing, JSON still parses, the record) and `check-fixture-provenance.py` on a fixture tree
 - `test-check-map.sh`: `check-map.py` on a fixture tree
 - `test-check-tear.sh`: the `fmt (tear)` and `tear lockfile` commands read out of `check.sh`, run on a fixture workspace: pass when clean, fail on an unformatted model and on a stale lock
+- `test-quality-gate.sh`: `media/quality-gate.sh` on synthetic FFV1 and H.264 videos (identical frames pass, one altered frame, a different frame count and a low SSIM fail, the summary file and `GITHUB_STEP_SUMMARY`); skips with a message when ffmpeg is absent (#3847)
 - `test-pr-wall-time.sh`: `ci/pr-wall-time.py` on saved Actions runs and a synthetic run with skipped jobs: wall time, the last and longest job, queue and run medians and p90
 - `test-pre-push.sh`: `.githooks/pre-push` pushing from a linked worktree with stub checks that commit elsewhere: the branch, `origin/main` and `core.bare` stay put
 - `test-ci-scope.sh`: `ci-scope.py changes` on this tree (and `mac-filter` on a synthetic one): which ci.yml jobs representative paths reach (docs none, macOS-only files no `linux`), and no unresolved names

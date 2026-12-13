@@ -74,6 +74,29 @@ The catalog checks each step's `action`: a `device` step names a method of the A
 (`simee help`), a `scene` step a `scene_play` change. A `window` step's verb belongs to the desktop
 and has no table to check against yet, so it is not checked.
 
+## Render-speed quality gate
+
+A faster render only counts if it looks the same (#3847). `scripts/media/quality-gate.sh` compares a
+new render with the previous master and prints per-stage times as a Markdown table, to
+`$GITHUB_STEP_SUMMARY` when set, else to `--summary FILE`, and always to stdout.
+
+```bash
+scripts/media/quality-gate.sh master.mp4 new.mp4                  # frames must be identical
+scripts/media/quality-gate.sh --mode encoder master.mp4 new.mp4   # the encoder changed
+```
+
+- `identical` (the default) decodes both videos with `ffmpeg -f framemd5` and fails on a different
+  frame count or any frame whose MD5 differs, naming how many differ and the first index. Use it for
+  changes that must not alter a pixel: parallel clips, a cached build, skipped duplicate frames.
+- `encoder` is for changed encoder settings: the candidate's SSIM against the reference must be at
+  least 0.995 (`--ssim-floor`), and its VMAF at least 98 (`--vmaf-floor`) where ffmpeg has `libvmaf`.
+  Without it the summary says VMAF was skipped, never passed. Both videos must be the same size.
+
+Exit status is 0 on a pass, 1 when the gate fails, 2 for a usage error or no ffmpeg.
+`scripts/test-quality-gate.sh` tests it (and skips when ffmpeg is missing). The gate times its own
+stages only; per-stage times for the build, render, encode and upload, the baseline and the target
+total are not recorded yet, and the gate is not wired into CI.
+
 ## Not built yet
 
 - Live takes and replay from a take cached by the hash of the clip's setup and steps, so a clip
