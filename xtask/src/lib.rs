@@ -319,7 +319,12 @@ fn touches_transcribe(changed: &[String]) -> bool {
 /// Whether the change can break `tear/`'s build: its own files, a crate under `crates/` (it path-depends on
 /// most of them, and the rest are their dependencies), or the root manifest and lock (#3778).
 fn touches_tear(changed: &[String]) -> bool {
-    changed.iter().any(|f| f.starts_with("tear/") || f.starts_with("crates/") || f == "Cargo.toml" || f == "Cargo.lock")
+    changed.iter().any(|f| {
+        f.starts_with("tear/")
+            || f.starts_with("crates/")
+            || f.starts_with(".cargo/")
+            || matches!(f.as_str(), "Cargo.toml" | "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml")
+    })
 }
 
 fn touches_desktop(changed: &[String]) -> bool {
