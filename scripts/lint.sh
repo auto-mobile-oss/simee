@@ -18,13 +18,15 @@
 #   - typos: code and docs (_typos.toml)
 #   - actionlint: the workflows, with shellcheck over their `run:` blocks when it is installed
 #   - yamllint: every YAML file (.yamllint.yml)
+#   - provenance: every fixture directory has a provenance.jsonc, bar the baseline's (#4111;
+#     scripts/check-fixture-provenance.py)
 #
 # Shell scripts are the tracked and new files shfmt takes for shell (*.sh, a sh or bash
 # shebang), minus those .editorconfig marks `ignore = true`, so listing them needs shfmt.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
-all=(shellcheck shfmt lychee typos actionlint yamllint)
+all=(shellcheck shfmt lychee typos actionlint yamllint provenance)
 require=0
 changed_only=0
 tools=()
@@ -32,7 +34,7 @@ for a in "$@"; do
   case $a in
     --require) require=1 ;;
     --changed) changed_only=1 ;;
-    shellcheck | shfmt | lychee | typos | actionlint | yamllint) tools+=("$a") ;;
+    shellcheck | shfmt | lychee | typos | actionlint | yamllint | provenance) tools+=("$a") ;;
     *)
       echo "usage: scripts/lint.sh [--require] [--changed] [${all[*]}]..." >&2
       exit 2
@@ -137,6 +139,7 @@ run_shfmt() {
 failed=0
 for tool in "${tools[@]}"; do
   needs=("$tool")
+  [[ $tool == provenance ]] && needs=(python3 git)
   [[ $tool == shellcheck ]] && needs+=(shfmt)
   missing=
   for bin in "${needs[@]}"; do
@@ -162,6 +165,7 @@ for tool in "${tools[@]}"; do
     typos) typos ;;
     actionlint) actionlint ;;
     yamllint) yamllint --strict . ;;
+    provenance) python3 -I scripts/check-fixture-provenance.py ;;
     *) false ;;
   esac
   status=$?
