@@ -63,6 +63,7 @@
 - `test-farm-bench-android.sh`: `farm-bench-android.sh`'s `settle_at` on synthetic CPU traces: a trailing window, so settle time moves with the guest's tail instead of jumping a window (#2718)
 - `test-farm-bench-ios.sh`: `farm-bench-ios.sh`'s `set_dir` and `device_dir`: the farm's device set, else the default; its `labels_in` and `mem_reading` (#3085); `bench/ios-farm.sh`'s `arm_spec` and `arm_order`; the busy-host mode (#3086): `bench/lib.sh`'s `bench_load_json` and `--load`, `--load-clones`, and `summarize.py check` refusing a `--load` result
 - `test-coverage-report.sh`: `ci/coverage-report.sh` with a stub `cargo`: a passing report never prunes, a failed one prunes (`coverage-prune.sh`) and reports again, a truncated profile still yields a report and a summary warning (#3233)
+- `test-ondevice-build.sh`: `ondevice-build.sh android` with a fake `gradlew`: the Gradle daemon locally, `--no-daemon` only with `CI` set (#3678)
 - `test-hive-repair.sh`: `hive-repair.sh` on a fake restored home: what it finds, repairs once and leaves alone
 - `test-low-disk.sh`: `low-disk.sh`: when the mode applies, what it sets and prunes, and the preflight refusal
 - `test-sim-core-modules.sh`: `sim-core-modules.py` on a fixture tree: the edges, the cycle, leaves, outside crates, stable JSON

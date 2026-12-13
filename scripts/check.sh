@@ -58,6 +58,8 @@ fix_hint() {
     "sim-core, sim-body (wasm32-unknown-unknown)") echo 'the website builds sim-core and sim-body for wasm (the 3D device view, #3655): gate a module that needs threads, files, processes or OS entropy with cfg(not(target_family = "wasm")) on its mod line in the lib.rs of crates/sim-core, crates/sim-body), as recording is, and so the modules that use it' ;;
     "desktop lockfile") echo 'a root crate'"'"'s dependencies changed and desktop/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path desktop/Cargo.toml'"'"' (or any cargo build there) and commit the lock; CI'"'"'s --locked jobs fail on it' ;;
     "website lockfile") echo 'a root crate'"'"'s dependencies changed and website/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path website/Cargo.toml'"'"' (or any cargo build there) and commit the lock; CI'"'"'s --locked jobs fail on it' ;;
+    "tear lockfile") echo 'a root crate'"'"'s dependencies changed and tear/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path tear/Cargo.toml'"'"' (or any cargo build there) and commit the lock; the Tear nightly'"'"'s --locked build fails on it' ;;
+    "fmt (tear)") echo 'a file under tear/src isn'"'"'t rustfmt-clean: run '"'"'rustfmt --edition 2024 tear/src/main.rs'"'"' (it follows every model'"'"'s mod) and commit' ;;
     *) ;;
   esac
 }
@@ -323,10 +325,13 @@ no_bundled_sqlite='env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"'
 
 step fmt cargo fmt --all --check
 step "fmt (desktop)" rustfmt --check --edition 2024 desktop/src/main.rs
+# tear/ is a third workspace; its models are mods of main.rs, which rustfmt follows (#3778).
+step "fmt (tear)" rustfmt --check --edition 2024 tear/src/main.rs
 # desktop/ and website/ are their own workspaces linking root crates: a dependency change there
 # leaves their Cargo.lock stale though neither directory changed (#1636). Builds nothing.
 step "desktop lockfile" cargo metadata --locked --format-version 1 --manifest-path desktop/Cargo.toml
 step "website lockfile" cargo metadata --locked --format-version 1 --manifest-path website/Cargo.toml
+step "tear lockfile" cargo metadata --locked --format-version 1 --manifest-path tear/Cargo.toml
 # The website builds sim-core for wasm (#1604): a module not gated off it breaks only that build.
 # One crate, seconds warm, so before the workspace's clippy.
 if [[ $mode != quick ]]; then

@@ -26,8 +26,8 @@
 //! - **`events`** (#3048): every `watch` answer carries the transient UI events after its cursor
 //!   (toasts, snackbars and other live regions, announcements, notifications;
 //!   `sim_core::ui_events`), oldest first, of the kinds `kinds?` names (all when left out); a join
-//!   answers none. An event takes a cursor position as a diff does and wakes a waiting caller, but
-//!   changes no frame and outlives a reset; the repeats of one appearance are dropped, and a caller
+//!   answers none. An event takes a cursor position as a diff does and wakes a waiting caller (one of a
+//!   kind it filtered out doesn't), but changes no frame and outlives a reset; the repeats of one appearance are dropped, and a caller
 //!   behind the last [`MAX_EVENTS`] kept is told (`events_dropped: true`). Android's reader sends
 //!   toasts, snackbars, live regions, announcements and notifications; iOS's helper sends
 //!   announcements (`UIAccessibility.post(notification: .announcement)`, with VoiceOver off).
@@ -807,7 +807,7 @@ fn call_with(
                 out
             };
             if args.stop {
-                let mut out = json!({"cursor": args.cursor, "frames": []});
+                let mut out = json!({"cursor": args.cursor, "frames": [], "events": []});
                 match with_feeds(feeds, |f| f.stop(&key, feed_id)) {
                     Stop::Stopped => {
                         out["stopped"] = true.into();
@@ -1196,6 +1196,17 @@ impl FeedState {
     fn reaches(&self, at: u64) -> bool {
         at >= self.base && at >= self.dropped
     }
+
+    /// Whether a caller at `at` that reads the events of `kinds` has anything after it: a diff, a
+    /// reset, dropped events, or an event of those kinds. An event of a kind it filtered out takes a
+    /// position but is nothing to it, so it doesn't end the caller's wait (#3048).
+    fn news(&self, at: u64, kinds: &[Kind]) -> bool {
+        self.head != at
+            && (!self.reaches(at)
+                || at < self.events_dropped
+                || self.diffs.back().is_some_and(|(seq, ..)| *seq > at)
+                || self.events.iter().rev().take_while(|(seq, _)| *seq > at).any(|(_, e)| kinds.contains(&e.kind)))
+    }
 }
 
 impl Feed {
@@ -1334,10 +1345,10 @@ impl Feed {
             Some(Some((feed, at))) if feed == id && at <= state.head => at,
             Some(_) => return answer(&state, whole(&state), true),
         };
-        if state.head == at && !state.ended && !wait.is_zero() {
+        if !state.news(at, kinds) && !state.ended && !wait.is_zero() {
             let deadline = Instant::now() + wait;
             state.waiting += 1;
-            while state.head == at && !state.ended {
+            while !state.news(at, kinds) && !state.ended {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     break;
