@@ -8,6 +8,8 @@
 #            playground-app-debug.apk). Needs a JDK 21 (JAVA_HOME or `java`) and an Android SDK (ANDROID_HOME,
 #            ANDROID_SDK_ROOT, or the SDK Android Studio installs). With --test, also runs the
 #            modules' unit tests (`testDebugUnitTest` for the Android modules, `test` for the JVM ones).
+#            Gradle runs with its daemon, which stays up after the build (`./gradlew --stop` ends it);
+#            with CI set it runs `--no-daemon`.
 #            --changed-since REF tests only the modules changed since REF (git diff REF...HEAD):
 #            all of them when the build, the catalog or the shared data changed.
 #   ios      ondevice/ios: `xcodegen generate`, then `xcodebuild build-for-testing` for the
@@ -67,7 +69,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h | --help)
-      sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -155,7 +157,10 @@ build_android() {
     echo "android: no version in Cargo.toml's [workspace.package]" >&2
     return 1
   }
-  (cd "$root/ondevice/android" && ./gradlew --no-daemon --console=plain "-PVERSION_NAME=$version" "${tasks[@]}") >&2
+  # CI builds with a fresh daemon each time; a local run keeps Gradle's daemon so the next build is warm.
+  local daemon=()
+  [[ -n ${CI:-} ]] && daemon=(--no-daemon)
+  (cd "$root/ondevice/android" && ./gradlew ${daemon[@]+"${daemon[@]}"} --console=plain "-PVERSION_NAME=$version" "${tasks[@]}") >&2
   mkdir -p "$out/android"
   # A module in a subdirectory is named for its path with / as -, so `playground/app` is
   # playground-app-debug.apk and no two modules' `app-debug.apk` collide (#2487); the others keep

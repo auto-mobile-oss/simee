@@ -5,7 +5,7 @@
 /// Fake executables for other crates' tests (`write_script`); on with the `testing` feature.
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub use emu_proto::script;
-pub use emu_proto::{adb_wire, frame_trace, grpc, guest_time, memory, segment, vhal};
+pub use emu_proto::{adb_wire, frame_trace, grpc, guest_time, memory, report_console, segment, vhal};
 pub use sim_a11y as a11y;
 pub mod accessibility;
 pub mod adb_devices;
@@ -92,6 +92,10 @@ pub mod device_stuck;
 pub mod device_system;
 pub mod device_trim;
 pub mod devicectl;
+pub mod devtools;
+pub mod devtools_actions;
+#[cfg(not(target_family = "wasm"))]
+pub mod devtools_store;
 pub mod diff;
 pub mod display_inventory;
 pub mod display_profile;
@@ -131,6 +135,7 @@ pub mod geometry;
 pub mod gesture;
 pub mod gesture_classify;
 pub mod getevent;
+pub mod getevent_pen;
 pub mod getprop;
 pub mod goldfish;
 pub mod hang;
@@ -171,6 +176,7 @@ pub mod link;
 pub mod lmk;
 pub mod local_network;
 pub mod locale;
+pub mod lock_settings;
 pub mod log_feed;
 pub mod log_query;
 pub mod log_stream;

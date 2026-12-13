@@ -17,7 +17,8 @@ doctest = false
 
 [features]
 # The seams the Tear models (`tear/`) drive: the signpost stream's idle limit and watchdog tick, the
-# transcode queue with its job replaced by a function. Nothing else turns it on.
+# transcode queue with its job replaced by a function, and `tear_seams` (the Android park functions
+# at a records directory, the lease table's actions). Nothing else turns it on.
 tear = []
 # The Linux H.264 encoder for `stream_start` (`simee-encode`'s `openh264`: OpenH264 built from its
 # C++ source, which needs a C++ compiler) and decoder for `video:` camera sources (`simee-camera`'s).
@@ -49,6 +50,8 @@ sim-core.workspace = true
 # Below this crate: argument parsing, call progress, the transport and the signal shutdown, and the
 # seam a method reaches the table through (`simee-api-core`, #3380).
 sim-api-core.workspace = true
+# `prefs_*` and the link methods: app preferences and device links, below the table (#3424).
+sim-prefs-links.workspace = true
 # `camera_sources`, `camera_link`, `camera_unlink` and `camera_links` (`simee-api-camera`, #3423).
 sim-api-camera.workspace = true
 sim-plan.workspace = true
@@ -98,6 +101,7 @@ sim-winpipe = { workspace = true, features = ["testing"] }
 
 [dev-dependencies]
 sim-api-core = { workspace = true, features = ["testing"] }
+sim-prefs-links = { workspace = true, features = ["testing"] }
 sim-api-camera = { workspace = true, features = ["testing"] }
 sim-android = { workspace = true, features = ["testing"] }
 # `prototype`'s tests: a fake CtrlProxy on a loopback socket.

@@ -11,6 +11,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "help",
     "identity",
     "host",
+    "devtools",
     "doctor",
     // The host's process table (#3085).
     "memory_sample",
@@ -81,6 +82,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     // Pool files in the state directory and calls through the table (#3435).
     "pools",
     "pool_run",
+    "pool_set",
+    "pool_delete",
     "session_open",
     "session_close",
     "sessions",

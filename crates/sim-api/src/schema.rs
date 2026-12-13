@@ -45,6 +45,9 @@ enum Ty {
 fn param_type(method: &str, name: &str) -> Option<Ty> {
     use Ty::*;
     Some(match name {
+        // devtools (#3862): the panel (every other `panel` is a switch), the Console's filter.
+        "panel" | "target" | "find" if method == "devtools" => Str,
+        "regex" | "case" if method == "devtools" => Bool,
         "button" if method == "stylus" => Bool,
         // app_links (#2440): a state name or a verification code.
         "state" if method == "app_links" => Doc,
@@ -233,6 +236,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "run" if matches!(method, "plan_run" | "plan_status" | "plan_cancel") => Str,
         // pools, pool_run (#3435): a pool's name.
         "name" if matches!(method, "pools" | "pool_run") => Str,
+        // pool_set, pool_delete (#2466): the settings, and the delete's confirmation.
+        "candidates" if method == "pool_set" => Strings,
+        "warm_min" | "max" | "idle_ttl_s" | "max_uses" | "quarantine_after" if method == "pool_set" => Int,
+        "park" if method == "pool_set" => Bool,
         // session_open, session_close, sessions (#3434): the requirement, the lease's seconds, a session's id, closed ones too.
         "requirements" if method == "session_open" => Obj,
         "ttl_s" if method == "session_open" => Int,

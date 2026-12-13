@@ -73,6 +73,27 @@ else
 fi
 check "the written baseline accepts the report" 0 "" --report "$data/junit-slow.xml" --baseline "$work/written"
 
+# --flaky: tests that passed only on nextest's retry (#3943). Warn only: exit 0 either way.
+check "--flaky on a report with none says so" 0 "\(0 of 7 run\)" --flaky --report "$data/junit-real.xml"
+check "--flaky lists the test that passed on its retry" 0 'flk tests::passes_on_retry`' --flaky --report "$data/junit-flaky.xml"
+out=$(slow --flaky --report "$data/junit-flaky.xml")
+if grep -q "1 of 3 run" <<<"$out" && ! grep -q "always_fails" <<<"$out" && ! grep -q "steady" <<<"$out"; then
+  echo "ok   a test that failed every try is not flaky"
+else
+  echo "FAIL --flaky output: $out"
+  fails=$((fails + 1))
+fi
+out=$(GITHUB_ACTIONS=true slow --flaky --report "$data/junit-flaky.xml")
+out2=$(slow --flaky --report "$data/junit-flaky.xml")
+if grep -q '^::warning title=Flaky test::flk tests::passes_on_retry' <<<"$out" && ! grep -q '^::warning' <<<"$out2"; then
+  echo "ok   the flaky ::warning:: only under GITHUB_ACTIONS"
+else
+  echo "FAIL flaky ::warning::"
+  fails=$((fails + 1))
+fi
+check "--flaky on a missing report exits 2" 2 "cannot read the JUnit report" --flaky --report "$work/missing.xml"
+check "the slow mode still passes on the flaky report" 0 "Slowest tests \(3 run\)" --report "$data/junit-flaky.xml" --baseline "$none"
+
 # Bad input exits 2 with a message.
 : >"$work/empty.xml"
 echo '<testsuites/>' >"$work/nocases.xml"

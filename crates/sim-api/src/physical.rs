@@ -111,6 +111,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "identity",
     "host",
     "doctor",
+    "devtools",
     "devices_usage",
     "form_factors",
     "devices",
@@ -197,6 +198,8 @@ pub(crate) const SUPPORTED: &[&str] = &[
     // Pools hold simulators and emulators only; the pool runner names no physical device (#3435).
     "pools",
     "pool_run",
+    "pool_set",
+    "pool_delete",
     "session_open",
     "session_close",
     "sessions",
@@ -485,6 +488,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "identity",
     "host",
     "doctor",
+    "devtools",
     "devices_usage",
     "form_factors",
     "devices",
@@ -551,6 +555,8 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "sdk_request",
     "pools",
     "pool_run",
+    "pool_set",
+    "pool_delete",
     "session_open",
     "session_close",
     "sessions",
@@ -837,6 +843,7 @@ mod tests {
     const EMU_MENTIONED_ONLY_AS_OPTIONAL: &[&str] = &[
         // Host-side: report on this machine and its devices.
         "doctor",
+        "devtools",
         "devices",
         "devices_usage",
         "link",

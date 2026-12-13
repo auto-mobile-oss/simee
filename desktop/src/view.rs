@@ -102,7 +102,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         t,
     ));
     // Menus, sheets, the palette and Settings over everything ([`crate::registry::VIEWS`]).
-    root.children(views(ViewSlot::WindowOverlay, s, &cx_views))
+    let root = root.children(views(ViewSlot::WindowOverlay, s, &cx_views));
+    // The DevTools host docked beside the whole window, when it is open and the build has it (#3862).
+    crate::devtools::dock(root, s, t)
 }
 
 /// The Windows look's content layer under the stage and the inspector; the macOS look leaves a

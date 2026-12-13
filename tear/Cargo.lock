@@ -1684,6 +1684,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-aap"
+version = "0.5.1"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "simee-android"
 version = "0.5.1"
 dependencies = [
@@ -1738,6 +1745,7 @@ dependencies = [
  "simee-hostclock",
  "simee-netshape",
  "simee-plan",
+ "simee-prefs-links",
  "simee-prototype",
  "simee-recording",
  "simee-rtc",
@@ -2033,6 +2041,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-mcp"
+version = "0.5.1"
+dependencies = [
+ "base64 0.23.1",
+ "rustix",
+ "serde_json",
+ "simee-api",
+ "simee-core",
+ "simee-recording",
+]
+
+[[package]]
 name = "simee-netshape"
 version = "0.5.1"
 dependencies = [
@@ -2055,6 +2075,19 @@ dependencies = [
  "serde_json",
  "simee-a11y",
  "simee-core",
+]
+
+[[package]]
+name = "simee-prefs-links"
+version = "0.5.1"
+dependencies = [
+ "base64 0.23.1",
+ "serde_json",
+ "simee-android",
+ "simee-api-core",
+ "simee-core",
+ "simee-coresim",
+ "simee-netshape",
 ]
 
 [[package]]
@@ -2090,15 +2123,22 @@ dependencies = [
 name = "simee-tear"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "serde",
  "serde_json",
+ "simee-aap",
  "simee-android",
  "simee-api",
+ "simee-bundle",
  "simee-core",
  "simee-emu-avd",
  "simee-emu-ext4",
+ "simee-emu-proto",
  "simee-emu-sparse",
  "simee-emu-vmm",
+ "simee-encode",
+ "simee-host",
+ "simee-mcp",
  "simee-netshape",
  "simee-recording",
  "tear-host",

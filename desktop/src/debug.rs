@@ -205,6 +205,8 @@ pub struct Debug {
     /// The Accessibility pane ([`crate::a11y_pane`]): the stage device's tree, search and Pick.
     pub a11y: crate::a11y_pane::Inspector,
     /// Each device's `failures_watch` cursor, so a reload reads only what came after.
+    /// The Navigation page ([`crate::nav_pane`]): the app's screens and transitions.
+    pub nav: crate::nav_pane::NavPane,
     failures_cursors: std::collections::HashMap<String, String>,
     /// The Recordings pane ([`crate::recordings`]).
     pub recordings: crate::recordings::Model,
@@ -612,7 +614,8 @@ impl Debug {
             | PaneId::Events
             | PaneId::Storyboard
             | PaneId::Health
-            | PaneId::Failures => {}
+            | PaneId::Failures
+            | PaneId::Navigation => {}
         }
     }
 

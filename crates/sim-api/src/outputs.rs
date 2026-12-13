@@ -221,6 +221,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("help", "[{method: string, params: string, doc: string, platforms: [string], physical?: {supported: boolean, reason?: string}}]"),
     ("identity", "{build: string, exe: string|null, env: string}"),
     (
+        "devtools",
+        "{host: {pid: number, age_ms: number, version?: number}, panels?: [{id: string, name: string, summary: string, published: boolean}], panel?: string, snapshot?: object}",
+    ),
+    (
         "doctor",
         r#"{os: "mac_os"|"linux"|"windows", arch: string, chip: object, macos: object, xcode: object, hypervisor: object, health: object|null,
             features: [{id: string, name: string, platform: string, on: boolean, reason: string}], floors: [object],
@@ -1244,6 +1248,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{passes: [{pool: string, verdict?: "admit"|"hold"|"backoff", held_by?: string, actions?: [object], booted?: [string],
             failed?: [{device: string, error: string}], quarantined?: [string], removed?: [string], errors?: [string], error?: string}]}"#,
     ),
+    ("pool_set", r#"{name: string, created: boolean, path: string, pool: {platform: "android"|"ios", candidates: [string], warm_min: number, max?: number, idle_ttl_s: number, max_uses: number, park: boolean, quarantine_after: number}}"#),
+    ("pool_delete", r#"{name: string, shut_down: [string], removed: [string]}"#),
     (
         "session_open",
         r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",

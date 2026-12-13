@@ -620,6 +620,13 @@ impl Hardware {
 /// (#284), and a 5 s limit turned that into a failure of whichever test was waiting.
 const WAIT_FOR_LIMIT: Duration = Duration::from_secs(60);
 
+/// Until the guard drops, a process this thread runs under a time limit (`exec`'s `timeout_s`)
+/// is past it once `trigger` holds: a test sets a one-second limit and expires it the moment the
+/// program has started, instead of waiting the second out.
+pub fn expire_call_when(trigger: impl Fn() -> bool + 'static) -> impl Drop {
+    crate::clock::jump_when(crate::clock::Scope::Call, trigger)
+}
+
 /// `lines` once it holds `n` entries (or after [`WAIT_FOR_LIMIT`], whatever it holds).
 pub fn wait_for(lines: &Mutex<Vec<String>>, n: usize) -> Vec<String> {
     wait_for_within(lines, n, WAIT_FOR_LIMIT)

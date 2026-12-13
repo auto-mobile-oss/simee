@@ -76,6 +76,8 @@ pub enum PaneId {
     Health,
     /// Crashes, ANRs and native crashes of the watched devices, grouped (#3495, [`crate::failures_pane`]).
     Failures,
+    /// The app's screen graph and the current screen (#3439, [`crate::nav_pane`]).
+    Navigation,
     /// The device's accessibility tree: search, properties and Pick (#671, [`crate::a11y_pane`]).
     Accessibility,
 }
@@ -87,7 +89,7 @@ impl PaneId {
     }
 
     /// Every pane, in the tab bar's order.
-    pub const ALL: [PaneId; 19] = [
+    pub const ALL: [PaneId; 20] = [
         PaneId::Tools,
         PaneId::Logs,
         PaneId::Network,
@@ -106,6 +108,7 @@ impl PaneId {
         PaneId::Storyboard,
         PaneId::Health,
         PaneId::Failures,
+        PaneId::Navigation,
         PaneId::Accessibility,
     ];
 
@@ -194,7 +197,7 @@ pub struct Pane {
 }
 
 /// Every pane, in [`PaneId::ALL`]'s order (a test checks).
-pub static PANES: [Pane; 19] = [
+pub static PANES: [Pane; 20] = [
     Pane { pane: PaneId::Tools, id: "tools", name: "Tools", icon: &icons::WRENCH, body: tools_body, popout: None },
     Pane { pane: PaneId::Logs, id: "logs", name: "Logs", icon: &icons::TERMINAL, body: logs_body, popout: Some(crate::popout::logs_body) },
     Pane {
@@ -269,6 +272,14 @@ pub static PANES: [Pane; 19] = [
     },
     Pane { pane: PaneId::Health, id: "health", name: "Health", icon: &icons::WRENCH, body: crate::health::body, popout: None },
     Pane { pane: PaneId::Failures, id: "failures", name: "Failures", icon: &icons::ALERT, body: crate::failures_pane::body, popout: None },
+    Pane {
+        pane: PaneId::Navigation,
+        id: "navigation",
+        name: "Navigation",
+        icon: &icons::SELECT,
+        body: crate::nav_pane::body,
+        popout: None,
+    },
     Pane {
         pane: PaneId::Accessibility,
         id: "accessibility",
@@ -925,6 +936,9 @@ pub fn scene(s: &mut State, pane: PaneId, on_android: bool, dark: bool) {
     if pane == PaneId::Failures {
         crate::failures_pane::demo(&mut s.debug.failures);
     }
+    if pane == PaneId::Navigation {
+        crate::nav_pane::demo(&mut s.debug.nav);
+    }
     if pane == PaneId::Accessibility {
         crate::a11y_pane::demo(s);
     }
@@ -942,7 +956,7 @@ macro_rules! pane_scenes {
 }
 
 /// Each pane's headless scenes: iOS and Android, dark and light (`pane-network-android-light`).
-pub static SCENES: [crate::Scene; 72] = pane_scenes![
+pub static SCENES: [crate::Scene; 76] = pane_scenes![
     Tools "tools",
     Logs "logs",
     Network "network",
@@ -960,6 +974,7 @@ pub static SCENES: [crate::Scene; 72] = pane_scenes![
     Events "events",
     Storyboard "storyboard",
     Failures "failures",
+    Navigation "navigation",
     Accessibility "accessibility",
 ];
 
