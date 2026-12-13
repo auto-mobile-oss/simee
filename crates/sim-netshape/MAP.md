@@ -6,7 +6,7 @@ no-root network shaping: `native/netshape.c` (the injected socket/DNS shaper, bu
 
 - `breakpoint.rs` (breakpoints (#709): rules, edits, and the registry of what is held, every hold with a timeout; the relays hold through the same mockers)
 - `capture.rs` (what the proxy keeps of one HTTP request while inspection is on, logged as a `Flow`, all bodies and header lists counted against one 64 MiB budget)
-- `h1.rs` (watches an HTTP/1.1 connection the proxy relays: requests and responses matched in order, read only, stopping on an unparseable head or an upgrade)
+- `h1.rs` (watches an HTTP/1.1 connection the proxy relays: requests and responses matched in order, read only, stopping on an unparsable head or an upgrade)
 - `h2.rs` (watches an HTTP/2 connection relayed frame for frame: each stream is one exchange, with an HPACK decoder per direction)
 - `har.rs` (HAR 1.2 export of a proxy's log (#710), writing every field browsers' importers require)
 - `hpack.rs` (an HPACK decoder (RFC 7541) for watching HTTP/2, and `encode` (literals only) for the connections mock rules answer or rewrite)
