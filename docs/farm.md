@@ -546,8 +546,20 @@ A directory is removed only when all of these hold, checked again right before i
 - no `launchd_sim` runs for that UDID;
 - its newest file, at any depth, is older than a day.
 
-A device that is shut down and sits in a set simee doesn't know about (an unreadable home's, or a
-set no tool registered) is not seen, so its directories are treated as a gone device's once a day old.
+A device set becomes known to simee when any successful call uses it (`--set`, `SIMEE_IOS_DEVICE_SET`),
+not only `create`, `clone` and `import`: the call adds the set to the registry in the state directory
+(at most one write a minute per set), and the default set adds nothing. `storage` and `reclaim` read the
+registry and never write it. The limit: a device that is shut down and sits in a set that no simee call
+has used (made by `simctl --set`, say) or in an unreadable home's set is not seen, so its directories are
+treated as a gone device's once a day old. The plan's `notes` says how many registered sets it read, so
+that is visible before the plan token is used; name the directories in `reclaim` instead of `--orphaned`,
+or run any simee call with `--set` on that set first, to keep them.
+
+On the owner's Mac, 2026-12-13 (simee built from main after #3969): `reclaim --orphaned` took the
+temp directories in `/private/var/tmp` from 3,145 to 59 and the directories in
+`~/Library/Logs/CoreSimulator` from 3,984 to 63, deleting 7,007 items (8.7 GB by simee's count). The
+plan had also selected the directories of a live, shut-down simulator in a custom set that no simee
+call had used; the registry change above is the fix.
 A directory whose device exists, or runs, is listed as in use and never selected, however old. If a
 device set or the process list can't be read, every directory is listed as unknown and kept, and
 `notes` says why. Directories of another user's devices that you can't delete fail with the error and

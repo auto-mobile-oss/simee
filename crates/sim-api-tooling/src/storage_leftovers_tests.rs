@@ -59,7 +59,7 @@ fn world(tag: &str) -> World {
         tmp,
         logs,
         running: Ok(BTreeSet::from([RUNNING.to_owned()])),
-        sets: Ok([set, root.join("no-such-set")].map(|path| SetPath { path, foreign: false }).to_vec()),
+        sets: Ok([set, root.join("no-such-set")].map(|path| SetPath { path, foreign: false, registered: false }).to_vec()),
         known_cache: Default::default(),
     };
     World { root, host }
@@ -75,7 +75,7 @@ fn by_id<'a>(items: &'a [Item], id: &str) -> &'a Item {
 fn both_places_are_listed_as_cache_with_strays_left_out() {
     let w = world("list");
     let (items, notes) = scan(&w.host, false, now());
-    assert!(notes.is_empty(), "{notes:?}");
+    assert!(notes.iter().all(|n| n.starts_with("read 0 device set(s)")), "only the registry's limit: {notes:?}");
     assert_eq!(items.len(), 8, "four devices in two places: {:?}", items.iter().map(|i| &i.id).collect::<Vec<_>>());
     assert!(items.iter().all(|i| i.kind == Some(Kind::Cache) && i.platform == Some(Platform::Ios)));
     assert_eq!(
@@ -241,7 +241,7 @@ fn a_users_root_with_a_file_a_link_and_a_hidden_entry_yields_only_real_homes() {
     fs::create_dir_all(runner.join("Library/Developer/CoreSimulator/Devices").join(GONE)).expect("runner set");
     std::os::unix::fs::symlink(&runner, users.join("link")).expect("link");
 
-    let sets = set_paths(&home, &users).expect("sets");
+    let sets = set_paths(&home, &users, Ok(Vec::new())).expect("sets");
     let under = |p: &Path| sets.iter().any(|s| s.path.starts_with(p));
     assert!(under(&runner) && under(&home) && under(&users.join("Shared")));
     assert!(!under(&users.join(".localized")) && !under(&users.join(".hidden")) && !under(&users.join("link")));
@@ -266,7 +266,8 @@ fn a_device_only_in_the_interface_builder_set_keeps_its_directories_under_any_ho
         aged(&tmp.join(format!("{TMP}{udid}")), 2 * DAY);
         aged(&logs.join(udid), 2 * DAY);
     }
-    let host = Host { tmp, logs, running: Ok(BTreeSet::new()), sets: set_paths(&home, &users), known_cache: Default::default() };
+    let host =
+        Host { tmp, logs, running: Ok(BTreeSet::new()), sets: set_paths(&home, &users, Ok(Vec::new())), known_cache: Default::default() };
     let n = now();
     let (items, _) = scan(&host, false, n);
     for place in ["coresim_tmp", "coresim_log"] {
@@ -274,6 +275,48 @@ fn a_device_only_in_the_interface_builder_set_keeps_its_directories_under_any_ho
         assert_eq!(by_id(&items, &format!("{place}:{FRESH}")).in_use, Some(true), "another home's IB set");
         assert_eq!(by_id(&items, &format!("{place}:{GONE}")).in_use, Some(false));
     }
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_shut_down_device_only_in_a_registered_custom_set_keeps_its_directories() {
+    let root = temp("registered");
+    let (users, home) = (root.join("Users"), root.join("Users/me"));
+    let custom = root.join("lane-set");
+    fs::create_dir_all(custom.join(LIVE)).expect("custom set");
+    fs::create_dir_all(&home).expect("home");
+    let (tmp, logs) = (root.join("tmp"), root.join("logs"));
+    for udid in [LIVE, GONE] {
+        aged(&tmp.join(format!("{TMP}{udid}")), 2 * DAY);
+        aged(&logs.join(udid), 2 * DAY);
+    }
+    let host_with = |registered: Vec<PathBuf>| Host {
+        tmp: tmp.clone(),
+        logs: logs.clone(),
+        running: Ok(BTreeSet::new()),
+        sets: set_paths(&home, &users, Ok(registered)),
+        known_cache: Default::default(),
+    };
+    let n = now();
+
+    // Unregistered, the set is unknown and its device looks gone: the limit, and the note says so.
+    let (items, notes) = scan(&host_with(Vec::new()), false, n);
+    assert_eq!(by_id(&items, &format!("coresim_tmp:{LIVE}")).in_use, Some(false));
+    assert!(notes.iter().any(|m| m.contains("read 0 device set(s)") && m.contains("no simee call has used")), "{notes:?}");
+
+    // Registered, it is read: the device keeps both directories, and a removal refuses them.
+    let host = host_with(vec![custom.clone()]);
+    let (items, notes) = scan(&host, false, n);
+    for place in ["coresim_tmp", "coresim_log"] {
+        assert_eq!(by_id(&items, &format!("{place}:{LIVE}")).in_use, Some(true));
+        assert_eq!(by_id(&items, &format!("{place}:{GONE}")).in_use, Some(false));
+    }
+    assert!(notes.iter().any(|m| m.contains("read 1 device set(s)")), "{notes:?}");
+    assert!(remove(&host, by_id(&items, &format!("coresim_log:{LIVE}")), n).is_err());
+    assert!(logs.join(LIVE).exists());
+
+    // A registry that can't be read leaves the sets unknown.
+    assert!(set_paths(&home, &users, Err("unreadable".into())).is_err());
     let _ = fs::remove_dir_all(root);
 }
 
@@ -290,7 +333,7 @@ fn another_users_private_library_is_skipped_with_a_note_and_the_callers_own_is_f
     fs::set_permissions(other.join("Library"), fs::Permissions::from_mode(0o000)).expect("chmod");
     let unreadable = fs::read_dir(other.join("Library")).is_err(); // root reads anything
 
-    let sets = set_paths(&home, &users).expect("sets");
+    let sets = set_paths(&home, &users, Ok(Vec::new())).expect("sets");
     let (known, notes) = known_udids(&sets).expect("a foreign denial isn't fatal");
     assert!(known.contains(LIVE));
     assert_eq!(notes.iter().any(|n| n.contains("other")), unreadable, "{notes:?}");
@@ -309,7 +352,7 @@ fn another_users_private_library_is_skipped_with_a_note_and_the_callers_own_is_f
     );
 
     // The same denial in the caller's own set is an error: nothing is called an orphan.
-    let own = [SetPath { path: other.join("Library/Developer/CoreSimulator/Devices"), foreign: false }];
+    let own = [SetPath { path: other.join("Library/Developer/CoreSimulator/Devices"), foreign: false, registered: false }];
     assert_eq!(known_udids(&own).is_err(), unreadable);
     fs::set_permissions(other.join("Library"), fs::Permissions::from_mode(0o755)).expect("chmod back");
     let _ = fs::remove_dir_all(root);
@@ -319,7 +362,7 @@ fn another_users_private_library_is_skipped_with_a_note_and_the_callers_own_is_f
 fn a_set_path_that_is_a_file_is_no_set() {
     let root = temp("fileset");
     fs::write(root.join("x"), "").expect("file");
-    let sets = [root.join("x"), root.join("x/Library")].map(|path| SetPath { path, foreign: false });
+    let sets = [root.join("x"), root.join("x/Library")].map(|path| SetPath { path, foreign: false, registered: false });
     assert_eq!(known_udids(&sets).expect("known").0, BTreeSet::new());
     let _ = fs::remove_dir_all(root);
 }

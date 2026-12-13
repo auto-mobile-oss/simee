@@ -4111,29 +4111,32 @@ fn tag_made(s: &mut Session, method: &str, mut result: Value, tag: &str) -> Resu
     Ok(result)
 }
 
-/// After a device was made (`create`, `clone`, `import`), records where it lives in the tooling
-/// registry (`tooling::registry`): its AVD home, or its iOS device set when the call named one. Best
+/// After a successful call, records where its devices live in the tooling registry
+/// (`tooling::registry`): the AVD home a device was made in (`create`, `clone`, `import`), and the
+/// iOS device set any call used when it isn't the default one (`--set`, the process's or
+/// `SIMEE_IOS_DEVICE_SET`), so `reclaim` knows a device made by another tool in that set is live
+/// (#2748). Reads of the registry's own (`tooling_*`, `storage`, `reclaim`) record nothing. Best
 /// effort: an unwritable state directory only means the inventory doesn't know the home.
 fn remember_home(s: &mut Session, method: &str, p: &Value, made: &Value) {
     use crate::tooling::registry::{Kind, remember};
-    if !matches!(method, "create" | "clone" | "import") {
+    if method.starts_with("tooling_") || matches!(method, "storage" | "reclaim") {
         return;
     }
+    let made_one = matches!(method, "create" | "clone" | "import");
+    let platform = made.get("platform").and_then(Value::as_str);
     #[cfg(test)]
     let state = s.fake_state_dir.clone();
     #[cfg(not(test))]
     let state = crate::state_dir();
     let Some(state) = state else { return };
-    match made.get("platform").and_then(Value::as_str) {
-        Some("android") => {
-            note_unrecorded(remember(&state, Kind::AvdHome, &s.android.backend().env.avd_home));
-        }
-        Some("ios") => {
-            if let Ok(Some(set)) = device_set(s, p) {
-                note_unrecorded(remember(&state, Kind::DeviceSet, std::path::Path::new(&set)));
-            }
-        }
-        _ => {}
+    if made_one && platform == Some("android") {
+        note_unrecorded(remember(&state, Kind::AvdHome, &s.android.backend().env.avd_home));
+    }
+    if platform != Some("android")
+        && let Ok(Some(set)) = device_set(s, p)
+        && std::path::Path::new(&set).is_dir()
+    {
+        note_unrecorded(remember(&state, Kind::DeviceSet, std::path::Path::new(&set)));
     }
 }
 
@@ -6345,6 +6348,31 @@ pub(crate) mod tests {
         let reg = crate::tooling::registry::read(&state).expect("registry");
         assert_eq!(reg.avd_homes.len(), 1);
         assert_eq!(reg.avd_homes[0].path, root.join("avd"));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_call_using_a_custom_device_set_records_it_and_the_default_set_records_nothing() {
+        let (mut s, root) = android_session("custom-set");
+        let state = root.join("state");
+        s.fake_state_dir = Some(state.clone());
+        let sets = |s: &Session| crate::tooling::registry::read(s.fake_state_dir.as_ref().expect("state")).expect("registry").device_sets;
+        s.fake_env_set = Some(None);
+        call(&mut s, "devices", &json!({})).expect("devices on the default set");
+        assert!(sets(&s).is_empty(), "the default set is known without the registry");
+
+        let custom = root.join("lane-set");
+        std::fs::create_dir_all(&custom).expect("set");
+        call(&mut s, "devices", &json!({"set": custom.display().to_string()})).expect("devices in a custom set");
+        let paths: Vec<_> = sets(&s).into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, [custom.canonicalize().expect("real path")], "a call other than create, clone and import records it");
+
+        // A read of the registry's own records nothing, and a set that isn't there is no set.
+        let other = root.join("read-only-set");
+        std::fs::create_dir_all(&other).expect("set");
+        call(&mut s, "storage", &json!({"set": other.display().to_string()})).ok();
+        call(&mut s, "devices", &json!({"set": root.join("typo").display().to_string()})).ok();
+        assert_eq!(sets(&s).len(), 1);
         std::fs::remove_dir_all(root).ok();
     }
 
