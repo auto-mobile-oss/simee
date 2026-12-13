@@ -3760,8 +3760,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             let r = call("plan_run", p)?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
-            if r["status"] != json!("passed") {
-                anyhow::bail!("the plan {}", text(&r["status"]));
+            if let Some(note) = plan_run_exit(&r)? {
+                eprintln!("{note}");
             }
         }
         Cmd::PlanStatus { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_status", json!({"run": run}))?)?)?,
@@ -5009,6 +5009,16 @@ fn relink_lines(hints: &Value, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// How `plan-run` ends for a record: an error for any status but passed, except `skipped`: a plan
+/// whose `requires:` the device doesn't meet is no failure, so it exits 0 with a note.
+fn plan_run_exit(r: &Value) -> anyhow::Result<Option<String>> {
+    match r["status"].as_str() {
+        Some("passed") => Ok(None),
+        Some("skipped") => Ok(Some(format!("the plan was skipped: {}", text(&r["error"])))),
+        _ => anyhow::bail!("the plan {}", text(&r["status"])),
+    }
+}
+
 fn text(v: &Value) -> String {
     v.as_str().map_or_else(|| v.to_string(), str::to_owned)
 }
@@ -5656,6 +5666,19 @@ fn runtime_text(r: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+    #[test]
+    fn plan_run_exits_zero_for_passed_and_skipped_and_fails_otherwise() {
+        use serde_json::json;
+        assert_eq!(super::plan_run_exit(&json!({"status": "passed"})).unwrap(), None);
+        let note = super::plan_run_exit(&json!({"status": "skipped", "error": "the plan requires platform ios"})).unwrap();
+        assert_eq!(note.as_deref(), Some("the plan was skipped: the plan requires platform ios"));
+        for status in ["failed", "canceled", "interrupted"] {
+            let e = super::plan_run_exit(&json!({"status": status})).unwrap_err();
+            assert_eq!(e.to_string(), format!("the plan {status}"));
+        }
+    }
+
     #[test]
     fn startup_times_print_to_a_tenth_of_a_millisecond() {
         assert_eq!(super::tenths(&serde_json::json!(602.0769580000001)), "602.1");
