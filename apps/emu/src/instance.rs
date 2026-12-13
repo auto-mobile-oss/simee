@@ -106,8 +106,12 @@ fn logcat_filter(avd: &Avd, opts: &Opts) -> String {
 #[cfg(boots)]
 pub struct Instance {
     avd: Avd,
-    /// Console port (the `emulator-<port>` serial); adb listens on port + 1.
+    /// Console port (the `emulator-<port>` serial).
     pub console_port: u16,
+    /// adb's port: the console port + 1, or the second of `-ports`.
+    pub adb_port: u16,
+    /// `-id`: the instance id the advertisement shows (the AVD name when unset).
+    pub instance_id: Option<String>,
     /// Latest guest frame, when host rendering is on.
     pub display: Option<std::sync::Arc<emu_vmm::display::FrameStore>>,
     gpu_lib64: Option<PathBuf>,
@@ -308,7 +312,7 @@ impl Instance {
         // the boot before it wrote, panic text included.
         let console_log = emu_avd::private::private_file(&dir.join("console.log"))
             .with_context(|| format!("creating {}", dir.join("console.log").display()))?;
-        let adb_port = console_port + 1;
+        let adb_port = opts.adb_port.unwrap_or(console_port + 1);
         let adb = emu_vmm::pipe::adb::AdbListener::bind(adb_port).with_context(|| format!("binding adb port {adb_port}"))?;
         // The KVM backend builds its machine without the renderer so far (#2239): there the boot
         // has no host graphics, and Android doesn't finish booting without them (#2270).
@@ -397,6 +401,8 @@ impl Instance {
         Ok(Instance {
             avd: avd.clone(),
             console_port,
+            adb_port,
+            instance_id: opts.instance_id.clone(),
             display,
             gpu_lib64,
             inputs: Default::default(),
@@ -1396,6 +1402,9 @@ fn intel_hda(avd: &Avd, virtio_snd: bool, hda_override: Option<&str>) -> bool {
     }
 }
 
+/// The guest's `ro.serialno` unless `-android-serialno` says otherwise.
+const DEFAULT_SERIALNO: &str = "EMULATOR0EMURS0";
+
 fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
     let (w, h, _density) = avd.lcd();
     let mut bc = BootConfig::new();
@@ -1403,7 +1412,7 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
         .set("androidboot.boot_devices", if avd.is_x86_64() { emu_vmm::layout::x86::BOOT_DEVICES } else { "a003600.virtio_mmio" })
         .set("androidboot.qemu", "1")
         .set("androidboot.qemu.avd_name", avd.name.as_str())
-        .set("androidboot.serialno", "EMULATOR0EMURS0")
+        .set("androidboot.serialno", opts.serialno.as_deref().unwrap_or(DEFAULT_SERIALNO))
         .set("androidboot.veritymode", "enforcing")
         .set("androidboot.dalvik.vm.heapsize", "576m")
         .set("androidboot.logcat", logcat_filter(avd, opts))
@@ -2437,6 +2446,10 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         let normal = BootPlan::new(&avd, &Opts::default(), None);
         assert!(normal.debug_boot.is_none());
         assert_eq!(bc(&normal, "androidboot.verifiedbootstate"), None);
+        // `-android-serialno` is the guest's serial; without it the board's default stays.
+        assert_eq!(bc(&normal, "androidboot.serialno").as_deref(), Some(DEFAULT_SERIALNO));
+        let serial = Opts { serialno: Some("FARM-7".into()), ..Opts::default() };
+        assert_eq!(bc(&BootPlan::new(&avd, &serial, None), "androidboot.serialno").as_deref(), Some("FARM-7"));
         let initrd = normal.initrd().expect("initrd");
         assert!(initrd.starts_with(b"x") && initrd.ends_with(b"#BOOTCONFIG\n"), "ramdisk, then bootconfig");
 
