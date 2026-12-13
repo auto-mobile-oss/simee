@@ -166,6 +166,7 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
   case $((BENCH_ROUND % 2)) in 0) fork=(new old) drivers=(${mesa:+mesa lvp}) ;; esac
   order=("${fork[@]}" ${drivers[@]+"${drivers[@]}"})
   case $((BENCH_ROUND % 4)) in 0 | 3) order=(${drivers[@]+"${drivers[@]}"} "${fork[@]}") ;; esac
+  [ -z "${ONLY:-}" ] || order=("$ONLY")
   for arm in "${order[@]}"; do
     case $arm in
       old) measure old "$old" swiftshader ;;
