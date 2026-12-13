@@ -4,6 +4,8 @@
 #   release: build, package and upload. dry-run: build and package only. skip: nothing to do.
 # A failed GitHub API call is an error (exit 1), never `release`: an already-tagged version must not
 # be rebuilt and its files replaced because a lookup returned a 502 or hit a rate limit.
+# Known gap: a version that went down to a lower one without a tag still gives `release`; that is
+# left to release-plan (#4136).
 #
 # Env: EVENT, REF_TYPE, REF_NAME, HEAD_REF, GITHUB_REPOSITORY, GH_TOKEN. Run from the repo root.
 set -euo pipefail
@@ -40,11 +42,11 @@ elif [ "${REF_TYPE:-}" = tag ]; then
 else
   # Its own statement, so a failure stops the script (`set -e`) instead of reading as "no tag".
   # matching-refs answers an empty list, not a 404, for a tag that doesn't exist.
-  refs="$(gh api "repos/${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}/git/matching-refs/tags/v$version" \
-    --jq '[.[].ref]')" || {
+  if ! refs="$(gh api "repos/${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}/git/matching-refs/tags/v$version" \
+    --jq '[.[].ref]')"; then
     echo "::error::could not ask GitHub whether v$version is tagged: not releasing" >&2
     exit 1
-  }
+  fi
   case "$refs" in
     '[]') mode=release ;;
     *'"refs/tags/v'"$version"'"'*)

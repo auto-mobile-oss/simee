@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Tests for scripts/ci/release-mode.sh against a stub gh (#4136):
+# Tests for scripts/release/release-mode.sh against a stub gh (#4136):
 #
-#   bash scripts/ci/test-release-mode.sh
+#   bash scripts/release/test-release-mode.sh
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/test-release-mode.XXXXXX")
