@@ -128,13 +128,15 @@ AVDs (google_apis arm64) on 2026-12-12:
   `sys.boot_completed` at 51.1 s (without the flag: 1.1 s, 18.3 s, 26.3 s), so adb answered for
   14 s before boot completed. emu does what the help says, on purpose: host clients stay connected
   and unanswered (`offline`) until the guest reports boot completed, then go to adbd (`offline`
-  from 0.9 s, first `device` poll at 9.5 s already with `sys.boot_completed` 1), and a reboot holds
-  them again. A script that waits for `device` then gets a booted guest.
+  from 0.9 s, first `device` poll at 9.5 s already with `sys.boot_completed` 1), and on the hypervisor boards a
+  reboot holds them again (software mode holds them for the first boot only). A script that waits for `device` then gets a booted guest.
 - `-shell`: stock sets `androidboot.console=ttyAMA0` and joins the serial port to the terminal; on
   this image init's `start console` then fails (`Couldn't open console '/dev/ttyAMA0': Permission
   denied`), so no shell appears. emu sets the same bootconfig and gets the same init line; stdin
-  goes to the PL011 and its output (written out byte by byte, so a prompt shows) to stdout as well
-  as `console.log`. A shell started on `/dev/ttyAMA0` from `adb root` answers typed commands. The
+  goes to the PL011 and its output to stdout as well as `console.log`, a line at a time or when the
+  guest's transmit queue runs dry, so a prompt shows. Input waits in the pipe, as stock leaves it,
+  until the console is attached and while 4 KiB of it is still unread, so piped input is neither
+  lost before boot nor buffered without bound. A shell started on `/dev/ttyAMA0` from `adb root` answers typed commands. The
   terminal keeps its line editing and Ctrl-C stops the emulator, as stock's help says. Software
   mode shows the console but doesn't send it stdin, and x86 boards don't read it either.
 - `-shell-serial stdio` is `-shell`; stock's other character devices (`tcp::4444,server,nowait`,

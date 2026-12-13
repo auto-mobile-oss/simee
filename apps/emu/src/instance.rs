@@ -1419,6 +1419,7 @@ fn intel_hda(avd: &Avd, virtio_snd: bool, hda_override: Option<&str>) -> bool {
     }
 }
 
+#[cfg(boots)]
 impl Instance {
     /// `-delay-adb`: holds adb clients from now (a boot starting) until the guest reports boot
     /// completed, and returns the listener to open then; None without the flag.
