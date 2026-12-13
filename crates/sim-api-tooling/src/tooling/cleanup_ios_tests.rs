@@ -273,7 +273,9 @@ fn a_runtime_the_project_pins_is_kept_from_the_plan_and_the_run() {
     assert!(rt["reason"].as_str().expect("reason").contains("tooling.toml"));
     // A fresh plan keeps it too.
     let plan = cleanup(&w.view(), &opts(json!({}))).expect("plan");
-    assert_eq!(ids(&plan, "candidates"), [("sim_cache", "U1")]);
+    // (The run above cleared U1's caches, and whether an emptied directory still counts bytes
+    // depends on the file system: only the runtime matters here.)
+    assert!(ids(&plan, "candidates").iter().all(|(kind, _)| *kind != "sim_runtime"), "{plan}");
     let why = plan["kept"].as_array().expect("kept").iter().find(|k| k["id"] == "rt-free").expect("kept");
     assert!(why["why"].as_str().expect("why").contains("\"ios 18.6\""));
 }

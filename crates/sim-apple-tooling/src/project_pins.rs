@@ -273,7 +273,8 @@ mod tests {
         let broken = files(&[("/w/.simee/tooling.toml", "xcode = \"15.4\""), ("/w/app/.simee/tooling.toml", "runtimes = [")]);
         let f = find(Path::new("/w/app"), &broken).unwrap();
         assert!(f.pins.is_err());
-        assert!(f.explain().contains("/w/app/.simee/tooling.toml"));
+        assert!(f.explain().contains(&f.file.display().to_string()));
+        assert_eq!(f.file, Path::new("/w/app").join(".simee").join("tooling.toml"));
     }
 
     fn runtime(os: &str, version: &str, build: &str) -> Value {
