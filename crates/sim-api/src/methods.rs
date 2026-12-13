@@ -2103,12 +2103,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "hang_watch",
-        "device, bundle_id | pid, action?(start), threshold_ms?(2000, at least 250), since?, set?",
-        "Watch a running app's main thread for stalls (iOS only). start reads the thread's scheduler state through libproc (a \
-         poll costs microseconds; every second, or twice per threshold under 2 s) and, once it has been running at 50% of a core or \
-         more for threshold_ms, captures its stack with the host's `sample`: one event {seq, kind: \"hang\", pid, stalled_ms, stack} \
-         per stall. status lists the events after `since` (a seq); stop ends the watch and answers its events. Finds CPU-bound \
-         stalls only: a thread blocked on a lock or I/O looks idle. Android: its ANRs are in crash_reports, with the blocking stack",
+        "device, bundle_id | pid, action?(start), since?; iOS: threshold_ms?(2000, at least 250), set?",
+        "Watch a running app for hangs. iOS: start reads the main thread's scheduler state through libproc (a poll costs \
+         microseconds; every second, or twice per threshold under 2 s) and, once it has been running at 50% of a core or \
+         more for threshold_ms, captures its stack with the host's `sample`; finds CPU-bound stalls only. Android: start \
+         watches logcat for the system's own ANR of the app (about 5 s; takes no threshold_ms) and answers its main-thread stack \
+         from /data/anr (rooted images) or the DropBox *_anr entry, also in crash_reports. One event {seq, kind: \"hang\", \
+         pid, stack} per stall. status lists the events after `since` (a seq); stop ends the watch and answers its events. \
+         Android: one path (adb logcat and dumpsys dropbox; no native path yet, #2477)",
     ),
     (
         "mem_meminfo",
@@ -3455,6 +3457,8 @@ const ALL_PLATFORMS: &[&str] = &[
     // Over adb on Android (#414); crash reports from the device's DropBox (#158).
     "logs",
     "crash_reports",
+    // iOS: the app's main thread through libproc; Android: the system's ANR from logcat, the trace and DropBox (#184).
+    "hang_watch",
     "processes",
     "kill",
     "exec",
@@ -8870,6 +8874,7 @@ pub(crate) mod tests {
         ("mem_vmmap", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
         ("mem_meminfo", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
         ("mem_alloc_sites", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
+        ("hang_watch", "needs a running app (the probe's `a` is no package): android_hang.rs runs it on a fake guest"),
         (
             "network_flows",
             "every parameter is optional, and it lists the inspection proxy's log, which needs network_inspect on: android_net.rs runs it",

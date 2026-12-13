@@ -939,7 +939,7 @@ mod tests {
 
     #[test]
     fn android_app_methods_advertise_package_as_bundle_ids_alias() {
-        for method in ["launch", "terminate", "uninstall", "mem_meminfo", "kill", "memory_warning", "privacy"] {
+        for method in ["launch", "terminate", "uninstall", "mem_meminfo", "hang_watch", "kill", "memory_warning", "privacy"] {
             let s = schema(method);
             assert_eq!(s["properties"]["package"]["type"], "string", "{method}");
             let bundle = s["properties"]["bundle_id"]["description"].as_str().unwrap_or_default();
@@ -1111,7 +1111,7 @@ mod tests {
             (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| {
                 Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?, crate::ui_trace::relaunch(p)?))
             })),
-            (Platform::Ios, "hang_watch") => text(crate::ios_hang::action(p)),
+            (_, "hang_watch") => text(crate::ios_hang::action(p)),
             // Android's `settle` reads what iOS's does.
             (Platform::Android, "settle") => text(crate::settle::options(p)),
             // It needs a platform to read the rest.
