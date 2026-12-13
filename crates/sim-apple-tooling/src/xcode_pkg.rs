@@ -35,7 +35,7 @@ pub struct XarHeader {
 impl XarHeader {
     /// The heap's offset in the file: data offsets in the table of contents count from here.
     pub fn heap_start(&self) -> u64 {
-        self.header_len + self.toc_compressed
+        self.header_len.saturating_add(self.toc_compressed)
     }
 }
 
@@ -144,7 +144,8 @@ pub fn core_simulator(app: &Path) -> Result<String, String> {
         if entry.length > MAX_XML {
             return Err(format!("PackageInfo's {} bytes are too many", entry.length));
         }
-        let data = read(&mut f, header.heap_start() + entry.offset, entry.length).map_err(|e| e.to_string())?;
+        let at = header.heap_start().checked_add(entry.offset).ok_or("PackageInfo's offset is past any file")?;
+        let data = read(&mut f, at, entry.length).map_err(|e| e.to_string())?;
         if (data.len() as u64) < entry.length {
             return Err("PackageInfo runs past the end of the file".into());
         }
@@ -210,6 +211,13 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, pkg).unwrap();
         app
+    }
+
+    #[test]
+    fn a_heap_past_any_file_saturates_instead_of_wrapping() {
+        let h = XarHeader { header_len: u64::MAX - 1, toc_compressed: 5, toc_uncompressed: 0 };
+        assert_eq!(h.heap_start(), u64::MAX);
+        assert!(h.heap_start().checked_add(1).is_none());
     }
 
     #[test]
