@@ -694,22 +694,82 @@ fn relaunch_launch(running: &sim_debug::process::ProcArgs, tracer: &std::path::P
 
 /// `ui_updates`: SwiftUI view body evaluations of one running app over a window. Source `trace`
 /// (the default) has the app's AttributeGraph trace itself (`ui_trace.rs`); `instruments` records
-/// Instruments' SwiftUI template with `xctrace` (`xctrace.rs`).
+/// Instruments' SwiftUI template with `xctrace` (`xctrace.rs`); `uikit` counts UIKit's update
+/// cycles from the device's signposts (`ui_uikit.rs`, #741), the one source with two backends.
 fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
     use crate::ui_trace;
     use sim_core::perf::store::wall_ms;
     let app = need_str(p, "app").or_else(|_| need_str(p, "bundle_id"))?.to_owned();
     let window = ui_trace::window(p)?;
     let top = ui_trace::top(p)?;
-    let source = str_param(p, "source").unwrap_or("trace");
     let keep_trace = crate::perf::keep_trace(p)?;
     let level = ui_trace::level(p)?;
     let relaunch = ui_trace::relaunch(p)?;
     let default_set = s.set()?.is_none();
     let device = s.device(p)?;
     let info = device.info();
+    let source = crate::ui_uikit::ios_source(p)?;
     let pid = app_pid(&device_tree(&info.udid)?, &json!({"bundle_id": app}))?;
     match source {
+        "uikit" => {
+            // UIKit's update cycles (#741): one `log stream --signpost` of the app around the
+            // window, through CoreSimulator (native) or `simctl spawn` (stock): the same `log`.
+            crate::ui_uikit::refuse_trace_options(p)?;
+            let log_pid = u32::try_from(pid).map_err(|_| format!("pid {pid} isn't a process id"))?;
+            let args = sim_core::uikit_updates::log_args(log_pid);
+            let (numer, denom) = sim_hostclock::mach_timebase();
+            let clock = sim_core::signpost::StreamClock {
+                timebase: sim_core::signpost::Timebase { numer, denom },
+                slept_ns: sim_hostclock::continuous_offset_ns(),
+            };
+            let now_s = || sim_hostclock::mono_ns() as f64 / 1e9;
+            let window_of = |open: &mut dyn FnMut() -> Result<ui_trace::LogStream, String>| {
+                let called = wall_ms();
+                let (summary, ms, dropped) =
+                    crate::ui_uikit::measure(log_pid, window, clock, ui_trace::StreamTimes::default(), now_s, std::thread::sleep, open)?;
+                let mut result = crate::ui_uikit::result(&app, &summary, ms, dropped, top);
+                ui_trace::keep(crate::perf::host_store(), &info.udid, "simee", (called, wall_ms()), None, &mut result);
+                Ok::<Value, String>(result)
+            };
+            crate::backend::run(
+                "ui_updates",
+                sim_core::platform::Platform::Ios,
+                p,
+                &mut (),
+                |_| None,
+                (
+                    |_: &mut ()| Ok(()),
+                    |_: &mut (), ()| {
+                        window_of(&mut || {
+                            let (stream_pid, reader) = device.exec_stream("log", &args, &[]).map_err(err)?;
+                            let stop = move || {
+                                let _ = sim_coresim::procs::terminate(stream_pid);
+                            };
+                            Ok(ui_trace::LogStream { reader: Box::new(reader), stop: Box::new(stop) })
+                        })
+                    },
+                ),
+                (
+                    |_: &mut ()| simctl_found(),
+                    |_: &mut (), ()| {
+                        window_of(&mut || {
+                            let mut cmd = simctl_for(&device);
+                            cmd.args(["spawn", &info.udid, "log"]).args(&args);
+                            cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).stdin(std::process::Stdio::null());
+                            let mut child = cmd.spawn().map_err(|e| format!("can't run simctl spawn log stream: {e}"))?;
+                            let reader = child.stdout.take();
+                            // Reaped whether the stop runs (SIGINT, bounded by the drain, then a
+                            // kill) or is dropped unrun because the stream ended on its own.
+                            let child = crate::ui_uikit::StockChild::new(child);
+                            let reader = reader.ok_or("simctl spawn log stream has no output")?;
+                            let drain = ui_trace::StreamTimes::default().drain;
+                            let stop = move || child.stop(drain);
+                            Ok(ui_trace::LogStream { reader: Box::new(reader), stop: Box::new(stop) })
+                        })
+                    },
+                ),
+            )
+        }
         "trace" => {
             let running = sim_coresim::procs::procargs(pid)
                 .and_then(|buf| sim_debug::process::ProcArgs::parse(&buf))
@@ -787,7 +847,7 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
             Ok(result)
         }
         other => Err(format!(
-            "source `{other}` isn't one iOS has: `trace` (SwiftUI's own graph trace; the app is launched with ui_trace) or `instruments` (xctrace's SwiftUI template; a device in the default set)"
+            "source `{other}` isn't one iOS has: `trace` (SwiftUI's own graph trace; the app is launched with ui_trace) `instruments` (xctrace's SwiftUI template; a device in the default set) or `uikit` (UIKit's update cycles from the device's signposts; any running app)"
         )),
     }
 }

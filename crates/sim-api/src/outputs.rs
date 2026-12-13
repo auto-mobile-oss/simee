@@ -643,7 +643,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "a11y_audit",
-        r#"{source: string, passed: boolean, fail_on: "error"|"warning"|"never", findings: [object], summary: {*: number}, truncated?: {total: number, omitted: number, omitted_by_rule: {*: number}}, not_evaluated: [{rule: string, reason: string}], scale?: number, baseline?: {name: string, mode: "record"|"compare"}, baseline_diff?: {new: [object], fixed: [object], unchanged: number}, backend_used?: string, fallback_reason?: string}"#,
+        r#"{source: string, passed: boolean, level: "aa"|"aaa", region?: {x: number, y: number, width: number, height: number}, fail_on: "error"|"warning"|"never", findings: [object], summary: {*: number}, truncated?: {total: number, omitted: number, omitted_by_rule: {*: number}}, not_evaluated: [{rule: string, reason: string}], scale?: number, baseline?: {name: string, mode: "record"|"compare"}, baseline_diff?: {new: [object], fixed: [object], unchanged: number}, backend_used?: string, fallback_reason?: string}"#,
     ),
     ("tap", r#"null|{backend_used: string, fallback_reason?: string}"#),
     ("swipe", r#"null|{backend_used: string, fallback_reason?: string}"#),
@@ -1010,7 +1010,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "hang_watch",
-        "{watching: boolean, pid: number, bundle_id: string|null, threshold_ms?: number, events?: [{seq: number, kind: string, pid: number, bundle_id: string|null, threshold_ms: number, stalled_ms: number, at_ms: number, stack: string|null, error: string|null}]}",
+        "{watching: boolean, pid: number, bundle_id: string|null, threshold_ms?: number, events?: [{seq: number, kind: string, source?: string, stall_kind?: string, pid: number, bundle_id: string|null, threshold_ms: number, stalled_ms?: number, at_ms: number, stack: string|null, error: string|null}]}",
     ),
     ("containers", "[{bundle_id: string, data: string|null, bundle: string|null, data_bytes: number, bundle_bytes: number}]"),
     ("ls", "[{name: string, dir: boolean, bytes: number}]"),

@@ -462,9 +462,31 @@ enum StreamEvent {
     Ended,
 }
 
+/// The most signpost text a stream keeps: a window lasts up to [`MAX_SECONDS`], and a busy screen
+/// (update cycles, commits and table cells) logs tens of MB in that. Lines past it are counted, not kept.
+pub const MAX_KEPT_BYTES: usize = 32 << 20;
+
+/// A stream's signpost lines: the text kept, and how many lines came after it was full.
+#[derive(Debug, Default)]
+pub struct Kept {
+    pub text: String,
+    pub dropped: u64,
+}
+
+impl Kept {
+    /// Keeps `line` while the text stays within `cap` bytes; counts it otherwise.
+    fn push(&mut self, line: &str, cap: usize) {
+        if self.dropped == 0 && self.text.len() + line.len() <= cap {
+            self.text.push_str(line);
+        } else {
+            self.dropped += 1;
+        }
+    }
+}
+
 /// A stream being read on its own thread, into the lines that may be commits.
 pub struct Attached {
-    lines: Arc<Mutex<String>>,
+    lines: Arc<Mutex<Kept>>,
     events: mpsc::Receiver<StreamEvent>,
     stop: Option<Box<dyn FnOnce() + Send>>,
     /// The output ended on its own: `log` is gone, and its pid may be another process's by now,
@@ -476,8 +498,13 @@ impl Attached {
     /// Reads `stream` on a thread and waits up to `ready` for its first line. A stream that ends
     /// or says nothing first is stopped, and the window goes on without it.
     pub fn attach(stream: LogStream, ready: Duration) -> Result<Self, String> {
+        Self::attach_capped(stream, ready, MAX_KEPT_BYTES)
+    }
+
+    /// [`Attached::attach`], keeping at most `cap` bytes of signpost lines ([`Kept`]).
+    pub fn attach_capped(stream: LogStream, ready: Duration, cap: usize) -> Result<Self, String> {
         let LogStream { reader, stop } = stream;
-        let lines = Arc::new(Mutex::new(String::new()));
+        let lines = Arc::new(Mutex::new(Kept::default()));
         let (tx, events) = mpsc::channel();
         let into = lines.clone();
         let read = std::thread::Builder::new().name("ui-updates-signposts".into()).spawn(move || {
@@ -495,7 +522,7 @@ impl Attached {
                         }
                         // Only a signpost can be a commit; the banner and the rest aren't kept.
                         if line.contains("machTimestamp") {
-                            into.lock().unwrap_or_else(PoisonError::into_inner).push_str(&line);
+                            into.lock().unwrap_or_else(PoisonError::into_inner).push(&line, cap);
                         }
                     }
                 }
@@ -544,8 +571,8 @@ impl Attached {
     }
 
     /// Reads on for `grace`, stops the stream, waits up to `drain` for its output to end and
-    /// hands back the signpost lines it had.
-    pub fn finish(mut self, grace: Duration, drain: Duration) -> String {
+    /// hands back the signpost lines it kept.
+    pub fn finish(mut self, grace: Duration, drain: Duration) -> Kept {
         std::thread::sleep(grace);
         self.halt();
         let deadline = Instant::now() + drain;
@@ -590,7 +617,7 @@ pub fn measure_with_commits(
 ) -> Result<Measured, String> {
     let attach = || open().and_then(|stream| Attached::attach(stream, times.ready));
     let (summary, raw, attached) = measure_around(control, level, window, keep, wait, attach)?;
-    let commits = attached.map(|a| a.finish(times.grace, times.drain)).map(|text| signpost::commits(&text, Some(pid), clock));
+    let commits = attached.map(|a| a.finish(times.grace, times.drain)).map(|kept| signpost::commits(&kept.text, Some(pid), clock));
     Ok((summary, raw, commits))
 }
 
@@ -1695,7 +1722,7 @@ mod tests {
         }
         let text = attached.finish(Duration::from_millis(200), Duration::from_secs(5));
         assert_eq!(signaled.load(Ordering::SeqCst), 0);
-        assert_eq!(signpost::commits(&text, Some(74), NS).len(), 1);
+        assert_eq!(signpost::commits(&text.text, Some(74), NS).len(), 1);
     }
 
     /// A window refused because another is open on the app never starts the stream (nor waits

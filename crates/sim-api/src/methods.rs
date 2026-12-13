@@ -1302,16 +1302,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "a11y_audit",
-        "device, app?, rules?, baseline?, mode?(compare|record), fail_on?(error|warning|never), display?(main); iOS: set?, backend?(auto|native|stock)",
-        "WCAG rules over the screen's accessibility tree and the screenshot taken with it (#672), the same rules, thresholds and result shape on both platforms: missing-content-description (1.1.1), \
-         touch-target-too-small (2.5.5, 44 dp or pt, from the device's own scale), unlabeled-form-input (3.3.2) and insufficient-contrast (1.4.3, `contrast_check`'s estimator run inside each text element's bounds). \
-         Each finding has rule, severity (error, warning), criterion, node (its a11y_tree id), message, fingerprint (stable across reads of an unchanged screen) and size or contrast {ratio, required, foreground, background}; \
-         errors come first and at most 50 are listed (truncated says what was left out). rules narrows the run to the named ones. A rule that couldn't run says why in not_evaluated (an unknown scale). \
+        "device, app?, rules?, level?(aa|aaa), region?, baseline?, mode?(compare|record), fail_on?(error|warning|never), display?(main); iOS: set?, backend?(auto|native|stock)",
+        "WCAG rules over the screen's accessibility tree and the screenshot taken with it (#672), the same rules, thresholds and result shape on both platforms. Seven rules, with their default severities: \
+         missing-content-description (1.1.1, error), touch-target-too-small (2.5.5, warning; 44 dp or pt, from the device's own scale), unlabeled-form-input (3.3.2, error), \
+         insufficient-contrast (1.4.3, error; `contrast_check`'s estimator run inside each text element's bounds), duplicate-label (2.4.6, warning), missing-heading (1.3.1 and 2.4.6, info; not evaluated on Android, whose tree has no headings) \
+         and focus-order (2.4.3, warning). \
+         Each finding has rule, severity (error, warning, info), criterion, node (its a11y_tree id), message, fingerprint (stable across reads of an unchanged screen) and size or contrast {ratio, required, foreground, background}; \
+         most severe first, and at most 50 are listed (truncated says what was left out). rules narrows the run to the named ones. A rule that couldn't run says why in not_evaluated (an unknown scale). \
+         level aa (the default) judges contrast by 1.4.3 (4.5:1, large text 3:1); aaa by 1.4.6 (7:1, large text 4.5:1; icons and controls stay 3:1), and its findings cite 1.4.6. \
+         region {x, y, width, height} in screen pixels, as the tree's bounds, audits only the elements whose bounds share area with it: an element partly inside is audited whole, \
+         touching the edge doesn't count, an element with no bounds is left out, and a compare under a region judges only the baseline's findings on those elements. A baseline keeps the level and region it was recorded under: a compare at another level leaves insufficient-contrast out, and one judges only the elements inside both regions. \
          baseline names a baseline kept in simee's state directory: mode record saves the run's findings and passes; mode compare (the default with a baseline) adds baseline_diff {new, fixed, unchanged} and fails on new findings only. \
-         passed is false when a finding at fail_on (error by default; warning also fails on warnings; never) is present, or new against the baseline. Not yet: Dynamic Type or font-scale sweeps (text_sizes), appearance both, a region, \
-         WCAG level, and the findings boxed on a screenshot. Reads like a11y_tree (iOS: through observe's helper, or with backend stock the host's accessibility translator; Android: stock path only, `uiautomator dump` over adb, about 2 s, and it refuses backend; native: #2104) and takes one screenshot. \
+         passed is false when a finding at fail_on (error by default; warning also fails on warnings; never) is present, or new against the baseline. Not yet: Dynamic Type or font-scale sweeps (text_sizes), appearance both, \
+         1.4.11, and the findings boxed on a screenshot. Reads like a11y_tree (iOS: through observe's helper, or with backend stock the host's accessibility translator; Android: stock path only, `uiautomator dump` over adb, about 2 s, and it refuses backend; native: #2104) and takes one screenshot. \
          summary lists the rules that ran; a compare judges only the rules that ran now and when the baseline was recorded (baseline.rules), so a narrowed run never reports the others fixed. \
-         Answers {source, passed, fail_on, findings, summary, truncated?, not_evaluated, scale?, baseline?, baseline_diff?}",
+         Answers {source, passed, level, region?, fail_on, findings, summary, truncated?, not_evaluated, scale?, baseline?, baseline_diff?}",
     ),
     (
         "tap",
@@ -2121,12 +2126,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "hang_watch",
-        "device, bundle_id | pid, action?(start), since?; iOS: threshold_ms?(2000, at least 250), set?",
+        "device, bundle_id | pid, action?(start), since?; iOS: threshold_ms?(2000, at least 250), set?; Android: threshold_ms?(500 to 4999)",
         "Watch a running app for hangs. iOS: start reads the main thread's scheduler state through libproc (a poll costs \
          microseconds; every second, or twice per threshold under 2 s) and, once it has been running at 50% of a core or \
          more for threshold_ms, captures its stack with the host's `sample`; finds CPU-bound stalls only. Android: start \
-         watches logcat for the system's own ANR of the app (about 5 s; takes no threshold_ms) and answers its main-thread stack \
-         from /data/anr (rooted images) or the DropBox *_anr entry, also in crash_reports. One event {seq, kind: \"hang\", \
+         watches logcat for the system's own ANR of the app (about 5 s) and answers its main-thread stack \
+         from /data/anr (rooted images) or the DropBox *_anr entry, also in crash_reports; with threshold_ms it also reads the \
+         main thread's /proc stat and schedstat over adb (no root, one call every half threshold, 0.25 to 1 s) and reports a \
+         stall under 5 s, without a stack. One event {seq, kind: \"hang\", \
          pid, stack} per stall. status lists the events after `since` (a seq); stop ends the watch and answers its events. \
          Android: one path (adb logcat and dumpsys dropbox; no native path yet, #2477)",
     ),
@@ -2149,7 +2156,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // UI updates over a window (#663): which views or composables of a running app re-ran, how often.
     (
         "ui_updates",
-        "device, app, source?, duration_s?(5), top?(50); iOS: set?, keep_trace?, skips?, causes?, relaunch?, dsym?; Android: mapping?",
+        "device, app, source?, duration_s?(5), top?(50); iOS: set?, keep_trace?, skips?, causes?, relaunch?, dsym?, backend?(auto|native|stock); Android: mapping?",
         "Which UI of a running app updated over a window of duration_s (the caller drives the app meanwhile): totals and \
          the nodes that re-ran most, each with its file, line, updates, skips, time and causes where the source sees them, \
          and what the source can't see (limits). iOS, SwiftUI view body evaluations: source trace (default; the app's \
@@ -2158,8 +2165,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          2.7 times the bytes, and fills skips and causes as classes (a dynamic property: @State, @StateObject or \
          @ObservedObject, which the trace can't tell apart; @self, a parent-passed input; observation) and cause, each \
          update's class counted (parent, dynamic_property, observation, initial, unknown, or classes joined by +); file and line are each app view's var body line from the \
-         build's dSYM: dsym, else one beside the app or that Spotlight indexed for its UUID, else null and why in limits) or instruments (xctrace's SwiftUI template, the default device \
-         set; fills causes). Android, Compose: source inspector (default; simee's agent in the app's \
+         build's dSYM: dsym, else one beside the app or that Spotlight indexed for its UUID, else null and why in limits), instruments (xctrace's SwiftUI template, the default device \
+         set; fills causes) or uikit (any running app, no tracer: UIKit's update cycles from the device's signposts, \
+         updates and update_ms the cycles, frames the Core Animation commits, a node per signpost kind such as cell \
+         configuration; backend picks the device's log: native through CoreSimulator, stock through simctl spawn). Android, Compose: source inspector (default; simee's agent in the app's \
          runtime counts every restartable composable's updates and skips, a debuggable app; mapping is a minified app's R8 \
          mapping.txt, at most 300 s) or trace (the Compose runtime's own trace sections in a Perfetto capture: passes, \
          frames and update time from any app, per-composable counts and causes when it bundles runtime-tracing, no skips, \

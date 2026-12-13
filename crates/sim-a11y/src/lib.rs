@@ -54,6 +54,18 @@ impl Bounds {
         self.width > 0 && self.height > 0 && x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
     }
 
+    /// Whether the two boxes share any area (touching edges don't count).
+    pub fn intersects(&self, other: &Bounds) -> bool {
+        self.width > 0
+            && self.height > 0
+            && other.width > 0
+            && other.height > 0
+            && i64::from(self.x) < i64::from(other.x) + i64::from(other.width)
+            && i64::from(other.x) < i64::from(self.x) + i64::from(self.width)
+            && i64::from(self.y) < i64::from(other.y) + i64::from(other.height)
+            && i64::from(other.y) < i64::from(self.y) + i64::from(self.height)
+    }
+
     pub fn area(&self) -> i64 {
         i64::from(self.width) * i64::from(self.height)
     }
