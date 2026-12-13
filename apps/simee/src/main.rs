@@ -120,7 +120,8 @@ struct UiUpdatesArgs {
     device: String,
     /// The app's bundle id (iOS) or package (Android).
     app: String,
-    /// iOS: trace (default; the app launched with --ui-trace) or instruments. Android:
+    /// iOS: trace (default; the app launched with --ui-trace), instruments or uikit (UIKit's
+    /// update cycles from the device's signposts, any running app). Android:
     /// inspector (default: simee's agent, a debuggable app) or trace (the runtime's own trace
     /// sections in a Perfetto capture, any app).
     #[arg(long)]
@@ -134,6 +135,10 @@ struct UiUpdatesArgs {
     /// Android: a minified app's R8 mapping.txt on this host (inspector).
     #[arg(long)]
     mapping: Option<String>,
+    /// iOS, source uikit: the device's `log` through CoreSimulator (native), `simctl spawn`
+    /// (stock) or native with stock as the fallback (auto, the default).
+    #[arg(long)]
+    backend: Option<String>,
     /// Print the result as JSON.
     #[arg(long)]
     json: bool,
@@ -3358,8 +3363,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
         }
-        Cmd::UiUpdates(UiUpdatesArgs { device, app, source, duration, top, mapping, json }) => {
-            let r = call("ui_updates", ui_updates_params(&device, &app, source, duration, top, mapping))?;
+        Cmd::UiUpdates(UiUpdatesArgs { device, app, source, duration, top, mapping, backend, json }) => {
+            let mut params = ui_updates_params(&device, &app, source, duration, top, mapping);
+            if let Some(backend) = backend {
+                params["backend"] = json!(backend);
+            }
+            let r = call("ui_updates", params)?;
             if json {
                 writeln!(out, "{r}")?;
             } else {
@@ -6510,12 +6519,18 @@ mod tests {
     #[test]
     fn ui_updates_sends_what_was_given_and_prints_nulls_as_dashes() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::UiUpdates(UiUpdatesArgs { device, app, source, duration, top, mapping, json })) =
+        let Ok(Cmd::UiUpdates(UiUpdatesArgs { device, app, source, duration, top, mapping, backend, json })) =
             parse(&["ui-updates", "Pixel", "com.example.app", "--source", "trace", "--duration", "2.5"])
         else {
             panic!("ui-updates parses");
         };
-        assert!(!json);
+        assert!(!json && backend.is_none());
+        let Ok(Cmd::UiUpdates(UiUpdatesArgs { backend, .. })) =
+            parse(&["ui-updates", "iPhone", "com.apple.Preferences", "--source", "uikit", "--backend", "stock"])
+        else {
+            panic!("ui-updates parses --backend");
+        };
+        assert_eq!(backend.as_deref(), Some("stock"));
         assert_eq!(
             ui_updates_params(&device, &app, source, duration, top, mapping),
             json!({"device": "Pixel", "app": "com.example.app", "source": "trace", "duration_s": 2.5})

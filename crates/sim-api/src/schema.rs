@@ -301,6 +301,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // system and clock (#2446): do not disturb's filter, one scale for the three animations, the
         // screen-off timeout, and the clock's Unix time and signed offset in seconds.
         "dnd" => Str,
+        // a11y_audit (#672): the WCAG level (aa, aaa) and a region of the screen's pixels.
+        "level" if method == "a11y_audit" => Str,
         "animation_scale" | "time_s" | "offset_s" => Num,
         "screen_timeout_ms" => Int,
         // settings (#2444): an Android user id or `current` (a number is taken too).

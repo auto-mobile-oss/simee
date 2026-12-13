@@ -107,5 +107,6 @@ the JSON-lines unix socket API:
   The CLI, the socket and the desktop panel all go through it; add a capability here once and every surface gets it.
 - `ui_symbols.rs` (`ui_updates` on iOS, #734: each view's body file and line from the build's dSYM, found by parameter, beside the bundle or by Spotlight; `nm`, `swift-demangle` and `atos` with a timeout, cached by UUID)
 - `ui_trace.rs` (`ui_updates` on iOS: the files it shares with `native/uitrace.c`, the library `launch {ui_trace}` inserts so SwiftUI traces its own updates)
+- `ui_uikit.rs` (`ui_updates {source: "uikit"}` on iOS, #741: one `log stream --signpost` of the app attached around the window, native through CoreSimulator or stock through `simctl spawn`, its UIKit update cycles and Core Animation commits summed by `sim_core::uikit_updates` into the shared result shape)
 - `video.rs` (a device's live H.264 for a viewer in this process, #1175: a short-queued subscription to the device's shared encoder, an IDR first)
 - `xctrace.rs` (running xctrace with a deadline)
