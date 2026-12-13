@@ -1,8 +1,8 @@
 # Demo clips
 
 A demo clip is one file that describes a 5 to 15 s, self-contained, reproducible video of one
-simee feature (#3605). This page is the format and the catalog command. Rendering a clip
-(`demo_render`, live takes and replay) is not built yet and is tracked on the same issue.
+simee feature (#3605). This page is the format, the catalog command and `demo_render` for a clip that
+needs no device. Live takes and replay are not built yet and are tracked on the same issue.
 
 Clips live at `demos/<area>/<feature>.yaml`. The parser and every rule below are
 `sim_core::demo`, tested on Linux; `demo_list` reads the files.
@@ -50,9 +50,32 @@ Unknown keys are errors. A YAML error names its line and column.
 | `camera.moments[]`, `cut_points` | Inside the clip; `in_s` before `out_s`. |
 | `needs` | What the host must have: `macos`, `ios-simulator`, `android-emulator`. An iOS device needs `macos` and `ios-simulator`, an Android one `android-emulator`; the list is exactly what the devices need. A clip with no device is synthetic: `needs` is empty, `[synthetic]` (alone) or `[macos]`. |
 
+## Rendering
+
+```bash
+simee demo render demos/scene/spin.yaml --out spin.mp4 [--quality draft|final] [--dry-run]
+```
+
+`demo_render` (a task over MCP) draws a clip that needs no device on the software scene renderer
+(`scene_record`'s, `docs/research/3d-capture.md`), from the default scene, with no window, GPU or
+device, and writes an H.264 MP4 of exactly `duration_s`. `final` is 1280x720 at 30 fps (the
+default), `draft` 320x180 at 15 fps; a clip of `duration_s` D has `D * fps + 1` frames. The same
+clip and quality write the same bytes. A clip whose `needs` name a device or `macos` is refused,
+naming them. On Linux and Windows the MP4 needs a build with the `openh264` feature.
+
+A `scene` step's `action` is a change a `scene_play` step makes (`yaw`, `spin`, `focus`, `flip`,
+`zoom`, `view`, ...); its `with` gives `duration_ms` and `ease`, and the change's value as `value`
+(`degrees` for `spin`, `target` for `focus`, default `screen`; `flip` and `reset` default to true).
+Window steps and the camera rig are not drawn yet.
+
+## Action checks
+
+The catalog checks each step's `action`: a `device` step names a method of the API's table
+(`simee help`), a `scene` step a `scene_play` change. A `window` step's verb belongs to the desktop
+and has no table to check against yet, so it is not checked.
+
 ## Not built yet
 
-- `demo_render` (`simee demo render <clip> --out out.mp4 [--camera preset] [--quality draft|final]`),
-  with live takes and replay from a take cached by the hash of the clip's setup and steps.
-- The step vocabulary beyond what `scene_play`, the desktop's window script and the device API
-  already name: the validator checks a step's shape and timing, not that its `action` exists.
+- Live takes and replay from a take cached by the hash of the clip's setup and steps, so a clip
+  that needs a device or macOS can't render yet; `--camera` presets and the camera rig (#3601).
+- The window script's vocabulary.

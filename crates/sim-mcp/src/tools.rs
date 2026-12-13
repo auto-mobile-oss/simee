@@ -22,6 +22,8 @@ pub const VIEW_TOOL: &str = "device_view";
 /// handle for these, and everything else a progress heartbeat while the call blocks. A method not
 /// listed runs inline. (`provision` and `record` aren't API methods, so they aren't tools.)
 pub const LONG_RUNNING: &[&str] = &[
+    // Draws every frame of a clip in software and encodes them (#3605).
+    "demo_render",
     // Waits up to 15 s for the DHU's handshake, and again after one server restart (#3353).
     "car_start",
     // Boots a device when none matching is running (#3434).
@@ -159,6 +161,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "tooling_check",
     // A system image's archive is close to 2 GB; a switch can wait for a device to stop (`when: idle`).
     "tooling_install",
+    // `install` is `tooling_install` per named image.
+    "tooling_images",
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",

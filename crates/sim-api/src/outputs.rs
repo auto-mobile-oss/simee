@@ -283,6 +283,17 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{platform: "android", method: string, done: number, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string}"#,
     ),
     (
+        "tooling_images",
+        r#"{platform: "android", method: "tooling_images", action: "list"|"install"|"remove", abi?: string,
+            images?: [{name: string|null, package: string, api: string|null, tag: string|null, abi: string|null, revision?: string, bytes?: number,
+                path?: string, in_use: boolean|null, used_by: [string]}],
+            project?: {file: string, images: [{name: string, package?: string, installed?: boolean, error?: string}]}, project_error?: string,
+            dry_run?: boolean, executed?: boolean, status?: "replanned", plan_token?: string, from_project?: boolean, done?: number,
+            freed_bytes?: number, needs_confirmation?: boolean, needs_license?: boolean, next?: string, note?: string, license_note?: string,
+            policy_note?: string,
+            results?: [{image: string, id: string, status: string, reason?: string, path?: string, bytes?: number, freed_bytes?: number}]}"#,
+    ),
+    (
         "tooling_stage",
         r#"{platform: "android", method: string, done: number, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string, note_emulator?: string}"#,
     ),
@@ -579,6 +590,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{device: string, platform: string, source: string, fps: number, frames: number, window_s: number, interval_p50_ms: number|null, \
             interval_p95_ms: number|null, interval_p99_ms: number|null, long: number, jank: string, idle_s: number, idle: boolean, \
             vsync_hz: number, total: number, since_s: number}",
+    ),
+    (
+        "signposts",
+        "{device: string, platform: string, on: boolean, via?: string, filters?: object, predicate?: string, started_ms?: number, duration_ms?: number, lines?: number, \
+            signposts?: number, intervals?: number, listed?: [object], kinds?: [object], open?: number|[object], unpaired_ends?: number, events?: number, dropped?: object, \
+            long_lines?: number, series?: {written: number, refused: number, error: string|null}, stream_ended?: boolean, record?: string|null, trace_file?: string|null, \
+            limits?: [string], backend_used?: string, fallback_reason?: string}",
     ),
     (
         "frame_stats",
@@ -1232,17 +1250,17 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "plan_run",
-        r#"{run: string, device: string, plan: string, status: "passed"|"failed"|"canceled"|"interrupted", error?: string, started_ms: number,
+        r#"{run: string, device: string, plan: string, status: "passed"|"failed"|"canceled"|"interrupted"|"skipped", error?: string, started_ms: number,
             ended_ms: number, duration_ms: number, pid: number, steps: [{index: number, tool: string, label?: string,
             status: "passed"|"skipped"|"failed"|"interrupted", attempts: number, start_ms: number, end_ms: number, duration_ms: number,
             calls: [{method: string, args: object}], error?: string, expected_failure?: boolean,
             expectations?: [{label: string, passed: boolean, error?: string}], capture_file?: string, capture_error?: string,
-            device?: string, section?: {lock: string, device_count: number, wait_ms: number, hold_ms: number,
-            steps: [{index: number, tool: string, status: string, attempts: number, error?: string}]}}]}"#,
+            device?: string, skip_reason?: string, source?: string, section?: {lock: string, device_count: number, wait_ms: number, hold_ms: number,
+            steps: [{index: number, tool: string, status: string, attempts: number, error?: string, skip_reason?: string}]}}]}"#,
     ),
     (
         "plan_status",
-        r#"{run: string, device?: string, plan?: string, status: "running"|"passed"|"failed"|"canceled"|"interrupted", error?: string,
+        r#"{run: string, device?: string, plan?: string, status: "running"|"passed"|"failed"|"canceled"|"interrupted"|"skipped", error?: string,
             started_ms?: number, ended_ms?: number, duration_ms?: number, steps?: [object]}"#,
     ),
     ("plan_cancel", r#"{run: string, canceled: boolean, status: "running"}"#),
@@ -1250,6 +1268,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "demo_list",
         r#"{dir: string, benchmarks: string, invalid: number, clips: [{path: string, feature?: string, title?: string, duration_s?: number,
             needs?: ["macos"|"ios-simulator"|"android-emulator"|"synthetic"], synthetic?: boolean, steps?: number, error?: string}]}"#,
+    ),
+    (
+        "demo_render",
+        r#"{clip: string, quality: "draft"|"final", duration_s: number, state: "planned"|"finished", frames: number, fps: number, width: number,
+            height: number, duration_ms: number, renderer: "software", rendered?: number, path?: string, bytes?: number, warnings: [string]}"#,
     ),
     (
         "pools",

@@ -26,6 +26,8 @@
 - `tooling/cleanup_ios.rs` (`tooling_cleanup`'s iOS half, #864: simulators' runtimes, caches and Xcode leftovers)
 - `tooling/cleanup_ios_tests.rs` (`cleanup_ios`'s tests)
 - `tooling/cleanup_tests.rs` (`cleanup`'s tests)
+- `tooling/images.rs` (`tooling_images`, #3673: system images by short name (`sim_core::android_project`), `list` from the inventory and the project file, `install` per image through `install.rs`, `remove` as `cleanup.rs`'s plan limited to the named images, refused with the AVDs and goldens that hold one)
+- `tooling/images_tests.rs` (`images`' tests over a temporary SDK and AVD home, and fake install lookups)
 - `tooling/install.rs` (`tooling_install`: the first install of a system image, platform-tools or the renderer through the download policy and the space check, with fake lookups in `install_tests.rs`)
 - `tooling/install_tests.rs` (`install`'s tests over fake lookups)
 - `tooling/policy.rs` (`tooling_policy` and `tooling_pin`: `<state dir>/tooling.json`, the lock file)

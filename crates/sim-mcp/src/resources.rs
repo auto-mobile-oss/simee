@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::app;
 use crate::backend::Backend;
+use crate::prototype_guide;
 use crate::rpc::{INTERNAL_ERROR, RpcError};
 use crate::tools::{self, Toolsets};
 
@@ -74,6 +75,10 @@ pub enum Target {
     /// `simee://devices/{device}/db/{bundle_id}/{path}?sql=…&limit=…`: one query of an app's
     /// database (`db_query`), its schema when no `sql` is given. `path` is as `db_list` lists it.
     Db(DbQuery),
+    /// `simee://prototype/guide`: what a prototype spec can say, printed from the contract.
+    PrototypeGuide,
+    /// `simee://prototype/starters/{name}`: a starter spec (`name` is one of `prototype_guide::STARTERS`).
+    PrototypeStarter(String),
     /// The device view's page.
     View,
 }
@@ -128,6 +133,7 @@ impl Target {
             Target::Prefs { .. } => "prefs_read",
             Target::SdkEvents { .. } => "sdk_events",
             Target::Db(_) => "db_query",
+            Target::PrototypeGuide | Target::PrototypeStarter(_) => "prototype",
             Target::View => tools::VIEW_TOOL,
         }
     }
@@ -143,6 +149,8 @@ impl Target {
             Target::CameraSources => CAMERA_SOURCES.into(),
             Target::Links => LINKS.into(),
             Target::DeviceLinks(d) => leaf(d, "links"),
+            Target::PrototypeGuide => prototype_guide::GUIDE.into(),
+            Target::PrototypeStarter(name) => format!("{}{name}", prototype_guide::STARTER_PREFIX),
             Target::View => app::URI.into(),
             Target::Device(d) => leaf(d, ""),
             Target::Screen(d) => leaf(d, "screen"),
@@ -251,7 +259,12 @@ pub fn parse(uri: &str) -> Option<Target> {
         "form-factors" => return Some(Target::FormFactors),
         "camera/sources" => return Some(Target::CameraSources),
         "links" => return Some(Target::Links),
+        "prototype/guide" => return Some(Target::PrototypeGuide),
         _ => {}
+    }
+    if let Some(name) = path.strip_prefix("prototype/starters/") {
+        let starter = prototype_guide::STARTERS.iter().find(|s| s.name == name)?;
+        return query.is_none().then(|| Target::PrototypeStarter(starter.name.into()));
     }
     let rest = path.strip_prefix("devices/").or_else(|| path.strip_prefix("device/"))?;
     let mut parts = rest.split('/');
@@ -389,7 +402,14 @@ pub fn list(backend: &dyn Backend, toolsets: &Toolsets) -> Vec<Value> {
         json!({"uri": LINKS, "name": "links", "title": "Device links", "mimeType": "application/json",
             "description": "Every link between devices (watch and phone, headset and phone), with its members and state (the `links` method)."}),
         app::listing(),
+        json!({"uri": prototype_guide::GUIDE, "name": "prototype-guide", "title": "Prototype authoring guide", "mimeType": "text/markdown",
+            "description": "What a prototype spec can say (fields, nodes, actions, events, platform modules and which runtime serves each, limits), \
+                            printed from the validator's contract, and how to show and simulate one with the `prototype` tool."}),
     ];
+    for s in prototype_guide::STARTERS {
+        out.push(json!({"uri": prototype_guide::starter_uri(s), "name": format!("prototype-starter-{}", s.name), "title": s.title,
+            "mimeType": "application/json", "description": format!("{}. A valid spec to show with `prototype`.", s.description)}));
+    }
     // Without the `devices` tool the server doesn't say which devices there are, and so lists none.
     let devices = if toolsets.contains("devices") { backend.call("devices", &json!({})).unwrap_or(Value::Null) } else { Value::Null };
     for d in devices.as_array().into_iter().flatten() {
@@ -496,6 +516,11 @@ fn fetch(backend: &dyn Backend, target: Target, uri: &str) -> Result<Vec<Value>,
     let call = |method: &str, params: Value| passive_call(backend, method, params).map_err(|e| failed(uri, e));
     let content = match target {
         Target::View => app::contents(),
+        Target::PrototypeGuide => json!({"uri": uri, "mimeType": "text/markdown", "text": prototype_guide::guide()}),
+        Target::PrototypeStarter(name) => {
+            let starter = prototype_guide::STARTERS.iter().find(|s| s.name == name).ok_or_else(|| not_found(uri))?;
+            json!({"uri": uri, "mimeType": "application/json", "text": starter.spec})
+        }
         Target::Devices => json_text(uri, &call("devices", json!({}))?),
         Target::Runtimes => json_text(uri, &call("runtimes", json!({}))?),
         Target::DeviceTypes => json_text(uri, &call("device_types", json!({}))?),
@@ -836,6 +861,36 @@ mod tests {
     }
 
     #[test]
+    fn the_prototype_guide_and_every_starter_are_listed_and_read() {
+        let fake = Fake::with_devices();
+        let all = Toolsets::all();
+        let listed = list(&fake, &all);
+        let guide = listed.iter().find(|r| r["uri"] == prototype_guide::GUIDE).expect("the guide is listed");
+        assert_eq!(guide["mimeType"], "text/markdown");
+        let text = read(&fake, &all, prototype_guide::GUIDE).expect("guide").remove(0);
+        assert_eq!(text["text"], prototype_guide::guide());
+        for s in prototype_guide::STARTERS {
+            let uri = prototype_guide::starter_uri(s);
+            assert!(listed.iter().any(|r| r["uri"] == uri.as_str()), "{uri} is listed");
+            let body = read(&fake, &all, &uri).expect(&uri).remove(0);
+            assert_eq!((body["text"].as_str(), body["mimeType"].as_str()), (Some(s.spec), Some("application/json")));
+            assert_eq!(spelling(&uri), Some(uri.clone()));
+        }
+        assert!(parse("simee://prototype/starters/nope").is_none());
+        assert!(parse("simee://prototype/starters/chat?x=1").is_none());
+        assert!(parse("simee://prototype/guide/more").is_none());
+        // They read through the `prototype` tool: a server without it doesn't serve them.
+        assert!(canonical(prototype_guide::GUIDE, &all).is_some());
+        let core = Toolsets::default();
+        let core_list = list(&fake, &core);
+        assert!(!core_list.iter().any(|r| r["uri"].as_str().is_some_and(|u| u.starts_with("simee://prototype/"))));
+        for uri in [prototype_guide::GUIDE.to_owned(), prototype_guide::starter_uri(&prototype_guide::STARTERS[0])] {
+            assert!(canonical(&uri, &core).is_none(), "{uri}");
+            assert!(read(&fake, &core, &uri).is_err(), "{uri}");
+        }
+    }
+
+    #[test]
     fn the_list_has_the_fixed_resources_and_each_devices() {
         let fake = Fake::with_devices();
         let list = list(&fake, &Toolsets::all());
@@ -866,10 +921,10 @@ mod tests {
         for leaf in ["", "/screen", "/screenshot", "/logs", "/apps", "/processes"] {
             assert!(uris.contains(&format!("simee://devices/{IPHONE}{leaf}").as_str()), "{leaf}");
         }
-        // No devices (or a failing listing) is just the fixed ones.
+        // No devices (or a failing listing) is just the fixed ones: seven, the prototype guide and its starters.
         let none = Fake::default();
         none.answer("devices", Err("boom".into()));
-        assert_eq!(super::list(&none, &Toolsets::all()).len(), 7);
+        assert_eq!(super::list(&none, &Toolsets::all()).len(), 7 + 1 + prototype_guide::STARTERS.len());
     }
 
     #[test]

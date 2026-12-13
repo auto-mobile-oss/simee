@@ -2228,6 +2228,29 @@ enum DemoCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Renders a clip that needs no device to an MP4 (a clip that needs a device or macOS is refused).
+    Render {
+        /// The clip file, `demos/<area>/<feature>.yaml`.
+        clip: String,
+        /// The video file to write.
+        #[arg(long)]
+        out: String,
+        /// `draft` (320x180, 15 fps) or `final` (1280x720, 30 fps; the default).
+        #[arg(long)]
+        quality: Option<String>,
+        /// The benchmarks file captions are checked against (default `docs/benchmarks.md` beside `demos`).
+        #[arg(long)]
+        benchmarks: Option<String>,
+        /// Replace `--out` if it exists.
+        #[arg(long)]
+        overwrite: bool,
+        /// Plan the frames and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the method's JSON answer.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// `simee golden`'s commands.
@@ -3737,8 +3760,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             let r = call("plan_run", p)?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
-            if r["status"] != json!("passed") {
-                anyhow::bail!("the plan {}", text(&r["status"]));
+            if let Some(note) = plan_run_exit(&r)? {
+                eprintln!("{note}");
             }
         }
         Cmd::PlanStatus { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_status", json!({"run": run}))?)?)?,
@@ -4342,12 +4365,29 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
     Ok(())
 }
 
-/// `simee demo list`: the clips, one line each (or as JSON); relative `--dir` and `--benchmarks` are the shell's.
+/// `simee demo list` and `render`: the clips, one line each (or as JSON), or a clip rendered; relative paths are the shell's.
 fn demo(command: DemoCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write) -> Result<()> {
-    let DemoCmd::List { dir, benchmarks, json } = command;
     // The server may run elsewhere: name the paths from this shell's directory.
     let absolute = |p: Option<String>| -> Result<Option<String>> {
         p.map(|p| Ok(std::env::current_dir()?.join(p).to_string_lossy().into_owned())).transpose()
+    };
+    let (dir, benchmarks, json) = match command {
+        DemoCmd::List { dir, benchmarks, json } => (dir, benchmarks, json),
+        DemoCmd::Render { clip, out: video, quality, benchmarks, overwrite, dry_run, json } => {
+            let params = json!({
+                "clip": absolute(Some(clip))?, "out": absolute(Some(video))?, "quality": quality,
+                "benchmarks": absolute(benchmarks)?, "overwrite": overwrite, "dry_run": dry_run,
+            });
+            let r = call("demo_render", params)?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else if let Some(path) = r["path"].as_str() {
+                writeln!(out, "{path}: {} frames at {} fps, {} bytes", text(&r["frames"]), text(&r["fps"]), text(&r["bytes"]))?;
+            } else {
+                writeln!(out, "{}: {} frames at {} fps ({})", text(&r["clip"]), text(&r["frames"]), text(&r["fps"]), text(&r["state"]))?;
+            }
+            return Ok(());
+        }
     };
     let (dir, benchmarks) = (absolute(dir)?, absolute(benchmarks)?);
     let (dir, benchmarks) = match (dir, benchmarks) {
@@ -4967,6 +5007,16 @@ fn relink_lines(hints: &Value, name: &str) -> Vec<String> {
             )
         })
         .collect()
+}
+
+/// How `plan-run` ends for a record: an error for any status but passed, except `skipped`: a plan
+/// whose `requires:` the device doesn't meet is no failure, so it exits 0 with a note.
+fn plan_run_exit(r: &Value) -> anyhow::Result<Option<String>> {
+    match r["status"].as_str() {
+        Some("passed") => Ok(None),
+        Some("skipped") => Ok(Some(format!("the plan was skipped: {}", text(&r["error"])))),
+        _ => anyhow::bail!("the plan {}", text(&r["status"])),
+    }
 }
 
 fn text(v: &Value) -> String {
@@ -5616,6 +5666,19 @@ fn runtime_text(r: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+    #[test]
+    fn plan_run_exits_zero_for_passed_and_skipped_and_fails_otherwise() {
+        use serde_json::json;
+        assert_eq!(super::plan_run_exit(&json!({"status": "passed"})).unwrap(), None);
+        let note = super::plan_run_exit(&json!({"status": "skipped", "error": "the plan requires platform ios"})).unwrap();
+        assert_eq!(note.as_deref(), Some("the plan was skipped: the plan requires platform ios"));
+        for status in ["failed", "canceled", "interrupted"] {
+            let e = super::plan_run_exit(&json!({"status": status})).unwrap_err();
+            assert_eq!(e.to_string(), format!("the plan {status}"));
+        }
+    }
+
     #[test]
     fn startup_times_print_to_a_tenth_of_a_millisecond() {
         assert_eq!(super::tenths(&serde_json::json!(602.0769580000001)), "602.1");
@@ -7286,6 +7349,15 @@ mod tests {
             Ok(Cmd::Golden { command: GoldenCmd::Ensure { profile: Some(ref p), rebuild: false, .. } }) if p == "slim"
         ));
         assert!(matches!(parse(&["demo", "list"]), Ok(Cmd::Demo { command: DemoCmd::List { json: false, dir: None, .. } })));
+        assert!(matches!(
+            parse(&["demo", "render", "demos/scene/spin.yaml", "--out", "o.mp4", "--quality", "draft"]),
+            Ok(Cmd::Demo { command: DemoCmd::Render { dry_run: false, overwrite: false, quality: Some(ref q), .. } }) if q == "draft"
+        ));
+        assert!(matches!(
+            parse(&["demo", "render", "demos/scene/spin.yaml", "--out", "o.mp4", "--overwrite"]),
+            Ok(Cmd::Demo { command: DemoCmd::Render { overwrite: true, .. } })
+        ));
+        assert!(parse(&["demo", "render", "demos/scene/spin.yaml"]).is_err(), "--out is required");
         assert!(matches!(parse(&["boot-many", "a"]), Ok(Cmd::BootMany { park_spare: None, .. })), "none parked unless asked");
         assert!(matches!(parse(&["park", "a"]), Ok(Cmd::Park { force: false, .. })));
         assert!(matches!(parse(&["device-lease", "a"]), Ok(Cmd::DeviceLease { ref action, ttl: None, .. }) if action == "status"));

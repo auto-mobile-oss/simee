@@ -25,6 +25,11 @@
 //!   as written. A call's [`Resolve`] is the port's to fill ([`StepPort::resolve`]).
 //! - A `criticalSection` makes the run a set of per-device tracks (below); a plan without one runs
 //!   its steps in order as before.
+//! - A step's `guards` (its `when:` and an included plan's `requires:`) are read before it runs,
+//!   against [`RunOptions::facts`] and the output of the step that ran before it on the same
+//!   device: a false one records the step `skipped` with a `skip_reason`, and no call goes out. A
+//!   plan whose `requires:` ([`RunOptions::requires`]) the device doesn't satisfy ends the run
+//!   `skipped` with no steps.
 //! - The record never holds typed text (a `type` call's `text` reads `[redacted]`) or the value of a
 //!   secret parameter, in an argument or an error. A secret named by a placeholder (`${KEY}`) that
 //!   no parameter answers redacts every parameter value, so a name that can't be read fails safe.
@@ -36,6 +41,9 @@ use serde_json::{Map, Value};
 
 use std::collections::VecDeque;
 
+use sim_core::broker::requirement::Requirement;
+
+use super::cond::{DeviceFacts, check_requirement};
 use super::{Call, MappedStep, Resolve};
 
 /// How long an `elementVisible` expectation waits without a `timeoutMs`: AutoMobile's default for
@@ -115,6 +123,10 @@ pub struct RunOptions {
     pub capture: Capture,
     /// Wait between a failed attempt and the next.
     pub retry_delay_ms: u64,
+    /// What the run knows of its device, for `when:` and `requires:`.
+    pub facts: DeviceFacts,
+    /// The plan's `requires:`.
+    pub requires: Option<Requirement>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,12 +135,14 @@ pub enum Outcome {
     Failed,
     Canceled,
     Interrupted,
+    /// The device doesn't satisfy the plan's `requires:`: nothing ran.
+    Skipped,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepStatus {
     Passed,
-    /// An optional step that failed.
+    /// An optional step that failed, or a step under a false guard (`skip_reason`).
     Skipped,
     Failed,
     Interrupted,
@@ -172,6 +186,10 @@ pub struct StepRecord {
     pub capture_error: Option<String>,
     /// A `criticalSection`'s wait, hold and nested steps.
     pub section: Option<SectionRecord>,
+    /// Why a step that didn't run was skipped: a false `when:` or an unmet `requires:`.
+    pub skip_reason: Option<String>,
+    /// The included plan file the step came from; `None` for the plan itself.
+    pub source: Option<String>,
 }
 
 /// One device's pass through a `criticalSection`.
@@ -200,17 +218,25 @@ pub struct RunRecord {
 /// Run `steps` to the end, the first required failure, a cancel or an interruption.
 pub fn run(steps: &[MappedStep], opts: &RunOptions, ports: &mut Ports<'_>, clock: &mut dyn Clock, cancel: &AtomicBool) -> RunRecord {
     let redactor = Redactor::new(opts);
+    if let Some(req) = &opts.requires
+        && let Err(why) = check_requirement(req, &opts.facts)
+    {
+        let now = clock.now_ms();
+        let error = Some(format!("the plan requires {why}"));
+        return RunRecord { outcome: Outcome::Skipped, start_ms: now, end_ms: now, steps: Vec::new(), error };
+    }
     if steps.iter().any(|s| s.section.is_some()) {
         return run_tracks(steps, opts, &redactor, ports, clock, cancel);
     }
     let start_ms = clock.now_ms();
     let mut record = RunRecord { outcome: Outcome::Passed, start_ms, end_ms: start_ms, steps: Vec::new(), error: None };
+    let mut last = String::new();
     for step in steps {
         if cancel.load(Ordering::SeqCst) {
             record.outcome = Outcome::Canceled;
             break;
         }
-        let rec = run_step(step, opts, &redactor, ports, clock);
+        let rec = run_step(step, opts, &redactor, ports, clock, &mut last);
         let status = rec.status;
         if status == StepStatus::Failed || status == StepStatus::Interrupted {
             record.error = rec.error.as_ref().map(|e| format!("step {} `{}`: {e}", step.index + 1, step.tool));
@@ -253,6 +279,8 @@ struct Track<'a> {
     state: TrackState,
     /// When the track reached its section.
     arrived_ms: u64,
+    /// The output of the last step the track ran, for `when: {contains}`.
+    last_output: String,
 }
 
 /// The longest a barrier wait sleeps before the run looks at its cancel flag again.
@@ -285,7 +313,14 @@ fn run_tracks(
     for step in steps {
         match tracks.iter_mut().find(|t| t.device == step.device) {
             Some(t) => t.steps.push(step),
-            None => tracks.push(Track { device: step.device.clone(), steps: vec![step], next: 0, state: TrackState::Ready, arrived_ms: 0 }),
+            None => tracks.push(Track {
+                device: step.device.clone(),
+                steps: vec![step],
+                next: 0,
+                state: TrackState::Ready,
+                arrived_ms: 0,
+                last_output: String::new(),
+            }),
         }
     }
     // The tracks at each lock's barrier, in arrival order, and those past it waiting for the lock.
@@ -339,7 +374,7 @@ fn run_tracks(
         }
         if let Some(i) = queue.pop_front() {
             let step = tracks[i].steps[tracks[i].next];
-            let rec = run_section(step, tracks[i].arrived_ms, opts, redactor, ports, clock);
+            let rec = run_section(step, tracks[i].arrived_ms, opts, redactor, ports, clock, &mut tracks[i].last_output);
             let status = rec.status;
             if matches!(status, StepStatus::Failed | StepStatus::Interrupted) {
                 note_failure(&mut record, step, &rec);
@@ -371,6 +406,11 @@ fn run_tracks(
             continue;
         };
         let step = tracks[i].steps[tracks[i].next];
+        if let Some(why) = unmet(step, opts, &tracks[i].last_output) {
+            record.steps.push(skipped_record(step, now, &why, redactor));
+            advance(&mut tracks[i]);
+            continue;
+        }
         if let Some(section) = &step.section {
             tracks[i].arrived_ms = now;
             let at_lock = arrived.entry(section.lock.clone()).or_default();
@@ -385,7 +425,7 @@ fn run_tracks(
             }
             continue;
         }
-        let rec = run_step(step, opts, redactor, ports, clock);
+        let rec = run_step(step, opts, redactor, ports, clock, &mut tracks[i].last_output);
         let status = rec.status;
         if matches!(status, StepStatus::Failed | StepStatus::Interrupted) {
             note_failure(&mut record, step, &rec);
@@ -432,6 +472,7 @@ fn run_section(
     redactor: &Redactor,
     ports: &mut Ports<'_>,
     clock: &mut dyn Clock,
+    last: &mut String,
 ) -> StepRecord {
     let section = step.section.as_ref().expect("a section step");
     let admitted_ms = clock.now_ms();
@@ -440,7 +481,11 @@ fn run_section(
     let mut status = StepStatus::Passed;
     let mut nested = Vec::new();
     for sub in &section.steps {
-        let r = run_step(sub, opts, redactor, ports, clock);
+        if let Some(why) = unmet(sub, opts, last) {
+            nested.push(skipped_record(sub, clock.now_ms(), &why, redactor));
+            continue;
+        }
+        let r = run_step(sub, opts, redactor, ports, clock, last);
         let s = r.status;
         if matches!(s, StepStatus::Failed | StepStatus::Interrupted) {
             rec.error =
@@ -485,11 +530,36 @@ fn new_record(step: &MappedStep, start_ms: u64) -> StepRecord {
         capture: None,
         capture_error: None,
         section: None,
+        skip_reason: None,
+        source: step.source.clone(),
     }
 }
 
-fn run_step(step: &MappedStep, opts: &RunOptions, redactor: &Redactor, ports: &mut Ports<'_>, clock: &mut dyn Clock) -> StepRecord {
+/// Why a step's guards keep it from running, or `None` when they all hold.
+fn unmet(step: &MappedStep, opts: &RunOptions, last: &str) -> Option<String> {
+    step.guards.iter().find_map(|g| g.unmet(&opts.facts, last))
+}
+
+/// The record of a step that did not run.
+fn skipped_record(step: &MappedStep, now: u64, why: &str, redactor: &Redactor) -> StepRecord {
+    let mut rec = new_record(step, now);
+    rec.status = StepStatus::Skipped;
+    rec.skip_reason = Some(redactor.text(why));
+    rec
+}
+
+fn run_step(
+    step: &MappedStep,
+    opts: &RunOptions,
+    redactor: &Redactor,
+    ports: &mut Ports<'_>,
+    clock: &mut dyn Clock,
+    last_output: &mut String,
+) -> StepRecord {
     let start_ms = clock.now_ms();
+    if let Some(why) = unmet(step, opts, last_output) {
+        return skipped_record(step, start_ms, &why, redactor);
+    }
     let mut rec = new_record(step, start_ms);
     let Some(port) = port_for(ports, step.device.as_deref()) else {
         rec.error = Some(format!("no port for device `{}`", step.device.as_deref().unwrap_or_default()));
@@ -504,7 +574,7 @@ fn run_step(step: &MappedStep, opts: &RunOptions, redactor: &Redactor, ports: &m
         rec.attempts = attempt + 1;
         rec.calls.clear();
         rec.expectations.clear();
-        last = attempt_once(step, opts, redactor, port, &mut rec.calls, &mut rec.expectations);
+        last = attempt_once(step, opts, redactor, port, &mut rec.calls, &mut rec.expectations, last_output);
         match &last {
             Ok(()) => break,
             Err(PortError::Interrupted(_)) => break,
@@ -559,6 +629,7 @@ fn attempt_once(
     port: &mut dyn StepPort,
     calls: &mut Vec<CallRecord>,
     results: &mut Vec<ExpectationRecord>,
+    last_output: &mut String,
 ) -> Result<(), PortError> {
     let mut output = Vec::new();
     for c in &step.calls {
@@ -566,6 +637,7 @@ fn attempt_once(
         calls.push(CallRecord { method: c.method.to_string(), args: redactor.call_args(c.method, &args) });
         output.push(port.call(c.method, args)?.to_string());
     }
+    *last_output = output.join("\n");
     if let Some(e) = &step.expect {
         let text = output.join("\n");
         if let Some(want) = &e.contains
