@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# needs: jq
 # Tests for scripts/ci/main-red-issue.sh against a stub gh (jq is the real one):
 #
 #   bash scripts/ci/test-main-red-issue.sh

@@ -204,6 +204,7 @@ mod transcode;
 /// The transcode queue's pieces for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
 pub use transcode::tear as tear_transcode;
+mod synthesize;
 mod transcribe;
 pub(crate) use sim_api_core::transport;
 mod wear;
@@ -213,6 +214,8 @@ mod ios_memory;
 mod ui_symbols;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ui_trace;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod ui_uikit;
 mod usage;
 pub mod video;
 // Only the iOS backend measures; the files and the runner are tested on every host.

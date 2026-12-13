@@ -4,7 +4,16 @@
 //! thread's stack from the trace ART wrote to `/data/anr` (readable on a rooted image only) or
 //! from the DropBox `*_anr` entry that follows within seconds, and keeps one `{kind: "hang",
 //! stack}` event. The same entry is in `crash_reports` and `failures_watch`. The bookkeeping (events,
-//! `since`, stop) is `ios_hang::Watches`. A stall under the system's 5 s isn't watched yet.
+//! `since`, stop) is `ios_hang::Watches`.
+//!
+//! With `threshold_ms` (500 to 4999) the watch also finds a stall under the system's 5 s, no root
+//! needed: every `sim_core::thread_stall::interval` (a quarter to a whole second, half the threshold)
+//! one `adb shell sh` reads the main thread's `stat`, `schedstat` and `wchan`, and
+//! `thread_stall::Detector` turns the readings into one `{kind: "hang", source: "stall"}` event per
+//! stall. That is the only added cost: no logcat read is added, and a responsive app costs the one
+//! call per interval (at most four a second, a `cat` of three small files each). The event has no
+//! stack (dumping a thread's stack needs root); a stall that lasts to the system's ANR gets the
+//! ANR event with its stack as well.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -16,6 +25,7 @@ use sim_android::apps::Adb;
 use sim_android::procs::ExecLimits;
 use sim_core::anr::{self, LogAnr};
 use sim_core::dropbox::Kind;
+use sim_core::thread_stall::{self, Detector, Read};
 
 use crate::ios_hang::{Action, Sink, Target, Watches};
 use crate::params::str_param;
@@ -23,7 +33,7 @@ use crate::params::str_param;
 static WATCHES: LazyLock<Watches> = LazyLock::new(Default::default);
 
 /// The system's ANR timeout for an input event, what an ANR's `threshold_ms` says.
-const SYSTEM_ANR_MS: u64 = 5000;
+const SYSTEM_ANR_MS: u64 = thread_stall::SYSTEM_ANR_MS;
 
 /// A logcat read is small (one tag at error level); a trace or a dump can be megabytes.
 const LOG: ExecLimits = ExecLimits { timeout: Duration::from_secs(15), max_bytes: 4 << 20 };
@@ -39,6 +49,11 @@ pub(crate) struct Timing {
     pub stack_poll: Duration,
     /// Where ART writes traces.
     pub anr_dir: String,
+    /// Between main-thread readings; `None` is `thread_stall::interval` of the threshold.
+    pub stall_interval: Option<Duration>,
+    /// Where the guest's `/proc` and its cgroup v2 root are.
+    pub proc_dir: String,
+    pub cgroup_dir: String,
 }
 
 impl Default for Timing {
@@ -48,6 +63,9 @@ impl Default for Timing {
             stack_wait: Duration::from_secs(20),
             stack_poll: Duration::from_secs(1),
             anr_dir: "/data/anr".into(),
+            stall_interval: None,
+            proc_dir: "/proc".into(),
+            cgroup_dir: "/sys/fs/cgroup".into(),
         }
     }
 }
@@ -57,18 +75,21 @@ pub(crate) fn call(android: &sim_android::Android, d: &sim_android::Device, p: &
     let udid = d.info.udid.as_str();
     let pid_param = p.get("pid").and_then(Value::as_i64);
     let resolve = || WATCHES.resolve(udid, pid_param.and_then(|n| i32::try_from(n).ok()), str_param(p, "bundle_id"));
+    // Android's threshold is its own (under the system's ANR), checked before the iOS one.
+    let stall = if str_param(p, "action").unwrap_or("start") == "start" {
+        thread_stall::threshold(match p.get("threshold_ms").filter(|v| !v.is_null()) {
+            None => None,
+            Some(v) => Some(v.as_i64().ok_or("threshold_ms must be an integer number of milliseconds")?),
+        })?
+    } else {
+        None
+    };
     match crate::ios_hang::action(p)? {
         Action::Start { .. } => {
-            if p.get("threshold_ms").is_some_and(|v| !v.is_null()) {
-                return Err(format!(
-                    "Android's `hang_watch` reports the system's own ANR (about {} s); a shorter `threshold_ms` isn't built yet",
-                    SYSTEM_ANR_MS / 1000
-                ));
-            }
             let adb = d.adb(android)?;
             let t = adb.mem_target(str_param(p, "bundle_id"), pid_param)?;
             let package = t.package.ok_or_else(|| format!("{} is no app's process: `hang_watch` watches an app's ANRs", t.process))?;
-            start(&WATCHES, udid, adb, &package, t.pid, Timing::default())
+            start(&WATCHES, udid, adb, &package, t.pid, stall, Timing::default())
         }
         Action::Status { since } => WATCHES.status(udid, resolve()?, since),
         Action::Stop => WATCHES.stop(udid, resolve()?),
@@ -76,13 +97,14 @@ pub(crate) fn call(android: &sim_android::Android, d: &sim_android::Device, p: &
 }
 
 /// Starts the watch of `package`'s ANRs, whose process now is `pid`. The logcat read that marks
-/// what is already there happens here, so an ANR after this call returns is never missed.
-fn start(watches: &Watches, device: &str, adb: Adb, package: &str, pid: i32, timing: Timing) -> Result<Value, String> {
+/// what is already there happens here, so an ANR after this call returns is never missed. `stall`
+/// is the threshold of the main-thread stall watch, when there is one.
+fn start(watches: &Watches, device: &str, adb: Adb, package: &str, pid: i32, stall: Option<u64>, timing: Timing) -> Result<Value, String> {
     let mut seen = HashSet::new();
     for a in read_log(&adb, package)? {
         seen.insert(key(&a));
     }
-    let target = Target { pid, bundle_id: Some(package.to_owned()), threshold_ms: SYSTEM_ANR_MS };
+    let target = Target { pid, bundle_id: Some(package.to_owned()), threshold_ms: stall.unwrap_or(SYSTEM_ANR_MS) };
     // What the device already holds of earlier ANRs (an app that ANRed before the watch started and
     // was told to wait) is never the stack of a later one, even of the same pid.
     let mut used = HashSet::new();
@@ -93,7 +115,8 @@ fn start(watches: &Watches, device: &str, adb: Adb, package: &str, pid: i32, tim
         used.insert((name, "trace".to_owned()));
     }
     let package = package.to_owned();
-    watches.spawn(device, target, move |stopped, sink| watch(&adb, &package, seen, used, &timing, stopped, sink))
+    let stall = stall.map(|threshold_ms| Stalls { pid, threshold_ms, detector: Detector::new(threshold_ms) });
+    watches.spawn(device, target, move |stopped, sink| watch(&adb, &package, seen, used, stall, &timing, stopped, sink))
 }
 
 fn key(a: &LogAnr) -> (String, String) {
@@ -110,16 +133,52 @@ fn read_log(adb: &Adb, package: &str) -> Result<Vec<LogAnr>, String> {
     Ok(anr::parse_log(&ran.stdout).into_iter().filter(|a| a.package == package).collect())
 }
 
+/// The main-thread stall watch of one app.
+struct Stalls {
+    pid: i32,
+    threshold_ms: u64,
+    detector: Detector,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn watch(
     adb: &Adb,
     package: &str,
     mut seen: HashSet<(String, String)>,
     mut used: HashSet<(String, String)>,
+    mut stall: Option<Stalls>,
     timing: &Timing,
     stopped: &Receiver<()>,
     sink: &Sink,
 ) {
-    while matches!(stopped.recv_timeout(timing.poll), Err(RecvTimeoutError::Timeout)) {
+    let begun = Instant::now();
+    let mut next_log = Instant::now() + timing.poll;
+    loop {
+        let tick = match &stall {
+            Some(s) => timing.stall_interval.unwrap_or_else(|| thread_stall::interval(s.threshold_ms)).min(timing.poll),
+            None => timing.poll,
+        };
+        if !matches!(stopped.recv_timeout(tick), Err(RecvTimeoutError::Timeout)) {
+            return;
+        }
+        if let Some(s) = stall.as_mut() {
+            match read_thread(adb, s.pid, timing) {
+                // The app exited: its ANR lines may still come, its thread can't be read again.
+                Some(Read::Gone) => stall = None,
+                Some(Read::Thread(poll)) => {
+                    let at_ms = begun.elapsed().as_millis() as u64;
+                    if let Some(h) = s.detector.observe(at_ms, poll) {
+                        sink.emit(stall_event(package, s, &h));
+                    }
+                }
+                // A failed or torn read is tried again next interval.
+                Some(Read::Unreadable) | None => {}
+            }
+        }
+        if Instant::now() < next_log {
+            continue;
+        }
+        next_log = Instant::now() + timing.poll;
         // A failed read (the device is rebooting) is tried again next poll.
         let Ok(anrs) = read_log(adb, package) else { continue };
         for a in anrs.into_iter().filter(|a| seen.insert(key(a))) {
@@ -127,6 +186,22 @@ fn watch(
             sink.emit(event(package, &a, found));
         }
     }
+}
+
+/// One reading of the main thread of `pid`; `None` when adb failed.
+fn read_thread(adb: &Adb, pid: i32, timing: &Timing) -> Option<Read> {
+    let args = ["-c", thread_stall::POLL_SCRIPT, "sh", &pid.to_string(), &timing.proc_dir, &timing.cgroup_dir].map(str::to_owned);
+    let ran = adb.exec("sh", &args, &[], LOG).ok()?;
+    Some(thread_stall::parse_poll(&ran.stdout))
+}
+
+fn stall_event(package: &str, s: &Stalls, h: &thread_stall::Stall) -> Value {
+    json!({
+        "kind": "hang", "source": "stall", "stall_kind": h.kind.name(), "pid": s.pid, "bundle_id": package,
+        "threshold_ms": s.threshold_ms, "stalled_ms": h.stalled_ms, "at_ms": crate::ios_logs::wall_ms(),
+        "stack": null, "stack_from": null,
+        "error": format!("no stack: the main thread's stack needs root; a stall to {} s is also the system's ANR, with its stack", SYSTEM_ANR_MS / 1000),
+    })
 }
 
 /// What was found of an ANR's stack.
@@ -226,6 +301,9 @@ mod tests {
             stack_wait: Duration::from_millis(300),
             stack_poll: Duration::from_millis(10),
             anr_dir: dir.display().to_string(),
+            stall_interval: None,
+            proc_dir: "/nonexistent".into(),
+            cgroup_dir: "/nonexistent".into(),
         }
     }
 
@@ -237,6 +315,14 @@ mod tests {
                  Process: com.example.app\nPID: {pid}\nSubject: Input dispatching timed out\n\n{THREADS}\n"
             ),
         );
+    }
+
+    /// Waits (up to 10 s) until `done` holds; a loaded host may run the watcher late.
+    fn wait_until(done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn events(w: &Watches, device: &str, pid: i32, n: usize) -> Vec<Value> {
@@ -258,7 +344,7 @@ mod tests {
         // An ANR from before the watch isn't an event.
         rig.guest_file("logcat.txt", &ANR_LOG.replace("10:00:05", "09:00:05"));
         let w = Watches::default();
-        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, fast(&nothing)).expect("start");
+        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, None, fast(&nothing)).expect("start");
         std::thread::sleep(Duration::from_millis(60));
         assert!(w.status("d", 4321, 0).expect("status")["events"].as_array().is_some_and(Vec::is_empty));
         // The system's ANR, then the entry that follows.
@@ -290,7 +376,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         rig.guest_file("logcat.txt", "");
         let w = Watches::default();
-        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, fast(&dir)).expect("start");
+        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, None, fast(&dir)).expect("start");
         let after_start = rig.guest_calls().len();
         // The trace ART writes for this ANR (one already there at the start is an earlier one's).
         std::fs::write(dir.join("anr_2026-12-13-10-00-05-300"), THREADS.replace("MainActivity.block", "FromTrace.run")).expect("trace");
@@ -311,7 +397,7 @@ mod tests {
         let rig = GuestRig::new("hang-none");
         rig.guest_file("logcat.txt", "");
         let w = Watches::default();
-        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, fast(&rig.root_dir().join("none"))).expect("start");
+        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, None, fast(&rig.root_dir().join("none"))).expect("start");
         rig.guest_file("logcat.txt", ANR_LOG);
         let got = events(&w, "d", 4321, 1);
         assert!(got[0]["stack"].is_null(), "{got:?}");
@@ -324,7 +410,7 @@ mod tests {
         let rig = GuestRig::new("hang-other");
         rig.guest_file("logcat.txt", "");
         let w = Watches::default();
-        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, fast(&rig.root_dir().join("none"))).expect("start");
+        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, None, fast(&rig.root_dir().join("none"))).expect("start");
         let before = rig.guest_calls().len();
         rig.guest_file("logcat.txt", &ANR_LOG.replace("com.example.app", "com.other"));
         // Wait for two polls after the write (the first may have started before it), never a fixed
@@ -358,7 +444,7 @@ mod tests {
         rig.guest_file("dropbox.data_app_anr", &format!("Drop box contents: 1 entries\n\n{}", entry("2026-12-13 09:00:06", &old)));
         rig.guest_file("logcat.txt", "");
         let w = Watches::default();
-        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, fast(&rig.root_dir().join("none"))).expect("start");
+        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, None, fast(&rig.root_dir().join("none"))).expect("start");
         // ActivityManager logs the ANR before DropBox files it: the old entry is all there is for a while.
         rig.guest_file("logcat.txt", ANR_LOG);
         std::thread::sleep(Duration::from_millis(100));
@@ -376,9 +462,112 @@ mod tests {
         let rig = GuestRig::new("hang-twice");
         rig.guest_file("logcat.txt", "");
         let w = Watches::default();
-        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, fast(&rig.root_dir().join("none"))).expect("start");
-        let err = start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, fast(&rig.root_dir().join("none")));
+        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, None, fast(&rig.root_dir().join("none"))).expect("start");
+        let err = start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, None, fast(&rig.root_dir().join("none")));
         assert!(err.is_err_and(|e| e.contains("already watched")));
+        w.stop("d", 4321).expect("stop");
+    }
+
+    const STAT: &str = "4321 (com.example.app) S 310 310 0 0 -1 0 0 0 0 0 1 1 0 0 20 0 28 0 5000 1 2 3\n";
+
+    /// A fake `/proc/4321/task/4321` in the guest's directory, as `stat`, `schedstat` and `wchan` read.
+    fn proc_thread(rig: &GuestRig, state: char, run_ns: u64, slices: u64, wchan: &str) -> String {
+        let dir = rig.root_dir().join("proc/4321/task/4321");
+        std::fs::create_dir_all(&dir).expect("proc dir");
+        // Written beside and renamed over, so a poll never reads a file emptied mid-write.
+        let put = |path: std::path::PathBuf, text: String| {
+            let tmp = path.with_extension("tmp");
+            std::fs::write(&tmp, text).expect("write");
+            std::fs::rename(tmp, path).expect("rename");
+        };
+        put(dir.join("stat"), STAT.replacen(") S ", &format!(") {state} "), 1));
+        put(dir.join("schedstat"), format!("{run_ns} 0 {slices}\n"));
+        put(dir.join("wchan"), wchan.to_owned());
+        put(rig.root_dir().join("proc/4321/cgroup"), "0::/uid_10123/pid_4321\n".to_owned());
+        rig.root_dir().join("proc").display().to_string()
+    }
+
+    fn stalling(proc_dir: String) -> Timing {
+        let cgroup_dir = proc_dir.replace("proc", "cgroup");
+        Timing { stall_interval: Some(Duration::from_millis(10)), proc_dir, cgroup_dir, ..fast(std::path::Path::new("/nonexistent")) }
+    }
+
+    #[test]
+    fn a_main_thread_blocked_past_the_threshold_is_one_stall_event_without_a_stack() {
+        let rig = GuestRig::new("hang-stall");
+        rig.guest_file("logcat.txt", "");
+        let proc_dir = proc_thread(&rig, 'S', 5_000_000, 40, "do_epoll_wait\n");
+        let w = Watches::default();
+        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, Some(150), stalling(proc_dir.clone())).expect("start");
+        // An idle looper is waiting in epoll: no event however long.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(w.status("d", 4321, 0).expect("status")["events"].as_array().map(Vec::len), Some(0));
+        // The main thread now sleeps on a lock and gets no timeslice.
+        proc_thread(&rig, 'S', 5_000_000, 40, "futex_wait_queue_me\n");
+        let got = events(&w, "d", 4321, 1);
+        assert_eq!(got.len(), 1, "{got:?}");
+        let ev = &got[0];
+        assert_eq!((ev["kind"].as_str(), ev["source"].as_str(), ev["stall_kind"].as_str()), (Some("hang"), Some("stall"), Some("blocked")));
+        assert_eq!((ev["pid"].as_i64(), ev["threshold_ms"].as_u64()), (Some(4321), Some(150)));
+        assert!(ev["stalled_ms"].as_u64().is_some_and(|ms| ms >= 150), "{ev}");
+        assert!(ev["stack"].is_null() && ev["error"].as_str().is_some_and(|e| e.starts_with("no stack")), "{ev}");
+        // The same stall isn't a second event; the thread running again and stalling is.
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(w.status("d", 4321, 0).expect("status")["events"].as_array().map(Vec::len), Some(1));
+        proc_thread(&rig, 'S', 9_000_000, 45, "do_epoll_wait\n");
+        std::thread::sleep(Duration::from_millis(60));
+        proc_thread(&rig, 'D', 9_000_000, 45, "io_schedule\n");
+        assert_eq!(events(&w, "d", 4321, 2).len(), 2);
+        w.stop("d", 4321).expect("stop");
+    }
+
+    #[test]
+    fn a_responsive_app_costs_one_shell_read_a_poll_and_an_exited_app_ends_the_reading() {
+        let rig = GuestRig::new("hang-stall-cost");
+        rig.guest_file("logcat.txt", "");
+        let proc_dir = proc_thread(&rig, 'S', 5_000_000, 40, "do_epoll_wait\n");
+        let w = Watches::default();
+        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, Some(150), stalling(proc_dir)).expect("start");
+        let before = rig.adb_calls().len();
+        wait_until(|| rig.adb_calls()[before..].iter().any(|c| c.contains("==stat")));
+        let calls = rig.adb_calls().split_off(before);
+        assert!(!calls.is_empty() && calls.iter().any(|c| c.contains("==stat")), "{calls:?}");
+        // The proc files go with the app: no event, and no more reads of them.
+        std::fs::remove_dir_all(rig.root_dir().join("proc")).expect("exit");
+        let reads = || rig.adb_calls().iter().filter(|c| c.contains("==stat")).count();
+        // The reads stop once the watcher sees the thread gone: wait until none lands for a while.
+        let mut n = reads();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            std::thread::sleep(Duration::from_millis(100));
+            let now = reads();
+            if now == n || Instant::now() > deadline {
+                break;
+            }
+            n = now;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(reads(), n, "no more reads of the gone thread");
+        assert_eq!(w.status("d", 4321, 0).expect("status")["events"].as_array().map(Vec::len), Some(0));
+        w.stop("d", 4321).expect("stop");
+    }
+
+    #[test]
+    fn a_frozen_app_makes_no_stall_event_and_a_thawed_one_does() {
+        let rig = GuestRig::new("hang-frozen");
+        rig.guest_file("logcat.txt", "");
+        // The freezer reports a frozen task as D, with no run time.
+        let proc_dir = proc_thread(&rig, 'D', 5_000_000, 40, "0\n");
+        let cg = rig.root_dir().join("cgroup/uid_10123/pid_4321");
+        std::fs::create_dir_all(&cg).expect("cgroup");
+        std::fs::write(cg.join("cgroup.freeze"), "1\n").expect("freeze");
+        let w = Watches::default();
+        start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, Some(100), stalling(proc_dir)).expect("start");
+        let reads = || rig.adb_calls().iter().filter(|c| c.contains("==stat")).count();
+        wait_until(|| reads() >= 30);
+        assert_eq!(w.status("d", 4321, 0).expect("status")["events"].as_array().map(Vec::len), Some(0));
+        std::fs::write(cg.join("cgroup.freeze"), "0\n").expect("thaw");
+        assert_eq!(events(&w, "d", 4321, 1).len(), 1, "the same D thread, thawed, is a stall");
         w.stop("d", 4321).expect("stop");
     }
 }

@@ -1,7 +1,7 @@
 use super::*;
 use sim_a11y::A11yNode;
 use sim_a11y::Role;
-use sim_a11y::audit::Severity;
+use sim_a11y::audit::{Level, Severity};
 
 /// A white frame with a line of four hollow-box letters at `(x, 50)`, 32 px tall, in `fg`.
 fn frame_with(words: &[(u32, [u8; 3])]) -> Frame {
@@ -42,7 +42,7 @@ fn screen(children: Vec<A11yNode>) -> A11yNode {
 fn faint_text_is_a_finding_on_its_element_and_dark_text_is_not() {
     let frame = frame_with(&[(10, [0x99, 0x99, 0x99]), (210, [0, 0, 0])]);
     let tree = screen(vec![label("0.0", "Faint", 0), label("0.1", "Sharp", 200)]);
-    let (found, not) = evaluate(&tree, &frame, Some(3.0));
+    let (found, not) = evaluate(&tree, &frame, Some(3.0), Level::Aa);
     assert!(not.is_empty());
     assert_eq!(found.len(), 1);
     let f = &found[0];
@@ -57,11 +57,11 @@ fn faint_text_is_a_finding_on_its_element_and_dark_text_is_not() {
 fn a_fingerprint_is_the_same_on_every_run() {
     let frame = frame_with(&[(10, [0x99, 0x99, 0x99])]);
     let tree = screen(vec![label("0.0", "Faint", 0)]);
-    let a = evaluate(&tree, &frame, Some(3.0)).0;
-    let b = evaluate(&tree, &frame, Some(3.0)).0;
+    let a = evaluate(&tree, &frame, Some(3.0), Level::Aa).0;
+    let b = evaluate(&tree, &frame, Some(3.0), Level::Aa).0;
     assert_eq!(a[0].fingerprint, b[0].fingerprint);
     // A different label is a different element.
-    let other = evaluate(&screen(vec![label("0.0", "Other", 0)]), &frame, Some(3.0)).0;
+    let other = evaluate(&screen(vec![label("0.0", "Other", 0)]), &frame, Some(3.0), Level::Aa).0;
     assert_ne!(a[0].fingerprint, other[0].fingerprint);
 }
 
@@ -75,7 +75,7 @@ fn a_container_is_judged_through_its_labeled_child_only() {
     let mut child = label("0.0.0", "Faint", 0);
     child.bounds = Some(Bounds { x: 0, y: 30, width: 130, height: 72 });
     group.children = vec![child];
-    let (found, _) = evaluate(&screen(vec![group]), &frame, Some(3.0));
+    let (found, _) = evaluate(&screen(vec![group]), &frame, Some(3.0), Level::Aa);
     assert_eq!(found.iter().map(|f| f.node.as_str()).collect::<Vec<_>>(), ["0.0.0"]);
 }
 
@@ -84,12 +84,12 @@ fn without_a_scale_nothing_is_judged_and_the_rule_says_why() {
     let frame = frame_with(&[(10, [0x99, 0x99, 0x99])]);
     let tree = screen(vec![label("0.0", "Faint", 0)]);
     for scale in [None, Some(0.0), Some(f64::NAN)] {
-        let (found, not) = evaluate(&tree, &frame, scale);
+        let (found, not) = evaluate(&tree, &frame, scale, Level::Aa);
         assert!(found.is_empty());
         assert_eq!(not.len(), 1);
         assert_eq!(not[0].rule, Rule::InsufficientContrast);
     }
-    assert!(evaluate(&screen(vec![]), &frame, None).1.is_empty());
+    assert!(evaluate(&screen(vec![]), &frame, None, Level::Aa).1.is_empty());
 }
 
 #[test]
@@ -99,8 +99,26 @@ fn elements_off_the_frame_or_without_bounds_are_not_judged() {
     off.bounds = Some(Bounds { x: 900, y: 0, width: 100, height: 100 });
     let mut none = label("0.1", "Faint", 0);
     none.bounds = None;
-    let (found, not) = evaluate(&screen(vec![off, none]), &frame, Some(3.0));
+    let (found, not) = evaluate(&screen(vec![off, none]), &frame, Some(3.0), Level::Aa);
     assert!(found.is_empty());
     assert_eq!(not.len(), 1);
     assert!(not[0].reason.contains("1 labeled"), "{}", not[0].reason);
+}
+
+#[test]
+fn text_passing_aa_fails_aaa_with_its_own_criterion_and_threshold() {
+    // #767676 on white is 4.54:1: over AA's 4.5, under AAA's 7.
+    let frame = frame_with(&[(10, [0x76, 0x76, 0x76])]);
+    let tree = screen(vec![label("0.0", "Gray", 0)]);
+    assert!(evaluate(&tree, &frame, Some(3.0), Level::Aa).0.is_empty());
+    let (found, _) = evaluate(&tree, &frame, Some(3.0), Level::Aaa);
+    assert_eq!(found.len(), 1);
+    let f = &found[0];
+    assert_eq!((f.criterion, f.contrast.as_ref().map(|c| c.required)), ("1.4.6", Some(7.0)));
+    assert_eq!(f.message, format!("Contrast is {:.2}:1 (minimum: 7:1)", f.contrast.as_ref().expect("measured").ratio));
+    // The same element is the same finding at both levels.
+    let aa = evaluate(&screen(vec![label("0.0", "Gray", 0)]), &frame_with(&[(10, [0x99, 0x99, 0x99])]), Some(3.0), Level::Aa).0;
+    let aaa = evaluate(&screen(vec![label("0.0", "Gray", 0)]), &frame_with(&[(10, [0x99, 0x99, 0x99])]), Some(3.0), Level::Aaa).0;
+    assert_eq!((aa[0].criterion, aaa[0].criterion), ("1.4.3", "1.4.6"));
+    assert_eq!(aa[0].fingerprint, aaa[0].fingerprint);
 }

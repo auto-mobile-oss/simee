@@ -10,8 +10,8 @@
 #
 # Steps: the script and docs linters (scripts/lint.sh: each one installed here, else a skip
 # line, a loud warning at the end, and under --all a failure: CI's checks job requires every
-# one); the scripts' stub tests when a script, a workflow or a hook changed (CI runs all but two
-# on every pull request: docs/development.md "What a pull request runs"); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
+# one); the script tests (scripts/script-tests.sh) when a script, a workflow or a hook changed (CI's checks job names its script tests one by one until #4027's workflow half lands:
+# docs/development.md "What a pull request runs"); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
 # installed (`rustup target add wasm32-unknown-unknown`; a skip line otherwise); that desktop/'s and
 # website/'s Cargo.lock still match the root crates they link (`cargo metadata --locked`); clippy for this host; rustdoc with warnings denied, plain as CI runs it and then with private items; clippy for the other platform's target when its std is
 # installed (macOS code from Linux: `rustup target add aarch64-apple-darwin`, and the reverse),
@@ -212,77 +212,21 @@ lint_lane() {
   done
 }
 lane lint lint_lane
-# The scripts' stub tests (about 45 s together) only when a script, a workflow or a hook changed,
-# or git can't say what did: CI runs all but two of them on every pull request
-# (docs/development.md "What a pull request runs").
+# Every scripts/**/test-*.sh (scripts/script-tests.sh: several at once, a few seconds to about a
+# minute) only when a script, a workflow or a hook changed, or git can't say what did. CI's checks job
+# names its script tests one by one until #4027's workflow half lands (docs/development.md "What a
+# pull request runs").
 stub_tests() {
   [[ $mode != changed || -z $changed ]] || touches '^(scripts/|\.github/|\.githooks/)'
 }
 # shellcheck disable=SC2329 # run by `lane`, by name
 stub_lane() {
-  # The Xcode fallback's shell helper, against fake Xcode trees (it runs on any host).
-  step "xcode-env test" bash scripts/test-xcode-env.sh
-  # The self-hosted Mac routing and queue watchdog, against a stub gh (needs jq).
-  if command -v jq >/dev/null 2>&1; then
-    step "mac pool test" bash scripts/ci/test-mac-pool.sh
-    step "nightly red issue test" bash scripts/ci/test-nightly-red-issue.sh
-    step "main red issue test" bash scripts/ci/test-main-red-issue.sh
-  else
-    printf 'check: %-40sskipped: %s not installed\n' "mac pool test" jq
-  fi
-  # The desktop bundle's layout (the iOS camera shim beside the executable), with stub tools.
-  step "desktop-app test" bash scripts/test-desktop-app.sh
-  # The bench summary that flags starved runs, on synthetic result lines.
-  step "bench-summary test" bash scripts/test-android-bench-summary.sh
-  # The environment effects bench and its frame-log reader, against a fake desktop.
-  step "environment bench test" bash scripts/bench/test-environment.sh
-  # The bench partial results and round budget (lib.sh), on a run killed between rounds.
-  step "bench checkpoint test" bash scripts/bench/test-checkpoint.sh
-  step "release-changelog test" bash scripts/test-release-changelog.sh
-  # The no-adb/no-simctl gate (#3346): shims that record and fail, and its escape report.
-  step "automobile-gate test" bash scripts/test-automobile-gate.sh
-  step "check-new-crates test" bash scripts/test-check-new-crates.sh
-  # The crate maps checker, on a fixture tree (needs python3 like the step below).
-  step "crate maps test" bash scripts/test-check-map.sh
-  # The release-binary scan for the DevTools host (#3862), on fixture binaries.
-  step "devtools-absent test" bash scripts/test-check-devtools-absent.sh
-  # The end-to-end harness's pure logic (no device): params, substitution, result paths, compare.
-  step "e2e harness test" bash scripts/test-e2e-harness.sh
-  # The sim-core module coupling scan (#2634), on a fixture tree.
-  step "sim-core modules test" bash scripts/test-sim-core-modules.sh
-  # The patched-QEMU build script: its pin agrees with the workflow, a bad tarball is refused (no build).
-  step "qemu-build test" bash scripts/test-qemu-build.sh
-  # The iOS safe-area probe's runner fails when an orientation has no reading, with stub tools.
-  step "ios-safe-areas test" bash scripts/test-ios-safe-areas.sh
-  step "farm-bench-ios test" bash scripts/test-farm-bench-ios.sh
-  # The Android farm bench's settle rule (#2718), on synthetic CPU traces.
-  step "farm-bench-android test" bash scripts/test-farm-bench-android.sh
-  # The Windows matrix's summary and timed-out rows, on fixture cell files (windows-matrix.yml).
-  step "windows-matrix test" bash scripts/test-windows-matrix-summary.sh
-  # The winget manifests a release renders (#2013), from a fixture version and sha256.
-  step "winget-manifest test" bash scripts/test-winget-manifest.sh
-  # The install line (#3672): install.sh against fixture archives over file://.
-  step "install.sh test" bash scripts/release/test-install.sh
-  step "golden-cache test" bash scripts/ci/test-golden-complete.sh
-  # CI's bounded apt installs (#1716), with a stub apt-get.
-  step "apt-install test" bash scripts/ci/test-apt-install.sh
-  # The Actions cache usage check (#1768), against saved API answers.
-  step "cache-usage test" bash scripts/ci/test-cache-usage.sh
-  # The pull-request wall time report (#3428), against saved Actions responses.
-  step "pr-wall-time test" bash scripts/test-pr-wall-time.sh
-  # The Tear models' wrapper (docs/tear.md), with a stub cargo and tear.
-  step "tear script test" bash scripts/test-tear.sh
-  # ci.yml's path scoping (scripts/ci-scope.py `changes`) on this tree's paths.
-  step "ci-scope test" bash scripts/test-ci-scope.sh
-  # The linters against seeded defects, in a fixture repository (each one not installed is a skip line).
-  step "lint test" bash scripts/test-lint.sh
-  # The pre-push hook pushing from a linked worktree: its checks' git commands stay in their repository (#3971).
-  step "pre-push test" bash scripts/test-pre-push.sh
+  step "script tests" bash scripts/script-tests.sh
 }
 if stub_tests; then
   lane stub stub_lane
 else
-  printf 'check: %-40sskipped: no script, workflow or hook changed (CI runs them)\n' "script stub tests"
+  printf 'check: %-40sskipped: no script, workflow or hook changed\n' "script tests"
 fi
 missing_linters() {
   [[ ${#skipped[@]} -gt 0 ]] || return 0

@@ -339,8 +339,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "location_route" | "motion_trace" => Act,
         "create" | "boot" | "boot_many" | "clone" | "rename" | "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key"
         | "open_url" | "install" | "memory_warning" | "biometric" | "rotate" | "rotary" | "watch_gesture" | "remote_swipe" | "xr"
-        | "touchpad" | "select" | "stylus" | "pointer" | "vision" | "vehicle" | "audio_capture_stop" | "contrast_check" | "import"
-        | "car_start" | "car_prepare" => Act,
+        | "touchpad" | "select" | "stylus" | "pointer" | "vision" | "vehicle" | "audio_capture_stop" | "audio_synthesize"
+        | "contrast_check" | "import" | "car_start" | "car_prepare" => Act,
         // Several fingers at once, a drag along a path, and a drag and drop (#1176).
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Act,
         // Restarts backboardd and SpringBoard (#1177): the app in front goes to the background, as with home.
@@ -737,6 +737,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "audio_mute"
         | "mic_source"
         | "audio_transcribe"
+        | "audio_synthesize"
         | "audio_wait" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,
