@@ -459,7 +459,8 @@ pub(crate) fn delete(t: &mut dyn Methods, state: &Path, name: &str, confirm: boo
         return Err(format!("pool `{name}` still has assigned members ({}): close their sessions first", assigned.join(", ")));
     }
     // A lease another owner holds (a session's) on any member refuses the delete before anything drains.
-    for r in &book.members {
+    // A lost member's device is gone from the host, so its lease can't be read and nobody holds it.
+    for r in book.members.iter().filter(|r| !r.member.lost) {
         if let Some(holder) = leased_by_other(t, name, &r.member.id) {
             return Err(format!("{} is leased by {holder}: nothing shut down, pool `{name}` kept", r.member.id));
         }
@@ -543,6 +544,8 @@ mod tests {
         broken: BTreeSet<String>,
         /// Device id to the owner of its lease.
         leases: BTreeMap<String, String>,
+        /// Devices whose lease status errors, as for one the host no longer has.
+        lease_errors: BTreeSet<String>,
         verdict: &'static str,
         ceiling: Option<u64>,
         calls: Vec<(String, Value)>,
@@ -554,6 +557,7 @@ mod tests {
                 devices: BTreeMap::new(),
                 broken: BTreeSet::new(),
                 leases: BTreeMap::new(),
+                lease_errors: BTreeSet::new(),
                 verdict: "admit",
                 ceiling: None,
                 calls: Vec::new(),
@@ -590,6 +594,9 @@ mod tests {
                     Ok(Value::Null)
                 }
                 "device_lease" => {
+                    if self.lease_errors.contains(params["device"].as_str().expect("device")) {
+                        return Err("no such device".to_owned());
+                    }
                     let holder = self.leases.get(params["device"].as_str().expect("device"));
                     Ok(json!({"held": holder.is_some(), "holder": holder.map(|o| json!({"owner": o}))}))
                 }
@@ -950,6 +957,20 @@ mod tests {
         assert!(set(&dir, "p", &json!({"platform": "ios"})).expect_err("busy").contains("busy"));
         drop(held);
         assert!(set(&dir, "p", &json!({"platform": "ios"})).is_ok());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn pool_delete_ignores_a_lost_member_whose_lease_cant_be_read() {
+        let dir = scratch("del-lost");
+        let mut book = pool_with_members(&dir, &[("a", MemberState::Idle), ("gone", MemberState::Idle)]);
+        book.get_mut("gone").expect("gone").member.lost = true;
+        save_book(&dir, "p", &book).expect("book");
+        let mut t = Fake::new();
+        t.lease_errors.insert("gone".into());
+        let out = delete(&mut t, &dir, "p", true).expect("deleted");
+        assert_eq!(out["shut_down"], json!(["a"]), "the lost device needs no shutdown");
+        assert!(!pools_dir(&dir).join("p.json").exists() && !book_path(&dir, "p").exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 
