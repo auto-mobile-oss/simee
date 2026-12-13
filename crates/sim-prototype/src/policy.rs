@@ -5,8 +5,9 @@
 //! Ported from AutoMobile's `prototypeSecureStorage.ts` (secure storage) and
 //! `prototypeStrictPolicy.ts`'s `libraryPolicyError` (library), in their order and at the binding
 //! positions they check: a literal `{value: ...}` is never searched for secure keys. The library's
-//! sensitive-sink taint analysis and sensitive platform modules are not ported yet; secure text
-//! field keys inside repeats are matched as templates instead of being expanded per row.
+//! sensitive-sink taint analysis (`sensitive_sinks.rs`) and sensitive platform modules
+//! (`platform.rs`) run after them. Secure text field keys inside repeats are matched as templates
+//! instead of being expanded per row.
 
 use crate::contract::contract;
 use crate::json::{cmp_utf16, key_path};
@@ -339,7 +340,10 @@ pub(crate) fn library_errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
             return Some(fail(format!("{}.via", key_path("channels", id)), HOST));
         }
     }
-    derived_key_error(ctx).or_else(|| secure_library_error(spec, ctx))
+    derived_key_error(ctx)
+        .or_else(|| secure_library_error(spec, ctx))
+        .or_else(|| crate::sensitive_sinks::sink_errors(spec, ctx).into_iter().next())
+        .or_else(|| crate::platform::sensitive_module_error(spec))
 }
 
 /// A node `style.shader` or `styleWhen[i].style.shader` object.
@@ -905,7 +909,12 @@ mod tests {
         let message = "Secure binding scan exceeds 4194304 expanded UTF-8 bytes";
         let at = "root.children[1].children[0].onTap[0].args.text.value".to_owned();
         // 128 rows of 32768 bytes is exactly the budget; one more byte is over it.
-        assert_eq!(library(spec(32768, 128)), None);
+        // (The share call is itself a sensitive module, refused last, after the secure scan.)
+        let module = (
+            "root.children[1].children[0].onTap[0]".to_owned(),
+            "Sensitive platform call share.open is unavailable in a library".to_owned(),
+        );
+        assert_eq!(library(spec(32768, 128)), Some(module));
         assert_eq!(library(spec(32769, 128)), Some((at, message.into())));
     }
 }

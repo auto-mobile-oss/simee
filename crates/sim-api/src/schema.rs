@@ -527,6 +527,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // tooling_stage, tooling_apply and tooling_rollback (#862)
         "items" => Strings,
         "when" => Str,
+        // tooling_images (#3673): short image names (`36`, `36/play`)
+        "images" => Strings,
         // tooling_install (#2374): the system image's API level and ABI (`tag` is the logs' one)
         "api" | "abi" => Str,
         "wait_secs" => Int,
