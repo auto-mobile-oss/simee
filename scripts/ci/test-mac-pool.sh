@@ -205,7 +205,7 @@ check "completed runs are not counted: 1 waiting, the Mac" "$(is routes self-hos
 check "the summary counts only the unfinished run's jobs" "$(is grep -q '1 job(s) already waiting for one' "$work/summary")"
 # The busy hour: 30 newer completed runs push the queued ones out of the newest 30 of any status.
 # The fake lists newest first and cuts a listing at per_page, like GitHub.
-qruns $(seq 101 130 | sed 's/$/:completed/') 1:queued 2:queued 3:queued 4:queued 5:queued 6 7
+qruns 6 $(seq 101 129 | sed 's/$/:completed/') 1:queued 2:queued 3:queued 4:queued 5:queued 7
 queue
 check "queued runs older than 30 completed ones still count: hosted" "$(is routes hosted)"
 qruns 1 2 7
