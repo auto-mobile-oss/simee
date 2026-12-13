@@ -2,7 +2,6 @@
 //! no network, no archive.
 
 use std::cell::RefCell;
-use std::fs;
 use std::path::Path;
 
 use emu_sdk::Sdk;
@@ -113,6 +112,7 @@ fn install_runs_each_named_image_through_the_install_path() {
 
 #[cfg(unix)]
 mod sdk_dir {
+    use std::fs;
     use std::time::{Duration, SystemTime};
 
     use super::*;
