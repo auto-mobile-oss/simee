@@ -247,6 +247,8 @@ pub fn edit_of(p: &Value) -> Edit {
         studio: p.get("studio").and_then(|v| StudioEdit::parse(v).ok()).unwrap_or_default(),
         duration_ms: p.get("duration_ms").and_then(Value::as_u64).map(|d| u32::try_from(d).unwrap_or(u32::MAX)),
         ease: p.get("ease").and_then(Value::as_str).and_then(Ease::parse),
+        // The devices and where they stand are the API's until the window draws several (#155).
+        ..Edit::default()
     }
 }
 
