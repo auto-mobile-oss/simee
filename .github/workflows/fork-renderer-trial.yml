@@ -8,7 +8,7 @@ on:
     branches: [bench/3886-fork-renderer]
 
 concurrency:
-  group: fork-renderer-trial
+  group: fork-renderer-trial-drivers
   cancel-in-progress: true
 
 permissions:
@@ -22,7 +22,7 @@ env:
   QEMU_VERSION: 11.1.3
   # sha256 of download.qemu.org's qemu-11.1.3.tar.xz.
   QEMU_SHA256: 5a8289c7940dc77d3873c81a6c29ba3afe1446fc9d36e77fa1658cdbecb84b22
-  ROUNDS: "12"
+  ROUNDS: "6"
 
 jobs:
   trial:
@@ -30,10 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replica: [1, 2, 3, 4, 5, 6]
-        mode: [trial]
-        include:
-          - { replica: 7, mode: lavapipe }
+        replica: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
@@ -106,7 +103,6 @@ jobs:
           get simee-2026.12.12 70fa58d4117b6a4e96a9096779d180b120237eaadf96028c2032ce83fd1586b6 old
           get simee-2026.12.13 2841355602be67c958a458e8b358747007de83f4e8cde87ec25e861d2b4c733d new
       - name: The distribution's Mesa as a second lavapipe
-        if: matrix.mode == 'lavapipe'
         run: |
           sudo apt-get install -yq --no-install-recommends mesa-vulkan-drivers
           dpkg-query -W mesa-vulkan-drivers
@@ -125,46 +121,31 @@ jobs:
             sleep 5
           done
           ps -eo pcpu,comm --sort=-pcpu | head -6
-      - name: Trial
-        if: matrix.mode == 'trial'
+      # gfxstream exports its color buffers, and Mesa's lavapipe needs /dev/udmabuf for that. It is
+      # root:kvm 0660, so a user in the kvm group has it; the runner's user isn't in that group.
+      - name: SwiftShader against the distribution's lavapipe
+        env:
+          ONLY: new mesa
+          DEBUGINFOD_URLS: https://debuginfod.ubuntu.com
         run: |
-          scripts/bench/fork-renderer-trial.sh --old "$RUNNER_TEMP/old/lib64" --new "$RUNNER_TEMP/new/lib64" \
-            --rounds "$ROUNDS" --no-quiet-gate --out bench/results | tee trial.md
-          status=${PIPESTATUS[0]}
-          cat trial.md >> "$GITHUB_STEP_SUMMARY"
-          exit "$status"
-      # Why lavapipe doesn't run: a backtrace of the SDK's after its boot, and the system calls of
-      # the distribution's, which fails in the renderer's init and needs no guest.
-      - name: Why lavapipe fails
-        if: matrix.mode == 'lavapipe'
-        run: |
-          out="$PWD/bench/results/lavapipe"
+          out="$PWD/bench/results/cores"
           mkdir -p "$out" "$RUNNER_TEMP/cores"
-          sudo apt-get install -yq --no-install-recommends gdb strace
-          ls -l /dev/udmabuf /dev/dri > "$out/devices.txt" 2>&1 || true
-          ulimit -a > "$out/ulimit.txt"
+          sudo apt-get install -yq --no-install-recommends gdb
+          sudo chmod 666 /dev/udmabuf
           sudo sysctl -w "kernel.core_pattern=$RUNNER_TEMP/cores/%e.%p"
           ulimit -c unlimited
-          for _ in 1 2; do
-            ONLY=lvp scripts/bench/fork-renderer-trial.sh --old "$RUNNER_TEMP/old/lib64" --new "$RUNNER_TEMP/new/lib64" \
-              --rounds 1 --no-quiet-gate --out bench/results || true
-          done
-          ls -l "$RUNNER_TEMP/cores"
+          echo 0x31 > /proc/self/coredump_filter # no shared memory: the guest's RAM
+          scripts/bench/fork-renderer-trial.sh --old "$RUNNER_TEMP/old/lib64" --new "$RUNNER_TEMP/new/lib64" \
+            --mesa "$RUNNER_TEMP/mesa/lib64" --rounds "$ROUNDS" --no-quiet-gate --out bench/results | tee trial.md
+          status=${PIPESTATUS[0]}
+          cat trial.md >> "$GITHUB_STEP_SUMMARY"
           for c in "$RUNNER_TEMP"/cores/*; do
             [ -f "$c" ] || continue
-            # shellcheck disable=SC2016 # $pc is gdb's
-            gdb -batch -ex 'info threads' -ex bt -ex 'info registers' -ex 'x/24i $pc-48' -ex 'info sharedlibrary' \
-              target/release/emu "$c" > "$out/$(basename "$c").gdb.txt" 2>&1 || true
-            grep -E '^#|SIG' "$out/$(basename "$c").gdb.txt" | head -30 || true
+            timeout 300 gdb -batch -ex 'set debuginfod enabled on' -ex bt target/release/emu "$c" > "$out/$(basename "$c").gdb.txt" 2>&1 || true
+            grep -E '^#|SIG' "$out/$(basename "$c").gdb.txt" | head -20 || true
+            break
           done
-          cargo build --locked --release -p simee-emu-gfxstream --example renderer_caps
-          caps=target/release/examples/renderer_caps
-          timeout 120 strace -f -o "$out/mesa.strace" "$caps" -emu "$RUNNER_TEMP/mesa/lib64" lavapipe > "$out/mesa.txt" 2>&1 || true
-          tail -5 "$out/mesa.txt"
-          timeout 120 sudo -E "$caps" -emu "$RUNNER_TEMP/mesa/lib64" lavapipe > "$out/mesa-root.txt" 2>&1 || true
-          tail -5 "$out/mesa-root.txt"
-          timeout 120 "$caps" -emu "$RUNNER_TEMP/new/lib64" lavapipe > "$out/sdk.txt" 2>&1 || true
-          tail -5 "$out/sdk.txt"
+          exit "$status"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
