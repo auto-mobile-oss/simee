@@ -17,7 +17,11 @@
 //! offset exactly once; `stop-frees`: after `stop`, `hold` answers at once and every worker's
 //! `pass` returns.
 //!
-//! Races between real threads aren't scheduled by Tear: a replay may not reproduce one every time.
+//! A replay is exact for the planted bug. A guest section of a worker the gate has no record of
+//! (rejoined with a reused `Seen`, no pass through the gate's lock since) lasts until the next
+//! release or stop, instead of a few milliseconds, so the hold that miscounts it finds it in the
+//! guest however the threads are scheduled. Other races between real threads aren't scheduled by
+//! Tear: the model's checks don't depend on their timing.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -68,6 +72,8 @@ struct Shared {
     /// The host holds the gate and says so: a worker entering its guest section now is a finding.
     hold_on: AtomicBool,
     quit: AtomicBool,
+    /// Bumped by every release and stop: ends the guest section of a worker the gate lost.
+    freed: AtomicU64,
     planted: bool,
     breach: Mutex<Option<String>>,
 }
@@ -93,6 +99,9 @@ impl Shared {
 fn worker(sh: &Shared, idx: usize) {
     let c = &sh.ctl[idx];
     let mut seen = Seen::default();
+    // Rejoined with a `Seen` that no pass through the gate's lock has changed since: the gate
+    // doesn't count this worker as running.
+    let mut unbooked = false;
     while !sh.quit.load(Ordering::SeqCst) {
         if c.want_out.load(Ordering::SeqCst) {
             sh.gate.out(idx);
@@ -100,23 +109,39 @@ fn worker(sh: &Shared, idx: usize) {
             while c.want_out.load(Ordering::SeqCst) && !sh.quit.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_micros(100));
             }
-            if !sh.planted {
+            if sh.planted {
+                unbooked = true;
+            } else {
                 seen = Seen::default();
             }
             c.is_out.store(false, Ordering::SeqCst);
             continue;
         }
-        if let Some(o) = sh.gate.pass(idx, &mut seen, || None) {
+        let freed = sh.freed.load(Ordering::SeqCst);
+        let before = unbooked.then(|| format!("{seen:?}"));
+        let passed = sh.gate.pass(idx, &mut seen, || None);
+        // The slow path always moves `Seen` to the gate's epoch (it was behind, or a hold waited
+        // for a release); the fast path leaves it as it was.
+        if before.is_some_and(|b| b != format!("{seen:?}")) {
+            unbooked = false;
+        }
+        if let Some(o) = passed {
             c.last_offset.store(o, Ordering::SeqCst);
             c.offsets.fetch_add(1, Ordering::SeqCst);
         }
-        c.passes.fetch_add(1, Ordering::SeqCst);
         // The guest section.
         c.in_guest.store(true, Ordering::SeqCst);
+        c.passes.fetch_add(1, Ordering::SeqCst);
         if sh.hold_on.load(Ordering::SeqCst) {
             sh.breach(format!("worker {idx} entered its guest section while the gate was held"));
         }
-        std::thread::sleep(GUEST * (idx as u32 + 1));
+        if unbooked {
+            while sh.freed.load(Ordering::SeqCst) == freed && !c.want_out.load(Ordering::SeqCst) && !sh.quit.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_micros(100));
+            }
+        } else {
+            std::thread::sleep(GUEST * (idx as u32 + 1));
+        }
         c.in_guest.store(false, Ordering::SeqCst);
         std::thread::yield_now();
     }
@@ -163,6 +188,7 @@ impl Host for GateHost {
             ctl: Default::default(),
             hold_on: AtomicBool::new(false),
             quit: AtomicBool::new(false),
+            freed: AtomicU64::new(0),
             planted: ctx.bug.as_deref() == Some(BUG),
             breach: Mutex::new(None),
         });
@@ -207,6 +233,7 @@ impl Host for GateHost {
                 sh.hold_on.store(false, Ordering::SeqCst);
                 let before: Vec<u64> = sh.ctl.iter().map(|c| c.offsets.load(Ordering::SeqCst)).collect();
                 sh.gate.release(offset);
+                sh.freed.fetch_add(1, Ordering::SeqCst);
                 rig.held = false;
                 let who = rig.active();
                 let got = |i: usize| sh.ctl[i].offsets.load(Ordering::SeqCst) - before[i];
@@ -252,6 +279,7 @@ impl Host for GateHost {
             }
             Act::Stop => {
                 sh.gate.stop();
+                sh.freed.fetch_add(1, Ordering::SeqCst);
                 rig.stopped = true;
                 sh.hold_on.store(false, Ordering::SeqCst);
                 // Every worker still in passes again, even one that was held.
@@ -342,5 +370,55 @@ impl Test for ClockGateTest {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx(bug: Option<&str>) -> HostCtx {
+        HostCtx {
+            seed: 0,
+            bug: bug.map(String::from),
+            services: Default::default(),
+            data_dir: String::new(),
+            shared_dir: None,
+            record_dir: None,
+        }
+    }
+
+    /// Plays `acts` against a fresh rig and returns the first failure's message.
+    fn play(bug: Option<&str>, acts: &[Act]) -> Option<String> {
+        let ctx = ctx(bug);
+        let mut rig = GateHost.open(&ctx).expect("open");
+        for a in acts {
+            if let Err(f) = GateHost.act(&mut rig, a.clone(), &ctx) {
+                return Some(format!("{f:?}"));
+            }
+        }
+        None
+    }
+
+    const REUSED_SEEN: [Act; 3] = [Act::Out { v: 0 }, Act::Rejoin { v: 0 }, Act::Hold];
+
+    /// The planted bug's trace fails on every replay, for each worker, not on most of them: a
+    /// worker the gate lost track of stays in its guest section until the next release.
+    #[test]
+    fn planted_bug_replays_every_time() {
+        for v in 0..WORKERS as u8 {
+            let acts = [Act::Out { v }, Act::Rejoin { v }, Act::Hold];
+            for n in 0..50 {
+                let found = play(Some(BUG), &acts);
+                assert!(found.is_some_and(|m| m.contains("held-means-out")), "worker {v}, replay {n} didn't fail");
+            }
+        }
+    }
+
+    #[test]
+    fn fresh_seen_holds_every_time() {
+        for _ in 0..50 {
+            assert_eq!(play(None, &REUSED_SEEN), None);
+        }
     }
 }
