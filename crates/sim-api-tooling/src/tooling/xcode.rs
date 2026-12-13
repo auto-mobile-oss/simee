@@ -436,7 +436,7 @@ mod tests {
         }
         fn trash(&self, app: &Path) -> Result<PathBuf, String> {
             self.trashed.borrow_mut().push(app.to_owned());
-            Ok(Path::new("/home/u/.Trash").join(app.file_name().unwrap()))
+            Ok(PathBuf::from(format!("/home/u/.Trash/{}", app.file_name().unwrap().to_str().unwrap())))
         }
     }
 
@@ -470,7 +470,9 @@ mod tests {
         let inst = r["installed"].as_array().unwrap();
         assert_eq!((inst[0]["app"].as_str(), inst[0]["removable"].clone()), (Some(APP), json!(false)));
         assert_eq!(inst[0]["blocked_by"][0]["why"], "project_pin");
-        assert!(inst[0]["blocked_by"][0]["reason"].as_str().unwrap().contains("/proj/.xcode-version"));
+        assert!(
+            inst[0]["blocked_by"][0]["reason"].as_str().unwrap().contains(&Path::new("/proj").join(".xcode-version").display().to_string())
+        );
         assert_eq!((inst[1]["in_use"].clone(), inst[1]["removable"].clone()), (json!(true), json!(false)));
         assert_eq!((r["source"].as_str(), r["origin"].as_str()), (Some("https://xcodereleases.com/data.json"), Some("cache")));
         // Final releases only by default, newest first, each saying whether it is installed.
@@ -515,7 +517,8 @@ mod tests {
         host.booted = vec!["iPhone 17 (A1)".into()];
         host.service = Some(vec![APP.to_owned()]);
         let err = run(&host, &Action::Remove { version: Some("16.2"), developer_dir: None, dry_run: false }).unwrap_err();
-        for part in ["DEVELOPER_DIR is set", "simee's own pin", "/proj/.xcode-version", "iPhone 17 (A1)"] {
+        let file = Path::new("/proj").join(".xcode-version").display().to_string();
+        for part in ["DEVELOPER_DIR is set", "simee's own pin", file.as_str(), "iPhone 17 (A1)"] {
             assert!(err.contains(part), "{part}: {err}");
         }
         assert!(host.trashed.borrow().is_empty());

@@ -259,7 +259,11 @@ mod tests {
         let facts = Facts { xcode_version_file: file, ..Facts::default() };
         let r = decide(&target(), &facts);
         assert_eq!(r.iter().map(|r| r.why).collect::<Vec<_>>(), [Why::ProjectPin]);
-        assert!(r[0].reason.contains("/work/.xcode-version") && r[0].reason.contains("\"16.2\""), "{}", r[0].reason);
+        assert!(
+            r[0].reason.contains(&Path::new("/work").join(".xcode-version").display().to_string()) && r[0].reason.contains("\"16.2\""),
+            "{}",
+            r[0].reason
+        );
         // Another release, or a file that doesn't parse, doesn't name this Xcode.
         let facts = Facts { xcode_version_file: xcode_version::find(Path::new("/w"), |_| Some("27.2".to_owned())), ..Facts::default() };
         assert!(decide(&target(), &facts).is_empty());
@@ -279,7 +283,7 @@ mod tests {
         });
         let r = decide(&target(), &Facts { tooling_file: file, ..Facts::default() });
         assert_eq!(r.len(), 1);
-        assert!(r[0].reason.contains("/p/.simee/tooling.toml"), "{}", r[0].reason);
+        assert!(r[0].reason.contains(&Path::new("/p").join(".simee").join("tooling.toml").display().to_string()), "{}", r[0].reason);
     }
 
     #[test]
