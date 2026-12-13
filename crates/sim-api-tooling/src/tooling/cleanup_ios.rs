@@ -17,6 +17,7 @@ use std::time::SystemTime;
 
 use serde_json::{Value, json};
 use sim_apple_tooling::apple_cleanup::{self as rules_of, CLEARED, CONTAINER_ROOTS, Context};
+use sim_apple_tooling::project_pins::ProjectPins;
 use sim_apple_tooling::tooling_apply::{self, Gate};
 use sim_core::tooling_cleanup::{self as plan, Candidate, Step};
 use sim_core::tooling_policy::{Action, Class};
@@ -35,6 +36,8 @@ pub struct AppleView<'a> {
     pub delete_runtime: &'a dyn Fn(&str) -> Result<(), String>,
     pub minute: Option<u32>,
     pub now: SystemTime,
+    /// The working directory's `.simee/tooling.toml` pins (#3663), empty when there is none.
+    pub project: ProjectPins,
 }
 
 /// A device's cache and temp directories: `data/<container root>/<container>/<cleared dir>`, each a
@@ -105,8 +108,10 @@ fn plan_for(v: &AppleView, rules: &Rules, o: &Options, inv: &Value) -> (Vec<Cand
             // A golden (#1100) is never a candidate: not its caches, not the device.
             k if !plan::plannable(k) => keep(plan::never_planned_why(k).unwrap_or("never offered").to_owned()),
             "sim_runtime" => {
-                if let Some(why) =
-                    rules_of::runtime_kept(item, ctx).or_else(|| protection(rules, id)).or_else(|| build_protection(rules, item))
+                if let Some(why) = rules_of::runtime_kept(item, ctx)
+                    .or_else(|| protection(rules, id))
+                    .or_else(|| build_protection(rules, item))
+                    .or_else(|| v.project.keeps(item))
                 {
                     keep(why);
                     continue;
@@ -186,7 +191,11 @@ fn run_one(v: &AppleView, rules: &Rules, o: &Options, c: &Candidate, fresh: &BTr
         let status = if c.kind == "sim_runtime" { "already_done" } else { "gone" };
         return result(c, status, json!({"reason": "the inventory no longer lists it: nothing was changed"}));
     };
-    let kept = if c.kind == "sim_cache" { rules_of::device_kept(item) } else { rules_of::runtime_kept(item, ctx) };
+    let kept = if c.kind == "sim_cache" {
+        rules_of::device_kept(item)
+    } else {
+        rules_of::runtime_kept(item, ctx).or_else(|| v.project.keeps(item))
+    };
     if let Some(why) = kept {
         let status = match item["in_use"].as_bool() {
             Some(true) => "busy",

@@ -147,6 +147,7 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
                         delete_runtime: &apple::delete_runtime,
                         minute: change::local_minute(),
                         now: std::time::SystemTime::now(),
+                        project: project_pins(),
                     },
                     &o,
                 );
@@ -234,6 +235,12 @@ fn install_into(root: &Path, p: &Value) -> Result<Value, String> {
 /// What Android's setup plans from on this host: the OS, the image ABI, the Windows Hypervisor
 /// Platform's state (Windows) and which packages the SDK at `root` has. The renderer is planned
 /// where simee renders with it: not on Windows, whose boot is #2250's.
+/// The working directory's `.simee/tooling.toml` pins (#3663). A file that doesn't parse protects
+/// nothing it can't name, so the cleanup runs on what it knows; `tooling_check` says why.
+fn project_pins() -> sim_apple_tooling::project_pins::ProjectPins {
+    std::env::current_dir().ok().and_then(|d| sim_apple_tooling::project_pins::read_up(&d)).and_then(|f| f.pins.ok()).unwrap_or_default()
+}
+
 fn android_setup_facts(root: &Path, req: &sim_core::android_setup::Request) -> sim_core::android_setup::Facts {
     use sim_core::android_setup::{Facts, Item};
     use sim_core::support::HostOs;
