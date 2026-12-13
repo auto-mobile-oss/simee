@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use sim_core::a11y::wire::{Node, ObserveFrame, Window};
-use sim_core::a11y::{Bounds, act};
+use sim_core::a11y::{Bounds, Role, act};
 use sim_core::diff::tree::{self as tree_diff, TreeDiff};
 use sim_core::selector;
 
@@ -108,6 +108,30 @@ pub struct Row {
 pub struct Crumb {
     pub key: String,
     pub text: String,
+}
+
+/// Where an item sits in a chain of bare wrappers: nodes that say nothing and hold one child.
+struct Chain {
+    /// The first of the chain, whose row stands for all of it (an item that is no chain's is its own).
+    head: usize,
+    /// How many wrappers the chain holds, counted on its head.
+    len: usize,
+    /// How many hidden wrappers sit above the item: the rows it moves up.
+    shift: usize,
+    wrapper: bool,
+}
+
+/// A group with no name, value, identifier or action and one child: it only nests (iOS lists
+/// runs of them above the first element with a name).
+fn is_wrapper(n: &Node) -> bool {
+    let empty = |s: &Option<String>| s.as_deref().is_none_or(str::is_empty);
+    n.role == Role::Group
+        && n.children.len() == 1
+        && empty(&n.label)
+        && empty(&n.value)
+        && empty(&n.identifier)
+        && empty(&n.hint)
+        && n.actions.is_empty()
 }
 
 /// A node placed in the flattened frame.
@@ -340,11 +364,17 @@ impl LayoutPane {
         let marks = self.marks();
         let mut out = Vec::new();
         let mut hidden_under: Vec<(usize, usize)> = Vec::new();
+        let chains = self.chains();
+        let selected_head = self.selected.as_deref().and_then(|k| self.by_key.get(k)).map(|&i| chains[i].head);
         for (i, item) in self.items.iter().enumerate() {
             while hidden_under.last().is_some_and(|&(_, depth)| item.depth <= depth) {
                 hidden_under.pop();
             }
             if !hidden_under.is_empty() {
+                continue;
+            }
+            // The rest of a chain is the head's row.
+            if chains[i].head != i {
                 continue;
             }
             let Some(n) = self.node(item) else { continue };
@@ -356,13 +386,14 @@ impl LayoutPane {
             if !in_search {
                 continue;
             }
+            let chain = &chains[i];
             out.push(Row {
                 key: item.key.to_string(),
-                depth: item.depth,
-                title: title_of(n),
+                depth: item.depth - chain.shift,
+                title: if chain.len > 1 { format!("{} ×{}", role_name(n), chain.len) } else { title_of(n) },
                 has_children: !n.children.is_empty(),
                 expanded,
-                selected: self.selected.as_deref() == Some(&*item.key),
+                selected: selected_head == Some(i),
                 matched: searching && self.is_match(i),
                 mark: marks.get(&i).copied().unwrap_or(Mark::None),
             });
@@ -397,6 +428,26 @@ impl LayoutPane {
     }
 
     // ---- internals --------------------------------------------------------------------------
+
+    /// Per item, the chain of bare wrappers it belongs to ([`is_wrapper`]). Items are in pre-order,
+    /// so a parent is placed before its child.
+    fn chains(&self) -> Vec<Chain> {
+        let mut out: Vec<Chain> = Vec::with_capacity(self.items.len());
+        for (i, item) in self.items.iter().enumerate() {
+            let wrapper = self.node(item).is_some_and(is_wrapper);
+            let parent = item.parent.filter(|&p| wrapper && out[p].wrapper);
+            let chain = match parent {
+                Some(p) => {
+                    let head = out[p].head;
+                    out[head].len += 1;
+                    Chain { head, len: 1, shift: out[p].shift + usize::from(p != head), wrapper }
+                }
+                None => Chain { head: i, len: 1, shift: item.parent.map_or(0, |p| out[p].shift + usize::from(out[p].head != p)), wrapper },
+            };
+            out.push(chain);
+        }
+        out
+    }
 
     fn index(&mut self) {
         self.items.clear();
@@ -803,6 +854,39 @@ mod tests {
             p.tree_text(),
             "   v application\n     v group\n       - text \"Settings\"\n     v list #list\n       - list_item \"Wi-Fi\" #wifi\n       - list_item \"Bluetooth\" #bt\n"
         );
+    }
+
+    /// iOS lists runs of unnamed single-child groups above the first named element (#4019): a run
+    /// is one row, which opens onto what the run holds.
+    #[test]
+    fn a_chain_of_bare_groups_is_one_row_that_opens() {
+        let group = |key: &str, children: Value| serde_json::json!({"key": key, "id": key, "role": "group", "children": children});
+        let leaf = serde_json::json!({"key": "deep", "id": "deep", "role": "button", "label": "Apple Account", "children": []});
+        let mut v = serde_json::to_value(crate::a11y_pane::demo_frame(false, "A", 100, 200)).unwrap();
+        v["windows"][0]["root"]["children"] =
+            serde_json::json!([group("g1", serde_json::json!([group("g2", serde_json::json!([group("g3", serde_json::json!([leaf]))]))]))]);
+        let mut p = LayoutPane::new();
+        p.set_frame(ObserveFrame::from_value(&v).unwrap());
+        let rows = p.rows();
+        let shown: Vec<_> = rows.iter().map(|r| (r.depth, r.title.as_str())).collect();
+        assert_eq!(shown, [(0, "application \"Settings\""), (1, "group ×3"), (2, "button \"Apple Account\"")]);
+        assert!(rows[1].has_children && rows[1].expanded);
+        // A wrapper inside the run selects the run's row.
+        let inner = p.items[2].key.to_string();
+        p.select(Some(&inner));
+        assert!(p.rows()[1].selected);
+        // The run folds and opens as one row.
+        let head = rows[1].key.clone();
+        p.toggle(&head);
+        let folded = p.rows();
+        assert_eq!(folded.len(), 2);
+        assert!(!folded[1].expanded);
+        p.toggle(&head);
+        assert_eq!(p.rows().len(), 3);
+        // One bare group alone is left as it is.
+        v["windows"][0]["root"]["children"] = serde_json::json!([group("g1", serde_json::json!([leaf]))]);
+        p.set_frame(ObserveFrame::from_value(&v).unwrap());
+        assert_eq!(p.rows()[1].title, "group");
     }
 
     #[test]
