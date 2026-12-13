@@ -1778,8 +1778,9 @@ said in the window and not only in a terminal.
   PowerShell command that turns it on, disk space and ports. Apple's checks aren't reported off a
   Mac.
 - **Not yet.** ffmpeg (the `--video-encoder ffmpeg` path) isn't a `doctor` finding, so the page
-  doesn't list it; it needs a finding in `sim_core::doctor` first. The Settings page has no
-  field for the Android SDK's location yet; the empty state's picker is the only one.
+  doesn't list it; it needs a finding in `sim_core::doctor` first. Settings' Android page has
+  the same "Choose SDK folder…" button as the empty state, with the same answer and the variable
+  note under it.
 
 Scenes: `health` (a Mac with a failure, warnings and each kind of fix), `health-first-run` (the
 same with the checklist) and `health-windows` (a Windows host under the Windows look). The bottom

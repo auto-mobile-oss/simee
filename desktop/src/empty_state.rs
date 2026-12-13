@@ -131,7 +131,7 @@ pub struct SdkPick {
     /// What the last pick said, shown under the empty state's cause.
     pub message: Option<String>,
     /// Which variable wins over a saved folder, read once.
-    env_note: Option<String>,
+    pub env_note: Option<String>,
 }
 
 impl Default for SdkPick {
@@ -198,7 +198,7 @@ pub fn drain(s: &mut crate::State) -> bool {
     if picked.saved {
         // The window's own Android backend and booter were made without an SDK.
         crate::connect_android(s);
-        s.rescan();
+        s.rescan_sdk();
     }
     true
 }

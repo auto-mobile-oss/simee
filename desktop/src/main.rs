@@ -599,6 +599,13 @@ impl State {
         self.offline_carplay.is_some() || shared.is_some_and(|sh| sh.showing_carplay.load(Ordering::Relaxed))
     }
 
+    /// A scan after a pick saved an SDK folder: it resolves the SDK again, even one in use.
+    pub fn rescan_sdk(&self) {
+        if let Some(sc) = &self.scan.scanner {
+            sc.resolve_sdk_again(self.selected.as_deref());
+        }
+    }
+
     /// Asks the scanner for a scan now; `poll` applies it when it arrives.
     fn rescan(&self) {
         if let Some(sc) = &self.scan.scanner {
@@ -616,6 +623,7 @@ impl State {
         self.scan_error = scan.error.is_some();
         self.scan.error = scan.error.clone();
         self.scan.sdk_missing = scan.sdk_missing;
+        self.scan.sdk_root = scan.sdk_root;
         let mut changed = self.devices.iter().map(|d| (d.udid.clone(), d.state)).ne(before) || self.scan.blockers != scan.blockers;
         self.scan.blockers = scan.blockers.clone();
         // A scan that listed devices is the truth about which exist: what the settings keep for
