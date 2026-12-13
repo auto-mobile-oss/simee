@@ -429,12 +429,9 @@ fn ios_lock(f: &mut Foreground, lockstate: Option<u64>, blanked: Option<u64>) {
     f.screen_on = blanked.map(|s| s == 0);
 }
 
-/// Processes SpringBoard runs as apps for its own UI, which RunningBoard makes focal on the home
-/// screen: the home screen's widgets (`com.apple.chrono.WidgetRenderer-Default`, iOS 26.5 and
-/// 27.2). They are SpringBoard in front, not an app.
-pub fn springboard_hosted(bundle: &str) -> bool {
-    bundle.starts_with("com.apple.chrono.WidgetRenderer")
-}
+/// Processes SpringBoard runs as apps for its own UI: SpringBoard in front, not an app. One rule
+/// with `observe`'s, which decides whose windows are SpringBoard's.
+pub use crate::a11y::ios_ax::springboard_hosted;
 
 /// The priority band of an app RunningBoard gave the darwin role `UserInteractiveFocal`: the
 /// kernel's foreground-application band. A visible but not focal app is 46, a default one 31, a
@@ -853,6 +850,38 @@ mod tests {
         let front =
             ios(Some(0), Some(0), Some("portrait"), Some(FormFactor::Tablet), Some(&ipad_axserver("ios27_2-ipad-fullscreen-files-front")));
         assert_eq!(front.bundle_id.as_deref(), Some("com.apple.DocumentsApp"));
+    }
+
+    /// The iPad Dock's folder service (`com.apple.DocumentManager.DockFolderViewService`) is listed
+    /// as an app on screen, with a window over the whole Home Screen (#3993): it is SpringBoard's,
+    /// so the Home Screen reads as SpringBoard, and an app in front (Files) still reads as itself.
+    #[test]
+    fn ipad_dock_folder_service_is_springboard() {
+        const DOCK: &str = "com.apple.DocumentManager.DockFolderViewService";
+        const FILES: &str = "com.apple.DocumentsApp";
+        assert!(springboard_hosted(DOCK));
+        assert!(!springboard_hosted(FILES));
+        // (capture, the front app)
+        let cases = [
+            ("ios27_2-ipad-windowed-home", SPRINGBOARD),
+            ("ios27_2-ipad-fullscreen-home", SPRINGBOARD),
+            ("ios27_2-ipad-windowed-home-switcher-open", SPRINGBOARD),
+            ("ios27_2-ipad-fullscreen-home-switcher-open", SPRINGBOARD),
+            ("ios27_2-ipad-windowed-files-floating", FILES),
+            ("ios27_2-ipad-fullscreen-files-front", FILES),
+        ];
+        for (name, front) in cases {
+            let o = ipad_axserver(name);
+            assert_eq!(ios_front(&o).map(|(b, _)| b).as_deref(), Some(front), "{name}");
+            let f = ios(Some(0), Some(0), Some("portrait"), Some(FormFactor::Tablet), Some(&o));
+            assert_eq!(f.bundle_id.as_deref(), Some(front), "{name}: foreground");
+            let tree = ios_front_tree(&o, Bounds { x: 0, y: 0, width: 2064, height: 2752 }).expect(name);
+            assert_eq!(tree.native.get("bundle_id").and_then(Value::as_str), Some(front), "{name}: a11y_tree");
+        }
+        // The stock path: on the Home Screen RunningBoard makes the service focal, not an app.
+        let apps = LaunchdApps { apps: vec![(92297, DOCK.into()), (16855, FILES.into())], springboard: Some(75209) };
+        assert_eq!(ios_focal(&apps, &[(92297, 47), (16855, 4)]), Some((SPRINGBOARD.to_owned(), Some(75209))));
+        assert_eq!(ios_focal(&apps, &[(92297, 46), (16855, 47)]), Some((FILES.to_owned(), Some(16855))));
     }
 
     /// The window Home parked: its scaled card is a switcher card but for its `Stashed` value.
