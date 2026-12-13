@@ -6,8 +6,9 @@
 //! what it printed.
 //!
 //! Android's commands are `settings put|get|delete`; iOS's is `defaults` in the device's
-//! `com.apple.Accessibility` domain, and only `InvertColorsEnabled` is verified to take effect
-//! there (docs/api.md "Accessibility"), so the other iOS fields answer unavailable with a reason.
+//! `com.apple.Accessibility` domain, and only `InvertColorsEnabled` and `ReduceMotionEnabled` (with
+//! its change notification, #473) are verified to take effect there (docs/api.md "Accessibility"),
+//! so the other iOS fields answer unavailable with a reason.
 
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value, json};
@@ -25,6 +26,9 @@ pub const CONTRAST_LEVEL_API: u32 = 34;
 const BOLD_ADJUSTMENT: u32 = 300;
 /// iOS's accessibility preference domain.
 const IOS_DOMAIN: &str = "com.apple.Accessibility";
+/// The Darwin notification iOS's accessibility settings post after `ReduceMotionEnabled` changes;
+/// running apps and SpringBoard reread the preference on it.
+pub const IOS_REDUCE_MOTION_CHANGED: &str = "com.apple.accessibility.reduce.motion.status.changed";
 
 /// One accommodation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +167,10 @@ fn ios_support(field: Field) -> Support {
         Field::TextSize => Support::no("not through accessibility on iOS: use content_size"),
         Field::IncreaseContrast => Support::no("not through accessibility on iOS: use increase_contrast"),
         Field::BoldText => Support::no("unavailable: EnhancedTextLegibilityEnabled writes but no effect was verified on a simulator"),
-        Field::ReduceMotion => Support::no("unavailable: ReduceMotionEnabled reads back but its effect was not verified in an app"),
+        Field::ReduceMotion => Support::yes(
+            None,
+            "ReduceMotionEnabled in com.apple.Accessibility and its change notification; running apps follow at once (transitions cross-fade)",
+        ),
         Field::ReduceTransparency => Support::no("unavailable: no simulator setting was verified to have an effect (#677)"),
         Field::ColorFilter => Support::no("unavailable: the simulator's color filter keys are not known yet (#677)"),
         Field::Magnification => Support::no("unavailable: iOS Zoom is not researched yet (#677)"),
@@ -348,14 +355,34 @@ fn ios_defaults(verb: &str, key: &str, value: Option<&str>) -> Argv {
     cmd
 }
 
-fn ios_read(sh: &mut impl Exec, field: Field) -> Result<Value, String> {
+/// The `com.apple.Accessibility` key behind an iOS field that has one.
+fn ios_key(field: Field) -> Option<&'static str> {
     match field {
-        Field::Invert => {
-            let out = sh.read(&ios_defaults("read", "InvertColorsEnabled", None))?;
+        Field::Invert => Some("InvertColorsEnabled"),
+        Field::ReduceMotion => Some("ReduceMotionEnabled"),
+        _ => None,
+    }
+}
+
+/// The commands that put an iOS boolean field at `on`: the preference, then the notification
+/// that makes running processes reread it, when the field has one.
+fn ios_set(field: Field, on: bool) -> Vec<Argv> {
+    let Some(key) = ios_key(field) else { return Vec::new() };
+    let mut cmds = vec![ios_defaults("write", key, Some(if on { "true" } else { "false" }))];
+    if field == Field::ReduceMotion {
+        cmds.push(words(&["notifyutil", "-p", IOS_REDUCE_MOTION_CHANGED]));
+    }
+    cmds
+}
+
+fn ios_read(sh: &mut impl Exec, field: Field) -> Result<Value, String> {
+    match ios_key(field) {
+        Some(key) => {
+            let out = sh.read(&ios_defaults("read", key, None))?;
             // A key never written reads as an error naming it; it is off.
             Ok(json!(out.trim() == "1"))
         }
-        _ => Ok(Value::Null),
+        None => Ok(Value::Null),
     }
 }
 
@@ -439,7 +466,7 @@ pub fn reset(sh: &mut impl Exec, platform: Platform, api: u32) -> Result<Value, 
     let mut ran = Vec::new();
     let cmds = match platform {
         Platform::Android => android_reset(api),
-        Platform::Ios => vec![ios_defaults("write", "InvertColorsEnabled", Some("false"))],
+        Platform::Ios => [Field::Invert, Field::ReduceMotion].into_iter().flat_map(|f| ios_set(f, false)).collect(),
     };
     for cmd in cmds {
         sh.run(&cmd)?;
@@ -459,9 +486,7 @@ pub fn reset(sh: &mut impl Exec, platform: Platform, api: u32) -> Result<Value, 
 fn set_commands(platform: Platform, field: Field, want: Want, api: u32) -> Vec<Argv> {
     match (platform, field, want) {
         (Platform::Android, ..) => android_set(field, want, api),
-        (Platform::Ios, Field::Invert, Want::Flag(on)) => {
-            vec![ios_defaults("write", "InvertColorsEnabled", Some(if on { "true" } else { "false" }))]
-        }
+        (Platform::Ios, Field::Invert | Field::ReduceMotion, Want::Flag(on)) => ios_set(field, on),
         _ => Vec::new(),
     }
 }
@@ -500,6 +525,10 @@ mod tests {
                     if !self.inert {
                         self.store.insert((*key).to_owned(), if *v == "true" { "1" } else { "0" }.into());
                     }
+                    String::new()
+                }
+                ["notifyutil", "-p", name] => {
+                    assert_eq!(*name, IOS_REDUCE_MOTION_CHANGED);
                     String::new()
                 }
                 ["defaults", "read", _, key] => self
@@ -637,13 +666,14 @@ mod tests {
     }
 
     #[test]
-    fn ios_has_invert_and_answers_unavailable_for_the_rest() {
+    fn ios_has_invert_and_reduce_motion_and_answers_unavailable_for_the_rest() {
         let mut g = Fake::default();
         let out = apply(&mut g, Platform::Ios, 0, &req(json!({"invert": true}))).expect("invert");
         assert_eq!(g.log, ["defaults write com.apple.Accessibility InvertColorsEnabled -bool true"]);
         assert_eq!(value(&out, "invert"), true);
         assert_eq!(out["fields"]["invert"]["rendered_in_captures"], true);
-        for f in FIELDS.iter().filter(|f| **f != Field::Invert) {
+        assert_eq!(value(&out, "reduce_motion"), false);
+        for f in FIELDS.iter().filter(|f| !matches!(f, Field::Invert | Field::ReduceMotion)) {
             assert_eq!(out["fields"][f.name()]["supported"], false, "{f:?}");
             assert!(out["fields"][f.name()]["note"].is_string(), "{f:?}");
         }
@@ -651,7 +681,34 @@ mod tests {
         assert!(err.starts_with("`bold_text` is unavailable on ios: unavailable:"), "{err}");
         let out = reset(&mut g, Platform::Ios, 0).expect("reset");
         assert_eq!(value(&out, "invert"), false);
+        assert_eq!(value(&out, "reduce_motion"), false);
         // A key never written reads as off.
         assert_eq!(value(&apply(&mut Fake::default(), Platform::Ios, 0, &req(json!({}))).expect("read"), "invert"), false);
+    }
+
+    #[test]
+    fn ios_reduce_motion_writes_the_preference_then_posts_its_notification() {
+        let mut g = Fake::default();
+        let out = apply(&mut g, Platform::Ios, 0, &req(json!({"reduce_motion": true}))).expect("reduce motion");
+        assert_eq!(
+            g.log,
+            [
+                "defaults write com.apple.Accessibility ReduceMotionEnabled -bool true",
+                "notifyutil -p com.apple.accessibility.reduce.motion.status.changed",
+            ]
+        );
+        assert_eq!(value(&out, "reduce_motion"), true);
+        assert_eq!(out["fields"]["reduce_motion"]["supported"], true);
+        assert_eq!(out["fields"]["reduce_motion"]["needs_relaunch"], false);
+        g.log.clear();
+        let out = reset(&mut g, Platform::Ios, 0).expect("reset");
+        assert_eq!(value(&out, "reduce_motion"), false);
+        // The reset turns each field off and posts the change, so running apps follow.
+        assert!(g.log.iter().any(|c| c == "defaults write com.apple.Accessibility ReduceMotionEnabled -bool false"), "{:?}", g.log);
+        assert_eq!(g.log.last().map(String::as_str), Some("notifyutil -p com.apple.accessibility.reduce.motion.status.changed"));
+        // A setting that doesn't take is an error, not a quiet success.
+        let mut inert = Fake { inert: true, ..Fake::default() };
+        let err = apply(&mut inert, Platform::Ios, 0, &req(json!({"reduce_motion": true}))).expect_err("inert");
+        assert_eq!(err, "reduce_motion reads false after setting true");
     }
 }
