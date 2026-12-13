@@ -138,3 +138,12 @@ fn fetch_text_reads_a_bounded_document() {
     assert!(fetch_text(&curl, &srv.url("/m.json"), &d.join("t"), 3, &never).is_err());
     assert!(!d.join("t").exists());
 }
+
+#[test]
+fn temp_names_differ_across_hosts_with_the_same_pid_and_counter() {
+    let p = Path::new("/cache/ios-22G86/ios.dmg");
+    assert_ne!(sibling_name(p, "part", 4242, 1, 0), sibling_name(p, "part", 4242, 2, 0), "another host's nonce");
+    assert_ne!(sibling_name(p, "part", 4242, 1, 0), sibling_name(p, "part", 4242, 1, 1), "the counter");
+    assert_eq!(sibling_name(p, "part", 7, 255, 3).file_name().and_then(|n| n.to_str()), Some("ios.dmg.7-00000000000000ff-3.part"));
+    assert_ne!(unique_sibling(p, "part"), unique_sibling(p, "part"));
+}
