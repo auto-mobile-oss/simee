@@ -2658,10 +2658,7 @@ impl Device {
             }
             left
         };
-        let read = |adb: &apps::Adb, limit: Duration| {
-            let text = adb.shell("dumpsys window displays", limit.min(adb.deadlines.query)).ok()?;
-            Some(sim_core::window::WindowState::parse(&text)).filter(|s| s.rotation.is_some())
-        };
+        let read = |adb: &apps::Adb, limit: Duration| adb.window_state(limit);
         let before = adb.as_ref().and_then(|adb| read(adb, ROTATE_BEFORE.min(settle / 3)));
         self.console(&["rotate".into()])?;
         let turned = crate::clock::now(crate::clock::Scope::Wait);

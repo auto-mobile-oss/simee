@@ -69,6 +69,10 @@ pub const ANDROID_COMMAND: &str = "dumpsys -t 3 activity activities; echo @@sime
      echo @@simee-foreground:power; dumpsys -t 3 power | grep -E 'mWakefulness=|Display Power: state='; \
      echo @@simee-foreground:displays; dumpsys -t 3 window displays; echo @@simee-foreground:end";
 
+/// The read for a guest whose `dumpsys window` has no rotation (API 24-27): `dumpsys input`'s
+/// `SurfaceOrientation:` line ([`crate::window::input_surface_orientation`]). Run only then.
+pub const ANDROID_INPUT_COMMAND: &str = "dumpsys -t 3 input | grep SurfaceOrientation; true";
+
 /// Reads [`ANDROID_COMMAND`]'s output.
 pub fn android(out: &str) -> Foreground {
     let section = |name: &str| -> &str {
