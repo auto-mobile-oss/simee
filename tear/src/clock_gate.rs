@@ -120,7 +120,7 @@ fn worker(sh: &Shared, idx: usize) {
         let freed = sh.freed.load(Ordering::SeqCst);
         let before = unbooked.then(|| format!("{seen:?}"));
         let passed = sh.gate.pass(idx, &mut seen, || None);
-        // The slow path always moves `Seen` to the gate's epoch (it was behind, or a hold waited
+        // (Relies on `Seen`'s derived `Debug`, which shows its epoch.) The slow path always moves `Seen` to the gate's epoch (it was behind, or a hold waited
         // for a release); the fast path leaves it as it was.
         if before.is_some_and(|b| b != format!("{seen:?}")) {
             unbooked = false;
@@ -138,6 +138,11 @@ fn worker(sh: &Shared, idx: usize) {
         if unbooked {
             while sh.freed.load(Ordering::SeqCst) == freed && !c.want_out.load(Ordering::SeqCst) && !sh.quit.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_micros(100));
+            }
+            // Once per release or stop: after a stop the gate's slow path leaves `Seen` alone,
+            // so without this the worker would linger again with nothing to end it.
+            if sh.freed.load(Ordering::SeqCst) != freed {
+                unbooked = false;
             }
         } else {
             std::thread::sleep(GUEST * (idx as u32 + 1));
@@ -398,6 +403,21 @@ mod tests {
             }
         }
         None
+    }
+
+    /// A stop frees the lost worker once: the trace ends without a `stop-frees` failure.
+    #[test]
+    fn lost_worker_is_freed_by_stop() {
+        let acts = [Act::Out { v: 0 }, Act::Rejoin { v: 0 }, Act::Stop];
+        for _ in 0..20 {
+            let ctx = ctx(Some(BUG));
+            let mut rig = GateHost.open(&ctx).expect("open");
+            let mut last = json!(null);
+            for a in &acts {
+                last = GateHost.act(&mut rig, a.clone(), &ctx).expect("no failure");
+            }
+            assert_eq!(last["freed"], json!(true), "{last}");
+        }
     }
 
     const REUSED_SEEN: [Act; 3] = [Act::Out { v: 0 }, Act::Rejoin { v: 0 }, Act::Hold];
