@@ -161,8 +161,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `would_remove`, `not_installed` or `refused` with why (an image an AVD or a golden references, a running device uses, a pin or \
          the lock file names is refused, naming it); `dry_run: false` with the token removes what `would_remove`, through the policy's \
          `delete` class (`ask` needs `confirm: true`); a token whose plan changed runs nothing and returns a new plan (`status: \
-         replanned`). Native path only (emu-sdk's installs, the SDK's directories): the stock path (the Android CLI or `sdkmanager`) isn't wired \
-         yet, so `backend` isn't taken (#3673's later slices); `emu -list-images` lists what can be installed. A long call for \
+         replanned`). Native path only (simee's own downloads and the SDK's directories): the stock path (the Android CLI or `sdkmanager`) isn't wired \
+         yet, so `backend` isn't taken (#3673's later slices); the SDK's published images are what can be installed. A long call for \
          `install` (an archive is about 2 GB)",
     ),
     (

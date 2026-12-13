@@ -91,10 +91,7 @@ pub fn options(p: &Value, abi: &str, project: &Found) -> Result<Options, String>
     if names.is_empty() && action == Action::Remove {
         return Err("`images` names what to remove (36, 36/play, ...)".into());
     }
-    let images = names
-        .into_iter()
-        .map(|n| android_project::resolve_short(&n, abi).map(|spec| (n, spec)))
-        .collect::<Result<Vec<_>, _>>()?;
+    let images = names.into_iter().map(|n| android_project::resolve_short(&n, abi).map(|spec| (n, spec))).collect::<Result<Vec<_>, _>>()?;
     let dry_run = opt_bool(p, "dry_run")?.unwrap_or(action == Action::Remove);
     Ok(Options {
         action,
@@ -270,7 +267,10 @@ pub fn remove(v: &CleanView, o: &Options) -> Result<Value, String> {
         out["next"] = json!(if go.is_empty() {
             "nothing to remove".to_owned()
         } else {
-            format!("repeat with `dry_run: false` and `plan_token: \"{}\"` to remove what `would_remove`", out["plan_token"].as_str().unwrap_or(""))
+            format!(
+                "repeat with `dry_run: false` and `plan_token: \"{}\"` to remove what `would_remove`",
+                out["plan_token"].as_str().unwrap_or("")
+            )
         });
         out["results"] = json!(results);
         return Ok(out);
@@ -285,13 +285,8 @@ pub fn remove(v: &CleanView, o: &Options) -> Result<Value, String> {
         out["results"] = json!(results);
         return Ok(out);
     }
-    let run_opts = cleanup::Options {
-        dry_run: false,
-        plan_token: Some(token.to_owned()),
-        only: Some(go),
-        confirm: o.confirm,
-        ..Default::default()
-    };
+    let run_opts =
+        cleanup::Options { dry_run: false, plan_token: Some(token.to_owned()), only: Some(go), confirm: o.confirm, ..Default::default() };
     let ran = cleanup::cleanup(v, &run_opts)?;
     if ran["status"] == "replanned" {
         out["status"] = json!("replanned");

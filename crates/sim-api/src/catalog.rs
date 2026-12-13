@@ -549,7 +549,14 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
 pub fn open_world(method: &str) -> bool {
     matches!(
         method,
-        "open_url" | "stream_start" | "tooling_check" | "tooling_stage" | "tooling_install" | "tooling_images" | "tooling_apply" | "tooling_setup"
+        "open_url"
+            | "stream_start"
+            | "tooling_check"
+            | "tooling_stage"
+            | "tooling_install"
+            | "tooling_images"
+            | "tooling_apply"
+            | "tooling_setup"
     )
 }
 

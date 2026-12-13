@@ -96,8 +96,12 @@ fn install_runs_each_named_image_through_the_install_path() {
     let o = opts(json!({"action": "install", "images": ["36", "36/play", "35"], "dry_run": true, "confirm": true}), &Ok(None));
     let out = install(&v, &o).expect("install");
     assert_eq!(out["action"], "install");
-    let statuses: Vec<(&str, &str)> =
-        out["results"].as_array().expect("results").iter().map(|r| (r["image"].as_str().expect("i"), r["status"].as_str().expect("s"))).collect();
+    let statuses: Vec<(&str, &str)> = out["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .map(|r| (r["image"].as_str().expect("i"), r["status"].as_str().expect("s")))
+        .collect();
     assert_eq!(statuses, [("36", "would_install"), ("36/play", "would_install"), ("35", "have")]);
     assert_eq!(*asked.borrow(), [format!("36/google_apis/{ABI}"), format!("36/google_apis_playstore/{ABI}")]);
     assert_eq!(out["results"][1]["id"], "system-images;android-36;google_apis_playstore;arm64-v8a");
@@ -133,8 +137,7 @@ mod sdk_dir {
         fn new(name: &str) -> World {
             let root = sim_core::scratch::Scratch::new(&format!("simee-images-{name}"));
             let (sdk_dir, home, state) = (root.join("sdk"), root.join("avd"), root.join("state"));
-            for dir in
-                ["36/google_apis", "35/default", "34/google_apis_playstore"].map(|d| format!("system-images/android-{d}/arm64-v8a"))
+            for dir in ["36/google_apis", "35/default", "34/google_apis_playstore"].map(|d| format!("system-images/android-{d}/arm64-v8a"))
             {
                 write(&sdk_dir.join(&dir).join("system.img"), b"system");
                 write(&sdk_dir.join(&dir).join("source.properties"), b"Pkg.Revision=3\n");
@@ -228,7 +231,10 @@ mod sdk_dir {
         assert!(in_golden["reason"].as_str().expect("why").contains("golden g1"), "{in_golden}");
         assert_eq!(row(&out, "33")["status"], "not_installed");
         assert!(out["plan_token"].as_str().is_some_and(|t| !t.is_empty()));
-        assert!(w.dir("android-35/default/arm64-v8a").is_dir() && w.dir("android-36/google_apis/arm64-v8a").is_dir(), "a plan deletes nothing");
+        assert!(
+            w.dir("android-35/default/arm64-v8a").is_dir() && w.dir("android-36/google_apis/arm64-v8a").is_dir(),
+            "a plan deletes nothing"
+        );
     }
 
     #[test]
@@ -238,7 +244,8 @@ mod sdk_dir {
         let plan = remove(&w.view(), &opts(json!({"action": "remove", "images": names}), &Ok(None))).expect("plan");
         let token = plan["plan_token"].as_str().expect("token").to_owned();
 
-        let err = remove(&w.view(), &opts(json!({"action": "remove", "images": names, "dry_run": false}), &Ok(None))).expect_err("no token");
+        let err =
+            remove(&w.view(), &opts(json!({"action": "remove", "images": names, "dry_run": false}), &Ok(None))).expect_err("no token");
         assert!(err.contains("plan_token"), "{err}");
 
         let run = |token: &str, confirm: bool| {

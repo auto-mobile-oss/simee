@@ -792,19 +792,13 @@ fn images_with(r: &Value, status: &str) -> Vec<Value> {
 
 /// `r`'s results, the first call's that this call didn't redo first.
 fn keep_done(r: &mut Value, first: &Value, redone: &[Value]) {
-    let done: Vec<Value> =
-        first["results"].as_array().into_iter().flatten().filter(|i| !redone.contains(&i["image"])).cloned().collect();
+    let done: Vec<Value> = first["results"].as_array().into_iter().flatten().filter(|i| !redone.contains(&i["image"])).cloned().collect();
     if let Some(results) = r["results"].as_array_mut() {
         results.splice(0..0, done);
     }
 }
 
-fn images(
-    a: ImagesArgs,
-    call: &mut dyn FnMut(&str, Value) -> Result<Value>,
-    out: &mut dyn Write,
-    ask: Ask,
-) -> Result<()> {
+fn images(a: ImagesArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
     let ImagesArgs { action, images, channel, dry_run, run, yes, accept_android_sdk_license, json } = a;
     let mut params = json!({"action": action, "images": (!images.is_empty()).then_some(&images), "channel": channel});
     let r = match action.as_str() {

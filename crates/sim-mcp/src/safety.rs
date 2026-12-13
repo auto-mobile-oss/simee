@@ -71,8 +71,17 @@ pub const CONFIRM: &[&str] = &[
 /// The tools whose method asks for `confirm: true` itself (the socket API's way to say a person
 /// agreed, after the policy's `ask`): once this server's confirmation was given the call runs
 /// with it set, and the client's own `confirm` never reaches the method.
-const CONFIRMED_BY_SERVER: &[&str] =
-    &["tooling_install", "tooling_images", "tooling_stage", "tooling_apply", "tooling_rollback", "tooling_cleanup", "reclaim", "create", "pool_delete"];
+const CONFIRMED_BY_SERVER: &[&str] = &[
+    "tooling_install",
+    "tooling_images",
+    "tooling_stage",
+    "tooling_apply",
+    "tooling_rollback",
+    "tooling_cleanup",
+    "reclaim",
+    "create",
+    "pool_delete",
+];
 
 /// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
 /// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
@@ -1088,11 +1097,17 @@ fn what_it_does(
             )
         }
         "tooling_images" => {
-            let images = if args.get("images").is_some_and(|v| !v.is_null()) { text("images") } else { "the project file's images".to_owned() };
+            let images =
+                if args.get("images").is_some_and(|v| !v.is_null()) { text("images") } else { "the project file's images".to_owned() };
             if args.get("action").and_then(Value::as_str) == Some("remove") {
-                format!("remove the system images {images} from the Android SDK, as the cleanup plan with token `{}` reviewed", text("plan_token"))
+                format!(
+                    "remove the system images {images} from the Android SDK, as the cleanup plan with token `{}` reviewed",
+                    text("plan_token")
+                )
             } else {
-                format!("download and install the system images {images} into the Android SDK (gigabytes each); installed images are never replaced")
+                format!(
+                    "download and install the system images {images} into the Android SDK (gigabytes each); installed images are never replaced"
+                )
             }
         }
         "tooling_install" => {

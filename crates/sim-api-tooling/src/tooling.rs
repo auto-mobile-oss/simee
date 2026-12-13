@@ -228,7 +228,9 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
                     images::remove(
                         &cleanup::CleanView {
                             host: view.with(&sdk),
-                            sized: Box::new(move || inventory(&scan_for(&env, Sizes::All).0, None).unwrap_or_else(|_| json!({"items": []}))),
+                            sized: Box::new(move || {
+                                inventory(&scan_for(&env, Sizes::All).0, None).unwrap_or_else(|_| json!({"items": []}))
+                            }),
                             running_dir: emu_avd::running_dir(),
                             args: &emu_avd::process_args,
                             now: std::time::SystemTime::now(),
