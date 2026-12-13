@@ -3,6 +3,9 @@
 #
 #   scripts/bench/fork-renderer-trial.sh --old LIB64 --new LIB64 [--settle S] [--rounds N] [--no-quiet-gate] [--out DIR]
 #
+# --mesa LIB64 adds two arms on --new's gfxstream: lvp (the SDK's lavapipe, not SwiftShader) and
+# mesa (LIB64 is --new with its lavapipe manifest naming the distribution's Mesa).
+#
 # Each round boots a new AVD per arm (the order alternates), proves from /proc/<emu>/maps which
 # library it loaded, then scrolls the Settings app with HWUI on GL, on Vulkan, and on Vulkan with
 # every thread of the emu process (not QEMU) confined to CPU 0. CPU is the emu process's own:
@@ -12,11 +15,12 @@
 set -uo pipefail
 export SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1
 . "$(dirname "$0")/lib.sh"
-old="" new="" settle=60 port=5700
+old="" new="" mesa="" settle=60 port=5700
 while [ $# -gt 0 ]; do
   case $1 in
     --old) old=$2; shift 2 ;;
     --new) new=$2; shift 2 ;;
+    --mesa) mesa=$2; shift 2 ;;
     --settle) settle=$2; shift 2 ;;
     *) bench_opt "$@"; shift "$BENCH_SHIFT" ;;
   esac
@@ -106,9 +110,9 @@ scroll() {
 }
 measure() {
   ARM=$1
-  local lib64=$2 avd="bench-fork-$$-$BENCH_ROUND-$1" log="$evidence/$BENCH_ROUND-$1-emu.log" loaded want got i rc=running crashes
+  local lib64=$2 gpu=$3 avd="bench-fork-$$-$BENCH_ROUND-$1" log="$evidence/$BENCH_ROUND-$1-emu.log" loaded want got i rc=running crashes
   avd_create "$avd" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd 720x1280@320
-  if ! android_boot "emu:EMU_QEMU=$EMU_QEMU,SIMEE_RENDERER=$lib64" "$avd" "$port" "$log" -accel on; then
+  if ! android_boot "emu:EMU_QEMU=$EMU_QEMU,SIMEE_RENDERER=$lib64" "$avd" "$port" "$log" -accel on -gpu "$gpu"; then
     problem "no boot"
     bench_sample "$ARM" "cold boot, s" failed
     android_stop "$BOOT_PID" "$port"
@@ -157,9 +161,21 @@ measure() {
 }
 lscpu >"$evidence/lscpu.txt"
 for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
-  if [ $((BENCH_ROUND % 2)) = 1 ]; then measure old "$old"; measure new "$new"; else measure new "$new"; measure old "$old"; fi
+  # old and new swap places every round; so do the drivers. The two pairs swap every two.
+  fork=(old new) drivers=(${mesa:+lvp mesa})
+  case $((BENCH_ROUND % 2)) in 0) fork=(new old) drivers=(${mesa:+mesa lvp}) ;; esac
+  order=("${fork[@]}" ${drivers[@]+"${drivers[@]}"})
+  case $((BENCH_ROUND % 4)) in 0 | 3) order=(${drivers[@]+"${drivers[@]}"} "${fork[@]}") ;; esac
+  for arm in "${order[@]}"; do
+    case $arm in
+      old) measure old "$old" swiftshader ;;
+      new) measure new "$new" swiftshader ;;
+      lvp) measure lvp "$new" lavapipe ;;
+      mesa) measure mesa "$mesa" lavapipe ;;
+    esac
+  done
   cp "$BENCH_SAMPLES" "$evidence/samples.tsv"
 done
-bench_finish old,new "GitHub runner, not publishable; $(sed -n 's/^Model name: *//p' "$evidence/lscpu.txt")"
+bench_finish "old,new${mesa:+,lvp,mesa}" "GitHub runner, not publishable; $(sed -n 's/^Model name: *//p' "$evidence/lscpu.txt")"
 cat "$evidence/facts.txt"
 [ "$bad" = 0 ] || { echo "$bad problem(s):"; cat "$evidence/problems.txt"; exit 1; }

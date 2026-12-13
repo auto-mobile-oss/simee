@@ -22,7 +22,7 @@ env:
   QEMU_VERSION: 11.1.3
   # sha256 of download.qemu.org's qemu-11.1.3.tar.xz.
   QEMU_SHA256: 5a8289c7940dc77d3873c81a6c29ba3afe1446fc9d36e77fa1658cdbecb84b22
-  ROUNDS: "8"
+  ROUNDS: "1"
 
 jobs:
   trial:
@@ -30,9 +30,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replica: [1, 2, 3, 4]
+        replica: [1]
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     steps:
       # Everything outside the checkout lives under the runner's temp dir. The runner exports
       # ANDROID_SDK_ROOT for its preinstalled SDK, and emu prefers it, so both point at ours.
@@ -102,6 +102,16 @@ jobs:
           }
           get simee-2026.12.12 70fa58d4117b6a4e96a9096779d180b120237eaadf96028c2032ce83fd1586b6 old
           get simee-2026.12.13 2841355602be67c958a458e8b358747007de83f4e8cde87ec25e861d2b4c733d new
+      - name: The distribution's Mesa as a second lavapipe
+        run: |
+          sudo apt-get install -yq --no-install-recommends mesa-vulkan-drivers
+          dpkg-query -W mesa-vulkan-drivers
+          lvp=$(dpkg -L mesa-vulkan-drivers | grep 'libvulkan_lvp.so$')
+          mkdir -p "$RUNNER_TEMP/mesa"
+          cp -a "$RUNNER_TEMP/new/lib64" "$RUNNER_TEMP/mesa/lib64"
+          jq --arg l "$lvp" '.ICD.library_path = $l' "$RUNNER_TEMP/new/lib64/vulkan/lvp_icd.json" > "$RUNNER_TEMP/lvp_icd.json"
+          mv -f "$RUNNER_TEMP/lvp_icd.json" "$RUNNER_TEMP/mesa/lib64/vulkan/lvp_icd.json"
+          cat "$RUNNER_TEMP/new/lib64/vulkan/lvp_icd.json" "$RUNNER_TEMP/mesa/lib64/vulkan/lvp_icd.json"
       - name: Let the runner settle
         run: |
           for _ in $(seq 1 24); do
@@ -114,6 +124,7 @@ jobs:
       - name: Trial
         run: |
           scripts/bench/fork-renderer-trial.sh --old "$RUNNER_TEMP/old/lib64" --new "$RUNNER_TEMP/new/lib64" \
+            --mesa "$RUNNER_TEMP/mesa/lib64" \
             --rounds "$ROUNDS" --no-quiet-gate --out bench/results | tee trial.md
           status=${PIPESTATUS[0]}
           cat trial.md >> "$GITHUB_STEP_SUMMARY"
