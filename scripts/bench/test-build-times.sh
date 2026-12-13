@@ -16,7 +16,7 @@ check() { # description, condition result
     fails=$((fails + 1))
   fi
 }
-mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1"; }
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
 printf 'fn main() {}\n' >"$work/leaf.rs"
 printf 'pub fn x() {}' >"$work/core.rs" # no trailing newline
 touch -t 202001010000 "$work/leaf.rs" "$work/core.rs"
@@ -36,6 +36,12 @@ check "an unknown build is refused (2)" "$([ "$rc" = 2 ] && grep -q 'unknown bui
 out=$("$here/build-times.sh" --bogus 2>&1)
 rc=$?
 check "an unknown option is refused (2)" "$([ "$rc" = 2 ] && echo ok)"
+
+# Without the fixture overrides: every file the incremental builds change must exist in this tree (#4027).
+out=$(env -u BUILD_TIMES_LEAF_FILE -u BUILD_TIMES_CORE_FILE "$here/build-times.sh" --dry-run 2>&1)
+rc=$?
+check "--dry-run on the checkout's own files exits 0" "$([ "$rc" = 0 ] && grep -q 'sim-a11y/src/wire.rs changed and restored' <<<"$out" && echo ok)"
+[ "$rc" = 0 ] || echo "$out" | tail -3
 
 out=$("$here/build-times.sh" --dry-run --rounds 5 --only "leaf core" 2>&1)
 rc=$?

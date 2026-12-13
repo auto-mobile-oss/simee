@@ -298,10 +298,9 @@ pub fn docs_only(changed: &[String]) -> bool {
     !changed.is_empty() && changed.iter().all(|f| f.ends_with(".md") || f.starts_with("docs/") || f.ends_with(".png"))
 }
 
-/// Whether the stub tests of the scripts can see the change: a script, a workflow or a hook
-/// changed, or git couldn't say what changed. They take about 45 s together, and CI's
-/// `checks` job runs all but two of them on every pull request (docs/development.md
-/// "What a pull request runs" names the two).
+/// Whether the script tests (`scripts/script-tests.sh`) can see the change: a script, a workflow
+/// or a hook changed, or git couldn't say what changed. CI's `checks` job runs them on every pull
+/// request (docs/development.md "What a pull request runs").
 pub fn touches_scripts(changed: &[String]) -> bool {
     changed.is_empty() || changed.iter().any(|f| f.starts_with("scripts/") || f.starts_with(".github/") || f.starts_with(".githooks/"))
 }
@@ -322,37 +321,8 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 48] = [
-    "xcode-env test",
-    "mac pool test",
-    "nightly red issue test",
-    "main red issue test",
-    "desktop-app test",
-    "bench-summary test",
-    "environment bench test",
-    "bench checkpoint test",
-    "release-changelog test",
-    "automobile-gate test",
-    "check-new-crates test",
-    "crate maps test",
-    "devtools-absent test",
-    "e2e harness test",
-    "sim-core modules test",
-    "qemu-build test",
-    "ios-safe-areas test",
-    "farm-bench-ios test",
-    "farm-bench-android test",
-    "windows-matrix test",
-    "winget-manifest test",
-    "install.sh test",
-    "golden-cache test",
-    "apt-install test",
-    "cache-usage test",
-    "pr-wall-time test",
-    "tear script test",
-    "ci-scope test",
-    "lint test",
-    "pre-push test",
+pub const SHARED_LABELS: [&str; 19] = [
+    "script tests",
     "fmt",
     "fmt (desktop)",
     "fmt (tear)",
@@ -373,8 +343,9 @@ pub const SHARED_LABELS: [&str; 48] = [
     "desktop tests",
 ];
 
-/// How many of [`SHARED_LABELS`], from the first, are the stub tests of the scripts.
-const STUB_TESTS: usize = 30;
+/// How many of [`SHARED_LABELS`], from the first, are the script tests: one step, `scripts/script-tests.sh`,
+/// which runs every `scripts/**/test-*.sh` (#4027).
+const STUB_TESTS: usize = 1;
 
 /// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
@@ -431,52 +402,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             steps.push(skip(label, why));
         }
     } else {
-        steps.push(step("xcode-env test", "bash", &["scripts/test-xcode-env.sh"]));
-        // Needs jq, like scripts/check.sh's step: with none it says so and passes.
-        steps.push(step(
-            "mac pool test",
-            "bash",
-            &[
-                "-c",
-                "command -v jq >/dev/null 2>&1 || { echo 'skipped: jq not installed'; exit 0; }; exec bash scripts/ci/test-mac-pool.sh",
-            ],
-        ));
-        steps.push(step("nightly red issue test", "bash", &["scripts/ci/test-nightly-red-issue.sh"]));
-        steps.push(step("main red issue test", "bash", &["scripts/ci/test-main-red-issue.sh"]));
-        steps.push(step("desktop-app test", "bash", &["scripts/test-desktop-app.sh"]));
-        steps.push(step("bench-summary test", "bash", &["scripts/test-android-bench-summary.sh"]));
-        // Needs python3 too: with none it says it skipped and passes.
-        steps.push(step("environment bench test", "bash", &["scripts/bench/test-environment.sh"]));
-        // Needs python3 too, like the one above.
-        steps.push(step("bench checkpoint test", "bash", &["scripts/bench/test-checkpoint.sh"]));
-        steps.push(step("release-changelog test", "bash", &["scripts/test-release-changelog.sh"]));
-        steps.push(step("automobile-gate test", "bash", &["scripts/test-automobile-gate.sh"]));
-        steps.push(step("check-new-crates test", "bash", &["scripts/test-check-new-crates.sh"]));
-        // Needs python3 too: with none it says it skipped and passes.
-        steps.push(step("crate maps test", "bash", &["scripts/test-check-map.sh"]));
-        steps.push(step("devtools-absent test", "bash", &["scripts/test-check-devtools-absent.sh"]));
-        // Needs python3 too: with none it says it skipped and passes.
-        steps.push(step("e2e harness test", "bash", &["scripts/test-e2e-harness.sh"]));
-        // Needs python3 too: with none it says it skipped and passes.
-        steps.push(step("sim-core modules test", "bash", &["scripts/test-sim-core-modules.sh"]));
-        steps.push(step("qemu-build test", "bash", &["scripts/test-qemu-build.sh"]));
-        steps.push(step("ios-safe-areas test", "bash", &["scripts/test-ios-safe-areas.sh"]));
-        steps.push(step("farm-bench-ios test", "bash", &["scripts/test-farm-bench-ios.sh"]));
-        steps.push(step("farm-bench-android test", "bash", &["scripts/test-farm-bench-android.sh"]));
-        steps.push(step("windows-matrix test", "bash", &["scripts/test-windows-matrix-summary.sh"]));
-        steps.push(step("winget-manifest test", "bash", &["scripts/test-winget-manifest.sh"]));
-        steps.push(step("install.sh test", "bash", &["scripts/release/test-install.sh"]));
-        steps.push(step("golden-cache test", "bash", &["scripts/ci/test-golden-complete.sh"]));
-        steps.push(step("apt-install test", "bash", &["scripts/ci/test-apt-install.sh"]));
-        steps.push(step("cache-usage test", "bash", &["scripts/ci/test-cache-usage.sh"]));
-        steps.push(step("pr-wall-time test", "bash", &["scripts/test-pr-wall-time.sh"]));
-        steps.push(step("tear script test", "bash", &["scripts/test-tear.sh"]));
-        // Needs python3 too: with none it says it skipped and passes.
-        steps.push(step("ci-scope test", "bash", &["scripts/test-ci-scope.sh"]));
-        // The linters against seeded defects (a fixture repository); each one it lacks is a skip line.
-        steps.push(step("lint test", "bash", &["scripts/test-lint.sh"]));
-        // The pre-push hook from a linked worktree, with stub checks (#3971).
-        steps.push(step("pre-push test", "bash", &["scripts/test-pre-push.sh"]));
+        steps.push(step("script tests", "bash", &["scripts/script-tests.sh"]));
     }
     if mode == Mode::Changed && docs_only(changed) {
         steps.push(skip("build", "only docs changed; nothing to build"));
@@ -1135,48 +1061,7 @@ mod tests {
     #[test]
     fn a_docs_only_change_runs_the_linters_and_stops() {
         let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["README.md", "docs/windows.md", "assets/x.png"]));
-        assert_eq!(
-            labels(&steps),
-            [
-                "shellcheck",
-                "shfmt",
-                "lychee",
-                "typos",
-                "actionlint",
-                "yamllint",
-                "xcode-env test",
-                "mac pool test",
-                "nightly red issue test",
-                "main red issue test",
-                "desktop-app test",
-                "bench-summary test",
-                "environment bench test",
-                "bench checkpoint test",
-                "release-changelog test",
-                "automobile-gate test",
-                "check-new-crates test",
-                "crate maps test",
-                "devtools-absent test",
-                "e2e harness test",
-                "sim-core modules test",
-                "qemu-build test",
-                "ios-safe-areas test",
-                "farm-bench-ios test",
-                "farm-bench-android test",
-                "windows-matrix test",
-                "winget-manifest test",
-                "install.sh test",
-                "golden-cache test",
-                "apt-install test",
-                "cache-usage test",
-                "pr-wall-time test",
-                "tear script test",
-                "ci-scope test",
-                "lint test",
-                "pre-push test",
-                "build",
-            ]
-        );
+        assert_eq!(labels(&steps), ["shellcheck", "shfmt", "lychee", "typos", "actionlint", "yamllint", "script tests", "build",]);
         assert!(matches!(steps.last(), Some(Planned::Skip { why, .. }) if why.contains("only docs changed")));
         // --all and --quick don't take the shortcut; an empty change list (git can't say) doesn't either.
         assert!(labels(&plan(Mode::All, &linux(), &all_tools(), &files(&["README.md"]))).contains(&"tests"));
@@ -1364,8 +1249,8 @@ mod tests {
             plan(Mode::Quick, &linux(), have, &[])
                 .iter()
                 .filter(|s| {
-                    matches!(s, Planned::Run(s) if s.label.ends_with(" test"))
-                        || matches!(s, Planned::Skip { label, .. } if label.ends_with(" test"))
+                    matches!(s, Planned::Run(s) if s.label == "script tests")
+                        || matches!(s, Planned::Skip { label, .. } if label == "script tests")
                 })
                 .map(|s| matches!(s, Planned::Run(_)))
                 .collect()
@@ -1386,20 +1271,21 @@ mod tests {
         let ran = |mode, changed: &[&str]| {
             plan(mode, &linux(), &all_tools(), &files(changed))
                 .iter()
-                .filter(|s| matches!(s, Planned::Run(s) if s.label.ends_with(" test")))
+                .filter(|s| matches!(s, Planned::Run(s) if s.label == "script tests"))
                 .count()
         };
         // A Rust-only or docs-only change skips all of them, and says why; every label stays.
         assert_eq!(ran(Mode::Changed, &["crates/sim-core/src/lib.rs"]), 0);
         assert_eq!(ran(Mode::Changed, &["README.md"]), 0);
         let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["crates/sim-core/src/lib.rs"]));
-        assert!(steps.iter().any(|s| matches!(s, Planned::Skip { label, why } if label == "ci-scope test" && why.contains("CI runs it"))));
+        assert!(steps.iter().any(|s| matches!(s, Planned::Skip { label, why } if label == "script tests" && why.contains("CI runs it"))));
         for changed in [&["scripts/check.sh"][..], &[".github/workflows/ci.yml"], &[".githooks/pre-push"], &[]] {
             assert_eq!(ran(Mode::Changed, changed), STUB_TESTS, "{changed:?}");
         }
         assert_eq!(ran(Mode::Quick, &["crates/sim-core/src/lib.rs"]), STUB_TESTS);
         assert_eq!(ran(Mode::All, &["crates/sim-core/src/lib.rs"]), STUB_TESTS);
-        assert!(SHARED_LABELS[..STUB_TESTS].iter().all(|l| l.ends_with(" test")) && !SHARED_LABELS[STUB_TESTS].ends_with(" test"));
+        assert_eq!(SHARED_LABELS[..STUB_TESTS], ["script tests"]);
+        assert_ne!(SHARED_LABELS[STUB_TESTS], "script tests");
     }
 
     #[test]
