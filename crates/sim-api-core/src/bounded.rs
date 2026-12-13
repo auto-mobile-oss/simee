@@ -7,11 +7,11 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// How long `doctor`'s probes may take each.
-pub(crate) const PROBE: Duration = Duration::from_secs(10);
+pub const PROBE: Duration = Duration::from_secs(10);
 
 /// Whether `cmd` exits 0 within `limit`; `None` when it couldn't be asked (it didn't start or
 /// ran past the limit, and was killed).
-pub(crate) fn passes(mut cmd: Command, limit: Duration) -> Option<bool> {
+pub fn passes(mut cmd: Command, limit: Duration) -> Option<bool> {
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = cmd.spawn().ok()?;
     let deadline = Instant::now() + limit;
@@ -29,7 +29,7 @@ pub(crate) fn passes(mut cmd: Command, limit: Duration) -> Option<bool> {
 }
 
 /// What `cmd` prints on stdout when it exits 0 within `limit`; `None` otherwise (stderr is dropped).
-pub(crate) fn stdout(mut cmd: Command, limit: Duration) -> Option<String> {
+pub fn stdout(mut cmd: Command, limit: Duration) -> Option<String> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.spawn().ok()?;
     let mut pipe = child.stdout.take()?;

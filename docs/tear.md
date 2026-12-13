@@ -91,7 +91,7 @@ Tear's own guide is `tear skill`. In simee:
 - **Threads Tear doesn't schedule.** `round` and `parallel_round` run actions on real OS threads.
   Their order is the OS's and isn't recorded in the replay token
   ([anomalyco/tear#76](https://github.com/anomalyco/tear/issues/76)). A replay of such a failure
-  reproduces it only sometimes (`clock-gate`: about a third), and `--twice` may diverge. The same
+  reproduces it only sometimes (`clock-gate` did, about a third, until its planted bug held the lost worker in its guest section), and `--twice` may diverge. The same
   goes for work an app hands to its own thread over a channel: Tear never sees that queue, so runs
   pass without proving anything about the order it dequeues in. Don't count such a model as
   coverage of ordering. Make the scheduling seam explicit (the action decides who runs next), or

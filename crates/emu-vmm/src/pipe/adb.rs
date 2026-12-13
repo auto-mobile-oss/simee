@@ -100,6 +100,9 @@ impl Default for Route {
 pub struct AdbListener {
     pub port: u16,
     route: Arc<Mutex<Route>>,
+    /// `-delay-adb`: while Some, host clients wait here, connected but unanswered (`adb devices`
+    /// shows `offline`), until [`open`](Self::open) hands them on.
+    held: Arc<Mutex<Option<Vec<TcpStream>>>>,
     /// Closing this wakes the accept thread to exit.
     wake: Option<Waker>,
     /// Accept-loop iterations, for the idle-wakeup test.
@@ -117,8 +120,9 @@ impl AdbListener {
         listener.set_nonblocking(true)?;
         let (wake, woken) = crate::notify::pair()?;
         let route = Arc::new(Mutex::new(Route::default()));
+        let held: Arc<Mutex<Option<Vec<TcpStream>>>> = Arc::default();
         let turns = Arc::new(AtomicUsize::new(0));
-        let (r, t) = (route.clone(), turns.clone());
+        let (r, t, h) = (route.clone(), turns.clone(), held.clone());
         let thread = std::thread::Builder::new().name("adb-listen".into()).spawn(move || {
             loop {
                 t.fetch_add(1, Ordering::Relaxed);
@@ -146,29 +150,30 @@ impl AdbListener {
                 // macOS hands out accepted sockets with the listener's O_NONBLOCK.
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_nodelay(true);
-                let (waiting, vsock, mm, retry) = {
-                    let route = r.lock().unwrap_or_else(|e| e.into_inner());
-                    (
-                        route.mm.lock().unwrap_or_else(|e| e.into_inner()).guests.pop_front(),
-                        route.vsock.clone(),
-                        route.mm.clone(),
-                        route.retry,
-                    )
-                };
-                match (waiting, vsock) {
-                    (Some(ctx), _) => {
-                        ctx.send(HostMsg::Attach(stream));
-                    }
-                    (None, Some(vsock)) => {
-                        let p = Pending::new(stream);
-                        mm.lock().unwrap_or_else(|e| e.into_inner()).clients.push_back(p.clone());
-                        connect_vsock(p, vsock, mm, port, retry);
-                    }
-                    (None, None) => {}
+                if let Some(held) = h.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    held.retain(still_open);
+                    held.push(stream);
+                    continue;
                 }
+                route_client(&r, stream, port);
             }
         })?;
-        Ok(AdbListener { port, route, wake: Some(wake), turns, thread: Some(thread) })
+        Ok(AdbListener { port, route, held, wake: Some(wake), turns, thread: Some(thread) })
+    }
+
+    /// `-delay-adb`: from now on host clients wait, connected but unanswered, until
+    /// [`open`](Self::open). Called before each boot of the guest, so a reboot holds them again.
+    pub fn hold(&self) {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Vec::new);
+    }
+
+    /// Ends a [`hold`](Self::hold) (the guest reported boot completed): the clients still
+    /// connected go to adbd, and new ones go straight there. Nothing happens when not held.
+    pub fn open(&self) {
+        let held = self.held.lock().unwrap_or_else(|e| e.into_inner()).take();
+        for stream in held.into_iter().flatten().filter(still_open) {
+            route_client(&self.route, stream, self.port);
+        }
     }
 
     /// Sends host clients to a new machine from now on; `vsock` is its vsock worker's event
@@ -186,6 +191,26 @@ impl Drop for AdbListener {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+/// Sends one host client to the attached machine: a legacy pipe already waiting, else adbd on
+/// vsock; hung up on when no machine is attached.
+fn route_client(route: &Mutex<Route>, stream: TcpStream, port: u16) {
+    let (waiting, vsock, mm, retry) = {
+        let route = route.lock().unwrap_or_else(|e| e.into_inner());
+        (route.mm.lock().unwrap_or_else(|e| e.into_inner()).guests.pop_front(), route.vsock.clone(), route.mm.clone(), route.retry)
+    };
+    match (waiting, vsock) {
+        (Some(ctx), _) => {
+            ctx.send(HostMsg::Attach(stream));
+        }
+        (None, Some(vsock)) => {
+            let p = Pending::new(stream);
+            mm.lock().unwrap_or_else(|e| e.into_inner()).clients.push_back(p.clone());
+            connect_vsock(p, vsock, mm, port, retry);
+        }
+        (None, None) => {}
     }
 }
 
@@ -1033,6 +1058,29 @@ mod tests {
         let _client = TcpStream::connect((Ipv4Addr::LOCALHOST, listener.port)).expect("connect");
         assert!(matches!(next(&events), WorkerEvent::Connect { .. }), "the client goes to the new guest");
         assert!(old_pipe.try_recv().is_err(), "not to the old guest's pipe");
+    }
+
+    /// `-delay-adb`: a held client stays connected with nothing offered to adbd until `open`, a
+    /// client that hung up meanwhile is dropped, and after `open` clients go straight through.
+    #[test]
+    fn a_held_client_waits_for_open_then_reaches_adbd() {
+        let listener = Arc::new(AdbListener::bind(0).expect("bind"));
+        listener.hold();
+        let (vsock, events) = channel();
+        let _svc = listener.attach(vsock);
+        let gone = TcpStream::connect((Ipv4Addr::LOCALHOST, listener.port)).expect("connect");
+        drop(gone);
+        let mut held = TcpStream::connect((Ipv4Addr::LOCALHOST, listener.port)).expect("connect");
+        assert!(events.recv_timeout(Duration::from_millis(300)).is_err(), "nothing reaches adbd while held");
+        held.set_read_timeout(Some(Duration::from_millis(50))).expect("timeout");
+        assert!(held.read(&mut [0u8; 1]).is_err(), "the held client is neither answered nor hung up on");
+
+        listener.open();
+        assert!(matches!(next(&events), WorkerEvent::Connect { .. }), "the held client goes to adbd");
+        assert!(events.recv_timeout(Duration::from_millis(200)).is_err(), "the one that hung up doesn't");
+        let _later = TcpStream::connect((Ipv4Addr::LOCALHOST, listener.port)).expect("connect");
+        assert!(matches!(next(&events), WorkerEvent::Connect { .. }), "after open, clients go straight through");
+        listener.open();
     }
 
     /// Before any machine attaches (or after one's worker is gone) a client is hung up on.

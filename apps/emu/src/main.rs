@@ -702,6 +702,23 @@ fn boot(
     software::boot(env, name, opts, signals, launched)
 }
 
+/// `-shell`: what is typed on stdin goes to the guest console until stdin ends. The terminal
+/// stays as it is (line editing, and Ctrl-C stops the emulator, as stock's help says). `push`
+/// waits while no console is attached or the guest hasn't read what it has, so this thread stops
+/// reading and the rest stays in the pipe.
+#[cfg(hv)]
+fn shell_stdin(stdin: &mut impl std::io::Read, input: &emu_vmm::devices::pl011::ConsoleIn) {
+    let mut buf = [0u8; 256];
+    loop {
+        match stdin.read(&mut buf) {
+            Ok(0) => return,
+            Ok(n) => input.push(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
+}
+
 /// Boots the AVD and runs it until the guest powers off or a signal arrives.
 #[cfg(hv)]
 fn boot(
@@ -898,6 +915,9 @@ fn boot(
     // for it to finish) before it returns.
     if let Some(gpu) = inst.gpu_spec(opts) {
         emu_vmm::start_renderer(gpu);
+    }
+    if let Some(input) = inst.console_in.clone() {
+        let _ = std::thread::Builder::new().name("shell-stdin".into()).spawn(move || shell_stdin(&mut std::io::stdin().lock(), &input));
     }
     if opts.quit_after_boot.is_some() {
         let stopping = stop.clone();

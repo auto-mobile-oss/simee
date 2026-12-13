@@ -59,6 +59,7 @@
 - `test-check-devtools-absent.sh`: `check-devtools-absent.sh` on fixture binaries
 - `test-check-map.sh`: `check-map.py` on a fixture tree
 - `test-pr-wall-time.sh`: `ci/pr-wall-time.py` on saved Actions runs and a synthetic run with skipped jobs: wall time, the last and longest job, queue and run medians and p90
+- `test-pre-push.sh`: `.githooks/pre-push` pushing from a linked worktree with stub checks that commit elsewhere: the branch, `origin/main` and `core.bare` stay put
 - `test-ci-scope.sh`: `ci-scope.py changes` on this tree (and `mac-filter` on a synthetic one): which ci.yml jobs representative paths reach (docs none, macOS-only files no `linux`), and no unresolved names
 - `test-e2e-harness.sh`: `e2e/harness.py`'s pure logic, no device: help's params, substitution, result paths, plans, the baseline compare, `matrix.json`'s shape
 - `test-farm-bench-android.sh`: `farm-bench-android.sh`'s `settle_at` on synthetic CPU traces: a trailing window, so settle time moves with the guest's tail instead of jumping a window (#2718)

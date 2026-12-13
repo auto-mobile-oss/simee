@@ -1043,4 +1043,123 @@ mod tests {
         assert!(rows.iter().any(|r| r.mark == Mark::Added), "the new window's rows are added");
         assert!(rows.iter().any(|r| r.mark == Mark::Removed && r.title.ends_with("(window gone)")));
     }
+    /// A tree of about `n` nodes: a root over groups of 99 leaves. `shift` moves every 7th leaf and
+    /// relabels every 11th, so a diff against the unshifted tree has changed rows.
+    fn synthetic(n: usize, seq: u64, shift: i32) -> ObserveFrame {
+        let mut groups = Vec::new();
+        let mut count = 1;
+        let mut g = 0;
+        while count < n {
+            let mut leaves = Vec::new();
+            for l in 0..99.min(n - count) {
+                let i = g * 99 + l;
+                let label = if shift != 0 && i % 11 == 0 { format!("changed {i}") } else { format!("item {i}") };
+                let y = if shift != 0 && i % 7 == 0 { i as i32 + shift } else { i as i32 };
+                leaves.push(node(
+                    &format!("k{i}"),
+                    &format!("0.{g}.{l}"),
+                    "list_item",
+                    Some(&label),
+                    Some(&format!("id{i}")),
+                    [0, y, 100, 20],
+                    vec![],
+                ));
+            }
+            count += leaves.len() + 1;
+            groups.push(node(&format!("g{g}"), &format!("0.{g}"), "group", None, None, [0, 0, 100, 200], leaves));
+            g += 1;
+        }
+        frame(seq, node("root", "0", "application", None, None, [0, 0, 100, 200], groups))
+    }
+
+    /// The line of the Android observe fixture with the most bytes, which is the largest tree.
+    fn largest_real() -> (ObserveFrame, ObserveFrame) {
+        let text = include_str!("../../crates/sim-a11y/testdata/a11y-observe-android-api36.jsonl");
+        let lines: Vec<&str> = text.lines().collect();
+        let big = (0..lines.len()).max_by_key(|&i| lines[i].len()).unwrap();
+        let other = if big == 0 { 1 } else { big - 1 };
+        (real(other), real(big))
+    }
+
+    fn nodes_of(p: &LayoutPane) -> usize {
+        p.by_key.len()
+    }
+
+    fn median(mut v: Vec<f64>) -> f64 {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[v.len() / 2]
+    }
+
+    /// Times one step `runs` times and returns the median in milliseconds.
+    fn time_ms(runs: usize, mut step: impl FnMut()) -> f64 {
+        median(
+            (0..runs)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    step();
+                    t.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect(),
+        )
+    }
+
+    /// Measurement for #3342: apply-frame, search, diff and row building against the 2 ms budget
+    /// for a watch stream that applies a frame on every change. Not an assert, so a loaded runner
+    /// doesn't flake; run `cargo test -p simee-desktop layout_pane_budget --release -- --ignored
+    /// --nocapture` and read the lines it prints.
+    #[test]
+    #[ignore = "measurement: prints timings against the 2 ms budget"]
+    fn layout_pane_budget() {
+        const BUDGET_MS: f64 = 2.0;
+        const RUNS: usize = 21;
+        let (real_a, real_b) = largest_real();
+        let cases = [
+            ("fixture largest frame", real_a, real_b, "settings"),
+            ("synthetic 5000 nodes", synthetic(5000, 1, 0), synthetic(5000, 2, 3), "item 4990"),
+        ];
+        for (name, a, b, query) in cases {
+            let mut warm = LayoutPane::new();
+            warm.set_frame(a.clone());
+            let nodes = nodes_of(&warm);
+
+            // set_frame takes the frame by value, so the clone is timed apart and taken off.
+            let cloning = time_ms(RUNS, || {
+                std::hint::black_box(a.clone());
+            });
+            let one = (time_ms(RUNS, || {
+                let mut p = LayoutPane::new();
+                p.set_frame(a.clone());
+            }) - cloning)
+                .max(0.0);
+            let mut p = LayoutPane::new();
+            p.set_frame(a.clone());
+            let search = time_ms(RUNS, || {
+                p.set_query("");
+                p.set_query(query);
+            });
+            let rows = time_ms(RUNS, || {
+                std::hint::black_box(p.rows());
+            });
+            let mut d = LayoutPane::new();
+            d.set_frame(a.clone());
+            d.set_frame(b.clone());
+            let diff = time_ms(RUNS, || {
+                d.set_diff_mode(false);
+                d.set_diff_mode(true);
+            });
+            let diff_rows = time_ms(RUNS, || {
+                std::hint::black_box(d.rows());
+            });
+            for (step, ms) in [
+                ("apply-frame (clone excluded)", one),
+                ("search", search),
+                ("rows", rows),
+                ("diff", diff),
+                ("rows in diff mode", diff_rows),
+            ] {
+                let verdict = if ms <= BUDGET_MS { "within" } else { "OVER" };
+                println!("layout_pane {name} ({nodes} nodes) {step}: {ms:.3} ms, {verdict} the {BUDGET_MS} ms budget");
+            }
+        }
+    }
 }

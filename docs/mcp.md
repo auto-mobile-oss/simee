@@ -353,6 +353,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `gym_check`
   - `a11y_tree`
   - `a11y_element`
+  - `a11y_audit`
   - `logs`
   - `ui_updates`
   - `method_trace`
@@ -543,6 +544,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `plan_run`
   - `plan_status`
   - `plan_cancel`
+  - `demo_list`
   - `pools`
   - `pool_run`
   - `pool_set`
@@ -725,7 +727,7 @@ reverse):
 | `storage_mark` | Android, iOS (marks items kept, out of every `reclaim`, or tags who created them (`created_by: test`); an id `storage` doesn't list is refused; [#1495](https://github.com/auto-mobile-oss/simee/issues/1495)) |
 | `tooling_setup_plan`, `tooling_setup` | iOS (guided Apple setup on macOS with the user's own tools, nothing bundled: the plan reads what is there (Homebrew, xcodes, aria2, each Xcode's license and first-launch state, paired runtimes, `xcode-select`) and lists the exact commands and every license they accept; `tooling_setup` runs that plan only with its `plan_token`, the one consent for all of it, and always asks the user first. A sudo password or an Apple ID sign-in stops the run and names the command for the user's terminal; a task; [#1357](https://github.com/auto-mobile-oss/simee/issues/1357)) |
 | `tooling_xcode` | iOS (which Xcode simee uses and simee's own pin for it, saved in the state directory and exported as `DEVELOPER_DIR` to simee's children: no `sudo`, no `xcode-select` change; a call with no parameters only reads; a pin or unpin is a setting, so a read-only client can't make it; [#866](https://github.com/auto-mobile-oss/simee/issues/866), design in [#834](https://github.com/auto-mobile-oss/simee/issues/834)) |
-| `hang_watch` | iOS (Android's ANRs are in `crash_reports`, with the blocking stack) |
+| `hang_watch` | Android, iOS (iOS: the main thread through libproc, with `sample`'s stack. Android: the system's own ANR from logcat, with the main thread's stack from `/data/anr` or DropBox, also in `crash_reports`) |
 | `mem_history` | iOS (Android records allocation stacks or addresses, never both: see [research/android-memory-tools.md](research/android-memory-tools.md)) |
 | `repair_input` | iOS (brings back the legacy HID path after Xcode 27's Device Hub switched the device's input to `dtuhidd`: clears and posts `com.apple.coredevice.dtuhidd.active`, restarts `backboardd` and waits for SpringBoard, about 10 s, as a task, which sends the app in front to the background. You rarely need it: while the flag is set, touches, keys and buttons go through `dtuhidd` itself, and only what it can't carry (3+ fingers, the pencil, pointer, Apple Pay, Action; watch, TV, CarPlay and Vision touches and keys) fails with an error naming `dtuhidd`; `repair: true` on an input call repairs first (10 to 45 s inline: only `type` runs as a task) and sends it the legacy way; see [ios-versions.md](ios-versions.md#dtuhidd-input-switch-xcode-27)) |
 | `park`, `unpark` | Android, iOS (iOS: a settled spare's processes stopped with SIGSTOP, never its `launchd_sim`, and continued; Android on simee's emu: the guest's clock frozen with the console's `clock freeze` and resumed, its wall clock then set to host time plus the skew recorded at the park; `balloon_mib` inflates the balloon of a device booted with `balloon` before the freeze, and the unpark gives the prior target back. A device tool that needs the device running unparks it first and says `unparked: true` (with a `warning` when the readiness wait ran out or the clock wasn't stepped); `info` and `screen` and `screenshot` answer with `parked: true` on iOS (`processes` answers as usual), `info` and `thumbnail` on Android, and resources, subscriptions and the server's own lookups never unpark; see docs/api.md "Parking") |
@@ -945,6 +947,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `foreground`
 - `a11y_tree`
 - `a11y_element`
+- `a11y_audit`
 - `wake_and_unlock`
 - `biometric`
 - `keyboard`

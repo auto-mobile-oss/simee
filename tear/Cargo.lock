@@ -935,6 +935,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
 
 [[package]]
+name = "lzma-rs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "297e814c836ae64db86b36cf2a557ba54368d03f6afcd7d947c266692f71115e"
+dependencies = [
+ "byteorder",
+ "crc",
+]
+
+[[package]]
 name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1727,6 +1737,7 @@ dependencies = [
  "simee-android",
  "simee-api-camera",
  "simee-api-core",
+ "simee-api-tooling",
  "simee-apple-tooling",
  "simee-audio",
  "simee-body",
@@ -1739,7 +1750,6 @@ dependencies = [
  "simee-emu-proto",
  "simee-emu-sdk",
  "simee-emu-sparse",
- "simee-emu-whpx",
  "simee-encode",
  "simee-host",
  "simee-hostclock",
@@ -1770,6 +1780,7 @@ name = "simee-api-core"
 version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
+ "rustix",
  "serde_json",
  "signal-hook",
  "simee-core",
@@ -1779,9 +1790,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-api-tooling"
+version = "0.5.1"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "simee-api-core",
+ "simee-apple-tooling",
+ "simee-core",
+ "simee-coresim",
+ "simee-emu-avd",
+ "simee-emu-sdk",
+ "simee-emu-sparse",
+ "simee-emu-whpx",
+ "simee-prefs-links",
+ "simee-recording",
+]
+
+[[package]]
 name = "simee-apple-tooling"
 version = "0.5.1"
 dependencies = [
+ "flate2",
+ "libc",
+ "lzma-rs",
  "serde",
  "serde_json",
  "sha2",

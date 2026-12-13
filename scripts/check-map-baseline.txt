@@ -51,7 +51,6 @@ crates/sim-android/procs.rs
 crates/sim-android/profile.rs
 crates/sim-android/settle.rs
 crates/sim-android/state.rs
-crates/sim-android/testing.rs
 crates/sim-api/a11y.rs
 crates/sim-api/android_car.rs
 crates/sim-api/android_clipboard.rs
@@ -97,10 +96,7 @@ crates/sim-api/schema.rs
 crates/sim-api/settle.rs
 crates/sim-api/shrink.rs
 crates/sim-api/shutdown.rs
-crates/sim-api/sizer.rs
 crates/sim-api/startup.rs
-crates/sim-api/storage.rs
-crates/sim-api/storage_tests.rs
 crates/sim-api/stream.rs
 crates/sim-api/thumbnail.rs
 crates/sim-api/transcode/

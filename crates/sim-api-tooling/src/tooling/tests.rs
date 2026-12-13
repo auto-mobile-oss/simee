@@ -159,6 +159,26 @@ fn renderer_and_sdk_emulator_say_which_emu_loads() {
     assert_eq!(e["managed"], false, "sdkmanager's: listed, never managed");
     assert_eq!(e["in_use"], true);
 
+    // Which source loads, and which are installed (#3098): Google's by default.
+    let pin = emu_sdk::fork::pin().expect("pin").release;
+    let src = &v["renderer_source"];
+    assert_eq!(src["selected"], "prebuilt", "{src}");
+    assert_eq!(src["installed"], serde_json::json!({"prebuilt": true, "fork": []}));
+    assert_eq!(src["fork_pin"], pin.as_str());
+    // A fork install of the pinned tag is listed; Google's still loads unless the setting says fork.
+    let fork = emu_sdk::fork::dir(&f.sdk, &pin);
+    write(&fork.join("lib64").join(emu_sdk::renderer::BACKEND), "fork backend");
+    let marker =
+        emu_sdk::fork::Marker { release: pin.clone(), asset: "a.tar.gz".into(), sha256: "ab".repeat(32), base: "sdk-package r38".into() };
+    write(&fork.join(emu_sdk::fork::MARKER), &marker.to_string());
+    let v = inventory(&f.scan(false), None).expect("inventory");
+    let src = &v["renderer_source"];
+    assert_eq!(src["installed"]["fork"], serde_json::json!([pin]));
+    // The source in force loads: Google's here unless SIMEE_RENDERER_SOURCE=fork (or arm64 Linux).
+    let prefer = emu_sdk::fork::preference().to_string();
+    assert_eq!((&src["selected"], &src["preference"]), (&serde_json::json!(prefer), &serde_json::json!(prefer)), "{src}");
+    fs::remove_dir_all(emu_sdk::fork::root(&f.sdk)).expect("rm");
+
     // An older SDK package loses to simee's newer renderer, and says so.
     write(&f.sdk.join("emulator/source.properties"), "Pkg.Revision=37.2.13\n");
     let v = inventory(&f.scan(false), None).expect("inventory");
@@ -752,17 +772,6 @@ mod check_tests {
     fn apples_half_says_it_needs_macos_elsewhere() {
         assert!(super::apple::inventory(None, Sizes::None).expect_err("not macOS").contains("macOS"));
         assert!(super::apple::check(true).expect_err("not macOS").contains("macOS"));
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn an_apple_kind_with_no_platform_says_it_is_only_on_macos_elsewhere() {
-        let mut s = crate::methods::Session::default();
-        let out = super::call(&mut s, "tooling_inventory", &json!({"kind": "sim_runtime", "sizes": false})).expect("inventory");
-        assert!(out["apple"]["error"].as_str().is_some_and(|e| e.contains("only on macOS")), "{out}");
-        // No kind: the Android half stands alone, with no Apple error beside it.
-        let all = super::call(&mut s, "tooling_inventory", &json!({"sizes": false})).expect("inventory");
-        assert!(all.get("apple").is_none(), "{all}");
     }
 }
 

@@ -12,3 +12,5 @@ pub mod runtime_catalog;
 pub mod tooling_apply;
 pub mod xcode;
 pub mod xcode_host;
+pub mod xcode_version;
+pub mod xip;

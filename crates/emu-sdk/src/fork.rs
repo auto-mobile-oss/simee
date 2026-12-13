@@ -316,6 +316,20 @@ fn base_lib64(sdk_root: &Path) -> Option<(PathBuf, String)> {
     }
 }
 
+/// The marker's name for the base an overlay installed now would start from (`sdk-package r<rev>`,
+/// `simee r<rev>`, or `none` when there is no Google renderer). An install whose [`Marker::base`]
+/// differs was laid over another `lib64` (Google's renderer moved since), so a provision redoes it.
+pub fn overlay_base(sdk_root: &Path) -> String {
+    base_lib64(sdk_root).map_or_else(|| "none".to_owned(), |(_, name)| name)
+}
+
+/// The install of `release` when it is current: present, and laid over the base an install now
+/// would use ([`overlay_base`]).
+pub fn current_install(sdk_root: &Path, release: &str) -> Option<Installed> {
+    let base = overlay_base(sdk_root);
+    installed(sdk_root).into_iter().find(|i| i.marker.release == release && i.marker.base == base)
+}
+
 /// Copies the tree `src` to `dst`, linking files where the volume allows, copying where not, and
 /// recreating symlinks; the file named `skip` at the top is left out.
 fn link_tree(src: &Path, dst: &Path, skip: Option<&str>) -> Result<()> {
@@ -587,6 +601,15 @@ mod tests {
             let c = renderer::choose_with(sdk.root(), None, Preference::Fork).expect("ok").expect("choice");
             assert_eq!((c.source, c.lib64.clone()), (renderer::Source::Fork, lib));
             assert!(c.reason.contains("simee-2026.12.13") && c.reason.contains("sdk-package r37.3.10"), "{}", c.reason);
+
+            // The install is current until Google's renderer moves under it; then a provision redoes it.
+            assert_eq!(overlay_base(sdk.root()), "sdk-package r37.3.10");
+            assert_eq!(current_install(sdk.root(), "simee-2026.12.13"), Some(inst.clone()));
+            assert_eq!(current_install(sdk.root(), "simee-2027.01.05"), None);
+            let props = sdk.root().join("emulator/source.properties");
+            std::fs::write(&props, "Pkg.Revision=37.4.1\n").expect("props");
+            assert_eq!(current_install(sdk.root(), "simee-2026.12.13"), None, "laid over r37.3.10, Google's is now r37.4.1");
+            std::fs::write(&props, "Pkg.Revision=37.3.10\n").expect("props");
 
             // A later tag is installed beside it, and only the newest two are kept.
             let (tar2, size2, sha2) = archive(&work, "simee-2027.01.05", b"fork backend 2");

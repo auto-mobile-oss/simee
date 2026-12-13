@@ -8,12 +8,16 @@
 
 use serde_json::{Value, json};
 use sim_core::devtools::{self, Level, PANELS};
+use sim_core::devtools_elements;
 use sim_core::devtools_store::{self, ConsoleQuery};
 use sim_core::highlight_store::now_ms;
 
 use crate::params::{opt_bool, opt_u64, str_param};
 
 pub const METHODS: &[&str] = &["devtools"];
+
+/// A panel the host doesn't register: the Elements panel's selected element, as its own answer.
+const STYLES: &str = "styles";
 
 pub fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
@@ -29,9 +33,10 @@ pub(crate) fn run(dir: &std::path::Path, now_ms: u64, p: &Value) -> Result<Value
     let query = query(p)?;
     let panel = str_param(p, "panel").filter(|s| !s.is_empty());
     if let Some(id) = panel
+        && id != STYLES
         && !PANELS.iter().any(|i| i.id == id)
     {
-        return Err(format!("no panel `{id}`: the host has {}", PANELS.iter().map(|i| i.id).collect::<Vec<_>>().join(", ")));
+        return Err(format!("no panel `{id}`: the host has {}, {STYLES}", PANELS.iter().map(|i| i.id).collect::<Vec<_>>().join(", ")));
     }
     let host = devtools_store::read(dir, now_ms)?;
     let Some(id) = panel else {
@@ -41,10 +46,14 @@ pub(crate) fn run(dir: &std::path::Path, now_ms: u64, p: &Value) -> Result<Value
             .collect();
         return Ok(json!({"host": {"pid": host.pid, "age_ms": host.age_ms, "version": devtools::SNAPSHOT_VERSION}, "panels": panels}));
     };
-    let snapshot = host.panels.get(id).ok_or_else(|| format!("the host hasn't published `{id}` yet"))?;
+    // `styles` is the Elements panel's selected element, answered on its own.
+    let source = if id == STYLES { "elements" } else { id };
+    let snapshot = host.panels.get(source).ok_or_else(|| format!("the host hasn't published `{source}` yet"))?;
     let out = match id {
         "console" => devtools_store::console_view(snapshot, &query)?,
         "actions" => devtools_store::actions_view(snapshot, &query)?,
+        "elements" => devtools_elements::elements_view(snapshot, query.find.as_deref(), query.limit)?,
+        STYLES => devtools_elements::styles_view(snapshot)?,
         _ => snapshot.clone(),
     };
     Ok(json!({"panel": id, "host": {"pid": host.pid, "age_ms": host.age_ms}, "snapshot": out}))
@@ -118,7 +127,52 @@ mod tests {
         assert_eq!(out["snapshot"]["gate"]["paused"], true);
         assert_eq!(out["snapshot"]["gate"]["held"][0], "Boot(\"B2\")");
         let list = run(&d, 1_500, &json!({})).expect("list");
-        assert_eq!(list["panels"].as_array().map(Vec::len), Some(3));
+        assert_eq!(list["panels"].as_array().map(Vec::len), Some(4));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn answers_elements_and_the_selected_elements_styles() {
+        use sim_core::devtools_elements::{Node, Paint, Tree};
+        let d = dir("elements");
+        let node = Node {
+            index: 0,
+            parent: None,
+            depth: 0,
+            path: "root/save".into(),
+            key: Some("save".into()),
+            role: "button".into(),
+            label: Some("Save".into()),
+            text: None,
+            rect: [1.0, 2.0, 30.0, 20.0],
+            visible: [1.0, 2.0, 30.0, 20.0],
+            inset: [4.0; 4],
+            margin: [0.0; 4],
+            clips: false,
+            scroll_axes: [false; 2],
+            scrolled: [0.0; 2],
+            opacity: 1.0,
+            layer_opacity: 1.0,
+            scale: 1.0,
+            radius: 6.0,
+            fill: Some(Paint { hex: "#000000ff".into(), token: Some("theme.card".into()) }),
+            border: None,
+            text_color: None,
+            font: None,
+            focusable: true,
+        };
+        let tree = Tree { nodes: vec![node], truncated: false };
+        let none = devtools_elements::snapshot(&tree, None, true);
+        devtools_store::publish(&d, 99, 1_000, &[("elements", none)]).expect("publish");
+        let all = run(&d, 1_500, &json!({"panel": "elements", "find": "SAVE"})).expect("elements");
+        assert_eq!((all["snapshot"]["shown"].as_u64(), all["snapshot"]["nodes"][0]["key"].as_str()), (Some(1), Some("save")));
+        assert!(run(&d, 1_500, &json!({"panel": "styles"})).expect_err("an error").contains("no element is selected"));
+        let picked = devtools_elements::snapshot(&tree, Some("root/save"), false);
+        devtools_store::publish(&d, 99, 1_000, &[("elements", picked)]).expect("publish");
+        let styles = run(&d, 1_500, &json!({"panel": "styles"})).expect("styles");
+        assert_eq!(styles["snapshot"]["styles"]["fill"]["token"], "theme.card");
+        assert_eq!(styles["snapshot"]["styles"]["radius"]["token"], "radius::SM");
+        assert_eq!(styles["snapshot"]["box"]["padding_and_border"][0], 4.0);
         let _ = std::fs::remove_dir_all(&d);
     }
 
