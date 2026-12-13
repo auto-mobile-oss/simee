@@ -17,6 +17,7 @@
 - `scene/motion.rs` (eased, interruptible motion on a clock: `Motion` and `Lerp`, with the scene's `Ease`)
 - `scene/post.rs` (CPU references for the scene's post-processing curves, #3003: exposure, ACES tonemap, vignette, lift/gamma/gain, bloom threshold, `.cube` 3D LUTs and linear-light subframe averaging; the GPU passes must agree with them)
 - `scene/record.rs` (the scene on a fixed clock for `scene_record`: a `Track` applies a script's edits at their times and reads the camera, turn and hinge at any frame time)
+- `scene/rig.rs` (camera-rig math, #3601: a critically damped spring stepped analytically so it is frame-rate independent, seeded handheld noise, a crane's pivot and arm, and a framing solver with a dead zone and rule-of-thirds anchors; the rail constraint and script steps are not here yet)
 - `scene/studio.rs` (the studio light, #2157: key, fill and rim strengths and the key's direction, an edit of them, and the frame uniform's packing)
 - `scene/timeline.rs` (scripted 3D runs, #254: the script format, its planner into timed `scene_set` calls and the built-in demos; `sim-api`'s `scene_play.rs` runs a plan)
 - `screen_hold.rs` (a foldable's screens through a posture change, #896: both stay on, as on a physical device)
