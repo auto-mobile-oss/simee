@@ -31,12 +31,10 @@ pub struct App {
 
 impl App {
     /// Reads a `foreground` answer: its `bundle_id`, null when no app is known. `foreground`
-    /// carries no label, so the name is the bundle id's last part, capitalized.
+    /// carries no label, so the name is the bundle id's last part, capitalized (a few system apps have their own names).
     pub fn parse(v: &Value) -> Option<App> {
         let id = v["bundle_id"].as_str().filter(|s| !s.is_empty())?;
-        let last = id.rsplit('.').find(|p| !p.is_empty()).unwrap_or(id);
-        let mut c = last.chars();
-        let name = c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect());
+        let name = crate::app_follow::name(id);
         Some(App { name, bundle_id: id.to_owned() })
     }
 }
@@ -112,6 +110,11 @@ pub fn poll(s: &mut State, tx: &mut Tx, now_ms: u64) -> bool {
         s.foreground.busy = false;
         if s.foreground.device.as_deref() == Some(device.as_str()) {
             changed |= s.foreground.header.apply(answer);
+            // The app panes follow the app in front ([`crate::app_follow`]).
+            if s.debug.for_udid.as_deref() == Some(device.as_str()) {
+                let front = s.foreground.header.app().map(|a| a.bundle_id.clone());
+                changed |= s.debug.front_changed(front.as_deref());
+            }
         }
     }
     let selected = s.selected.clone().filter(|_| !s.offline);
@@ -199,7 +202,7 @@ mod tests {
         assert_eq!(h.app().map(|a| a.bundle_id.as_str()), Some("com.apple.Preferences"));
         assert!(!h.apply(answer("com.apple.Preferences")), "the same app is no change");
         assert!(h.apply(answer("com.apple.mobilesafari")));
-        assert_eq!(h.app().map(|a| a.name.as_str()), Some("Mobilesafari"));
+        assert_eq!(h.app().map(|a| a.name.as_str()), Some("Safari"));
         assert!(h.apply(Err("no foreground".into())), "a failed read shows nothing");
         assert!(h.app().is_none());
     }
@@ -236,5 +239,36 @@ mod tests {
                 assert_eq!(rt.find(k).is_some(), shown, "{k}");
             }
         }
+    }
+    fn refuse(_: &mut sim_api::Session, _: &str, _: &Value) -> Result<Value, String> {
+        Err("offline".into())
+    }
+
+    fn landed(s: &mut State) {
+        crate::sidebar::scene(s, crate::sidebar::PaneId::Preferences, false, true);
+        s.api = refuse;
+        let udid = s.selected.clone().expect("the demo selects a device");
+        s.offline = false;
+        s.debug.aim(&udid, false);
+        s.debug.set_pane(Some(crate::sidebar::PaneId::Preferences));
+        s.foreground.device = Some(udid.clone());
+        s.foreground.header.started(0);
+        s.foreground.busy = true;
+        s.foreground.inbox.lock().unwrap().push(Landed(udid.clone(), answer("com.apple.mobilesafari")));
+        assert!(poll(s, &mut Tx::default(), 0));
+        assert_eq!(s.debug.prefs.app.as_deref(), Some("com.apple.mobilesafari"));
+        // Another device's answer moves nothing.
+        s.foreground.inbox.lock().unwrap().push(Landed("other".into(), answer("com.apple.Preferences")));
+        poll(s, &mut Tx::default(), 0);
+        assert_eq!(s.debug.prefs.app.as_deref(), Some("com.apple.mobilesafari"));
+    }
+
+    /// A foreground answer landing in `poll` moves the Preferences pane to the app in front, and
+    /// the scene says so.
+    #[test]
+    fn a_foreground_answer_feeds_the_app_panes_and_the_scene_says_so() {
+        let rt = crate::registry::testing::window(landed);
+        let line = crate::registry::testing::info(&rt, "prefs-apps-following").and_then(|e| e.text);
+        assert_eq!(line.as_deref(), Some("Safari, the app in front"));
     }
 }

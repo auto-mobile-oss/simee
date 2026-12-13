@@ -2186,18 +2186,45 @@ mod tests {
         assert_eq!(run(&info, "cdma ssource nv"), "KO: 'cdma' is not implemented in simee yet");
     }
 
-    /// A loopback port nobody holds now.
-    fn free_port() -> u16 {
-        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port()
+    /// A loopback port nobody holds now, with the sockets that held it: one TCP and one UDP, the
+    /// UDP only when `udp` (the OS gave the TCP port, so the UDP port of that number may be taken).
+    fn probe_port(udp: bool) -> Result<(u16, Vec<Box<dyn std::any::Any>>), String> {
+        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = tcp.local_addr().expect("addr").port();
+        let mut held: Vec<Box<dyn std::any::Any>> = vec![Box::new(tcp)];
+        if udp {
+            held.push(Box::new(std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).map_err(|e| format!("udp:{port} probe: {e}"))?));
+        }
+        Ok((port, held))
     }
 
-    /// Adds each `(protocol, guest port)` redirection on one fresh host port and returns it. A
-    /// port `free_port` found can be taken before the add binds it (Windows hands a just-released
-    /// port out again quickly), so on the bind KO it undoes the adds so far and tries another.
+    /// A loopback port nobody holds now.
+    fn free_port() -> u16 {
+        probe_port(false).expect("a TCP probe").0
+    }
+
+    /// Adds each `(protocol, guest port)` redirection on one fresh host port and returns it. The
+    /// port is the OS's (bound on port 0, so an excluded range is never chosen) and free for every
+    /// protocol in `adds`. It can still be taken before the add binds it (Windows hands a
+    /// just-released port out again quickly), so on the bind KO the adds so far are undone and
+    /// another port is tried. A refused port stays held until the end, so the OS can't hand the
+    /// same one out again and the tries are all different ports.
     fn redir_on_free_port(info: &ConsoleInfo, adds: &[(&str, u16)]) -> u16 {
         let cant = "KO: can't setup redirection, port probably used by another program on host";
-        'ports: for _ in 0..20 {
-            let port = free_port();
+        let udp = adds.iter().any(|(proto, _)| *proto == "udp");
+        let mut refused = Vec::new();
+        // Why each port was passed over, for the panic: a flake on a host this can't be run on
+        // says what the OS answered.
+        let mut why = Vec::new();
+        'ports: for _ in 0..50 {
+            let (port, held) = match probe_port(udp) {
+                Ok(probed) => probed,
+                Err(e) => {
+                    why.push(e);
+                    continue;
+                }
+            };
+            drop(held);
             for (i, (proto, guest)) in adds.iter().enumerate() {
                 let reply = run(info, &format!("redir add {proto}:{port}:{guest}"));
                 if reply == "OK" {
@@ -2207,11 +2234,20 @@ mod tests {
                 for (proto, _) in &adds[..i] {
                     assert_eq!(run(info, &format!("redir del {proto}:{port}")), "OK");
                 }
+                // Bind the number ourselves: the OS's answer says why the add was refused, and a
+                // held socket keeps the next probe from being the same port.
+                match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+                    Ok(l) => {
+                        why.push(format!("{proto}:{port} refused, yet tcp:{port} binds here"));
+                        refused.push(l);
+                    }
+                    Err(e) => why.push(format!("{proto}:{port} refused, tcp:{port} bind: {e}")),
+                }
                 continue 'ports;
             }
             return port;
         }
-        panic!("no host port could be redirected in 20 tries");
+        panic!("no host port could be redirected in 50 tries:\n{}", why.join("\n"));
     }
 
     /// A NAT serving the console's `redir` table, as eth0's does (its engine running, as the

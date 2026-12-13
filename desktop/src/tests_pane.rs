@@ -584,6 +584,7 @@ mod tests {
             Outcome::Failed => "failed",
             Outcome::Canceled => "canceled",
             Outcome::Interrupted => "interrupted",
+            Outcome::Skipped => "skipped",
         };
         let mut doc = json!({
             "run": run_id, "device": "emulator-5554", "plan": plan.name, "status": status, "started_ms": started,
