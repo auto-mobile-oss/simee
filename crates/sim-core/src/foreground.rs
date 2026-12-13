@@ -827,6 +827,34 @@ mod tests {
         assert_eq!(f.app_switcher, Some(true));
     }
 
+    /// The iPad switcher opened from the Home Screen (no app in front) and in Full Screen Apps, as
+    /// simee's helper reads it (#3911): the open switcher's cards are scaled and read `Active`, so
+    /// the tablet rule (a card with no value is a live window) keeps them; Full Screen Apps' front
+    /// app keeps a full-size card with no value, and the Home Screen none.
+    #[test]
+    fn app_switcher_ipad_home_screen_and_full_screen_apps() {
+        // (capture, the switcher on screen)
+        let cases = [
+            ("ios27_2-ipad-windowed-home", false),
+            ("ios27_2-ipad-windowed-home-switcher-open", true),
+            ("ios27_2-ipad-fullscreen-files-front", false),
+            ("ios27_2-ipad-fullscreen-switcher-open", true),
+            ("ios27_2-ipad-fullscreen-home", false),
+            ("ios27_2-ipad-fullscreen-home-switcher-open", true),
+        ];
+        for (name, open) in cases {
+            let o = ipad_axserver(name);
+            assert_eq!(app_switcher(&o, Some(FormFactor::Tablet)), open, "{name}");
+            assert_eq!(app_switcher(&o, None), open, "{name} on an unknown device");
+            let f = ios(Some(0), Some(0), Some("portrait"), Some(FormFactor::Tablet), Some(&o));
+            assert_eq!(f.app_switcher, Some(open), "{name}: foreground");
+        }
+        // Full Screen Apps' front app is Files, its card full size with no value.
+        let front =
+            ios(Some(0), Some(0), Some("portrait"), Some(FormFactor::Tablet), Some(&ipad_axserver("ios27_2-ipad-fullscreen-files-front")));
+        assert_eq!(front.bundle_id.as_deref(), Some("com.apple.DocumentsApp"));
+    }
+
     /// The window Home parked: its scaled card is a switcher card but for its `Stashed` value.
     #[test]
     fn app_switcher_skips_a_stashed_card() {
