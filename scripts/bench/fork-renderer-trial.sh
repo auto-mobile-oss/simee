@@ -188,6 +188,7 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
       new) measure new "$new" swiftshader ;;
       lvp) measure lvp "$new" lavapipe ;;
       mesa) measure mesa "$mesa" lavapipe ;;
+      mesadma) measure mesadma "$mesa" lavapipe "EMU_RENDERER_FEATURES=VulkanExternalMemoryMode:DmaBuf" ;;
       gpu) measure gpu "$new" host "EMU_TRIAL_VK_MANIFEST=$gpu_manifest" ;;
       # The SDK's own lavapipe, dma-bufs.
       sdkdma) measure sdkdma "$new" lavapipe "EMU_RENDERER_FEATURES=VulkanExternalMemoryMode:DmaBuf" ;;

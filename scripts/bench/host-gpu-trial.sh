@@ -3,21 +3,25 @@
 # Ubuntu 24.04 x86_64 machine with KVM. Installs what it needs system-wide: never run it on a
 # machine you keep.
 #
-#   scripts/bench/host-gpu-trial.sh [--nvidia] [--manifest FILE] [--rounds N]
+#   scripts/bench/host-gpu-trial.sh [--nvidia] [--manifest FILE] [--lavapipe DIR] [--rounds N]
 #
 # --nvidia      install NVIDIA's 580 server driver first, with its Vulkan half
 # --manifest F  the Vulkan driver to try (default: NVIDIA's with --nvidia, else Mesa's lavapipe, which
 #               rehearses the same path without a GPU)
+# --lavapipe D  an unpacked lavapipe archive of the gfxstream fork (#4157): its driver replaces the
+#               SDK's in a copy of lib64, for the arms mesa (gfxstream's default memory) and mesadma
+#               (dma-bufs) of GPU_ARMS, and is the manifest for the renderer alone
 #
 # Order: the driver alone, then the renderer alone on it (no guest), then booted Android. A step that
 # fails is recorded and the next one still runs: where it stops is the result.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-nvidia=0 manifest="" rounds=1
+nvidia=0 manifest="" lavapipe="" rounds=1
 while [ $# -gt 0 ]; do
   case $1 in
     --nvidia) nvidia=1; shift ;;
     --manifest) manifest=$2; shift 2 ;;
+    --lavapipe) lavapipe=$2 manifest=$2/lib64/vulkan/lvp_icd.json; shift 2 ;;
     --rounds) rounds=$2; shift 2 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
@@ -96,6 +100,18 @@ if [ ! -d "$work/new/lib64" ]; then
   scripts/bench/renderer-compare.sh overlay "$google" "$work/unpacked/$name" "$work/new"
 fi
 
+mesa=()
+if [ -n "$lavapipe" ]; then
+  mkdir -p "$work/pinned"
+  cp -a "$work/new/lib64" "$work/pinned/lib64"
+  for f in libvulkan_lvp.so lvp_icd.json; do
+    cp --remove-destination "$lavapipe/lib64/vulkan/$f" "$work/pinned/lib64/vulkan/$f"
+  done
+  mesa=(--mesa "$work/pinned/lib64")
+  cat "$lavapipe/BUILD-INFO.json" "$work/pinned/lib64/vulkan/lvp_icd.json"
+  sha256sum "$work"/{new,pinned}/lib64/vulkan/libvulkan_lvp.so
+fi
+
 step "the renderer alone on $manifest"
 for mode in default DmaBuf; do
   features=""
@@ -113,7 +129,7 @@ echo 0x31 >/proc/self/coredump_filter # no shared memory: the guest's RAM
 mkdir -p "$work/cores"
 sudo sysctl -qw "kernel.core_pattern=$work/cores/%e.%p"
 rc=0
-BOOT_TIMEOUT=240 scripts/bench/fork-renderer-trial.sh --old "$work/new/lib64" --new "$work/new/lib64" --gpu "$manifest" \
+BOOT_TIMEOUT=240 scripts/bench/fork-renderer-trial.sh --old "$work/new/lib64" --new "$work/new/lib64" --gpu "$manifest" ${mesa[@]+"${mesa[@]}"} \
   --rounds "$rounds" --no-quiet-gate --out bench/results || rc=$?
 n=0
 for c in "$work"/cores/*; do
