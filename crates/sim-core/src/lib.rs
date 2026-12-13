@@ -173,6 +173,7 @@ pub mod link;
 pub mod lmk;
 pub mod local_network;
 pub mod locale;
+pub mod lock_settings;
 pub mod log_feed;
 pub mod log_query;
 pub mod log_stream;
