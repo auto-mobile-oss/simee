@@ -674,6 +674,19 @@ mod native_sources {
     }
 
     #[test]
+    fn a_build_name_from_the_catalog_that_is_a_path_is_refused() {
+        let server = serve(&image(), false);
+        server.set("/index.plist", catalog(&server.base, 10, false).replace(BUILD, "../x").into_bytes());
+        let w = catalog_world("evil-build", &server);
+        fs::write(w.state.join("marker"), b"keep").expect("marker");
+        let out = stage(&w.view(), &opts(json!({"source": "catalog", "items": ["tvos:27.2"]}))).expect("stage");
+        assert_eq!(only(&out)["status"], "failed", "{out}");
+        assert!(only(&out)["reason"].as_str().is_some_and(|s| s.contains("unusable")), "{out}");
+        assert!(w.state.join("marker").is_file(), "nothing outside the stage directory was touched");
+        assert!(server.requests().iter().all(|r| r != PATH));
+    }
+
+    #[test]
     fn the_catalog_waits_for_the_license() {
         let server = serve(&image(), false);
         let w = catalog_world("license", &server);
@@ -761,6 +774,11 @@ mod native_sources {
         let r = only(&out);
         assert_eq!((r["status"].as_str(), r["source"].as_str()), (Some("staged"), Some("catalog")), "{out}");
         assert!(r["native_skipped"][0].as_str().is_some_and(|s| s.contains("verification")), "{r}");
+        // The fill repaired the entry: a fourth host reads it from the cache.
+        assert_eq!(fs::read(&entry).expect("entry"), img);
+        let d = catalog_world("bad-d", &server);
+        let out = stage(&d.view(), &opts(json!({"cache": cache_arg, "source": "cache"}))).expect("stage");
+        assert_eq!(only(&out)["source"], "cache", "{out}");
     }
 
     #[test]
