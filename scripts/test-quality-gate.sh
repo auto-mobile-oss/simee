@@ -20,6 +20,7 @@ ff -f lavfi -i "$src" -pix_fmt yuv420p -c:v ffv1 "$work/ref.mkv"
 cp "$work/ref.mkv" "$work/same.mkv"
 ff -f lavfi -i "$src" -vf "drawbox=x=0:y=0:w=80:h=60:color=red:t=fill:enable='eq(n,7)'" -c:v ffv1 "$work/one-frame.mkv"
 ff -f lavfi -i "$src" -vf "noise=all_strength=80:all_flags=t" -c:v ffv1 "$work/noisy.mkv"
+ff -f lavfi -i "sine=duration=1" "$work/audio.wav"
 have_x264=0
 if [[ $(ffmpeg -hide_banner -encoders 2>/dev/null) == *" libx264 "* ]]; then
   have_x264=1
@@ -27,7 +28,11 @@ if [[ $(ffmpeg -hide_banner -encoders 2>/dev/null) == *" libx264 "* ]]; then
 else
   echo "skip the encoder-change cases that need libx264: this ffmpeg has none"
 fi
-ff -i "$work/ref.mkv" -c:v ffv1 -vf "select='lt(n,15)'" -vsync 0 "$work/short.mkv"
+# -vsync was replaced by -fps_mode in ffmpeg 5.1 and removed later.
+passthru="-fps_mode passthrough"
+[[ $(ffmpeg -hide_banner -h full 2>/dev/null) == *fps_mode* ]] || passthru="-vsync 0"
+# shellcheck disable=SC2086 # the option is two words
+ff -i "$work/ref.mkv" -c:v ffv1 -vf "select='lt(n,15)'" $passthru "$work/short.mkv"
 
 # expect <description> <0|1 exit status wanted> <output pattern> <gate args...>
 expect() {
@@ -57,6 +62,8 @@ if ((have_x264)); then
     expect "VMAF is named as skipped without libvmaf" 0 "VMAF skipped" --mode encoder "$work/ref.mkv" "$work/fine.mp4"
   fi
 fi
+expect "a truncated render fails encoder mode on the frame count" 1 "frame count differs" --mode encoder "$work/ref.mkv" "$work/short.mkv"
+expect "a file with no video stream fails with a reason" 1 "could not decode candidate" "$work/ref.mkv" "$work/audio.wav"
 expect "a low SSIM fails" 1 "SSIM .* is below 0.995" --mode encoder "$work/ref.mkv" "$work/noisy.mkv"
 expect "a missing file is a usage error" 2 "is not a file" "$work/ref.mkv" "$work/none.mkv"
 

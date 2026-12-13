@@ -85,9 +85,11 @@ stage() {
   return "$rc"
 }
 
-# framemd5 FILE OUT: one line per decoded video frame, comments dropped.
+# framemd5 FILE OUT: one line per decoded video frame, comments dropped. Fails when ffmpeg can't
+# decode the file (no video stream, a corrupt file).
 framemd5() {
-  ffmpeg -nostdin -v error -i "$1" -map 0:v:0 -f framemd5 - | grep -v '^#' >"$2"
+  ffmpeg -nostdin -v error -i "$1" -map 0:v:0 -f framemd5 - >"$work/raw.md5" || return 1
+  { grep -v '^#' "$work/raw.md5" || true; } >"$2"
 }
 
 # ssim: All value of the candidate against the reference.
@@ -106,22 +108,44 @@ fail() {
   detail+=("$1")
 }
 
-if [[ $mode == identical ]]; then
-  stage "framemd5 reference" framemd5 "$ref" "$work/ref.md5"
-  stage "framemd5 candidate" framemd5 "$cand" "$work/cand.md5"
+# Both modes decode both videos to frame hashes: identical mode compares them, encoder mode needs
+# the counts (the ssim filter repeats the shorter input's last frame, so a truncated render scores 1).
+decoded=1
+for which in ref cand; do
+  file=$ref
+  label=reference
+  if [[ $which == cand ]]; then
+    file=$cand
+    label=candidate
+  fi
+  if ! stage "framemd5 $label" framemd5 "$file" "$work/$which.md5"; then
+    fail "could not decode $label video from $file"
+    decoded=0
+  elif [[ ! -s $work/$which.md5 ]]; then
+    fail "$label $file has no decodable video frames"
+    decoded=0
+  fi
+done
+
+if ((decoded)); then
   nref=$(wc -l <"$work/ref.md5" | tr -d ' ')
   ncand=$(wc -l <"$work/cand.md5" | tr -d ' ')
-  if ((nref == 0)); then
-    fail "the reference has no decodable video frames"
-  elif ((nref != ncand)); then
+  if ((nref != ncand)); then
     fail "frame count differs: reference $nref, candidate $ncand"
-  elif ! cmp -s "$work/ref.md5" "$work/cand.md5"; then
-    read -r count first < <(awk 'NR == FNR { a[FNR] = $0; next } a[FNR] != $0 { c++; if (!f) f = FNR - 1 } END { print c + 0, f + 0 }' "$work/ref.md5" "$work/cand.md5")
-    fail "$count of $nref frames differ; first at frame index $first"
+    decoded=0
+  elif [[ $mode == identical ]]; then
+    if ! cmp -s "$work/ref.md5" "$work/cand.md5"; then
+      read -r count first < <(awk 'NR == FNR { a[FNR] = $0; next } a[FNR] != $0 { c++; if (!f) f = FNR - 1 } END { print c + 0, f + 0 }' "$work/ref.md5" "$work/cand.md5")
+      fail "$count of $nref frames differ; first at frame index $first"
+    else
+      detail+=("all $nref frames identical")
+    fi
   else
-    detail+=("all $nref frames identical")
+    detail+=("frame count matches: $nref")
   fi
-else
+fi
+
+if [[ $mode == encoder ]] && ((decoded)); then
   start=$(now_ms)
   score=$(ssim) || true
   rows+=("ssim|$(($(now_ms) - start)) ms")
