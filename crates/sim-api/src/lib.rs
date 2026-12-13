@@ -89,6 +89,9 @@ mod environment;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
 mod device_queue;
+/// The per-device call queue's steps for the Tear models (`tear/`).
+#[cfg(feature = "tear")]
+pub use device_queue::tear as tear_device_queue;
 mod device_reset;
 mod farm;
 mod finish;
@@ -185,6 +188,9 @@ mod storage_trim;
 mod stream;
 mod system_alert;
 mod tasks;
+/// What the Tear models (`tear/`) reach private code by.
+#[cfg(feature = "tear")]
+pub mod tear_seams;
 mod thumbnail;
 mod tooling;
 mod touch_latency;
