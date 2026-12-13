@@ -3461,6 +3461,7 @@ dependencies = [
  "font8x8",
  "getrandom 0.4.3",
  "jpeg-encoder",
+ "libm",
  "png",
  "proptest",
  "regex",
@@ -3709,6 +3710,7 @@ dependencies = [
  "simee-api",
  "simee-core",
  "simee-emu-avd",
+ "simee-prototype",
  "simee-recording",
 ]
 

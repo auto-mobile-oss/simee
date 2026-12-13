@@ -33,5 +33,75 @@ simee plan-cancel <run>
   `hold_ms`. Until `plan_run` drives more than one device (below), a section with a `deviceCount`
   above 1 times out there.
 
+## Conditions, included plans and requirements (#4117)
+
+Three keys let one plan cover a phone and a tablet and keep its login steps in one place. `sim-plan`
+reads them; `plan_run` fills in the device's facts from the `devices` list.
+
+**`when:`** on a step runs it only when every key it names holds. `platform` (`android`, `ios`,
+`tvos`, `visionos`, `watchos`) and `formFactor` (`phone`, `tablet`, `foldable`, `watch`, `tv`,
+`auto`, `vision`) take a name or a list and match the device the run drives. `contains` and
+`notContains` are `expect`'s literal checks, read against the output of the step that ran before on
+that device. A `when:` with `steps:` and no `tool` is a group: each nested step takes its condition
+(groups nest, each condition has to hold). A step under a false condition sends no call and is
+recorded `skipped` with a `skip_reason`; a fact the run doesn't know counts as false.
+
+```yaml
+steps:
+  - tool: launchApp
+    appId: com.example.app
+  - when: { platform: ios, formFactor: [tablet, foldable] }
+    steps:
+      - tool: tapOn
+        text: Sidebar
+      - tool: tapOn
+        text: Inbox
+  - tool: tapOn
+    text: Dismiss
+    when: { contains: Welcome back }
+```
+
+**`include:`** puts another plan's steps in place of the step. The path is relative to the including
+plan's directory, `params` fill the `${name}` placeholders of the included steps (a name it doesn't
+give stays for the run's own parameters), and a `when:` on the include guards everything it brings.
+The included plan's `secretParameters` join the including plan's. An included step may name a
+`device` only if the including plan declares it. Each step of the record says which file it came from
+(`source`).
+
+```yaml
+steps:
+  - include: flows/login.yaml
+    params: { user: ada }
+```
+
+Reading is confined to the plan's directory: with `plan_run`, `plan` must be a file path, and its
+includes are read from its directory and below. An absolute path, a `..` that climbs out of the root
+and a symlink whose target is outside it are refused, as is a cycle (the error shows the chain,
+`a.yaml -> b.yaml -> a.yaml`), a file over 1 MiB and more than 8 levels of includes. Inline YAML has
+no directory, so it can't include. In code, `Plan::load(root, file)` reads a plan with its includes
+and `Plan::expand_includes` takes any `Loader`; `Plan::map` on an unexpanded plan names the
+`include` step it can't map.
+
+**`requires:`** says what the device must be, in `session_open`'s requirement model (`platform`,
+`form_factor`, `sub_platform`, `hardware`, `os`; `formFactor` and `subPlatform` are accepted too).
+A device that doesn't satisfy it gets a run that ends `skipped`, with no steps and the reason in
+`error`, not a failure. In an included plan it skips only the steps that plan brought.
+
+```yaml
+name: tablet-only
+requires:
+  platform: android
+  form_factor: tablet
+  os: { minimum: "14" }
+steps:
+  - tool: tapOn
+    text: Sidebar
+```
+
+`plan_run` knows a device's platform, form factor, device type and OS release from the device list;
+a requirement or condition that names a fact the list lacks is not met. `criticalSection` steps take
+`when:` themselves (a skipped section is recorded `skipped` and doesn't join its barrier), but a
+group can't hold one.
+
 Not yet: a step naming a plan `device` label (a plan runs on the one device the call names),
 `lookFor` in a swipe or scroll, and `{session}` (#2465).

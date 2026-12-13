@@ -183,7 +183,7 @@ crate:
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `reset`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`, `push_file`, `pull_file`,
   `reset_keychain`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`, `db_exec`, `plan_run`, `sdk_request`,
-  `unlink`, `perf_baseline`, `perf_record_delete`, `mem_artifact_delete`, `perf_retention`, `recording_export`, `recording_delete`, `pool_delete`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup`, `reclaim` (`perf_retention`: a shorter retention deletes history, so a call that names a limit confirms; one that only reads doesn't). (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
+  `unlink`, `perf_baseline`, `perf_record_delete`, `mem_artifact_delete`, `perf_retention`, `recording_export`, `recording_delete`, `pool_delete`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_images` (it installs or removes system images), `tooling_setup`, `reclaim` (`perf_retention`: a shorter retention deletes history, so a call that names a limit confirms; one that only reads doesn't). (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
   `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
   is refused it and any other confirms it, as `network_har` does with `bodies: true` or `reveal: true` ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
   from anywhere) and `stream_start` (it publishes to a WHIP server you name), `tooling_check` (it fetches Google's SDK manifests), `tooling_stage` (it downloads Google's archives) and `tooling_apply` (it fetches the renderer's archive when named). A method nobody has classified gets the specification's defaults (writes, may
@@ -347,6 +347,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `wait_idle`
   - `frames`
   - `frame_stats`
+  - `signposts`
   - `contrast_check`
   - `screenshot_compare`
   - `screen_compare`
@@ -520,6 +521,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `tooling_check`
   - `tooling_sdk`
   - `tooling_install`
+  - `tooling_images`
   - `tooling_stage`
   - `tooling_apply`
   - `tooling_rollback`
@@ -546,6 +548,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `plan_status`
   - `plan_cancel`
   - `demo_list`
+  - `demo_render`
   - `pools`
   - `pool_run`
   - `pool_set`
@@ -721,6 +724,7 @@ reverse):
 | `tooling_check` | Android, iOS (newer revisions of the installed system images, platform-tools and renderer against Google's SDK manifests, per install channel, never a downgrade; on macOS each Xcode and runtime against what `xcodes` lists, and each SDK's runtime pairing; read-only, `openWorldHint` since it fetches manifests and xcodes' lists; see [api.md](api.md))|
 | `tooling_policy`, `tooling_pin` | Android (the approval policy for tooling updates and cleanup, `ask`, `auto` or `never` per class, with the lock file that makes `auto` possible, and the pins that hold a package back; a call with no parameters only reads; anything that may loosen it (a class set to `auto` or `ask`, a window, a lock file, an unpin) asks for confirmation, and a read-only client can set nothing; [#863](https://github.com/auto-mobile-oss/simee/issues/863), design in [#834](https://github.com/auto-mobile-oss/simee/issues/834)) |
 | `tooling_install` | Android (install what the SDK lacks, from nothing: a system image by `api`, `tag` and `abi` (the host's by default), platform-tools and simee's renderer, [#2374](https://github.com/auto-mobile-oss/simee/issues/2374). Goes through the tooling policy's `download` class and confirms every time (a `dry_run` asks nobody), refuses when the volume lacks room, never replaces an installed package; a task, so it reports progress and can be canceled) |
+| `tooling_images` | Android (system images by short name, `36` or `36/play`, the host's ABI: `list` them with what uses each and what a project file asks for, `install` them through `tooling_install`'s checks, `remove` them by `tooling_cleanup`'s reviewed plan, refused while an AVD or a golden uses one, [#3673](https://github.com/auto-mobile-oss/simee/issues/3673); confirms when it installs or runs a removal; a task) |
 | `tooling_stage`, `tooling_apply`, `tooling_rollback` | Android, and iOS for `tooling_stage` and `tooling_apply` (download and unpack a package update beside the SDK; switch a stage in, keeping the replaced copy as the one rollback copy; restore it. On macOS they also download a simulator runtime build with `xcodebuild -downloadPlatform` and add it with `simctl runtime add --move`, never beside a booted device's runtime of the same OS and version, [#867](https://github.com/auto-mobile-oss/simee/issues/867). Each goes through the tooling policy and confirms every time; a switch is refused while a running device uses the package, or waits with `when: idle`; never a downgrade except a rollback; tasks, so they report progress and can be canceled; [#862](https://github.com/auto-mobile-oss/simee/issues/862), design in [#834](https://github.com/auto-mobile-oss/simee/issues/834)) |
 | `tooling_cleanup` | Android, iOS (a dry-run-first cleanup of the SDK, or with `platform: ios` of simulator disk: caches of devices that aren't running and runtimes no device or Xcode needs: the plan with a `plan_token` reads and changes nothing; `dry_run: false` with that token deletes only what the reviewed plan named, after a fresh plan agrees, each item checked again right before it is touched. Unused system images, old renderer revisions, rollback copies past 7 days, partial downloads, goldens of a missing image; `compact` punches holes in idle images and loses nothing. AVDs only by name in `devices`, or `all_devices` with `confirm_all_devices`; a task; [#864](https://github.com/auto-mobile-oss/simee/issues/864), design in [#834](https://github.com/auto-mobile-oss/simee/issues/834)) |
 | `storage` | Android, iOS (what devices, system images, simulator runtimes, goldens, recordings and caches take on disk, largest first, with last use, what uses each, whether it is kept, linked or a broken AVD stub, totals by kind and one-click `reclaim` suggestions; reads only; a task; [#1495](https://github.com/auto-mobile-oss/simee/issues/1495), [docs/storage.md](storage.md)) |
@@ -745,6 +749,8 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://form-factors` | The form-factor matrix, with inputs or why one is unsupported |
 | `simee://camera/sources` | Every source a device camera can link to, and the host's camera permission (`camera_sources`) |
 | `simee://links` | Every device link with its kind, members and state, derived when read (`links`) |
+| `simee://prototype/guide` | What a prototype spec can say: fields, nodes, actions, events, platform modules with the runtimes that serve each, limits; printed from the validator's contract, so a test fails when it drifts (`prototype`) |
+| `simee://prototype/starters/{chat,ride,band}` | Valid starter specs (a messaging app, ride-hailing, a fitness-band companion) to show with `prototype` and edit (#4062) |
 | `simee://devices/{device}/links` | The links the device is in (`links` with `device`); a subscription says when one goes `active`, `pending` or `broken` |
 | `simee://devices/{device}` | The device's info (`info`): identity, form factor, sub-platform, profile, paths |
 | `simee://devices/{device}/screen` | The screen now, a PNG shrunk so its longest side is at most 1024 px (a 1206×2622 iPhone is 402×874): what an agent reads (a booted device) |
@@ -774,7 +780,7 @@ not a space. `simee://device/{device}…` is read as
 A resource is served only when the server serves the tool it reads through (`processes` is the
 `debug` toolset's, `prefs_read` the `prefs` toolset's, `runtimes`, `device_types` and
 `form_factors` the `lifecycle` toolset's, `links` (both link resources) the `lifecycle`
-toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` toolset's): a client of the
+toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` toolset's, and the prototype guide and starters the `debug` toolset's, since `prototype` is there): a client of the
 default `core` server can't read, list, template or subscribe to them, and a read says which
 toolset has it. `resources/list` includes each device's resources that apply to it (screens for a booted device,
 logs and processes for a booted iOS one, apps for an iOS one), and `resources/templates/list` all
@@ -926,6 +932,7 @@ A client that declares `io.modelcontextprotocol/tasks` gets a task, instead of a
 these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `cargo xtask docs`):
 
 <!-- generated:tasks -->
+- `demo_render`
 - `car_start`
 - `session_open`
 - `car_prepare`
@@ -1003,6 +1010,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `rotate`
 - `tooling_check`
 - `tooling_install`
+- `tooling_images`
 - `tooling_stage`
 - `tooling_apply`
 - `tooling_rollback`

@@ -160,6 +160,12 @@ pub fn install_series_sink(store: Arc<dyn SeriesSink>) -> bool {
     sink().set(store).is_ok()
 }
 
+/// The installed sink, if any: the store's writers are its, so another writer of the same device
+/// (`signposts`' rows, #3305) goes through it.
+pub(crate) fn installed_sink() -> Option<Arc<dyn SeriesSink>> {
+    sink().get().cloned()
+}
+
 /// One pass of the series: every booted device's last `window_s` seconds ([`Rollup::samples`])
 /// to the installed sink, stamped `unix_ms`; the sampler's window is its interval (at most the
 /// 10 s a frame source reads back, which caps the interval), so passes leave no gap. Returns the devices written, and nothing runs without a sink. A device that

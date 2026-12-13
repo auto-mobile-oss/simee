@@ -215,7 +215,7 @@ version), and after checkout:
   manifest, `Cargo.lock`, `.cargo/` or `rust-toolchain.toml` (which can rename units and leave the
   old ones behind), or a removed or renamed target root (`lib.rs`, `main.rs`, `build.rs`,
   `src/bin/`, `tests/`, `examples/`, `benches/`), whose stale binary `cargo llvm-cov report` would
-  still read as an object. `desktop/` and `website/` changes don't count.
+  still read as an object. `desktop/`, `website/` and `tear/` changes don't count.
 
 Limits: rust-cache saves only when its key (toolchain, `CARGO_*` variables, the members'
 manifests, `Cargo.lock`) changes, about 38 of main's 630 commits in the week to 2026-12-08, so the

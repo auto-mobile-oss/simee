@@ -166,3 +166,21 @@ fn catalog_is_sorted_and_reports_each_file() {
     );
     assert!(c[0].clip.is_err() && c[1].clip.is_ok() && c[2].clip.is_ok());
 }
+
+#[test]
+fn an_action_names_a_real_method_or_scene_step() {
+    let methods = |a: &str| a == "tap";
+    let scene = |a: &str| a == "spin";
+    // A scene step in SYNTH is `spin`; its window step is the desktop's own, unchecked.
+    let synth = parse(SYNTH).expect("clip");
+    let ios = parse(IOS).expect("clip");
+    assert!(ios.check_actions(methods, scene).is_ok());
+    let e = ios.check_actions(|_| false, scene).expect_err("unknown method").message;
+    assert!(e.contains("step 1") && e.contains("`tap`") && e.contains("API method"), "{e}");
+    let steps = synth.steps.iter().filter(|s| s.target == Target::Scene).count();
+    assert!(steps > 0);
+    let e = synth.check_actions(methods, |_| false).expect_err("unknown scene step").message;
+    assert!(e.contains("scene step"), "{e}");
+    let unknown = ios.check_actions(|a| a == "swipe", scene).expect_err("unknown action").message;
+    assert!(unknown.contains("`tap` is not an API method"), "{unknown}");
+}

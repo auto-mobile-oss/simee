@@ -76,54 +76,6 @@ pub fn ios_source(p: &Value) -> Result<&str, String> {
     }
 }
 
-/// The stock path's `xcrun simctl spawn <udid> log stream` child. It is always reaped: by
-/// [`StockChild::stop`], or on drop when the stream ended on its own (a bad udid, no `log`, the app
-/// quit) and its stop is never run, so a long-running server keeps no zombie.
-#[cfg(unix)]
-pub struct StockChild(Option<std::process::Child>);
-
-#[cfg(unix)]
-impl StockChild {
-    pub fn new(child: std::process::Child) -> Self {
-        Self(Some(child))
-    }
-
-    /// Sends SIGINT (`simctl spawn` passes it on to the device's `log`) and waits up to `drain`
-    /// for the child to exit; one still running then is killed. Either way it is reaped.
-    pub fn stop(mut self, drain: Duration) {
-        let Some(mut child) = self.0.take() else { return };
-        // Not reaped yet, so the pid is still this child's (a zombie at worst).
-        if let Some(pid) = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw) {
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::INT);
-        }
-        let deadline = std::time::Instant::now() + drain;
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => return,
-                Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-                Ok(None) | Err(_) => break,
-            }
-        }
-        reap(child);
-    }
-}
-
-#[cfg(unix)]
-impl Drop for StockChild {
-    fn drop(&mut self) {
-        if let Some(child) = self.0.take() {
-            reap(child);
-        }
-    }
-}
-
-/// Kills `child` (a no-op once it has exited) and waits for it.
-#[cfg(unix)]
-fn reap(mut child: std::process::Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 /// The window as `ui_updates`' shared shape: `framework` `uikit`, `updates` and `passes` the
 /// update cycles, `frames` the commits, a node per signpost kind.
 pub fn result(app: &str, s: &Summary, window_ms: f64, dropped: u64, top: usize) -> Value {
@@ -352,64 +304,28 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn sh(script: &str) -> std::process::Child {
-        std::process::Command::new("/bin/sh")
-            .args(["-c", script])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("sh")
+    fn sh(script: &str) -> std::process::Command {
+        let mut c = std::process::Command::new("/bin/sh");
+        c.args(["-c", script]);
+        c
     }
 
     #[cfg(unix)]
     #[test]
     fn a_stock_stream_that_ends_on_its_own_is_reaped() {
         // The stream prints its banner and exits: the window ends with its stop unrun, and the
-        // child it owned must still be waited for.
-        let mut child = sh("echo 'Filtering the log data'");
-        let pid = child.id();
-        let reader = child.stdout.take().expect("stdout");
-        let guard = StockChild::new(child);
-        let open = LogStream { reader: Box::new(reader), stop: Box::new(move || guard.stop(Duration::from_secs(5))) };
+        // child it owned must still be waited for (`stock_stream`'s guard, on drop).
+        let (pid, open) =
+            crate::stock_stream::spawn_pid(sh("echo 'Filtering the log data'"), "sh", Duration::from_secs(5)).expect("spawned");
         let now = Cell::new(1.0);
         // The window outlasts the child, so its output has ended by the time it closes.
         measure(7, Duration::ZERO, CLOCK, FAST, || now.get(), |_| std::thread::sleep(Duration::from_millis(300)), || Ok(open))
             .expect("measured");
         assert!(!exists(pid), "pid {pid} was left a zombie");
         // A stream that ends before its banner is reaped too.
-        let mut child = sh("exit 3");
-        let pid = child.id();
-        let reader = child.stdout.take().expect("stdout");
-        let guard = StockChild::new(child);
-        let open = LogStream { reader: Box::new(reader), stop: Box::new(move || guard.stop(Duration::from_secs(5))) };
+        let (pid, open) = crate::stock_stream::spawn_pid(sh("exit 3"), "sh", Duration::from_secs(5)).expect("spawned");
         let err = measure(7, Duration::ZERO, CLOCK, FAST, || 0.0, |_| {}, || Ok(open)).expect_err("no banner");
         assert!(err.contains("ended before it printed anything"), "{err}");
         assert!(!exists(pid), "pid {pid} was left a zombie");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_stock_stop_is_bounded_by_the_drain_then_kills() {
-        // A child that ignores SIGINT (a wedged simctl): the stop gives up after `drain`, kills
-        // and reaps it.
-        let mut child = sh("trap '' INT; echo ready; exec sleep 30");
-        let pid = child.id();
-        // The trap is set once it has printed.
-        let mut ready = String::new();
-        std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().expect("stdout")), &mut ready).expect("ready");
-        assert_eq!(ready, "ready\n");
-        let started = std::time::Instant::now();
-        StockChild::new(child).stop(Duration::from_millis(200));
-        let took = started.elapsed();
-        assert!(took >= Duration::from_millis(200) && took < Duration::from_secs(5), "{took:?}");
-        assert!(!exists(pid), "pid {pid} was left running or a zombie");
-        // One that honors SIGINT exits well before the drain.
-        let child = sh("exec sleep 30");
-        let pid = child.id();
-        let started = std::time::Instant::now();
-        StockChild::new(child).stop(Duration::from_secs(10));
-        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
-        assert!(!exists(pid));
     }
 }

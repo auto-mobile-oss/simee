@@ -32,7 +32,7 @@ use serde_json::{Map, Value, json};
 use sim_core::perf::store::Store;
 use sim_core::platform::Platform;
 use sim_plan::plan::run::{Capture, Clock, Outcome, PortError, Ports, RunOptions, RunRecord, StepPort, StepStatus, run};
-use sim_plan::plan::{Plan, PlanPlatform, Resolve, Target};
+use sim_plan::plan::{DeviceFacts, Plan, PlanPlatform, Resolve, Target};
 
 use crate::methods::Session;
 use crate::params::str_param;
@@ -45,8 +45,6 @@ pub(crate) fn is_method(method: &str) -> bool {
 
 /// Finished runs kept in memory.
 const KEEP: usize = 64;
-/// The most a plan file may be.
-const MAX_PLAN_BYTES: u64 = 1 << 20;
 /// Pause between two polls of `observe` for a `waitFor`.
 const POLL_MS: u64 = 250;
 /// The longest run id.
@@ -58,6 +56,12 @@ pub(crate) trait Dispatch {
 
     /// The platform of the device the calls address, when it can be told.
     fn platform(&mut self) -> Option<PlanPlatform>;
+
+    /// What `when:` and `requires:` can ask of the device `id`: the platform, and what the device
+    /// list says of the rest.
+    fn facts(&mut self, _id: &str) -> DeviceFacts {
+        DeviceFacts { platform: self.platform(), ..DeviceFacts::default() }
+    }
 }
 
 struct Live<'s> {
@@ -76,6 +80,33 @@ impl Dispatch for Live<'_> {
             Ok((Platform::Ios, _)) => Some(PlanPlatform::Ios),
             Err(_) => None,
         }
+    }
+
+    fn facts(&mut self, id: &str) -> DeviceFacts {
+        let platform = self.platform();
+        let rows = self.call("devices", &json!({})).unwrap_or(Value::Null);
+        match rows.as_array().and_then(|a| a.iter().find(|d| d["udid"] == id)) {
+            Some(row) => facts_of(platform, row),
+            None => DeviceFacts { platform, ..DeviceFacts::default() },
+        }
+    }
+}
+
+/// The facts a `devices` row carries: its form factor, device type and OS release, and the Apple
+/// family (tvOS, watchOS, visionOS) its sub-platform names.
+fn facts_of(platform: Option<PlanPlatform>, row: &Value) -> DeviceFacts {
+    let text = |k: &str| row[k].as_str();
+    let platform = match text("sub_platform") {
+        Some("tvos") => Some(PlanPlatform::Tvos),
+        Some("watchos") => Some(PlanPlatform::Watchos),
+        Some("visionos") => Some(PlanPlatform::Visionos),
+        _ => platform,
+    };
+    DeviceFacts {
+        platform,
+        form_factor: text("form_factor").and_then(sim_core::form_factor::FormFactor::parse),
+        hardware: text("device_type_id").map(str::to_owned),
+        os_version: text("os_version").map(str::to_owned),
     }
 }
 
@@ -188,6 +219,7 @@ pub(crate) fn outcome_name(o: Outcome) -> &'static str {
         Outcome::Failed => "failed",
         Outcome::Canceled => "canceled",
         Outcome::Interrupted => "interrupted",
+        Outcome::Skipped => "skipped",
     }
 }
 
@@ -211,15 +243,28 @@ pub(crate) struct Request {
 }
 
 fn parse_request(p: &Value) -> Result<Request, String> {
-    let text = match str_param(p, "plan") {
+    let plan = match str_param(p, "plan") {
         None => return Err("give `plan`: a plan file's absolute path, or the plan's YAML".into()),
-        Some(t) if t.contains('\n') => t.to_owned(),
+        Some(t) if t.contains('\n') => {
+            let plan = Plan::parse(t).map_err(|e| format!("plan: {e}"))?;
+            if let Some(s) = plan.steps.iter().find(|s| s.include.is_some()) {
+                return Err(format!(
+                    "plan: {}:{}: `include` needs `plan` to be a file path: inline YAML has no directory to resolve it from",
+                    s.at.line, s.at.column
+                ));
+            }
+            plan
+        }
+        // A plan file's includes are read from its directory and below, never outside it.
         Some(path) => {
-            let bytes = crate::params::read_capped(path, MAX_PLAN_BYTES, "plan_run")?;
-            String::from_utf8(bytes).map_err(|_| format!("{path}: not UTF-8"))?
+            let file = Path::new(path);
+            if !file.is_absolute() {
+                return Err(format!("{path}: give an absolute path"));
+            }
+            let root = file.parent().ok_or_else(|| format!("{path}: has no directory"))?;
+            Plan::load(root, file).map_err(|e| format!("plan: {e}"))?
         }
     };
-    let plan = Plan::parse(&text).map_err(|e| format!("plan: {e}"))?;
     let run = match str_param(p, "run") {
         None => new_run_id(),
         Some(r) if valid_run(r) => r.to_owned(),
@@ -404,6 +449,8 @@ pub(crate) fn execute_on(
         screenshots_on_failure: req.screenshots,
         capture: Capture::Observe,
         retry_delay_ms: 500,
+        facts: dispatch.facts(device_id),
+        requires: req.plan.requires.clone(),
     };
     let watch = CancelWatch { flag: cancel.clone(), file: cancel_path(state, &req.run) };
     let mut port =
@@ -464,6 +511,12 @@ fn render(req: &Request, device: &str, started: u64, rec: &RunRecord) -> (Value,
             if s.expected_failure {
                 o.insert("expected_failure".into(), json!(true));
             }
+            if let Some(r) = &s.skip_reason {
+                o.insert("skip_reason".into(), json!(r));
+            }
+            if let Some(f) = &s.source {
+                o.insert("source".into(), json!(f));
+            }
             if !s.expectations.is_empty() {
                 let list: Vec<Value> = s
                     .expectations
@@ -491,6 +544,9 @@ fn render(req: &Request, device: &str, started: u64, rec: &RunRecord) -> (Value,
                         let mut v = json!({"index": n.index, "tool": n.tool, "status": step_status_name(n.status), "attempts": n.attempts});
                         if let Some(e) = &n.error {
                             v["error"] = json!(e);
+                        }
+                        if let Some(r) = &n.skip_reason {
+                            v["skip_reason"] = json!(r);
                         }
                         v
                     })

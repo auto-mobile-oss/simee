@@ -65,6 +65,11 @@ pub struct MappedStep {
     /// `expectation: fail`: the step's outcome is inverted.
     pub expect_fail: bool,
     pub device: Option<String>,
+    /// What must hold for the step to run (`when:`, an included plan's `requires:`); a false guard
+    /// skips it.
+    pub guards: Vec<super::Guard>,
+    /// The included plan file the step came from; `None` for the plan itself.
+    pub source: Option<String>,
     pub calls: Vec<Call>,
     /// A `criticalSection`: what it waits for and the steps it runs under the lock (no `calls`).
     pub section: Option<Section>,
@@ -214,6 +219,8 @@ impl<'a> Params<'a> {
             expectations: s.expectations.clone(),
             expect_fail: s.expect_fail,
             device: s.device.clone(),
+            guards: s.guards.clone(),
+            source: s.source.clone(),
             calls,
             section: None,
             ignored: self.left.keys().cloned().chain(self.extra).collect(),
@@ -284,6 +291,14 @@ pub(super) fn map_step(plan: &Plan, target: Target, index: usize, step: &Step) -
         "auditAccessibility" => audit(&mut p)?,
         "setDeviceState" => set_device_state(&mut p)?,
         "highlight" => highlight(&mut p)?,
+        "include" => {
+            let path = step.include.as_deref().unwrap_or_default();
+            return Err(unsupported(
+                step.at,
+                "include",
+                format!("`include: {path}` is not expanded: read the plan with `Plan::load`, or call `expand_includes` first"),
+            ));
+        }
         tool => {
             let why = UNSUPPORTED.iter().find(|(t, _)| *t == tool).map_or("simee has no method for it", |(_, w)| w);
             return Err(unsupported(step.at, tool, format!("tool `{tool}` is not supported: {why}")));

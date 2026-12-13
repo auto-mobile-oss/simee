@@ -522,3 +522,16 @@ fn a_bad_critical_section_is_invalid_at_the_line_that_is_wrong() {
     )));
     assert!(e.message.contains("retried"), "{e}");
 }
+
+/// The corpus predates `when`, `include` and `requires`: none of its plans uses them, and reading
+/// them adds no guard, include or source to any step.
+#[test]
+fn corpus_plans_use_none_of_the_conditional_keys() {
+    for (name, text) in corpus() {
+        let p = Plan::parse(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(p.requires.is_none(), "{name}");
+        let plain =
+            |s: &Step| s.include.is_none() && s.guards.is_empty() && s.source.is_none() && s.nested.iter().all(|n| n.guards.is_empty());
+        assert!(p.steps.iter().all(plain), "{name}");
+    }
+}
