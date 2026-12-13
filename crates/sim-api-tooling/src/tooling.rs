@@ -32,6 +32,7 @@ pub mod change;
 pub mod check;
 pub mod cleanup;
 pub mod cleanup_ios;
+pub mod images;
 pub mod install;
 pub mod policy;
 pub mod registry;
@@ -63,6 +64,7 @@ pub const METHODS: &[&str] = &[
     "tooling_setup",
     "tooling_xcode",
     "tooling_sdk",
+    "tooling_images",
 ];
 
 /// The Android item kinds `tooling_inventory` reports, in its order; `kind` takes one of these or
@@ -206,6 +208,36 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
             let (path, clear) = sdk::options(p)?;
             sdk::sdk(&state_dir()?, path, clear)
         }
+        "tooling_images" => {
+            let project = images::project_here();
+            let o = images::options(p, install::host_abi(), &project)?;
+            match o.action {
+                images::Action::List => {
+                    let env = s.android_env();
+                    let inv = inventory(&scan_for(&env, Sizes::Kinds(&["system_image"])).0, Some("system_image"))?;
+                    Ok(images::list(&inv, install::host_abi(), &project))
+                }
+                images::Action::Install => {
+                    let root = s.android_env().sdk_or_default();
+                    with_install_view(&root, |view| images::install(view, &o))?
+                }
+                images::Action::Remove => {
+                    let (view, sdk, _) = changing(s)?;
+                    let Some(sdk) = sdk else { return Ok(no_sdk("tooling_images")) };
+                    let env = view.env.clone();
+                    images::remove(
+                        &cleanup::CleanView {
+                            host: view.with(&sdk),
+                            sized: Box::new(move || inventory(&scan_for(&env, Sizes::All).0, None).unwrap_or_else(|_| json!({"items": []}))),
+                            running_dir: emu_avd::running_dir(),
+                            args: &emu_avd::process_args,
+                            now: std::time::SystemTime::now(),
+                        },
+                        &o,
+                    )
+                }
+            }
+        }
         _ => Err(format!("unknown tooling method {method}")),
     }
 }
@@ -213,6 +245,11 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
 /// `tooling_install` into the SDK at `root` with parameters `p`.
 fn install_into(root: &Path, p: &Value) -> Result<Value, String> {
     let o = install::options(p)?;
+    with_install_view(root, |view| install::run(view, &o))?
+}
+
+/// Runs `f` on the install view of the SDK at `root`.
+fn with_install_view<T>(root: &Path, f: impl FnOnce(&install::InstallView) -> T) -> Result<T, String> {
     let state = state_dir()?;
     // The first install creates the SDK root when it writes: there may be none yet.
     let mut sdk = emu_sdk::Sdk::at(root);
@@ -229,7 +266,7 @@ fn install_into(root: &Path, p: &Value) -> Result<Value, String> {
         terms: &|d| install::host_terms(&sdk, d),
         env_accepts: emu_sdk::license::env_accepts(),
     };
-    install::run(&view, &o)
+    Ok(f(&view))
 }
 
 /// The working directory's `.simee/tooling.toml` pins (#3663), empty when there is none. A file

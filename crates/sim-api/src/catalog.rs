@@ -172,6 +172,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "tooling_sdk" => Set,
         // Downloads into the SDK's download area and unpacks beside the install: nothing in use changes (#862).
         "tooling_stage" | "tooling_install" => Act,
+        // `list` reads, `install` downloads, a `remove` run deletes (`call_effect`).
+        "tooling_images" => Destroy,
         // They replace installed packages (the old copy is kept for a week, then deleted).
         "tooling_apply" | "tooling_rollback" => Danger,
         // The plan reads; a run deletes (`call_effect`). Its candidates are idle, unreferenced and unpinned.
@@ -518,6 +520,15 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "tooling_cleanup" && !crate::tooling::cleanup::executes(params) {
         return Some(Effect::Read);
     }
+    if method == "tooling_images" {
+        let action = params.get("action").and_then(serde_json::Value::as_str);
+        if !crate::tooling::images::changes(params) {
+            return Some(Effect::Read);
+        }
+        if action == Some("install") {
+            return Some(Effect::Act);
+        }
+    }
     if method == "reclaim" && !crate::storage::executes(params) {
         return Some(Effect::Read);
     }
@@ -538,7 +549,7 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
 pub fn open_world(method: &str) -> bool {
     matches!(
         method,
-        "open_url" | "stream_start" | "tooling_check" | "tooling_stage" | "tooling_install" | "tooling_apply" | "tooling_setup"
+        "open_url" | "stream_start" | "tooling_check" | "tooling_stage" | "tooling_install" | "tooling_images" | "tooling_apply" | "tooling_setup"
     )
 }
 
@@ -630,7 +641,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "scene_get" | "scene_set" | "scene_describe" | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "scene_record"
         | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_install"
         | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "tooling_xcode"
-        | "tooling_sdk" | "storage" | "reclaim" | "storage_mark" => Host,
+        | "tooling_sdk" | "tooling_images" | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "reset" | "info" | "park" | "unpark"
         | "device_lease" | "journal" | "journal_revert" => Lifecycle,

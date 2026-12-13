@@ -72,7 +72,7 @@ pub const CONFIRM: &[&str] = &[
 /// agreed, after the policy's `ask`): once this server's confirmation was given the call runs
 /// with it set, and the client's own `confirm` never reaches the method.
 const CONFIRMED_BY_SERVER: &[&str] =
-    &["tooling_install", "tooling_stage", "tooling_apply", "tooling_rollback", "tooling_cleanup", "reclaim", "create", "pool_delete"];
+    &["tooling_install", "tooling_images", "tooling_stage", "tooling_apply", "tooling_rollback", "tooling_cleanup", "reclaim", "create", "pool_delete"];
 
 /// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
 /// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
@@ -99,6 +99,7 @@ pub const CONFIRM_SOMETIMES: &[&str] = &[
     "tooling_policy",
     "tooling_pin",
     "tooling_cleanup",
+    "tooling_images",
     "reclaim",
 ];
 
@@ -131,6 +132,9 @@ pub fn confirm_sentence(tool: &str) -> String {
             "unless it only tightens (classes set to `never`, the window cleared): `ask`, `auto`, a window, a lock file or a snapshot of one let tooling updates or cleanup run with less asking"
         }
         "create" => "with `install: true` (a missing Android system image is downloaded, gigabytes, into the SDK first)",
+        "tooling_images" => {
+            "when it changes the SDK (`action: install` downloads system images, gigabytes each; `action: remove` with `dry_run: false` deletes the images a reviewed plan names; listing and a dry run only read)"
+        }
         "tooling_pin" => "when it unpins (updates and cleanup can then reach the package)",
         "tooling_cleanup" => "when it isn't a dry run (`dry_run: false` deletes what the reviewed plan names; the default plan only reads)",
         "reclaim" => {
@@ -1083,6 +1087,14 @@ fn what_it_does(
                 text("plan_token")
             )
         }
+        "tooling_images" => {
+            let images = if args.get("images").is_some_and(|v| !v.is_null()) { text("images") } else { "the project file's images".to_owned() };
+            if args.get("action").and_then(Value::as_str) == Some("remove") {
+                format!("remove the system images {images} from the Android SDK, as the cleanup plan with token `{}` reviewed", text("plan_token"))
+            } else {
+                format!("download and install the system images {images} into the Android SDK (gigabytes each); installed images are never replaced")
+            }
+        }
         "tooling_install" => {
             let what = if args.get("items").is_some_and(|v| !v.is_null()) {
                 text("items")
@@ -1282,6 +1294,7 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
         }
         "tooling_policy" => sim_api::policy_loosens(args).then_some(Destructive::Loosens),
         "tooling_pin" => sim_api::pin_loosens(args).then_some(Destructive::Loosens),
+        "tooling_images" => sim_api::images_change(args).then_some(Destructive::Cleans),
         "tooling_cleanup" | "reclaim" => {
             (if tool == "reclaim" { sim_api::reclaim_executes(args) } else { sim_api::cleanup_executes(args) })
                 .then_some(Destructive::Cleans)
