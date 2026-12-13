@@ -115,6 +115,7 @@ mod session {
     }
 
     /// Samples and their summed duration in timescale ticks, read from every `moof`'s `trun`.
+    #[cfg(all(target_os = "linux", feature = "openh264"))]
     fn samples_of(mp4: &[u8]) -> (u64, u64) {
         let u32_at = |b: &[u8], at: usize| u32::from_be_bytes(b[at..at + 4].try_into().unwrap());
         // The boxes of `b`: (type, payload).
