@@ -99,9 +99,7 @@ fn status_json(r: &Report, expected: Option<&str>) -> Value {
 mod tests {
     use std::net::TcpListener;
 
-    use sim_android::testing::{
-        FAKE_CTRLPROXY_ADB, FakeAdb, FakeEmulator, fake_adb, fake_adbd, fake_emulator, fake_stock_emulator, write_script,
-    };
+    use sim_android::testing::{FAKE_CTRLPROXY_ADB, FakeAdb, FakeEmulator, fake_adb, fake_emulator, fake_stock_emulator, write_script};
     use tungstenite::Message;
 
     use super::*;
@@ -116,9 +114,7 @@ mod tests {
         adb: FakeAdb,
         /// adb bound to the device, for the reset target.
         device_adb: sim_android::apps::Adb,
-        /// The adb port a simee emulator advertises (its console's plus one); 0 for the stock one.
-        adb_port: u16,
-        _emulator: FakeEmulator,
+        emulator: FakeEmulator,
     }
 
     /// A session over a running AVD `phone` whose adb is the CtrlProxy guest; `stock` makes it the stock emulator's.
@@ -137,9 +133,8 @@ mod tests {
         let mut again = Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
         again.running_dir = Some(root.join("running"));
         let device = again.device("phone").expect("device");
-        let adb_port = device.adb_native().ok().and_then(|a| a.native).map_or(0, |n| n.addr.port());
         let device_adb = device.adb(&again).expect("adb");
-        Fixture { s: Session::with_android(android), root, adb, device_adb, adb_port, _emulator: emulator }
+        Fixture { s: Session::with_android(android), root, adb, device_adb, emulator }
     }
 
     impl Fixture {
@@ -385,7 +380,7 @@ mod tests {
     /// (`pm install -r` its `install`), so one device state answers both paths.
     fn guest_adbd(f: &Fixture) -> sim_android::testing::FakeAdbd {
         let script = f.tools().join("adb");
-        fake_adbd(f.adb_port, move |cmd, _| {
+        f.emulator.adbd(move |cmd, _| {
             let args: Vec<&str> = match cmd.strip_prefix("pm install -r ") {
                 Some(_) => vec!["install", "-r", "pushed.apk"],
                 None if cmd.starts_with("rm -f ") => return (Vec::new(), Vec::new(), 0),
@@ -394,14 +389,12 @@ mod tests {
             let out = std::process::Command::new("/bin/sh").arg(&script).args(args).output().expect("sh");
             (out.stdout, out.stderr, out.status.code().map_or(255, |c| c as u8))
         })
-        .expect("the emulator's adb port is free")
     }
 
     #[test]
     fn native_runs_install_enable_status_and_remove_over_the_adbd_alone() {
         let mut f = fixture("native", false);
         let adbd = guest_adbd(&f);
-        // The `adb` binary is not on this device's native path: nothing it logs may come from it.
         let apk = f.apk();
         for (action, extra) in
             [("install", json!({"apk": apk})), ("enable", json!({})), ("status", json!({"port": 1})), ("remove", json!({}))]
@@ -418,6 +411,12 @@ mod tests {
                 );
             }
         }
+        // The adb binary never ran: the log holds only the fake adbd's guest lines (`calls` drops
+        // the two words the real log's `-s <serial>` takes, so the install reads as `pushed.apk`),
+        // with no `forward tcp:` and no install of the host's APK path.
+        let calls = f.adb.calls();
+        assert_eq!(calls.first().map(String::as_str), Some("pushed.apk"), "{calls:?}");
+        assert!(calls.iter().all(|c| !c.contains("tcp:") && !c.contains(&apk)), "{calls:?}");
         let shells = adbd.shells.lock().expect("shells").clone();
         assert!(shells.contains(&"settings get secure enabled_accessibility_services".to_owned()), "{shells:?}");
         assert!(shells.iter().any(|c| c.starts_with("pm install -r ")), "the install ran through the adbd: {shells:?}");

@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
 use emu_proto::adb_wire::{self as wire, Decoder, Message, ShellPacket, shell_id};
@@ -28,11 +28,9 @@ pub struct FakeAdbd {
     pub files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
 }
 
-/// Starts a fake adbd on `port` (0: any free one) that answers each shell line with `handler`.
-/// `None` when the port is taken.
-pub fn fake_adbd(port: u16, handler: impl Fn(&str, &FakeAdbd) -> Answer + Send + Sync + 'static) -> Option<FakeAdbd> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()?;
-    let adbd = FakeAdbd { port: listener.local_addr().ok()?.port(), shells: Arc::default(), files: Arc::default() };
+/// Serves `listener` with a fake adbd that answers each shell line with `handler`.
+pub(super) fn serve(listener: TcpListener, handler: impl Fn(&str, &FakeAdbd) -> Answer + Send + Sync + 'static) -> FakeAdbd {
+    let adbd = FakeAdbd { port: listener.local_addr().expect("addr").port(), shells: Arc::default(), files: Arc::default() };
     let handler: Arc<Handler> = Arc::new(handler);
     let served = adbd.clone();
     std::thread::spawn(move || {
@@ -43,7 +41,7 @@ pub fn fake_adbd(port: u16, handler: impl Fn(&str, &FakeAdbd) -> Answer + Send +
             });
         }
     });
-    Some(adbd)
+    adbd
 }
 
 struct Dev {
