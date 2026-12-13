@@ -117,8 +117,10 @@ run FAKE_ISSUES="$work/issues-open.json" FAKE_JOBLOG="$work/log-nextest.txt"
 check "another test than the issue's: comments" "$(is grep -q '^issue comment 7 ' "$work/log")"
 
 run MAIN_RED_DRY_RUN=1 FAKE_JOBLOG="$work/log-nextest.txt"
+# shellcheck disable=SC2016 # backticks matched literally
 check "nextest FAIL line names the test" "$(is grep -qF 'test `simee-desktop take_fonts::sidebar_hash`' <<<"$out")"
 run MAIN_RED_DRY_RUN=1 FAKE_JOBLOG="$work/log-retry.txt"
+# shellcheck disable=SC2016 # backticks matched literally
 check "a nextest TRY line isn't the first failing test" "$(is grep -qF 'test `simee real::final_failure`' <<<"$out")"
 run MAIN_RED_DRY_RUN=1 FAKE_JOBLOG="$work/log-none.txt"
 # shellcheck disable=SC2016

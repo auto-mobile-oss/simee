@@ -69,7 +69,7 @@ job_log() {
 test_name=
 if [[ -n $job_id ]]; then
   test_name="$(job_log "$job_id" | sed -E $'s/\x1b\\[[0-9;?]*[A-Za-z]//g' |
-    grep -v -E 'TRY +[0-9]+ +(FAIL|TRY)' | grep -m1 -E 'test [^ ]+ \.\.\. FAILED|FAIL \[ *[0-9.]+s\]' |
+    grep -v -E 'TRY +[0-9]+ +(FAIL|TRY)' | grep -E 'test [^ ]+ \.\.\. FAILED|FAIL \[ *[0-9.]+s\]' | head -n 1 |
     sed -E -e 's/.*test ([^ ]+) \.\.\. FAILED.*/\1/' -e 's/.*FAIL \[ *[0-9.]+s\] +//' -e 's/[[:space:]]+$//' || true)"
 fi
 if [[ -n $test_name ]]; then
