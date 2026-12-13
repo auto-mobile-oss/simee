@@ -123,12 +123,12 @@ pub fn from_cache(v: &AppleChangeView, cache: &Cache, item: &Item, dir: &Path) -
     let manifest = match cache {
         Cache::Dir(base) => rf::read_bounded(&base.join(&key).join(rf::ENTRY_MANIFEST), rf::MAX_MANIFEST_BYTES)
             .map_err(|_| Miss::Absent(format!("{key} isn't in the cache {}", cache.describe())))?,
-        Cache::Url(base) => {
+        Cache::Url { .. } => {
             let scratch = dir.join("manifest.part");
-            rf::fetch_text(v.native.fetch, &format!("{base}/{key}/{}", rf::ENTRY_MANIFEST), &scratch, rf::MAX_MANIFEST_BYTES, canceled)
-                .map_err(
-                    |e| if call_canceled() { Miss::Canceled } else { Miss::Absent(format!("{key} isn't on the mirror {base}: {e}")) },
-                )?
+            let url = cache.url_of(&format!("{key}/{}", rf::ENTRY_MANIFEST)).unwrap_or_default();
+            rf::fetch_text(v.native.fetch, &url, &scratch, rf::MAX_MANIFEST_BYTES, canceled).map_err(|e| {
+                if call_canceled() { Miss::Canceled } else { Miss::Absent(format!("{key} isn't on the mirror {}: {e}", cache.describe())) }
+            })?
         }
     };
     let entry = rf::parse_entry(&manifest, os, build).map_err(|e| Miss::Failed(format!("the cache entry {key}: {e}")))?;
@@ -147,8 +147,8 @@ pub fn from_cache(v: &AppleChangeView, cache: &Cache, item: &Item, dir: &Path) -
             call_step("copying", 0, entry.bytes, format!("{}: copying from the cache", item.id()));
             std::fs::copy(&src, &part).map(|_| ()).map_err(|e| format!("{}: {e}", src.display()))
         }
-        Cache::Url(base) => {
-            let url = format!("{base}/{key}/{}", entry.name);
+        Cache::Url { .. } => {
+            let url = cache.url_of(&format!("{key}/{}", entry.name)).unwrap_or_default();
             let id = item.id();
             v.native
                 .fetch
@@ -223,12 +223,16 @@ fn finish(part: &Path, dir: &Path, name: &str) -> Result<(), String> {
 
 /// Offers the staged image to a writable cache; the note says what happened, `None` when there is
 /// nothing to say (no cache, or a read-only mirror, which only a person fills).
-pub fn offer_to_cache(cache: Option<&Cache>, item: &Item, image: &Path, staged: &Staged) -> Option<serde_json::Value> {
+pub fn offer_to_cache(v: &AppleChangeView, cache: Option<&Cache>, item: &Item, image: &Path, staged: &Staged) -> Option<serde_json::Value> {
     let Some(Cache::Dir(base)) = cache else { return None };
     if staged.source == "cache" {
         return None;
     }
     let entry = Entry { name: staged.name.clone(), bytes: staged.bytes, sha256: staged.sha256.clone() };
+    let need = tooling_apply::runtime_space_needed(Some(entry.bytes));
+    if let Err(why) = tooling_apply::check_runtime_space((v.free)(base), need, "copy into the cache", &item.id()) {
+        return Some(json!({"stored": false, "reason": why}));
+    }
     Some(match rf::store(base, item.os.as_str(), &item.build, image, &entry) {
         Ok(()) => json!({"stored": true, "dir": base.join(rf::entry_dir(item.os.as_str(), &item.build))}),
         Err(e) => json!({"stored": false, "reason": e}),

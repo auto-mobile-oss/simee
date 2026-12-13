@@ -316,6 +316,22 @@ pub fn stage(v: &AppleChangeView, o: &StageOptions) -> Result<Value, String> {
     };
     let mut results = Vec::new();
     for (os, version) in &o.releases {
+        // The policy answers before the catalog is asked about a release.
+        let rel_id = format!("{}:{version}", os.as_str());
+        let action = Action { class: Class::Download, id: &rel_id, revision: None, in_use: None, unreferenced: false };
+        match tooling_apply::gate(rules.decide(v.minute, &action), o.confirm) {
+            Gate::Refused(why) => {
+                results.push(result(&rel_id, "refused", json!({"reason": why})));
+                continue;
+            }
+            Gate::NeedsPerson(why) => {
+                let mut fields = ask_fields(why, json!({}));
+                fields["would"] = json!(format!("look up {rel_id} in Apple's runtime catalog and download its runtime (several GB)"));
+                results.push(result(&rel_id, "needs_confirmation", fields));
+                continue;
+            }
+            Gate::Go { .. } => {}
+        }
         match native::resolve_release(v, &ctx.catalogs, *os, *version) {
             Ok(item) if !todo.iter().any(|w| w.item == item) => {
                 todo.push(Wanted { item, version: Some(version.to_string()), reason: Some(format!("named as {}:{version}", os.as_str())) });
@@ -513,7 +529,7 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
             Err(e) => skipped.push(format!("cache fill: {e}")),
         }
     }
-    let filled = if staged.sha256.is_empty() { None } else { native::offer_to_cache(ctx.cache.as_ref(), item, &image, &staged) };
+    let filled = if staged.sha256.is_empty() { None } else { native::offer_to_cache(v, ctx.cache.as_ref(), item, &image, &staged) };
     // `version` is the runtime's (`27.2`), when known.
     let manifest = json!({
         "manifest_version": 1,

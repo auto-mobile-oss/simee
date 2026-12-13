@@ -86,8 +86,12 @@ impl Source {
 /// A shared cache: a directory (read and written) or a mirror's base URL (read only).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cache {
+    /// An absolute path: a relative one would mean the working directory of whichever process
+    /// runs the call, and a server's isn't the caller's.
     Dir(PathBuf),
-    Url(String),
+    /// `base` has no query or fragment; `query` (a token, say) is added to each request and never
+    /// echoed.
+    Url { base: String, query: Option<String> },
 }
 
 impl Cache {
@@ -99,17 +103,47 @@ impl Cache {
         }
         if text.starts_with("http://") || text.starts_with("https://") {
             url_allowed(text)?;
-            return Ok(Cache::Url(text.trim_end_matches('/').to_owned()));
+            if text.contains('#') {
+                return Err("a cache URL has no fragment".into());
+            }
+            let (base, query) = match text.split_once('?') {
+                Some((b, q)) => (b, (!q.is_empty()).then(|| q.to_owned())),
+                None => (text, None),
+            };
+            return Ok(Cache::Url { base: base.trim_end_matches('/').to_owned(), query });
         }
-        Ok(Cache::Dir(PathBuf::from(text)))
+        let dir = PathBuf::from(text);
+        if !dir.is_absolute() {
+            return Err(format!(
+                "the cache directory '{text}' must be an absolute path: a relative one means the working directory of whichever process runs the call"
+            ));
+        }
+        Ok(Cache::Dir(dir))
     }
 
+    /// What results and logs say: the directory, or the URL without its query.
     pub fn describe(&self) -> String {
         match self {
             Cache::Dir(p) => p.display().to_string(),
-            Cache::Url(u) => u.clone(),
+            Cache::Url { base, .. } => base.clone(),
         }
     }
+
+    /// The URL of `rel` (`ios-22G86/manifest.json`) on a mirror, with the query.
+    pub fn url_of(&self, rel: &str) -> Option<String> {
+        match self {
+            Cache::Dir(_) => None,
+            Cache::Url { base, query } => Some(match query {
+                Some(q) => format!("{base}/{rel}?{q}"),
+                None => format!("{base}/{rel}"),
+            }),
+        }
+    }
+}
+
+/// `url` without its query and fragment: what an error or a result may say of it.
+pub fn redact(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
 }
 
 /// Whether `url` may be fetched: `https`, or `http` to this host only (a test server); no
@@ -312,9 +346,13 @@ impl Fetch for Curl {
                     let size = std::fs::metadata(dest).map_or(0, |m| m.len());
                     if size > max {
                         let _ = std::fs::remove_file(dest);
-                        return Err(format!("{url} sent more than the {max} bytes allowed"));
+                        return Err(format!("{} sent more than the {max} bytes allowed", redact(url)));
                     }
-                    return if status.success() { Ok(()) } else { Err(format!("fetching {url}: {}: {}", status, err.trim())) };
+                    return if status.success() {
+                        Ok(())
+                    } else {
+                        Err(format!("fetching {}: {}: {}", redact(url), status, err.trim().replace(url, redact(url))))
+                    };
                 }
                 Ok(None) => {}
                 Err(e) => {
@@ -326,7 +364,7 @@ impl Fetch for Curl {
             if size > max {
                 stop(&mut child);
                 let _ = std::fs::remove_file(dest);
-                return Err(format!("{url} sent more than the {max} bytes allowed"));
+                return Err(format!("{} sent more than the {max} bytes allowed", redact(url)));
             }
             if canceled() {
                 stop(&mut child);

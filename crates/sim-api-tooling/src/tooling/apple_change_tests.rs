@@ -674,6 +674,30 @@ mod native_sources {
     }
 
     #[test]
+    fn a_release_waits_for_the_policy_before_the_catalog_is_read() {
+        let server = serve(&image(), false);
+        let w = catalog_world("release-ask", &server);
+        let mut o = opts(json!({"items": ["tvos:27.2"]}));
+        o.confirm = false;
+        let out = stage(&w.view(), &o).expect("stage");
+        assert_eq!(only(&out)["status"], "needs_confirmation", "{out}");
+        assert!(server.requests().is_empty(), "{:?}", server.requests());
+        assert!(w.commands().is_empty());
+    }
+
+    #[test]
+    fn a_relative_cache_dir_is_refused_on_the_server() {
+        let err = stage_options(&json!({"platform": "ios", "cache": "rtcache"})).expect_err("relative");
+        assert!(err.contains("absolute"), "{err}");
+        // The environment's default is checked when the stage runs.
+        let w = World::new("relative-cache");
+        let mut view = w.view();
+        view.native.cache_default = Some("rtcache".into());
+        let err = stage(&view, &opts(json!({}))).expect_err("relative default");
+        assert!(err.contains("absolute"), "{err}");
+    }
+
+    #[test]
     fn a_build_name_from_the_catalog_that_is_a_path_is_refused() {
         let server = serve(&image(), false);
         server.set("/index.plist", catalog(&server.base, 10, false).replace(BUILD, "../x").into_bytes());
@@ -810,8 +834,10 @@ mod native_sources {
         ]);
         // The mirror is `http` on this host only; Apple's own hosts are never named.
         let w = World::new("mirror");
-        let out = stage(&w.view(), &opts(json!({"cache": server.url("/rt"), "source": "cache"}))).expect("stage");
+        let out = stage(&w.view(), &opts(json!({"cache": server.url("/rt?token=s3cret"), "source": "cache"}))).expect("stage");
         let r = only(&out);
+        assert!(!out.to_string().contains("s3cret"), "the query is never echoed: {out}");
+        assert!(server.requests().iter().all(|p| p.ends_with("?token=s3cret")), "{:?}", server.requests());
         assert_eq!((r["status"].as_str(), r["source"].as_str()), (Some("staged"), Some("cache")), "{out}");
         assert_eq!(fs::read(w.state.join("apple-staged/tvos-24K122/mirror.dmg")).expect("dmg"), img);
         assert!(r.get("cache_fill").is_none(), "a mirror is read only");

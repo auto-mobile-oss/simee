@@ -24,9 +24,28 @@ fn sources_parse_and_say_what_they_use() {
 #[test]
 fn a_cache_is_a_directory_or_an_https_mirror() {
     assert_eq!(Cache::parse("/mnt/rt"), Ok(Cache::Dir("/mnt/rt".into())));
-    assert_eq!(Cache::parse("https://mirror.example/rt/"), Ok(Cache::Url("https://mirror.example/rt".into())));
+    assert_eq!(Cache::parse("https://mirror.example/rt/"), Ok(Cache::Url { base: "https://mirror.example/rt".into(), query: None }));
     assert!(Cache::parse("http://mirror.example/rt").is_err());
     assert!(Cache::parse("  ").is_err());
+    assert!(Cache::parse("rtcache").expect_err("relative").contains("absolute"));
+}
+
+#[test]
+fn a_mirrors_query_is_kept_for_requests_and_never_echoed() {
+    let c = Cache::parse("https://mirror.example/rt/?token=s3cret").expect("cache");
+    assert_eq!(c.describe(), "https://mirror.example/rt");
+    assert_eq!(c.url_of("ios-22G86/manifest.json").as_deref(), Some("https://mirror.example/rt/ios-22G86/manifest.json?token=s3cret"));
+    assert_eq!(Cache::parse("https://m.example/rt").expect("cache").url_of("a").as_deref(), Some("https://m.example/rt/a"));
+    assert!(Cache::parse("https://m.example/rt#frag").is_err());
+    assert_eq!(redact("https://m.example/x?token=s3cret#f"), "https://m.example/x");
+}
+
+#[test]
+fn a_failed_fetch_does_not_echo_the_query() {
+    let srv = Server::start(Vec::new());
+    let d = dir("redact");
+    let err = Curl::default().get(&srv.url("/nope?token=s3cret"), &d.join("x.part"), 10, &never, &|_| {}).expect_err("404");
+    assert!(!err.contains("s3cret"), "{err}");
 }
 
 #[test]

@@ -81,7 +81,7 @@ fn serve(conn: TcpStream, files: &Files, log: &Mutex<Vec<String>>) {
     }
     log.lock().expect("log").push(path.clone());
     let mut out = conn;
-    let body = files.lock().expect("files").get(&path).cloned();
+    let body = files.lock().expect("files").get(path.split('?').next().unwrap_or(&path)).cloned();
     let Some(body) = body else {
         let _ = out.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;

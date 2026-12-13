@@ -231,6 +231,14 @@ pub struct ImagesArgs {
     pub json: bool,
 }
 
+/// `--cache`: a directory made absolute here, an https URL as given.
+fn absolute_cache(cache: &str) -> anyhow::Result<String> {
+    if cache.starts_with("http://") || cache.starts_with("https://") {
+        return Ok(cache.to_owned());
+    }
+    std::path::absolute(cache).map(|p| p.display().to_string()).with_context(|| format!("cache path '{cache}'"))
+}
+
 /// `simee tooling stage`'s arguments.
 #[derive(clap::Args)]
 pub struct StageArgs {
@@ -468,7 +476,8 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
             if platform == "ios" {
                 params["platform"] = json!("ios");
                 params["source"] = json!(source);
-                params["cache"] = json!(cache);
+                // A path is the caller's: the server it is forwarded to runs elsewhere.
+                params["cache"] = json!(cache.map(|c| absolute_cache(&c)).transpose()?);
             } else if source.is_some() || cache.is_some() {
                 return Err(anyhow::anyhow!("--source and --cache are for iOS runtimes: add --platform ios"));
             } else {
@@ -1587,6 +1596,13 @@ mod tests {
         let (r, asked, calls) = try_policy(policy_args(), None);
         r.expect("read");
         assert_eq!((asked.len(), calls.len()), (0, 1));
+    }
+
+    #[test]
+    fn a_relative_cache_is_made_absolute_here_and_a_url_is_left_alone() {
+        let c = absolute_cache("rtcache").expect("path");
+        assert!(std::path::Path::new(&c).is_absolute() && c.ends_with("rtcache"), "{c}");
+        assert_eq!(absolute_cache("https://m.example/rt?t=1").expect("url"), "https://m.example/rt?t=1");
     }
 
     #[test]
