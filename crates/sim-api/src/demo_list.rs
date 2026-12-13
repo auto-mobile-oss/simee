@@ -31,18 +31,25 @@ fn is_plain(path: &Path, dir: bool) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| if dir { m.is_dir() } else { m.is_file() })
 }
 
-/// The `.yaml` files at `dir/<area>/<feature>.yaml` as `(path shown, text or why it can't be read)`.
-/// Symbolic links are skipped. The directory's own name is only part of the path shown.
 /// A clip's path as shown, and its text or why it can't be read.
 type Found = (String, Result<String, String>);
 
+/// The `.yaml` files at `dir/<area>/<feature>.yaml` as `(path shown, text or why it can't be read)`.
+/// Symbolic links are skipped, and an area that can't be read is one entry with its error. The
+/// directory's own name is only part of the path shown.
 fn read_clips(dir: &Path) -> Result<Vec<Found>, String> {
     let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("demos");
     let mut files = Vec::new();
     let areas = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for area in areas.flatten().filter(|a| is_plain(&a.path(), true)) {
         let Some(area_name) = area.file_name().to_str().map(str::to_owned) else { continue };
-        let Ok(inner) = std::fs::read_dir(area.path()) else { continue };
+        let inner = match std::fs::read_dir(area.path()) {
+            Ok(inner) => inner,
+            Err(e) => {
+                files.push((format!("{name}/{area_name}"), Err(format!("{}: {e}", area.path().display()))));
+                continue;
+            }
+        };
         for f in inner.flatten() {
             let path = f.path();
             let Some(file) = path.file_name().and_then(|n| n.to_str()) else { continue };
@@ -98,7 +105,9 @@ pub(crate) fn call(_s: &mut crate::methods::Session, method: &str, p: &Value) ->
     if method != "demo_list" {
         return Err(format!("`{method}` is not a demo method"));
     }
+    // Canonical, so a `..` ending names the directory it reaches and `docs/` is beside it.
     let dir = absolute(str_param(p, "dir").unwrap_or("demos"))?;
+    let dir = std::fs::canonicalize(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let benchmarks = match str_param(p, "benchmarks") {
         Some(b) => absolute(b)?,
         None => dir

@@ -92,3 +92,33 @@ fn a_relative_dir_and_no_dir_resolve_from_the_working_directory() {
     assert!(e.contains("demos"), "{e}");
     assert!(!e.contains("absolute"), "{e}");
 }
+
+#[cfg(unix)]
+#[test]
+fn an_area_that_cannot_be_read_is_listed_with_its_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tree();
+    let area = t.path().join("demos/locked");
+    std::fs::create_dir(&area).unwrap();
+    std::fs::write(area.join("a.yaml"), CLIP).unwrap();
+    std::fs::set_permissions(&area, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let readable = std::fs::read_dir(&area).is_ok();
+    let out = list(&t.path().join("demos"), &t.path().join("docs/benchmarks.md")).unwrap();
+    std::fs::set_permissions(&area, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if readable {
+        return; // running as root: the mode holds nothing back
+    }
+    assert_eq!(out["invalid"], 1, "{out:#}");
+    let c = out["clips"].as_array().unwrap().iter().find(|c| c["path"] == "demos/locked").expect("the area's entry");
+    assert!(c["error"].as_str().unwrap().contains("locked"));
+}
+
+#[test]
+fn a_dir_ending_in_dotdot_is_the_directory_it_reaches() {
+    let t = tree();
+    let mut s = crate::methods::Session::default();
+    let dir = t.path().join("demos/scene/..");
+    let out = call(&mut s, "demo_list", &json!({"dir": dir.to_str().unwrap()})).unwrap();
+    assert_eq!(out["clips"][0]["path"], "demos/scene/spin.yaml");
+    assert_eq!(out["invalid"], 0, "{out:#}");
+}
