@@ -10,6 +10,10 @@ use sim_core::frame::Frame;
 
 use crate::Android;
 
+#[path = "testing_adbd.rs"]
+mod adbd;
+pub use adbd::{Answer, FakeAdbd};
+
 /// What a fake emulator received.
 pub struct FakeEmulator {
     /// Console commands, in order.
@@ -51,8 +55,20 @@ pub struct FakeEmulator {
     /// nanoseconds. `clock freeze` and `clock resume` set the first; a test moves the lead to stand
     /// for host time passing while the guest is frozen.
     pub clock: Arc<Mutex<(bool, i64)>>,
+    /// The advertised adb port (the console's plus one), bound and held so nothing else takes it
+    /// until [`FakeEmulator::adbd`] serves it.
+    adb_listener: Mutex<Option<std::net::TcpListener>>,
     /// [`fake_exiting_emulator`]'s process, ended when the fake goes if `kill` didn't end it.
     _stand_in: StandIn,
+}
+
+impl FakeEmulator {
+    /// Serves the emulator's advertised adb port with a fake adbd answering each shell line with
+    /// `handler`. Once: the port is held for one.
+    pub fn adbd(&self, handler: impl Fn(&str, &FakeAdbd) -> Answer + Send + Sync + 'static) -> FakeAdbd {
+        let listener = self.adb_listener.lock().unwrap_or_else(|p| p.into_inner()).take().expect("the adb port is served once");
+        adbd::serve(listener, handler)
+    }
 }
 
 type Exiting = Arc<Mutex<Option<(std::process::Child, std::path::PathBuf)>>>;
@@ -186,10 +202,12 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
     // ephemeral port the OS hands out now and then): bind again, keeping the unusable one held so
     // the next bind gets another.
     let mut skipped = Vec::new();
-    let listener = loop {
+    let (listener, adb_listener) = loop {
         let l = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("console");
-        if l.local_addr().expect("addr").port() < u16::MAX {
-            break l;
+        let port = l.local_addr().expect("addr").port();
+        // The adb port is held too, for [`FakeEmulator::adbd`]; a taken one is another try.
+        if let Some(adb) = port.checked_add(1).and_then(|p| std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, p)).ok()) {
+            break (l, adb);
         }
         skipped.push(l);
     };
@@ -400,6 +418,10 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                     at.lock().expect("at").push((std::time::Instant::now(), line.clone()));
                     log.lock().expect("log").push(line);
                     let _ = out.write_all(format!("{reply}\r\n").as_bytes());
+                    // Like emu, hang up after the kill reply.
+                    if reply.starts_with("OK: killing") {
+                        break;
+                    }
                 }
             });
         }
@@ -457,6 +479,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
         trail,
         console_at,
         clock,
+        adb_listener: Mutex::new(Some(adb_listener)),
         _stand_in: StandIn(exiting),
     }
 }

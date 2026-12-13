@@ -65,6 +65,7 @@ fn main() -> std::process::ExitCode {
         xr: None,
         on_input: None,
         console: Box::new(std::io::stdout()),
+        console_in: None,
         logcat: None,
         launched: Some(launched),
     };

@@ -246,6 +246,11 @@ after the desktop's). Two trials sit behind `windows.yml`'s `workflow_dispatch` 
 pull requests until measured: `nextest` (the tests through cargo-nextest with the `ci` profile; emu-whpx's tests one at
 a time, `.config/nextest.toml`) and `lld` (link with rust-lld, [build.md](build.md#ci-linker)).
 
+A test that reads files at run time is invisible to the module trees, so `ci-scope.py` names them:
+a changed `desktop/src/**/*.rs` that quotes a `` `simee ...` `` command in shipped code reaches `linux`
+(the CLI's `every_simee_command_in_an_error_parses` walks it), and `RUNTIME_READS` lists `docs/android.md`
+(apps/emu) and the prototype-bundle fixtures (sim-prototype). Add a test's run-time input there.
+
 The tests step runs the crates the change can reach, not the whole workspace: `scripts/ci-scope.py
 changes` prints `tests=<crates>` (the changed crates and every crate that depends on one,
 dev-dependencies included) and `tests_linux=`, the same list except that a path reaching `linux` but
@@ -1146,6 +1151,17 @@ forward on a branch, running just that workflow there until it is green, while t
 pull requests keep merging. Release only from a main SHA whose post-merge workflows are green:
 those that ran for it, and for the path-filtered ones (`software-mode.yml`, `website.yml`) that
 didn't, the latest run before it.
+
+A red run of one of these workflows on main (a `push` or the nightly `schedule`; a cancelled run
+is skipped, as a newer push cancels most) gets an owner: `scripts/ci/main-red-issue.sh` opens one
+`main-red` issue per workflow, titled `Main is red: <workflow>`. It names the run and the first
+failing test (a libtest `test NAME ... FAILED` or nextest `FAIL [ ... ] NAME` line of the first
+failed job's log, else the first failing step) and lists the commits and pull requests since the
+last green run of that workflow, because a coalesced run covers several merges. While the issue is
+open, a later red run comments only when its first failing test differs from the last one recorded
+there. Nothing closes the issue when main turns green: whoever fixes main closes it. The script and
+its stub-`gh` test (`scripts/ci/test-main-red-issue.sh`, in `scripts/check.sh` and `cargo xtask
+check`) are in; the `workflow_run` workflow that calls it is the remaining step of #3866.
 
 ## CI cache
 

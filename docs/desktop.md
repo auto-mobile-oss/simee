@@ -1948,7 +1948,7 @@ device out, and the pop-out's own view is checked in the tests.
 
 A debug-build host that inspects simee's own window, docked beside it. It holds a registry of
 panels (each a type with a view and a JSON `snapshot`): a Console over simee's own log, the State
-of the window and the Actions it dispatched. It is behind the `devtools` Cargo feature, which release builds leave off:
+of the window, the Actions it dispatched and its Elements. It is behind the `devtools` Cargo feature, which release builds leave off:
 
 ```bash
 cd desktop && cargo run --features devtools      # ⌘⌥J (Ctrl+Shift+J on Windows) opens it
@@ -1974,12 +1974,25 @@ scripts/check-devtools-absent.sh --build         # builds the release desktop an
   held one and no more, **Resume** runs the rest in order; closing the host resumes. At most 500 are
   held; a queue that refills while paused drops the newest past that and counts them. The host's own buttons are not `Action`s, so they never enter the ring. Not in the panel
   yet: the API calls each action caused (#3849's Effects), which needs the API seam to name its caller.
+- **Elements (#3850).** The presented frame's element tree (Rune's `Tx::read_elements`, the tree `--tree`
+  prints): key, role, label, text and bounds, searchable and foldable; the host's own elements and the
+  dock wrapper are left out. **Inspect** puts one transparent layer over the app: it outlines the
+  element under the pointer (named, with its size) and a press selects it and turns inspect off.
+  The selected element shows its rect, padding with border, margin, visible clip, scroll offset and
+  layer (opacity, layer opacity, scale), and its computed styles: fill, border and text colors, font
+  and radius, each with the theme token that holds it (`theme.card`, `accent.blue`, `type_::BODY`,
+  `radius::MD`; `(no token)` where the value isn't the theme's). **Key**, **Path** and **Subtree** copy
+  the element's key, its chain of keys from the root, or its subtree as nested JSON. The panel counts
+  unkeyed controls and duplicate keys. Labels and text are redacted and cut to 120 characters, a
+  frame to 1,500 elements. The tree is read only while the panel shows. Not yet: the source
+  `path:line` of an element (Rune doesn't expose a build site), and editing a style.
 - **Free while closed.** Closed, the host draws nothing, polls nothing and wakes nothing.
 - **Persistence.** Dock side, size and the selected panel are the settings' `devtools`.
 - **The API.** The `devtools` method returns a panel's snapshot (`console`: filtered with
   `min_level`, `target`, `find`, `regex`, `case`, `limit`; `actions`: the ring and the gate, cut by
-  `find` (the action's name or summary) and `limit`; `state`: the tree). The window publishes its snapshots to
+  `find` (the action's name or summary) and `limit`; `state`: the tree; `elements`: the tree, cut by `find` and `limit`, with the lint and the
+  selected element; `styles`: the selected element's box and styles with their tokens). The window publishes its snapshots to
   `<state dir>/devtools/host.json`; with no host running (every release build) the method says so.
 
 Not yet: a detached window, the palette's commands and a chord scoped to focus inside the host,
-and panels beyond these three (#3843, #3850, #3851).
+and panels beyond these four (#3843, #3851).

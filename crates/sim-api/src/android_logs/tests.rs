@@ -163,6 +163,11 @@ impl GuestRig {
         GuestRig { root }
     }
 
+    /// The directory the fake guest keeps its files in.
+    pub(crate) fn root_dir(&self) -> &std::path::Path {
+        self.root.path()
+    }
+
     pub(crate) fn adb(&self, serial: &str) -> sim_android::apps::Adb {
         sim_android::apps::Adb {
             adb: self.root.join("adb"),

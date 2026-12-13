@@ -995,6 +995,23 @@ impl crate::a11y::Target for A11yTarget<'_> {
     }
 }
 
+/// `a11y_audit` on an AVD: `a11y_tree`'s dump and `contrast_check`'s screenshot, at the density's dp.
+struct AuditTarget<'a>(A11yTarget<'a>);
+
+impl crate::a11y_audit::Target for AuditTarget<'_> {
+    fn read(&mut self, app: Option<&str>) -> Result<crate::a11y::Reading, String> {
+        crate::a11y::Target::read(&mut self.0, app)
+    }
+
+    fn capture(&mut self) -> Result<sim_core::frame::Frame, String> {
+        self.0.d.screenshot()
+    }
+
+    fn scale(&mut self) -> Option<f64> {
+        crate::contrast::Target::scale(&mut ContrastTarget(self.0.d))
+    }
+}
+
 /// The guest's processes as a settle wait reads them: each one's CPU (all of it counts as
 /// foreground: Android has no QoS split a probe can read, and a guest's background work still
 /// costs the host its vCPU time), with "SpringBoard running" read as the framework up:
@@ -1523,6 +1540,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             crate::backend::refuse_on_bypass(method, p, "on Android")?;
             crate::a11y::run(&mut A11yTarget { android: &android, d: &d }, method, p)
         }
+        "a11y_audit" => {
+            crate::backend::refuse_on_bypass(method, p, "on Android")?;
+            crate::a11y_audit::run_stored(&mut AuditTarget(A11yTarget { android: &android, d: &d }), p)
+        }
         // Touch and buttons (#2452): native is emu's display socket and console, stock `adb shell input`.
         "tap" => {
             // Read once, before either path: a bad request is refused alike on both.
@@ -1748,6 +1769,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::android_mem::METHODS.contains(&m) => crate::android_mem::call(&android, &d, m, p),
         "processes" | "kill" | "exec" => debug(&android, &d, method, p),
         "logs" => crate::android_logs::logs(&android, &d, p),
+        "hang_watch" => crate::android_hang::call(&android, &d, p),
         "crash_reports" => crate::android_crash::crash_reports(&android, &d, p),
         "failures_watch" => crate::android_crash::failures_watch(&android, &d, p),
         "logs_watch" => crate::android_logs::logs_watch(&android, &d, p),

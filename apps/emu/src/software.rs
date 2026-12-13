@@ -113,6 +113,10 @@ pub fn boot(
         eprintln!("emu: software mode: QEMU {major}.{minor} at {}, guest CPU on {on}", qemu.display());
     }
     opts.warn_ignored();
+    if opts.shell {
+        // The console's output is shown; QEMU's serial port isn't fed from stdin yet.
+        eprintln!("emu: -shell: software mode shows the guest console but doesn't send it stdin");
+    }
 
     let stop = Arc::new(AtomicBool::new(false));
     let held = Arc::new(crate::Held::default());
@@ -143,7 +147,7 @@ pub fn boot(
         .for_each(|(f, s)| emu_vmm::pipe::camera::Cameras::global().link(f, s));
     // While an adb server lists this instance the thread follows its device list with no timer
     // (#2722, #2814); once the server goes away or drops it, it re-announces every few seconds.
-    let (console_port, adb_port) = (inst.console_port, inst.console_port + 1);
+    let (console_port, adb_port) = (inst.console_port, inst.adb_port);
     let _ = std::thread::Builder::new().name("adb-announce".into()).spawn(move || {
         loop {
             crate::adb_announce_turn(
@@ -197,7 +201,8 @@ pub fn boot(
     // The stop watcher holds `held` for the life of the process: an early return removes the
     // advertisement through the guard.
     let _advert_guard = crate::AdvertGuard(&held);
-    *held.advert.lock().unwrap_or_else(|e| e.into_inner()) = console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, "");
+    *held.advert.lock().unwrap_or_else(|e| e.into_inner()) =
+        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, inst.adb_port, inst.instance_id.as_deref(), "");
     let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
     println!("emu: {} on emulator-{} (adb port {adb_port})", avd.name, inst.console_port);

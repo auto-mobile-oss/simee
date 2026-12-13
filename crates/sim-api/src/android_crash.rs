@@ -45,7 +45,7 @@ fn parsed(out: &str, app: Option<&str>) -> Vec<sim_core::dropbox::Entry> {
 
 /// Every crash entry DropBox holds (`app`'s alone when given), in no order, and the tags whose
 /// dumps reached [`DUMP`]'s cap.
-fn entries(
+pub(crate) fn entries(
     adb: &sim_android::apps::Adb,
     app: Option<&str>,
     limits: sim_android::procs::ExecLimits,

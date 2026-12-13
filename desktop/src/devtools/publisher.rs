@@ -40,6 +40,9 @@ fn snapshots() -> Vec<(&'static str, serde_json::Value)> {
     if let Some(tree) = super::lock(&super::state::PUBLISHED).clone() {
         out.push(("state", serde_json::json!({"panel": "state", "version": sim_core::devtools::SNAPSHOT_VERSION, "tree": tree})));
     }
+    if let Some(snapshot) = super::lock(&super::elements::PUBLISHED).clone() {
+        out.push(("elements", snapshot));
+    }
     out
 }
 

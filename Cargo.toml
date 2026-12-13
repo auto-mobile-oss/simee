@@ -31,6 +31,7 @@ sim-coresim = { package = "simee-coresim", path = "crates/sim-coresim", version 
 sim-debug = { package = "simee-debug", path = "crates/sim-debug", version = "=0.5.1" }
 sim-api-core = { package = "simee-api-core", path = "crates/sim-api-core", version = "=0.5.1" }
 sim-prefs-links = { package = "simee-prefs-links", path = "crates/sim-prefs-links", version = "=0.5.1" }
+sim-api-tooling = { package = "simee-api-tooling", path = "crates/sim-api-tooling", version = "=0.5.1" }
 sim-api-camera = { package = "simee-api-camera", path = "crates/sim-api-camera", version = "=0.5.1" }
 sim-api = { package = "simee-api", path = "crates/sim-api", version = "=0.5.1" }
 sim-mcp = { package = "simee-mcp", path = "crates/sim-mcp", version = "=0.5.1" }
@@ -94,6 +95,8 @@ crc32fast = { version = "1", default-features = false, features = ["std"] }
 # zlib-rs: ~2x miniz_oxide's inflate on a gzip kernel; runtime_detection lets it use the CPU's
 # crc32 instructions.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+# xz decoding for the in-process xip reader (sim-apple-tooling's `xip`, #3662): pure Rust, no C.
+lzma-rs = { version = "0.3", default-features = false }
 # Reading the SDK's zip archives (emu-sdk's `archive`, #3671): one code path on every host, so
 # Windows (no `unzip`) and minimal Linux images provision too. Inflate through flate2 above.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

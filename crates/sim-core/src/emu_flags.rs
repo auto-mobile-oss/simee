@@ -153,17 +153,14 @@ pub const HARMLESS_SWITCH: &[&str] = &[
 ];
 
 pub const UNSUPPORTED_VALUE: &[&str] = &[
-    "ports",
     "packet-streamer-endpoint",
     "feature",
     "virtualscene-poster",
     "dns-server",
     "http-proxy",
     "timezone",
-    "shell-serial",
     "snapshot",
     "snapstorage",
-    "id",
     "selinux",
     "radio",
     "cache-size",
@@ -193,7 +190,6 @@ pub const UNSUPPORTED_VALUE: &[&str] = &[
     "gnss-file-path",
     "gnss-grpc-port",
     "multidisplay",
-    "android-serialno",
     "append-userspace-opt",
     "avd-arch",
     "modem-simulator-port",
@@ -215,12 +211,10 @@ pub const UNSUPPORTED_VALUE: &[&str] = &[
 ];
 
 pub const UNSUPPORTED_SWITCH: &[&str] = &[
-    "shell",
     "snapshot-list",
     "no-passive-gps",
     "no-sim",
     "webcam-list",
-    "delay-adb",
     "force-snapshot-load",
     "netsim",
     "no-netsim",
@@ -293,8 +287,80 @@ pub fn class_of_entry(entry: &str) -> Class {
     lookup(name).map_or(Class::Unsupported, |s| s.class)
 }
 
+/// `-ports <console>,<adb>` (#3594): the two ports, independent of each other. Stock takes two
+/// distinct ports from 5554 up to 65535; the console one is the `emulator-<port>` serial.
+pub fn parse_ports(v: &str) -> Result<(u16, u16), String> {
+    let bad = || format!("-ports takes <console>,<adb> (two different ports, {PORT_MIN} to 65535): {v:?}");
+    let (c, a) = v.split_once(',').ok_or_else(bad)?;
+    let port = |t: &str| t.trim().parse::<u16>().ok().filter(|p| *p >= PORT_MIN);
+    match (port(c), port(a)) {
+        (Some(c), Some(a)) if c != a => Ok((c, a)),
+        _ => Err(bad()),
+    }
+}
+
+/// The lowest port stock's `-port` and `-ports` accept.
+pub const PORT_MIN: u16 = 5554;
+
+/// `-android-serialno <serial>` (#3594): the guest's `ro.serialno`. Android serials are printable
+/// ASCII with no spaces, at most 64 bytes; a quote would end the bootconfig value.
+pub fn parse_serialno(v: &str) -> Result<String, String> {
+    if v.is_empty() || v.len() > 64 || !v.bytes().all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\') {
+        return Err(format!("-android-serialno takes 1 to 64 printable characters, no spaces or quotes: {v:?}"));
+    }
+    Ok(v.to_owned())
+}
+
+/// `-shell-serial <device>` (#3594): whether it asks for the console on this terminal. Only
+/// `stdio` (stock: "identical to `-shell`") is supported; stock's other character devices
+/// (`tcp::4444,server,nowait`, `fdpair:3:6`, ...) are refused, naming what is.
+pub fn parse_shell_serial(v: &str) -> Result<bool, String> {
+    match v {
+        "stdio" => Ok(true),
+        _ => Err(format!("-shell-serial {v}: emu supports only stdio (the same as -shell), not stock's other character devices")),
+    }
+}
+
+/// `-id <name>` (#3594): the instance id discovery files show. Same alphabet as an AVD name, since
+/// it lands in an `.ini` line.
+pub fn parse_instance_id(v: &str) -> Result<String, String> {
+    if v.is_empty() || v.len() > 64 || !v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) {
+        return Err(format!("-id takes 1 to 64 letters, digits, '_', '-' or '.': {v:?}"));
+    }
+    Ok(v.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shell_serial_takes_stdio_only() {
+        assert_eq!(parse_shell_serial("stdio"), Ok(true));
+        for v in ["tcp::4444,server,nowait", "fdpair:3:6", "", "STDIO"] {
+            assert!(parse_shell_serial(v).is_err_and(|e| e.contains("only stdio")), "{v}");
+        }
+    }
+
+    #[test]
+    fn ports_are_two_distinct_ports() {
+        assert_eq!(parse_ports("5600,5601"), Ok((5600, 5601)));
+        assert_eq!(parse_ports("5600,5700"), Ok((5600, 5700)));
+        for bad in ["5600", "5600,5600", "5600,", ",5601", "5553,5601", "5600,70000", "a,b", "5600,5601,5602"] {
+            assert!(parse_ports(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn serial_and_id_values_are_checked() {
+        assert_eq!(parse_serialno("FARM-0042"), Ok("FARM-0042".into()));
+        for bad in ["", "a b", "a\"b", &"x".repeat(65)] {
+            assert!(parse_serialno(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse_instance_id("ci_1.a-b"), Ok("ci_1.a-b".into()));
+        for bad in ["", "a b", "a=b", "a\nb"] {
+            assert!(parse_instance_id(bad).is_err(), "{bad}");
+        }
+    }
+
     use super::*;
 
     #[test]

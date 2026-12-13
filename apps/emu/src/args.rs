@@ -28,7 +28,9 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
   -channel CHANNEL  with -provision and -list-images: also take images from beta, dev or canary
   -provision-renderer
                     install or update just the renderer: lib64 of the emulator package, into
-                    $ANDROID_HOME/simee/renderer/<revision>; both then initialize the renderer
+                    $ANDROID_HOME/simee/renderer/<revision>, and the pinned gfxstream fork
+                    release over it, into simee/renderer-fork/<tag> (SHA-256 checked); Google's
+                    loads unless SIMEE_RENDERER_SOURCE=fork; both then initialize the renderer
                     once, so its Metal shaders are cached before the first boot
   -provision-dhu    install Google's Android Auto Desktop Head Unit (extras;google;auto) into
                     $ANDROID_HOME/extras/google/auto, only when asked; it is under the SDK license,
@@ -72,6 +74,10 @@ options:
   -cores N          vCPUs (default: hw.cpu.ncore)
   -memory MB        guest RAM (default: hw.ramSize)
   -port N           console port; adb uses N+1
+  -ports C,A        console port C and adb port A, independent of each other (the later of -port and -ports wins)
+  -id NAME          the instance id discovery files show (avd.id)
+  -android-serialno S
+                    the guest's ro.serialno (default EMULATOR0EMURS0)
   -report-console S send the bound console port to S before the guest starts, as stock does:
                     tcp:<port>[,server][,max=<seconds>][,ipv6] or unix:<path>[,server][,max=<seconds>]
                     (the port as decimal text, then the connection closes; a client tries once a
@@ -79,6 +85,12 @@ options:
   -quit-after-boot T
                     exit 0 as soon as the guest reports boot completed (T, a positive number of
                     seconds, is checked; as in stock, it never ends a boot early)
+  -delay-adb        hold adb clients (the device shows offline) until the guest reports boot
+                    completed, as stock's help says (stock 37.2.13 doesn't hold vsock adbd)
+  -shell            the guest console on this terminal: stdin goes to it, its output to stdout,
+                    and init is asked to start its console shell there (androidboot.console)
+  -shell-serial stdio
+                    the same as -shell; stock's other devices (tcp:..., fdpair:...) are refused
   -read-only        keep every disk write in memory (several instances per AVD)
   -wipe-data        reset user data before booting
   -show-kernel      print the guest console, every kernel and init message (without it the
@@ -274,11 +286,21 @@ pub struct Opts {
     pub props: Vec<(String, String)>,
     /// `-sensors-on-change`: the sensor feed sends on enable and change, not every tick.
     pub sensors_on_change: bool,
+    /// `-ports <console>,<adb>`: the adb port; `port` holds the console one.
+    pub adb_port: Option<u16>,
+    /// `-id <name>`: the instance id the running-instance advertisement shows.
+    pub instance_id: Option<String>,
+    /// `-android-serialno <serial>`: the guest's `ro.serialno`.
+    pub serialno: Option<String>,
     /// `-report-console <socket>`: where the bound console port is sent before the guest starts.
     pub report_console: Option<emu_proto::report_console::Spec>,
     /// `-quit-after-boot <timeout>`: exit 0 once the guest has booted (`quit_after_boot.rs`; the
     /// timeout is checked, and, as in stock, never ends a boot early).
     pub quit_after_boot: Option<u32>,
+    /// `-delay-adb`: adb clients wait until the guest reports boot completed.
+    pub delay_adb: bool,
+    /// `-shell`, `-shell-serial stdio`: the guest console on this terminal.
+    pub shell: bool,
     /// Flags accepted for compatibility but not implemented.
     pub ignored: Vec<String>,
     /// `-strict-flags`: any ignored flag is an error.
@@ -349,7 +371,19 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             }
             "cores" => o.cores = Some(value(flag)?.parse()?),
             "memory" => o.memory_mb = Some(value(flag)?.parse()?),
-            "port" => o.port = Some(value(flag)?.parse()?),
+            "port" => {
+                o.port = Some(value(flag)?.parse()?);
+                o.adb_port = None;
+            }
+            "ports" => {
+                let (c, a) = stock_flags::parse_ports(&value(flag)?).map_err(anyhow::Error::msg)?;
+                (o.port, o.adb_port) = (Some(c), Some(a));
+            }
+            "id" => o.instance_id = Some(stock_flags::parse_instance_id(&value(flag)?).map_err(anyhow::Error::msg)?),
+            "android-serialno" => o.serialno = Some(stock_flags::parse_serialno(&value(flag)?).map_err(anyhow::Error::msg)?),
+            "delay-adb" => o.delay_adb = true,
+            "shell" => o.shell = true,
+            "shell-serial" => o.shell = stock_flags::parse_shell_serial(&value(flag)?).map_err(anyhow::Error::msg)?,
             "read-only" => o.read_only = true,
             "wipe-data" => o.wipe_data = true,
             "show-kernel" => o.show_kernel = true,
@@ -1009,7 +1043,7 @@ mod tests {
         assert_eq!(o.ignored, ["-snapshot snap", "-dns-server 8.8.8.8", "-http-proxy h:1", "-timezone UTC", "-no-skin"]);
         assert_eq!(o.port, Some(5570), "a switch takes no value");
         // A value the table doesn't expect stays with its flag.
-        assert_eq!(p("-avd x -shell tty0").ignored, ["-shell tty0"]);
+        assert_eq!(p("-avd x -no-sim tty0").ignored, ["-no-sim tty0"]);
         // The stock flags emu acts on are never ignored.
         let o = p("-avd x -noaudio -studio-params /tmp/x -is-restart");
         assert!(o.no_audio);
@@ -1122,6 +1156,31 @@ mod tests {
                 assert!(section.contains(&format!("`-{name}`")), "docs/android.md's SDK emulator flags table lacks `-{name}`");
             }
         }
+    }
+
+    /// `-delay-adb`, `-shell` and `-shell-serial stdio` are acted on (#3594); another
+    /// `-shell-serial` device is refused.
+    #[test]
+    fn delay_adb_and_the_shell_flags_are_acted_on() {
+        let o = p("-avd x -delay-adb -shell");
+        assert!(o.delay_adb && o.shell && o.ignored.is_empty(), "{o:?}");
+        let o = p("-avd x -shell-serial stdio");
+        assert!(o.shell && o.ignored.is_empty(), "{o:?}");
+        assert!(err("-avd x -shell-serial tcp::4444,server,nowait").contains("-shell-serial"));
+    }
+
+    /// `-ports`, `-id` and `-android-serialno` are acted on (#3594), and bad values are refused.
+    #[test]
+    fn ports_id_and_serialno_are_parsed() {
+        let o = p("-avd x -ports 5600,5701 -id farm-1 -android-serialno SER123");
+        assert_eq!((o.port, o.adb_port), (Some(5600), Some(5701)));
+        assert_eq!(o.instance_id.as_deref(), Some("farm-1"));
+        assert_eq!(o.serialno.as_deref(), Some("SER123"));
+        assert!(o.ignored.is_empty(), "{:?}", o.ignored);
+        assert_eq!(p("-avd x -port 5570").adb_port, None);
+        assert!(err("-avd x -ports 5600").contains("-ports"));
+        assert!(err("-avd x -id a=b").contains("-id"));
+        assert!(err("-avd x -android-serialno a/b\"c").contains("-android-serialno"));
     }
 
     /// `-report-console` and `-quit-after-boot` are acted on (#3594), not ignored, and a bad value

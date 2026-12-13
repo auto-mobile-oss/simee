@@ -29,14 +29,20 @@ expect("repo= steps out of it", here_vars('repo=$(cd "$(dirname "$0")/.." && pwd
 
 # (path, jobs it needs); every other job must be false. Paths exist in this tree.
 cases = [
-    ("docs/android.md", set()),
+    ("docs/roadmap-android.md", set()),
     ("AGENTS.md", set()),
     ("docs/mcp.md", {"lint", "mac", "linux"}),  # sim-mcp's tests read its tool table
     (".github/workflows/windows.yml", set()),
     (".github/workflows/cache-prune.yml", set()),
     (".github/workflows/ci.yml", set(cs.JOBS)),
     ("Cargo.lock", {"lint", "mac", "emu", "streaming", "kvm", "arm64", "linux", "desktop_mac", "streaming_mac"}),
-    ("desktop/src/main.rs", {"desktop", "desktop_mac"}),  # no `linux`: the gate skips clippy and the tests for it
+    ("desktop/src/main.rs", {"desktop", "desktop_mac"}),
+    # The CLI test that checks every `simee ...` command in shipped text reads desktop/src at run
+    # time (#3951): a file that names one runs `linux` (#3945's empty_state.rs), one that doesn't doesn't.
+    ("docs/android.md", {"linux"}),  # apps/emu's tests read it at run time
+    ("ondevice/test/fixtures/prototype-bundle/corpus.json", {"linux", "ondevice"}),  # sim-prototype's tests
+    ("desktop/src/a11y_audit.rs", {"desktop", "desktop_mac"}),
+    ("desktop/src/empty_state.rs", {"desktop", "desktop_mac", "linux"}),  # no `linux`: the gate skips clippy and the tests for it
     ("website/src/main.rs", set()),  # nor `lint` or `linux`: a separate workspace
     ("desktop/Cargo.lock", {"desktop", "desktop_mac"}),
     ("desktop/.config/nextest.toml", {"desktop", "desktop_mac"}),

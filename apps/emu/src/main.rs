@@ -702,6 +702,23 @@ fn boot(
     software::boot(env, name, opts, signals, launched)
 }
 
+/// `-shell`: what is typed on stdin goes to the guest console until stdin ends. The terminal
+/// stays as it is (line editing, and Ctrl-C stops the emulator, as stock's help says). `push`
+/// waits while no console is attached or the guest hasn't read what it has, so this thread stops
+/// reading and the rest stays in the pipe.
+#[cfg(hv)]
+fn shell_stdin(stdin: &mut impl std::io::Read, input: &emu_vmm::devices::pl011::ConsoleIn) {
+    let mut buf = [0u8; 256];
+    loop {
+        match stdin.read(&mut buf) {
+            Ok(0) => return,
+            Ok(n) => input.push(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
+}
+
 /// Boots the AVD and runs it until the guest powers off or a signal arrives.
 #[cfg(hv)]
 fn boot(
@@ -804,7 +821,7 @@ fn boot(
         // of an instance above 5585, so it's told again: while a server lists this instance, the
         // thread follows its device list and sleeps with no timer (#2722); once the server goes
         // away or drops it, it re-announces every few seconds until one lists it again.
-        let (console_port, adb_port) = (inst.console_port, inst.console_port + 1);
+        let (console_port, adb_port) = (inst.console_port, inst.adb_port);
         let _ = std::thread::Builder::new().name("adb-announce".into()).spawn(move || {
             emu_hvf::host::set_qos(emu_hvf::host::Qos::Utility);
             loop {
@@ -884,11 +901,11 @@ fn boot(
         }
     };
     *held.advert.lock().unwrap_or_else(|e| e.into_inner()) =
-        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, &grpc_lines);
+        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, inst.adb_port, inst.instance_id.as_deref(), &grpc_lines);
     // Live display + input for the desktop app (<avd>/simee/display.sock).
     let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
-    println!("emu: {} on emulator-{} (adb port {})", avd.name, inst.console_port, inst.console_port + 1);
+    println!("emu: {} on emulator-{} (adb port {})", avd.name, inst.console_port, inst.adb_port);
     let mut cfg = inst.machine_config(opts, launched)?;
     emu_vmm::launch::mark("boot plan built (disks, patches, command line)");
     announce_fold_at_boot(&mut cfg, fold.clone());
@@ -898,6 +915,9 @@ fn boot(
     // for it to finish) before it returns.
     if let Some(gpu) = inst.gpu_spec(opts) {
         emu_vmm::start_renderer(gpu);
+    }
+    if let Some(input) = inst.console_in.clone() {
+        let _ = std::thread::Builder::new().name("shell-stdin".into()).spawn(move || shell_stdin(&mut std::io::stdin().lock(), &input));
     }
     if opts.quit_after_boot.is_some() {
         let stopping = stop.clone();

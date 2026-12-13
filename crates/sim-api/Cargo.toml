@@ -54,6 +54,8 @@ sim-api-core.workspace = true
 sim-prefs-links.workspace = true
 # `camera_sources`, `camera_link`, `camera_unlink` and `camera_links` (`simee-api-camera`, #3423).
 sim-api-camera.workspace = true
+# `tooling_*`, `storage`, `reclaim` and `storage_mark`: host tooling and storage, below the table (#3425).
+sim-api-tooling.workspace = true
 sim-plan.workspace = true
 sim-trace.workspace = true
 sim-recording.workspace = true
@@ -92,9 +94,6 @@ rusqlite.workspace = true
 [target.'cfg(windows)'.dependencies]
 # The API's transport on Windows: a named pipe only its owner can open (`src/transport.rs`).
 sim-winpipe = { workspace = true, features = ["pipe"] }
-# `doctor` and Android setup's probe of the Windows Hypervisor Platform (#3671): the platform's
-# DLLs are looked up at runtime, so linking it never stops simee starting on a host without them.
-emu-whpx.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 sim-winpipe = { workspace = true, features = ["testing"] }
@@ -103,6 +102,7 @@ sim-winpipe = { workspace = true, features = ["testing"] }
 sim-api-core = { workspace = true, features = ["testing"] }
 sim-prefs-links = { workspace = true, features = ["testing"] }
 sim-api-camera = { workspace = true, features = ["testing"] }
+sim-api-tooling = { workspace = true, features = ["testing"] }
 sim-android = { workspace = true, features = ["testing"] }
 # `prototype`'s tests: a fake CtrlProxy on a loopback socket.
 tungstenite.workspace = true

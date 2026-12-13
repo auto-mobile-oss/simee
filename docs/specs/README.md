@@ -17,8 +17,15 @@ lock; a connection lease's holder is gone). Expiry is an event. The maintainer c
 lease, reverts its journal under the device lock, frees the lease, and can crash and resume.
 
 Not modeled yet: host-key stacks, the release's reread-and-retry ("Lock order"), several devices,
-real time. The proptest conformance test that drives `sim_core::broker` through the spec's actions
-(#2461) is not here: that module is not on `main`.
+real time. The conformance test is `crates/sim-core/src/broker/conformance.rs`, a proptest in
+`cargo t`. It drives real Rust through random sequences of the spec's actions: `device_lease::Leases`
+(acquire, renew, release, the gate's `check`, expiry by clock, a closed connection) and
+`recovery::decide` (claim, resume, the resume budget, finish, a live claim left alone), and checks
+`NoRevive`, the resume bound and `RevertComplete` after each step. The device lock, the journal,
+the device's writes and the store that applies an `Action` are the test's own transcription of the
+spec. So findings 1 and 3 (a plain acquire and the release's revert take the device lock, which
+lives in `sim-api`'s `device_queue`) and `NoForeignWrite` are not exercised by Rust there; the TLC
+configs are their check. It ties the spec to the Rust without proving the code matches the model.
 
 The file-backed table (#3334) needs no change to this model. Each table operation (acquire, renew,
 release, force, a gate check) runs under one exclusive file lock after dead processes' connection
