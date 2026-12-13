@@ -325,7 +325,7 @@ small jobs, two stay jobs:
   secret, and `plan` runs the pull request's scripts, so folding it would put the secret in a job
   that runs pull request code (docs/development.md "Self-hosted Mac runners"). `lint-test` waits for
   `plan` and `mac-route` side by side.
-- `mac-runner-queue` stays: it polls for up to 15 minutes and runs only for a self-hosted route.
+- `mac-runner-queue` stayed here at first; it polled for up to 15 minutes on a Linux runner and is gone: `ci-ok` reports each self-hosted job's wait in one read (#3952).
 
 `checks` is beside `plan` on purpose. The first version put `fmt` and `docs-scripts` in `plan`: `plan` then took 2 min 28 s (run 48401740150) against 38 s for `changes`, and the first
 heavy job (`linux`) started 151 s after the run's first job was created instead of 38 s, with a lint

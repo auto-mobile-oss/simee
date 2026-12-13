@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # needs: jq
-# Tests for scripts/ci/mac-pool-routing.sh, scripts/ci/mac-queue-watchdog.sh and
+# Tests for scripts/ci/mac-pool-routing.sh, scripts/ci/mac-queue-wait.sh and
 # scripts/ci/self-hosted-mac.sh against stub gh, timeout, clock, sleep and xcrun (jq is the real
 # one), plus checks of how ci.yml and the actions wire them, so they run on any host
 # with bash and jq:
@@ -27,7 +27,7 @@ is() { if "$@"; then echo ok; else echo no; fi; }
 
 # gh prints $FAKE_GH_RESPONSE (a file) and logs its arguments and token, or fails when
 # FAKE_GH_FAIL is set. timeout drops its options and duration and runs the rest. The clock reads
-# $work/now and sleep advances it, so the watchdog's minutes pass at once.
+# $work/now and sleep advances it, so a wait's minutes pass at once.
 bin="$work/bin"
 mkdir -p "$bin"
 cat >"$bin/gh" <<'EOF'
@@ -64,13 +64,8 @@ cat >"$bin/fake-date" <<'EOF'
 #!/usr/bin/env bash
 cat "$FAKE_NOW"
 EOF
-cat >"$bin/fake-sleep" <<'EOF'
-#!/usr/bin/env bash
-echo $(($(cat "$FAKE_NOW") + $1)) >"$FAKE_NOW"
-echo "$1" >>"$FAKE_SLEEPS"
-EOF
 chmod +x "$bin"/*
-export PATH="$bin:$PATH" FAKE_GH_LOG="$work/gh.log" FAKE_NOW="$work/now" FAKE_SLEEPS="$work/sleeps"
+export PATH="$bin:$PATH" FAKE_GH_LOG="$work/gh.log" FAKE_NOW="$work/now"
 
 # --- mac-pool-routing.sh ---
 
@@ -286,16 +281,17 @@ runners "$(runner simee-mac-1 online true simee-mac)" "$(runner simee-mac-2 onli
 queue
 check "an idle runner: self-hosted with nothing counted" "$(is test "$(routes self-hosted && echo y)" = y -a -z "$(grep 'workflows/ci.yml/runs' "$FAKE_GH_LOG")")"
 
-# --- mac-queue-watchdog.sh ---
+# --- mac-queue-wait.sh ---
 
 # The clock starts at 2026-11-29T10:00:00Z (1795946400).
 t0=1795946400
-job() { # name status created-at label...
-  local name=$1 status=$2 created=$3
-  shift 3
-  local labels
+job() { # name status created-at started-at label...  (started-at "-" for none)
+  local name=$1 status=$2 created=$3 started=$4
+  shift 4
+  local labels st=null
   labels=$(printf '"%s",' "$@")
-  printf '{"id":1,"name":"%s","status":"%s","created_at":"%s","labels":[%s]}' "$name" "$status" "$created" "${labels%,}"
+  [ "$started" = - ] || st="\"$started\""
+  printf '{"id":1,"name":"%s","status":"%s","created_at":"%s","started_at":%s,"labels":[%s]}' "$name" "$status" "$created" "$st" "${labels%,}"
 }
 jobs_page() {
   local IFS=,
@@ -303,40 +299,44 @@ jobs_page() {
 }
 watch() {
   echo "$t0" >"$FAKE_NOW"
-  rm -f "$work/summary" "$FAKE_SLEEPS" "$FAKE_GH_LOG"
+  rm -f "$work/summary" "$FAKE_GH_LOG"
   out=$(env GH_TOKEN=t GITHUB_REPOSITORY=auto-mobile-oss/simee GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=2 \
     GITHUB_STEP_SUMMARY="$work/summary" FAKE_GH_RESPONSE="$work/jobs.json" \
-    MAC_QUEUE_NOW_CMD=fake-date MAC_QUEUE_SLEEP_CMD=fake-sleep "$@" bash "$here/mac-queue-watchdog.sh" 2>&1)
+    MAC_QUEUE_NOW_CMD=fake-date "$@" bash "$here/mac-queue-wait.sh" 2>&1)
   status=$?
 }
 
-jobs_page "$(job lint-test queued 2026-11-29T09:40:00Z self-hosted simee-mac)" "$(job fmt completed 2026-11-29T09:00:00Z ubuntu-latest)"
+jobs_page "$(job lint-test completed 2026-11-29T09:40:00Z 2026-11-29T10:00:30Z self-hosted simee-mac)" "$(job fmt completed 2026-11-29T09:00:00Z 2026-11-29T09:30:00Z ubuntu-latest)"
 watch
-check "a job queued 20 minutes is reported" "$(is grep -q '^::warning title=Self-hosted Mac queue::lint-test (self-hosted, simee-mac) has waited 20 minutes' <<<"$out")"
-check "the report goes to the summary" "$(is grep -q 'lint-test (self-hosted, simee-mac) has waited 20 minutes' "$work/summary")"
+check "a job that waited 20.5 minutes is reported" "$(is grep -q '^::warning title=Self-hosted Mac queue::lint-test (self-hosted, simee-mac) waited 20 min 30 s for a runner' <<<"$out")"
+check "the wait goes to the summary" "$(is grep -q 'lint-test (self-hosted, simee-mac) waited 20 min 30 s' "$work/summary")"
+check "a hosted job's wait is not reported" "$(is test -z "$(grep 'fmt' <<<"$out")")"
 check "a report still exits 0 (advisory)" "$(is test "$status" -eq 0)"
-check "it reads this run attempt's jobs" "$(is grep -q 'actions/runs/42/attempts/2/jobs' "$FAKE_GH_LOG")"
+check "it reads this run attempt's jobs, once" "$(is test "$(grep -c 'actions/runs/42/attempts/2/jobs' "$FAKE_GH_LOG")" = 1)"
 
-jobs_page "$(job lint-test queued 2026-11-29T09:58:00Z self-hosted simee-mac)"
-watch MAC_QUEUE_STUCK_SECONDS=300
-check "a job queued 2 minutes is reported once it passes the threshold" "$(is grep -q 'has waited 5 minutes' <<<"$out")"
-check "it polled every 30 s until then" "$(is test "$(sort -u "$FAKE_SLEEPS")" = 30)"
-
-jobs_page "$(job lint-test in_progress 2026-11-29T09:40:00Z self-hosted simee-mac)" "$(job emu-desktop queued 2026-11-29T09:00:00Z macos-26)"
+jobs_page "$(job lint-test completed 2026-11-29T09:58:00Z 2026-11-29T09:59:00Z self-hosted simee-mac)"
 watch
-check "nothing self-hosted queued: it stops after a second look" "$(is test "$status" -eq 0 -a "$(wc -l <"$FAKE_SLEEPS" | tr -d ' ')" = 1)"
-check "a hosted job's wait is not reported" "$(is test -z "$(grep '::warning' <<<"$out")")"
+check "a short wait is stated, not warned" "$(is test -z "$(grep '::warning' <<<"$out")" -a -n "$(grep 'waited 1 min 0 s' "$work/summary")")"
+watch MAC_QUEUE_STUCK_SECONDS=60
+check "a lower threshold warns on the same wait" "$(is grep -q '^::warning' <<<"$out")"
+
+jobs_page "$(job lint-test queued 2026-11-29T09:40:00Z - self-hosted simee-mac)"
+watch
+check "a job still queued counts its wait so far" "$(is test -n "$(grep 'waited 20 min 0 s' <<<"$out")" -a -n "$(grep '::warning' <<<"$out")")"
+
+jobs_page "$(job lint-test skipped 2026-11-29T09:40:00Z - self-hosted simee-mac)"
+watch
+check "a job that never started has no wait to report" "$(is test "$status" -eq 0 -a -z "$out")"
 
 echo 'garbage' >"$work/jobs.json"
-watch MAC_QUEUE_STUCK_SECONDS=120
-check "an unreadable answer warns and stops at the time bound" "$(is test "$status" -eq 0 -a -n "$(grep 'still watching' <<<"$out")" -a -n "$(grep 'time bound' <<<"$out")")"
-
+watch
+check "an unreadable answer warns and exits 0" "$(is test "$status" -eq 0 -a -n "$(grep 'not checked' <<<"$out")")"
 watch GH_TOKEN=
 check "no token: warns, exits 0" "$(is test "$status" -eq 0 -a -n "$(grep 'not checked' <<<"$out")")"
-watch MAC_QUEUE_POLL_SECONDS=0
-check "a bad interval: warns, exits 0" "$(is test "$status" -eq 0 -a -n "$(grep 'not checked' <<<"$out")")"
+watch MAC_QUEUE_STUCK_SECONDS=0
+check "a bad threshold: warns, exits 0" "$(is test "$status" -eq 0 -a -n "$(grep 'not checked' <<<"$out")")"
 
-jobs_page "$(job 'evil %0A::error::x' queued 2026-11-29T09:00:00Z self-hosted simee-mac)"
+jobs_page "$(job 'evil %0A::error::x' completed 2026-11-29T09:00:00Z 2026-11-29T09:59:00Z self-hosted simee-mac)"
 watch
 check "a job name can't inject a workflow command" "$(is grep -q 'evil %250A::error::x' <<<"$out")"
 
@@ -598,8 +598,10 @@ check "ci.yml: only lint-test can run on the owner's Mac" "$(is test "$(grep -c 
 # failed, and never able to change ci-ok's result.
 ok_job=$(job ci-ok)
 check "ci.yml: there is no separate mac-runner-lost job" "$(is test -z "$(job mac-runner-lost)")"
-check "ci.yml: ci-ok runs the lost-runner script, always, only for a self-hosted route" "$(is test "$(grep -cE "^      - if: always\(\) && needs.mac-route.outputs.mac_lint_test == 'self-hosted'$|^        run: bash scripts/ci/mac-runner-lost.sh$" <<<"$ok_job")" = 3)"
-check "ci.yml: ci-ok's lost-runner steps can't fail it" "$(is test "$(grep -c 'continue-on-error: true' <<<"$ok_job")" = 2)"
+check "ci.yml: ci-ok runs the lost-runner script, always, only for a self-hosted route" "$(is test "$(grep -cE "^      - if: always\(\) && needs.mac-route.outputs.mac_lint_test == 'self-hosted'$|^        run: bash scripts/ci/mac-runner-lost.sh$" <<<"$ok_job")" = 5)"
+check "ci.yml: ci-ok reads each self-hosted job's wait once, after the jobs" "$(is grep -qxF '        run: bash scripts/ci/mac-queue-wait.sh' <<<"$ok_job")"
+check "ci.yml: ci-ok's advisory steps can't fail it" "$(is test "$(grep -c 'continue-on-error: true' <<<"$ok_job")" = 4)"
+check "ci.yml: no job polls for the queue (mac-runner-queue held a runner, #3952)" "$(is test -z "$(job mac-runner-queue)" -a -z "$(grep -rn 'mac-queue-watchdog' "$ci")")"
 check "ci.yml: ci-ok may read Actions" "$(is grep -qE '^      actions: read' <<<"$ok_job")"
 check "ci.yml: ci-ok waits for plan and mac-route" "$(is grep -qE '^    needs: \[plan, mac-route,' <<<"$ok_job")"
 check "ci.yml: ci-ok waits for checks" "$(is grep -qE '^    needs: .*checks' <<<"$ok_job")"
@@ -607,7 +609,6 @@ check "ci.yml: ci-ok waits for lint-test" "$(is grep -qE '^    needs: .*lint-tes
 check "ci.yml: mac-route doesn't wait for plan, which runs the pull request's scripts" "$(is test -z "$(grep -E '^    needs:' <<<"$route_job")")"
 checks_job=$(job checks)
 check "ci.yml: fmt and docs-scripts are one checks job, beside plan" "$(is test -z "$(job fmt)$(job docs-scripts)$(job changes)" -a -n "$(grep 'cargo fmt --all --check' <<<"$checks_job")" -a -n "$(grep 'scripts/lint.sh' <<<"$checks_job")" -a -z "$(grep -E '^    needs:' <<<"$checks_job")")"
-check "ci.yml: mac-runner-queue waits for plan and mac-route, as lint-test does" "$(is grep -qE '^    needs: \[plan, mac-route\]' <<<"$(job mac-runner-queue)")"
 action="$root/.github/actions/rust-toolchain/action.yml"
 # shellcheck disable=SC2016 # $COMPONENTS is matched literally
 check "rust-toolchain: on the Mac it checks, never installs" "$(is grep -qF 'run: bash scripts/ci/self-hosted-mac.sh toolchain $COMPONENTS' "$action")"
