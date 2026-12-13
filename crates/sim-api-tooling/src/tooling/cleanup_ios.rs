@@ -36,8 +36,20 @@ pub struct AppleView<'a> {
     pub delete_runtime: &'a dyn Fn(&str) -> Result<(), String>,
     pub minute: Option<u32>,
     pub now: SystemTime,
-    /// The working directory's `.simee/tooling.toml` pins (#3663), empty when there is none.
-    pub project: ProjectPins,
+    /// The working directory's `.simee/tooling.toml` pins (#3663), empty when there is none; `Err` when
+    /// the file can't be read, which keeps every runtime.
+    pub project: Result<ProjectPins, String>,
+}
+
+impl AppleView<'_> {
+    /// Why a project pin keeps this `sim_runtime` item: a pin names it, or the pin file is broken
+    /// and what it pins is unknown.
+    fn pinned(&self, item: &Value) -> Option<String> {
+        match &self.project {
+            Ok(p) => p.keeps(item),
+            Err(e) => Some(format!("{e}: fix it; no runtime is deleted while what the project pins is unknown")),
+        }
+    }
 }
 
 /// A device's cache and temp directories: `data/<container root>/<container>/<cleared dir>`, each a
@@ -111,7 +123,7 @@ fn plan_for(v: &AppleView, rules: &Rules, o: &Options, inv: &Value) -> (Vec<Cand
                 if let Some(why) = rules_of::runtime_kept(item, ctx)
                     .or_else(|| protection(rules, id))
                     .or_else(|| build_protection(rules, item))
-                    .or_else(|| v.project.keeps(item))
+                    .or_else(|| v.pinned(item))
                 {
                     keep(why);
                     continue;
@@ -191,11 +203,8 @@ fn run_one(v: &AppleView, rules: &Rules, o: &Options, c: &Candidate, fresh: &BTr
         let status = if c.kind == "sim_runtime" { "already_done" } else { "gone" };
         return result(c, status, json!({"reason": "the inventory no longer lists it: nothing was changed"}));
     };
-    let kept = if c.kind == "sim_cache" {
-        rules_of::device_kept(item)
-    } else {
-        rules_of::runtime_kept(item, ctx).or_else(|| v.project.keeps(item))
-    };
+    let kept =
+        if c.kind == "sim_cache" { rules_of::device_kept(item) } else { rules_of::runtime_kept(item, ctx).or_else(|| v.pinned(item)) };
     if let Some(why) = kept {
         let status = match item["in_use"].as_bool() {
             Some(true) => "busy",

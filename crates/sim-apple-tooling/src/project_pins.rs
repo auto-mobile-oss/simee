@@ -70,12 +70,12 @@ impl std::fmt::Display for PinsError {
 
 impl std::error::Error for PinsError {}
 
-const OSES: [AppleOs; 5] = [AppleOs::Ios, AppleOs::IpadOs, AppleOs::TvOs, AppleOs::WatchOs, AppleOs::VisionOs];
+const OSES: [AppleOs; 4] = [AppleOs::Ios, AppleOs::TvOs, AppleOs::WatchOs, AppleOs::VisionOs];
 
 fn os_named(word: &str) -> Option<AppleOs> {
     Some(match word.to_ascii_lowercase().as_str() {
-        "ios" => AppleOs::Ios,
-        "ipados" => AppleOs::IpadOs,
+        // An iPad simulator runs the iOS runtime: the inventory reports it as "ios".
+        "ios" | "ipados" => AppleOs::Ios,
         "tvos" => AppleOs::TvOs,
         "watchos" => AppleOs::WatchOs,
         "visionos" | "xros" => AppleOs::VisionOs,
@@ -149,19 +149,23 @@ pub struct FoundPins {
     pub pins: Result<ProjectPins, PinsError>,
 }
 
-/// The nearest `.simee/tooling.toml` at or above `start`; `read` gives a file's text, `None` when
-/// it doesn't exist. A file that exists but doesn't parse stops the walk: it is the project's, and a
-/// parent's pins would protect the wrong runtimes.
-pub fn find(start: &Path, read: impl Fn(&Path) -> Option<String>) -> Option<FoundPins> {
+/// The nearest `.simee/tooling.toml` at or above `start`, up to the filesystem root; `read` gives
+/// a file's text. `NotFound` goes on to the parent. A file that exists but can't be read or doesn't
+/// parse stops the walk: it is the project's, and a parent's pins would protect the wrong runtimes.
+pub fn find(start: &Path, read: impl Fn(&Path) -> std::io::Result<String>) -> Option<FoundPins> {
     start.ancestors().find_map(|dir| {
         let file = dir.join(DIR_NAME).join(FILE_NAME);
-        read(&file).map(|text| FoundPins { file, pins: parse(&text) })
+        match read(&file) {
+            Ok(text) => Some(FoundPins { file, pins: parse(&text) }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => Some(FoundPins { file, pins: Err(PinsError(format!("couldn't be read: {e}"))) }),
+        }
     })
 }
 
 /// [`find`] over the real filesystem.
 pub fn read_up(start: &Path) -> Option<FoundPins> {
-    find(start, |p| std::fs::read_to_string(p).ok())
+    find(start, |p| std::fs::read_to_string(p))
 }
 
 impl RuntimePin {
@@ -250,8 +254,8 @@ mod tests {
         assert!(err("xcode = [").contains("valid TOML"));
     }
 
-    fn files<'a>(list: &'a [(&'a str, &'a str)]) -> impl Fn(&Path) -> Option<String> + 'a {
-        move |p| list.iter().find(|(f, _)| Path::new(f) == p).map(|(_, t)| t.to_string())
+    fn files<'a>(list: &'a [(&'a str, &'a str)]) -> impl Fn(&Path) -> std::io::Result<String> + 'a {
+        move |p| list.iter().find(|(f, _)| Path::new(f) == p).map(|(_, t)| t.to_string()).ok_or_else(|| std::io::ErrorKind::NotFound.into())
     }
 
     #[test]
@@ -261,6 +265,11 @@ mod tests {
         assert_eq!(f.file, Path::new("/w/app/.simee/tooling.toml"));
         assert_eq!(f.pins.unwrap().runtimes.len(), 1);
         assert!(find(Path::new("/elsewhere"), &read).is_none());
+        let denied = |p: &Path| -> std::io::Result<String> {
+            if p == Path::new("/w/app/.simee/tooling.toml") { Err(std::io::ErrorKind::PermissionDenied.into()) } else { read(p) }
+        };
+        let f = find(Path::new("/w/app"), denied).unwrap();
+        assert!(f.pins.unwrap_err().0.contains("couldn't be read"), "an unreadable file isn't an absent one");
         let broken = files(&[("/w/.simee/tooling.toml", "xcode = \"15.4\""), ("/w/app/.simee/tooling.toml", "runtimes = [")]);
         let f = find(Path::new("/w/app"), &broken).unwrap();
         assert!(f.pins.is_err());
@@ -279,6 +288,13 @@ mod tests {
         assert!(p.keeps(&runtime("ios", "27.4", "24A1")).is_some(), "a major pin names every 27.x");
         assert!(p.keeps(&runtime("tvos", "26.0", "22j5")).is_some(), "a build, any case");
         assert!(p.keeps(&runtime("ios", "26.2.1", "x")).is_some());
+    }
+
+    #[test]
+    fn an_ipad_pin_names_the_ios_runtime() {
+        let p = parse("runtimes = [\"ipados 18.6\"]").unwrap();
+        assert_eq!(p.runtimes[0].os, AppleOs::Ios);
+        assert!(p.keeps(&runtime("ios", "18.6", "22G86")).is_some());
     }
 
     #[test]
