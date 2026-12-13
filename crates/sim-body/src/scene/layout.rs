@@ -5,7 +5,7 @@
 //! viewer (the way a device at no turn faces), with the origin at the middle of the placed
 //! devices' centers. `yaw` is degrees about the vertical, positive turning a device's face toward
 //! its own right. No device is scaled: a phone beside a head unit is as much smaller as the real
-//! ones are (as [`crate::body::arrange`] does for a pair).
+//! ones are (as `body::arrange` does for a pair).
 //!
 //! The same input always gives the same placement, and no two devices of the row, grid and fan
 //! layouts overlap; a `free` one stands where the client put it, so overlaps there are its own.
@@ -51,7 +51,7 @@ impl Layout {
     }
 }
 
-/// The room between two devices' footprints, mm. An estimate, as [`crate::body::arrange::GAP`].
+/// The room between two devices' footprints, mm. An estimate, as [`crate::body::PAIR_GAP`].
 pub const GAP_MM: f32 = 30.0;
 /// The room between two rows of a grid, mm, beyond the deeper device's thickness.
 pub const ROW_GAP_MM: f32 = 150.0;
@@ -90,6 +90,22 @@ pub fn arrange(layout: Layout, items: &[Item]) -> Vec<Placement> {
         Layout::Fan => fan(items),
     };
     if layout == Layout::Free {
+        // A device with no position stands in a row to the right of the placed ones (a row of
+        // its own, centered, when none is placed), so a new member never lands on a placed one.
+        let right = items.iter().filter_map(|i| i.at.map(|at| at[0] + i.size[0] / 2.0)).fold(f32::MIN, f32::max);
+        let loose: Vec<usize> = (0..items.len()).filter(|i| items[*i].at.is_none()).collect();
+        let mut row = row(&loose.iter().map(|i| items[*i]).collect::<Vec<_>>());
+        if right > f32::MIN {
+            let left = row.first().map_or(0.0, |p| p.position[0] - items[loose[0]].size[0] / 2.0);
+            for p in &mut row {
+                p.position[0] += right + GAP_MM - left;
+            }
+        } else {
+            center(&mut row);
+        }
+        for (p, i) in row.into_iter().zip(&loose) {
+            out[*i] = p;
+        }
         for (p, item) in out.iter_mut().zip(items) {
             if let Some(at) = item.at {
                 p.position = at;
@@ -285,10 +301,13 @@ mod tests {
         let items = [Item { size: [70.0, 150.0, 8.0], at: Some([400.0, -50.0]) }, item([70.0, 150.0, 8.0]), item([70.0, 150.0, 8.0])];
         let ps = arrange(Layout::Free, &items);
         assert_eq!(ps[0].position, [400.0, -50.0]);
-        let row = arrange(Layout::Row, &items);
-        // Not recentered: a free device with no position is at the row's raw slot.
-        assert_eq!(ps[1].position[1], 0.0);
-        assert_eq!(ps[2].position[0] - ps[1].position[0], row[2].position[0] - row[1].position[0]);
+        // The loose ones stand in a row beyond the placed one, clear of it and of each other.
+        assert_eq!(ps[1].position, [400.0 + 35.0 + GAP_MM + 35.0, 0.0]);
+        assert_eq!(ps[2].position[0] - ps[1].position[0], 70.0 + GAP_MM);
+        no_overlaps(&items, &ps);
+        // With none placed, a centered row.
+        let none = arrange(Layout::Free, &[item([70.0, 150.0, 8.0]), item([70.0, 150.0, 8.0])]);
+        assert_eq!(none[0].position[0], -none[1].position[0]);
     }
 
     #[test]

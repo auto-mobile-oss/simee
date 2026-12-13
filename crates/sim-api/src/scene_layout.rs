@@ -11,15 +11,14 @@ use crate::methods::Session;
 use crate::params::str_param;
 use crate::scene::{Placing, num};
 
-/// A device's body size, mm: width, height, thickness.
+/// A device's body size as it stands, mm: width, height, thickness. A quarter-turned device
+/// (`spin` 1 or 3) stands on its side, so its width is the body's height. The member is a UDID
+/// already, so it resolves with no `platform`: a scene of both platforms answers a call that has one.
 fn size_of(s: &mut Session, udid: &str, p: &Value) -> Result<[f32; 3], String> {
-    let mut ask = json!({"device": udid});
-    if let Some(platform) = p.get("platform") {
-        ask["platform"] = platform.clone();
-    }
-    let (platform, udid) = crate::methods::resolve(s, &ask)?;
+    let (platform, udid) = crate::methods::resolve(s, &json!({"device": udid}))?;
     let body = crate::finish::device_body(s, platform, &udid, p)?.ok_or_else(|| format!("no 3D body for `{udid}`"))?;
-    Ok(body.size)
+    let [w, h, t] = body.size;
+    Ok(if crate::scene::snapshot().turn(&udid).spin % 2 == 1 { [h, w, t] } else { [w, h, t] })
 }
 
 /// Where `layout` puts `members` now, the positions of `scene` the free layout keeps.
@@ -42,18 +41,16 @@ pub(crate) fn placing(s: &mut Session, p: &Value, device: Option<&str>) -> Resul
         let mut members = Vec::new();
         for q in list {
             let q = q.as_str().ok_or_else(|| format!("`devices` holds device names or ids, not {q}"))?;
-            let mut one = json!({"device": q, "flip": true});
-            if let Some(platform) = p.get("platform") {
-                one["platform"] = platform.clone();
-            }
-            let udid = crate::methods::scene_device(s, &one)?.ok_or_else(|| format!("no device matches `{q}`"))?;
-            members.push(udid);
+            members.push(crate::methods::scene_device_named(s, q, p)?);
         }
         out.members = Some(members);
     }
     let (x, z) = (num(p, "x_mm")?, num(p, "z_mm")?);
     if x.is_none() && z.is_none() {
         return Ok(out);
+    }
+    if str_param(p, "layout").and_then(Layout::parse).is_some_and(|l| l != Layout::Free) {
+        return Err("`x_mm` and `z_mm` need the `free` layout: the others compute the positions".into());
     }
     let device = device.ok_or("`x_mm` and `z_mm` are for one device: say which one with `device`")?;
     let scene = crate::scene::snapshot();

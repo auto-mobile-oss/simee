@@ -283,6 +283,17 @@ fn a_restricted_client_cannot_turn_a_forbidden_device_in_the_scene() {
     assert!(refused.starts_with(REFUSED), "{refused}");
 }
 
+#[test]
+fn a_restricted_client_cannot_list_a_forbidden_device_in_the_scene() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["U-A-PHONE"]}}"#).expect("policy");
+    let guarded = Arc::new(Safety::new(policy, None)).guard(Arc::new(TwoSets), "agent");
+    assert!(guarded.call("scene_set", &json!({"devices": ["phone"], "layout": "row"})).is_ok());
+    for args in [json!({"devices": ["phone", "tablet"]}), json!({"devices": ["tablet"], "device": "phone", "x_mm": 1})] {
+        let refused = guarded.call("scene_set", &args).expect_err("refused");
+        assert!(refused.starts_with(REFUSED), "{args}: {refused}");
+    }
+}
+
 /// `farm_status` under a policy (#207): the devices and queued boots a client may not touch are
 /// left out; the running count, which the ceiling judges by, still counts them.
 #[test]

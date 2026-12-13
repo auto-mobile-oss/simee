@@ -758,6 +758,16 @@ fn device_queries(tool: &str, args: &Value) -> Vec<String> {
     if matches!(tool, "boot_many" | "link") {
         return args.get("devices").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
     }
+    // The scene's device list is judged beside its `device` (the one a turn or a position is for):
+    // a listed device's existence and body size are otherwise answered to a client that may not touch it.
+    if tool == "scene_set" && args.get("devices").is_some_and(|d| !d.is_null()) {
+        let mut named: Vec<String> = match args.get("device") {
+            Some(Value::String(q)) => vec![q.clone()],
+            _ => Vec::new(),
+        };
+        named.extend(args["devices"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)));
+        return named;
+    }
     let Some(required) = device_param(tool) else { return Vec::new() };
     match args.get("device") {
         None | Some(Value::Null) if tool == VIEW_TOOL || required => vec!["booted".to_owned()],

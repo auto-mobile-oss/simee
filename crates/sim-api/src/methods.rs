@@ -454,7 +454,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and `layout` how they stand: `row` (side by side), `grid`, `fan` (an arc, each turned to face its middle) or `free`. The spacing comes from each body's \
          real size, so none overlaps. Positions are in millimeters on the floor plane, `x` to the right and `z` toward the viewer, the origin \
          at the middle of the devices; `x_mm` and `z_mm` put `device` (in `devices`) there and switch the layout to `free`, \
-         where the others stay where they stand. The answer's `arranged` lists where each device stands (`x_mm`, `z_mm`, `yaw`, `size_mm`). \
+         where the others stay where they stand (another layout computes positions and refuses them). A quarter-turned device is spaced by its height. The answer's `arranged` lists where each device stands (`x_mm`, `z_mm`, `yaw`, `size_mm`). \
          `scene_describe`, `scene_render` and the window still draw one device: the scene's list and its positions are state until \
          they draw several (#155). `duration_ms` (at most 10000) asks the desktop to take that long to get there (and an iPhone Duo's fold to sweep that long), \
          and `ease` along which curve (`linear`, `in_out_cubic`, `out_cubic` or `in_cubic`; without it the desktop picks: in-out from \
@@ -3780,10 +3780,19 @@ pub(crate) fn scene_device(s: &mut Session, p: &Value) -> Result<Option<String>,
         return Ok(None);
     }
     let Some(query) = str_param(p, "device") else { return Ok(None) };
-    let (platform, udid) = resolve(s, p)?;
+    scene_device_named(s, query, p).map(Some)
+}
+
+/// The UDID `query` resolves to, checked against the devices that exist (`p` gives the `platform`).
+pub(crate) fn scene_device_named(s: &mut Session, query: &str, p: &Value) -> Result<String, String> {
+    let mut named = json!({"device": query});
+    if let Some(platform) = p.get("platform") {
+        named["platform"] = platform.clone();
+    }
+    let (platform, udid) = resolve(s, &named)?;
     if platform == Platform::Ios {
         // `resolve` hands an iOS query back as written: `booted` and names are the iOS backend's to select.
-        return pick_simulator(&crate::ios::selection_infos(&mut s.ios)?, query).map(Some);
+        return pick_simulator(&crate::ios::selection_infos(&mut s.ios)?, query);
     }
     let mut listing = json!({});
     if let Some(only) = p.get("platform") {
@@ -3791,7 +3800,7 @@ pub(crate) fn scene_device(s: &mut Session, p: &Value) -> Result<Option<String>,
     }
     let known = call(s, "devices", &listing)?;
     let found = known.as_array().into_iter().flatten().filter_map(|d| d["udid"].as_str()).any(|u| u.eq_ignore_ascii_case(&udid));
-    if found { Ok(Some(udid)) } else { Err(format!("no device matches `{query}`")) }
+    if found { Ok(udid) } else { Err(format!("no device matches `{query}`")) }
 }
 
 /// The UDID of the simulator `query` (a UDID, a name or `booted`) selects among `infos`.
@@ -6456,6 +6465,21 @@ pub(crate) mod tests {
         assert_eq!(moved["layout"], "free");
         assert_eq!((x(&moved, 0, "x_mm"), x(&moved, 1, "x_mm")), (x(&set, 0, "x_mm"), 500.0));
         assert_eq!(x(&moved, 1, "z_mm"), x(&set, 1, "z_mm"), "the coordinate not given stays");
+        // A quarter-turned device stands on its side: the row spaces by its height.
+        call(&mut s, "scene_set", &json!({"platform": "android", "devices": ["a", "b"], "layout": "row"})).expect("row");
+        let upright = call(&mut s, "scene_get", &json!({})).expect("get");
+        let (w, h) = (upright["arranged"][0]["size_mm"][0].as_f64().expect("w"), upright["arranged"][0]["size_mm"][1].as_f64().expect("h"));
+        let turned = call(&mut s, "scene_set", &json!({"platform": "android", "device": "a", "spin": 1})).expect("spin");
+        assert_eq!(turned["arranged"][0]["size_mm"][0].as_f64(), Some(h), "{turned}");
+        assert!((x(&turned, 1, "x_mm") - x(&turned, 0, "x_mm") - (h + w) / 2.0 - 30.0).abs() < 0.1, "{turned}");
+        // Members are UDIDs: a call naming a platform they aren't on still places them.
+        let other = call(&mut s, "scene_get", &json!({"platform": "ios"})).expect("get");
+        assert_eq!(other["arranged"], turned["arranged"]);
+        call(&mut s, "scene_set", &json!({"platform": "android", "device": "a", "spin": 0})).expect("upright");
+        // A computed layout has no use for a position.
+        let e =
+            call(&mut s, "scene_set", &json!({"platform": "android", "device": "a", "x_mm": 1, "layout": "grid"})).expect_err("no effect");
+        assert!(e.contains("`free` layout"), "{e}");
         // A fan turns its ends toward each other.
         let fan = call(&mut s, "scene_set", &json!({"platform": "android", "devices": ["a", "b", "c"], "layout": "fan"})).expect("fan");
         assert!(x(&fan, 0, "yaw") > 0.0 && x(&fan, 2, "yaw") < 0.0, "{fan}");
