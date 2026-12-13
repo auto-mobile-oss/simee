@@ -474,6 +474,8 @@ Prerequisites:
 - Android: a JDK 21 (`JAVA_HOME` or `java` on the `PATH`; Gradle's wrapper brings Gradle itself) and an Android SDK
   with platform 37.1 and its licenses accepted (`ANDROID_HOME` or `ANDROID_SDK_ROOT`; the script also finds Android
   Studio's `~/Library/Android/sdk` and `~/Android/Sdk`). Any host.
+- A local Android build leaves a Gradle daemon running, so the next build is warm (`./gradlew --stop` in
+  `ondevice/android` ends it). With `CI` set the script passes `--no-daemon`.
 - iOS: macOS with Xcode 26.6 or 27.2 (`XCODE_SUPPORTED` in the script; `DEVELOPER_DIR`, else the `xcode-select` one
   when it works, else the newest `Xcode*.app`. Another selected Xcode gives way to an installed supported one, else
   the script builds with it and warns; `ONDEVICE_ANY_XCODE=1` keeps the selected one), the
