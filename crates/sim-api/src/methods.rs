@@ -3259,6 +3259,9 @@ pub struct Session {
     /// (#951); `None` records nothing.
     #[cfg(test)]
     pub(crate) fake_state_dir: Option<std::path::PathBuf>,
+    /// When each iOS device set was last offered to the registry, whether or not it was written,
+    /// so a call on a custom set costs one lookup instead of a registry read (or a failing write).
+    pub(crate) sets_noted: std::collections::HashMap<std::path::PathBuf, std::time::Instant>,
     /// The processes the tooling inventory (and `storage`, `reclaim`) lists instead of the host's
     /// `ps` (`tooling::host_processes`); `Some(None)`: they can't be listed.
     #[cfg(test)]
@@ -3293,6 +3296,7 @@ impl Default for Session {
             fake_farm_dir: None,
             fake_running: None,
             fake_state_dir: None,
+            sets_noted: Default::default(),
             fake_processes: None,
             fake_physical: Vec::new(),
             fake_physical_ios: Vec::new(),
@@ -4032,7 +4036,7 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
         let query = str_param(p, "device").unwrap_or("booted");
         crate::park::BOARD.board_call(method, query, set.clone().ok().flatten())
     });
-    s.ios.use_set(set);
+    s.ios.use_set(set.clone());
     // Checked before anything is made; `create` checks its own (its AVD is written tagged).
     let created_by = if matches!(method, "clone" | "import") { crate::storage::created_by_param(p)? } else { None };
     let prior = ensure_unparked(s, method, p, passive)?;
@@ -4045,7 +4049,7 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
         (result, _) => result,
     };
     if let Ok(made) = &result {
-        remember_home(s, method, p, made);
+        remember_home(s, method, made, &set);
     }
     match prior {
         Prior::Untouched => result,
@@ -4117,7 +4121,10 @@ fn tag_made(s: &mut Session, method: &str, mut result: Value, tag: &str) -> Resu
 /// `SIMEE_IOS_DEVICE_SET`), so `reclaim` knows a device made by another tool in that set is live
 /// (#2748). Reads of the registry's own (`tooling_*`, `storage`, `reclaim`) record nothing. Best
 /// effort: an unwritable state directory only means the inventory doesn't know the home.
-fn remember_home(s: &mut Session, method: &str, p: &Value, made: &Value) {
+/// How often a call on a custom iOS device set offers it to the registry again.
+const SET_NOTE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn remember_home(s: &mut Session, method: &str, made: &Value, set: &Result<Option<String>, String>) {
     use crate::tooling::registry::{Kind, remember};
     if method.starts_with("tooling_") || matches!(method, "storage" | "reclaim") {
         return;
@@ -4133,10 +4140,15 @@ fn remember_home(s: &mut Session, method: &str, p: &Value, made: &Value) {
         note_unrecorded(remember(&state, Kind::AvdHome, &s.android.backend().env.avd_home));
     }
     if platform != Some("android")
-        && let Ok(Some(set)) = device_set(s, p)
-        && std::path::Path::new(&set).is_dir()
+        && let Ok(Some(set)) = set
     {
-        note_unrecorded(remember(&state, Kind::DeviceSet, std::path::Path::new(&set)));
+        let set = std::path::Path::new(set);
+        // One attempt a minute per set, a failed one included (an unwritable state directory).
+        let due = s.sets_noted.get(set).is_none_or(|at| at.elapsed() >= SET_NOTE_EVERY);
+        if due && set.is_dir() {
+            s.sets_noted.insert(set.to_path_buf(), std::time::Instant::now());
+            note_unrecorded(remember(&state, Kind::DeviceSet, set));
+        }
     }
 }
 
@@ -6373,6 +6385,24 @@ pub(crate) mod tests {
         call(&mut s, "storage", &json!({"set": other.display().to_string()})).ok();
         call(&mut s, "devices", &json!({"set": root.join("typo").display().to_string()})).ok();
         assert_eq!(sets(&s).len(), 1);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn an_unwritable_state_dir_is_tried_once_for_a_set_not_once_per_call() {
+        let (mut s, root) = android_session("unwritable");
+        let blocker = root.join("blocker");
+        std::fs::write(&blocker, "a file").expect("file");
+        s.fake_state_dir = Some(blocker.join("state"));
+        s.fake_env_set = Some(None);
+        let custom = root.join("lane-set");
+        std::fs::create_dir_all(&custom).expect("set");
+        let params = json!({"set": custom.display().to_string()});
+        call(&mut s, "devices", &params).expect("devices");
+        let key = custom.canonicalize().expect("real path");
+        let first = *s.sets_noted.get(&key).expect("the first call tried");
+        call(&mut s, "devices", &params).expect("devices again");
+        assert_eq!(s.sets_noted.get(&key), Some(&first), "the second call made no attempt");
         std::fs::remove_dir_all(root).ok();
     }
 
