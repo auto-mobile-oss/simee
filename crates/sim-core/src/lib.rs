@@ -77,6 +77,7 @@ pub mod coresim_leftovers;
 pub mod ctrlproxy;
 pub mod db_stamp;
 pub mod debug;
+pub mod demo;
 pub mod desktop_fetch;
 pub mod device;
 pub mod device_baseline;

@@ -212,6 +212,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "plan_cancel" => Set,
         // `pools` reads files and the farm; `pool_run` boots, parks and shuts down the pool's members (#3435).
         "pools" => Read,
+        // Reads the clip files and `docs/benchmarks.md`; nothing is written or rendered (#3605).
+        "demo_list" => Read,
         "pool_run" => Act,
         // `pool_set` writes the pool's file, replacing the one there; `pool_delete` shuts down its idle members and removes its files (#2466).
         "pool_set" => Set,
@@ -639,7 +641,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "logs_watch" | "ui_updates" | "a11y_tree" | "a11y_element" | "a11y_audit" | "method_trace" | "observe" | "watch"
         | "observe_stop" | "profile_vm" | "sdk_events" | "hit_test" | "foreground" | "highlight" | "screenshot_compare"
         | "screen_compare" | "gym_check" => Observe,
-        "plan_run" | "plan_status" | "plan_cancel" | "pools" | "pool_run" | "pool_set" | "pool_delete" | "session_open"
+        "plan_run" | "plan_status" | "plan_cancel" | "pools" | "demo_list" | "pool_run" | "pool_set" | "pool_delete" | "session_open"
         | "session_close" | "sessions" => Host,
         "sdk_request" | "sdk_capabilities" => Debug,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"

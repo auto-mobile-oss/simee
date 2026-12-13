@@ -1861,6 +1861,12 @@ enum Cmd {
         #[command(subcommand)]
         command: GoldenCmd,
     },
+    /// Demo clips (`demos/<area>/<feature>.yaml`, docs/demos.md): the 5 to 15 s videos of one
+    /// feature each. `list` shows every clip with its feature, duration and needs.
+    Demo {
+        #[command(subcommand)]
+        command: DemoCmd,
+    },
     /// A device's accessibility tree, read from the host with nothing installed in the device or
     /// the app: `tree` prints each element's role, label, bounds and state in reading order;
     /// `element` names the one at a screen pixel; `audit` runs the WCAG rules
@@ -2196,6 +2202,24 @@ enum CameraCmd {
     /// Each linked device camera (of one device, or of every device) and its state.
     Links {
         device: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// `simee demo`'s commands.
+#[derive(Subcommand)]
+enum DemoCmd {
+    /// Every clip under `demos/` with its feature, duration and needs; a clip that fails its checks
+    /// is listed with the error, and the command exits non-zero.
+    List {
+        /// The clips' directory (default `demos`).
+        #[arg(long)]
+        dir: Option<String>,
+        /// The benchmarks file captions are checked against (default `docs/benchmarks.md` beside `demos`).
+        #[arg(long)]
+        benchmarks: Option<String>,
+        /// Print the method's JSON answer.
         #[arg(long)]
         json: bool,
     },
@@ -4219,6 +4243,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Camera { command } => camera(command, &mut call, out, err)?,
         Cmd::Certs { command } => certs(command, &mut call, out, err)?,
         Cmd::Golden { command } => golden(command, &mut call, out, err)?,
+        Cmd::Demo { command } => demo(command, &mut call, out)?,
         Cmd::A11y { command } => a11y_cli::run(command, &mut call, out)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
         Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,
@@ -4306,6 +4331,52 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         transport.flush();
     }
     Ok(())
+}
+
+/// `simee demo list`: the clips, one line each (or as JSON); relative `--dir` and `--benchmarks` are the shell's.
+fn demo(command: DemoCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write) -> Result<()> {
+    let DemoCmd::List { dir, benchmarks, json } = command;
+    // The server may run elsewhere: name the paths from this shell's directory.
+    let absolute = |p: Option<String>| -> Result<Option<String>> {
+        p.map(|p| Ok(std::env::current_dir()?.join(p).to_string_lossy().into_owned())).transpose()
+    };
+    let (dir, benchmarks) = (absolute(dir)?, absolute(benchmarks)?);
+    let (dir, benchmarks) = match (dir, benchmarks) {
+        (None, b) => {
+            let cwd = std::env::current_dir()?;
+            (Some(cwd.join("demos").to_string_lossy().into_owned()), b)
+        }
+        other => other,
+    };
+    let r = call("demo_list", json!({"dir": dir, "benchmarks": benchmarks}))?;
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+    } else {
+        let clips = r["clips"].as_array().map(Vec::as_slice).unwrap_or_default();
+        for c in clips {
+            match c["error"].as_str() {
+                Some(e) => writeln!(out, "{}  INVALID: {e}", text(&c["path"]))?,
+                None => {
+                    let needs: Vec<&str> = c["needs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                    writeln!(
+                        out,
+                        "{:<28} {:>5.1} s  {}  {}",
+                        text(&c["feature"]),
+                        c["duration_s"].as_f64().unwrap_or(0.0),
+                        needs.join(","),
+                        text(&c["title"])
+                    )?;
+                }
+            }
+        }
+        if clips.is_empty() {
+            writeln!(out, "no clips in {}", text(&r["dir"]))?;
+        }
+    }
+    match r["invalid"].as_u64().unwrap_or(0) {
+        0 => Ok(()),
+        n => anyhow::bail!("{n} clip(s) fail their checks"),
+    }
 }
 
 /// `simee certs ...`: the certificate methods, printed one line per CA (or as JSON).
@@ -7199,6 +7270,7 @@ mod tests {
             parse(&["golden", "ensure", "iPhone 17", "iOS 27.2", "--profile", "slim"]),
             Ok(Cmd::Golden { command: GoldenCmd::Ensure { profile: Some(ref p), rebuild: false, .. } }) if p == "slim"
         ));
+        assert!(matches!(parse(&["demo", "list"]), Ok(Cmd::Demo { command: DemoCmd::List { json: false, dir: None, .. } })));
         assert!(matches!(parse(&["boot-many", "a"]), Ok(Cmd::BootMany { park_spare: None, .. })), "none parked unless asked");
         assert!(matches!(parse(&["park", "a"]), Ok(Cmd::Park { force: false, .. })));
         assert!(matches!(parse(&["device-lease", "a"]), Ok(Cmd::DeviceLease { ref action, ttl: None, .. }) if action == "status"));
