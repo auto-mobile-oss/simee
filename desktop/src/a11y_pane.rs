@@ -4,7 +4,14 @@
 //!
 //! - **Reading:** `observe` on the debug panel's slow lane when the pane opens and on Reload; the
 //!   answer is the device's, so a frame of another device (the stage switched meanwhile) is
-//!   dropped. Live updates over `watch` are a follow-up.
+//!   dropped.
+//! - **Following** (#4019): the read is a `watch` join, whose cursor the pane then polls (every
+//!   [`POLL`] seconds, from [`crate::debug::Debug::due`], so only while the pane shows in a visible
+//!   window) and applies each diff to the frame it holds: the tree follows the screen with no
+//!   press. The feed is let go when the pane hides or the device changes. The selection, the open
+//!   rows and the search stay while their element is there. While Pick is on, the newest tree is
+//!   held back ("Paused, screen changed") until one press goes on. A failed read stops the
+//!   following; Reload is the retry.
 //! - **Search** is the model's: text, id and class, expanding to the matches and selecting the
 //!   first.
 //! - **Pick** (the header's Pick button) gives the screen's pointer to the pane: hovering outlines
@@ -22,7 +29,7 @@ use rune::tok::{self, Theme, radius, type_};
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use serde_json::{Value, json};
 use sim_core::a11y::Bounds;
-use sim_core::a11y::wire::ObserveFrame;
+use sim_core::a11y::wire::{DiffFrame, Frame, ObserveFrame};
 
 use crate::State;
 use crate::layout_pane::{LayoutPane, Mark, Row};
@@ -30,6 +37,9 @@ use crate::sidebar::{PaneId, header, no_device, why_empty};
 
 /// The most rows the pane draws; a larger tree says how many more there are (search narrows it).
 pub const MAX_ROWS: usize = 400;
+
+/// Seconds between the polls of the device's feed: a change shows within about this long.
+pub const POLL: f64 = 0.5;
 
 /// The pane's state, kept in [`crate::debug::Debug`].
 #[derive(Default)]
@@ -47,6 +57,19 @@ pub struct Inspector {
     pub error_for: Option<String>,
     /// A read is out.
     pub reading: bool,
+    /// The newest frame the feed gave, which diffs apply to; the model shows it unless held back.
+    held: Option<Frame>,
+    /// The feed's cursor: the next poll asks for what came after it. None: join the feed.
+    pub cursor: Option<String>,
+    /// The pane follows the device's feed (set by a read, cleared by a failure or by hiding).
+    pub following: bool,
+    /// The number of the call whose answer applies: an older one (before a reload, a hide or a
+    /// device switch) is dropped.
+    pub out: Option<u64>,
+    /// When the last poll went out, for the pace.
+    pub last_poll: Option<f64>,
+    /// The screen changed while the tree was held still: [`Inspector::resume`] shows the new one.
+    pub stale: bool,
 }
 
 impl Inspector {
@@ -56,30 +79,108 @@ impl Inspector {
         self.sync_query();
     }
 
-    /// An `observe` answer for `device`.
+    /// An answer for `device`: a `watch`'s (the pane's reads) or an observe frame.
     pub fn took(&mut self, device: &str, value: &Value) {
         self.reading = false;
+        self.out = None;
+        if value.get("frames").is_some() {
+            return self.followed(device, value);
+        }
         match ObserveFrame::from_value(value) {
             Ok(frame) => {
-                if self.device.as_deref() != Some(device) {
-                    self.model = LayoutPane::new();
-                }
-                self.model.set_frame(frame);
-                self.device = Some(device.to_owned());
-                self.error = None;
-                self.error_for = None;
-                self.sync_query();
+                self.held = Frame::new(value).ok();
+                self.show(device, frame);
             }
-            Err(e) => {
-                self.error = Some(e);
-                self.error_for = Some(device.to_owned());
+            Err(e) => self.failed(device, e),
+        }
+    }
+
+    /// Puts `frame` in the model, keeping what the same element still has.
+    fn show(&mut self, device: &str, frame: ObserveFrame) {
+        if self.device.as_deref() != Some(device) {
+            self.model = LayoutPane::new();
+        }
+        self.model.set_frame(frame);
+        self.device = Some(device.to_owned());
+        self.error = None;
+        self.error_for = None;
+        self.stale = false;
+        self.sync_query();
+    }
+
+    /// A `watch` answer: its cursor, and the frames after the last one (a whole frame to start
+    /// from, diffs to apply). A diff that doesn't fit starts the feed over.
+    fn followed(&mut self, device: &str, value: &Value) {
+        if let Some(c) = value["cursor"].as_str() {
+            self.cursor = Some(c.to_owned());
+        }
+        let mut changed = false;
+        for f in value["frames"].as_array().into_iter().flatten() {
+            if f["frame"] == "diff" {
+                let applied = serde_json::from_value::<DiffFrame>(f.clone()).map_err(|e| e.to_string()).and_then(|d| {
+                    let held = self.held.as_mut().ok_or("a diff before a whole frame")?;
+                    held.apply(&d).map(|()| !d.is_empty())
+                });
+                match applied {
+                    Ok(c) => changed |= c,
+                    Err(_) => {
+                        self.cursor = None;
+                        return;
+                    }
+                }
+            } else {
+                match Frame::new(f) {
+                    Ok(h) => {
+                        self.held = Some(h);
+                        changed = true;
+                    }
+                    Err(e) => return self.failed(device, e),
+                }
             }
         }
+        if value["ended"] == true {
+            self.cursor = None;
+            if let Some(e) = value["error"].as_str() {
+                return self.failed(device, e.to_owned());
+            }
+        }
+        let shown = self.device.as_deref() == Some(device) && self.model.frame().is_some();
+        if !(changed || !shown) {
+            return;
+        }
+        let Some(frame) = self.held.as_ref().map(Frame::observe) else { return };
+        match frame {
+            Ok(_) if shown && self.pick => self.stale = true,
+            Ok(frame) => self.show(device, frame),
+            Err(e) => self.failed(device, e),
+        }
+    }
+
+    /// Shows the tree held back while Pick was on, and goes on following.
+    pub fn resume(&mut self) {
+        let Some(device) = self.device.clone() else { return };
+        if let Some(Ok(frame)) = self.held.as_ref().map(Frame::observe) {
+            self.show(&device, frame);
+        }
+        self.stale = false;
+    }
+
+    /// Forgets the feed (the pane hid, the device changed, or a read starts over): the cursor goes
+    /// and the next poll joins again. Returns the cursor, which the caller lets go of.
+    pub fn unfollow(&mut self) -> Option<String> {
+        self.following = false;
+        self.out = None;
+        self.last_poll = None;
+        self.held = None;
+        self.stale = false;
+        self.cursor.take()
     }
 
     /// A read for `device` failed (or never reached the worker).
     pub fn failed(&mut self, device: &str, error: String) {
         self.reading = false;
+        self.out = None;
+        self.following = false;
         self.error = Some(error);
         self.error_for = Some(device.to_owned());
     }
@@ -111,9 +212,14 @@ impl Inspector {
     }
 }
 
-/// The `observe` call that reads the tree.
+/// The `watch` call that reads the tree and starts (or joins) the device's feed.
 pub fn read_params() -> Value {
-    json!({})
+    json!({"wait_ms": 0})
+}
+
+/// The `watch` call for what came after `cursor`.
+pub fn poll_params(cursor: &str) -> Value {
+    json!({"cursor": cursor, "wait_ms": 0})
 }
 
 // ----- the pointer ------------------------------------------------------------------------------
@@ -292,6 +398,30 @@ fn pick_button(on: bool, t: Theme) -> El {
         .child(text("Pick").font(type_::LABEL).color(t.text))
 }
 
+/// The mark on a tree held still while the screen changed, with the one press that goes on.
+fn paused_row(t: Theme) -> El {
+    row()
+        .key("a11y-paused")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(text("Paused, screen changed").key("a11y-paused-text").font(type_::LABEL).color(tok::accent(2, true)).grow(1.0).min_w(0.0))
+        .child(
+            row()
+                .key("a11y-resume")
+                .role("button")
+                .label("Show the current screen's tree")
+                .h(24.0)
+                .px(8.0)
+                .center()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .hover(t.hover)
+                .on_press(|s: &mut State| s.debug.a11y.resume())
+                .child(text("Continue").font(type_::LABEL).color(t.text)),
+        )
+}
+
 fn search_box(i: &Inspector, t: Theme) -> El {
     rune::text_input(&i.search, type_::BODY)
         .key("a11y-search")
@@ -351,6 +481,9 @@ pub fn body(s: &State, t: Theme) -> El {
     }
     if let Some(line) = i.summary() {
         c = c.child(text(line).key("a11y-summary").font(type_::MONO_CAPTION).color(t.text_secondary));
+    }
+    if i.stale {
+        c = c.child(paused_row(t));
     }
     if i.pick {
         c = c.child(
