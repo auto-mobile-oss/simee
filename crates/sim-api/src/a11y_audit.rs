@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sim_a11y::audit::{self, Finding, NotEvaluated, Rule};
+use sim_a11y::Bounds;
+use sim_a11y::audit::{self, Finding, Level, NotEvaluated, Rule};
 use sim_a11y::audit_baseline::{self as baseline, Entry, FailOn};
 use sim_core::frame::Frame;
 
@@ -49,6 +50,8 @@ pub(crate) struct Options {
     pub rules: Vec<Rule>,
     pub baseline: Option<(String, Mode)>,
     pub fail_on: FailOn,
+    pub level: Level,
+    pub region: Option<Bounds>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +100,32 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
         None => None,
     };
     let fail_on = FailOn::parse(str_param(p, "fail_on").unwrap_or("error"))?;
-    Ok(Options { rules, baseline, fail_on })
+    let level = Level::parse(str_param(p, "level").unwrap_or("aa"))?;
+    let region = match p.get("region").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => Some(region(v)?),
+    };
+    Ok(Options { rules, baseline, fail_on, level, region })
+}
+
+/// `region`: `{x, y, width, height}` in the tree's pixels, with a positive width and height.
+fn region(v: &Value) -> Result<Bounds, String> {
+    const SHAPE: &str = "`region` is {x, y, width, height} in screen pixels, with a width and height over 0";
+    let obj = v.as_object().ok_or(SHAPE)?;
+    if let Some(k) = obj.keys().find(|k| !matches!(k.as_str(), "x" | "y" | "width" | "height")) {
+        return Err(format!("{SHAPE}: unknown field `{k}`"));
+    }
+    let get = |k: &str| -> Result<i32, String> {
+        obj.get(k)
+            .and_then(Value::as_i64)
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or_else(|| format!("{SHAPE}: `{k}` is missing or not a whole number"))
+    };
+    let b = Bounds { x: get("x")?, y: get("y")?, width: get("width")?, height: get("height")? };
+    if b.width <= 0 || b.height <= 0 {
+        return Err(format!("{SHAPE}: got {}x{}", b.width, b.height));
+    }
+    Ok(b)
 }
 
 fn valid_name(name: &str) -> Result<(), String> {
@@ -170,7 +198,7 @@ pub fn run(t: &mut dyn Target, p: &Value, dir: &Path) -> Result<Value, String> {
     let (mut findings, mut not_evaluated) = audit::evaluate(&tree, scale);
     if o.rules.contains(&Rule::InsufficientContrast) {
         let frame = t.capture()?;
-        let (f, n) = sim_core::a11y_contrast::evaluate(&tree, &frame, scale);
+        let (f, n) = sim_core::a11y_contrast::evaluate(&tree, &frame, scale, o.level);
         findings.extend(f);
         not_evaluated.extend(n);
     }
@@ -184,8 +212,12 @@ pub fn run(t: &mut dyn Target, p: &Value, dir: &Path) -> Result<Value, String> {
         .filter(|r| (scale.is_some() && *r != Rule::MissingHeading) || !not_evaluated.iter().any(|n| n.rule == *r))
         .collect();
     findings.retain(|f| ran.contains(&f.rule));
+    if let Some(region) = &o.region {
+        audit::retain_in_region(&mut findings, &tree, region);
+    }
     not_evaluated.retain(|n| o.rules.contains(&n.rule));
-    report(&o, Outcome { source, scale, findings, not_evaluated, ran }, known, dir)
+    let inside = o.region.as_ref().map(|r| audit::nodes_in_region(&tree, r));
+    report(&o, Outcome { source, scale, findings, not_evaluated, ran, inside }, known, dir)
 }
 
 /// One audit's outcome before it is compared and shaped.
@@ -196,16 +228,23 @@ struct Outcome<'a> {
     not_evaluated: Vec<NotEvaluated>,
     /// The rules that ran.
     ran: Vec<Rule>,
+    /// With a `region`, the ids of the elements it reaches: a compare judges only those.
+    inside: Option<Vec<String>>,
 }
 
 fn report(o: &Options, outcome: Outcome<'_>, known: Option<File>, dir: &Path) -> Result<Value, String> {
-    let Outcome { source, scale, findings, not_evaluated, ran } = outcome;
+    let Outcome { source, scale, findings, not_evaluated, ran, inside } = outcome;
     let ran = ran.as_slice();
     // Only the rules that ran now and when the baseline was recorded can say a finding is new or fixed.
     let compared: Vec<Rule> =
         known.as_ref().map_or_else(Vec::new, |k| ran.iter().copied().filter(|r| k.rules.is_empty() || k.rules.contains(r)).collect());
     let diff = known.as_ref().map(|k| {
-        let entries: Vec<Entry> = k.findings.iter().filter(|e| compared.contains(&e.rule)).cloned().collect();
+        let entries: Vec<Entry> = k
+            .findings
+            .iter()
+            .filter(|e| compared.contains(&e.rule) && inside.as_ref().is_none_or(|ids| ids.contains(&e.node)))
+            .cloned()
+            .collect();
         let now: Vec<Finding> = findings.iter().filter(|f| compared.contains(&f.rule)).cloned().collect();
         baseline::compare(&now, &entries)
     });
@@ -226,11 +265,15 @@ fn report(o: &Options, outcome: Outcome<'_>, known: Option<File>, dir: &Path) ->
     let mut r = json!({
         "source": source,
         "passed": passed,
+        "level": o.level.as_str(),
         "fail_on": match o.fail_on { FailOn::Error => "error", FailOn::Warning => "warning", FailOn::Never => "never" },
         "findings": capped.findings,
         "summary": capped.summary.iter().filter(|(r, _)| ran.contains(r)).collect::<std::collections::BTreeMap<_, _>>(),
         "not_evaluated": capped.not_evaluated,
     });
+    if let Some(b) = &o.region {
+        r["region"] = json!({"x": b.x, "y": b.y, "width": b.width, "height": b.height});
+    }
     if let Some(s) = scale {
         r["scale"] = json!(s);
     }

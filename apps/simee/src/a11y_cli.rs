@@ -39,7 +39,8 @@ pub enum A11yCmd {
     Audit {
         device: String,
         /// Only these rules (repeat the flag): `missing-content-description`,
-        /// `touch-target-too-small`, `unlabeled-form-input`, `insufficient-contrast`.
+        /// `touch-target-too-small`, `unlabeled-form-input`, `insufficient-contrast`,
+        /// `duplicate-label`, `missing-heading`, `focus-order`.
         #[arg(long = "rule")]
         rules: Vec<String>,
         /// A baseline's name, in simee's state directory.
@@ -54,6 +55,12 @@ pub enum A11yCmd {
         /// What fails the run: `error` (the default), `warning` or `never`.
         #[arg(long)]
         fail_on: Option<String>,
+        /// The contrast level: `aa` (1.4.3, the default) or `aaa` (1.4.6).
+        #[arg(long)]
+        level: Option<String>,
+        /// Audit only the elements that overlap this screen box in pixels: `x,y,width,height`.
+        #[arg(long, value_parser = parse_region)]
+        region: Option<Value>,
         /// Android: only this package's windows.
         #[arg(long)]
         app: Option<String>,
@@ -197,15 +204,18 @@ pub fn run(command: A11yCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
             let note = if truncated > 0 { format!(", {truncated} deeper left out (--max-nodes)") } else { String::new() };
             writeln!(out, "{} elements via {} in {} ms{note}", r["nodes"], r["source"].as_str().unwrap_or("?"), r["read_ms"])?;
         }
-        A11yCmd::Audit { device, rules, baseline, record, compare: _, fail_on, app, backend, json } => {
+        A11yCmd::Audit { device, rules, baseline, record, compare: _, fail_on, level, region, app, backend, json } => {
             let mut params = json!({"device": device});
             if !rules.is_empty() {
                 params["rules"] = json!(rules);
             }
-            for (key, value) in [("baseline", baseline), ("fail_on", fail_on), ("app", app), ("backend", backend)] {
+            for (key, value) in [("baseline", baseline), ("fail_on", fail_on), ("level", level), ("app", app), ("backend", backend)] {
                 if let Some(v) = value {
                     params[key] = json!(v);
                 }
+            }
+            if let Some(r) = region {
+                params["region"] = r;
             }
             if record {
                 params["mode"] = json!("record");
@@ -244,6 +254,18 @@ pub fn run(command: A11yCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
         }
     }
     Ok(())
+}
+
+/// `x,y,width,height` as the method's `region`.
+fn parse_region(s: &str) -> Result<Value, String> {
+    let n: Vec<i64> = s
+        .split(',')
+        .map(|p| p.trim().parse::<i64>().map_err(|_| format!("`{s}`: expected x,y,width,height as whole numbers")))
+        .collect::<Result<_, _>>()?;
+    match n[..] {
+        [x, y, width, height] => Ok(json!({"x": x, "y": y, "width": width, "height": height})),
+        _ => Err(format!("`{s}`: expected x,y,width,height")),
+    }
 }
 
 #[cfg(test)]
@@ -342,6 +364,10 @@ mod tests {
             "--record",
             "--fail-on",
             "never",
+            "--level",
+            "aaa",
+            "--region",
+            "0,10,200,300",
         ])
         .expect("args")
         .cmd;
@@ -360,7 +386,7 @@ mod tests {
         .expect_err("failed run");
         assert_eq!(
             sent,
-            json!({"device": "booted", "rules": ["insufficient-contrast"], "baseline": "home", "fail_on": "never", "mode": "record"})
+            json!({"device": "booted", "rules": ["insufficient-contrast"], "baseline": "home", "fail_on": "never", "level": "aaa", "region": {"x": 0, "y": 10, "width": 200, "height": 300}, "mode": "record"})
         );
         let exit = e.downcast_ref::<crate::perf_cli::CheckExit>().expect("exit");
         assert_eq!((exit.code, exit.message.as_str()), (1, "audit failed: 2 finding(s)"));

@@ -173,6 +173,11 @@ fn parameters_are_checked() {
         (json!({"baseline": "../x"}), "baseline name"),
         (json!({"fail_on": "loud"}), "fail_on"),
         (json!({"display": "carplay"}), "carplay"),
+        (json!({"level": "a"}), "unknown level"),
+        (json!({"region": "all"}), "region"),
+        (json!({"region": {"x": 0, "y": 0, "width": 0, "height": 5}}), "got 0x5"),
+        (json!({"region": {"x": 0, "y": 0, "width": 5}}), "`height`"),
+        (json!({"region": {"x": 0, "y": 0, "width": 5, "height": 5, "z": 1}}), "unknown field `z`"),
     ] {
         let why = options(&p).expect_err("refused");
         assert!(why.contains(needle), "{p}: {why}");
@@ -264,4 +269,114 @@ fn a_platform_with_no_headings_leaves_missing_heading_out_of_the_summary_even_wi
     assert!(r["summary"].get("missing-heading").is_none(), "{}", r["summary"]);
     let skipped: Vec<_> = r["not_evaluated"].as_array().expect("list").iter().map(|n| n["rule"].as_str().expect("rule")).collect();
     assert!(skipped.contains(&"missing-heading"), "{skipped:?}");
+}
+
+/// Hollow-box letters in `#767676` (4.54:1 on white: passes AA's 4.5, fails AAA's 7) under one label.
+fn gray_text() -> Fake {
+    let mut d = android();
+    let mut frame = white(400, 160);
+    for x0 in (0..4).map(|i| 10 + i * 24) {
+        for y in 50..82 {
+            for x in x0..x0 + 16 {
+                if !(54..78).contains(&y) || !(x0 + 4..x0 + 12).contains(&x) {
+                    let i = ((y * 400 + x) * 4) as usize;
+                    frame.rgba[i..i + 3].copy_from_slice(&[0x76, 0x76, 0x76]);
+                }
+            }
+        }
+    }
+    let mut label = A11yNode::new(Role::Text);
+    label.id = "0.0".into();
+    label.label = Some("Gray".into());
+    label.bounds = Some(Bounds { x: 0, y: 30, width: 130, height: 72 });
+    let mut root = A11yNode::new(Role::Application);
+    root.id = "0".into();
+    root.children = vec![label];
+    (d.tree, d.frame, d.scale) = (root, frame, Some(3.0));
+    d
+}
+
+#[test]
+fn level_aaa_fails_text_that_passes_aa_on_each_platform() {
+    let p = |level: &str| json!({"rules": ["insufficient-contrast"], "level": level});
+    let mut d = gray_text();
+    let aa = run(&mut d, &p("aa"), &dir("level")).expect("aa");
+    assert!(aa["findings"].as_array().expect("list").is_empty(), "{aa}");
+    assert_eq!((aa["level"].as_str(), aa["passed"].as_bool()), (Some("aa"), Some(true)));
+    // The default is aa.
+    let none = run(&mut d, &json!({"rules": ["insufficient-contrast"]}), &dir("level")).expect("default");
+    assert_eq!(none["level"], "aa");
+    let aaa = run(&mut d, &p("aaa"), &dir("level")).expect("aaa");
+    assert_eq!(nodes(&aaa, "findings"), ["0.0"]);
+    assert_eq!((aaa["findings"][0]["criterion"].as_str(), aaa["findings"][0]["contrast"]["required"].as_f64()), (Some("1.4.6"), Some(7.0)));
+    assert_eq!(aaa["passed"], false);
+    // The same tree and pixels read as an iOS tree give the same answer.
+    let mut i = ios();
+    (i.tree, i.frame, i.scale) = (d.tree.clone(), d.frame.clone(), Some(3.0));
+    let aaa = run(&mut i, &p("aaa"), &dir("level")).expect("ios aaa");
+    assert_eq!(nodes(&aaa, "findings"), ["0.0"]);
+}
+
+#[test]
+fn region_audits_the_elements_that_share_area_with_it_on_each_platform() {
+    for (name, mut d) in [("android", android()), ("ios", ios())] {
+        let all = run(
+            &mut d,
+            &json!({"rules": ["missing-content-description", "touch-target-too-small", "unlabeled-form-input"]}),
+            &dir("region"),
+        )
+        .expect("audit");
+        let ids = nodes(&all, "findings");
+        assert!(ids.len() >= 3, "{name}: {all}");
+        let tree = d.tree.clone();
+        let mut flat = Vec::new();
+        sim_a11y::audit::collect(&tree, &mut flat);
+        let bounds = |id: &str| flat.iter().find(|n| n.id == id).and_then(|n| n.bounds).expect("bounds");
+        // A region over one finding's element, a pixel inside its top left corner.
+        let b = bounds(&ids[0]);
+        let region = json!({"x": b.x, "y": b.y, "width": 1, "height": 1});
+        let r = run(
+            &mut d,
+            &json!({"region": region, "rules": ["missing-content-description", "touch-target-too-small", "unlabeled-form-input"]}),
+            &dir("region"),
+        )
+        .expect("region");
+        let got = nodes(&r, "findings");
+        assert!(got.contains(&ids[0]), "{name}: {r}");
+        assert!(got.len() < ids.len(), "{name}: the region left out the other elements: {r}");
+        for id in &got {
+            assert!(bounds(id).intersects(&Bounds { x: b.x, y: b.y, width: 1, height: 1 }), "{name}: {id}");
+        }
+        assert_eq!(r["region"], region);
+        // Touching an edge is not overlap: a region that begins where the element ends.
+        let edge = json!({"x": b.x + b.width, "y": b.y, "width": 1, "height": 1});
+        let r = run(&mut d, &json!({"region": edge, "rules": ["missing-content-description"]}), &dir("region")).expect("edge");
+        assert!(!nodes(&r, "findings").contains(&ids[0]), "{name}: {r}");
+        // A region off the screen audits nothing.
+        let r = run(&mut d, &json!({"region": {"x": 100000, "y": 100000, "width": 5, "height": 5}}), &dir("region")).expect("off");
+        assert!(r["findings"].as_array().expect("list").is_empty(), "{name}: {r}");
+        assert_eq!(r["passed"], true);
+    }
+}
+
+#[test]
+fn partial_overlap_audits_the_whole_element_and_a_compare_judges_only_the_region() {
+    let mut d = android();
+    let base = dir("region-compare");
+    let rules = json!(["missing-content-description", "touch-target-too-small", "unlabeled-form-input"]);
+    let rec = run(&mut d, &json!({"rules": rules, "baseline": "b", "mode": "record"}), &base).expect("record");
+    assert_eq!(rec["passed"], true);
+    let all = run(&mut d, &json!({"rules": rules}), &base).expect("all");
+    let first = nodes(&all, "findings")[0].clone();
+    let mut flat = Vec::new();
+    sim_a11y::audit::collect(&d.tree, &mut flat);
+    let b = flat.iter().find(|n| n.id == first).and_then(|n| n.bounds).expect("bounds");
+    // The region covers only the bottom right pixel of the element; the finding is still whole.
+    let region = json!({"x": b.x + b.width - 1, "y": b.y + b.height - 1, "width": 50, "height": 50});
+    let r = run(&mut d, &json!({"rules": rules, "region": region, "baseline": "b"}), &base).expect("compare");
+    assert!(nodes(&r, "findings").contains(&first), "{r}");
+    // Nothing changed: nothing is new, and the findings outside the region are not called fixed.
+    assert!(r["baseline_diff"]["new"].as_array().expect("new").is_empty(), "{r}");
+    assert!(r["baseline_diff"]["fixed"].as_array().expect("fixed").is_empty(), "{r}");
+    assert_eq!(r["passed"], true);
 }

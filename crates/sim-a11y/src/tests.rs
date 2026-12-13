@@ -279,3 +279,16 @@ fn retain_package_keeps_that_apps_windows_and_names_the_others_when_none_match()
     assert_eq!(why, ["dev.simee.a11yperf", "com.android.inputmethod"]);
     assert_eq!(root.children.len(), 2, "nothing was removed");
 }
+
+#[test]
+fn bounds_intersect_only_when_they_share_area() {
+    let b = Bounds { x: 10, y: 10, width: 10, height: 10 };
+    assert!(b.intersects(&Bounds { x: 19, y: 19, width: 5, height: 5 }));
+    assert!(b.intersects(&Bounds { x: 0, y: 0, width: 100, height: 100 }));
+    // Touching edges, a gap, and an empty box share nothing.
+    assert!(!b.intersects(&Bounds { x: 20, y: 10, width: 5, height: 5 }));
+    assert!(!b.intersects(&Bounds { x: 10, y: 20, width: 5, height: 5 }));
+    assert!(!b.intersects(&Bounds { x: 0, y: 0, width: 10, height: 10 }));
+    assert!(!b.intersects(&Bounds { x: 12, y: 12, width: 0, height: 5 }));
+    assert!(!b.intersects(&Bounds { x: i32::MAX, y: 0, width: i32::MAX, height: 5 }));
+}
