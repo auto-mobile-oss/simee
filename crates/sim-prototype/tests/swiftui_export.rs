@@ -55,7 +55,8 @@ fn every_valid_spec_exports_with_balanced_braces() {
 }
 
 /// Specs whose export is pinned byte for byte.
-const GOLDEN: &[&str] = &["doc-example-1", "checks-form", "component-gallery", "data-text-placeholders", "chat-scroll"];
+const GOLDEN: &[&str] =
+    &["doc-example-1", "checks-form", "component-gallery", "data-text-placeholders", "chat-scroll", "exact-depth-limit"];
 
 #[test]
 fn golden_exports() {
@@ -67,7 +68,7 @@ fn golden_exports() {
         for w in &out.warnings {
             text.push_str(&format!("// warning: {w}\n"));
         }
-        let path = testdata().join("swiftui-golden").join(format!("{name}.swift"));
+        let path = testdata().join("swiftui-golden").join(format!("{name}.swift.txt"));
         if std::env::var_os("SIMEE_UPDATE_GOLDEN").is_some() {
             std::fs::write(&path, &text).expect("write golden");
         }

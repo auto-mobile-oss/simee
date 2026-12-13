@@ -10,7 +10,7 @@ struct VariantsScreen: View {
         VStack(alignment: .leading) {
             // tabBar node is not exported
             // pager node is not exported
-            TextField(text: $s_query) { Text(verbatim: "Feedback") }
+            TextField(text: $s_query, prompt: Text(verbatim: "Feedback")) { EmptyView() }
                 .textFieldStyle(.roundedBorder)
             Text(verbatim: "Next")
                 .onTapGesture { }

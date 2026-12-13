@@ -4,7 +4,8 @@
 //! nodes, style fields and actions as the Compose export (`column`, `row`, `box`, `card`,
 //! `list`, `scroll`, `text`, `button`, `textField`, `checkbox`, `switch`, `divider`, `spacer`,
 //! `icon`, `image`; `setState`, `increment` and `toggle` on state keys). Everything else is left
-//! out of the source and named in [`SwiftUiExport::warnings`].
+//! out of the source and named in [`SwiftUiExport::warnings`]. A node's `id` is identity only:
+//! it is not written (the root spec's `id` names the view type).
 //!
 //! Nothing from the spec reaches the source unescaped: strings become single-line Swift string
 //! literals (`\` first, so `\(` cannot start an interpolation; quotes, control characters and
@@ -142,6 +143,9 @@ enum Scope {
 /// A `ViewBuilder` takes at most ten children.
 const BUILDER_LIMIT: usize = 10;
 
+/// Nesting levels between extracted `part_N` properties.
+const PART_EVERY: usize = 6;
+
 /// Renders `spec` (a validated prototype spec) to SwiftUI source.
 pub fn export_swiftui(spec: &Value) -> Result<SwiftUiExport, SwiftUiExportError> {
     let root = spec.get("root").filter(|r| r.is_object()).ok_or(SwiftUiExportError::NoRoot)?;
@@ -177,7 +181,12 @@ pub fn export_swiftui(spec: &Value) -> Result<SwiftUiExport, SwiftUiExportError>
     }
     let _ = writeln!(out, "    var body: some View {{");
     out.push_str(&body);
-    out.push_str("    }\n}\n");
+    out.push_str("    }\n");
+    for part in &cx.parts {
+        out.push('\n');
+        out.push_str(part);
+    }
+    out.push_str("}\n");
     Ok(SwiftUiExport { type_name, source: out, warnings: cx.warnings })
 }
 
@@ -224,6 +233,9 @@ struct Cx<'a> {
     seen: BTreeSet<String>,
     /// A color pair was written: the view reads the color scheme.
     uses_scheme: bool,
+    /// Extracted deep subtrees, as property source, and the next one's number.
+    parts: Vec<String>,
+    next_part: usize,
 }
 
 impl<'a> Cx<'a> {
@@ -239,7 +251,7 @@ impl<'a> Cx<'a> {
             kinds.insert(key.clone(), kind);
         }
         let seen = warnings.iter().cloned().collect();
-        Self { spec, state, kinds, warnings, seen, uses_scheme: false }
+        Self { spec, state, kinds, warnings, seen, uses_scheme: false, parts: Vec::new(), next_part: 1 }
     }
 
     fn warn(&mut self, what: String) {
@@ -356,9 +368,29 @@ impl<'a> Cx<'a> {
         mods
     }
 
+    /// One node; a container at every `PART_EVERY`th level of nesting becomes its own
+    /// `@ViewBuilder` property, because swiftc gives up type-checking a deeply nested expression.
     fn node(&mut self, node: &Value, indent: usize, scope: Scope, depth: usize, out: &mut String) {
+        let container =
+            node.get("type").and_then(Value::as_str).is_some_and(|t| matches!(t, "column" | "row" | "list" | "card" | "box" | "scroll"));
+        if container && depth > 0 && depth.is_multiple_of(PART_EVERY) {
+            let n = self.next_part;
+            self.next_part += 1;
+            let mut text = String::new();
+            self.node_inner(node, 2, scope, depth, &mut text);
+            self.parts.push(format!("    @ViewBuilder private var part_{n}: some View {{\n{text}    }}\n"));
+            let _ = writeln!(out, "{}part_{n}", "    ".repeat(indent));
+            return;
+        }
+        self.node_inner(node, indent, scope, depth, out);
+    }
+
+    fn node_inner(&mut self, node: &Value, indent: usize, scope: Scope, depth: usize, out: &mut String) {
         let pad = "    ".repeat(indent);
-        let Some(obj) = node.as_object() else { return };
+        let Some(obj) = node.as_object() else {
+            self.warn("a node that is not an object is not exported".to_owned());
+            return;
+        };
         let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
         if depth > MAX_DEPTH {
             self.warn("nodes nested deeper than 64 levels are not exported".to_owned());
@@ -457,13 +489,16 @@ impl<'a> Cx<'a> {
                 let key = obj.get("stateKey").and_then(Value::as_str);
                 match key.and_then(|k| Some((self.state.get(k)?.clone(), self.kinds.get(k).copied().flatten()))) {
                     Some((ident, Some(Kind::String))) => {
-                        let label = obj.get("label").or_else(|| obj.get("placeholder")).and_then(Value::as_str);
-                        match label {
-                            Some(l) => {
-                                let _ = writeln!(out, "{pad}TextField(text: ${ident}) {{ Text(verbatim: {}) }}", self.template(l));
-                            }
-                            None => {
+                        let label = obj.get("label").and_then(Value::as_str);
+                        let prompt = obj.get("placeholder").and_then(Value::as_str);
+                        let prompt_arg = prompt.map(|p| format!(", prompt: Text(verbatim: {})", self.template(p))).unwrap_or_default();
+                        match (label, prompt) {
+                            (None, None) => {
                                 let _ = writeln!(out, "{pad}TextField(\"\", text: ${ident})");
+                            }
+                            _ => {
+                                let title = label.map_or("EmptyView()".to_owned(), |l| format!("Text(verbatim: {})", self.template(l)));
+                                let _ = writeln!(out, "{pad}TextField(text: ${ident}{prompt_arg}) {{ {title} }}");
                             }
                         }
                         mods.push(".textFieldStyle(.roundedBorder)".to_owned());
@@ -479,6 +514,9 @@ impl<'a> Cx<'a> {
                 }
             }
             "checkbox" | "switch" | "toggle" => {
+                if obj.contains_key("stateKey") && obj.contains_key("key") {
+                    self.warn(format!("key is ignored when stateKey is present ({})", comment_text(ty)));
+                }
                 let key = obj.get("stateKey").or_else(|| obj.get("key")).and_then(Value::as_str);
                 match key.and_then(|k| Some((self.state.get(k)?.clone(), self.kinds.get(k).copied().flatten()))) {
                     Some((ident, Some(Kind::Bool))) => {
@@ -841,6 +879,34 @@ mod tests {
         assert!(out.source.contains("Text(verbatim: \"Count \\(s_count) {other} \\\\(x) $5\")"), "{}", out.source);
     }
 
+    #[test]
+    fn deep_nesting_is_split_into_parts() {
+        let mut node = json!({ "type": "text", "text": "leaf" });
+        for i in 0..20 {
+            node = json!({ "type": if i % 2 == 0 { "column" } else { "scroll" }, "children": [node, "junk"] });
+        }
+        let out = export(json!({ "id": "deep", "root": node }));
+        let src = &out.source;
+        assert_eq!(src.matches("@ViewBuilder private var part_").count(), 3, "{src}");
+        // No line is nested deeper than the bound allows a type checker.
+        assert!(src.lines().all(|l| l.len() - l.trim_start().len() <= 4 * 22), "{src}");
+        assert_eq!(src.matches("Text(verbatim: \"leaf\")").count(), 1);
+        assert!(out.warnings.contains(&"a node that is not an object is not exported".to_owned()));
+    }
+
+    #[test]
+    fn text_field_placeholder_and_key_conflicts_are_not_dropped() {
+        let out = export(json!({ "id": "p", "state": { "a": "", "b": true }, "root": { "type": "column", "children": [
+            { "type": "textField", "stateKey": "a", "label": "L", "placeholder": "P" },
+            { "type": "textField", "stateKey": "a", "placeholder": "Only" },
+            { "type": "switch", "stateKey": "b", "key": "a" }
+        ] } }));
+        let src = &out.source;
+        assert!(src.contains("TextField(text: $s_a, prompt: Text(verbatim: \"P\")) { Text(verbatim: \"L\") }"), "{src}");
+        assert!(src.contains("TextField(text: $s_a, prompt: Text(verbatim: \"Only\")) { EmptyView() }"), "{src}");
+        assert!(out.warnings.contains(&"key is ignored when stateKey is present (switch)".to_owned()), "{:?}", out.warnings);
+    }
+
     /// The export of a small spec, byte for byte.
     #[test]
     fn golden_small_screen() {
@@ -859,7 +925,7 @@ mod tests {
                         { "type": "divider" } ] }
                 ] }
         }));
-        assert_eq!(out.source, include_str!("../testdata/swiftui-golden/counter-demo.swift"));
+        assert_eq!(out.source, include_str!("../testdata/swiftui-golden/counter-demo.swift.txt"));
         assert!(out.warnings.is_empty(), "{:?}", out.warnings);
     }
 }
