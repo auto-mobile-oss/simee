@@ -283,6 +283,17 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{platform: "android", method: string, done: number, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string}"#,
     ),
     (
+        "tooling_images",
+        r#"{platform: "android", method: "tooling_images", action: "list"|"install"|"remove", abi?: string,
+            images?: [{name: string|null, package: string, api: string|null, tag: string|null, abi: string|null, revision?: string, bytes?: number,
+                path?: string, in_use: boolean|null, used_by: [string]}],
+            project?: {file: string, images: [{name: string, package?: string, installed?: boolean, error?: string}]}, project_error?: string,
+            dry_run?: boolean, executed?: boolean, status?: "replanned", plan_token?: string, from_project?: boolean, done?: number,
+            freed_bytes?: number, needs_confirmation?: boolean, needs_license?: boolean, next?: string, note?: string, license_note?: string,
+            policy_note?: string,
+            results?: [{image: string, id: string, status: string, reason?: string, path?: string, bytes?: number, freed_bytes?: number}]}"#,
+    ),
+    (
         "tooling_stage",
         r#"{platform: "android", method: string, done: number, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string, note_emulator?: string}"#,
     ),

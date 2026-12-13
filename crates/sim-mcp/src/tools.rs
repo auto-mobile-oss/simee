@@ -161,6 +161,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "tooling_check",
     // A system image's archive is close to 2 GB; a switch can wait for a device to stop (`when: idle`).
     "tooling_install",
+    // `install` is `tooling_install` per named image.
+    "tooling_images",
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",
