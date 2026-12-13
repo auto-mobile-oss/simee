@@ -33,11 +33,11 @@ const SETTINGS_KTS: &str = "pluginManagement {\n    repositories {\n        goog
 
 const APP_KTS: &str = "plugins {\n    id(\"com.android.application\")\n    id(\"org.jetbrains.kotlin.android\")\n}\n\nandroid {\n    namespace = \"com.example.shop\"\n    compileSdk = 35\n\n    defaultConfig {\n        applicationId = \"com.example.shop\"\n        minSdk = 26\n    }\n}\n\ndependencies {\n    implementation(\"androidx.core:core-ktx:1.15.0\")\n    testImplementation(\"junit:junit:4.13.2\")\n}\n";
 
-const APP_GROOVY: &str = "plugins {\n    id 'com.android.application'\n}\n\nandroid {\n    namespace 'com.example.old'\n    defaultConfig {\n        minSdkVersion 21\n    }\n}\n\ndependencies {\n    implementation 'androidx.core:core-ktx:1.15.0'\n}\n";
+const APP_GROOVY: &str = "plugins {\n    id 'com.android.application'\n    id 'org.jetbrains.kotlin.android'\n}\n\nandroid {\n    namespace 'com.example.old'\n    defaultConfig {\n        minSdkVersion 21\n    }\n}\n\ndependencies {\n    implementation 'androidx.core:core-ktx:1.15.0'\n}\n";
 
 const CATALOG_TOML: &str = "[versions]\nagp = \"8.7.0\"\nminSdk = \"26\"\n\n[libraries]\nandroidx-core = { module = \"androidx.core:core-ktx\", version = \"1.15.0\" }\n\n[plugins]\nandroid-application = { id = \"com.android.application\", version.ref = \"agp\" }\n";
 
-const APP_CATALOG_KTS: &str = "plugins {\n    alias(libs.plugins.android.application)\n}\n\nandroid {\n    namespace = \"com.example.cat\"\n    defaultConfig {\n        minSdk = libs.versions.minSdk.get().toInt()\n    }\n}\n\ndependencies {\n    implementation(libs.androidx.core)\n}\n";
+const APP_CATALOG_KTS: &str = "plugins {\n    alias(libs.plugins.android.application)\n    alias(libs.plugins.kotlin.android)\n}\n\nandroid {\n    namespace = \"com.example.cat\"\n    defaultConfig {\n        minSdk = libs.versions.minSdk.get().toInt()\n    }\n}\n\ndependencies {\n    implementation(libs.androidx.core)\n}\n";
 
 fn kts_project() -> Files {
     files(&[("settings.gradle.kts", SETTINGS_KTS), ("app/build.gradle.kts", APP_KTS)])
@@ -198,7 +198,10 @@ fn a_module_without_a_namespace_is_manual() {
 fn a_module_without_a_dependencies_block_gets_one() {
     let f = files(&[
         ("settings.gradle.kts", SETTINGS_KTS),
-        ("app/build.gradle.kts", "plugins {\n    id(\"com.android.application\")\n}\nandroid {\n    namespace = \"a.b\"\n}"),
+        (
+            "app/build.gradle.kts",
+            "plugins {\n    id(\"com.android.application\")\n    kotlin(\"android\")\n}\nandroid {\n    namespace = \"a.b\"\n}",
+        ),
     ]);
     let after = change(&plan_of(&f, &Options::default()), "app/build.gradle.kts").after();
     assert!(after.ends_with("}\n\ndependencies {\n    debugImplementation(\"dev.simee:simee-sdk:0.1.0\")\n}\n"), "{after}");
@@ -206,7 +209,7 @@ fn a_module_without_a_dependencies_block_gets_one() {
 
 #[test]
 fn braces_in_strings_and_comments_dont_end_the_dependencies_block() {
-    let app = "plugins { id(\"com.android.application\") }\nandroid { namespace = \"a.b\" }\ndependencies {\n    // } not the end\n    implementation(\"x:y:1\") /* } */\n    api(\"}\")\n}\n";
+    let app = "plugins { id(\"com.android.application\"); id(\"org.jetbrains.kotlin.android\") }\nandroid { namespace = \"a.b\" }\ndependencies {\n    // } not the end\n    implementation(\"x:y:1\") /* } */\n    api(\"}\")\n}\n";
     let f = files(&[("settings.gradle.kts", SETTINGS_KTS), ("app/build.gradle.kts", app)]);
     let after = change(&plan_of(&f, &Options::default()), "app/build.gradle.kts").after();
     assert!(after.ends_with("    api(\"}\")\n    debugImplementation(\"dev.simee:simee-sdk:0.1.0\")\n}\n"), "{after}");
@@ -383,7 +386,7 @@ fn xcodegen_gets_a_package_and_a_target_dependency() {
     let yml = change(&p, "project.yml").after();
     assert!(
         yml.contains(
-            "    from: 1.1.0\n  simee-sdk-ios:\n    url: https://github.com/auto-mobile-oss/simee-sdk-ios\n    from: 0.1.0\ntargets:"
+            "    from: 1.1.0\n  simee-sdk-ios:\n    url: https://github.com/auto-mobile-oss/simee-sdk-ios\n    from: \"0.1.0\"\ntargets:"
         ),
         "{yml}"
     );
@@ -401,7 +404,7 @@ fn xcodegen_without_packages_or_dependencies_gets_both_keys() {
     assert_eq!(
         after,
         format!(
-            "{yml}    dependencies:\n      - package: simee-sdk-ios\n        product: SimeeSDK\n\npackages:\n  simee-sdk-ios:\n    url: https://github.com/auto-mobile-oss/simee-sdk-ios\n    from: 0.1.0\n"
+            "{yml}    dependencies:\n      - package: simee-sdk-ios\n        product: SimeeSDK\n\npackages:\n  simee-sdk-ios:\n    url: https://github.com/auto-mobile-oss/simee-sdk-ios\n    from: \"0.1.0\"\n"
         )
     );
     assert_idempotent(f, &Options::default());
@@ -470,4 +473,150 @@ fn unified_diff_edge_cases() {
 fn edits_at_one_offset_keep_their_order_and_clamp() {
     let e = |at, t: &str| TextEdit { at, text: t.into() };
     assert_eq!(scan::apply_edits("abc", &[e(1, "X"), e(1, "Y"), e(99, "Z"), e(0, "S")]), "SaXYbcZ");
+}
+
+// --- review fixes ---
+
+fn kotlin_app(extra_before: &str) -> String {
+    format!(
+        "plugins {{\n    id(\"com.android.application\")\n    id(\"org.jetbrains.kotlin.android\")\n}}\n{extra_before}android {{\n    namespace = \"a.b\"\n    defaultConfig {{ minSdk = 26 }}\n}}\n\ndependencies {{\n    implementation(\"x:y:1\")\n}}\n"
+    )
+}
+
+#[test]
+fn a_libraries_header_with_a_comment_is_the_same_table() {
+    let cat = CATALOG_TOML.replace("[libraries]", "[libraries] # the libs");
+    let f = files(&[("settings.gradle.kts", SETTINGS_KTS), ("gradle/libs.versions.toml", &cat), ("app/build.gradle.kts", APP_CATALOG_KTS)]);
+    let after = change(&plan_of(&f, &Options::default()), "gradle/libs.versions.toml").after();
+    assert_eq!(after.matches("[libraries]").count(), 1, "{after}");
+    after.parse::<toml_edit::DocumentMut>().expect("still valid TOML");
+    assert!(after.contains("simee-sdk = {"));
+}
+
+#[test]
+fn a_taken_accessor_with_other_coordinates_is_never_duplicated() {
+    for key in ["simee-sdk", "simee_sdk", "simee.sdk"] {
+        let cat = CATALOG_TOML.replace("[plugins]", &format!("{key} = {{ module = \"other:lib\", version = \"1\" }}\n\n[plugins]"));
+        let f =
+            files(&[("settings.gradle.kts", SETTINGS_KTS), ("gradle/libs.versions.toml", &cat), ("app/build.gradle.kts", APP_CATALOG_KTS)]);
+        match plan(&f, &Options::default()) {
+            Answer::Manual(m) => {
+                assert!(m.reason.contains("other coordinates"), "{key}");
+                // Nothing refers to the other library's accessor or adds a second entry.
+                assert!(m.steps.iter().all(|s| s.file != "gradle/libs.versions.toml"));
+                assert_eq!(m.steps[0].lines, vec!["debugImplementation(\"dev.simee:simee-sdk:0.1.0\")".to_string()]);
+            }
+            other => panic!("{key}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_java_only_module_is_manual() {
+    let app = APP_KTS.replace("    id(\"org.jetbrains.kotlin.android\")\n", "");
+    let f = files(&[("settings.gradle.kts", SETTINGS_KTS), ("app/build.gradle.kts", &app)]);
+    assert!(matches!(plan(&f, &Options::default()), Answer::Manual(m) if m.reason.contains("Kotlin")));
+    // `kotlin("android")`, `apply plugin:` and an alias all count.
+    for plugins in ["kotlin(\"android\")", "id(\"kotlin-android\")"] {
+        let app = APP_KTS.replace("id(\"org.jetbrains.kotlin.android\")", plugins);
+        let f = files(&[("settings.gradle.kts", SETTINGS_KTS), ("app/build.gradle.kts", &app)]);
+        assert!(matches!(plan(&f, &Options::default()), Answer::Plan(_)), "{plugins}");
+    }
+}
+
+#[test]
+fn quotes_inside_a_string_template_dont_break_the_block_search() {
+    let app = kotlin_app("val tag = \"${\"}\"}\"\n");
+    let f = files(&[("settings.gradle.kts", SETTINGS_KTS), ("app/build.gradle.kts", &app)]);
+    let after = change(&plan_of(&f, &Options::default()), "app/build.gradle.kts").after();
+    assert_eq!(after.matches("dependencies {").count(), 1, "{after}");
+    assert!(after.ends_with("    debugImplementation(\"dev.simee:simee-sdk:0.1.0\")\n}\n"));
+}
+
+#[test]
+fn a_release_dependency_on_the_sdk_warns() {
+    let app = APP_KTS.replace("    testImplementation", "    implementation(\"dev.simee:simee-sdk:0.1.0\")\n    testImplementation");
+    let f = files(&[("settings.gradle.kts", SETTINGS_KTS), ("app/build.gradle.kts", &app)]);
+    let p = plan_of(&f, &Options::default());
+    assert!(p.warnings.iter().any(|w| w.contains("outside debugImplementation")), "{:?}", p.warnings);
+    assert!(p.changes.iter().all(|c| c.path != "app/build.gradle.kts"));
+}
+
+#[test]
+fn a_comment_naming_the_initializer_is_not_the_initializer() {
+    let mut f = kts_project();
+    f.insert(
+        "app/src/debug/AndroidManifest.xml".into(),
+        "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    <!-- SimeeSdkInit goes here -->\n    <application>\n    </application>\n</manifest>\n".into(),
+    );
+    f.insert("app/src/debug/kotlin/com/example/shop/SimeeSdkInit.kt".into(), "// class SimeeSdkInit\n".into());
+    // The manifest still gets its provider; the commented file is not the initializer.
+    match plan(&f, &Options::default()) {
+        Answer::Manual(m) => assert!(m.reason.contains("isn't the SDK initializer")),
+        other => panic!("{other:?}"),
+    }
+    f.remove("app/src/debug/kotlin/com/example/shop/SimeeSdkInit.kt");
+    let p = plan_of(&f, &Options::default());
+    assert!(change(&p, "app/src/debug/AndroidManifest.xml").after().contains("<provider"));
+}
+
+#[test]
+fn a_self_closing_application_in_the_debug_manifest_is_manual() {
+    let mut f = kts_project();
+    f.insert(
+        "app/src/debug/AndroidManifest.xml".into(),
+        "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    <application android:label=\"d\" />\n</manifest>\n"
+            .into(),
+    );
+    assert!(matches!(plan(&f, &Options::default()), Answer::Manual(m) if m.reason.contains("<application>")));
+}
+
+#[test]
+fn a_package_url_or_import_in_a_comment_is_not_already_added() {
+    let pkg = PACKAGE_SWIFT_SRC.replace("    targets: [", "    // https://github.com/auto-mobile-oss/simee-sdk-ios\n    targets: [");
+    let app = SWIFTUI_APP.replace("import SwiftUI", "import SwiftUI\n// import SimeeSDK");
+    let f = files(&[("Package.swift", &pkg), ("Sources/Shop/ShopApp.swift", &app)]);
+    let p = plan_of(&f, &Options::default());
+    let after = change(&p, "Package.swift").after();
+    assert!(after.contains(".package(url: \"https://github.com/auto-mobile-oss/simee-sdk-ios\", from: \"0.1.0\")"), "{after}");
+    assert!(change(&p, "Sources/Shop/ShopApp.swift").after().contains("Simee.initialize()"));
+    // Same for XcodeGen.
+    let yml = format!("# {}\n{PROJECT_YML_SRC}", coords::IOS_PACKAGE_URL);
+    let f = files(&[("project.yml", &yml), ("Shop/ShopApp.swift", SWIFTUI_APP)]);
+    assert!(change(&plan_of(&f, &Options::default()), "project.yml").after().contains("  simee-sdk-ios:\n"));
+    // A longer module name is not the import.
+    let app = SWIFTUI_APP.replace("import SwiftUI", "import SwiftUI\nimport SimeeSDKExtras");
+    let f = files(&[("Package.swift", PACKAGE_SWIFT_SRC), ("Sources/Shop/ShopApp.swift", &app)]);
+    assert!(plan_of(&f, &Options::default()).changes.iter().any(|c| c.path == "Sources/Shop/ShopApp.swift"));
+}
+
+#[test]
+fn an_app_with_only_a_parameterized_init_is_manual_for_the_call() {
+    let app = SWIFTUI_APP.replace("    var body", "    init(store: Int = 1) {}\n    var body");
+    let f = files(&[("Package.swift", PACKAGE_SWIFT_SRC), ("Sources/Shop/ShopApp.swift", &app)]);
+    let p = plan_of(&f, &Options::default());
+    assert!(p.changes.iter().all(|c| c.path != "Sources/Shop/ShopApp.swift"));
+    assert_eq!(p.manual.len(), 1);
+}
+
+#[test]
+fn one_line_bodies_are_manual_for_the_call() {
+    let app = "import SwiftUI\n\n@main\nstruct ShopApp: App {\n    init() { setup() }\n    var body: some Scene { WindowGroup { Text(\"x\") } }\n}\n";
+    let f = files(&[("Package.swift", PACKAGE_SWIFT_SRC), ("Sources/Shop/ShopApp.swift", app)]);
+    assert_eq!(plan_of(&f, &Options::default()).manual.len(), 1);
+    let ui = "import UIKit\n\n@main\nclass AppDelegate: UIResponder, UIApplicationDelegate {\n    func application(_ a: UIApplication, didFinishLaunchingWithOptions o: [UIApplication.LaunchOptionsKey: Any]?) -> Bool { true }\n}\n";
+    let f = files(&[("Package.swift", PACKAGE_SWIFT_SRC), ("Sources/Shop/AppDelegate.swift", ui)]);
+    assert_eq!(plan_of(&f, &Options::default()).manual.len(), 1);
+}
+
+#[test]
+fn the_diff_keeps_crlf_and_marks_a_missing_final_newline() {
+    let d = diff::unified("a", Some("x\r\ny\r\n"), "x\r\ny\r\nz\r\n");
+    assert_eq!(d, "--- a/a\n+++ b/a\n@@ -1,2 +1,3 @@\n x\r\n y\r\n+z\r\n");
+    let d = diff::unified("a", Some("x\ny"), "x\ny\nz\n");
+    assert!(d.contains("-y\n\\ No newline at end of file\n+y\n+z\n"), "{d}");
+    // Inserted lines follow the file's line ending.
+    let f = files(&[("Package.swift", &PACKAGE_SWIFT_SRC.replace('\n', "\r\n")), ("Sources/Shop/ShopApp.swift", SWIFTUI_APP)]);
+    let after = change(&plan_of(&f, &Options::default()), "Package.swift").after();
+    assert!(!after.replace("\r\n", "").contains('\n'), "mixed endings");
 }

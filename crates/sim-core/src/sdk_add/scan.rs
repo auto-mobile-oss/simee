@@ -61,15 +61,12 @@ pub fn mask(text: &str, keep_strings: bool, hash: bool) -> String {
             }
             i = end;
         } else if c == b'"' || c == b'\'' {
-            let mut j = i + 1;
-            while j < b.len() && b[j] != c && b[j] != b'\n' {
-                j += if b[j] == b'\\' { 2 } else { 1 };
+            let end = skip_string(b, i).min(b.len());
+            let inner_end = if end > i + 1 && b[end - 1] == c { end - 1 } else { end };
+            if !keep_strings && inner_end > i + 1 {
+                blank(&mut out, i + 1, inner_end);
             }
-            let j = j.min(b.len());
-            if !keep_strings && j > i + 1 {
-                blank(&mut out, i + 1, j);
-            }
-            i = (j + 1).min(b.len());
+            i = end;
         } else {
             i += 1;
         }
@@ -77,6 +74,51 @@ pub fn mask(text: &str, keep_strings: bool, hash: bool) -> String {
     // Only ASCII bytes were written over whole chars' bytes, so this is valid UTF-8 unless a
     // multi-byte char was cut by a `\\` skip; fall back to lossy in that case.
     String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+/// The offset past the string that starts with the quote at `i`: escapes, Kotlin's `${...}` and
+/// Swift's `\(...)` (which may hold quotes of their own) don't end it, and a newline does.
+fn skip_string(b: &[u8], i: usize) -> usize {
+    let q = b[i];
+    let mut j = i + 1;
+    while j < b.len() && b[j] != q && b[j] != b'\n' {
+        if b[j] == b'\\' {
+            if q == b'"' && b.get(j + 1) == Some(&b'(') {
+                j = skip_group(b, j + 1, b'(', b')');
+            } else {
+                j += 2;
+            }
+        } else if q == b'"' && b[j] == b'$' && b.get(j + 1) == Some(&b'{') {
+            j = skip_group(b, j + 1, b'{', b'}');
+        } else {
+            j += 1;
+        }
+    }
+    (j + 1).min(b.len())
+}
+
+/// The offset past the group whose opener is at `i`, skipping the strings inside it.
+fn skip_group(b: &[u8], i: usize, open: u8, close: u8) -> usize {
+    let mut depth = 0;
+    let mut j = i;
+    while j < b.len() {
+        match b[j] {
+            c if c == open => depth += 1,
+            c if c == close => {
+                depth -= 1;
+                if depth == 0 {
+                    return j + 1;
+                }
+            }
+            b'"' => {
+                j = skip_string(b, j);
+                continue;
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    b.len()
 }
 
 /// Nesting depth before each byte of a masked text, counting `(`, `[` and `{`.
@@ -145,16 +187,22 @@ pub fn indent_of(text: &str, at: usize) -> &str {
     &rest[..n]
 }
 
+/// The line ending `text` uses, so an inserted line doesn't mix them.
+pub fn eol(text: &str) -> &'static str {
+    if text.contains("\r\n") { "\r\n" } else { "\n" }
+}
+
 /// The edit that appends `lines` (each without a newline) as whole lines at the start of the line
 /// at offset `line_at`, or at the end of the text when `line_at` is the text's length.
 pub fn insert_lines(text: &str, line_at: usize, lines: &[String]) -> TextEdit {
+    let eol = eol(text);
     let mut s = String::new();
     if line_at >= text.len() && !text.is_empty() && !text.ends_with('\n') {
-        s.push('\n');
+        s.push_str(eol);
     }
     for l in lines {
         s.push_str(l);
-        s.push('\n');
+        s.push_str(eol);
     }
     TextEdit { at: line_at.min(text.len()), text: s }
 }
@@ -177,7 +225,8 @@ pub fn push_array_element(text: &str, masked: &str, open: usize, close: usize, e
     if inner.contains('\n') {
         let indent = indent_of(text, last);
         let (lead, trail) = if comma { ("", ",") } else { (",", "") };
-        TextEdit { at, text: format!("{lead}\n{indent}{element}{trail}") }
+        let eol = eol(text);
+        TextEdit { at, text: format!("{lead}{eol}{indent}{element}{trail}") }
     } else {
         let lead = if comma { " " } else { ", " };
         TextEdit { at, text: format!("{lead}{element}") }

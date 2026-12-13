@@ -141,7 +141,8 @@ fn package_swift(files: &Files, opts: &Options) -> Answer {
         return manual("Package.swift's package or app target has no dependencies: [ ] array to add to");
     };
     let mut edits = vec![];
-    if !text.contains(IOS_PACKAGE_URL) {
+    let code = scan::mask(text, true, false);
+    if !code.contains(IOS_PACKAGE_URL) {
         edits.push(scan::push_array_element(
             text,
             &masked,
@@ -150,9 +151,7 @@ fn package_swift(files: &Files, opts: &Options) -> Answer {
             &format!(".package(url: \"{IOS_PACKAGE_URL}\", from: \"{IOS_PACKAGE_VERSION}\")"),
         ));
     }
-    if !masked[*t_open..*t_close].contains(&format!(".product(name: \"{IOS_PRODUCT}\""))
-        && !text[*t_open..*t_close].contains(&format!("\"{IOS_PRODUCT}\""))
-    {
+    if !code[*t_open..*t_close].contains(&format!("\"{IOS_PRODUCT}\"")) {
         edits.push(scan::push_array_element(
             text,
             &masked,
@@ -213,6 +212,16 @@ fn block_end(ls: &[Line], i: usize) -> usize {
     end
 }
 
+/// `text` without YAML comments (`#` at a line's start or after a space).
+fn yaml_code(text: &str) -> String {
+    text.split_inclusive('\n')
+        .map(|l| {
+            let cut = if l.trim_start().starts_with('#') { Some(0) } else { l.find(" #") };
+            cut.map_or(l, |n| &l[..n])
+        })
+        .collect()
+}
+
 fn unquote(s: &str) -> String {
     s.trim().trim_matches(['"', '\'']).to_string()
 }
@@ -235,7 +244,7 @@ fn project_yml(files: &Files, opts: &Options) -> Answer {
                     "packages:".into(),
                     format!("  {IOS_PACKAGE_NAME}:"),
                     format!("    url: {IOS_PACKAGE_URL}"),
-                    format!("    from: {IOS_PACKAGE_VERSION}"),
+                    format!("    from: \"{IOS_PACKAGE_VERSION}\""),
                 ],
             },
             Step {
@@ -296,12 +305,12 @@ fn project_yml(files: &Files, opts: &Options) -> Answer {
     let mut edits = vec![];
 
     // The package under `packages:`.
-    if !text.contains(IOS_PACKAGE_URL) {
+    if !yaml_code(text).contains(IOS_PACKAGE_URL) {
         let pkg_lines = |unit: &str, base: &str| {
             vec![
                 format!("{base}{IOS_PACKAGE_NAME}:"),
                 format!("{base}{unit}url: {IOS_PACKAGE_URL}"),
-                format!("{base}{unit}from: {IOS_PACKAGE_VERSION}"),
+                format!("{base}{unit}from: \"{IOS_PACKAGE_VERSION}\""),
             ]
         };
         match ls.iter().position(|l| l.indent() == 0 && l.text.trim_end() == "packages:") {

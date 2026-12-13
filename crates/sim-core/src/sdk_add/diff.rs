@@ -14,8 +14,9 @@ enum Kind {
 /// The unified diff of `before` (`None` for a new file) to `after` under `path`. Empty when
 /// nothing changed.
 pub fn unified(path: &str, before: Option<&str>, after: &str) -> String {
-    let old: Vec<&str> = before.map(|b| b.lines().collect()).unwrap_or_default();
-    let new: Vec<&str> = after.lines().collect();
+    // Lines keep their endings, so CRLF and a missing final newline are part of the comparison.
+    let old: Vec<&str> = before.map(|b| b.split_inclusive('\n').collect()).unwrap_or_default();
+    let new: Vec<&str> = after.split_inclusive('\n').collect();
     if before.is_some() && old == new {
         return String::new();
     }
@@ -48,7 +49,9 @@ pub fn unified(path: &str, before: Option<&str>, after: &str) -> String {
                 Kind::Add => '+',
             });
             out.push_str(line);
-            out.push('\n');
+            if !line.ends_with('\n') {
+                out.push_str("\n\\ No newline at end of file\n");
+            }
         }
         k = end + 1;
     }

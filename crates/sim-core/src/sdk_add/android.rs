@@ -83,9 +83,33 @@ impl Catalog {
     }
 
     /// The accessor of the entry that already names the SDK.
+    /// Every library with its key; a dotted key (`simee.sdk = { ... }`) is a table inside a
+    /// table, so its parts are joined.
+    fn libraries(&self) -> Vec<(String, &toml_edit::Item)> {
+        fn walk<'a>(prefix: &str, items: Vec<(String, &'a toml_edit::Item)>, out: &mut Vec<(String, &'a toml_edit::Item)>) {
+            for (k, v) in items {
+                let key = if prefix.is_empty() { k } else { format!("{prefix}.{k}") };
+                match v.as_table_like() {
+                    Some(t) if !t.contains_key("module") && !t.contains_key("group") => {
+                        walk(&key, t.iter().map(|(k, v)| (k.to_string(), v)).collect(), out)
+                    }
+                    _ => out.push((key, v)),
+                }
+            }
+        }
+        let mut out = vec![];
+        walk("", self.entries("libraries"), &mut out);
+        out
+    }
+
+    /// Whether a library's accessor is `name` (`simee-sdk`, `simee_sdk` and `simee.sdk` all are).
+    fn has_accessor(&self, name: &str) -> bool {
+        self.libraries().iter().any(|(k, _)| accessor(k) == name)
+    }
+
     fn sdk_alias(&self) -> Option<String> {
         let want = format!("{ANDROID_GROUP}:{ANDROID_ARTIFACT}");
-        self.entries("libraries").into_iter().find(|(_, v)| library_coords(v).is_some_and(|c| c == want)).map(|(k, _)| accessor(&k))
+        self.libraries().into_iter().find(|(_, v)| library_coords(v).is_some_and(|c| c == want)).map(|(k, _)| accessor(&k))
     }
 
     /// A version by key, as its number.
@@ -143,6 +167,12 @@ fn dependency_code(text: &str) -> String {
         masked.replace_range(a..=b, &blank);
     }
     masked
+}
+
+/// Whether the module applies a Kotlin plugin (`id`, `alias`, `kotlin("android")`, `apply plugin`).
+fn uses_kotlin(code: &str) -> bool {
+    let plugin = re(r#"(?i)(\bid\b|\balias\b|apply\s+plugin)[^\n]*kotlin|\bkotlin\s*\(\s*["'](android|jvm)["']"#);
+    plugin.is_match(code)
 }
 
 fn min_sdk(code: &str, catalog: Option<&Catalog>) -> Option<u32> {
@@ -308,17 +338,32 @@ pub fn plan(files: &Files, opts: &Options) -> Answer {
     let text = &files[build_path];
     let code = scan::mask(text, true, false);
     let existing = catalog.as_ref().and_then(Catalog::sdk_alias);
+    // The entry's accessor is another library's: a second key would break the catalog.
+    let taken = existing.is_none() && catalog.as_ref().is_some_and(|c| c.has_accessor(&accessor(ANDROID_CATALOG_ALIAS)));
     let module = Module {
         build_path,
         dir: dir_of(build_path),
         kts: build_path.ends_with(".kts"),
-        catalog_ref: catalog.as_ref().map(|_| format!("libs.{}", existing.clone().unwrap_or_else(|| accessor(ANDROID_CATALOG_ALIAS)))),
+        catalog_ref: catalog
+            .as_ref()
+            .filter(|_| !taken)
+            .map(|_| format!("libs.{}", existing.clone().unwrap_or_else(|| accessor(ANDROID_CATALOG_ALIAS)))),
         namespace: namespace(files, dir_of(build_path), &code),
     };
-    let fail =
-        |reason: &str| Answer::Manual(Manual { reason: reason.into(), steps: module.steps(catalog.is_some() && existing.is_none()) });
+    let fail = |reason: &str| {
+        Answer::Manual(Manual { reason: reason.into(), steps: module.steps(catalog.is_some() && existing.is_none() && !taken) })
+    };
     if module.namespace.is_none() {
         return fail(&format!("{build_path} has no namespace and the module's main manifest has no package"));
+    }
+
+    if taken {
+        return fail(&format!(
+            "{CATALOG} already has a library named {ANDROID_CATALOG_ALIAS} with other coordinates; add the dependency by its coordinates"
+        ));
+    }
+    if !uses_kotlin(&code) {
+        return fail(&format!("{build_path} doesn't apply a Kotlin plugin, and the initializer is Kotlin source"));
     }
 
     let mut changes = vec![];
@@ -342,7 +387,7 @@ pub fn plan(files: &Files, opts: &Options) -> Answer {
     // The debug manifest.
     let manifest_path = module.manifest_path();
     match files.get(&manifest_path) {
-        Some(m) if m.contains(INIT_CLASS) => {}
+        Some(m) if xml_code(m).contains(INIT_CLASS) => {}
         Some(m) => match manifest_edit(m, &module) {
             Some(e) => changes.push(FileChange { path: manifest_path, before: Some(m.clone()), edits: vec![e] }),
             None => return fail(&format!("{manifest_path} has no <application> or <manifest> element to add to")),
@@ -354,7 +399,7 @@ pub fn plan(files: &Files, opts: &Options) -> Answer {
     // The initializer.
     let kotlin_path = module.kotlin_path();
     match files.get(&kotlin_path) {
-        Some(k) if k.contains(&format!("class {INIT_CLASS}")) => {}
+        Some(k) if scan::mask(k, true, false).contains(&format!("class {INIT_CLASS}")) => {}
         Some(_) => return fail(&format!("{kotlin_path} exists and isn't the SDK initializer")),
         None => changes.push(FileChange { path: kotlin_path, before: None, edits: vec![TextEdit { at: 0, text: module.kotlin_source() }] }),
     }
@@ -368,6 +413,13 @@ pub fn plan(files: &Files, opts: &Options) -> Answer {
         });
     }
     let mut warnings = vec![];
+    let spec = [format!("{ANDROID_GROUP}:{ANDROID_ARTIFACT}")].into_iter().chain(module.catalog_ref.clone());
+    for needle in spec {
+        if code.lines().any(|l| l.contains(&needle) && !l.trim_start().starts_with("debugImplementation")) {
+            warnings.push(format!("{build_path} depends on the SDK outside debugImplementation; a release build would hold its classes"));
+            break;
+        }
+    }
     match min_sdk(&code, catalog.as_ref()) {
         Some(n) if n < ANDROID_MIN_SDK => {
             warnings.push(format!("minSdk is {n}; the SDK needs {ANDROID_MIN_SDK}. The debug build won't merge until it is raised."));
@@ -403,7 +455,7 @@ fn catalog_entry_edit(text: &str) -> TextEdit {
     for line in text.split_inclusive('\n') {
         let t = line.trim();
         if t.starts_with('[') {
-            in_libs = t == "[libraries]";
+            in_libs = t.split('#').next().unwrap_or("").trim() == "[libraries]";
             if in_libs {
                 after_last = Some(offset + line.len());
             }
@@ -446,8 +498,26 @@ fn dependency_edit(text: &str, line: &str) -> Option<TextEdit> {
     Some(scan::insert_lines(text, ls, &[format!("{indent}{line}")]))
 }
 
+/// `text` with XML comments blanked (same length).
+fn xml_code(text: &str) -> String {
+    let mut out = text.to_string();
+    let mut from = 0;
+    while let Some(a) = out[from..].find("<!--").map(|n| from + n) {
+        let end = out[a..].find("-->").map_or(out.len(), |n| a + n + 3);
+        let blank: String = out[a..end].chars().map(|c| if c == '\n' { '\n' } else { ' ' }).collect();
+        out.replace_range(a..end, &blank);
+        from = end;
+    }
+    out
+}
+
 fn manifest_edit(text: &str, module: &Module) -> Option<TextEdit> {
-    if let Some(at) = text.find("</application>") {
+    let code = xml_code(text);
+    // A self-closing <application/> has no body to add to; editing it is a guess.
+    if re(r"<application\b[^>]*/>").is_match(&code) {
+        return None;
+    }
+    if let Some(at) = code.find("</application>") {
         let ls = scan::line_start(text, at);
         if !text[ls..at].trim().is_empty() {
             return None;
@@ -455,7 +525,7 @@ fn manifest_edit(text: &str, module: &Module) -> Option<TextEdit> {
         let indent = format!("{}    ", &text[ls..at]);
         return Some(scan::insert_lines(text, ls, &module.provider(&indent)));
     }
-    let at = text.find("</manifest>")?;
+    let at = code.find("</manifest>")?;
     let ls = scan::line_start(text, at);
     if !text[ls..at].trim().is_empty() {
         return None;
