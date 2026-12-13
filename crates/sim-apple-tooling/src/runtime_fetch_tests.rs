@@ -23,7 +23,9 @@ fn sources_parse_and_say_what_they_use() {
 
 #[test]
 fn a_cache_is_a_directory_or_an_https_mirror() {
-    assert_eq!(Cache::parse("/mnt/rt"), Ok(Cache::Dir("/mnt/rt".into())));
+    // Absolute on every host: `/mnt/rt` has no drive on Windows.
+    let abs = std::env::temp_dir().join("rt");
+    assert_eq!(Cache::parse(&abs.display().to_string()), Ok(Cache::Dir(abs)));
     assert_eq!(Cache::parse("https://mirror.example/rt/"), Ok(Cache::Url { base: "https://mirror.example/rt".into(), query: None }));
     assert!(Cache::parse("http://mirror.example/rt").is_err());
     assert!(Cache::parse("  ").is_err());
