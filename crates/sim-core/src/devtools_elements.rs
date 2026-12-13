@@ -10,7 +10,7 @@
 //!   a snapshot carries at most [`MAX_NODES`] and says when it cut.
 //! - **Redaction**: an element's label and text pass through [`redact_text`] and are cut to
 //!   [`MAX_TEXT`] characters as a node is built, so no view, copy or snapshot carries a secret.
-//! - **Tokens**: a colour is matched to the theme's colours ([`token_for`]), a font size and
+//! - **Tokens**: a color is matched to the theme's colors ([`token_for`]), a font size and
 //!   weight to the type scale ([`type_token`]) and a radius to the radius scale
 //!   ([`radius_token`]); no match is `None`, which says the value is not from a token.
 
@@ -47,15 +47,15 @@ pub const TYPES: &[(&str, f32, f32)] = &[
     ("type_::MONO_CAPTION", 12.0, 500.0),
 ];
 
-/// A colour as RGBA channels (the runtime's own), with a name for each theme colour.
+/// A color as RGBA channels (the runtime's own), with a name for each theme color.
 pub type Palette<'a> = &'a [(&'a str, [f32; 4])];
 
-/// A colour: its `#rrggbbaa` text and the theme colours that hold it.
+/// A color: its `#rrggbbaa` text and the theme colors that hold it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Paint {
     pub hex: String,
     /// The theme token (`theme.card`), or several joined with ` / ` where the theme gives two
-    /// names the same value in this appearance; `None` for a colour the theme doesn't hold.
+    /// names the same value in this appearance; `None` for a color the theme doesn't hold.
     pub token: Option<String>,
 }
 
@@ -115,7 +115,7 @@ pub fn clean(s: Option<&str>) -> Option<String> {
     Some(if r.chars().count() > MAX_TEXT { format!("{}…", r.chars().take(MAX_TEXT).collect::<String>()) } else { r })
 }
 
-/// The theme colours that hold `rgba` (each channel within a quarter of an 8-bit step), joined
+/// The theme colors that hold `rgba` (each channel within a quarter of an 8-bit step), joined
 /// with ` / `; `None` when none does.
 pub fn token_for(rgba: [f32; 4], palette: Palette<'_>) -> Option<String> {
     let names: Vec<&str> =
@@ -281,7 +281,7 @@ pub fn box_model(n: &Node) -> Value {
     })
 }
 
-/// The selected element's computed styles, each colour, font and radius with its theme token.
+/// The selected element's computed styles, each color, font and radius with its theme token.
 pub fn styles(n: &Node) -> Value {
     let mut v = json!({"radius": {"value": n.radius, "token": radius_token(n.radius)}, "scale": n.scale, "opacity": n.opacity});
     for (k, p) in [("fill", &n.fill), ("border_color", &n.border), ("text_color", &n.text_color)] {

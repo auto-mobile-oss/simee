@@ -1979,7 +1979,7 @@ scripts/check-devtools-absent.sh --build         # builds the release desktop an
   dock wrapper are left out. **Inspect** puts one transparent layer over the app: it outlines the
   element under the pointer (named, with its size) and a press selects it and turns inspect off.
   The selected element shows its rect, padding with border, margin, visible clip, scroll offset and
-  layer (opacity, layer opacity, scale), and its computed styles: fill, border and text colours, font
+  layer (opacity, layer opacity, scale), and its computed styles: fill, border and text colors, font
   and radius, each with the theme token that holds it (`theme.card`, `accent.blue`, `type_::BODY`,
   `radius::MD`; `(no token)` where the value isn't the theme's). **Key**, **Path** and **Subtree** copy
   the element's key, its chain of keys from the root, or its subtree as nested JSON. The panel counts
