@@ -453,6 +453,19 @@ pub const FRAMEWORK_VERSION_PLISTS: &[&str] = &["Versions/A/Resources/version.pl
 
 /// Dotted versions compared number by number (`1200.10` is newer than `1200.9`); `None` when
 /// either has a part that isn't a number.
+/// Whether this build can encode H.264 (`simee_encode::available()`), and what a person does when
+/// it can't (#3657): `{h264, encoder, reason}`. macOS always has VideoToolbox; Linux has OpenH264
+/// when built with the `openh264` feature; Windows builds the encoder but has no frame source yet.
+pub fn encoder_report(os: HostOs, available: bool) -> Value {
+    let (encoder, reason) = match (os, available) {
+        (HostOs::MacOs, _) => (Some("VideoToolbox"), None),
+        (HostOs::Linux, true) => (Some("OpenH264"), None),
+        (HostOs::Linux, false) => (None, Some("this build has no H.264 encoder; use a release build, or rebuild with --features openh264")),
+        (HostOs::Windows, _) => (None, Some("H.264 encoding on Windows waits for the Android frame source (#250)")),
+    };
+    json!({"h264": available, "encoder": encoder, "reason": reason})
+}
+
 pub fn compare_versions(a: &str, b: &str) -> Option<Ordering> {
     let parts = |v: &str| v.trim().split('.').map(|p| p.parse::<u64>().ok()).collect::<Option<Vec<_>>>();
     let (mut x, mut y) = (parts(a)?, parts(b)?);

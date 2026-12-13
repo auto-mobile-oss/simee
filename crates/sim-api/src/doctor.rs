@@ -299,6 +299,7 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
             "verdict": h["verdict"]["verdict"],
             "reason": h["verdict"]["reason"],
         })),
+        "encoder": core::encoder_report(os, sim_encode::available()),
         "features": support::evaluate(&host),
         "floors": support::FLOORS,
         "findings": findings,
@@ -376,6 +377,7 @@ mod tests {
                 + r["summary"]["fail"].as_u64().unwrap_or(0),
             findings.len() as u64
         );
+        assert_eq!(r["encoder"]["h264"], sim_encode::available(), "{r:#}");
         if cfg!(target_os = "linux") {
             assert!(r["hypervisor"]["kvm"].is_object(), "{r:#}");
             assert!(findings.iter().all(|f| !f["finding"].as_str().unwrap_or("").contains("needs macOS") || f["id"] != "android"), "{r:#}");
