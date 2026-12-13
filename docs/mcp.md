@@ -745,6 +745,8 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://form-factors` | The form-factor matrix, with inputs or why one is unsupported |
 | `simee://camera/sources` | Every source a device camera can link to, and the host's camera permission (`camera_sources`) |
 | `simee://links` | Every device link with its kind, members and state, derived when read (`links`) |
+| `simee://prototype/guide` | What a prototype spec can say: fields, nodes, actions, events, platform modules with the runtimes that serve each, limits; printed from the validator's contract, so a test fails when it drifts (`prototype`) |
+| `simee://prototype/starters/{chat,ride,band}` | Valid starter specs (a messaging app, ride-hailing, a fitness-band companion) to show with `prototype` and edit (#4062) |
 | `simee://devices/{device}/links` | The links the device is in (`links` with `device`); a subscription says when one goes `active`, `pending` or `broken` |
 | `simee://devices/{device}` | The device's info (`info`): identity, form factor, sub-platform, profile, paths |
 | `simee://devices/{device}/screen` | The screen now, a PNG shrunk so its longest side is at most 1024 px (a 1206×2622 iPhone is 402×874): what an agent reads (a booted device) |

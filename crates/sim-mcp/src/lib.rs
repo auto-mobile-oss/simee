@@ -6,6 +6,8 @@
 //! - **Resources**: devices, runtimes and form factors, each device's info, screen, screenshot,
 //!   apps and (iOS) logs and processes, and an app's preferences ([`resources`]), with change
 //!   notifications for any of them, throttled by kind ([`watch`]).
+//! - **Prototype guide**: what a prototype spec can say, printed from the validator's contract, and
+//!   starter specs, as resources ([`prototype_guide`]).
 //! - **Tasks**: boot, create, install and the other long methods as pollable, cancelable tasks
 //!   ([`tasks`]).
 //! - **Prompts**: common workflows (boot and install, reproduce a bug, audit contrast, find
@@ -30,6 +32,7 @@ pub mod drain;
 pub mod http;
 pub mod policy;
 pub mod prompts;
+pub mod prototype_guide;
 pub mod resources;
 pub mod rpc;
 pub mod safety;
