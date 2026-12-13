@@ -958,8 +958,8 @@ fn a_rule_never_selects_a_snapshot_only_a_named_one_goes() {
     // Each rule's own condition holds for the snapshot, so only the snapshot gate can refuse it.
     type Tweak = fn(&mut Item);
     let cases: [(Value, Tweak); 5] = [
-        (json!({"unused_days": 1}), |_| {}),
-        (json!({"unused_days": 0, "kinds": ["snapshot"], "platform": "android"}), |_| {}),
+        (json!({"unused_days": 1}), |i| i.last_used_unix = Some(NOW - 90 * DAY)),
+        (json!({"unused_days": 0, "kinds": ["snapshot"], "platform": "android"}), |i| i.last_used_unix = Some(NOW - 90 * DAY)),
         (json!({"orphaned": true}), |i| i.depends_on_installed = Some(false)),
         (json!({"created_by": "test"}), |i| i.created_by = Some("test".into())),
         (json!({"broken": true}), |i| i.broken = Some("empty".into())),
@@ -996,6 +996,7 @@ fn a_snapshot_goes_with_its_avd_and_is_not_counted_twice() {
     let ids: Vec<&str> = both["selected"].as_array().into_iter().flatten().filter_map(|s| s["id"].as_str()).collect();
     assert_eq!(ids, ["pixel"], "{both}");
     assert_eq!(both["reclaimable_bytes"], 1_000_000, "the AVD's bytes only");
+    assert_eq!((both["kept"][0]["id"].as_str(), both["kept"][0]["why"].as_str()), (Some("pixel/old"), Some("goes with its AVD pixel")));
     let alone = reclaim(&items, &[], &opts(json!({"items": ["pixel/old"]})), NOW, &mut Fake::default());
     assert_eq!(alone["reclaimable_bytes"], snap_bytes);
     fs::remove_dir_all(root).ok();

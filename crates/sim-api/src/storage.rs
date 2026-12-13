@@ -800,8 +800,14 @@ pub(crate) fn reclaim(items: &[Item], notes: &[String], o: &Options, now_unix: u
         chosen_idx.iter().map(|&i| &items[i]).filter(|i| i.source == "avd").map(|i| (i.id.as_str(), i.home.as_deref())).collect();
     chosen_idx.retain(|&i| {
         let it = &items[i];
-        !(it.source == model::AVD_SNAPSHOT
-            && whole_avds.iter().any(|(id, home)| Some(*id) == it.depends_on.as_deref() && *home == it.home.as_deref()))
+        let Some(avd) = whole_avds
+            .iter()
+            .find(|(id, home)| it.source == model::AVD_SNAPSHOT && Some(*id) == it.depends_on.as_deref() && *home == it.home.as_deref())
+        else {
+            return true;
+        };
+        kept.push((i, format!("goes with its AVD {}", avd.0)));
+        false
     });
     let chosen: Vec<&Item> = chosen_idx.iter().map(|&i| &items[i]).collect();
     let mut extra: Vec<String> = trims.iter().flat_map(|(&i, p)| p.token_lines(&items[i].id)).collect();
@@ -934,7 +940,7 @@ fn run(
             Err(e) => record(item, "failed", Some(e), None, &mut results),
         }
     }
-    // Snapshots go before their AVDs, which a selection may hold too.
+    // A snapshot named alone; one chosen with its AVD went with it ([`reclaim`]).
     for item in by(Action::DeleteSnapshot) {
         match host.remove_snapshot(item) {
             Ok(b) => record(item, "deleted", None, Some(b), &mut results),
