@@ -70,8 +70,15 @@ pub enum Tag {
     Certs,
     /// `failures_watch`: the crashes and ANRs since the device's cursor, for the Failures pane.
     Failures,
-    /// `observe`: the device's accessibility tree, for the Accessibility pane (#671).
+    /// `watch`: the device's accessibility tree and its feed, for the Accessibility pane (#671,
+    /// #4019).
     Observe,
+    /// `watch` from the feed's cursor: a follow poll of the Accessibility pane, quiet like the
+    /// log tail (never in `busy`, so the header doesn't blink at every poll). Applied as
+    /// [`Tag::Observe`].
+    ObservePoll,
+    /// `watch {stop: true}`: a feed the pane is done with, released; its answer is ignored.
+    ObserveStop,
     /// `cert_install` or `cert_remove`: the Certificates pane reports it.
     CertChange,
     RecordStarted,
@@ -322,7 +329,7 @@ impl Tag {
             Tag::Mem => "Memory",
             Tag::Certs | Tag::CertChange => "Certificates",
             Tag::Failures => "Failures",
-            Tag::Observe => "Accessibility",
+            Tag::Observe | Tag::ObservePoll | Tag::ObserveStop => "Accessibility",
             Tag::CameraSources | Tag::CameraLinks | Tag::CameraDone => "Camera",
             Tag::CameraAllLinks => "Camera sources",
             Tag::RecordStarted => "recording",
@@ -352,6 +359,7 @@ impl Tag {
             | Tag::Done(_)
             | Tag::PrefsWatch
             | Tag::PrefsStop
+            | Tag::ObserveStop
             | Tag::PrefsChange(_)
             | Tag::Bodies(_)
             | Tag::CameraLinks
@@ -378,6 +386,7 @@ impl Tag {
             | Tag::Failures
             // An Android read is a UiAutomation round trip; iOS's first read loads a framework.
             | Tag::Observe
+            | Tag::ObservePoll
             // Every `db_*` call, a write included: Android's are adb round trips, and one lane
             // keeps a write ahead of the reads that follow it.
             | Tag::Db(_) => Lane::Slow,
@@ -486,6 +495,8 @@ impl Debug {
         if jobs.send((tag, self.seq, method, params)).is_ok() {
             if tag == Tag::Tail {
                 self.log_view.tail_pending += 1;
+            } else if tag == Tag::ObservePoll {
+                // Counted by `a11y.out`, not `busy`.
             } else if tag == Tag::SafeArea {
                 self.safe_area_pending = true;
             } else {
@@ -524,6 +535,7 @@ impl Debug {
         if self.for_udid.as_deref() != Some(udid) {
             // The old device's live feed is let go now, not after its 5 idle minutes.
             self.release_prefs();
+            self.release_a11y();
             if let Some(old) = self.for_udid.replace(udid.to_owned()) {
                 let now = [self.contrast, self.hardware_keyboard, self.muted];
                 match self.toggles.iter_mut().find(|(u, _)| *u == old) {
@@ -600,9 +612,14 @@ impl Debug {
             PaneId::Recordings => self.list_recordings(),
             PaneId::CameraSources => self.reload_camera_host(),
             PaneId::Accessibility => {
+                // A reload starts the feed over: the old one is let go, and the read joins again.
+                self.release_a11y();
                 // Reading only while a read is out: one that never reached a lane says so.
-                self.a11y.reading = self.try_submit(udid, Tag::Observe, "observe", crate::a11y_pane::read_params());
-                if !self.a11y.reading {
+                self.a11y.reading = self.try_submit(udid, Tag::Observe, "watch", crate::a11y_pane::read_params());
+                if self.a11y.reading {
+                    self.a11y.following = true;
+                    self.a11y.out = Some(self.seq);
+                } else {
                     self.a11y.failed(udid, "the debug worker isn't running".into());
                 }
             }
@@ -760,6 +777,10 @@ impl Debug {
     /// The Camera sources page (or its tab) captures the catalog's thumbnails while it shows in a
     /// visible window, device or not.
     pub fn camera_tick(&mut self, udid: Option<&str>, visible: bool) {
+        // The Accessibility pane's feed (#4019) goes with the window's sight too.
+        if !visible {
+            self.release_a11y();
+        }
         let page = visible && (self.page == Some(PaneId::CameraSources) || self.pane == Some(PaneId::CameraSources));
         self.camera.show(visible && udid.is_some() && self.pane == Some(PaneId::Camera), page);
     }
@@ -830,6 +851,15 @@ impl Debug {
         self.stop_feed(&udid, &app, &cursor);
     }
 
+    /// Lets the Accessibility pane's feed go (`watch {stop: true}`) and forgets it: the pane hid,
+    /// its window did, the device changed or a reload starts over. The next read joins again.
+    fn release_a11y(&mut self) {
+        let Some(udid) = self.for_udid.clone() else { return };
+        if let Some(cursor) = self.a11y.unfollow() {
+            self.submit(&udid, Tag::ObserveStop, "watch", json!({"cursor": cursor, "stop": true}));
+        }
+    }
+
     fn stop_feed(&mut self, udid: &str, app: &str, cursor: &str) {
         self.submit(udid, Tag::PrefsStop, "prefs_watch", json!({"bundle_id": app, "cursor": cursor, "stop": true}));
     }
@@ -839,6 +869,9 @@ impl Debug {
     pub fn set_pane(&mut self, pane: Option<PaneId>) {
         if self.pane == Some(PaneId::Preferences) && pane != self.pane {
             self.release_prefs();
+        }
+        if self.pane == Some(PaneId::Accessibility) && pane != self.pane {
+            self.release_a11y();
         }
         if pane != Some(PaneId::Camera) {
             self.camera.set_visible(false);
@@ -969,6 +1002,35 @@ impl Debug {
                 self.submit(udid, Tag::PrefsWatch, "prefs_watch", p);
                 self.prefs.watch = Some(self.seq);
                 Some(wait)
+            }
+            // The tree follows the device's `watch` feed while the pane shows (#4019): a poll every
+            // [`crate::a11y_pane::POLL`] seconds, one at a time. A failure stops it (Reload is the
+            // retry); a feed that ended, or one let go while the window was hidden, joins again.
+            Some(PaneId::Accessibility) => {
+                if self.a11y.out.is_some() {
+                    return Some(crate::a11y_pane::POLL);
+                }
+                if !self.a11y.following {
+                    if self.a11y.error.is_none() {
+                        self.load(udid);
+                        return Some(crate::a11y_pane::POLL);
+                    }
+                    return None;
+                }
+                let at = self.a11y.last_poll.map_or(now, |t| t + crate::a11y_pane::POLL);
+                if now < at {
+                    return Some(at - now);
+                }
+                let params = match self.a11y.cursor.clone() {
+                    Some(c) => crate::a11y_pane::poll_params(&c),
+                    None => crate::a11y_pane::read_params(),
+                };
+                self.a11y.last_poll = Some(now);
+                // A join is a read (the header says so); a poll of the cursor is quiet.
+                let tag = if self.a11y.cursor.is_some() { Tag::ObservePoll } else { Tag::Observe };
+                self.submit(udid, tag, "watch", params);
+                self.a11y.out = Some(self.seq);
+                Some(crate::a11y_pane::POLL)
             }
             // The rows shown, checked with `if_changed` at most once a second, one at a time.
             Some(PaneId::Database) => {
@@ -1155,13 +1217,33 @@ impl Debug {
                     None => {}
                 }
                 continue;
-            } else {
+            } else if tag != Tag::ObservePoll {
                 self.busy = self.busy.saturating_sub(1);
             }
+            // A poll's answer is applied as a read's.
+            let tag = if tag == Tag::ObservePoll { Tag::Observe } else { tag };
             if tag == Tag::Connections {
                 self.sockets_pending = self.sockets_pending.saturating_sub(1);
             }
-            if tag == Tag::PrefsStop {
+            if matches!(tag, Tag::PrefsStop | Tag::ObserveStop) {
+                continue;
+            }
+            // An answer of a feed the pane let go (it hid, reloaded or changed device while the
+            // call ran) is dropped; a feed it started is released, unless the pane shows this
+            // device (the next call shares that feed).
+            if tag == Tag::Observe
+                && (self.pane != Some(PaneId::Accessibility)
+                    || self.for_udid.as_deref() != Some(device.as_str())
+                    || self.a11y.out != Some(seq))
+            {
+                if let Ok(v) = &result
+                    && let Some(cursor) = v["cursor"].as_str()
+                    && v["ended"] != true
+                    && self.a11y.cursor.as_deref() != Some(cursor)
+                    && !(self.pane == Some(PaneId::Accessibility) && self.for_udid.as_deref() == Some(device.as_str()))
+                {
+                    self.submit(&device, Tag::ObserveStop, "watch", json!({"cursor": cursor, "stop": true}));
+                }
                 continue;
             }
             // A watch for a feed the pane has let go while it ran (it hid, the window did, or its
@@ -1407,7 +1489,7 @@ impl Debug {
                     }
                 }
                 // Applied above, with the counters.
-                Tag::PrefsStop | Tag::SafeArea | Tag::Db(_) => {}
+                Tag::PrefsStop | Tag::ObserveStop | Tag::ObservePoll | Tag::SafeArea | Tag::Db(_) => {}
                 Tag::Mem => {
                     if let Some((tool, pid)) = self.mem.running.take() {
                         self.mem.result = Some((tool, pid, value));
@@ -1434,7 +1516,13 @@ impl Debug {
                 Tag::Release => self.requests.paused.released(&value),
                 Tag::Certs => self.certs.listed(&value),
                 // Only the stage device's: a read that comes back after a switch is dropped.
-                Tag::Observe if self.for_udid.as_deref().is_none_or(|u| u == device) => self.a11y.took(&device, &value),
+                Tag::Observe if self.for_udid.as_deref().is_none_or(|u| u == device) => {
+                    // A poll that found the screen as it was redraws nothing.
+                    if value["frames"].as_array().is_some_and(Vec::is_empty) && value["ended"] != true {
+                        unchanged += 1;
+                    }
+                    self.a11y.took(&device, &value);
+                }
                 Tag::Observe => {}
                 Tag::Failures => {
                     if let Some(cursor) = value["cursor"].as_str() {
@@ -2991,7 +3079,7 @@ mod tests {
     fn a11y_read_errors_are_the_stage_devices_and_an_unqueued_read_fails() {
         fn call(_: &mut Session, method: &str, _: &Value) -> Result<Value, String> {
             match method {
-                "observe" => Err("observe: timed out".into()),
+                "watch" => Err("observe: timed out".into()),
                 _ => Ok(json!({})),
             }
         }
@@ -3016,6 +3104,95 @@ mod tests {
         assert!(!d.a11y.reading);
         assert_eq!(d.a11y.error_on(Some("B")), Some("observe: timed out"));
         assert_eq!(d.a11y.error_on(Some("A")), None);
+    }
+
+    static FEED_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+    /// A stand-in for `watch`: a join answers a whole frame and cursor `1:0`, a poll an empty feed.
+    fn feed_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        if method != "watch" {
+            return Ok(json!({}));
+        }
+        let device = params["device"].as_str().unwrap_or_default().to_owned();
+        FEED_CALLS.lock().map_err(|e| e.to_string())?.push((device.clone(), params.clone()));
+        let frame = serde_json::to_value(crate::a11y_pane::demo_frame(false, &device, 100, 200)).map_err(|e| e.to_string())?;
+        Ok(match params.get("cursor") {
+            None => json!({"cursor": "1:0", "frames": [frame]}),
+            Some(c) => json!({"cursor": c, "frames": []}),
+        })
+    }
+
+    fn feed_calls(device: &str) -> Vec<Value> {
+        FEED_CALLS.lock().expect("calls").iter().filter(|(d, _)| d == device).map(|(_, p)| p.clone()).collect()
+    }
+
+    /// The Accessibility pane follows `watch` while it shows (#4019): a join, then polls from its
+    /// cursor, one at a time; hiding the pane lets the feed go and nothing is asked after; the
+    /// pane showing again joins again.
+    #[test]
+    fn the_accessibility_pane_follows_the_feed_only_while_it_shows() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), feed_call);
+        d.aim("feed-A", false);
+        d.set_pane(Some(PaneId::Accessibility));
+        d.reload("feed-A");
+        drain_until(&mut d, "the join lands", |d| d.a11y.cursor.is_some());
+        assert!(d.a11y.model.frame().is_some());
+        // A poll goes at once, and only one at a time.
+        assert!(d.due("feed-A", 10.0).is_some());
+        assert_eq!(d.due("feed-A", 10.1).map(|s| s > 0.0), Some(true));
+        assert_eq!(d.busy, 0, "a follow poll is quiet: the header doesn't blink");
+        drain_until(&mut d, "the poll lands", |d| d.a11y.out.is_none());
+        assert_eq!(d.busy, 0);
+        let asked = feed_calls("feed-A");
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert_eq!(asked[1]["cursor"], "1:0");
+        // Too soon for the next poll; then it goes.
+        let before = feed_calls("feed-A").len();
+        d.due("feed-A", 10.2);
+        assert_eq!(feed_calls("feed-A").len(), before);
+        // The pane hides: the feed is stopped, and nothing more is asked.
+        d.set_pane(None);
+        assert!(d.due("feed-A", 20.0).is_none());
+        drain_until(&mut d, "the stop lands", |d| d.busy == 0);
+        let asked = feed_calls("feed-A");
+        assert_eq!(asked.last().map(|p| p["stop"].clone()), Some(json!(true)), "{asked:?}");
+        assert_eq!(d.a11y.cursor, None);
+        let n = asked.len();
+        d.due("feed-A", 30.0);
+        drain_until(&mut d, "idle", |d| d.busy == 0);
+        assert_eq!(feed_calls("feed-A").len(), n, "a hidden pane has no feed");
+        // A window out of sight lets go too, and showing it again joins again.
+        d.set_pane(Some(PaneId::Accessibility));
+        d.reload("feed-A");
+        drain_until(&mut d, "joined again", |d| d.a11y.cursor.is_some());
+        d.camera_tick(Some("feed-A"), false);
+        assert_eq!(d.a11y.cursor, None);
+        assert!(d.due("feed-A", 40.0).is_some(), "visible again: it joins");
+        drain_until(&mut d, "rejoined", |d| d.a11y.cursor.is_some());
+    }
+
+    /// A device change while a poll is out (#4019): the old feed is stopped with its cursor, the
+    /// late answer isn't applied, and the new device joins its own.
+    #[test]
+    fn a_device_change_stops_the_feed_drops_the_late_answer_and_joins_the_new_one() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), feed_call);
+        d.aim("feed-C", false);
+        d.set_pane(Some(PaneId::Accessibility));
+        d.reload("feed-C");
+        drain_until(&mut d, "C joins", |d| d.a11y.cursor.is_some());
+        d.due("feed-C", 10.0);
+        assert!(d.a11y.out.is_some(), "a poll is out");
+        d.aim("feed-D", false);
+        assert_eq!(d.a11y.cursor, None);
+        assert!(d.a11y.model.frame().is_none(), "C's tree is gone");
+        d.reload("feed-D");
+        drain_until(&mut d, "D joins", |d| d.a11y.cursor.is_some() && d.busy == 0);
+        let c = feed_calls("feed-C");
+        assert_eq!(c.last().map(|p| (p["stop"].clone(), p["cursor"].clone())), Some((json!(true), json!("1:0"))), "{c:?}");
+        assert_eq!(d.a11y.device.as_deref(), Some("feed-D"), "C's late answer wasn't applied");
+        assert_eq!(feed_calls("feed-D").len(), 1, "D joined once");
     }
 
     /// Drains `d` until `done`, failing after 5 s.
