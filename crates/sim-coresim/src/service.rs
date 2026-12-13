@@ -8,7 +8,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{msg_send, sel};
 use objc2_foundation::{NSError, NSString};
-use sim_core::boot_watch::{IfStuck, Overran, SERVICE, WATCHDOG, boot_call};
+use sim_core::boot_watch::{IfStuck, Overran, SERVICE, WATCHDOG, Watchdog, boot_call};
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{apple_kind, apple_type_form_factor};
 use sim_core::hid::Orientation;
@@ -142,6 +142,71 @@ mod boot_options_tests {
 }
 
 #[cfg(test)]
+mod set_call_tests {
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    use super::*;
+
+    /// Waits (up to 5 s) until `w` has no abandoned call named `op` left.
+    fn until_answered(w: &Watchdog, op: &str) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while w.outstanding(op) {
+            assert!(Instant::now() < end, "{op} still blocked");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_set_read_the_service_never_answers_is_an_error_within_the_limit_naming_the_call_and_the_wait() {
+        static W: Watchdog = Watchdog::new();
+        let (release, never) = mpsc::channel::<()>();
+        let within = Duration::from_millis(50);
+        let started = Instant::now();
+        let r: Result<Vec<u8>> = set_call(&W, "devicesByUDID allValues", within, move || {
+            never.recv().ok();
+            Ok(vec![])
+        });
+        let took = started.elapsed();
+        let Err(e @ Error::TimedOut { op: "devicesByUDID allValues", after }) = r else { panic!("expected TimedOut: {r:?}") };
+        assert_eq!(after, within);
+        assert!(took >= within && took < Duration::from_secs(5), "{took:?}");
+        let msg = e.to_string();
+        assert!(msg.contains("devicesByUDID allValues") && msg.contains("50ms"), "{msg}");
+
+        // The same read again while the first is still blocked: refused at once, no new thread.
+        let started = Instant::now();
+        let r: Result<()> = set_call(&W, "devicesByUDID allValues", Duration::from_secs(60), || unreachable!("never started"));
+        assert!(
+            matches!(&r, Err(Error::Stuck { op: "devicesByUDID allValues", pending }) if pending == &["devicesByUDID allValues"]),
+            "{r:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        // Another kind of read still runs: a stuck listing doesn't stop a UDID lookup.
+        let r: Result<u8> = set_call(&W, "devicesByUDID objectForKey:", Duration::from_secs(5), || Ok(7));
+        assert_eq!(r.ok(), Some(7));
+
+        // Once the service answers the abandoned call, the read runs again.
+        release.send(()).ok();
+        until_answered(&W, "devicesByUDID allValues");
+        let r: Result<u8> = set_call(&W, "devicesByUDID allValues", Duration::from_secs(5), || Ok(1));
+        assert_eq!(r.ok(), Some(1));
+    }
+
+    #[test]
+    fn a_set_read_that_answers_returns_its_answer_or_its_error() {
+        static W: Watchdog = Watchdog::new();
+        let r: Result<u8> = set_call(&W, "defaultDeviceSetWithError:", SET_CALL_WITHIN, || Ok(3));
+        assert_eq!(r.ok(), Some(3));
+        let r: Result<u8> = set_call(&W, "defaultDeviceSetWithError:", SET_CALL_WITHIN, || Err(Error::Unusable("nil".into())));
+        assert!(matches!(r, Err(Error::Unusable(_))), "{r:?}");
+        assert!(W.stuck(SERVICE).is_empty(), "nothing left behind");
+        assert_eq!(SET_CALL_WITHIN, CONNECT_WITHIN, "a set read gets the connect's limit");
+    }
+}
+
+#[cfg(test)]
 mod developer_dir_tests {
     use super::*;
 
@@ -258,12 +323,51 @@ fn watched<T: Send + 'static>(
     within: Duration,
     call: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    match WATCHDOG.within(SERVICE, &name, if_stuck, within, move || crate::autoreleasepool(call)) {
+    watched_by(&WATCHDOG, op, name, if_stuck, within, call)
+}
+
+/// [`watched`] on `watchdog`: the process's [`WATCHDOG`] in use, a test's own in unit tests.
+fn watched_by<T: Send + 'static>(
+    watchdog: &'static Watchdog,
+    op: &'static str,
+    name: String,
+    if_stuck: IfStuck,
+    within: Duration,
+    call: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    match watchdog.within(SERVICE, &name, if_stuck, within, move || crate::autoreleasepool(call)) {
         Ok(answer) => answer,
         Err(Overran::Deadline) => Err(Error::TimedOut { op, after: within }),
         Err(Overran::Stuck(pending)) => Err(Error::Stuck { op, pending }),
         Err(Overran::Lost(why)) => Err(Error::Service { op, message: why }),
     }
+}
+
+/// How long a call that reads the device set may take (opening the default set, listing its
+/// devices, looking a UDID up in it) before it is abandoned as wedged (#4171). Each is one round
+/// trip to the same service the connect waits on, so it gets the connect's limit
+/// ([`CONNECT_WITHIN`]): long enough for a loaded host, short enough that a wedged service is an
+/// error instead of a `devices` or `resolve` that never returns.
+const SET_CALL_WITHIN: Duration = CONNECT_WITHIN;
+
+/// Runs `call`, a device-set read named `op` (the selectors it sends), bounded by `within` on
+/// `watchdog` (see [`watched`]): one that doesn't return is [`Error::TimedOut`] naming `op` and the
+/// wait. Unlike a connect or a boot it still starts while an unrelated call (a boot, say) is stuck
+/// in the service, since a read often answers then; but while an earlier `op` abandoned at its
+/// deadline is still blocked it answers [`Error::Stuck`] at once, so a wedged service leaks at most
+/// one thread per kind of read, not one per call. An abandoned read counts as stuck for the whole
+/// service: every later connect and boot in the process answers [`Error::Stuck`] until it returns
+/// (#2380's fail-fast), not only reads of its own kind.
+fn set_call<T: Send + 'static>(
+    watchdog: &'static Watchdog,
+    op: &'static str,
+    within: Duration,
+    call: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    if watchdog.outstanding(op) {
+        return Err(Error::Stuck { op, pending: vec![op.to_owned()] });
+    }
+    watched_by(watchdog, op, op.to_owned(), IfStuck::Proceed, within, call)
 }
 
 /// Connects to the simulator service for the developer directory within `within`: the shared
@@ -322,8 +426,9 @@ impl Context {
         Self::open_within(set, CONNECT_WITHIN)
     }
 
-    /// [`Context::open`], with connecting to the service bounded by `within` (#2380): a wedged
-    /// service is [`Error::TimedOut`] instead of a call that never returns.
+    /// [`Context::open`], with connecting to the service and then opening the set each bounded by
+    /// `within` (#2380, #4171): a wedged service is [`Error::TimedOut`] instead of a call that
+    /// never returns.
     pub fn open_within(set: Option<&str>, within: Duration) -> Result<Self> {
         if let Some(path) = set {
             if !path.starts_with('/') {
@@ -335,21 +440,32 @@ impl Context {
             }
         }
         let (context, kit) = connect(within)?;
-        let set: std::result::Result<Obj, Retained<NSError>> = match set {
+        let service = SendObj(context.clone());
+        let set = match set {
             None => {
                 rt::require(&context, sel!(defaultDeviceSetWithError:))?;
-                // SAFETY: the method exists (checked) and takes NSError**, returning the device set.
-                unsafe { msg_send![&*context, defaultDeviceSetWithError: _] }
+                set_call(&WATCHDOG, "defaultDeviceSetWithError:", within, move || {
+                    // Moved whole, so the thread owns the retain (not a capture of the field).
+                    let service = service;
+                    // SAFETY: the method exists (checked) and takes NSError**, returning the device set.
+                    let set: std::result::Result<Obj, Retained<NSError>> = unsafe { msg_send![&*service.0, defaultDeviceSetWithError: _] };
+                    set.map(SendObj).map_err(|e| rt::service_error("open device set", &e))
+                })?
             }
             Some(path) => {
                 rt::require(&context, sel!(deviceSetWithPath:error:))?;
-                // SAFETY: the method exists (checked) and takes (NSString, NSError**), returning the
-                // device set at that path (nil with the error set on failure).
-                unsafe { msg_send![&*context, deviceSetWithPath: &*rt::nsstring(path), error: _] }
+                let path = path.to_owned();
+                set_call(&WATCHDOG, "deviceSetWithPath:error:", within, move || {
+                    let service = service;
+                    // SAFETY: the method exists (checked) and takes (NSString, NSError**), returning the
+                    // device set at that path (nil with the error set on failure).
+                    let set: std::result::Result<Obj, Retained<NSError>> =
+                        unsafe { msg_send![&*service.0, deviceSetWithPath: &*rt::nsstring(&path), error: _] };
+                    set.map(SendObj).map_err(|e| rt::service_error("open device set", &e))
+                })?
             }
         };
-        let set = set.map_err(|e| rt::service_error("open device set", &e))?;
-        Ok(Self { context, set, kit })
+        Ok(Self { context, set: set.0, kit })
     }
 
     /// The directory of this connection's device set.
@@ -369,7 +485,7 @@ impl Context {
 
     /// Resolves a UDID, a name, or `booted`.
     pub fn device(&self, query: &str) -> Result<Device> {
-        match self.by_udid(query) {
+        match self.by_udid(query)? {
             Some(device) => Ok(device),
             None => self.resolve(query).map(|(device, _)| device),
         }
@@ -380,25 +496,35 @@ impl Context {
     /// service's live one (`-devicesByUDID` copies it per call; the copy is lazy), so a deleted
     /// device misses and a renamed one reads its new name. `None` when `query` isn't a UDID, no
     /// device has it, or the service has no such dictionary: the caller then selects.
-    fn by_udid(&self, query: &str) -> Option<Device> {
+    /// Bounded by [`SET_CALL_WITHIN`] (#4171): a service that doesn't answer is [`Error::TimedOut`].
+    fn by_udid(&self, query: &str) -> Result<Option<Device>> {
         if !sim_core::device::is_udid(query) {
-            return None;
+            return Ok(None);
         }
-        let devices = rt::optional_prop(&self.set, sel!(devicesByUDID))?;
-        let cls = rt::class(c"NSUUID").ok()?;
-        // SAFETY: `alloc` returns an uninitialized instance, consumed by the init call below.
-        let alloc: objc2::rc::Allocated<AnyObject> = unsafe { msg_send![cls, alloc] };
-        // SAFETY: `-[NSUUID initWithUUIDString:]` takes an NSString and returns nil unless it is a
-        // UUID (any case).
-        let key: Option<Obj> = unsafe { msg_send![alloc, initWithUUIDString: &*rt::nsstring(query)] };
-        // SAFETY: the dictionary maps NSUUIDs to SimDevices; `objectForKey:` returns nil or the value.
-        let obj: Option<Obj> = unsafe { msg_send![&*devices, objectForKey: &*key?] };
-        obj.map(|obj| Device { obj, kit: self.kit })
+        let set = SendObj(self.set.clone());
+        let query = query.to_owned();
+        let found = set_call(&WATCHDOG, "devicesByUDID objectForKey:", SET_CALL_WITHIN, move || {
+            // Moved whole, so the thread owns the retain (not a capture of the field).
+            let set = set;
+            let Some(devices) = rt::optional_prop(&set.0, sel!(devicesByUDID)) else { return Ok(None) };
+            let Ok(cls) = rt::class(c"NSUUID") else { return Ok(None) };
+            // SAFETY: `alloc` returns an uninitialized instance, consumed by the init call below.
+            let alloc: objc2::rc::Allocated<AnyObject> = unsafe { msg_send![cls, alloc] };
+            // SAFETY: `-[NSUUID initWithUUIDString:]` takes an NSString and returns nil unless it is
+            // a UUID (any case).
+            let key: Option<Obj> = unsafe { msg_send![alloc, initWithUUIDString: &*rt::nsstring(&query)] };
+            let Some(key) = key else { return Ok(None) };
+            // SAFETY: the dictionary maps NSUUIDs to SimDevices; `objectForKey:` returns nil or the
+            // value.
+            let obj: Option<Obj> = unsafe { msg_send![&*devices, objectForKey: &*key] };
+            Ok(obj.map(SendObj))
+        })?;
+        Ok(found.map(|obj| Device { obj: obj.0, kit: self.kit }))
     }
 
     /// Resolves a UDID, a name, or `booted`, with the device's info (read while selecting).
     pub fn resolve(&self, query: &str) -> Result<(Device, DeviceInfo)> {
-        if let Some(device) = self.by_udid(query) {
+        if let Some(device) = self.by_udid(query)? {
             let info = device.info();
             return Ok((device, info));
         }
@@ -435,14 +561,22 @@ impl Context {
 
     /// Every device in the set, in no order: the UDID-keyed dictionary's values where the service
     /// has one, as `-[SimDeviceSet devices]` sorts them all (`-[SimDevice compare:]`, which reads
-    /// each runtime) on every call, ~0.9 ms with 89 simulators against microseconds.
+    /// each runtime) on every call, ~0.9 ms with 89 simulators against microseconds. Bounded by
+    /// [`SET_CALL_WITHIN`] (#4171): a service that doesn't answer is [`Error::TimedOut`].
     fn unsorted_devices(&self) -> Result<Vec<Device>> {
-        let list: Obj = match rt::optional_prop(&self.set, sel!(devicesByUDID)) {
-            // SAFETY: `allValues` on an NSDictionary returns a non-nil NSArray.
-            Some(by_udid) => unsafe { msg_send![&*by_udid, allValues] },
-            None => rt::object_prop(&self.set, sel!(devices))?,
-        };
-        Ok(rt::array_items(&list).into_iter().map(|obj| Device { obj, kit: self.kit }).collect())
+        let set = SendObj(self.set.clone());
+        let op = if rt::responds(&self.set, sel!(devicesByUDID)) { "devicesByUDID allValues" } else { "devices" };
+        let list = set_call(&WATCHDOG, op, SET_CALL_WITHIN, move || {
+            // Moved whole, so the thread owns the retain (not a capture of the field).
+            let set = set;
+            let list: Obj = match rt::optional_prop(&set.0, sel!(devicesByUDID)) {
+                // SAFETY: `allValues` on an NSDictionary returns a non-nil NSArray.
+                Some(by_udid) => unsafe { msg_send![&*by_udid, allValues] },
+                None => rt::object_prop(&set.0, sel!(devices))?,
+            };
+            Ok(rt::array_items(&list).into_iter().map(SendObj).collect::<Vec<_>>())
+        })?;
+        Ok(list.into_iter().map(|obj| Device { obj: obj.0, kit: self.kit }).collect())
     }
 
     /// Installed runtimes.

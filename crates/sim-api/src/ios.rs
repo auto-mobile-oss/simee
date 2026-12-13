@@ -7309,6 +7309,7 @@ mod tests {
     /// `Context::new()`'s set, `~/Library/Developer/CoreSimulator/Devices`, and a set's path is
     /// the one asked for. Opening a set starts nothing (it reads or makes the set's plist).
     #[test]
+    #[ignore = "asks the host simulator service (an e2e; unit tests never reach it, #4171)"]
     fn the_default_set_is_unchanged_and_a_custom_set_is_the_path_asked_for() {
         let Ok(default) = Context::new() else {
             eprintln!("skipped: no simulator service on this host");
