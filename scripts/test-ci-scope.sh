@@ -41,6 +41,12 @@ cases = [
     # time (#3951): a file that names one runs `linux` (#3945's empty_state.rs), one that doesn't doesn't.
     ("docs/android.md", {"linux"}),  # apps/emu's tests read it at run time
     ("ondevice/test/fixtures/prototype-bundle/corpus.json", {"linux", "ondevice"}),  # sim-prototype's tests
+    # Read through `format!("{}/../../ondevice/..", env!("CARGO_MANIFEST_DIR"))` (#4008), a placeholder counting its directory.
+    ("ondevice/test/fixtures/ime-commit-contract.json", {"linux", "ondevice"}),
+    ("ondevice/test/fixtures/pinch-golden-vectors.json", {"linux", "ondevice"}),
+    ("ondevice/test/fixtures/pinch-path-golden-vectors.json", {"linux", "ondevice"}),
+    ("ondevice/test/fixtures/shareSheet/android11-chooser-observe.json", {"linux", "ondevice"}),
+    ("ondevice/android/auto-mobile-sdk/src/debug/kotlin/dev/jasonpearson/automobile/sdk/DebugInspectorAccess.kt", {"ondevice"}),  # source alone: no `linux` (#4008)
     ("desktop/src/a11y_audit.rs", {"desktop", "desktop_mac"}),
     ("desktop/src/empty_state.rs", {"desktop", "desktop_mac", "linux"}),  # no `linux`: the gate skips clippy and the tests for it
     ("website/src/main.rs", set()),  # nor `lint` or `linux`: a separate workspace
