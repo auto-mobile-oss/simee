@@ -525,6 +525,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "when" => Str,
         // tooling_images (#3673): short image names (`36`, `36/play`)
         "images" => Strings,
+        // tooling_stage on iOS (#3663): a shared runtime cache, a directory or an https mirror
+        "cache" => Str,
         // tooling_install (#2374): the system image's API level and ABI (`tag` is the logs' one)
         "api" | "abi" => Str,
         "wait_secs" => Int,
