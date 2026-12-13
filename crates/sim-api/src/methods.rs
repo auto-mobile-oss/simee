@@ -2151,7 +2151,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // UI updates over a window (#663): which views or composables of a running app re-ran, how often.
     (
         "ui_updates",
-        "device, app, source?, duration_s?(5), top?(50); iOS: set?, keep_trace?, skips?, causes?, relaunch?, dsym?; Android: mapping?",
+        "device, app, source?, duration_s?(5), top?(50); iOS: set?, keep_trace?, skips?, causes?, relaunch?, dsym?, backend?(auto|native|stock); Android: mapping?",
         "Which UI of a running app updated over a window of duration_s (the caller drives the app meanwhile): totals and \
          the nodes that re-ran most, each with its file, line, updates, skips, time and causes where the source sees them, \
          and what the source can't see (limits). iOS, SwiftUI view body evaluations: source trace (default; the app's \
@@ -2160,8 +2160,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          2.7 times the bytes, and fills skips and causes as classes (a dynamic property: @State, @StateObject or \
          @ObservedObject, which the trace can't tell apart; @self, a parent-passed input; observation) and cause, each \
          update's class counted (parent, dynamic_property, observation, initial, unknown, or classes joined by +); file and line are each app view's var body line from the \
-         build's dSYM: dsym, else one beside the app or that Spotlight indexed for its UUID, else null and why in limits) or instruments (xctrace's SwiftUI template, the default device \
-         set; fills causes). Android, Compose: source inspector (default; simee's agent in the app's \
+         build's dSYM: dsym, else one beside the app or that Spotlight indexed for its UUID, else null and why in limits), instruments (xctrace's SwiftUI template, the default device \
+         set; fills causes) or uikit (any running app, no tracer: UIKit's update cycles from the device's signposts, \
+         updates and update_ms the cycles, frames the Core Animation commits, a node per signpost kind such as cell \
+         configuration; backend picks the device's log: native through CoreSimulator, stock through simctl spawn). Android, Compose: source inspector (default; simee's agent in the app's \
          runtime counts every restartable composable's updates and skips, a debuggable app; mapping is a minified app's R8 \
          mapping.txt, at most 300 s) or trace (the Compose runtime's own trace sections in a Perfetto capture: passes, \
          frames and update time from any app, per-composable counts and causes when it bundles runtime-tracing, no skips, \
