@@ -13,6 +13,11 @@
 # the commits since the last green run of the workflow, with their pull requests: a coalesced run
 # covers several merges.
 #
+# A run that fails with a signal (SIGSEGV, SIGABRT) or a TIMEOUT line has no test-name line the
+# script reads, so it falls back to the step name. The workflow that calls this needs a
+# per-workflow concurrency group: the issue search index lags, so two runs of one workflow at once
+# could open two issues.
+#
 # Usage: bash scripts/ci/main-red-issue.sh
 # Env:   GH_TOKEN (issues: write, actions: read), GITHUB_REPOSITORY, MAIN_RED_RUN_ID (the failed
 #        run), GITHUB_SERVER_URL (default https://github.com), MAIN_RED_DRY_RUN (set: print the
@@ -44,6 +49,8 @@ case "$(field event)" in push | schedule) ;; *) skip "event '$(field event)' is 
 [[ $(field head_branch) == main ]] || skip "run is on '$(field head_branch)', not main"
 [[ -z $head_repo || $head_repo == "$repo" ]] || skip "run is from the fork $head_repo"
 [[ -n $workflow ]] || skip "run $MAIN_RED_RUN_ID has no workflow name"
+# CI's nightly run has its own issue (nightly-red-issue.sh).
+[[ $workflow == CI && $(field event) == schedule ]] && skip "the nightly CI run has nightly-red"
 
 title="Main is red: $workflow"
 
@@ -62,7 +69,7 @@ job_log() {
 test_name=
 if [[ -n $job_id ]]; then
   test_name="$(job_log "$job_id" | sed -E $'s/\x1b\\[[0-9;?]*[A-Za-z]//g' |
-    grep -m1 -E 'test [^ ]+ \.\.\. FAILED|FAIL \[ *[0-9.]+s\]' |
+    grep -v -E 'TRY +[0-9]+ +(FAIL|TRY)' | grep -m1 -E 'test [^ ]+ \.\.\. FAILED|FAIL \[ *[0-9.]+s\]' |
     sed -E -e 's/.*test ([^ ]+) \.\.\. FAILED.*/\1/' -e 's/.*FAIL \[ *[0-9.]+s\] +//' -e 's/[[:space:]]+$//' || true)"
 fi
 if [[ -n $test_name ]]; then
@@ -75,8 +82,8 @@ fi
 
 # The commits since the last green run of this workflow on main, skipping cancelled runs.
 workflow_id="$(field workflow_id)"
-base_json="$(gh api "/repos/$repo/actions/workflows/$workflow_id/runs?branch=main&event=push&status=completed&per_page=100" 2>/dev/null |
-  jq -c --argjson id "$MAIN_RED_RUN_ID" '[.workflow_runs[] | select(.id < $id and (.conclusion == "success" or .conclusion == "failure"))]' || true)"
+base_json="$(gh api "/repos/$repo/actions/workflows/$workflow_id/runs?branch=main&status=completed&per_page=100" 2>/dev/null |
+  jq -c --argjson id "$MAIN_RED_RUN_ID" --arg ev "$(field event)" '[.workflow_runs[] | select(.id < $id and .event == $ev and (.conclusion == "success" or .conclusion == "failure"))]' || true)"
 last_green="$(jq -r '[.[] | select(.conclusion == "success")] | first | select(. != null) | "\(.head_sha) \(.html_url)"' <<<"${base_json:-[]}" || true)"
 previous="$(jq -r 'first | .conclusion // empty' <<<"${base_json:-[]}" || true)"
 range="No earlier green run of this workflow on main was found, so the range is unknown."

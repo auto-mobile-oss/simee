@@ -2,13 +2,13 @@
 # Sourced by nightly-red-issue.sh and main-red-issue.sh: names the first failing step of a run
 # from the jobs API answer (`jq -s '[.[].jobs[]]'` over `gh api --paginate .../jobs`). Needs jq.
 
-# first_failing_step JOBS_JSON [JOB]: the lowest-numbered failed step of job JOB (else of the
-# first failed job when JOB is empty or missing), as markdown; empty when no job failed.
+# first_failing_step JOBS_JSON [JOB]: the lowest-numbered failed step of job JOB (of the first
+# failed job when JOB is empty), as markdown; empty when no job failed or JOB isn't in the run.
 first_failing_step() {
   jq -r --arg job "${2:-}" '
     def failed: .conclusion == "failure";
     ([.[] | select(.name == $job)] | first) as $named
-    | ($named // ([.[] | select(failed)] | first)) as $j
+    | (if $job != "" then $named else ([.[] | select(failed)] | first) end) as $j
     | ( [($j.steps // [])[] | select(failed)] | sort_by(.number) | first | .name ) as $s
     | if $j == null then empty
       elif $s != null then "step `\($s)` of job `\($j.name)`"

@@ -58,14 +58,18 @@ cat >"$work/log-nextest.txt" <<L
 2026-12-13T01:00:00.1Z         PASS [   0.010s] simee tests::fine
 2026-12-13T01:00:01.2Z         FAIL [   0.123s] simee-desktop take_fonts::sidebar_hash
 L
+cat >"$work/log-retry.txt" <<L
+2026-12-13T01:00:00.1Z TRY 1 FAIL [   0.100s] simee flaky::retried
+2026-12-13T01:00:01.2Z         FAIL [   0.120s] simee real::final_failure
+L
 echo 'cargo: error: could not compile' >"$work/log-none.txt"
 cat >"$work/runs.json" <<'J'
 {"workflow_runs":[
- {"id":41,"conclusion":"cancelled","head_sha":"c1","html_url":"u41"},
- {"id":40,"conclusion":"cancelled","head_sha":"c0","html_url":"u40"},
- {"id":39,"conclusion":"success","head_sha":"aaaaaaaa11111111","html_url":"https://github.com/o/r/actions/runs/39"},
- {"id":38,"conclusion":"failure","head_sha":"older","html_url":"u38"},
- {"id":50,"conclusion":"failure","head_sha":"newer","html_url":"u50"}]}
+ {"id":41,"event":"push","conclusion":"cancelled","head_sha":"c1","html_url":"u41"},
+ {"id":40,"event":"push","conclusion":"cancelled","head_sha":"c0","html_url":"u40"},
+ {"id":39,"event":"push","conclusion":"success","head_sha":"aaaaaaaa11111111","html_url":"https://github.com/o/r/actions/runs/39"},
+ {"id":38,"event":"push","conclusion":"failure","head_sha":"older","html_url":"u38"},
+ {"id":50,"event":"push","conclusion":"failure","head_sha":"newer","html_url":"u50"}]}
 J
 cat >"$work/compare.json" <<'J'
 {"total_commits":3,"commits":[{"sha":"bbbbbbbb22222222","commit":{"message":"site: first (#101)\n\nbody"}},
@@ -93,7 +97,9 @@ check "strips escapes and timestamps from the test name" "$(is grep -q 'main-red
 check "links the run" "$(is grep -qF 'https://github.com/o/r/actions/runs/42' <<<"$out")"
 check "a dry run calls no issue endpoint" "$(is test -z "$(grep '^issue' "$work/log")")"
 check "red after green with cancelled runs between: lists the range" "$(is grep -qF 'aaaaaaaa11111111...dddddddd44444444' <<<"$out")"
-check "…every commit with its pull request" "$(is grep -qF -e '- bbbbbbbb site: first (#101)' -e '- eeeeeeee third (#103)' <<<"$out")"
+for c in '- bbbbbbbb site: first (#101)' '- cccccccc desktop: second (#102)' '- eeeeeeee third (#103)'; do
+  check "…lists ${c##*(}" "$(is grep -qF -- "$c" <<<"$out")"
+done
 check "…and doesn't call it already red" "$(is test -z "$(grep -F 'already red' <<<"$out")")"
 
 run
@@ -112,6 +118,8 @@ check "another test than the issue's: comments" "$(is grep -q '^issue comment 7 
 
 run MAIN_RED_DRY_RUN=1 FAKE_JOBLOG="$work/log-nextest.txt"
 check "nextest FAIL line names the test" "$(is grep -qF 'test `simee-desktop take_fonts::sidebar_hash`' <<<"$out")"
+run MAIN_RED_DRY_RUN=1 FAKE_JOBLOG="$work/log-retry.txt"
+check "a nextest TRY line isn't the first failing test" "$(is grep -qF 'test `simee real::final_failure`' <<<"$out")"
 run MAIN_RED_DRY_RUN=1 FAKE_JOBLOG="$work/log-none.txt"
 # shellcheck disable=SC2016
 check "no test name in the log: falls back to the step" "$(is grep -qF 'First failing: step `Test the crates` of job `build` (no failed test line' <<<"$out")"
@@ -125,16 +133,28 @@ check "a gh that needs the flag reads the log with it" "$(is grep -qF 'tooltip::
 # red after red: the run before this one failed, so main was already red
 cat >"$work/runs-red.json" <<'J'
 {"workflow_runs":[
- {"id":41,"conclusion":"failure","head_sha":"c1","html_url":"u41"},
- {"id":39,"conclusion":"success","head_sha":"aaaaaaaa11111111","html_url":"https://github.com/o/r/actions/runs/39"}]}
+ {"id":41,"event":"push","conclusion":"failure","head_sha":"c1","html_url":"u41"},
+ {"id":39,"event":"push","conclusion":"success","head_sha":"aaaaaaaa11111111","html_url":"https://github.com/o/r/actions/runs/39"}]}
 J
 run MAIN_RED_DRY_RUN=1 FAKE_RUNS="$work/runs-red.json"
 check "red after red: says main was already red" "$(is grep -qF 'Main was already red' <<<"$out")"
 check "…and keeps the range from the last green run" "$(is grep -qF 'aaaaaaaa11111111...dddddddd44444444' <<<"$out")"
+cat >"$work/runs-sched.json" <<'J'
+{"workflow_runs":[
+ {"id":41,"event":"push","conclusion":"success","head_sha":"pushgreen","html_url":"u41"},
+ {"id":39,"event":"schedule","conclusion":"success","head_sha":"aaaaaaaa11111111","html_url":"https://github.com/o/r/actions/runs/39"}]}
+J
 echo '{"workflow_runs":[]}' >"$work/runs-none.json"
 run MAIN_RED_DRY_RUN=1 FAKE_RUNS="$work/runs-none.json"
 check "no green run: says the range is unknown" "$(is grep -qF 'range is unknown' <<<"$out")"
 
+run_of failure schedule main o/r >"$work/run.json"
+run MAIN_RED_DRY_RUN=1 FAKE_RUNS="$work/runs-sched.json"
+check "a schedule-only workflow's range uses its scheduled runs" "$(is grep -qF 'aaaaaaaa11111111...dddddddd44444444' <<<"$out")"
+sed 's/"name":"Website"/"name":"CI"/' "$work/run.json" >"$work/run-ci.json"
+run FAKE_RUN="$work/run-ci.json"
+check "the nightly CI run is left to nightly-red" "$(no_issue_calls)"
+check "…and says why" "$(is grep -q '^skipped: .*nightly-red' <<<"$out")"
 run_of cancelled push main o/r >"$work/run.json"
 run
 check "a cancelled run does nothing" "$(no_issue_calls)"
