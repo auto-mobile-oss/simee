@@ -379,8 +379,26 @@ the valid ones. Every mode renders through gfxstream; what differs is the Vulkan
 SwiftShader doesn't work on macOS hosts: the renderer aborts at init with "Failed to find memory
 type for ColorBuffers" (6 of 6 boots on API 30 and 36, M3 Max, 2026-11-27, #397). So `emu -gpu
 swiftshader` (or `swiftshader_indirect`) is refused up front with "use -gpu lavapipe", and an AVD
-whose `hw.gpu.mode` says `swiftshader` runs lavapipe instead and prints a notice. Linux hosts are
-unchanged.
+whose `hw.gpu.mode` says `swiftshader` runs lavapipe instead and prints a notice.
+
+On Linux hosts the flag and `hw.gpu.mode` resolve through the same table (`emu_avd::gpu::resolve`),
+but only the modes that name a software driver mean it:
+
+| Mode (flag or `hw.gpu.mode`) | Runs on, Linux | Notice |
+|---|---|---|
+| `lavapipe` | the SDK's lavapipe | none (it can crash `emu` late in boot, #4033) |
+| `swiftshader`, `swiftshader_indirect`, `auto`, unset | SwiftShader | none |
+| `host` | SwiftShader: there is no host GPU backend on Linux yet | yes |
+| `software`, `swangle`, `angle_indirect`, `guest`, `off`, `none` | SwiftShader, not lavapipe, until #4033 is fixed | yes |
+
+`emu -gpu-driver FILE` names any Vulkan driver by its loader manifest (for example
+`/usr/share/vulkan/icd.d/radeon_icd.json`). It is passed as `VK_DRIVER_FILES` and
+`VK_ICD_FILENAMES`, and `ANDROID_EMU_VK_ICD` is unset so gfxstream uses the manifest it is given.
+A manifest named `lvp_icd*.json` keeps `ANDROID_EMU_VK_ICD=lavapipe`, because gfxstream special-cases
+lavapipe (and then loads the renderer's own `lib64/vulkan/lvp_icd.json`, not the named file).
+`ANDROID_EMU_VK_SELECT_GPU` passes through to gfxstream, which picks a device by index or name.
+Not done yet (#4031): the one-line "rendering on ..." report, and boots on a KVM runner that
+check each driver.
 
 ### Which images get the Vulkan-only renderer
 

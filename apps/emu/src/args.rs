@@ -132,6 +132,12 @@ options:
                                      lavapipe, with stock's notice: SDK images have no
                                      in-guest renderer, so guest rendering isn't possible
                       off, none      no renderer, no graphics
+                    On Linux hosts only lavapipe runs lavapipe (the SDK's crashes late in boot,
+                    #4033): auto and host run SwiftShader, and so do the other software modes,
+                    with a notice.
+  -gpu-driver FILE  Linux: the Vulkan driver gfxstream loads, by its manifest (for example
+                    /usr/share/vulkan/icd.d/radeon_icd.json), instead of the mode's;
+                    ANDROID_EMU_VK_SELECT_GPU picks a device on it
                       metal          host, and posted frames also go to simee as IOSurfaces
                                      copied on the GPU (experimental, macOS; issue #356)
                     An AVD's hw.gpu.mode (guest, software, lavapipe, ...) applies when -gpu
@@ -235,6 +241,8 @@ pub struct Opts {
     pub grpc: Option<u16>,
     /// `-gpu MODE`: `off`/`none` disables host rendering; anything else uses gfxstream.
     pub gpu: Option<String>,
+    /// `-gpu-driver MANIFEST`: the Vulkan driver gfxstream loads, by its loader manifest (Linux).
+    pub gpu_driver: Option<std::path::PathBuf>,
     /// `-gpu metal`: the host renderer (`gpu` is `host`), with the Metal present path on.
     pub metal_present: bool,
     /// `-netspeed`, `-netdelay` (`-netfast`: both unlimited, the default).
@@ -466,6 +474,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
                 emu_avd::gpu::parse_flag(&mode).map_err(|e| anyhow::anyhow!(e))?;
                 o.gpu = Some(mode);
             }
+            "gpu-driver" => o.gpu_driver = Some(std::path::PathBuf::from(value(flag)?)),
             "netspeed" => {
                 let v = value(flag)?;
                 if !o.network.set_speed(&v) {
@@ -743,6 +752,12 @@ mod tests {
         let o = p("-avd x -writable-system -port 5570");
         assert!(o.writable_system && o.ignored.is_empty(), "{:?}", o.ignored);
         assert!(!p("-avd x").writable_system);
+    }
+
+    #[test]
+    fn gpu_driver_names_a_manifest() {
+        assert_eq!(p("-avd x -gpu-driver /d/radeon_icd.json").gpu_driver.as_deref(), Some(std::path::Path::new("/d/radeon_icd.json")));
+        assert_eq!(p("-avd x").gpu_driver, None);
     }
 
     #[test]

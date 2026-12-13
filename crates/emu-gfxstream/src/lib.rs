@@ -1001,6 +1001,51 @@ pub fn configure_environment(emulator_dir: &Path, icd: Icd) -> Vec<String> {
     notices
 }
 
+/// Whether the Vulkan driver manifest `manifest` is a lavapipe (Mesa's `lvp_icd*.json`):
+/// gfxstream has special cases for it, selected by `ANDROID_EMU_VK_ICD=lavapipe`.
+pub fn is_lavapipe_manifest(manifest: &Path) -> bool {
+    manifest.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("lvp_icd"))
+}
+
+/// The variables that make gfxstream load the Vulkan driver `manifest` names (`-gpu-driver`):
+/// the loader's manifest variables, and `ANDROID_EMU_VK_ICD=lavapipe` only for a lavapipe, else
+/// `None` (unset), so gfxstream uses the manifest it is given (`initIcdPaths`).
+pub fn named_driver_environment(manifest: &Path) -> Vec<(&'static str, Option<OsString>)> {
+    vec![
+        ("VK_DRIVER_FILES", Some(manifest.as_os_str().to_owned())),
+        ("VK_ICD_FILENAMES", Some(manifest.as_os_str().to_owned())),
+        ("ANDROID_EMU_VK_ICD", is_lavapipe_manifest(manifest).then(|| "lavapipe".into())),
+    ]
+}
+
+/// Like [`configure_environment`], for a boot that names its Vulkan driver by `manifest`: the
+/// driver variables are [`named_driver_environment`]'s whatever the environment said, the rest
+/// only where unset. Returns the notices. Same precondition as [`configure_environment`].
+pub fn configure_named_driver(emulator_dir: &Path, manifest: &Path) -> Vec<String> {
+    for (k, v) in host_environment(emulator_dir) {
+        if std::env::var_os(k).is_none() {
+            // SAFETY: documented precondition of `configure_environment`.
+            unsafe { std::env::set_var(k, v) };
+        }
+    }
+    let mut notices = vec![format!("emu: Vulkan driver {} (-gpu-driver)", manifest.display())];
+    for (k, v) in named_driver_environment(manifest) {
+        // SAFETY: documented precondition of `configure_environment`.
+        unsafe {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => {
+                    if std::env::var_os(k).is_some() {
+                        notices.push(format!("emu: {k} unset: the named driver is not a lavapipe"));
+                    }
+                    std::env::remove_var(k);
+                }
+            }
+        }
+    }
+    notices
+}
+
 /// What [`configure_environment`] sets given the environment as it stands (`current`), and the
 /// notices it returns: the driver's variables ([`driver_environment`]) always, so gfxstream
 /// loads the driver the caller chose (a user's `ANDROID_EMU_VK_ICD` is honored when it names
@@ -2139,6 +2184,21 @@ mod tests {
         let mut env: HashMap<String, OsString> = user.iter().map(|(k, v)| (k.to_string(), OsString::from(v))).collect();
         env.extend(set.into_iter().map(|(k, v)| (k.to_string(), v)));
         (env, notices)
+    }
+
+    #[test]
+    fn a_named_driver_sets_the_manifest_and_leaves_the_icd_name_unset_unless_it_is_lavapipe() {
+        let radv = Path::new("/usr/share/vulkan/icd.d/radeon_icd.json");
+        let env = named_driver_environment(radv);
+        let get = |k: &str| env.iter().find(|(key, _)| *key == k).map(|(_, v)| v.clone());
+        assert_eq!(get("VK_DRIVER_FILES"), Some(Some(radv.as_os_str().to_owned())));
+        assert_eq!(get("VK_ICD_FILENAMES"), Some(Some(radv.as_os_str().to_owned())));
+        assert_eq!(get("ANDROID_EMU_VK_ICD"), Some(None));
+        for lvp in ["/usr/share/vulkan/icd.d/lvp_icd.x86_64.json", "/x/LVP_ICD.json"] {
+            let env = named_driver_environment(Path::new(lvp));
+            assert!(env.contains(&("ANDROID_EMU_VK_ICD", Some("lavapipe".into()))), "{lvp}");
+        }
+        assert!(!is_lavapipe_manifest(radv));
     }
 
     #[test]
