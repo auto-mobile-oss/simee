@@ -161,3 +161,52 @@ fn profiles_are_found_by_name() {
     }
     assert!(Profile::named("busy").is_none());
 }
+
+#[test]
+fn rates_and_sizes_over_the_caps_are_refused_with_their_field() {
+    type Set = fn(&mut Profile);
+    let cases: [(&str, Set); 7] = [
+        ("notifications_per_min", |p| p.notifications_per_min = 1e9),
+        ("sms_per_min", |p| p.sms_per_min = MAX_PER_MIN + 1.0),
+        ("app_opens_per_min", |p| p.app_opens_per_min = 1e9),
+        ("battery_pct_per_min", |p| p.battery_pct_per_min = 1e9),
+        ("burst_max", |p| p.burst_max = MAX_BURST + 1),
+        ("apps", |p| p.apps = MAX_IDS + 1),
+        ("contacts", |p| p.contacts = u32::MAX),
+    ];
+    for (field, set) in cases {
+        let mut p = Profile::standard();
+        set(&mut p);
+        let e = generate(1, &p, win(0, 1)).unwrap_err().to_string();
+        assert!(e.contains(field), "{field}: {e}");
+    }
+    let mut at_cap = Profile::standard();
+    at_cap.notifications_per_min = MAX_PER_MIN;
+    at_cap.burst_max = MAX_BURST;
+    at_cap.validate().unwrap();
+}
+
+#[test]
+fn a_seed_replays_to_the_same_timeline_on_every_host() {
+    let w = Window { start_ms: 1_000, end_ms: 61_000 };
+    let e = generate(2026, &Profile::standard(), w).unwrap();
+    let text: String = e.iter().map(|e| format!("{} {:?}\n", e.at_ms, e.action)).collect();
+    assert_eq!(text, GOLDEN, "{text}");
+}
+
+const GOLDEN: &str = "\
+1000 Location { lat: 56.454350788140786, lon: -37.22985263461513 }
+6000 Location { lat: 56.454404770989, lon: -37.22991099247264 }
+11000 Location { lat: 56.45445726072991, lon: -37.22997365229316 }
+16000 Location { lat: 56.454516112260734, lon: -37.23001373535276 }
+21000 Location { lat: 56.45457864573284, lon: -37.23002569584438 }
+26000 Location { lat: 56.45464151842368, lon: -37.23002376089877 }
+26399 Notification { app: 12, id: 3802217036 }
+28244 Notification { app: 23, id: 275625866 }
+31000 Location { lat: 56.45470262566818, lon: -37.22999691818305 }
+36000 Location { lat: 56.45476550728491, lon: -37.229997179279344 }
+41000 Location { lat: 56.454826012721135, lon: -37.23002816656554 }
+46000 Location { lat: 56.45488838106425, lon: -37.230042678586464 }
+51000 Location { lat: 56.454950525682456, lon: -37.23002530546018 }
+56000 Location { lat: 56.455010752563716, lon: -37.22999258915875 }
+";

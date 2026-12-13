@@ -82,6 +82,11 @@ pub struct Window {
     pub end_ms: u64,
 }
 
+/// Caps `validate` enforces, so a typo can't ask for an unbounded event list.
+pub const MAX_PER_MIN: f64 = 600.0;
+pub const MAX_BURST: u32 = 1000;
+pub const MAX_IDS: u32 = 1_000_000;
+
 /// The shape of a world: distributions only.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Profile {
@@ -192,8 +197,8 @@ impl Profile {
             ("app_opens_per_min", self.app_opens_per_min),
             ("battery_pct_per_min", self.battery_pct_per_min),
         ] {
-            if !v.is_finite() || v < 0.0 {
-                return err(&format!("{n} must be a finite number, 0 or more"));
+            if !v.is_finite() || !(0.0..=MAX_PER_MIN).contains(&v) {
+                return err(&format!("{n} must be a number from 0 to {MAX_PER_MIN} per minute"));
             }
         }
         for (n, v) in [("duplicate_prob", self.duplicate_prob), ("swap_prob", self.swap_prob)] {
@@ -201,11 +206,13 @@ impl Profile {
                 return err(&format!("{n} must be between 0 and 1"));
             }
         }
-        if self.burst_max == 0 {
-            return err("burst_max must be at least 1");
+        if !(1..=MAX_BURST).contains(&self.burst_max) {
+            return err(&format!("burst_max must be from 1 to {MAX_BURST}"));
         }
-        if self.apps == 0 || self.contacts == 0 {
-            return err("apps and contacts must be at least 1");
+        for (n, v) in [("apps", self.apps), ("contacts", self.contacts)] {
+            if !(1..=MAX_IDS).contains(&v) {
+                return err(&format!("{n} must be from 1 to {MAX_IDS}"));
+            }
         }
         if self.session_secs.0 > self.session_secs.1 {
             return err("session_secs must be (shortest, longest)");
@@ -264,7 +271,7 @@ impl Rng {
 
     /// Milliseconds to the next arrival of a Poisson process of `per_min`.
     fn gap_ms(&mut self, per_min: f64) -> f64 {
-        -(1.0 - self.unit()).ln() * 60_000.0 / per_min
+        -libm::log(1.0 - self.unit()) * 60_000.0 / per_min
     }
 }
 
@@ -356,8 +363,8 @@ fn route(seed: u64, p: &Profile, w: Window, out: &mut Vec<Event>) {
         // About 1.4 m/s on foot, with the heading drifting by up to ~0.3 rad per point.
         let meters = 1.4 * p.route_step_secs as f64;
         heading += (r.unit() - 0.5) * 0.6;
-        lat = (lat + meters * heading.cos() / 111_320.0).clamp(-85.0, 85.0);
-        lon += meters * heading.sin() / (111_320.0 * lat.to_radians().cos());
+        lat = (lat + meters * libm::cos(heading) / 111_320.0).clamp(-85.0, 85.0);
+        lon += meters * libm::sin(heading) / (111_320.0 * libm::cos(lat.to_radians()));
         t += step_ms;
     }
 }
