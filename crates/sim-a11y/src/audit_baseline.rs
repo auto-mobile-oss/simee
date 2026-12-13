@@ -55,7 +55,7 @@ pub fn compare(findings: &[Finding], baseline: &[Entry]) -> Diff {
 pub enum FailOn {
     /// Any error finding.
     Error,
-    /// Any finding, a warning included.
+    /// Any warning or error; an info finding passes.
     Warning,
     Never,
 }

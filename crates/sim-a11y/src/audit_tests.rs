@@ -264,10 +264,10 @@ fn recorded_forms_and_settings_have_none_of_the_new_findings() {
 }
 
 #[test]
-fn the_ios_accessibility_settings_screen_repeats_its_chevron_label_but_not_its_scroll_bars() {
+fn the_ios_accessibility_settings_screen_has_no_chevron_or_scroll_bar_duplicates() {
     let r = audit(&app_window(ACCESSIBILITY), Some(3.0));
     let dups = of(&r, Rule::DuplicateLabel);
-    assert!(dups.iter().filter(|(_, m)| m.ends_with("\"chevron\"")).count() >= 6, "{dups:?}");
+    assert!(!dups.iter().any(|(_, m)| m.ends_with("\"chevron\"")), "an accessory inside a row is not a stop: {dups:?}");
     assert!(!dups.iter().any(|(_, m)| m.contains("scroll bar")), "a scroll bar is not a control: {dups:?}");
     assert!(
         r.findings.iter().filter(|f| f.rule == Rule::DuplicateLabel).all(|f| f.severity == Severity::Warning && f.criterion == "2.4.6")
@@ -278,7 +278,7 @@ fn the_ios_accessibility_settings_screen_repeats_its_chevron_label_but_not_its_s
 fn the_ios_keyboard_screen_reads_suggestions_after_what_is_below_it() {
     let r = audit(&app_window(KEYBOARD), Some(3.0));
     let jumps: Vec<&str> = r.findings.iter().filter(|f| f.rule == Rule::FocusOrder).map(|f| f.message.as_str()).collect();
-    assert_eq!(jumps.len(), 2, "{jumps:?}");
+    assert_eq!(jumps.len(), 1, "{jumps:?}");
     assert!(r.findings.iter().any(|f| f.rule == Rule::FocusOrder && f.severity == Severity::Warning && f.criterion == "2.4.3"));
 }
 
@@ -308,7 +308,7 @@ fn a_screen_with_three_sections_and_no_heading_gets_an_info() {
     let r = audit(&sectioned(3, Some(false)), Some(1.0));
     assert_eq!(of(&r, Rule::MissingHeading), [("0", "The screen has 3 sections and no heading")]);
     assert_eq!(r.findings[0].severity, Severity::Info);
-    assert_eq!(r.findings[0].criterion, "1.3.1");
+    assert_eq!(r.findings[0].criterion, "1.3.1, 2.4.6");
     assert_eq!(new_rules(&audit(&sectioned(2, Some(false)), Some(1.0))), [0, 0, 0], "two sections don't need one");
 }
 
@@ -364,4 +364,38 @@ fn an_info_finding_fails_neither_error_nor_warning_levels() {
     use crate::audit_baseline::FailOn;
     let r = audit(&sectioned(3, Some(false)), Some(1.0));
     assert!(FailOn::Warning.passes(&r.findings) && FailOn::Error.passes(&r.findings));
+}
+
+/// A list row: one clickable element holding a title, a subtitle and a top-aligned trailing time.
+fn list_row(id: &str, y: i32) -> A11yNode {
+    let mut row = button(id, 0, y, 400, 80);
+    row.label = None;
+    row.children = vec![text(&format!("{id}.title"), y + 8), text(&format!("{id}.sub"), y + 36), text(&format!("{id}.time"), y + 8)];
+    for (i, c) in row.children.iter_mut().enumerate() {
+        c.id = format!("{id}.{i}");
+        c.bounds = Some(Bounds { x: if i == 2 { 300 } else { 0 }, y: c.bounds.map_or(0, |b| b.y), width: 100, height: 20 });
+    }
+    row
+}
+
+#[test]
+fn a_list_row_is_one_reading_stop_so_its_trailing_timestamp_is_not_a_jump() {
+    let mut a = list_row("0.0", 0);
+    let mut b = list_row("0.1", 100);
+    a.id = "0.0".into();
+    b.id = "0.1".into();
+    let tree = group("0", vec![a, b]);
+    let r = audit(&tree, Some(1.0));
+    assert_eq!(r.summary[&Rule::FocusOrder], 0, "{:?}", r.findings);
+    assert_eq!(r.summary[&Rule::DuplicateLabel], 0);
+}
+
+#[test]
+fn heading_is_not_evaluated_the_same_way_with_or_without_a_scale() {
+    let tree = sectioned(3, None);
+    for scale in [Some(1.0), None] {
+        let r = audit(&tree, scale);
+        assert!(r.not_evaluated.iter().any(|n| n.rule == Rule::MissingHeading));
+        assert_eq!(r.summary[&Rule::MissingHeading], 0);
+    }
 }

@@ -174,9 +174,15 @@ pub fn run(t: &mut dyn Target, p: &Value, dir: &Path) -> Result<Value, String> {
         findings.extend(f);
         not_evaluated.extend(n);
     }
-    // The rules that ran: asked for, and not left out for want of a scale. Findings, the summary
+    // The rules that ran: asked for, and not left out for want of a scale (or, for `missing-heading`,
+    // of a platform that reports headings). Findings, the summary
     // and a baseline's compare cover these and nothing else.
-    let ran: Vec<Rule> = o.rules.iter().copied().filter(|r| scale.is_some() || !not_evaluated.iter().any(|n| n.rule == *r)).collect();
+    let ran: Vec<Rule> = o
+        .rules
+        .iter()
+        .copied()
+        .filter(|r| (scale.is_some() && *r != Rule::MissingHeading) || !not_evaluated.iter().any(|n| n.rule == *r))
+        .collect();
     findings.retain(|f| ran.contains(&f.rule));
     not_evaluated.retain(|n| o.rules.contains(&n.rule));
     report(&o, Outcome { source, scale, findings, not_evaluated, ran }, known, dir)

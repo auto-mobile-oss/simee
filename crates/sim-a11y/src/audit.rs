@@ -86,7 +86,7 @@ impl Rule {
             Rule::UnlabeledFormInput => "3.3.2",
             Rule::InsufficientContrast => "1.4.3",
             Rule::DuplicateLabel => "2.4.6",
-            Rule::MissingHeading => "1.3.1",
+            Rule::MissingHeading => "1.3.1, 2.4.6",
             Rule::FocusOrder => "2.4.3",
         }
     }
@@ -362,7 +362,7 @@ fn nested(a: &A11yNode, b: &A11yNode) -> bool {
 fn duplicate_labels(nodes: &[&A11yNode]) -> Vec<Finding> {
     let mut seen: BTreeMap<String, Vec<&A11yNode>> = BTreeMap::new();
     let mut out = Vec::new();
-    for n in nodes.iter().copied().filter(|n| clickable(n) && n.role != Role::Slider) {
+    for n in nodes.iter().copied().filter(|n| clickable(n) && n.role != Role::Slider && !not_a_stop(n, nodes)) {
         let Some(label) = normalized_label(n) else { continue };
         let group = seen.entry(label).or_default();
         if let Some(first) = group.first().filter(|_| !group.iter().any(|g| nested(g, n))) {
@@ -412,6 +412,13 @@ fn missing_heading(root: &A11yNode, nodes: &[&A11yNode], not_evaluated: &mut Vec
     vec![finding(rule, root, format!("The screen has {sections} sections and no heading"), None, None)]
 }
 
+/// Not a stop of its own for a screen reader: the user can't interact with it (iOS's
+/// `user_interaction_enabled`), or a clickable ancestor holds it and is read as one element.
+fn not_a_stop(n: &A11yNode, nodes: &[&A11yNode]) -> bool {
+    n.native.get("user_interaction_enabled").and_then(|v| v.as_bool()) == Some(false)
+        || nodes.iter().any(|m| clickable(m) && m.id != n.id && n.id.strip_prefix(m.id.as_str()).is_some_and(|rest| rest.starts_with('.')))
+}
+
 /// A scroll bar (a slider the system adds, read wherever the platform puts it) or a labeled
 /// container (a toolbar spanning the screen) isn't a stop in the reading order.
 fn skipped_for_order(n: &A11yNode) -> bool {
@@ -426,7 +433,12 @@ fn focus_order(nodes: &[&A11yNode]) -> Vec<Finding> {
     let leaves: Vec<&A11yNode> = nodes
         .iter()
         .copied()
-        .filter(|n| is_content(n) && !skipped_for_order(n) && n.children.iter().all(|c| content_leaves(c) == 0))
+        .filter(|n| {
+            is_content(n)
+                && !skipped_for_order(n)
+                && !not_a_stop(n, nodes)
+                && (clickable(n) || n.children.iter().all(|c| content_leaves(c) == 0))
+        })
         .collect();
     let mut out = Vec::new();
     for pair in leaves.windows(2) {
