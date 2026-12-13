@@ -2528,7 +2528,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "db_list",
         "device, bundle_id; iOS: set?",
-        "An app's SQLite databases (Room, Core Data, GRDB, raw SQLite): {path, name, container, bytes, wal_bytes}, path as the file \
+        "An app's SQLite databases (Room, Core Data, GRDB, raw SQLite): {path, name, container, bytes, wal_bytes, readable, empty}, path as the file \
          methods take it. iOS: the app's data container and its app groups', on the host; Android: its data directory, through \
          run-as (a debuggable build)",
     ),
