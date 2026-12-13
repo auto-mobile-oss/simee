@@ -264,6 +264,13 @@ impl LogTail {
     }
 }
 
+/// Whether `log` was written by the run that advertised itself in `ad`: written at or after the
+/// advertisement. A log left by an earlier run, or one that can't be dated, is not.
+fn log_is_of_run(log: &Path, ad: &Path) -> bool {
+    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    matches!((mtime(log), mtime(ad)), (Some(l), Some(a)) if l >= a)
+}
+
 /// The readiness step a boot was still waiting on when it timed out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BootStep {
@@ -1920,16 +1927,18 @@ impl Device {
         let mut adb_seen = AdbSeen::default();
         let mut console_instead = false;
         // Our own launch is watched through its log: adb is only the slow fallback. An emulator
-        // already running has no log to read from its start, so adb answers at once.
+        // already running has no log tailed from its start, so adb answers at once; its log is
+        // read only when it is this run's (see `earlier_log` below).
         let slow = tail.is_some();
         #[cfg(test)]
         let adb_fallback = TEST_ADB_FALLBACK.get().unwrap_or(ADB_FALLBACK);
         #[cfg(not(test))]
         let adb_fallback = ADB_FALLBACK;
         let mut next_check = if slow { Instant::now() + adb_fallback } else { Instant::now() };
-        // An emulator simee launched earlier (a running one with a log in its state directory)
-        // is read from the log's start; a stock emulator or one without a log never prints the
-        // line, so only adb can say it booted.
+        // An emulator simee launched earlier is read from its log's start, but only when the log
+        // is that run's: simee's emu writes it, and it stays behind after a stop. The stock
+        // emulator, an emu started by hand, or a log older than the instance's advertisement
+        // never count, so only adb can say those booted.
         let mut earlier_log = tail.is_none().then(|| LogTail::new(&log_path));
         let mut logged_boot = false;
         loop {
@@ -1951,7 +1960,12 @@ impl Device {
                 next_check = Instant::now(); // confirm now
             }
             if Instant::now() >= next_check {
-                logged_boot = printed || logged_boot || earlier_log.as_mut().is_some_and(LogTail::saw_boot);
+                logged_boot = printed
+                    || logged_boot
+                    || find().is_some_and(|r| {
+                        r.simee
+                            && android.running_dir.as_ref().is_some_and(|d| log_is_of_run(&log_path, &d.join(format!("pid_{}.ini", r.pid))))
+                    }) && earlier_log.as_mut().is_some_and(LogTail::saw_boot);
                 next_check = Instant::now() + if printed || !slow { ADB_RETRY } else { adb_fallback };
                 if let Some(r) = find() {
                     let asked = if console_instead { None } else { adb.as_deref() };
@@ -5514,6 +5528,36 @@ esac
         let hang = broken_adb(&f, "sleep 30");
         let p = probe(&r, Some(&hang), Duration::from_millis(300), false);
         assert!(matches!(p, Probe::AdbFailed { hard: true, .. }), "a hung adb is a failure, not a boot: {p:?}");
+    }
+
+    /// #3928: an `emu.log` left by an earlier run, with its `boot completed` line, says nothing of
+    /// the instance running now (the stock emulator on the same AVD): with no adb it isn't booted.
+    #[test]
+    fn a_stale_emu_log_does_not_say_a_running_instance_booted() {
+        let f = fixture("stale-log");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let d = f.android.device("phone").expect("stopped");
+        let log_dir = emu_avd::state_dir(&d.avd().expect("avd").dir);
+        std::fs::create_dir_all(&log_dir).expect("state dir");
+        let log = log_dir.join("emu.log");
+        std::fs::write(&log, "emu: boot completed in 9 s\n").expect("stale log");
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(&log).expect("open").set_modified(old).expect("age it");
+        let _fake = fake_stock_emulator(&f.android, "phone");
+        let r = f.android.running().into_iter().next().expect("running");
+        let ad = f.android.running_dir.clone().expect("running dir").join(format!("pid_{}.ini", r.pid));
+        assert!(!log_is_of_run(&log, &ad), "older than the advertisement");
+        assert!(!r.simee);
+        let d = f.android.device("booted").expect("running");
+        let err = d.boot_with(&f.android, Duration::from_millis(600), sh("exit 0")).expect_err("a stale line is no boot");
+        assert!(!err.is_empty());
+        std::fs::File::options()
+            .write(true)
+            .open(&log)
+            .expect("open")
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+            .expect("touch");
+        assert!(log_is_of_run(&log, &ad), "written after the advertisement");
     }
 
     /// #3928: three hard adb failures switch to the console, which must not report `booted` while
