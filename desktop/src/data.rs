@@ -68,6 +68,8 @@ pub struct Memory {
     pub error: Option<String>,
     /// The dumps and reports kept for the device, newest first as `mem_artifacts` lists them.
     pub artifacts: Vec<Artifact>,
+    /// Why the last `mem_artifacts` listing failed, shown in place of the list.
+    pub artifacts_error: Option<String>,
 }
 
 /// One kept memory artifact.
@@ -182,7 +184,15 @@ pub fn memory(d: &Debug, t: Theme) -> El {
         c = c.child(card);
     }
     c = c.child(section(&format!("KEPT ({})", m.artifacts.len()), t));
-    if m.artifacts.is_empty() {
+    if let Some(e) = &m.artifacts_error {
+        c = c.child(
+            text(format!("Couldn't list the kept dumps: {e}"))
+                .key("mem-artifacts-error")
+                .font(type_::LABEL)
+                .color(tok::accent(2, true))
+                .wrap(),
+        );
+    } else if m.artifacts.is_empty() {
         c = c.child(note("mem-artifacts", "Heap dumps and reports the tools keep are listed here.", t));
     }
     for (i, a) in m.artifacts.iter().take(20).enumerate() {

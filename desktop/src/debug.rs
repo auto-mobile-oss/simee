@@ -611,7 +611,8 @@ impl Debug {
             PaneId::Memory => {
                 self.submit(udid, Tag::Processes, "processes", json!({}));
                 self.submit(udid, Tag::MemArtifacts, "mem_artifacts", json!({"device": udid}));
-                // The app in front, measured at once; Leaks and Heap wait for a press.
+                // The app in front, measured at once; Leaks and Heap wait for a press. Android's
+                // `mem_vmmap` reads /proc/<pid>/smaps, which needs root, so there it waits for a press too.
                 if !self.android && !self.sync_app(udid, false) {
                     self.read_footprint(udid);
                 }
@@ -1525,6 +1526,10 @@ impl Debug {
                     }
                     continue;
                 }
+                Err(e) if tag == Tag::MemArtifacts => {
+                    self.mem.artifacts_error = Some(e);
+                    continue;
+                }
                 Err(e) if tag == Tag::Mem => {
                     if self.mem_answer_applies(app.as_deref()) {
                         self.mem.running = None;
@@ -1674,7 +1679,10 @@ impl Debug {
                         self.submit(&device, Tag::MemArtifacts, "mem_artifacts", json!({}));
                     }
                 }
-                Tag::MemArtifacts => self.mem.artifacts = crate::data::artifact_rows(&value),
+                Tag::MemArtifacts => {
+                    self.mem.artifacts = crate::data::artifact_rows(&value);
+                    self.mem.artifacts_error = None;
+                }
                 Tag::CameraSources => self.camera.set_sources(&value),
                 Tag::CameraLinks => self.camera.set_links(&value, &device),
                 Tag::CameraAllLinks => self.camera.set_all_links(&value),

@@ -650,15 +650,82 @@ fn a_stock_emulator_device_gets_the_panes_that_work_over_adb() {
     assert!(rt.find("restart-with-simee").is_some(), "the pane offers Restart with simee, as the stage does");
 }
 
-/// A device nothing runs, or simee's own without a screen yet, still says to boot it.
+/// A device nothing runs says to boot it; one simee's own emulator runs, or a boot from here is
+/// bringing up, says it is starting (#4023).
 #[test]
-fn a_device_nothing_runs_still_says_boot() {
+fn a_device_says_boot_only_when_nothing_runs_it() {
     let mut s = stock_device(true);
     assert_eq!(s.data_target(), None);
-    assert_eq!(why_empty(&s, PaneId::Logs).as_deref(), Some("Boot lane to see its logs here"));
+    assert_eq!(why_empty(&s, PaneId::Logs).as_deref(), Some("Starting lane: its logs show once its screen is up"));
     s.scan.android = None;
     assert_eq!(s.data_target(), None);
+    assert_eq!(why_empty(&s, PaneId::Logs).as_deref(), Some("Boot lane to see its logs here"));
     assert!(why_empty(&s, PaneId::Accessibility).is_some_and(|w| w.starts_with("Boot")));
+}
+
+/// Pick outlines on the stage's screen: on a stock-emulator device, which has none here, it is off
+/// and says why (#4023).
+#[test]
+fn pick_is_off_with_a_note_where_there_is_no_screen() {
+    let mut s = stock_device(false);
+    s.prefs.current.pane = Some(PaneId::Accessibility);
+    s.debug.pane = Some(PaneId::Accessibility);
+    let mut rt = Runtime::new(s, crate::view::view, (1340.0, 870.0), Env::new(true, 2.0));
+    settle(&mut rt);
+    let note = info(&rt, "a11y-pick-note").and_then(|e| e.text).expect("the note");
+    assert!(note.contains("simee's emulator"), "{note}");
+    press(&mut rt, "a11y-pick");
+    assert!(!rt.state.debug.a11y.pick, "pressing it toggles nothing");
+    // With a screen showing, there is no note and Pick works.
+    let mut rt = runtime(|s| scene(s, PaneId::Accessibility, true, true), (1340.0, 870.0));
+    assert!(info(&rt, "a11y-pick-note").is_none());
+    press(&mut rt, "a11y-pick");
+    assert!(rt.state.debug.a11y.pick);
+}
+
+static STOCK_CALLS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn stock_call(_: &mut sim_api::Session, method: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let device = params["device"].as_str().unwrap_or_default().to_owned();
+    STOCK_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), device));
+    match method {
+        "logs" => Ok(serde_json::json!(["lane line"])),
+        "processes" => Ok(
+            serde_json::json!([{"pid": 7, "ppid": 1, "name": "zygote64", "cpu": 0.5, "rss_kb": 1000, "elapsed": "00:10", "path": "/system/bin/app_process64"}]),
+        ),
+        "mem_artifacts" => Err("no store".into()),
+        _ => Ok(serde_json::json!({})),
+    }
+}
+
+/// Drives the panes of a stock-emulator device through the window's poll and a stand-in API: each
+/// call goes out for the device, its rows render, and a failed artifact listing shows in Memory.
+#[test]
+fn a_stock_emulator_devices_panes_call_the_api_and_render_rows() {
+    let mut s = stock_device(false);
+    s.debug.start_with(std::sync::Arc::new(|| {}), stock_call);
+    let mut rt = Runtime::new(s, crate::view::view, (1340.0, 870.0), Env::new(true, 2.0));
+    rt.poll = Some(crate::poll);
+    let wait = |rt: &mut Runtime<State>, key: &str| {
+        let start = std::time::Instant::now();
+        while info(rt, key).is_none() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "{key} renders");
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    for (pane, key, method) in [
+        (PaneId::Logs, "pane-log-0", "logs"),
+        (PaneId::Processes, "process-0", "processes"),
+        (PaneId::Accessibility, "panel-accessibility", "watch"),
+        (PaneId::Memory, "mem-artifacts-error", "mem_artifacts"),
+    ] {
+        rt.state.prefs.current.pane = Some(pane);
+        wait(&mut rt, key);
+        let calls = STOCK_CALLS.lock().expect("calls").clone();
+        assert!(calls.contains(&(method.to_owned(), "lane".to_owned())), "{pane:?}: {method} for lane: {calls:?}");
+    }
+    assert!(info(&rt, "pane-no-device-note").is_none(), "no pane tells to boot it");
 }
 
 /// Android's Memory pane has the tools and the kept artifacts, and no text names a closed issue (#4023).

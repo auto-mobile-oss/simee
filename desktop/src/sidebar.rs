@@ -735,9 +735,18 @@ pub(crate) fn why_empty(s: &State, pane: PaneId) -> Option<String> {
         Some(d) if !s.showing_screen() && s.stock_runner().is_some() => needs_simee(pane).then(|| {
             format!("{} needs simee's own emulator, and {} runs in the stock one. Restart it with simee to use {what}", pane.name(), d.name)
         }),
+        // Simee's own emulator, or a boot from here, is on its way: its screen isn't up yet.
+        Some(d) if !s.showing_screen() && starting(s, &d.udid) => {
+            Some(format!("Starting {}: its {what} show once its screen is up", d.name))
+        }
         Some(d) if !s.showing_screen() => Some(format!("Boot {} to see its {what} here", d.name)),
         Some(_) => None,
     }
+}
+
+/// Whether `udid` is booting from here or runs under simee's own emulator without a screen yet.
+fn starting(s: &State, udid: &str) -> bool {
+    s.jobs.booting(udid) || s.scan.android.as_ref().is_some_and(|d| d.info.udid == udid && d.running.as_ref().is_some_and(|r| r.simee))
 }
 
 /// Whether `pane` reads what only simee's own emulator gives: its frames and virtual camera.
