@@ -672,6 +672,18 @@ for the current Android SDK License). So an SDK set up by Android Studio or `sdk
 flag, a later simee run isn't asked again, and the stock tools see simee's acceptance. A revised
 license text has a new hash and asks again. `-dry-run` names the license and needs no acceptance.
 
+**System images by short name (#3673).** `simee tooling images [list|install|remove] [NAME...]`
+(API method `tooling_images`) names an image as `API[/tag]`: `36`, `36/play`
+(`google_apis_playstore`), `34/aosp` (`default`), `37.0/google_apis_ps16k`. The ABI is always the
+host's. `list` shows what the SDK has, what uses each image and, when a `simee.toml` (or
+`.simee/android.toml`) at or above the working directory has `[android] images = [...]`, which of
+those are installed. `install` goes through `tooling_install`'s policy, space and license checks,
+one image after another, and with no names takes the project file's. `remove` is
+`tooling_cleanup`'s plan limited to the named images: a dry run, then `--run` with the plan's
+token. An image an AVD or a golden references, a running device uses, or a pin or the lock file
+names is refused, and the refusal names what holds it. The stock path (`sdkmanager`, the Android
+CLI) is not wired into this method yet.
+
 `-create-avd` (and `-provision ... -create-avd`) also keeps one settled "golden" user data per
 system image: the first AVD of an image boots to the launcher (with adb, twice: #2720) and is stopped, and every later
 AVD of that image starts from a copy-on-write clone of it, skipping the first boot's extra minutes

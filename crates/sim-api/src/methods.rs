@@ -148,6 +148,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          runtimes are `tooling_stage` and `tooling_apply` with `platform: ios`",
     ),
     (
+        "tooling_images",
+        "action?(list|install|remove), images?, channel?(stable|beta|dev|canary), dry_run?, plan_token?, confirm?, accept_android_sdk_license?",
+        "Android system images by short name (#3673, part of the project-file work): `36`, `36/play`, `37.0/google_apis_ps16k`; the tag \
+         defaults to google_apis, `play` is google_apis_playstore, `aosp` is default, and the ABI is always this host's (a full package id \
+         passes through). `action: list` (the default) shows the images the SDK has: short name, package, size, `in_use` and `used_by` (the \
+         AVDs and goldens that reference it), and, when the working directory's `simee.toml` (or `.simee/android.toml`) asks for \
+         `[android] images`, whether each is installed. `install` takes `images` (default: the project file's) through \
+         `tooling_install`'s path one after another: the policy's `download` class, the free-space check, the license gate \
+         (`accept_android_sdk_license`), `dry_run`, per image `status` as `tooling_install` gives it. `remove` is `tooling_cleanup`'s plan \
+         limited to the named images: the default is a dry run that deletes nothing and returns a `plan_token` and per image \
+         `would_remove`, `not_installed` or `refused` with why (an image an AVD or a golden references, a running device uses, a pin or \
+         the lock file names is refused, naming it); `dry_run: false` with the token removes what `would_remove`, through the policy's \
+         `delete` class (`ask` needs `confirm: true`); a token whose plan changed runs nothing and returns a new plan (`status: \
+         replanned`). Native path only (simee's own downloads and the SDK's directories): the stock path (the Android CLI or `sdkmanager`) isn't wired \
+         yet, so `backend` isn't taken (#3673's later slices); the SDK's published images are what can be installed. A long call for \
+         `install` (an archive is about 2 GB)",
+    ),
+    (
         "tooling_stage",
         "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?",
         "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
@@ -1240,6 +1258,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `android-emulator`, or `synthetic` for a clip that boots no device). Each file is parsed and checked: a duration of 5 to 15 s, steps and camera moments inside it, \
          fixtures from the area's own `<area>:fixtures`, `needs` matching the devices, and every number in the caption found in the row of `benchmarks` the clip names as `benchmark` (default `docs/benchmarks.md` beside `demos`). A clip that fails is \
          listed with its `error` (line and column for YAML) and counted in `invalid`. A relative `dir` is from the server's directory; symbolic links are skipped. Reads files; renders nothing and needs no device",
+    ),
+    (
+        "demo_render",
+        "clip, out, quality?, overwrite?, dry_run?, benchmarks?",
+        "Renders a demo clip (#3605, docs/demos.md) to the MP4 `out`, `quality` `final` (1280x720, 30 fps; default) or `draft` (320x180, 15 fps): the clip's `scene` steps on the software \
+         scene renderer from the default scene (`spin`, `focus` and the other `scene_play` changes; a step's value is `with.value`, `degrees` for `spin`), `duration_s` long, with no device or GPU. \
+         A clip that needs a device or macOS is refused, naming what it needs. The same clip and quality give the same bytes. `out` must be a new .mp4 (`overwrite: true` replaces one); a relative `out` or `clip` is from the server's directory. `dry_run` plans the frames and writes nothing. Answers {clip, frames, fps, path, bytes}",
     ),
     (
         "pools",
@@ -3644,6 +3669,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "pool_delete",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
+    "demo_render",
     "session_open",
     "session_close",
     "sessions",
@@ -3745,6 +3771,8 @@ const ANDROID_ONLY: &[&str] = &[
     "tooling_rollback",
     // Install what the SDK lacks: a system image, platform-tools, the renderer (#2374).
     "tooling_install",
+    // System images by short name: list, install, remove (#3673).
+    "tooling_images",
     // The Android SDK location every front end shares (#3863).
     "tooling_sdk",
 ];
@@ -5602,6 +5630,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Calls the table for `devices`, `farm_status` and each boot, park and shutdown; names no device (#3435).
         m if crate::pool_runner::is_method(m) => crate::pool_runner::call(s, m, p),
         m if crate::demo_list::is_method(m) => crate::demo_list::call(s, m, p),
+        m if crate::demo_render::is_method(m) => crate::demo_render::call(s, m, p),
         // Calls the table for `devices`, `farm_status`, `boot`, `reset` and `device_lease`; names no device itself (#3434).
         m if crate::session_broker::is_method(m) => crate::session_broker::call(s, m, p),
         // Resolves `device` itself, then asks the app's connection on the SDK channel (#3338).
@@ -8970,6 +8999,11 @@ pub(crate) mod tests {
             "demo_list" => vec![
                 ("dir", json!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../demos"))),
                 ("benchmarks", json!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/benchmarks.md"))),
+            ],
+            // A clip that exists and needs a device is refused after it is read, whatever the other arguments.
+            "demo_render" => vec![
+                ("clip", json!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../demos/net/shaping.yaml"))),
+                ("out", json!("demo-render-dummy.mp4")),
             ],
             // `plan`: a plan's YAML; the run id is the one `plan_status` and `plan_cancel` need.
             "plan_run" => vec![("plan", json!("name: t\nsteps:\n  - tool: pressButton\n    button: home\n"))],

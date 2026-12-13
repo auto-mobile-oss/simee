@@ -316,6 +316,17 @@ fn touches_transcribe(changed: &[String]) -> bool {
     })
 }
 
+/// Whether the change can break `tear/`'s build: its own files, a crate under `crates/` (it path-depends on
+/// most of them, and the rest are their dependencies), or the root manifest and lock (#3778).
+fn touches_tear(changed: &[String]) -> bool {
+    changed.iter().any(|f| {
+        f.starts_with("tear/")
+            || f.starts_with("crates/")
+            || f.starts_with(".cargo/")
+            || matches!(f.as_str(), "Cargo.toml" | "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml")
+    })
+}
+
 fn touches_desktop(changed: &[String]) -> bool {
     changed.iter().any(|f| f.starts_with("desktop/"))
 }
@@ -342,6 +353,7 @@ pub const SHARED_LABELS: [&str; 20] = [
     "desktop rustdoc",
     "desktop rustdoc (private items)",
     "desktop tests",
+    "tear clippy",
 ];
 
 /// How many of [`SHARED_LABELS`], from the first, are the script tests: one step, `scripts/script-tests.sh`,
@@ -649,6 +661,19 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             steps.push(note("desktop tests", MAC_ONLY_TESTS_NOTE));
         }
     }
+    // tear/ is a workspace of its own no other clippy covers: lint it, `--locked` (which also fails on a
+    // stale lock), without running a model (#3778). Windows builds Android devices only.
+    if mode != Mode::Quick && (mode == Mode::All || touches_tear(changed)) {
+        if host.os == "windows" {
+            steps.push(skip("tear clippy", "the models build on Unix hosts only; the Tear nightly lints them on Linux"));
+        } else {
+            steps.push(step(
+                "tear clippy",
+                "cargo",
+                &["clippy", "--locked", "--manifest-path", "tear/Cargo.toml", "--all-targets", "--quiet", "--", "-D", "warnings"],
+            ));
+        }
+    }
     if mode == Mode::Changed && !changed.is_empty() {
         gate_steps(&mut steps, host);
     }
@@ -692,6 +717,7 @@ pub fn fix_hint(label: &str) -> Option<&'static str> {
         "website lockfile" => Some(LOCK_FIX_WEBSITE),
         "tear lockfile" => Some(LOCK_FIX_TEAR),
         "fmt (tear)" => Some(FMT_FIX_TEAR),
+        "tear clippy" => Some(CLIPPY_FIX_TEAR),
         _ => None,
     }
 }
@@ -700,6 +726,8 @@ pub fn fix_hint(label: &str) -> Option<&'static str> {
 const LOCK_FIX_DESKTOP: &str = "a root crate's dependencies changed and desktop/Cargo.lock didn't follow: run 'cargo update --workspace --manifest-path desktop/Cargo.toml' (or any cargo build there) and commit the lock; CI's --locked jobs fail on it";
 const LOCK_FIX_WEBSITE: &str = "a root crate's dependencies changed and website/Cargo.lock didn't follow: run 'cargo update --workspace --manifest-path website/Cargo.toml' (or any cargo build there) and commit the lock; CI's --locked jobs fail on it";
 const LOCK_FIX_TEAR: &str = "a root crate's dependencies changed and tear/Cargo.lock didn't follow: run 'cargo update --workspace --manifest-path tear/Cargo.toml' (or any cargo build there) and commit the lock; the Tear nightly's --locked build fails on it";
+/// [`fix_hint`] for a failed `tear/` clippy, which `--locked` also makes fail on a stale lock (#3778).
+const CLIPPY_FIX_TEAR: &str = "tear/ didn't lint or build: fix the warning above, or if it says the lock needs updating run 'cargo metadata --format-version 1 --manifest-path tear/Cargo.toml >/dev/null' and commit tear/Cargo.lock (reproduce with 'cargo clippy --locked --manifest-path tear/Cargo.toml --all-targets -- -D warnings')";
 /// [`fix_hint`] for an unformatted file under `tear/src` (#3778).
 const FMT_FIX_TEAR: &str =
     "a file under tear/src isn't rustfmt-clean: run 'rustfmt --edition 2024 tear/src/main.rs' (it follows every model's mod) and commit";
@@ -1509,6 +1537,30 @@ mod tests {
         let elsewhere = Host { neutral_elsewhere: true, ..in_ci("windows") };
         let steps = plan(Mode::All, &elsewhere, &all_tools(), &[]);
         assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "tear lockfile")), "no other job checks tear's lock yet");
+    }
+
+    /// #3778: tear/'s clippy runs with `--locked` when tear/, a crate or the root manifests changed, not in `--quick`.
+    #[test]
+    fn tear_clippy_runs_when_tear_or_a_crate_it_uses_changed() {
+        let has = |mode, changed: &[&str]| labels(&plan(mode, &linux(), &all_tools(), &files(changed))).contains(&"tear clippy");
+        assert!(has(Mode::All, &["README.md"]));
+        assert!(has(Mode::Changed, &["tear/src/signpost.rs"]));
+        assert!(has(Mode::Changed, &["crates/emu-ext4/src/lib.rs"]));
+        assert!(has(Mode::Changed, &["Cargo.lock"]));
+        assert!(has(Mode::Changed, &["rust-toolchain.toml"]) && has(Mode::Changed, &[".cargo/config.toml"]));
+        assert!(!has(Mode::Changed, &["docs/tear.md"]));
+        assert!(!has(Mode::Changed, &["apps/simee/src/main.rs"]));
+        assert!(!has(Mode::Quick, &["tear/src/main.rs"]));
+        let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["tear/src/main.rs"]));
+        assert!(
+            steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "tear clippy"
+            && s.args == ["clippy", "--locked", "--manifest-path", "tear/Cargo.toml", "--all-targets", "--quiet", "--", "-D", "warnings"]))
+        );
+        let fix = fix_hint("tear clippy").expect("a fix");
+        assert!(fix.contains("cargo metadata --format-version 1 --manifest-path tear/Cargo.toml"), "{fix}");
+        let script = std::fs::read_to_string(repo_root().join("scripts/check.sh")).expect("scripts/check.sh");
+        let quoted = fix.replace('\'', "'\"'\"'");
+        assert!(script.contains(&format!("\"tear clippy\") echo '{quoted}' ;;")), "scripts/check.sh's fix_hint says the same");
     }
 
     #[test]

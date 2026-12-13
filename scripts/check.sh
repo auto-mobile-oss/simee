@@ -60,6 +60,7 @@ fix_hint() {
     "website lockfile") echo 'a root crate'"'"'s dependencies changed and website/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path website/Cargo.toml'"'"' (or any cargo build there) and commit the lock; CI'"'"'s --locked jobs fail on it' ;;
     "tear lockfile") echo 'a root crate'"'"'s dependencies changed and tear/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path tear/Cargo.toml'"'"' (or any cargo build there) and commit the lock; the Tear nightly'"'"'s --locked build fails on it' ;;
     "fmt (tear)") echo 'a file under tear/src isn'"'"'t rustfmt-clean: run '"'"'rustfmt --edition 2024 tear/src/main.rs'"'"' (it follows every model'"'"'s mod) and commit' ;;
+    "tear clippy") echo 'tear/ didn'"'"'t lint or build: fix the warning above, or if it says the lock needs updating run '"'"'cargo metadata --format-version 1 --manifest-path tear/Cargo.toml >/dev/null'"'"' and commit tear/Cargo.lock (reproduce with '"'"'cargo clippy --locked --manifest-path tear/Cargo.toml --all-targets -- -D warnings'"'"')' ;;
     *) ;;
   esac
 }
@@ -398,5 +399,10 @@ if [[ $mode != quick ]] && touches '^desktop/'; then
   if [[ $(uname -s) != Darwin ]]; then
     printf 'check: %-40snote: its macOS-only tests (the window'"'"'s own drag) did not run here: CI'"'"'s lint-test runs them\n' "desktop tests"
   fi
+fi
+# tear/ is a workspace of its own no other clippy covers: lint it, `--locked` (which also fails on a
+# stale lock), without running a model (#3778). Its own files, a crate, or the root manifests changed.
+if [[ $mode != quick ]] && touches '^(tear/|crates/|\.cargo/|rust-toolchain(\.toml)?$|Cargo\.(toml|lock)$)'; then
+  step "tear clippy" cargo clippy --locked --manifest-path tear/Cargo.toml --all-targets --quiet -- -D warnings
 fi
 finish

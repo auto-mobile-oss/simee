@@ -118,6 +118,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "tooling_inventory",
     "tooling_check",
     "tooling_install",
+    "tooling_images",
     "tooling_sdk",
     "tooling_stage",
     "tooling_apply",
@@ -202,6 +203,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "pool_delete",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
+    "demo_render",
     "session_open",
     "session_close",
     "sessions",
@@ -565,6 +567,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "pool_delete",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
+    "demo_render",
     "session_open",
     "session_close",
     "sessions",

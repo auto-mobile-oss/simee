@@ -139,10 +139,10 @@ if ! git diff --no-renames --name-status -z "$sha" HEAD >"$diff"; then
   exit 0
 fi
 # Why a changed path (status from `git diff --name-status`) rules out reusing the cache, if it does.
-# `desktop/` and `website/` are workspaces of their own, which no job caching here builds.
+# `desktop/`, `website/` and `tear/` are workspaces of their own, which no job caching here builds.
 disqualifies() {
   case "$2" in
-    desktop/* | website/*) return ;;
+    desktop/* | website/* | tear/*) return ;;
     Cargo.lock | */Cargo.lock | Cargo.toml | */Cargo.toml | .cargo/* | */.cargo/* | rust-toolchain | rust-toolchain.toml)
       echo "$2 changed since the cached commit"
       return
