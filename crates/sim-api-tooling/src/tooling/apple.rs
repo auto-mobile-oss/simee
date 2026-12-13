@@ -320,7 +320,7 @@ mod mac {
     /// runtimes -j` with its developer directory). Read-only, but each listing under another
     /// Xcode starts a CoreSimulator service context for that developer directory, so callers ask
     /// only for detail or on an error path ([`sim_core::runtime_why::explain`]), never on a
-    /// listing a farm repeats. The listings run at once, each within [`HINT`]; one that fails or
+    /// listing a farm repeats. The listings run at once, each within `HINT`; one that fails or
     /// is late is left out (it is a hint).
     pub fn runtime_hints() -> sim_core::runtime_why::Hints {
         let in_use = xcode_host::developer_dir().ok();

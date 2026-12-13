@@ -31,7 +31,7 @@
 //! The plan's walk and each run remove those whose name is exactly that pattern, whose process is
 //! gone and whose bytes are the file beside it's; the plan counts them per device
 //! (`temps_removed`) and names the ones it kept (`temps_kept`). When a swap back fails, the
-//! original is renamed to `.<name>.simee-dedupe-original-<pid>-<seq>` ([`kept_name`]), which no
+//! original is renamed to `.<name>.simee-dedupe-original-<pid>-<seq>` (`kept_name`), which no
 //! sweep matches, and the device's result names it.
 
 use std::collections::BTreeMap;
