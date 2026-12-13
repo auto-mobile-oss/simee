@@ -211,6 +211,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // `pools` reads files and the farm; `pool_run` boots, parks and shuts down the pool's members (#3435).
         "pools" => Read,
         "pool_run" => Act,
+        // `pool_set` writes the pool's file, replacing the one there; `pool_delete` shuts down its idle members and removes its files (#2466).
+        "pool_set" => Set,
+        "pool_delete" => Destroy,
         // `sessions` reads the store; opening takes a lease and may boot, closing resets the device (#3434).
         "sessions" => Read,
         "session_open" | "session_close" => Act,
@@ -635,7 +638,8 @@ pub fn group(method: &str) -> Option<Group> {
         | "profile_vm" | "sdk_events" | "hit_test" | "foreground" | "highlight" | "screenshot_compare" | "screen_compare" | "gym_check" => {
             Observe
         }
-        "plan_run" | "plan_status" | "plan_cancel" | "pools" | "pool_run" | "session_open" | "session_close" | "sessions" => Host,
+        "plan_run" | "plan_status" | "plan_cancel" | "pools" | "pool_run" | "pool_set" | "pool_delete" | "session_open"
+        | "session_close" | "sessions" => Host,
         "sdk_request" | "sdk_capabilities" => Debug,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"

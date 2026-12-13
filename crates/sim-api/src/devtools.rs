@@ -44,6 +44,7 @@ pub(crate) fn run(dir: &std::path::Path, now_ms: u64, p: &Value) -> Result<Value
     let snapshot = host.panels.get(id).ok_or_else(|| format!("the host hasn't published `{id}` yet"))?;
     let out = match id {
         "console" => devtools_store::console_view(snapshot, &query)?,
+        "actions" => devtools_store::actions_view(snapshot, &query)?,
         _ => snapshot.clone(),
     };
     Ok(json!({"panel": id, "host": {"pid": host.pid, "age_ms": host.age_ms}, "snapshot": out}))
@@ -100,6 +101,24 @@ mod tests {
         let errors = run(&d, 2_000, &json!({"panel": "console", "min_level": "error", "find": "doctor"})).expect("filtered");
         assert_eq!(errors["snapshot"]["events"].as_array().map(Vec::len), Some(1));
         assert!(!all.to_string().contains("hunter2"), "a secret field never leaves the host: {all}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn returns_the_actions_ring_and_the_gate() {
+        let d = dir("actions");
+        let mut log = sim_core::devtools_actions::ActionLog::default();
+        log.record(1, "Select(\"A1\")", 120, Some(true), false);
+        log.record(2, "Refresh", 80, Some(false), false);
+        log.set_gate(true, &["Boot(\"B2\")".to_owned()], 0);
+        devtools_store::publish(&d, 99, 1_000, &[("actions", log.snapshot(200))]).expect("publish");
+        let out = run(&d, 1_500, &json!({"panel": "actions", "limit": 1})).expect("actions");
+        assert_eq!(out["snapshot"]["actions"][0]["name"], "Refresh");
+        assert_eq!(out["snapshot"]["actions"][0]["changed"], false);
+        assert_eq!(out["snapshot"]["gate"]["paused"], true);
+        assert_eq!(out["snapshot"]["gate"]["held"][0], "Boot(\"B2\")");
+        let list = run(&d, 1_500, &json!({})).expect("list");
+        assert_eq!(list["panels"].as_array().map(Vec::len), Some(3));
         let _ = std::fs::remove_dir_all(&d);
     }
 

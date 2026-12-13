@@ -93,6 +93,7 @@ pub mod device_system;
 pub mod device_trim;
 pub mod devicectl;
 pub mod devtools;
+pub mod devtools_actions;
 #[cfg(not(target_family = "wasm"))]
 pub mod devtools_store;
 pub mod diff;
