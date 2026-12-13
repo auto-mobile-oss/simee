@@ -154,25 +154,29 @@ pub fn unreadable_pins(facts: &Facts) -> Vec<String> {
     out
 }
 
-/// The Xcode apps the simulator service runs from, out of `ps -axo command=`: a process whose
-/// command is a `CoreSimulatorService` inside `<something>.app/Contents/...`.
-pub fn service_apps(ps_output: &str) -> Vec<String> {
-    let mut apps: Vec<String> = ps_output
-        .lines()
-        .filter(|l| l.contains("CoreSimulatorService"))
-        .filter_map(|l| {
-            let start = l.find('/')?;
-            let path = &l[start..];
-            let end = path.find(".app/")? + ".app".len();
-            let app = &path[..end];
-            // The app is the last `.app` before `/Contents`, which is `Xcode.app` here; a path
-            // with a nested `.app` first (a helper bundle) is cut at the outer one.
-            Some(app.to_owned())
-        })
-        .collect();
+/// The Xcode apps the simulator service runs from, out of `ps -axo command=`. `None` when the
+/// service runs but not from inside an Xcode app (the system's
+/// `/Library/Developer/PrivateFrameworks/CoreSimulator.framework`, which is where it runs on a
+/// real Mac), or when no service line is found: which Xcode the booted devices belong to is then
+/// unknown, and [`decide`] refuses every Xcode while a device is booted.
+pub fn service_apps(ps_output: &str) -> Option<Vec<String>> {
+    let mut apps = Vec::new();
+    let mut seen = false;
+    for line in ps_output.lines().filter(|l| l.contains("CoreSimulatorService")) {
+        let Some(path) = line.find('/').map(|i| &line[i..]) else { continue };
+        let Some(end) = path.find(".app/") else { continue };
+        // Only a path inside an Xcode app counts; a helper's own `.app` elsewhere does not.
+        if path[..end].rsplit('/').next().is_some_and(|n| n.starts_with("Xcode")) {
+            seen = true;
+            apps.push(path[..end + ".app".len()].to_owned());
+        }
+    }
+    if !seen {
+        return None;
+    }
     apps.sort();
     apps.dedup();
-    apps
+    Some(apps)
 }
 
 /// Where a trashed `app` goes: `<trash>/<name>.app`, or `<name> <stamp>.app` when that is taken
@@ -313,8 +317,18 @@ mod tests {
             /Applications/Xcode-16.2.app/Contents/Developer/Library/PrivateFrameworks/CoreSimulator.framework/Versions/A/XPCServices/com.apple.CoreSimulator.CoreSimulatorService.xpc/Contents/MacOS/com.apple.CoreSimulator.CoreSimulatorService\n\
             /Applications/Xcode-16.2.app/Contents/Developer/Library/PrivateFrameworks/CoreSimulator.framework/Versions/A/XPCServices/com.apple.CoreSimulator.CoreSimulatorService.xpc/Contents/MacOS/com.apple.CoreSimulator.CoreSimulatorService\n\
             /usr/bin/vim CoreSimulatorService.txt\n";
-        assert_eq!(service_apps(ps), ["/Applications/Xcode-16.2.app"]);
-        assert!(service_apps("/sbin/launchd\n").is_empty());
+        assert_eq!(service_apps(ps).unwrap(), ["/Applications/Xcode-16.2.app"]);
+        assert_eq!(service_apps("/sbin/launchd\n"), None);
+    }
+
+    #[test]
+    fn a_service_from_the_system_framework_is_unknown_not_empty() {
+        let ps = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/XPCServices/com.apple.CoreSimulator.CoreSimulatorService.xpc/Contents/MacOS/com.apple.CoreSimulator.CoreSimulatorService\n";
+        assert_eq!(service_apps(ps), None);
+        // So a booted device blocks every Xcode, and none when nothing is booted.
+        let facts = Facts { booted: vec!["iPhone (A1)".into()], service_apps: service_apps(ps), ..Facts::default() };
+        assert_eq!(whys(&facts), [Why::BootedDevice]);
+        assert!(decide(&target(), &Facts { service_apps: service_apps(ps), ..Facts::default() }).is_empty());
     }
 
     #[test]

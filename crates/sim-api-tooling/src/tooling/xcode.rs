@@ -126,7 +126,7 @@ impl Host for Real<'_> {
     #[cfg(target_os = "macos")]
     fn service_apps(&self) -> Option<Vec<String>> {
         let out = std::process::Command::new("/bin/ps").args(["-axo", "command="]).output().ok().filter(|o| o.status.success())?;
-        Some(xcode_remove::service_apps(&String::from_utf8_lossy(&out.stdout)))
+        xcode_remove::service_apps(&String::from_utf8_lossy(&out.stdout))
     }
 
     #[cfg(not(target_os = "macos"))]
