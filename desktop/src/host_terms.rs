@@ -86,6 +86,30 @@ impl Host {
         }
     }
 
+    /// The command that asks for a folder with the host's own dialog, as program and arguments;
+    /// it prints the folder it was given and nothing when the dialog is cancelled
+    /// ([`parse_folder`] reads the output). No shell sees `prompt`.
+    pub fn pick_folder_command(self, prompt: &str) -> (&'static str, Vec<String>) {
+        match self {
+            Host::Macos => (
+                "/usr/bin/osascript",
+                vec!["-e".into(), "on run argv\nPOSIX path of (choose folder with prompt (item 1 of argv))\nend run".into(), prompt.into()],
+            ),
+            Host::Windows => (
+                "powershell.exe",
+                vec![
+                    "-NoProfile".into(),
+                    "-Command".into(),
+                    "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+                     $d.Description = $args[0]; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }"
+                        .into(),
+                    prompt.into(),
+                ],
+            ),
+            Host::Linux => ("zenity", vec!["--file-selection".into(), "--directory".into(), format!("--title={prompt}")]),
+        }
+    }
+
     /// The page for the host's camera privacy settings, where one exists.
     pub const fn camera_privacy_uri(self) -> Option<&'static str> {
         match self {
@@ -122,6 +146,14 @@ pub fn save_and_quit() -> String {
     format!("Save and {}", terms().quit.to_lowercase())
 }
 
+/// The folder a [`Host::pick_folder_command`] printed: its first line without the trailing
+/// separator a dialog adds, or `None` when the dialog was cancelled.
+pub fn parse_folder(out: &str) -> Option<String> {
+    let line = out.lines().next()?.trim();
+    let line = if line.len() > 1 { line.trim_end_matches(['/', '\\']) } else { line };
+    (!line.is_empty()).then(|| line.to_owned())
+}
+
 /// Starts the host's file manager with `path` selected, without waiting for it.
 pub fn reveal(path: &Path) -> Result<(), String> {
     let (program, args) = HOST.reveal_command(path);
@@ -131,6 +163,25 @@ pub fn reveal(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_dialog_takes_its_prompt_as_one_argument() {
+        for h in [Host::Macos, Host::Windows, Host::Linux] {
+            let (program, args) = h.pick_folder_command("Choose \"it\"; rm -rf /");
+            assert!(!program.is_empty() && !args.is_empty());
+            // The prompt travels as exactly one argument, never split or run by a shell.
+            assert_eq!(args.iter().filter(|a| a.contains("rm -rf")).count(), 1, "{h:?}: {args:?}");
+        }
+    }
+
+    #[test]
+    fn a_picked_folder_loses_its_separator_and_a_cancel_is_none() {
+        assert_eq!(parse_folder("/Users/me/Library/Android/sdk/\n").as_deref(), Some("/Users/me/Library/Android/sdk"));
+        assert_eq!(parse_folder("C:\\Android\\sdk\r\n").as_deref(), Some("C:\\Android\\sdk"));
+        assert_eq!(parse_folder("/\n").as_deref(), Some("/"));
+        assert_eq!(parse_folder(""), None);
+        assert_eq!(parse_folder("  \n"), None);
+    }
 
     /// Every label this module renders for a host.
     fn rendered(h: Host) -> Vec<String> {

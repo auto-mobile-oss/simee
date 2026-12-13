@@ -180,13 +180,20 @@ impl Scanner {
     pub fn start(every: Duration, waker: rune::Waker) -> Result<Scanner, String> {
         Scanner::start_with(every, waker, || {
             let ctx = device::open_context();
-            let android = sim_android::Android::from_env();
+            let mut android = sim_android::Android::from_env();
             // A scope that can't be read lists nothing: never the owner's devices instead. It
             // remembers the AVDs it saw on its serials from one scan to the next (#659).
             let mut scope = scope::Scope::from_env();
-            move |selected: Option<&str>| match &mut scope {
-                Ok(scope) => scan(ctx.as_ref(), &android, scope, selected),
-                Err(e) => Scan { selected: selected.map(str::to_owned), error: Some(ScanError::other(e.clone())), ..Scan::default() },
+            move |selected: Option<&str>| {
+                // No SDK yet: look again, so a folder chosen on the empty state (`tooling_sdk`)
+                // takes effect without a restart (#2385).
+                if android.env.sdk_root.is_none() {
+                    android = sim_android::Android::from_env();
+                }
+                match &mut scope {
+                    Ok(scope) => scan(ctx.as_ref(), &android, scope, selected),
+                    Err(e) => Scan { selected: selected.map(str::to_owned), error: Some(ScanError::other(e.clone())), ..Scan::default() },
+                }
             }
         })
     }
