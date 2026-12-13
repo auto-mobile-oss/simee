@@ -26,6 +26,7 @@ a `tpbt1_` token that replays it. The models here are a host binary (`tear-host`
 | `hpack` | `emu_proto::grpc::hpack` and `sim_netshape::hpack`, block after block, against a reference RFC 7541 dynamic table | `same-fields`, `no-panic` | none yet |
 | `android-park` | `sim_api`'s Android park, unpark and automatic unpark (fake emulator and adb) | `balloon-restored`, `clock-restored` | the balloon leak of a park that loses the race (fixed with this model, #3363); #3685 (fixed, found by this model) |
 | `lease` | `sim_api`'s `device_lease` on the shared `Store`: two clients, ttl, an owner that disappears | `one-holder`, `non-holder-changes-nothing` | none yet |
+| `lease-conns` | `sim_core::device_lease::Leases` itself, against a reference table: `acquire` (rebinding a connection), `renew`, `release`, `force`, `observe` to `MAX_OBSERVERS`, `drop_conn` and `drop_where`, `check`, a clock | `one-holder`, `expired-refuses-nobody`, `dropped-conn-gone`, `observers-capped` | none yet |
 | `mcp-tasks` | `sim_mcp::tasks::Tasks`: create, poll, cancel, finish, expire and result, with each task's work held at a gate the model opens | `terminal-once`, `cancel-or-complete`, `expired-gone`, `at-most-8` | none yet |
 | `guest-time` | `emu_proto::guest_time::GuestTime`: `freeze`, `resume`, `set_rate`, `advance`, `rebase`, `release` and `host_reaching` across rates 0.001 to 1000 and host steps around the 10 ms quantum | `monotonic`, `frozen-is-flat`, `inverse`, `release-never-back` | `host_reaching` one quantum late at a slow rate, on a whole number of guest quanta (fixed with the model) |
 | `recording-ring` | `sim_recording::recording::ring::Ring`: pushes, track lines, clock advances, resizes and snapshots under a byte budget | `budget`, `window`, `ordered`, `evicted-monotonic` | none yet |
@@ -55,7 +56,7 @@ model, Tear's limits, and the nightly CI job.
 
 `clock-gate` runs real threads: its `--plant-bug` (a rejoin with a reused `Seen`) fails within 100 runs, but a replay of its token reproduces the failure about a third of the time (the gate loses track of the worker only until its guest section ends).
 
-`aap-frames`, `adb-wire`, `audio-ring`, `audio-tee`, `avcc-stream`, `breakpoint`, `bundle-roundtrip`, `device-queue`, `ext4-image`, `guest-time`, `hpack`, `hub`, `image-caches`, `journal`, `log-ring`, `loss`, `perf-store`, `recording-feed`, `recording-ring`, `sparse` and `ws` run no threads: their interleavings are in the actions, so a replay of a token is exact.
+`aap-frames`, `adb-wire`, `audio-ring`, `audio-tee`, `avcc-stream`, `breakpoint`, `bundle-roundtrip`, `device-queue`, `ext4-image`, `guest-time`, `hpack`, `hub`, `image-caches`, `journal`, `lease-conns`, `log-ring`, `loss`, `perf-store`, `recording-feed`, `recording-ring`, `sparse` and `ws` run no threads: their interleavings are in the actions, so a replay of a token is exact.
 `hub`'s encode loop runs on the hub's own thread, but each action finishes its unit before the next, so it runs no model threads.
 
 `bundle-roundtrip` writes megabytes per step into a temp directory, so the dev profile builds `simee-bundle`, `blake3`, `lz4_flex` and the model optimized (tear/Cargo.toml); 2000 runs take about 8 minutes.
