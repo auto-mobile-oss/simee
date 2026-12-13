@@ -453,7 +453,19 @@ fn a_pinned_header_listed_after_its_scroller_is_not_a_jump() {
     let mut scroller = group("0.0", vec![text("a", 100), text("b", 300)]);
     scroller.role = Role::ScrollView;
     scroller.bounds = Some(Bounds { x: 0, y: 0, width: 400, height: 1000 });
-    let header = text("0.1", 20);
+    let mut header = text("0.1", 20);
+    header.role = Role::Heading;
     let r = audit(&group("0", vec![scroller, header]), Some(1.0));
     assert_eq!(r.summary[&Rule::FocusOrder], 0, "{:?}", r.findings);
+}
+
+#[test]
+fn a_back_button_listed_after_a_full_screen_scroller_is_still_a_jump() {
+    let mut scroller = group("0.0", vec![text("a", 500), text("b", 900)]);
+    scroller.role = Role::ScrollView;
+    scroller.bounds = Some(Bounds { x: 0, y: 0, width: 400, height: 2000 });
+    let mut back = button("Back", 0, 0, 100, 60);
+    back.id = "0.1".into();
+    let r = audit(&group("0", vec![scroller, back]), Some(1.0));
+    assert_eq!(of(&r, Rule::FocusOrder), [("0.1", "Reading order jumps up the screen from b to this element")]);
 }

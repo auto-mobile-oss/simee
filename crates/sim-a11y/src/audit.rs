@@ -433,8 +433,9 @@ fn clickable_ids<'a>(nodes: &[&'a A11yNode]) -> BTreeSet<&'a str> {
     nodes.iter().filter(|n| clickable(n)).map(|n| n.id.as_str()).collect()
 }
 
-/// The ids of elements drawn over a scroller: a sibling of a scrolling container, inside its box,
-/// at any depth (a pinned section header). They are read where the reader lists them, not where
+/// The ids of headings drawn over a scroller: a non-clickable heading that is a sibling of a
+/// scrolling container, inside its box, at any depth (a pinned section header). A clickable
+/// sibling (a Back button, a toolbar) is still a stop, so is any other text. They are read where the reader lists them, not where
 /// they sit, so they aren't compared against the stops around them.
 fn pinned<'a>(n: &'a A11yNode, out: &mut BTreeSet<&'a str>) {
     for scroller in n.children.iter().filter(|c| c.role == Role::ScrollView) {
