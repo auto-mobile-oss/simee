@@ -21,9 +21,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Map, Value};
 
-/// Deepest node nesting rendered; a deeper node is left out with a warning. The contract's own
-/// limit is far lower, this only bounds a caller that skipped validation.
-const MAX_DEPTH: usize = 64;
+use crate::export_common::{Kind, MAX_DEPTH, argb, comment_text, kind_of, number, pascal, state_idents};
 
 /// What the export is asked to produce.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -199,25 +197,6 @@ fn valid_package(p: &str) -> bool {
         })
 }
 
-/// `PascalCase` from the ASCII letters and digits of `id`; `Prototype` when none is left or the
-/// first would be a digit.
-fn pascal(id: &str) -> String {
-    let mut out = String::new();
-    let mut upper = true;
-    for c in id.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(if upper { c.to_ascii_uppercase() } else { c });
-            upper = false;
-        } else {
-            upper = true;
-        }
-    }
-    if out.is_empty() || out.starts_with(|c: char| c.is_ascii_digit()) {
-        out.insert_str(0, "Prototype");
-    }
-    out
-}
-
 /// A Kotlin string literal for `s`: quoted, with `\`, `"`, `$` and control characters escaped
 /// (so no template, line break or quote can end the literal).
 fn kotlin_string(s: &str) -> String {
@@ -239,20 +218,6 @@ fn kotlin_string(s: &str) -> String {
     }
     out.push('"');
     out
-}
-
-/// Text safe inside a `//` comment and a warning: ASCII letters, digits and `_-. ` only.
-fn comment_text(s: &str) -> String {
-    s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ' ') { c } else { '?' }).take(120).collect()
-}
-
-/// Largest magnitude a number literal is written for; a spec past it is warned about.
-const MAX_NUMBER: f64 = 1e9;
-
-/// A `Float`/`Dp` literal body: finite, within `MAX_NUMBER`, no exponent.
-fn number(n: f64) -> Option<String> {
-    (n.is_finite() && n.abs() <= MAX_NUMBER)
-        .then(|| if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", n as i64) } else { format!("{n}") })
 }
 
 fn dp(v: &Value) -> Option<String> {
@@ -297,31 +262,16 @@ struct Cx<'a> {
 
 impl<'a> Cx<'a> {
     fn new(spec: &'a Value) -> Self {
-        let mut state = BTreeMap::new();
+        let state = state_idents(spec);
         let mut kinds = BTreeMap::new();
         let mut warnings = Vec::new();
-        let mut used = BTreeSet::new();
-        if let Some(keys) = spec.get("state").and_then(Value::as_object) {
-            for key in keys.keys() {
-                let mut ident: String = std::iter::once("s_".to_owned())
-                    .chain(key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c.to_string() } else { "_".to_owned() }))
-                    .collect();
-                let base = ident.clone();
-                let mut n = 2;
-                while !used.insert(ident.clone()) {
-                    ident = format!("{base}_{n}");
-                    n += 1;
-                }
-                let kind = spec.get("state").and_then(|st| st.get(key)).and_then(kind_of);
-                if kind.is_none() {
-                    warnings.push(format!(
-                        "state {} has an initial value with no Kotlin form: its actions are not exported",
-                        comment_text(key)
-                    ));
-                }
-                kinds.insert(key.clone(), kind);
-                state.insert(key.clone(), ident);
+        for key in state.keys() {
+            let kind = spec.get("state").and_then(|st| st.get(key)).and_then(kind_of);
+            if kind.is_none() {
+                warnings
+                    .push(format!("state {} has an initial value with no Kotlin form: its actions are not exported", comment_text(key)));
             }
+            kinds.insert(key.clone(), kind);
         }
         let seen = warnings.iter().cloned().collect();
         Self { spec, state, kinds, warnings, seen }
@@ -632,27 +582,6 @@ impl<'a> Cx<'a> {
     }
 }
 
-/// The Kotlin type a JSON state value or action value maps to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    Bool,
-    Int,
-    Float,
-    String,
-}
-
-/// `None` for null, arrays, objects and numbers past `MAX_NUMBER` (no literal is written).
-fn kind_of(v: &Value) -> Option<Kind> {
-    match v {
-        Value::Bool(_) => Some(Kind::Bool),
-        Value::String(_) => Some(Kind::String),
-        Value::Number(n) if n.as_f64().is_some_and(|f| f.abs() > MAX_NUMBER) => None,
-        Value::Number(n) if n.is_i64() => Some(Kind::Int),
-        Value::Number(_) => Some(Kind::Float),
-        _ => None,
-    }
-}
-
 fn value(v: &Value) -> Option<String> {
     kind_of(v)?;
     match v {
@@ -690,15 +619,7 @@ fn padding(v: &Value) -> Option<String> {
 
 /// `#RRGGBB` or `#AARRGGBB` as `Color(0xAARRGGBB)`; anything else is `None`.
 fn hex_color(s: &str) -> Option<String> {
-    let digits = s.strip_prefix('#')?;
-    if !digits.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    match digits.len() {
-        6 => Some(format!("Color(0xFF{})", digits.to_ascii_uppercase())),
-        8 => Some(format!("Color(0x{})", digits.to_ascii_uppercase())),
-        _ => None,
-    }
+    argb(s).map(|[a, r, g, b]| format!("Color(0x{a:02X}{r:02X}{g:02X}{b:02X})"))
 }
 
 #[cfg(test)]
