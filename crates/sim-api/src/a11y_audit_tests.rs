@@ -380,3 +380,47 @@ fn partial_overlap_audits_the_whole_element_and_a_compare_judges_only_the_region
     assert!(r["baseline_diff"]["fixed"].as_array().expect("fixed").is_empty(), "{r}");
     assert_eq!(r["passed"], true);
 }
+
+#[test]
+fn a_baseline_recorded_under_a_region_is_compared_only_inside_it() {
+    let mut d = android();
+    let base = dir("rec-region");
+    let rules = json!(["missing-content-description", "touch-target-too-small", "unlabeled-form-input"]);
+    let all = run(&mut d, &json!({"rules": rules}), &base).expect("all");
+    let first = nodes(&all, "findings")[0].clone();
+    let mut flat = Vec::new();
+    let tree = d.tree.clone();
+    sim_a11y::audit::collect(&tree, &mut flat);
+    let b = flat.iter().find(|n| n.id == first).and_then(|n| n.bounds).expect("bounds");
+    let region = json!({"x": b.x, "y": b.y, "width": 1, "height": 1});
+    run(&mut d, &json!({"rules": rules, "region": region, "baseline": "r", "mode": "record"}), &base).expect("record");
+    // Full screen against the region's baseline: what lies outside it isn't new.
+    let r = run(&mut d, &json!({"rules": rules, "baseline": "r"}), &base).expect("compare");
+    assert!(r["baseline_diff"]["new"].as_array().expect("new").is_empty(), "{r}");
+    assert_eq!(r["passed"], true);
+    // A different region is judged inside the overlap only: here none.
+    let far = json!({"x": 100000, "y": 100000, "width": 5, "height": 5});
+    let r = run(&mut d, &json!({"rules": rules, "region": far, "baseline": "r"}), &base).expect("compare");
+    assert!(r["baseline_diff"]["fixed"].as_array().expect("fixed").is_empty(), "{r}");
+}
+
+#[test]
+fn a_baseline_recorded_at_aaa_is_not_compared_for_contrast_at_aa() {
+    let mut d = gray_text();
+    let base = dir("rec-level");
+    let p = |level: &str, mode: Option<&str>| {
+        let mut p = json!({"rules": ["insufficient-contrast"], "level": level, "baseline": "l"});
+        if let Some(m) = mode {
+            p["mode"] = json!(m);
+        }
+        p
+    };
+    let rec = run(&mut d, &p("aaa", Some("record")), &base).expect("record");
+    assert_eq!(rec["findings"].as_array().expect("list").len(), 1);
+    let r = run(&mut d, &p("aa", None), &base).expect("compare at aa");
+    assert!(r["baseline_diff"]["fixed"].as_array().expect("fixed").is_empty(), "{r}");
+    assert_eq!(r["baseline"]["rules"], json!([]));
+    // At the recorded level the same compare sees the finding unchanged.
+    let r = run(&mut d, &p("aaa", None), &base).expect("compare at aaa");
+    assert_eq!(r["baseline_diff"]["unchanged"], 1, "{r}");
+}

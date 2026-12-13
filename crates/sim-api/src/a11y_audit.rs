@@ -41,7 +41,18 @@ struct File {
     /// predates the field.
     #[serde(default)]
     rules: Vec<Rule>,
+    /// The level it was recorded at (`aa` in a file that predates the field): contrast findings
+    /// differ by level, so a compare at another level leaves `insufficient-contrast` out.
+    #[serde(default = "aa")]
+    level: String,
+    /// The region it was recorded under, if any: a compare judges only the elements in both regions.
+    #[serde(default)]
+    region: Option<Bounds>,
     findings: Vec<Entry>,
+}
+
+fn aa() -> String {
+    Level::Aa.as_str().to_owned()
 }
 
 /// The audit's request, checked before the device is touched.
@@ -171,10 +182,15 @@ fn load(dir: &Path, name: &str) -> Result<File, String> {
     serde_json::from_str::<File>(&text).map_err(|e| format!("baseline `{name}` is damaged: {e}"))
 }
 
-fn save(dir: &Path, name: &str, rules: &[Rule], findings: &[Finding]) -> Result<(), String> {
+fn save(dir: &Path, name: &str, o: &Options, rules: &[Rule], findings: &[Finding]) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
-    let body =
-        serde_json::to_vec_pretty(&File { rules: rules.to_vec(), findings: baseline::record(findings) }).map_err(|e| e.to_string())?;
+    let body = serde_json::to_vec_pretty(&File {
+        rules: rules.to_vec(),
+        level: o.level.as_str().to_owned(),
+        region: o.region,
+        findings: baseline::record(findings),
+    })
+    .map_err(|e| e.to_string())?;
     let (path, tmp) = (file(dir, name), dir.join(format!(".{name}.tmp")));
     std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| format!("can't write baseline `{name}`: {e}"))
 }
@@ -216,7 +232,18 @@ pub fn run(t: &mut dyn Target, p: &Value, dir: &Path) -> Result<Value, String> {
         audit::retain_in_region(&mut findings, &tree, region);
     }
     not_evaluated.retain(|n| o.rules.contains(&n.rule));
-    let inside = o.region.as_ref().map(|r| audit::nodes_in_region(&tree, r));
+    // With a region now or when the baseline was recorded, a compare covers the elements in both.
+    let inside = match (&o.region, known.as_ref().and_then(|k| k.region)) {
+        (None, None) => None,
+        (a, b) => {
+            let mut ids = audit::nodes_in_region(&tree, a.as_ref().or(b.as_ref()).expect("one is set"));
+            if let (Some(_), Some(b)) = (a, b) {
+                let rec = audit::nodes_in_region(&tree, &b);
+                ids.retain(|i| rec.contains(i));
+            }
+            Some(ids)
+        }
+    };
     report(&o, Outcome { source, scale, findings, not_evaluated, ran, inside }, known, dir)
 }
 
@@ -236,8 +263,13 @@ fn report(o: &Options, outcome: Outcome<'_>, known: Option<File>, dir: &Path) ->
     let Outcome { source, scale, findings, not_evaluated, ran, inside } = outcome;
     let ran = ran.as_slice();
     // Only the rules that ran now and when the baseline was recorded can say a finding is new or fixed.
-    let compared: Vec<Rule> =
-        known.as_ref().map_or_else(Vec::new, |k| ran.iter().copied().filter(|r| k.rules.is_empty() || k.rules.contains(r)).collect());
+    let compared: Vec<Rule> = known.as_ref().map_or_else(Vec::new, |k| {
+        ran.iter()
+            .copied()
+            .filter(|r| k.rules.is_empty() || k.rules.contains(r))
+            .filter(|r| *r != Rule::InsufficientContrast || k.level == o.level.as_str())
+            .collect()
+    });
     let diff = known.as_ref().map(|k| {
         let entries: Vec<Entry> = k
             .findings
@@ -245,12 +277,16 @@ fn report(o: &Options, outcome: Outcome<'_>, known: Option<File>, dir: &Path) ->
             .filter(|e| compared.contains(&e.rule) && inside.as_ref().is_none_or(|ids| ids.contains(&e.node)))
             .cloned()
             .collect();
-        let now: Vec<Finding> = findings.iter().filter(|f| compared.contains(&f.rule)).cloned().collect();
+        let now: Vec<Finding> = findings
+            .iter()
+            .filter(|f| compared.contains(&f.rule) && inside.as_ref().is_none_or(|ids| ids.contains(&f.node)))
+            .cloned()
+            .collect();
         baseline::compare(&now, &entries)
     });
     let recorded = match &o.baseline {
         Some((name, Mode::Record)) => {
-            save(dir, name, ran, &findings)?;
+            save(dir, name, o, ran, &findings)?;
             Some(name.clone())
         }
         _ => None,
