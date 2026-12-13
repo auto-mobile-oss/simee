@@ -1213,7 +1213,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Each device pool (#3435, docs/design/session-broker.md \"Pool\"): its settings from `<state dir>/broker/pools/<name>.json`, its members and their states \
          (`creating`, `warming`, `idle`, `assigned`, `resetting`, `quarantined`, `destroying`, with `uses`, `idle_since_s`, `parked`, `lost` and the boots that \
          `failures` in a row), the host `verdict` (`held_by` says when the farm's ceiling or an unreadable farm made it a hold) and `next`, the actions the policy \
-         plans on the next pass. Reads files and `farm_status`; boots nothing. Not yet: `pool_set` writes the file (#2466); until then write it by hand. Needs no device",
+         plans on the next pass. Reads files and `farm_status`; boots nothing. `pool_set` writes the file and `pool_delete` removes it. Needs no device",
     ),
     (
         "pool_run",
@@ -1223,6 +1223,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          past `idle_ttl_s`, replaces a member the host no longer lists, retires one at `max_uses`, quarantines a device whose boot failed `quarantine_after` times \
          in a row. A hold or backoff verdict, or a farm at its ceiling, boots nothing. Returns per pool `{verdict, held_by?, actions, booted, failed, quarantined, \
          removed, errors}`. A second `pool_run` on a pool mid-pass answers busy; a device another owner leases is never booted, parked or shut down. Needs no device",
+    ),
+    (
+        "pool_set",
+        "name, platform(android|ios), candidates?, warm_min?, max?, idle_ttl_s?, max_uses?, park?, quarantine_after?",
+        "Make or replace a device pool (#2466): checks the settings as the runner reads them (a name of lowercase letters, digits, `_` and `-`; `candidates` the devices the pool may \
+         boot, taken in order, none twice; `warm_min` and `max` whole numbers, `max` not below `warm_min`; `idle_ttl_s` (default 1800) and `quarantine_after` (default 3) above 0; \
+         `max_uses` default 20; `park` default true) and writes `<state dir>/broker/pools/<name>.json` atomically, every default filled in. A pool of that name is replaced; \
+         its members stay as the book has them. Answers {name, created, path, pool}. Needs no device",
+    ),
+    (
+        "pool_delete",
+        "name, confirm",
+        "Delete a device pool (#2466): refused without `confirm: true`, and while any member is assigned to a session (nothing is shut down then). Otherwise it shuts down the idle and \
+         warming members through `shutdown` and removes `<state dir>/broker/pools/<name>.json` and the pool's member book. It holds the pool's pass lock, so a running `pool_run` answers \
+         busy and none boots into the pool; a member another owner leases, or a shutdown that fails, stops it with the files kept, to try again. Answers {name, shut_down, removed}. Needs no device",
     ),
     (
         "session_open",
@@ -3543,6 +3558,8 @@ const ALL_PLATFORMS: &[&str] = &[
     // The device pools' members and their runner, over `devices`, `boot_many`, `park` and `shutdown` (`pool_runner.rs`, #3435).
     "pools",
     "pool_run",
+    "pool_set",
+    "pool_delete",
     "session_open",
     "session_close",
     "sessions",

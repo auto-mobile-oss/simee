@@ -495,10 +495,10 @@ and a lease token (the lease's owner is `session:<id>`).
 
 | Method | Effect | Parameters | Result |
 | --- | --- | --- | --- |
-| `pool_set` | Set | name, requirements, warm_min?(0), max?, idle_ttl_s?(1800), reset?(journal), max_uses?(20), park?(true) | the pool |
+| `pool_set` | Set | name, platform, candidates?, warm_min?(0), max?, idle_ttl_s?(1800), max_uses?(20), park?(true), quarantine_after?(3) (built, #3572: `requirements` and `reset` are not yet) | the pool's file |
 | `pools` | Read | name? | each pool, its members and their states, and what the policy plans next |
 | `pool_drain` (task) | Destroy | name, confirm? | each idle member destroyed or `cleanup_pending`; assigned members finish their sessions first |
-| `pool_delete` | Destroy | name, confirm? | drains, then forgets the pool |
+| `pool_delete` | Destroy | name, confirm (built, #3572: required) | drains, then forgets the pool |
 
 ### Plans (#2467, #2468)
 
