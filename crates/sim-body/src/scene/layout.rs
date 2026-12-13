@@ -5,7 +5,7 @@
 //! viewer (the way a device at no turn faces), with the origin at the middle of the placed
 //! devices' centers. `yaw` is degrees about the vertical, positive turning a device's face toward
 //! its own right. No device is scaled: a phone beside a head unit is as much smaller as the real
-//! ones are (as [`crate::body::arrange`] does for a pair).
+//! ones are (as [`crate::body::beside`] does for a pair).
 //!
 //! The same input always gives the same placement, and no two devices of the row, grid and fan
 //! layouts overlap; a `free` one stands where the client put it, so overlaps there are its own.
@@ -51,7 +51,7 @@ impl Layout {
     }
 }
 
-/// The room between two devices' footprints, mm. An estimate, as [`crate::body::arrange::GAP`].
+/// The room between two devices' footprints, mm. An estimate, as [`crate::body::PAIR_GAP`].
 pub const GAP_MM: f32 = 30.0;
 /// The room between two rows of a grid, mm, beyond the deeper device's thickness.
 pub const ROW_GAP_MM: f32 = 150.0;

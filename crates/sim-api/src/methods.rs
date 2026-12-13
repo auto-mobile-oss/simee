@@ -438,7 +438,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "scene_set",
-        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, lens_mm?, focus?(screen|device), focus_mm?, f_number?, studio?, devices?, layout?(row|grid|fan|free), device?, x_mm?, z_mm?, flip?, spin?, hinge?, duration_ms?, ease?(linear|in_out_cubic|out_cubic|in_cubic), reset?",
+        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, lens_mm?, focus?(screen|device), focus_mm?, f_number?, studio?, devices?, layout?(row|grid|fan|free), device?, x_mm?, z_mm?, flip?, spin?, hinge?, duration_ms?, ease?(linear|in_out_cubic|out_cubic|in_cubic), reset?; iOS: set?",
         "Changes the 3D device view's scene (#156); what isn't given stays, and a value past its limit lands on it (pitch ±80°, \
          zoom ±2 stops, pan_y ±0.5, pan_x ±2, less in a narrow window). `view` sets a saved view first, then `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y` and \
          `one_to_one` override it. The camera's lens (#2156; a view keeps it): `lens_mm` the focal length (full-frame equivalent, 10 to 400; \
