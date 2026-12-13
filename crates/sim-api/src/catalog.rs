@@ -166,6 +166,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "tooling_check" => Read,
         // The approval policy and pins (#863): each reads with no parameters and sets with them.
         "tooling_policy" | "tooling_pin" => Set,
+        // The Android SDK location setting (#3863): a read with no parameters.
+        "tooling_sdk" => Set,
         // Downloads into the SDK's download area and unpacks beside the install: nothing in use changes (#862).
         "tooling_stage" | "tooling_install" => Act,
         // They replace installed packages (the old copy is kept for a week, then deleted).
@@ -188,9 +190,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // simee's own Xcode pin (#866): a read with no parameters; setting it changes only simee's and its children's `DEVELOPER_DIR`.
         "tooling_xcode" => Set,
         "perf_baseline" => Destroy,
-        "help" | "identity" | "host" | "doctor" | "devices_usage" | "memory_sample" | "form_factors" | "devices" | "runtimes"
-        | "device_types" | "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "apps"
-        | "ca_debug_state" | "logs" | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic"
+        "help" | "identity" | "host" | "doctor" | "devtools" | "devices_usage" | "memory_sample" | "form_factors" | "devices"
+        | "runtimes" | "device_types" | "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats"
+        | "apps" | "ca_debug_state" | "logs" | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic"
         | "containers" | "ls" | "read" | "du" | "crash_reports" | "failures_watch" | "logs_watch" | "info" | "defaults_read"
         | "network_state" | "network_flows" | "network_env" | "audio_state" | "settle" | "admission_check" | "camera_sources"
         | "camera_links" | "links" | "link_status" => Read,
@@ -209,6 +211,12 @@ pub fn effect(method: &str) -> Option<Effect> {
         // `pools` reads files and the farm; `pool_run` boots, parks and shuts down the pool's members (#3435).
         "pools" => Read,
         "pool_run" => Act,
+        // `pool_set` writes the pool's file, replacing the one there; `pool_delete` shuts down its idle members and removes its files (#2466).
+        "pool_set" => Set,
+        "pool_delete" => Destroy,
+        // `sessions` reads the store; opening takes a lease and may boot, closing resets the device (#3434).
+        "sessions" => Read,
+        "session_open" | "session_close" => Act,
         // A request can run a trigger or reset the app's keystore; the capabilities are a read (#3338).
         "sdk_request" => Danger,
         "sdk_capabilities" => Read,
@@ -413,6 +421,9 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "tooling_pin" && !crate::tooling::pin_sets(params) {
         return Some(Effect::Read);
     }
+    if method == "tooling_sdk" && !crate::tooling::sdk::sets(params) {
+        return Some(Effect::Read);
+    }
     if method == "tooling_xcode" && !crate::tooling::xcode_sets(params) {
         return Some(Effect::Read);
     }
@@ -611,11 +622,11 @@ impl Group {
 pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
-        "help" | "identity" | "host" | "doctor" | "devices_usage" | "memory_sample" | "farm_status" | "farm_ceiling" | "scene_get"
-        | "scene_set" | "scene_describe" | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "scene_record"
+        "help" | "identity" | "host" | "doctor" | "devtools" | "devices_usage" | "memory_sample" | "farm_status" | "farm_ceiling"
+        | "scene_get" | "scene_set" | "scene_describe" | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "scene_record"
         | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_install"
         | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "tooling_xcode"
-        | "storage" | "reclaim" | "storage_mark" => Host,
+        | "tooling_sdk" | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "reset" | "info" | "park" | "unpark"
         | "device_lease" | "journal" | "journal_revert" => Lifecycle,
@@ -627,7 +638,8 @@ pub fn group(method: &str) -> Option<Group> {
         | "profile_vm" | "sdk_events" | "hit_test" | "foreground" | "highlight" | "screenshot_compare" | "screen_compare" | "gym_check" => {
             Observe
         }
-        "plan_run" | "plan_status" | "plan_cancel" | "pools" | "pool_run" => Host,
+        "plan_run" | "plan_status" | "plan_cancel" | "pools" | "pool_run" | "pool_set" | "pool_delete" | "session_open"
+        | "session_close" | "sessions" => Host,
         "sdk_request" | "sdk_capabilities" => Debug,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"

@@ -25,6 +25,10 @@ const TRANSIENT: [&str; 2] = ["null root node", "could not get idle state"];
 impl Adb {
     /// The screen's accessibility tree. An animating screen can make uiautomator fail; that is
     /// tried again up to three times before it is reported.
+    ///
+    /// A dump the system killed, or one that printed nothing, is what another UiAutomation client
+    /// holding the connection looks like (#2114): the device is then asked who holds it (simee's
+    /// own UI server, a `uiautomator` or an instrumentation), and the error names it.
     pub fn a11y_tree(&self) -> Result<A11yNode, String> {
         let mut last = String::new();
         for _ in 0..ATTEMPTS {
@@ -32,6 +36,11 @@ impl Adb {
             match uiautomator::parse(&text) {
                 Ok(tree) => return Ok(tree),
                 Err(why) => {
+                    if (killed(&text) || text.trim().is_empty())
+                        && let Some(holder) = self.uiautomation_holder()
+                    {
+                        return Err(format!("uiautomator couldn't dump the screen: {holder}"));
+                    }
                     let transient = TRANSIENT.iter().any(|t| text.contains(t));
                     last = if text.trim().is_empty() { why } else { format!("{why}: {}", first_line(&text)) };
                     if !transient {
@@ -47,6 +56,11 @@ impl Adb {
 /// What a dump prints when another UiAutomation client (simee's UI reader, a running uiautomator
 /// or an instrumentation test) holds the connection: the system kills it.
 const KILLED: &str = "Killed";
+
+/// Whether a dump's output says the system killed it ([`KILLED`] on a line of its own).
+fn killed(text: &str) -> bool {
+    text.lines().any(|l| l.trim() == KILLED)
+}
 
 /// How long a stock action's `input` lines get (a long press holds for a second).
 const INPUT_LIMIT: Duration = Duration::from_secs(20);
@@ -66,10 +80,9 @@ impl Adb {
             if printed.xml.contains("<hierarchy") {
                 return Ok((printed, took));
             }
-            if printed.xml.lines().any(|l| l.trim() == KILLED) {
-                return Err("another UiAutomation client holds the device's accessibility connection, so uiautomator's dump was \
-                            killed: simee's UI reader (`observe_stop` releases it), a uiautomator or an instrumentation test"
-                    .into());
+            if killed(&printed.xml) {
+                let holder = self.uiautomation_holder().unwrap_or_else(|| crate::ui::HELD.to_owned());
+                return Err(format!("uiautomator's dump was killed: {holder}"));
             }
             last = first_line(&printed.xml).to_owned();
             if !TRANSIENT.iter().any(|t| text.contains(t)) {
@@ -200,7 +213,51 @@ cat "$d/answer-$n"
         let (dir, adb) = rig("killed", &["90.1 1.0\nPhysical size: 720x1280\nPhysical density: 320\nKilled \n"]);
         let why = adb.stock_read().expect_err("busy");
         assert!(why.contains("another UiAutomation client holds") && why.contains("observe_stop"), "{why}");
-        assert_eq!(calls(&dir).len(), 1, "not tried again");
+        let calls = calls(&dir);
+        assert_eq!(calls.len(), 2, "not tried again; one probe for the holder: {calls:?}");
+        assert!(calls[1].contains("ps -A -o PID,ARGS"), "{calls:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What the device answers about the holder when simee's UI server (pid 4242) runs.
+    fn server_holds() -> String {
+        format!("api 36\npid 4242 {}\nalive\npushed\n--ps--\n  PID ARGS\n 4242 app_process /system/bin SimeeUi\n", crate::ui::version())
+    }
+
+    /// #3188 item 3: with `observe` running, `a11y_tree`'s dump prints nothing; the error names
+    /// simee's UI server and how to release it instead of "the dump has no <hierarchy>".
+    #[test]
+    fn a_dump_while_simees_ui_server_holds_the_connection_names_it() {
+        let (dir, adb) = rig("held", &["", &server_holds()]);
+        let why = adb.a11y_tree().expect_err("held");
+        assert!(why.contains("simee's UI server (pid 4242") && why.contains("observe_stop"), "{why}");
+        assert!(!why.contains("<hierarchy>"), "{why}");
+        assert_eq!(calls(&dir).len(), 2, "one dump, one probe, no retries");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_killed_dump_names_a_running_uiautomator() {
+        let ps = "api 36\npushed\n--ps--\n  PID ARGS\n  301 uiautomator dump /sdcard/x.xml\n";
+        let (dir, adb) = rig("held-ua", &["Killed \n", ps]);
+        let why = adb.a11y_tree().expect_err("held");
+        assert!(why.contains("running now: 301 uiautomator dump"), "{why}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_empty_dump_with_no_holder_says_what_it_did_before() {
+        let (dir, adb) = rig("held-none", &["", "api 36\npushed\n--ps--\n  PID ARGS\n    1 init\n"]);
+        let why = adb.a11y_tree().expect_err("no tree");
+        assert!(why.contains("<hierarchy>") && !why.contains("holds"), "{why}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stock_read_killed_while_simees_ui_server_runs_names_it() {
+        let (dir, adb) = rig("killed-server", &["90.1 1.0\nPhysical size: 720x1280\nKilled \n", &server_holds()]);
+        let why = adb.stock_read().expect_err("busy");
+        assert!(why.contains("killed") && why.contains("pid 4242") && why.contains("observe_stop"), "{why}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

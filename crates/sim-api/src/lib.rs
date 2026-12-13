@@ -81,6 +81,7 @@ mod certs;
 mod compare;
 mod contrast;
 mod db;
+mod devtools;
 mod doctor;
 #[cfg(target_os = "macos")]
 mod duo;
@@ -88,6 +89,9 @@ mod environment;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
 mod device_queue;
+/// The per-device call queue's steps for the Tear models (`tear/`).
+#[cfg(feature = "tear")]
+pub use device_queue::tear as tear_device_queue;
 mod device_reset;
 mod farm;
 mod finish;
@@ -109,6 +113,7 @@ mod lease;
 mod plan_run;
 mod pool_runner;
 mod sdk_request;
+mod session_broker;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_logs;
@@ -133,6 +138,8 @@ mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
 mod methods;
+#[cfg(test)]
+mod prefs_tests;
 // `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod node_text;
@@ -159,6 +166,7 @@ mod route;
 pub mod scene;
 mod scene_play;
 mod scene_record;
+pub mod scene_renderer;
 mod scene_view;
 mod schema;
 pub mod sdk_arm;
@@ -180,6 +188,9 @@ mod storage_trim;
 mod stream;
 mod system_alert;
 mod tasks;
+/// What the Tear models (`tear/`) reach private code by.
+#[cfg(feature = "tear")]
+pub mod tear_seams;
 mod thumbnail;
 mod tooling;
 mod touch_latency;
@@ -226,6 +237,7 @@ pub use record::{
     Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, VideoStream, as_source, host_codec, note_input, open_recording,
     set_log_sources,
 };
+pub use scene_renderer::{GpuTake, RenderError, SceneRenderer, TakeSpec, register_renderer};
 pub use sim_api_camera::device::source_kind;
 pub use sim_camera::device::DeviceKind;
 
@@ -1165,6 +1177,23 @@ mod tests {
         assert_ne!(short, other, "another dir, another socket");
         // Neighbor: a path that fits is left alone.
         assert_eq!(fit_socket(Path::new("/tmp/t"), "simee-desktop", Path::new("/tmp")), Path::new("/tmp/t/simee-desktop.sock"));
+    }
+
+    /// RUSTSEC-2026-0650: a deeply nested `params` overflowed the stack in serde_json 1.0.154 (the
+    /// process aborted); from 1.0.157 it is a parse error, answered like any bad request (#3944).
+    #[test]
+    fn a_deeply_nested_params_payload_gets_an_error_reply() {
+        let mut s = methods::Session::default();
+        let nested = |depth: usize| format!("{}1{}", r#"{"a":["#.repeat(depth), "]}".repeat(depth));
+        let line = format!(r#"{{"id":9,"method":"help","params":{}}}"#, nested(400));
+        let reply: Value = serde_json::from_str(&handle_line(&mut s, &line)).expect("json");
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["error"].as_str().is_some_and(|e| e.starts_with("bad request")), "{reply}");
+        // Neighbor: a payload within the depth limit is parsed.
+        let line = format!(r#"{{"id":10,"method":"help","params":{}}}"#, nested(20));
+        let reply: Value = serde_json::from_str(&handle_line(&mut s, &line)).expect("json");
+        assert_eq!(reply["id"], 10);
+        assert_eq!(reply["ok"], true, "{reply}");
     }
 
     #[test]

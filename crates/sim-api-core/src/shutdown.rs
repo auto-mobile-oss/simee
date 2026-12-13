@@ -86,6 +86,13 @@ pub fn signal() -> Option<i32> {
     }
 }
 
+/// Marks the process shutting down for `sig` without a signal (the orphan watchdog's SIGTERM),
+/// so calls in flight cancel and a drain already running isn't started twice. False when a
+/// shutdown had begun: the caller leaves it to that one.
+pub fn begin(sig: i32) -> bool {
+    SIGNAL.compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+}
+
 /// Whether this process is shutting down (a SIGINT or SIGTERM arrived).
 pub fn shutting_down() -> bool {
     signal().is_some()

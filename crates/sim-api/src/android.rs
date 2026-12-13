@@ -4613,7 +4613,12 @@ mod tests {
             (&capped["stdout"], &capped["truncated"], &capped["exit_code"]),
             (&json!("y\ny\ny\ny\ny\n"), &json!(true), &Value::Null)
         );
-        let sleeps = json!({"program": "sh", "args": ["-c", "exec sleep 5 >/dev/null 2>&1"], "timeout_s": 1});
+        // The one-second limit is expired the moment the program has started, not waited out.
+        let started = root.join("sleep-started");
+        let marker = started.clone();
+        let _expire = sim_android::testing::expire_call_when(move || marker.exists());
+        let script = format!("touch '{}'; exec sleep 5 >/dev/null 2>&1", started.display());
+        let sleeps = json!({"program": "sh", "args": ["-c", script], "timeout_s": 1});
         let err = run(&mut s, "exec", sleeps).expect_err("timeout");
         assert!(err.starts_with("`sh` timed out after 1s"), "{err}");
         assert_eq!(run(&mut s, "exec", json!({})), Err("missing string parameter `program`".into()));

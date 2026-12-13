@@ -221,6 +221,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("help", "[{method: string, params: string, doc: string, platforms: [string], physical?: {supported: boolean, reason?: string}}]"),
     ("identity", "{build: string, exe: string|null, env: string}"),
     (
+        "devtools",
+        "{host: {pid: number, age_ms: number, version?: number}, panels?: [{id: string, name: string, summary: string, published: boolean}], panel?: string, snapshot?: object}",
+    ),
+    (
         "doctor",
         r#"{os: "mac_os"|"linux"|"windows", arch: string, chip: object, macos: object, xcode: object, hypervisor: object, health: object|null,
             features: [{id: string, name: string, platform: string, on: boolean, reason: string}], floors: [object],
@@ -264,6 +268,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
                 home?: string, image?: string|null, found?: boolean, usable?: boolean, origin?: "env"|"path", encoders?: {"libvpx-vp9": boolean, audio: string|null}, loaded?: boolean, image_installed?: boolean|null, empty?: boolean,
                 entries?: number, partial?: [string], staged?: [string]}],
             totals: {*: {count: number, bytes?: number}}, bytes?: number, note?: string, apple?: object}"#,
+    ),
+    (
+        "tooling_sdk",
+        r#"{setting: {path: string, exists: boolean}|null, sdk_root: string|null, source: string, warnings: [string],
+            state_file: string, unreadable?: string, changed?: boolean, note?: string}"#,
     ),
     (
         "tooling_install",
@@ -429,7 +438,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "scene_render",
-        "{width: number, height: number, png?: string, path?: string, device: string, body: string, frame: boolean, frame_error?: string, scene_revision: number, progress?: number}",
+        "{width: number, height: number, png?: string, path?: string, device: string, body: string, frame: boolean, frame_error?: string, renderer: string, renderer_note?: string, handed_off?: string, scene_revision: number, progress?: number}",
     ),
     (
         "scene_play",
@@ -440,7 +449,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "scene_record",
         r#"{state?: "planned"|"finished"|"stopped", device?: string, name?: string, steps?: number, frames?: number, rendered?: number,
-            fps?: number, width?: number, height?: number, duration_ms?: number, renderer?: "software", source?: "synthetic"|"live"|"recording",
+            fps?: number, width?: number, height?: number, duration_ms?: number, renderer?: "software"|"gpu", renderer_note?: string, handed_off?: string, source?: "synthetic"|"live"|"recording",
             path?: string, bytes?: number, frames_dir?: string, encoder?: boolean, warnings?: [string], running?: boolean, done?: number,
             stopping?: boolean, stopped?: boolean}"#,
     ),
@@ -1238,6 +1247,23 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "pool_run",
         r#"{passes: [{pool: string, verdict?: "admit"|"hold"|"backoff", held_by?: string, actions?: [object], booted?: [string],
             failed?: [{device: string, error: string}], quarantined?: [string], removed?: [string], errors?: [string], error?: string}]}"#,
+    ),
+    ("pool_set", r#"{name: string, created: boolean, path: string, pool: {platform: "android"|"ios", candidates: [string], warm_min: number, max?: number, idle_ttl_s: number, max_uses: number, park: boolean, quarantine_after: number}}"#),
+    ("pool_delete", r#"{name: string, shut_down: [string], removed: [string]}"#),
+    (
+        "session_open",
+        r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",
+            requirement: object, lease: {owner: string, expires_at_ms: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}}"#,
+    ),
+    (
+        "session_close",
+        r#"{session: string, state: "closed", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create", requirement: object,
+            lease: {owner: string, expires_at_ms: number}, receipt: object, released: boolean, reset: boolean, close_reason: string, reset_error?: string}"#,
+    ),
+    (
+        "sessions",
+        r#"{sessions: [{session: string, state: "open"|"closed"|"failed", device: string, platform: "android"|"ios", owner: string,
+            admission?: "reuse"|"create", requirement: object, lease: {owner: string, expires_at_ms: number}, receipt: object}]}"#,
     ),
     (
         "sdk_capabilities",

@@ -272,6 +272,12 @@ pub fn default_token_file() -> io::Result<PathBuf> {
 
 /// Serves until the process ends.
 pub fn serve(backend: Arc<dyn Backend>, config: Config) -> io::Result<()> {
+    serve_with(backend, config, |_| Ok(()))
+}
+
+/// [`serve`], calling `listening` once the server listens and has said where: the PID file and
+/// the orphan watchdog start there (`daemon.rs`). Its error ends the server.
+pub fn serve_with(backend: Arc<dyn Backend>, config: Config, listening: impl FnOnce(&Running) -> io::Result<()>) -> io::Result<()> {
     let running = start(backend, config)?;
     let scheme = if running.tls_fingerprint().is_some() { "https" } else { "http" };
     eprintln!("simee mcp: listening on {scheme}://{}{ENDPOINT}", running.addr());
@@ -293,6 +299,7 @@ pub fn serve(backend: Arc<dyn Backend>, config: Config) -> io::Result<()> {
     if let Some(url) = running.oauth_metadata_url() {
         eprintln!("simee mcp: OAuth access tokens accepted; protected resource metadata at {url}");
     }
+    listening(&running)?;
     running.wait();
     Ok(())
 }
@@ -349,9 +356,16 @@ impl Running {
         }
     }
 
-    /// How many sessions are open.
+    /// How many sessions are open and unexpired: one a client abandoned without a DELETE stops
+    /// counting once it has been idle for [`Limits::session_idle`], though it is pruned later.
     pub fn sessions(&self) -> usize {
-        lock(&self.shared.sessions).len()
+        self.shared.live_sessions()
+    }
+
+    /// [`Running::sessions`] for a thread of its own: it keeps counting while the server serves.
+    pub fn session_counter(&self) -> impl Fn() -> usize + Send + 'static {
+        let shared = self.shared.clone();
+        move || shared.live_sessions()
     }
 
     /// The SHA-256 fingerprint of the certificate clients see, as `AB:CD:…` (`None` without TLS).
@@ -1072,6 +1086,13 @@ impl Shared {
             (None, Some(oauth)) => oauth.check(authorization).map(|grant| grant.principal),
             (None, None) => Err(oauth::Refusal::Missing),
         }
+    }
+
+    /// The sessions that haven't expired (expired ones are only dropped when looked up or when
+    /// another opens).
+    fn live_sessions(&self) -> usize {
+        let idle = self.config.limits.session_idle;
+        lock(&self.sessions).values().filter(|s| !s.expired(idle)).count()
     }
 
     /// The session `id` names, if it is open, unexpired and `principal`'s (another token's session

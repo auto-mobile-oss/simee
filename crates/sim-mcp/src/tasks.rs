@@ -28,6 +28,31 @@ const POLL_MS: u64 = 1000;
 /// can't interrupt it), so it counts until it ends.
 pub const MAX_RUNNING: usize = 8;
 
+/// The planted bug of the Tear model of tasks (`tear/`): a finish that overwrites a task's
+/// canceled state. Nothing else turns it on.
+#[cfg(feature = "tear")]
+pub mod plant {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static FINISH_OVERWRITES: AtomicBool = AtomicBool::new(false);
+
+    /// Plants the bug, or removes it.
+    pub fn set_finish_overwrites(on: bool) {
+        FINISH_OVERWRITES.store(on, Ordering::SeqCst);
+    }
+
+    pub(super) fn finish_overwrites() -> bool {
+        FINISH_OVERWRITES.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(not(feature = "tear"))]
+mod plant {
+    pub(super) const fn finish_overwrites() -> bool {
+        false
+    }
+}
+
 /// Writes one outgoing JSON-RPC line.
 pub type Sink = Arc<dyn Fn(String) + Send + Sync>;
 
@@ -333,7 +358,7 @@ impl Tasks {
             self.announce(&table, id);
             return;
         }
-        if !matches!(entry.state, State::Working) {
+        if !matches!(entry.state, State::Working) && !plant::finish_overwrites() {
             return;
         }
         entry.state = match outcome {

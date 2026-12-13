@@ -331,6 +331,13 @@ boot-volatile kinds, `state` (`intent`, `applied`, `failed`, `reverted`, `diverg
   changed it since (a person under advisory mode, a tool outside simee), so the entry is
   `diverged`, the value is left alone and the release report names it. A diverged entry makes a
   pool member dirty (the pool promises a clean device); on any other device it is only reported.
+- **Stacked owners (#3746).** An entry that settles while another owner's newer open entry covers
+  the same setting (its revert is backing off, or both leases lapsed) isn't judged against the
+  device, whose value is the newer owner's. When the newer entry's prior is this entry's `applied`,
+  it inherits this entry's prior and this one is `reverted` with the outcome `superseded` (nothing
+  written): the change is undone when the newer one is. If something else wrote in between, or a
+  prior is unknown, this entry is `diverged` and the newer keeps its own prior. Default semantics,
+  pending owner review.
 - **Dirty setters.** An `unobservable` prior (a raw `exec`, an `uninstall` of an app the device
   came with, `erase`, a secure lock screen) can't be reverted, and neither can a setter whose
   revert has side effects of its own: revoking a runtime permission (the OS kills the app),
@@ -475,14 +482,23 @@ Refusals carry a code, `retryable` and, when retryable, `retry_after_ms`: `inval
 retryable); `session_cap`, `device_cap`, `host_hold`, `host_backoff`, `catalog_unavailable`,
 `broker_maintenance`, `broker_busy` (retryable).
 
+As built (#3434): the first cut of `session_open`, `session_close` and `sessions` (`sim-api`'s
+`session_broker`) takes `requirements`, `ttl_s` (1-3600) and `all`. It matches the `devices` rows
+directly (there is no catalog or defaults source yet), takes the lease through `device_lease`,
+boots a shut-down match when `farm_status` admits it, and stores sessions and receipts as JSON
+lines in `<state dir>/broker/sessions.jsonl`. Every call runs `recovery::decide` over the open
+sessions first. Not yet: `request_id`, `pool`, `owner`, `bind`, `admission: wait`, `apps`
+installation, a device created for a requirement nothing matches, the session and device caps,
+and a lease token (the lease's owner is `session:<id>`).
+
 ### Pools (#2466)
 
 | Method | Effect | Parameters | Result |
 | --- | --- | --- | --- |
-| `pool_set` | Set | name, requirements, warm_min?(0), max?, idle_ttl_s?(1800), reset?(journal), max_uses?(20), park?(true) | the pool |
+| `pool_set` | Set | name, platform, candidates?, warm_min?(0), max?, idle_ttl_s?(1800), max_uses?(20), park?(true), quarantine_after?(3) (built, #3572: `requirements` and `reset` are not yet) | the pool's file |
 | `pools` | Read | name? | each pool, its members and their states, and what the policy plans next |
 | `pool_drain` (task) | Destroy | name, confirm? | each idle member destroyed or `cleanup_pending`; assigned members finish their sessions first |
-| `pool_delete` | Destroy | name, confirm? | drains, then forgets the pool |
+| `pool_delete` | Destroy | name, confirm (built, #3572: required) | drains, then forgets the pool |
 
 ### Plans (#2467, #2468)
 

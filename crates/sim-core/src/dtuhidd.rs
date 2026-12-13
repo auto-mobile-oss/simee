@@ -167,11 +167,29 @@ pub enum Route {
 }
 
 /// The form factors whose input goes through `dtuhidd` while the flag is set: the ones it was
-/// measured on (iPhone, iPad, the iPhone Duo's main screen). A watch, a TV, CarPlay and Vision keep
-/// the legacy path, so their touches and keys are refused under the flag as before #2741 and only
-/// their buttons are sent.
+/// measured on. iPhone, iPad and the iPhone Duo's main screen (iOS 27.2, #2741); Apple Watch
+/// (watchOS 27.2: a tap, a swipe and the crown's press through the digitizer service) and Apple TV
+/// (tvOS 27.0: the Siri Remote's arrows as keys). CarPlay and Vision keep
+/// the legacy path, so their touches and keys are refused under the flag and only their buttons
+/// are sent.
 pub fn carries(form_factor: Option<FormFactor>) -> bool {
-    matches!(form_factor, Some(FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable))
+    matches!(form_factor, Some(FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable | FormFactor::Watch | FormFactor::Tv))
+}
+
+/// Where `input` goes on an Apple TV with the flag set. The Siri Remote's arrows are keyboard keys,
+/// whose service the switch disconnects: they and other keys go through `dtuhidd`. Its other
+/// buttons (select, menu, home, play/pause, volume, Siri) keep the remote's own service, which the
+/// switch leaves connected even after a `dtuhidd` client has (tvOS 27.0, measured: select and menu
+/// after `dtuhidd` arrows). The remote's touch surface has no `dtuhidd` message.
+fn tv_route(input: Input) -> Route {
+    match input {
+        Input::Key => Route::Dtuhidd,
+        Input::Button(b) if b.apple_remote_key().is_some() => Route::Dtuhidd,
+        Input::Button(b) if b.apple_press(Some(FormFactor::Tv)).is_some() => Route::Legacy,
+        Input::Button(b) => Route::Refuse(format!("{NO_SUCH_BUTTON}an Apple tv has no {} button", b.as_str())),
+        Input::Touch { .. } => Route::Refuse("simee doesn't send an Apple tv's touches through dtuhidd".into()),
+        Input::Other(what) => Route::Refuse(format!("dtuhidd carries no {what} input")),
+    }
 }
 
 /// Where `input` goes on a device of `form_factor`, with the flag set (`active`) or not. With the
@@ -186,17 +204,14 @@ pub fn route(active: bool, form_factor: Option<FormFactor>, input: Input) -> Rou
     if !carries(form_factor) {
         let device = form_factor.map_or("this device", FormFactor::as_str);
         return match input {
-            // The Siri Remote's arrows are keyboard keys, whose service the switch disconnects.
-            Input::Button(b)
-                if b.apple_press(form_factor).is_none() && b.apple_remote_key().is_some() && form_factor == Some(FormFactor::Tv) =>
-            {
-                Route::Refuse(format!("simee doesn't send an Apple {device}'s keys through dtuhidd, and its {} button is one", b.as_str()))
-            }
             Input::Button(_) => Route::Legacy,
             Input::Touch { .. } => Route::Refuse(format!("simee doesn't send an Apple {device}'s touches through dtuhidd")),
             Input::Key => Route::Refuse(format!("simee doesn't send an Apple {device}'s keys through dtuhidd")),
             Input::Other(what) => Route::Refuse(format!("dtuhidd carries no {what} input")),
         };
+    }
+    if form_factor == Some(FormFactor::Tv) {
+        return tv_route(input);
     }
     match input {
         Input::Touch { inner_screen: true, .. } => Route::Refuse("dtuhidd carries touches on the main screen only".into()),
@@ -560,17 +575,46 @@ mod tests {
     }
 
     #[test]
-    fn with_the_flag_set_a_watch_or_tv_keeps_only_its_buttons_on_the_legacy_path() {
-        for ff in [FormFactor::Watch, FormFactor::Tv, FormFactor::Auto, FormFactor::Vision].map(Some).into_iter().chain([None]) {
+    fn with_the_flag_set_a_watch_sends_touches_keys_and_buttons_through_dtuhidd() {
+        let r = |i| route(true, Some(FormFactor::Watch), i);
+        assert!(carries(Some(FormFactor::Watch)));
+        assert_eq!(r(Input::Touch { fingers: 1, inner_screen: false }), Route::Dtuhidd);
+        assert_eq!(r(Input::Key), Route::Dtuhidd);
+        // The crown's press is home (measured on watchOS 27.2: it opened the app grid).
+        assert_eq!(r(Input::Button(Button::Home)), Route::Dtuhidd);
+        // The crown's turn and the watch gestures have no dtuhidd message.
+        for what in ["Digital Crown", "watch gesture"] {
+            assert!(refused(r(Input::Other(what))).contains(what), "{what}");
+        }
+        assert!(refused(r(Input::Button(Button::DpadUp))).contains("an Apple watch has no up button"));
+    }
+
+    #[test]
+    fn with_the_flag_set_a_tv_sends_its_arrows_through_dtuhidd_and_keeps_its_remote_buttons() {
+        let tv = Some(FormFactor::Tv);
+        let r = |i| route(true, tv, i);
+        assert!(carries(tv));
+        assert_eq!(r(Input::Key), Route::Dtuhidd);
+        for b in [Button::DpadUp, Button::DpadDown, Button::DpadLeft, Button::DpadRight] {
+            assert_eq!(r(Input::Button(b)), Route::Dtuhidd, "{b:?}: the remote's arrows are keys");
+        }
+        // The remote's service survives the switch, also after a dtuhidd client connected (tvOS 27.0).
+        for b in [Button::DpadCenter, Button::Menu, Button::Back, Button::Home, Button::PlayPause, Button::VolumeUp] {
+            assert_eq!(r(Input::Button(b)), Route::Legacy, "{b:?}");
+        }
+        let Route::Refuse(why) = r(Input::Button(Button::Lock)) else { panic!("lock") };
+        assert!(blocked(UDID, &why).contains("an Apple tv has no lock button") && !why.contains("repair"), "{why}");
+        assert!(matches!(r(Input::Touch { fingers: 1, inner_screen: false }), Route::Refuse(_)));
+        assert!(refused(r(Input::Other("Siri Remote touch surface"))).contains("touch surface"));
+    }
+
+    #[test]
+    fn with_the_flag_set_carplay_and_vision_keep_only_their_buttons_on_the_legacy_path() {
+        for ff in [FormFactor::Auto, FormFactor::Vision].map(Some).into_iter().chain([None]) {
             assert!(!carries(ff));
             let r = |i| route(true, ff, i);
             assert_eq!(r(Input::Button(Button::Home)), Route::Legacy, "{ff:?}");
-            let arrow = r(Input::Button(Button::DpadUp));
-            if ff == Some(FormFactor::Tv) {
-                assert!(refused(arrow).contains("its up button"), "a TV remote's arrows are keys");
-            } else {
-                assert_eq!(arrow, Route::Legacy, "{ff:?}: refused later as a button the device lacks");
-            }
+            assert_eq!(r(Input::Button(Button::DpadUp)), Route::Legacy, "{ff:?}: refused later as a button the device lacks");
             for input in [Input::Touch { fingers: 1, inner_screen: false }, Input::Key, Input::Other("Digital Crown")] {
                 assert!(matches!(r(input), Route::Refuse(_)), "{ff:?} {input:?}");
             }

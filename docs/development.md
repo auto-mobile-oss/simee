@@ -285,7 +285,7 @@ long, and the run fails. Ctrl-C (SIGINT or SIGTERM) on unix kills the running st
 | `emu-whpx` | the Windows Hypervisor Platform behind safe types (partition, memory, vCPU), looked up at runtime so a host without the feature gets an `Unavailable` error; builds, and its probe test runs; no guest boots yet (the x86 machine model is [design/x86-machine-model.md](design/x86-machine-model.md)) | [#247](https://github.com/auto-mobile-oss/simee/issues/247) |
 | `emu-gfxstream` | builds, lints and tests: the loader (`LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` and `LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`, so neither the current directory nor `PATH` is searched), `pe.rs` (an import-table reader that orders the preloads; its tests, fuzz-style ones included, run on every host), `vulkan-1.dll` (the renderer's, else `System32`'s) and ANGLE on Direct3D 11. Not yet run against a real Windows renderer: the archive's layout (`DLOPENED`) and the MSVC-mangled `FrameBuffer` exports (readback, post callback) are unverified, so no guest draws through it yet | [#249](https://github.com/auto-mobile-oss/simee/issues/249) |
 | iOS crates (`sim-coresim`, `sim-netshape`, `sim-audio`) | macOS only, as before | |
-| `desktop/` | builds, lints, documents and runs its headless tests in the `desktop-windows` job (`post-merge-desktop-windows.yml`, after each merge; its own `rust-cache` entry saved by `main`), and `cargo xtask check` runs the same steps on Windows when `desktop/` changed; Inspect HTTPS is in (aws-lc builds on the MSVC runner as it does for `simee`); Ctrl+C and Ctrl+Break in its console quit it like ⌘Q (`desktop/src/signals.rs`), and a logoff or shutdown runs every window's quit through Rune's session window; the tests that need a Unix socket (a fake emulator's display socket) are unix only, and the window-drag tests are macOS only (the table above); the state directory is `%LOCALAPPDATA%\simee`, or `SIMEE_STATE_DIR`. Its headless scenes and the 3D view render on WARP (D3D12's software rasterizer, which Rune falls back to with no GPU) in the same job: `environment_snaps` and `sheet_snaps` with `SIMEE_REQUIRE_GPU` set, then `scripts/ci/windows-scenes.ps1` renders a fixed set of scenes (15 scenes at 800x870 points, 1600x1740 pixels: window scenes, settings, playback and four 3D scenes) and fails one that is blank, black or the wrong size, uploading the PNGs as the `desktop-windows-scenes` artifact; no per-host references (the tests compare regions, with wide bounds). The frame path from `emu` to `sim-android`'s client is in (above); no guest boots on Windows yet ([#247](https://github.com/auto-mobile-oss/simee/issues/247)), so no device shows | [#2009](https://github.com/auto-mobile-oss/simee/issues/2009), [#250](https://github.com/auto-mobile-oss/simee/issues/250) |
+| `desktop/` | builds, lints, documents and runs its headless tests in the `desktop-windows` job (`post-merge-desktop-windows.yml`, after each merge; its own `rust-cache` entry saved by `main`), and `cargo xtask check` runs the same steps on Windows when `desktop/` changed; Inspect HTTPS is in (aws-lc builds on the MSVC runner as it does for `simee`); Ctrl+C and Ctrl+Break in its console quit it like ⌘Q (`desktop/src/signals.rs`), and a logoff or shutdown runs every window's quit through Rune's session window; the tests that need a Unix socket (a fake emulator's display socket) are unix only, and the window-drag tests are macOS only (the table above); the state directory is `%LOCALAPPDATA%\simee`, or `SIMEE_STATE_DIR`. Its headless scenes and the 3D view render on WARP (D3D12's software rasterizer, which Rune falls back to with no GPU) in the same job: `environment_snaps` and `sheet_snaps` with `SIMEE_REQUIRE_GPU` set, then `scripts/ci/windows-scenes.ps1` renders a fixed set of scenes (15 scenes at 800x870 points, 1600x1740 pixels: window scenes, settings, playback and four 3D scenes) and fails one that is blank, black or the wrong size, uploading the PNGs as the `desktop-windows-scenes` artifact; no per-host references (the tests compare regions, with wide bounds). Job time: warm about 17.5 minutes (median of the 11 green `main` runs of 2026-12-12 to 2026-12-13, range 12 to 19 minutes; for example run 49045518416, 16 min 25 s, of which the `rust-cache` restore took 1 min and the tests 12 min), read with `gh run view <run> --json jobs`; no cold time: every run in the workflow's history on `main` (since 2026-12-11) restored a cache (an exact hit or a restore-key hit after a `Cargo.lock` change), so none had a cache miss and none is quoted. The frame path from `emu` to `sim-android`'s client is in (above); no guest boots on Windows yet ([#247](https://github.com/auto-mobile-oss/simee/issues/247)), so no device shows | [#2009](https://github.com/auto-mobile-oss/simee/issues/2009), [#250](https://github.com/auto-mobile-oss/simee/issues/250) |
 
 A file other processes rewrite by rename (the console's `.emulator_console_auth_token`) can fail to open on Windows with `Access is denied` while the rename lands, because the old file is pending deletion. Readers use `sim_core::hostfs::read_to_string_rewritten`, which retries that denial for about 100 ms on Windows ([#1747](https://github.com/auto-mobile-oss/simee/issues/1747)); `emu` also never replaces a token file over a read error other than a missing file, and refuses a console session when the file cannot be read (it fails closed, never to "no authentication").
 
@@ -474,6 +474,8 @@ Prerequisites:
 - Android: a JDK 21 (`JAVA_HOME` or `java` on the `PATH`; Gradle's wrapper brings Gradle itself) and an Android SDK
   with platform 37.1 and its licenses accepted (`ANDROID_HOME` or `ANDROID_SDK_ROOT`; the script also finds Android
   Studio's `~/Library/Android/sdk` and `~/Android/Sdk`). Any host.
+- A local Android build leaves a Gradle daemon running, so the next build is warm (`./gradlew --stop` in
+  `ondevice/android` ends it). With `CI` set the script passes `--no-daemon`.
 - iOS: macOS with Xcode 26.6 or 27.2 (`XCODE_SUPPORTED` in the script; `DEVELOPER_DIR`, else the `xcode-select` one
   when it works, else the newest `Xcode*.app`. Another selected Xcode gives way to an installed supported one, else
   the script builds with it and warns; `ONDEVICE_ANY_XCODE=1` keeps the selected one), the
@@ -705,6 +707,11 @@ one is):
 Doc comments build with warnings denied (#611): `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
 (and the same in `desktop/`). CI's `linux` and `lint-test` jobs, `desktop-linux` after a merge, and `scripts/check.sh` run it,
 on macOS too (#637).
+`scripts/check.sh` and `cargo xtask check` run it as the `rustdoc` step, and then again as `rustdoc (private items)`
+with `--document-private-items` (the desktop's two are `desktop rustdoc` and `desktop rustdoc (private items)`). Each form
+catches what the other can't: the plain one warns of a public item's link to a private one
+(`rustdoc::private_intra_doc_links`), which resolves once private items are documented; the private one finds
+broken links inside private docs (#3381). CI runs only the plain one (#3829).
 A link to a private item, or to one that exists only on another platform (the hypervisor's `Vm`,
 the encoder's `VtEncoder`), is a plain code span, not an intra-doc link; an index like `argv[0]` in
 prose is written `argv\[0\]`. Docs of macOS-only code are built by the macOS jobs.
@@ -951,6 +958,24 @@ done otherwise). CI's `checks` job runs its test; it is not wired into `scripts/
 Not handled: `Blocking waiting for file lock` (another cargo owns the dir; nothing to delete). The
 test is `scripts/test-cargo-recover.sh`, and it runs on any host with bash.
 
+## Flaky tests (#3943)
+
+The `ci` nextest profile retries a failed test once (`retries = 1`), so a test that fails and then
+passes leaves a green job and one `FLAKY` line in its log. `python3 -I scripts/ci/slow-tests.py
+--flaky` reads the JUnit report (`target/nextest/ci/junit.xml`), lists each test with a
+`<flakyFailure>` as a Markdown line for a job summary, and prints a `::warning title=Flaky test::`
+annotation per test under `GITHUB_ACTIONS`. It never fails on a flaky test (exit 0); a missing,
+empty or malformed report exits 2. A test that failed every try is not flaky: nextest fails the job
+for it. Each nextest run rewrites the same `junit.xml`, so a job with several runs has to call the
+script after each. Tested by `scripts/ci/test-slow-tests.sh` on a report nextest wrote
+(`scripts/ci/testdata/slow-tests/junit-flaky.xml`). No workflow runs it yet (the `ci.yml` and
+`post-merge-desktop-linux.yml` steps, and `[profile.ci.junit]` in `desktop/.config/nextest.toml`,
+are the workflow side's follow-up).
+
+**What the warning means:** the test failed on its first try in this run. Fix it in the pull
+request that added or changed it, or file an issue naming the test; don't merge past it. A retry
+that passes is luck, not a pass.
+
 ## What a pull request runs
 
 `ci.yml`'s `plan` job reads the pull request's changed paths with `scripts/ci-scope.py changes`
@@ -1068,7 +1093,7 @@ a merge").
 
 `scripts/check.sh` (the pre-push hook) and `cargo xtask check` run the same way, fastest first:
 the linters, then the scripts' stub tests only when a script, a workflow or a hook changed
-(about 45 s), then the docs-only exit, then fmt, clippy, rustdoc with `-D warnings` and `--document-private-items` (CI's step has no private-items flag yet), the
+(about 45 s), then the docs-only exit, then fmt, clippy, rustdoc with `-D warnings` twice (CI's plain command, then with `--document-private-items`), the
 cross-clippies and the tests. CI runs those stub tests on every pull request, whatever changed:
 `checks` runs them: the ci-scope and crate maps tests, and the rest that need no
 cargo, `test-release-changelog.sh` among them, which also checks the tree's `changelog.d`

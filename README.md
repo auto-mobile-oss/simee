@@ -128,6 +128,18 @@ scoop bucket add simee https://github.com/kaeawc/scoop-simee
 scoop install simee                           # Windows: Android devices only; the desktop too, as "simee" in the Start menu
 ```
 
+From the release after v0.5.1 there is also one install line per host, for your user, with no sudo
+or administrator; each checks the download's SHA-256, then runs `simee setup`
+([docs/install.md](docs/install.md#the-install-line)):
+
+```bash
+curl -fsSL https://github.com/auto-mobile-oss/simee/releases/latest/download/install.sh | sh   # macOS (Apple silicon), Linux
+```
+
+```powershell
+irm https://github.com/auto-mobile-oss/simee/releases/latest/download/install.ps1 | iex          # Windows: Android devices only
+```
+
 `simee ui` opens the desktop window; if the install didn't include it, `simee ui` offers to
 download it. Then `simee list` shows your devices (`simee devices` is the same command).
 
@@ -224,6 +236,13 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
 | [Android backend](docs/android.md) | emu status, provisioning, performance notes |
 | [Architecture](docs/architecture.md) | layers, process model, design decisions |
 | [Development](docs/development.md) | requirements, checks against real devices |
+
+## Contributing
+
+We don't take pull requests. Have your agent
+[open an issue](https://github.com/auto-mobile-oss/simee/issues/new/choose) describing the bug or
+idea, and our agents pick it up from there. [CONTRIBUTING.md](CONTRIBUTING.md) says what makes an
+issue quick to act on.
 
 ## License
 

@@ -100,6 +100,7 @@ pub fn boot(
     if opts.net_segment.is_some() {
         anyhow::bail!("-net-segment isn't available in software mode yet (a second NIC would need QEMU's vhost-user net; #539)");
     }
+    crate::quit_after_boot::in_software_mode(opts.quit_after_boot.is_some(), opts.strict_flags).map_err(anyhow::Error::msg)?;
     let qemu = emu_vmm::soft::find_qemu(std::env::var("EMU_QEMU").ok().as_deref(), &std::env::var("PATH").unwrap_or_default())
         .context(NEED_QEMU)?;
     let (major, minor) = emu_vmm::soft::check_qemu(&qemu)?;
@@ -189,6 +190,10 @@ pub fn boot(
             profile_dir: emu_avd::private::private_state_dir(&avd.dir).ok(),
         },
     )?;
+    // `-report-console`: the bound port to the script that asked, before the guest starts.
+    if let Some(spec) = &opts.report_console {
+        crate::report_console::report(spec, inst.console_port).map_err(anyhow::Error::msg)?;
+    }
     // The stop watcher holds `held` for the life of the process: an early return removes the
     // advertisement through the guard.
     let _advert_guard = crate::AdvertGuard(&held);

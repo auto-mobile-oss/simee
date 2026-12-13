@@ -767,6 +767,25 @@ fn holders_are_uiautomator_and_instrumentation() {
     assert_eq!(holders(ps), ["301 uiautomator", "302 app_process /system/bin com.android.commands.am.Am instrument -w x/y"]);
 }
 
+/// #2114: who holds UiAutomation, from one probe: simee's own server first, then uiautomator and
+/// instrumentation processes, and nothing when neither runs.
+#[test]
+fn the_holder_is_simees_server_then_uiautomator_or_instrumentation() {
+    let script = holder_script();
+    assert!(script.starts_with(&probe_script()) && script.ends_with("echo --ps--; ps -A -o PID,ARGS"), "{script}");
+    let server = format!("api 36\npid 812 {}\nalive\n--ps--\n  PID ARGS\n  301 uiautomator\n", version());
+    let named = holder(&server).expect("server");
+    assert!(named.contains("simee's UI server (pid 812") && named.contains("`observe_stop` releases it"), "{named}");
+    assert!(named.starts_with("another UiAutomation client holds"), "sim-api codes it busy: {named}");
+    // A stale pid file (that pid isn't the server) is not a holder.
+    let stale = "api 36\npid 812 v\n--ps--\n  PID ARGS\n  302 app_process /system/bin com.android.commands.am.Am instrument -w x/y\n";
+    let named = holder(stale).expect("instrumentation");
+    assert!(!named.contains("812") && named.contains("running now: 302 app_process"), "{named}");
+    assert!(named.starts_with("another UiAutomation client holds"), "{named}");
+    assert_eq!(holder("api 36\npushed\n--ps--\n  PID ARGS\n    1 init\n"), None);
+    assert_eq!(holder(""), None);
+}
+
 #[test]
 fn versions_sort_numerically() {
     let dir = std::env::temp_dir().join(format!("simee-ui-versions-{}", std::process::id()));
@@ -933,6 +952,27 @@ fn a_winner_that_exits_without_serving_makes_the_loser_start_again() {
     assert_eq!(logs.len(), 2, "launched again: {:?}", d.calls());
     let calls = d.calls();
     assert!(logs.iter().all(|l| calls.contains(&format!("shell rm -f {l}"))), "neither start leaves its log: {calls:?}");
+}
+
+/// #2114: on API 36 a held connection refuses the server with a bare `RemoteException` (no
+/// "already registered"), so the server says `connect`. The device is asked who holds it, and a
+/// running uiautomator makes the refusal `busy`, named, instead of a stack trace.
+#[cfg(unix)]
+#[test]
+fn a_connect_refusal_while_uiautomator_runs_names_it() {
+    let d = FakeDevice::new("connect-held");
+    d.set("probe.1", "api 36\npushed\n");
+    d.set("probe", "api 36\npushed\n--ps--\n  PID ARGS\n 4902 uiautomator\n");
+    d.set("log", "simee-ui error connect: UiAutomation didn't connect: RemoteException: Remote stack trace: at x\n");
+    let err = d.adb.ui_start_with(&no_build).expect_err("held");
+    assert!(err.contains("another UiAutomation client holds") && err.contains("running now: 4902 uiautomator"), "{err}");
+    assert!(!err.contains("RemoteException"), "{err}");
+    // With no holder on the device, the server's own words stay.
+    let d = FakeDevice::new("connect-other");
+    d.set("probe", "api 36\npushed\n");
+    d.set("log", "simee-ui error connect: UiAutomation didn't connect: SecurityException: x\n");
+    let err = d.adb.ui_start_with(&no_build).expect_err("refused");
+    assert!(err.contains("SecurityException") && !err.contains("holds"), "{err}");
 }
 
 /// What a killed start left behind goes before the next start: start logs and pushed dexes over a

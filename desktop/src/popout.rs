@@ -1654,7 +1654,7 @@ fn poll_hud(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         if let Some(app) = &w.app
             && let Err(e) = app.set_menu(menu(w.frame_rate).iter().map(MenuEntry::item))
         {
-            eprintln!("simee-desktop: pop-out View menu: {e}");
+            dlog!("simee-desktop: pop-out View menu: {e}");
         }
         let mut hub = w.hub.borrow_mut();
         hub.frame_rates.push((udid, w.frame_rate));

@@ -349,7 +349,7 @@ pub fn restore(s: &mut State, mut store: Store) {
     sanitize(&mut store.current);
     let c = &store.current;
     if let Err(why) = c.apply_emu_ports() {
-        eprintln!("simee: {why}");
+        dlog!("simee: {why}");
     }
     crate::android::set_gpu_metal(c.android_gpu_metal);
     // What the saved settings change from the defaults, so the next "it hid on its own" can
@@ -721,7 +721,7 @@ fn handle(side: Side, t: Theme) -> El {
 /// Logs `change`: on stderr, the app's log (not in tests), and in [`Panes::changes`].
 pub fn note(p: &mut Panes, change: Change) {
     if !cfg!(test) {
-        eprintln!("simee-desktop: panes: {change}");
+        dlog!("simee-desktop: panes: {change}");
     }
     p.changes.push(change);
     if p.changes.len() > KEPT_CHANGES {
@@ -1122,7 +1122,7 @@ fn sync_menu(s: &mut State) {
         if let Some(app) = cell.borrow().as_ref()
             && let Err(e) = app.set_menu(menu(s).iter().chain(&app_menu()).chain([&crate::shortcuts::menu()]).map(MenuEntry::item))
         {
-            eprintln!("simee-desktop: View menu: {e}");
+            dlog!("simee-desktop: View menu: {e}");
         }
     });
 }
