@@ -14,6 +14,7 @@ pub mod compose_export;
 pub mod conflict;
 pub mod contract;
 mod derive;
+pub mod embed_export;
 pub mod events;
 mod export_common;
 mod fields;
