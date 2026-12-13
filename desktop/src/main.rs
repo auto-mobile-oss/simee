@@ -1356,8 +1356,7 @@ fn setup(s: &mut State, waker: Waker) {
         s.offline = true;
         return;
     }
-    s.android_backend = Some(sim_android::Android::from_env());
-    s.booter = Some(live_booter(s.android_backend.clone()));
+    connect_android(s);
     // Devices are listed on the scanner thread, so the window paints before the simulator
     // service has answered. Android devices start and stop outside this window (the CLI,
     // AutoMobile, a crash): it rescans every two seconds, following the selected device's
@@ -2106,6 +2105,16 @@ fn boot(s: &mut State, udids: &[String]) {
             s.stopping.forget(udid);
         }
     }
+}
+
+/// Makes the live window's Android backend and booter from the environment and the saved SDK
+/// location; again after one is chosen on the empty state (#2385). Headless windows keep theirs.
+pub(crate) fn connect_android(s: &mut State) {
+    if s.offline || headless() {
+        return;
+    }
+    s.android_backend = Some(sim_android::Android::from_env());
+    s.booter = Some(live_booter(s.android_backend.clone()));
 }
 
 /// What boots a device in the live window: the simulator service for iOS, the emulator for an AVD.

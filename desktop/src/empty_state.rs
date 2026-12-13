@@ -65,13 +65,26 @@ pub type Choose = fn(&str) -> Result<Option<String>, String>;
 
 /// The host's folder dialog ([`crate::host_terms::Host::pick_folder_command`]).
 fn host_dialog(prompt: &str) -> Result<Option<String>, String> {
-    let (program, args) = crate::host_terms::HOST.pick_folder_command(prompt);
+    let (program, args, env) = crate::host_terms::HOST.pick_folder_command(prompt);
     let out = std::process::Command::new(program)
         .args(args)
+        .envs(env)
         .output()
         .map_err(|e| format!("can't open a folder dialog ({program}: {e}); run `simee tooling_sdk path=<folder>` instead"))?;
-    // A cancelled dialog exits non-zero or prints nothing; either is no choice.
-    Ok(crate::host_terms::parse_folder(&String::from_utf8_lossy(&out.stdout)))
+    dialog_answer(out.status.success(), &String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
+}
+
+/// What a finished dialog chose: a folder, nothing (cancelled), or why it failed. A cancel exits
+/// non-zero with no output (zenity) or says so on stderr (osascript's "User canceled.").
+fn dialog_answer(ok: bool, stdout: &str, stderr: &str) -> Result<Option<String>, String> {
+    if let Some(folder) = crate::host_terms::parse_folder(stdout) {
+        return Ok(Some(folder));
+    }
+    let why = stderr.trim();
+    if ok || why.is_empty() || why.to_lowercase().contains("cancel") {
+        return Ok(None);
+    }
+    Err(format!("the folder dialog failed: {why}"))
 }
 
 /// What a finished pick says.
@@ -117,6 +130,8 @@ pub struct SdkPick {
     busy: bool,
     /// What the last pick said, shown under the empty state's cause.
     pub message: Option<String>,
+    /// Which variable wins over a saved folder, read once.
+    env_note: Option<String>,
 }
 
 impl Default for SdkPick {
@@ -127,7 +142,15 @@ impl Default for SdkPick {
 
 impl SdkPick {
     pub fn with(choose: Choose, call: crate::health::Call) -> SdkPick {
-        SdkPick { choose, call, waker: None, done: Arc::default(), busy: false, message: None }
+        SdkPick {
+            choose,
+            call,
+            waker: None,
+            done: Arc::default(),
+            busy: false,
+            message: None,
+            env_note: env_note(|k| std::env::var(k).ok()),
+        }
     }
 
     pub fn connect(&mut self, waker: rune::Waker) {
@@ -173,6 +196,8 @@ impl SdkPick {
 pub fn drain(s: &mut crate::State) -> bool {
     let Some(picked) = s.sdk_pick.take() else { return false };
     if picked.saved {
+        // The window's own Android backend and booter were made without an SDK.
+        crate::connect_android(s);
         s.rescan();
     }
     true
@@ -230,7 +255,7 @@ pub fn current(s: &crate::State) -> Empty {
 /// The device list's empty state: the cause, then its button.
 pub fn view(s: &crate::State, t: Theme) -> El {
     let e = current(s);
-    let notes = [s.sdk_pick.message.clone(), (e.cause == Cause::NoSdk).then(|| env_note(|k| std::env::var(k).ok())).flatten()];
+    let notes = [s.sdk_pick.message.clone(), (e.cause == Cause::NoSdk).then(|| s.sdk_pick.env_note.clone()).flatten()];
     let button = row()
         .key("empty-state-action")
         .role("button")
@@ -388,6 +413,14 @@ mod tests {
     }
 
     /// A pick started from the state finishes through [`drain`], which shows its message.
+    #[test]
+    fn a_dialog_that_failed_says_why_and_a_cancel_is_no_choice() {
+        assert_eq!(dialog_answer(true, "/sdk/\n", ""), Ok(Some("/sdk".into())));
+        assert_eq!(dialog_answer(false, "", ""), Ok(None));
+        assert_eq!(dialog_answer(false, "", "execution error: User canceled. (-128)"), Ok(None));
+        assert!(dialog_answer(false, "", "zenity: cannot open display").unwrap_err().contains("cannot open display"));
+    }
+
     #[test]
     fn drain_shows_a_finished_picks_message() {
         let mut s = crate::init();

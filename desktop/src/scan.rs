@@ -91,6 +91,16 @@ impl std::fmt::Display for ScanError {
     }
 }
 
+/// With no SDK found yet, resolves again through `resolve`: a folder chosen on the empty state
+/// (`tooling_sdk`) takes effect without a restart (#2385). Returns whether it looked.
+fn refresh_sdk(android: &mut sim_android::Android, resolve: impl FnOnce() -> sim_android::Android) -> bool {
+    let missing = android.env.sdk_root.is_none();
+    if missing {
+        *android = resolve();
+    }
+    missing
+}
+
 /// Scans every iOS device and AVD; resolves `selected` when it's an AVD.
 fn scan(ctx: Result<&Context, &ScanError>, android: &sim_android::Android, scope: &mut scope::Scope, selected: Option<&str>) -> Scan {
     let mut out = Scan { selected: selected.map(str::to_owned), began: Some(std::time::Instant::now()), ..Scan::default() };
@@ -187,9 +197,7 @@ impl Scanner {
             move |selected: Option<&str>| {
                 // No SDK yet: look again, so a folder chosen on the empty state (`tooling_sdk`)
                 // takes effect without a restart (#2385).
-                if android.env.sdk_root.is_none() {
-                    android = sim_android::Android::from_env();
-                }
+                refresh_sdk(&mut android, sim_android::Android::from_env);
                 match &mut scope {
                     Ok(scope) => scan(ctx.as_ref(), &android, scope, selected),
                     Err(e) => Scan { selected: selected.map(str::to_owned), error: Some(ScanError::other(e.clone())), ..Scan::default() },
@@ -303,6 +311,23 @@ mod tests {
     /// `SIMEE_ANDROID_SERIALS` lists only the AVDs running on those serials, `SIMEE_ANDROID_AVDS`
     /// the AVDs it names, and a custom AVD home lists only its AVDs; iOS comes from the set the
     /// service opened.
+    /// A scan with no SDK says so; after the SDK appears the next scan uses it, and one that has
+    /// an SDK never resolves again.
+    #[test]
+    fn a_scan_after_an_sdk_is_chosen_uses_it() {
+        let root = std::env::temp_dir().join(format!("scan-refresh-{}", std::process::id()));
+        let with =
+            |sdk: Option<std::path::PathBuf>| sim_android::Android::new(sim_android::Env { sdk_root: sdk, avd_home: root.join("avds") });
+        let mut android = with(None);
+        let ctx = Err(ScanError::other("no simulator service"));
+        let first = scan(ctx.as_ref(), &android, &mut scope::Scope::default(), None);
+        assert!(first.sdk_missing);
+        assert!(refresh_sdk(&mut android, || with(Some(root.join("sdk")))));
+        let after = scan(ctx.as_ref(), &android, &mut scope::Scope::default(), None);
+        assert!(!after.sdk_missing, "the picked SDK is in use");
+        assert!(!refresh_sdk(&mut android, || panic!("an SDK is known: no second lookup")));
+    }
+
     #[test]
     fn the_scope_limits_the_android_list() {
         let root = std::env::temp_dir().join(format!("desktop-scan-scope-{}", std::process::id()));
