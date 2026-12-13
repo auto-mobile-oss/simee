@@ -4,6 +4,7 @@
 
 the JSON-lines unix socket API:
 
+- `a11y_audit.rs` (`a11y_audit` on both platforms, #672: the tree rules and the per-element contrast over one read and one screenshot, named baselines under the state directory, `baseline_diff` and `fail_on`; tests in `a11y_audit_tests.rs`)
 - `add_files.rs` (`add_files` on both platforms, #3047: documents from host files checked by name and first bytes (`sim_core::documents`); Android through `android_media`'s push, scan and media store read into `/sdcard/Download` or `/sdcard/Documents`, stock `content` or native through simee's guest agent's provider calls (API 30+); iOS a copy into the Files app's On My iPhone, the app group container of `group.com.apple.FileProvider.LocalStorage`, listed back; tests in `add_files/tests.rs`)
 - `android_car_prepare.rs` (`car_prepare` on Android, #3354: a directory of Android Auto's APKs, the splits the phone needs picked, their signer checked against the installed copy, then installed through `install`'s two backends; each step `applied` or `already-done`, run on a `Phone` trait a fake stands in for)
 - `android_content.rs` (`content` on Android, #2476: a content provider's query, insert, update, delete and call over adb's `content` command, output read for the failures it exits 0 on (stock, `user: current` resolved with `am get-current-user`), or through simee's guest agent's IContentProvider calls (native, #2775, API 30+); parsing in `sim_core::content_provider`)

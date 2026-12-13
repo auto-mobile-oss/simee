@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::{A11yNode, Bounds, Role};
@@ -28,7 +28,7 @@ pub const MIN_TARGET: f64 = 44.0;
 /// How far a label may sit from its input, in dp/pt (`LABEL_GAP_DP`).
 pub const LABEL_GAP: f64 = 50.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Rule {
     #[serde(rename = "missing-content-description")]
     MissingContentDescription,
@@ -36,16 +36,26 @@ pub enum Rule {
     TouchTargetTooSmall,
     #[serde(rename = "unlabeled-form-input")]
     UnlabeledFormInput,
+    /// 1.4.3, judged from pixels inside an element's bounds: `sim_core::a11y_contrast` makes these.
+    #[serde(rename = "insufficient-contrast")]
+    InsufficientContrast,
 }
 
 impl Rule {
-    pub const ALL: [Rule; 3] = [Rule::MissingContentDescription, Rule::TouchTargetTooSmall, Rule::UnlabeledFormInput];
+    pub const ALL: [Rule; 4] =
+        [Rule::MissingContentDescription, Rule::TouchTargetTooSmall, Rule::UnlabeledFormInput, Rule::InsufficientContrast];
+
+    /// A rule by its name (`missing-content-description`, ...).
+    pub fn parse(name: &str) -> Option<Rule> {
+        Rule::ALL.into_iter().find(|r| r.as_str() == name)
+    }
 
     pub fn as_str(self) -> &'static str {
         match self {
             Rule::MissingContentDescription => "missing-content-description",
             Rule::TouchTargetTooSmall => "touch-target-too-small",
             Rule::UnlabeledFormInput => "unlabeled-form-input",
+            Rule::InsufficientContrast => "insufficient-contrast",
         }
     }
 
@@ -55,6 +65,7 @@ impl Rule {
             Rule::MissingContentDescription => "1.1.1",
             Rule::TouchTargetTooSmall => "2.5.5",
             Rule::UnlabeledFormInput => "3.3.2",
+            Rule::InsufficientContrast => "1.4.3",
         }
     }
 
@@ -85,8 +96,21 @@ pub struct Finding {
     /// The measured size in whole dp/pt, rounded down (touch targets only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<(u32, u32)>,
+    /// The measured colors and ratio (contrast only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contrast: Option<Contrast>,
     /// Stable across reads of the same tree: a hash of the rule and the element's identity.
     pub fingerprint: String,
+}
+
+/// How an element's text measured against the background behind it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Contrast {
+    pub ratio: f64,
+    pub required: f64,
+    /// `#rrggbb`.
+    pub foreground: String,
+    pub background: String,
 }
 
 /// A rule (or part of one) the audit could not run, and why.
@@ -122,6 +146,12 @@ pub fn android_scale(density_dpi: u32) -> Option<f64> {
 
 /// Runs the three rules over a tree. `px_per_unit` is the pixels per dp/pt, `None` when unknown.
 pub fn audit(root: &A11yNode, px_per_unit: Option<f64>) -> Report {
+    let (findings, not_evaluated) = evaluate(root, px_per_unit);
+    cap(findings, not_evaluated)
+}
+
+/// The tree rules' findings before the cap and what they couldn't evaluate: what a baseline records.
+pub fn evaluate(root: &A11yNode, px_per_unit: Option<f64>) -> (Vec<Finding>, Vec<NotEvaluated>) {
     let scale = px_per_unit.filter(|s| s.is_finite() && *s > 0.0);
     let mut nodes = Vec::new();
     collect(root, &mut nodes);
@@ -129,7 +159,7 @@ pub fn audit(root: &A11yNode, px_per_unit: Option<f64>) -> Report {
     let mut not_evaluated = Vec::new();
     findings.extend(touch_targets(&nodes, scale, &mut not_evaluated));
     findings.extend(unlabeled_inputs(&nodes, scale, &mut not_evaluated));
-    cap(findings, not_evaluated)
+    (findings, not_evaluated)
 }
 
 /// Orders by severity (stable) and applies [`MAX_FINDINGS`].
@@ -151,7 +181,8 @@ pub fn cap(mut findings: Vec<Finding>, not_evaluated: Vec<NotEvaluated>) -> Repo
     Report { findings, summary, truncated, not_evaluated }
 }
 
-fn collect<'a>(n: &'a A11yNode, out: &mut Vec<&'a A11yNode>) {
+/// Every node, parents before children.
+pub fn collect<'a>(n: &'a A11yNode, out: &mut Vec<&'a A11yNode>) {
     out.push(n);
     for c in &n.children {
         collect(c, out);
@@ -183,7 +214,7 @@ fn missing_descriptions(nodes: &[&A11yNode]) -> Vec<Finding> {
         })
         .map(|n| {
             let kind = class(n).map_or_else(|| n.role.as_str().to_string(), str::to_string);
-            finding(Rule::MissingContentDescription, n, format!("Interactive element ({kind}) lacks an accessible label"), None)
+            finding(Rule::MissingContentDescription, n, format!("Interactive element ({kind}) lacks an accessible label"), None, None)
         })
         .collect()
 }
@@ -215,7 +246,7 @@ fn touch_targets(nodes: &[&A11yNode], scale: Option<f64>, not_evaluated: &mut Ve
         if f64::from(b.width) < min_px || f64::from(b.height) < min_px {
             let (w, h) = ((f64::from(b.width) / scale).floor() as u32, (f64::from(b.height) / scale).floor() as u32);
             let message = format!("Touch target is too small: {w}x{h} (minimum: 44x44)");
-            out.push(finding(rule, n, message, Some((w, h))));
+            out.push(finding(rule, n, message, Some((w, h)), None));
         }
     }
     if boxless > 0 {
@@ -268,7 +299,7 @@ fn unlabeled_inputs(nodes: &[&A11yNode], scale: Option<f64>, not_evaluated: &mut
         let nearest = labels.iter().map(|l| gap(&b, l)).fold(f64::INFINITY, f64::min);
         if nearest > gate {
             let kind = class(n).map_or_else(|| n.role.as_str().to_string(), str::to_string);
-            out.push(finding(rule, n, format!("Form input ({kind}) lacks an accessible label"), None));
+            out.push(finding(rule, n, format!("Form input ({kind}) lacks an accessible label"), None, None));
         }
     }
     if boxless > 0 {
@@ -284,7 +315,8 @@ fn gap(a: &Bounds, b: &Bounds) -> f64 {
     f64::from(dx).hypot(f64::from(dy))
 }
 
-fn finding(rule: Rule, n: &A11yNode, message: String, size: Option<(u32, u32)>) -> Finding {
+/// A finding on `n`.
+pub fn finding(rule: Rule, n: &A11yNode, message: String, size: Option<(u32, u32)>, contrast: Option<Contrast>) -> Finding {
     Finding {
         rule,
         severity: rule.severity(),
@@ -292,6 +324,7 @@ fn finding(rule: Rule, n: &A11yNode, message: String, size: Option<(u32, u32)>) 
         node: n.id.clone(),
         message,
         size,
+        contrast,
         fingerprint: fingerprint(rule, n),
     }
 }

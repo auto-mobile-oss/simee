@@ -1283,6 +1283,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          element is null when the pixel is outside every element. Reads the whole tree to answer, so it costs what a11y_tree does",
     ),
     (
+        "a11y_audit",
+        "device, app?, rules?, baseline?, mode?(compare|record), fail_on?(error|warning|never), display?(main); iOS: set?, backend?(auto|native|stock)",
+        "WCAG rules over the screen's accessibility tree and the screenshot taken with it (#672), the same rules, thresholds and result shape on both platforms: missing-content-description (1.1.1), \
+         touch-target-too-small (2.5.5, 44 dp or pt, from the device's own scale), unlabeled-form-input (3.3.2) and insufficient-contrast (1.4.3, `contrast_check`'s estimator run inside each text element's bounds). \
+         Each finding has rule, severity (error, warning), criterion, node (its a11y_tree id), message, fingerprint (stable across reads of an unchanged screen) and size or contrast {ratio, required, foreground, background}; \
+         errors come first and at most 50 are listed (truncated says what was left out). rules narrows the run to the named ones. A rule that couldn't run says why in not_evaluated (an unknown scale). \
+         baseline names a baseline kept in simee's state directory: mode record saves the run's findings and passes; mode compare (the default with a baseline) adds baseline_diff {new, fixed, unchanged} and fails on new findings only. \
+         passed is false when a finding at fail_on (error by default; warning also fails on warnings; never) is present, or new against the baseline. Not yet: Dynamic Type or font-scale sweeps (text_sizes), appearance both, a region, \
+         WCAG level, and the findings boxed on a screenshot. Reads like a11y_tree (iOS: through observe's helper, or with backend stock the host's accessibility translator; Android: `uiautomator dump`, about 2 s) and takes one screenshot. \
+         Answers {source, passed, fail_on, findings, summary, truncated?, not_evaluated, scale?, baseline?, baseline_diff?}",
+    ),
+    (
         "tap",
         "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock); iOS: set?, panel?, repair?",
         "Tap at pixels, held hold_ms (default: iOS 10, Android 8)",
@@ -3411,6 +3423,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "contrast_check",
     "a11y_tree",
     "a11y_element",
+    "a11y_audit",
     "tap",
     "swipe",
     "scroll",

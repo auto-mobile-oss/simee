@@ -634,6 +634,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "a11y_element",
         "{source: \"ax\"|\"uiautomator\", read_ms: number, x: number, y: number, element: object|null, ancestors: [object], center?: {x: number, y: number}}",
     ),
+    (
+        "a11y_audit",
+        r#"{source: string, passed: boolean, fail_on: "error"|"warning"|"never", findings: [object], summary: {*: number}, truncated?: {total: number, omitted: number, omitted_by_rule: {*: number}}, not_evaluated: [{rule: string, reason: string}], scale?: number, baseline?: {name: string, mode: "record"|"compare"}, baseline_diff?: {new: [object], fixed: [object], unchanged: number}, backend_used?: string, fallback_reason?: string}"#,
+    ),
     ("tap", r#"null|{backend_used: string, fallback_reason?: string}"#),
     ("swipe", r#"null|{backend_used: string, fallback_reason?: string}"#),
     ("scroll", "{strokes: number, via: string}"),
