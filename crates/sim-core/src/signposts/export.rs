@@ -3,7 +3,7 @@
 //!
 //! The trace is a hand-written `Trace { repeated TracePacket packet = 1; }` (field numbers from
 //! Perfetto's `protos/perfetto/trace/*.proto`, the ones [`crate::perfetto`]'s reader walks), on the
-//! boot clock in nanoseconds, which is the host uptime clock the signpost times are on. One
+//! `CLOCK_BOOTTIME` in nanoseconds (the id sim-trace's reader and sim-recording's export use) holding the host uptime seconds the signpost times are on; a viewer shows them relative to the trace's start. One
 //! process track per pid (`<pid>`), under it lanes `lane N`: slices on one track must nest, so an
 //! interval goes to the first lane whose open slices contain it, or a new lane. An unpaired end is
 //! an instant named `<name> (unpaired end)`; a begin still open at the stop is a slice ended at the
@@ -77,7 +77,7 @@ fn packet(timestamp: Option<u64>, body: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
     out
 }
 
-fn descriptor(uuid: u64, name: &str, parent: Option<(u64, ())>, pid: Option<u32>) -> Vec<u8> {
+fn descriptor(uuid: u64, name: &str, parent: Option<u64>, pid: Option<u32>) -> Vec<u8> {
     packet(None, |out| {
         let mut d = Vec::new();
         int(&mut d, DESC_UUID, uuid);
@@ -87,7 +87,7 @@ fn descriptor(uuid: u64, name: &str, parent: Option<(u64, ())>, pid: Option<u32>
             int(&mut p, 1, u64::from(pid));
             bytes(&mut d, DESC_PROCESS, &p);
         }
-        if let Some((parent, ())) = parent {
+        if let Some(parent) = parent {
             int(&mut d, DESC_PARENT, parent);
         }
         bytes(out, PACKET_TRACK_DESCRIPTOR, &d);
@@ -147,10 +147,12 @@ pub fn perfetto(c: &Collected, stop_s: f64) -> Vec<u8> {
 
     // (pid -> lanes, each the stack of end times of its open slices)
     let mut lanes: BTreeMap<u32, Vec<Vec<u64>>> = BTreeMap::new();
-    // (ts, 0 = end, 1 = begin/instant, packet): at one instant an end comes before a begin.
-    let mut timed: Vec<(u64, u8, Vec<u8>)> = Vec::new();
+    // (ts, group, seq, packet). At one instant: ends of slices that began earlier (group 0), then
+    // begins and instants in outer-first order (1), then the ends of zero-length slices, innermost
+    // first (2), so a slice's own end always follows its own begin.
+    let mut timed: Vec<(u64, u8, usize, Vec<u8>)> = Vec::new();
     let uuid = |pid: u32, lane: usize| (lane as u64 + 1) << 32 | u64::from(pid);
-    for s in &slices {
+    for (n, s) in slices.iter().enumerate() {
         let stacks = lanes.entry(s.pid).or_default();
         let lane = stacks
             .iter_mut()
@@ -166,8 +168,9 @@ pub fn perfetto(c: &Collected, stop_s: f64) -> Vec<u8> {
             });
         stacks[lane].push(s.end);
         let track = uuid(s.pid, lane + 1);
-        timed.push((s.begin, 1, event(s.begin, TYPE_BEGIN, track, Some(&s.name), &s.category)));
-        timed.push((s.end, 0, event(s.end, TYPE_END, track, None, "")));
+        timed.push((s.begin, 1, n, event(s.begin, TYPE_BEGIN, track, Some(&s.name), &s.category)));
+        let end = if s.end == s.begin { (2, usize::MAX - n) } else { (0, n) };
+        timed.push((s.end, end.0, end.1, event(s.end, TYPE_END, track, None, "")));
     }
     let mut instants = Vec::new();
     for e in &c.events {
@@ -176,21 +179,21 @@ pub fn perfetto(c: &Collected, stop_s: f64) -> Vec<u8> {
     for e in &c.unpaired_ends {
         instants.push((e.pid, ns(e.at_s), format!("{} (unpaired end)", e.name), format!("{}:{}", e.subsystem, e.category)));
     }
-    for (pid, at, name, category) in instants {
+    for (n, (pid, at, name, category)) in instants.into_iter().enumerate() {
         lanes.entry(pid).or_default();
-        timed.push((at, 1, event(at, TYPE_INSTANT, uuid(pid, 0), Some(&name), &category)));
+        timed.push((at, 1, slices.len() + n, event(at, TYPE_INSTANT, uuid(pid, 0), Some(&name), &category)));
     }
-    timed.sort_by_key(|(t, order, _)| (*t, *order));
+    timed.sort_by_key(|(t, group, seq, _)| (*t, *group, *seq));
 
     let mut out = Vec::new();
     let mut add = |p: &[u8]| bytes(&mut out, 1, p);
     for (pid, stacks) in &lanes {
         add(&descriptor(uuid(*pid, 0), &format!("pid {pid}"), None, Some(*pid)));
         for lane in 0..stacks.len() {
-            add(&descriptor(uuid(*pid, lane + 1), &format!("lane {}", lane + 1), Some((uuid(*pid, 0), ())), None));
+            add(&descriptor(uuid(*pid, lane + 1), &format!("lane {}", lane + 1), Some(uuid(*pid, 0)), None));
         }
     }
-    for (_, _, p) in &timed {
+    for (_, _, _, p) in &timed {
         add(p);
     }
     out
@@ -275,6 +278,34 @@ mod tests {
         // Each pid has its own process track: 7 has the slices, 8 only the event.
         let pids: std::collections::BTreeSet<u64> = t.track_events.iter().map(|e| e.track & 0xffff_ffff).collect();
         assert_eq!(pids, [7, 8].into());
+    }
+
+    #[test]
+    fn zero_length_slices_begin_before_they_end() {
+        // Alone, and inside a parent that begins at the same instant; an open begin at a stop
+        // that is not after it is zero-length too.
+        let c = collected(&[
+            line("begin", 1, "parent", 10, 7),
+            line("begin", 2, "child", 10, 7),
+            line("end", 2, "child", 10, 7),
+            line("end", 1, "parent", 30, 7),
+            line("begin", 3, "blip", 40, 7),
+            line("end", 3, "blip", 40, 7),
+            line("begin", 4, "stuck", 50, 7),
+        ]);
+        let t = read(&perfetto(&c, 0.05)).expect("trace");
+        assert_eq!(t.track_events.len(), 8);
+        assert_nests(&t);
+        let seq: Vec<(&str, Phase)> = t.track_events.iter().map(|e| (&*e.name, e.phase)).collect();
+        assert_eq!(&seq[..3], [("parent", Phase::Begin), ("child", Phase::Begin), ("", Phase::End)]);
+        assert_eq!(&seq[4..6], [("blip", Phase::Begin), ("", Phase::End)]);
+        assert_eq!(&seq[6..], [("stuck (open)", Phase::Begin), ("", Phase::End)]);
+        // The zero-length parent with a zero-length child: innermost ends first.
+        let c =
+            collected(&[line("begin", 1, "p", 5, 7), line("begin", 2, "q", 5, 7), line("end", 2, "q", 5, 7), line("end", 1, "p", 5, 7)]);
+        let t = read(&perfetto(&c, 1.0)).expect("trace");
+        assert_nests(&t);
+        assert_eq!(t.track_events.len(), 4);
     }
 
     #[test]
