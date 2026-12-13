@@ -279,6 +279,7 @@ fn the_android_page_picks_the_sdk_folder() {
     cmd(&mut rt, ',');
     press(&mut rt, "settings-tab-android");
     assert!(info(&rt, "settings-android-sdk-note").is_some());
+    assert!(info(&rt, "settings-android-sdk-now").is_some(), "the SDK in use, or that none is");
     assert!(info(&rt, "settings-android-sdk-env").is_some(), "the winning variable is named");
     assert!(info(&rt, "settings-android-sdk-said").is_none(), "nothing picked yet");
     press(&mut rt, "settings-android-sdk-choose");

@@ -198,7 +198,7 @@ pub fn drain(s: &mut crate::State) -> bool {
     if picked.saved {
         // The window's own Android backend and booter were made without an SDK.
         crate::connect_android(s);
-        s.rescan();
+        s.rescan_sdk();
     }
     true
 }

@@ -181,6 +181,8 @@ pub struct Facts {
     /// What the last SDK folder pick said, and which variable wins over a saved folder.
     pub sdk_message: Option<String>,
     pub sdk_env: Option<String>,
+    /// The SDK the last scan used.
+    pub sdk_root: Option<PathBuf>,
     /// Where this window serves the API, or why it couldn't.
     pub socket: Option<String>,
     pub socket_error: Option<String>,
@@ -201,6 +203,7 @@ pub fn facts(s: &State) -> Facts {
         ports_now: s.settings_ui.ports_now.clone(),
         sdk_message: s.sdk_pick.message.clone(),
         sdk_env: s.sdk_pick.env_note.clone(),
+        sdk_root: s.scan.sdk_root.clone(),
         socket: s.socket.clone(),
         socket_error: s.socket_error.clone(),
         settings_file: s.prefs.path().map(std::path::Path::to_path_buf),
@@ -1369,16 +1372,18 @@ fn android<W: Host>(m: &Model, t: Theme) -> El {
     } else {
         "emu's Metal renderer, whose frames this window shows zero-copy, needs macOS: boots here use the default renderer."
     };
+    let in_use = match &f.sdk_root {
+        Some(p) => format!("In use now: {}", p.display()),
+        None => "No Android SDK found.".to_owned(),
+    };
     let mut sdk = vec![
         row()
             .gap(8.0)
             .child(button::<W>("android-sdk-choose", "Choose SDK folder…", true, t, |m| m.outbox.push(Change::ChooseSdkFolder))),
-        note(
-            "android-sdk-note",
-            "The Android SDK simee, the CLI and the MCP server use, saved in simee's own config. ANDROID_HOME and ANDROID_SDK_ROOT win over it.",
-            t,
-        ),
+        note("android-sdk-now", in_use, t),
+        note("android-sdk-note", "The Android SDK the desktop app, the CLI and the MCP server use, saved in simee's own config.", t),
     ];
+    // The variable's note says it wins, so no fixed sentence says it again.
     if let Some(env) = &f.sdk_env {
         sdk.push(note("android-sdk-env", env.clone(), t));
     }
