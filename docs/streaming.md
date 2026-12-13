@@ -403,7 +403,9 @@ fails `stream_start` with `unsupported: this build of simee has no H.264 encoder
 ... --features openh264`, leaving nothing running.
 
 **Release builds.** Owner decision, 2026-12-12 (#3657): the Linux and Windows `simee` release
-binaries and the Linux desktop ship OpenH264 built from source, the code path above. The feature
+binaries and the Linux desktop will ship OpenH264 built from source, the code path above, once
+`release.yml` builds with `--features openh264` (#3657); until then, `cargo install simee --features
+openh264` as above. The feature
 stays off in a plain `cargo build`, because of the C++ toolchain it needs (`g++`, and `nasm` on
 x86_64) and because `scripts/check.sh`'s Linux cross-clippy from macOS stops in `openh264-sys2`'s
 build script with it on. `simee-api` and `simee` forward the feature (`simee-api/openh264`,
