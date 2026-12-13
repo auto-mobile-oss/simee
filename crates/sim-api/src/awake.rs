@@ -428,6 +428,7 @@ mod tests {
         run("device_lease", json!({"action": "renew", "owner": "a", "ttl_s": 0.05})).expect("a renews");
         std::thread::sleep(Duration::from_millis(100));
         run("device_lease", json!({"action": "acquire", "owner": "b"})).expect("b acquires");
+        assert_eq!(std::fs::read_to_string(&night).expect("night").trim(), "no", "b's acquire put back a's dark");
         run("appearance", json!({"mode": "dark", "owner": "b"})).expect("b's dark");
         // The maintainer's tick, reaching the same AVDs.
         let mut tick = Session::with_android(backend);
