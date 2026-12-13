@@ -28,6 +28,65 @@ pub const MIN_TARGET: f64 = 44.0;
 /// How far a label may sit from its input, in dp/pt (`LABEL_GAP_DP`).
 pub const LABEL_GAP: f64 = 50.0;
 
+/// The WCAG conformance level the contrast thresholds come from (`level`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Level {
+    /// 1.4.3: 4.5:1 for text, 3:1 for large text and components.
+    #[default]
+    Aa,
+    /// 1.4.6: 7:1 for text, 4.5:1 for large text. Components stay at 3:1 (1.4.11 has no AAA).
+    Aaa,
+}
+
+impl Level {
+    pub fn parse(s: &str) -> Result<Level, String> {
+        match s {
+            "aa" => Ok(Level::Aa),
+            "aaa" => Ok(Level::Aaa),
+            other => Err(format!("unknown level `{other}` (aa or aaa)")),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Level::Aa => "aa",
+            Level::Aaa => "aaa",
+        }
+    }
+
+    /// The criterion contrast findings cite at this level.
+    pub fn contrast_criterion(self) -> &'static str {
+        match self {
+            Level::Aa => "1.4.3",
+            Level::Aaa => "1.4.6",
+        }
+    }
+
+    /// The least ratio for text (`large` is 18 pt and over).
+    pub fn text_ratio(self, large: bool) -> f64 {
+        match (self, large) {
+            (Level::Aa, false) => 4.5,
+            (Level::Aaa, false) => 7.0,
+            (Level::Aa, true) => 3.0,
+            (Level::Aaa, true) => 4.5,
+        }
+    }
+}
+
+/// Keeps the findings whose element's box shares area with `region` (screen pixels, as the tree's
+/// bounds): an element partly inside counts whole, one with no box or none inside doesn't.
+pub fn retain_in_region(findings: &mut Vec<Finding>, root: &A11yNode, region: &Bounds) {
+    let inside: BTreeSet<String> = nodes_in_region(root, region).into_iter().collect();
+    findings.retain(|f| inside.contains(&f.node));
+}
+
+/// The ids of the elements whose box shares area with `region`.
+pub fn nodes_in_region(root: &A11yNode, region: &Bounds) -> Vec<String> {
+    let mut nodes = Vec::new();
+    collect(root, &mut nodes);
+    nodes.iter().filter(|n| n.bounds.is_some_and(|b| b.intersects(region))).map(|n| n.id.clone()).collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Rule {
     #[serde(rename = "missing-content-description")]
