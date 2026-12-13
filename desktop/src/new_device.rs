@@ -1118,17 +1118,18 @@ fn options_step(s: &State, form: &Form, t: Theme) -> El {
         .child(facts)
 }
 
-/// The window over the main window while it's open.
-/// The Health button's label: what the empty catalog is missing (#2385).
+/// The Health button's label: what the empty catalog is missing (#2385). Health installs Android
+/// system images only; an iOS runtime comes from the command the status line names.
 fn install_label(platform: Platform, no_types: bool) -> &'static str {
     match (platform, no_types) {
         (Platform::Android, true) => "Open Health to check the Android SDK",
         (Platform::Android, false) => "Open Health to install a system image",
         (_, true) => "Open Health to check Xcode",
-        (_, false) => "Open Health to install a runtime",
+        (_, false) => "Open Health to check the host",
     }
 }
 
+/// The window over the main window while it's open.
 pub fn sheet(s: &State, t: Theme) -> Vec<El> {
     let Some(form) = &s.new_device.form else { return Vec::new() };
     let creating = form.busy == Some(CREATING);
@@ -1454,7 +1455,7 @@ mod tests {
         assert!(rt.find("new-device-open-health").is_none(), "a catalog that has runtimes offers nothing");
         type Case = (Call, Platform, &'static str);
         let cases: [Case; 4] = [
-            (no_runtimes, Platform::Ios, "Open Health to install a runtime"),
+            (no_runtimes, Platform::Ios, "Open Health to check the host"),
             (no_android_images, Platform::Android, "Open Health to install a system image"),
             (no_types, Platform::Ios, "Open Health to check Xcode"),
             (no_types, Platform::Android, "Open Health to check the Android SDK"),
@@ -1464,8 +1465,14 @@ mod tests {
             open_on(&mut rt, platform);
             assert!(form(&rt).error.is_some(), "{label}: the sheet says why");
             rt.frame(1.0 / 60.0);
-            assert_eq!(install_label(platform, form(&rt).types.is_empty()), label);
-            assert!(rt.find("new-device-open-health").is_some(), "{label}");
+            let shown = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("new-device-open-health")).and_then(|e| e.label);
+            assert_eq!(shown.as_deref(), Some(label));
+            if label.ends_with("host") {
+                assert!(
+                    form(&rt).error.as_deref().is_some_and(|e| e.contains("simee tooling setup --runtime iOS")),
+                    "the command is on the sheet"
+                );
+            }
             press(&mut rt, "new-device-open-health");
             assert!(rt.state.new_device.form.is_none(), "{label}: the sheet closed");
             assert_eq!(rt.state.layouts.page, Some(crate::sidebar::PaneId::Health), "{label}");

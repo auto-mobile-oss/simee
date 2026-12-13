@@ -7,8 +7,9 @@
 //! (the New device sheet, the Tooling and Health pages); nothing here installs anything itself.
 //! A missing Xcode or Android SDK points at the Health page (#2382), which says what `doctor`
 //! found and carries the fix; the New device sheet's own "no device types, images or runtimes" states use
-//! [`Fix::OpenHealth`] too: its `tooling_install` fix asks before it downloads, so no button runs
-//! `tooling_setup` or `tooling_xcode` directly.
+//! [`Fix::OpenHealth`] too: for Android its `tooling_install` fix asks before it downloads an
+//! image; Health has no iOS runtime fix, so there the sheet's status line names
+//! `simee tooling setup --runtime iOS`. No button runs `tooling_setup` or `tooling_xcode` directly.
 //! A missing SDK's button is a folder picker ([`SdkPick`]): the host's own dialog, then
 //! `tooling_sdk {path}` saves the folder for every front end, and the scanner looks for the SDK
 //! again, so the list fills without a restart. `ANDROID_HOME` and `ANDROID_SDK_ROOT` still win
