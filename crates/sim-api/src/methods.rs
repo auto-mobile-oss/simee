@@ -2111,12 +2111,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "hang_watch",
-        "device, bundle_id | pid, action?(start), since?; iOS: threshold_ms?(2000, at least 250), set?",
+        "device, bundle_id | pid, action?(start), since?; threshold_ms?(iOS 2000, at least 250; Android off, 500 to 4999), iOS: set?",
         "Watch a running app for hangs. iOS: start reads the main thread's scheduler state through libproc (a poll costs \
          microseconds; every second, or twice per threshold under 2 s) and, once it has been running at 50% of a core or \
          more for threshold_ms, captures its stack with the host's `sample`; finds CPU-bound stalls only. Android: start \
-         watches logcat for the system's own ANR of the app (about 5 s; takes no threshold_ms) and answers its main-thread stack \
-         from /data/anr (rooted images) or the DropBox *_anr entry, also in crash_reports. One event {seq, kind: \"hang\", \
+         watches logcat for the system's own ANR of the app (about 5 s) and answers its main-thread stack \
+         from /data/anr (rooted images) or the DropBox *_anr entry, also in crash_reports; with threshold_ms it also reads the \
+         main thread's /proc stat and schedstat over adb (no root, one call every half threshold, 0.25 to 1 s) and reports a \
+         stall under 5 s, without a stack. One event {seq, kind: \"hang\", \
          pid, stack} per stall. status lists the events after `since` (a seq); stop ends the watch and answers its events. \
          Android: one path (adb logcat and dumpsys dropbox; no native path yet, #2477)",
     ),

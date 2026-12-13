@@ -1004,7 +1004,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "hang_watch",
-        "{watching: boolean, pid: number, bundle_id: string|null, threshold_ms?: number, events?: [{seq: number, kind: string, pid: number, bundle_id: string|null, threshold_ms: number, stalled_ms: number, at_ms: number, stack: string|null, error: string|null}]}",
+        "{watching: boolean, pid: number, bundle_id: string|null, threshold_ms?: number, events?: [{seq: number, kind: string, source?: string, stall_kind?: string, pid: number, bundle_id: string|null, threshold_ms: number, stalled_ms?: number, at_ms: number, stack: string|null, error: string|null}]}",
     ),
     ("containers", "[{bundle_id: string, data: string|null, bundle: string|null, data_bytes: number, bundle_bytes: number}]"),
     ("ls", "[{name: string, dir: boolean, bytes: number}]"),
