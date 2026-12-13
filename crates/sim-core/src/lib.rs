@@ -277,6 +277,7 @@ pub mod tooling_cleanup;
 pub mod tooling_policy;
 pub mod touch_latency;
 pub mod ui_events;
+pub mod uikit_updates;
 pub mod vad;
 pub mod vendor_fix;
 pub mod vision;
