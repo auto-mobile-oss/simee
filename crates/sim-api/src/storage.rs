@@ -561,6 +561,11 @@ pub(crate) fn avd_snapshots(items: &[Item], sized: bool) -> Vec<Item> {
 /// Removes one emulator snapshot, after checking again that it is a plain directory directly in
 /// `<avd>/snapshots` and that its AVD isn't running. Returns the bytes it held.
 pub(crate) fn remove_avd_snapshot(item: &Item) -> Result<u64, String> {
+    remove_avd_snapshot_in(item, emu_avd::running_dir().as_deref())
+}
+
+/// [`remove_avd_snapshot`] looking for running emulators' advertisements in `running`.
+pub(crate) fn remove_avd_snapshot_in(item: &Item, running: Option<&Path>) -> Result<u64, String> {
     let path = item.path.as_deref().map(PathBuf::from).ok_or("it has no path")?;
     let snapshots = path.parent().ok_or("it has no parent directory")?;
     if snapshots.file_name().is_none_or(|n| n != "snapshots") {
@@ -570,7 +575,7 @@ pub(crate) fn remove_avd_snapshot(item: &Item) -> Result<u64, String> {
         return Err(format!("{} isn't a plain directory", path.display()));
     }
     if let Some(avd) = snapshots.parent()
-        && let Some(why) = running_avd(avd)
+        && let Some(why) = running_avd(avd, running)
     {
         return Err(why);
     }
@@ -579,11 +584,11 @@ pub(crate) fn remove_avd_snapshot(item: &Item) -> Result<u64, String> {
     Ok(bytes)
 }
 
-/// Why the AVD in `avd` (its `<name>.avd` directory) is running, or `None`: the emulator's own check,
-/// settled the way `delete` does.
-fn running_avd(avd: &Path) -> Option<String> {
+/// Why the AVD in `avd` (its `<name>.avd` directory) is running, or `None`: an emulator advertised
+/// in `running` (a `-read-only` boot holds no lock) or holding the AVD's lock, settled as `delete` does.
+fn running_avd(avd: &Path, running: Option<&Path>) -> Option<String> {
     let name = avd.file_stem()?.to_string_lossy().into_owned();
-    emu_avd::running_blocker(&name, avd, None).map(|_| format!("its AVD {name} is running: shut it down first"))
+    emu_avd::running_blocker(&name, avd, running).map(|_| format!("its AVD {name} is running: shut it down first"))
 }
 
 /// Removes a broken stub, after checking again that it is one: a plain (non-symlink) `.avd`
@@ -790,6 +795,14 @@ pub(crate) fn reclaim(items: &[Item], notes: &[String], o: &Options, now_unix: u
             false
         });
     }
+    // A snapshot goes with its AVD when both are chosen: counting it again would double its bytes.
+    let whole_avds: Vec<(&str, Option<&str>)> =
+        chosen_idx.iter().map(|&i| &items[i]).filter(|i| i.source == "avd").map(|i| (i.id.as_str(), i.home.as_deref())).collect();
+    chosen_idx.retain(|&i| {
+        let it = &items[i];
+        !(it.source == model::AVD_SNAPSHOT
+            && whole_avds.iter().any(|(id, home)| Some(*id) == it.depends_on.as_deref() && *home == it.home.as_deref()))
+    });
     let chosen: Vec<&Item> = chosen_idx.iter().map(|&i| &items[i]).collect();
     let mut extra: Vec<String> = trims.iter().flat_map(|(&i, p)| p.token_lines(&items[i].id)).collect();
     extra.extend(dedupe.iter().flat_map(crate::storage_dedupe::Plan::token_lines));

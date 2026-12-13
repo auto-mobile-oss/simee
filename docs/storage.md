@@ -50,9 +50,9 @@ last use. Their bytes are inside the AVD's `bytes` already, so `totals` counts t
 They are reclaimable, but simee never removes one on its own: no rule (`unused_days`, `orphaned`,
 `created_by`, a `kinds` filter) selects a snapshot, only naming it in `items` does
 (`simee reclaim <avd>/<name>`). A running or kept AVD protects its snapshots, and the removal
-checks again that the AVD isn't running and that the path is a plain directory directly in a
+checks again that the AVD isn't running (a lock, or an emulator's advertisement: a `-read-only` boot holds no lock) and that the path is a plain directory directly in a
 `snapshots/` directory. Removing a snapshot deletes only that directory; the AVD and its other
-snapshots stay, and its next boot from it is a cold boot.
+snapshots stay. A reclaim that chooses an AVD and its snapshot removes the AVD and counts its bytes once. The desktop lists them in their own `AVD snapshots` group, out of the bar. The AVD's next boot from it is a cold boot.
 
 Last use comes from the tools' own records (simctl's `lastBootedAt`, the AVD's files), or from
 simee's own when it is later: every device `boot` boots and every one `boot_many` boots or finds

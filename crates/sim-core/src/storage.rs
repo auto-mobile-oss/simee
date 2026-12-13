@@ -931,13 +931,18 @@ mod tests {
             last_used_unix: Some(NOW - 90 * DAY),
             ..Item::default()
         };
-        for rule in [
-            Rule { unused_days: Some(1), ..Rule::default() },
-            Rule { unused_days: Some(1), kinds: vec![Kind::Snapshot], ..Rule::default() },
-            Rule { orphaned: true, ..Rule::default() },
-            Rule { created_by: Some("test".into()), ..Rule::default() },
-        ] {
-            assert!(!matches(&snap, &rule, NOW), "{rule:?}");
+        // Each rule's own condition holds for the item, so only the snapshot gate can refuse it.
+        let cases = [
+            (Rule { unused_days: Some(1), ..Rule::default() }, Item { ..snap.clone() }),
+            (Rule { unused_days: Some(1), kinds: vec![Kind::Snapshot], ..Rule::default() }, snap.clone()),
+            (Rule { orphaned: true, ..Rule::default() }, Item { depends_on_installed: Some(false), ..snap.clone() }),
+            (Rule { created_by: Some("test".into()), ..Rule::default() }, Item { created_by: Some("test".into()), ..snap.clone() }),
+            (Rule { broken: true, ..Rule::default() }, Item { broken: Some("empty".into()), ..snap.clone() }),
+        ];
+        for (rule, item) in cases {
+            assert!(!matches(&item, &rule, NOW), "{rule:?}");
+            let golden = Item { source: "golden".into(), id: "g".into(), ..item };
+            assert!(matches(&golden, &rule, NOW), "the same item as a golden is taken: {rule:?}");
         }
         assert!(matches(&snap, &Rule { items: vec!["pixel/old".into()], ..Rule::default() }, NOW));
         assert_eq!(action(&snap), Action::DeleteSnapshot);

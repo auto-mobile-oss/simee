@@ -326,11 +326,11 @@ pub fn section(s: &State, t: Theme) -> El {
 
     let now = listing["now_unix"].as_u64().unwrap_or(0);
     for g in &groups {
-        let k = g.kind.name();
+        let k = g.key();
         c = c.child(
             text(format!(
                 "{} · {} · {} ({} reclaimable)",
-                page::kind_title(g.kind),
+                g.title(),
                 g.rows.len(),
                 human_bytes(g.bytes),
                 human_bytes(g.reclaimable_bytes)

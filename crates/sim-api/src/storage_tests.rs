@@ -954,22 +954,68 @@ fn an_avds_snapshots_are_listed_with_sizes_and_its_state() {
 fn a_rule_never_selects_a_snapshot_only_a_named_one_goes() {
     let root = temp("snap-select");
     let avd = avd_with_snapshots(&root, "pixel", &[("old", 4096), ("older", 4096)]);
-    let mut items = avd_snapshots(std::slice::from_ref(&avd), true);
-    items.push(avd);
-    for rule in [
-        json!({"unused_days": 1}),
-        json!({"unused_days": 1, "kinds": ["snapshot"]}),
-        json!({"unused_days": 0, "kinds": ["snapshot"], "platform": "android"}),
-        json!({"orphaned": true}),
-        json!({"broken": true}),
-    ] {
-        let plan = reclaim(&items, &[], &opts(rule.clone()), NOW, &mut Fake::default());
+    let plain = avd_snapshots(std::slice::from_ref(&avd), true);
+    // Each rule's own condition holds for the snapshot, so only the snapshot gate can refuse it.
+    type Tweak = fn(&mut Item);
+    let cases: [(Value, Tweak); 5] = [
+        (json!({"unused_days": 1}), |_| {}),
+        (json!({"unused_days": 0, "kinds": ["snapshot"], "platform": "android"}), |_| {}),
+        (json!({"orphaned": true}), |i| i.depends_on_installed = Some(false)),
+        (json!({"created_by": "test"}), |i| i.created_by = Some("test".into())),
+        (json!({"broken": true}), |i| i.broken = Some("empty".into())),
+    ];
+    for (rule, tweak) in cases {
+        let mut items = plain.clone();
+        items.iter_mut().for_each(tweak);
+        // The same tweak on a golden is selected, so the rule would take the snapshot but for the gate.
+        let mut golden = item("golden", "g", 10);
+        golden.kind = Some(Kind::Snapshot);
+        tweak(&mut golden);
+        let with_golden = [items.clone(), vec![golden]].concat();
+        let plan = reclaim(&with_golden, &[], &opts(rule.clone()), NOW, &mut Fake::default());
         let ids: Vec<&str> = plan["selected"].as_array().into_iter().flatten().filter_map(|s| s["id"].as_str()).collect();
+        assert!(ids.contains(&"g"), "{rule}: the rule does select a golden: {ids:?}");
         assert!(ids.iter().all(|id| !id.contains('/')), "{rule}: {ids:?}");
     }
+    let mut items = plain;
+    items.push(avd);
     let by_name = reclaim(&items, &[], &opts(json!({"items": ["pixel/old"]})), NOW, &mut Fake::default());
     let ids: Vec<&str> = by_name["selected"].as_array().into_iter().flatten().filter_map(|s| s["id"].as_str()).collect();
     assert_eq!(ids, ["pixel/old"], "{by_name}");
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_snapshot_goes_with_its_avd_and_is_not_counted_twice() {
+    let root = temp("snap-twice");
+    let avd = avd_with_snapshots(&root, "pixel", &[("old", 4096)]);
+    let mut items = avd_snapshots(std::slice::from_ref(&avd), true);
+    let snap_bytes = items[0].bytes.expect("sized");
+    items.push(avd);
+    let both = reclaim(&items, &[], &opts(json!({"items": ["pixel", "pixel/old"]})), NOW, &mut Fake::default());
+    let ids: Vec<&str> = both["selected"].as_array().into_iter().flatten().filter_map(|s| s["id"].as_str()).collect();
+    assert_eq!(ids, ["pixel"], "{both}");
+    assert_eq!(both["reclaimable_bytes"], 1_000_000, "the AVD's bytes only");
+    let alone = reclaim(&items, &[], &opts(json!({"items": ["pixel/old"]})), NOW, &mut Fake::default());
+    assert_eq!(alone["reclaimable_bytes"], snap_bytes);
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_snapshot_of_an_advertised_emulator_is_never_removed() {
+    let root = temp("snap-advert");
+    let avd = avd_with_snapshots(&root, "pixel", &[("old", 10)]);
+    let snap = avd_snapshots(std::slice::from_ref(&avd), false).remove(0);
+    let running = root.join("running");
+    write(
+        &running.join(format!("pid_{}.ini", std::process::id())),
+        &format!("port.serial=5554\nport.adb=5555\navd.name=pixel\navd.dir={}\nemulator=simee\n", root.join("pixel.avd").display()),
+    );
+    let err = remove_avd_snapshot_in(&snap, Some(&running)).expect_err("a -read-only boot holds no lock, but advertises");
+    assert!(err.contains("running"), "{err}");
+    assert!(root.join("pixel.avd/snapshots/old/ram.bin").exists());
+    fs::remove_file(running.join(format!("pid_{}.ini", std::process::id()))).expect("gone");
+    assert!(remove_avd_snapshot_in(&snap, Some(&running)).is_ok(), "no advertisement, no lock: it goes");
     fs::remove_dir_all(root).ok();
 }
 
