@@ -5,10 +5,10 @@
 //! `unsupported: <reason>`; `help` and docs/api.md show the support.
 //!
 //! "Supported" means the method has a path that needs only the device and adb (or runs on the host
-//! alone), not the emulator's console, guest agent or display socket. No backend lists a physical
-//! device yet (the kind is #2502's), so [`DeviceInfo::physical`](sim_core::device::DeviceInfo) is
-//! never set and nothing here changes a call on an emulator. iOS physical support (#2426) will use
-//! the same field.
+//! alone), not the emulator's console, guest agent or display socket. A physical Android device is
+//! named by its adb serial (`resolve`, #2116; `devices` doesn't list it yet, #2502); its
+//! [`DeviceInfo::physical`](sim_core::device::DeviceInfo) is set, and nothing here changes a call on
+//! an emulator. iOS physical support (#2426) will use the same field.
 //!
 //! iOS has its own tables (`IOS_UNSUPPORTED`, `IOS_SUPPORTED`, [`physical_ios`]) because a method
 //! on both platforms (`boot`) can differ: on an iPhone, `devicectl` or the runner covers the app,
