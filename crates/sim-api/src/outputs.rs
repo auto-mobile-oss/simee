@@ -79,7 +79,9 @@ const DEFS: &[(&str, &str)] = &[
     (
         "scene_fields",
         r#"revision: number, camera: {yaw: number, pitch: number, zoom: number, pan_x: number, pan_y: number, one_to_one: number, lens_mm: number, focus: string|number|object, f_number: number|null},
-            devices: {*: {flip: boolean, spin: number, hinge?: number}}, duration_ms: number|null, ease: string|null, views: [string]"#,
+            devices: {*: {flip: boolean, spin: number, hinge?: number}}, duration_ms: number|null, ease: string|null, views: [string],
+            members: [string], layout: string, positions: {*: {x_mm: number, z_mm: number}}, layouts: [string],
+            arranged?: [{device: string, x_mm: number, z_mm: number, yaw: number, size_mm: [number]}], arranged_error?: string"#,
     ),
     ("scene", "{...@scene_fields}"),
     (
@@ -459,7 +461,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("scene_tap", "@scene_point"),
     ("settle", "{settle_s: number, ...@load, ...@ui_ready}"),
     ("profile", "{name: string, failed: [string], disabled?: number, already?: number, not_loaded?: [string], enabled?: number}"),
-    ("clone", "{...@device_fields, admission?: @admission}"),
+    (
+        "clone",
+        "{...@device_fields, admission?: @admission, relocated?: {files: number, links: number, checkpointed: number, verified: number,
+            relocate_s: number, checkpoint_failed?: [string], reindexed?: [string]}}",
+    ),
     (
         "export",
         "{device: string, to: string, summary: object, identity: object, captures: {disks: boolean, ram: boolean}, resume: string,

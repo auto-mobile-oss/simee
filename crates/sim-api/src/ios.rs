@@ -41,6 +41,7 @@ use crate::settle::{Settled, not_settled, put_load, round, rule as settle_rule};
 
 mod act;
 mod app_state;
+mod clone_isolation;
 mod ctrlproxy;
 mod golden;
 mod park;
@@ -3265,8 +3266,9 @@ fn locale(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
 }
 
 /// `accessibility` (`Some` request) and `accessibility_reset` (`None`) on an iOS device (#674):
-/// `InvertColorsEnabled` in the device's `com.apple.Accessibility` domain, through its own
-/// `defaults`; every other field answers unavailable with its reason.
+/// `InvertColorsEnabled` and `ReduceMotionEnabled` in the device's `com.apple.Accessibility` domain,
+/// through its own `defaults` (Reduce Motion's change notification through its `notifyutil`, #473);
+/// every other field answers unavailable with its reason.
 fn accessibility(set: Option<&str>, d: &Device, req: Option<sim_core::accessibility::Request>) -> Result<Value, String> {
     use sim_core::accessibility as a;
     struct Defaults<'a>(Option<&'a str>, &'a Device);
@@ -5604,8 +5606,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if template.state() != DeviceState::Shutdown {
                 return Err(format!("{} must be shut down to clone it", template.info().name));
             }
-            let d = s.ctx()?.clone_device(&template, need_str(p, "name")?).map_err(err)?;
-            serde_json::to_value(d.info()).map_err(err)
+            let (d, relocated) = clone_isolation::clone(s.ctx()?, &template, need_str(p, "name")?)?;
+            let mut out = serde_json::to_value(d.info()).map_err(err)?;
+            out["relocated"] = relocated;
+            Ok(out)
         }
         "rename" => {
             // One rename at a time in this process, so two to one name can't both pass the check.

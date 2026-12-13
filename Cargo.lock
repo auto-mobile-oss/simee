@@ -3287,6 +3287,7 @@ dependencies = [
  "simee-android",
  "simee-api-camera",
  "simee-api-core",
+ "simee-api-stream",
  "simee-api-tooling",
  "simee-apple-tooling",
  "simee-audio",
@@ -3344,6 +3345,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-api-stream"
+version = "0.5.1"
+dependencies = [
+ "serde_json",
+ "simee-api-core",
+ "simee-core",
+ "simee-coresim",
+ "simee-emu-avd",
+ "simee-encode",
+ "simee-rtc",
+]
+
+[[package]]
 name = "simee-api-tooling"
 version = "0.5.1"
 dependencies = [
@@ -3374,6 +3388,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "simee-core",
+ "toml_edit",
 ]
 
 [[package]]

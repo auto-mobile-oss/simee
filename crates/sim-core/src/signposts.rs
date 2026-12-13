@@ -17,6 +17,8 @@ use serde_json::Value;
 use crate::perf::codec::MAX_METRIC;
 use crate::signpost::StreamClock;
 
+pub mod export;
+
 /// Which signposts a session keeps. An empty filter keeps everything.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filters {

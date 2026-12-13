@@ -169,6 +169,7 @@ pub(crate) use sim_api_core::progress;
 mod record;
 mod route;
 pub mod scene;
+mod scene_layout;
 mod scene_play;
 mod scene_record;
 pub mod scene_renderer;
@@ -186,7 +187,11 @@ mod shutdown_tests;
 mod startup;
 #[cfg(all(test, unix))]
 mod storage_tests;
-mod stream;
+// Streams, below the table (#1656).
+pub(crate) use sim_api_stream as stream;
+mod stream_host;
+#[cfg(test)]
+mod stream_tests;
 mod system_alert;
 mod tasks;
 /// What the Tear models (`tear/`) reach private code by.

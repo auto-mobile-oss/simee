@@ -434,11 +434,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The 3D device view's scene, which this process owns and the desktop draws (#156): `revision` (rises with every change), \
          `camera` (`yaw` and `pitch` in degrees, `zoom` in stops, `pan_x` and `pan_y` in slot heights, `one_to_one` 0 to 1, \
          `lens_mm`, `focus` (`screen`, `device` or a distance in mm) and `f_number`, null for a pinhole), `devices` (each device turned or with a hinge set: `flip`, `spin` in quarter turns clockwise, `hinge` in degrees), `duration_ms` (how \
-         long the last change should take, null for the view's own), `ease` (how it eases, null for the view's own) and `views` (the names `scene_set` takes)",
+         long the last change should take, null for the view's own), `ease` (how it eases, null for the view's own), `views` (the names `scene_set` takes), `members` (the devices in the scene, in order), `layout` (`row`, `grid`, `fan` or `free`; `layouts` names them), `positions` (the ones set, `x_mm` and `z_mm`) and `arranged` (where each member stands, in mm, with its `yaw` and `size_mm`)",
     ),
     (
         "scene_set",
-        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, lens_mm?, focus?(screen|device), focus_mm?, f_number?, studio?, device?, flip?, spin?, hinge?, duration_ms?, ease?(linear|in_out_cubic|out_cubic|in_cubic), reset?",
+        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, lens_mm?, focus?(screen|device), focus_mm?, f_number?, studio?, devices?, layout?(row|grid|fan|free), device?, x_mm?, z_mm?, flip?, spin?, hinge?, duration_ms?, ease?(linear|in_out_cubic|out_cubic|in_cubic), reset?; iOS: set?",
         "Changes the 3D device view's scene (#156); what isn't given stays, and a value past its limit lands on it (pitch ±80°, \
          zoom ±2 stops, pan_y ±0.5, pan_x ±2, less in a narrow window). `view` sets a saved view first, then `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y` and \
          `one_to_one` override it. The camera's lens (#2156; a view keeps it): `lens_mm` the focal length (full-frame equivalent, 10 to 400; \
@@ -450,7 +450,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the device `device` names (resolved like any method's, and it must exist). `hinge` (degrees, within the device's \
          body's range; a foldable only) draws its hinge at that angle and folds the device there with `fold`, as the window's \
          hinge drag does: the answer carries `fold`'s, or `fold_error` when it didn't fold (a device that isn't running), and \
-         the scene keeps the angle either way. `duration_ms` (at most 10000) asks the desktop to take that long to get there (and an iPhone Duo's fold to sweep that long), \
+         the scene keeps the angle either way. `devices` is the list of devices in the scene (names or UDIDs, each resolved and checked; at most 32; `[]` empties it) \
+         and `layout` how they stand: `row` (side by side), `grid`, `fan` (an arc, each turned to face its middle) or `free`. The spacing comes from each body's \
+         real size, so none overlaps. Positions are in millimeters on the floor plane, `x` to the right and `z` toward the viewer, the origin \
+         at the middle of the devices; `x_mm` and `z_mm` put `device` (in `devices`) there and switch the layout to `free`, \
+         where the others stay where they stand (another layout computes positions and refuses them). A quarter-turned device is spaced by its height. The answer's `arranged` lists where each device stands (`x_mm`, `z_mm`, `yaw`, `size_mm`). \
+         `scene_describe`, `scene_render` and the window still draw one device: the scene's list and its positions are state until \
+         they draw several (#155). `duration_ms` (at most 10000) asks the desktop to take that long to get there (and an iPhone Duo's fold to sweep that long), \
          and `ease` along which curve (`linear`, `in_out_cubic`, `out_cubic` or `in_cubic`; without it the desktop picks: in-out from \
          rest, out when it interrupts a motion); `reset` returns \
          the default scene first. Returns the scene as `scene_get`; a change that changes nothing keeps the `revision`. The \
@@ -641,7 +647,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, name, admission?(ignore|refuse), created_by?; iOS: set?",
         "Create a device as a copy of a shut-down one. iOS: a simulator (data, settings, apps; APFS clones of its files); Android: an AVD \
          from a golden that has booted under simee (copy-on-write clones of its disks). A booted-once template's copies skip the \
-         first-boot work. created_by tags the copy as `create`'s does (#1495); the template's own tag never carries over. Returns \
+         first-boot work. iOS: the copy is then relocated (#3278): the template's UDID in its data (the LaunchServices store, \
+         symlinks, system databases) becomes the copy's in every file and link outside `var/db/diagnostics`, each SQLite log \
+         checkpointed first and each rewritten database checked (integrity_check, REINDEX when it fails); `relocated` says what \
+         changed, and a copy that can't be relocated is deleted and the call fails, naming the file, the step and the OS error. \
+         `boot_many {clone_from}` relocates its clones the same way. created_by tags the copy as `create`'s does (#1495); the template's own tag never carries over. Returns \
          the copy with `admission`, as `create` does",
     ),
     (
@@ -1903,14 +1913,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          reads them when it starts), color_filter (off, protanomaly, deuteranomaly, tritanomaly or grayscale: the \
          daltonizer), invert, magnification and extra_dim (`reduce_bright_colors_activated`, API 31+); no reduce transparency. \
          invert, color_filter and extra_dim are applied by the system but not drawn in the emulator's captured frames \
-         (rendered_in_captures: false). iOS: only invert (`InvertColorsEnabled`, which the framebuffer shows at once); every \
-         other field answers unavailable with its reason (docs/api.md \"Accessibility\")",
+         (rendered_in_captures: false). iOS: invert (`InvertColorsEnabled`, shown at once) and \
+         reduce_motion (`ReduceMotionEnabled` and its notification: transitions cross-fade); every other field answers unavailable with its reason (docs/api.md \"Accessibility\")",
     ),
     (
         "accessibility_reset",
         "device; iOS: set?",
-        "Put every accessibility field back to the system's default (Android: the settings deleted; iOS: invert off) and check \
-         each reads as one; answers as accessibility does",
+        "Put every accessibility field back to the system's default (Android: the settings deleted; iOS: invert and reduce_motion \
+         off) and check each reads as one; answers as accessibility does",
     ),
     ("dynamic_island", "device, suppressed, set?", "Hide the Dynamic Island"),
     ("backlight", "device, on, set?", "Display backlight"),
@@ -3255,6 +3265,9 @@ pub struct Session {
     /// iOS devices (by UDID or name) to treat as physical iPhones: no backend lists one yet (#3484).
     #[cfg(test)]
     pub(crate) fake_physical_ios: Vec<String>,
+    /// Simulators `resolve` sees on the no-AVD path instead of the host's (#2116).
+    #[cfg(test)]
+    pub(crate) fake_simulators: Vec<sim_core::device::DeviceInfo>,
 }
 
 /// Under test every session is private: the process's own state directory (park ledgers, farm,
@@ -3279,6 +3292,7 @@ impl Default for Session {
             fake_processes: None,
             fake_physical: Vec::new(),
             fake_physical_ios: Vec::new(),
+            fake_simulators: Vec::new(),
         }
     }
 }
@@ -3753,6 +3767,21 @@ pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), 
         }
     };
     if !any && only != Some(Platform::Android) {
+        // A host with no AVDs can still have a phone on adb. A simulator wins: adb is asked only
+        // for a query that could be a serial (not `booted`, no space) and no simulator names, so
+        // the common calls (`booted`, `iPhone 16`, a UDID) never list or spawn anything extra.
+        if only.is_none() && could_be_serial(query) {
+            #[cfg(test)]
+            let sims = s.fake_simulators.clone();
+            #[cfg(not(test))]
+            // No simulator service (no Xcode): nothing to win over adb.
+            let sims = crate::ios::selection_infos(&mut s.ios).unwrap_or_default();
+            if matches!(select(&sims, query), Selection::None)
+                && let Some(serial) = physical_serial(s, query)
+            {
+                return Ok((Platform::Android, serial));
+            }
+        }
         return Ok((Platform::Ios, query.to_owned()));
     }
     // Only what `select` reads of each simulator (UDID, name, state); the iOS backend reads the
@@ -3761,23 +3790,84 @@ pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), 
     all.extend(android);
     match select(&all, query) {
         Selection::One(i) => Ok((all[i].platform, all[i].udid.clone())),
+        // No AVD or simulator matched: an adb serial names a device simee doesn't run (#2116).
+        Selection::None if only != Some(Platform::Ios) => {
+            physical_serial(s, query).map(|serial| (Platform::Android, serial)).ok_or_else(|| format!("no device matches `{query}`"))
+        }
         Selection::None => Err(format!("no device matches `{query}`")),
         Selection::Ambiguous => Err(format!("`{query}` matches several devices; use a UDID or `platform`")),
     }
 }
 
+/// Whether `query` could be an adb serial: not `booted`, no space (most simulator names have one).
+fn could_be_serial(query: &str) -> bool {
+    !(query.eq_ignore_ascii_case("booted") || query.is_empty() || query.contains(char::is_whitespace))
+}
+
+/// The adb serial of a physical device `query` names exactly (#2116), asked of adb's list. Only a
+/// running adb server is asked: `adb devices` with none starts one, and on Windows that server
+/// inherits this process's handles, so a caller reading simee's output waits on it forever. A
+/// phone that is on adb has a server; a typo never starts one.
+fn physical_serial(s: &mut Session, query: &str) -> Option<String> {
+    #[cfg(test)]
+    if let Some(serial) = s.fake_physical.iter().find(|u| u.eq_ignore_ascii_case(query)) {
+        return Some(serial.clone());
+    }
+    if !could_be_serial(query)
+        || !should_ask_adb(
+            std::env::var("ADB_SERVER_SOCKET").ok().as_deref(),
+            std::env::var("ANDROID_ADB_SERVER_ADDRESS").ok().as_deref(),
+            || adb_server_listening(std::env::var("ANDROID_ADB_SERVER_PORT").ok().as_deref()),
+        )
+    {
+        return None;
+    }
+    s.android.backend().physical_serial(query)
+}
+
+/// Whether adb is asked for a serial. A remote server (`ADB_SERVER_SOCKET` or
+/// `ANDROID_ADB_SERVER_ADDRESS` set) isn't on loopback and adb starts no local server for it, so
+/// adb is asked as before; otherwise only when `probe` finds a local server answering.
+fn should_ask_adb(socket: Option<&str>, address: Option<&str>, probe: impl FnOnce() -> bool) -> bool {
+    socket.is_some() || address.is_some() || probe()
+}
+
+/// The adb server's port: `ANDROID_ADB_SERVER_PORT`'s value, else 5037 when unset or not a port.
+fn adb_server_port(var: Option<&str>) -> u16 {
+    var.and_then(|p| p.trim().parse::<u16>().ok()).unwrap_or(5037)
+}
+
+/// Whether an adb server listens on its port on loopback.
+fn adb_server_listening(port_var: Option<&str>) -> bool {
+    adb_port_answers(adb_server_port(port_var))
+}
+
+fn adb_port_answers(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()
+}
+
 /// The UDID a `scene_set` that turns a device names: `device` resolved like any method's (a name
 /// or `booted` becomes the UDID the window looks turns up by) and checked against the devices
 /// that exist, so a made-up id is refused and never stored.
-fn scene_device(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
+pub(crate) fn scene_device(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
     if !crate::scene::turns_device(p) {
         return Ok(None);
     }
     let Some(query) = str_param(p, "device") else { return Ok(None) };
-    let (platform, udid) = resolve(s, p)?;
+    scene_device_named(s, query, p).map(Some)
+}
+
+/// The UDID `query` resolves to, checked against the devices that exist (`p` gives the `platform`).
+pub(crate) fn scene_device_named(s: &mut Session, query: &str, p: &Value) -> Result<String, String> {
+    let mut named = json!({"device": query});
+    if let Some(platform) = p.get("platform") {
+        named["platform"] = platform.clone();
+    }
+    let (platform, udid) = resolve(s, &named)?;
     if platform == Platform::Ios {
         // `resolve` hands an iOS query back as written: `booted` and names are the iOS backend's to select.
-        return pick_simulator(&crate::ios::selection_infos(&mut s.ios)?, query).map(Some);
+        return pick_simulator(&crate::ios::selection_infos(&mut s.ios)?, query);
     }
     let mut listing = json!({});
     if let Some(only) = p.get("platform") {
@@ -3785,7 +3875,7 @@ fn scene_device(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
     }
     let known = call(s, "devices", &listing)?;
     let found = known.as_array().into_iter().flatten().filter_map(|d| d["udid"].as_str()).any(|u| u.eq_ignore_ascii_case(&udid));
-    if found { Ok(Some(udid)) } else { Err(format!("no device matches `{query}`")) }
+    if found { Ok(udid) } else { Err(format!("no device matches `{query}`")) }
 }
 
 /// The UDID of the simulator `query` (a UDID, a name or `booted`) selects among `infos`.
@@ -5486,10 +5576,12 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             // A hinge is checked against the device's body first, and the device then folds to
             // it: the path the window's hinge drag takes.
             let hinge = if m == "scene_set" { crate::scene_view::hinge_to_set(s, p)? } else { None };
-            let mut out = crate::scene::call(m, p, device)?;
+            let placing = if m == "scene_set" { crate::scene_layout::placing(s, p, device.as_deref())? } else { Default::default() };
+            let mut out = crate::scene::call_placing(m, p, device, placing)?;
             if let Some(angle) = hinge {
                 crate::scene_view::fold_to(s, p, angle, &mut out);
             }
+            crate::scene_layout::annotate(s, p, &mut out);
             Ok(out)
         }
         "help" => Ok(help_table().clone()),
@@ -6423,6 +6515,69 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    /// #156: the scene takes an explicit device list, lays it out from the bodies' real sizes and
+    /// keeps a position in mm; a made-up device or a stranger's position is refused.
+    #[test]
+    fn scene_set_takes_a_device_list_a_layout_and_positions() {
+        let _g = crate::scene::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut s, root) = short_android_session("scene-layout");
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        for name in ["a", "b", "c"] {
+            call(&mut s, "create", &json!({"platform": "android", "name": name, "system_image": mobile})).expect("create");
+        }
+        call(&mut s, "scene_set", &json!({"reset": true})).expect("reset");
+        let x = |set: &Value, i: usize, k: &str| set["arranged"][i][k].as_f64().expect(k);
+        let set = call(&mut s, "scene_set", &json!({"platform": "android", "devices": ["a", "b"], "layout": "row"})).expect("row");
+        assert_eq!((set["members"].clone(), set["layout"].clone()), (json!(["a", "b"]), json!("row")));
+        let width = set["arranged"][0]["size_mm"][0].as_f64().expect("width");
+        assert!((x(&set, 1, "x_mm") - x(&set, 0, "x_mm") - width - 30.0).abs() < 0.1, "a gap between real widths: {set}");
+        assert_eq!(x(&set, 0, "x_mm"), -x(&set, 1, "x_mm"), "centered");
+        // `get` answers the same placement.
+        let got = call(&mut s, "scene_get", &json!({"platform": "android"})).expect("get");
+        assert_eq!(got["arranged"], set["arranged"]);
+        // A position switches to free and moves only that device.
+        let moved = call(&mut s, "scene_set", &json!({"platform": "android", "device": "b", "x_mm": 500})).expect("place");
+        assert_eq!(moved["layout"], "free");
+        assert_eq!((x(&moved, 0, "x_mm"), x(&moved, 1, "x_mm")), (x(&set, 0, "x_mm"), 500.0));
+        assert_eq!(x(&moved, 1, "z_mm"), x(&set, 1, "z_mm"), "the coordinate not given stays");
+        // A quarter-turned device stands on its side: the row spaces by its height.
+        call(&mut s, "scene_set", &json!({"platform": "android", "devices": ["a", "b"], "layout": "row"})).expect("row");
+        let upright = call(&mut s, "scene_get", &json!({})).expect("get");
+        let (w, h) = (upright["arranged"][0]["size_mm"][0].as_f64().expect("w"), upright["arranged"][0]["size_mm"][1].as_f64().expect("h"));
+        let turned = call(&mut s, "scene_set", &json!({"platform": "android", "device": "a", "spin": 1})).expect("spin");
+        assert_eq!(turned["arranged"][0]["size_mm"][0].as_f64(), Some(h), "{turned}");
+        assert!((x(&turned, 1, "x_mm") - x(&turned, 0, "x_mm") - (h + w) / 2.0 - 30.0).abs() < 0.1, "{turned}");
+        // Members are UDIDs: a call naming a platform they aren't on still places them.
+        let other = call(&mut s, "scene_get", &json!({"platform": "ios"})).expect("get");
+        assert_eq!(other["arranged"], turned["arranged"]);
+        call(&mut s, "scene_set", &json!({"platform": "android", "device": "a", "spin": 0})).expect("upright");
+        // A computed layout has no use for a position.
+        let e =
+            call(&mut s, "scene_set", &json!({"platform": "android", "device": "a", "x_mm": 1, "layout": "grid"})).expect_err("no effect");
+        assert!(e.contains("`free` layout"), "{e}");
+        // A fan turns its ends toward each other.
+        let fan = call(&mut s, "scene_set", &json!({"platform": "android", "devices": ["a", "b", "c"], "layout": "fan"})).expect("fan");
+        assert!(x(&fan, 0, "yaw") > 0.0 && x(&fan, 2, "yaw") < 0.0, "{fan}");
+        // Refusals change nothing.
+        let before = crate::scene::snapshot();
+        for (p, want) in [
+            (json!({"platform": "android", "devices": ["a", "no-such"]}), "no device matches"),
+            (json!({"platform": "android", "devices": "a"}), "must be a list"),
+            (json!({"layout": "pile"}), "the layouts are"),
+            (json!({"platform": "android", "x_mm": 1}), "say which one"),
+            (json!({"platform": "android", "device": "a", "x_mm": "far"}), "must be a number"),
+        ] {
+            let e = call(&mut s, "scene_set", &p).expect_err("refused");
+            assert!(e.contains(want), "{p}: {e}");
+        }
+        let outsider =
+            call(&mut s, "scene_set", &json!({"platform": "android", "devices": ["a"], "device": "c", "x_mm": 1})).expect_err("not listed");
+        assert!(outsider.contains("isn't in the scene"), "{outsider}");
+        assert_eq!(crate::scene::snapshot(), before);
+        call(&mut s, "scene_set", &json!({"reset": true})).expect("reset");
+        std::fs::remove_dir_all(root).ok();
+    }
+
     /// #156: a device's scene is described and rendered from the scene `scene_set` keeps, with no
     /// window and no running device.
     #[test]
@@ -6629,6 +6784,72 @@ pub(crate) mod tests {
         assert_eq!(resolve(&mut s, &booted), Ok((Platform::Android, "a".into())));
         assert_eq!(resolve(&mut s, &json!({"device": "c", "platform": "android"})), Ok((Platform::Android, "c".into())));
         std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #2116: an adb serial no AVD or simulator has names a device simee doesn't run (a phone),
+    /// with or without AVDs on the host; `booted`, a name with a space and `platform: ios` never ask adb.
+    #[test]
+    fn an_adb_serial_resolves_to_the_physical_device_it_names() {
+        let (mut s, root) = android_session("adb-serial");
+        s.fake_physical.push("R58M123ABC".into());
+        // No AVD on the host: the serial is asked of adb once no simulator names it.
+        assert_eq!(resolve(&mut s, &json!({"device": "r58m123abc"})), Ok((Platform::Android, "R58M123ABC".into())));
+        assert_eq!(resolve(&mut s, &json!({"device": "iPhone 16"})), Ok((Platform::Ios, "iPhone 16".into())));
+        assert_eq!(resolve(&mut s, &json!({"device": "R58M123ABC", "platform": "ios"})), Ok((Platform::Ios, "R58M123ABC".into())));
+        // A simulator named like the serial wins: it goes to iOS and adb is never asked.
+        let sim = sim_core::device::DeviceInfo {
+            udid: "0000AAAA-BBBB-CCCC-DDDD-EEEEFFFF0001".into(),
+            name: "R58M123ABC".into(),
+            state: sim_core::device::DeviceState::Shutdown,
+            runtime_id: String::new(),
+            device_type_id: String::new(),
+            available: true,
+            platform: Platform::Ios,
+            form_factor: None,
+            sub_platform: None,
+            runner: None,
+            physical: false,
+        };
+        s.fake_simulators.push(sim);
+        assert_eq!(resolve(&mut s, &json!({"device": "R58M123ABC"})), Ok((Platform::Ios, "R58M123ABC".into())));
+        s.fake_simulators.clear();
+        // With AVDs: after no AVD matched.
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        call(&mut s, "create", &json!({"platform": "android", "name": "phone", "system_image": mobile})).expect("phone");
+        let android = json!({"device": "R58M123ABC", "platform": "android"});
+        assert_eq!(resolve(&mut s, &android), Ok((Platform::Android, "R58M123ABC".into())));
+        assert_eq!(resolve(&mut s, &json!({"device": "phone", "platform": "android"})), Ok((Platform::Android, "phone".into())));
+        assert_eq!(resolve(&mut s, &json!({"device": "NOPE", "platform": "android"})), Err("no device matches `NOPE`".into()));
+        assert_eq!(physical_serial(&mut s, "booted"), None);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn adb_probe_decides_whether_adb_is_asked() {
+        // No remote variable and no server: adb isn't asked.
+        assert!(!should_ask_adb(None, None, || false));
+        assert!(should_ask_adb(None, None, || true));
+        // A remote server is never on loopback: adb is asked without probing.
+        assert!(should_ask_adb(Some("tcp:10.0.0.5:5037"), None, || panic!("probed")));
+        assert!(should_ask_adb(None, Some("10.0.0.5"), || panic!("probed")));
+    }
+
+    #[test]
+    fn adb_server_port_falls_back_to_5037() {
+        assert_eq!(adb_server_port(None), 5037);
+        for bad in ["", "abc", "70000", "-1"] {
+            assert_eq!(adb_server_port(Some(bad)), 5037, "{bad}");
+        }
+        assert_eq!(adb_server_port(Some(" 5137 ")), 5137);
+    }
+
+    #[test]
+    fn adb_probe_sees_a_listener() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        assert!(adb_server_listening(Some(&port.to_string())));
+        drop(listener);
+        assert!(!adb_server_listening(Some(&port.to_string())));
     }
 
     #[test]

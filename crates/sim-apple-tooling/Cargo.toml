@@ -25,6 +25,8 @@ serde_json.workspace = true
 # `apple_setup`: a plan's consent token.
 sha2.workspace = true
 sim-core.workspace = true
+# `project_pins`: a project's `.simee/tooling.toml`.
+toml_edit.workspace = true
 
 # `xip`: O_NOFOLLOW when writing through a hard link.
 [target.'cfg(unix)'.dependencies]

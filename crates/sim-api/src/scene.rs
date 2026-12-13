@@ -5,8 +5,10 @@
 
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
-use sim_body::scene::{Ease, Edit, Scene, View};
+use sim_body::scene::{Ease, Edit, Layout, Scene, View};
 
 use crate::params::{opt_bool, str_param};
 
@@ -90,28 +92,42 @@ pub fn publish_if(revision: u64, e: &Edit) -> Result<Scene, Refused> {
     publish_at(Some(revision), e)
 }
 
+/// What a `scene_set` changes about the scene's devices, resolved by the dispatcher against the
+/// backends' real devices (`scene_layout`): the list as UDIDs and where members stand.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Placing {
+    pub members: Option<Vec<String>>,
+    pub positions: BTreeMap<String, [f32; 2]>,
+}
+
 /// `device`: the UDID the call's `device` resolved to (the dispatcher resolves it against the
 /// backends' real devices; a name or `booted` is never stored).
 pub fn call(method: &str, p: &Value, device: Option<String>) -> Result<Value, String> {
+    call_placing(method, p, device, Placing::default())
+}
+
+pub(crate) fn call_placing(method: &str, p: &Value, device: Option<String>, placing: Placing) -> Result<Value, String> {
     match method {
         "scene_get" => Ok(snapshot().to_json()),
         "scene_set" => {
             let mut e = edit(p)?;
             e.device = device;
+            e.members = placing.members;
+            e.positions = placing.positions;
             publish(&e).map(|s| s.to_json())
         }
         other => Err(format!("unknown scene method `{other}`")),
     }
 }
 
-/// Whether `p` changes a device of its own (`flip`, `spin` or `hinge`): the call then names one,
-/// to resolve.
+/// Whether `p` changes a device of its own (`flip`, `spin`, `hinge` or a position): the call then
+/// names one, to resolve.
 pub(crate) fn turns_device(p: &Value) -> bool {
-    ["flip", "spin", "hinge"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()))
+    ["flip", "spin", "hinge", "x_mm", "z_mm"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()))
 }
 
 /// A finite number parameter: absent or null is `None`.
-fn num(p: &Value, key: &str) -> Result<Option<f32>, String> {
+pub(crate) fn num(p: &Value, key: &str) -> Result<Option<f32>, String> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v.as_f64().filter(|n| n.is_finite()).map(|n| Some(n as f32)).ok_or_else(|| format!("`{key}` must be a number, not {v}")),
@@ -151,6 +167,9 @@ pub(crate) fn edit(p: &Value) -> Result<Edit, String> {
         focus: sim_body::scene::parse_focus(str_param(p, "focus"), num(p, "focus_mm")?.map(f64::from))?,
         f_number: num(p, "f_number")?,
         device: None,
+        members: None,
+        layout: str_param(p, "layout").map(Layout::parse_or_explain).transpose()?,
+        positions: BTreeMap::new(),
         flip: opt_bool(p, "flip")?,
         spin: whole(p, "spin")?,
         hinge: num(p, "hinge")?,

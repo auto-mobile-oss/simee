@@ -39,19 +39,34 @@ use sim_encode::stream::{AccessUnit, Controls, Flow};
 use sim_rtc::datachannel::{Button, ButtonPhase, InputEvent, KeyPhase, Orientation, Posture, TouchPhase};
 use sim_rtc::{DisplayMap, InputConfig, InputSession, InputSink, KeyframeKind, ProfileLevelId, PublisherConfig, PublisherEvent, Sent};
 
-use crate::methods::Session;
-use crate::params::{need_str, opt_bool, str_param};
+use sim_api_core::Methods;
+use sim_api_core::params::{need_str, opt_bool, str_param};
+
+#[cfg(all(feature = "testing", unix))]
+pub mod testing;
+
+/// What the streams read of the session that calls them, besides the table ([`Methods`]): the
+/// iOS device set of the call, and a session of the input thread's own.
+pub trait Ctx: Methods {
+    /// The iOS device set the call named (`Ok(None)` is the default set), or why it can't be used.
+    fn device_set(&self) -> Result<Option<String>, String>;
+
+    /// A session for a stream's input thread, which calls the device's input methods on it.
+    fn input_session() -> Box<dyn Methods>
+    where
+        Self: Sized;
+}
 
 /// The stream methods, in the table's order.
-pub(crate) const METHODS: [&str; 4] = ["stream_start", "stream_status", "stream_stop", "streams"];
+pub const METHODS: [&str; 4] = ["stream_start", "stream_status", "stream_stop", "streams"];
 
 /// How long a stream runs without a `stream_status` renewing its lease.
-pub(crate) const LEASE_TTL: Duration = Duration::from_secs(30);
+pub const LEASE_TTL: Duration = Duration::from_secs(30);
 /// How long `stream_start` waits for the first frame and the WHIP connection: the WHIP request
 /// (15 s at most), ICE and DTLS (10 s), and the device's first frame.
 const START_TIMEOUT: Duration = Duration::from_secs(40);
 /// The idle heartbeat: a still screen is re-encoded this often, so a late viewer gets a picture.
-pub(crate) const HEARTBEAT: Duration = Duration::from_millis(500);
+pub const HEARTBEAT: Duration = Duration::from_millis(500);
 /// A button held down and up through the channel is pressed for at least, and at most, this long.
 const BUTTON_HOLD_MS: (u64, u64) = (10, 10_000);
 
@@ -79,13 +94,13 @@ const INPUT_JOIN: Duration = Duration::from_secs(2);
 /// How often `stream_start` looks at whether its caller canceled it.
 const CANCEL_POLL: Duration = Duration::from_millis(25);
 
-pub(crate) fn is_method(method: &str) -> bool {
+pub fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
 }
 
 /// Runs one stream method on the process's streams.
-pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
-    global().call(method, p, &mut |p, screen| lookup(s, p, screen))
+pub fn call<C: Ctx>(s: &mut C, method: &str, p: &Value) -> Result<Value, String> {
+    global::<C>().call(method, p, &mut |p, screen| lookup(s, p, screen))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -93,7 +108,7 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
 
 /// The device a stream shows.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Target {
+pub struct Target {
     pub platform: Platform,
     pub udid: String,
     pub name: String,
@@ -107,7 +122,7 @@ pub(crate) struct Target {
 }
 
 /// The encode loop on a device's frames.
-pub(crate) trait Media: Send + Sync {
+pub trait Media: Send + Sync {
     /// Why this host can't stream at all, if it can't.
     fn available(&self) -> Result<(), String>;
     /// Runs the loop for `target` on this thread until `controls` stops it, `sink` says stop, or
@@ -123,7 +138,7 @@ pub(crate) trait Media: Send + Sync {
 }
 
 /// A live WHIP session.
-pub(crate) trait Publication: Send {
+pub trait Publication: Send {
     fn send(&mut self, access_unit: &[u8], pts: Duration) -> sim_rtc::Result<Sent>;
     /// The WHIP resource (the DELETE target).
     fn resource(&self) -> String;
@@ -132,13 +147,13 @@ pub(crate) trait Publication: Send {
 }
 
 /// A connected WHIP session, and why it has no input channel when one was asked for.
-pub(crate) struct Connected {
+pub struct Connected {
     pub publication: Box<dyn Publication>,
     /// Set when the server refused the input data channel and the session runs without it.
     pub input_note: Option<String>,
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "testing"), unix))]
 impl Connected {
     pub fn new(publication: Box<dyn Publication>) -> Connected {
         Connected { publication, input_note: None }
@@ -147,7 +162,7 @@ impl Connected {
 
 /// Opens WHIP sessions. With `input`, a server that refuses the data channel is offered the
 /// session without it (`Connected::input_note` says so).
-pub(crate) trait Whip: Send + Sync {
+pub trait Whip: Send + Sync {
     fn connect(
         &self,
         config: PublisherConfig,
@@ -157,18 +172,18 @@ pub(crate) trait Whip: Send + Sync {
 }
 
 /// A device's input methods, called on the stream's input thread (where it is made).
-pub(crate) trait DeviceInput {
+pub trait DeviceInput {
     fn call(&mut self, method: &str, params: &Value) -> Result<Value, String>;
 }
 
 /// Makes a [`DeviceInput`] on the thread that will use it.
-pub(crate) type MakeInput = Arc<dyn Fn() -> Box<dyn DeviceInput> + Send + Sync>;
+pub type MakeInput = Arc<dyn Fn() -> Box<dyn DeviceInput> + Send + Sync>;
 
-pub(crate) trait Clock: Send + Sync {
+pub trait Clock: Send + Sync {
     fn now(&self) -> Instant;
 }
 
-pub(crate) struct SystemClock;
+pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now(&self) -> Instant {
@@ -177,11 +192,11 @@ impl Clock for SystemClock {
 }
 
 /// The method table, on a session of the input thread's own.
-struct ApiInput(Session);
+struct ApiInput(Box<dyn Methods>);
 
 impl DeviceInput for ApiInput {
     fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
-        crate::methods::call(&mut self.0, method, params)
+        self.0.call(method, params)
     }
 }
 
@@ -220,7 +235,7 @@ impl Publication for sim_rtc::Publisher {
 /// The host's encoder on the device's own frames: VideoToolbox on macOS (the iOS framebuffer's
 /// IOSurface, or emu's frame ring), OpenH264 on Linux built with the `openh264` feature (emu's
 /// frame ring).
-pub(crate) struct HostMedia;
+pub struct HostMedia;
 
 impl Media for HostMedia {
     fn available(&self) -> Result<(), String> {
@@ -313,10 +328,10 @@ const UNAVAILABLE: &str = if cfg!(target_os = "windows") {
 };
 
 /// The device behind the `device` parameter, through `info` (and `screen`, with `screen`).
-pub(crate) fn lookup(s: &mut Session, p: &Value, screen: bool) -> Result<Target, String> {
+pub fn lookup<C: Ctx + ?Sized>(s: &mut C, p: &Value, screen: bool) -> Result<Target, String> {
     // The device set this call named, said again to the calls below (`""` is the default set). One
     // it can't use fails an iOS device only (the calls below say why); an Android device needs none.
-    let set = s.ios.set();
+    let set = s.device_set();
     // `abis: false`: a stream lookup never needs the guest's properties (an adb shell).
     let mut query = json!({"device": str_param(p, "device").unwrap_or("booted"), "abis": false});
     if let Ok(set) = &set {
@@ -325,7 +340,7 @@ pub(crate) fn lookup(s: &mut Session, p: &Value, screen: bool) -> Result<Target,
     if let Some(platform) = p.get("platform") {
         query["platform"] = platform.clone();
     }
-    let info = crate::methods::call(s, "info", &query)?;
+    let info = s.call("info", &query)?;
     let device: DeviceInfo = serde_json::from_value(info["device"].clone()).map_err(|e| format!("info: {e}"))?;
     let avd_dir = info.get("avd_dir").and_then(Value::as_str).map(PathBuf::from);
     let set = match device.platform {
@@ -337,7 +352,7 @@ pub(crate) fn lookup(s: &mut Session, p: &Value, screen: bool) -> Result<Target,
             let in_set = json!(set.clone().unwrap_or_default());
             let mut query = json!({"device": device.udid, "platform": device.platform.as_str(), "set": in_set});
             panel_points(device.platform, &mut query);
-            let size = crate::methods::call(s, "screen", &query)?;
+            let size = s.call("screen", &query)?;
             let side = |k: &str| size[k].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| format!("screen has no {k}: {size}"));
             Some((side("width")?, side("height")?))
         }
@@ -349,7 +364,7 @@ pub(crate) fn lookup(s: &mut Session, p: &Value, screen: bool) -> Result<Target,
 static GLOBAL: OnceLock<Arc<Streams>> = OnceLock::new();
 
 /// Stops every stream of this process, each sending its WHIP DELETE: for the server's exit.
-pub(crate) fn stop_all() {
+pub fn stop_all() {
     if let Some(streams) = GLOBAL.get() {
         streams.stop_all();
     }
@@ -357,9 +372,9 @@ pub(crate) fn stop_all() {
 
 /// The process's streams, on the host's encoder, `simee-rtc` and the method table, with the thread that
 /// stops streams whose lease lapsed.
-fn global() -> &'static Arc<Streams> {
+fn global<C: Ctx>() -> &'static Arc<Streams> {
     GLOBAL.get_or_init(|| {
-        let make: MakeInput = Arc::new(|| Box::new(ApiInput(Session::default())));
+        let make: MakeInput = Arc::new(|| Box::new(ApiInput(C::input_session())));
         let mut streams = Streams::new(Arc::new(SystemClock), Arc::new(HostMedia), Arc::new(RtcWhip), make);
         streams.hubs = Hubs::process();
         let streams = Arc::new(streams);
@@ -375,7 +390,7 @@ fn global() -> &'static Arc<Streams> {
 
 /// What `stream_start` asks for. Its `Debug` never prints the token.
 #[derive(Clone, PartialEq)]
-pub(crate) struct Options {
+pub struct Options {
     pub whip_url: String,
     pub token: Option<String>,
     pub settings: Settings,
@@ -395,7 +410,7 @@ impl std::fmt::Debug for Options {
 
 /// The encoding and input settings, with their defaults (what the schema advertises).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Settings {
+pub struct Settings {
     pub fps: u32,
     /// The longest side of the stream; `None` (`max_size: 0`) is full size.
     pub max_size: Option<u32>,
@@ -406,7 +421,7 @@ pub(crate) struct Settings {
 }
 
 /// An optional whole-number parameter, refused when it is something else.
-pub(crate) fn opt_int(p: &Value, key: &str) -> Result<Option<u64>, String> {
+pub fn opt_int(p: &Value, key: &str) -> Result<Option<u64>, String> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v.as_u64().map(Some).ok_or_else(|| format!("`{key}` must be a whole number, not {v}")),
@@ -415,7 +430,7 @@ pub(crate) fn opt_int(p: &Value, key: &str) -> Result<Option<u64>, String> {
 
 /// `stream_start`'s settings: fps (30), max_size (1280; 0 is full size), bitrate (2.5 Mbit/s),
 /// input (false); audio must be false for now.
-pub(crate) fn settings(p: &Value) -> Result<Settings, String> {
+pub fn settings(p: &Value) -> Result<Settings, String> {
     if opt_bool(p, "audio")? == Some(true) {
         return Err("`audio` isn't streamed yet (an Opus track is #265): leave it out or pass false".into());
     }
@@ -446,7 +461,7 @@ fn want(p: &Value) -> Result<Want, String> {
 
 /// `stream_start`'s parameters; the URL is checked as the publisher would check it (a scheme it
 /// speaks, plaintext only to loopback), before anything starts.
-pub(crate) fn options(p: &Value) -> Result<Options, String> {
+pub fn options(p: &Value) -> Result<Options, String> {
     let settings = settings(p)?;
     let whip_url = need_str(p, "whip_url")?.to_owned();
     let token = str_param(p, "token").filter(|t| !t.is_empty()).map(str::to_owned);
@@ -600,7 +615,7 @@ struct Entry {
 }
 
 /// Every stream of this process.
-pub(crate) struct Streams {
+pub struct Streams {
     clock: Arc<dyn Clock>,
     media: Arc<dyn Media>,
     whip: Arc<dyn Whip>,
@@ -618,10 +633,10 @@ pub(crate) struct Streams {
 }
 
 /// Looks up the device a call names; `true` asks for its screen size too.
-pub(crate) type Lookup<'a> = dyn FnMut(&Value, bool) -> Result<Target, String> + 'a;
+pub type Lookup<'a> = dyn FnMut(&Value, bool) -> Result<Target, String> + 'a;
 
 impl Streams {
-    pub(crate) fn new(clock: Arc<dyn Clock>, media: Arc<dyn Media>, whip: Arc<dyn Whip>, make_input: MakeInput) -> Streams {
+    pub fn new(clock: Arc<dyn Clock>, media: Arc<dyn Media>, whip: Arc<dyn Whip>, make_input: MakeInput) -> Streams {
         Streams {
             clock,
             media,
@@ -638,15 +653,15 @@ impl Streams {
     }
 
     /// These streams on `hubs` instead of their own: the registry recorders share.
-    #[cfg(test)]
-    pub(crate) fn with_hubs(mut self, hubs: Arc<Hubs>) -> Streams {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn with_hubs(mut self, hubs: Arc<Hubs>) -> Streams {
         self.hubs = hubs;
         self
     }
 
     /// These streams waiting `join` (not [`INPUT_JOIN`]) for a device call at stop.
-    #[cfg(test)]
-    pub(crate) fn with_input_join(mut self, join: Duration) -> Streams {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn with_input_join(mut self, join: Duration) -> Streams {
         self.input_join = join;
         self
     }
@@ -655,7 +670,7 @@ impl Streams {
         self.entries.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    pub(crate) fn call(&self, method: &str, p: &Value, lookup: &mut Lookup<'_>) -> Result<Value, String> {
+    pub fn call(&self, method: &str, p: &Value, lookup: &mut Lookup<'_>) -> Result<Value, String> {
         self.reap();
         match method {
             "stream_start" => self.start(p, lookup),
@@ -763,7 +778,7 @@ impl Streams {
         let timed_out = || Err(format!("no first frame and WHIP connection within {} s", self.start_timeout.as_secs()));
         let deadline = Instant::now() + self.start_timeout;
         let outcome = loop {
-            if crate::progress::call_canceled() {
+            if sim_api_core::progress::call_canceled() {
                 break Err("canceled: stream_start was canceled".to_owned());
             }
             let slice = deadline.saturating_duration_since(Instant::now()).min(CANCEL_POLL);
@@ -775,7 +790,7 @@ impl Streams {
         };
         // Connected, but nobody is waiting for the stream any more: tear it down.
         let outcome = match outcome {
-            Ok(_) if crate::progress::call_canceled() => Err("canceled: stream_start was canceled".to_owned()),
+            Ok(_) if sim_api_core::progress::call_canceled() => Err("canceled: stream_start was canceled".to_owned()),
             other => other,
         };
         match outcome {
@@ -861,7 +876,7 @@ impl Streams {
     }
 
     /// Stops every stream (each sends its WHIP DELETE) and forgets them all.
-    pub(crate) fn stop_all(&self) {
+    pub fn stop_all(&self) {
         let all: Vec<Entry> = self.entries().drain().map(|(_, e)| e).collect();
         for e in &all {
             e.shared.stop("the server is exiting");
@@ -902,7 +917,7 @@ impl Streams {
     }
 
     /// Stops every stream whose lease lapsed; ended streams are forgotten then too.
-    pub(crate) fn reap(&self) {
+    pub fn reap(&self) {
         let now = self.clock.now();
         let expired: Vec<String> = self.entries().values().filter(|e| e.lease_until <= now).map(|e| e.id.clone()).collect();
         for id in expired {
@@ -997,7 +1012,7 @@ fn no_stream(id: &str) -> String {
 
 /// What opens a device's shared encoder: `config`, and the loop that runs `media` on `target`.
 /// Streams and recorders open the hub the same way, so whichever comes first sets it up.
-pub(crate) fn hub_opener(media: Arc<dyn Media>, target: Target, config: EncoderConfig) -> impl FnOnce() -> (EncoderConfig, Runner) {
+pub fn hub_opener(media: Arc<dyn Media>, target: Target, config: EncoderConfig) -> impl FnOnce() -> (EncoderConfig, Runner) {
     move || {
         let runner: Runner = Box::new(move |c, controls, sink| media.run(&target, c, Pacing::new(c.fps, Some(HEARTBEAT)), controls, sink));
         (config, runner)
@@ -1676,7 +1691,7 @@ fn posture_name(p: Posture) -> &'static str {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use sim_rtc::datachannel::{ErrorCode, FrameSize, Point, Reply};
 
@@ -1998,81 +2013,6 @@ pub(crate) mod tests {
         assert!(started.get("screen_note").is_none());
     }
 
-    /// The fakes `shutdown`'s tests start in a child process (unix: they need its signals).
-    #[cfg(unix)]
-    mod global {
-        use super::*;
-
-        /// A WHIP session that appends its DELETE to a file another process reads (`shutdown`'s
-        /// tests), or, `wedged`, never finishes it.
-        struct FilePublication {
-            resource: String,
-            log: PathBuf,
-            wedged: bool,
-        }
-
-        impl Publication for FilePublication {
-            fn send(&mut self, access_unit: &[u8], _: Duration) -> sim_rtc::Result<Sent> {
-                Ok(Sent::Queued { packets: 1, keyframe: access_unit.get(4) == Some(&0x67) })
-            }
-
-            fn resource(&self) -> String {
-                self.resource.clone()
-            }
-
-            fn close(self: Box<Self>) -> sim_rtc::Result<()> {
-                if self.wedged {
-                    loop {
-                        std::thread::park();
-                    }
-                }
-                use std::io::Write as _;
-                let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&self.log).expect("log");
-                writeln!(f, "DELETE {}", self.resource).expect("write");
-                Ok(())
-            }
-        }
-
-        struct FileWhip {
-            log: PathBuf,
-            wedged: bool,
-        }
-
-        impl Whip for FileWhip {
-            fn connect(
-                &self,
-                config: PublisherConfig,
-                _: Option<InputSession>,
-                _: Box<dyn FnMut(PublisherEvent) + Send>,
-            ) -> sim_rtc::Result<Connected> {
-                let resource = format!("{}/session-0", config.endpoint);
-                Ok(Connected::new(Box::new(FilePublication { resource, log: self.log.clone(), wedged: self.wedged })))
-            }
-        }
-
-        struct NoInput;
-
-        impl DeviceInput for NoInput {
-            fn call(&mut self, _: &str, _: &Value) -> Result<Value, String> {
-                Ok(Value::Null)
-            }
-        }
-
-        /// Makes this process's streams (the ones the server stops as it exits) run on fakes whose
-        /// DELETE goes to `log` (or never finishes, `wedged`), and starts one; its id.
-        pub(crate) fn start_global_fake_stream(log: &std::path::Path, wedged: bool) -> String {
-            let make: MakeInput = Arc::new(|| Box::new(NoInput));
-            let whip = Arc::new(FileWhip { log: log.to_owned(), wedged });
-            let streams = Arc::new(Streams::new(Arc::new(SystemClock), Arc::new(FakeMedia::default()), whip, make));
-            assert!(GLOBAL.set(streams.clone()).is_ok(), "this process's streams were already made");
-            let started = streams.call("stream_start", &json!({"whip_url": URL}), &mut devices).expect("start");
-            started["stream_id"].as_str().expect("id").to_owned()
-        }
-    }
-
-    #[cfg(unix)]
-    pub(crate) use global::start_global_fake_stream;
-
     impl Fixture {
         fn call(&self, method: &str, p: Value) -> Result<Value, String> {
             self.streams.call(method, &p, &mut devices)
@@ -2119,31 +2059,6 @@ pub(crate) mod tests {
                 }
             }
             got
-        }
-    }
-
-    /// #409: an iOS device set the call can't use (a relative `SIMEE_IOS_DEVICE_SET`) fails only
-    /// what connects to the simulator service: an Android stream's device is still found.
-    #[test]
-    fn an_unusable_device_set_still_finds_an_android_device_to_stream() {
-        let root = sim_core::scratch::Scratch::short("sa-stream-set");
-        let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
-        std::fs::create_dir_all(&image).expect("image dir");
-        std::fs::write(image.join("system.img"), b"s").expect("system.img");
-        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
-        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
-        android.running_dir = Some(root.join("running"));
-        android.create("pixel", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
-        let mut s = Session { fake_env_set: Some(Some("farm/sims".into())), ..Session::with_android(android) };
-        let bad = crate::methods::environment_set(&s).expect_err("relative");
-        s.ios.use_set(Err(bad.clone()));
-        let target = lookup(&mut s, &json!({"device": "pixel"}), false).expect("the AVD");
-        assert_eq!((target.platform, target.udid.as_str(), target.set), (Platform::Android, "pixel", None));
-        // An iOS device can't be streamed from that set: the reason is the set's. (Off macOS
-        // there are no iOS devices at all, so the lookup refuses for that reason instead.)
-        let err = lookup(&mut s, &json!({"device": "409409A0-0000-4000-8000-000000000409"}), false).expect_err("iOS");
-        if cfg!(target_os = "macos") {
-            assert!(err.contains("absolute"), "{err}");
         }
     }
 
@@ -3003,46 +2918,14 @@ pub(crate) mod tests {
             flag.store(true, Ordering::SeqCst);
         });
         let seen = cancel.clone();
-        let hooks = crate::progress::CallHooks { canceled: Box::new(move || seen.load(Ordering::SeqCst)), progress: Box::new(|_| {}) };
+        let hooks =
+            sim_api_core::progress::CallHooks { canceled: Box::new(move || seen.load(Ordering::SeqCst)), progress: Box::new(|_| {}) };
         let began = Instant::now();
-        let err = crate::progress::with_call_hooks(hooks, || f.start(json!({"whip_url": URL}))).expect_err("canceled");
+        let err = sim_api_core::progress::with_call_hooks(hooks, || f.start(json!({"whip_url": URL}))).expect_err("canceled");
         timer.join().expect("timer");
         assert!(err.contains("canceled"), "{err}");
         assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
         assert_eq!(f.call("streams", json!({})).expect("streams"), json!([]));
-    }
-
-    #[test]
-    fn the_method_table_routes_the_stream_methods_here() {
-        let mut s = Session::default();
-        let err = crate::methods::call(&mut s, "stream_stop", &json!({"stream_id": "stream-0"})).expect_err("none");
-        assert!(err.contains("no stream `stream-0`"), "{err}");
-        let err = crate::methods::call(&mut s, "stream_start", &json!({"whip_url": URL, "audio": true})).expect_err("audio");
-        assert!(err.contains("#265"), "{err}");
-        assert!(crate::methods::call(&mut s, "streams", &json!({})).expect("streams").is_array());
-        for m in METHODS {
-            assert_eq!(crate::platforms(m), &Platform::ALL, "{m}");
-            assert_eq!(crate::catalog::group(m), Some(crate::catalog::Group::Stream), "{m}");
-            assert!(crate::output_schema(m).is_some() && crate::input_schema(m).is_some(), "{m}");
-        }
-        assert!(crate::catalog::open_world("stream_start") && crate::catalog::effect("stream_start").is_some_and(|e| e.destructive()));
-        assert!(crate::catalog::effect("stream_status").is_some_and(|e| e.read_only()));
-    }
-
-    /// docs/streaming.md describes each stream method.
-    #[test]
-    fn the_docs_agree_with_the_table() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        if !root.join("crates/sim-api/Cargo.toml").is_file() {
-            eprintln!("skipped: not in the simee workspace, so docs/ isn't here");
-            return;
-        }
-        let streaming = std::fs::read_to_string(root.join("docs/streaming.md")).expect("docs/streaming.md");
-        for m in METHODS {
-            assert_eq!(crate::platforms(m), sim_core::platform::Platform::ALL, "{m} is on both platforms");
-            assert!(streaming.contains(&format!("`{m}`")), "docs/streaming.md doesn't describe `{m}`");
-        }
-        assert!(streaming.contains(&format!("{} s", LEASE_TTL.as_secs())) && streaming.contains("`stream` toolset"));
     }
 }
 

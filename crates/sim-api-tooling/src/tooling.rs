@@ -147,6 +147,7 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
                         delete_runtime: &apple::delete_runtime,
                         minute: change::local_minute(),
                         now: std::time::SystemTime::now(),
+                        project: project_pins(),
                     },
                     &o,
                 );
@@ -229,6 +230,16 @@ fn install_into(root: &Path, p: &Value) -> Result<Value, String> {
         env_accepts: emu_sdk::license::env_accepts(),
     };
     install::run(&view, &o)
+}
+
+/// The working directory's `.simee/tooling.toml` pins (#3663), empty when there is none. A file
+/// that can't be read or parsed is an `Err` saying so: what it would have pinned is unknown, so a
+/// cleanup keeps every runtime until it reads.
+pub(crate) fn project_pins() -> Result<sim_apple_tooling::project_pins::ProjectPins, String> {
+    let Some(found) = std::env::current_dir().ok().and_then(|d| sim_apple_tooling::project_pins::read_up(&d)) else {
+        return Ok(Default::default());
+    };
+    found.pins.clone().map_err(|_| found.explain())
 }
 
 /// What Android's setup plans from on this host: the OS, the image ABI, the Windows Hypervisor
