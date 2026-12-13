@@ -2241,6 +2241,9 @@ enum DemoCmd {
         /// The benchmarks file captions are checked against (default `docs/benchmarks.md` beside `demos`).
         #[arg(long)]
         benchmarks: Option<String>,
+        /// Replace `--out` if it exists.
+        #[arg(long)]
+        overwrite: bool,
         /// Plan the frames and write nothing.
         #[arg(long)]
         dry_run: bool,
@@ -4370,10 +4373,10 @@ fn demo(command: DemoCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, ou
     };
     let (dir, benchmarks, json) = match command {
         DemoCmd::List { dir, benchmarks, json } => (dir, benchmarks, json),
-        DemoCmd::Render { clip, out: video, quality, benchmarks, dry_run, json } => {
+        DemoCmd::Render { clip, out: video, quality, benchmarks, overwrite, dry_run, json } => {
             let params = json!({
                 "clip": absolute(Some(clip))?, "out": absolute(Some(video))?, "quality": quality,
-                "benchmarks": absolute(benchmarks)?, "dry_run": dry_run,
+                "benchmarks": absolute(benchmarks)?, "overwrite": overwrite, "dry_run": dry_run,
             });
             let r = call("demo_render", params)?;
             if json {
@@ -7325,7 +7328,11 @@ mod tests {
         assert!(matches!(parse(&["demo", "list"]), Ok(Cmd::Demo { command: DemoCmd::List { json: false, dir: None, .. } })));
         assert!(matches!(
             parse(&["demo", "render", "demos/scene/spin.yaml", "--out", "o.mp4", "--quality", "draft"]),
-            Ok(Cmd::Demo { command: DemoCmd::Render { dry_run: false, quality: Some(ref q), .. } }) if q == "draft"
+            Ok(Cmd::Demo { command: DemoCmd::Render { dry_run: false, overwrite: false, quality: Some(ref q), .. } }) if q == "draft"
+        ));
+        assert!(matches!(
+            parse(&["demo", "render", "demos/scene/spin.yaml", "--out", "o.mp4", "--overwrite"]),
+            Ok(Cmd::Demo { command: DemoCmd::Render { overwrite: true, .. } })
         ));
         assert!(parse(&["demo", "render", "demos/scene/spin.yaml"]).is_err(), "--out is required");
         assert!(matches!(parse(&["boot-many", "a"]), Ok(Cmd::BootMany { park_spare: None, .. })), "none parked unless asked");
