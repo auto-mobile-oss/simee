@@ -346,7 +346,7 @@ fn devtools_a_closed_host_still_rings_the_action_but_measures_no_change() {
     let _turn = serial();
     fresh_actions();
     OPEN.store(false, Ordering::Relaxed);
-    let mut rt = polled(|s| crate::demo(s));
+    let mut rt = polled(crate::demo);
     settle(&mut rt);
     rt.state.actions.push(Action::Select("B2".into()));
     rt.frame(1.0 / 60.0);
@@ -416,7 +416,7 @@ fn devtools_the_actions_ring_and_the_state_tree_reach_the_api_and_hold_no_secret
     let host = sim_core::devtools_store::read(&dir, now_ms()).expect("read");
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(host.panels["actions"]["actions"][0]["name"], "Select");
-    assert_eq!(host.panels["state"]["tree"]["selection"]["devices"].is_number(), true);
+    assert!(host.panels["state"]["tree"]["selection"]["devices"].is_number());
     // The status line of the window itself shows what it shows; the host must not.
     rt.update(|s, _| s.prefs.current.devtools.panel = "state".into());
     rt.frame(1.0 / 60.0);
