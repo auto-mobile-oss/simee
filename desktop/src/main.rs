@@ -422,6 +422,8 @@ pub struct State {
     pub mark: mark::Clock,
     /// The saved settings ([`settings`]) and the panes' own state ([`panes`]).
     pub prefs: settings::Store,
+    /// The SDK folder picker on the empty state ([`empty_state`], #2385).
+    pub sdk_pick: empty_state::SdkPick,
     pub panes: panes::Panes,
     /// Resource mode's samples and its line to the API ([`resources`]).
     pub resources: resources::Resources,
@@ -972,6 +974,7 @@ fn init() -> State {
         media: std::env::var("SIMEE_MEDIA").is_ok_and(|v| v == "1"),
         previews: shot_preview::Previews::default(),
         prefs: settings::Store::default(),
+        sdk_pick: empty_state::SdkPick::default(),
         panes: panes::Panes::default(),
         resources: resources::Resources::default(),
         stopping: Default::default(),
@@ -1353,8 +1356,7 @@ fn setup(s: &mut State, waker: Waker) {
         s.offline = true;
         return;
     }
-    s.android_backend = Some(sim_android::Android::from_env());
-    s.booter = Some(live_booter(s.android_backend.clone()));
+    connect_android(s);
     // Devices are listed on the scanner thread, so the window paints before the simulator
     // service has answered. Android devices start and stop outside this window (the CLI,
     // AutoMobile, a crash): it rescans every two seconds, following the selected device's
@@ -1378,6 +1380,7 @@ fn setup(s: &mut State, waker: Waker) {
         s.resources.connect(w.clone());
         s.tooling.connect(w.clone());
         s.health.connect(w.clone());
+        s.sdk_pick.connect(w.clone());
         s.perf.connect(w.clone());
         s.new_device.connect(w.clone());
         s.device_menu.connect(w.clone());
@@ -1558,6 +1561,249 @@ fn coalesce_moves(inputs: Vec<Input>) -> Vec<Input> {
     out
 }
 
+/// Runs one queued action ([`poll`]'s loop): what a press, a key or the API asked of the window.
+fn perform(s: &mut State, action: Action, t: f64, tx: &mut Tx) {
+    if action == Action::ToggleView3d {
+        toggle_view3d(s);
+        // The stage's screen is the scene's texture (#954): it lands where it goes in full
+        // from the first frame, not faded in from black or sliding there on a spring.
+        tx.instant();
+        return;
+    }
+    if action == Action::ToggleCarPlay {
+        toggle_carplay(s);
+        return;
+    }
+    if action == Action::ToggleCar {
+        toggle_car(s);
+        return;
+    }
+    if let Action::Link(op) = action {
+        link_control::perform(s, op);
+        return;
+    }
+    if let Action::View3d(c) = action {
+        s.scene.view3d.view.back = scene::shows_back(s);
+        s.scene.view3d.view.command(c, t);
+        return;
+    }
+    if let Action::Pane(pane) = action {
+        panes::sliding(s, tx, |s| sidebar::select(s, pane, panes::Cause::Button));
+        return;
+    }
+    if let Action::TogglePane(pane) = action {
+        panes::sliding(s, tx, |s| sidebar::toggle(s, pane, panes::Cause::Button));
+        return;
+    }
+    if let Action::Overlay(c) = action {
+        overlays::apply(s, c);
+        return;
+    }
+    if let Action::Record(op) = action {
+        record::apply_main(s, op);
+        return;
+    }
+    if let Action::Playback(op) = action {
+        player::apply(s, op);
+        return;
+    }
+    if let Action::Share(op) = action {
+        share::apply_main(s, op, tx);
+        return;
+    }
+    // Headless scenes and tests load nothing, but the pane on screen still says what's shown.
+    if s.offline
+        && let Action::Debug(debug::DebugAction::Showing(pane)) = action
+    {
+        s.debug.pane = pane;
+        return;
+    }
+    // Another device was chosen: the "waiting for it" status is answered.
+    if matches!(action, Action::Select(_)) && s.status.as_deref().is_some_and(|m| m.starts_with("SIMEE_DEVICE: waiting")) {
+        s.status = None;
+    }
+    if popout::perform(s, &action, tx) {
+        return;
+    }
+    if s.offline {
+        // Headless scenes and tests: a selection, boots when they gave a booter, and the
+        // Recordings pane's changes, which reach an API worker when a test started one
+        // (a scene has none, so nothing is called).
+        match action {
+            Action::Debug(debug::DebugAction::Recordings(op)) => s.debug.recordings_do(op),
+            // Plays only where a test gave the player a source (a scene has none).
+            Action::OpenRecording(id) if s.player.can_open() => player::open(s, &id),
+            Action::Select(udid) => {
+                split_view::before_select(s, &udid);
+                s.selected = Some(udid);
+            }
+            Action::Boot(udid) if s.booter.is_some() => boot_device(s, &udid),
+            Action::BootNow(udids) if s.booter.is_some() => boot(s, &udids),
+            _ => {}
+        }
+        return;
+    }
+    match action {
+        Action::Refresh => {
+            s.scan.resolve_pending = true;
+            s.scan.connect_pending = true;
+            if s.scan.scanner.is_some() {
+                s.window_busy = Some("Refreshing…");
+            }
+            s.rescan();
+        }
+        Action::Select(udid) => {
+            if s.selected.as_ref() != Some(&udid) {
+                // The log of the device switched away from, until the next read brings this one's.
+                s.debug.log_view.logs.clear();
+                stylus_off(s);
+            }
+            // The focused pane shows it; the device it showed keeps its connection when
+            // another pane still shows it ([`split_view`]).
+            split_view::before_select(s, &udid);
+            s.selected = Some(udid);
+            s.scan.pending_device = None;
+
+            if let Some(sc) = &s.scan.scanner {
+                sc.follow(s.selected.as_deref());
+            }
+            s.connect();
+        }
+        Action::Boot(udid) => boot_device(s, &udid),
+        Action::BootNow(udids) => boot(s, &udids),
+        Action::Shutdown => {
+            if let Some(live) = s.live.take() {
+                // Off the UI thread: the CarPlay hook ahead of the shutdown can take ~30 s, so the
+                // connection closes here and the API's `shutdown` (the same step) runs as a job.
+                let udid = live.udid.clone();
+                drop(live);
+                let device = udid.clone();
+                if s.run_job(&udid, jobs::SHUTTING_DOWN, move || {
+                    // The device's keyboard restore (#1244) runs before it stops, not under
+                    // the shutdown, even with a second pane still holding the device.
+                    keyboard_follow::restore_before_stop(&device);
+                    let params = serde_json::json!({"device": device, "platform": "ios"});
+                    sim_api::call_method(&mut sim_api::Session::default(), "shutdown", &params).map(drop)
+                }) {
+                    s.stop_started(&udid);
+                }
+            }
+            // A device with a job running (its boot still waiting for the guest) keeps its
+            // screen: the shutdown is refused, so the screen isn't dropped for nothing.
+            let running = s.screen.as_ref().and_then(|sc| s.jobs.label(&sc.udid));
+            if let Some(running) = running {
+                s.status = Some(format!("Wait for {running} to finish"));
+            } else if let Some(sc) = s.screen.take()
+                && let Some(backend) = s.android_backend.clone()
+            {
+                // Through `Android::shutdown`, so a running Android Auto head unit
+                // (`car_start`) stops too.
+                let udid = sc.udid.clone();
+                if s.run_job(&udid, jobs::SHUTTING_DOWN, move || {
+                    // Its last frame kept first, as the API's `shutdown` keeps it, so the grid
+                    // shows it while it's off (#1351). Best effort: it never stops the shutdown.
+                    let keep = serde_json::json!({"device": sc.udid, "platform": "android", "refresh": true});
+                    let _ = sim_api::call_method(&mut sim_api::Session::default(), "thumbnail", &keep);
+                    let device = backend.device(&sc.udid)?;
+                    backend.shutdown(&device)
+                }) {
+                    s.stop_started(&udid);
+                }
+            }
+            s.sized_for = None;
+        }
+        Action::ShutdownRow(udid, platform, name) => resources::shut_down(s, &udid, &platform, &name),
+        Action::RestartWithSimee(udid) => {
+            if let Some(backend) = s.android_backend.clone() {
+                let id = udid.clone();
+                if s.run_job(&udid.clone(), jobs::BOOTING, move || {
+                    let device = backend.device(&udid)?;
+                    backend.shutdown(&device)?;
+                    backend
+                        .device(&udid)?
+                        .boot_asking_with(&backend, Duration::from_secs(300), true, android::boot_flags(), &|| Ok(()))
+                        .map(drop)
+                }) {
+                    // Booting again: the scan's state is the one shown, not a stop's.
+                    s.stopping.forget(&id);
+                }
+            }
+        }
+        Action::Button(b) => press_button(s, b, t, tx),
+        Action::ToggleAppearance => s.live.iter_mut().for_each(Live::toggle_appearance),
+        Action::Screenshot => {
+            if let Some(msg) = screenshot(s) {
+                s.status = Some(msg);
+            }
+        }
+        // Rotate and a foldable's Fold buttons leave the Android phone hidden under the head
+        // unit (and its hinge) as they are (#1976).
+        Action::Rotate | Action::Fold(_) if s.live.is_none() && head_unit_hides_phone(s) => {}
+        Action::Rotate => match s.live.as_mut() {
+            Some(live) => live.rotate(),
+            // Says why when the guest stayed upright (the app in front is portrait-locked).
+            None => android_rotate(s),
+        },
+        Action::Fold(posture) => {
+            // The 3D view's hinge goes there by its own motion (#154).
+            let angle = match (&s.live, posture) {
+                (Some(_), Posture::HalfOpened) => sim_core::duo::BOOK as f32,
+                _ => posture.angle(),
+            };
+            scene::hinge_follows(s, angle, t);
+            match s.live.as_ref().map(|l| l.udid.clone()) {
+                Some(udid) => apple_fold(s, udid, posture),
+                None => android_action(s, move |d| fold_to(d, posture)),
+            }
+        }
+        Action::Rotary(ticks) => {
+            s.live.iter().for_each(|l| l.crown(ticks));
+            s.screen.iter().for_each(|sc| sc.wheel(ticks));
+        }
+        Action::Xr(command) => android_action(s, move |d| d.xr(&command).map(drop)),
+        Action::ToggleStylus => toggle_stylus(s),
+        Action::ToggleLookAround => vision_nav::toggle(s),
+        Action::Head(step) => vision_nav::step(s, step),
+        Action::Recenter => vision_nav::recenter(s),
+        Action::CycleHeadSpeed => vision_nav::cycle_speed(s),
+        Action::ToggleView3d
+        | Action::ToggleCarPlay
+        | Action::ToggleCar
+        | Action::Link(_)
+        | Action::View3d(_)
+        | Action::PopOut(_)
+        | Action::PopIn(_) => {}
+        Action::Tooling(op) => s.tooling.perform(op),
+        Action::Health(op) => s.health.perform(op),
+        Action::OpenRecording(id) => player::open(s, &id),
+        // The recordings are the host's: no device is needed to change them.
+        Action::Debug(debug::DebugAction::Recordings(op)) => s.debug.recordings_do(op),
+        // The camera permission and the catalog are the host's too (the Camera sources page).
+        Action::Debug(debug::DebugAction::Camera(op)) if op.host() => {
+            if let Some(msg) = s.debug.camera_host(op) {
+                s.status = Some(msg);
+            }
+        }
+        Action::Debug(a) => {
+            if let Some((udid, android)) = s.debug_target() {
+                s.debug.aim(&udid, android);
+                if let Some(msg) = s.debug.perform(&udid, a) {
+                    s.status = Some(msg);
+                }
+            } else {
+                // Loaded once a device is on the stage.
+                if let debug::DebugAction::Showing(pane) = a {
+                    s.debug.set_pane(pane);
+                    s.debug.load_host();
+                } else if matches!(a, debug::DebugAction::Reload) {
+                    s.debug.load_host();
+                }
+            }
+        }
+        Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) | Action::Record(_) | Action::Playback(_) | Action::Share(_) => {}
+    }
+}
+
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // A landed admission check queues its boot (or shows its sheet) before the actions run.
     let mut changed = admission::poll(s);
@@ -1583,244 +1829,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.held = None;
         s.live.iter().for_each(|l| l.button(button, Direction::Up));
     }
-    for action in std::mem::take(&mut s.actions) {
+    for (action, stepped) in devtools::take_actions(s) {
         changed = true;
-        if action == Action::ToggleView3d {
-            toggle_view3d(s);
-            // The stage's screen is the scene's texture (#954): it lands where it goes in full
-            // from the first frame, not faded in from black or sliding there on a spring.
-            tx.instant();
-            continue;
-        }
-        if action == Action::ToggleCarPlay {
-            toggle_carplay(s);
-            continue;
-        }
-        if action == Action::ToggleCar {
-            toggle_car(s);
-            continue;
-        }
-        if let Action::Link(op) = action {
-            link_control::perform(s, op);
-            continue;
-        }
-        if let Action::View3d(c) = action {
-            s.scene.view3d.view.back = scene::shows_back(s);
-            s.scene.view3d.view.command(c, t);
-            continue;
-        }
-        if let Action::Pane(pane) = action {
-            panes::sliding(s, tx, |s| sidebar::select(s, pane, panes::Cause::Button));
-            continue;
-        }
-        if let Action::TogglePane(pane) = action {
-            panes::sliding(s, tx, |s| sidebar::toggle(s, pane, panes::Cause::Button));
-            continue;
-        }
-        if let Action::Overlay(c) = action {
-            overlays::apply(s, c);
-            continue;
-        }
-        if let Action::Record(op) = action {
-            record::apply_main(s, op);
-            continue;
-        }
-        if let Action::Playback(op) = action {
-            player::apply(s, op);
-            continue;
-        }
-        if let Action::Share(op) = action {
-            share::apply_main(s, op, tx);
-            continue;
-        }
-        // Headless scenes and tests load nothing, but the pane on screen still says what's shown.
-        if s.offline
-            && let Action::Debug(debug::DebugAction::Showing(pane)) = action
-        {
-            s.debug.pane = pane;
-            continue;
-        }
-        // Another device was chosen: the "waiting for it" status is answered.
-        if matches!(action, Action::Select(_)) && s.status.as_deref().is_some_and(|m| m.starts_with("SIMEE_DEVICE: waiting")) {
-            s.status = None;
-        }
-        if popout::perform(s, &action, tx) {
-            continue;
-        }
-        if s.offline {
-            // Headless scenes and tests: a selection, boots when they gave a booter, and the
-            // Recordings pane's changes, which reach an API worker when a test started one
-            // (a scene has none, so nothing is called).
-            match action {
-                Action::Debug(debug::DebugAction::Recordings(op)) => s.debug.recordings_do(op),
-                // Plays only where a test gave the player a source (a scene has none).
-                Action::OpenRecording(id) if s.player.can_open() => player::open(s, &id),
-                Action::Select(udid) => {
-                    split_view::before_select(s, &udid);
-                    s.selected = Some(udid);
-                }
-                Action::Boot(udid) if s.booter.is_some() => boot_device(s, &udid),
-                Action::BootNow(udids) if s.booter.is_some() => boot(s, &udids),
-                _ => {}
-            }
-            continue;
-        }
-        match action {
-            Action::Refresh => {
-                s.scan.resolve_pending = true;
-                s.scan.connect_pending = true;
-                if s.scan.scanner.is_some() {
-                    s.window_busy = Some("Refreshing…");
-                }
-                s.rescan();
-            }
-            Action::Select(udid) => {
-                if s.selected.as_ref() != Some(&udid) {
-                    // The log of the device switched away from, until the next read brings this one's.
-                    s.debug.log_view.logs.clear();
-                    stylus_off(s);
-                }
-                // The focused pane shows it; the device it showed keeps its connection when
-                // another pane still shows it ([`split_view`]).
-                split_view::before_select(s, &udid);
-                s.selected = Some(udid);
-                s.scan.pending_device = None;
-
-                if let Some(sc) = &s.scan.scanner {
-                    sc.follow(s.selected.as_deref());
-                }
-                s.connect();
-            }
-            Action::Boot(udid) => boot_device(s, &udid),
-            Action::BootNow(udids) => boot(s, &udids),
-            Action::Shutdown => {
-                if let Some(live) = s.live.take() {
-                    // Off the UI thread: the CarPlay hook ahead of the shutdown can take ~30 s, so the
-                    // connection closes here and the API's `shutdown` (the same step) runs as a job.
-                    let udid = live.udid.clone();
-                    drop(live);
-                    let device = udid.clone();
-                    if s.run_job(&udid, jobs::SHUTTING_DOWN, move || {
-                        // The device's keyboard restore (#1244) runs before it stops, not under
-                        // the shutdown, even with a second pane still holding the device.
-                        keyboard_follow::restore_before_stop(&device);
-                        let params = serde_json::json!({"device": device, "platform": "ios"});
-                        sim_api::call_method(&mut sim_api::Session::default(), "shutdown", &params).map(drop)
-                    }) {
-                        s.stop_started(&udid);
-                    }
-                }
-                // A device with a job running (its boot still waiting for the guest) keeps its
-                // screen: the shutdown is refused, so the screen isn't dropped for nothing.
-                let running = s.screen.as_ref().and_then(|sc| s.jobs.label(&sc.udid));
-                if let Some(running) = running {
-                    s.status = Some(format!("Wait for {running} to finish"));
-                } else if let Some(sc) = s.screen.take()
-                    && let Some(backend) = s.android_backend.clone()
-                {
-                    // Through `Android::shutdown`, so a running Android Auto head unit
-                    // (`car_start`) stops too.
-                    let udid = sc.udid.clone();
-                    if s.run_job(&udid, jobs::SHUTTING_DOWN, move || {
-                        // Its last frame kept first, as the API's `shutdown` keeps it, so the grid
-                        // shows it while it's off (#1351). Best effort: it never stops the shutdown.
-                        let keep = serde_json::json!({"device": sc.udid, "platform": "android", "refresh": true});
-                        let _ = sim_api::call_method(&mut sim_api::Session::default(), "thumbnail", &keep);
-                        let device = backend.device(&sc.udid)?;
-                        backend.shutdown(&device)
-                    }) {
-                        s.stop_started(&udid);
-                    }
-                }
-                s.sized_for = None;
-            }
-            Action::ShutdownRow(udid, platform, name) => resources::shut_down(s, &udid, &platform, &name),
-            Action::RestartWithSimee(udid) => {
-                if let Some(backend) = s.android_backend.clone() {
-                    let id = udid.clone();
-                    if s.run_job(&udid.clone(), jobs::BOOTING, move || {
-                        let device = backend.device(&udid)?;
-                        backend.shutdown(&device)?;
-                        backend.device(&udid)?.boot(&backend, Duration::from_secs(300), true)
-                    }) {
-                        // Booting again: the scan's state is the one shown, not a stop's.
-                        s.stopping.forget(&id);
-                    }
-                }
-            }
-            Action::Button(b) => press_button(s, b, t, tx),
-            Action::ToggleAppearance => s.live.iter_mut().for_each(Live::toggle_appearance),
-            Action::Screenshot => {
-                if let Some(msg) = screenshot(s) {
-                    s.status = Some(msg);
-                }
-            }
-            // Rotate and a foldable's Fold buttons leave the Android phone hidden under the head
-            // unit (and its hinge) as they are (#1976).
-            Action::Rotate | Action::Fold(_) if s.live.is_none() && head_unit_hides_phone(s) => {}
-            Action::Rotate => match s.live.as_mut() {
-                Some(live) => live.rotate(),
-                // Says why when the guest stayed upright (the app in front is portrait-locked).
-                None => android_rotate(s),
-            },
-            Action::Fold(posture) => {
-                // The 3D view's hinge goes there by its own motion (#154).
-                let angle = match (&s.live, posture) {
-                    (Some(_), Posture::HalfOpened) => sim_core::duo::BOOK as f32,
-                    _ => posture.angle(),
-                };
-                scene::hinge_follows(s, angle, t);
-                match s.live.as_ref().map(|l| l.udid.clone()) {
-                    Some(udid) => apple_fold(s, udid, posture),
-                    None => android_action(s, move |d| fold_to(d, posture)),
-                }
-            }
-            Action::Rotary(ticks) => {
-                s.live.iter().for_each(|l| l.crown(ticks));
-                s.screen.iter().for_each(|sc| sc.wheel(ticks));
-            }
-            Action::Xr(command) => android_action(s, move |d| d.xr(&command).map(drop)),
-            Action::ToggleStylus => toggle_stylus(s),
-            Action::ToggleLookAround => vision_nav::toggle(s),
-            Action::Head(step) => vision_nav::step(s, step),
-            Action::Recenter => vision_nav::recenter(s),
-            Action::CycleHeadSpeed => vision_nav::cycle_speed(s),
-            Action::ToggleView3d
-            | Action::ToggleCarPlay
-            | Action::ToggleCar
-            | Action::Link(_)
-            | Action::View3d(_)
-            | Action::PopOut(_)
-            | Action::PopIn(_) => {}
-            Action::Tooling(op) => s.tooling.perform(op),
-            Action::Health(op) => s.health.perform(op),
-            Action::OpenRecording(id) => player::open(s, &id),
-            // The recordings are the host's: no device is needed to change them.
-            Action::Debug(debug::DebugAction::Recordings(op)) => s.debug.recordings_do(op),
-            // The camera permission and the catalog are the host's too (the Camera sources page).
-            Action::Debug(debug::DebugAction::Camera(op)) if op.host() => {
-                if let Some(msg) = s.debug.camera_host(op) {
-                    s.status = Some(msg);
-                }
-            }
-            Action::Debug(a) => {
-                if let Some((udid, android)) = s.debug_target() {
-                    s.debug.aim(&udid, android);
-                    if let Some(msg) = s.debug.perform(&udid, a) {
-                        s.status = Some(msg);
-                    }
-                } else {
-                    // Loaded once a device is on the stage.
-                    if let debug::DebugAction::Showing(pane) = a {
-                        s.debug.set_pane(pane);
-                        s.debug.load_host();
-                    } else if matches!(a, debug::DebugAction::Reload) {
-                        s.debug.load_host();
-                    }
-                }
-            }
-            Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) | Action::Record(_) | Action::Playback(_) | Action::Share(_) => {}
-        }
+        let probe = devtools::before_action(s, &action, stepped);
+        perform(s, action, t, tx);
+        devtools::after_action(s, probe);
     }
     // After the actions, so a device just selected is the latest focused in this very poll.
     list::note_focus(s);
@@ -1944,6 +1957,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if let Some(scan) = s.scan.scanner.as_ref().and_then(scan::Scanner::take) {
         changed |= s.apply_scan(scan);
     }
+    changed |= empty_state::drain(s);
     // Fit the window to the device once its screen size is known.
     let live_size = s
         .live
@@ -2103,6 +2117,16 @@ fn boot(s: &mut State, udids: &[String]) {
     }
 }
 
+/// Makes the live window's Android backend and booter from the environment and the saved SDK
+/// location; again after one is chosen on the empty state (#2385). Headless windows keep theirs.
+pub(crate) fn connect_android(s: &mut State) {
+    if s.offline || headless() {
+        return;
+    }
+    s.android_backend = Some(sim_android::Android::from_env());
+    s.booter = Some(live_booter(s.android_backend.clone()));
+}
+
 /// What boots a device in the live window: the simulator service for iOS, the emulator for an AVD.
 fn live_booter(android: Option<sim_android::Android>) -> jobs::Booter {
     Arc::new(move |info: &DeviceInfo| -> Option<jobs::Work> {
@@ -2111,8 +2135,14 @@ fn live_booter(android: Option<sim_android::Android>) -> jobs::Booter {
             Platform::Ios => Some(Box::new(move || device::boot(&udid))),
             Platform::Android => {
                 let backend = android.clone()?;
-                // With audio: a person is watching this one (tools and farms boot silent).
-                Some(Box::new(move || backend.device(&udid)?.boot(&backend, Duration::from_secs(300), true)))
+                // With audio: a person is watching this one (tools and farms boot silent), and
+                // with emu's Metal renderer when the settings ask (#1642).
+                Some(Box::new(move || {
+                    backend
+                        .device(&udid)?
+                        .boot_asking_with(&backend, Duration::from_secs(300), true, android::boot_flags(), &|| Ok(()))
+                        .map(drop)
+                }))
             }
         }
     })
@@ -2648,6 +2678,7 @@ scene_sets![
     list::SCENES,
     logs::SCENES,
     look::SCENES,
+    nav_pane::SCENES,
     new_device::SCENES,
     overlays::SCENES,
     palette::SCENES,

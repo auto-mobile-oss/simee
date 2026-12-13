@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Map, Value, json};
 
 use crate::devtools::{self, Console, Event, Filter, Level, MAX_EVENTS, Ring};
+use crate::devtools_actions::{ActionEntry, MAX_ENTRIES};
 use crate::hostfs::OpenOptionsExt as _;
 
 /// The file the host publishes.
@@ -120,6 +121,23 @@ pub fn console_view(snapshot: &Value, q: &ConsoleQuery) -> Result<Value, String>
     Ok(out)
 }
 
+/// The published Actions snapshot cut to what the query asks: only the actions whose name or
+/// summary contains `find` (plain text, any case), and the newest `limit` of them.
+pub fn actions_view(snapshot: &Value, q: &ConsoleQuery) -> Result<Value, String> {
+    let all: Vec<ActionEntry> = serde_json::from_value(snapshot["actions"].clone()).map_err(|e| format!("actions snapshot: {e}"))?;
+    let needle = q.find.as_deref().unwrap_or("").to_lowercase();
+    let shown: Vec<&ActionEntry> = all
+        .iter()
+        .filter(|a| needle.is_empty() || a.name.to_lowercase().contains(&needle) || a.summary.to_lowercase().contains(&needle))
+        .collect();
+    let limit = q.limit.unwrap_or(200).clamp(1, MAX_ENTRIES);
+    let from = shown.len().saturating_sub(limit);
+    let mut out = snapshot.clone();
+    out["shown"] = shown.len().into();
+    out["actions"] = serde_json::to_value(&shown[from..]).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
 /// What the host publishes for the Console: the whole ring's newest events, unfiltered.
 pub fn console_snapshot(ring: &Ring) -> Value {
     Console::default().snapshot(ring, MAX_EVENTS)
@@ -170,6 +188,21 @@ mod tests {
         std::fs::write(d.join(FILE), b"{}").expect("write");
         assert!(read(&d, 0).expect_err("an error").contains("not a DevTools host file"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_actions_view_filters_by_text_and_limits() {
+        let mut log = crate::devtools_actions::ActionLog::default();
+        log.record(1, "Select(\"A1\")", 10, Some(true), false);
+        log.record(2, "Refresh", 20, Some(false), false);
+        log.record(3, "Select(\"B2\")", 30, Some(true), false);
+        let snap = log.snapshot(500);
+        let all = actions_view(&snap, &ConsoleQuery::default()).expect("view");
+        assert_eq!((all["shown"].as_u64(), all["panel"].as_str()), (Some(3), Some("actions")));
+        let sel = actions_view(&snap, &ConsoleQuery { find: Some("SELECT".into()), limit: Some(1), ..Default::default() }).expect("view");
+        assert_eq!((sel["shown"].as_u64(), sel["actions"].as_array().map(Vec::len)), (Some(2), Some(1)));
+        assert_eq!(sel["actions"][0]["seq"], 2);
+        assert!(actions_view(&serde_json::json!({}), &ConsoleQuery::default()).is_err());
     }
 
     #[test]

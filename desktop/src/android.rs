@@ -23,6 +23,10 @@
 //! pixels ([`crate::view::android_screen`]): the pixels' source is what wakes the window showing
 //! the screen, wherever it moved. What needs pixels (the color picker's snapshot) takes a one-shot
 //! copy of the held surface ([`Screen::capture`]). `SIMEE_ANDROID_SURFACES=0` asks for pixels only.
+//! Each frame shown from a surface is counted ([`Screen::frames_zero_copy`], the HUD's
+//! `zero-copy` rate), and the frame thread says on stderr when a screen's frames change path.
+//! The window's boots start emu with `-gpu metal` when the settings ask (`android_gpu_metal`,
+//! [`boot_flags`]); without it emu renders into its ring and every frame comes as pixels.
 //! What the socket doesn't carry (typing with shift, rotation, the hinge, screenshots) goes over
 //! the console through `sim-android`, on the screen's console worker: a console session can take
 //! seconds on a busy emulator, and the window never waits for one.
@@ -87,6 +91,9 @@ pub struct Screen {
     shown: AtomicBool,
     /// Frames read so far.
     read: Arc<AtomicU64>,
+    /// Frames of those shown zero-copy from the emulator's surface: each a readback and a copy
+    /// into `pixels` that didn't happen.
+    zero_copy: Arc<AtomicU64>,
     /// The ring reader's `superseded` and `torn` counts: frames announced but not read (a newer
     /// one was already announced, or the slot was overwritten first).
     lost: Arc<(AtomicU64, AtomicU64)>,
@@ -149,6 +156,37 @@ pub fn surfaces_wanted() -> bool {
 
 fn surfaces_from(value: Option<&str>) -> bool {
     cfg!(target_os = "macos") && value.is_none_or(|v| v.trim() != "0")
+}
+
+/// Whether the window's Android boots start emu with `-gpu metal` (the settings'
+/// `android_gpu_metal`, set at start and when the Settings window changes it).
+static GPU_METAL: AtomicBool = AtomicBool::new(false);
+
+/// Makes the window's Android boots from now on start emu with `-gpu metal` (`on`) or with its
+/// default renderer. An emulator running already keeps the renderer it started with.
+pub fn set_gpu_metal(on: bool) {
+    GPU_METAL.store(on, Ordering::Relaxed);
+}
+
+/// The flags the window's Android boots add to emu's command line ([`set_gpu_metal`]).
+pub fn boot_flags() -> &'static [&'static str] {
+    boot_flags_for(GPU_METAL.load(Ordering::Relaxed), cfg!(target_os = "macos"))
+}
+
+/// `-gpu metal` when the setting is `on` and the host is macOS, the only host with emu's Metal
+/// renderer (whose frames are the IOSurfaces this window shows zero-copy); none otherwise.
+fn boot_flags_for(on: bool, macos: bool) -> &'static [&'static str] {
+    if on && macos { &["-gpu", "metal"] } else { &[] }
+}
+
+/// The stderr line a screen's frame thread writes when its frames change path: to surfaces
+/// (zero-copy) or back to pixels. Once per change, never per frame.
+fn path_line(udid: &str, zero_copy: bool) -> String {
+    if zero_copy {
+        format!("simee: {udid}: frames now zero-copy from the emulator's IOSurfaces")
+    } else {
+        format!("simee: {udid}: frames now as pixels (read back and copied)")
+    }
 }
 
 /// The screen the main window's stage draws: none when it is out in a pop-out or the Android Auto
@@ -217,6 +255,10 @@ impl Screen {
         frame_trace::name_lane(trace_lane, udid);
         let (pixels, device, alive) = (Pixels::new(), Arc::new((AtomicU32::new(0), AtomicU32::new(0))), Arc::new(AtomicBool::new(true)));
         let read = Arc::new(AtomicU64::new(0));
+        let zero_copy = Arc::new(AtomicU64::new(0));
+        #[cfg(target_os = "macos")]
+        let zc = zero_copy.clone();
+        let name = udid.to_owned();
         let lost = Arc::new((AtomicU64::new(0), AtomicU64::new(0)));
         let l = lost.clone();
         let turn = Arc::new(AtomicU32::new(0));
@@ -272,6 +314,7 @@ impl Screen {
                             // Pixels again (a downscaled stream): the surface goes, back to the
                             // emulator once Rune let go of it.
                             if os.swap(false, Ordering::Relaxed) {
+                                eprintln!("{}", path_line(&name, false));
                                 n.clear();
                                 #[cfg(target_os = "macos")]
                                 drop(lock(&hs).take());
@@ -306,7 +349,10 @@ impl Screen {
                                 continue;
                             }
                             // The one it replaced goes back to the emulator once Rune let go of it.
-                            drop(lock(&hs).replace(surface));
+                            if lock(&hs).replace(surface).is_none() {
+                                eprintln!("{}", path_line(&name, true));
+                            }
+                            zc.fetch_add(1, Ordering::Relaxed);
                             header
                         }
                         // Never asked for off macOS.
@@ -340,6 +386,7 @@ impl Screen {
             max_width,
             shown: AtomicBool::new(true),
             read,
+            zero_copy,
             lost,
             handed,
             shown_frame: AtomicU64::new(0),
@@ -402,6 +449,12 @@ impl Screen {
     /// Frames read from the emulator so far (the framerate HUD's `view` rate).
     pub fn frames_read(&self) -> u64 {
         self.read.load(Ordering::Relaxed)
+    }
+
+    /// Frames shown zero-copy from the emulator's surface so far (of [`Screen::frames_read`]): each
+    /// one is a readback in the emulator and a copy into `pixels` here that didn't happen.
+    pub fn frames_zero_copy(&self) -> u64 {
+        self.zero_copy.load(Ordering::Relaxed)
     }
 
     /// Frames the ring reader passed over so far: `(superseded, torn)`. Superseded ones had a
@@ -1340,6 +1393,23 @@ mod tests {
         assert!(!surfaces_from(Some(" 0\n")));
     }
 
+    /// #1642: the window's boots ask emu for its Metal renderer only when the setting is on, and
+    /// only on macOS; off, or elsewhere, emu starts as it always did.
+    #[test]
+    fn boots_ask_for_the_metal_renderer_only_when_set_on_macos() {
+        assert_eq!(boot_flags_for(true, true), ["-gpu", "metal"]);
+        assert!(boot_flags_for(false, true).is_empty());
+        assert!(boot_flags_for(true, false).is_empty(), "no Metal renderer off macOS");
+        assert!(boot_flags_for(false, false).is_empty());
+    }
+
+    /// A screen says once when its frames switch path, naming the device, never per frame.
+    #[test]
+    fn a_path_change_names_the_device_and_the_path() {
+        assert_eq!(path_line("pixel", true), "simee: pixel: frames now zero-copy from the emulator's IOSurfaces");
+        assert!(path_line("pixel", false).contains("pixel: frames now as pixels"));
+    }
+
     /// What the fake Metal emulator sends next.
     #[cfg(target_os = "macos")]
     enum Send {
@@ -1418,6 +1488,7 @@ mod tests {
         send.send(Send::Surface([10, 20, 30, 255])).expect("frame 1");
         wait_until("the first surface", || screen.on_surface());
         assert_eq!(screen.frames_read(), 1);
+        assert_eq!(screen.frames_zero_copy(), 1, "counted as a copy avoided");
         assert!(screen.native.latest().is_some(), "presented into the native surface");
         assert_eq!(screen.pixels.size(), (0, 0), "no pixels read for it");
         assert_eq!(screen.device_size(), Some((4, 2)));
@@ -1438,6 +1509,7 @@ mod tests {
         assert!(screen.native.latest().is_none(), "the surface no longer draws");
         assert_eq!(lines.recv_timeout(Duration::from_secs(5)).as_deref(), Ok("release 2"), "pixels again: the second goes back");
         assert_eq!(screen.capture().expect("pixels").rgba, [7; 32]);
+        assert_eq!((screen.frames_read(), screen.frames_zero_copy()), (3, 2), "the pixels frame isn't zero-copy");
         drop(screen);
         let _ = std::fs::remove_dir_all(dir);
     }

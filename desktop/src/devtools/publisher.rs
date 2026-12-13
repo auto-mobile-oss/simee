@@ -30,9 +30,17 @@ pub fn dirty() {
     }
 }
 
-/// The panels' snapshots that need no window: the Console's, from the ring.
+/// The panels' snapshots that need no window: the Console's from its ring, the Actions' from its
+/// ring, and the State's as the open host last saw it (none before it has been opened).
 fn snapshots() -> Vec<(&'static str, serde_json::Value)> {
-    vec![("console", devtools_store::console_snapshot(&super::ring()))]
+    let mut out = vec![
+        ("console", devtools_store::console_snapshot(&super::ring())),
+        ("actions", super::actions::log().snapshot(sim_core::devtools_actions::MAX_ENTRIES)),
+    ];
+    if let Some(tree) = super::lock(&super::state::PUBLISHED).clone() {
+        out.push(("state", serde_json::json!({"panel": "state", "version": sim_core::devtools::SNAPSHOT_VERSION, "tree": tree})));
+    }
+    out
 }
 
 /// Starts the thread, once, writing into `dir`.

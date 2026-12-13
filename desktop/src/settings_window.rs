@@ -14,7 +14,9 @@
 //! - **General**: where ⌘S saves screenshots, and how the device list sorts.
 //! - **Layout**: the window's layout (rail or tabs, the supported ones, #1348's owner decision) and
 //!   the panes' defaults: their widths, the Tools pane's sections, the devices hidden from the list.
-//! - **Android**: the console ports simee's boots pick from (`emu_ports`, #658).
+//! - **Android**: the console ports simee's boots pick from (`emu_ports`, #658), and whether they
+//!   start emu with its Metal renderer, whose frames the window shows zero-copy (`android_gpu_metal`,
+//!   #1642; macOS only).
 //! - **Network**: the host's half of HTTPS inspection (#1372): simee's inspection CA and every
 //!   device given it, with its proxy's port, read through the API's `inspect_ca` (no device). Each
 //!   device's half (Inspect HTTPS, its trust store) stays in its Network and Certificates panes,
@@ -155,6 +157,8 @@ pub enum Change {
     ShowHiddenDevices,
     /// The console ports' range (`5700-5798`); `None` is stock's.
     EmuPorts(Option<String>),
+    /// The window's Android boots start emu with `-gpu metal` (`true`) or its default renderer.
+    AndroidGpuMetal(bool),
     /// The page the window is on, to reopen there.
     Page(Page),
 }
@@ -251,6 +255,11 @@ pub fn apply(s: &mut State, change: Change) {
             c.emu_ports = range;
             Some(line)
         }
+        Change::AndroidGpuMetal(on) => {
+            c.android_gpu_metal = on;
+            crate::android::set_gpu_metal(on);
+            Some(gpu_line(on).to_owned())
+        }
         Change::Page(page) => {
             c.settings_page = if page == Page::default() { String::new() } else { page.id().to_owned() };
             None
@@ -258,6 +267,15 @@ pub fn apply(s: &mut State, change: Change) {
     };
     if let Some(line) = said {
         s.status = Some(line);
+    }
+}
+
+/// What the status line says when the Android renderer setting changes.
+fn gpu_line(on: bool) -> &'static str {
+    if on {
+        "Android boots from here start emu with -gpu metal: frames show zero-copy (a running emulator keeps its renderer)"
+    } else {
+        "Android boots from here start emu with its default renderer: frames are read back (a running emulator keeps its renderer)"
     }
 }
 
@@ -1325,7 +1343,26 @@ fn android<W: Host>(m: &Model, t: Theme) -> El {
     if !f.ports_now.is_empty() {
         ports.push(note("emu-ports-now", format!("In use now: {}", f.ports_now), t));
     }
-    col().w_full().gap(18.0).child(group("ports", "Emulator ports", ports, t))
+    let metal = f.settings.android_gpu_metal;
+    let macos = cfg!(target_os = "macos");
+    let renderers = row().gap(6.0).children([(false, "Default"), (true, "Metal, zero-copy")].map(|(on, label)| {
+        segment::<W>(format!("settings-android-gpu-{}", if on { "metal" } else { "default" }), label, metal == on, macos, t, move |m| {
+            if m.facts.settings.android_gpu_metal != on {
+                m.outbox.push(Change::AndroidGpuMetal(on));
+            }
+        })
+    }));
+    let about = if macos {
+        "Metal starts emu with -gpu metal: each full-size frame comes as the emulator's IOSurface and the window draws it as is, with no readback and no copy (the HUD's zero-copy count). Default reads every frame back into pixels. It applies to the next boot from this window; a running emulator keeps its renderer."
+    } else {
+        "emu's Metal renderer, whose frames this window shows zero-copy, needs macOS: boots here use the default renderer."
+    };
+    col().w_full().gap(18.0).child(group("ports", "Emulator ports", ports, t)).child(group(
+        "android-gpu",
+        "Screen frames",
+        vec![renderers, note("android-gpu-note", about, t)],
+        t,
+    ))
 }
 
 fn tooling<W: Host>(m: &Model, t: Theme) -> El {

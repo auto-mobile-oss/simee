@@ -322,10 +322,11 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 43] = [
+pub const SHARED_LABELS: [&str; 47] = [
     "xcode-env test",
     "mac pool test",
     "nightly red issue test",
+    "main red issue test",
     "desktop-app test",
     "bench-summary test",
     "environment bench test",
@@ -343,6 +344,7 @@ pub const SHARED_LABELS: [&str; 43] = [
     "farm-bench-android test",
     "windows-matrix test",
     "winget-manifest test",
+    "install.sh test",
     "golden-cache test",
     "apt-install test",
     "cache-usage test",
@@ -352,8 +354,10 @@ pub const SHARED_LABELS: [&str; 43] = [
     "lint test",
     "fmt",
     "fmt (desktop)",
+    "fmt (tear)",
     "desktop lockfile",
     "website lockfile",
+    "tear lockfile",
     "sim-core, sim-body (wasm32-unknown-unknown)",
     "clippy",
     "rustdoc",
@@ -369,7 +373,7 @@ pub const SHARED_LABELS: [&str; 43] = [
 ];
 
 /// How many of [`SHARED_LABELS`], from the first, are the stub tests of the scripts.
-const STUB_TESTS: usize = 27;
+const STUB_TESTS: usize = 29;
 
 /// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
@@ -437,6 +441,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             ],
         ));
         steps.push(step("nightly red issue test", "bash", &["scripts/ci/test-nightly-red-issue.sh"]));
+        steps.push(step("main red issue test", "bash", &["scripts/ci/test-main-red-issue.sh"]));
         steps.push(step("desktop-app test", "bash", &["scripts/test-desktop-app.sh"]));
         steps.push(step("bench-summary test", "bash", &["scripts/test-android-bench-summary.sh"]));
         // Needs python3 too: with none it says it skipped and passes.
@@ -459,6 +464,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("farm-bench-android test", "bash", &["scripts/test-farm-bench-android.sh"]));
         steps.push(step("windows-matrix test", "bash", &["scripts/test-windows-matrix-summary.sh"]));
         steps.push(step("winget-manifest test", "bash", &["scripts/test-winget-manifest.sh"]));
+        steps.push(step("install.sh test", "bash", &["scripts/release/test-install.sh"]));
         steps.push(step("golden-cache test", "bash", &["scripts/ci/test-golden-complete.sh"]));
         steps.push(step("apt-install test", "bash", &["scripts/ci/test-apt-install.sh"]));
         steps.push(step("cache-usage test", "bash", &["scripts/ci/test-cache-usage.sh"]));
@@ -479,13 +485,16 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("fmt", "cargo", &["fmt", "--all", "--check"]));
     }
     steps.push(step("fmt (desktop)", "rustfmt", &["--check", "--edition", "2024", "desktop/src/main.rs"]));
+    // tear/ is a third workspace; its models are `mod`s of main.rs, which rustfmt follows (#3778).
+    steps.push(step("fmt (tear)", "rustfmt", &["--check", "--edition", "2024", "tear/src/main.rs"]));
     // desktop/ and website/ are their own workspaces linking root crates: a dependency change there
     // leaves their Cargo.lock stale though neither directory changed (#1636). Builds nothing. Both
     // are checked in ci.yml's `checks` too; where `neutral_elsewhere` they are skipped here (the
     // first one pays for fetching the crates outside the root workspace: ~50 s on Windows).
-    for dir in ["desktop", "website"] {
+    for dir in ["desktop", "website", "tear"] {
         let manifest = format!("{dir}/Cargo.toml");
-        if host.neutral_elsewhere {
+        // tear's lock isn't in ci.yml's `checks` yet (#3778), so no host leaves it to another job.
+        if host.neutral_elsewhere && dir != "tear" {
             steps.push(skip(&format!("{dir} lockfile"), NEUTRAL_SKIP));
             continue;
         }
@@ -746,6 +755,8 @@ pub fn fix_hint(label: &str) -> Option<&'static str> {
         "sim-core, sim-body (wasm32-unknown-unknown)" => Some(WASM_FIX),
         "desktop lockfile" => Some(LOCK_FIX_DESKTOP),
         "website lockfile" => Some(LOCK_FIX_WEBSITE),
+        "tear lockfile" => Some(LOCK_FIX_TEAR),
+        "fmt (tear)" => Some(FMT_FIX_TEAR),
         _ => None,
     }
 }
@@ -753,6 +764,10 @@ pub fn fix_hint(label: &str) -> Option<&'static str> {
 /// [`fix_hint`] for a stale `desktop/Cargo.lock` or `website/Cargo.lock` (#1636).
 const LOCK_FIX_DESKTOP: &str = "a root crate's dependencies changed and desktop/Cargo.lock didn't follow: run 'cargo update --workspace --manifest-path desktop/Cargo.toml' (or any cargo build there) and commit the lock; CI's --locked jobs fail on it";
 const LOCK_FIX_WEBSITE: &str = "a root crate's dependencies changed and website/Cargo.lock didn't follow: run 'cargo update --workspace --manifest-path website/Cargo.toml' (or any cargo build there) and commit the lock; CI's --locked jobs fail on it";
+const LOCK_FIX_TEAR: &str = "a root crate's dependencies changed and tear/Cargo.lock didn't follow: run 'cargo update --workspace --manifest-path tear/Cargo.toml' (or any cargo build there) and commit the lock; the Tear nightly's --locked build fails on it";
+/// [`fix_hint`] for an unformatted file under `tear/src` (#3778).
+const FMT_FIX_TEAR: &str =
+    "a file under tear/src isn't rustfmt-clean: run 'rustfmt --edition 2024 tear/src/main.rs' (it follows every model's mod) and commit";
 
 /// [`fix_hint`] for sim-core's wasm check (#1604).
 const WASM_FIX: &str = "the website builds sim-core and sim-body for wasm (the 3D device view, #3655): gate a module that needs threads, files, processes or OS entropy with cfg(not(target_family = \"wasm\")) on its mod line in the lib.rs of crates/sim-core, crates/sim-body), as recording is, and so the modules that use it";
@@ -1129,6 +1144,7 @@ mod tests {
                 "xcode-env test",
                 "mac pool test",
                 "nightly red issue test",
+                "main red issue test",
                 "desktop-app test",
                 "bench-summary test",
                 "environment bench test",
@@ -1146,6 +1162,7 @@ mod tests {
                 "farm-bench-android test",
                 "windows-matrix test",
                 "winget-manifest test",
+                "install.sh test",
                 "golden-cache test",
                 "apt-install test",
                 "cache-usage test",
@@ -1313,8 +1330,10 @@ mod tests {
             [
                 "fmt",
                 "fmt (desktop)",
+                "fmt (tear)",
                 "desktop lockfile",
                 "website lockfile",
+                "tear lockfile",
                 "clippy",
                 "macOS test list",
                 "crate maps",
@@ -1549,7 +1568,7 @@ mod tests {
     #[test]
     fn the_desktop_and_website_lock_files_are_checked_on_every_build() {
         for mode in [Mode::Changed, Mode::Quick, Mode::All] {
-            for dir in ["desktop", "website"] {
+            for dir in ["desktop", "website", "tear"] {
                 let label = format!("{dir} lockfile");
                 let steps = plan(mode, &linux(), &all_tools(), &files(&["crates/emu-avd/Cargo.toml"]));
                 let manifest = format!("{dir}/Cargo.toml");
@@ -1569,6 +1588,30 @@ mod tests {
         }
         let docs = plan(Mode::Changed, &linux(), &all_tools(), &files(&["docs/a.md"]));
         assert!(!labels(&docs).contains(&"desktop lockfile"), "a docs-only change builds nothing");
+    }
+
+    /// #3778: tear/ is its own workspace no other step formats; main.rs's `mod`s pull every model in.
+    /// The format check builds nothing, runs on every push and in `--quick`, and says how to fix.
+    #[test]
+    fn tear_is_format_checked_on_every_push_and_its_lock_even_where_checks_runs_elsewhere() {
+        for mode in [Mode::Changed, Mode::Quick, Mode::All] {
+            let steps = plan(mode, &linux(), &all_tools(), &files(&["crates/emu-avd/Cargo.toml"]));
+            assert!(
+                steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "fmt (tear)" && s.program == "rustfmt"
+                    && s.args == ["--check", "--edition", "2024", "tear/src/main.rs"])),
+                "{:?}",
+                labels(&steps)
+            );
+        }
+        let fix = fix_hint("fmt (tear)").expect("a fix");
+        assert!(fix.contains("rustfmt --edition 2024 tear/src/main.rs"), "{fix}");
+        let script = std::fs::read_to_string(repo_root().join("scripts/check.sh")).expect("scripts/check.sh");
+        assert!(script.contains("step \"fmt (tear)\" rustfmt --check --edition 2024 tear/src/main.rs"));
+        let quoted = fix.replace('\'', "'\"'\"'");
+        assert!(script.contains(&format!("\"fmt (tear)\") echo '{quoted}' ;;")), "scripts/check.sh's fix_hint says the same");
+        let elsewhere = Host { neutral_elsewhere: true, ..in_ci("windows") };
+        let steps = plan(Mode::All, &elsewhere, &all_tools(), &[]);
+        assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "tear lockfile")), "no other job checks tear's lock yet");
     }
 
     #[test]

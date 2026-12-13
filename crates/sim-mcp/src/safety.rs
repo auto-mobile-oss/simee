@@ -57,6 +57,7 @@ pub const CONFIRM: &[&str] = &[
     "perf_record_delete",
     "mem_artifact_delete",
     "recording_delete",
+    "pool_delete",
     "perf_retention",
     "tooling_install",
     "tooling_stage",
@@ -71,7 +72,7 @@ pub const CONFIRM: &[&str] = &[
 /// agreed, after the policy's `ask`): once this server's confirmation was given the call runs
 /// with it set, and the client's own `confirm` never reaches the method.
 const CONFIRMED_BY_SERVER: &[&str] =
-    &["tooling_install", "tooling_stage", "tooling_apply", "tooling_rollback", "tooling_cleanup", "reclaim", "create"];
+    &["tooling_install", "tooling_stage", "tooling_apply", "tooling_rollback", "tooling_cleanup", "reclaim", "create", "pool_delete"];
 
 /// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
 /// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`

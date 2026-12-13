@@ -644,3 +644,5 @@ fn parsing_test_device_profile_is_refused_not_dropped() {
     ios["platform"] = json!("ios");
     assert!(v1(ios).unwrap_err().message.contains("deviceProfile"));
 }
+
+mod ported;

@@ -440,11 +440,38 @@ mod tests {
         assert!(check_size((0, 10), 8192).is_err());
     }
 
+    /// One test at a time holds a device. Mesa's lavapipe is not safe to make, use and drop several
+    /// Vulkan instances at once in one process: `cargo test`'s parallel tests that each opened one
+    /// crashed with SIGSEGV in about half of main's CI runs (#3919).
+    static DEVICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// An [`Offscreen`] and the hold on the process's one device turn. The device drops before the
+    /// lock is released (fields drop in order).
+    struct Held {
+        gpu: Offscreen,
+        _turn: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl std::ops::Deref for Held {
+        type Target = Offscreen;
+        fn deref(&self) -> &Offscreen {
+            &self.gpu
+        }
+    }
+
+    impl std::ops::DerefMut for Held {
+        fn deref_mut(&mut self) -> &mut Offscreen {
+            &mut self.gpu
+        }
+    }
+
     /// The offscreen device, or None where the host has no adapter: CI's lavapipe job sets
     /// `SIMEE_REQUIRE_GPU`, and there a missing adapter fails the test rather than skipping it.
-    fn gpu() -> Option<Offscreen> {
+    fn gpu() -> Option<Held> {
+        // A test that failed while holding the turn poisons it; the next one may still go.
+        let turn = DEVICE.lock().unwrap_or_else(|e| e.into_inner());
         match Offscreen::new() {
-            Ok(o) => Some(o),
+            Ok(gpu) => Some(Held { gpu, _turn: turn }),
             Err(e) => {
                 assert!(e.contains("no GPU adapter") && std::env::var_os("SIMEE_REQUIRE_GPU").is_none(), "{e}");
                 eprintln!("SKIP: {e}");

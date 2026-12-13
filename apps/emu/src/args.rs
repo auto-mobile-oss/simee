@@ -72,6 +72,10 @@ options:
   -cores N          vCPUs (default: hw.cpu.ncore)
   -memory MB        guest RAM (default: hw.ramSize)
   -port N           console port; adb uses N+1
+  -ports C,A        console port C and adb port A, independent of each other (the later of -port and -ports wins)
+  -id NAME          the instance id discovery files show (avd.id)
+  -android-serialno S
+                    the guest's ro.serialno (default EMULATOR0EMURS0)
   -report-console S send the bound console port to S before the guest starts, as stock does:
                     tcp:<port>[,server][,max=<seconds>][,ipv6] or unix:<path>[,server][,max=<seconds>]
                     (the port as decimal text, then the connection closes; a client tries once a
@@ -280,6 +284,12 @@ pub struct Opts {
     pub props: Vec<(String, String)>,
     /// `-sensors-on-change`: the sensor feed sends on enable and change, not every tick.
     pub sensors_on_change: bool,
+    /// `-ports <console>,<adb>`: the adb port; `port` holds the console one.
+    pub adb_port: Option<u16>,
+    /// `-id <name>`: the instance id the running-instance advertisement shows.
+    pub instance_id: Option<String>,
+    /// `-android-serialno <serial>`: the guest's `ro.serialno`.
+    pub serialno: Option<String>,
     /// `-report-console <socket>`: where the bound console port is sent before the guest starts.
     pub report_console: Option<emu_proto::report_console::Spec>,
     /// `-quit-after-boot <timeout>`: exit 0 once the guest has booted (`quit_after_boot.rs`; the
@@ -355,7 +365,16 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             }
             "cores" => o.cores = Some(value(flag)?.parse()?),
             "memory" => o.memory_mb = Some(value(flag)?.parse()?),
-            "port" => o.port = Some(value(flag)?.parse()?),
+            "port" => {
+                o.port = Some(value(flag)?.parse()?);
+                o.adb_port = None;
+            }
+            "ports" => {
+                let (c, a) = stock_flags::parse_ports(&value(flag)?).map_err(anyhow::Error::msg)?;
+                (o.port, o.adb_port) = (Some(c), Some(a));
+            }
+            "id" => o.instance_id = Some(stock_flags::parse_instance_id(&value(flag)?).map_err(anyhow::Error::msg)?),
+            "android-serialno" => o.serialno = Some(stock_flags::parse_serialno(&value(flag)?).map_err(anyhow::Error::msg)?),
             "read-only" => o.read_only = true,
             "writable-system" => o.writable_system = true,
             "wipe-data" => o.wipe_data = true,
@@ -1134,6 +1153,20 @@ mod tests {
                 assert!(section.contains(&format!("`-{name}`")), "docs/android.md's SDK emulator flags table lacks `-{name}`");
             }
         }
+    }
+
+    /// `-ports`, `-id` and `-android-serialno` are acted on (#3594), and bad values are refused.
+    #[test]
+    fn ports_id_and_serialno_are_parsed() {
+        let o = p("-avd x -ports 5600,5701 -id farm-1 -android-serialno SER123");
+        assert_eq!((o.port, o.adb_port), (Some(5600), Some(5701)));
+        assert_eq!(o.instance_id.as_deref(), Some("farm-1"));
+        assert_eq!(o.serialno.as_deref(), Some("SER123"));
+        assert!(o.ignored.is_empty(), "{:?}", o.ignored);
+        assert_eq!(p("-avd x -port 5570").adb_port, None);
+        assert!(err("-avd x -ports 5600").contains("-ports"));
+        assert!(err("-avd x -id a=b").contains("-id"));
+        assert!(err("-avd x -android-serialno a/b\"c").contains("-android-serialno"));
     }
 
     /// `-report-console` and `-quit-after-boot` are acted on (#3594), not ignored, and a bad value

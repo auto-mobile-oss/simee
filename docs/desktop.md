@@ -1768,16 +1768,18 @@ said in the window and not only in a terminal.
   `health_first_run_done` in the settings file is set, so it happens once. A read that finds
   nothing wrong, or none at all, leaves the flag alone. The read happens at startup in the real
   window, never in a headless run.
-- **Empty device list.** The empty states for a missing Android SDK and an Xcode the simulator
-  service can't use (#2385) now open this page (Open Health, Check Xcode); other scan errors still
-  open Tooling.
+- **Empty device list.** The empty state for an Xcode the simulator service can't use (#2385) opens
+  this page (Check Xcode); other scan errors open Tooling. A missing Android SDK offers "Choose
+  SDK folder…": the host's folder dialog, then `tooling_sdk {path}` saves it for every front end
+  and the next scan finds the SDK, with no restart. When `ANDROID_HOME` or `ANDROID_SDK_ROOT` is
+  set, the page says it wins over the saved folder.
 - **Other hosts.** On Linux and Windows the page is the same read-only list of what `doctor`
   reports there: the Android SDK's path, KVM or the Windows Hypervisor Platform (WHPX) with the
   PowerShell command that turns it on, disk space and ports. Apple's checks aren't reported off a
   Mac.
 - **Not yet.** ffmpeg (the `--video-encoder ffmpeg` path) isn't a `doctor` finding, so the page
-  doesn't list it; it needs a finding in `sim_core::doctor` first. There is no setting for the
-  Android SDK's location yet, so a missing SDK's fix is a guide, not a field.
+  doesn't list it; it needs a finding in `sim_core::doctor` first. The Settings page has no
+  field for the Android SDK's location yet; the empty state's picker is the only one.
 
 Scenes: `health` (a Mac with a failure, warnings and each kind of fix), `health-first-run` (the
 same with the checklist) and `health-windows` (a Windows host under the Windows look). The bottom
@@ -1802,6 +1804,25 @@ Open report, which calls `crash_reports` for the group's app on the device on th
 Scenes: `pane-failures` (and its light, Android and Android-light variants) lists two groups,
 `pane-failures-selected` has the first group picked and `pane-failures-empty` shows the empty text.
 The answers are inline (`failures_pane::fixture`), so the headless tests need no device.
+
+## Navigation page (#3439, #3343)
+
+Navigation is the sixth page of the left pane's bottom group (a host page, like Failures). It
+draws the app's screen graph from `sim_core::nav_graph`: a box per screen in the graph's layered
+layout, a line per transition, the current screen outlined in the accent color and the selected
+one in the text color. Pressing a box selects the screen (again to unselect); selection is by
+screen id, so it survives updates. Zoom in, Zoom out, four Pan buttons and Reset view move the
+view, which updates never reset. Below the canvas a status line names the current screen and the
+zoom, and the transitions are listed as text (`home to list  1x`, `item/{id} back to list  1x`).
+
+- **Feed.** None yet: the page shows the demo graph in scenes and the empty text otherwise. Live
+  data from `sdk_events` and the Playground check stay in #2496. The model already saves a graph
+  per app under the state dir and reads it back (`NavPane::save`, `NavPane::load`).
+
+Scenes: `pane-navigation` (and its light, Android and Android-light variants) shows a graph of
+four screens, `pane-navigation-selected` has the list screen picked and `pane-navigation-empty`
+shows the empty text. The demo events are the golden `event-navigation.json` line with other
+destinations. The accessibility audit covers every scene.
 
 ## Events, Logs and Network while a recording plays (#1056)
 
@@ -1926,8 +1947,8 @@ device out, and the pop-out's own view is checked in the tests.
 ## DevTools host (#3862, part of #3842)
 
 A debug-build host that inspects simee's own window, docked beside it. It holds a registry of
-panels (each a type with a view and a JSON `snapshot`); the first is a Console over simee's own
-log. It is behind the `devtools` Cargo feature, which release builds leave off:
+panels (each a type with a view and a JSON `snapshot`): a Console over simee's own log, the State
+of the window and the Actions it dispatched. It is behind the `devtools` Cargo feature, which release builds leave off:
 
 ```bash
 cd desktop && cargo run --features devtools      # ⌘⌥J (Ctrl+Shift+J on Windows) opens it
@@ -1944,11 +1965,21 @@ scripts/check-devtools-absent.sh --build         # builds the release desktop an
 - **The Console.** Level chips, a target filter, a find box (text or regex, case option), pause and
   clear, and a command line over a closed language (`help`, `clear`, `reset`, `level`, `show`,
   `hide`, `target`, `find`, `regex`, `case`, `pause`, `resume`, `export`). Nothing is evaluated.
+- **State (#3849).** A read-only, foldable tree of the window's state: selection, panes, the device
+  on stage, the queue and the settings, redacted by key and by shape before it shows or publishes.
+- **Actions (#3849).** A ring of the last 500 `Action`s `poll` ran, each with when it ran, how long
+  it took and whether it changed anything the State tree shows (a digest of the tree before and
+  after; measured only while the host is open, `–` otherwise). The ring keeps a name and a redacted
+  summary from launch, host open or not. **Pause** holds queued actions, **Step** runs the oldest
+  held one and no more, **Resume** runs the rest in order; closing the host resumes. At most 500 are
+  held; a queue that refills while paused drops the newest past that and counts them. The host's own buttons are not `Action`s, so they never enter the ring. Not in the panel
+  yet: the API calls each action caused (#3849's Effects), which needs the API seam to name its caller.
 - **Free while closed.** Closed, the host draws nothing, polls nothing and wakes nothing.
 - **Persistence.** Dock side, size and the selected panel are the settings' `devtools`.
 - **The API.** The `devtools` method returns a panel's snapshot (`console`: filtered with
-  `min_level`, `target`, `find`, `regex`, `case`, `limit`). The window publishes its snapshots to
+  `min_level`, `target`, `find`, `regex`, `case`, `limit`; `actions`: the ring and the gate, cut by
+  `find` (the action's name or summary) and `limit`; `state`: the tree). The window publishes its snapshots to
   `<state dir>/devtools/host.json`; with no host running (every release build) the method says so.
 
 Not yet: a detached window, the palette's commands and a chord scoped to focus inside the host,
-and panels beyond the Console (#3843, #3849, #3850, #3851).
+and panels beyond these three (#3843, #3850, #3851).

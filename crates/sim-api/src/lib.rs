@@ -1179,6 +1179,23 @@ mod tests {
         assert_eq!(fit_socket(Path::new("/tmp/t"), "simee-desktop", Path::new("/tmp")), Path::new("/tmp/t/simee-desktop.sock"));
     }
 
+    /// RUSTSEC-2026-0650: a deeply nested `params` overflowed the stack in serde_json 1.0.154 (the
+    /// process aborted); from 1.0.157 it is a parse error, answered like any bad request (#3944).
+    #[test]
+    fn a_deeply_nested_params_payload_gets_an_error_reply() {
+        let mut s = methods::Session::default();
+        let nested = |depth: usize| format!("{}1{}", r#"{"a":["#.repeat(depth), "]}".repeat(depth));
+        let line = format!(r#"{{"id":9,"method":"help","params":{}}}"#, nested(400));
+        let reply: Value = serde_json::from_str(&handle_line(&mut s, &line)).expect("json");
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["error"].as_str().is_some_and(|e| e.starts_with("bad request")), "{reply}");
+        // Neighbor: a payload within the depth limit is parsed.
+        let line = format!(r#"{{"id":10,"method":"help","params":{}}}"#, nested(20));
+        let reply: Value = serde_json::from_str(&handle_line(&mut s, &line)).expect("json");
+        assert_eq!(reply["id"], 10);
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+
     #[test]
     fn help_and_errors_need_no_device() {
         let mut s = methods::Session::default();

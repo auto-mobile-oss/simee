@@ -804,7 +804,7 @@ fn boot(
         // of an instance above 5585, so it's told again: while a server lists this instance, the
         // thread follows its device list and sleeps with no timer (#2722); once the server goes
         // away or drops it, it re-announces every few seconds until one lists it again.
-        let (console_port, adb_port) = (inst.console_port, inst.console_port + 1);
+        let (console_port, adb_port) = (inst.console_port, inst.adb_port);
         let _ = std::thread::Builder::new().name("adb-announce".into()).spawn(move || {
             emu_hvf::host::set_qos(emu_hvf::host::Qos::Utility);
             loop {
@@ -884,11 +884,11 @@ fn boot(
         }
     };
     *held.advert.lock().unwrap_or_else(|e| e.into_inner()) =
-        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, &grpc_lines);
+        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, inst.adb_port, inst.instance_id.as_deref(), &grpc_lines);
     // Live display + input for the desktop app (<avd>/simee/display.sock).
     let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
-    println!("emu: {} on emulator-{} (adb port {})", avd.name, inst.console_port, inst.console_port + 1);
+    println!("emu: {} on emulator-{} (adb port {})", avd.name, inst.console_port, inst.adb_port);
     let mut cfg = inst.machine_config(opts, launched)?;
     emu_vmm::launch::mark("boot plan built (disks, patches, command line)");
     announce_fold_at_boot(&mut cfg, fold.clone());

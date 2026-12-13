@@ -605,11 +605,23 @@ pub struct PanelInfo {
 
 /// The panels the host registers, in tab order. A panel adds its row here, its view and its
 /// snapshot to `desktop/src/devtools.rs`'s registry.
-pub const PANELS: &[PanelInfo] = &[PanelInfo {
-    id: "console",
-    name: "Console",
-    summary: "simee's own log: the event ring from launch, filters and a small command language",
-}];
+pub const PANELS: &[PanelInfo] = &[
+    PanelInfo {
+        id: "console",
+        name: "Console",
+        summary: "simee's own log: the event ring from launch, filters and a small command language",
+    },
+    PanelInfo {
+        id: "state",
+        name: "State",
+        summary: "a read-only tree of the desktop's state: selection, panes, settings and the device on stage",
+    },
+    PanelInfo {
+        id: "actions",
+        name: "Actions",
+        summary: "every dispatched action with when it ran, how long it took and whether it changed anything visible; pause and step",
+    },
+];
 
 /// Where the host docks in the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
