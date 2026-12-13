@@ -1118,6 +1118,17 @@ fn options_step(s: &State, form: &Form, t: Theme) -> El {
         .child(facts)
 }
 
+/// The Health button's label: what the empty catalog is missing (#2385). Health installs Android
+/// system images only; an iOS runtime comes from the command the status line names.
+fn install_label(platform: Platform, no_types: bool) -> &'static str {
+    match (platform, no_types) {
+        (Platform::Android, true) => "Open Health to check the Android SDK",
+        (Platform::Android, false) => "Open Health to install a system image",
+        (_, true) => "Open Health to check Xcode",
+        (_, false) => "Open Health to check the host",
+    }
+}
+
 /// The window over the main window while it's open.
 pub fn sheet(s: &State, t: Theme) -> Vec<El> {
     let Some(form) = &s.new_device.form else { return Vec::new() };
@@ -1131,13 +1142,13 @@ pub fn sheet(s: &State, t: Theme) -> Vec<El> {
     };
     let status = form.error.clone().map(|e| (e, tok::accent(2, true))).or(form.busy.map(|b| (b.to_owned(), t.text_secondary)));
     let status = status.map(|(line, color)| text(line).key("new-device-status").font(type_::LABEL).color(color).wrap());
-    // Nothing to build a device from: the way to get it is the Tooling page (#2385).
+    // Nothing to build a device from: the Health page names the cause (no Xcode, no SDK, no image
+    // or runtime) and carries the fix, `tooling_install` behind its confirmation (#2385). The
+    // sheet doesn't start a multi-gigabyte download itself.
     let install = (form.loaded && (form.types.is_empty() || form.runtimes.is_empty())).then(|| {
-        let label =
-            if form.platform == Platform::Android { "Open Tooling to install a system image" } else { "Open Tooling to install a runtime" };
-        button("new-device-open-tooling", label, false, ready, t).on_press(|s: &mut State| {
+        button("new-device-open-health", install_label(form.platform, form.types.is_empty()), false, ready, t).on_press(|s: &mut State| {
             cancel(s);
-            crate::empty_state::Fix::OpenTooling.perform(s);
+            crate::empty_state::Fix::OpenHealth.perform(s);
         })
     });
     let last = form.step == Step::Options;
@@ -1428,19 +1439,44 @@ mod tests {
         if method == "runtimes" { Ok(json!([])) } else { fake_call(s, method, p) }
     }
 
-    /// #2385: a catalog with no runtimes or images says so and offers the Tooling page, which
-    /// closes the sheet.
+    fn no_types(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        if method == "device_types" { Ok(json!([])) } else { fake_call(s, method, p) }
+    }
+    fn no_android_images(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        if method == "runtimes" && p["platform"] == "android" { Ok(json!([])) } else { fake_call(s, method, p) }
+    }
+
+    /// #2385: a catalog with no runtimes, images or device types says so and offers the Health
+    /// page, which carries the install fix; the button closes the sheet.
     #[test]
-    fn no_images_offers_tooling() {
+    fn empty_catalogs_offer_health() {
         let mut rt = runtime(fake_call);
         open_on(&mut rt, Platform::Ios);
-        assert!(rt.find("new-device-open-tooling").is_none(), "a catalog that has runtimes offers nothing");
-        let mut rt = runtime(no_runtimes);
-        open_on(&mut rt, Platform::Ios);
-        assert!(form(&rt).error.is_some(), "the sheet says why");
-        press(&mut rt, "new-device-open-tooling");
-        assert!(rt.state.new_device.form.is_none(), "the sheet closed");
-        assert_eq!(rt.state.layouts.page, Some(crate::sidebar::PaneId::Tooling));
+        assert!(rt.find("new-device-open-health").is_none(), "a catalog that has runtimes offers nothing");
+        type Case = (Call, Platform, &'static str);
+        let cases: [Case; 4] = [
+            (no_runtimes, Platform::Ios, "Open Health to check the host"),
+            (no_android_images, Platform::Android, "Open Health to install a system image"),
+            (no_types, Platform::Ios, "Open Health to check Xcode"),
+            (no_types, Platform::Android, "Open Health to check the Android SDK"),
+        ];
+        for (call, platform, label) in cases {
+            let mut rt = runtime(call);
+            open_on(&mut rt, platform);
+            assert!(form(&rt).error.is_some(), "{label}: the sheet says why");
+            rt.frame(1.0 / 60.0);
+            let shown = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("new-device-open-health")).and_then(|e| e.label);
+            assert_eq!(shown.as_deref(), Some(label));
+            if label.ends_with("host") {
+                assert!(
+                    form(&rt).error.as_deref().is_some_and(|e| e.contains("simee tooling setup --runtime iOS")),
+                    "the command is on the sheet"
+                );
+            }
+            press(&mut rt, "new-device-open-health");
+            assert!(rt.state.new_device.form.is_none(), "{label}: the sheet closed");
+            assert_eq!(rt.state.layouts.page, Some(crate::sidebar::PaneId::Health), "{label}");
+        }
     }
 
     /// #2016: as a Windows host would draw it, the window is Android's alone: no platform
