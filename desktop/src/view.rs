@@ -869,6 +869,38 @@ impl Empty {
     }
 }
 
+/// What the stock emulator's device offers in place of a screen: Restart with simee, or why that
+/// is unavailable here (stopping the stock emulator would leave the device down).
+pub fn restart_offer(s: &State, t: Theme) -> Option<El> {
+    let device = s.stock_runner()?;
+    if let Some(why) = device.boot_blocker() {
+        return Some(
+            text(format!("Restart with simee is unavailable here: {why}."))
+                .key("restart-unavailable")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .wrap()
+                .max_w(460.0),
+        );
+    }
+    let tool = crate::tools::restart_with_simee(&device.info.udid, &device.info.name);
+    Some(
+        row()
+            .key("restart-with-simee")
+            .role("button")
+            .label("Restart with simee")
+            .help("Stops the stock emulator and boots this device with simee, asking first")
+            .h(28.0)
+            .px(12.0)
+            .center_y()
+            .radius(radius::SM)
+            .fill(t.control_off)
+            .hover(t.hover)
+            .child(text("Restart with simee").font(type_::LABEL).color(t.text))
+            .on_press(move |s: &mut State| crate::palette::confirm(s, &tool)),
+    )
+}
+
 fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {
     let selected = s.selected.as_deref();
     let booting = selected.is_some_and(|u| s.jobs.booting(u));
@@ -883,34 +915,10 @@ fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {
         .gap(18.0)
         .child(crate::mark::mark(motion, clock.filter(|_| booting), 96.0).key("placeholder-mark"))
         .child(text(empty.message()).key("placeholder-text").font(type_::BODY).color(t.text_secondary).wrap().max_w(460.0));
-    let blocker = device.and_then(|d| d.boot_blocker());
-    if let (Empty::Stock { .. }, Some(why)) = (&empty, &blocker) {
-        // Stopping the stock emulator would leave the device down: say why simee can't take over.
-        body = body.child(
-            text(format!("Restart with simee is unavailable here: {why}."))
-                .key("restart-unavailable")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap()
-                .max_w(460.0),
-        );
-    } else if let (Empty::Stock { .. }, Some(udid)) = (&empty, selected) {
-        let tool = crate::tools::restart_with_simee(udid, &device.map_or_else(String::new, |d| d.info.name.clone()));
-        body = body.child(
-            row()
-                .key("restart-with-simee")
-                .role("button")
-                .label("Restart with simee")
-                .help("Stops the stock emulator and boots this device with simee, asking first")
-                .h(28.0)
-                .px(12.0)
-                .center_y()
-                .radius(radius::SM)
-                .fill(t.control_off)
-                .hover(t.hover)
-                .child(text("Restart with simee").font(type_::LABEL).color(t.text))
-                .on_press(move |s: &mut State| crate::palette::confirm(s, &tool)),
-        );
+    if matches!(empty, Empty::Stock { .. })
+        && let Some(offer) = restart_offer(s, t)
+    {
+        body = body.child(offer);
     }
     body
 }
