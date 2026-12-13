@@ -52,8 +52,13 @@ before_main=$(git -C "$work/repo" rev-parse origin/main)
 before_scratch=$(git -C "$work/scratch" rev-parse HEAD)
 before_bare=$(git -C "$work/repo" config --get core.bare)
 
-SCRATCH=$work/scratch git -C "$work/wt" push -q origin feature >"$work/out" 2>&1
-check "the push succeeds" "$([ $? -eq 0 ] && echo ok || { cat "$work/out" >&2; echo no; })"
+if SCRATCH=$work/scratch git -C "$work/wt" push -q origin feature >"$work/out" 2>&1; then
+  pushed=ok
+else
+  cat "$work/out" >&2
+  pushed=no
+fi
+check "the push succeeds" "$pushed"
 check "check.sh and check-merge.sh ran" "$([ -e "$work/ran-check.sh" ] && [ -e "$work/ran-check-merge.sh" ] && echo ok || echo no)"
 check "the scratch repository got the stubs' commits" "$([ "$(git -C "$work/scratch" rev-parse HEAD)" != "$before_scratch" ] && echo ok || echo no)"
 check "the pushing branch didn't move" "$([ "$(git -C "$work/wt" rev-parse HEAD)" = "$before_head" ] && echo ok || echo no)"
@@ -61,5 +66,8 @@ check "origin/main didn't move" "$([ "$(git -C "$work/repo" rev-parse origin/mai
 check "core.bare didn't change" "$([ "$(git -C "$work/repo" config --get core.bare)" = "$before_bare" ] && echo ok || echo no)"
 check "the remote got the branch" "$([ "$(git -C "$work/remote.git" rev-parse feature)" = "$before_head" ] && echo ok || echo no)"
 
-[ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
+[ "$fails" -eq 0 ] || {
+  echo "$fails failed"
+  exit 1
+}
 echo "all passed"
