@@ -321,7 +321,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 19] = [
+pub const SHARED_LABELS: [&str; 20] = [
     "script tests",
     "fmt",
     "fmt (desktop)",
@@ -335,6 +335,7 @@ pub const SHARED_LABELS: [&str; 19] = [
     "rustdoc (private items)",
     "macOS test list",
     "crate maps",
+    "fixture provenance",
     "clippy (transcribe)",
     "tests",
     "desktop clippy",
@@ -467,6 +468,11 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("crate maps", "python3", &["scripts/check-map.py"]));
     } else {
         steps.push(skip("crate maps", "python3 not installed"));
+    }
+    if have.python {
+        steps.push(step("fixture provenance", "python3", &["-I", "scripts/check-fixture-provenance.py"]));
+    } else {
+        steps.push(skip("fixture provenance", "python3 not installed"));
     }
     // `audio_transcribe`'s Whisper engine (candle) is behind sim-api's off-by-default `transcribe`
     // feature, so the clippy above never compiles it (#2952). A heavy first build: with --all, or
@@ -1226,6 +1232,7 @@ mod tests {
                 "clippy",
                 "macOS test list",
                 "crate maps",
+                "fixture provenance",
                 "tests",
                 "xtask tests"
             ]

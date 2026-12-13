@@ -48,6 +48,21 @@ fn picked() -> Db {
     let asks = send(&mut db, Kind::Tables, 2);
     assert_eq!((asks[0].method, &asks[0].params["path"]), ("db_tables", &json!(SHOP)));
     assert!(db.answered(Kind::Tables, 2, Some(APP), &orders()));
+    // The first table opens by itself ([`the_first_table_with_rows_opens_by_itself`]); the tests
+    // using this model start from the table list instead.
+    db.take_asks();
+    db.perform(Op::Browse);
+    db
+}
+
+/// `picked`, left as the pane leaves it: the first table's rows asked for, none answered.
+fn opened() -> Db {
+    let mut db = Db { apps: vec![APP.into()], ..Db::default() };
+    db.perform(Op::App(APP.into()));
+    send(&mut db, Kind::List, 1);
+    db.answered(Kind::List, 1, Some(APP), &json!([{"path": SHOP, "name": "shop.db", "container": "data", "bytes": 8192}]));
+    send(&mut db, Kind::Tables, 2);
+    db.answered(Kind::Tables, 2, Some(APP), &orders());
     db
 }
 
@@ -68,12 +83,17 @@ fn listing_and_tables() {
     assert_eq!(db.tables[0].key(), ["id"]);
     assert!(db.tables[1].key().is_empty() && db.tables[2].is_view());
 
-    // Two databases: none is picked for the person.
+    // Two databases: the one in use (a WAL: a connection has it open) is shown, else the largest.
     let mut two = Db::default();
     two.perform(Op::App(APP.into()));
     send(&mut two, Kind::List, 1);
-    two.answered(Kind::List, 1, Some(APP), &json!([{"path": "a.db"}, {"path": "b.db"}]));
-    assert!(two.path.is_none() && two.take_asks().is_empty());
+    two.answered(Kind::List, 1, Some(APP), &json!([{"path": "a.db", "bytes": 9000}, {"path": "b.db", "bytes": 100, "wal_bytes": 32}]));
+    assert_eq!(two.path.as_deref(), Some("b.db"));
+    let mut big = Db::default();
+    big.perform(Op::App(APP.into()));
+    send(&mut big, Kind::List, 1);
+    big.answered(Kind::List, 1, Some(APP), &json!([{"path": "a.db", "bytes": 9000}, {"path": "b.db", "bytes": 100}]));
+    assert_eq!(big.path.as_deref(), Some("a.db"));
 
     // An answer for another app, or one a newer call replaced, is dropped.
     let mut db = picked();
@@ -591,7 +611,7 @@ fn through_the_worker() {
     CALLS.lock().expect("calls").clear();
     d.perform("A", DebugAction::Db(Op::App(APP.into())));
     pump(&mut d);
-    assert_eq!(methods(), ["db_list", "db_tables"], "the one database's tables, on its own");
+    assert_eq!(methods(), ["db_list", "db_tables", "db_query"], "the one database, its tables and the first table's rows, on their own");
     assert_eq!(d.db.tables.len(), 3);
 
     d.perform("A", DebugAction::Db(Op::Table("orders".into())));
@@ -640,4 +660,24 @@ fn through_the_worker() {
     assert_eq!(calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["db_exec", "db_list", "db_tables", "db_query"]);
     assert_eq!((&calls[0].1["params"], &calls[0].1["bundle_id"]), (&json!({"1": 4, "2": 1}), &json!(APP)));
     assert!(d.db.change.as_deref().is_some_and(|c| c.starts_with("Wrote: 1 row changed")));
+}
+
+#[test]
+fn the_first_table_with_rows_opens_by_itself() {
+    let mut db = opened();
+    // `picked` read the tables: the first, `orders`, is being read.
+    assert!(matches!(&db.view, Some(View::Table { name, .. }) if name == "orders"));
+    let asks = send(&mut db, Kind::Rows, 3);
+    assert_eq!(asks.last().map(|a| a.method), Some("db_query"));
+    // It has no rows: the next table (views are left out) is tried.
+    assert!(db.answered(Kind::Rows, 3, Some(APP), &json!({"columns": ["id"], "rows": []})));
+    assert!(matches!(&db.view, Some(View::Table { name, .. }) if name == "log"));
+    send(&mut db, Kind::Rows, 4);
+    assert!(db.answered(Kind::Rows, 4, Some(APP), &json!({"columns": ["msg"], "rows": [["hi"]], "token": "t"})));
+    assert!(matches!(&db.view, Some(View::Table { name, .. }) if name == "log"));
+    // Later it is the person's: an emptied table is not skipped.
+    db.reload();
+    send(&mut db, Kind::Rows, 5);
+    db.answered(Kind::Rows, 5, Some(APP), &json!({"columns": ["msg"], "rows": [], "token": "t2"}));
+    assert!(matches!(&db.view, Some(View::Table { name, .. }) if name == "log"));
 }

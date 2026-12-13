@@ -138,6 +138,12 @@ pub enum DebugAction {
     Reveal(String),
     /// The Preferences pane's app.
     PrefsApp(String),
+    /// Pins an app for the Preferences, Database and Memory panes (the picker's row).
+    PickApp(String),
+    /// Back to following the app in front.
+    Follow,
+    /// Opens or closes the app picker.
+    TogglePicker,
     /// Writes one key, then reads the app's stores again.
     PrefsWrite {
         store: String,
@@ -199,6 +205,12 @@ pub struct Debug {
     /// at [`MAX_RETRIES`] the next such error is shown, so an adb that stays offline isn't
     /// retried forever. A reload by hand or a new device starts again at 0.
     retries: u32,
+    /// Each device's choice of app for the Preferences, Database and Memory panes
+    /// ([`crate::app_follow`]): the app in front, or the one the person pinned.
+    pub follows: std::collections::HashMap<String, crate::app_follow::Follow>,
+    /// The panes' app picker: the search box while it is open.
+    pub app_search: rune::TextEdit,
+    pub app_picker: bool,
     /// The Preferences pane ([`crate::prefs_pane`]).
     pub prefs: crate::prefs_pane::Prefs,
     /// The Database pane ([`crate::database`]).
@@ -599,19 +611,27 @@ impl Debug {
             PaneId::Memory => {
                 self.submit(udid, Tag::Processes, "processes", json!({}));
                 self.submit(udid, Tag::MemArtifacts, "mem_artifacts", json!({"device": udid}));
+                // The app in front, measured at once; Leaks and Heap wait for a press.
+                if !self.android && !self.sync_app(udid, false) {
+                    self.read_footprint(udid);
+                }
             }
             PaneId::Preferences => {
                 // A reload is the user's retry: the feed tries again at once.
                 self.prefs.failures = 0;
                 self.prefs.last_watch = None;
                 self.submit(udid, Tag::Apps, "apps", json!({}));
-                self.list_prefs(udid);
-                self.read_prefs(udid);
+                if !self.sync_app(udid, false) {
+                    self.list_prefs(udid);
+                    self.read_prefs(udid);
+                }
             }
             PaneId::Database => {
                 self.submit(udid, Tag::Apps, "apps", json!({}));
-                self.db.reload();
-                self.flush_db(udid);
+                if !self.sync_app(udid, false) {
+                    self.db.reload();
+                    self.flush_db(udid);
+                }
             }
             PaneId::Camera => self.reload_camera(udid),
             PaneId::Certificates => self.submit(udid, Tag::Certs, "certs", json!({})),
@@ -815,6 +835,118 @@ impl Debug {
         if let Some(app) = self.prefs.app.clone() {
             self.submit(udid, Tag::PrefsStores, "prefs_stores", json!({"bundle_id": app}));
         }
+    }
+
+    /// The device's choice of app for the app panes.
+    pub fn follow(&self) -> Option<&crate::app_follow::Follow> {
+        self.follows.get(self.for_udid.as_deref()?)
+    }
+
+    fn follow_mut(&mut self) -> Option<&mut crate::app_follow::Follow> {
+        Some(self.follows.entry(self.for_udid.clone()?).or_default())
+    }
+
+    /// The app in front on the device the panes show changed (`None`: none is known). Returns
+    /// whether a pane's app changed with it.
+    pub fn front_changed(&mut self, front: Option<&str>) -> bool {
+        let Some(udid) = self.for_udid.clone() else { return false };
+        let Some(f) = self.follow_mut() else { return false };
+        f.note_front(front);
+        self.sync_app(&udid, true)
+    }
+
+    /// Whether work in the pane on screen holds it on its app: an edit or an add form in
+    /// Preferences, a typed query, its result or a cell edit in Database. The app in front moves
+    /// the pane only once it is done ([`Debug::front_changed`] runs on every foreground read).
+    fn holds_app(&self) -> bool {
+        match self.pane {
+            Some(PaneId::Preferences) => self.prefs.editing.is_some() || self.prefs.adding.is_some(),
+            Some(PaneId::Database) => {
+                !self.db.query.text.trim().is_empty()
+                    || matches!(self.db.view, Some(crate::database::View::Query { .. }))
+                    || self.db.editing.is_some()
+                    || self.db.reading()
+            }
+            _ => false,
+        }
+    }
+
+    /// The pane on screen, as the one that follows an app.
+    fn follow_pane(&self) -> Option<crate::app_follow::Pane> {
+        use crate::app_follow::Pane;
+        match self.pane? {
+            PaneId::Preferences => Some(Pane::Prefs),
+            PaneId::Database => Some(Pane::Db),
+            PaneId::Memory => Some(Pane::Mem),
+            _ => None,
+        }
+    }
+
+    /// Points the pane on screen at the followed app, reading it afresh when that moved the pane.
+    /// `auto`: the app in front moved it, not a press, so work in progress holds it.
+    /// Returns whether it did.
+    fn sync_app(&mut self, udid: &str, auto: bool) -> bool {
+        let Some(pane) = self.follow_pane() else { return false };
+        let Some(target) = self.follow().and_then(|f| f.target(pane).map(str::to_owned)) else { return false };
+        if auto && self.holds_app() {
+            return false;
+        }
+        match self.pane {
+            Some(PaneId::Preferences) if self.prefs.app.as_deref() != Some(target.as_str()) => {
+                self.release_prefs();
+                self.prefs.pick(target);
+                self.list_prefs(udid);
+                self.read_prefs(udid);
+            }
+            Some(PaneId::Database) if self.db.app.as_deref() != Some(target.as_str()) => {
+                self.db.perform(crate::database::Op::App(target));
+                self.flush_db(udid);
+            }
+            // A Leaks or Heap run is minutes long and the person's: the footprint waits for it.
+            Some(PaneId::Memory) if !self.android && self.mem.app.as_deref() != Some(target.as_str()) && !self.tool_running() => {
+                self.mem.app = Some(target);
+                self.mem.result = None;
+                self.read_footprint(udid);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Whether a memory tool the person pressed (not the footprint read) is out.
+    fn tool_running(&self) -> bool {
+        self.mem.running.is_some_and(|(_, pid)| pid != 0)
+    }
+
+    /// Measures the Memory pane's app: `mem_vmmap` reads its footprint without pausing it.
+    fn read_footprint(&mut self, udid: &str) {
+        if self.tool_running() {
+            return;
+        }
+        let target = self.follow().and_then(|f| f.target(crate::app_follow::Pane::Mem).map(str::to_owned));
+        let Some(app) = self.mem.app.clone().or(target) else { return };
+        self.mem.app = Some(app.clone());
+        self.mem.running = Some((crate::data::Tool::Regions, 0));
+        self.mem.error = None;
+        self.submit(udid, Tag::Mem, "mem_vmmap", json!({"bundle_id": app}));
+    }
+
+    /// Whether a Memory answer applies: a footprint read's only while it is the one wanted (the
+    /// app is still the pane's), a tool's only while that tool run is the one out.
+    fn mem_answer_applies(&self, app: Option<&str>) -> bool {
+        match (self.mem.running, app) {
+            (Some((_, 0)), Some(a)) => self.mem.app.as_deref() == Some(a),
+            (Some((_, pid)), None) => pid != 0,
+            _ => false,
+        }
+    }
+
+    /// What a pane found for `app`: the followed app gives way to the last with data when it has none.
+    fn found_data(&mut self, udid: &str, pane: crate::app_follow::Pane, app: &str, data: bool) {
+        if let Some(f) = self.follow_mut() {
+            f.found(pane, app, data);
+        }
+        self.sync_app(udid, true);
     }
 
     /// Reads the chosen app's preference stores, if one is chosen.
@@ -1063,6 +1195,11 @@ impl Debug {
             DebugAction::Reload => self.reload(udid),
             DebugAction::Recordings(op) => self.recordings_do(op),
             DebugAction::Db(op) => {
+                if let crate::database::Op::App(app) = &op
+                    && let Some(f) = self.follow_mut()
+                {
+                    f.pin(app);
+                }
                 self.db.perform(op);
                 self.flush_db(udid);
             }
@@ -1140,12 +1277,32 @@ impl Debug {
                 });
             }
             DebugAction::PrefsApp(app) => {
+                if let Some(f) = self.follow_mut() {
+                    f.pin(&app);
+                }
                 if self.prefs.app.as_ref() != Some(&app) {
                     self.release_prefs();
                 }
                 self.prefs.pick(app);
                 self.list_prefs(udid);
                 self.read_prefs(udid);
+            }
+            DebugAction::PickApp(app) => {
+                self.app_picker = false;
+                if let Some(f) = self.follow_mut() {
+                    f.pin(&app);
+                }
+                self.sync_app(udid, false);
+            }
+            DebugAction::Follow => {
+                if let Some(f) = self.follow_mut() {
+                    f.unpin();
+                }
+                self.sync_app(udid, false);
+            }
+            DebugAction::TogglePicker => {
+                self.app_picker = !self.app_picker;
+                self.app_search = rune::TextEdit::default();
             }
             DebugAction::PrefsWrite { store, key, ty, value } => {
                 let app = self.prefs.app.clone()?;
@@ -1294,6 +1451,12 @@ impl Debug {
                 if !shown {
                     unchanged += 1;
                 }
+                if kind == crate::database::Kind::List
+                    && let Some(app) = app.filter(|a| self.db.app.as_deref() == Some(a.as_str()))
+                {
+                    let data = self.db.listed && !self.db.files.is_empty();
+                    self.found_data(&device, crate::app_follow::Pane::Db, &app, data);
+                }
                 continue;
             }
             // A write's answer for another app (the pick moved while adb stopped the app) would
@@ -1363,8 +1526,10 @@ impl Debug {
                     continue;
                 }
                 Err(e) if tag == Tag::Mem => {
-                    self.mem.running = None;
-                    self.mem.error = Some(e);
+                    if self.mem_answer_applies(app.as_deref()) {
+                        self.mem.running = None;
+                        self.mem.error = Some(e);
+                    }
                     continue;
                 }
                 Err(e) if matches!(tag, Tag::Replay(_)) => {
@@ -1481,6 +1646,10 @@ impl Debug {
                 Tag::Prefs => {
                     self.prefs.stores = crate::prefs_pane::stores(&value);
                     self.prefs.error = None;
+                    if let Some(app) = app.filter(|a| self.prefs.app.as_deref() == Some(a.as_str())) {
+                        let data = self.prefs.stores.iter().any(|s| !s.entries.is_empty());
+                        self.found_data(&device, crate::app_follow::Pane::Prefs, &app, data);
+                    }
                 }
                 Tag::PrefsStores => self.prefs.known = crate::prefs_pane::store_list(&value),
                 Tag::PrefsChange(deleted) => {
@@ -1496,7 +1665,10 @@ impl Debug {
                 // Applied above, with the counters.
                 Tag::PrefsStop | Tag::ObserveStop | Tag::ObservePoll | Tag::SafeArea | Tag::Db(_) => {}
                 Tag::Mem => {
-                    if let Some((tool, pid)) = self.mem.running.take() {
+                    if self.mem_answer_applies(app.as_deref())
+                        && let Some((tool, pid)) = self.mem.running.take()
+                    {
+                        let pid = value["pid"].as_i64().and_then(|p| i32::try_from(p).ok()).unwrap_or(pid);
                         self.mem.result = Some((tool, pid, value));
                         // A heap dump the tool kept is listed now.
                         self.submit(&device, Tag::MemArtifacts, "mem_artifacts", json!({}));
@@ -3625,5 +3797,146 @@ mod tests {
         assert!(d.prefs.error.as_deref().is_some_and(|e| e.contains("whole number")));
         wait_idle(&mut d);
         assert!(methods().is_empty());
+    }
+    // ----- the app panes follow the app in front (#4021) -----------------------------------------
+
+    static FOLLOW_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+    /// `a` has a preference, `b` has none; every other call answers an empty list.
+    fn follow_call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        FOLLOW_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), p.clone()));
+        Ok(match (method, p["bundle_id"].as_str()) {
+            ("prefs_read", Some("a")) => json!([{"store": {"id": "a.plist"}, "values": {"k": {"type": "string", "value": "v"}}}]),
+            ("mem_vmmap", _) => json!({"pid": 77, "physical_footprint_bytes": 1048576}),
+            ("apps", _) => json!(["a", "b", "c", "d"]),
+            _ => json!([]),
+        })
+    }
+
+    fn followed(pane: PaneId) -> Debug {
+        FOLLOW_CALLS.lock().expect("calls").clear();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), follow_call);
+        d.aim("A", false);
+        d.perform("A", DebugAction::Showing(Some(pane)));
+        wait_idle(&mut d);
+        d
+    }
+
+    #[test]
+    fn preferences_open_on_the_app_in_front_and_follow_it() {
+        let mut d = followed(PaneId::Preferences);
+        assert!(d.front_changed(Some("a")), "the front app is read with no press");
+        wait_idle(&mut d);
+        assert_eq!(d.prefs.app.as_deref(), Some("a"));
+        assert!(d.follow().is_some_and(|f| !f.pinned()));
+        assert!(d.prefs.stores.iter().any(|s| !s.entries.is_empty()));
+        // The launcher in front doesn't clear the pane.
+        assert!(!d.front_changed(Some("com.apple.springboard")));
+        assert!(!d.front_changed(None));
+        assert_eq!(d.prefs.app.as_deref(), Some("a"));
+        // An app with nothing to show gives way to the last that had data.
+        assert!(d.front_changed(Some("b")));
+        wait_idle(&mut d);
+        assert_eq!(d.prefs.app.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_pinned_app_stays_when_the_front_app_changes_until_follow_is_pressed() {
+        let mut d = followed(PaneId::Preferences);
+        d.front_changed(Some("a"));
+        d.perform("A", DebugAction::PickApp("c".into()));
+        wait_idle(&mut d);
+        assert_eq!(d.prefs.app.as_deref(), Some("c"));
+        assert!(!d.front_changed(Some("d")));
+        assert_eq!(d.prefs.app.as_deref(), Some("c"));
+        d.perform("A", DebugAction::Follow);
+        wait_idle(&mut d);
+        assert_eq!(d.prefs.app.as_deref(), Some("d"));
+    }
+
+    #[test]
+    fn database_and_memory_follow_the_same_choice_per_device() {
+        let mut d = followed(PaneId::Database);
+        d.front_changed(Some("a"));
+        wait_idle(&mut d);
+        assert_eq!(d.db.app.as_deref(), Some("a"));
+        d.perform("A", DebugAction::PickApp("c".into()));
+        wait_idle(&mut d);
+        assert_eq!(d.db.app.as_deref(), Some("c"));
+        // Moving to Memory keeps the choice and measures it, with no press.
+        FOLLOW_CALLS.lock().expect("calls").clear();
+        d.perform("A", DebugAction::Showing(Some(PaneId::Memory)));
+        wait_idle(&mut d);
+        let calls = FOLLOW_CALLS.lock().expect("calls").clone();
+        let vmmap = calls.iter().find(|(m, _)| m == "mem_vmmap").expect("the footprint was read");
+        assert_eq!(vmmap.1["bundle_id"], json!("c"));
+        assert!(calls.iter().all(|(m, _)| m != "mem_leaks" && m != "mem_heap"), "those wait for a press: {calls:?}");
+        assert_eq!(d.mem.result.as_ref().map(|r| r.1), Some(77));
+        // Another device has its own choice.
+        d.aim("B", false);
+        assert!(d.follow().is_none());
+    }
+    #[test]
+    fn the_stock_android_launcher_in_front_keeps_the_pane_on_its_app() {
+        FOLLOW_CALLS.lock().expect("calls").clear();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), follow_call);
+        d.aim("A", true);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Preferences)));
+        d.front_changed(Some("a"));
+        wait_idle(&mut d);
+        for l in ["com.google.android.apps.nexuslauncher", "com.android.launcher3", "com.android.systemui"] {
+            assert!(!d.front_changed(Some(l)), "{l}");
+            assert_eq!(d.prefs.app.as_deref(), Some("a"), "{l}");
+        }
+    }
+
+    #[test]
+    fn an_edit_or_a_typed_query_holds_the_pane_on_its_app_until_it_is_done() {
+        let mut d = followed(PaneId::Preferences);
+        d.front_changed(Some("a"));
+        wait_idle(&mut d);
+        d.prefs.adding = Some(crate::prefs_pane::Adding { store: "a.plist".into(), ty: "string".into() });
+        assert!(!d.front_changed(Some("c")), "the front app changed during the edit");
+        assert_eq!(d.prefs.app.as_deref(), Some("a"));
+        assert!(d.prefs.adding.is_some(), "the edit stays");
+        d.prefs.adding = None;
+        assert!(d.front_changed(Some("c")), "done: the next foreground read moves the pane");
+        assert_eq!(d.prefs.app.as_deref(), Some("c"));
+
+        let mut d = followed(PaneId::Database);
+        d.front_changed(Some("a"));
+        wait_idle(&mut d);
+        d.db.query = rune::TextEdit::new("SELECT 1");
+        assert!(!d.front_changed(Some("c")));
+        assert_eq!(d.db.app.as_deref(), Some("a"));
+        assert_eq!(d.db.query.text, "SELECT 1");
+        d.db.query = rune::TextEdit::default();
+        assert!(d.front_changed(Some("c")));
+        assert_eq!(d.db.app.as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn a_late_memory_answer_for_another_app_or_tool_is_dropped() {
+        let mut d = followed(PaneId::Memory);
+        d.front_changed(Some("a"));
+        wait_idle(&mut d);
+        assert_eq!(d.mem.app.as_deref(), Some("a"));
+        // Two front changes with reads in flight: only the wanted app's answer applies.
+        d.mem.running = Some((crate::data::Tool::Regions, 0));
+        d.mem.app = Some("b".into());
+        assert!(!d.mem_answer_applies(Some("a")), "A's late answer");
+        assert!(d.mem_answer_applies(Some("b")));
+        assert!(!d.mem_answer_applies(None), "a footprint read is not a pressed tool's");
+        // A pressed Leaks run: its answer is its own, a footprint answer isn't.
+        d.mem.running = Some((crate::data::Tool::Leaks, 5));
+        assert!(d.mem_answer_applies(None) && !d.mem_answer_applies(Some("b")));
+        // A front change during it starts no footprint read and keeps the run.
+        FOLLOW_CALLS.lock().expect("calls").clear();
+        assert!(!d.front_changed(Some("c")));
+        wait_idle(&mut d);
+        assert_eq!((d.mem.app.as_deref(), d.mem.running), (Some("b"), Some((crate::data::Tool::Leaks, 5))));
+        assert!(FOLLOW_CALLS.lock().expect("calls").iter().all(|(m, _)| m != "mem_vmmap"));
     }
 }

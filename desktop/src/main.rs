@@ -70,6 +70,7 @@ macro_rules! dlog {
 mod a11y_pane;
 mod admission;
 mod android;
+mod app_follow;
 #[cfg(any(target_os = "windows", test))]
 mod app_id;
 mod bezel;

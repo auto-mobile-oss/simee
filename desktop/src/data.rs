@@ -59,6 +59,8 @@ impl Tool {
 /// The Memory pane's state: the last tool run and its answer.
 #[derive(Default)]
 pub struct Memory {
+    /// The app measured: the one the panes follow ([`crate::app_follow`]).
+    pub app: Option<String>,
     /// The tool and process running now.
     pub running: Option<(Tool, i32)>,
     /// The last answer, with its tool and process.
@@ -148,6 +150,7 @@ pub fn summary(tool: Tool, v: &Value) -> Vec<(String, String)> {
 pub fn memory(d: &Debug, t: Theme) -> El {
     let m = &d.mem;
     let mut c = col().key("panel-memory").w_full().gap(4.0);
+    c = c.child(crate::app_follow::picker_row(d, crate::app_follow::Pane::Mem, m.app.as_deref(), "mem-apps", t));
     if let Some((tool, pid)) = m.running {
         c = c.child(
             text(format!("Running {} on pid {pid}…", tool.label().to_lowercase())).key("mem-running").font(type_::LABEL).color(t.text),

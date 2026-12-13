@@ -258,6 +258,8 @@ py_lane() {
   step "macOS test list" python3 scripts/ci-scope.py check
   # Every module is named in its crate's MAP.md (AGENTS.md's Map is one line per crate, #1763).
   step "crate maps" python3 scripts/check-map.py
+  # Every fixture directory has a provenance.jsonc, bar the baseline's (#4111).
+  step "fixture provenance" python3 -I scripts/check-fixture-provenance.py
 }
 lane py py_lane
 
