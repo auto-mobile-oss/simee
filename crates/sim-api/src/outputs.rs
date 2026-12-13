@@ -1297,6 +1297,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{text: string, segments: [{start_ms: number, end_ms: number, text: string}], model: string, language: string|null, path: string,
             duration_ms: number, sample_rate: number, elapsed_ms: number}",
     ),
+    ("audio_synthesize", r#"{path: string, duration_ms: number, engine: "espeak-ng", voice: string, rate: number, cached: boolean}"#),
     (
         "audio_wait",
         r#"{matched: boolean, until: "sound"|"silence"|"tone", waited_ms: number, at_ms: number|null, duration_ms: number|null,

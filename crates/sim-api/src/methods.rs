@@ -2883,6 +2883,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `--features transcribe`: without it the call says so",
     ),
     (
+        "audio_synthesize",
+        "text, path(.wav), voice?, rate?",
+        "Speak text into a WAV file on the host (#2950): needs no device, and is what audio_speak will inject as microphone input. \
+         path: an absolute path to write (an existing file is overwritten; not one inside simee's speech cache). voice: the engine's voice name (default en-us; `en+f3` is a female variant); rate: words per \
+         minute, 80 to 450 (default 175); text: up to 4000 bytes. Engines by host: Linux runs `espeak-ng` from PATH \
+         (`apt install espeak-ng`) and answers `unsupported` naming the package when it is missing; macOS and Windows answer \
+         `unsupported` for now (AVSpeechSynthesizer and Windows speech, #2950). A phrase's WAV is cached under simee's state \
+         directory by a hash of engine, voice, rate and text, so the same phrase is synthesized once and then copied. Returns path, \
+         duration_ms (from the WAV header), engine, voice, rate and cached",
+    ),
+    (
         "audio_wait",
         "device, until(sound|silence|tone), tone_hz?, threshold_dbfs?, min_ms?, timeout_ms?; iOS: set?",
         "Wait for the device's audio output to start (sound) or stop (silence) making sound, or to play a tone at tone_hz \
@@ -3593,6 +3604,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "audio_capture_stop",
     // Needs no device: a WAV file's speech as text (`transcribe.rs`, #2952).
     "audio_transcribe",
+    // Needs no device: text spoken by the host into a WAV file (`synthesize.rs`, #2950).
+    "audio_synthesize",
     // Waits on the device's audio tap (iOS process tap, Android emu tee) for sound, silence or a tone (`audio_wait.rs`, #2951).
     "audio_wait",
     // Two images or two observe frames compared on the host; a device only as a source of a fresh capture (`compare.rs`, #3044).
@@ -5545,6 +5558,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::perf::is_method(m) => crate::perf::call(m, p),
         // Needs no device: reads a WAV file on the host.
         m if crate::transcribe::is_method(m) => crate::transcribe::call(m, p),
+        // Needs no device: the host's speech engine writes a WAV file (#2950).
+        m if crate::synthesize::is_method(m) => crate::synthesize::call(m, p),
         // Resolves `device` itself, then reads its audio tap until the wait is met (#2951).
         m if crate::audio_wait::is_method(m) => crate::audio_wait::call(s, p),
         // Reads two images or two observe frames on the host; `device` only as a source of a fresh capture (#3044).

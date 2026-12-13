@@ -269,6 +269,7 @@ pub mod support;
 pub mod swc;
 pub mod system_alert;
 pub use sim_trace::swift_symbols;
+pub mod speech;
 pub mod tasks;
 pub mod tcc_photos;
 pub mod textedit;
