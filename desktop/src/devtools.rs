@@ -221,7 +221,7 @@ pub fn dock(root: El, s: &State, t: Theme) -> El {
         return root;
     }
     // Inspect mode's layer and outlines sit over the app, not the host.
-    let root = match elements::overlay(s, t) {
+    let root = match elements::overlay(s) {
         Some(layer) => root.child(layer),
         None => root,
     };

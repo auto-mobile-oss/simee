@@ -111,7 +111,7 @@ fn text_is_redacted_and_cut_as_it_is_kept() {
 }
 
 #[test]
-fn colours_fonts_and_radii_find_their_tokens() {
+fn colors_fonts_and_radii_find_their_tokens() {
     let palette: Palette<'_> =
         &[("theme.card", [0.1, 0.2, 0.3, 1.0]), ("theme.knob", [0.1, 0.2, 0.3, 1.0]), ("theme.bg", [0.0, 0.0, 0.0, 1.0])];
     assert_eq!(token_for([0.1, 0.2, 0.3, 1.0], palette).as_deref(), Some("theme.card / theme.knob"));
@@ -164,4 +164,18 @@ fn the_digest_follows_what_the_panel_shows() {
     assert_eq!(t.digest(), before, "a sub-point wobble is not a change");
     t.nodes[2].rect[0] += 5.0;
     assert_ne!(t.digest(), before);
+}
+
+#[test]
+fn the_digest_sees_a_style_change_with_no_geometry_change() {
+    let mut t = tree();
+    let before = t.digest();
+    t.nodes[2].fill = Some(Paint { hex: "#ffffffff".into(), token: Some("theme.knob".into()) });
+    let filled = t.digest();
+    assert_ne!(filled, before, "a theme toggle changes the fill");
+    t.nodes[2].radius = 12.0;
+    assert_ne!(t.digest(), filled);
+    let r = t.digest();
+    t.nodes[2].font.as_mut().expect("font").size = 14.0;
+    assert_ne!(t.digest(), r);
 }

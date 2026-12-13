@@ -1,6 +1,6 @@
 //! The Elements panel (#3850): simee's own window as the tree of elements Rune presented (key,
 //! role, label, text, bounds), searchable; inspect mode, which outlines the element under the
-//! pointer and selects it on a press; the selected element's box and computed styles, each colour,
+//! pointer and selects it on a press; the selected element's box and computed styles, each color,
 //! font and radius with the theme token that holds it; and copies of its key, tree path or
 //! subtree as JSON. The rules are `sim_core::devtools_elements`; this reads
 //! [`Tx::read_elements`] into its [`Tree`] and draws it.
@@ -55,7 +55,7 @@ fn rgba(c: Color) -> [f32; 4] {
     [c.r, c.g, c.b, c.a]
 }
 
-/// The theme's colours by name, in this appearance.
+/// The theme's colors by name, in this appearance.
 pub fn palette(dark: bool) -> Vec<(&'static str, [f32; 4])> {
     let t = tok::theme(dark);
     let mut out = vec![
@@ -248,7 +248,7 @@ fn select(s: &mut State, path: &str) {
 /// The inspect layer and the outlines, as children of the app's root: none when the panel isn't
 /// showing and nothing is selected. The root sits at the window's left edge unless the host is
 /// docked there.
-pub fn overlay(s: &State, t: Theme) -> Option<El> {
+pub fn overlay(s: &State) -> Option<El> {
     if super::selected(s).info.id != "elements" {
         return None;
     }
@@ -293,7 +293,6 @@ pub fn overlay(s: &State, t: Theme) -> Option<El> {
     {
         layer = layer.child(outline(n, "devtools-inspect-hover", tok::accent(3, true), true));
     }
-    let _ = t;
     Some(layer)
 }
 
@@ -381,7 +380,7 @@ fn details(n: &Node) -> Vec<(&'static str, String)> {
         ("layer", format!("opacity {:.2}, layer opacity {:.2}, scale {:.2}", n.opacity, n.layer_opacity, n.scale)),
         ("radius", format!("{}  {}", num(n.radius), model::radius_token(n.radius).unwrap_or("(no token)"))),
     ];
-    for (name, p) in [("fill", &n.fill), ("border", &n.border), ("text colour", &n.text_color)] {
+    for (name, p) in [("fill", &n.fill), ("border", &n.border), ("text color", &n.text_color)] {
         if let Some(p) = p {
             out.push((name, paint_text(p)));
         }

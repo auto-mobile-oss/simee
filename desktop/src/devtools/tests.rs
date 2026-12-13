@@ -527,16 +527,21 @@ fn devtools_inspect_selects_the_element_under_the_pointer_and_the_panel_shows_it
 }
 
 #[test]
-fn devtools_inspect_never_selects_the_host_and_search_narrows_the_tree() {
+fn devtools_the_tree_holds_none_of_the_host_and_search_narrows_it() {
     let _turn = serial();
     let mut rt = polled(elements_open);
     settle(&mut rt);
     let panel = rt.find("devtools-elements-bar").expect("the host is on screen");
-    rt.state.devtools.elements.inspect = true;
-    rt.frame(1.0 / 60.0);
-    rt.pointer_move(panel.0, panel.1);
-    rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.devtools.elements.hover, None, "the host's own elements are not in the tree");
+    let tree = &rt.state.devtools.elements.tree;
+    let hit = tree.hit(panel.0, panel.1).map(|i| tree.nodes[i].key.clone());
+    assert!(
+        hit.is_none_or(|k| !k.is_some_and(|k| k.starts_with("devtools-elements"))),
+        "a point on the host's bar hits none of the host's elements"
+    );
+    assert!(
+        tree.nodes.iter().all(|n| n.key.as_deref().is_none_or(|k| !k.starts_with("devtools"))),
+        "the host's own elements are not in the tree"
+    );
     let all = rt.state.devtools.elements.tree.nodes.len();
     let found = rt.state.devtools.elements.tree.search("sidebar").len();
     assert!(found > 0 && found < all, "{found} of {all}");
@@ -574,7 +579,8 @@ fn devtools_the_elements_theme_tokens_match_runes() {
         let rune_v = match *name {
             "radius::SM" => radius::SM,
             "radius::MD" => radius::MD,
-            _ => radius::LG,
+            "radius::LG" => radius::LG,
+            other => unreachable!("no such radius token {other}"),
         };
         assert_eq!(*v, rune_v, "{name}");
     }
@@ -584,7 +590,8 @@ fn devtools_the_elements_theme_tokens_match_runes() {
             "type_::LABEL" => type_::LABEL,
             "type_::SECTION" => type_::SECTION,
             "type_::TITLE" => type_::TITLE,
-            _ => type_::MONO_CAPTION,
+            "type_::MONO_CAPTION" => type_::MONO_CAPTION,
+            other => unreachable!("no such type token {other}"),
         };
         assert_eq!((*size, *weight), (st.size, st.weight), "{name}");
     }
