@@ -1,8 +1,8 @@
 //! A client for the emulator console (`adb emu`'s text protocol on the console port),
 //! authenticating with `~/.emulator_console_auth_token` when it exists.
 //!
-//! [`send`] runs a batch of commands in one session, pipelined (one write, no round trip per
-//! command). [`Session`] keeps a session open for sequences that need time between commands
+//! [`send`] runs a batch of commands in one session, one at a time: each command is written and
+//! its reply read (up to its `OK`) before the next, so a stalled console is an error. [`Session`] keeps a session open for sequences that need time between commands
 //! (a button held down, a swipe's samples): the same connection serves the whole sequence
 //! instead of one connect, banner and auth per command. The token is read from disk once and
 //! kept; a console that rejects it (the file changed) gets the file read again, once.
@@ -43,10 +43,13 @@ fn is_auth_failure(reason: &str) -> bool {
     reason.to_ascii_lowercase().contains("authentication")
 }
 
+/// How long a console may stay silent before the call fails.
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+
 fn connect(port: u16) -> Result<TcpStream, String> {
     let addr = (Ipv4Addr::LOCALHOST, port).into();
     let s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| format!("console {port}: {e}"))?;
-    s.set_read_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(READ_TIMEOUT)).map_err(|e| e.to_string())?;
     // Commands are small lines the guest acts on: don't let Nagle hold one back.
     let _ = s.set_nodelay(true);
     Ok(s)
@@ -66,7 +69,12 @@ pub fn send(port: u16, commands: &[String]) -> Result<Vec<String>, String> {
 }
 
 fn send_with(port: u16, commands: &[String], token: Option<&str>) -> Result<Vec<String>, String> {
+    send_with_timeout(port, commands, token, READ_TIMEOUT)
+}
+
+fn send_with_timeout(port: u16, commands: &[String], token: Option<&str>, timeout: Duration) -> Result<Vec<String>, String> {
     let mut session = Session::open_with(port, token)?;
+    session.reader.get_ref().set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for c in commands {
         match session.command_raw(c) {
@@ -145,7 +153,8 @@ impl Session {
             if let Some(reason) = l.strip_prefix("KO:") {
                 return Err(Failure::Refused(reason.trim().to_owned()));
             }
-            if l == "OK" {
+            // `OK`, or `OK: killing emulator, bye bye` after which the console hangs up.
+            if l == "OK" || l.starts_with("OK:") {
                 return Ok(out);
             }
             out.push(l.to_owned());
@@ -159,8 +168,9 @@ impl Session {
 
     /// Sends one command and returns its reply lines (without the `OK`).
     pub fn command(&mut self, command: &str) -> Result<Vec<String>, String> {
-        self.writer.write_all(format!("{command}\r\n").as_bytes()).map_err(|e| e.to_string())?;
-        self.read_reply()
+        self.command_raw(command).map_err(|f| match f {
+            Failure::Refused(r) | Failure::Transport(r) => r,
+        })
     }
 }
 
@@ -230,8 +240,8 @@ mod tests {
         assert_eq!(send(port, &["dance".into()]), Err("unknown command".into()));
     }
 
-    /// A console that greets, then reads one line and answers per `reply` (`None` stalls past the
-    /// client's read timeout by going silent without closing).
+    /// A console that greets, then reads one line and answers per `reply` (with `hang_up` false it then goes
+    /// silent without closing, which stalls the client).
     fn scripted_console(reply: Option<&'static str>, hang_up: bool) -> u16 {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
         let port = listener.local_addr().expect("addr").port();
@@ -265,6 +275,19 @@ mod tests {
     fn a_missing_ok_per_command_is_an_error() {
         let port = scripted_console(None, true);
         assert!(send_with(port, &["ping".into()], None).is_err());
+    }
+
+    #[test]
+    fn a_stalled_console_fails_send_with_and_says_the_command_may_have_run() {
+        let port = scripted_console(Some("partial\r\n"), false);
+        let err = send_with_timeout(port, &["event send EV_KEY:KEY_HOME:1".into()], None, Duration::from_millis(200)).expect_err("stalled");
+        assert!(err.contains("may have run"), "{err}");
+    }
+
+    #[test]
+    fn a_kill_reply_ends_the_command() {
+        let port = scripted_console(Some("OK: killing emulator, bye bye\r\n"), false);
+        assert_eq!(send_with_timeout(port, &["kill".into()], None, Duration::from_millis(500)), Ok(vec![]));
     }
 
     #[test]

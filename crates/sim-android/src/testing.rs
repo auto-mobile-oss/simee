@@ -400,6 +400,10 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                     at.lock().expect("at").push((std::time::Instant::now(), line.clone()));
                     log.lock().expect("log").push(line);
                     let _ = out.write_all(format!("{reply}\r\n").as_bytes());
+                    // Like emu, hang up after the kill reply.
+                    if reply.starts_with("OK: killing") {
+                        break;
+                    }
                 }
             });
         }
