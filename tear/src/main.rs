@@ -23,6 +23,7 @@ mod hub;
 mod image_caches;
 mod journal;
 mod lease;
+mod lease_conns;
 mod log_ring;
 mod loss;
 mod mcp_tasks;
@@ -49,6 +50,7 @@ fn main() {
         Box::new(audio_tee::AudioTeeTest),
         Box::new(android_park::AndroidParkTest),
         Box::new(lease::LeaseTest),
+        Box::new(lease_conns::LeaseConnsTest),
         Box::new(audio_ring::AudioRingTest),
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
