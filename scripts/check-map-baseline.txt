@@ -97,7 +97,6 @@ crates/sim-api/settle.rs
 crates/sim-api/shrink.rs
 crates/sim-api/shutdown.rs
 crates/sim-api/startup.rs
-crates/sim-api/stream.rs
 crates/sim-api/thumbnail.rs
 crates/sim-api/transcode/
 crates/sim-api/usage.rs
