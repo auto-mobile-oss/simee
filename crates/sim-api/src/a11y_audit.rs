@@ -179,19 +179,22 @@ pub fn run(t: &mut dyn Target, p: &Value, dir: &Path) -> Result<Value, String> {
     let ran: Vec<Rule> = o.rules.iter().copied().filter(|r| scale.is_some() || !not_evaluated.iter().any(|n| n.rule == *r)).collect();
     findings.retain(|f| ran.contains(&f.rule));
     not_evaluated.retain(|n| o.rules.contains(&n.rule));
-    report(&o, source, scale, findings, not_evaluated, known, &ran, dir)
+    report(&o, Outcome { source, scale, findings, not_evaluated, ran }, known, dir)
 }
 
-fn report(
-    o: &Options,
-    source: &str,
+/// One audit's outcome before it is compared and shaped.
+struct Outcome<'a> {
+    source: &'a str,
     scale: Option<f64>,
     findings: Vec<Finding>,
     not_evaluated: Vec<NotEvaluated>,
-    known: Option<File>,
-    ran: &[Rule],
-    dir: &Path,
-) -> Result<Value, String> {
+    /// The rules that ran.
+    ran: Vec<Rule>,
+}
+
+fn report(o: &Options, outcome: Outcome<'_>, known: Option<File>, dir: &Path) -> Result<Value, String> {
+    let Outcome { source, scale, findings, not_evaluated, ran } = outcome;
+    let ran = ran.as_slice();
     // Only the rules that ran now and when the baseline was recorded can say a finding is new or fixed.
     let compared: Vec<Rule> =
         known.as_ref().map_or_else(Vec::new, |k| ran.iter().copied().filter(|r| k.rules.is_empty() || k.rules.contains(r)).collect());
