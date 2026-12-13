@@ -17,30 +17,49 @@ fn app_tree(frame: &str) -> A11yNode {
     serde_json::from_value(serde_json::to_value(root).expect("to value")).expect("A11yNode")
 }
 
-fn nodes(n: &mut A11yNode, f: &mut dyn FnMut(&mut A11yNode)) {
-    f(n);
-    for c in &mut n.children {
-        nodes(c, f);
-    }
-}
-
-/// The same screen after the user scrolled and the data refreshed: everything moved, every text
-/// that isn't a title is new, and a list shows fewer rows.
+/// The same screen after the user scrolled to other rows: everything moved, the list shows its
+/// second half, and every row there has another id and other text. Titles stay.
 fn scrolled(tree: &A11yNode) -> A11yNode {
-    let mut t = tree.clone();
-    nodes(&mut t, &mut |n| {
+    fn go(n: &mut A11yNode, parent_class: Option<String>, in_scroll: bool) {
+        let class = native_str(n, "class").map(str::to_string);
         if let Some(b) = &mut n.bounds {
             b.y -= 300;
         }
-        if !is_title(n) && !is_tab_like(n) {
+        let toolbar = parent_class.as_deref().is_some_and(|c| c.contains("Toolbar"));
+        if in_scroll {
+            n.identifier = n.identifier.as_ref().map(|i| format!("{i}_other"));
+            n.label = n.label.as_ref().map(|l| format!("{l} (other)"));
+            n.value = n.value.as_ref().map(|v| format!("{v} (other)"));
+        } else if !is_title(n, None) && !is_tab_like(n) && !toolbar && n.heading != Some(true) {
             n.label = n.label.as_ref().map(|l| format!("{l} (new)"));
-            n.value = n.value.as_ref().map(|v| format!("{v} (new)"));
         }
+        let inside = in_scroll || scrolls(n);
         if scrolls(n) {
-            let keep = n.children.len().div_ceil(2);
-            n.children.truncate(keep);
+            let drop = n.children.len() / 2;
+            n.children.drain(..drop);
         }
-    });
+        for c in &mut n.children {
+            go(c, class.clone(), inside);
+        }
+    }
+    let mut t = tree.clone();
+    go(&mut t, None, false);
+    t
+}
+
+/// The tree with its screen's title text replaced.
+fn retitled(tree: &A11yNode, title: &str) -> A11yNode {
+    fn go(n: &mut A11yNode, parent: Option<A11yNode>, title: &str) {
+        if is_title(n, parent.as_ref()) {
+            n.label = Some(title.into());
+        }
+        let me = n.without_children();
+        for c in &mut n.children {
+            go(c, Some(me.clone()), title);
+        }
+    }
+    let mut t = tree.clone();
+    go(&mut t, None, title);
     t
 }
 
@@ -96,6 +115,66 @@ fn different_screens_do_not_match() {
             assert!(!same_screen(&fingerprint(a), &fingerprint(b)), "{an} matched {bn}");
         }
     }
+}
+
+/// A layout with an AppCompat toolbar whose title is a `TextView` with no id.
+fn toolbar_screen(title: &str) -> A11yNode {
+    let mut bar = A11yNode::new(Role::Group);
+    bar.native.insert("class".into(), "androidx.appcompat.widget.Toolbar".into());
+    let mut text = A11yNode::new(Role::Text);
+    text.label = Some(title.into());
+    text.native.insert("class".into(), "android.widget.TextView".into());
+    bar.children.push(text);
+    let mut root = A11yNode::new(Role::Application);
+    root.children.push(bar);
+    root
+}
+
+#[test]
+fn the_same_layout_with_another_title_is_another_screen() {
+    for (tree, title) in [(app_tree(IOS_HOME), "Network"), (toolbar_screen("Inbox"), "Sent")] {
+        let other = retitled(&tree, title);
+        assert_ne!(fingerprint(&tree).hash, fingerprint(&other).hash);
+        assert!(!same_screen(&fingerprint(&tree), &fingerprint(&other)));
+        assert_eq!(name(&other, None).name, title);
+    }
+    assert_eq!(name(&toolbar_screen("Inbox"), None).source, NameSource::Title);
+}
+
+#[test]
+fn a_selected_tab_inside_a_scrolling_bar_still_tells_screens_apart() {
+    let bar = |on: usize| {
+        let mut list = A11yNode::new(Role::ScrollView);
+        for (i, l) in ["Photos", "Videos", "Albums"].iter().enumerate() {
+            let mut t = A11yNode::new(Role::Tab);
+            t.label = Some((*l).into());
+            t.selected = Some(i == on);
+            list.children.push(t);
+        }
+        let mut root = A11yNode::new(Role::Application);
+        root.children.push(list);
+        root
+    };
+    assert!(!same_screen(&fingerprint(&bar(0)), &fingerprint(&bar(1))));
+    assert!(same_screen(&fingerprint(&bar(1)), &fingerprint(&bar(1))));
+}
+
+#[test]
+fn rows_with_ids_per_row_do_not_split_a_screen() {
+    let page = |ids: &[&str]| {
+        let mut list = A11yNode::new(Role::List);
+        for id in ids {
+            let mut row = A11yNode::new(Role::Group);
+            row.identifier = Some((*id).into());
+            row.label = Some(format!("row {id}"));
+            list.children.push(row);
+        }
+        let mut root = A11yNode::new(Role::Application);
+        root.children.push(list);
+        root
+    };
+    let (a, b) = (page(&["item_1", "item_2", "item_3"]), page(&["item_40", "item_41", "item_42"]));
+    assert_eq!(fingerprint(&a), fingerprint(&b));
 }
 
 #[test]
