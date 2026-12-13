@@ -344,3 +344,43 @@ fn plan_run_highlight_fills_the_shape_bounds_from_the_element_and_vehicle_sets_r
     let rec = go(&mut Fake::default(), d.path(), "highlight_miss", miss);
     assert_eq!(rec["status"], "failed");
 }
+
+#[test]
+fn plan_run_skips_steps_under_a_false_when_and_a_plan_whose_requirement_is_unmet() {
+    let d = dir("plan-skip");
+    let yaml =
+        "name: s\nsteps:\n  - tool: pressButton\n    button: home\n    when: { platform: ios }\n  - tool: pressButton\n    button: home\n";
+    let mut f = Fake::default();
+    let rec = go(&mut f, d.path(), "skip_when", yaml);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(rec["steps"][0]["status"], "skipped");
+    assert!(rec["steps"][0]["skip_reason"].as_str().is_some_and(|r| r.contains("the device is android, not ios")), "{rec}");
+    assert_eq!(f.calls.iter().filter(|(m, _)| m == "button").count(), 1);
+
+    let needs = "name: n\nrequires: { platform: ios }\nsteps:\n  - tool: pressButton\n    button: home\n";
+    let mut f = Fake::default();
+    let rec = go(&mut f, d.path(), "skip_requires", needs);
+    assert_eq!(rec["status"], "skipped", "{rec}");
+    assert!(rec["error"].as_str().is_some_and(|e| e.contains("the plan requires platform ios, but the device is android")), "{rec}");
+    assert!(f.calls.is_empty(), "a skipped plan sends nothing");
+}
+
+#[test]
+fn plan_run_includes_come_from_the_plans_directory_and_inline_yaml_has_none() {
+    let d = dir("plan-include");
+    std::fs::write(d.path().join("login.yaml"), "name: login\nsteps:\n  - tool: pressButton\n    button: '${b}'\n").expect("write");
+    std::fs::write(d.path().join("main.yaml"), "name: m\nsteps:\n  - include: login.yaml\n    params: { b: home }\n").expect("write");
+    let req = parse_request(&json!({"plan": d.path().join("main.yaml").to_str().expect("utf-8"), "run": "inc_run"})).expect("request");
+    let mut f = Fake::default();
+    let rec = execute(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req).expect("run");
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(rec["steps"][0]["source"], "login.yaml");
+    assert_eq!(f.calls[0].1["button"], "home");
+
+    let e = parse_request(&json!({"plan": "name: m\nsteps:\n  - include: login.yaml\n", "run": "x"})).err().expect("refused");
+    assert!(e.contains("`include` needs `plan` to be a file path"), "{e}");
+
+    // A relative path is refused, not resolved against the plan's own directory.
+    let e = parse_request(&json!({"plan": "dir/plan.yaml", "run": "x"})).err().expect("refused");
+    assert!(e.contains("give an absolute path"), "{e}");
+}

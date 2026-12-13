@@ -2096,6 +2096,7 @@ dependencies = [
  "serde_json",
  "simee-api",
  "simee-core",
+ "simee-prototype",
  "simee-recording",
 ]
 

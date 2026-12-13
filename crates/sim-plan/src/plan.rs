@@ -20,10 +20,15 @@ use std::fmt;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use serde_saphyr::Spanned;
+use sim_core::broker::requirement::Requirement;
 
+pub mod cond;
+pub mod include;
 pub mod map;
 pub mod run;
 
+pub use cond::{DeviceFacts, Guard, When};
+pub use include::{FsLoader, Loader, MAX_INCLUDE_DEPTH};
 pub use map::{Call, MappedStep, Resolve, Section, Target};
 
 /// The most steps and devices a plan may have. A plan is data from outside; these keep one file
@@ -140,6 +145,14 @@ pub struct Step {
     /// Why `nested` is not a valid section body. Reading a plan stays lenient about a section's
     /// parameters (`coordination::check` words those errors as AutoMobile does); mapping reports it.
     pub nested_error: Option<PlanError>,
+    /// `include: path`: the plan file this step stands for, relative to the including plan. Only
+    /// [`Plan::expand_includes`] makes steps of it; `params` are its parameters.
+    pub include: Option<String>,
+    /// What must hold for the step to run: the `when:` of the step and of every group around it,
+    /// and `requires:` of the plans it was included from. A false guard skips the step.
+    pub guards: Vec<Guard>,
+    /// The included plan file the step came from (root-relative); `None` for the plan itself.
+    pub source: Option<String>,
 }
 
 /// A step's literal output checks.
@@ -158,6 +171,9 @@ pub struct Plan {
     pub devices: Vec<PlanDevice>,
     /// Parameter names whose values are sensitive.
     pub secret_parameters: Vec<String>,
+    /// `requires:`: the device the plan needs, as `session_open` says it. A run on a device that
+    /// doesn't satisfy it is skipped, not failed.
+    pub requires: Option<Requirement>,
     pub steps: Vec<Step>,
 }
 
@@ -171,6 +187,7 @@ struct Raw {
     platform: Option<Spanned<PlanPlatform>>,
     devices: Option<Spanned<Vec<Spanned<Value>>>>,
     steps: Spanned<Vec<Node>>,
+    requires: Option<Spanned<Value>>,
     mcp_version: Option<Spanned<String>>,
     // Legacy and informational fields: accepted, not used.
     #[allow(dead_code)]
@@ -223,6 +240,8 @@ const STEP_KEYS: &[&str] = &[
     "expectations",
     "expectation",
     "geometry",
+    "when",
+    "include",
 ];
 
 impl Plan {
@@ -293,13 +312,21 @@ impl Raw {
         }
         let mut nested = nested.into_iter().map(ProbeStep::into_nested).collect::<Vec<_>>();
         nested.resize_with(self.steps.value.len(), Vec::new);
-        let steps = self.steps.value.iter().zip(&nested).map(|(n, sub)| parse_step(n, sub, &devices)).collect::<Result<Vec<_>, _>>()?;
+        let requires = self.requires.as_ref().map(|r| cond::parse_requirement(Pos::of(r), &r.value)).transpose()?;
+        let mut steps = Vec::new();
+        for (n, sub) in self.steps.value.iter().zip(&nested) {
+            parse_entry(Pos::of(n), &n.value, sub, &devices, &[], 0, &mut steps)?;
+            if steps.len() > MAX_STEPS {
+                return Err(invalid(Pos::of(&self.steps), format!("a plan has at most {MAX_STEPS} steps")));
+            }
+        }
         Ok(Plan {
             name: self.name.value,
             description: self.description,
             platform: self.platform.map(|p| p.value),
             devices,
             secret_parameters: self.secret_parameters,
+            requires,
             steps,
         })
     }
@@ -354,14 +381,68 @@ fn parse_devices(list: &Spanned<Vec<Spanned<Value>>>) -> Result<Vec<PlanDevice>,
     Ok(out)
 }
 
-fn parse_step(node: &Node, nested_nodes: &[Node], devices: &[PlanDevice]) -> Result<Step, PlanError> {
-    let at = Pos::of(node);
-    let m = &node.value;
-    // `command` is AutoMobile's older name for `tool`.
-    let tool = match m.get("tool").or_else(|| m.get("command")) {
-        Some(Value::String(t)) if !t.is_empty() => t.clone(),
-        Some(_) => return Err(invalid(at, "`tool` is a non-empty string")),
-        None => return Err(invalid(at, "a step needs a `tool`")),
+/// The deepest a `when` group may nest in another.
+const MAX_GROUP_DEPTH: usize = 8;
+
+/// One entry of a `steps` list: a step, or a group (`when:` and `steps:` with no tool) whose steps
+/// each take the group's condition. `guards` are those of the groups around it.
+fn parse_entry(
+    at: Pos,
+    m: &BTreeMap<String, Value>,
+    nested_nodes: &[Node],
+    devices: &[PlanDevice],
+    guards: &[Guard],
+    depth: usize,
+    out: &mut Vec<Step>,
+) -> Result<(), PlanError> {
+    let own = match m.get("when") {
+        None | Some(Value::Null) => None,
+        Some(w) => Some(Guard::When(When::parse(at, w)?)),
+    };
+    let is_group = own.is_some() && !["tool", "command", "include"].iter().any(|k| m.contains_key(*k)) && m.contains_key("steps");
+    let mut guards = guards.to_vec();
+    guards.extend(own);
+    if !is_group {
+        let mut step = parse_step(at, m, nested_nodes, devices)?;
+        step.guards = guards;
+        out.push(step);
+        return Ok(());
+    }
+    if depth >= MAX_GROUP_DEPTH {
+        return Err(invalid(at, format!("`when` groups nest at most {MAX_GROUP_DEPTH} deep")));
+    }
+    if let Some(k) = m.keys().find(|k| *k != "when" && *k != "steps" && *k != "label" && *k != "description") {
+        return Err(invalid(at, format!("a `when` group has `when`, `steps` and `label`, not `{k}`")));
+    }
+    let Some(Value::Array(items)) = m.get("steps") else { return Err(invalid(at, "a `when` group's `steps` is a list")) };
+    if items.is_empty() {
+        return Err(invalid(at, "a `when` group's `steps` is empty: it has at least one step"));
+    }
+    for (i, item) in items.iter().enumerate() {
+        let Value::Object(o) = item else { return Err(invalid(at, format!("`when` group steps[{}] is a mapping", i + 1))) };
+        let child: BTreeMap<String, Value> = o.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        if matches!(child.get("tool").or_else(|| child.get("command")), Some(Value::String(t)) if t == "criticalSection") {
+            return Err(invalid(at, "a `criticalSection` is not supported inside a `when` group: give the section step its own `when`"));
+        }
+        parse_entry(at, &child, &[], devices, &guards, depth + 1, out)
+            .map_err(|e| PlanError { message: format!("`when` group steps[{}]: {}", i + 1, e.message), ..e })?;
+    }
+    Ok(())
+}
+
+fn parse_step(at: Pos, m: &BTreeMap<String, Value>, nested_nodes: &[Node], devices: &[PlanDevice]) -> Result<Step, PlanError> {
+    // `command` is AutoMobile's older name for `tool`; an `include` step has neither.
+    let include = match m.get("include") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(p)) if !p.trim().is_empty() => Some(p.clone()),
+        Some(_) => return Err(invalid(at, "`include` is the relative path of a plan file")),
+    };
+    let tool = match (m.get("tool").or_else(|| m.get("command")), &include) {
+        (Some(_), Some(_)) => return Err(invalid(at, "a step has a `tool` or an `include`, not both")),
+        (None, Some(_)) => "include".to_string(),
+        (Some(Value::String(t)), None) if !t.is_empty() => t.clone(),
+        (Some(_), None) => return Err(invalid(at, "`tool` is a non-empty string")),
+        (None, None) => return Err(invalid(at, "a step needs a `tool` (or an `include`)")),
     };
     let text = |k: &str| -> Result<Option<String>, PlanError> {
         match m.get(k) {
@@ -455,7 +536,23 @@ fn parse_step(node: &Node, nested_nodes: &[Node], devices: &[PlanDevice]) -> Res
     } else {
         (Vec::new(), None)
     };
-    Ok(Step { at, tool, label, optional, retries, device, params, expect, expectations, expect_fail, nested, nested_error })
+    Ok(Step {
+        at,
+        tool,
+        label,
+        optional,
+        retries,
+        device,
+        params,
+        expect,
+        expectations,
+        expect_fail,
+        nested,
+        nested_error,
+        include,
+        guards: Vec::new(),
+        source: None,
+    })
 }
 
 /// A `criticalSection`'s `steps`: a non-empty list, each step parsed like a top-level one. AutoMobile
@@ -496,7 +593,10 @@ fn parse_section_steps(
                 ),
             ));
         }
-        let step = parse_step(node, &[], devices)?;
+        let mut step = parse_step(Pos::of(node), &node.value, &[], devices)?;
+        if let Some(w) = node.value.get("when").filter(|w| !w.is_null()) {
+            step.guards.push(Guard::When(When::parse(step.at, w)?));
+        }
         match step.device.as_deref() {
             None => {
                 return Err(invalid(
@@ -523,3 +623,11 @@ fn parse_section_steps(
 #[cfg(test)]
 #[path = "plan/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "plan/cond_tests.rs"]
+mod cond_tests;
+
+#[cfg(test)]
+#[path = "plan/include_tests.rs"]
+mod include_tests;

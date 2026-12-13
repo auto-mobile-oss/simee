@@ -422,10 +422,13 @@ mod tests {
             p["platform"] = json!("android");
             crate::methods::call(&mut s, method, &p)
         };
-        run("device_lease", json!({"action": "acquire", "owner": "a", "ttl_s": 0.1})).expect("a acquires");
+        run("device_lease", json!({"action": "acquire", "owner": "a", "ttl_s": 30})).expect("a acquires");
         run("appearance", json!({"mode": "dark", "owner": "a"})).expect("a's dark");
-        std::thread::sleep(Duration::from_millis(200));
+        // Shorten the lease only after a's change is recorded, so a slow runner can't end it first.
+        run("device_lease", json!({"action": "renew", "owner": "a", "ttl_s": 0.05})).expect("a renews");
+        std::thread::sleep(Duration::from_millis(100));
         run("device_lease", json!({"action": "acquire", "owner": "b"})).expect("b acquires");
+        assert_eq!(std::fs::read_to_string(&night).expect("night").trim(), "no", "b's acquire put back a's dark");
         run("appearance", json!({"mode": "dark", "owner": "b"})).expect("b's dark");
         // The maintainer's tick, reaching the same AVDs.
         let mut tick = Session::with_android(backend);

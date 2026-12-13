@@ -148,6 +148,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          runtimes are `tooling_stage` and `tooling_apply` with `platform: ios`",
     ),
     (
+        "tooling_images",
+        "action?(list|install|remove), images?, channel?(stable|beta|dev|canary), dry_run?, plan_token?, confirm?, accept_android_sdk_license?",
+        "Android system images by short name (#3673, part of the project-file work): `36`, `36/play`, `37.0/google_apis_ps16k`; the tag \
+         defaults to google_apis, `play` is google_apis_playstore, `aosp` is default, and the ABI is always this host's (a full package id \
+         passes through). `action: list` (the default) shows the images the SDK has: short name, package, size, `in_use` and `used_by` (the \
+         AVDs and goldens that reference it), and, when the working directory's `simee.toml` (or `.simee/android.toml`) asks for \
+         `[android] images`, whether each is installed. `install` takes `images` (default: the project file's) through \
+         `tooling_install`'s path one after another: the policy's `download` class, the free-space check, the license gate \
+         (`accept_android_sdk_license`), `dry_run`, per image `status` as `tooling_install` gives it. `remove` is `tooling_cleanup`'s plan \
+         limited to the named images: the default is a dry run that deletes nothing and returns a `plan_token` and per image \
+         `would_remove`, `not_installed` or `refused` with why (an image an AVD or a golden references, a running device uses, a pin or \
+         the lock file names is refused, naming it); `dry_run: false` with the token removes what `would_remove`, through the policy's \
+         `delete` class (`ask` needs `confirm: true`); a token whose plan changed runs nothing and returns a new plan (`status: \
+         replanned`). Native path only (simee's own downloads and the SDK's directories): the stock path (the Android CLI or `sdkmanager`) isn't wired \
+         yet, so `backend` isn't taken (#3673's later slices); the SDK's published images are what can be installed. A long call for \
+         `install` (an archive is about 2 GB)",
+    ),
+    (
         "tooling_stage",
         "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?",
         "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
@@ -964,6 +982,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          named with their reasons in `unavailable`. Instruments' Animation Hitches doesn't run on a simulator",
     ),
     (
+        "signposts",
+        "device, action?(status|start|stop), subsystem?, category?, name?, bundle_id?, pid?, limit?(50), backend?(auto|native|stock), set?",
+        "iOS only (Android's equivalent is Perfetto's atrace). The device's os_signpost intervals, the apps' own (OSSignposter spans) and the system's, collected between start and stop (#3305). \
+         start opens one `log stream --signpost` in the device (native: CoreSimulator's spawn; stock: `xcrun simctl spawn <udid> log`, the same lines) with subsystem, category, name and \
+         the process of bundle_id or pid as its predicate (none: every signpost); one collection runs per device, in the server, until stop (a start replaces one whose stream \
+         ended on its own, answering replaced: its rows are kept, its trace isn't). A begin and an end pair when process, \
+         subsystem, category, name and signpost id agree (begins sharing all five nest); each interval's duration goes to the perf store, about a second after it closes \
+         (the device's writer is taken per batch, so plan_run and other writers share it), under signpost.<subsystem>.<category>.<name>.ms when each part is only lowercase \
+         letters, digits and _, else with the parts slugged (lowercased, other characters _) and a hash of the exact names before .ms, so com.acme and com_acme stay apart \
+         (kinds[].metric names it; perf_series and perf_check read it). Two intervals of a kind ending in one ms keep a row each, the second 1 ms later. status says what runs: via, filters, predicate, lines, signposts, intervals, open, unpaired_ends, events, \
+         dropped, series {written, refused, queued, busy, error}, stream_ended. stop ends the stream and answers intervals (the count), listed (the first limit by end: subsystem, category, name, id, \
+         pid, begin_ms on the wall clock, duration_ms, message), kinds (per kind: count, total_ms, mean_ms, max_ms, metric), open (begins without an end), unpaired_ends and events; \
+         it keeps a Perfetto trace of it as a perf record (record, trace_file; a live recording of the device gets it attached). Memory is bounded: past 20,000 of a kind \
+         lines are counted in dropped and not kept (past 20,000 open begins the oldest is let go; the series still has every duration, up to 4,096 queued while the writer is busy), and lines over 64 KiB are skipped. Not yet: always-on collection (waits on #2747's cost)",
+    ),
+    (
         "stream_start",
         "device, whip_url, token?, fps?(30), max_size?(1280), bitrate?(2500000), audio?(false), input?(false), own_encoder?(false); iOS: set?",
         "Stream the screen as H.264 over WebRTC to a WHIP endpoint (plaintext http to a loopback host only, e.g. MediaMTX's \
@@ -1224,6 +1258,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `android-emulator`, or `synthetic` for a clip that boots no device). Each file is parsed and checked: a duration of 5 to 15 s, steps and camera moments inside it, \
          fixtures from the area's own `<area>:fixtures`, `needs` matching the devices, and every number in the caption found in the row of `benchmarks` the clip names as `benchmark` (default `docs/benchmarks.md` beside `demos`). A clip that fails is \
          listed with its `error` (line and column for YAML) and counted in `invalid`. A relative `dir` is from the server's directory; symbolic links are skipped. Reads files; renders nothing and needs no device",
+    ),
+    (
+        "demo_render",
+        "clip, out, quality?, overwrite?, dry_run?, benchmarks?",
+        "Renders a demo clip (#3605, docs/demos.md) to the MP4 `out`, `quality` `final` (1280x720, 30 fps; default) or `draft` (320x180, 15 fps): the clip's `scene` steps on the software \
+         scene renderer from the default scene (`spin`, `focus` and the other `scene_play` changes; a step's value is `with.value`, `degrees` for `spin`), `duration_s` long, with no device or GPU. \
+         A clip that needs a device or macOS is refused, naming what it needs. The same clip and quality give the same bytes. `out` must be a new .mp4 (`overwrite: true` replaces one); a relative `out` or `clip` is from the server's directory. `dry_run` plans the frames and writes nothing. Answers {clip, frames, fps, path, bytes}",
     ),
     (
         "pools",
@@ -3627,6 +3668,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "pool_delete",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
+    "demo_render",
     "session_open",
     "session_close",
     "sessions",
@@ -3728,6 +3770,8 @@ const ANDROID_ONLY: &[&str] = &[
     "tooling_rollback",
     // Install what the SDK lacks: a system image, platform-tools, the renderer (#2374).
     "tooling_install",
+    // System images by short name: list, install, remove (#3673).
+    "tooling_images",
     // The Android SDK location every front end shares (#3863).
     "tooling_sdk",
 ];
@@ -5585,6 +5629,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Calls the table for `devices`, `farm_status` and each boot, park and shutdown; names no device (#3435).
         m if crate::pool_runner::is_method(m) => crate::pool_runner::call(s, m, p),
         m if crate::demo_list::is_method(m) => crate::demo_list::call(s, m, p),
+        m if crate::demo_render::is_method(m) => crate::demo_render::call(s, m, p),
         // Calls the table for `devices`, `farm_status`, `boot`, `reset` and `device_lease`; names no device itself (#3434).
         m if crate::session_broker::is_method(m) => crate::session_broker::call(s, m, p),
         // Resolves `device` itself, then asks the app's connection on the SDK channel (#3338).
@@ -8953,6 +8998,11 @@ pub(crate) mod tests {
             "demo_list" => vec![
                 ("dir", json!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../demos"))),
                 ("benchmarks", json!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/benchmarks.md"))),
+            ],
+            // A clip that exists and needs a device is refused after it is read, whatever the other arguments.
+            "demo_render" => vec![
+                ("clip", json!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../demos/net/shaping.yaml"))),
+                ("out", json!("demo-render-dummy.mp4")),
             ],
             // `plan`: a plan's YAML; the run id is the one `plan_status` and `plan_cancel` need.
             "plan_run" => vec![("plan", json!("name: t\nsteps:\n  - tool: pressButton\n    button: home\n"))],

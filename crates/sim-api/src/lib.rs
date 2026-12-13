@@ -97,6 +97,7 @@ mod device_queue;
 #[cfg(feature = "tear")]
 pub use device_queue::tear as tear_device_queue;
 mod demo_list;
+mod demo_render;
 mod device_reset;
 mod farm;
 mod finish;
@@ -181,10 +182,17 @@ pub mod sdk_events;
 pub mod sdk_host;
 pub mod settle;
 mod shrink;
+// `signposts` (#3305): the iOS backend starts them; the sessions and their tests build on every host.
 pub mod shutdown;
 #[cfg(all(test, unix))]
 mod shutdown_tests;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod signposts;
 mod startup;
+// A stock tool's stream child (`simctl spawn .. log stream`), reaped: only macOS's iOS backend runs one.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod stock_stream;
 #[cfg(all(test, unix))]
 mod storage_tests;
 // Streams, below the table (#1656).
@@ -428,6 +436,7 @@ pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
 pub use storage::executes as reclaim_executes;
 pub use tooling::cleanup::{device_names as cleanup_devices, executes as cleanup_executes};
+pub use tooling::images::changes as images_change;
 pub use tooling::{download_decision, pin_loosens, policy_loosens, update_hint};
 
 /// What a `tooling_setup` call with `args` does, for the person confirming it: for Apple's, the Xcode, runtimes
