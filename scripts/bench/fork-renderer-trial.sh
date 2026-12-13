@@ -15,12 +15,14 @@
 set -uo pipefail
 export SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1
 . "$(dirname "$0")/lib.sh"
-old="" new="" mesa="" settle=60 port=5700
+old="" new="" mesa="" gpu_manifest="" settle=60 port=5700
 while [ $# -gt 0 ]; do
   case $1 in
     --old) old=$2; shift 2 ;;
     --new) new=$2; shift 2 ;;
     --mesa) mesa=$2; shift 2 ;;
+    # Three arms on --new: new (SwiftShader), gpu (this manifest's driver), gpudma (the same, dma-bufs).
+    --gpu) gpu_manifest=$2; shift 2 ;;
     --settle) settle=$2; shift 2 ;;
     *) bench_opt "$@"; shift "$BENCH_SHIFT" ;;
   esac
@@ -112,7 +114,7 @@ measure() {
   ARM=$1
   local lib64=$2 gpu=$3 avd="bench-fork-$$-$BENCH_ROUND-$1" log="$evidence/$BENCH_ROUND-$1-emu.log" loaded want got i rc=running crashes
   avd_create "$avd" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd 720x1280@320
-  if ! android_boot "emu:EMU_QEMU=$EMU_QEMU,SIMEE_RENDERER=$lib64" "$avd" "$port" "$log" -accel on -gpu "$gpu"; then
+  if ! android_boot "emu:EMU_QEMU=$EMU_QEMU,SIMEE_RENDERER=$lib64${4:+,$4}" "$avd" "$port" "$log" -accel on -gpu "$gpu"; then
     problem "no boot"
     bench_sample "$ARM" "cold boot, s" failed
     android_stop "$BOOT_PID" "$port"
@@ -127,7 +129,7 @@ measure() {
   [ "$want" = "$got" ] || problem "loaded '$loaded', not $lib64's library"
   {
     echo "$BENCH_ROUND $ARM loaded: $loaded ${got%% *}"
-    echo "$BENCH_ROUND $ARM vulkan: $(awk '{ print $6 }' "/proc/$BOOT_PID/maps" | grep -iE 'lvp|lavapipe|swiftshader|vulkan' | sort -u | tr '\n' ' ')"
+    echo "$BENCH_ROUND $ARM vulkan: $(awk '{ print $6 }' "/proc/$BOOT_PID/maps" | grep -iE 'lvp|lavapipe|swiftshader|vulkan|nvidia|radeon|intel' | sort -u | tr '\n' ' ')"
     echo "$BENCH_ROUND $ARM guest: egl=$(sh_ getprop ro.hardware.egl) vulkan=$(sh_ getprop ro.hardware.vulkan) hwui=$(sh_ getprop debug.hwui.renderer)"
   } >>"$evidence/facts.txt"
   sleep "$settle"
@@ -171,12 +173,18 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     read -r -a order <<<"$ONLY"
     [ $((BENCH_ROUND % 2)) = 1 ] || order=("${order[1]}" "${order[0]}")
   fi
+  if [ -n "$gpu_manifest" ]; then
+    order=(new gpu gpudma)
+    [ $((BENCH_ROUND % 2)) = 1 ] || order=(gpudma gpu new)
+  fi
   for arm in "${order[@]}"; do
     case $arm in
       old) measure old "$old" swiftshader ;;
       new) measure new "$new" swiftshader ;;
       lvp) measure lvp "$new" lavapipe ;;
       mesa) measure mesa "$mesa" lavapipe ;;
+      gpu) measure gpu "$new" host "EMU_TRIAL_VK_MANIFEST=$gpu_manifest" ;;
+      gpudma) measure gpudma "$new" host "EMU_TRIAL_VK_MANIFEST=$gpu_manifest,EMU_RENDERER_FEATURES=VulkanExternalMemoryMode:DmaBuf" ;;
     esac
   done
   cp "$BENCH_SAMPLES" "$evidence/samples.tsv"

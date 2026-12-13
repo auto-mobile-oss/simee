@@ -1035,6 +1035,11 @@ fn applied(emulator_dir: &Path, icd: Icd, current: impl Fn(&str) -> Option<OsStr
 /// (the loader otherwise searches only system ICD directories, found empty on macOS) and
 /// gfxstream's own `ANDROID_EMU_VK_ICD`.
 pub fn driver_environment(emulator_dir: &Path, icd: Icd) -> Vec<(&'static str, OsString)> {
+    // Trial only (#4032): any driver's manifest, and no ANDROID_EMU_VK_ICD, so gfxstream takes
+    // what the loader offers.
+    if let Some(m) = std::env::var_os("EMU_TRIAL_VK_MANIFEST").filter(|m| !m.is_empty()) {
+        return vec![("VK_DRIVER_FILES", m.clone()), ("VK_ICD_FILENAMES", m)];
+    }
     let manifest = emulator_dir.join("lib64/vulkan").join(icd.manifest());
     let mut vars = Vec::new();
     if manifest.is_file() {

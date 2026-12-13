@@ -1,0 +1,30 @@
+name: Host GPU trial rehearsal
+
+# One-off, for #4032: runs scripts/bench/host-gpu-trial.sh without a GPU, on Mesa's lavapipe named by
+# its manifest, so the paid GPU machine runs a script that is known to work. This branch only.
+on:
+  push:
+    branches: [bench/4032-host-gpu]
+
+concurrency:
+  group: host-gpu-trial
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: GPU_TRIAL_WORK="$RUNNER_TEMP/gpu-trial" scripts/bench/host-gpu-trial.sh
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-gpu-trial
+          path: bench/results/
+          if-no-files-found: ignore
