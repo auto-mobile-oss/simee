@@ -18,6 +18,7 @@
 //! macOS hosts; elsewhere they fail with a clear reason.
 
 mod a11y;
+mod a11y_audit;
 mod add_files;
 mod android;
 mod android_app_ops;

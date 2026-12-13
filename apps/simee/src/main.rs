@@ -1863,7 +1863,7 @@ enum Cmd {
     },
     /// A device's accessibility tree, read from the host with nothing installed in the device or
     /// the app: `tree` prints each element's role, label, bounds and state in reading order;
-    /// `element` names the one at a screen pixel
+    /// `element` names the one at a screen pixel; `audit` runs the WCAG rules
     A11y {
         #[command(subcommand)]
         command: a11y_cli::A11yCmd,

@@ -221,6 +221,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // one path (`uiautomator dump`) and refuses `backend`.
     ("a11y_tree", Platform::Ios, Support::All, Support::All),
     ("a11y_element", Platform::Ios, Support::All, Support::All),
+    // `a11y_audit` (#672) reads the tree as `a11y_tree` does, with the same two readers on iOS (and one on Android).
+    ("a11y_audit", Platform::Ios, Support::All, Support::All),
     // `act` on iOS: its text edits (#2434; native: a tap, key chords and typing through simee's HID,
     // read back through observe's accessibility helper) and its node actions (#2429; native: the
     // accessibility helper's actions, a long press through HID). Stock: none; simctl has no
@@ -517,7 +519,7 @@ mod tests {
             let keyboard =
                 crate::keyboard::is_method(m) && include_str!("keyboard.rs").contains("crate::backend::run(\n                method,");
             // iOS's `a11y_tree` and `a11y_element` run through one call, given the method's name.
-            let a11y = matches!(*m, "a11y_tree" | "a11y_element")
+            let a11y = matches!(*m, "a11y_tree" | "a11y_element" | "a11y_audit")
                 && *platform == Platform::Ios
                 && include_str!("ios.rs")
                     .contains("crate::backend::run(\n            method,\n            sim_core::platform::Platform::Ios,");

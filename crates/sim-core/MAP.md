@@ -2,6 +2,7 @@
 
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
+- `a11y_contrast.rs` (the audit's `insufficient-contrast`, #672: the contrast estimator run inside each labeled element's bounds on the screenshot taken with the tree; tests in `a11y_contrast_tests.rs`)
 - `adb_devices.rs` (physical Android discovery: `adb devices -l` rows, `adb mdns services` rows, serial transports, #3348)
 - `adb_server.rs` (whether an adb in the process table runs from a `platform-tools` directory, #859)
 - `android_hw.rs` (hardware options of an Android `boot` and `create`, #2515: `cold`, `wipe_data`, `gpu`, `memory_mb`, `cores` checked and turned into emu flags; `lcd`, `ram_mb`, `heap_mb`, `cores`, `disk_mb` checked and turned into `config.ini` values)

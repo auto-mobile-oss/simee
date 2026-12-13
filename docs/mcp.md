@@ -353,6 +353,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `gym_check`
   - `a11y_tree`
   - `a11y_element`
+  - `a11y_audit`
   - `logs`
   - `ui_updates`
   - `method_trace`
@@ -945,6 +946,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `foreground`
 - `a11y_tree`
 - `a11y_element`
+- `a11y_audit`
 - `wake_and_unlock`
 - `biometric`
 - `keyboard`
