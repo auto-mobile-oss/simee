@@ -19,6 +19,7 @@ pub mod android_settings;
 pub mod android_setup;
 pub mod android_users;
 pub mod android_widgets;
+pub mod anr;
 pub use sim_trace::androidmem;
 pub mod app_links;
 pub mod apple_device_type;
