@@ -327,7 +327,14 @@ mod tests {
         start(&w, "d", rig.adb(SERIAL), "com.example.app", 4321, fast(&rig.root_dir().join("none"))).expect("start");
         let before = rig.guest_calls().len();
         rig.guest_file("logcat.txt", &ANR_LOG.replace("com.example.app", "com.other"));
-        std::thread::sleep(Duration::from_millis(100));
+        // Wait for two polls after the write (the first may have started before it), never a fixed
+        // sleep: a loaded host can run no poll in 100 ms.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let logcat_polls = || rig.guest_calls()[before..].iter().filter(|c| c.starts_with("logcat ")).count();
+        while logcat_polls() < 2 {
+            assert!(std::time::Instant::now() < deadline, "no logcat poll in 10 s: {:?}", rig.guest_calls());
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(w.status("d", 4321, 0).expect("status")["events"].as_array().map(Vec::len), Some(0));
         let calls = rig.guest_calls().split_off(before);
         // Adb::exec's start-time probe may run `ps` on a host without /proc; nothing else runs.
