@@ -10,6 +10,10 @@ use sim_core::frame::Frame;
 
 use crate::Android;
 
+#[path = "testing_adbd.rs"]
+mod adbd;
+pub use adbd::{Answer, FakeAdbd, fake_adbd};
+
 /// What a fake emulator received.
 pub struct FakeEmulator {
     /// Console commands, in order.
