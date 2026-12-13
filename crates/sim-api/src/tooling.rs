@@ -819,6 +819,7 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         "sdk_root": scan.sdk_root,
         "renderer_lib64": renderer_lib64,
         "renderer_override_error": scan.sdk_root.as_deref().and_then(|sdk| renderer_override_error(sdk, emu_sdk::renderer::override_source())),
+        "renderer_source": scan.sdk_root.as_deref().map(renderer_source),
         "avd_homes": homes_out,
         "running": running_out,
         "items": items,
@@ -1027,6 +1028,30 @@ fn renderer_override_error(sdk: &Path, source: Option<(PathBuf, &str)>) -> Optio
     emu_sdk::renderer::choose_named(sdk, source)
         .err()
         .map(|e| format!("{e}; unset it, or point it at a directory with a valid renderer (a `lib64` of the emulator's libraries)"))
+}
+
+/// Which renderer source loads and which are installed (#3098): `selected` is `prebuilt`
+/// (Google's: the SDK's package or simee's copy), `fork` (simee's gfxstream release) or
+/// `override`; `preference` is `SIMEE_RENDERER_SOURCE` or the host's default; `skipped` says what
+/// a fallback passed over; `installed` names Google's and the fork's tags beside the pinned one.
+fn renderer_source(sdk: &Path) -> Value {
+    use emu_sdk::{fork, renderer::Source};
+    let choice = emu_sdk::renderer::choose_lenient(sdk);
+    let selected = choice.as_ref().map(|c| match c.source {
+        Source::Override => "override",
+        Source::Fork => "fork",
+        Source::SdkPackage | Source::Simee => "prebuilt",
+    });
+    let prebuilt = emu_sdk::renderer::sdk_emulator_lib64(sdk).is_some() || !emu_sdk::renderer::installed(sdk).is_empty();
+    let forks: Vec<String> = fork::installed(sdk).into_iter().map(|i| i.marker.release).collect();
+    json!({
+        "selected": selected,
+        "preference": fork::preference().to_string(),
+        "reason": choice.as_ref().map(|c| c.reason.clone()),
+        "skipped": choice.map(|c| c.skipped).unwrap_or_default(),
+        "installed": {"prebuilt": prebuilt, "fork": forks},
+        "fork_pin": fork::pin().ok().map(|p| p.release),
+    })
 }
 
 /// Every complete renderer under `<sdk>/simee/renderer/`. A running emu may have any of them
