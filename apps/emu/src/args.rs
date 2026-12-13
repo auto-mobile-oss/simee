@@ -95,8 +95,10 @@ options:
   -kernel F, -ramdisk F, -system F (or -image F), -vendor F
                     boot these image files instead of the AVD's system image's (only read)
   -data F           user data disk F instead of the AVD's own (created as an empty ext4
-                    filesystem of disk.dataPartition.size when missing; written in place,
-                    kept in memory with -read-only, reset by -wipe-data)
+                    filesystem of disk.dataPartition.size when missing; written in place by
+                    one instance at a time, reset by -wipe-data; with -read-only kept in memory
+                    and never created). Stock's files are refused: anything in the SDK, the
+                    AVD directory's own files, a file under a .qcow2 overlay
   -wipe-data        reset user data before booting
   -show-kernel      print the guest console, every kernel and init message (without it the
                     console, <avd>/simee/console.log, gets only critical ones and panics, like
@@ -1241,7 +1243,9 @@ mod tests {
     fn image_flags_are_acted_on_as_absolute_paths() {
         let o = p("-avd x -kernel /k/kernel-ranchu -ramdisk /k/ramdisk.img -system /s.img -vendor /v.img -data /d.img");
         assert!(o.ignored.is_empty(), "{:?}", o.ignored);
-        let abs = |s: &str| Some(std::path::PathBuf::from(s));
+        // Built with the function the parser uses: on Windows `/k/kernel-ranchu` is `C:\k\kernel-ranchu`.
+        let abs = |s: &str| Some(std::path::absolute(s).expect("absolute"));
+        assert!(abs("/k/kernel-ranchu").expect("path").is_absolute());
         assert_eq!(
             o.images,
             Images {

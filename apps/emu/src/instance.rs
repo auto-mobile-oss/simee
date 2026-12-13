@@ -167,6 +167,8 @@ pub struct Instance {
     #[cfg_attr(not(hv), allow(dead_code))]
     pub console_in: Option<std::sync::Arc<emu_vmm::devices::pl011::ConsoleIn>>,
     _lock: Option<File>,
+    /// `-data`'s file lock ([`lock_data`]), when its writes go to disk.
+    _data_lock: Option<File>,
     /// This process's claim on its console port ([`claim_port`]).
     _port_claim: File,
     /// `<avd>/simee/console.log`, truncated when the process starts; every boot appends.
@@ -249,10 +251,22 @@ impl Instance {
             }
             Some(f)
         };
-        if opts.wipe_data {
-            if opts.read_only {
-                bail!("-wipe-data and -read-only can't be combined");
+        if opts.wipe_data && opts.read_only {
+            bail!("-wipe-data and -read-only can't be combined");
+        }
+        // `-data`: never stock's files, and one writer per file (#3592). Under `-read-only` its
+        // writes stay in memory, so any file may be read; a missing one isn't created.
+        let data_lock = match &opts.images.data {
+            Some(d) if opts.read_only => {
+                if !d.exists() {
+                    bail!("-data {}: no such file; with -read-only emu keeps writes in memory and doesn't create it", d.display());
+                }
+                None
             }
+            Some(d) => Some(lock_data(&data_lock_dir(), &checked_data(avd, d)?)?),
+            None => None,
+        };
+        if opts.wipe_data {
             // `-data`'s disk is the user data this boot resets (#3592).
             let userdata = userdata_image(avd, opts);
             for p in [userdata, dir.join("cache.img"), dir.join("encryptionkey.img")] {
@@ -282,9 +296,8 @@ impl Instance {
         } else {
             None
         };
-        if first_boot && let Err(e) = create_userdata(&userdata, avd.data_partition_bytes()) {
-            let _ = std::fs::remove_file(&userdata);
-            return Err(e);
+        if first_boot {
+            create_userdata(&userdata, avd.data_partition_bytes())?;
         }
         emu_vmm::disk::ensure_sparse(&dir.join("cache.img"), CACHE_BYTES)?;
         let key_src = avd.sysdir.join("encryptionkey.img");
@@ -439,6 +452,7 @@ impl Instance {
             adb: std::sync::Arc::new(adb),
             console_in: opts.shell.then(Default::default),
             _lock: lock,
+            _data_lock: data_lock,
             _port_claim: port_claim,
             console_log,
             logcat,
@@ -732,9 +746,13 @@ fn create_userdata(image: &std::path::Path, size: u64) -> Result<()> {
     sim_core::entropy::fill(&mut uuid).context("reading random bytes from the OS")?;
     uuid[6] = (uuid[6] & 0x0F) | 0x40; // RFC 4122 version 4 (random)
     uuid[8] = (uuid[8] & 0x3F) | 0x80;
+    // A file that appeared since (another emu, a script) is someone else's: refused, never removed.
     let file =
         File::options().read(true).write(true).create_new(true).open(image).with_context(|| format!("creating {}", image.display()))?;
-    emu_ext4::format(&file, size, "userdata", uuid).with_context(|| format!("formatting {} as ext4", image.display()))
+    emu_ext4::format(&file, size, "userdata", uuid).with_context(|| format!("formatting {} as ext4", image.display())).inspect_err(|_| {
+        // Only the file this call created is removed.
+        let _ = std::fs::remove_file(image);
+    })
 }
 
 #[cfg(boots)]
@@ -1539,6 +1557,81 @@ fn system_image(avd: &Avd, opts: &Opts) -> PathBuf {
 /// The user data disk a boot uses: `-data`, else `<avd>/simee/userdata.img` (#3592).
 fn userdata_image(avd: &Avd, opts: &Opts) -> PathBuf {
     opts.images.data.clone().unwrap_or_else(|| emu_avd::state_dir(&avd.dir).join("userdata.img"))
+}
+
+/// `path` with its symlinks resolved; a missing file's directory resolved and its name kept.
+#[cfg_attr(not(boots), allow(dead_code))]
+fn resolved(path: &Path) -> std::io::Result<PathBuf> {
+    match std::fs::canonicalize(path) {
+        Ok(p) => Ok(p),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return Err(e) };
+            let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+            Ok(std::fs::canonicalize(dir)?.join(name))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// `-data F` checked before a boot writes it in place or `-wipe-data` deletes it (#3592): F with
+/// its symlinks resolved, or why emu refuses it. Stock's own files are never written: anything
+/// inside the SDK (an image's `userdata.img`), stock's files in the AVD's directory (outside
+/// `simee/`: `userdata-qemu.img`, `*.qcow2`, `cache.img`, ...), and a file with stock's
+/// `<F>.qcow2` overlay beside it, whose base must not change under it.
+#[cfg_attr(not(boots), allow(dead_code))]
+fn checked_data(avd: &Avd, data: &Path) -> anyhow::Result<PathBuf> {
+    use anyhow::Context as _;
+    let f = resolved(data).with_context(|| format!("-data {}", data.display()))?;
+    let root = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let refuse = |why: String| -> anyhow::Result<PathBuf> {
+        let shown = if f.as_path() == data { f.display().to_string() } else { format!("{} ({})", data.display(), f.display()) };
+        anyhow::bail!("-data {shown}: {why}; emu writes -data in place, so copy the file elsewhere (or boot with -read-only)")
+    };
+    for sdk in avd.sdk_root.iter().chain([&avd.sysdir]) {
+        if f.starts_with(root(sdk)) {
+            return refuse(format!("is inside the Android SDK ({})", sdk.display()));
+        }
+    }
+    if f.starts_with(root(&avd.dir)) && !f.starts_with(root(&emu_avd::state_dir(&avd.dir))) {
+        return refuse(format!("is the stock emulator's file in AVD '{}' ({}), which simee never writes", avd.name, avd.dir.display()));
+    }
+    let mut overlay = f.clone().into_os_string();
+    overlay.push(".qcow2");
+    if Path::new(&overlay).exists() {
+        return refuse(format!("the stock emulator's overlay {} is based on it", Path::new(&overlay).display()));
+    }
+    Ok(f)
+}
+
+/// Where `-data` files' locks live: one per file, named by its resolved path's hash, beside the
+/// console port claims, so instances of different AVDs see each other's.
+#[cfg_attr(not(boots), allow(dead_code))]
+fn data_lock_dir() -> PathBuf {
+    emu_avd::port_lock_dir().map_or_else(|| std::env::temp_dir().join("simee-data-locks"), |d| d.with_file_name("data-locks"))
+}
+
+/// Takes `-data` file `f`'s lock in `dir` (`f` resolved, [`checked_data`]), held until the file is
+/// dropped or the process exits, so two instances never write one user data disk. The lock is
+/// a separate file: Windows' locks are mandatory and would stop the disk's own I/O.
+#[cfg_attr(not(boots), allow(dead_code))]
+fn lock_data(dir: &Path, f: &Path) -> anyhow::Result<std::fs::File> {
+    use anyhow::Context as _;
+    // FNV-1a: stable across builds, so every emu names one file's lock the same.
+    let hash =
+        f.as_os_str().as_encoded_bytes().iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let path = dir.join(format!("{hash:016x}.lock"));
+    // Not truncated: another instance may hold it.
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("creating {}", path.display()))?;
+    if lock.try_lock().is_err() {
+        anyhow::bail!("-data {}: another emulator instance is using it (use -read-only to start another instance)", f.display());
+    }
+    Ok(lock)
 }
 
 /// The writes a boot lays over the system disk's in-memory copy: the declared CAs' patch, then
@@ -3117,6 +3210,66 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         std::fs::remove_file(at("kernel-ranchu")).expect("rm");
         assert_eq!(p.missing(), [at("kernel-ranchu").as_path(), at("system.img").as_path()]);
         assert!(p.to_string().contains(&at("vendor.img").display().to_string()), "{p}");
+    }
+
+    /// `-data` never names stock's files (#3592): anything inside the SDK, stock's files in the
+    /// AVD's directory, a file under a stock qcow2 overlay, nor a symlink to one; the error names
+    /// the path and why. A file of the user's (or in `simee/`) is taken, symlinks resolved.
+    #[test]
+    fn data_refuses_stock_files_and_resolves_symlinks() {
+        let s = sdk("data-guard");
+        let avd = s.env.load("phone").expect("load");
+        let err = |p: &Path| format!("{:#}", checked_data(&avd, p).expect_err("refused"));
+        let sdk_img = avd.sysdir.join("userdata.img");
+        std::fs::write(&sdk_img, b"x").expect("sdk userdata");
+        let e = err(&sdk_img);
+        assert!(e.contains(&sdk_img.display().to_string()) && e.contains("inside the Android SDK"), "{e}");
+        // A file still to be created inside the SDK is refused too.
+        assert!(err(&avd.sysdir.join("new.img")).contains("inside the Android SDK"));
+        let stock = avd.dir.join("userdata-qemu.img");
+        std::fs::write(&stock, b"x").expect("stock userdata");
+        let e = err(&stock);
+        assert!(e.contains("userdata-qemu.img") && e.contains("stock emulator's file in AVD 'phone'"), "{e}");
+        assert!(err(&avd.dir.join("cache.img.qcow2")).contains("stock emulator's file"));
+        let mine = s.root.join("mine");
+        std::fs::create_dir_all(&mine).expect("dir");
+        let based = mine.join("base.img");
+        std::fs::write(&based, b"x").expect("base");
+        std::fs::write(mine.join("base.img.qcow2"), b"x").expect("overlay");
+        assert!(err(&based).contains("base.img.qcow2"), "{}", err(&based));
+        // simee's own state directory, and a file of the user's, are fine.
+        let own = emu_avd::state_dir(&avd.dir).join("userdata.img");
+        std::fs::create_dir_all(own.parent().expect("parent")).expect("simee dir");
+        checked_data(&avd, &own).expect("simee's own");
+        let fresh = mine.join("fresh.img");
+        assert_eq!(checked_data(&avd, &fresh).expect("new file"), std::fs::canonicalize(&mine).expect("canon").join("fresh.img"));
+        assert!(checked_data(&avd, &s.root.join("no-dir/x.img")).is_err(), "a missing directory");
+        #[cfg(unix)]
+        {
+            let link = mine.join("link.img");
+            std::os::unix::fs::symlink(&sdk_img, &link).expect("symlink");
+            let e = err(&link);
+            assert!(e.contains("link.img") && e.contains("inside the Android SDK"), "{e}");
+            let dir_link = mine.join("avd-dir");
+            std::os::unix::fs::symlink(&avd.dir, &dir_link).expect("dir symlink");
+            assert!(err(&dir_link.join("userdata-qemu.img")).contains("stock emulator's file"));
+        }
+    }
+
+    /// One writer per `-data` file (#3592): a second lock on the same resolved file is refused
+    /// and names it; another file's lock is separate, and a dropped lock frees the file.
+    #[test]
+    fn data_lock_admits_one_writer() {
+        let dir = std::env::temp_dir().join(format!("emu-data-lock-{}", std::process::id()));
+        let (a, b) = (Path::new("/data/a.img"), Path::new("/data/b.img"));
+        let held = lock_data(&dir, a).expect("first");
+        let e = format!("{:#}", lock_data(&dir, a).expect_err("second writer"));
+        assert!(e.contains("a.img") && e.contains("another emulator instance"), "{e}");
+        let other = lock_data(&dir, b).expect("another file");
+        drop(held);
+        lock_data(&dir, a).expect("freed");
+        drop(other);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -138,6 +138,13 @@ disks stay in `<avd>/simee/`. Nothing is written beside the files, which stock d
 - `-data`: a missing file is created as an empty ext4 filesystem of `disk.dataPartition.size`, as
   stock does. Stock then writes the guest's changes to a `<file>.qcow2` overlay beside it; emu
   writes them to the file itself (in memory with `-read-only`), and `-wipe-data` recreates it.
+  Writing in place would change files stock relies on, so emu refuses (naming the file and why,
+  symlinks resolved) a file inside the SDK (an image's `userdata.img`), stock's files in the AVD's
+  directory outside `simee/` (`userdata-qemu.img`, `*.qcow2`, `cache.img`, ...), and a file with
+  a `<file>.qcow2` overlay beside it; with `-read-only` any file is fine, since nothing is
+  written. One instance writes a file at a time (a lock per resolved path in
+  `~/Library/Caches/simee/data-locks/`). With `-read-only` a missing file is an error: emu
+  doesn't create it.
 
 What is left of #3592: `-initdata`/`-init-data`, `-sdcard` (a disk the board doesn't have yet),
 `-cache`, `-partition-size`, `-datadir` and `-encryption-key`, still refused by default.
