@@ -1097,14 +1097,20 @@ merge, and none of them is a required check. Nor are the post-merge workflows ("
 a merge").
 
 `scripts/check.sh` (the pre-push hook) and `cargo xtask check` run the same way, fastest first:
-the linters, then the scripts' stub tests only when a script, a workflow or a hook changed
-(about 45 s), then the docs-only exit, then fmt, clippy, rustdoc with `-D warnings` twice (CI's plain command, then with `--document-private-items`), the
-cross-clippies and the tests. CI runs those stub tests on every pull request, whatever changed:
-`checks` runs them: the ci-scope and crate maps tests, and the rest that need no
-cargo, `test-release-changelog.sh` among them, which also checks the tree's `changelog.d`
-fragments, so a fragment-only pull request is still checked. Two are the exceptions:
-`test-check-new-crates.sh` asks cargo for the workspace's crates and runs in `linux`, and
-`test-windows-matrix-summary.sh` runs in `windows-matrix.yml`.
+the linters, then the script tests only when a script, a workflow or a hook changed, then the docs-only exit, then fmt, clippy, rustdoc with `-D warnings` twice (CI's plain command, then with `--document-private-items`), the
+cross-clippies and the tests. The script tests are one step, `scripts/script-tests.sh`: it finds every
+`scripts/**/test-*.sh`, runs four at once (`--jobs N` or `SCRIPT_TESTS_JOBS`), prints each one's time and names every
+failure, so a new `test-*.sh` runs with no line added. A test that can't run there goes in
+`scripts/script-tests-exceptions.txt` as `path|where it runs instead|why`; an entry missing a field or naming a
+file that is gone fails the run. A test with `# needs: TOOL` in its first lines (the `jq` ones) is skipped, with a
+line saying so, on a host without the tool; `SCRIPT_TESTS_STRICT=1` runs it anyway. The exceptions today: `test-check-new-crates.sh` and the two
+coverage tests (`linux` job), `test-windows-matrix-summary.sh` (`windows-matrix.yml`), `test-renderer-compare.sh`
+(`renderer-compare.yml`), `test-linux-history.sh` (`bench-linux.yml`) and `test-x86-boot-stage.sh` (`windows-x86-boot.yml`).
+
+CI is not there yet: `ci.yml`'s `checks` job still names its script tests one by one, so 24 of the 54 script tests
+(on a5a24b5f1) ran in no workflow, and a new test runs there only when someone adds its line. Replacing those lines
+with one `bash scripts/script-tests.sh` is the workflows owner's half of #4027. Until then, `scripts/check.sh` (and the
+pre-push hook) is where every script test runs.
 
 ## What runs after a merge
 

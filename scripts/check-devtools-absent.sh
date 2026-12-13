@@ -55,8 +55,9 @@ for bin in "${bins[@]}"; do
   }
   found=()
   for needle in "${needles[@]}"; do
-    # grep -a reads the binary as text; -F takes the string as it is.
-    if grep -aqF -- "$needle" "$bin"; then
+    # grep -a reads the binary as text; -F takes the string as it is. LC_ALL=C: in a UTF-8 locale
+    # macOS's grep misses a string that follows a byte of 0x80 or more (#4027).
+    if LC_ALL=C grep -aqF -- "$needle" "$bin"; then
       found+=("$needle")
     fi
   done

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# needs: jq
 # Tests for scripts/ci/cache-usage.sh against saved `actions/caches` answers:
 #
 #   bash scripts/ci/test-cache-usage.sh
