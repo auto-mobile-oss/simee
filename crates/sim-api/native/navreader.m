@@ -106,8 +106,22 @@ static void put_int(struct out *o, const char *key, long value) {
     put_s(o, n);
 }
 
+// The report's size cap: past it nothing more is appended and one `full` line says so, so a long
+// session that keeps switching screens can't grow a file nobody deletes without bound.
+#define REPORT_CAP (8L * 1024 * 1024)
+static long g_written;
+
 static void emit(const char *line, size_t len) {
     if (g_fd < 0) return;
+    static const char full[] = "{\"kind\":\"full\",\"bytes\":8388608}\n";
+    if (g_written < 0) return;
+    // Reserve room for the marker, so it is always the last line.
+    if (g_written + (long)len > REPORT_CAP - (long)sizeof full) {
+        (void)write(g_fd, full, sizeof full - 1);
+        g_written = -1;
+        return;
+    }
+    g_written += (long)len;
     // O_APPEND: one write is one line, whole, for a reader that tails the file.
     (void)write(g_fd, line, len);
 }
@@ -610,7 +624,8 @@ __attribute__((constructor)) static void simee_navreader_init(void) {
     mkdir(g_dir, 0700);
     char path[PATH_MAX];
     snprintf(path, sizeof path, "%s/%d.jsonl", g_dir, (int)getpid());
-    g_fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    // O_TRUNC: each process owns its pid's file, so a reused pid starts a fresh report.
+    g_fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_TRUNC | O_CLOEXEC, 0600);
     if (g_fd < 0) return;
     g_demangle = (demangle_fn)dlsym(RTLD_DEFAULT, "swift_demangle");
     find_body_requirement();

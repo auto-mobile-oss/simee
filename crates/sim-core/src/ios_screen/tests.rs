@@ -289,3 +289,50 @@ fn pushed_values_name_one_plain_type() {
     assert_eq!(pushed_value("X<SwiftUI.ParameterizedLazyView<Swift.Array<App.R>, App.A>>"), None);
     assert_eq!(pushed_value("App.Plain"), None);
 }
+
+fn report_line(seq: u64, class: &str) -> String {
+    format!("{{\"kind\":\"state\",\"seq\":{seq},\"t\":1.0,\"root\":{{\"role\":\"root\",\"class\":\"{class}\"}}}}\n")
+}
+
+#[test]
+fn a_second_hello_starts_a_fresh_history() {
+    let hello = "{\"kind\":\"hello\",\"v\":1,\"modules\":[\"App\"]}\n";
+    let body = "{\"kind\":\"body\",\"type\":\"App.Root\",\"body\":\"App.Body\"}\n";
+    let text = format!("{hello}{body}{}{hello}{}", report_line(1, "App.Home"), report_line(1, "App.Home"));
+    let mut reader = Reader::new();
+    let got = reader.read_all(&text).unwrap();
+    // The same screen in two processes is two readings: the second process's history starts empty.
+    assert_eq!(got.len(), 2);
+    assert!(reader.bodies.is_empty());
+    assert_eq!(reader.modules(), ["App"]);
+}
+
+#[test]
+fn a_final_line_without_a_newline_is_a_write_in_progress() {
+    let text = format!("{}{}{{\"kind\":\"state\",\"seq\":3,\"t\":1.0,\"ro", report_line(1, "App.A"), report_line(2, "App.B"));
+    let mut reader = Reader::new();
+    assert_eq!(reader.read_all(&text).unwrap().len(), 2);
+    assert_eq!(reader.skipped(), 0);
+    // No newline at all: nothing is complete yet.
+    assert!(Reader::new().read_all(report_line(1, "App.A").trim_end()).unwrap().is_empty());
+}
+
+#[test]
+fn a_malformed_line_in_the_middle_is_skipped_and_counted() {
+    let text = format!("{}garbage\n{{\"kind\":\"nope\"}}\n{}", report_line(1, "App.A"), report_line(2, "App.B"));
+    let mut reader = Reader::new();
+    let keys: Vec<String> = reader.read_all(&text).unwrap().into_iter().map(|r| r.screen.key).collect();
+    assert_eq!(keys, ["App.A", "App.B"]);
+    assert_eq!(reader.skipped(), 2);
+    // A report of another version still fails.
+    assert!(Reader::new().read_all("{\"kind\":\"hello\",\"v\":9}\n").is_err());
+}
+
+#[test]
+fn the_size_cap_marker_is_reported() {
+    let text = format!("{}{{\"kind\":\"full\",\"bytes\":8388608}}\n", report_line(1, "App.A"));
+    let mut reader = Reader::new();
+    assert_eq!(reader.read_all(&text).unwrap().len(), 1);
+    assert!(reader.truncated());
+    assert!(!Reader::new().truncated());
+}

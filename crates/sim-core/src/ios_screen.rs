@@ -8,26 +8,31 @@
 //! **name** for people (a title, localized), and where the key came from ([`Source`]). Keys come
 //! from one strong signal per controller, in a fixed order:
 //!
-//! 1. [`Source::Value`]: a destination pushed with `navigationDestination(for:)`: the value's type,
+//! 1. [`Source::Presentation`]: an alert or action sheet over a screen: that screen's key and the kind.
+//! 2. [`Source::Value`]: a destination pushed with `navigationDestination(for:)`: the value's type,
 //!    and its case when it is an enum (`ScreenIdSwiftUI.Route.item`), which the library reads with
 //!    the Swift runtime's own `swift_EnumCaseName`. The view type alone can't tell the cases apart:
 //!    SwiftUI keeps one `_ConditionalContent` of every destination the `switch` names.
-//! 2. [`Source::Content`]: the first of the app's own types in what a SwiftUI hosting controller
+//! 3. [`Source::Content`]: the first of the app's own types in what a SwiftUI hosting controller
 //!    shows (its generic argument, or the type an `AnyView`'s storage boxes): `Playground.ContentView`
 //!    for the root, `Playground.ErrorTrackingDemo` for a pushed destination.
-//! 3. [`Source::Tab`]: a `TabView`'s tab, which SwiftUI hosts with no type of the app's in its name:
+//! 4. [`Source::Tab`]: a `TabView`'s tab, which SwiftUI hosts with no type of the app's in its name:
 //!    the tab's own type from the root view's `body` type (`TabView<_, TupleView<(A, B, …)>>`, the
 //!    tab at its index), else the root's key and the index.
-//! 4. [`Source::Inherited`]: a `NavigationStack`'s root, whose content SwiftUI keeps as a list
+//! 5. [`Source::Inherited`]: a `NavigationStack`'s root, whose content SwiftUI keeps as a list
 //!    with no type: the screen of whatever holds the stack (the tab).
-//! 5. [`Source::Class`]: a UIKit controller's class, module included (KVO's `NSKVONotifying_`
+//! 6. [`Source::Title`]: a SwiftUI controller none of the above names (Settings' panes on iOS 27, a
+//!    SwiftUI `List` pushed from a value): the holder's key and the title, marked `stable: false`
+//!    because titles are localized.
+//! 7. [`Source::Class`]: a UIKit controller's class, module included (KVO's `NSKVONotifying_`
 //!    subclass named as the class it observes); a bare UIKit class (`UIViewController`) adds its nib
 //!    or storyboard and restoration identifier. A private class (`Module.(Name in _HASH)`, a
 //!    stand-in such as Settings' split view proxy) is never a screen: its discriminator changes with
 //!    each build.
-//! 6. [`Source::Presentation`]: an alert or action sheet over a screen: that screen's key and the kind.
-//! 7. [`Source::Title`]: none of the above (Settings' panes on iOS 27, a SwiftUI `List` pushed from a
-//!    value): the holder's key and the title, marked `stable: false` because titles are localized.
+//!
+//! The report is bounded: past a size cap the library stops appending and writes one `full` line,
+//! which [`Reader::truncated`] reports. A reader that tails the file may meet a half-written last
+//! line or a damaged one; [`Reader::read_all`] skips them and counts the damaged ([`Reader::skipped`]).
 //!
 //! The library already folds the appearances of one transition into one line, and writes nothing
 //! when a read equals the last; [`Reader::feed`] also drops a reading whose keys equal the last
@@ -83,6 +88,11 @@ pub enum Line {
         #[serde(default)]
         read_us: Option<f64>,
         root: Box<Node>,
+    },
+    /// The last line a report gets: the library stopped appending at its size cap.
+    Full {
+        #[serde(default)]
+        bytes: u64,
     },
 }
 
@@ -250,6 +260,8 @@ pub struct Reader {
     modules: Vec<String>,
     bodies: BTreeMap<String, String>,
     last: Option<Vec<String>>,
+    skipped: usize,
+    truncated: bool,
 }
 
 impl Reader {
@@ -262,14 +274,34 @@ impl Reader {
         &self.modules
     }
 
-    /// Takes one line; answers a reading when it is a new screen. A blank line is nothing; a line
-    /// that isn't the report's, or a report of another version, is an error.
-    pub fn feed(&mut self, line: &str) -> Result<Option<Reading>, String> {
+    /// How many damaged lines [`Reader::read_all`] has skipped.
+    pub fn skipped(&self) -> usize {
+        self.skipped
+    }
+
+    /// Whether the report ended with the library's size-cap marker: later screens are not in it.
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
+
+    fn parse(line: &str) -> Result<Option<Line>, String> {
         let line = line.trim();
         if line.is_empty() {
             return Ok(None);
         }
-        let parsed: Line = serde_json::from_str(line).map_err(|e| format!("not a navigation reader line ({e}): {}", clip(line)))?;
+        serde_json::from_str(line).map(Some).map_err(|e| format!("not a navigation reader line ({e}): {}", clip(line)))
+    }
+
+    /// Takes one line; answers a reading when it is a new screen. A blank line is nothing; a line
+    /// that isn't the report's, or a report of another version, is an error.
+    pub fn feed(&mut self, line: &str) -> Result<Option<Reading>, String> {
+        match Self::parse(line)? {
+            Some(parsed) => self.apply(parsed),
+            None => Ok(None),
+        }
+    }
+
+    fn apply(&mut self, parsed: Line) -> Result<Option<Reading>, String> {
         match parsed {
             Line::Hello { v, modules, .. } => {
                 if v != VERSION {
@@ -277,7 +309,8 @@ impl Reader {
                         "the app's navigation reader writes version {v} and this simee reads {VERSION}: launch the app again with nav_reader"
                     ));
                 }
-                self.modules = modules;
+                // A `hello` starts a process's report: nothing from an earlier one carries over.
+                *self = Self { modules, skipped: self.skipped, ..Self::default() };
                 Ok(None)
             }
             Line::Body { ty, body } => {
@@ -293,14 +326,25 @@ impl Reader {
                 self.last = Some(keys);
                 Ok(Some(reading))
             }
+            Line::Full { .. } => {
+                self.truncated = true;
+                Ok(None)
+            }
         }
     }
 
-    /// Every new screen in a whole report.
+    /// Every new screen in a whole report. A final line with no trailing newline is a write in
+    /// progress (or an app killed mid-write) and is skipped; a malformed line before it is skipped
+    /// and counted ([`Reader::skipped`]). Only a report of another version is an error.
     pub fn read_all(&mut self, text: &str) -> Result<Vec<Reading>, String> {
+        let complete = text.rfind('\n').map_or(0, |i| i + 1);
         let mut out = Vec::new();
-        for line in text.lines() {
-            out.extend(self.feed(line)?);
+        for line in text[..complete].lines() {
+            match Self::parse(line) {
+                Ok(Some(parsed)) => out.extend(self.apply(parsed)?),
+                Ok(None) => {}
+                Err(_) => self.skipped += 1,
+            }
         }
         Ok(out)
     }

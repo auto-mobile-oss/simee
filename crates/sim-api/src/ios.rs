@@ -4452,6 +4452,15 @@ fn launch_restart(p: &Value) -> Result<bool, String> {
     Ok(opt_bool(p, "restart")?.unwrap_or(true))
 }
 
+/// The reader is a library inserted at process start: a running app that `restart: false` leaves
+/// alone never loads it, and there would be no report to name.
+fn refuse_nav_reader_without_restart(nav_reader: bool, restart: bool) -> Result<(), String> {
+    if nav_reader && !restart {
+        return Err("`nav_reader` needs `restart` (true, the default): the reader is inserted when the app starts, and `restart: false` leaves a running app as it is, so no report would be written".into());
+    }
+    Ok(())
+}
+
 /// How long a launch SpringBoard refused as being updated is answered from memory before one goes
 /// to the device again.
 const BEING_UPDATED_RECHECK: Duration = Duration::from_secs(60);
@@ -5976,6 +5985,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 insert_library(&mut env, &ui_tracer(&d)?)?;
             }
             let nav_reader = opt_bool(p, "nav_reader")?.unwrap_or(false);
+            refuse_nav_reader_without_restart(nav_reader, launch_restart(p)?)?;
             if nav_reader {
                 insert_library(&mut env, &nav_reader_lib(&d)?)?;
             }
@@ -7811,6 +7821,14 @@ mod tests {
         assert_eq!(launch_restart(&json!({"restart": false})), Ok(false));
         assert_eq!(launch_restart(&json!({"restart": "no"})), Err("`restart` must be true or false, not \"no\"".to_owned()));
         assert!(launch_restart(&json!({"restart": 0})).is_err());
+    }
+
+    #[test]
+    fn nav_reader_is_refused_without_a_restart() {
+        assert!(refuse_nav_reader_without_restart(true, true).is_ok());
+        assert!(refuse_nav_reader_without_restart(false, false).is_ok());
+        let err = refuse_nav_reader_without_restart(true, false).expect_err("refused");
+        assert!(err.contains("restart") && err.contains("no report"), "{err}");
     }
 
     fn being_updated_error() -> sim_coresim::Error {
