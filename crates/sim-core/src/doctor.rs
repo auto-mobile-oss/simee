@@ -405,19 +405,20 @@ fn apple(facts: &Facts, out: &mut Vec<Finding>) {
         )),
         None => {}
     }
-    // Xcodes that keep CoreSimulator in XcodeSystemResources.pkg have no framework to read (#3169):
-    // say the comparison didn't happen instead of printing nothing.
-    if let (Some(sys), None) = (&a.core_simulator, &a.xcode_core_simulator) {
-        out.push(row(
-            "xcode",
-            "core_simulator",
-            Level::Info,
-            format!("CoreSimulator {sys} is installed; the selected Xcode's required version can't be read, so the two aren't compared"),
-            None,
-        ));
-    }
-    if let (Some(sys), Some(xc)) = (&a.core_simulator, &a.xcode_core_simulator) {
-        match compare_versions(sys, xc) {
+    // The Xcode side comes from its XcodeSystemResources.pkg (#3169). A side that can't be read
+    // is an info row naming that side, never silence.
+    let unread = |finding: String| row("xcode", "core_simulator", Level::Info, finding, None);
+    match (&a.core_simulator, &a.xcode_core_simulator) {
+        (Some(sys), None) => out.push(unread(format!(
+            "CoreSimulator {sys} is installed; the selected Xcode's required version can't be read, so the two aren't compared"
+        ))),
+        (None, Some(xc)) => out.push(unread(format!(
+            "The selected Xcode installs CoreSimulator {xc}; the installed CoreSimulator's version can't be read, so the two aren't compared"
+        ))),
+        (None, None) => out.push(unread(
+            "Neither the installed CoreSimulator's version nor the selected Xcode's required one can be read, so the two aren't compared".into(),
+        )),
+        (Some(sys), Some(xc)) => match compare_versions(sys, xc) {
             Some(Ordering::Less) => out.push(row(
                 "xcode",
                 "core_simulator",
@@ -436,20 +437,10 @@ fn apple(facts: &Facts, out: &mut Vec<Finding>) {
             Some(Ordering::Equal) => {
                 out.push(row("xcode", "core_simulator", Level::Ok, format!("CoreSimulator {sys} matches Xcode's"), None))
             }
-            None => {}
-        }
+            None => out.push(unread(format!("CoreSimulator {sys} and the selected Xcode's {xc} can't be compared"))),
+        },
     }
 }
-
-/// Where an Xcode (relative to its `.app`) keeps the CoreSimulator it needs, newest layout first.
-pub const XCODE_CORE_SIMULATOR_DIRS: &[&str] = &[
-    "Contents/Developer/Library/PrivateFrameworks/CoreSimulator.framework",
-    "Contents/Developer/Library/Frameworks/CoreSimulator.framework",
-    "Contents/SharedFrameworks/CoreSimulator.framework",
-];
-
-/// A framework's plists that carry its version, in the order to read them.
-pub const FRAMEWORK_VERSION_PLISTS: &[&str] = &["Versions/A/Resources/version.plist", "Versions/A/Resources/Info.plist"];
 
 /// Whether this build can encode H.264 (`simee_encode::available()`), and what a person does when
 /// it can't (#3657): `{h264, encoder, reason}`. macOS always has VideoToolbox; Linux has OpenH264

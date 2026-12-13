@@ -274,7 +274,7 @@ fn versions_compare_numerically() {
 }
 
 /// A system CoreSimulator older than the Xcode's needs warns with the first-launch fix; newer is
-/// information with nothing to fix; equal is ok; an unreadable side says nothing.
+/// information with nothing to fix; equal is ok; an unreadable side is information naming it.
 #[test]
 fn core_simulator_warns_only_when_older_than_xcodes() {
     let mut f = mac();
@@ -295,13 +295,23 @@ fn core_simulator_warns_only_when_older_than_xcodes() {
     assert!(r.status == Level::Info && r.fix.is_none(), "newer is not a problem: {r:?}");
     f.apple = Some(versions(Some("1200.1"), Some("1200.1")));
     assert_eq!(find(&findings(&f), "core_simulator").status, Level::Ok);
+    // Either side unreadable (#3169) is information naming that side, with nothing to fix.
     f.apple = Some(versions(None, Some("1200.1")));
-    assert!(findings(&f).iter().all(|r| r.id != "core_simulator"));
+    let all = findings(&f);
+    let r = find(&all, "core_simulator");
+    assert!(r.status == Level::Info && r.fix.is_none() && r.finding.contains("installed CoreSimulator's version can't be read"), "{r:?}");
+    f.apple = Some(versions(None, None));
+    let all = findings(&f);
+    let r = find(&all, "core_simulator");
+    assert!(r.status == Level::Info && r.fix.is_none() && r.finding.starts_with("Neither"), "{r:?}");
+    f.apple = Some(versions(Some("1200.1"), Some("beta")));
+    let all = findings(&f);
+    assert_eq!(find(&all, "core_simulator").status, Level::Info, "versions that aren't numbers aren't compared");
     // An Xcode whose requirement can't be read says so, with nothing to fix, rather than going silent.
     f.apple = Some(versions(Some("1200.1"), None));
     let all = findings(&f);
     let r = find(&all, "core_simulator");
-    assert!(r.status == Level::Info && r.fix.is_none() && r.finding.contains("can't be read"), "{r:?}");
+    assert!(r.status == Level::Info && r.fix.is_none() && r.finding.contains("selected Xcode's required version can't be read"), "{r:?}");
 }
 
 /// `--fix` runs only an Android `tooling_install`, once per distinct call; commands (sudo) and

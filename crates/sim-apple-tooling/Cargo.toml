@@ -16,10 +16,12 @@ include = ["/Cargo.toml", "/LICENSE", "/src", "/testdata"]
 doctest = false
 
 [dependencies]
+# `xcode_pkg` and `xip`: the xar table of contents is zlib.
+flate2.workspace = true
 # `xip`: the pbzx chunks are xz streams.
 lzma-rs.workspace = true
-# `xip`: the xar table of contents is zlib.
-flate2.workspace = true
+# `xcode_pkg`: PackageInfo.
+roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # `apple_setup`: a plan's consent token.
