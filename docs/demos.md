@@ -50,6 +50,29 @@ Unknown keys are errors. A YAML error names its line and column.
 | `camera.moments[]`, `cut_points` | Inside the clip; `in_s` before `out_s`. |
 | `needs` | What the host must have: `macos`, `ios-simulator`, `android-emulator`. An iOS device needs `macos` and `ios-simulator`, an Android one `android-emulator`; the list is exactly what the devices need. A clip with no device is synthetic: `needs` is empty, `[synthetic]` (alone) or `[macos]`. |
 
+## Render-speed quality gate
+
+A faster render only counts if it looks the same (#3847). `scripts/media/quality-gate.sh` compares a
+new render with the previous master and prints per-stage times as a Markdown table, to
+`$GITHUB_STEP_SUMMARY` when set, else to `--summary FILE`, and always to stdout.
+
+```bash
+scripts/media/quality-gate.sh master.mp4 new.mp4                  # frames must be identical
+scripts/media/quality-gate.sh --mode encoder master.mp4 new.mp4   # the encoder changed
+```
+
+- `identical` (the default) decodes both videos with `ffmpeg -f framemd5` and fails on a different
+  frame count or any frame whose MD5 differs, naming how many differ and the first index. Use it for
+  changes that must not alter a pixel: parallel clips, a cached build, skipped duplicate frames.
+- `encoder` is for changed encoder settings: the candidate's SSIM against the reference must be at
+  least 0.995 (`--ssim-floor`), and its VMAF at least 98 (`--vmaf-floor`) where ffmpeg has `libvmaf`.
+  Without it the summary says VMAF was skipped, never passed. Both videos must be the same size.
+
+Exit status is 0 on a pass, 1 when the gate fails, 2 for a usage error or no ffmpeg.
+`scripts/test-quality-gate.sh` tests it (and skips when ffmpeg is missing). The gate times its own
+stages only; per-stage times for the build, render, encode and upload, the baseline and the target
+total are not recorded yet, and the gate is not wired into CI.
+
 ## Not built yet
 
 - `demo_render` (`simee demo render <clip> --out out.mp4 [--camera preset] [--quality draft|final]`),
