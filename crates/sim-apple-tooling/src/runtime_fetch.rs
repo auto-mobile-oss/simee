@@ -338,12 +338,28 @@ impl Fetch for Curl {
     }
 }
 
-/// A temp name beside `path` no other writer (process or thread) uses: `<name>.<pid>-<n>.<ext>`.
+/// A random number fixed for this process: two hosts writing one shared cache can have the same
+/// pid, never the same nonce (a per-process `RandomState` key mixed with the clock).
+fn process_nonce() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    static NONCE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *NONCE.get_or_init(|| {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+        h.finish()
+    })
+}
+
+/// `<name>.<pid>-<nonce>-<n>.<ext>` beside `path`.
+fn sibling_name(path: &Path, ext: &str, pid: u32, nonce: u64, n: u64) -> PathBuf {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    path.with_file_name(format!("{name}.{pid}-{nonce:016x}-{n}.{ext}"))
+}
+
+/// A temp name beside `path` no other writer (thread, process or host) uses.
 pub fn unique_sibling(path: &Path, ext: &str) -> PathBuf {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    path.with_file_name(format!("{name}.{}-{n}.{ext}", std::process::id()))
+    sibling_name(path, ext, std::process::id(), process_nonce(), COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Copies `from` to `to` (`std::fs::copy`: a clone on APFS), writing through a `.part` file so a
