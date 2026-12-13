@@ -99,7 +99,9 @@ pub fn file_stem(spec_id: &str) -> String {
 
 fn default_file_name(input: &WebExportInput, page: &WebPage, sha256: &str) -> String {
     let stem = file_stem(input.variant.as_deref().unwrap_or(&input.id));
-    format!("{stem}-{}-r{}-{}.html", page.frame, page.revision, &sha256[..12])
+    // The frame is free text to this module: it must not carry a path out of the directory.
+    let frame = file_stem(&page.frame);
+    format!("{stem}-{frame}-r{}-{}.html", page.revision, &sha256[..12])
 }
 
 fn target_path(input: &WebExportInput, files: &dyn WebExportFiles, file_name: &str) -> Result<PathBuf, ExportError> {
@@ -149,7 +151,7 @@ fn write_error(error: &WriteError, path: &Path) -> ExportError {
         _ => String::new(),
     };
     ExportError(format!(
-        "Cannot write the prototype web page to {}{reason}: {}. Choose a writable outputPath, or omit it to write under the AutoMobile data directory.",
+        "Cannot write the prototype web page to {}{reason}: {}. Choose a writable outputPath, or omit it to write under the simee data directory.",
         path.display(),
         error.message
     ))
@@ -160,7 +162,12 @@ fn write_page(files: &dyn WebExportFiles, path: &Path, bytes: &[u8], overwrite: 
     if files.kind(path) == Some(PathKind::File) && !overwrite {
         return match files.read(path) {
             Ok(existing) if existing == bytes => Ok(()),
-            _ => Err(refused_overwrite(path)),
+            Ok(_) => Err(refused_overwrite(path)),
+            Err(error) => Err(ExportError(format!(
+                "Cannot read {} to compare it with the page: {}. Pass overwrite: true to replace it, or choose another outputPath. Nothing was written.",
+                path.display(),
+                error.message
+            ))),
         };
     }
     files.write(path, bytes, !overwrite).map_err(|error| write_error(&error, path))
@@ -187,5 +194,5 @@ pub fn export_web(input: &WebExportInput, page: &WebPage, files: &dyn WebExportF
     })
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
