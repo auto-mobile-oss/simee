@@ -8,7 +8,7 @@
 //!   digest of the State tree before and after), so a closed host costs one `Debug` text and two
 //!   clock reads per action.
 //! - **Pause** holds what is queued. **Step** runs the oldest held action and no more; **Resume**
-//!   runs the rest in order. Closing the host resumes, so no action is ever lost.
+//!   runs the rest in order. Closing the host resumes. At most 500 are held: a queue that refills while paused drops the newest past that and counts them (`overflowed`).
 //! - The host's own buttons are not `Action`s, so they never enter the ring.
 
 use std::sync::atomic::Ordering;
@@ -113,6 +113,8 @@ fn clear(s: &mut State) {
     let mut log = log();
     *log = ActionLog::default();
     log.set_gate(paused, &held, s.devtools.actions.gate.overflowed());
+    drop(log);
+    super::publisher::dirty();
 }
 
 /// Closing the host runs what a pause held.

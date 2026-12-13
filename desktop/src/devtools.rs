@@ -143,6 +143,10 @@ pub fn toggle(s: &mut State) {
     if !s.devtools.open {
         // A pause held actions the user never sees now: they run.
         actions::release(s);
+        // The API's copy of the tree goes with the host: a closed host publishes none.
+        *lock(&state::PUBLISHED) = None;
+        s.devtools.actions.tree_digest = None;
+        publisher::dirty();
     }
 }
 

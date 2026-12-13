@@ -1971,8 +1971,8 @@ scripts/check-devtools-absent.sh --build         # builds the release desktop an
   it took and whether it changed anything the State tree shows (a digest of the tree before and
   after; measured only while the host is open, `–` otherwise). The ring keeps a name and a redacted
   summary from launch, host open or not. **Pause** holds queued actions, **Step** runs the oldest
-  held one and no more, **Resume** runs the rest in order; closing the host resumes, so no action is
-  lost. The host's own buttons are not `Action`s, so they never enter the ring. Not in the panel
+  held one and no more, **Resume** runs the rest in order; closing the host resumes. At most 500 are
+  held; a queue that refills while paused drops the newest past that and counts them. The host's own buttons are not `Action`s, so they never enter the ring. Not in the panel
   yet: the API calls each action caused (#3849's Effects), which needs the API seam to name its caller.
 - **Free while closed.** Closed, the host draws nothing, polls nothing and wakes nothing.
 - **Persistence.** Dock side, size and the selected panel are the settings' `devtools`.
