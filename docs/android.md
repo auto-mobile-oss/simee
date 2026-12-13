@@ -810,6 +810,28 @@ Which loads: `SIMEE_RENDERER_SOURCE=prebuilt|fork`, else Google's prebuilt, exce
 Linux (Google ships none), which defaults to the fork. A preferred source that isn't installed
 falls back to the other, and `Choice::skipped` says so; so does an invalid value (ignored for the default). Only the pinned tag loads as the fork, so pinning back to an older installed tag rolls a bad release back; `prune` keeps the pinned tag. `SIMEE_RENDERER` still wins over both.
 `SIMEE_GFXSTREAM_BASE_URL` points the download at a mirror (the pin still checks it).
+
+#### lavapipe in the overlay (#4158)
+
+Google's lavapipe crashes or draws a black screen, and arm64 Linux has no software driver at all,
+so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 22.1.8 linked
+statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer), released from
+the same fork under its own tag, `lavapipe-26.2.8-1`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
+the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
+Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
+(the Mesa and LLVM notices are in `THIRD_PARTY_NOTICES.md`); the SDK's `emulator` directory is
+never written, and the overlay's files replace links, never write through them.
+The two are released separately, so each is fetched only when no installed overlay holds that
+archive's digest: a new lavapipe tag keeps the installed backend, a new renderer tag keeps the
+installed lavapipe. A lavapipe-only update replaces the overlay of the same renderer tag in place;
+retention still counts overlays (`KEEP`). The history records the renderer as
+`simee;renderer-fork` and lavapipe as `simee;lavapipe`; `SIMEE_GFXSTREAM_BASE_URL` serves both.
+The overlay (not a separate `VK_DRIVER_FILES` directory, which needs the driver choice of #4031)
+is how lavapipe reaches x86_64 installs, so it loads whenever the fork does: with
+`SIMEE_RENDERER_SOURCE=fork` there, and by default on arm64 Linux. The default stays Google's
+prebuilt on x86_64 until #4160 changes it. gfxstream reads `lib64/vulkan/lvp_icd.json` of the
+`lib64` that loads when `ANDROID_EMU_VK_ICD=lavapipe`.
 `emu -provision-renderer` installs the pinned tag after Google's renderer (its base), and redoes
 it when Google's moves to a new revision under it; `-dry-run` prints its URL, size and SHA-256.
 Plain `emu -provision` installs it only when the fork is the source in force. A failed fork
