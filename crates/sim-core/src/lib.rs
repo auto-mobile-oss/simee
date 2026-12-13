@@ -133,6 +133,7 @@ pub mod geometry;
 pub mod gesture;
 pub mod gesture_classify;
 pub mod getevent;
+pub mod getevent_pen;
 pub mod getprop;
 pub mod goldfish;
 pub mod hang;
