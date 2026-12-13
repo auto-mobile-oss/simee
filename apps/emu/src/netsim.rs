@@ -336,8 +336,17 @@ mod tests {
         assert_eq!(j.tcp_port, port);
         link.close();
         // Nobody wins: the deadline ends it, naming the exit.
-        let e = join_in(&inis, &logs, Duration::from_millis(100), "simee-test-nobody", &fake, &device()).err().expect("no netsimd");
-        assert!(e.to_string().contains("exited"), "{e}");
+        // How soon the script exits depends on the host's load, so a deadline that passes first
+        // gives the other error: retry with longer ones, and fail if none names the exit.
+        let mut last = String::new();
+        for wait in [Duration::from_millis(100), Duration::from_secs(1), Duration::from_secs(5)] {
+            let e = join_in(&inis, &logs, wait, "simee-test-nobody", &fake, &device()).err().expect("no netsimd");
+            last = e.to_string();
+            if last.contains("exited") {
+                break;
+            }
+        }
+        assert!(last.contains("exited"), "{last}");
         let _ = [inis, logs, bin].iter().map(std::fs::remove_dir_all).count();
     }
 
