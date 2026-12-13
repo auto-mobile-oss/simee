@@ -80,6 +80,7 @@ const IOS_LAUNCH_PARAMS: &[(&str, &str)] = &[
     ("env", "an Android app starts from an intent, with the environment its zygote gives it"),
     ("shaped", "the network shaper is injected into a simulator's processes"),
     ("ui_trace", "the tracer is a library inserted into a simulator's SwiftUI process"),
+    ("nav_reader", "the navigation reader is a library inserted into a simulator's UIKit process"),
 ];
 
 /// `startup_time` parameters only iOS devices take, and why.

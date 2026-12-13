@@ -167,6 +167,7 @@ pub mod intent;
 pub mod ios_cover_sheet;
 pub mod ios_display;
 pub mod ios_memory;
+pub mod ios_screen;
 pub mod ivf;
 pub mod journal;
 #[cfg(not(target_family = "wasm"))]

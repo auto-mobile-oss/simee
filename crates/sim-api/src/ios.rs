@@ -565,6 +565,14 @@ fn ui_tracer(device: &Device) -> Result<std::path::PathBuf, String> {
         .map_err(|e| format!("the SwiftUI tracer can't be built for this device: {e}"))
 }
 
+/// The library `launch {nav_reader: true}` inserts into an app so its screens are reported
+/// (`crate::nav_reader`, built on first use for the device's simulator SDK).
+fn nav_reader_lib(device: &Device) -> Result<std::path::PathBuf, String> {
+    use crate::nav_reader::{BUILD_FLAGS, BUILD_NAME, SOURCE};
+    sim_netshape::c_dylib(shaper_sdk(device)?, BUILD_NAME, SOURCE, BUILD_FLAGS)
+        .map_err(|e| format!("the navigation reader can't be built for this device: {e}"))
+}
+
 /// simee's in-app shim for the device's runtime (`crate::app_shim`), built on first use.
 fn app_shim(device: &Device) -> Result<std::path::PathBuf, String> {
     use crate::app_shim::{BUILD_FLAGS, BUILD_NAME, SOURCE};
@@ -5967,9 +5975,20 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if opt_bool(p, "ui_trace")?.unwrap_or(false) {
                 insert_library(&mut env, &ui_tracer(&d)?)?;
             }
+            let nav_reader = opt_bool(p, "nav_reader")?.unwrap_or(false);
+            if nav_reader {
+                insert_library(&mut env, &nav_reader_lib(&d)?)?;
+            }
             add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), bundle), || app_shim(&d))?;
             let pid = launch_app(&d, bundle, &strings(p, "args"), &env, launch_restart(p)?)?;
-            Ok(json!({"pid": pid}))
+            if !nav_reader {
+                return Ok(json!({"pid": pid}));
+            }
+            // Where the reader writes: the app's own TMPDIR, read off the process.
+            let report = sim_coresim::procs::procargs(pid)
+                .and_then(|buf| sim_debug::process::ProcArgs::parse(&buf))
+                .and_then(|a| a.var("TMPDIR").map(|t| crate::nav_reader::report_path(t, pid).display().to_string()));
+            Ok(json!({"pid": pid, "nav_report": report}))
         }
         "terminate" => ok(s.device(p)?.terminate(need_str(p, "bundle_id")?)),
         "apps" => serde_json::to_value(s.device(p)?.installed_apps().map_err(err)?).map_err(err),
