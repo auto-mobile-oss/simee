@@ -1139,7 +1139,12 @@ desktop or MediaMTX job used to cover on the pull request is now covered on main
 
 The Tear models (`tear/`) run nightly only, in `tear-nightly.yml` (owner decision 2026-12-11):
 every model at a fixed seed, then every model's planted bug, which must fail. Run them on the pull
-request that changes modeled code; [tear.md](tear.md) has the commands.
+request that changes modeled code; [tear.md](tear.md) has the commands. Checking that they format,
+lint and build is cheap and runs no model: `scripts/check.sh` and `cargo xtask check` run `fmt (tear)`
+(`rustfmt --edition 2024 --check tear/src/main.rs`, which follows every model's `mod`) and `tear lockfile`
+on every push, and `tear clippy` (`cargo clippy --locked --manifest-path tear/Cargo.toml --all-targets`,
+which also fails on a stale `tear/Cargo.lock`) when `tear/`, a crate or the root manifests changed
+(#3778; `scripts/test-check-tear.sh` pins the first two).
 
 None of these is in `ci-ok` or required, and none blocks a merge. Each workflow has its own
 `workflow_dispatch`, so one of them runs alone on any branch, from a local or a cloud worklane,

@@ -66,6 +66,8 @@ extend-exclude = [
   "ondevice/ios/prototype-agent/Sources/",
   "ondevice/ios/prototype-agent/Shaders/",
   "ondevice/test/",
+  # The starter specs: byte copies of the reference concepts under ondevice/test/ (#4062), a test keeps them equal.
+  "crates/sim-mcp/src/prototype_starters/",
   "ondevice/schemas/",
   "ondevice/samples/",
   "ondevice/benchmark/",

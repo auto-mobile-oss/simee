@@ -770,6 +770,19 @@ fn exclude_accessory_references(ctx: &mut Ctx<'_>) {
     ctx.actions.retain(rendered);
 }
 
+/// Runs `check` on the context of a spec that walks clean, for tests of a rule that a library's
+/// earlier refusals would otherwise hide.
+#[cfg(test)]
+pub(crate) fn with_walked<T>(spec: &Value, check: impl FnOnce(&Ctx<'_>) -> T) -> Result<T, ValidationError> {
+    let mut ctx = Ctx::new(&contract().limits);
+    let rule = contract().definition("spec").ok_or_else(|| fail("$", "Contract has no spec definition"))?;
+    if let Some(error) = walk(spec, rule, "", &mut ctx, 0) {
+        return Err(error);
+    }
+    exclude_accessory_references(&mut ctx);
+    Ok(check(&ctx))
+}
+
 fn validate_decoded(spec: &Value, options: &ValidationOptions, limits: &Limits, source: Option<&str>) -> Result<(), ValidationError> {
     if let Some(error) = crate::semantic::list_limit_error(spec, limits) {
         return Err(error);
