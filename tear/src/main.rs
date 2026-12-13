@@ -28,9 +28,11 @@ mod log_ring;
 mod loss;
 mod mcp_tasks;
 mod perf_store;
+mod pool_plan;
 mod recording_feed;
 mod recording_ring;
 mod redir;
+mod restart_budget;
 mod sdk_channel;
 mod signpost;
 mod sparse;
@@ -68,6 +70,8 @@ fn main() {
         Box::new(perf_store::PerfStoreTest),
         Box::new(log_ring::LogRingTest),
         Box::new(loss::LossTest),
+        Box::new(restart_budget::BudgetTest),
+        Box::new(pool_plan::PoolPlanTest),
         Box::new(ext4_image::Ext4ImageTest),
         Box::new(sparse::SparseTest),
         Box::new(farm::FarmTest { ceiling: false }),
