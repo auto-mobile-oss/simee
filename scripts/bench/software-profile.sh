@@ -133,7 +133,7 @@ pss_mb() {
 swipe_run() {
   local label=$1 t0 out secs frames cpu
   t0=$(now)
-  out=$(bench_jank "$BENCH_WORK/jank.log" "emulator-$port" "$BOOT_PID") || bench_log "$a: android-jank.sh failed: $(tail -1 "$BENCH_WORK/jank.log" 2>/dev/null)"
+  out=$(BENCH_CALL_TIMEOUT=${BENCH_JANK_TIMEOUT:-300} bench_jank "$BENCH_WORK/jank.log" "emulator-$port" "$BOOT_PID") || bench_log "$a: android-jank.sh failed: $(tail -1 "$BENCH_WORK/jank.log" 2>/dev/null)"
   secs=$(since "$t0" 1)
   frames=$(jank_field frames "$out")
   cpu=$(jank_field host_cpu_pct "$out")

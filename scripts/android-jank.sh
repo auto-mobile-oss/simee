@@ -17,7 +17,7 @@
 set -uo pipefail
 serial=${1:?usage: scripts/android-jank.sh <serial> [emulator pid]}
 pid=${2:-}
-pace=${ANDROID_JANK_PACE:-1} # seconds between swipes; a test sets 0
+pace=${ANDROID_JANK_PACE:-1} # seconds between swipes (2x after the home key); a test sets 0
 sdk=${ANDROID_HOME:-$HOME/Library/Android/sdk}
 adb() { "$sdk/platform-tools/adb" -s "$serial" "$@"; }
 fail() {
@@ -46,7 +46,7 @@ cpu() {
 }
 now() { if [ -r /proc/uptime ]; then cut -d' ' -f1 /proc/uptime; else date +%s; fi; }
 adb_out shell input keyevent KEYCODE_HOME >/dev/null || exit 1
-sleep "$pace"
+sleep "$((pace * 2))"
 adb_out shell dumpsys gfxinfo "$pkg" reset >/dev/null || exit 1
 c0=$(cpu); t0=$(now)
 x=$((w / 2)); low=$((h * 85 / 100)); high=$((h * 25 / 100))
