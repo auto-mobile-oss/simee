@@ -1397,3 +1397,42 @@ fn ctrlproxy_native_and_stock_agree_on_ios() {
     }
     eprintln!("ctrlproxy parity on {udid}: start {}", started[0]);
 }
+
+/// `signposts` both ways on an iOS simulator (#3305): a collection of Settings' UIKit signposts
+/// while it scrolls, started with `backend: native` and with `backend: stock`, finds the same
+/// kinds of interval, UIKit's `UpdateSequence` among them, and each path's start says it ran.
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn signposts_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_UDID", "a booted simulator");
+    };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method}: {e}"));
+    call("launch", json!({"device": udid, "bundle_id": "com.apple.Preferences"}));
+    let mut kinds = Vec::new();
+    for backend in ["native", "stock"] {
+        let started = call(
+            "signposts",
+            json!({"device": udid, "action": "start", "bundle_id": "com.apple.Preferences", "subsystem": "com.apple.UIKit", "backend": backend}),
+        );
+        assert_eq!(started["backend_used"], backend, "{started}");
+        for (from, to) in [(700, 250), (250, 700), (700, 250), (250, 700)] {
+            call("swipe", json!({"device": udid, "x1": 200, "y1": from, "x2": 200, "y2": to, "duration_ms": 300}));
+        }
+        let stopped = call("signposts", json!({"device": udid, "action": "stop"}));
+        let names: std::collections::BTreeSet<String> = stopped["kinds"]
+            .as_array()
+            .expect("kinds")
+            .iter()
+            .filter(|k| k["name"] == "UpdateSequence" || k["category"] == "ScrollView")
+            .map(|k| format!("{}/{}", k["category"].as_str().unwrap_or(""), k["name"].as_str().unwrap_or("")))
+            .collect();
+        assert!(names.contains("UpdateCycle/UpdateSequence"), "{backend}: {stopped}");
+        assert!(stopped["series"]["written"].as_u64() > Some(0), "{backend}: {stopped}");
+        kinds.push(names);
+    }
+    assert_eq!(kinds[0], kinds[1], "native and stock found different kinds");
+    eprintln!("signposts parity on {udid}: {:?}", kinds[0]);
+}
