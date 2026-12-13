@@ -43,3 +43,26 @@ They hold only the simulator's own UI (no account, no files). simee's, under its
 - `axserver-ios27_2-ipad-windowed-switcher-open.json`: the App Switcher opened over that window
   (a swipe up from the bottom edge, held). Files' card in front reads `value: Active`; Settings'
   card beside it, partly off screen, has no value. The switcher.
+
+### From the Home Screen, and in Full Screen Apps (#3911)
+
+Read the same way, on a fresh iPad Pro 13-inch (M5) simulator, iOS 27.2 (24B8117), portrait, on
+2026-12-13, with Files and Settings opened first. Multitasking & Gestures was left at its default,
+Windowed Apps, for the first two, then set to Full Screen Apps. The switcher was opened with a
+swipe up from the bottom edge, held (`simee swipe --edge bottom --settle`). The two Home Screen
+captures with the switcher closed were read on the second page (App Library side), so the first
+page's News widget, with its third-party headlines, isn't in them. `simee foreground` gave the
+`app_switcher` noted on each, and the screen agreed.
+
+- `axserver-ios27_2-ipad-windowed-home.json`: Windowed Apps, Home pressed, the Home Screen. No
+  card at all. `false`.
+- `axserver-ios27_2-ipad-windowed-home-switcher-open.json`: the switcher opened from that Home
+  Screen, no app in front. Both cards are scaled (308x411 points) and read `Active`. `true`.
+- `axserver-ios27_2-ipad-fullscreen-files-front.json`: Full Screen Apps, Files in front, switcher
+  closed (the control). Files' card is full size (1032x1376) and has no value. `false`.
+- `axserver-ios27_2-ipad-fullscreen-switcher-open.json`: the switcher opened over Files. Both
+  cards are scaled (310x413 points) and read `Active`. `true`.
+- `axserver-ios27_2-ipad-fullscreen-home.json`: Full Screen Apps, the Home Screen. No card.
+  `false`.
+- `axserver-ios27_2-ipad-fullscreen-home-switcher-open.json`: the switcher opened from the Home
+  Screen (its first page). Both cards scaled and `Active`. `true`.
