@@ -3455,6 +3455,7 @@ dependencies = [
  "font8x8",
  "getrandom 0.4.3",
  "jpeg-encoder",
+ "libm",
  "png",
  "regex",
  "roxmltree",

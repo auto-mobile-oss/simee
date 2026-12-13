@@ -478,6 +478,12 @@ impl Snapshot {
         }
         let mut markers: Vec<Marker> = series["records"].as_array().into_iter().flatten().filter_map(|r| marker(r, from, to)).collect();
         markers.sort_by(|a, b| a.x0.total_cmp(&b.x0).then(a.x1.total_cmp(&b.x1)));
+        // Nothing sampled yet (the pane's own sampler is starting): say so, not "not evaluated".
+        let line = if line.verdict == Verdict::NotEvaluated && series_error.is_none() && charts.iter().all(|c| c.points.is_empty()) {
+            Line { text: "Collecting…".to_owned(), ..line }
+        } else {
+            line
+        };
         Snapshot { device: device.to_owned(), budget, range, line, charts, markers, series_error }
     }
 }
@@ -608,6 +614,23 @@ pub struct Want<'a> {
     pub budget: Option<&'a Path>,
 }
 
+/// Starts sampling a device into the perf store (#4022); the handle stops it when dropped.
+pub type Start = fn(&str) -> Box<dyn std::any::Any + Send>;
+
+/// How long sampling goes on after the pane hides, so switching tabs and back doesn't restart it.
+pub const LINGER: f64 = 5.0;
+
+fn start_sampler(device: &str) -> Box<dyn std::any::Any + Send> {
+    Box::new(sim_api::sample_device(device))
+}
+
+/// The device being sampled for the pane (one at a time), and since when the pane has hidden.
+struct Sampling {
+    device: String,
+    _handle: Box<dyn std::any::Any + Send>,
+    hidden: Option<f64>,
+}
+
 /// The pane's state: the last snapshot and its line to the API.
 pub struct Perf {
     pub snapshot: Option<Snapshot>,
@@ -622,13 +645,19 @@ pub struct Perf {
     /// Set in a live window: headless scenes and tests never start the thread.
     waker: Option<rune::Waker>,
     worker: Option<Worker>,
+    start: Start,
+    sampling: Option<Sampling>,
+    /// Samplers started, for tests.
+    pub sampled: u64,
     /// Checks sent, for tests.
     pub sent: u64,
 }
 
 impl Default for Perf {
     fn default() -> Self {
-        Self::with_call(sim_api::call_method)
+        let mut perf = Self::with_call(sim_api::call_method);
+        perf.start = start_sampler;
+        perf
     }
 }
 
@@ -643,8 +672,48 @@ impl Perf {
             call,
             waker: None,
             worker: None,
+            start: |_| Box::new(()),
+            sampling: None,
+            sampled: 0,
             sent: 0,
         }
+    }
+
+    /// Replaces how sampling starts (tests count starts and drops).
+    pub fn with_start(mut self, start: Start) -> Perf {
+        self.start = start;
+        self
+    }
+
+    /// The device being sampled for the pane, if any.
+    pub fn sampling(&self) -> Option<&str> {
+        self.sampling.as_ref().map(|s| s.device.as_str())
+    }
+
+    /// Keeps one device sampled while the pane shows it, moves the sampler when another is
+    /// selected (dropping the old one stops it, and its late samples are not written), and stops it
+    /// [`LINGER`] seconds after the pane hides. Only in a live window. Returns seconds until a
+    /// stop is due.
+    fn sample(&mut self, now: f64, device: Option<&str>) -> Option<f64> {
+        self.waker.as_ref()?;
+        match (device, self.sampling.as_mut()) {
+            (Some(d), Some(s)) if s.device == d => s.hidden = None,
+            (Some(d), _) => {
+                self.sampling = None;
+                self.sampling = Some(Sampling { device: d.to_owned(), _handle: (self.start)(d), hidden: None });
+                self.sampled += 1;
+            }
+            (None, Some(s)) => {
+                let since = *s.hidden.get_or_insert(now);
+                if now - since >= LINGER {
+                    self.sampling = None;
+                } else {
+                    return Some((since + LINGER - now).max(0.0));
+                }
+            }
+            (None, None) => {}
+        }
+        None
     }
 
     /// Lets the pane reach the API; its thread starts at the first check, so a pane never shown
@@ -687,7 +756,8 @@ impl Perf {
             self.pacer.landed();
             changed |= self.apply(snap);
         }
-        let Some(want) = want else { return (changed, None) };
+        let stop = self.sample(now, want.as_ref().map(|w| w.device));
+        let Some(want) = want else { return (changed, stop) };
         if self.asked_for.as_deref() != Some(want.device) {
             // Another device: its charts start empty, and its first check goes at once.
             changed |= self.snapshot.take().is_some();
