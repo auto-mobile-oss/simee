@@ -10,6 +10,7 @@ pub mod bundle;
 pub mod capability;
 mod chat_scroll;
 mod check_pattern;
+pub mod compose_export;
 pub mod conflict;
 pub mod contract;
 mod derive;
