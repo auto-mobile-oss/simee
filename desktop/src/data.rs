@@ -147,6 +147,35 @@ pub fn summary(tool: Tool, v: &Value) -> Vec<(String, String)> {
     out
 }
 
+/// The log a follow read adds to: `old` with the lines of `fresh` (a window that reaches back past
+/// the newest of `old`) that `old` doesn't end with, the newest `cap` of them. The longest tail of
+/// `old` that opens `fresh` is the overlap; none means the window skipped past it, so all of
+/// `fresh` is new.
+pub fn follow_log(old: &[String], fresh: Vec<String>, cap: usize) -> Vec<String> {
+    let most = old.len().min(fresh.len());
+    let shared = (1..=most).rev().find(|&k| old[old.len() - k..] == fresh[..k]).unwrap_or(0);
+    let mut lines = old.to_vec();
+    lines.extend(fresh.into_iter().skip(shared));
+    let skip = lines.len().saturating_sub(cap);
+    lines.drain(..skip);
+    lines
+}
+
+/// The process list after another read: the rows still running keep their place (with their new
+/// figures), the ended ones leave and the new ones go last, so a list read every few seconds doesn't
+/// reorder under the pointer.
+pub fn follow_processes(old: &[sim_debug::process::Process], fresh: Vec<sim_debug::process::Process>) -> Vec<sim_debug::process::Process> {
+    let mut fresh: Vec<Option<_>> = fresh.into_iter().map(Some).collect();
+    let mut out = Vec::with_capacity(fresh.len());
+    for o in old {
+        if let Some(p) = fresh.iter_mut().find(|p| p.as_ref().is_some_and(|p| p.pid == o.pid)).and_then(Option::take) {
+            out.push(p);
+        }
+    }
+    out.extend(fresh.into_iter().flatten());
+    out
+}
+
 /// The Memory pane on iOS: the processes (largest first), each with the tools to run on it, the
 /// last answer's summary, and the artifacts kept for the device.
 pub fn memory(d: &Debug, t: Theme) -> El {
@@ -640,6 +669,38 @@ pub fn demo(d: &mut Debug, pane: PaneId, android: bool) {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    fn lines(l: &[&str]) -> Vec<String> {
+        l.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_follow_read_adds_only_the_lines_after_the_overlap() {
+        let old = lines(&["a", "b", "c"]);
+        assert_eq!(follow_log(&old, lines(&["b", "c", "d"]), 10), lines(&["a", "b", "c", "d"]));
+        assert_eq!(follow_log(&old, lines(&["b", "c"]), 10), old, "a quiet device adds nothing");
+        assert_eq!(follow_log(&old, lines(&[]), 10), old);
+        assert_eq!(follow_log(&old, lines(&["x", "y"]), 10), lines(&["a", "b", "c", "x", "y"]), "a window past the old tail is all new");
+        assert_eq!(follow_log(&[], lines(&["x"]), 10), lines(&["x"]));
+        assert_eq!(follow_log(&old, lines(&["c", "d", "e"]), 3), lines(&["c", "d", "e"]), "the newest cap lines");
+        let same = lines(&["tick", "tick"]);
+        assert_eq!(follow_log(&same, lines(&["tick", "tick", "tock"]), 10), lines(&["tick", "tick", "tock"]));
+    }
+
+    #[test]
+    fn a_follow_read_keeps_the_processes_in_place() {
+        let p = |pid: i32, cpu: f64| sim_debug::process::Process {
+            pid,
+            ppid: 1,
+            cpu,
+            rss_kb: 1,
+            elapsed: String::new(),
+            name: format!("p{pid}"),
+            path: String::new(),
+        };
+        let out = follow_processes(&[p(1, 1.0), p(2, 2.0), p(3, 3.0)], vec![p(9, 0.0), p(3, 5.0), p(1, 6.0)]);
+        assert_eq!(out.iter().map(|x| (x.pid, x.cpu)).collect::<Vec<_>>(), [(1, 6.0), (3, 5.0), (9, 0.0)]);
+    }
+
     use super::*;
 
     /// A CA certificate (`CN=Example Root CA, O=Example Org, C=US`).
