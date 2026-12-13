@@ -92,10 +92,16 @@ impl Bench {
         }
         if got != want {
             let name = if self.cleared_partial { "clear-resets" } else { "round-trip" };
-            return Err(breach(name, format!("the parser returned {} packets, the stream completed {}: {got:?} against {want:?}", got.len(), want.len())));
+            return Err(breach(
+                name,
+                format!("the parser returned {} packets, the stream completed {}: {got:?} against {want:?}", got.len(), want.len()),
+            ));
         }
         if self.parser.skipped != self.skipped {
-            return Err(breach("skipped-counted", format!("skipped {} bytes, the stream held {} that are no packet type", self.parser.skipped, self.skipped)));
+            return Err(breach(
+                "skipped-counted",
+                format!("skipped {} bytes, the stream held {} that are no packet type", self.parser.skipped, self.skipped),
+            ));
         }
         Ok(())
     }

@@ -260,7 +260,9 @@ impl Host for VhalHost {
                         }
                     }
                     (None, None) => {}
-                    (id, reply) => return Err(breach("fifo-by-type", format!("expect gave {id:?} for a command with reply type {reply:?}"))),
+                    (id, reply) => {
+                        return Err(breach("fifo-by-type", format!("expect gave {id:?} for a command with reply type {reply:?}")));
+                    }
                 }
                 b.cmds.push_back(Cmd { msg_type: msg.msg_type });
                 json!({ "registered": id })
@@ -345,7 +347,9 @@ impl Test for VhalTest {
     fn info(&self) -> TestInfo {
         TestInfo {
             id: "vhal".into(),
-            description: Some("emu_proto::vhal: the guest's frames in two framings, split anywhere, and the tracker's replies and values".into()),
+            description: Some(
+                "emu_proto::vhal: the guest's frames in two framings, split anywhere, and the tracker's replies and values".into(),
+            ),
             max_steps: Some(30),
             bug: Some(BUG.into()),
             hosts: vec!["vhal".into()],
