@@ -958,6 +958,24 @@ done otherwise). CI's `checks` job runs its test; it is not wired into `scripts/
 Not handled: `Blocking waiting for file lock` (another cargo owns the dir; nothing to delete). The
 test is `scripts/test-cargo-recover.sh`, and it runs on any host with bash.
 
+## Flaky tests (#3943)
+
+The `ci` nextest profile retries a failed test once (`retries = 1`), so a test that fails and then
+passes leaves a green job and one `FLAKY` line in its log. `python3 -I scripts/ci/slow-tests.py
+--flaky` reads the JUnit report (`target/nextest/ci/junit.xml`), lists each test with a
+`<flakyFailure>` as a Markdown line for a job summary, and prints a `::warning title=Flaky test::`
+annotation per test under `GITHUB_ACTIONS`. It never fails on a flaky test (exit 0); a missing,
+empty or malformed report exits 2. A test that failed every try is not flaky: nextest fails the job
+for it. Each nextest run rewrites the same `junit.xml`, so a job with several runs has to call the
+script after each. Tested by `scripts/ci/test-slow-tests.sh` on a report nextest wrote
+(`scripts/ci/testdata/slow-tests/junit-flaky.xml`). No workflow runs it yet (the `ci.yml` and
+`post-merge-desktop-linux.yml` steps, and `[profile.ci.junit]` in `desktop/.config/nextest.toml`,
+are the workflow side's follow-up).
+
+**What the warning means:** the test failed on its first try in this run. Fix it in the pull
+request that added or changed it, or file an issue naming the test; don't merge past it. A retry
+that passes is luck, not a pass.
+
 ## What a pull request runs
 
 `ci.yml`'s `plan` job reads the pull request's changed paths with `scripts/ci-scope.py changes`
