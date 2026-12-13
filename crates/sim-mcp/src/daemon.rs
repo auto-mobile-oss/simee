@@ -84,6 +84,8 @@ impl PidFile {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let temp = path.with_file_name(format!(".{name}.{}.tmp", record.pid));
         let written = (|| {
+            // A leftover of a crashed run of this PID is ours to clear; a planted link goes with it.
+            let _ = std::fs::remove_file(&temp);
             let mut file = create_private(&temp)?;
             writeln!(file, "{}", record.to_json())?;
             file.sync_all()?;
@@ -121,7 +123,8 @@ fn remove_if_ours(path: &Path, pid: u32) {
 #[cfg(unix)]
 fn create_private(path: &Path) -> io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt as _;
-    std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)
+    // A fresh file, never a link: the name is predictable (`.NAME.PID.tmp`), so one planted there fails.
+    std::fs::OpenOptions::new().write(true).create_new(true).custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32).mode(0o600).open(path)
 }
 
 #[cfg(not(unix))]
@@ -217,7 +220,7 @@ pub struct Watch {
     pub launcher_alive: Option<Box<dyn Fn() -> bool + Send>>,
     /// How many MCP sessions are open.
     pub sessions: Box<dyn Fn() -> usize + Send>,
-    /// The PID file whose removal ends the server.
+    /// The PID file whose removal, or replacement by another process's, ends the server.
     pub pid_file: Option<PathBuf>,
     pub idle: Duration,
     pub poll: Duration,
@@ -230,7 +233,11 @@ pub fn spawn(watch: Watch, end: impl FnOnce(Reason) + Send + 'static) -> io::Res
         loop {
             std::thread::sleep(watch.poll);
             let alive = watch.launcher_alive.as_ref().is_none_or(|f| f());
-            let present = watch.pid_file.as_ref().is_none_or(|p| p.exists());
+            // Gone, or replaced by another daemon's (two raced for the name): not ours any more.
+            let present = watch
+                .pid_file
+                .as_ref()
+                .is_none_or(|p| std::fs::read_to_string(p).ok().as_deref().and_then(pid_in) == Some(std::process::id()));
             if let Some(reason) = dog.tick(Instant::now(), alive, (watch.sessions)(), present) {
                 return end(reason);
             }

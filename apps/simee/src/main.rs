@@ -2275,6 +2275,11 @@ struct McpDaemon {
 /// watchdog. Nothing when no flag is given.
 fn mcp_daemon_start(d: &McpDaemon, running: &sim_mcp::http::Running) -> std::io::Result<()> {
     use sim_mcp::daemon;
+    let launcher = d.launcher_pid;
+    // Before any file is written: a launcher that can't be watched refuses the start.
+    if let Some(pid) = launcher {
+        daemon::process_alive(pid)?;
+    }
     let file = match &d.pid_file {
         Some(path) => {
             let alive = |pid| daemon::process_alive(pid).unwrap_or(true);
@@ -2286,10 +2291,6 @@ fn mcp_daemon_start(d: &McpDaemon, running: &sim_mcp::http::Running) -> std::io:
         }
         None => None,
     };
-    let launcher = d.launcher_pid;
-    if let Some(pid) = launcher {
-        daemon::process_alive(pid)?;
-    }
     if launcher.is_none() && file.is_none() {
         return Ok(());
     }
@@ -2301,8 +2302,11 @@ fn mcp_daemon_start(d: &McpDaemon, running: &sim_mcp::http::Running) -> std::io:
         poll: daemon::POLL,
     };
     daemon::spawn(watch, |reason| {
-        eprintln!("simee mcp: {reason}: shutting down");
-        mcp_drain(15)
+        // As a SIGTERM: calls in flight cancel, and a signal that came first owns the drain.
+        if sim_api::shutdown::begin(15) {
+            eprintln!("simee mcp: {reason}: shutting down");
+            mcp_drain(15)
+        }
     })?;
     Ok(())
 }
@@ -2471,6 +2475,7 @@ fn main() -> Result<()> {
             sim_api::sweep_parked();
             let backend = std::sync::Arc::new(sim_mcp::ApiBackend::new());
             let served = sim_mcp::http::serve_with(backend, config, |running| mcp_daemon_start(daemon, running));
+            sim_mcp::daemon::remove_registered();
             sim_api::stop_streams();
             served?;
             return Ok(());

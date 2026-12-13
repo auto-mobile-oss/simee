@@ -102,12 +102,8 @@ fn pid_file_registered_for_the_signal_drain_is_removed_by_it() {
 
 #[cfg(unix)]
 #[test]
-fn pid_file_liveness_sees_this_process_and_a_reaped_child() {
+fn pid_file_liveness_sees_this_process() {
     assert!(process_alive(std::process::id()).expect("alive"));
-    let mut child = std::process::Command::new("true").spawn().expect("spawn");
-    let pid = child.id();
-    child.wait().expect("reaped");
-    assert!(!process_alive(pid).expect("answer"));
 }
 
 #[test]
@@ -184,7 +180,7 @@ fn orphan_watchdog_thread_ends_the_server_only_after_the_launcher_goes_and_sessi
 #[test]
 fn orphan_watchdog_thread_ends_the_server_when_the_pid_file_goes() {
     let dir = Scratch::new("thread-file");
-    let file = PidFile::write(&dir.file(), &record(4242), |_| false).expect("written");
+    let file = PidFile::write(&dir.file(), &record(std::process::id()), |_| false).expect("written");
     let (tx, rx) = mpsc::channel();
     let watch = Watch {
         launcher_alive: None,

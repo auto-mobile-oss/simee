@@ -356,15 +356,16 @@ impl Running {
         }
     }
 
-    /// How many sessions are open.
+    /// How many sessions are open and unexpired: one a client abandoned without a DELETE stops
+    /// counting once it has been idle for [`Limits::session_idle`], though it is pruned later.
     pub fn sessions(&self) -> usize {
-        lock(&self.shared.sessions).len()
+        self.shared.live_sessions()
     }
 
     /// [`Running::sessions`] for a thread of its own: it keeps counting while the server serves.
     pub fn session_counter(&self) -> impl Fn() -> usize + Send + 'static {
         let shared = self.shared.clone();
-        move || lock(&shared.sessions).len()
+        move || shared.live_sessions()
     }
 
     /// The SHA-256 fingerprint of the certificate clients see, as `AB:CD:…` (`None` without TLS).
@@ -1085,6 +1086,13 @@ impl Shared {
             (None, Some(oauth)) => oauth.check(authorization).map(|grant| grant.principal),
             (None, None) => Err(oauth::Refusal::Missing),
         }
+    }
+
+    /// The sessions that haven't expired (expired ones are only dropped when looked up or when
+    /// another opens).
+    fn live_sessions(&self) -> usize {
+        let idle = self.config.limits.session_idle;
+        lock(&self.sessions).values().filter(|s| !s.expired(idle)).count()
     }
 
     /// The session `id` names, if it is open, unexpired and `principal`'s (another token's session

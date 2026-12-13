@@ -1768,3 +1768,26 @@ fn pid_file_names_the_port_a_range_bound_not_the_first_one_asked_for() {
     }
     panic!("no adjacent free ports in 50 tries");
 }
+
+#[test]
+fn orphan_watchdog_fires_after_the_idle_bound_when_a_harness_dies_with_a_session_open() {
+    const IDLE: Duration = Duration::from_secs(600);
+    const WINDOW: Duration = Duration::from_secs(30);
+    let clock = Clock::default();
+    let rig = Rig::with(|c| {
+        c.limits.session_idle = IDLE;
+        c.clock = clock.clone();
+    });
+    let mut client = rig.client();
+    client.initialize("2025-11-25");
+    // The harness dies: no DELETE, no more requests. The session is still in the table.
+    let count = rig.running.session_counter();
+    assert_eq!(count(), 1);
+    let t0 = Instant::now();
+    let mut dog = crate::daemon::Watchdog::new(WINDOW);
+    let mut look = |after: Duration| dog.tick(t0 + after, false, count(), true);
+    assert_eq!(look(Duration::ZERO), None, "the abandoned session is not expired yet");
+    clock.advance(IDLE);
+    assert_eq!(look(IDLE), None, "expired: the idle window starts now");
+    assert_eq!(look(IDLE + WINDOW), Some(crate::daemon::Reason::Orphaned));
+}
