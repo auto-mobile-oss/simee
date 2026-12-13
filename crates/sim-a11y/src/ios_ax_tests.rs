@@ -391,6 +391,9 @@ fn the_widget_renderer_is_springboards_and_springboard_has_the_focus_on_the_home
     // app on screen (#2218), its windows first in SpringBoard's.
     assert!(springboard_hosted(WIDGETS));
     assert!(!springboard_hosted("com.apple.Preferences"));
+    // The iPad Dock's folder service (#3993) is SpringBoard's; Files, which it opens, is an app.
+    assert!(springboard_hosted("com.apple.DocumentManager.DockFolderViewService"));
+    assert!(!springboard_hosted("com.apple.DocumentsApp"));
     let sb = process(1, "com.apple.springboard", "springboard", &["SBHomeScreenWindow", "SBStatusBarWindow"]);
     let widgets = process(5, WIDGETS, "app", &["WidgetRenderer.WidgetWindow", "WidgetRenderer.WidgetWindow"]);
     let mut o = read(&[sb.clone(), widgets.clone()]);

@@ -601,12 +601,17 @@ fn each_node(n: &mut A11yNode, f: &mut dyn FnMut(&mut A11yNode)) {
     }
 }
 
-/// Whether a process the helper lists as an app on screen is SpringBoard's (#2218): the home
-/// screen's widget renderer (`com.apple.chrono.WidgetRenderer-Default` on iOS 27.2) draws the
-/// widgets SpringBoard hosts, and RunningBoard reports it as a visible app. Its windows are
-/// SpringBoard's ([`WindowKind::System`]), so it is never the front app nor takes the focus.
+/// Whether a process the helper (or `launchctl list`) lists as an app is SpringBoard's own UI,
+/// which RunningBoard reports as a visible app and makes focal on the home screen:
+/// - the home screen's widget renderer (`com.apple.chrono.WidgetRenderer-Default`, iOS 26.5 and
+///   27.2, #2218), which draws the widgets SpringBoard hosts;
+/// - the iPad Dock's folder service (`com.apple.DocumentManager.DockFolderViewService`, iOS 27.2,
+///   #3993), whose window covers the screen on the Home Screen and stays listed beside the apps.
+///
+/// Its windows are SpringBoard's ([`WindowKind::System`]), so it is never the front app nor takes
+/// the focus. The one rule for `observe`, `foreground` and `a11y_tree` (`sim-core` re-exports it).
 pub fn springboard_hosted(bundle_id: &str) -> bool {
-    bundle_id.starts_with("com.apple.chrono.WidgetRenderer")
+    bundle_id.starts_with("com.apple.chrono.WidgetRenderer") || bundle_id == "com.apple.DocumentManager.DockFolderViewService"
 }
 
 fn window(raw: RawNode, pid: i32, bundle_id: Option<String>, springboard: bool, key: String, screen: Screen) -> Window {
