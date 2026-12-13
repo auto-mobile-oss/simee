@@ -33,6 +33,10 @@ mod on_signal;
 #[cfg_attr(not(soft), allow(dead_code))]
 mod profile;
 mod provision;
+#[cfg_attr(not(hv), allow(dead_code))]
+mod quit_after_boot;
+#[cfg_attr(not(boots), allow(dead_code))]
+mod report_console;
 #[cfg(test)]
 mod sdk_root;
 #[cfg(soft)]
@@ -848,6 +852,11 @@ fn boot(
         },
     )?;
     emu_vmm::launch::mark("console listening");
+    // `-report-console`: the bound port to the script that asked, before the guest starts; any
+    // failure ends the launch, as stock's does.
+    if let Some(spec) = &opts.report_console {
+        report_console::report(spec, inst.console_port).map_err(anyhow::Error::msg)?;
+    }
     let _advert_guard = AdvertGuard(&held);
     // The stock gRPC service's audio methods (#1336), advertised beside the console port. Off
     // unless asked for, as stock: `-grpc <port>` or SIMEE_EMU_GRPC.
@@ -890,6 +899,10 @@ fn boot(
     if let Some(gpu) = inst.gpu_spec(opts) {
         emu_vmm::start_renderer(gpu);
     }
+    if opts.quit_after_boot.is_some() {
+        let stopping = stop.clone();
+        quit_after_boot::start(inst.booted.clone(), stop.clone(), move || emu_vmm::request_stop(&stopping))?;
+    }
     let code = loop {
         let out = emu_vmm::run(cfg, stop.clone())?;
         if !matches!(out.reason, emu_vmm::StopReason::Reset) || stop.load(Ordering::SeqCst) {
@@ -929,8 +942,8 @@ fn boot(
                 eprintln!("emu: guest fault: {msg}");
                 break 1;
             }
-            // 130 or 143 when a signal stopped it.
-            _ => break on_signal::stopped_code(),
+            // `-quit-after-boot`'s code when it stopped it, else 130 or 143 when a signal did.
+            _ => break quit_after_boot::code().unwrap_or_else(on_signal::stopped_code),
         }
     };
     exit_after_stop(code, &mut Shutdown { inst: &inst, held: &held, avd_dir: &avd.dir, display, verbose: opts.verbose })
