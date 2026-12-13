@@ -96,13 +96,17 @@ impl PoolConfig {
 /// The parameters `pool_set` takes besides the name.
 const SET_KEYS: &[&str] = &["platform", "candidates", "warm_min", "max", "idle_ttl_s", "max_uses", "park", "quarantine_after"];
 
-/// A whole positive number; `parse` would read a typo as the default, a `pool_set` refuses it.
-fn strict_positive(v: &Value, what: &str) -> Result<(), String> {
-    match v {
-        Value::Null => Ok(()),
-        Value::Number(n) if n.as_u64().is_some_and(|n| n > 0) => Ok(()),
-        _ => Err(format!("{what} must be a whole number above 0")),
-    }
+/// A whole positive number, or digits as AutoMobile's strict seconds parse reads them (`"030"` is
+/// 30, `" 1 "` is 1); `parse` would read a typo as the default, a `pool_set` refuses it. `limit`
+/// is the largest value the setting holds.
+fn strict_positive(v: &Value, what: &str, limit: u64) -> Result<(), String> {
+    let n = match v {
+        Value::Null => return Ok(()),
+        Value::Number(n) => n.as_u64().unwrap_or(0),
+        Value::String(s) => positive_seconds(s, 0),
+        _ => 0,
+    };
+    if n == 0 || n > limit { Err(format!("{what} must be a whole number from 1 to {limit}")) } else { Ok(()) }
 }
 
 impl PoolConfig {
@@ -116,9 +120,9 @@ impl PoolConfig {
         if let Some(k) = fields.keys().find(|k| !SET_KEYS.contains(&k.as_str())) {
             return Err(format!("pool `{name}`: unknown setting `{k}` (settings: {})", SET_KEYS.join(", ")));
         }
-        for k in ["idle_ttl_s", "quarantine_after"] {
+        for (k, limit) in [("idle_ttl_s", u64::MAX), ("quarantine_after", u64::from(u32::MAX))] {
             if let Some(v) = fields.get(k) {
-                strict_positive(v, k).map_err(|e| format!("pool `{name}`: {e}"))?;
+                strict_positive(v, k, limit).map_err(|e| format!("pool `{name}`: {e}"))?;
             }
         }
         let config = Self::parse(name, &params.to_string())?;
@@ -254,11 +258,24 @@ mod tests {
     }
 
     #[test]
+    fn render_reads_seconds_strings_as_the_strict_parse_does() {
+        // AutoMobile's timeout rows: plain digits, trimmed; leading zeros are fine.
+        for (raw, want) in [("030", 30), (" 1 ", 1), ("120", 120)] {
+            let (c, _) = PoolConfig::render("p", &serde_json::json!({"platform": "ios", "idle_ttl_s": raw})).expect(raw);
+            assert_eq!(c.pool.idle_ttl_s, want, "{raw}");
+        }
+    }
+
+    #[test]
     fn render_refuses_what_parse_would_default() {
         let bad = |v: Value| PoolConfig::render("p", &v).expect_err("refused");
         assert!(bad(serde_json::json!({"platform": "ios", "idle_ttl_s": 0})).contains("idle_ttl_s"));
         assert!(bad(serde_json::json!({"platform": "ios", "idle_ttl_s": "30abc"})).contains("idle_ttl_s"));
         assert!(bad(serde_json::json!({"platform": "ios", "quarantine_after": -1})).contains("quarantine_after"));
+        assert!(bad(serde_json::json!({"platform": "ios", "quarantine_after": 4_294_967_296_u64})).contains("quarantine_after"));
+        for typo in ["1e10", "1.9", "30abc", ""] {
+            assert!(bad(serde_json::json!({"platform": "ios", "idle_ttl_s": typo})).contains("idle_ttl_s"), "{typo}");
+        }
         assert!(bad(serde_json::json!({"platform": "ios", "warm_min": 3, "max": 2})).contains("below warm_min"));
         assert!(bad(serde_json::json!({"platform": "ios", "candidates": ["a", "b", "a"]})).contains("twice"));
         assert!(bad(serde_json::json!({"platform": "ios", "color": "red"})).contains("unknown setting `color`"));

@@ -428,6 +428,8 @@ pub(crate) fn run(t: &mut dyn Methods, state: &Path, only: Option<&str>, now: u6
 pub(crate) fn set(state: &Path, name: &str, settings: &Value) -> Result<Value, String> {
     let (config, text) = PoolConfig::render(name, settings)?;
     let path = pools_dir(state).join(format!("{name}.json"));
+    // Not while a `pool_run` or `pool_delete` works on the pool.
+    let _held = lock_pool(state, name)?;
     let created = !path.exists();
     write_atomic(&path, text.as_bytes())?;
     Ok(json!({"name": name, "created": created, "path": path.display().to_string(), "pool": config.to_json()}))
@@ -445,7 +447,8 @@ pub(crate) fn delete(t: &mut dyn Methods, state: &Path, name: &str, confirm: boo
         return Err(format!("pool_delete removes pool `{name}` and shuts down its idle members: pass confirm: true"));
     }
     let config_path = pools_dir(state).join(format!("{name}.json"));
-    if !config_path.exists() {
+    // A book alone (its config already gone) is a pool left half deleted: deleting finishes it.
+    if !config_path.exists() && !book_path(state, name).exists() {
         return Err(format!("no pool `{name}` ({} doesn't exist)", config_path.display()));
     }
     let _held = lock_pool(state, name)?;
@@ -454,6 +457,12 @@ pub(crate) fn delete(t: &mut dyn Methods, state: &Path, name: &str, confirm: boo
         book.members.iter().filter(|r| r.member.state == MemberState::Assigned).map(|r| r.member.id.as_str()).collect();
     if !assigned.is_empty() {
         return Err(format!("pool `{name}` still has assigned members ({}): close their sessions first", assigned.join(", ")));
+    }
+    // A lease another owner holds (a session's) on any member refuses the delete before anything drains.
+    for r in &book.members {
+        if let Some(holder) = leased_by_other(t, name, &r.member.id) {
+            return Err(format!("{} is leased by {holder}: nothing shut down, pool `{name}` kept", r.member.id));
+        }
     }
     let owner = owner_name(name);
     let drain: Vec<String> = book
@@ -464,13 +473,6 @@ pub(crate) fn delete(t: &mut dyn Methods, state: &Path, name: &str, confirm: boo
         .collect();
     let mut shut_down = Vec::new();
     for id in drain {
-        match leased_by_other(t, name, &id) {
-            None => {}
-            Some(holder) => {
-                save_book(state, name, &book)?;
-                return Err(format!("{id} is leased by {holder}: not shut down, pool `{name}` kept"));
-            }
-        }
         match t.call("shutdown", &json!({"device": id, "owner": owner})) {
             Ok(_) => {
                 book.remove(&id);
@@ -920,6 +922,34 @@ mod tests {
         assert!(book_path(&dir, "p").with_extension("lock").exists(), "the lock file stays");
         assert!(delete(&mut t, &dir, "p", true).is_err(), "already gone");
         assert!(pools(&mut t, &dir, None, 0).expect("pools")["pools"].as_array().expect("list").is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn pool_delete_refuses_a_leased_member_before_draining_any() {
+        let dir = scratch("del-leased");
+        pool_with_members(&dir, &[("a", MemberState::Idle), ("b", MemberState::Idle)]);
+        let mut t = Fake::new();
+        t.leases.insert("b".into(), "session:s1".into());
+        let err = delete(&mut t, &dir, "p", true).expect_err("leased");
+        assert!(err.contains("b is leased by session:s1"), "{err}");
+        assert!(t.called("shutdown").is_empty(), "a is idle and free, but nothing drains");
+        assert!(pools_dir(&dir).join("p.json").exists() && load_book(&dir, "p").expect("book").members.len() == 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn pool_delete_finishes_a_pool_whose_config_is_gone_and_pool_set_waits_for_the_lock() {
+        let dir = scratch("del-book");
+        pool_with_members(&dir, &[("a", MemberState::Idle)]);
+        std::fs::remove_file(pools_dir(&dir).join("p.json")).expect("remove config");
+        let mut t = Fake::new();
+        assert_eq!(delete(&mut t, &dir, "p", true).expect("deleted")["shut_down"], json!(["a"]));
+        assert!(!book_path(&dir, "p").exists());
+        let held = lock_pool(&dir, "p").expect("lock");
+        assert!(set(&dir, "p", &json!({"platform": "ios"})).expect_err("busy").contains("busy"));
+        drop(held);
+        assert!(set(&dir, "p", &json!({"platform": "ios"})).is_ok());
         std::fs::remove_dir_all(&dir).ok();
     }
 
