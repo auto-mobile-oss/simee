@@ -6447,21 +6447,32 @@ pub(crate) mod tests {
         s.fake_state_dir = Some(state.clone());
         let sets = |s: &Session| crate::tooling::registry::read(s.fake_state_dir.as_ref().expect("state")).expect("registry").device_sets;
         s.fake_env_set = Some(None);
-        call(&mut s, "devices", &json!({})).expect("devices on the default set");
+        // Never the host's simulator service (#4171): a fake one that refuses every connection,
+        // and Android-only calls, which record the set they name all the same (only an Android
+        // device made records nothing). With the host's simulators listed, `storage` would ask
+        // `links` of the default set by its path, and that call recorded it.
+        #[cfg(target_os = "macos")]
+        {
+            s.ios = crate::ios::Session::with_opener(std::sync::Arc::new(|_: Option<&str>| {
+                Err("the fake simulator service refuses every connection".to_owned())
+            }));
+        }
+        call(&mut s, "devices", &json!({"platform": "android"})).expect("devices on the default set");
         assert!(sets(&s).is_empty(), "the default set is known without the registry");
 
         let custom = root.join("lane-set");
         std::fs::create_dir_all(&custom).expect("set");
-        call(&mut s, "devices", &json!({"set": custom.display().to_string()})).expect("devices in a custom set");
+        call(&mut s, "devices", &json!({"platform": "android", "set": custom.display().to_string()})).expect("devices in a custom set");
         let paths: Vec<_> = sets(&s).into_iter().map(|e| e.path).collect();
         assert_eq!(paths, [custom.canonicalize().expect("real path")], "a call other than create, clone and import records it");
 
         // A read of the registry's own records nothing, and a set that isn't there is no set.
         let other = root.join("read-only-set");
         std::fs::create_dir_all(&other).expect("set");
-        call(&mut s, "storage", &json!({"set": other.display().to_string()})).ok();
-        call(&mut s, "devices", &json!({"set": root.join("typo").display().to_string()})).ok();
-        assert_eq!(sets(&s).len(), 1);
+        call(&mut s, "storage", &json!({"platform": "android", "set": other.display().to_string()})).ok();
+        call(&mut s, "devices", &json!({"platform": "android", "set": root.join("typo").display().to_string()})).ok();
+        let paths: Vec<_> = sets(&s).into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, [custom.canonicalize().expect("real path")]);
         std::fs::remove_dir_all(root).ok();
     }
 
