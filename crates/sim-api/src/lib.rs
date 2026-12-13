@@ -97,6 +97,7 @@ mod device_queue;
 #[cfg(feature = "tear")]
 pub use device_queue::tear as tear_device_queue;
 mod demo_list;
+mod demo_render;
 mod device_reset;
 mod farm;
 mod finish;
