@@ -1152,6 +1152,17 @@ pull requests keep merging. Release only from a main SHA whose post-merge workfl
 those that ran for it, and for the path-filtered ones (`software-mode.yml`, `website.yml`) that
 didn't, the latest run before it.
 
+A red run of one of these workflows on main (a `push` or the nightly `schedule`; a cancelled run
+is skipped, as a newer push cancels most) gets an owner: `scripts/ci/main-red-issue.sh` opens one
+`main-red` issue per workflow, titled `Main is red: <workflow>`. It names the run and the first
+failing test (a libtest `test NAME ... FAILED` or nextest `FAIL [ ... ] NAME` line of the first
+failed job's log, else the first failing step) and lists the commits and pull requests since the
+last green run of that workflow, because a coalesced run covers several merges. While the issue is
+open, a later red run comments only when its first failing test differs from the last one recorded
+there. Nothing closes the issue when main turns green: whoever fixes main closes it. The script and
+its stub-`gh` test (`scripts/ci/test-main-red-issue.sh`, in `scripts/check.sh` and `cargo xtask
+check`) are in; the `workflow_run` workflow that calls it is the remaining step of #3866.
+
 ## CI cache
 
 The repository's Actions cache is capped at 10 GB; at the cap GitHub evicts the least recently used

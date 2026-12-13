@@ -322,10 +322,11 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 46] = [
+pub const SHARED_LABELS: [&str; 47] = [
     "xcode-env test",
     "mac pool test",
     "nightly red issue test",
+    "main red issue test",
     "desktop-app test",
     "bench-summary test",
     "environment bench test",
@@ -372,7 +373,7 @@ pub const SHARED_LABELS: [&str; 46] = [
 ];
 
 /// How many of [`SHARED_LABELS`], from the first, are the stub tests of the scripts.
-const STUB_TESTS: usize = 28;
+const STUB_TESTS: usize = 29;
 
 /// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
@@ -440,6 +441,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             ],
         ));
         steps.push(step("nightly red issue test", "bash", &["scripts/ci/test-nightly-red-issue.sh"]));
+        steps.push(step("main red issue test", "bash", &["scripts/ci/test-main-red-issue.sh"]));
         steps.push(step("desktop-app test", "bash", &["scripts/test-desktop-app.sh"]));
         steps.push(step("bench-summary test", "bash", &["scripts/test-android-bench-summary.sh"]));
         // Needs python3 too: with none it says it skipped and passes.
@@ -1142,6 +1144,7 @@ mod tests {
                 "xcode-env test",
                 "mac pool test",
                 "nightly red issue test",
+                "main red issue test",
                 "desktop-app test",
                 "bench-summary test",
                 "environment bench test",
