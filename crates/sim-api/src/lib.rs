@@ -96,6 +96,7 @@ mod device_queue;
 /// The per-device call queue's steps for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
 pub use device_queue::tear as tear_device_queue;
+mod demo_list;
 mod device_reset;
 mod farm;
 mod finish;

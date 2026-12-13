@@ -79,6 +79,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     // The SDK channel's host end: this process's connections (#3338).
     "sdk_capabilities",
     "sdk_request",
+    "demo_list",
     // Pool files in the state directory and calls through the table (#3435).
     "pools",
     "pool_run",

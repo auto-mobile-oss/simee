@@ -234,6 +234,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "params" if method == "plan_run" => Obj,
         "screenshots" if method == "plan_run" => Str,
         "run" if matches!(method, "plan_run" | "plan_status" | "plan_cancel") => Str,
+        // demo_list (#3605): the clips' directory and the benchmarks file their captions are checked against.
+        "dir" | "benchmarks" if method == "demo_list" => Str,
         // pools, pool_run (#3435): a pool's name.
         "name" if matches!(method, "pools" | "pool_run") => Str,
         // pool_set, pool_delete (#2466): the settings, and the delete's confirmation.
