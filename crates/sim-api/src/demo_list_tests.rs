@@ -122,3 +122,23 @@ fn a_dir_ending_in_dotdot_is_the_directory_it_reaches() {
     assert_eq!(out["clips"][0]["path"], "demos/scene/spin.yaml");
     assert_eq!(out["invalid"], 0, "{out:#}");
 }
+
+#[test]
+fn an_action_that_is_no_method_is_listed_as_invalid() {
+    let t = tree();
+    let bad = CLIP.replace("scene/spin", "scene/bad").replace("target: scene, action: spin", "target: device, action: no_such_method");
+    // A device step needs a device in the setup.
+    let bad = bad.replace(
+        "steps:",
+        "setup:\n  devices:\n    - {id: p, platform: android, fixture: \"scene:fixtures\"}\nneeds: [android-emulator]\nsteps:",
+    );
+    std::fs::write(t.path().join("demos/scene/bad.yaml"), bad).unwrap();
+    let out = list(&t.path().join("demos"), &t.path().join("docs/benchmarks.md")).unwrap();
+    assert_eq!(out["invalid"], 1);
+    assert!(out["clips"][0]["error"].as_str().unwrap().contains("`no_such_method` is not an API method"), "{out}");
+    assert!(out["clips"][1]["error"].is_null(), "the real `spin` scene step passes: {out}");
+    // The same clip with a real method is fine.
+    let ok = std::fs::read_to_string(t.path().join("demos/scene/bad.yaml")).unwrap().replace("no_such_method", "tap");
+    std::fs::write(t.path().join("demos/scene/bad.yaml"), ok).unwrap();
+    assert_eq!(list(&t.path().join("demos"), &t.path().join("docs/benchmarks.md")).unwrap()["invalid"], 0);
+}

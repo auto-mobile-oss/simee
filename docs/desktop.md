@@ -1796,15 +1796,23 @@ Failures is the fifth page of the left pane's bottom group, so the group now fol
 under the "Host pages" disclosure. It lists the crashes, ANRs and native crashes of every watched
 device, grouped by cause across devices (`failure_group`): a row a group with its count, kind,
 title, devices and first and last seen. Pressing a row selects the group (again to unselect) and
-shows its timeline (equal slices of its first-to-last span), its occurrences, newest first, and
-Open report, which calls `crash_reports` for the group's app on the device on the stage.
+shows its timeline (equal slices of its first-to-last span), its occurrences, newest first, and the
+newest failure's report text (both platforms' groups hold it, so there is no second call). The first
+listing selects the newest group.
 
-- **Feed.** `failures_watch` runs on the debug panel's worker for the device on the stage when the
-  page opens and on reload, from the cursor the last answer left for that device. A failure the
-  pane already has is kept once. No wait is used, so a crash that happens while the page is open
-  appears on the next reload; there is no live follow yet.
-- **Not yet.** Open report asks for the reports and says "Open report: done"; showing the entry
-  isn't built. iOS devices have no `failures_watch`, so the page lists Android failures only.
+- **Open.** On Android the page takes the `failures_watch` cursor first (no cursor: the call starts a
+  feed), then lists `crash_reports` (`Entry::from_report` reads each report's first line back), on
+  the slow lane in that order, so a crash filed between the two is counted once. An iOS device
+  lists `crash_reports` only: its answer is file paths, which the worker reads
+  (`failures_pane::read_reports`, newest 20, 2 MiB each) and `IosCrash::parse` reads.
+- **Follow.** While the page shows, `Debug::due_host` polls one read at a time, quiet (never in
+  `busy`): `failures_watch {cursor, wait_ms: 0}` every 5 s on Android, `crash_reports` every 10 s on
+  iOS (until `failures_watch` has an iOS path). A failure backs the wait off (doubling, 4 times) and
+  the page says why in place of "No failures yet"; hiding the page or switching device lets go of
+  the feed (`failures_pane::Follow`) and drops answers still out.
+- **Not yet.** iOS `crash_reports` still reads every report on the host to find the device's UDID,
+  so the 10 s poll is costly on a host with many reports (#4018 gap 3); the Host pages row has no
+  count; the forced-crash check on both platforms hasn't been run (it needs a Mac).
 
 Scenes: `pane-failures` (and its light, Android and Android-light variants) lists two groups,
 `pane-failures-selected` has the first group picked and `pane-failures-empty` shows the empty text.
