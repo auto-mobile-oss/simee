@@ -246,10 +246,18 @@ impl Instance {
             if opts.read_only {
                 bail!("-wipe-data and -read-only can't be combined");
             }
-            for f in ["userdata.img", "cache.img", "encryptionkey.img"] {
+            for f in WIPED {
                 let p = dir.join(f);
                 if p.exists() {
                     std::fs::remove_file(&p).with_context(|| format!("removing {}", p.display()))?;
+                }
+            }
+        }
+        if opts.writable_system {
+            for (image, copy) in writable_images(avd) {
+                if !copy.exists() {
+                    emu_avd::golden::clone_file_atomic(&image, &copy)
+                        .with_context(|| format!("copying {} for -writable-system", image.display()))?;
                 }
             }
         }
@@ -1031,6 +1039,14 @@ impl BootPlan {
         let dir = emu_avd::state_dir(&avd.dir);
         let user_mode = if opts.read_only { DiskMode::Ephemeral } else { DiskMode::Persistent };
         let disk = |slot, path: PathBuf, mode, serial: &str| DiskSpec { slot, path, mode, serial: serial.to_string(), patch: None };
+        // `-writable-system` (#3593): the AVD's own copies, which keep the guest's writes as stock's
+        // `system.img.qcow2` and `vendor.img.qcow2` do; without it the SDK's images, writes discarded.
+        let (system, vendor, image_mode) = if opts.writable_system {
+            let [(_, system), (_, vendor)] = writable_images(avd);
+            (system, vendor, user_mode)
+        } else {
+            (avd.system_image(), avd.vendor_image(), DiskMode::Ephemeral)
+        };
         let mut cmdline = String::from(if avd.is_x86_64() { X86_CMDLINE } else { BASE_CMDLINE });
         if !full_console(opts) {
             cmdline.push(' ');
@@ -1052,11 +1068,11 @@ impl BootPlan {
             bootconfig: BootConfig::new(),
             boot_props: boot_props(avd, &opts.props),
             disks: vec![
-                disk(slots::SYSTEM, avd.system_image(), DiskMode::Ephemeral, "system"),
+                disk(slots::SYSTEM, system, image_mode, "system"),
                 disk(slots::CACHE, dir.join("cache.img"), user_mode, "cache"),
                 disk(slots::USERDATA, dir.join("userdata.img"), user_mode, "userdata"),
                 disk(slots::METADATA, dir.join("encryptionkey.img"), user_mode, "metadata"),
-                disk(slots::VENDOR, avd.vendor_image(), DiskMode::Ephemeral, "vendor"),
+                disk(slots::VENDOR, vendor, image_mode, "vendor"),
             ],
             cpus: opts.cores.unwrap_or_else(|| avd.cpus()),
             ram_bytes: opts.memory_mb.map_or_else(|| avd.ram_bytes(), |mb| mb << 20),
@@ -1118,6 +1134,13 @@ impl BootPlan {
             // The patched partition's vbmeta asks for no dm-verity, which init honors (and its
             // changed signature accepts) only on an unlocked device.
             for (k, v) in emu_avd::system_ca::BOOTCONFIG {
+                bc.set(k, v);
+            }
+        }
+        if opts.writable_system {
+            // Stock 37.2.13 adds it with -writable-system (its log's bootconfig, API 34 and 36):
+            // `adb remount` then turns verity off in vbmeta, which init accepts only unlocked.
+            for (k, v) in emu_avd::debug_boot::BOOTCONFIG {
                 bc.set(k, v);
             }
         }
@@ -1468,6 +1491,17 @@ fn system_ca(avd: &Avd) -> Option<std::result::Result<emu_avd::system_ca::Patch,
         return (!problems.is_empty()).then(|| Err(problems.join("; ")));
     }
     Some(emu_avd::system_ca::for_avd(avd, &certs))
+}
+
+/// What `-wipe-data` removes from `<avd>/simee/`: user data, and `-writable-system`'s copies, as
+/// stock 37.2.13 starts its `system.img.qcow2` and `vendor.img.qcow2` over (#3593).
+const WIPED: [&str; 5] = ["userdata.img", "cache.img", "encryptionkey.img", "system.img", "vendor.img"];
+
+/// `-writable-system`'s images (#3593): (the SDK's, the AVD's copy in `<avd>/simee/`) for the
+/// system and vendor disks. The copy is an APFS clone of the image, made at the first such boot.
+fn writable_images(avd: &Avd) -> [(PathBuf, PathBuf); 2] {
+    let dir = emu_avd::state_dir(&avd.dir);
+    [(avd.system_image(), dir.join("system.img")), (avd.vendor_image(), dir.join("vendor.img"))]
 }
 
 /// The writes a boot lays over the system disk's in-memory copy: the declared CAs' patch, then
@@ -2933,6 +2967,40 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         // An app that logs the same words under its own tag turns nothing.
         send(b"11-26 10:07:10.000  4242  4242 I MyApp: Display id=0 rotation changed to 1 from 0\n");
         assert_eq!(display.rotation(), Rotation::Deg0);
+    }
+
+    /// `-writable-system` (#3593): the system and vendor disks are the AVD's own copies, written in
+    /// place, and the boot is unlocked as stock's is; without it, the SDK's images and no state.
+    #[test]
+    fn a_writable_system_boots_the_avds_own_copies_unlocked() {
+        let s = sdk("writable");
+        let avd = s.env.load("phone").expect("load");
+        let dir = emu_avd::state_dir(&avd.dir);
+        let image = |p: &BootPlan, serial: &str| {
+            let d = p.disks.iter().find(|d| d.serial == serial).expect("disk");
+            (d.path.clone(), d.mode)
+        };
+        let normal = BootPlan::new(&avd, &Opts::default(), None);
+        assert_eq!(image(&normal, "system"), (avd.system_image(), DiskMode::Ephemeral));
+        assert_eq!(image(&normal, "vendor"), (avd.vendor_image(), DiskMode::Ephemeral));
+        assert_eq!(normal.bootconfig.get("androidboot.verifiedbootstate"), None);
+
+        let writable = BootPlan::new(&avd, &Opts { writable_system: true, ..Opts::default() }, None);
+        assert_eq!(image(&writable, "system"), (dir.join("system.img"), DiskMode::Persistent));
+        assert_eq!(image(&writable, "vendor"), (dir.join("vendor.img"), DiskMode::Persistent));
+        assert_eq!(writable.bootconfig.get("androidboot.verifiedbootstate"), Some("orange"));
+        assert!(writable.missing().is_empty(), "the copies are made at boot");
+        assert!(writable.to_string().contains(&format!(" {}\n", dir.join("system.img").display())), "{writable}");
+        assert_eq!(writable_images(&avd), [(avd.system_image(), dir.join("system.img")), (avd.vendor_image(), dir.join("vendor.img"))]);
+
+        // -wipe-data starts the copies over, as stock does its overlays.
+        for (_, copy) in writable_images(&avd) {
+            assert!(WIPED.contains(&copy.file_name().and_then(|n| n.to_str()).expect("name")), "{}", copy.display());
+        }
+
+        // -read-only keeps even a writable system's writes in memory.
+        let both = BootPlan::new(&avd, &Opts { writable_system: true, read_only: true, ..Opts::default() }, None);
+        assert_eq!(image(&both, "system"), (dir.join("system.img"), DiskMode::Ephemeral));
     }
 
     #[test]

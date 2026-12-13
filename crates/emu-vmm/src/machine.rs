@@ -744,9 +744,13 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     let mut slots: Vec<Option<Box<dyn virtio::VirtioDevice>>> = (0..VIRTIO_MMIO_SLOTS).map(|_| None).collect();
     for d in &cfg.disks {
         let disk = match d.mode {
-            DiskMode::Persistent => disk::Disk::persistent(&d.path).map(|mut disk| {
+            DiskMode::Persistent => disk::Disk::persistent(&d.path).and_then(|mut disk| {
                 disk.set_fsync(cfg.disk_fsync);
-                disk
+                // `-writable-system`'s copy (#3593): the patch reads over it, never written to it.
+                for (offset, data) in d.patch.iter().flat_map(|p| p.iter()) {
+                    disk.shadow(*offset, data)?;
+                }
+                Ok(disk)
             }),
             DiskMode::Ephemeral => disk::Disk::ephemeral(&d.path).and_then(|mut disk| {
                 for (offset, data) in d.patch.iter().flat_map(|p| p.iter()) {

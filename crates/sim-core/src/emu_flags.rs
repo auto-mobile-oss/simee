@@ -257,7 +257,7 @@ pub const BOOT_VALUE: &[&str] = &[
     "init-data",
 ];
 
-pub const BOOT_SWITCH: &[&str] = &["writable-system", "fuchsia"];
+pub const BOOT_SWITCH: &[&str] = &["fuchsia"];
 
 /// `flag` (without its dashes) as stock's `emulator -help-all` lists it, or None for a name stock
 /// doesn't have: a typo, or a newer flag than this table.
@@ -310,8 +310,9 @@ mod tests {
     fn lookup_classifies_each_kind() {
         let s = lookup("kernel").expect("kernel");
         assert_eq!((s.class, s.takes_value), (Class::Boot, true));
-        let s = lookup("writable-system").expect("writable-system");
+        let s = lookup("fuchsia").expect("fuchsia");
         assert_eq!((s.class, s.takes_value), (Class::Boot, false));
+        assert!(lookup("writable-system").is_none(), "emu implements -writable-system (#3593)");
         let s = lookup("dns-server").expect("dns-server");
         assert_eq!((s.class, s.takes_value), (Class::Unsupported, true));
         let s = lookup("no-snapshot").expect("no-snapshot");
@@ -324,8 +325,8 @@ mod tests {
     fn boot_flags_are_refused_by_name_and_the_others_are_not() {
         let e = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(boot_refusal(&e(&["-no-skin", "-dns-server 8.8.8.8", "-qemu -m 2"])), None);
-        let m = boot_refusal(&e(&["-kernel /k", "-no-skin", "-writable-system"])).expect("refused");
-        assert!(m.contains("-kernel /k -writable-system") && !m.contains("-no-skin"), "{m}");
+        let m = boot_refusal(&e(&["-kernel /k", "-no-skin", "-fuchsia"])).expect("refused");
+        assert!(m.contains("-kernel /k -fuchsia") && !m.contains("-no-skin"), "{m}");
         assert!(m.contains(LENIENT_FLAG), "{m}");
         for f in BOOT_VALUE.iter().chain(BOOT_SWITCH) {
             assert!(boot_refusal(&e(&[&format!("-{f}")])).is_some(), "-{f}");

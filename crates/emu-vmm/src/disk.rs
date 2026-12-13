@@ -5,6 +5,9 @@
 //! - `Ephemeral`: a read-only base (a system image in the SDK) with guest writes kept in
 //!   memory for the life of the process — the stock emulator's behavior for system and vendor
 //!   images unless `-writable-system` is given.
+//! - `Persistent` with a patch ([`Disk::shadow`]): the patch reads over the file and guest writes
+//!   go to the file (and into the patch where they overlap), so the file never takes the patch:
+//!   `-writable-system`'s copy of the system image with the declared CAs and vendor fixes (#3593).
 use sim_core::hostfs::FileExt;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -34,8 +37,9 @@ pub struct DiskSpec {
     pub path: PathBuf,
     pub mode: DiskMode,
     pub serial: String,
-    /// Bytes laid over an ephemeral disk before the guest boots, as (offset, data): emu's system
-    /// CA (#713). The image file is never written.
+    /// Bytes laid over the disk before the guest boots, as (offset, data): emu's system CA (#713)
+    /// and vendor fixes. The file is never written with them: an ephemeral disk keeps them with
+    /// its changes, a persistent one (`-writable-system`'s copy) reads them over its file.
     pub patch: Option<std::sync::Arc<DiskPatch>>,
 }
 
@@ -52,6 +56,9 @@ pub struct Disk {
     /// Cleared once the host filesystem reports it can't punch holes.
     punch: bool,
     overlay: Option<Overlay>,
+    /// The overlay is a patch shadowing a persistent file ([`Disk::shadow`]): guest writes reach
+    /// the file.
+    shadowed: bool,
     /// Syncs [`Disk::sync`] made (the stop's; a guest FLUSH under `-disk-cache fsync` isn't one).
     syncs: u32,
 }
@@ -134,13 +141,13 @@ impl Disk {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         let size = file.metadata()?.len();
         let block = fs_block_size(&file).filter(|b| b.is_power_of_two() && *b >= 512).unwrap_or(CHUNK);
-        Ok(Disk { file, size, block, punch: true, overlay: None, fsync: false, syncs: 0 })
+        Ok(Disk { file, size, block, punch: true, overlay: None, shadowed: false, fsync: false, syncs: 0 })
     }
 
     pub fn ephemeral(path: &Path) -> io::Result<Disk> {
         let file = File::open(path)?;
         let size = file.metadata()?.len();
-        Ok(Disk { file, size, block: CHUNK, punch: false, overlay: Some(Overlay::default()), fsync: false, syncs: 0 })
+        Ok(Disk { file, size, block: CHUNK, punch: false, overlay: Some(Overlay::default()), shadowed: false, fsync: false, syncs: 0 })
     }
 
     pub fn size(&self) -> u64 {
@@ -152,8 +159,29 @@ impl Disk {
     /// as its file would change.
     pub fn preload(&mut self, offset: u64, data: &[u8]) -> io::Result<()> {
         self.check(offset, data.len() as u64)?;
-        let Some(overlay) = self.overlay.as_mut() else {
+        if self.overlay.is_none() || self.shadowed {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "only an ephemeral disk takes a patch"));
+        }
+        self.lay(offset, data)
+    }
+
+    /// Lays `data` at `offset` over a persistent disk's file without writing it: reads see the
+    /// patch, and a guest write over it changes the file and the patch alike, so the guest reads
+    /// back what it wrote while the file never holds the patch. An ephemeral disk refuses
+    /// ([`Disk::preload`] is its way).
+    pub fn shadow(&mut self, offset: u64, data: &[u8]) -> io::Result<()> {
+        self.check(offset, data.len() as u64)?;
+        if self.overlay.is_some() && !self.shadowed {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "an ephemeral disk takes a patch with preload"));
+        }
+        self.overlay.get_or_insert_with(Overlay::default);
+        self.shadowed = true;
+        self.lay(offset, data)
+    }
+
+    fn lay(&mut self, offset: u64, data: &[u8]) -> io::Result<()> {
+        let Some(overlay) = self.overlay.as_mut() else {
+            return Ok(());
         };
         let mut pos = 0;
         while pos < data.len() {
@@ -240,6 +268,10 @@ impl Disk {
     pub fn write_vectored_from_guest(&mut self, mem: &GuestRam, offset: u64, segs: &[(u64, usize)]) -> io::Result<()> {
         let total: u64 = segs.iter().map(|&(_, len)| len as u64).sum();
         self.check(offset, total)?;
+        if self.shadowed {
+            mem.write_vectored_to_file(segs, &self.file, offset)?;
+            return self.overlay.as_mut().map_or(Ok(()), |ov| update_shadow(ov, mem, offset, segs));
+        }
         let Some(overlay) = self.overlay.as_mut() else {
             return mem.write_vectored_to_file(segs, &self.file, offset);
         };
@@ -272,6 +304,16 @@ impl Disk {
     pub fn zero_range(&mut self, offset: u64, len: u64) -> io::Result<()> {
         self.check(offset, len)?;
         let end = offset + len;
+        if self.shadowed {
+            self.zero_file(offset, end)?;
+            if let Some(ov) = self.overlay.as_mut() {
+                for (&chunk, data) in ov.chunks.range_mut(offset / CHUNK * CHUNK..end) {
+                    let (from, to) = (offset.max(chunk) - chunk, end.min(chunk + CHUNK) - chunk);
+                    data[from as usize..to as usize].fill(0);
+                }
+            }
+            return Ok(());
+        }
         if let Some(ov) = self.overlay.as_mut() {
             let first = offset.next_multiple_of(CHUNK);
             let last = end / CHUNK * CHUNK;
@@ -284,6 +326,12 @@ impl Disk {
             }
             return Ok(());
         }
+        self.zero_file(offset, end)
+    }
+
+    /// Zeroes `[offset, end)` of the file: a hole over the block-aligned interior where the
+    /// filesystem punches one, explicit zeroes elsewhere.
+    fn zero_file(&mut self, offset: u64, end: u64) -> io::Result<()> {
         let first = offset.next_multiple_of(self.block);
         let last = end / self.block * self.block;
         if !self.punch || first >= last {
@@ -322,7 +370,7 @@ impl Disk {
     /// are discarded.
     pub fn sync(&mut self) -> io::Result<()> {
         self.fsync_file()?;
-        if self.overlay.is_none() {
+        if self.writes_file() {
             self.syncs += 1;
         }
         Ok(())
@@ -333,8 +381,13 @@ impl Disk {
         self.syncs
     }
 
+    /// Whether guest writes reach the file: a persistent disk, shadowed or not.
+    fn writes_file(&self) -> bool {
+        self.overlay.is_none() || self.shadowed
+    }
+
     fn fsync_file(&self) -> io::Result<()> {
-        if self.overlay.is_some() {
+        if !self.writes_file() {
             return Ok(());
         }
         // Plain fsync hands dirty pages to the drive. std's sync_data/sync_all use F_FULLFSYNC on
@@ -364,6 +417,21 @@ fn fs_block_size(_file: &File) -> Option<u64> {
 /// Whether `e` says the file system can't punch holes.
 fn no_holes(e: &io::Error) -> bool {
     emu_sparse::is_unsupported(e)
+}
+
+/// Copies a guest write at `offset` (`segs`, back to back) into the shadow's chunks it overlaps;
+/// the rest of the write is in the file only.
+fn update_shadow(ov: &mut Overlay, mem: &GuestRam, offset: u64, segs: &[(u64, usize)]) -> io::Result<()> {
+    let mut off = offset;
+    for &(gpa, len) in segs {
+        let end = off + len as u64;
+        for (&chunk, data) in ov.chunks.range_mut(off / CHUNK * CHUNK..end) {
+            let (from, to) = (off.max(chunk), end.min(chunk + CHUNK));
+            mem.read(gpa + (from - off), &mut data[(from - chunk) as usize..(to - chunk) as usize]).map_err(mem_err)?;
+        }
+        off = end;
+    }
+    Ok(())
 }
 
 /// Zeroes `[start, end)` of an ephemeral disk chunk by chunk (the partial chunks of a range).
@@ -483,6 +551,39 @@ mod tests {
         assert!(std::fs::read(&path).expect("read").iter().all(|&b| b == 0xaa), "base untouched");
         let mut p = Disk::persistent(&path).expect("open");
         assert_eq!(p.preload(0, &[1]).expect_err("persistent").kind(), io::ErrorKind::Unsupported);
+        assert_eq!(d.shadow(0, &[1]).expect_err("ephemeral").kind(), io::ErrorKind::Unsupported);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// `-writable-system` (#3593): a patch shadows a persistent file. Guest writes reach the file,
+    /// those over the patch read back as written, and the patch itself never reaches the file.
+    #[test]
+    fn a_shadow_patch_reads_over_a_persistent_file_that_takes_the_guest_writes() {
+        let path = tmp("shadow");
+        std::fs::write(&path, vec![0xaa; 3 * CHUNK as usize]).expect("write");
+        let mem = GuestRam::new(RAM, 0x10_0000).expect("ram");
+        let mut d = Disk::persistent(&path).expect("open");
+        d.shadow(CHUNK - 2, &[1, 2, 3, 4]).expect("straddling");
+        assert!(d.shadow(3 * CHUNK - 1, &[0, 0]).is_err(), "past the end");
+        assert_eq!(d.preload(0, &[1]).expect_err("shadowed").kind(), io::ErrorKind::Unsupported);
+        assert_eq!(read_all(&d, &mem, 3 * CHUNK)[CHUNK as usize - 3..CHUNK as usize + 3], [0xaa, 1, 2, 3, 4, 0xaa]);
+        // A write over the patch's second byte and past its chunk, and one elsewhere.
+        mem.write(RAM, &[9; 8]).expect("w");
+        d.write_from_guest(&mem, CHUNK - 1, RAM, 2).expect("over the patch");
+        d.write_from_guest(&mem, 2 * CHUNK + 5, RAM, 8).expect("elsewhere");
+        let got = read_all(&d, &mem, 3 * CHUNK);
+        assert_eq!(got[CHUNK as usize - 3..CHUNK as usize + 3], [0xaa, 1, 9, 9, 4, 0xaa]);
+        assert_eq!(got[2 * CHUNK as usize + 4..2 * CHUNK as usize + 14], [0xaa, 9, 9, 9, 9, 9, 9, 9, 9, 0xaa]);
+        // Zeroes over the patch's last byte.
+        d.zero_range(CHUNK + 1, 2).expect("zero");
+        assert_eq!(read_all(&d, &mem, 3 * CHUNK)[CHUNK as usize - 3..CHUNK as usize + 4], [0xaa, 1, 9, 9, 0, 0, 0xaa]);
+        d.sync().expect("sync");
+        assert_eq!(d.syncs(), 1, "a shadowed disk's file is synced");
+        drop(d);
+        // The file holds the guest's writes and never the patch's bytes.
+        let file = std::fs::read(&path).expect("read");
+        assert_eq!(file[CHUNK as usize - 3..CHUNK as usize + 4], [0xaa, 0xaa, 9, 9, 0, 0, 0xaa]);
+        assert_eq!(file[2 * CHUNK as usize + 4..2 * CHUNK as usize + 14], [0xaa, 9, 9, 9, 9, 9, 9, 9, 9, 0xaa]);
         let _ = std::fs::remove_file(path);
     }
 
