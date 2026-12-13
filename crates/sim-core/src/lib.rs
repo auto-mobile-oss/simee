@@ -248,6 +248,7 @@ pub mod share_sheet;
 pub mod shell;
 pub mod shot;
 pub mod signpost;
+pub mod signposts;
 pub mod simctl_failure;
 pub mod soft_keyboard;
 pub mod startup;
