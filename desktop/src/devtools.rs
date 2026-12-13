@@ -20,8 +20,10 @@
 //! The ring, the filters and the commands are `sim_core::devtools` (no Rune types); the Console's
 //! view is `devtools/console.rs`.
 
+#[cfg(not(test))]
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rune::tok::{Theme, radius, type_};
@@ -47,6 +49,7 @@ pub const CHORD: Shortcut = Shortcut::new("mod+alt+j").on_windows("mod+shift+j")
 
 // ----- the ring ---------------------------------------------------------------------------------
 
+#[cfg(not(test))]
 static RING: OnceLock<Mutex<Ring>> = OnceLock::new();
 
 /// Whether the host is open: while it is not, a recorded event wakes nothing.
@@ -59,8 +62,19 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The process's event ring.
+#[cfg(not(test))]
 pub fn ring() -> MutexGuard<'static, Ring> {
     lock(RING.get_or_init(|| Mutex::new(Ring::default())))
+}
+
+/// Under test, one ring per thread, so another test's log line never lands in this one's (as for
+/// `actions::log`). Each thread's ring is leaked, a few KB per test thread.
+#[cfg(test)]
+pub fn ring() -> MutexGuard<'static, Ring> {
+    thread_local! {
+        static RING: &'static Mutex<Ring> = Box::leak(Box::new(Mutex::new(Ring::default())));
+    }
+    lock(RING.with(|r| *r))
 }
 
 fn now_ms() -> u64 {
