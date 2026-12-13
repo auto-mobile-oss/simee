@@ -3287,6 +3287,7 @@ dependencies = [
  "simee-android",
  "simee-api-camera",
  "simee-api-core",
+ "simee-api-tooling",
  "simee-apple-tooling",
  "simee-audio",
  "simee-body",
@@ -3299,7 +3300,6 @@ dependencies = [
  "simee-emu-proto",
  "simee-emu-sdk",
  "simee-emu-sparse",
- "simee-emu-whpx",
  "simee-encode",
  "simee-host",
  "simee-hostclock",
@@ -3334,12 +3334,33 @@ version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "interprocess",
+ "rustix",
  "serde_json",
  "signal-hook",
  "simee-core",
  "simee-emu-proto",
  "simee-netshape",
  "simee-winpipe",
+]
+
+[[package]]
+name = "simee-api-tooling"
+version = "0.5.1"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "simee-android",
+ "simee-api-core",
+ "simee-apple-tooling",
+ "simee-core",
+ "simee-coresim",
+ "simee-emu-avd",
+ "simee-emu-sdk",
+ "simee-emu-sparse",
+ "simee-emu-whpx",
+ "simee-prefs-links",
+ "simee-recording",
 ]
 
 [[package]]

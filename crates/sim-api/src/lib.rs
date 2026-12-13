@@ -70,11 +70,13 @@ mod audio_wait;
 mod awake;
 pub mod backend;
 pub(crate) use sim_api_camera as camera;
+// Host tooling and storage, below the table (#3425).
+pub(crate) use sim_api_tooling::{storage, tooling};
 mod camera_host;
 #[cfg(all(test, unix))]
 mod camera_tests;
 // Only the iOS backend injects it; the injection is tested on every host.
-mod bounded;
+pub(crate) use sim_api_core::bounded;
 mod call_trace;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod carplay_shim;
@@ -180,13 +182,9 @@ mod shrink;
 pub mod shutdown;
 #[cfg(all(test, unix))]
 mod shutdown_tests;
-mod sizer;
 mod startup;
-mod storage;
-mod storage_dedupe;
-mod storage_leftovers;
-mod storage_runtimes;
-mod storage_trim;
+#[cfg(all(test, unix))]
+mod storage_tests;
 mod stream;
 mod system_alert;
 mod tasks;
@@ -194,7 +192,7 @@ mod tasks;
 #[cfg(feature = "tear")]
 pub mod tear_seams;
 mod thumbnail;
-mod tooling;
+mod tooling_host;
 mod touch_latency;
 mod transcode;
 /// The transcode queue's pieces for the Tear models (`tear/`).
@@ -823,7 +821,7 @@ pub const DRAIN: Duration = Duration::from_secs(10);
 #[cfg(unix)]
 pub fn serve(path: &Path) -> std::io::Result<i32> {
     // Only `simee serve` looks for tool updates: a test's server or an embedded one never does (#860).
-    tooling::check::start_daily();
+    tooling::check::start_daily(|| Box::new(crate::methods::Session::default()));
     perf::start_sampler();
     record::startup_scan();
     serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, || ())
@@ -835,7 +833,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
 /// call in flight is cut off.
 #[cfg(not(unix))]
 pub fn serve(path: &Path) -> std::io::Result<i32> {
-    tooling::check::start_daily();
+    tooling::check::start_daily(|| Box::new(crate::methods::Session::default()));
     perf::start_sampler();
     let listener = bind(path)?;
     let threads = Threads::new(Arc::new(methods::Session::default));

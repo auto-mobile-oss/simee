@@ -688,22 +688,7 @@ pub(crate) fn restore_record(key: &str, prior: Option<&Record>) {
     }
 }
 
-/// Whether process `pid` exists (signal 0). Where that can't be asked, it is taken to.
-pub(crate) fn alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        // Another user's process answers EPERM: it exists.
-        i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw).is_some_and(|p| match rustix::process::test_kill_process(p) {
-            Ok(()) => true,
-            Err(e) => e == rustix::io::Errno::PERM,
-        })
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        true
-    }
-}
+pub(crate) use sim_api_core::process::alive;
 
 /// When process `pid` started, as `ps -o lstart=` prints it (the C locale, so it reads the same
 /// from any process); `None` when `ps` can't say.

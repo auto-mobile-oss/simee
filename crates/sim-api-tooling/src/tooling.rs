@@ -74,7 +74,7 @@ pub fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
 }
 
-pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<Value, String> {
+pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, String> {
     match method {
         "tooling_inventory" => {
             let (kind, sizes, platform) = options(p)?;
@@ -103,7 +103,7 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             let dir = state_dir()?;
             policy::pin(&dir, &installed_now(s), item, unpin)
         }
-        "tooling_install" => install_into(&s.android.backend().env.sdk_or_default(), p),
+        "tooling_install" => install_into(&s.android_env().sdk_or_default(), p),
         "tooling_stage" if apple_change::is_ios(p) => {
             let o = apple_change::stage_options(p)?;
             apple_change::stage(&apple_view(&state_dir()?), &o)
@@ -168,7 +168,7 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
         "tooling_setup_plan" | "tooling_setup" if android_setup::is_android(p) => {
             let (req, token) = android_setup::options(p)?;
             let state = state_dir()?;
-            let root = s.android.backend().env.sdk_or_default();
+            let root = s.android_env().sdk_or_default();
             let v = android_setup::AndroidSetupView {
                 state: &state,
                 facts: &|req| Ok(android_setup_facts(&root, req)),
@@ -256,7 +256,7 @@ fn android_setup_facts(root: &Path, req: &sim_core::android_setup::Request) -> s
         os: HostOs::HOST,
         arch: std::env::consts::ARCH.to_owned(),
         abi: o.abi.clone(),
-        whpx: crate::doctor::whpx_report(),
+        whpx: whpx_report(),
         items: ids.into_iter().map(|id| Item { id, have: install::host_have(&sdk, id, &o).is_some() }).collect(),
     }
 }
@@ -303,25 +303,18 @@ impl Changing {
 
 /// `tooling_inventory`'s answer, measuring what `sizes` says: also what `storage` reads (#1546).
 /// The Apple half (simctl calls, Xcode walks) runs on a thread of its own beside the Android scan.
-pub(crate) fn host_inventory(
-    s: &mut crate::methods::Session,
-    kind: Option<&str>,
-    sizes: Sizes,
-    platform: Option<&str>,
-) -> Result<Value, String> {
+pub fn host_inventory(s: &mut dyn crate::Ctx, kind: Option<&str>, sizes: Sizes, platform: Option<&str>) -> Result<Value, String> {
     let apple_kind = kind.is_some_and(|k| sim_apple_tooling::apple_tooling::KINDS.contains(&k));
     if platform == Some("ios") {
         return ios_inventory(kind, sizes);
     }
     // Off macOS, an Apple `kind` says why it is empty; with no `kind` the Android half stands alone.
     let with_apple = platform.is_none() && (apple_kind || kind.is_none() && cfg!(target_os = "macos"));
-    let env = s.android.backend().env.clone();
-    #[cfg(test)]
-    let fake_processes = s.fake_processes.clone();
+    let env = s.android_env();
+    let fake_processes = s.fake_processes();
     let (android, apple) = std::thread::scope(|scope| {
         let apple = with_apple.then(|| scope.spawn(|| apple::inventory(kind, sizes)));
         let (scan, reg_note) = scan_for(&env, sizes);
-        #[cfg(test)]
         let scan = Scan { processes: fake_processes.unwrap_or(scan.processes), ..scan };
         let android = inventory(&scan, kind).map(|mut out| {
             if let Some(n) = reg_note {
@@ -339,8 +332,8 @@ pub(crate) fn host_inventory(
 }
 
 /// The host's view, the SDK handle (`None` when there is no SDK) and the inventory now.
-fn changing(s: &mut crate::methods::Session) -> Result<(Changing, Option<emu_sdk::Sdk>, Value), String> {
-    let view = Changing { env: s.android.backend().env.clone(), state: state_dir()? };
+fn changing(s: &mut dyn crate::Ctx) -> Result<(Changing, Option<emu_sdk::Sdk>, Value), String> {
+    let view = Changing { env: s.android_env(), state: state_dir()? };
     let scan = scan_for(&view.env, Sizes::None).0;
     let inv = inventory(&scan, None)?;
     let sdk = match scan.sdk_root.filter(|r| r.is_dir()) {
@@ -400,8 +393,8 @@ fn state_dir() -> Result<PathBuf, String> {
 }
 
 /// What `tooling_inventory` scans on this host now, and what to say about the registry.
-fn scan_now(s: &mut crate::methods::Session, sizes: Sizes) -> (Scan, Option<String>) {
-    let env = s.android.backend().env.clone();
+fn scan_now(s: &mut dyn crate::Ctx, sizes: Sizes) -> (Scan, Option<String>) {
+    let env = s.android_env();
     scan_for(&env, sizes)
 }
 
@@ -431,7 +424,7 @@ fn scan_for(env: &Env, sizes: Sizes) -> (Scan, Option<String>) {
 }
 
 /// The packages simee manages that are installed, as `(id, revision)` (no size walk).
-fn installed_now(s: &mut crate::methods::Session) -> policy::Installed {
+fn installed_now(s: &mut dyn crate::Ctx) -> policy::Installed {
     let (scan, _) = scan_now(s, Sizes::None);
     inventory(&scan, None).map(|v| policy::installed_from(&v)).unwrap_or_default()
 }
@@ -468,7 +461,7 @@ pub fn xcode_sets(p: &Value) -> bool {
 }
 
 /// `tooling_pin`'s `item` and `unpin`.
-pub(crate) fn pin_options(p: &Value) -> Result<(Option<&str>, bool), String> {
+pub fn pin_options(p: &Value) -> Result<(Option<&str>, bool), String> {
     let unpin = opt_bool(p, "unpin")?.unwrap_or(false);
     let item = str_param(p, "item");
     if unpin && item.is_none() {
@@ -493,7 +486,7 @@ fn registry_note(err: Option<String>, kept: &[PathBuf]) -> Option<String> {
 
 /// `tooling_inventory`'s `kind` (checked against [`KINDS`] and Apple's), `sizes` (default true)
 /// and `platform`.
-pub(crate) fn options(p: &Value) -> Result<(Option<&str>, bool, Option<&'static str>), String> {
+pub fn options(p: &Value) -> Result<(Option<&str>, bool, Option<&'static str>), String> {
     let platform = platform_param(p)?;
     let kind = kind_param(p)?;
     let apple = kind.is_some_and(|k| sim_apple_tooling::apple_tooling::KINDS.contains(&k));
@@ -518,7 +511,7 @@ fn ios_inventory(kind: Option<&str>, sizes: Sizes) -> Result<Value, String> {
 }
 
 /// `platform`: `android` or `ios` (`None`: both, Apple's only on macOS).
-pub(crate) fn platform_param(p: &Value) -> Result<Option<&'static str>, String> {
+pub fn platform_param(p: &Value) -> Result<Option<&'static str>, String> {
     match str_param(p, "platform") {
         None => Ok(None),
         Some("android") => Ok(Some("android")),
@@ -579,6 +572,25 @@ pub struct Scan {
     pub exe: fn(i32) -> Option<String>,
     /// The host's ffmpeg, which recordings are transcoded with ([`sim_core::ffmpeg::status`]).
     pub ffmpeg: sim_core::ffmpeg::Status,
+}
+
+/// What the Windows Hypervisor Platform reports on this host: its platform DLLs, a partition created
+/// and deleted, firmware virtualization and a pending restart, all read without elevation. `None`
+/// off Windows.
+pub fn whpx_report() -> Option<sim_core::whpx::Report> {
+    #[cfg(windows)]
+    {
+        let p = emu_whpx::probe();
+        Some(sim_core::whpx::classify(&sim_core::whpx::Facts {
+            platform_loads: p.platform_loads,
+            hypervisor_present: p.hypervisor_present,
+            partition: p.partition,
+            firmware_virtualization: p.firmware_virtualization,
+            restart_pending: p.restart_pending,
+        }))
+    }
+    #[cfg(not(windows))]
+    None
 }
 
 /// The path of the executable process `pid` runs: `proc_pidpath` on macOS, `/proc/<pid>/exe` on
@@ -1312,7 +1324,7 @@ impl From<bool> for Sizes {
 /// The allocated bytes under each of `paths` ([`allocated`]'s count), walked in parallel by
 /// [`crate::sizer`]; the caller of the call on this thread hears each one finish (`sizing`, done of
 /// total) and may cancel it, which is an error.
-pub(crate) fn measure(paths: &[PathBuf]) -> Result<Vec<u64>, String> {
+pub fn measure(paths: &[PathBuf]) -> Result<Vec<u64>, String> {
     if paths.is_empty() {
         return Ok(Vec::new());
     }
@@ -1327,7 +1339,7 @@ pub(crate) fn measure(paths: &[PathBuf]) -> Result<Vec<u64>, String> {
 /// Allocated bytes under `path` (blocks, so a sparse file counts what it takes), symlinks counted
 /// as themselves and never followed. Hard links count once per name. One path, walked on this
 /// thread; [`measure`] walks many at once.
-pub(crate) fn allocated(path: &Path) -> u64 {
+pub fn allocated(path: &Path) -> u64 {
     let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
     let own = sim_core::hostfs::allocated_bytes(&meta);
     if !meta.is_dir() {
@@ -1338,7 +1350,7 @@ pub(crate) fn allocated(path: &Path) -> u64 {
 
 /// What deleting each of `paths` frees by itself, where the host can tell (APFS: [`private_allocated`]);
 /// `None` elsewhere, where the item's allocated bytes are the answer. One walk per path, a few at once.
-pub(crate) fn measure_private(paths: &[PathBuf]) -> Vec<Option<u64>> {
+pub fn measure_private(paths: &[PathBuf]) -> Vec<Option<u64>> {
     if !cfg!(target_os = "macos") {
         return vec![None; paths.len()];
     }
@@ -1360,7 +1372,7 @@ pub(crate) fn measure_private(paths: &[PathBuf]) -> Vec<Option<u64>> {
 
 /// [`allocated`], but each regular file counts only its private bytes ([`emu_sparse::private_bytes`])
 /// where the filesystem says, so APFS clones count what they own. Files it can't tell count allocated.
-pub(crate) fn private_allocated(path: &Path) -> u64 {
+pub fn private_allocated(path: &Path) -> u64 {
     let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
     let own = emu_sparse::private_bytes(path, &meta).unwrap_or_else(|| sim_core::hostfs::allocated_bytes(&meta));
     if !meta.is_dir() {

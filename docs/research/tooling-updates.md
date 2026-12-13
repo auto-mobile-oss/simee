@@ -268,7 +268,7 @@ Xcode and runtimes split cleanly into stage and apply with the tools Apple ships
 | Rollback | keep the old runtime until cleanup; `match set ... --default` | keep the old Xcode; point simee back at it |
 
 Built for runtimes (#867): `tooling_stage`/`tooling_apply` with `platform: ios` stage into
-`<state dir>/apple-staged/<os>-<build>/` and add with `runtime add --move` (`crates/sim-api/src/tooling/apple_change.rs`,
+`<state dir>/apple-staged/<os>-<build>/` and add with `runtime add --move` (`crates/sim-api-tooling/src/tooling/apple_change.rs`,
 the decisions in `crates/sim-core/src/apple_tooling/stage.rs`); the xcodes fallback, `match set` and a real
 download on a Mac are still open. Xcode stays terminal-only.
 
@@ -498,14 +498,14 @@ and no downloads. "needs-local" needs this Mac (Xcode, simctl, real SDK).
    covers images, renderer and SDK emulator (which one emu loads), platform-tools, AVD homes,
    orphan `.avd` directories, goldens, `.downloads`, allocated sizes, references and in-use state.
    **cloud-ready.**
-2. **tooling: update check against the SDK manifests (`tooling_check`, Android)** (implemented, #860: `crates/emu-sdk/src/update.rs`, `crates/sim-api/src/tooling/check.rs`, docs/api.md) compares
+2. **tooling: update check against the SDK manifests (`tooling_check`, Android)** (implemented, #860: `crates/emu-sdk/src/update.rs`, `crates/sim-api-tooling/src/tooling/check.rs`, docs/api.md) compares
    installed against newest per channel, records the install channel in a simee marker, never
    offers a downgrade, reports offline/stale state, and counts the method as open-world.
    **cloud-ready.**
 3. **emu-sdk: split install into stage and apply, keep the replaced copy for rollback** adds
    `staged/` and `previous/`, `staged.json`, `history.jsonl`, and stops deleting older renderer
    revisions at install. **cloud-ready.**
-4. **tooling: `tooling_stage`/`tooling_apply`/`tooling_rollback` for Android with the in-use check and `when: idle`** (implemented, #862: `crates/sim-api/src/tooling/change.rs`, `crates/sim-core/src/tooling_apply.rs`, docs/api.md; `when: idle` waits inside the call, as a cancelable task, rather than queuing; no download byte budget yet)
+4. **tooling: `tooling_stage`/`tooling_apply`/`tooling_rollback` for Android with the in-use check and `when: idle`** (implemented, #862: `crates/sim-api-tooling/src/tooling/change.rs`, `crates/sim-core/src/tooling_apply.rs`, docs/api.md; `when: idle` waits inside the call, as a cancelable task, rather than queuing; no download byte budget yet)
    adds the disk-space check, progress and cancel, and MCP confirm and LONG_RUNNING entries.
    **cloud-ready** (fakes); a device check follows post-merge.
 5. **tooling: approval policy (`tooling_policy`, `tooling_pin`, lock file)** adds the
@@ -516,7 +516,7 @@ and no downloads. "needs-local" needs this Mac (Xcode, simctl, real SDK).
    **cloud-ready** for logic, **needs-local** to run against this host's SDK.
 7. **tooling: Apple inventory and check (Xcodes, runtimes, match mismatches, device sets)**
    (implemented, #865: `crates/sim-core/src/apple_tooling.rs` with fixtures from this host in
-   `crates/sim-core/testdata/`, `crates/sim-api/src/tooling/apple.rs`, docs/api.md) parses `simctl runtime list -j`, `match list -j` and `list devices -j`, plus `xcodes` when
+   `crates/sim-core/testdata/`, `crates/sim-api-tooling/src/tooling/apple.rs`, docs/api.md) parses `simctl runtime list -j`, `match list -j` and `list devices -j`, plus `xcodes` when
    installed. **needs-local** (fixture JSON from this host makes the parsing cloud-ready).
 8. **tooling: simee's own Xcode selection (`developer_dir` pin exported as DEVELOPER_DIR)**
    means no sudo and no `xcode-select` changes. **cloud-ready** for config, **needs-local** to

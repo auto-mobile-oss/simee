@@ -108,7 +108,7 @@ pub(crate) fn check_shut_down(dir: &Path, udid: &str, facts: &dyn Facts) -> Resu
 
 /// Checks that the `device.plist` in `dir` says the device is shut down.
 pub(crate) fn check_state(dir: &Path, udid: &str) -> Result<(), String> {
-    let state = crate::prefs::ios::state(dir);
+    let state = sim_prefs_links::prefs::ios::state(dir);
     if !trim::is_shut_down(state) {
         let what = state.map_or_else(|| "can't be read".to_owned(), |n| sim_core::device::DeviceState::from_raw(n).as_str().to_owned());
         return Err(format!("device {udid} isn't shut down (its state {what}): kept"));

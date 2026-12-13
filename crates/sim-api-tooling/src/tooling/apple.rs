@@ -68,7 +68,7 @@ mod mac {
     use sim_apple_tooling::xcode_host;
     use sim_core::support::{xcode_app, xcode_version};
 
-    use crate::bounded::passes;
+    use sim_api_core::bounded::passes;
 
     /// How long a simctl call may take: CoreSimulator answers in well under a second when healthy.
     const SIMCTL: Duration = Duration::from_secs(30);

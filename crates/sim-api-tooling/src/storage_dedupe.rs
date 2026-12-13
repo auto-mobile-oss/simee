@@ -222,7 +222,7 @@ fn walk(_data: &Path) -> Result<(Vec<Found>, Swept), String> {
 #[cfg(unix)]
 fn stale_temp(path: &Path, name: &str, m: &std::fs::Metadata) -> Option<bool> {
     use std::os::unix::fs::MetadataExt;
-    if !(m.is_file() && m.nlink() == 1 && dd::temp_pid(name).is_some_and(|pid| !crate::inspect::alive(pid))) {
+    if !(m.is_file() && m.nlink() == 1 && dd::temp_pid(name).is_some_and(|pid| !sim_api_core::process::alive(pid))) {
         return None;
     }
     let same = || -> std::io::Result<bool> {
