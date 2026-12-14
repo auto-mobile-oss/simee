@@ -858,7 +858,10 @@ mod tests {
         let state = crate::isolate_for_tests();
         let mut s = crate::methods::Session::default();
         let name = format!("tbl{}", std::process::id());
-        let base = json!({"name": name, "platform": "android", "candidates": ["a", "b"], "warm_min": 1, "max": 2});
+        // Every front end passes the call's device set (`set`) along; it isn't a pool setting.
+        let set = state.join("set");
+        std::fs::create_dir_all(&set).expect("a device set");
+        let base = json!({"name": name, "set": set, "platform": "android", "candidates": ["a", "b"], "warm_min": 1, "max": 2});
         let made = crate::methods::call(&mut s, "pool_set", &base).expect("pool_set");
         assert_eq!(made["created"], true, "{made}");
         assert!(pools_dir(&state).join(format!("{name}.json")).is_file());
@@ -873,7 +876,7 @@ mod tests {
         assert!(with("max", json!(0)).contains("below warm_min"));
         assert!(with("candidates", json!(["a", "a"])).contains("listed twice"));
         assert!(with("bogus", json!(1)).contains("unknown setting `bogus`"));
-        let bad = json!({"name": "../x", "platform": "android", "candidates": ["a"]});
+        let bad = json!({"name": "../x", "set": set, "platform": "android", "candidates": ["a"]});
         crate::methods::call(&mut s, "pool_set", &bad).expect_err("bad name");
 
         crate::methods::call(&mut s, "pool_delete", &json!({"name": name, "confirm": true})).expect("pool_delete");
