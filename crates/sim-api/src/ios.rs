@@ -7076,6 +7076,8 @@ mod tests {
                 // An app's lifecycle (#2442): a state's name and a crash signal's.
                 "wait_for_app_state" => p["state"] = json!("running"),
                 "crash_app" => p["signal"] = json!("SIGABRT"),
+                // Names its app as `app` (`a11y_tree`'s `app` instead picks a window, so every_param has none).
+                "ui_updates" => p["app"] = json!("dev.simee.none"),
                 // A bundle's manifest says whose it is; with none to read, `platform` does.
                 "import" => p["platform"] = json!("ios"),
                 // The host's tools: a platform they refuse stops them before they scan this host.
@@ -7117,7 +7119,6 @@ mod tests {
             ("phrase", "what time is it"),
             ("path", "/nonexistent/simee-409"),
             ("bundle_id", "dev.simee.none"),
-            ("app", "dev.simee.none"),
             ("text", "a"),
             ("key", "a"),
             ("button", "home"),
