@@ -102,6 +102,17 @@ unsafe impl ManualBlockEncoding for ObjBlock {
     const ENCODING_CSTR: &'static CStr = c"v16@?0@8";
 }
 
+/// `void (^)(int)`.
+pub(crate) struct IntBlock;
+
+// SAFETY: a block returning void and taking one `int`: a 12-byte frame, the block at 0 and the
+// int at 8 (what clang emits for `^(int status) {}`).
+unsafe impl ManualBlockEncoding for IntBlock {
+    type Arguments = (i32,);
+    type Return = ();
+    const ENCODING_CSTR: &'static CStr = c"v12@?0i8";
+}
+
 /// `void (^)(void)`.
 pub(crate) struct VoidBlock;
 
@@ -424,6 +435,7 @@ mod tests {
         assert_eq!(ErrorBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<ErrorBlock>().as_str()));
         assert_eq!(ObjErrorBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<ObjErrorBlock>().as_str()));
         assert_eq!(void_block_signature::<ObjErrorBlock>(), "v24@?0@8@16");
+        assert_eq!(IntBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<IntBlock>().as_str()));
         assert_eq!(VoidBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<VoidBlock>().as_str()));
         assert_eq!(ObjObjBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<ObjObjBlock>().as_str()));
     }

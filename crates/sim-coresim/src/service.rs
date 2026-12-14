@@ -266,6 +266,9 @@ pub struct ExecOutput {
     pub pid: i32,
     pub stdout: String,
     pub stderr: String,
+    /// The program's wait status as the service's termination handler reported it (decode it with
+    /// `sim_core::wait_status`); `None` when the handler didn't answer in time.
+    pub status: Option<i32>,
 }
 
 /// A program started inside the device by [`Device::exec_start`], not yet waited for. Holds
@@ -276,20 +279,28 @@ pub struct Running {
     path: String,
     out: std::io::PipeReader,
     err: std::io::PipeReader,
+    status: std::sync::mpsc::Receiver<i32>,
 }
 
 impl Running {
     /// Reads the program's output to EOF; one still running after `timeout` (none: no limit) is
     /// killed and the call is an error.
     pub fn wait(self, timeout: Option<std::time::Duration>) -> Result<ExecOutput> {
-        let Running { pid, path, out, err } = self;
+        let Running { pid, path, out, err, status } = self;
         let Some(read) = sim_core::bounded::read_both(out, err, timeout) else {
             crate::procs::signal(pid, libc::SIGKILL).ok();
             let secs = timeout.unwrap_or_default().as_secs_f64();
             return Err(Error::Service { op: "exec", message: format!("{path} didn't finish in {secs}s, so it was killed") });
         };
         let (stdout, stderr) = read.map_err(|e| Error::Invalid(format!("read: {e}")))?;
-        Ok(ExecOutput { pid, stdout: String::from_utf8_lossy(&stdout).into_owned(), stderr: String::from_utf8_lossy(&stderr).into_owned() })
+        // The pipes close when the program does, and the handler runs just after: a short wait.
+        let status = status.recv_timeout(Duration::from_secs(2)).ok();
+        Ok(ExecOutput {
+            pid,
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            status,
+        })
     }
 }
 
@@ -1370,6 +1381,19 @@ impl Device {
     /// [`Device::spawn`] with the child's stdin, stdout and stderr each wired to a host file
     /// descriptor (or left unset).
     pub fn spawn_io(&self, path: &str, args: &[String], env: &[(String, String)], fds: [Option<i32>; 3]) -> Result<i32> {
+        self.spawn_notify(path, args, env, fds, None)
+    }
+
+    /// [`Device::spawn_io`] that also sends the program's wait status to `done` when the service
+    /// reports it terminated.
+    pub fn spawn_notify(
+        &self,
+        path: &str,
+        args: &[String],
+        env: &[(String, String)],
+        fds: [Option<i32>; 3],
+        done: Option<std::sync::mpsc::Sender<i32>>,
+    ) -> Result<i32> {
         let [stdin, stdout, stderr] = fds;
         rt::require(&self.obj, sel!(spawnWithPath:options:terminationHandler:error:))?;
         let options = rt::mutable_dictionary();
@@ -1394,8 +1418,18 @@ impl Device {
             *const std::ffi::c_void,
             *mut *mut NSError,
         ) -> i32;
+        let block = done.map(|tx| {
+            let tx = std::sync::Mutex::new(tx);
+            block2::RcBlock::with_encoding::<_, _, _, rt::IntBlock>(move |status: i32| {
+                if let Ok(tx) = tx.lock() {
+                    tx.send(status).ok();
+                }
+            })
+        });
+        let handler = block.as_ref().map_or(ptr::null(), |b| (&**b as *const block2::Block<dyn Fn(i32)>).cast());
         // SAFETY: `objc_msgSend` is called through the method's signature
-        // (NSString, NSDictionary, block, NSError**) -> int; a nil termination block is accepted.
+        // (NSString, NSDictionary, block, NSError**) -> int; the termination block, when given, is
+        // an `int` block that `block` keeps alive past the call (the service copies it), else nil.
         let send: Spawn = unsafe { std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn()) };
         let mut error: *mut NSError = ptr::null_mut();
         let path = rt::nsstring(path);
@@ -1406,7 +1440,7 @@ impl Device {
                 sel!(spawnWithPath:options:terminationHandler:error:),
                 (&*path as &NSString as *const NSString).cast(),
                 &*options,
-                ptr::null(),
+                handler,
                 &mut error,
             )
         };
@@ -1437,15 +1471,17 @@ impl Device {
         let candidates = self.program(path)?;
         let (out_r, out_w) = std::io::pipe().map_err(|e| Error::Invalid(format!("pipe: {e}")))?;
         let (err_r, err_w) = std::io::pipe().map_err(|e| Error::Invalid(format!("pipe: {e}")))?;
+        let (status_tx, status) = std::sync::mpsc::channel();
         let mut result = Err(Error::NotFound(path.to_owned()));
         for candidate in &candidates {
-            result = self.spawn(candidate, args, env, Some(out_w.as_raw_fd()), Some(err_w.as_raw_fd()));
+            result =
+                self.spawn_notify(candidate, args, env, [None, Some(out_w.as_raw_fd()), Some(err_w.as_raw_fd())], Some(status_tx.clone()));
             if result.is_ok() {
                 break;
             }
         }
         drop((out_w, err_w));
-        Ok(Running { pid: result?, path: path.to_owned(), out: out_r, err: err_r })
+        Ok(Running { pid: result?, path: path.to_owned(), out: out_r, err: err_r, status })
     }
 
     /// Starts `path` inside the device, resolved as [`Device::exec`] does, and returns its pid and
@@ -1502,12 +1538,13 @@ impl Device {
         };
         let mut candidates: Vec<String> =
             inside.iter().map(|p| format!("{root}{p}")).filter(|p| std::path::Path::new(p).exists()).collect();
-        // A simulator binary built on the host (e.g. a test tool) runs from its host path.
-        if candidates.is_empty() && path.starts_with('/') && std::path::Path::new(path).is_file() {
+        // A simulator binary built on the host (e.g. a test tool) runs from its host path; the
+        // host's own system programs don't (they fail in dyld and leave a host crash report, #4195).
+        if candidates.is_empty() && sim_core::device_proc::host_program_allowed(path) && std::path::Path::new(path).is_file() {
             candidates.push(path.to_owned());
         }
         if candidates.is_empty() {
-            return Err(Error::NotFound(format!("{path} in the device runtime")));
+            return Err(Error::Invalid(format!("no such program in the device runtime: {path}")));
         }
         Ok(candidates)
     }

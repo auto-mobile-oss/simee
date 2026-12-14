@@ -523,6 +523,16 @@ fn attach_opened(sockets: &mut [sim_debug::net::Socket], pids: &[i32]) {
     sim_debug::net::attach_opened(sockets, &starts, &clock);
 }
 
+/// `exec`'s answer: the output, and how the program ended: `exit_code` (null when a signal ended
+/// it, or the service never reported), `signal`, and the raw `status`.
+fn exec_result(out: &sim_coresim::ExecOutput) -> Value {
+    use sim_core::signal::{Ended, decode_wait_status};
+    let ended = out.status.map(decode_wait_status);
+    json!({"pid": out.pid, "stdout": out.stdout, "stderr": out.stderr, "status": out.status,
+        "exit_code": match ended { Some(Ended::Exited(c)) => json!(c), _ => Value::Null },
+        "signal": match ended { Some(Ended::Signaled(s)) => json!(s), _ => Value::Null }})
+}
+
 /// `kill`: sends `signal` to `pid` if it is one of `tree`'s processes.
 fn kill_in(tree: &[i32], pid: i64, signal: i64) -> Result<Value, String> {
     let Some(pid32) = i32::try_from(pid).ok().filter(|p| tree.contains(p)) else {
@@ -4822,7 +4832,7 @@ impl DeviceLaunchctl<'_> {
     /// `None` when the call is a spawned `launchctl`'s.
     fn helped(&self, args: &[&str]) -> Option<sim_coresim::ExecOutput> {
         let (stdout, stderr) = crate::launchctl_helper::helped(self.0, &owned(args), crate::launchd_env::TIMEOUT)?;
-        Some(sim_coresim::ExecOutput { pid: 0, stdout, stderr })
+        Some(sim_coresim::ExecOutput { pid: 0, stdout, stderr, ..Default::default() })
     }
 }
 
@@ -6148,7 +6158,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "exec" => {
             sim_core::root_access::refuse_on_ios(opt_bool(p, "root")?.unwrap_or(false))?;
             let out = s.device(p)?.exec(need_str(p, "program")?, &strings(p, "args"), &pairs(p, "env")).map_err(err)?;
-            Ok(json!({"pid": out.pid, "stdout": out.stdout, "stderr": out.stderr}))
+            Ok(exec_result(&out))
         }
         "logs" => logs(s, p),
         "processes" => serde_json::to_value(processes_in(&device_tree(&s.device(p)?.info().udid)?)).map_err(err),
@@ -6156,7 +6166,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             // `pid`, or the running app `bundle_id` names, as help says (scripts/e2e-harness.sh found it refused).
             let tree = device_tree(&s.device(p)?.info().udid)?;
             let pid = app_pid(&tree, p)?;
-            let signal = p.get("signal").and_then(Value::as_i64).unwrap_or(15);
+            let signal = sim_core::signal::parse_or_term(p.get("signal"), sim_core::signal::Kernel::Darwin)?;
             kill_in(&tree, i64::from(pid), signal)
         }
         "connections" => {
@@ -6230,7 +6240,15 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let (_, stderr) = run_defaults(s.set()?.as_deref(), &s.device(p)?, &args, None)?;
             if stderr.trim().is_empty() || !stderr.contains("rror") { Ok(Value::Null) } else { Err(stderr.trim().to_owned()) }
         }
-        "crash_reports" => serde_json::to_value(sim_debug::storage::crash_reports(&s.device(p)?.info().udid)).map_err(err),
+        "crash_reports" => {
+            let udid = s.device(p)?.info().udid;
+            // Only the device's own processes: a host program run in its environment leaves a host report with the UDID in it (#4195).
+            let mine: Vec<String> = sim_debug::storage::crash_reports(&udid)
+                .into_iter()
+                .filter(|path| std::fs::read_to_string(path).is_ok_and(|t| sim_core::device_proc::report_is_device_process(&t, &udid)))
+                .collect();
+            serde_json::to_value(mine).map_err(err)
+        }
         "info" => {
             let d = s.device(p)?;
             let info = d.info();
@@ -8463,7 +8481,9 @@ mod tests {
 
         fn run(&mut self, args: &[&str]) -> Result<sim_coresim::ExecOutput, String> {
             self.calls.push(args.join(" "));
-            let out = |stdout: String, stderr: &str| Ok(sim_coresim::ExecOutput { pid: 1, stdout, stderr: stderr.to_owned() });
+            let out = |stdout: String, stderr: &str| {
+                Ok(sim_coresim::ExecOutput { pid: 1, stdout, stderr: stderr.to_owned(), ..Default::default() })
+            };
             let label = args.get(1).and_then(|t| t.strip_prefix("system/")).unwrap_or_default().to_owned();
             match args[0] {
                 "list" => {

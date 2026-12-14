@@ -2504,6 +2504,45 @@ fn help_for_exec<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Vec<std
     args
 }
 
+/// `exec`'s exit code for the CLI: the program's, 128 plus the signal that ended it, or `None` when it
+/// succeeded or the device didn't report how it ended.
+fn exec_exit_code(result: &Value) -> Option<i32> {
+    let code = match (result["exit_code"].as_i64(), result["signal"].as_i64()) {
+        (Some(c), _) => c,
+        (None, Some(s)) => 128 + s,
+        (None, None) => return None,
+    };
+    // An exit code is 0 to 255; a result outside it can't be the process's own.
+    (code != 0).then(|| i32::try_from(code).unwrap_or(1).clamp(1, 255))
+}
+
+#[cfg(test)]
+mod exec_exit_tests {
+    use super::exec_exit_code;
+    use serde_json::json;
+
+    #[test]
+    fn the_programs_failure_is_the_commands() {
+        assert_eq!(exec_exit_code(&json!({"exit_code": 1})), Some(1));
+        assert_eq!(exec_exit_code(&json!({"exit_code": 0})), None);
+        assert_eq!(exec_exit_code(&json!({"exit_code": null, "signal": 9})), Some(137));
+        assert_eq!(exec_exit_code(&json!({"exit_code": null})), None);
+        assert_eq!(exec_exit_code(&json!({"stdout": ""})), None);
+    }
+}
+
+/// `simee exec` ends with the program's own exit code, without an error message of its own.
+#[derive(Debug)]
+struct ProgramExit(i32);
+
+impl std::fmt::Display for ProgramExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the program exited with {}", self.0)
+    }
+}
+
+impl std::error::Error for ProgramExit {}
+
 fn main() -> Result<()> {
     let args = help_for_exec(std::env::args_os());
     // The hot commands in their plain form skip building clap's whole tree (#3017).
@@ -2589,6 +2628,10 @@ fn main() -> Result<()> {
     transport.owner = cli.owner.clone();
     let ran = with_std_streams(|out, err| run(cli.command, &mut transport, out, err));
     // `simee perf check` ends with its own code (1 failed, 3 nothing evaluated) for CI gates.
+    let ran = ran.map_err(|e| match e.downcast::<ProgramExit>() {
+        Ok(exit) => std::process::exit(exit.0),
+        Err(e) => e,
+    });
     match ran.map_err(|e| e.downcast::<perf_cli::CheckExit>()) {
         Err(Ok(exit)) => {
             eprintln!("{exit}");
@@ -2965,6 +3008,7 @@ fn check_shot_reply(ask: &ShotAsk, reply: &Value) -> Result<()> {
 fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     let mut call = |method: &str, params: Value| transport.call(method, params);
     let mut input = false;
+    let mut program_exit = None;
     match command {
         Cmd::List { json, booted, platform, form_factor } => {
             let devices = call("devices", json!({"booted": booted, "platform": platform, "form_factor": form_factor}))?;
@@ -4357,12 +4401,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let result = call("exec", params)?;
             write!(out, "{}", text(&result["stdout"]))?;
             write!(err, "{}", text(&result["stderr"]))?;
+            // The program's own failure is the command's (#4195): its exit code, 128 + signal when a signal ended it.
+            program_exit = exec_exit_code(&result);
         }
     }
     if input {
         transport.flush();
     }
-    Ok(())
+    program_exit.map_or(Ok(()), |code| Err(ProgramExit(code).into()))
 }
 
 /// `simee demo list` and `render`: the clips, one line each (or as JSON), or a clip rendered; relative paths are the shell's.
