@@ -313,10 +313,11 @@ impl std::fmt::Display for AgentError {
 }
 
 impl AgentError {
-    /// Whether the agent's own binders are dead (#4183): the system server restarted under it (a
-    /// `locale` change does that), so every call answers `DeadObjectException`, or a reflective
-    /// call into a dead service surfaces as `InvocationTargetException`. The service ran nothing,
-    /// so a fresh agent can send the request again.
+    /// Whether the agent's cached binders are dead (#4183): the system server restarted under it (a
+    /// `locale` change does that), so a call answers `DeadObjectException` before any service ran
+    /// it, and a fresh agent can send the request again. A failure the agent says came after the
+    /// command ran (`(after the command ran)`) is never stale: the change was made, and sending it
+    /// again, or running stock, would make it twice.
     pub fn is_stale(&self) -> bool {
         matches!(self, AgentError::Refused(m) if is_stale_text(m))
     }
@@ -324,8 +325,11 @@ impl AgentError {
 
 /// [`AgentError::is_stale`] for an error's text.
 pub fn is_stale_text(text: &str) -> bool {
-    text.contains("DeadObjectException") || text.contains("InvocationTargetException") || text.contains("dead object")
+    text.contains("DeadObjectException") && !text.contains(RAN)
 }
+
+/// What the agent's error says when the command had already run.
+const RAN: &str = "(after the command ran)";
 
 /// The agent's reply, checked: its fields on `"ok": true`, else why not.
 pub fn agent_reply(text: &str) -> Result<serde_json::Value, AgentError> {
@@ -532,8 +536,16 @@ mod tests {
         assert_eq!(refused.to_string(), "the settings agent: SecurityException: no");
         assert!(matches!(agent_reply(""), Err(AgentError::Malformed(_))));
         assert!(matches!(agent_reply("{}"), Err(AgentError::Malformed(_))));
-        for dead in ["DeadObjectException", "ime: java.lang.reflect.InvocationTargetException", "binder: dead object"] {
+        for dead in ["DeadObjectException", "put: android.os.DeadObjectException: null"] {
             assert!(AgentError::Refused(dead.into()).is_stale(), "{dead}");
+        }
+        // A call that raised isn't a dead binder, and a change that ran is never sent again.
+        for not in [
+            "ime: java.lang.reflect.InvocationTargetException",
+            "binder: dead object",
+            "set (after the command ran): android.os.DeadObjectException",
+        ] {
+            assert!(!AgentError::Refused(not.into()).is_stale(), "{not}");
         }
         assert!(!refused.is_stale(), "a refusal isn't a dead binder");
         assert!(!AgentError::Version("DeadObjectException".into()).is_stale());

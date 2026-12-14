@@ -441,6 +441,16 @@ mod tests {
         assert!(run_native(&malformed, &set).expect_err("no lists").contains("enabled"));
     }
 
+    /// A dead binder reading back after `ime set` ran: the change was made, so it is neither
+    /// retried by the agent's host nor sent to stock.
+    #[test]
+    fn a_dead_binder_after_the_command_ran_is_not_a_refusal() {
+        let set = ImeRequest::parse(&json!({"action": "set", "id": CUSTOM})).expect("parses");
+        let after = FakeAgent(Err("the settings agent: set (after the command ran): android.os.DeadObjectException".into()));
+        let e = run_native(&after, &set).expect_err("failed after the change");
+        assert!(!e.starts_with('\u{0}') && !sim_android::settings_agent::nothing_ran(&e), "{e:?}");
+    }
+
     #[test]
     fn a_dead_agent_after_its_restart_is_a_refusal() {
         let set = ImeRequest::parse(&json!({"action": "set", "id": CUSTOM})).expect("parses");

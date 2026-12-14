@@ -441,6 +441,15 @@ mod tests {
     }
 
     #[test]
+    fn a_dead_binder_after_the_command_ran_is_not_retried() {
+        let after = r#"{"ok":false,"code":"failed","error":"set (after the command ran): android.os.DeadObjectException"}"#;
+        let (out, sent, starts, stops) = script(vec![Some(after)], false);
+        let e = out.expect_err("reported");
+        assert!(!nothing_ran(&e) && e.contains("after the command ran"), "{e}");
+        assert_eq!((sent, starts, stops), (1, 0, 0), "sent once: the change was made");
+    }
+
+    #[test]
     fn other_refusals_are_neither_retried_nor_taken_for_a_dead_agent() {
         let denied = r#"{"ok":false,"code":"failed","error":"put: java.lang.SecurityException: no"}"#;
         let (out, sent, starts, stops) = script(vec![Some(denied)], false);
