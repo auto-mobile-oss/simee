@@ -588,15 +588,34 @@ pub struct Home {
     pub sources: Vec<&'static str>,
 }
 
-/// The AVD homes the stock tools use when `ANDROID_AVD_HOME` says nothing: `~/.android/avd` and
-/// `$ANDROID_SDK_HOME/.android/avd`. They are scanned whatever `ANDROID_AVD_HOME` says, so an image
-/// an AVD there uses is never offered for deletion (#4186).
+impl Home {
+    /// A home scanned only to protect what its AVDs use (a default home beside another
+    /// `ANDROID_AVD_HOME`): its AVDs, goldens and directories are never offered for deletion.
+    pub fn reference_only(&self) -> bool {
+        self.sources == ["default"]
+    }
+}
+
+/// The AVD homes the stock tools may use when `ANDROID_AVD_HOME` says nothing, in the order
+/// `Env::resolve` weighs them: `$ANDROID_EMULATOR_HOME/avd`, `$ANDROID_USER_HOME/avd`,
+/// `$ANDROID_SDK_HOME/.android/avd` and `~/.android/avd`. They are scanned whatever
+/// `ANDROID_AVD_HOME` says, so an image an AVD there uses is never offered for deletion (#4186).
 pub fn default_homes() -> Vec<PathBuf> {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let user = emu_avd::home_dir(&var, sim_core::exe::Os::HOST).or_else(std::env::home_dir);
-    let mut homes: Vec<PathBuf> = [var("ANDROID_SDK_HOME"), user].into_iter().flatten().map(|h| h.join(".android").join("avd")).collect();
-    homes.dedup();
-    homes
+    default_homes_with(&var, emu_avd::home_dir(&var, sim_core::exe::Os::HOST).or_else(std::env::home_dir))
+}
+
+/// [`default_homes`] over the variables `var` reads and the user's home directory.
+pub fn default_homes_with(var: &dyn Fn(&str) -> Option<PathBuf>, user: Option<PathBuf>) -> Vec<PathBuf> {
+    [
+        var("ANDROID_EMULATOR_HOME").map(|h| h.join("avd")),
+        var("ANDROID_USER_HOME").map(|h| h.join("avd")),
+        var("ANDROID_SDK_HOME").map(|h| h.join(".android").join("avd")),
+        user.map(|h| h.join(".android").join("avd")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// The current home first, then the default homes, then the registry's others, each once.
@@ -797,6 +816,8 @@ struct AvdRow {
     item: Item,
     /// The image directory its config resolves to.
     sysdir: Option<PathBuf>,
+    /// Its home is scanned only for what it protects: the AVD is no deletion candidate.
+    reference_only: bool,
 }
 
 /// A running emulator whose AVD is in no scanned home (a stock emulator under a custom
@@ -847,14 +868,19 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
     let mut goldens: Vec<(Item, PathBuf)> = Vec::new();
     let mut homes_out = Vec::new();
     let mut home_warnings: Vec<String> = Vec::new();
+    let mut reference_goldens: Vec<PathBuf> = Vec::new();
     for home in &scan.homes {
-        homes_out.push(json!({"path": home.path, "sources": home.sources, "exists": home.path.is_dir()}));
+        homes_out.push(
+            json!({"path": home.path, "sources": home.sources, "exists": home.path.is_dir(), "reference_only": home.reference_only()}),
+        );
         home_warnings.extend(home_warning(home));
         let env = Env { sdk_root: scan.sdk_root.clone(), avd_home: home.path.clone() };
         for name in env.list_avds() {
             let Ok(dir) = env.content_dir(&name) else { continue };
             all_dirs.push(canonical(&dir));
-            avds.push(avd_row(&env, &name, &dir, scan.running_dir.as_deref(), &scan.args));
+            let mut row = avd_row(&env, &name, &dir, scan.running_dir.as_deref(), &scan.args);
+            row.reference_only = home.reference_only();
+            avds.push(row);
         }
         for g in env.goldens() {
             let mut item = Item {
@@ -876,12 +902,20 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
             item.extra.insert("home".into(), json!(home.path));
             item.extra.insert("image".into(), json!(package_id(Path::new(&g.key.package))));
             item.extra.insert("image_installed".into(), json!(is_image(&image)));
+            if home.reference_only() {
+                reference_goldens.push(g.dir.clone());
+            }
             goldens.push((item, image));
         }
     }
 
     let busy_check = |name: &str, dir: &Path| emu_avd::running_blocker_now_with(name, dir, scan.running_dir.as_deref(), &scan.args);
-    let orphans: Vec<Item> = scan.homes.iter().flat_map(|h| orphan_dirs(&h.path, &all_dirs, &busy_check, stock_emulators)).collect();
+    let orphans: Vec<Item> = scan
+        .homes
+        .iter()
+        .filter(|h| !h.reference_only())
+        .flat_map(|h| orphan_dirs(&h.path, &all_dirs, &busy_check, stock_emulators))
+        .collect();
     let running_avds = running_only_images(scan.sdk_root.as_deref(), &running, &all_dirs);
 
     let mut items: Vec<Item> = Vec::new();
@@ -894,9 +928,9 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         items.extend(downloads(sdk));
     }
     items.extend(ffmpeg(&scan.ffmpeg));
-    items.extend(avds.into_iter().map(|a| a.item));
+    items.extend(avds.into_iter().filter(|a| !a.reference_only).map(|a| a.item));
     items.extend(orphans);
-    items.extend(goldens.into_iter().map(|(g, _)| g));
+    items.extend(goldens.into_iter().map(|(g, _)| g).filter(|g| !reference_goldens.contains(&g.path)));
     items.retain(|i| kind.is_none_or(|k| i.kind == k));
     // Every item but ffmpeg (a program, not a directory) is its path's allocated bytes, measured
     // all at once by the sizer once the list is known.
@@ -974,7 +1008,7 @@ fn avd_row(env: &Env, name: &str, dir: &Path, running_dir: Option<&Path>, args: 
             None
         }
     };
-    AvdRow { item, sysdir }
+    AvdRow { item, sysdir, reference_only: false }
 }
 
 /// Whether an AVD whose load failed with `e` certainly has no system image: its config names

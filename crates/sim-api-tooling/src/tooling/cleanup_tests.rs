@@ -153,6 +153,37 @@ fn an_image_a_default_home_avd_uses_is_never_planned_while_the_env_names_another
     assert_eq!(homes, [(w.lane.to_str().expect("utf8"), vec!["env"]), (w.home.to_str().expect("utf8"), vec!["default"])]);
 }
 
+/// A named home that can't be read hides AVDs: every image, golden and AVD-less directory is kept,
+/// in the plan and again when a reviewed plan is run (#4186).
+#[test]
+fn an_unreadable_named_home_keeps_every_image_and_nothing_runs() {
+    let w = World::new("blind");
+    // The lane home is known (the registry's) but its volume isn't mounted.
+    fs::remove_dir_all(&w.lane).expect("unmount");
+    let out = cleanup(&w.view(), &opts(json!({}))).expect("plan");
+    assert_eq!(ids(&out, "candidates"), Vec::<&str>::new(), "{out:#}");
+    let spare = out["kept"].as_array().expect("kept").iter().find(|k| k["id"] == SPARE).expect("the spare image is listed as kept");
+    assert!(spare["why"].as_str().expect("why").contains("couldn't be scanned"), "{spare}");
+    assert!(out["avd_home_warnings"].as_array().is_some_and(|w| w.len() == 1), "{out:#}");
+    let run = cleanup(&w.view(), &opts(json!({"dry_run": false, "plan_token": token(&out), "confirm": true}))).expect("run");
+    assert_eq!(run["done"], 0, "{run:#}");
+    assert!(w.spare().is_dir(), "nothing was deleted");
+}
+
+/// A default home beside another `ANDROID_AVD_HOME` only protects: its AVDs and directories are
+/// no candidates, even when devices are offered.
+#[test]
+fn a_default_home_scanned_only_for_protection_offers_nothing_of_its_own() {
+    let w = World::new("reference-only");
+    fs::create_dir_all(w.home.join("stray.avd")).expect("directory no .ini points at");
+    w.env_elsewhere.set(true);
+    let out = cleanup(&w.view(), &opts(json!({"include_devices": true}))).expect("plan");
+    assert_eq!(ids(&out, "candidates"), [SPARE], "{out:#}");
+    let home = out["avd_homes"].as_array().expect("homes").iter().find(|h| h["path"] == json!(w.home)).expect("default home named");
+    assert_eq!(home["reference_only"], true);
+    assert!(w.home.join("stray.avd").is_dir() && w.home.join("pixel.avd").is_dir());
+}
+
 #[test]
 fn deleting_needs_the_token_of_a_reviewed_plan() {
     let w = World::new("token");

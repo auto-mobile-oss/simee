@@ -411,6 +411,39 @@ fn a_default_avd_home_keeps_the_image_its_avd_uses_when_the_env_names_another() 
 }
 
 #[test]
+fn the_default_homes_follow_every_variable_the_stock_tools_read() {
+    let vars = |k: &str| match k {
+        "ANDROID_EMULATOR_HOME" => Some(PathBuf::from("/emu")),
+        "ANDROID_USER_HOME" => Some(PathBuf::from("/user")),
+        "ANDROID_SDK_HOME" => Some(PathBuf::from("/sdkhome")),
+        _ => None,
+    };
+    let homes = default_homes_with(&vars, Some(PathBuf::from("/h")));
+    let want: Vec<PathBuf> = ["/emu/avd", "/user/avd", "/sdkhome/.android/avd", "/h/.android/avd"].iter().map(PathBuf::from).collect();
+    assert_eq!(homes, want);
+    assert_eq!(default_homes_with(&|_| None, None), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn an_image_an_android_user_home_avd_uses_is_kept_while_the_avd_home_names_another() {
+    let f = Fixture::new("user-home");
+    let user = f.root.join("user");
+    // The AVD that uses the 35 image lives in $ANDROID_USER_HOME/avd.
+    let avd_home = user.join("avd");
+    write(&avd_home.join("tv.ini"), &format!("path={}\n", avd_home.join("tv.avd").display()));
+    write(&avd_home.join("tv.avd/config.ini"), &format!("image.sysdir.1={IMAGE_35}/\n"));
+    let elsewhere = f.root.join("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("env home");
+    let u = user.clone();
+    let defaults = default_homes_with(&move |k| (k == "ANDROID_USER_HOME").then(|| u.clone()), None);
+    let mut scan = f.scan(false);
+    scan.homes = known_homes(&elsewhere, &defaults, Default::default());
+    let v = inventory(&scan, Some("system_image")).expect("inventory");
+    let i35 = item(&v, "system_image", "system-images;android-35;default;arm64-v8a");
+    assert_eq!(i35["referenced_by"][0]["id"], "tv");
+}
+
+#[test]
 fn a_known_home_that_is_missing_warns_but_an_absent_default_home_does_not() {
     let f = Fixture::new("home-warnings");
     let (named, default) = (f.root.join("no-such-env-home"), f.root.join("no-such-default"));
