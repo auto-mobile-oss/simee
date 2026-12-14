@@ -58,7 +58,9 @@ fn load(dir: &Path, device: &str) -> Result<Baseline, String> {
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!("{device} has no baseline: `reset {{action: \"capture\"}}` records one"));
+            return Err(format!(
+                "{device} has no baseline: `simee reset <device> capture` records one (API: `reset` with action `capture`)"
+            ));
         }
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };

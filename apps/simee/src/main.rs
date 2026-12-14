@@ -13,6 +13,7 @@ mod create_cli;
 mod desktop_cli;
 mod doctor;
 mod fast_args;
+mod generic_cli;
 mod license_cli;
 mod mcp_install;
 mod mcp_safety;
@@ -39,7 +40,7 @@ use sim_core::screenshot::Format;
 struct Cli {
     /// Run the command in this process even when a server is listening on the default socket
     /// (also `SIMEE_IN_PROCESS=1`).
-    #[arg(long)]
+    #[arg(long, global = true)]
     in_process: bool,
     /// When no server answers on the socket, start `simee serve` there (detached, recorded in the
     /// state directory) and send this and later commands to it (also `SIMEE_AUTOSTART=1`). See
@@ -1378,7 +1379,7 @@ enum Cmd {
     },
     /// Android's settings provider: `settings <device> get global airplane_mode_on`, `put secure
     /// <key> <value>`, `delete system <key>`, `list global`. get prints the value (`null`: no such
-    /// key), list prints `key=value` lines, put and delete print nothing once read back.
+    /// key), list prints `key=value` lines, put and delete say what they did once read back.
     #[command(allow_negative_numbers = true)]
     Settings {
         device: String,
@@ -2087,6 +2088,10 @@ enum Cmd {
         #[arg(trailing_var_arg = true, required = true)]
         command: Vec<String>,
     },
+    /// Any other API method by its hyphenated name, its parameters as flags: `simee status-bar --device
+    /// booted --time 9:41` calls `status_bar`; `simee <method> --help` lists them.
+    #[command(external_subcommand)]
+    External(Vec<String>),
     /// Drains the host's transcode queue in this process (what a foreground `record start` starts, detached, when it stops).
     #[command(hide = true)]
     TranscodeWorker,
@@ -2095,7 +2100,7 @@ enum Cmd {
         #[arg(long)]
         socket: Option<std::path::PathBuf>,
     },
-    /// Call an API method on a running server, e.g. `simee call processes '{"device":"booted"}'`.
+    /// Call an API method on a running server, e.g. `simee call processes '{"device":"booted"}'`; with `--in-process` (or `SIMEE_IN_PROCESS=1`) it runs here and needs no server.
     Call {
         method: String,
         /// JSON parameters.
@@ -2568,9 +2573,14 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Cmd::Call { method, params, socket } => {
-            let path = socket.clone().unwrap_or_else(sim_api::default_socket);
             let params: Value = serde_json::from_str(params).context("params must be JSON")?;
-            let result = sim_api::call(&path, method, with_owner(with_set(params, set.as_deref()), cli.owner.as_deref()));
+            let params = with_owner(with_set(params, set.as_deref()), cli.owner.as_deref());
+            // `--in-process` runs the method here, with no server (#4204); `--socket` names the one to ask.
+            let result = if cli.in_process || flag("SIMEE_IN_PROCESS") {
+                sim_api::call_method(&mut sim_api::Session::default(), method, &params)
+            } else {
+                sim_api::call(&socket.clone().unwrap_or_else(sim_api::default_socket), method, params)
+            };
             warn_deprecated(method);
             let result = result.map_err(anyhow::Error::msg)?;
             println!("{}", serde_json::to_string_pretty(&result)?);
@@ -2971,6 +2981,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&devices)?)?;
             } else {
+                if items(&devices).is_empty() {
+                    writeln!(out, "no devices")?;
+                }
                 write!(out, "{}", list_text(&devices)?)?;
             }
         }
@@ -3106,6 +3119,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             for id in r["unlinked"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 writeln!(err, "unlinked {id}")?;
             }
+            writeln!(out, "deleted {device}")?;
         }
         Cmd::Boot {
             device,
@@ -3196,6 +3210,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     writeln!(err, "simee: {}: booted, UI not readable ({why})", text(&timed["device"]))?;
                     anyhow::bail!("the device booted but its UI wasn't readable");
                 }
+            } else {
+                writeln!(out, "booted {device}")?;
             }
         }
         Cmd::BootMany {
@@ -3503,7 +3519,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "stopped {swept} leftover processes of the device's tree ({killed} with SIGKILL)")?;
             }
         }
-        Cmd::Erase { device } => drop(call("erase", json!({"device": device}))?),
+        Cmd::Erase { device } => {
+            call("erase", json!({"device": device}))?;
+            writeln!(out, "erased {device}")?;
+        }
         Cmd::Reset { device, action, keep, no_keep_driver } => {
             let keep_driver = no_keep_driver.then_some(false);
             let r = call("reset", json!({"device": device, "action": action, "keep": keep, "keep_driver": keep_driver}))?;
@@ -3553,6 +3572,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 if let Some(note) = note {
                     writeln!(err, "simee: {note}")?;
                 }
+                writeln!(out, "wrote {path}")?;
             }
         }
         Cmd::SafeArea { device, json } => {
@@ -3695,13 +3715,20 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}", serde_json::to_string_pretty(&call("app_links", p)?)?)?;
         }
         Cmd::Install { device, path, if_changed: false, reset_data: false } => {
-            drop(call("install", json!({"device": device, "path": absolute(&path)}))?)
+            let r = call("install", json!({"device": device, "path": absolute(&path)}))?;
+            match r["bundle_id"].as_str() {
+                Some(id) => writeln!(out, "installed {id} on {device}")?,
+                None => writeln!(out, "installed {path} on {device}")?,
+            }
         }
         Cmd::Install { device, path, if_changed, reset_data } => {
             let p = json!({"device": device, "path": absolute(&path), "if_changed": if_changed, "reset_data": reset_data});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("install", p)?)?)?
         }
-        Cmd::Uninstall { device, bundle_id } => drop(call("uninstall", json!({"device": device, "bundle_id": bundle_id}))?),
+        Cmd::Uninstall { device, bundle_id } => {
+            call("uninstall", json!({"device": device, "bundle_id": bundle_id}))?;
+            writeln!(out, "uninstalled {bundle_id} from {device}")?;
+        }
         Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, activity, wait_foreground, extras, flags, user, backend } => {
             let mut params = launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging);
             let android = LaunchAndroid {
@@ -3836,7 +3863,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Apps { device, all } => {
             let params = if all { json!({"device": device, "all": true}) } else { json!({"device": device}) };
-            lines(out, &call("apps", params)?)?
+            let apps = call("apps", params)?;
+            if items(&apps).is_empty() {
+                writeln!(out, "no apps")?;
+            }
+            lines(out, &apps)?
         }
         Cmd::Finish { device, finish, body, bodies, platform, form_factor, json } => {
             let r = call("device_finish", finish_params(device, finish, body, bodies, platform, form_factor))?;
@@ -3926,7 +3957,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 params["face"] = json!(true);
             }
             let r = call("biometric", params)?;
-            if !r.is_null() {
+            if r.is_null() {
+                writeln!(out, "{action} ok")?;
+            } else {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             }
         }
@@ -3951,6 +3984,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let r = call("privacy", params)?;
             if action == "read" {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                writeln!(out, "{action} {service}")?;
             }
         }
         Cmd::Settings { device, action, namespace, key, value, user, backend, json } => {
@@ -3964,6 +3999,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             } else if action == "get" {
                 writeln!(out, "{}", r["value"].as_str().unwrap_or("null"))?;
+            } else {
+                writeln!(out, "{action} {namespace} {}", key.as_deref().unwrap_or(""))?;
             }
         }
         Cmd::Widgets { device, action, package, provider, name, id, backend } => {
@@ -4344,6 +4381,24 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Recordings(args) => record_cli::list(&mut RecordApi(transport), args, out)?,
         Cmd::Recording { command } => record_cli::recording(command, &mut RecordApi(transport), out)?,
         Cmd::Console { device, command } => lines(out, &call("console", json!({"device": device, "command": command.join(" ")}))?)?,
+        Cmd::External(words) => {
+            let (name, rest) = words.split_first().context("no command given")?;
+            let Some(method) = generic_cli::method_for(name) else {
+                let near = generic_cli::near(name);
+                let hint = if near.is_empty() { String::new() } else { format!(" (did you mean `{}`?)", near.join("`, `")) };
+                anyhow::bail!("`{name}` is neither a command nor an API method{hint}; `simee --help` lists the commands");
+            };
+            if rest.iter().any(|a| a == "--help" || a == "-h") {
+                write!(out, "{}", generic_cli::help(method))?;
+                return Ok(());
+            }
+            let params = generic_cli::params(method, rest).map_err(anyhow::Error::msg)?;
+            match call(method, params)? {
+                Value::Null => writeln!(out, "ok")?,
+                Value::String(s) => writeln!(out, "{s}")?,
+                r => writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?,
+            }
+        }
         Cmd::Serve { .. } | Cmd::TranscodeWorker | Cmd::Call { .. } | Cmd::Mcp { .. } | Cmd::McpAudit(_) | Cmd::Ui(_) => {
             anyhow::bail!("`serve`, `call`, `mcp`, `mcp-audit` and `ui` don't run through a transport")
         }
@@ -4717,6 +4772,9 @@ fn links_cmd(command: Cmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, o
             }
             for l in items(&r) {
                 link_row(out, l)?;
+            }
+            if items(&r).is_empty() {
+                writeln!(out, "no links")?;
             }
         }
         Cmd::LinkStatus(args) => {
@@ -6680,6 +6738,27 @@ mod tests {
         (String::from_utf8(out).expect("utf-8"), String::from_utf8(err).expect("utf-8"), result.err().map(|e| e.to_string()))
     }
 
+    /// #4204: a method with no subcommand of its own runs by its hyphenated name, its flags typed by
+    /// the schema; a wrong name or flag says what was meant, and `--help` needs no device.
+    #[test]
+    fn a_method_without_a_subcommand_runs_by_its_hyphenated_name() {
+        let mut transport = Transport::local();
+        let (out, _, err) = outputs(&mut transport, &["status-bar", "--help"]);
+        assert!(out.starts_with("simee status-bar (API method `status_bar`)") && err.is_none(), "{out} {err:?}");
+        let (_, _, err) = outputs(&mut transport, &["status-bar", "pixel", "--timee", "9:41"]);
+        assert!(err.is_some_and(|e| e.contains("no `--timee` (did you mean `--time`?)")));
+        let (_, _, err) = outputs(&mut transport, &["bot", "pixel"]);
+        assert!(err.is_some_and(|e| e.contains("neither a command nor an API method") && e.contains("did you mean `boot`")));
+    }
+
+    /// #4204: a command that did its work and has nothing to show still says so.
+    #[test]
+    fn a_command_with_nothing_to_show_says_what_it_did() {
+        let mut transport = Transport::local();
+        let (out, _, err) = outputs(&mut transport, &["list"]);
+        assert_eq!((out.as_str(), err), ("no devices\n", None), "an empty list says so");
+    }
+
     /// #1567: `finish --body` lists a body's colors with no device, `--bodies` the types it takes,
     /// and an unknown type says where to find them; a finish still needs a device.
     #[test]
@@ -6815,7 +6894,10 @@ mod tests {
         android.running_dir = Some(root.join("running"));
         let _emulator = sim_android::testing::fake_emulator(&android, "pixel");
         let file = root.join("shot.png");
-        assert_eq!(outputs(&mut local, &["screenshot", "pixel", file.to_str().expect("path")]), (String::new(), String::new(), None));
+        assert_eq!(
+            outputs(&mut local, &["screenshot", "pixel", file.to_str().expect("path")]),
+            (format!("wrote {}\n", file.display()), String::new(), None)
+        );
         let png = std::fs::read(&file).expect("the file");
         assert!(png.starts_with(b"\x89PNG"), "{png:?}");
         let mut server = Transport::open(&socket);
@@ -6824,7 +6906,10 @@ mod tests {
         assert!(server.server.is_some(), "it was forwarded");
         // A file is still written by whichever process runs the method, the server here.
         std::fs::remove_file(&file).ok();
-        assert_eq!(output_bytes(&mut server, &["screenshot", "pixel", file.to_str().expect("path")]), (Vec::new(), None));
+        assert_eq!(
+            output_bytes(&mut server, &["screenshot", "pixel", file.to_str().expect("path")]),
+            (format!("wrote {}\n", file.display()).into_bytes(), None)
+        );
         assert_eq!(std::fs::read(&file).ok(), Some(png.clone()));
         // Scaled and as JPEG (#200), here and on the server; a .jpg path is JPEG by itself.
         let (full_w, _) = sim_core::frame::png_size(&png).expect("size");
@@ -6837,17 +6922,23 @@ mod tests {
             assert_eq!(sim_core::frame::png_size(&small).map(|(w, h)| w.max(h)), Some(1), "full width {full_w}");
         }
         let jpg = root.join("shot.JPG");
-        assert_eq!(output_bytes(&mut server, &["screenshot", "pixel", jpg.to_str().expect("path")]), (Vec::new(), None));
+        assert_eq!(
+            output_bytes(&mut server, &["screenshot", "pixel", jpg.to_str().expect("path")]),
+            (format!("wrote {}\n", jpg.display()).into_bytes(), None)
+        );
         assert!(std::fs::read(&jpg).expect("written").starts_with(&[0xff, 0xd8, 0xff]));
         let (_, failed) = output_bytes(&mut local, &["screenshot", "pixel", "-", "--format", "webp"]);
         assert!(failed.expect("refused").contains("WebP"));
         // A format that disagrees with the extension is written as asked, with a note (#801);
-        // one that agrees, or a path without an image extension, says nothing.
+        // one that agrees, or a path without an image extension, adds no note.
         let png_path = root.join("odd.png");
         let shown = png_path.display();
         for transport in [&mut local, &mut server] {
             let (out, note, failed) = outputs(transport, &["screenshot", "pixel", png_path.to_str().expect("path"), "--format", "jpeg"]);
-            assert_eq!((out.as_str(), note, failed), ("", format!("simee: writing JPEG to {shown}, whose extension says PNG\n"), None));
+            assert_eq!(
+                (out.as_str(), note, failed),
+                (format!("wrote {shown}\n").as_str(), format!("simee: writing JPEG to {shown}, whose extension says PNG\n"), None)
+            );
             assert!(std::fs::read(&png_path).expect("written").starts_with(&[0xff, 0xd8, 0xff]));
             let (_, note, _) = outputs(transport, &["screenshot", "pixel", jpg.to_str().expect("path"), "--format", "png"]);
             assert!(note.contains("writing PNG to") && note.contains("whose extension says JPEG"), "{note}");

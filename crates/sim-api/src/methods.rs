@@ -1765,7 +1765,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "ime",
-        "device, action?(list|enable|disable|set|current|reset), id?, user?, backend?(auto|native|stock)",
+        "device, action?(list|enable|disable|set|current|reset), id?, default?, user?, backend?(auto|native|stock)",
         "Android's input methods. list (the default) returns what is installed and enabled; enable and disable change the \
          enabled set; set makes an enabled method the default; current reads the default; reset restores the image's \
          defaults. id is `package/class` as list shows it. Each change is read back (a refusal that exits 0 is an error). \
@@ -2582,7 +2582,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          bundle_id, tag and min_level (default info) filter as in `logs`. The cursor is the newest timestamp seen and how many lines carry it, \
          across New Year's Eve too. Android only, one path (`adb logcat -T`; no native path yet), and it reads the guest's log, never a kept `logs` stream",
     ),
-    ("info", "device; iOS: set?", "Paths and identity, with the device's links"),
+    ("info", "device; iOS: set?; Android: abis?", "Paths and identity, with the device's links"),
     (
         "network_shape",
         "device, preset?(offline|3g|edge|lte|lossy|very-bad|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?; iOS: port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false|true|\"launchd\"|\"boot\"), set?",
@@ -4094,6 +4094,8 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     let p = p.as_ref();
     // A `backend` that isn't one, or one given to a method with one path, runs nothing (#2428).
     crate::backend::check_param(method, p)?;
+    // A parameter the method doesn't take is refused with the nearest one it does (#4204).
+    crate::schema::check_known(method, p)?;
     // A method a physical Android device can't do is refused with its reason (#3347).
     crate::physical::refuse(s, method, p)?;
     // A mutating call on a device another owner has leased is refused; the rest take their turn, one
@@ -6516,8 +6518,10 @@ pub(crate) mod tests {
             "peers": [{"platform": "android", "name": "phone", "role": "phone", "form_factor": "phone", "runtime": mobile}]});
 
         let bundle = root.join("visor.tar");
-        // A caller's own hints are never what is recorded.
-        let out = call(&mut s, "export", &json!({"device": "visor", "to": bundle, "link_hints": [{"kind": "forged"}]})).expect("export");
+        // A caller's own hints are refused, so they are never what is recorded.
+        let forged = call(&mut s, "export", &json!({"device": "visor", "to": bundle, "link_hints": [{"kind": "forged"}]}));
+        assert!(forged.expect_err("forged").contains("no parameter `link_hints`"));
+        let out = call(&mut s, "export", &json!({"device": "visor", "to": bundle})).expect("export");
         assert_eq!(out["links"], json!([hint]), "{out}");
         let imported = call(&mut s, "import", &json!({"from": bundle, "name": "visor2"})).expect("import");
         assert_eq!(imported["relink_hints"], json!([hint]), "{imported}");
@@ -7105,7 +7109,10 @@ pub(crate) mod tests {
         assert!(err(&mut s, "vehicle", json!({"device": "fold"})).contains("vehicle HAL"));
         assert!(err(&mut s, "touchpad", json!({"device": "fold", "x": 1, "y": 1})).contains("no touchpad"));
         assert_eq!(err(&mut s, "rotary", json!({"device": "fold"})), "missing number parameter `ticks`");
-        assert_eq!(err(&mut s, "key", json!({"device": "fold"})), "missing parameter `usage` (a HID usage) or `android_keycode`");
+        assert_eq!(
+            err(&mut s, "key", json!({"device": "fold"})),
+            "missing parameter `usage` (a HID usage) or `android_keycode` (`simee key <device> <key>` takes a name or `--keycode`)"
+        );
         assert!(err(&mut s, "fold", json!({"device": "fold"})).starts_with("give `folded`"));
         assert!(err(&mut s, "fold", json!({"device": "fold", "folded": null})).starts_with("give `folded`"), "null is absent");
         assert_eq!(err(&mut s, "fold", json!({"device": "fold", "folded": "yes"})), "`folded` must be true or false, not \"yes\"");

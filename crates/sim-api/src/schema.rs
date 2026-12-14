@@ -49,6 +49,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "panel" | "target" | "find" if method == "devtools" => Str,
         "regex" | "case" if method == "devtools" => Bool,
         "button" if method == "stylus" => Bool,
+        // `info`'s Android adb lookup of the ABIs, skipped by internal calls; `ime`'s default method after a revert.
+        "abis" if method == "info" => Bool,
+        "default" if method == "ime" => Str,
         // app_links (#2440): a state name or a verification code.
         "state" if method == "app_links" => Doc,
         // An app's lifecycle (#2442): the state waited for and the crash's signal are names.
@@ -777,6 +780,79 @@ pub fn input_schema(method: &str) -> Option<Value> {
     Some(schema)
 }
 
+/// Keys any call may carry: the front end's `--set` and `--owner`, the lease and backend gates'
+/// own, and the device lookup's `platform` (`input_schema` adds it where `device` is taken).
+const CROSS_CUTTING: &[&str] = &["set", "owner", "backend", "platform", crate::PASSIVE];
+
+/// Keys a method's dispatcher refuses itself, with a reason that says what to do instead (a
+/// `boot_many` option given to `boot`, `app` where Android's name is `bundle_id`): let it.
+const OWN_REFUSAL: &[(&str, &[&str])] = &[
+    ("alarms", &["fire"]),
+    ("boot", &["park_spare"]),
+    ("boot_many", &["cold", "wipe_data", "gpu", "memory_mb", "cores"]),
+    ("button", &["display"]),
+    ("mem_meminfo", &["app"]),
+    ("prefs_read", &["app"]),
+];
+
+/// Refuses a parameter `method` doesn't take, with the closest one it does (`devicee` for `device`),
+/// instead of running with it ignored (#4204). A key given as `null` is not given: front ends send
+/// every flag they have, set or not. A method not in [`METHODS`] is left to its own
+/// dispatcher, and a call whose params aren't an object has none to check.
+pub fn check_known(method: &str, p: &Value) -> Result<(), String> {
+    let Some(given) = p.as_object() else { return Ok(()) };
+    let Some(schema) = input_schema(method) else { return Ok(()) };
+    let known = &schema["properties"];
+    let unknown: Vec<&String> = given
+        .keys()
+        .filter(|k| known.get(k.as_str()).is_none() && !CROSS_CUTTING.contains(&k.as_str()) && !refused_by(method, k))
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<String> = known.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+    let said: Vec<String> = unknown
+        .iter()
+        .map(|k| match closest(k, &names) {
+            Some(near) => format!("`{k}` (did you mean `{near}`?)"),
+            None => format!("`{k}`"),
+        })
+        .collect();
+    let takes = if names.is_empty() { "takes no parameters".to_owned() } else { format!("takes {}", names.join(", ")) };
+    Err(format!("`{method}` has no parameter {}; it {takes}. Nothing was done.", said.join(", ")))
+}
+
+fn refused_by(method: &str, key: &str) -> bool {
+    OWN_REFUSAL.iter().any(|(m, keys)| *m == method && keys.contains(&key))
+}
+
+/// The name in `names` nearest `key`, when it is a few edits away or one contains the other.
+fn closest(key: &str, names: &[String]) -> Option<String> {
+    let wanted = key.to_ascii_lowercase();
+    names
+        .iter()
+        .map(|n| (edit_distance(&wanted, n), n))
+        .filter(|(d, n)| *d <= (wanted.len() / 3).max(1) || (wanted.len() >= 3 && (n.contains(&wanted) || wanted.contains(n.as_str()))))
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, n)| n.clone())
+}
+
+/// The fewest single-character insertions, deletions and substitutions that turn `a` into `b`.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (above + 1).min(row[j] + 1).min(diagonal + usize::from(ca != *cb));
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
 fn object(v: Value) -> Map<String, Value> {
     match v {
         Value::Object(m) => m,
@@ -1306,5 +1382,31 @@ mod tests {
         }
         assert!(untyped.is_empty(), "add these parameters to `param_type` in schema.rs: {untyped:?}");
         assert_eq!(input_schema("nope"), None);
+    }
+
+    #[test]
+    fn an_unknown_parameter_is_refused_with_the_nearest_one() {
+        let err = check_known("logs", &json!({"devicee": "booted"})).expect_err("typo");
+        assert!(err.contains("`logs` has no parameter `devicee` (did you mean `device`?)"), "{err}");
+        assert!(err.ends_with("Nothing was done."), "{err}");
+        // No near name: the parameters the method takes are listed.
+        let err = check_known("logs", &json!({"zzzzzz": 1})).expect_err("far");
+        assert!(err.contains("no parameter `zzzzzz`; it takes ") && !err.contains("did you mean"), "{err}");
+        // A method with none says so.
+        let err = check_known("help", &json!({"method": "x"})).expect_err("help takes none");
+        assert!(err.contains("`method`") && err.contains("takes no parameters"), "{err}");
+    }
+
+    #[test]
+    fn known_cross_cutting_and_unlisted_methods_pass_the_parameter_check() {
+        assert_eq!(
+            check_known("logs", &json!({"device": "booted", "platform": "ios", "set": "s", "owner": "me", "backend": "native"})),
+            Ok(())
+        );
+        assert_eq!(check_known("logs", &json!({})), Ok(()));
+        assert_eq!(check_known("logs", &Value::Null), Ok(()));
+        assert_eq!(check_known("not_a_method", &json!({"anything": 1})), Ok(()));
+        // A key the dispatcher refuses itself, with a reason, is left to it.
+        assert_eq!(check_known("boot", &json!({"device": "x", "park_spare": 1})), Ok(()));
     }
 }

@@ -882,7 +882,7 @@ mod tests {
         };
         assert!(with("max", json!(0)).contains("below warm_min"));
         assert!(with("candidates", json!(["a", "a"])).contains("listed twice"));
-        assert!(with("bogus", json!(1)).contains("unknown setting `bogus`"));
+        assert!(with("bogus", json!(1)).contains("no parameter `bogus`"));
         let bad = json!({"name": "../x", "set": set, "platform": "android", "candidates": ["a"]});
         crate::methods::call(&mut s, "pool_set", &bad).expect_err("bad name");
 

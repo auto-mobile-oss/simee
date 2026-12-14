@@ -1666,7 +1666,9 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             if p.get("hold_ms").is_some_and(|v| !v.is_null()) {
                 return Err("`hold_ms` holds an `android_keycode` press; a `usage` key is pressed and released at once".into());
             }
-            let usage = opt_u64(p, "usage").ok_or("missing parameter `usage` (a HID usage) or `android_keycode`")? as u32;
+            let usage = opt_u64(p, "usage").ok_or(
+                "missing parameter `usage` (a HID usage) or `android_keycode` (`simee key <device> <key>` takes a name or `--keycode`)",
+            )? as u32;
             d.key(usage, Direction::Down)?;
             sleep(Duration::from_millis(15));
             null(d.key(usage, Direction::Up))
@@ -2338,7 +2340,7 @@ mod tests {
             let err = run(&mut s, "boot", p.clone()).expect_err("running");
             assert!(err.contains("phone is running") && err.contains("`shutdown` it first"), "{p}: {err}");
         }
-        let err = run(&mut s, "boot_many", json!({"devices": ["phone"], "cores": 2})).expect_err("boot_many");
+        let err = call(&mut s, "boot_many", &json!({"devices": ["phone"], "platform": "android", "cores": 2})).expect_err("boot_many");
         assert!(err.contains("`boot_many` doesn't take `cores`"), "{err}");
         std::fs::remove_dir_all(root).ok();
     }

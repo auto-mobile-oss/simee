@@ -23,7 +23,7 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
     (
         "",
         &[
-            "in_process long=in-process default=false num_args=0 action=SetTrue",
+            "in_process long=in-process default=false num_args=0 action=SetTrue global=true",
             "autostart long=autostart default=false num_args=0 action=SetTrue",
             "verbose long=verbose default=false num_args=0 action=SetTrue global=true",
             "set long=set num_args=1 action=Set global=true",
