@@ -513,9 +513,9 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             }
             let mut settings = p.clone();
             if let Some(fields) = settings.as_object_mut() {
-                // The name, and the `set` the dispatcher adds to every call (a device set, not a
-                // pool setting); anything else unknown is the caller's mistake and `render` says so.
-                for injected in ["name", "set"] {
+                // The name, and the `set` and `owner` the front ends add to every call (a device
+                // set and a lease owner, not pool settings); anything else unknown is the caller's mistake and `render` says so.
+                for injected in ["name", "set", "owner"] {
                     fields.remove(injected);
                 }
             }
@@ -858,12 +858,19 @@ mod tests {
         let state = crate::isolate_for_tests();
         let mut s = crate::methods::Session::default();
         let name = format!("tbl{}", std::process::id());
-        // Every front end passes the call's device set (`set`) along; it isn't a pool setting.
+        // The CLI adds `set` (`""` by default) and `--owner` to every call (`with_set`,
+        // `with_owner`); they aren't pool settings.
         let set = state.join("set");
         std::fs::create_dir_all(&set).expect("a device set");
-        let base = json!({"name": name, "set": set, "platform": "android", "candidates": ["a", "b"], "warm_min": 1, "max": 2});
+        let base =
+            json!({"name": name, "set": set, "owner": "ci", "platform": "android", "candidates": ["a", "b"], "warm_min": 1, "max": 2});
+        for injected in [json!(""), json!(set)] {
+            let mut p = base.clone();
+            p["set"] = injected;
+            crate::methods::call(&mut s, "pool_set", &p).expect("pool_set");
+        }
         let made = crate::methods::call(&mut s, "pool_set", &base).expect("pool_set");
-        assert_eq!(made["created"], true, "{made}");
+        assert_eq!(made["created"], false, "{made}");
         assert!(pools_dir(&state).join(format!("{name}.json")).is_file());
         let listed = crate::methods::call(&mut s, "pools", &json!({"name": name})).expect("pools");
         assert_eq!(listed["pools"][0]["name"], json!(name), "{listed}");
