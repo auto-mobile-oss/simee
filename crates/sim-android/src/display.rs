@@ -31,6 +31,15 @@ pub fn socket(avd_dir: &Path) -> PathBuf {
     display_link::endpoint(avd_dir)
 }
 
+/// What to add to a failed connect: the path's length when it is over a socket's limit, else
+/// whether the device runs with a display.
+fn hint(path: &Path) -> String {
+    match display_link::length_note(path) {
+        note if note.is_empty() => " (is the device running with a display?)".to_owned(),
+        note => note,
+    }
+}
+
 /// One connection to a display socket.
 pub struct Display {
     stream: Stream,
@@ -39,7 +48,7 @@ pub struct Display {
 impl Display {
     pub fn connect(avd_dir: &Path) -> Result<Display, String> {
         let path = socket(avd_dir);
-        let stream = Stream::connect(&path).map_err(|e| format!("{}: {e} (is the device running with a display?)", path.display()))?;
+        let stream = Stream::connect(&path).map_err(|e| format!("{}: {e}{}", path.display(), hint(&path)))?;
         Ok(Display { stream })
     }
 
