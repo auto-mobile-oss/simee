@@ -49,9 +49,6 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "panel" | "target" | "find" if method == "devtools" => Str,
         "regex" | "case" if method == "devtools" => Bool,
         "button" if method == "stylus" => Bool,
-        // `info`'s Android adb lookup of the ABIs, skipped by internal calls; `ime`'s default method after a revert.
-        "abis" if method == "info" => Bool,
-        "default" if method == "ime" => Str,
         // app_links (#2440): a state name or a verification code.
         "state" if method == "app_links" => Doc,
         // An app's lifecycle (#2442): the state waited for and the crash's signal are names.
@@ -784,9 +781,13 @@ pub fn input_schema(method: &str) -> Option<Value> {
 /// own, and the device lookup's `platform` (`input_schema` adds it where `device` is taken).
 const CROSS_CUTTING: &[&str] = &["set", "owner", "backend", "platform", crate::PASSIVE];
 
-/// Keys a method's dispatcher refuses itself, with a reason that says what to do instead (a
-/// `boot_many` option given to `boot`, `app` where Android's name is `bundle_id`): let it.
+/// Keys a method's dispatcher reads or refuses itself, which its grammar leaves out: internal
+/// ones (`info`'s `abis`, which lookups inside simee set to skip an adb call; `ime`'s `default`, a
+/// revert's), or ones refused with a reason that says what to do instead (a `boot_many` option
+/// given to `boot`, `app` where Android's name is `bundle_id`). Left to the dispatcher.
 const OWN_REFUSAL: &[(&str, &[&str])] = &[
+    ("info", &["abis"]),
+    ("ime", &["default"]),
     ("alarms", &["fire"]),
     ("boot", &["park_spare"]),
     ("boot_many", &["cold", "wipe_data", "gpu", "memory_mb", "cores"]),

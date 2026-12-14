@@ -1765,7 +1765,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "ime",
-        "device, action?(list|enable|disable|set|current|reset), id?, default?, user?, backend?(auto|native|stock)",
+        "device, action?(list|enable|disable|set|current|reset), id?, user?, backend?(auto|native|stock)",
         "Android's input methods. list (the default) returns what is installed and enabled; enable and disable change the \
          enabled set; set makes an enabled method the default; current reads the default; reset restores the image's \
          defaults. id is `package/class` as list shows it. Each change is read back (a refusal that exits 0 is an error). \
@@ -2582,7 +2582,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          bundle_id, tag and min_level (default info) filter as in `logs`. The cursor is the newest timestamp seen and how many lines carry it, \
          across New Year's Eve too. Android only, one path (`adb logcat -T`; no native path yet), and it reads the guest's log, never a kept `logs` stream",
     ),
-    ("info", "device; iOS: set?; Android: abis?", "Paths and identity, with the device's links"),
+    ("info", "device; iOS: set?", "Paths and identity, with the device's links"),
     (
         "network_shape",
         "device, preset?(offline|3g|edge|lte|lossy|very-bad|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?; iOS: port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false|true|\"launchd\"|\"boot\"), set?",
