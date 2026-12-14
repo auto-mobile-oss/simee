@@ -653,6 +653,35 @@ steps on past the one it refused); see docs/ios-versions.md for the two paths. A
   window manager doesn't answer in time.
 - **`note`** says why the guest stayed, or that it may only have been slow.
 
+## Result envelope: `failure` and `recording_hint` (#4119)
+
+A call that worked but missed its goal answers normally and adds `failure: "<reason>"` to its
+result, so a script or an agent tells a pass from a miss by one field instead of each method's
+own shape. The existing fields stay as they were; a result without `failure` met its goal (or
+has none). The dispatcher sets it in one place, from what the method reports:
+
+| Method | `failure` when |
+| --- | --- |
+| `wait_idle` | the input it waited to see drawn never produced a frame (`first_frame_ms` is null) |
+| `wait_for_app_state` | `matched` is false |
+| `audio_wait` | `matched` is false |
+| `prototype` (`await_event`) | `timed_out` is true |
+| `plan_run` | `status` is anything but `passed` or `skipped` (a plan whose `requires:` the device doesn't meet isn't a failure) |
+| `screenshot_compare`, `screen_compare` | `same` is false |
+
+An empty list (`logs`, `apps`, `network_flows`) is an answer, not a failure, and stays unmarked;
+a call that errors has no result and no `failure`. A method adds a row to `RULES` in
+`crates/sim-api/src/failure.rs`, not a field of its own.
+
+`simee` ends nonzero after printing the result, with the reason on stderr; `simee call` does too.
+An MCP tool result is not `isError` (the call worked): `failure` is a top-level field of its JSON
+and `structuredContent`.
+
+Any call may also carry `recording_hint: true` (off by default, a boolean; not listed in a tool's
+schema, as `owner` and `set` aren't). When this process is recording the call's device, the result
+gains `recording: {id, elapsed_ms}`, so an agent remembers to stop it. Nothing is added otherwise,
+and `record_*` calls never get it.
+
 ## Typing text (`type`)
 
 Both platforms type US ASCII and the control keys (Return, Tab, Escape, Backspace) as key events and paste
