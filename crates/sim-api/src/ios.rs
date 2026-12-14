@@ -7117,6 +7117,7 @@ mod tests {
             ("phrase", "what time is it"),
             ("path", "/nonexistent/simee-409"),
             ("bundle_id", "dev.simee.none"),
+            ("app", "dev.simee.none"),
             ("text", "a"),
             ("key", "a"),
             ("button", "home"),
