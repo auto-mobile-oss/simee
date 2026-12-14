@@ -2602,12 +2602,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "network_flows",
-        "device, since?, seq?, frames_after?, bodies?, reveal?; iOS: set?",
+        "device, since?, seq?, host?, process?, page?, frames_after?, bodies?, reveal?; iOS: set?",
         "Connections through the device's proxy: host, bytes, duration, outcome (iOS: and the `process`/`pid` that opened it, when a listing came while its connection was open); with network_inspect on, one per request with \
          status, url, headers, protocol and body sizes. Each carries `proxy_id`, the same for every flow of one proxy start and new on a \
          restart (`seq` begins again then). Credential headers (Authorization, Cookie, Set-Cookie, API keys, \
          tokens) read [redacted] and bodies are left out unless reveal: true (in MCP, not a read: confirmed, and refused to a \
-         read-only client). since: only flows after that seq. seq: that flow (its bodies with reveal). bodies: include them \
+         read-only client). since: only flows after that seq. seq: that flow (its bodies with reveal). host: only flows to that host or \
+         its subdomains; process: only flows of a process whose name contains it (both ignore case, and apply to the listing, not to what the \
+         log keeps). The log keeps the newest 500 flows, so a busy device's own traffic can push the app's out: page: true answers \
+         {flows, first_seq (the oldest seq still logged), next_seq, dropped (flows after since that left the log unseen)} instead of the bare \
+         list, and says seq_status \"dropped\" or \"not_yet\" for a seq the log doesn't hold. bodies: include them \
          (needs reveal; Android: only while inspecting). A WebSocket's flow is listed at its upgrade, `ws_open` while the socket is open, \
          and gains `ws_frames` as they end: read them again with seq and frames_after (the `ws_next` of the last read) for only the new ones",
     ),
@@ -2668,8 +2672,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "network_har",
         "device, path, bodies?, reveal?; iOS: set?",
-        "Write the device's proxy log to path as a HAR 1.2 file (mode 0600) a browser's network panel imports: one entry per \
-         request network_inspect decoded, tunnels left out and counted. Bodies only with bodies: true and credential headers \
+        "Write the device's proxy log to path (absolute) as a HAR 1.2 file (mode 0600) a browser's network panel imports: one entry per \
+         request network_inspect decoded, tunnels left out and counted. Bodies only with bodies: true (which needs reveal: true, as network_flows' do) and credential headers \
          and secret query values as sent only with reveal: true (in MCP either is confirmed, and refused to a read-only \
          client). Returns entries, bytes and what the log (500 flows, 64 MiB of bodies and headers) had already dropped \
          (flows_dropped, bodies_dropped, headers_dropped), which the file's log.comment says too",

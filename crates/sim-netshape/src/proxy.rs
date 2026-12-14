@@ -783,6 +783,13 @@ impl Proxy {
         self.flows_since(0, false)
     }
 
+    /// The seqs the log holds now: where it starts and the seq the next flow takes.
+    pub fn window(&self) -> crate::flowpage::Window {
+        let Ok(log) = self.shared.log.lock() else { return crate::flowpage::Window { first: 1, next: 1 } };
+        let next = self.shared.flow_seq.load(Ordering::Relaxed) + 1;
+        crate::flowpage::Window { first: log.flows.front().map_or(next, |f| f.seq), next }
+    }
+
     /// The flows logged after `seq` (all of them for 0), oldest first, with their bodies when
     /// `bodies`.
     pub fn flows_since(&self, seq: u64, bodies: bool) -> Vec<Flow> {

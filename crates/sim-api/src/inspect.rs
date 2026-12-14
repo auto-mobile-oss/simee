@@ -154,15 +154,27 @@ pub(crate) fn attribute(key: &str, connections: impl FnOnce() -> Option<Vec<sim_
 }
 
 /// `network_flows` for the proxy at `key`: every flow, or those after `since`, or the one `seq`
-/// names. Credential headers are redacted and bodies left out unless `reveal: true`; with it,
+/// names. `host` and `process` keep only the flows of that host (and its subdomains) or process.
+/// Credential headers are redacted and bodies left out unless `reveal: true`; with it,
 /// `seq` (one flow) and `bodies: true` (a listing) carry the bodies. `missing` is the error when
 /// the device has no proxy.
+///
+/// The answer is the list of flows. With `page: true` it is `{flows, first_seq, next_seq,
+/// dropped}` instead (the oldest seq the log still holds, the seq the next flow takes, and how many
+/// flows after `since` fell out of the 500-flow log unseen), and a `seq` the log doesn't hold says
+/// `seq_status` `dropped` or `not_yet`.
 pub(crate) fn flows(key: &str, p: &Value, missing: &str) -> Result<Value, String> {
     let since = crate::params::opt_u64(p, "since").unwrap_or(0);
     let bodies = crate::params::opt_bool(p, "bodies")?.unwrap_or(false);
     let reveal = crate::params::opt_bool(p, "reveal")?.unwrap_or(false);
+    let page = crate::params::opt_bool(p, "page")?.unwrap_or(false);
     let seq = crate::params::opt_u64(p, "seq");
     let after = crate::params::opt_u64(p, "frames_after");
+    let text = |k: &str| p.get(k).filter(|v| !v.is_null()).map(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned));
+    let filter = sim_netshape::flowpage::Filter {
+        host: text("host").map(|v| v.ok_or("host must be a non-empty string")).transpose()?,
+        process: text("process").map(|v| v.ok_or("process must be a non-empty string")).transpose()?,
+    };
     if bodies && !reveal {
         return Err("`bodies: true` returns decrypted bodies, which may hold secrets: pass `reveal: true` with it (an MCP client \
                     confirms that)"
@@ -170,27 +182,55 @@ pub(crate) fn flows(key: &str, p: &Value, missing: &str) -> Result<Value, String
     }
     with_proxies(|m| {
         let px = m.get(key).ok_or_else(|| missing.to_owned())?;
+        let window = px.window();
         let flows: Vec<sim_netshape::proxy::Flow> = match seq {
-            Some(n) => px.flow_view(n, reveal).into_iter().collect(),
-            None => px.flows_since(since, bodies),
+            Some(n) => px.flow_view(n, reveal).into_iter().filter(|f| filter.keeps(f)).collect(),
+            None => px.flows_since(since, bodies).into_iter().filter(|f| filter.keeps(f)).collect(),
         };
         let mut flows: Vec<_> = if reveal { flows } else { flows.iter().map(sim_netshape::proxy::Flow::redacted).collect() };
         for f in &mut flows {
             f.ws_cursor(after);
         }
-        serde_json::to_value(flows).map_err(|e| e.to_string())
+        let flows = serde_json::to_value(flows).map_err(|e| e.to_string())?;
+        if !page {
+            return Ok(flows);
+        }
+        let mut out = json!({
+            "flows": flows, "first_seq": window.first, "next_seq": window.next,
+            "dropped": if seq.is_some() { 0 } else { window.dropped_since(since) },
+        });
+        if let Some(n) = seq
+            && let Some(why) = window.missing(n)
+        {
+            out["seq_status"] = match window.lookup(n) {
+                sim_netshape::flowpage::Lookup::Dropped => "dropped",
+                _ => "not_yet",
+            }
+            .into();
+            out["note"] = why.into();
+        }
+        Ok(out)
     })
 }
 
 /// `network_har` for the proxy at `key` (the device `device`): writes its log to `path` as a HAR
 /// 1.2 file only its owner can read, and says what it holds and what the log had already dropped.
-/// Bodies only with `bodies: true`, credential headers as sent only with `reveal: true`.
+/// `path` must be absolute. Bodies only with `bodies: true` (which needs `reveal: true`, as
+/// `network_flows` does), credential headers as sent only with `reveal: true`.
 pub(crate) fn har(key: &str, device: &str, p: &Value, missing: &str) -> Result<Value, String> {
     let path = crate::params::need_str(p, "path")?;
+    if !std::path::Path::new(path).is_absolute() {
+        return Err(format!("path must be an absolute path: `{path}`"));
+    }
     let opts = sim_netshape::har::Options {
         bodies: crate::params::opt_bool(p, "bodies")?.unwrap_or(false),
         reveal: crate::params::opt_bool(p, "reveal")?.unwrap_or(false),
     };
+    if opts.bodies && !opts.reveal {
+        return Err("`bodies: true` writes decrypted bodies, which may hold secrets: pass `reveal: true` with it (an MCP client \
+                    confirms that), as network_flows does"
+            .into());
+    }
     let (flows, stats) = with_proxies(|m| m.get(key).map(|px| px.export(opts.bodies))).ok_or_else(|| missing.to_owned())?;
     let har = sim_netshape::har::build(&flows, &stats, device, env!("CARGO_PKG_VERSION"), opts);
     // The bodies are held once more by the proxy's export and by the HAR: free the export, and
@@ -1042,6 +1082,43 @@ pub(crate) mod tests {
         super::with_proxies(|m| m.remove("redact"));
     }
 
+    /// `page: true` says where the log starts and how many flows fell out of it past the cursor,
+    /// names a dropped seq, and `host`/`process` keep only the app's flows.
+    #[test]
+    fn a_page_reports_drops_and_filters_keep_the_apps_flows() {
+        use serde_json::json;
+        use sim_netshape::proxy::{Flow, MAX_FLOWS, Proxy};
+        let dir = sim_core::scratch::Scratch::new("sa-inspect-page");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let px = Proxy::start(dir.join("p.conf")).expect("proxy");
+        for i in 0..MAX_FLOWS + 20 {
+            let mut f = Flow::connection("GET", if i % 10 == 0 { "app.example.com" } else { "daemon.test" }, 443);
+            f.process = Some(if i % 10 == 0 { "MobileSafari" } else { "nsurlsessiond" }.into());
+            px.record_flow(f);
+        }
+        super::with_proxies(|m| m.insert("page".into(), px));
+        let list = |p: serde_json::Value| super::flows("page", &p, "none").expect("flows");
+        // The default answer stays a list.
+        assert_eq!(list(json!({})).as_array().map(Vec::len), Some(MAX_FLOWS));
+        let page = list(json!({"page": true, "since": 5}));
+        assert_eq!((page["first_seq"].as_u64(), page["next_seq"].as_u64(), page["dropped"].as_u64()), (Some(21), Some(521), Some(15)));
+        assert_eq!(page["flows"].as_array().map(Vec::len), Some(MAX_FLOWS));
+        assert_eq!(list(json!({"page": true, "since": 100}))["dropped"], 0);
+        let dropped = list(json!({"page": true, "seq": 3}));
+        assert_eq!((dropped["seq_status"].as_str(), dropped["flows"].as_array().map(Vec::len)), (Some("dropped"), Some(0)));
+        assert!(dropped["note"].as_str().is_some_and(|n| n.contains("dropped")), "{dropped}");
+        assert_eq!(list(json!({"page": true, "seq": 9999}))["seq_status"], "not_yet");
+        assert!(list(json!({"page": true, "seq": 30})).get("seq_status").is_none());
+        // Filters.
+        let mine = list(json!({"host": "example.com"}));
+        assert!(mine.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(|f| f["host"] == "app.example.com")), "{mine}");
+        let safari = list(json!({"process": "safari", "page": true}));
+        assert_eq!(safari["flows"].as_array().map(Vec::len), Some(50));
+        assert_eq!(safari["dropped"], 20, "filters don't hide that flows fell out of the log");
+        assert!(super::flows("page", &json!({"host": ""}), "none").is_err());
+        super::with_proxies(|m| m.remove("page"));
+    }
+
     /// A WebSocket's flow is listed while it is open, with the frames so far and the cursor for
     /// the next read: `frames_after` returns only the frames numbered from it.
     #[test]
@@ -1127,6 +1204,12 @@ pub(crate) mod tests {
         // No proxy, no path, a directory: errors, and no file left behind.
         assert_eq!(super::har("none-such", "dev", &p, "no proxy"), Err("no proxy".into()));
         assert!(super::har("har", "dev", &json!({}), "x").is_err());
+        // A relative path would land in the server's working directory; bodies need reveal, as network_flows' do.
+        let rel = super::har("har", "dev", &json!({"path": "x.har"}), "x").expect_err("relative");
+        assert!(rel.contains("absolute"), "{rel}");
+        assert!(!std::path::Path::new("x.har").exists());
+        let bodies = super::har("har", "dev", &json!({"path": path.to_str(), "bodies": true}), "x").expect_err("bodies");
+        assert!(bodies.contains("reveal: true"), "{bodies}");
         assert!(super::har("har", "dev", &json!({"path": dir.to_str()}), "x").expect_err("dir").contains("directory"));
         let names: Vec<String> =
             std::fs::read_dir(&dir).expect("dir").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
