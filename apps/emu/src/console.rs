@@ -804,6 +804,7 @@ pub fn remove_audio_tee_ring(avd_dir: &std::path::Path) {
     let _ = std::fs::remove_file(avd_dir.join("simee").join(sim_core::audio_tee::file_name(std::process::id())));
 }
 
+const NO_STYLUS: &str = "KO: this device has no stylus device, which the pen's eraser and barrel button need (set hw.stylus=yes in the AVD's config.ini and reboot)";
 const NO_TOUCH: &str = "KO: this device has no touch screen (hw.screen=no-touch)";
 
 /// Commands this console implements (stock names first, then simee extensions).
@@ -1389,11 +1390,15 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
             let Some(inputs) = g.as_ref() else { return "KO: no input devices".into() };
             let Some(touch) = &inputs.touch else { return NO_TOUCH.into() };
             let (w, h) = shown_size(info, inputs.screen);
+            // With a stylus device the pen is its own; without one it rides on the touch screen,
+            // which has no stylus keys (they'd make Gboard treat finger taps as pen taps, #4182).
+            let pen = inputs.stylus.as_ref().unwrap_or(touch);
             match sim_core::stylus::PenSample::parse(&words[1..]) {
+                Ok(s) if inputs.stylus.is_none() && (s.eraser || s.button) => NO_STYLUS.into(),
                 Ok(s) if s.x as u32 >= w || s.y as u32 >= h => format!("KO: ({}, {}) is off the {w}x{h} screen", s.x, s.y),
                 Ok(s) => {
                     let (x, y) = to_scanout(info, s.x, s.y);
-                    touch.pen(sim_core::stylus::PenSample { x, y, ..s });
+                    pen.pen(sim_core::stylus::PenSample { x, y, ..s });
                     "OK".into()
                 }
                 Err(e) => format!("KO: {e}"),
@@ -1685,7 +1690,7 @@ mod tests {
             (None, None)
         };
         *info.inputs.lock().expect("inputs") =
-            Some(Inputs { screen: (720, 1280), touch: th, keyboard: kh, rotary: rh, mouse: mh, touchpad: None });
+            Some(Inputs { screen: (720, 1280), touch: th, keyboard: kh, rotary: rh, mouse: mh, touchpad: None, stylus: None });
         Devices { touch, keyboard, rotary, mouse }
     }
 
@@ -2778,13 +2783,28 @@ mod tests {
     }
 
     #[test]
+    fn with_a_stylus_device_the_pen_is_its_own_and_takes_the_eraser_and_button() {
+        use emu_vmm::virtio::input::{BTN_STYLUS, BTN_TOOL_RUBBER, EV_KEY, STYLUS_NAME};
+        let info = console(FormFactor::Tablet);
+        let devices = attach_inputs(&info, false);
+        let (pen, ph) = Input::new(Kind::Stylus { width: 720, height: 1280 }, STYLUS_NAME);
+        info.inputs.lock().expect("inputs").as_mut().expect("inputs").stylus = Some(ph);
+        for line in ["pen 100 200 down button", "pen 100 200 hover eraser", "pen 100 200 leave"] {
+            assert_eq!(run(&info, line), "OK", "{line}");
+        }
+        let keys: Vec<(u16, i32)> = pen.take_queued().concat().into_iter().filter(|e| e.typ == EV_KEY).map(|e| (e.code, e.value)).collect();
+        assert!(keys.contains(&(BTN_STYLUS, 1)) && keys.contains(&(BTN_TOOL_RUBBER, 1)), "{keys:?}");
+        assert!(devices.touch.expect("touch").take_queued().is_empty(), "nothing on the finger screen");
+    }
+
+    #[test]
     fn pens_hover_touch_and_leave_on_the_screen() {
         use emu_vmm::virtio::input::{
             ABS_MT_POSITION_X, ABS_MT_PRESSURE, ABS_MT_SLOT, ABS_MT_TOOL_TYPE, BTN_TOUCH, EV_ABS, EV_KEY, PEN_SLOT,
         };
         let info = console(FormFactor::Tablet);
         let devices = attach_inputs(&info, false);
-        for line in ["pen 100 200", "pen 100 200 down pressure 200 button", "pen 120 200 move", "pen 120 200 up", "pen 120 200 leave"] {
+        for line in ["pen 100 200", "pen 100 200 down pressure 200", "pen 120 200 move", "pen 120 200 up", "pen 120 200 leave"] {
             assert_eq!(run(&info, line), "OK", "{line}");
         }
         let batches = devices.touch.expect("touch").take_queued();
@@ -2796,6 +2816,11 @@ mod tests {
         assert!(batches[1].contains(&InputEvent::new(EV_ABS, ABS_MT_PRESSURE, 803)));
         assert!(batches[3].contains(&InputEvent::new(EV_ABS, ABS_MT_PRESSURE, 0)), "up lifts to hovering");
         assert!(batches.iter().flatten().all(|e| e.typ != EV_KEY || e.code != BTN_TOUCH), "contact is pressure alone");
+        // The eraser and the barrel button need the stylus device: refused, not dropped.
+        for line in ["pen 1 2 down button", "pen 1 2 hover eraser"] {
+            assert_eq!(run(&info, line), NO_STYLUS, "{line}");
+        }
+        assert!(NO_STYLUS.contains("hw.stylus=yes"));
         assert_eq!(run(&info, "pen 720 10"), "KO: (720, 10) is off the 720x1280 screen");
         assert_eq!(run(&info, "pen 1 2 press"), format!("KO: unknown word 'press' ({})", sim_core::stylus::USAGE));
     }

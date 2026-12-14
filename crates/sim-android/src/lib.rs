@@ -2221,6 +2221,12 @@ impl Device {
     /// with the device), with the codes stock's gRPC `PenEvent` sends, spread over `duration` in
     /// one console session (simee's `pen` command).
     pub fn stylus(&self, samples: &[sim_core::stylus::PenSample], duration: Duration) -> Result<(), String> {
+        if samples.iter().any(|s| s.eraser || s.button) && !self.touch_screen()?.stylus() {
+            return Err(format!(
+                "{} has no stylus device, which the pen's eraser and barrel button need (set hw.stylus=yes in its config.ini and reboot)",
+                self.info.name
+            ));
+        }
         let (w, h) = self.rotation()?.turned(self.screen_size()?);
         if let Some(s) = samples.iter().find(|s| s.x as u32 >= w || s.y as u32 >= h) {
             return Err(format!("({}, {}) is off the {w}x{h} screen", s.x, s.y));
@@ -4679,6 +4685,24 @@ esac
         std::fs::create_dir_all(&d).expect("image dir");
         std::fs::write(d.join("system.img"), b"s").expect("system.img");
         std::fs::write(d.join("source.properties"), format!("AndroidVersion.ApiLevel=34\nSystemImage.TagId={image_tag}\n")).expect("props");
+    }
+
+    #[test]
+    fn the_eraser_and_barrel_button_need_the_stylus_device() {
+        use sim_core::stylus::{PenPhase, PenSample};
+        let f = fixture("stylus");
+        f.android.create("watch", "system-images;android-34;android-wear;arm64-v8a", None).expect("watch");
+        let d = f.android.device("watch").expect("watch");
+        for s in [
+            PenSample { button: true, ..PenSample::new(1, 1, PenPhase::Down) },
+            PenSample { eraser: true, ..PenSample::new(1, 1, PenPhase::Down) },
+        ] {
+            let e = d.stylus(&[s], Duration::ZERO).expect_err("no stylus device");
+            assert!(e.starts_with("watch has no stylus device") && e.contains("hw.stylus=yes"), "{e}");
+        }
+        // A plain pen needs none: it gets as far as asking the device.
+        let e = d.stylus(&[PenSample::new(1, 1, PenPhase::Down)], Duration::ZERO).expect_err("not running");
+        assert!(!e.contains("hw.stylus"), "{e}");
     }
 
     #[test]

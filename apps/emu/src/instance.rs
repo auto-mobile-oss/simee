@@ -542,6 +542,7 @@ impl Instance {
             input: Some((self.avd.lcd().0, self.avd.lcd().1)),
             touch_screen: plan.touch_screen,
             touchpad: plan.touchpad,
+            stylus: plan.stylus,
             dual_mode_mouse: plan.dual_mode_mouse,
             xr: self.xr.clone(),
             sensors: self.sensors.clone(),
@@ -1045,6 +1046,8 @@ pub struct BootPlan {
     pub touch_screen: bool,
     /// A touchpad's size in units (`hw.touchpad0`, the display glasses').
     pub touchpad: Option<(u32, u32)>,
+    /// A stylus device of its own (`hw.stylus`).
+    pub stylus: bool,
     /// The dual-mode mouse: XR images that enable `VirtioDualModeMouse` (the headsets, not the
     /// display glasses), as stock adds it.
     pub dual_mode_mouse: bool,
@@ -1148,6 +1151,7 @@ impl BootPlan {
             sensor_mask: avd.sensor_mask(),
             touch_screen: avd.touch_screen(),
             touchpad: avd.touchpad(),
+            stylus: avd.stylus(),
             dual_mode_mouse: xr && avd.image_feature("VirtioDualModeMouse").unwrap_or(true),
             pipe_gles: pipe_gles(avd),
             x86: avd.is_x86_64(),
@@ -1311,6 +1315,9 @@ impl BootPlan {
         }
         if self.touchpad.is_some() {
             out.push("virtio-input: touchpad");
+        }
+        if self.stylus {
+            out.push("virtio-input: stylus");
         }
         match (self.renderer.is_some(), self.pipe_gles) {
             (true, false) => out.push("virtio-gpu (gfxstream), goldfish address space"),
