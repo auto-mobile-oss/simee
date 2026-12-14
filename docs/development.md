@@ -1198,6 +1198,17 @@ there. Nothing closes the issue when main turns green: whoever fixes main closes
 its stub-`gh` test (`scripts/ci/test-main-red-issue.sh`, in `scripts/check.sh` and `cargo xtask
 check`) are in; the `workflow_run` workflow that calls it is the remaining step of #3866.
 
+### A red pull request when main was red the same way
+
+When a pull request's CI goes red, `stale-base.yml` compares its failed jobs with main's CI at the
+PR's merge base and at main's head (the same job; and a test both name, where both name some). On a
+match the PR gets one comment, updated in place, naming main's run and the open `Main is red: CI`
+issue, and the `red-from-main` label (created if missing). When main's CI goes green,
+`ci-refresh.yml` comments "main is green again; update this branch" on each labeled PR, oldest first,
+at most ten per run, and removes the label. It doesn't update the branch itself: a push made with the
+workflow's token starts no CI, and the repository has no App token. Both run
+`scripts/ci/stale_base.py` (`python3 -I`), tested by `scripts/ci/test-stale-base.sh` (#4217).
+
 ## Running one job at a commit
 
 Bisecting a red main needs one job at one commit, without a push. `ci.yml`, `windows.yml` and the
