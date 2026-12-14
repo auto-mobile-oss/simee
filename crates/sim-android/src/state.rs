@@ -95,7 +95,7 @@ pub fn demo_clock(time: &str) -> Option<String> {
 /// A shell's output as an error when a command in it said it failed (`am` prints an exception,
 /// `settings` an error, and the shell may still exit 0).
 fn said_failed(what: &str, out: &str) -> Result<(), String> {
-    match out.lines().map(str::trim).find(|l| l.starts_with("Error") || l.starts_with("Exception") || l.contains("Exception:")) {
+    match sim_core::shell_error::cause(out) {
         Some(line) => Err(format!("{what}: {line}")),
         None => Ok(()),
     }
@@ -157,8 +157,15 @@ impl Adb {
                 foreground_package(&out).ok_or("no app is in the foreground; give `bundle_id`")?
             }
         };
-        let out = self.shell(&format!("am send-trim-memory {package} RUNNING_CRITICAL"), self.deadlines.query)?;
-        said_failed("memory warning", &out)?;
+        // A process already at this level or past it refuses a repeat, but it has the warning:
+        // `am` says so on a non-zero exit (the error text) or an exit 0 (the output).
+        let out = match self.shell(&format!("am send-trim-memory {package} RUNNING_CRITICAL"), self.deadlines.query) {
+            Err(e) if sim_core::shell_error::trim_already_applied(&e) => return Ok(package),
+            other => other?,
+        };
+        if !sim_core::shell_error::trim_already_applied(&out) {
+            said_failed("memory warning", &out)?;
+        }
         Ok(package)
     }
 
@@ -287,6 +294,10 @@ case "$2" in
   "dumpsys gfxinfo com.example.app reset") ;;
   "dumpsys gfxinfo "*) echo "No process found for: ${2#dumpsys gfxinfo }";;
   "am send-trim-memory com.example.app RUNNING_CRITICAL"|"am send-trim-memory com.android.systemui RUNNING_CRITICAL") ;;
+  "am send-trim-memory com.example.again RUNNING_CRITICAL")
+    echo "Exception occurred while executing 'send-trim-memory':" >&2
+    echo "java.lang.IllegalArgumentException: Unable to set a higher trim level than current level" >&2
+    echo "	at android.os.Binder.execTransact(Binder.java:1365)" >&2; exit 255;;
   "am send-trim-memory "*)
     proc="${2#am send-trim-memory }"
     echo "Exception occurred while executing 'send-trim-memory':" >&2
@@ -448,12 +459,13 @@ esac
         );
         let unknown = adb.memory_warning(Some("com.example.gone")).expect_err("no such process");
         assert!(unknown.ends_with("Unknown process: com.example.gone"), "{unknown}");
+        assert_eq!(adb.memory_warning(Some("com.example.again")).as_deref(), Ok("com.example.again"), "a repeat succeeds");
         let bad = adb.memory_warning(Some("com.example;reboot")).expect_err("not a package");
         assert!(bad.contains("isn't a package name"), "{bad}");
         std::fs::write(f.root.join("sdk/platform-tools/nofg"), "").expect("no foreground");
         let none = adb.memory_warning(None).expect_err("nothing in front");
         assert_eq!(none, "no app is in the foreground; give `bundle_id`");
-        assert_eq!(f.shells().len(), 5, "the bad name never reached adb");
+        assert_eq!(f.shells().len(), 6, "the bad name never reached adb");
     }
 
     #[test]

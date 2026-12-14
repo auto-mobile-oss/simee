@@ -116,6 +116,14 @@ impl FontSize {
             .ok_or_else(|| format!("unknown size `{size}` ({}, 0-11, or reset)", CONTENT_SIZES.join(", ")))
     }
 
+    /// The iOS size name it asks for; `None` for a reset.
+    pub fn name(self) -> Option<&'static str> {
+        match self {
+            FontSize::Category(i) => Some(CONTENT_SIZES[i]),
+            FontSize::Reset => None,
+        }
+    }
+
     /// The scale it puts in place.
     pub fn scale(self) -> f64 {
         match self {
@@ -148,6 +156,11 @@ pub fn parse_font_scale(out: &str) -> Result<Option<f64>, String> {
         "null" | "" => Ok(None),
         word => word.parse::<f64>().map(Some).map_err(|_| format!("font_scale reads `{word}`, not a number")),
     }
+}
+
+/// Every iOS size that has `scale`, smallest first: more than one where sizes share a scale.
+pub fn sizes_of_scale(scale: f64) -> Vec<&'static str> {
+    FONT_SCALES.iter().zip(CONTENT_SIZES).filter(|(s, _)| (**s - scale).abs() < 1e-6).map(|(_, n)| *n).collect()
 }
 
 /// The iOS size a font scale is (the smallest of those that share it), if it is one of them.
