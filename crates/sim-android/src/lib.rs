@@ -2654,6 +2654,7 @@ impl Device {
 
     /// Simulated location.
     pub fn set_location(&self, latitude: f64, longitude: f64) -> Result<(), String> {
+        sim_core::input_check::location(latitude, longitude)?;
         // The console takes longitude first.
         self.console(&[format!("geo fix {longitude} {latitude}")]).map(drop)
     }

@@ -467,7 +467,7 @@ fn debug(android: &Android, d: &sim_android::Device, method: &str, p: &Value) ->
                 (Some(_), Some(_)) => Err("give `pid` or `bundle_id`, not both".into()),
                 (None, Some(package)) => d.adb(android)?.terminate(package).map(|()| Value::Null),
                 (Some(pid), None) => {
-                    let signal = p.get("signal").and_then(Value::as_i64).unwrap_or(15);
+                    let signal = sim_core::input_check::signal(p.get("signal"), sim_core::input_check::Os::Linux)?;
                     d.adb(android)?.kill(pid, signal, force).map(|()| Value::Null)
                 }
                 (None, None) => Err("give `pid` (a signal) or `bundle_id` (an app stop)".into()),
