@@ -1211,11 +1211,9 @@ workflow's token starts no CI, and the repository has no App token. Both run
 
 ## Running one job at a commit
 
-Bisecting a red main needs one job at one commit, without a push. `ci.yml`, `windows.yml` and the
-`post-merge-*.yml` workflows take two inputs, `jobs` (a comma list of job ids, no spaces; empty or
-`all` runs everything) and `ref` (a branch, tag or commit; default: the workflow's ref), on both
-`workflow_dispatch` (the "Run workflow" button, Actions write) and `repository_dispatch` (Contents
-write, which an agent session has):
+Bisecting a red main needs one job at one commit, without a push. `ci-dispatch.yml` runs any job
+of `ci.yml`, `windows.yml` or a `post-merge-*.yml` workflow that way, by `repository_dispatch`
+(Contents write, which an agent session has) or its "Run workflow" button (`workflow`, `jobs`, `ref`):
 
 ```bash
 scripts/ci/dispatch.sh ci linux <sha>            # only `linux`, at <sha>
@@ -1223,25 +1221,31 @@ scripts/ci/dispatch.sh windows windows <branch>
 scripts/ci/dispatch.sh post-merge-kvm-x86 kvm-x86 <sha>
 ```
 
-- Every job has an `if:` that skips it when it isn't listed. `plan` and `mac-route` always run
+`jobs` is a comma list of job ids, no spaces (empty or `all`: every job); `ref` is a branch, tag or
+commit (default: the workflow's ref). The run summary names the workflow, jobs and ref.
+
+- **It never writes the required `ci-ok`.** `ci-dispatch.yml` calls the workflow (`workflow_call`,
+  inputs `jobs` and `ref`) instead of triggering it, so every check is named for its caller:
+  `dispatch-ci / linux`, `dispatch-ci / ci-ok`. A dispatch can therefore run any subset, at any
+  ref, on a pull request's branch or on main, without replacing that commit's real `ci-ok` (a
+  skipped required check would count as passing, so skipping it wouldn't do). `ci.yml` itself has no
+  dispatch trigger but the plain "Run workflow" (everything, at the branch's own commit).
+- **Every job has an `if:`** that skips it when it isn't listed. `plan` and `mac-route` always run
   (the others read their outputs).
-- `ci-ok` is the required check and sits on the run's commit, so on a dispatch it passes only for
-  `jobs` empty or `all` at that commit (`ref` empty or its SHA); anything else fails it, so a
-  partial or other-ref run can't turn a pull request's head green. The verdict of a dispatch is the
-  `dispatch-result` job (`scripts/ci/dispatch-verdict.sh`): green when every job asked for ran and
-  passed, red for a failed one, an unknown job id (it lists the known ones) or a run that matched
-  no job. Read that job, not `ci-ok`, for a dispatch; a `repository_dispatch` of a partial run
-  leaves a red `ci-ok` on the default branch's head, beside main's own.
-- A dispatched run's concurrency group is its run id, so it never cancels or waits for main's run
-  (or another dispatch), and it saves no cache (`save-if` and the Gradle save are off for it).
-- A dispatch runs the default branch's workflow file on the ref's tree, so a commit older than a
-  script that file calls fails at that step. For those, push a branch at the commit and use
-  "Run workflow" with that branch selected: it runs the branch's own workflow file.
+- **The verdict is `dispatch-ci / ci-ok`** (`scripts/ci/dispatch-verdict.sh`): green when every
+  job asked for passed, so `linux` alone can pass without `lint-test`. It fails for a failed job, an
+  unknown job id (it lists the known ones) and a run that matched no job.
+- A dispatched run has a group of its own (`ci-<run id>`), so it never cancels or waits for main's
+  run, and it saves no cache. `dispatch-ci` holds `actions: write` only because a called job can't
+  ask for more than its caller (`cache-usage` has it, and runs on pushes alone).
+- A dispatch runs the default branch's workflow files on the ref's tree, so a commit older than a
+  script one of them calls fails at that step. For those, push a branch at the commit and use the
+  workflow's own "Run workflow" with that branch selected: it runs the branch's workflow file.
 - Pull-request, merge-queue, push and nightly runs are unchanged: the filters are true for them.
 - On a push to main, `ci-ok`'s summary (`scripts/ci/main-range.sh`) lists the merges the run
   covers (the previous finished main run's SHA to this one, a coalesced run covers several), that
-  run's verdict, and the `dispatch.sh` commands that bisect it. It is advisory and never changes
-  `ci-ok`'s result.
+  run's verdict, any earlier run still going or cancelled, and the `dispatch.sh` commands that
+  bisect it. It is advisory and never changes `ci-ok`'s result.
 
 ## CI cache
 

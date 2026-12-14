@@ -8,6 +8,9 @@ on:
   # requests would, scoped by the group's base and head, and reports `ci-ok`, the required check.
   merge_group:
   workflow_dispatch:
+  # `ci-dispatch.yml` runs any of this workflow's jobs at any commit by calling it, so the run's
+  # checks are named `dispatch-ci / <job>` and never replace a pull request's required `ci-ok`.
+  workflow_call:
     inputs:
       jobs:
         description: "Comma-separated job ids to run alone (no spaces), or all"
@@ -15,11 +18,9 @@ on:
         default: all
         type: string
       ref:
-        description: "Branch, tag or commit to check out (default: the workflow's ref)"
+        description: "Branch, tag or commit to check out (default: the caller's ref)"
         required: false
         type: string
-  repository_dispatch:
-    types: [ci]
   # Nightly, on main: the macOS jobs a pull request doesn't run (`lint-intel`, `emu-release`) and
   # the full-scope `lint-test` (the full macOS safety net: a push to main runs no macOS job), on
   # the owner's Mac, hosted when none is online; a red one opens an issue (`nightly-red`).
@@ -957,7 +958,7 @@ jobs:
       # On main: which merges this run covers (a run coalesces several), the previous verdict and the
       # commands that bisect it, in the run summary (scripts/ci/main-range.sh). Advisory: it never
       # changes this job's result.
-      - if: always() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
+      - if: always() && (github.event_name == 'push' && github.ref == 'refs/heads/main' || contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -972,21 +973,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: bash scripts/ci/main-range.sh
-      # `ci-ok` is the required check and attaches to the run's commit, so a dispatch may turn it
-      # green only when it ran everything at that commit; a partial or other-ref run reports its
-      # verdict in `dispatch-result` instead (scripts/ci/dispatch-verdict.sh, #4216).
+      # A dispatched run (ci-dispatch.yml calls this workflow, so this job is `dispatch-ci / ci-ok`,
+      # never the required `ci-ok`) is green when every job asked for passed: it fails a run that
+      # matched no job and an unknown job id (scripts/ci/dispatch-verdict.sh, #4216).
       - if: contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
         env:
-          EVENT: ${{ github.event_name }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
           DISPATCH_JOBS: ${{ inputs.jobs || github.event.client_payload.jobs }}
-          DISPATCH_REF: ${{ inputs.ref || github.event.client_payload.ref }}
-        run: bash scripts/ci/dispatch-verdict.sh ci-ok
+        run: bash scripts/ci/dispatch-verdict.sh
       # A skipped `lint-test` passes only when `plan` said no macOS job was needed: a push to
-      # main runs none, and any other event runs it when one of these four scopes is set.
+      # main runs none, a dispatch runs the jobs it names, and any other event runs it when one of
+      # these four scopes is set.
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
           MAC_RESULT: ${{ needs.lint-test.result }}
-          MAC_WANTED: ${{ github.event_name != 'push' && (needs.plan.outputs.mac == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true' || needs.plan.outputs.ondevice == 'true') }}
+          MAC_WANTED: ${{ github.event_name != 'push' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && (needs.plan.outputs.mac == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true' || needs.plan.outputs.ondevice == 'true') }}
         run: |
           echo "$RESULTS"
           if [ "$MAC_RESULT" = skipped ] && [ "$MAC_WANTED" = true ]; then
@@ -996,22 +997,3 @@ jobs:
           for r in $RESULTS; do
             case $r in success | skipped) ;; *) exit 1 ;; esac
           done
-
-  # The verdict of a dispatched run (`jobs`, `ref`): green when every job asked for passed. Not the
-  # required `ci-ok`, which a partial run can't be (a skipped job would read as passed). Names an
-  # unknown job id, and fails a run that matched no job.
-  dispatch-result:
-    if: always() && contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
-    needs: [plan, mac-route, checks, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, ondevice-android, mac-cross-lint, lint-test, lint-intel, emu-release]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts/ci/dispatch-verdict.sh
-          sparse-checkout-cone-mode: false
-      - env:
-          NEEDS_JSON: ${{ toJSON(needs) }}
-          DISPATCH_JOBS: ${{ inputs.jobs || github.event.client_payload.jobs }}
-        run: bash scripts/ci/dispatch-verdict.sh result

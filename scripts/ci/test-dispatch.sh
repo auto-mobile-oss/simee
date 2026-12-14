@@ -90,44 +90,53 @@ J
 sum=$(NEEDS_JSON='{}' GITHUB_STEP_SUMMARY=$work/sum3 bash "$here/main-range.sh" && cat "$work/sum3")
 check "the base skips a run still going and names it" "$(has "$sum" 'https://x/runs/49')$(has "$sum" 'Previous finished main run: **success**' | sed 's/^ok$//')"
 
-# --- dispatch-verdict.sh
-v() { # mode, then the env
-  local mode=$1
-  shift
-  env -i PATH="$PATH" "$@" bash "$here/dispatch-verdict.sh" "$mode" >"$work/v.out" 2>&1
+# --- dispatch-verdict.sh (the dispatched `ci-ok`)
+v() {
+  env -i PATH="$PATH" "$@" bash "$here/dispatch-verdict.sh" >"$work/v.out" 2>&1
 }
-v ci-ok GITHUB_SHA=abc DISPATCH_JOBS= DISPATCH_REF=
-rc=$?
-check "ci-ok: a full dispatch at the run's own commit may pass" "$([ $rc = 0 ] && echo ok)"
-v ci-ok GITHUB_SHA=abc DISPATCH_JOBS=all DISPATCH_REF=abc
-rc=$?
-check "ci-ok: ref equal to the run's SHA may pass" "$([ $rc = 0 ] && echo ok)"
-v ci-ok GITHUB_SHA=abc DISPATCH_JOBS=linux
-rc=$?
-check "ci-ok: a partial dispatch fails" "$([ $rc = 1 ] && echo ok)"
-v ci-ok GITHUB_SHA=abc DISPATCH_JOBS=all DISPATCH_REF=def
-rc=$?
-check "ci-ok: another ref fails even with every job" "$([ $rc = 1 ] && echo ok)"
 ok='{"plan":{"result":"success"},"mac-route":{"result":"success"},"linux":{"result":"success"},"lint-test":{"result":"skipped"}}'
-v result DISPATCH_JOBS=linux NEEDS_JSON="$ok"
+v DISPATCH_JOBS=linux NEEDS_JSON="$ok"
 rc=$?
-check "result: the jobs asked for passed, a skipped lint-test is not wanted" "$([ $rc = 0 ] && echo ok)"
-v result DISPATCH_JOBS=linux NEEDS_JSON='{"plan":{"result":"success"},"linux":{"result":"failure"}}'
+check "a subset (linux alone) passes, a skipped lint-test is not wanted" "$([ $rc = 0 ] && echo ok)"
+v DISPATCH_JOBS= NEEDS_JSON="$ok"
 rc=$?
-check "result: a failed job fails" "$([ $rc = 1 ] && echo ok)"
-v result DISPATCH_JOBS=linux NEEDS_JSON='{"plan":{"result":"success"},"mac-route":{"result":"success"},"linux":{"result":"skipped"}}'
+check "an empty jobs list means all" "$([ $rc = 0 ] && echo ok)"
+v DISPATCH_JOBS=linux NEEDS_JSON='{"plan":{"result":"success"},"linux":{"result":"failure"}}'
 rc=$?
-check "result: no job ran fails (plan and mac-route don't count)" "$([ $rc = 1 ] && echo ok)"
-v result DISPATCH_JOBS=linux,lnux NEEDS_JSON="$ok"
+check "a failed job fails" "$([ $rc = 1 ] && echo ok)"
+v DISPATCH_JOBS=linux NEEDS_JSON='{"plan":{"result":"success"},"mac-route":{"result":"success"},"linux":{"result":"skipped"}}'
 rc=$?
-check "result: an unknown job id fails and lists the known ones" "$([ $rc = 1 ] && echo ok)$(has "$(cat "$work/v.out")" "unknown job id 'lnux'" | sed 's/^ok$//')"
-# The known list is the ci.yml jobs that test `inputs.jobs` (mac-route and plan always run).
+check "no job ran fails (plan and mac-route don't count)" "$([ $rc = 1 ] && echo ok)"
+v DISPATCH_JOBS=linux,lnux NEEDS_JSON="$ok"
+rc=$?
+check "an unknown job id fails and lists the known ones" "$([ $rc = 1 ] && echo ok)$(has "$(cat "$work/v.out")" "unknown job id 'lnux'" | sed 's/^ok$//')"
+
+# --- the workflows: a dispatch never writes the required `ci-ok`
 root=$(cd "$here/../.." && pwd)
-wf=$(grep -o "',[a-z0-9-]*,'))" "$root/.github/workflows/ci.yml" | tr -d "',)" | sort -u | tr '\n' ' ')
+wfs=$root/.github/workflows
+ci=$(cat "$wfs/ci.yml")
+dispatch=$(cat "$wfs/ci-dispatch.yml")
+# The known list is the ci.yml jobs that test `inputs.jobs` (mac-route and plan always run).
+wf=$(grep -o "',[a-z0-9-]*,'))" "$wfs/ci.yml" | tr -d "',)" | sort -u | tr '\n' ' ')
 list=$(sed -n 's/^known="\(.*\)"$/\1/p' "$here/dispatch-verdict.sh" | tr ' ' '\n' | sort | tr '\n' ' ')
 check "the known job ids are the jobs ci.yml filters on" "$([ "$wf" = "$list" ] && echo ok || echo "$wf != $list")"
-# ci-ok runs the full-run check on a dispatch.
-check "ci.yml: ci-ok runs dispatch-verdict.sh ci-ok on a dispatch" "$(has "$(cat "$root/.github/workflows/ci.yml")" 'bash scripts/ci/dispatch-verdict.sh ci-ok')"
+# ci.yml is not itself triggered by repository_dispatch, and its workflow_dispatch takes no inputs
+# a run could use to write `ci-ok` on a chosen commit: a dispatch calls it from ci-dispatch.yml.
+on_block=$(sed -n '/^on:/,/^concurrency:/p' "$wfs/ci.yml")
+check "ci.yml has no repository_dispatch trigger" "$([[ $on_block != *repository_dispatch:* ]] && echo ok)"
+check "ci.yml is callable" "$(has "$on_block" 'workflow_call:')"
+check "ci-dispatch.yml calls ci.yml" "$(has "$dispatch" 'uses: ./.github/workflows/ci.yml')"
+# No job of ci-dispatch.yml is named `ci-ok`, nor sets a `name:` that could collide: a called job's
+# check is "<caller job> / <job>".
+check "no job of ci-dispatch.yml is called ci-ok" "$([[ $(grep -E '^  [a-z0-9-]+:$' "$wfs/ci-dispatch.yml") != *'ci-ok:'* ]] && echo ok)"
+check "no job of ci-dispatch.yml sets a name" "$(! grep -qE '^    name:' "$wfs/ci-dispatch.yml" && echo ok)"
+check "ci-ok runs the dispatch verdict on a dispatch" "$(has "$ci" 'bash scripts/ci/dispatch-verdict.sh')"
+check "ci-ok's lint-test wanted check is off for a dispatch" "$(has "$ci" "MAC_WANTED: \${{ github.event_name != 'push' && !contains(fromJSON('[\"workflow_dispatch\",\"repository_dispatch\"]'), github.event_name)")"
+# Every event type dispatch.sh accepts is one ci-dispatch.yml listens for, and a choice it offers.
+for w in ci windows post-merge-desktop-linux post-merge-desktop-windows post-merge-kvm-x86 post-merge-mediamtx; do
+  check "ci-dispatch.yml handles $w" "$(has "$dispatch" "- $w")$(has "$dispatch" "== '$w'" | sed 's/^ok$//')"
+  check "dispatch.sh accepts $w" "$(has "$(cat "$here/dispatch.sh")" "$w")"
+done
 
 [ "$fails" = 0 ] || {
   echo "$fails failed"
