@@ -49,9 +49,39 @@ pub fn injected(direct: impl FnOnce() -> Option<Read>, spawn: impl FnOnce() -> b
     }
 }
 
+/// What `network_shape` and `network_clear` say about the shaper's injection once they ran, from
+/// the device as it is: launchd's environment and the SpringBoard's (#4192).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Injection {
+    /// The shaper is in launchd's `DYLD_INSERT_LIBRARIES` (what `network_state` reports).
+    pub injected: bool,
+    /// The device was booted with the shaper (a `boot` injection).
+    pub boot_injected: bool,
+    /// The call asked for the injection gone, a boot injection stays until the device reboots.
+    pub reboot_required: bool,
+}
+
+/// The injection as read, given whether the call asked for it removed (`inject: false`, or a
+/// clear): a boot injection can't be removed live, so it asks for a reboot.
+pub fn injection(launchd_injected: bool, boot_injected: bool, removal_asked: bool) -> Injection {
+    Injection { injected: launchd_injected || boot_injected, boot_injected, reboot_required: removal_asked && boot_injected }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_injection_is_what_the_device_has_and_a_boot_one_needs_a_reboot_to_go() {
+        let none = injection(false, false, true);
+        assert_eq!((none.injected, none.boot_injected, none.reboot_required), (false, false, false));
+        // inject:false after a boot injection: still injected, said so.
+        let kept = injection(false, true, true);
+        assert_eq!((kept.injected, kept.boot_injected, kept.reboot_required), (true, true, true));
+        // A launchd injection was asked for and is there; a boot one asked for stays no reboot.
+        assert!(!injection(true, false, true).reboot_required);
+        assert!(!injection(true, true, false).reboot_required);
+    }
 
     #[test]
     fn a_value_wins() {

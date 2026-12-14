@@ -425,6 +425,25 @@ fn boot_injected(device: &Device) -> bool {
     device_tree(&device.info().udid).is_ok_and(|tree| springboard_inserts(&tree, &dylib.display().to_string()))
 }
 
+/// Whether the shaper is in the device's launchd `DYLD_INSERT_LIBRARIES`. One service call
+/// (~1 ms); the in-device `launchctl` (hundreds of ms) only when the host's service lacks it.
+fn launchd_injected(device: &Device) -> bool {
+    sim_core::device_getenv::injected(
+        || device.getenv("DYLD_INSERT_LIBRARIES").ok(),
+        || {
+            let args = ["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()];
+            crate::launchctl_helper::run(device, &args, &[], crate::launchd_env::TIMEOUT)
+                .map(|(stdout, _)| sim_core::device_getenv::shaper_inserted(&stdout))
+                .unwrap_or(false)
+        },
+    )
+}
+
+/// The device's injection as it is now; `removal_asked` when the call wanted it gone.
+fn injection_of(device: &Device, removal_asked: bool) -> sim_core::device_getenv::Injection {
+    sim_core::device_getenv::injection(launchd_injected(device), boot_injected(device), removal_asked)
+}
+
 /// Whether the SpringBoard (or PineBoard) among `tree` was started with `dylib` inserted, read
 /// from its `KERN_PROCARGS2` environment.
 fn springboard_inserts(tree: &[i32], dylib: &str) -> bool {
@@ -5544,6 +5563,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let udid = info.udid;
             end_hinge(&udid);
             s.ctx()?.delete(&d).map_err(err)?;
+            // The shaper's profile goes with its device.
+            let _ = sim_netshape::remove_profile(&udid);
             crate::camera::ios_stopped(&udid);
             forget_vision(&udid);
             // The service leaves launchd_sim's directory (its log, ~1-3 MB, and the disables)
@@ -6254,7 +6275,6 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 None | Some(Value::Bool(false)) => "none",
                 Some(other) => return Err(format!("inject must be true, false, \"launchd\" or \"boot\", not {other}")),
             };
-            let inject = inject_mode != "none";
             let (mut path, mut port) = (std::path::PathBuf::new(), None);
             for step in shape_steps(inject_mode, use_proxy, d.state() == DeviceState::Booted) {
                 match step {
@@ -6282,7 +6302,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     ShapeStep::Inject => device_inject(&d, true)?,
                 }
             }
-            Ok(json!({"profile": profile, "proxy_port": port, "injected": inject, "inject_mode": inject_mode, "profile_path": path}))
+            // The answer is the device's, read after the change: `inject: false` leaves what was there.
+            let now = injection_of(&d, inject_mode == "none");
+            Ok(json!({
+                "profile": profile, "proxy_port": port, "injected": now.injected, "inject_mode": inject_mode,
+                "boot_injected": now.boot_injected, "reboot_required": now.reboot_required, "profile_path": path
+            }))
         }
         "network_state" => {
             let udid = s.device(p)?.info().udid;
@@ -6290,15 +6315,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let device = s.device(p)?;
             // One service call (~1 ms); the in-device `launchctl` (hundreds of ms) only when the
             // host's service lacks it.
-            let inject = sim_core::device_getenv::injected(
-                || device.getenv("DYLD_INSERT_LIBRARIES").ok(),
-                || {
-                    let args = ["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()];
-                    crate::launchctl_helper::run(&device, &args, &[], crate::launchd_env::TIMEOUT)
-                        .map(|(stdout, _)| sim_core::device_getenv::shaper_inserted(&stdout))
-                        .unwrap_or(false)
-                },
-            );
+            let inject = launchd_injected(&device);
             let mut out = json!({"profile": sim_netshape::read_profile(&udid), "proxy_port": port, "injected": inject, "boot_injected": boot_injected(&s.device(p)?)});
             if let (Some(o), Value::Object(i)) = (out.as_object_mut(), inspect_state(&s.device(p)?, &udid)) {
                 o.extend(i);
@@ -6360,7 +6377,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let inject = device_inject(&d, false);
             with_proxies(|m| m.remove(&udid));
             crate::inspect::set_owned(&udid, false);
-            inspection.and(proxy).and(inject).map(|()| Value::Null)
+            // A boot injection stays until the device reboots: say so rather than answer nothing.
+            let now = injection_of(&d, true);
+            inspection.and(proxy).and(inject)?;
+            Ok(serde_json::to_value(now).map_err(err)?)
         }
         "audio_state" => {
             let d = s.device(p)?;
