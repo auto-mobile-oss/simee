@@ -267,7 +267,7 @@ pub use sim_camera::device::DeviceKind;
 /// server's resource reads and subscriptions send it: they run without the agent asking.
 pub const PASSIVE: &str = "_passive";
 
-/// The parameter that asks for the recording note in a result ([`failure`]): off by default.
+/// The parameter that asks for the recording note in a result (the result envelope, #4119): off by default.
 pub use failure::RECORDING_HINT;
 
 /// simee's state directory: the folder [`use_state_dir`] gave this process, else
