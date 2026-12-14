@@ -78,6 +78,8 @@ const NO_CONTAINER: &str = "no such container";
 pub const MAX_READ: usize = 128 << 20;
 /// What is kept of a stream that only says what went wrong.
 const ERR_CAP: usize = 64 << 10;
+/// How old (minutes) another call's `.simee-write-*` dir must be before a write sweeps it away.
+const STALE_MINUTES: u32 = 5;
 
 /// What a file call may do beyond reaching the files. The default: nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -610,7 +612,9 @@ impl Adb {
                 format!("cd -P \"$h\" 2>/dev/null && [ \"$(pwd -P)\" = \"$h\" ] && {} && rm -rf {tmp}; ", mine(&tmp)),
             )
         } else {
-            (String::new(), String::new())
+            // Through run-as the dir is the app's own: a failure before the trap removes it if it
+            // is still at its name.
+            (String::new(), format!("cd -P \"$h\" 2>/dev/null && [ \"$(pwd -P)\" = \"$h\" ] && rm -rf {tmp}; "))
         };
         // Into the temp dir, refusing one that isn't the dir made there (moved aside, a symlink or
         // another dir in its place, the app's own as root); from inside, `..` is the target's dir,
@@ -626,12 +630,29 @@ impl Adb {
         // the last byte, so its status says nothing and the finish's byte count and digest are the check. HUP
         // is ignored so the shell lives to write `.err`, and `cat` (which inherits it) drains
         // what is buffered.
+        // Temp dirs of earlier calls that were never removed (the shell was killed before its
+        // trap ran, or the device went away), at least `STALE_MINUTES` old so a call still running
+        // in this directory is left alone; as root only those root made, as for the current one.
+        let sweep = {
+            let stale = mine("\"$d\"");
+            let check = if access.is_root() { format!(" && {stale}") } else { String::new() };
+            format!(
+                "for d in ./.simee-write-*; do [ \"$d\" != {tmp} ] && [ -d \"$d\" ] && [ ! -L \"$d\" ] \
+                 && [ -n \"$(find \"$d\" -maxdepth 0 -mmin +{STALE_MINUTES} 2>/dev/null)\" ]{check} && rm -rf \"$d\"; done 2>/dev/null; :"
+            )
+        };
+        // HUP is ignored from the first command: a pty the host closes right after the last byte
+        // must not end the shell before it has made, filled and checked its temp dir.
         let upload = format!(
-            "{here}; umask 077; mkdir {tmp} || exit 1; {inside}; set -C; trap '' HUP; {{ umask {:03o}; cat > {tmp}; }} 2> ./.err",
+            "trap '' HUP; {here}; {sweep}; umask 077; mkdir {tmp} || exit 1; {inside}; set -C; {{ umask {:03o}; cat > {tmp}; }} 2> ./.err",
             !mode & 0o777
         );
+        // Whatever the upload or the finish says, the temp dir is removed before the call returns.
+        let cleanup = |access: &Access| {
+            let _ = self.script(access, &loc, &format!("{here}; {inside}; {clean}"));
+        };
         if let Err(e) = self.exec_in(&access.wrap(&upload), bytes) {
-            let _ = self.script(&access, &loc, &format!("{here}; {inside}; {clean}"));
+            cleanup(&access);
             return Err(e);
         }
         let len = bytes.len();
@@ -659,7 +680,11 @@ impl Adb {
             "; [ -d {up} ] && {{ echo 'Is a directory' >&2; exit 1; }}; : > ./.probe; \
              if mv -T ./.probe ./.probed 2>/dev/null; then mv -fT {tmp} {up}; else mv -f {tmp} {up}; fi || exit 1"
         ));
-        self.script(&access, &loc, &finish).map(|_| ())
+        let done = self.script(&access, &loc, &finish).map(|_| ());
+        if done.is_err() {
+            cleanup(&access);
+        }
+        done
     }
 
     /// Removes a file, a symlink (not what it points at) or a directory tree; never the
@@ -1474,7 +1499,7 @@ mod tests {
             .filter(|c| c.starts_with("exec-in "))
             .map(|c| {
                 assert!(c.contains("set -C"), "made with O_EXCL: {c}");
-                let name = c.split(".simee-write-").nth(1).expect("temp name");
+                let name = c.split("mkdir ./.simee-write-").nth(1).expect("temp name");
                 name.chars().take_while(char::is_ascii_hexdigit).collect()
             })
             .collect();
@@ -1740,6 +1765,25 @@ mod tests {
         // `printf '' | cksum` and `printf 123456789 | cksum`.
         assert_eq!(posix_cksum(b""), 4_294_967_295);
         assert_eq!(posix_cksum(b"123456789"), 930_766_865);
+    }
+
+    // A temp dir an earlier call never removed (its shell was killed) is swept by the next write
+    // in that directory once it is old; a fresh one, which may be a call still running, stays.
+    #[test]
+    fn a_write_sweeps_stale_temp_dirs_but_not_fresh_ones() {
+        let f = fixture("sweep", Root::None);
+        let dir = f.fake.on_device(NOTES).parent().expect("dir").to_path_buf();
+        for name in [".simee-write-0ld", ".simee-write-fresh"] {
+            std::fs::create_dir(dir.join(name)).expect("dir");
+            std::fs::write(dir.join(name).join("payload"), b"left").expect("payload");
+        }
+        let old =
+            std::process::Command::new("touch").args(["-t", "200001010000"]).arg(dir.join(".simee-write-0ld")).status().expect("touch");
+        assert!(old.success());
+        f.adb.write_file(NOTES, b"changed", NONE).expect("write");
+        assert_eq!(std::fs::read(f.fake.on_device(NOTES)).expect("file"), b"changed");
+        let left: Vec<String> = names(&dir).into_iter().filter(|n| n.starts_with(".simee-")).collect();
+        assert_eq!(left, [".simee-write-fresh"], "{left:?}");
     }
 
     // Finding 5: `adb exec-in` carries no exit status back, so an upload that fails on the
