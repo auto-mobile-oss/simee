@@ -7085,6 +7085,7 @@ mod tests {
                 }
                 _ => {}
             }
+            takes_only(method, &mut p);
             let result = crate::methods::call(&mut s, method, &p);
             let seen = seen.lock().expect("seen").clone();
             opened.push((*method, seen, result.err().unwrap_or_default()));
@@ -7094,6 +7095,14 @@ mod tests {
 
     // Which methods connect to the service: lists every host checks (`ios_service.rs`, #1612).
     use crate::ios_service::{NO_SERVICE, WHEN_SIMULATORS_RUN};
+
+    /// Keeps the keys of `p` that `method` takes, by the dispatcher's own check (`check_known`, #4204):
+    /// it refuses any other before the call reaches its device, so each call carries its own keys.
+    fn takes_only(method: &str, p: &mut Value) {
+        if let Some(given) = p.as_object_mut() {
+            given.retain(|key, value| crate::schema::check_known(method, &json!({ key.as_str(): value.clone() })).is_ok());
+        }
+    }
 
     /// The parameters every method needs to get as far as its device: a UDID nothing has, so even a
     /// method that reached the real service would find no device.
@@ -7257,6 +7266,7 @@ mod tests {
             let mut s = crate::methods::Session { ios: Session::with_opener(open), fake_env_set: Some(None), ..Default::default() };
             let mut p = json!({"set": SET, "device": UDID, "bundle_id": "com.example.app", "platform": "ios"});
             p.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+            takes_only(method, &mut p);
             let result = crate::methods::call(&mut s, method, &p);
             let seen = seen.lock().expect("seen").clone();
             (result, seen)
