@@ -6754,8 +6754,11 @@ mod tests {
     /// #4204: a command that did its work and has nothing to show still says so.
     #[test]
     fn a_command_with_nothing_to_show_says_what_it_did() {
-        let mut transport = Transport::local();
-        let (out, _, err) = outputs(&mut transport, &["list"]);
+        // Android on an SDK with no AVD: the host's own simulators and emulators are not listed here.
+        let root = android_root("nothing-to-show");
+        let mut transport = Transport { local: Some(Box::new(android_session(&root))), ..Transport::local() };
+        let (out, _, err) = outputs(&mut transport, &["list", "--platform", "android"]);
+        std::fs::remove_dir_all(&root).ok();
         assert_eq!((out.as_str(), err), ("no devices\n", None), "an empty list says so");
     }
 
