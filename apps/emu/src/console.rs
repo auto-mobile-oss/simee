@@ -2780,7 +2780,7 @@ mod tests {
     #[test]
     fn pens_hover_touch_and_leave_on_the_screen() {
         use emu_vmm::virtio::input::{
-            ABS_MT_POSITION_X, ABS_MT_PRESSURE, ABS_MT_SLOT, ABS_MT_TOOL_TYPE, BTN_STYLUS, BTN_TOUCH, EV_ABS, EV_KEY, PEN_SLOT,
+            ABS_MT_POSITION_X, ABS_MT_PRESSURE, ABS_MT_SLOT, ABS_MT_TOOL_TYPE, BTN_TOUCH, EV_ABS, EV_KEY, PEN_SLOT,
         };
         let info = console(FormFactor::Tablet);
         let devices = attach_inputs(&info, false);
@@ -2793,10 +2793,7 @@ mod tests {
         assert!(batches[0].contains(&InputEvent::new(EV_ABS, ABS_MT_TOOL_TYPE, 1)));
         // Pixels and the console's pressure (of 255) on stock's axes (0..=32767, 0..=1024).
         assert!(batches[0].contains(&InputEvent::new(EV_ABS, ABS_MT_POSITION_X, 4552)), "100 of 720: {:?}", batches[0]);
-        assert!(
-            batches[1].contains(&InputEvent::new(EV_ABS, ABS_MT_PRESSURE, 803))
-                && batches[1].contains(&InputEvent::new(EV_KEY, BTN_STYLUS, 1))
-        );
+        assert!(batches[1].contains(&InputEvent::new(EV_ABS, ABS_MT_PRESSURE, 803)));
         assert!(batches[3].contains(&InputEvent::new(EV_ABS, ABS_MT_PRESSURE, 0)), "up lifts to hovering");
         assert!(batches.iter().flatten().all(|e| e.typ != EV_KEY || e.code != BTN_TOUCH), "contact is pressure alone");
         assert_eq!(run(&info, "pen 720 10"), "KO: (720, 10) is off the 720x1280 screen");

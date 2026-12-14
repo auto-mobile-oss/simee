@@ -145,7 +145,7 @@ pub enum Kind {
     /// (`virtio-input-multi-touch.c`): axes 0..=[`SCREEN_ABS_MAX`] that host pixels are scaled
     /// to, pressure 0..=[`SCREEN_PRESSURE_MAX`], touch size and orientation axes, `ABS_Z`,
     /// `SW_LID`, no `BTN_TOUCH` and no input properties, and a stylus (`ABS_MT_TOOL_TYPE`,
-    /// `BTN_TOOL_RUBBER`, `BTN_STYLUS` and a slot for the pen; see `PenState`). Otherwise the
+    /// no stylus keys, and a slot for the pen; see `PenState`). Otherwise the
     /// display glasses' touchpad: axes in its own units, `BTN_TOUCH`, pressure 0..=255,
     /// `INPUT_PROP_DIRECT`, no pen.
     Touch {
@@ -226,7 +226,8 @@ enum Msg {
 
 /// The stylus as the queued events leave it. Stock's pen protocol (`multitouch-screen.c`): its
 /// own slot ([`PEN_SLOT`]), `ABS_MT_TOOL_TYPE` pen, or `MT_TOOL_MAX` with `BTN_TOOL_RUBBER` for
-/// the eraser, the barrel button as `BTN_STYLUS`, and the changed axes on a move. Contact is
+/// the eraser (the screen has no stylus keys, so no `BTN_TOOL_RUBBER` or `BTN_STYLUS`; the
+/// barrel button isn't sent), and the changed axes on a move. Contact is
 /// pressure alone (the screen has no `BTN_TOUCH`): a pen in range with none is hovering, which
 /// Android reports as hover events from a stylus, and a finger's contact is its own slot's.
 #[derive(Default)]
@@ -237,7 +238,6 @@ struct PenState {
     y: i32,
     /// On the device's axis ([`Contact::pressure`]).
     pressure: i32,
-    button: bool,
     eraser: bool,
 }
 
@@ -249,12 +249,6 @@ impl PenState {
         // A leave, or the other end of the pen: the contact ends.
         if self.in_range && (s.phase == PenPhase::Leave || s.eraser != self.eraser) {
             ev.push(InputEvent::new(EV_ABS, ABS_MT_PRESSURE, 0));
-            if self.eraser {
-                ev.push(InputEvent::new(EV_KEY, BTN_TOOL_RUBBER, 0));
-            }
-            if self.button {
-                ev.push(InputEvent::new(EV_KEY, BTN_STYLUS, 0));
-            }
             ev.push(InputEvent::new(EV_ABS, ABS_MT_TRACKING_ID, -1));
             ev.push(InputEvent::syn());
             *self = PenState::default();
@@ -281,13 +275,7 @@ impl PenState {
                 InputEvent::new(EV_ABS, ABS_MT_POSITION_Y, s.y),
                 InputEvent::new(EV_ABS, ABS_MT_TOOL_TYPE, if s.eraser { MT_TOOL_MAX } else { MT_TOOL_PEN }),
             ]);
-            if s.eraser {
-                ev.push(InputEvent::new(EV_KEY, BTN_TOOL_RUBBER, 1));
-            }
             ev.push(InputEvent::new(EV_ABS, ABS_MT_PRESSURE, pressure));
-            if s.button {
-                ev.push(InputEvent::new(EV_KEY, BTN_STYLUS, 1));
-            }
         } else {
             if s.x != self.x {
                 ev.push(InputEvent::new(EV_ABS, ABS_MT_POSITION_X, s.x));
@@ -298,11 +286,8 @@ impl PenState {
             if pressure != self.pressure {
                 ev.push(InputEvent::new(EV_ABS, ABS_MT_PRESSURE, pressure));
             }
-            if s.button != self.button {
-                ev.push(InputEvent::new(EV_KEY, BTN_STYLUS, i32::from(s.button)));
-            }
         }
-        *self = PenState { in_range: true, touching, x: s.x, y: s.y, pressure, button: s.button, eraser: s.eraser };
+        *self = PenState { in_range: true, touching, x: s.x, y: s.y, pressure, eraser: s.eraser };
         if ev.len() == start {
             return None; // in range already, and nothing changed
         }
@@ -570,8 +555,10 @@ impl Input {
             }
         };
         match (self.kind, u16::from(typ)) {
-            // Stock's touch screens: the pen's eraser end and barrel button, no BTN_TOUCH.
-            (Kind::Touch { screen: true, .. }, EV_KEY) => [BTN_TOOL_RUBBER, BTN_STYLUS].into_iter().for_each(&mut set),
+            // The touch screen has no keys: a stylus key (BTN_STYLUS, BTN_TOOL_*) makes Android
+            // classify it as stylus-capable, and Gboard then opens its stylus onboarding instead
+            // of the keyboard (#4182). Contact is the slot's pressure and tracking id.
+            (Kind::Touch { screen: true, .. }, EV_KEY) => return Vec::new(),
             (Kind::Touch { screen: false, .. }, EV_KEY) => set(BTN_TOUCH),
             (Kind::Touch { screen, .. }, EV_ABS) => {
                 for c in [ABS_X, ABS_Y, ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID, ABS_MT_PRESSURE] {
@@ -926,7 +913,17 @@ mod tests {
         for (w, h) in [(720, 1280), (2560, 1600), (454, 454)] {
             let (mut dev, _h) = Input::new(Kind::Touch { width: w, height: h, screen: true }, "virtio_input_multi_touch_1");
             let set = |bits: Vec<u8>| (0..1024u16).filter(|&c| has(&bits, c)).collect::<Vec<_>>();
-            assert_eq!(set(cfg(&mut dev, CFG_EV_BITS, EV_KEY as u8)), [BTN_TOOL_RUBBER, BTN_STYLUS]);
+            // No stylus keys (#4182): BTN_STYLUS / BTN_TOOL_* make Android treat the screen as a
+            // pen and Gboard open its stylus onboarding on every tap of a text field.
+            assert!(cfg(&mut dev, CFG_EV_BITS, EV_KEY as u8).is_empty());
+            for code in [BTN_STYLUS, BTN_TOOL_RUBBER, BTN_TOOL_PEN] {
+                assert!(!has(&cfg(&mut dev, CFG_EV_BITS, EV_KEY as u8), code));
+            }
+            // The finger's axes stay.
+            let abs_bits = cfg(&mut dev, CFG_EV_BITS, EV_ABS as u8);
+            for c in [ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID] {
+                assert!(has(&abs_bits, c));
+            }
             let max = |info: Vec<u8>| {
                 (u32::from_le_bytes([info[0], info[1], info[2], info[3]]), u32::from_le_bytes([info[4], info[5], info[6], info[7]]))
             };
@@ -1178,16 +1175,12 @@ mod tests {
         h.pen(PenSample { eraser: true, ..PenSample::new(5, 5, Leave) });
         h.touch(100, 100, true);
         let b = dev.take_queued();
-        assert!(
-            b[0].contains(&InputEvent::new(EV_KEY, BTN_STYLUS, 1))
-                && b[0].contains(&InputEvent::new(EV_ABS, ABS_MT_PRESSURE, PEN_PRESSURE))
-        );
-        // The pen end lifts and leaves (button up, contact ended), then the eraser comes in.
+        assert!(b[0].contains(&InputEvent::new(EV_ABS, ABS_MT_PRESSURE, PEN_PRESSURE)));
+        // The pen end leaves (contact ended), then the eraser comes in. No stylus keys: the
+        // screen doesn't advertise them.
         let leave = b[1].iter().position(|e| *e == InputEvent::new(EV_ABS, ABS_MT_TRACKING_ID, -1)).expect("leave");
-        assert!(b[1][..leave].contains(&InputEvent::new(EV_KEY, BTN_STYLUS, 0)));
         assert!(b[1][leave..].contains(&InputEvent::new(EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_MAX)));
-        assert!(b[1][leave..].contains(&InputEvent::new(EV_KEY, BTN_TOOL_RUBBER, 1)));
-        assert!(b[2].contains(&InputEvent::new(EV_KEY, BTN_TOOL_RUBBER, 0)));
+        assert!(b.iter().flatten().all(|e| e.typ != EV_KEY), "no key events from the screen");
         // The finger after the pen selects slot 0 again.
         assert_eq!(b[3][0], InputEvent::new(EV_ABS, ABS_MT_SLOT, 0));
     }
