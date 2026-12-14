@@ -957,12 +957,14 @@ jobs:
       # On main: which merges this run covers (a run coalesces several), the previous verdict and the
       # commands that bisect it, in the run summary (scripts/ci/main-range.sh). Advisory: it never
       # changes this job's result.
-      - if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - if: always() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: scripts/ci/main-range.sh
+          sparse-checkout: |
+            scripts/ci/main-range.sh
+            scripts/ci/dispatch-verdict.sh
           sparse-checkout-cone-mode: false
       - if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
@@ -970,26 +972,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: bash scripts/ci/main-range.sh
+      # `ci-ok` is the required check and attaches to the run's commit, so a dispatch may turn it
+      # green only when it ran everything at that commit; a partial or other-ref run reports its
+      # verdict in `dispatch-result` instead (scripts/ci/dispatch-verdict.sh, #4216).
+      - if: contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
+        env:
+          EVENT: ${{ github.event_name }}
+          DISPATCH_JOBS: ${{ inputs.jobs || github.event.client_payload.jobs }}
+          DISPATCH_REF: ${{ inputs.ref || github.event.client_payload.ref }}
+        run: bash scripts/ci/dispatch-verdict.sh ci-ok
       # A skipped `lint-test` passes only when `plan` said no macOS job was needed: a push to
       # main runs none, and any other event runs it when one of these four scopes is set.
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
-          NEEDS_JSON: ${{ toJSON(needs) }}
-          EVENT: ${{ github.event_name }}
-          DISPATCH_JOBS: ${{ inputs.jobs || github.event.client_payload.jobs }}
           MAC_RESULT: ${{ needs.lint-test.result }}
           MAC_WANTED: ${{ github.event_name != 'push' && (needs.plan.outputs.mac == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true' || needs.plan.outputs.ondevice == 'true') }}
         run: |
           echo "$RESULTS"
-          # A dispatch that names no job of this workflow runs none of them: fail it, so a
-          # misspelled job id doesn't look green.
-          if [ "$EVENT" = workflow_dispatch ] || [ "$EVENT" = repository_dispatch ]; then
-            ran=$(jq -r '[to_entries[] | select(.key != "plan" and .value.result != "skipped")] | length' <<<"$NEEDS_JSON")
-            if [ "$ran" = 0 ]; then
-              echo "::error::the dispatch named no job of this workflow (jobs: ${DISPATCH_JOBS:-all})"
-              exit 1
-            fi
-          fi
           if [ "$MAC_RESULT" = skipped ] && [ "$MAC_WANTED" = true ]; then
             echo "::error::lint-test was skipped but ci-scope said the change reaches the Mac"
             exit 1
@@ -997,3 +996,22 @@ jobs:
           for r in $RESULTS; do
             case $r in success | skipped) ;; *) exit 1 ;; esac
           done
+
+  # The verdict of a dispatched run (`jobs`, `ref`): green when every job asked for passed. Not the
+  # required `ci-ok`, which a partial run can't be (a skipped job would read as passed). Names an
+  # unknown job id, and fails a run that matched no job.
+  dispatch-result:
+    if: always() && contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
+    needs: [plan, mac-route, checks, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, ondevice-android, mac-cross-lint, lint-test, lint-intel, emu-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci/dispatch-verdict.sh
+          sparse-checkout-cone-mode: false
+      - env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          DISPATCH_JOBS: ${{ inputs.jobs || github.event.client_payload.jobs }}
+        run: bash scripts/ci/dispatch-verdict.sh result

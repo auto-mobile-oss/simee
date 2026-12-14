@@ -81,6 +81,54 @@ sum=$(
 check "no earlier run: says the range is unknown and exits 0" "$(has "$sum" 'exit 0')$(has "$sum" 'range is unknown' | sed 's/^ok$//')"
 check "a green run keeps a placeholder job" "$(has "$sum" 'dispatch.sh ci <job> <sha>')"
 
+# --- main-range.sh: an earlier run still going is named
+cat >"$work/runs.json" <<'J'
+{"workflow_runs":[
+ {"id":48,"head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3","status":"completed","conclusion":"success","html_url":"https://x/runs/48"},
+ {"id":49,"head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2","status":"in_progress","conclusion":null,"html_url":"https://x/runs/49"}]}
+J
+sum=$(NEEDS_JSON='{}' GITHUB_STEP_SUMMARY=$work/sum3 bash "$here/main-range.sh" && cat "$work/sum3")
+check "the base skips a run still going and names it" "$(has "$sum" 'https://x/runs/49')$(has "$sum" 'Previous finished main run: **success**' | sed 's/^ok$//')"
+
+# --- dispatch-verdict.sh
+v() { # mode, then the env
+  local mode=$1
+  shift
+  env -i PATH="$PATH" "$@" bash "$here/dispatch-verdict.sh" "$mode" >"$work/v.out" 2>&1
+}
+v ci-ok GITHUB_SHA=abc DISPATCH_JOBS= DISPATCH_REF=
+rc=$?
+check "ci-ok: a full dispatch at the run's own commit may pass" "$([ $rc = 0 ] && echo ok)"
+v ci-ok GITHUB_SHA=abc DISPATCH_JOBS=all DISPATCH_REF=abc
+rc=$?
+check "ci-ok: ref equal to the run's SHA may pass" "$([ $rc = 0 ] && echo ok)"
+v ci-ok GITHUB_SHA=abc DISPATCH_JOBS=linux
+rc=$?
+check "ci-ok: a partial dispatch fails" "$([ $rc = 1 ] && echo ok)"
+v ci-ok GITHUB_SHA=abc DISPATCH_JOBS=all DISPATCH_REF=def
+rc=$?
+check "ci-ok: another ref fails even with every job" "$([ $rc = 1 ] && echo ok)"
+ok='{"plan":{"result":"success"},"mac-route":{"result":"success"},"linux":{"result":"success"},"lint-test":{"result":"skipped"}}'
+v result DISPATCH_JOBS=linux NEEDS_JSON="$ok"
+rc=$?
+check "result: the jobs asked for passed, a skipped lint-test is not wanted" "$([ $rc = 0 ] && echo ok)"
+v result DISPATCH_JOBS=linux NEEDS_JSON='{"plan":{"result":"success"},"linux":{"result":"failure"}}'
+rc=$?
+check "result: a failed job fails" "$([ $rc = 1 ] && echo ok)"
+v result DISPATCH_JOBS=linux NEEDS_JSON='{"plan":{"result":"success"},"mac-route":{"result":"success"},"linux":{"result":"skipped"}}'
+rc=$?
+check "result: no job ran fails (plan and mac-route don't count)" "$([ $rc = 1 ] && echo ok)"
+v result DISPATCH_JOBS=linux,lnux NEEDS_JSON="$ok"
+rc=$?
+check "result: an unknown job id fails and lists the known ones" "$([ $rc = 1 ] && echo ok)$(has "$(cat "$work/v.out")" "unknown job id 'lnux'" | sed 's/^ok$//')"
+# The known list is the ci.yml jobs that test `inputs.jobs` (mac-route and plan always run).
+root=$(cd "$here/../.." && pwd)
+wf=$(grep -o "',[a-z0-9-]*,'))" "$root/.github/workflows/ci.yml" | tr -d "',)" | sort -u | tr '\n' ' ')
+list=$(sed -n 's/^known="\(.*\)"$/\1/p' "$here/dispatch-verdict.sh" | tr ' ' '\n' | sort | tr '\n' ' ')
+check "the known job ids are the jobs ci.yml filters on" "$([ "$wf" = "$list" ] && echo ok || echo "$wf != $list")"
+# ci-ok runs the full-run check on a dispatch.
+check "ci.yml: ci-ok runs dispatch-verdict.sh ci-ok on a dispatch" "$(has "$(cat "$root/.github/workflows/ci.yml")" 'bash scripts/ci/dispatch-verdict.sh ci-ok')"
+
 [ "$fails" = 0 ] || {
   echo "$fails failed"
   exit 1

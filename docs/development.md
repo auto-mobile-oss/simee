@@ -1224,7 +1224,14 @@ scripts/ci/dispatch.sh post-merge-kvm-x86 kvm-x86 <sha>
 ```
 
 - Every job has an `if:` that skips it when it isn't listed. `plan` and `mac-route` always run
-  (the others read their outputs); `ci-ok` fails a dispatch that named no job of the workflow.
+  (the others read their outputs).
+- `ci-ok` is the required check and sits on the run's commit, so on a dispatch it passes only for
+  `jobs` empty or `all` at that commit (`ref` empty or its SHA); anything else fails it, so a
+  partial or other-ref run can't turn a pull request's head green. The verdict of a dispatch is the
+  `dispatch-result` job (`scripts/ci/dispatch-verdict.sh`): green when every job asked for ran and
+  passed, red for a failed one, an unknown job id (it lists the known ones) or a run that matched
+  no job. Read that job, not `ci-ok`, for a dispatch; a `repository_dispatch` of a partial run
+  leaves a red `ci-ok` on the default branch's head, beside main's own.
 - A dispatched run's concurrency group is its run id, so it never cancels or waits for main's run
   (or another dispatch), and it saves no cache (`save-if` and the Gradle save are off for it).
 - A dispatch runs the default branch's workflow file on the ref's tree, so a commit older than a

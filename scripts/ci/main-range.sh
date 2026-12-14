@@ -19,8 +19,14 @@ out=${GITHUB_STEP_SUMMARY:-/dev/stdout}
   echo "### Main run: merges covered"
   echo
 
-  workflow_runs=$(gh api "/repos/$repo/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=50" 2>/dev/null)
+  workflow_runs=$(gh api "/repos/$repo/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=50" 2>/dev/null)
   prev=$(jq -r --argjson id "$run_id" '[.workflow_runs[] | select(.id < $id and (.conclusion == "success" or .conclusion == "failure"))] | sort_by(.id) | last // empty | "\(.head_sha) \(.conclusion) \(.html_url)"' <<<"${workflow_runs:-{\}}" 2>/dev/null)
+
+  # An earlier run that is still going (or was cancelled) is not the base, but it checks part of
+  # this range: say so rather than claim the whole range is new.
+  open=$(jq -r --argjson id "$run_id" --arg base "${prev%% *}" '
+    ([.workflow_runs[] | select(.id < $id and (.conclusion == "success" or .conclusion == "failure"))] | sort_by(.id) | last // {id: 0}).id as $b |
+    [.workflow_runs[] | select(.id > $b and .id < $id and (.conclusion != "success" and .conclusion != "failure")) | "[\(.status) \(.conclusion // "")](\(.html_url))"] | join(", ")' <<<"${workflow_runs:-{\}}" 2>/dev/null)
 
   if [[ -z $prev ]]; then
     echo "No earlier finished main run was found, so the range is unknown. This run checked \`$sha\`."
@@ -28,6 +34,10 @@ out=${GITHUB_STEP_SUMMARY:-/dev/stdout}
     read -r base verdict url <<<"$prev"
     echo "Previous finished main run: **$verdict** ([run]($url), \`${base:0:8}\`)."
     echo
+    [[ -n $open ]] && {
+      echo "Not finished or cancelled since then, so part of this range may also be in them: $open."
+      echo
+    }
     if [[ $base == "$sha" ]]; then
       echo "It ran this same commit: nothing new is covered."
     else
