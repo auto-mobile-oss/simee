@@ -79,10 +79,16 @@ fn a_running_device_relinks_live_through_the_console() {
     run(&mut s, "camera_link", json!({"device": "phone", "facing": "both", "source": "camo"})).expect("swap");
     run(&mut s, "camera_unlink", json!({"device": "phone", "facing": "back"})).expect("unlink");
     let console: Vec<String> = emulator.console.lock().expect("console").iter().filter(|c| c.starts_with("camera link")).cloned().collect();
-    // Unlinked, the back camera goes back to the AVD's own (a new AVD has none).
+    // Unlinked, the back camera goes back to the AVD's own: a new AVD has no hw.camera keys, so
+    // stock's default, the test card.
     assert_eq!(
         console,
-        ["camera link back qr:hello", "camera link back webcam:CAMO-1", "camera link front webcam:CAMO-1", "camera link back none"]
+        [
+            "camera link back qr:hello",
+            "camera link back webcam:CAMO-1",
+            "camera link front webcam:CAMO-1",
+            "camera link back pattern:testcard"
+        ]
     );
     assert_eq!(f.saved(), "front=webcam:CAMO-1\n");
 }
@@ -92,6 +98,43 @@ fn set_avd_cameras(f: &Fixture, back: &str, front: &str) {
     let mut text = std::fs::read_to_string(&path).expect("config.ini");
     text.push_str(&format!("\nhw.camera.back={back}\nhw.camera.front={front}\n"));
     std::fs::write(&path, text).expect("config.ini");
+}
+
+#[test]
+fn an_avd_camera_without_its_key_is_stocks_default_and_none_stays_off() {
+    use super::avd_camera;
+    assert_eq!((avd_camera(None, "back"), avd_camera(None, "front")), ("emulated".to_owned(), "none".to_owned()));
+    assert_eq!(avd_camera(Some("none"), "back"), "none");
+    assert_eq!(avd_camera(Some(" "), "back"), "none");
+    assert_eq!(avd_camera(Some("virtualscene"), "front"), "emulated");
+    assert_eq!(avd_camera(Some("webcam0"), "back"), "emulated");
+    assert_eq!(avd_camera(Some("webcam:obs"), "back"), "webcam:obs");
+}
+
+#[test]
+fn an_avd_without_camera_keys_lists_its_default_back_camera_as_no_link_and_unlink_restores_it() {
+    let f = Fixture::new("nokeys");
+    let emulator = f.running();
+    // emu gives a keyless AVD the test card on the back camera and none on the front.
+    *emulator.cameras.lock().expect("cameras") = vec![("back".into(), "pattern:testcard".into()), ("front".into(), "none".into())];
+    let mut s = f.session();
+    assert_eq!(run(&mut s, "camera_links", json!({"device": "phone"})).expect("links"), json!([]), "the AVD default is not a link");
+    run(&mut s, "camera_link", json!({"device": "phone", "facing": "both", "source": "qr:hello"})).expect("link");
+    let r = run(&mut s, "camera_unlink", json!({"device": "phone"})).expect("unlink");
+    assert_eq!(r["now"], json!([{"facing": "back", "source": "emulated"}, {"facing": "front", "source": "none"}]));
+    let cams = emulator.cameras.lock().expect("cameras").clone();
+    assert_eq!(cams, vec![("back".to_owned(), "pattern:testcard".to_owned()), ("front".to_owned(), "none".to_owned())]);
+    assert_eq!(r["links"], json!([]));
+}
+
+#[test]
+fn sources_say_whether_each_platform_is_ready() {
+    let f = Fixture::new("ready");
+    let mut s = f.session();
+    let all = run(&mut s, "camera_sources", json!({})).expect("sources");
+    assert_eq!(all["ready"]["android"], json!({"ready": true}));
+    assert_eq!(all["ready"]["ios"]["ready"], json!(false));
+    assert!(all["ready"]["ios"]["error"].as_str().is_some_and(|e| e.contains("shim")), "{all}");
 }
 
 #[test]

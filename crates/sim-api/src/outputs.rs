@@ -1332,7 +1332,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{permission: {status: string, fix: string|null, action: "none"|"ask"|"open-settings"|"reset-and-ask",
             responsible: {name: string, bundle_id: string|null, path: string, is_self: boolean}|null}, sources: [{source: string, name: string, kind: string, virtual: boolean,
             manufacturer?: string|null, model?: string|null, transport?: string|null, formats?: [object], description?: string,
-            supported?: boolean}], cameras_error?: string}"#,
+            supported?: boolean}], ready: {android: {ready: boolean}, ios: {ready: boolean, shim?: string, error?: string}}, cameras_error?: string}"#,
     ),
     ("camera_link", r#"{device: string, applied: "live"|"at_boot", links: [@camera_link], name?: string, note?: string}"#),
     (
