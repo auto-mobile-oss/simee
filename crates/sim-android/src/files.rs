@@ -250,8 +250,9 @@ pub struct AppContainers {
     pub data: Option<String>,
     /// Its APK's dir.
     pub bundle: Option<String>,
-    pub data_bytes: u64,
-    pub bundle_bytes: u64,
+    /// Bytes, when asked for (`sizes`) and reachable: `None` is unknown, not an empty dir.
+    pub data_bytes: Option<u64>,
+    pub bundle_bytes: Option<u64>,
 }
 
 /// The start of every script: fails unless the container is there and `check`'s deepest existing
@@ -472,7 +473,7 @@ impl Adb {
     }
 
     /// Every third-party app's data dir (user 0's) and APK dir, sorted by package; with `sizes`,
-    /// each one's bytes where it can be reached (0 where it can't: a release app without root).
+    /// each one's bytes where it can be reached (`None` where it can't: a release app without root).
     pub fn containers(&self, sizes: bool, allow: Allow) -> Result<Vec<AppContainers>, String> {
         let out = self.shell("pm list packages -3 -f", self.deadlines.query)?;
         let mut apps: Vec<AppContainers> = out
@@ -496,8 +497,8 @@ impl Adb {
                 self.du_at(&access, &loc).ok()
             };
             for app in &mut apps {
-                app.data_bytes = size(&app.data).unwrap_or(0);
-                app.bundle_bytes = size(&app.bundle).unwrap_or(0);
+                app.data_bytes = size(&app.data);
+                app.bundle_bytes = size(&app.bundle);
             }
         }
         Ok(apps)
@@ -1402,8 +1403,8 @@ mod tests {
         assert_eq!(f.fake.calls(), ["shell pm list packages -3 -f"]);
         // Sizes: what each can be reached for (the release app's data can't be, here).
         let sized = f.adb.containers(true, ADB_ROOT).expect("sizes");
-        assert_eq!((sized[0].data_bytes, sized[0].bundle_bytes), (15, 7));
-        assert_eq!((sized[1].data_bytes, sized[1].bundle_bytes), (0, 11));
+        assert_eq!((sized[0].data_bytes, sized[0].bundle_bytes), (Some(15), Some(7)));
+        assert_eq!((sized[1].data_bytes, sized[1].bundle_bytes), (None, Some(11)), "unreachable is unknown, not 0 (#4202)");
         let roots = f.fake.calls().iter().filter(|c| *c == "root").count();
         assert_eq!(roots, 1, "root is asked for once per call, not once per app: {:?}", f.fake.calls());
     }
@@ -1511,7 +1512,7 @@ mod tests {
             assert!(err.contains("`root: true`") && err.contains("restarts adbd"), "{err}");
         }
         let sized = f.adb.containers(true, NONE).expect("containers");
-        assert_eq!(sized[1].data_bytes, 0, "the release app's data can't be sized without consent");
+        assert_eq!(sized[1].data_bytes, None, "the release app's data can't be sized without consent");
         assert!(!f.fake.rooted() && !f.fake.calls().contains(&"root".to_owned()), "{:?}", f.fake.calls());
     }
 

@@ -14,8 +14,9 @@ pub struct App {
     pub data: Option<String>,
     /// Bundle container (the installed .app), relative to the device data directory.
     pub bundle: Option<String>,
-    pub data_bytes: u64,
-    pub bundle_bytes: u64,
+    /// Bytes, only when asked for (`sizes`): `None` is not measured, not an empty container.
+    pub data_bytes: Option<u64>,
+    pub bundle_bytes: Option<u64>,
 }
 
 /// One directory entry.
@@ -179,11 +180,11 @@ pub fn apps(root: &Path, sizes: bool, container_id: impl Fn(&Path) -> Option<Str
         |p: &Path| p.strip_prefix(root).unwrap_or(p).components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
     let mut apps: Vec<App> = Vec::new();
     for (id, path) in containers(root, "Data", &container_id) {
-        let data_bytes = if sizes { size(&path) } else { 0 };
+        let data_bytes = sizes.then(|| size(&path));
         apps.push(App { bundle_id: id, data: Some(rel(&path)), data_bytes, ..App::default() });
     }
     for (id, path) in containers(root, "Bundle", &container_id) {
-        let bundle_bytes = if sizes { size(&path) } else { 0 };
+        let bundle_bytes = sizes.then(|| size(&path));
         match apps.iter_mut().find(|a| a.bundle_id == id) {
             Some(app) => {
                 app.bundle = Some(rel(&path));
@@ -384,12 +385,22 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                App { bundle_id: "com.a".into(), data: at("Data", "D2"), bundle: at("Bundle", "B1"), data_bytes: 5, bundle_bytes: 5 },
-                App { bundle_id: "com.b".into(), data: at("Data", "D1"), data_bytes: 5, ..App::default() },
-                App { bundle_id: "com.c".into(), bundle: at("Bundle", "B2"), bundle_bytes: 5, ..App::default() },
+                App {
+                    bundle_id: "com.a".into(),
+                    data: at("Data", "D2"),
+                    bundle: at("Bundle", "B1"),
+                    data_bytes: Some(5),
+                    bundle_bytes: Some(5)
+                },
+                App { bundle_id: "com.b".into(), data: at("Data", "D1"), data_bytes: Some(5), ..App::default() },
+                App { bundle_id: "com.c".into(), bundle: at("Bundle", "B2"), bundle_bytes: Some(5), ..App::default() },
             ],
             "a container whose id is None (D3) is left out"
         );
+        // Without `sizes` nothing is measured: unknown (null), not 0 bytes (#4202).
+        let unsized_apps = apps(&root, false, id);
+        assert!(unsized_apps.iter().all(|a| a.data_bytes.is_none() && a.bundle_bytes.is_none()), "{unsized_apps:?}");
+        assert_eq!(serde_json::to_value(&unsized_apps[1]).expect("json")["data_bytes"], serde_json::Value::Null);
         assert!(apps(&root.join("missing"), false, id).is_empty());
         fs::remove_dir_all(root).ok();
     }

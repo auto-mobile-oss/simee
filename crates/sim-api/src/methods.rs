@@ -2256,7 +2256,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "containers",
         "device, sizes?; iOS: backend?(auto|native|stock), set?; Android: root?",
-        "App data and bundle containers. Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the \
+        "App data and bundle containers; data_bytes and bundle_bytes are null unless sizes is true (and, on Android, where a release \
+         app's data can't be reached without root). Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the \
          file methods take paths in one app's container (`data/data/<package>`, `data/user/<n>/<package>`, \
          `sdcard/Android/data/<package>`, the APK dir read only) and reach it through run-as for a debuggable app, otherwise \
          as root when adbd is root or `su 0` works. None of them runs `adb root` unless given root: true, since it restarts \
@@ -2304,7 +2305,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          whether the app sees it now or after_relaunch, app what was done to the app for it (untouched, stopped, relaunched: \
          a running Android app writes its old values back over the file), with a note on why",
     ),
-    ("prefs_delete", "device, bundle_id, store, key; iOS: set?", "Remove one key; visible and app as prefs_write's"),
+    (
+        "prefs_delete",
+        "device, bundle_id, store, key; iOS: set?",
+        "Remove one key; visible and app as prefs_write's, and existed: whether the key was there (null when the store couldn't be read first)",
+    ),
     (
         "prefs_batch",
         "device, bundle_id, store, ops([{key, type, value} | {key, delete: true}]); iOS: set?",
@@ -2541,8 +2546,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "db_query",
         "device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?, if_changed?; iOS: set?; Android: root?",
-        "Read with the platform's own `sqlite3 -json` (the host's on iOS, the guest's as the app on Android): read-only, at most \
-         limit rows (500 unless asked), {columns, rows, row_count, truncated, token}. params binds ?1 or :name ({\"1\": v}, \
+        "Read with the platform's own `sqlite3` (the host's on iOS, the guest's as the app on Android): read-only, at most \
+         limit rows (500 unless asked), {columns, rows, row_count, truncated, token}; a BLOB value is {base64} (the same on both platforms, as \
+         params take it), never a string. params binds ?1 or :name ({\"1\": v}, \
          {\"name\": v}; a blob as {base64}). Reads the live database through SQLite's own locking (WAL included); snapshot: true \
          reads a consistent copy of the database and its WAL instead. token is the database's and its WAL's size, inode and time \
          and the WAL index's header, read before the query; if_changed: <token> (sent with the same path and sql) answers {unchanged: true, token} from those alone while they are the same, so a \
