@@ -73,13 +73,14 @@ pub(crate) fn native_check<'a>(
 }
 
 /// Runs `req` through the agent: the same result as [`run_ime`], with the input_method shell
-/// command it ran as its `commands`. A SecurityException refused the call before it acted, so
-/// `auto` may run stock for it.
+/// command it ran as its `commands`. A SecurityException, an agent that never started and one whose
+/// binders stayed dead after a restart (#4183) all stopped before it acted, so `auto` may run
+/// stock for it.
 pub(crate) fn run_native(agent: &impl Agent, req: &ImeRequest) -> Result<Value, String> {
     let denied = format!("{}: java.lang.SecurityException", req.action.name());
     let reply = agent.request(&req.agent_request()).map_err(|e| {
         let why = format!("ime {}: {e}", req.action.name());
-        if e.contains(&denied) { sim_core::backend::refused(why) } else { why }
+        if e.contains(&denied) || sim_android::settings_agent::nothing_ran(&e) { sim_core::backend::refused(why) } else { why }
     })?;
     let state = ime::agent_state(&reply)?;
     let ran = req.agent_commands();
@@ -438,6 +439,16 @@ mod tests {
         assert_ne!(e, sim_core::backend::refused(e.clone()), "not marked refused");
         let malformed = FakeAgent(Ok(json!({"ok": true})));
         assert!(run_native(&malformed, &set).expect_err("no lists").contains("enabled"));
+    }
+
+    #[test]
+    fn a_dead_agent_after_its_restart_is_a_refusal() {
+        let set = ImeRequest::parse(&json!({"action": "set", "id": CUSTOM})).expect("parses");
+        for why in [sim_android::settings_agent::STALE, sim_android::settings_agent::START_FAILED] {
+            let dead = FakeAgent(Err(format!("{why}the settings agent: set: DeadObjectException")));
+            let e = run_native(&dead, &set).expect_err("dead");
+            assert!(e.starts_with(&sim_core::backend::refused("")), "{why}: {e:?}");
+        }
     }
 
     #[test]

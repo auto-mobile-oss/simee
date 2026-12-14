@@ -312,6 +312,21 @@ impl std::fmt::Display for AgentError {
     }
 }
 
+impl AgentError {
+    /// Whether the agent's own binders are dead (#4183): the system server restarted under it (a
+    /// `locale` change does that), so every call answers `DeadObjectException`, or a reflective
+    /// call into a dead service surfaces as `InvocationTargetException`. The service ran nothing,
+    /// so a fresh agent can send the request again.
+    pub fn is_stale(&self) -> bool {
+        matches!(self, AgentError::Refused(m) if is_stale_text(m))
+    }
+}
+
+/// [`AgentError::is_stale`] for an error's text.
+pub fn is_stale_text(text: &str) -> bool {
+    text.contains("DeadObjectException") || text.contains("InvocationTargetException") || text.contains("dead object")
+}
+
 /// The agent's reply, checked: its fields on `"ok": true`, else why not.
 pub fn agent_reply(text: &str) -> Result<serde_json::Value, AgentError> {
     let line = text.trim_end_matches(['\n', '\r']);
@@ -517,6 +532,11 @@ mod tests {
         assert_eq!(refused.to_string(), "the settings agent: SecurityException: no");
         assert!(matches!(agent_reply(""), Err(AgentError::Malformed(_))));
         assert!(matches!(agent_reply("{}"), Err(AgentError::Malformed(_))));
+        for dead in ["DeadObjectException", "ime: java.lang.reflect.InvocationTargetException", "binder: dead object"] {
+            assert!(AgentError::Refused(dead.into()).is_stale(), "{dead}");
+        }
+        assert!(!refused.is_stale(), "a refusal isn't a dead binder");
+        assert!(!AgentError::Version("DeadObjectException".into()).is_stale());
     }
 
     #[test]
