@@ -11,11 +11,23 @@ on:
   schedule:
     - cron: "23 9 * * *"
   workflow_dispatch:
+    inputs:
+      jobs:
+        description: "Comma-separated job ids to run alone (no spaces), or all"
+        required: false
+        default: all
+        type: string
+      ref:
+        description: "Branch, tag or commit to check out (default: the workflow's ref)"
+        required: false
+        type: string
+  repository_dispatch:
+    types: [post-merge-desktop-windows]
 
 # ci.yml's pattern: a run on main finishes, so every merge that gets a run is checked; a group holds
 # one running and one pending run, and the nightly run has its own group.
 concurrency:
-  group: post-merge-desktop-windows-${{ github.event_name == 'schedule' && 'nightly-' || '' }}${{ github.ref }}
+  group: post-merge-desktop-windows-${{ github.event_name == 'schedule' && 'nightly-' || '' }}${{ contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && github.run_id || github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -36,6 +48,7 @@ jobs:
   # runner as the `windows` workflow builds it for `simee`. Its own rust-cache entry, saved by main;
   # cache-prune.yml prunes after this workflow.
   desktop-windows:
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',desktop-windows,'))
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -44,6 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
       # OpenH264's x86 assembly (#2024): without nasm `openh264-sys2` skips it silently and the encoder
@@ -62,7 +76,7 @@ jobs:
         with:
           workspaces: desktop
           shared-key: desktop-windows
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
       - run: cargo doc --locked --no-deps --profile ci
         env:

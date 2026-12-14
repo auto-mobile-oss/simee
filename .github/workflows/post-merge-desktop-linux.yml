@@ -14,11 +14,23 @@ on:
   schedule:
     - cron: "23 9 * * *"
   workflow_dispatch:
+    inputs:
+      jobs:
+        description: "Comma-separated job ids to run alone (no spaces), or all"
+        required: false
+        default: all
+        type: string
+      ref:
+        description: "Branch, tag or commit to check out (default: the workflow's ref)"
+        required: false
+        type: string
+  repository_dispatch:
+    types: [post-merge-desktop-linux]
 
 # ci.yml's pattern: a run on main finishes, so every merge that gets a run is checked; a group holds
 # one running and one pending run, and the nightly run has its own group.
 concurrency:
-  group: post-merge-desktop-linux-${{ github.event_name == 'schedule' && 'nightly-' || '' }}${{ github.ref }}
+  group: post-merge-desktop-linux-${{ github.event_name == 'schedule' && 'nightly-' || '' }}${{ contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && github.run_id || github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -39,6 +51,7 @@ jobs:
   # Also on the arm64 runner (#2243), where the release builds the arm64 desktop. Each leg saves
   # its own rust-cache entry on main; cache-prune.yml prunes after this workflow.
   desktop-linux:
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',desktop-linux,'))
     strategy:
       fail-fast: false
       matrix:
@@ -48,6 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
       # The runner image's package index is usually fresh enough; the script refreshes it only when
       # the download fails.
@@ -63,7 +77,7 @@ jobs:
         with:
           workspaces: desktop
           shared-key: desktop-linux-${{ matrix.os }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
       - run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
       - run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --profile ci
       - run: cd desktop && cargo test --locked --profile ci

@@ -1198,13 +1198,40 @@ there. Nothing closes the issue when main turns green: whoever fixes main closes
 its stub-`gh` test (`scripts/ci/test-main-red-issue.sh`, in `scripts/check.sh` and `cargo xtask
 check`) are in; the `workflow_run` workflow that calls it is the remaining step of #3866.
 
+## Running one job at a commit
+
+Bisecting a red main needs one job at one commit, without a push. `ci.yml`, `windows.yml` and the
+`post-merge-*.yml` workflows take two inputs, `jobs` (a comma list of job ids, no spaces; empty or
+`all` runs everything) and `ref` (a branch, tag or commit; default: the workflow's ref), on both
+`workflow_dispatch` (the "Run workflow" button, Actions write) and `repository_dispatch` (Contents
+write, which an agent session has):
+
+```bash
+scripts/ci/dispatch.sh ci linux <sha>            # only `linux`, at <sha>
+scripts/ci/dispatch.sh windows windows <branch>
+scripts/ci/dispatch.sh post-merge-kvm-x86 kvm-x86 <sha>
+```
+
+- Every job has an `if:` that skips it when it isn't listed. `plan` and `mac-route` always run
+  (the others read their outputs); `ci-ok` fails a dispatch that named no job of the workflow.
+- A dispatched run's concurrency group is its run id, so it never cancels or waits for main's run
+  (or another dispatch), and it saves no cache (`save-if` and the Gradle save are off for it).
+- A dispatch runs the default branch's workflow file on the ref's tree, so a commit older than a
+  script that file calls fails at that step. For those, push a branch at the commit and use
+  "Run workflow" with that branch selected: it runs the branch's own workflow file.
+- Pull-request, merge-queue, push and nightly runs are unchanged: the filters are true for them.
+- On a push to main, `ci-ok`'s summary (`scripts/ci/main-range.sh`) lists the merges the run
+  covers (the previous finished main run's SHA to this one, a coalesced run covers several), that
+  run's verdict, and the `dispatch.sh` commands that bisect it. It is advisory and never changes
+  `ci-ok`'s result.
+
 ## CI cache
 
 The repository's Actions cache is capped at 10 GB; at the cap GitHub evicts the least recently used
 entries, and a pull request then restores an older `rust-cache` entry or none and rebuilds its
 dependencies (#1768). The rules:
 
-- One job saves each `shared-key`, and only on main (`save-if`). Every other job that reads the key
+- One job saves each `shared-key`, and only on main (`save-if`; never a dispatched run). Every other job that reads the key
   sets `save-if: false`. `software-mode.yml` builds the same crates in two matrix legs, so only
   the `kvm` leg saves.
 - rust-cache's key ends in two hashes, of the environment and of the lockfile and manifests, so a
