@@ -4002,15 +4002,12 @@ pub(crate) fn ios_device_exists(s: &mut Session, platform: Platform, query: &str
     if found { Ok(()) } else { Err(format!("no device matches `{query}`")) }
 }
 
-/// Fails with the "no device matches" error unless `id`, which [`resolve`] routed to iOS without
-/// looking it up (any name that is no AVD's), is a simulator the host has. For a call that writes
-/// state under the device's id, which an unknown id would leave behind.
-pub(crate) fn ios_simulator_exists(s: &mut Session, platform: Platform, id: &str) -> Result<(), String> {
-    if platform != Platform::Ios {
-        return Ok(());
-    }
-    let found = simulators(s)?.iter().any(|d| d.udid.eq_ignore_ascii_case(id));
-    if found { Ok(()) } else { Err(format!("no device matches `{id}`")) }
+/// Fails with the "no device matches" error when `id` was routed to iOS by [`resolve`] without a
+/// lookup and is no simulator's UDID: a name that is no AVD's or simulator's. For a call that
+/// writes state under the device's id, which an unknown name would leave behind. It asks no
+/// service, so the method needs no device set.
+pub(crate) fn ios_id_is_a_udid(platform: Platform, id: &str) -> Result<(), String> {
+    if platform == Platform::Ios && !sim_core::device::is_udid(id) { Err(format!("no device matches `{id}`")) } else { Ok(()) }
 }
 
 /// A listing from the iOS backend (empty where there is none).
@@ -6986,14 +6983,14 @@ pub(crate) mod tests {
     }
 
     /// #4199: a name that is no AVD or simulator resolves to iOS unlooked-up; a call that writes
-    /// state under the id checks that a simulator has it.
+    /// state under the id refuses it.
     #[test]
     fn an_unknown_ios_name_is_not_a_device_to_write_state_under() {
         let (mut s, root) = android_session("ios-exists");
-        s.fake_simulators = Some(Vec::new());
         let (platform, id) = resolve(&mut s, &json!({"device": "no-such-device"})).expect("routed");
-        assert_eq!(ios_simulator_exists(&mut s, platform, &id), Err("no device matches `no-such-device`".into()));
-        assert_eq!(ios_simulator_exists(&mut s, Platform::Android, "phone"), Ok(()), "an AVD was looked up by resolve");
+        assert_eq!(ios_id_is_a_udid(platform, &id), Err("no device matches `no-such-device`".into()));
+        assert_eq!(ios_id_is_a_udid(Platform::Ios, "0000AAAA-BBBB-CCCC-DDDD-EEEEFFFF0001"), Ok(()));
+        assert_eq!(ios_id_is_a_udid(Platform::Android, "phone"), Ok(()), "an AVD was looked up by resolve");
         std::fs::remove_dir_all(root).ok();
     }
 
