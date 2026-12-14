@@ -31,9 +31,18 @@ pub fn socket(avd_dir: &Path) -> PathBuf {
     display_link::endpoint(avd_dir)
 }
 
-/// What to add to a failed connect: the path's length when it is over a socket's limit, else
-/// whether the device runs with a display.
-fn hint(path: &Path) -> String {
+/// What to add to a failed connect. Under a deep AVD home emu serves the socket at a short path
+/// ([`display_link::endpoint`]), so the hint names the AVD's own `display.sock` as well. Otherwise
+/// the path's length when it is over a socket's limit, else whether the device runs with a display.
+fn hint(avd_dir: &Path, path: &Path) -> String {
+    let own = emu_avd::state_dir(avd_dir).join("display.sock");
+    if cfg!(unix) && path != own {
+        return format!(
+            " (is the device running with a display? Its socket is {}, too long for a Unix socket: emu serves it at {})",
+            own.display(),
+            path.display()
+        );
+    }
     match display_link::length_note(path) {
         note if note.is_empty() => " (is the device running with a display?)".to_owned(),
         note => note,
@@ -48,7 +57,7 @@ pub struct Display {
 impl Display {
     pub fn connect(avd_dir: &Path) -> Result<Display, String> {
         let path = socket(avd_dir);
-        let stream = Stream::connect(&path).map_err(|e| format!("{}: {e}{}", path.display(), hint(&path)))?;
+        let stream = Stream::connect(&path).map_err(|e| format!("{}: {e}{}", path.display(), hint(avd_dir, &path)))?;
         Ok(Display { stream })
     }
 
@@ -515,6 +524,18 @@ mod tests {
     fn a_missing_socket_says_so() {
         let err = Display::connect(Path::new("/nonexistent-avd")).err().expect("no socket");
         assert!(err.contains(&*socket(Path::new("/nonexistent-avd")).to_string_lossy()) && err.contains("is the device running"), "{err}");
+    }
+
+    /// Under a deep AVD home (a farm's or CI's work directory) emu serves the socket at a short path:
+    /// a missing one still names the AVD's own `display.sock`, the file a user would look for.
+    #[cfg(unix)]
+    #[test]
+    fn a_deep_avd_homes_missing_socket_names_the_avds_own() {
+        let deep = PathBuf::from(format!("/tmp/{}-{}/avd/x.avd", "deep-directory-name".repeat(8), std::process::id()));
+        let own = deep.join("simee").join("display.sock");
+        assert!(!display_link::fits(&own), "{own:?} must be too long for the short path");
+        let err = Display::connect(&deep).err().expect("no socket");
+        assert!(err.contains(&*own.to_string_lossy()) && err.contains("is the device running"), "{err}");
     }
 
     #[test]
