@@ -55,7 +55,8 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
 pub fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
     let app = need_str(p, "app")?;
     let Options { window, top } = options(p)?;
-    let captured = d.adb(android)?.method_trace(app, window)?;
+    let mut captured = d.adb(android)?.method_trace(app, window)?;
+    captured.profile.normalize_wall(u64::try_from(window.as_micros()).ok());
     Ok(result(app, captured.pid, &captured.profile, captured.bytes, captured.cut, top))
 }
 
@@ -78,6 +79,20 @@ fn node(profile: &Profile, m: &MethodStat) -> Value {
             name => name.to_owned(),
         }).collect::<Vec<_>>(),
     })
+}
+
+/// What the app draws with, from the classes the trace saw called: a composable (a function with a
+/// `Composer` parameter outside the Compose runtime) says `compose`, a call into the view system
+/// without one says `view`, and a trace with neither says `unknown`. The trace's mere presence
+/// of Compose runtime symbols says nothing: a View app loads them too.
+fn framework(profile: &Profile, composables: bool) -> &'static str {
+    let views =
+        profile.methods.iter().any(|m| m.method.class.starts_with("android.view.") || m.method.class.starts_with("android.widget."));
+    match (composables, views) {
+        (true, _) => "compose",
+        (false, true) => "view",
+        (false, false) => "unknown",
+    }
 }
 
 /// One window in the answer's shape. `bytes` is the trace's size, `cut` that its end is missing.
@@ -108,7 +123,7 @@ fn result(app: &str, pid: u32, profile: &Profile, bytes: u64, cut: bool, top: us
     }
     json!({
         "platform": "android",
-        "framework": "compose",
+        "framework": framework(profile, !composables.is_empty()),
         "source": "method_trace",
         "app": app,
         "pid": pid,
@@ -184,6 +199,27 @@ mod tests {
         let by_time: Vec<_> = r["methods"].as_array().expect("list").iter().map(|n| n["name"].as_str().expect("name")).collect();
         assert_eq!(by_time[0], "com.example.MainActivityKt.Pulse");
         assert_eq!(r["threads"][1], json!({"id": 7, "name": "RenderThread", "calls": 1}));
+    }
+
+    /// A View app's 2 s window, the way an API 36 guest writes it: wall time in milliseconds.
+    #[test]
+    fn a_view_apps_millisecond_trace_reads_as_two_seconds_and_names_its_framework() {
+        use sim_trace::art_trace::testing::Writer;
+        let rig = Rig::new("views");
+        let mut w = Writer::new(14);
+        w.thread(1, "main");
+        w.method(0x400, "android.view.View", "draw", "(Landroid/graphics/Canvas;)V", "View.java");
+        w.method(0x500, "androidx.compose.runtime.ComposerImpl", "startRestartGroup", "(I)Landroidx/compose/runtime/Composer;", "");
+        w.record(1, 0x400, 0, 0, 10);
+        w.record(1, 0x500, 0, 0, 20);
+        w.record(1, 0x500, 1, 0, 30);
+        w.record(1, 0x400, 1, 37_000, 2_050);
+        w.summary();
+        std::fs::write(rig.root.join("sdk/platform-tools/trace"), &w.bytes).expect("trace");
+        let r = rig.run(json!({"app": "com.example.app", "duration_s": 2})).expect("method_trace");
+        assert_eq!((r["framework"].clone(), r["duration_ms"].clone()), (json!("view"), json!(2050)));
+        let draw = r["methods"].as_array().expect("methods").iter().find(|m| m["name"] == "android.view.View.draw").expect("draw");
+        assert_eq!((draw["total_ms"].clone(), draw["cpu_ms"].clone()), (json!(2040.0), json!(37.0)));
     }
 
     #[test]
