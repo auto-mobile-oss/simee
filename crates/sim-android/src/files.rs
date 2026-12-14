@@ -623,7 +623,14 @@ impl Adb {
             "{{ cd -P {tmp} 2>/dev/null && [ \"$(pwd -P)\" = \"$h/{sub}\" ]{owned}; }} || \
              {{ {lost}echo 'the temp dir simee made is gone or was replaced (or the upload failed before it was made)' >&2; exit 1; }}"
         );
-        let clean = format!("rm -f {tmp} ./.err ./.probe ./.probed; rmdir ../{sub}");
+        let clean = format!("rm -f {tmp} ./.err ./.done ./.probe ./.probed; rmdir ../{sub}");
+        // `exec-in` returns once adb has sent the bytes, not once the device's shell has run: the
+        // upload's last step makes `.done`, and what follows it waits (10 s at most; `inside`
+        // then says what is wrong) for the dir and that file, but not for a dir that is already
+        // a link or isn't the caller's.
+        let wait = format!(
+            "i=0; while [ ! -e {tmp}/.done ] && [ $i -lt 100 ] && {{ [ ! -e {tmp} ] || {{ [ ! -L {tmp} ] && [ -O {tmp} ]; }}; }}; do sleep 0.1; i=$((i+1)); done"
+        );
         // The dir 0700, the file in it made with O_EXCL (`set -C`); `.err` keeps what `cat` said,
         // since adb carries neither its status nor its output back. adbd (API 36) gives `exec-in`'s
         // command a pty: once the host closes it, the shell gets SIGHUP and `cat` reads EIO after
@@ -637,29 +644,30 @@ impl Adb {
             let stale = mine("\"$d\"");
             let check = if access.is_root() { format!(" && {stale}") } else { String::new() };
             format!(
-                "for d in ./.simee-write-*; do [ \"$d\" != {tmp} ] && [ -d \"$d\" ] && [ ! -L \"$d\" ] \
+                "for d in ./.simee-write-[0-9a-f]*; do case \"${{d#./.simee-write-}}\" in *[!0-9a-f]*) continue;; esac; [ \"$d\" != {tmp} ] && [ -d \"$d\" ] && [ ! -L \"$d\" ] \
                  && [ -n \"$(find \"$d\" -maxdepth 0 -mmin +{STALE_MINUTES} 2>/dev/null)\" ]{check} && rm -rf \"$d\"; done 2>/dev/null; :"
             )
         };
         // HUP is ignored from the first command: a pty the host closes right after the last byte
         // must not end the shell before it has made, filled and checked its temp dir.
         let upload = format!(
-            "trap '' HUP; {here}; {sweep}; umask 077; mkdir {tmp} || exit 1; {inside}; set -C; {{ umask {:03o}; cat > {tmp}; }} 2> ./.err",
+            "trap '' HUP; {here}; {sweep}; umask 077; mkdir {tmp} || exit 1; {inside}; set -C; {{ umask {:03o}; cat > {tmp}; }} 2> ./.err; : > ./.done",
             !mode & 0o777
         );
         // Whatever the upload or the finish says, the temp dir is removed before the call returns.
-        let cleanup = |access: &Access| {
-            let _ = self.script(access, &loc, &format!("{here}; {inside}; {clean}"));
+        let cleanup = |access: &Access, waits: bool| {
+            let wait = if waits { wait.as_str() } else { ":" };
+            let _ = self.script(access, &loc, &format!("{here}; {wait}; {inside}; {clean}"));
         };
         if let Err(e) = self.exec_in(&access.wrap(&upload), bytes) {
-            cleanup(&access);
+            cleanup(&access, true);
             return Err(e);
         }
         let len = bytes.len();
         // From here every failure removes the temp dir, and the target changes only by the last
         // step's rename.
         let mut finish = format!(
-            "{here}; {inside}; trap '{clean} 2>/dev/null' EXIT; \
+            "{here}; {wait}; {inside}; trap '{clean} 2>/dev/null' EXIT; \
              e=$(tr '\\n' ' ' < ./.err 2>/dev/null); \
              {{ [ -f {tmp} ] && [ ! -L {tmp} ] && [ -O {tmp} ]; }} || \
              {{ echo \"the temp file simee made is gone or was replaced${{e:+ (the upload said: $e)}}\" >&2; exit 1; }}; \
@@ -682,7 +690,8 @@ impl Adb {
         ));
         let done = self.script(&access, &loc, &finish).map(|_| ());
         if done.is_err() {
-            cleanup(&access);
+            // The finish waited already, and removed the dir itself where it got that far.
+            cleanup(&access, false);
         }
         done
     }
@@ -1768,22 +1777,40 @@ mod tests {
     }
 
     // A temp dir an earlier call never removed (its shell was killed) is swept by the next write
-    // in that directory once it is old; a fresh one, which may be a call still running, stays.
+    // in that directory once it is old; a fresh one, which may be a call still running, stays, and
+    // so does a name that isn't simee's (`.simee-write-` and hex).
     #[test]
     fn a_write_sweeps_stale_temp_dirs_but_not_fresh_ones() {
         let f = fixture("sweep", Root::None);
         let dir = f.fake.on_device(NOTES).parent().expect("dir").to_path_buf();
-        for name in [".simee-write-0ld", ".simee-write-fresh"] {
+        for name in [".simee-write-0a1d", ".simee-write-f2e5", ".simee-write-other"] {
             std::fs::create_dir(dir.join(name)).expect("dir");
             std::fs::write(dir.join(name).join("payload"), b"left").expect("payload");
         }
-        let old =
-            std::process::Command::new("touch").args(["-t", "200001010000"]).arg(dir.join(".simee-write-0ld")).status().expect("touch");
-        assert!(old.success());
+        for name in [".simee-write-0a1d", ".simee-write-other"] {
+            let old = std::process::Command::new("touch").args(["-t", "200001010000"]).arg(dir.join(name)).status().expect("touch");
+            assert!(old.success());
+        }
         f.adb.write_file(NOTES, b"changed", NONE).expect("write");
         assert_eq!(std::fs::read(f.fake.on_device(NOTES)).expect("file"), b"changed");
         let left: Vec<String> = names(&dir).into_iter().filter(|n| n.starts_with(".simee-")).collect();
-        assert_eq!(left, [".simee-write-fresh"], "{left:?}");
+        assert_eq!(left, [".simee-write-f2e5", ".simee-write-other"], "{left:?}");
+    }
+
+    // `adb exec-in` returns once adb has sent the bytes; a slow device shell (run-as with the app
+    // running) makes the temp dir after that. The finish waits for the upload instead of finding
+    // the dir "gone".
+    #[test]
+    fn a_write_waits_for_an_upload_that_lands_after_exec_in_returns() {
+        for (tag, root, path) in [("lateroot", Root::Adbd, RELEASE), ("laterunas", Root::None, NOTES)] {
+            let f = fixture(tag, root);
+            f.fake.late_exec_in();
+            f.fake.pty_stdin();
+            f.adb.write_file(path, b"changed", NONE).unwrap_or_else(|e| panic!("{tag}: {e}"));
+            assert_eq!(std::fs::read(f.fake.on_device(path)).expect("file"), b"changed", "{tag}");
+            let left = names(f.fake.on_device(path).parent().expect("dir"));
+            assert!(left.iter().all(|n| !n.starts_with(".simee-")), "{tag}: no temp dir is left: {left:?}");
+        }
     }
 
     // Finding 5: `adb exec-in` carries no exit status back, so an upload that fails on the
