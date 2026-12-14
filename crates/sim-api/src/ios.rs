@@ -5962,7 +5962,14 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 insert_library(&mut env, &ui_tracer(&d)?)?;
             }
             add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), bundle), || app_shim(&d))?;
+            let wait_alive = sim_core::launch::wait_alive_ms(p)?;
             let pid = launch_app(&d, bundle, &strings(p, "args"), &env, launch_restart(p)?)?;
+            // An app that dies at once still gets a pid from the service (#4203): watch it.
+            let alive = || u32::try_from(pid).is_ok_and(crate::process_alive);
+            let pause = |ms| std::thread::sleep(Duration::from_millis(ms));
+            if let Some(after) = sim_core::launch::watch_alive(wait_alive, alive, pause) {
+                return Err(sim_core::launch::exited_message(bundle, pid, after));
+            }
             Ok(json!({"pid": pid}))
         }
         "terminate" => ok(s.device(p)?.terminate(need_str(p, "bundle_id")?)),

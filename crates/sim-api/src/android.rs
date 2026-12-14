@@ -80,6 +80,7 @@ const IOS_LAUNCH_PARAMS: &[(&str, &str)] = &[
     ("env", "an Android app starts from an intent, with the environment its zygote gives it"),
     ("shaped", "the network shaper is injected into a simulator's processes"),
     ("ui_trace", "the tracer is a library inserted into a simulator's SwiftUI process"),
+    ("wait_alive_ms", "an iOS launch watches the new process; Android's `launch` reports the pid it waits for"),
 ];
 
 /// `startup_time` parameters only iOS devices take, and why.
@@ -3592,6 +3593,20 @@ mod tests {
             run(&mut s, "install", json!({"path": apk, "backend": "stock"})).expect("plain"),
             json!({"installed": [apk], "backend_used": "stock"})
         );
+
+        // A plain install records the build too (#4203), so the next `if_changed` skips it; the
+        // fake's dumpsys is fixed to this package, so this shares the test's record.
+        let before = installs();
+        let first = root.join("first.apk");
+        std::fs::write(&first, crate::install_check::test_apk("com.example.app", b"three")).expect("first");
+        run(&mut s, "install", json!({"path": first, "backend": "stock"})).expect("plain");
+        let again = run(&mut s, "install", json!({"path": first, "if_changed": true, "backend": "stock"})).expect("if_changed");
+        assert_eq!(again["skipped"], true, "{again}");
+        assert_eq!(installs(), before + 1, "only the plain install copied");
+        // Pin: a plain install of another build replaces the record.
+        run(&mut s, "install", json!({"path": apk, "backend": "stock"})).expect("plain other");
+        let out = run(&mut s, "install", json!({"path": first, "if_changed": true, "backend": "stock"})).expect("first again");
+        assert_eq!(out["skipped"], false, "{out}");
         std::fs::remove_dir_all(root).ok();
     }
 

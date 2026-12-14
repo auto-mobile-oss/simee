@@ -170,15 +170,28 @@ pub(crate) struct Android {
     package: String,
     digest: String,
     reason: Option<String>,
+    /// A plain install (neither option): only its record is kept (#4203), so a later `if_changed`
+    /// can skip. It never changes the answer or fails the install.
+    record_only: bool,
 }
 
 impl Android {
-    /// `None` when neither option is set; otherwise the build's identity (which refuses an
-    /// `.aab`, `existing` and another `user`).
+    /// The build's identity when `if_changed` or `reset_data` is set (which refuse an `.aab`,
+    /// `existing` and another `user`). With neither, the identity of an install simee can record
+    /// (APKs of user 0 with a readable package), else `None`.
     pub(crate) fn read(p: &Value, files: &[PathBuf], existing: bool, user: bool) -> Result<Option<Self>, String> {
         let options = Options::read(p)?;
         if !options.any() {
-            return Ok(None);
+            if existing || user {
+                return Ok(None);
+            }
+            return Ok(android_build(files).ok().map(|(package, digest)| Self {
+                options: Options { if_changed: true, reset_data: false },
+                package,
+                digest,
+                reason: None,
+                record_only: true,
+            }));
         }
         if existing {
             return Err("`if_changed` and `reset_data` take an app's files (`path`), not `existing`".into());
@@ -187,13 +200,13 @@ impl Android {
             return Err("`if_changed` and `reset_data` act on user 0 (its install and its data): leave out `user`".into());
         }
         let (package, digest) = android_build(files)?;
-        Ok(Some(Self { options, package, digest, reason: None }))
+        Ok(Some(Self { options, package, digest, reason: None, record_only: false }))
     }
 
     /// The answer when the device already has this build (its data cleared first with
     /// `reset_data`), or `None` to install.
     pub(crate) fn skip(&mut self, adb: &sim_android::apps::Adb, device: &str) -> Result<Option<Value>, String> {
-        if !self.options.if_changed {
+        if !self.options.if_changed || self.record_only {
             return Ok(None);
         }
         let now = android_now(adb, &self.package)?;
@@ -221,8 +234,16 @@ impl Android {
     /// (with `reset_data`: `adb install -r` keeps it), and the answer.
     pub(crate) fn after(self, adb: &sim_android::apps::Adb, device: &str, answer: Value) -> Result<Value, String> {
         if self.options.if_changed {
-            let marker = android_now(adb, &self.package)?.flatten();
-            record(&record_file(device)?, &self.package, Installed { digest: self.digest.clone(), marker })?;
+            let recorded = android_now(adb, &self.package).and_then(|now| {
+                record(&record_file(device)?, &self.package, Installed { digest: self.digest.clone(), marker: now.flatten() })
+            });
+            // A plain install already succeeded: a record that can't be kept costs only the next skip.
+            if !self.record_only {
+                recorded?;
+            }
+        }
+        if self.record_only {
+            return Ok(answer);
         }
         if self.options.reset_data {
             self.reset(adb)?;
