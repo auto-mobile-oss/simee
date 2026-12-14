@@ -229,6 +229,24 @@ fn reclaim_refuses_a_key_it_doesnt_know() {
     assert!(e.contains("every device set") && e.contains("/farm"), "{e}");
 }
 
+#[test]
+fn reclaim_checks_every_parameter_before_it_refuses_a_set_and_only_an_ios_rule_is_refused() {
+    // A set is refused only for a rule that could select iOS devices (#4186).
+    let set = "/farm";
+    assert!(reclaim_options(&json!({"platform": "android", "orphaned": true, "set": set})).is_ok());
+    assert!(reclaim_options(&json!({"items": ["pixel"], "set": set})).is_ok(), "named items alone");
+    assert!(reclaim_options(&json!({"items": ["pixel"], "unused_days": 3, "set": set})).is_err(), "a rule beside the names");
+    assert!(reclaim_options(&json!({"platform": "ios", "orphaned": true, "set": set})).is_err());
+    assert!(reclaim_options(&json!({"orphaned": true, "set": set})).is_err(), "no platform could be iOS too");
+    // A bad parameter is named first, not the set.
+    let e = reclaim_options(&json!({"orphan": true, "set": set})).expect_err("unknown key");
+    assert!(e.contains("`orphan`"), "{e}");
+    let e = reclaim_options(&json!({"unused_days": "x", "set": set})).expect_err("bad days");
+    assert!(e.contains("unused_days"), "{e}");
+    let e = reclaim_options(&json!({"set": set})).expect_err("nothing selected");
+    assert!(e.contains("nothing selected"), "{e}");
+}
+
 /// Items for which every suggestion selects something, and each would select more without its
 /// `kinds`: old images and runtimes, a recording, a device whose image is gone.
 fn suggested_world() -> Vec<Item> {

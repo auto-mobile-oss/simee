@@ -24,6 +24,8 @@ struct World {
     /// A second AVD home, empty until a test fills it.
     lane: PathBuf,
     state: PathBuf,
+    /// Scan as a host whose `ANDROID_AVD_HOME` names `lane` and whose default home is `home` (#4186).
+    env_elsewhere: std::cell::Cell<bool>,
 }
 
 fn write(path: &Path, body: &[u8]) {
@@ -48,16 +50,17 @@ impl World {
         sdk.quiet = true;
         let lane = root.join("lane-avd");
         fs::create_dir_all(&lane).expect("lane");
-        World { root, sdk, home, lane, state }
+        World { root, sdk, home, lane, state, env_elsewhere: false.into() }
     }
 
     fn scan(&self, sizes: bool) -> Scan {
         Scan {
             sdk_root: Some(self.sdk.root().to_path_buf()),
-            homes: vec![
-                Home { path: self.home.clone(), sources: vec!["env"] },
-                Home { path: self.lane.clone(), sources: vec!["registry"] },
-            ],
+            homes: if self.env_elsewhere.get() {
+                crate::tooling::known_homes(&self.lane, std::slice::from_ref(&self.home), Default::default())
+            } else {
+                vec![Home { path: self.home.clone(), sources: vec!["env"] }, Home { path: self.lane.clone(), sources: vec!["registry"] }]
+            },
             running_dir: Some(self.root.join("running")),
             sizes: sizes.into(),
             processes: Some(vec![(1, "launchd".into())]),
@@ -128,6 +131,26 @@ fn a_dry_run_plans_the_unreferenced_image_and_deletes_nothing() {
     assert!(w.spare().is_dir(), "nothing was deleted");
     assert!(out["reclaimable_bytes"].as_u64().expect("bytes") > 0);
     assert_eq!(out["candidates"][0]["step"], "delete");
+}
+
+/// `ANDROID_AVD_HOME` names an empty home while the AVD that uses the image lives in the default
+/// one: the image is kept, and the plan names both homes (#4186).
+#[test]
+fn an_image_a_default_home_avd_uses_is_never_planned_while_the_env_names_another_home() {
+    let w = World::new("default-home");
+    w.env_elsewhere.set(true);
+    let out = cleanup(&w.view(), &opts(json!({}))).expect("plan");
+    assert_eq!(ids(&out, "candidates"), [SPARE], "only the image nothing uses");
+    let kept = out["kept"].as_array().expect("kept");
+    let referenced = kept.iter().find(|k| k["id"] == REFERENCED).expect("the default home's AVD keeps its image");
+    assert!(referenced["why"].as_str().expect("why").contains("referenced by avd pixel"), "{referenced}");
+    let homes: Vec<(&str, Vec<&str>)> = out["avd_homes"]
+        .as_array()
+        .expect("homes")
+        .iter()
+        .map(|h| (h["path"].as_str().expect("path"), h["sources"].as_array().expect("sources").iter().filter_map(Value::as_str).collect()))
+        .collect();
+    assert_eq!(homes, [(w.lane.to_str().expect("utf8"), vec!["env"]), (w.home.to_str().expect("utf8"), vec!["default"])]);
 }
 
 #[test]

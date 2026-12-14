@@ -462,7 +462,7 @@ fn scan_for(env: &Env, sizes: Sizes) -> (Scan, Option<String>) {
     let kept = state.as_deref().map(registry::quarantined).unwrap_or_default();
     let scan = Scan {
         sdk_root: env.sdk_root.clone(),
-        homes: known_homes(&env.avd_home, reg),
+        homes: known_homes(&env.avd_home, &default_homes(), reg),
         running_dir: emu_avd::running_dir(),
         sizes,
         processes: host_processes(),
@@ -588,18 +588,60 @@ pub struct Home {
     pub sources: Vec<&'static str>,
 }
 
-/// The current home first, then the registry's others, each once.
-pub fn known_homes(current: &Path, reg: registry::Registry) -> Vec<Home> {
-    let current = std::path::absolute(current).unwrap_or_else(|_| current.to_path_buf());
+/// The AVD homes the stock tools use when `ANDROID_AVD_HOME` says nothing: `~/.android/avd` and
+/// `$ANDROID_SDK_HOME/.android/avd`. They are scanned whatever `ANDROID_AVD_HOME` says, so an image
+/// an AVD there uses is never offered for deletion (#4186).
+pub fn default_homes() -> Vec<PathBuf> {
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let user = emu_avd::home_dir(&var, sim_core::exe::Os::HOST).or_else(std::env::home_dir);
+    let mut homes: Vec<PathBuf> = [var("ANDROID_SDK_HOME"), user].into_iter().flatten().map(|h| h.join(".android").join("avd")).collect();
+    homes.dedup();
+    homes
+}
+
+/// The current home first, then the default homes, then the registry's others, each once.
+pub fn known_homes(current: &Path, defaults: &[PathBuf], reg: registry::Registry) -> Vec<Home> {
+    let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let current = abs(current);
     let mut homes = vec![Home { path: current.clone(), sources: vec!["env"] }];
-    for e in reg.avd_homes {
-        if e.path == current {
-            homes[0].sources.push("registry");
-        } else {
-            homes.push(Home { path: e.path, sources: vec!["registry"] });
+    let mut add = |path: PathBuf, source: &'static str| match homes.iter_mut().find(|h| h.path == path) {
+        Some(h) => {
+            if !h.sources.contains(&source) {
+                h.sources.push(source);
+            }
         }
+        None => homes.push(Home { path, sources: vec![source] }),
+    };
+    for d in defaults {
+        add(abs(d), "default");
+    }
+    for e in reg.avd_homes {
+        add(e.path, "registry");
     }
     homes
+}
+
+/// What to tell about a scanned home that couldn't be read. A default home that doesn't exist is
+/// normal (no AVD was ever made there); a named one (the variable's or the registry's) that is
+/// missing, or any that exists but can't be listed, means an AVD there may go unseen: its images
+/// look unused, so say so.
+fn home_warning(home: &Home) -> Option<String> {
+    let only_default = home.sources == ["default"];
+    match std::fs::read_dir(&home.path) {
+        Ok(_) => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (!only_default).then(|| {
+            format!(
+                "AVD home {} ({}) doesn't exist, so it was skipped; an AVD there would go unseen",
+                home.path.display(),
+                home.sources.join(", ")
+            )
+        }),
+        Err(e) => Some(format!(
+            "AVD home {} ({}) couldn't be read ({e}); an image only an AVD there uses may look unused: keep every image until it can",
+            home.path.display(),
+            home.sources.join(", ")
+        )),
+    }
 }
 
 /// What [`inventory`] reads.
@@ -804,8 +846,10 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
     let mut all_dirs: Vec<PathBuf> = Vec::new();
     let mut goldens: Vec<(Item, PathBuf)> = Vec::new();
     let mut homes_out = Vec::new();
+    let mut home_warnings: Vec<String> = Vec::new();
     for home in &scan.homes {
         homes_out.push(json!({"path": home.path, "sources": home.sources, "exists": home.path.is_dir()}));
+        home_warnings.extend(home_warning(home));
         let env = Env { sdk_root: scan.sdk_root.clone(), avd_home: home.path.clone() };
         for name in env.list_avds() {
             let Ok(dir) = env.content_dir(&name) else { continue };
@@ -883,6 +927,7 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         "renderer_override_error": scan.sdk_root.as_deref().and_then(|sdk| renderer_override_error(sdk, emu_sdk::renderer::override_source())),
         "renderer_source": scan.sdk_root.as_deref().map(renderer_source),
         "avd_homes": homes_out,
+        "avd_home_warnings": home_warnings,
         "running": running_out,
         "items": items,
         "totals": by_kind,

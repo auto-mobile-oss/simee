@@ -90,14 +90,6 @@ fn known_keys(p: &Value) -> Result<(), String> {
     let Some(fields) = p.as_object() else {
         return Err("`reclaim`'s parameters are an object: a rule (`items`, `unused_days`, `orphaned`, ...) and `dry_run`".into());
     };
-    // Every CLI call says its iOS device set (#409). A reclaim reads every set the inventory lists
-    // and can't be limited to one, so only the default set's empty `set` passes.
-    if let Some(set) = fields.get("set").filter(|v| !v.is_null() && v.as_str() != Some("")) {
-        return Err(format!(
-            "`reclaim` selects across every device set the inventory lists and can't be limited to the set {set}: run it without \
-             `--set` or SIMEE_IOS_DEVICE_SET, or name the devices in `items`; nothing was selected"
-        ));
-    }
     let known = |k: &str| Rule::KEYS.contains(&k) || RUN_KEYS.contains(&k) || k == "set";
     let unknown: Vec<&str> = fields.keys().map(String::as_str).filter(|k| !known(k)).collect();
     let Some(first) = unknown.first() else { return Ok(()) };
@@ -148,12 +140,35 @@ pub fn reclaim_options(p: &Value) -> Result<Options, String> {
             "nothing selected: name `items` or a rule (`unused_days`, `orphaned`, `broken`, `created_by`, `trim` or `dedupe`)".into()
         );
     }
+    refuse_set_for_ios_rule(p, &rule)?;
     Ok(Options {
         rule,
         dry_run: opt_bool(p, "dry_run")?.unwrap_or(true),
         plan_token: str_param(p, "plan_token").map(str::to_owned),
         confirm: opt_bool(p, "confirm")?.unwrap_or(false),
     })
+}
+
+/// Every CLI call says its iOS device set (#409). A reclaim reads every set the inventory lists
+/// and can't be limited to one, so a rule that could select iOS devices refuses a set other than
+/// the default's empty `set`. An Android-only rule, or named `items` alone, selects nothing the set
+/// could have narrowed (#4186). Runs after every other parameter is checked.
+fn refuse_set_for_ios_rule(p: &Value, rule: &Rule) -> Result<(), String> {
+    let Some(set) = p.get("set").filter(|v| !v.is_null() && v.as_str() != Some("")) else { return Ok(()) };
+    let named_only = !rule.items.is_empty()
+        && rule.unused_days.is_none()
+        && !rule.orphaned
+        && !rule.broken
+        && rule.created_by.is_none()
+        && !rule.trim
+        && !rule.dedupe;
+    if rule.platform == Some(Platform::Android) || named_only {
+        return Ok(());
+    }
+    Err(format!(
+        "`reclaim` selects across every device set the inventory lists and can't be limited to the set {set}: run it without \
+         `--set` or SIMEE_IOS_DEVICE_SET, set `platform` to android, or name the devices in `items`; nothing was selected"
+    ))
 }
 
 /// `storage`: every item, totals by kind, and one-click suggestions; `sizes: false` lists them

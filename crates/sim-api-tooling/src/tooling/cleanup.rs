@@ -417,6 +417,7 @@ fn plan_json(plan: &Plan, token: &str, inv: &Value) -> Value {
         "candidates": plan.candidates,
         "kept": plan.kept,
         "avd_homes": inv["avd_homes"],
+        "avd_home_warnings": inv["avd_home_warnings"],
         "reclaimable_bytes": freed,
         "compactable_bytes": plan.compactable,
         "device_bytes": devices,
