@@ -24,8 +24,11 @@ pub const SOCKET_PATH_LIMIT: usize = if cfg!(target_os = "macos") { 103 } else {
 pub fn endpoint(avd_dir: &Path) -> PathBuf {
     #[cfg(unix)]
     {
-        let long = crate::state_dir(avd_dir).join("display.sock");
-        if fits(&long) { long } else { short_endpoint(avd_dir) }
+        // Decided on the canonical path on both sides, so `/var/...` and `/private/var/...`
+        // spellings of one AVD agree near the limit.
+        let canonical = canonical(avd_dir);
+        let long = crate::state_dir(&canonical).join("display.sock");
+        if fits(&long) { long } else { short_endpoint(&canonical) }
     }
     #[cfg(windows)]
     {
@@ -44,9 +47,14 @@ pub fn fits(path: &Path) -> bool {
 /// hash being 64-bit FNV-1a of the AVD directory's canonical path.
 #[cfg(unix)]
 pub fn short_endpoint(avd_dir: &Path) -> PathBuf {
-    let canonical = std::fs::canonicalize(avd_dir).unwrap_or_else(|_| avd_dir.to_path_buf());
-    let hash = sim_core::pipe::fnv1a(canonical.to_string_lossy().as_bytes());
-    short_dir().join(format!("{hash:016x}.sock"))
+    let hash = sim_core::pipe::fnv1a(canonical(avd_dir).to_string_lossy().as_bytes());
+    // `-display` keeps it apart from sim-camera's `<hash>.sock` and `<hash>-cam*.sock` in this directory.
+    short_dir().join(format!("{hash:016x}-display.sock"))
+}
+
+#[cfg(unix)]
+fn canonical(avd_dir: &Path) -> PathBuf {
+    std::fs::canonicalize(avd_dir).unwrap_or_else(|_| avd_dir.to_path_buf())
 }
 
 #[cfg(unix)]
@@ -58,7 +66,7 @@ fn short_dir() -> PathBuf {
 /// socket, nothing for a socket in `<avd>/simee/` (made by [`crate::private::private_state_dir`]).
 pub fn prepare(avd_dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
-    if !fits(&crate::state_dir(avd_dir).join("display.sock")) {
+    if !fits(&crate::state_dir(&canonical(avd_dir)).join("display.sock")) {
         return crate::private::private_dir(&short_dir());
     }
     let _ = avd_dir;
@@ -114,6 +122,25 @@ mod tests {
         std::fs::remove_file(&short).ok();
         assert!(length_note(&deep.join("simee").join("display.sock")).contains("limited to"));
         assert_eq!(length_note(&short), "");
+        assert!(short.to_string_lossy().ends_with("-display.sock"), "{short:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_spellings_of_one_avd_home_agree_on_the_socket() {
+        let root = PathBuf::from(format!("/tmp/dl-spell-{}", std::process::id()));
+        // The real directory's own socket path is 1 byte over the limit once `<root>/` is counted;
+        // the link's is short: the decision must follow the canonical path on both spellings.
+        let real = root.join("r".repeat(SOCKET_PATH_LIMIT - root.as_os_str().len() - "/simee/display.sock".len()) + "x.avd");
+        std::fs::create_dir_all(&real).expect("real");
+        let link = root.join("l.avd");
+        std::os::unix::fs::symlink(&real, &link).expect("link");
+        let canonical_real = std::fs::canonicalize(&real).expect("canonical");
+        let fits_real = fits(&crate::state_dir(&canonical_real).join("display.sock"));
+        assert_eq!(endpoint(&real), endpoint(&link), "one AVD, one socket");
+        assert!(fits(&endpoint(&link)));
+        assert_eq!(endpoint(&link).starts_with(&canonical_real), fits_real);
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

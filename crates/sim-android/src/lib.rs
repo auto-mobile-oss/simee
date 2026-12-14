@@ -76,6 +76,8 @@ pub use emu_avd::Env;
 pub use emu_avd::Running as RunningInstance;
 /// AVD export and import results ([`Android::export_avd`], [`Android::import_avd`]).
 pub use emu_avd::bundle;
+/// An AVD's simee state directory, `<avd>/simee`.
+pub use emu_avd::state_dir;
 use emu_avd::{NewAvd, Running};
 use emu_proto::vhal;
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, Runner, RuntimeInfo, Selection, select};

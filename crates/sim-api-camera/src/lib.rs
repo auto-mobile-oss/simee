@@ -609,8 +609,14 @@ fn feed_key(d: &Device, facing: &str) -> String {
 #[cfg(unix)]
 fn feed_socket(d: &Device, facing: &str) -> Result<PathBuf, String> {
     let avd = d.avd.as_ref().ok_or_else(|| format!("{}: its config.ini or system image can't be read", d.info.name))?;
-    let boot = sim_android::camera_feed_socket(&avd.dir, facing);
-    let state = sim_android::display::socket(&avd.dir).parent().map(Path::to_path_buf).unwrap_or_default();
+    feed_socket_for(&avd.dir, facing)
+}
+
+/// [`feed_socket`] for the AVD in `avd_dir`.
+#[cfg(unix)]
+fn feed_socket_for(avd_dir: &Path, facing: &str) -> Result<PathBuf, String> {
+    let boot = sim_android::camera_feed_socket(avd_dir, facing);
+    let state = sim_android::state_dir(avd_dir);
     std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
     let served = sim_camera::feed::socket_path_in(&state, &format!("cam-{facing}.sock")).map_err(|e| e.to_string())?;
     if served != boot {
