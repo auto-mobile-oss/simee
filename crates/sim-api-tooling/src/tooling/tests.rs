@@ -444,16 +444,22 @@ fn an_image_an_android_user_home_avd_uses_is_kept_while_the_avd_home_names_anoth
 }
 
 #[test]
-fn a_known_home_that_is_missing_warns_but_an_absent_default_home_does_not() {
+fn a_missing_home_is_no_warning_but_one_that_cant_be_read_is() {
     let f = Fixture::new("home-warnings");
     let (named, default) = (f.root.join("no-such-env-home"), f.root.join("no-such-default"));
     let mut scan = f.scan(false);
     scan.homes = known_homes(&named, std::slice::from_ref(&default), Default::default());
     let v = inventory(&scan, Some("system_image")).expect("inventory");
+    assert_eq!(v["avd_home_warnings"], serde_json::json!([]), "a directory that isn't there holds no AVDs");
+    assert_eq!(v["avd_homes"][0]["exists"], false);
+    // A home that is a file can't be listed (as an unmounted or permission-denied one can't).
+    let file = f.root.join("not-a-dir");
+    write(&file, "x");
+    scan.homes = known_homes(&file, &[], Default::default());
+    let v = inventory(&scan, Some("system_image")).expect("inventory");
     let warnings = v["avd_home_warnings"].as_array().expect("warnings");
     assert_eq!(warnings.len(), 1, "{warnings:?}");
-    let w = warnings[0].as_str().expect("text");
-    assert!(w.contains("no-such-env-home") && w.contains("skipped"), "{w}");
+    assert!(warnings[0].as_str().expect("text").contains("not-a-dir"), "{warnings:?}");
 }
 
 /// `storage` calls an AVD orphaned only when its image is known to be missing (#1495): one that

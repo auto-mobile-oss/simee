@@ -726,3 +726,14 @@ fn a_pinned_runtime_is_used_and_not_reclaimable_and_a_broken_pin_file_pins_all()
     pin_runtimes(&mut avd, &raw, &Err("x".into()));
     assert!(avd[0].used_by.is_empty(), "only runtimes");
 }
+
+#[test]
+fn a_home_scanned_only_for_protection_has_no_stubs_removed() {
+    let inv = json!({"avd_homes": [
+        {"path": "/env", "sources": ["env"], "exists": true, "reference_only": false},
+        {"path": "/default", "sources": ["default"], "exists": true, "reference_only": true},
+        {"path": "/gone", "sources": ["registry"], "exists": false, "reference_only": false},
+        {"path": "/reg", "sources": ["registry"], "exists": true},
+    ]});
+    assert_eq!(stub_homes(&inv), ["/env", "/reg"]);
+}

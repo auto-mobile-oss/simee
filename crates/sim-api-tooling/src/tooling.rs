@@ -640,21 +640,14 @@ pub fn known_homes(current: &Path, defaults: &[PathBuf], reg: registry::Registry
     homes
 }
 
-/// What to tell about a scanned home that couldn't be read. A default home that doesn't exist is
-/// normal (no AVD was ever made there); a named one (the variable's or the registry's) that is
-/// missing, or any that exists but can't be listed, means an AVD there may go unseen: its images
-/// look unused, so say so.
+/// What to tell about a scanned home that couldn't be read. A directory that doesn't exist holds no
+/// AVDs (a fresh host, a deleted scratch home the registry still lists): the home's `exists: false`
+/// says so and nothing is kept for it. Any other read error means an AVD there may go unseen, so
+/// its images look unused: say which home, and cleanup keeps everything until it can be read.
 fn home_warning(home: &Home) -> Option<String> {
-    let only_default = home.sources == ["default"];
     match std::fs::read_dir(&home.path) {
         Ok(_) => None,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (!only_default).then(|| {
-            format!(
-                "AVD home {} ({}) doesn't exist, so it was skipped; an AVD there would go unseen",
-                home.path.display(),
-                home.sources.join(", ")
-            )
-        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => Some(format!(
             "AVD home {} ({}) couldn't be read ({e}); an image only an AVD there uses may look unused: keep every image until it can",
             home.path.display(),

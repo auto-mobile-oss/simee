@@ -158,8 +158,9 @@ fn an_image_a_default_home_avd_uses_is_never_planned_while_the_env_names_another
 #[test]
 fn an_unreadable_named_home_keeps_every_image_and_nothing_runs() {
     let w = World::new("blind");
-    // The lane home is known (the registry's) but its volume isn't mounted.
-    fs::remove_dir_all(&w.lane).expect("unmount");
+    // The lane home is known (the registry's) but can't be listed: a file stands where it was.
+    fs::remove_dir_all(&w.lane).expect("remove");
+    fs::write(&w.lane, b"x").expect("a file where the home was");
     let out = cleanup(&w.view(), &opts(json!({}))).expect("plan");
     assert_eq!(ids(&out, "candidates"), Vec::<&str>::new(), "{out:#}");
     let spare = out["kept"].as_array().expect("kept").iter().find(|k| k["id"] == SPARE).expect("the spare image is listed as kept");
@@ -168,6 +169,26 @@ fn an_unreadable_named_home_keeps_every_image_and_nothing_runs() {
     let run = cleanup(&w.view(), &opts(json!({"dry_run": false, "plan_token": token(&out), "confirm": true}))).expect("run");
     assert_eq!(run["done"], 0, "{run:#}");
     assert!(w.spare().is_dir(), "nothing was deleted");
+}
+
+/// A directory that isn't there holds no AVDs: a fresh host with no AVD directory yet, and a scratch
+/// home deleted since the registry noted it, don't stop an image from being cleaned.
+#[test]
+fn a_missing_home_never_blocks_cleanup() {
+    let w = World::new("missing-home");
+    fs::remove_dir_all(&w.lane).expect("a deleted scratch home");
+    let out = cleanup(&w.view(), &opts(json!({}))).expect("plan");
+    assert_eq!(ids(&out, "candidates"), [SPARE], "{out:#}");
+    // A fresh host: the env home and the default home are both absent.
+    let fresh = World::new("fresh-host");
+    fs::remove_dir_all(&fresh.home).expect("no AVD directory yet");
+    fresh.env_elsewhere.set(true);
+    fs::remove_dir_all(&fresh.lane).expect("none either");
+    let out = cleanup(&fresh.view(), &opts(json!({}))).expect("plan");
+    let mut got = ids(&out, "candidates");
+    got.sort_unstable();
+    assert_eq!(got, [SPARE, REFERENCED], "no AVD uses either image: {out:#}");
+    assert_eq!(out["avd_home_warnings"], json!([]));
 }
 
 /// A default home beside another `ANDROID_AVD_HOME` only protects: its AVDs and directories are

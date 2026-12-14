@@ -171,6 +171,13 @@ fn refuse_set_for_ios_rule(p: &Value, rule: &Rule) -> Result<(), String> {
     ))
 }
 
+/// The AVD homes whose stubs `reclaim` may remove: those that exist and aren't scanned only to
+/// protect what their AVDs use (a default home beside another `ANDROID_AVD_HOME`, #4186).
+fn stub_homes(inv: &Value) -> Vec<&str> {
+    let homes = inv["avd_homes"].as_array().into_iter().flatten();
+    homes.filter(|h| h["exists"] == true && h["reference_only"] != true).filter_map(|h| h["path"].as_str()).collect()
+}
+
 /// `storage`: every item, totals by kind, and one-click suggestions; `sizes: false` lists them
 /// without measuring any (a quick look: no directory is walked).
 fn storage(s: &mut dyn crate::Ctx, p: &Value) -> Result<Value, String> {
@@ -366,8 +373,7 @@ fn gather_sized(s: &mut dyn crate::Ctx, platform: Option<Platform>, sizes: bool)
     if platform != Some(Platform::Ios) {
         // A `.ini` whose directory is gone: the inventory lists it as an AVD at a missing path;
         // here it is the stub it is (the `.ini`, which is all there is to remove).
-        let homes = inv["avd_homes"].as_array().into_iter().flatten().filter(|h| h["exists"] == true).filter_map(|h| h["path"].as_str());
-        let mut dangling: Vec<Item> = homes.flat_map(|h| dangling_inis(Path::new(h))).collect();
+        let mut dangling: Vec<Item> = stub_homes(&inv).into_iter().flat_map(|h| dangling_inis(Path::new(h))).collect();
         // Whether something runs it is the inventory's running check of the AVD the `.ini` names
         // (an advertisement or a held lock); one the inventory doesn't list stays unknown, kept.
         for d in &mut dangling {
