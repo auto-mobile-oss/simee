@@ -11,7 +11,8 @@
 //!   signature's). All of it is read and decoded in process: no `plutil`, no spawn.
 //! - **Reads** decode the binary plist cfprefsd wrote. cfprefsd keeps a write in memory and
 //!   writes the file later (about 1 to 10 s on iOS 27.2), so a read can be behind the app;
-//!   `fresh: true` asks cfprefsd instead (one in-device call).
+//!   `fresh: true` asks cfprefsd instead (one in-device call), as does a plain read of a store this
+//!   API wrote in the last 15 s (the write said `visible: "now"`).
 //! - **Writes** go through cfprefsd with `native/prefstool.m`, one spawn per batch, so a running
 //!   app's `UserDefaults` sees them at once (its KVO observers fire; `didChangeNotification` does
 //!   not, as for any change made by another process).
@@ -671,11 +672,42 @@ fn write_failure(stdout: &str, ops: &[super::Op]) -> String {
     format!("{error}: some of [{}] may already be live in the running app", keys.join(", "))
 }
 
+/// How long after a write the store's file may still lag cfprefsd (it writes about 1 to 10 s
+/// later on iOS 27.2).
+const FLUSH_WINDOW: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// When each store was last written through cfprefsd by this API, so a plain read soon after asks
+/// cfprefsd instead of the file, which holds the old values until cfprefsd flushes: a write
+/// promises `visible: "now"`, and the read that follows has to agree (#4202). A write by the app
+/// itself isn't seen here; `fresh: true` reads that.
+#[derive(Default)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct Written(HashMap<(String, String, String), std::time::Instant>);
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl Written {
+    fn key(device: &str, store: &Store) -> (String, String, String) {
+        (device.to_owned(), store.app.clone(), store.id())
+    }
+
+    fn mark(&mut self, device: &str, store: &Store, now: std::time::Instant) {
+        self.0.retain(|_, at| now.saturating_duration_since(*at) < FLUSH_WINDOW);
+        self.0.insert(Written::key(device, store), now);
+    }
+
+    fn recent(&self, device: &str, store: &Store, now: std::time::Instant) -> bool {
+        self.0.get(&Written::key(device, store)).is_some_and(|at| now.saturating_duration_since(*at) < FLUSH_WINDOW)
+    }
+}
+
 /// iOS preferences: files on the host, cfprefsd in the device.
 pub struct Ios {
     /// Where devices' directories are (`<root>/<UDID>/data`).
     devices: PathBuf,
     by_device: HashMap<String, Device>,
+    /// The stores written through cfprefsd, whose file may not have caught up (#4202).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    written: Written,
     /// The device set `devices` is, when it isn't the default set (#409).
     set: Option<String>,
     /// How to connect to the simulator service on that set (the calling session's way).
@@ -697,6 +729,7 @@ impl Ios {
         Ios {
             devices,
             by_device: HashMap::new(),
+            written: Written::default(),
             set: None,
             #[cfg(target_os = "macos")]
             open: None,
@@ -851,6 +884,13 @@ mod device {
         }
 
         fn read(&mut self, device: &str, store: &Store) -> Result<Entries, String> {
+            // A store written moments ago is read from cfprefsd, which has the write; the file
+            // doesn't yet. Without a booted device to ask, the file is all there is.
+            if self.written.recent(device, store, std::time::Instant::now())
+                && let Ok(entries) = self.read_fresh(device, store)
+            {
+                return Ok(entries);
+            }
             self.read_host(device, store)
         }
 
@@ -873,6 +913,7 @@ mod device {
             if out.lines().next().map(str::trim) != Some("ok") {
                 return Err(super::write_failure(&out, ops));
             }
+            self.written.mark(device, store, std::time::Instant::now());
             // cfprefsd hands the values to every process using the domain: a running app's
             // UserDefaults has them now (its KVO observers fire), one not running reads them at launch.
             Ok(WriteResult { visible: Visibility::Now, app: AppState::Untouched, note: None })
@@ -898,3 +939,27 @@ mod device {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod written_tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn a_written_store_reads_through_cfprefsd_until_its_file_has_caught_up() {
+        let (a, b) =
+            (Store::new(StoreKind::AppDomain, "com.example", "com.example"), Store::new(StoreKind::AppGroup, "com.example", "group.x"));
+        let mut written = Written::default();
+        let t0 = Instant::now();
+        assert!(!written.recent("D", &a, t0), "nothing written yet: the file is right");
+        written.mark("D", &a, t0);
+        assert!(written.recent("D", &a, t0 + Duration::from_secs(1)));
+        assert!(!written.recent("D", &b, t0), "another store");
+        assert!(!written.recent("E", &a, t0), "another device");
+        assert!(!written.recent("D", &a, t0 + FLUSH_WINDOW), "after cfprefsd has flushed");
+        // A mark drops the stores whose window is over.
+        written.mark("D", &b, t0 + FLUSH_WINDOW);
+        assert_eq!(written.0.len(), 1);
+    }
+}

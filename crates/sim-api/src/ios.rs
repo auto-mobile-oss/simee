@@ -419,21 +419,43 @@ fn inspect_state(d: &Device, udid: &str) -> Value {
 /// Whether the device was booted with the current shaper build in its environment: its
 /// SpringBoard (Apple TV: PineBoard) was started with that exact dylib in
 /// `DYLD_INSERT_LIBRARIES` (dyld stops a process whose inserted library doesn't load, so a running
-/// SpringBoard has it mapped). An older build counts as not injected (so it gets rebooted).
+/// SpringBoard has it mapped) and `SIMEE_NETSHAPE` naming the device's current profile file. An
+/// older build, or one that kept its profile elsewhere, counts as not injected (so it gets rebooted).
 fn boot_injected(device: &Device) -> bool {
     let Ok(dylib) = shaper_sdk(device).and_then(sim_netshape::dylib) else { return false };
-    device_tree(&device.info().udid).is_ok_and(|tree| springboard_inserts(&tree, &dylib.display().to_string()))
+    device_tree(&device.info().udid).is_ok_and(|tree| {
+        springboard_boots_with(&tree, &dylib.display().to_string(), &sim_netshape::profile_path(&device.info().udid).display().to_string())
+    })
 }
 
-/// Whether the SpringBoard (or PineBoard) among `tree` was started with `dylib` inserted, read
-/// from its `KERN_PROCARGS2` environment.
-fn springboard_inserts(tree: &[i32], dylib: &str) -> bool {
+/// Whether the shaper is in the device's launchd `DYLD_INSERT_LIBRARIES`. One service call
+/// (~1 ms); the in-device `launchctl` (hundreds of ms) only when the host's service lacks it.
+fn launchd_injected(device: &Device) -> bool {
+    sim_core::device_getenv::injected(
+        || device.getenv("DYLD_INSERT_LIBRARIES").ok(),
+        || {
+            let args = ["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()];
+            crate::launchctl_helper::run(device, &args, &[], crate::launchd_env::TIMEOUT)
+                .map(|(stdout, _)| sim_core::device_getenv::shaper_inserted(&stdout))
+                .unwrap_or(false)
+        },
+    )
+}
+
+/// The device's injection as it is now; `removal_asked` when the call wanted it gone.
+fn injection_of(device: &Device, removal_asked: bool) -> sim_core::device_getenv::Injection {
+    sim_core::device_getenv::injection(launchd_injected(device), boot_injected(device), removal_asked)
+}
+
+/// Whether the SpringBoard (or PineBoard) among `tree` was started with `dylib` inserted and
+/// `SIMEE_NETSHAPE` set to `profile`, read from its `KERN_PROCARGS2` environment.
+fn springboard_boots_with(tree: &[i32], dylib: &str, profile: &str) -> bool {
     let springboard =
         tree.iter().copied().find(|&pid| sim_coresim::procs::proc(pid).is_some_and(|p| matches!(p.name(), "SpringBoard" | "PineBoard")));
     springboard
         .and_then(sim_coresim::procs::procargs)
         .and_then(|buf| sim_debug::process::ProcArgs::parse(&buf))
-        .is_some_and(|args| args.inserts(dylib))
+        .is_some_and(|args| args.boots_with(dylib, profile))
 }
 
 /// The pid of the device's `launchd_sim` (the root of its process tree).
@@ -563,6 +585,14 @@ fn app_pid(tree: &[i32], p: &Value) -> Result<i32, String> {
 fn ui_tracer(device: &Device) -> Result<std::path::PathBuf, String> {
     sim_netshape::c_dylib(shaper_sdk(device)?, crate::ui_trace::HELPER_NAME, crate::ui_trace::HELPER_SOURCE, &[])
         .map_err(|e| format!("the SwiftUI tracer can't be built for this device: {e}"))
+}
+
+/// The library `launch {nav_reader: true}` inserts into an app so its screens are reported
+/// (`crate::nav_reader`, built on first use for the device's simulator SDK).
+fn nav_reader_lib(device: &Device) -> Result<std::path::PathBuf, String> {
+    use crate::nav_reader::{BUILD_FLAGS, BUILD_NAME, SOURCE};
+    sim_netshape::c_dylib(shaper_sdk(device)?, BUILD_NAME, SOURCE, BUILD_FLAGS)
+        .map_err(|e| format!("the navigation reader can't be built for this device: {e}"))
 }
 
 /// simee's in-app shim for the device's runtime (`crate::app_shim`), built on first use.
@@ -4498,6 +4528,15 @@ fn launch_restart(p: &Value) -> Result<bool, String> {
     Ok(opt_bool(p, "restart")?.unwrap_or(true))
 }
 
+/// The reader is a library inserted at process start: a running app that `restart: false` leaves
+/// alone never loads it, and there would be no report to name.
+fn refuse_nav_reader_without_restart(nav_reader: bool, restart: bool) -> Result<(), String> {
+    if nav_reader && !restart {
+        return Err("`nav_reader` needs `restart` (true, the default): the reader is inserted when the app starts, and `restart: false` leaves a running app as it is, so no report would be written".into());
+    }
+    Ok(())
+}
+
 /// How long a launch SpringBoard refused as being updated is answered from memory before one goes
 /// to the device again.
 const BEING_UPDATED_RECHECK: Duration = Duration::from_secs(60);
@@ -5614,6 +5653,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let udid = info.udid;
             end_hinge(&udid);
             s.ctx()?.delete(&d).map_err(err)?;
+            // The shaper's profile goes with its device.
+            let _ = sim_netshape::remove_profile(&udid);
             crate::camera::ios_stopped(&udid);
             forget_vision(&udid);
             // The service leaves launchd_sim's directory (its log, ~1-3 MB, and the disables)
@@ -6031,9 +6072,28 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if opt_bool(p, "ui_trace")?.unwrap_or(false) {
                 insert_library(&mut env, &ui_tracer(&d)?)?;
             }
+            let nav_reader = opt_bool(p, "nav_reader")?.unwrap_or(false);
+            refuse_nav_reader_without_restart(nav_reader, launch_restart(p)?)?;
+            if nav_reader {
+                insert_library(&mut env, &nav_reader_lib(&d)?)?;
+            }
             add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), bundle), || app_shim(&d))?;
             let pid = launch_app(&d, bundle, &strings(p, "args"), &env, launch_restart(p)?)?;
-            Ok(json!({"pid": pid}))
+            if !nav_reader {
+                return Ok(json!({"pid": pid}));
+            }
+            // Where the reader writes: the app's own TMPDIR, read off the process.
+            let tmpdir = match sim_coresim::procs::procargs(pid) {
+                None => Err("the app's arguments couldn't be read (it may have exited)"),
+                Some(buf) => match sim_debug::process::ProcArgs::parse(&buf) {
+                    None => Err("the app's arguments couldn't be parsed"),
+                    Some(a) => a.var("TMPDIR").map(str::to_owned).ok_or("the app has no TMPDIR"),
+                },
+            };
+            Ok(match tmpdir {
+                Ok(t) => json!({"pid": pid, "nav_report": crate::nav_reader::report_path(&t, pid).display().to_string()}),
+                Err(why) => json!({"pid": pid, "nav_report": null, "nav_report_error": why}),
+            })
         }
         "terminate" => ok(s.device(p)?.terminate(need_str(p, "bundle_id")?)),
         "apps" => serde_json::to_value(s.device(p)?.installed_apps().map_err(err)?).map_err(err),
@@ -6304,15 +6364,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if out.is_empty() { Err(stderr.trim().to_owned()) } else { Ok(Value::String(out)) }
         }
         "defaults_write" => {
-            let ty = match str_param(p, "type").unwrap_or("string") {
-                "string" => "-string",
-                "int" => "-int",
-                "float" => "-float",
-                "bool" => "-bool",
-                other => return Err(format!("unknown type `{other}`")),
-            };
-            let value =
-                p.get("value").map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).ok_or("missing parameter `value`")?;
+            let value = p.get("value").ok_or("missing parameter `value`")?;
+            let (ty, value) = sim_core::defaults_value::args(str_param(p, "type"), value)?;
             let args = ["write".to_owned(), need_str(p, "domain")?.to_owned(), need_str(p, "key")?.to_owned(), ty.to_owned(), value];
             let (_, stderr) = run_defaults(s.set()?.as_deref(), &s.device(p)?, &args, None)?;
             if stderr.trim().is_empty() || !stderr.contains("rror") { Ok(Value::Null) } else { Err(stderr.trim().to_owned()) }
@@ -6348,7 +6401,6 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 None | Some(Value::Bool(false)) => "none",
                 Some(other) => return Err(format!("inject must be true, false, \"launchd\" or \"boot\", not {other}")),
             };
-            let inject = inject_mode != "none";
             let (mut path, mut port) = (std::path::PathBuf::new(), None);
             for step in shape_steps(inject_mode, use_proxy, d.state() == DeviceState::Booted) {
                 match step {
@@ -6376,7 +6428,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     ShapeStep::Inject => device_inject(&d, true)?,
                 }
             }
-            Ok(json!({"profile": profile, "proxy_port": port, "injected": inject, "inject_mode": inject_mode, "profile_path": path}))
+            // The answer is the device's, read after the change: `inject: false` leaves what was there.
+            let now = injection_of(&d, inject_mode == "none");
+            Ok(json!({
+                "profile": profile, "proxy_port": port, "injected": now.injected, "inject_mode": inject_mode,
+                "boot_injected": now.boot_injected, "reboot_required": now.reboot_required, "profile_path": path
+            }))
         }
         "network_state" => {
             let udid = s.device(p)?.info().udid;
@@ -6384,15 +6441,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let device = s.device(p)?;
             // One service call (~1 ms); the in-device `launchctl` (hundreds of ms) only when the
             // host's service lacks it.
-            let inject = sim_core::device_getenv::injected(
-                || device.getenv("DYLD_INSERT_LIBRARIES").ok(),
-                || {
-                    let args = ["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()];
-                    crate::launchctl_helper::run(&device, &args, &[], crate::launchd_env::TIMEOUT)
-                        .map(|(stdout, _)| sim_core::device_getenv::shaper_inserted(&stdout))
-                        .unwrap_or(false)
-                },
-            );
+            let inject = launchd_injected(&device);
             let mut out = json!({"profile": sim_netshape::read_profile(&udid), "proxy_port": port, "injected": inject, "boot_injected": boot_injected(&s.device(p)?)});
             if let (Some(o), Value::Object(i)) = (out.as_object_mut(), inspect_state(&s.device(p)?, &udid)) {
                 o.extend(i);
@@ -6454,7 +6503,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let inject = device_inject(&d, false);
             with_proxies(|m| m.remove(&udid));
             crate::inspect::set_owned(&udid, false);
-            inspection.and(proxy).and(inject).map(|()| Value::Null)
+            // A boot injection stays until the device reboots: say so rather than answer nothing.
+            let now = injection_of(&d, true);
+            inspection.and(proxy).and(inject)?;
+            Ok(serde_json::to_value(now).map_err(err)?)
         }
         "audio_state" => {
             let d = s.device(p)?;
@@ -7667,7 +7719,7 @@ mod tests {
         assert_eq!(kill_in(&tree, 1, 0), Err("pid 1 is not a process of this device".into()));
         assert_eq!(kill_in(&tree, 1 << 40, 0), Err(format!("pid {} is not a process of this device", 1i64 << 40)));
         assert!(kill_in(&tree, i64::from(me), 1 << 40).expect_err("bad signal").starts_with(&format!("kill {me} failed")));
-        assert!(!springboard_inserts(&tree, "/x/netshape.dylib"));
+        assert!(!springboard_boots_with(&tree, "/x/netshape.dylib", "/x/u.conf"));
         assert!(device_tree("00000000-0000-0000-0000-000000000000").expect_err("no device").contains("is the device booted?"));
         let data = std::env::temp_dir().join(format!("simee-spawn-check-{me}"));
         let settings = sim_audio::settings_path(&data);
@@ -7982,6 +8034,14 @@ mod tests {
         assert_eq!(launch_restart(&json!({"restart": false})), Ok(false));
         assert_eq!(launch_restart(&json!({"restart": "no"})), Err("`restart` must be true or false, not \"no\"".to_owned()));
         assert!(launch_restart(&json!({"restart": 0})).is_err());
+    }
+
+    #[test]
+    fn nav_reader_is_refused_without_a_restart() {
+        assert!(refuse_nav_reader_without_restart(true, true).is_ok());
+        assert!(refuse_nav_reader_without_restart(false, false).is_ok());
+        let err = refuse_nav_reader_without_restart(true, false).expect_err("refused");
+        assert!(err.contains("restart") && err.contains("no report"), "{err}");
     }
 
     fn being_updated_error() -> sim_coresim::Error {

@@ -599,7 +599,9 @@ check "ci.yml: only lint-test can run on the owner's Mac" "$(is test "$(grep -c 
 ok_job=$(job ci-ok)
 check "ci.yml: there is no separate mac-runner-lost job" "$(is test -z "$(job mac-runner-lost)")"
 check "ci.yml: ci-ok runs the lost-runner script, always, only for a self-hosted route" "$(is test "$(grep -cE "^      - if: always\(\) && needs.mac-route.outputs.mac_lint_test == 'self-hosted'$|^        run: bash scripts/ci/mac-runner-lost.sh$" <<<"$ok_job")" = 3)"
-check "ci.yml: ci-ok's lost-runner steps can't fail it" "$(is test "$(grep -c 'continue-on-error: true' <<<"$ok_job")" = 2)"
+# Four: these two, and main-range.sh's checkout and run (the main run's summary, #4216).
+check "ci.yml: ci-ok's lost-runner steps can't fail it" "$(is test "$(grep -c 'continue-on-error: true' <<<"$ok_job")" = 4)"
+check "ci.yml: ci-ok's main-range steps can't fail it" "$(is test "$(grep -B2 -A8 'main-range.sh' <<<"$ok_job" | grep -c 'continue-on-error: true')" -ge 2)"
 check "ci.yml: ci-ok may read Actions" "$(is grep -qE '^      actions: read' <<<"$ok_job")"
 check "ci.yml: ci-ok waits for plan and mac-route" "$(is grep -qE '^    needs: \[plan, mac-route,' <<<"$ok_job")"
 check "ci.yml: ci-ok waits for checks" "$(is grep -qE '^    needs: .*checks' <<<"$ok_job")"

@@ -1214,8 +1214,8 @@ fn demo(s: &mut State) {
         bundle_id: "com.example.playground".into(),
         data: Some("Containers/Data/Application/X".into()),
         bundle: None,
-        data_bytes: 3 << 20,
-        bundle_bytes: 0,
+        data_bytes: Some(3 << 20),
+        bundle_bytes: None,
     }];
     s.debug.log_view.logs = vec!["2026-11-22 01:00:00.000 Df SpringBoard[412:1] launched".into()];
 }

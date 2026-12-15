@@ -121,8 +121,13 @@ fn broadcast_result(what: &str, out: &str) -> Result<(), String> {
     if out.lines().any(|l| l.trim_start().starts_with("Broadcast completed")) {
         return Ok(());
     }
-    let reason = out.lines().map(str::trim).find(|l| l.to_ascii_lowercase().contains("exception") || l.starts_with("Error"));
-    Err(failure(what, reason.unwrap_or(out)))
+    let reason = sim_core::shell_error::cause(out);
+    let hint = if reason.as_deref().is_some_and(|r| r.contains("not allowed to send broadcast")) {
+        " (a protected broadcast: only the system can send it, not the shell)"
+    } else {
+        ""
+    };
+    Err(format!("{}{hint}", failure(what, reason.as_deref().unwrap_or(out))))
 }
 
 impl Adb {
@@ -248,7 +253,13 @@ mod tests {
                       \njava.lang.SecurityException: Permission Denial\n";
         assert_eq!(
             broadcast_result("b", denied),
-            Err("b failed: Security exception: Permission Denial: not allowed to send broadcast android.intent.action.BOOT_COMPLETED from pid=1, uid=2000".into())
+            Err("b failed: Security exception: Permission Denial: not allowed to send broadcast android.intent.action.BOOT_COMPLETED from pid=1, uid=2000 (a protected broadcast: only the system can send it, not the shell)".into())
+        );
+        let real = "Exception occurred while executing 'broadcast':\njava.lang.SecurityException: Permission Denial: not allowed to send broadcast android.intent.action.BOOT_COMPLETED from pid=1, uid=2000\n\tat android.os.Binder.execTransact(Binder.java:1365)\n";
+        let e = broadcast_result("broadcast", real).expect_err("protected");
+        assert!(
+            e.starts_with("broadcast failed: java.lang.SecurityException: Permission Denial") && e.contains("protected broadcast"),
+            "{e}"
         );
         assert_eq!(broadcast_result("b", ""), Err("b failed: no output".into()));
     }

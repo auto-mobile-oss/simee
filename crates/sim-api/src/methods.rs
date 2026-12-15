@@ -167,7 +167,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_stage",
-        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?",
+        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?, source?(auto|catalog|xcodebuild|cache), cache?",
         "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
          beside the SDK; the installed package isn't touched. `items` names packages (ids as `tooling_inventory` and `tooling_check` \
          give them; default: every one with an update), `channel` as in `tooling_check`. Goes through the policy's `download` class \
@@ -180,9 +180,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `status`: `staged`, `needs_confirmation`, `needs_license`, `refused`, `skipped` (not an update, or the renderer, which `tooling_apply` \
          fetches itself), `failed`, `canceled`. The SDK's own `emulator` package isn't managed and can't be named. iOS (macOS, #867): `items` names \
          simulator runtime builds (`tvos:24K122`; default: every SDK pairing the inventory calls `missing` that needs a download), \
-         each downloaded with `xcodebuild -downloadPlatform <OS> -buildVersion <build> -exportPath` into `<state dir>/apple-staged/` \
-         (retried with `-architectureVariant arm64` on Apple silicon; xcodebuild's own error when both fail), through the same \
-         policy and a disk check; nothing is installed. Xcode itself isn't staged: it needs an Apple ID, which simee never handles",
+         each fetched into `<state dir>/apple-staged/` from `source` (default `auto`: the shared `cache`, then Apple's public catalog once \
+         the Xcode license is accepted, then `xcodebuild -downloadPlatform`, retried with `-architectureVariant arm64` on Apple silicon), \
+         through the same policy and a disk check; `items` also takes a release (`ios:18.6`) the catalog resolves. A download stops at \
+         its stated size and is checked for size and SHA-256 before it is staged; `cache` (or `SIMEE_RUNTIME_CACHE`) is a directory, \
+         filled by a stage, or a read-only https mirror; nothing is installed. Each result says its `source`. Xcode itself isn't \
+         staged: it needs an Apple ID, which simee never handles",
     ),
     (
         "tooling_apply",
@@ -864,6 +867,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("perf_record", "id", "One performance record's manifest"),
     ("perf_record_open", "id", "Open a performance record's artifact in its tool on the host"),
     ("perf_record_delete", "id", "Delete a performance record"),
+    (
+        "perf_record_query",
+        "id, query?(top|tree|hangs|window|frames), from_ms?, to_ms?, limit?, depth?, hang_ms?, refresh_hz?",
+        "Ask a stored trace record a question, without recording again: top (the functions with the most own time or samples), tree (the call tree), \
+         hangs (the longest main-thread stalls with the stack that ran in each), window (one stretch: its busiest functions, threads and hangs) \
+         or frames (Android: late frames with what took their time, FrameTimeline's reasons, the garbage collector's share; each part says \
+         `unavailable` and why where the trace has none). Reads a Perfetto trace or an Instruments recording (a Mac with xctrace) by `id`; \
+         from_ms/to_ms count from the trace's start; limit is 20 rows by default and at most 100, depth 6 (at most 24), hang_ms 100, refresh_hz 60; answers are bounded (20 children a node, 256 MiB of trace). \
+         One path (the stored file): no stock tool reads one, so `backend` does not apply",
+    ),
+    (
+        "perf_record_compare",
+        "id, other, from_ms?, to_ms?, limit?",
+        "Compare two stored trace records, `other` against `id`: each function's share of own time in both, the biggest moves first \
+         (`delta_pct` is positive where `other` spends more), and each side's hangs. Shares, so traces of different lengths compare. \
+         One path (the stored files): no stock tool compares them, so `backend` does not apply",
+    ),
     // Memory artifacts (#686, mem_artifacts.rs): the dumps and reports the memory tools keep, records of the same store.
     (
         "mem_artifacts",
@@ -1446,11 +1466,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("uninstall", "device, bundle_id; Android: user?; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (
         "launch",
-        "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?; Android: activity?, extras?, \
+        "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, nav_reader?, set?; Android: activity?, extras?, \
          flags?, user?, wait_foreground?, backend?(auto|native|stock)",
-        "Launch an app. restart (default true) terminates first, false \
-         fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Android: activity (of the app), \
-         extras, flags, user as intent's; wait_foreground: 30 s at most",
+        "Launch an app; restart false fronts it. malloc_stack_logging: mem_leaks (Android: root). \
+         wait_foreground: 30 s. nav_reader: native only (#4139)",
     ),
     ("terminate", "device, bundle_id; Android: user?; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
     // An app's lifecycle (#2442): AutoMobile's AppStateWaiter, LaunchForegroundWait, AppLifecycle and CrashApp.
@@ -2256,7 +2275,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "containers",
         "device, sizes?; iOS: backend?(auto|native|stock), set?; Android: root?",
-        "App data and bundle containers. Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the \
+        "App data and bundle containers; data_bytes and bundle_bytes are null unless sizes is true (and, on Android, where a release \
+         app's data can't be reached without root). Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the \
          file methods take paths in one app's container (`data/data/<package>`, `data/user/<n>/<package>`, \
          `sdcard/Android/data/<package>`, the APK dir read only) and reach it through run-as for a debuggable app, otherwise \
          as root when adbd is root or `su 0` works. None of them runs `adb root` unless given root: true, since it restarts \
@@ -2304,7 +2324,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          whether the app sees it now or after_relaunch, app what was done to the app for it (untouched, stopped, relaunched: \
          a running Android app writes its old values back over the file), with a note on why",
     ),
-    ("prefs_delete", "device, bundle_id, store, key; iOS: set?", "Remove one key; visible and app as prefs_write's"),
+    (
+        "prefs_delete",
+        "device, bundle_id, store, key; iOS: set?",
+        "Remove one key; visible and app as prefs_write's, and existed: whether the key was there (null when the store couldn't be read first)",
+    ),
     (
         "prefs_batch",
         "device, bundle_id, store, ops([{key, type, value} | {key, delete: true}]); iOS: set?",
@@ -2541,8 +2565,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "db_query",
         "device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?, if_changed?; iOS: set?; Android: root?",
-        "Read with the platform's own `sqlite3 -json` (the host's on iOS, the guest's as the app on Android): read-only, at most \
-         limit rows (500 unless asked), {columns, rows, row_count, truncated, token}. params binds ?1 or :name ({\"1\": v}, \
+        "Read with the platform's own `sqlite3` (the host's on iOS, the guest's as the app on Android): read-only, at most \
+         limit rows (500 unless asked), {columns, rows, row_count, truncated, token}; a BLOB value is {base64} (the same on both platforms, as \
+         params take it), never a string. params binds ?1 or :name ({\"1\": v}, \
          {\"name\": v}; a blob as {base64}). Reads the live database through SQLite's own locking (WAL included); snapshot: true \
          reads a consistent copy of the database and its WAL instead. token is the database's and its WAL's size, inode and time \
          and the WAL index's header, read before the query; if_changed: <token> (sent with the same path and sql) answers {unchanged: true, token} from those alone while they are the same, so a \
@@ -2586,7 +2611,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "network_shape",
         "device, preset?(offline|3g|edge|lte|lossy|very-bad|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?; iOS: port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false|true|\"launchd\"|\"boot\"), set?",
-        "Shape the device's network without root. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. \
+        "Shape the device's network without root. Values are refused, never clamped: loss_pct takes 0 to 100, the others whole numbers of 0 or more, and every rule needs a pattern. iOS answers injected, boot_injected and reboot_required as the device has them after the call (inject: false leaves a launchd or boot injection in place; reboot_required: a boot injection stays until the device reboots), and keeps the profile under the state directory as netshape/<udid>.conf, removed by `delete`. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. \
          Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; \
          loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android",
     ),
@@ -2705,7 +2730,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device; iOS: set?",
         "Remove shaping and inspection: clear the device proxy, stop the proxy, remove injection and the simee CA, also what a \
          simee process that exited left (Android: `network speed full`, `network delay none`, `network loss none` under simee's \
-         emu, and airplane mode off)",
+         emu, and airplane mode off). iOS answers injected, boot_injected and reboot_required: an `inject: \"boot\"` injection stays until the device reboots",
     ),
     (
         "port_reverse",
@@ -3220,7 +3245,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "stylus",
         "device, x, y, phase?(tap|hover|down|move|up|leave), pressure?(1-255), button?, eraser? | x, y, to_x, to_y, duration_ms? (a stroke); iOS: set?",
         "A stylus on the touch screen at the screenshot's pixels. Android: what the stock emulator's gRPC pen events send: hover over it, \
-         touch, move, lift or leave, with the barrel button or the eraser end; or draw a stroke. iPad: the Apple Pencil \
+         touch, move, lift or leave; the barrel button and the eraser end need `hw.stylus=yes` in the AVD (a stylus device of its own); or draw a stroke. iPad: the Apple Pencil \
          (UITouch type .pencil): tap, down, move, up or a stroke; hover, pressure, button and eraser are refused (the \
          simulator's touch screen has none)",
     ),
@@ -4000,6 +4025,18 @@ pub(crate) fn ios_device_exists(s: &mut Session, platform: Platform, query: &str
     }
     let found = simulators(s)?.iter().any(|d| d.udid.eq_ignore_ascii_case(query));
     if found { Ok(()) } else { Err(format!("no device matches `{query}`")) }
+}
+
+/// The UDID a call that writes state under the device's id keys it by. [`resolve`] routes a
+/// name that is no AVD's to iOS unlooked-up (a host with no AVDs sends `booted` and `iPhone 16`
+/// there as they are), and an unknown name would leave state behind under it: a UDID is taken as
+/// it is, any other iOS id is selected among the host's simulators, and no match is the "no device
+/// matches" error. Android ids were looked up by [`resolve`].
+pub(crate) fn ios_state_id(s: &mut Session, platform: Platform, id: &str) -> Result<String, String> {
+    if platform != Platform::Ios || sim_core::device::is_udid(id) {
+        return Ok(id.to_owned());
+    }
+    pick_simulator(&simulators(s)?, id)
 }
 
 /// A listing from the iOS backend (empty where there is none).
@@ -6982,6 +7019,39 @@ pub(crate) mod tests {
         assert_eq!(resolve(&mut s, &json!({"device": "phone", "platform": "android"})), Ok((Platform::Android, "phone".into())));
         assert_eq!(resolve(&mut s, &json!({"device": "NOPE", "platform": "android"})), Err("no device matches `NOPE`".into()));
         assert_eq!(physical_serial(&mut s, "booted"), None);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #4199: a name that is no AVD or simulator resolves to iOS unlooked-up; a call that writes
+    /// state under the id refuses it, and keys a simulator's name or `booted` by its UDID.
+    #[test]
+    fn an_ios_name_is_keyed_by_its_simulators_udid_and_an_unknown_one_is_refused() {
+        // No AVDs at all: `resolve` hands every query to iOS as it is.
+        let (mut s, root) = android_session("ios-exists");
+        let udid = "0000AAAA-BBBB-CCCC-DDDD-EEEEFFFF4199";
+        s.fake_simulators = Some(vec![sim_core::device::DeviceInfo {
+            udid: udid.into(),
+            name: "iPhone 4199".into(),
+            state: sim_core::device::DeviceState::Booted,
+            runtime_id: String::new(),
+            device_type_id: String::new(),
+            available: true,
+            platform: Platform::Ios,
+            form_factor: None,
+            sub_platform: None,
+            runner: None,
+            physical: false,
+        }]);
+        for query in ["booted", "iPhone 4199", udid] {
+            let (platform, id) = resolve(&mut s, &json!({"device": query})).expect("routed");
+            assert_eq!((platform, id.as_str()), (Platform::Ios, query));
+            assert_eq!(ios_state_id(&mut s, platform, &id), Ok(udid.to_owned()), "{query}");
+        }
+        let (platform, id) = resolve(&mut s, &json!({"device": "no-such-device"})).expect("routed");
+        assert_eq!(ios_state_id(&mut s, platform, &id), Err("no device matches `no-such-device`".into()));
+        s.fake_simulators = Some(Vec::new());
+        assert_eq!(ios_state_id(&mut s, Platform::Ios, "booted"), Err("no device matches `booted`".into()));
+        assert_eq!(ios_state_id(&mut s, Platform::Android, "phone"), Ok("phone".into()), "an AVD was looked up by resolve");
         std::fs::remove_dir_all(root).ok();
     }
 

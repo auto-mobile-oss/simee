@@ -542,6 +542,7 @@ impl Instance {
             input: Some((self.avd.lcd().0, self.avd.lcd().1)),
             touch_screen: plan.touch_screen,
             touchpad: plan.touchpad,
+            stylus: plan.stylus,
             dual_mode_mouse: plan.dual_mode_mouse,
             xr: self.xr.clone(),
             sensors: self.sensors.clone(),
@@ -620,6 +621,17 @@ impl Instance {
     }
 }
 
+/// The software board's Vulkan driver for a resolved mode: only lavapipe asked for runs
+/// lavapipe; anything else, the host backend included (nothing drives a host GPU here), runs
+/// SwiftShader.
+#[cfg(soft)]
+fn soft_icd(backend: emu_avd::gpu::Backend) -> emu_gfxstream::Icd {
+    match backend {
+        emu_avd::gpu::Backend::Lavapipe => emu_gfxstream::Icd::Lavapipe,
+        _ => emu_gfxstream::Icd::SwiftShader,
+    }
+}
+
 #[cfg(soft)]
 impl Instance {
     /// Software mode's config (#55): the plan on QEMU's TCG with emu's devices
@@ -646,11 +658,16 @@ impl Instance {
         let log = self.console_log.try_clone().context("console.log")?;
         let console: Box<dyn Write + Send> =
             if opts.show_kernel || opts.shell { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
-        let icd = if opts.gpu.as_deref() == Some("lavapipe") { emu_gfxstream::Icd::Lavapipe } else { emu_gfxstream::Icd::SwiftShader };
+        let choice = emu_avd::gpu::resolve(opts.gpu.as_deref(), self.avd.get("hw.gpu.mode"));
+        if let Some(n) = choice.notice {
+            eprintln!("{n}");
+        }
+        let icd = soft_icd(choice.backend);
         let (w, h, _) = self.avd.lcd();
         let gpu = self.gpu_lib64.as_ref().zip(self.display.as_ref()).map(|(lib64, display)| emu_vmm::soft::Gpu {
             lib64: lib64.clone(),
             icd,
+            driver: opts.gpu_driver.clone(),
             width: w,
             height: h,
             display: display.clone(),
@@ -1045,6 +1062,8 @@ pub struct BootPlan {
     pub touch_screen: bool,
     /// A touchpad's size in units (`hw.touchpad0`, the display glasses').
     pub touchpad: Option<(u32, u32)>,
+    /// A stylus device of its own (`hw.stylus`).
+    pub stylus: bool,
     /// The dual-mode mouse: XR images that enable `VirtioDualModeMouse` (the headsets, not the
     /// display glasses), as stock adds it.
     pub dual_mode_mouse: bool,
@@ -1148,6 +1167,7 @@ impl BootPlan {
             sensor_mask: avd.sensor_mask(),
             touch_screen: avd.touch_screen(),
             touchpad: avd.touchpad(),
+            stylus: avd.stylus(),
             dual_mode_mouse: xr && avd.image_feature("VirtioDualModeMouse").unwrap_or(true),
             pipe_gles: pipe_gles(avd),
             x86: avd.is_x86_64(),
@@ -1311,6 +1331,9 @@ impl BootPlan {
         }
         if self.touchpad.is_some() {
             out.push("virtio-input: touchpad");
+        }
+        if self.stylus {
+            out.push("virtio-input: stylus");
         }
         match (self.renderer.is_some(), self.pipe_gles) {
             (true, false) => out.push("virtio-gpu (gfxstream), goldfish address space"),
@@ -2433,6 +2456,19 @@ mod tests {
             assert_eq!(host_angle(api, true, true), Some("swiftshader"), "{api:?}");
             assert_eq!(host_angle(api, false, true), Some("swiftshader"), "{api:?}");
         }
+    }
+
+    #[test]
+    #[cfg(soft)]
+    fn the_software_board_runs_lavapipe_only_for_lavapipe() {
+        use emu_avd::gpu::{Backend, System, resolve_on};
+        let icd = |flag, config| soft_icd(resolve_on(flag, config, System::Linux).backend);
+        assert_eq!(icd(Some("lavapipe"), None), emu_gfxstream::Icd::Lavapipe);
+        assert_eq!(icd(None, Some("lavapipe")), emu_gfxstream::Icd::Lavapipe);
+        for m in ["auto", "host", "software", "swangle", "off", "swiftshader"] {
+            assert_eq!(icd(Some(m), None), emu_gfxstream::Icd::SwiftShader, "{m}");
+        }
+        assert_eq!(soft_icd(Backend::Host), emu_gfxstream::Icd::SwiftShader);
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]

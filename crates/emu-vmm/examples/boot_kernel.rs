@@ -61,6 +61,7 @@ fn main() -> std::process::ExitCode {
         input: None,
         touch_screen: false,
         touchpad: None,
+        stylus: false,
         dual_mode_mouse: false,
         xr: None,
         on_input: None,

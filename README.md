@@ -181,9 +181,11 @@ simee boot Pixel
 adb -s emulator-5554 shell                    # an ordinary emulator to every tool
 ```
 
-On Linux the image is x86_64 and the guest runs in software mode, which needs QEMU 11.1 or newer
-first (distro packages are older), and `simee boot Pixel --timeout 900` without `/dev/kvm`:
-[docs/install.md](docs/install.md#linux-android-in-software-mode).
+On Linux the image is x86_64 and the guest runs in software mode, which needs no `/dev/kvm` but
+does need QEMU 11.1 or newer first (distro packages are older), `unzip` and `curl`, and
+`simee boot Pixel --timeout 900` (the first boot took 7.5 minutes on a 4-vCPU VM). The release
+archive's `simee` doesn't start on Ubuntu 24.04, so build from source there; adb isn't put on the
+`PATH`: [docs/install.md](docs/install.md#linux-android-in-software-mode).
 
 To put emu behind tools that launch `emulator` themselves: `make shim`, then
 `export ANDROID_HOME=~/.simee/sdk`.
