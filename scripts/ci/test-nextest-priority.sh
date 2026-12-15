@@ -29,7 +29,8 @@ check() {
 runs=("$data/run1.log" "$data/run2.log" "$data/run3.log")
 check "a test over the top tier in every run gets its priority" 0 "binary_id\(=pkg\) & test\(=slow::tier_one\)\)\s+'''\s+priority = 100" "${runs[@]}"
 check "a test in the second tier gets the lower priority" 0 "binary_id\(=pkg::bin\) & test\(=slow::tier_two\)\)\s+'''\s+priority = 50" "${runs[@]}"
-if python3 -I "$script" "${runs[@]}" | grep -Eq 'once_slow|fast'; then
+out=$(python3 -I "$script" "${runs[@]}")
+if grep -Eq 'once_slow|fast' <<<"$out"; then
   echo "FAIL a test slow in one run only, or a fast one, was listed"
   fails=$((fails + 1))
 else
