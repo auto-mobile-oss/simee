@@ -193,7 +193,21 @@ fn root_param(method: &str, p: &Value) -> Result<bool, String> {
 pub(crate) fn answer(target: &mut dyn Target, method: &str, p: &Value) -> Result<Value, String> {
     let app = need_str(p, "bundle_id")?;
     match method {
-        "db_list" => Ok(Value::Array(target.list(app)?.iter().map(DbFile::to_json).collect())),
+        "db_list" => {
+            let files = target.list(app)?;
+            Ok(Value::Array(
+                files
+                    .iter()
+                    .map(|file| {
+                        let mut row = file.to_json();
+                        let probe = probe(target, app, &file.path);
+                        row["readable"] = probe.readable.into();
+                        row["empty"] = probe.empty.into();
+                        row
+                    })
+                    .collect(),
+            ))
+        }
         "db_tables" => {
             let at = target.locate(app, need_str(p, "path")?)?;
             let snapshot = snapshot_param(target, p)?;
@@ -239,6 +253,59 @@ pub(crate) fn answer(target: &mut dyn Target, method: &str, p: &Value) -> Result
             Ok(exec_result(target.platform(), sets, limit, state))
         }
         other => Err(format!("unknown method `{other}`")),
+    }
+}
+
+/// What opening one database read-only showed (`db_list`'s `readable` and `empty`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Probe {
+    /// The file opens read-only and `sqlite_master` reads; `None` when that couldn't be tried
+    /// (no `sqlite3` on the device, the run failed).
+    pub readable: Option<bool>,
+    /// No table has a row; `None` unless `readable`.
+    pub empty: Option<bool>,
+}
+
+/// The probe script's one line of stdout, after [`PROBE_MARK`].
+const PROBE_MARK: &str = "simee-probe:";
+
+/// What [`probe_script`] prints for a database that can't be read, has no rows, or has some.
+const PROBE_ANSWERS: [(&str, Probe); 3] = [
+    ("unreadable", Probe { readable: Some(false), empty: None }),
+    ("empty", Probe { readable: Some(true), empty: Some(true) }),
+    ("rows", Probe { readable: Some(true), empty: Some(false) }),
+];
+
+/// The script `db_list` runs per database: [`guard`], then two read-only `sqlite3` runs, one to
+/// build a `UNION ALL` of `SELECT 1 FROM <table>` over the tables (views and `sqlite_` tables
+/// aren't user tables) and one to ask it for a single row. No locks are held past the runs.
+pub fn probe_script(rel: &str) -> String {
+    let mut s = guard(rel);
+    s.push_str(&format!("command -v sqlite3 >/dev/null 2>&1 || {{ echo '{SIMEE}no sqlite3 on this system' >&2; exit 127; }}\n"));
+    s.push_str(&format!(
+        "q=$(sqlite3 -readonly -cmd '.timeout {BUSY_MS}' \"$f\" \"SELECT group_concat('SELECT 1 FROM ' || char(34) || replace(name, char(34), char(34) || char(34)) || char(34), ' UNION ALL ') FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'\" 2>/dev/null) || {{ echo {PROBE_MARK}unreadable; exit 0; }}\n\
+         [ -n \"$q\" ] || {{ echo {PROBE_MARK}empty; exit 0; }}\n\
+         r=$(sqlite3 -readonly -cmd '.timeout {BUSY_MS}' \"$f\" \"SELECT 1 FROM ($q) LIMIT 1\" 2>/dev/null) || {{ echo {PROBE_MARK}unreadable; exit 0; }}\n\
+         if [ -n \"$r\" ]; then echo {PROBE_MARK}rows; else echo {PROBE_MARK}empty; fi\n"
+    ));
+    s
+}
+
+/// What a [`probe_script`] run printed.
+pub fn parse_probe(ran: &Ran) -> Probe {
+    if ran.code != Some(0) {
+        return Probe::default();
+    }
+    let word = ran.stdout.lines().find_map(|l| l.trim().strip_prefix(PROBE_MARK));
+    PROBE_ANSWERS.iter().find(|(w, _)| Some(*w) == word).map(|(_, p)| *p).unwrap_or_default()
+}
+
+/// `path` probed on `target`; a database that can't be located or run reads as unknown.
+fn probe(target: &mut dyn Target, app: &str, path: &str) -> Probe {
+    let Ok(at) = target.locate(app, path) else { return Probe::default() };
+    match target.run(app, &at, &probe_script(&at.rel)) {
+        Ok(ran) => parse_probe(&ran),
+        Err(_) => Probe::default(),
     }
 }
 

@@ -264,7 +264,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "tooling_inventory",
         r#"@apple_inventory | {platform: "android", sdk_root: string|null, renderer_lib64: string|null, renderer_override_error: string|null,
-            renderer_source: {selected: "prebuilt"|"fork"|"override"|null, preference: "prebuilt"|"fork", reason: string|null, skipped: [string], installed: {prebuilt: boolean, fork: [string]}, fork_pin: string|null}|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
+            renderer_source: {selected: "prebuilt"|"fork"|"override"|null, preference: "prebuilt"|"fork", reason: string|null, skipped: [string], installed: {prebuilt: boolean, fork: [string]}, fork_pin: string|null}|null, avd_homes: [{path: string, sources: [string], exists: boolean}], avd_home_warnings: [string],
             running: [{serial: string, avd: string, pid: number, emulator: "simee"|"stock"}],
             items: [{kind: "system_image"|"renderer"|"ffmpeg"|"sdk_emulator"|"platform_tools"|"downloads"|"avd"|"orphan_avd_dir"|"golden",
                 id: string, path: string, revision?: string, bytes?: number, last_used_unix?: number, referenced_by: [object],
@@ -326,7 +326,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{platform: "android", method: string, dry_run: boolean, executed?: boolean, status?: "replanned", plan_token: string,
             candidates: [{step: "compact"|"delete", kind: "system_image"|"renderer"|"golden"|"orphan_avd_dir"|"avd"|"staged"|"previous"|"partial_download",
                 id: string, path: string, bytes?: number, reason: string, device: boolean, policy_id: string, last_used_unix?: number, home?: string}],
-            kept: [{kind: string, id: string, path: string, why: string}], avd_homes: [object],
+            kept: [{kind: string, id: string, path: string, why: string}], avd_homes: [object], avd_home_warnings: [string],
             reclaimable_bytes: number, compactable_bytes: number, device_bytes: number,
             next?: string, done?: number, already_done?: number, new_since_plan?: [string], freed_bytes?: number, needs_confirmation?: boolean,
             results?: [{id: string, kind: string, step: string, path: string, status: string, reason?: string, freed_bytes?: number}],
@@ -366,7 +366,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "tooling_xcode",
         r#"{pin: {dir: string, exists: boolean, simulator_kit: boolean, version: string|null}|null,
             in_use: {dir: string, source: string, reason: string}|{error: string}, state_file: string,
-            installed: [{dir: string, version: string|null, simulator_kit: boolean}], changed?: boolean, note?: string}"#,
+            installed: [{dir: string, version: string|null, simulator_kit: boolean}], changed?: boolean, note?: string}
+            | {installed: [{dir: string, app: string|null, version: string|null, in_use: boolean, removable: boolean,
+              blocked_by: [{why: string, reason: string}]}], source: string, limit: number, origin?: string,
+              available?: [{name: string, version: string, build: string, date: string|null, prerelease: boolean,
+              requires_macos: string|null, download: string|null, installed: boolean}], available_error?: string, unreadable_pins?: [string]}
+            | {removed: boolean, dry_run?: boolean, app: string, version: string|null, trashed_to?: string}"#,
     ),
     (
         "tooling_setup",
@@ -1094,7 +1099,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{unlocked: boolean, was_asleep: boolean, was_locked: boolean, steps: ["wake"|"dismiss"|"enter_pin"], state: object,
             backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
-    ("db_list", "[{path: string, name: string, container: string, bytes: number, wal_bytes: number|null}]"),
+    ("db_list", "[{path: string, name: string, container: string, bytes: number, wal_bytes: number|null, readable: boolean|null, empty: boolean|null}]"),
     (
         "db_tables",
         "[{name: string|null, type: string|null, sql: string|null, columns: [{name: any, type: any, not_null: boolean, default: any, pk: number}]}]",

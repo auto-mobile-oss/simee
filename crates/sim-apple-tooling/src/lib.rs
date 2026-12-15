@@ -14,5 +14,7 @@ pub mod tooling_apply;
 pub mod xcode;
 pub mod xcode_host;
 pub mod xcode_pkg;
+pub mod xcode_releases;
+pub mod xcode_remove;
 pub mod xcode_version;
 pub mod xip;
