@@ -3470,7 +3470,13 @@ One schema for both platforms (`sim_core::a11y::A11yNode`). What fills each fiel
 Reading order is the device's own on iOS, and top to bottom then left to right among siblings on Android
 (the order Android's own traversal uses). `id` is the element's path and stays the same when `max_nodes`
 trims others. Bounds are in the space `tap` takes (iOS: the upright screen in pixels, the points times
-the scale `a11y_tree` reports). Not yet: a heading flag, state description, pane title and accessibility
+the scale `a11y_tree` reports). With `flat` and `interactive_only`, only the controls listed count
+toward `max_nodes` (the containers leading to them aren't listed), and `total` counts the controls.
+On iOS, an element scrolled wholly out of a scroll view or list that holds it (a row scrolled up past
+the list's top, which iOS still lists where it would be drawn) carries `visible: false` (the field is
+left out otherwise): `a11y_element` never answers it, `a11y_audit` doesn't judge it, and `act` neither
+presses it nor counts it as covering another node (#4190). Android's dump gives such a row an empty
+box instead. Not yet: a heading flag, state description, pane title and accessibility
 focus on Android (the dump has none; #671 follow-up decides a small accessibility service), the focused
 element and traits on iOS, another display than `main`, and the `app` parameter on iOS (it reads the
 frontmost app). The iOS reader is built from the translator's selectors at run time: a host without them

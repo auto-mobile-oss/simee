@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{A11yNode, Bounds, Role, finish};
+use super::{A11yNode, Bounds, Role, finish, mark_clipped};
 
 /// The largest frame either side accepts, 64 MiB (a long web page's tree is a few megabytes).
 pub const MAX_FRAME: usize = 64 << 20;
@@ -357,7 +357,8 @@ pub struct Window {
     pub bounds: Option<Bounds>,
     /// Whether this window holds the focus ([`Observation::focus`]).
     pub focused: bool,
-    /// The window's tree, numbered from `0` ([`finish`]); every node has `native.key`.
+    /// The window's tree, numbered from `0` ([`finish`]), rows scrolled out of a list marked
+    /// `visible: false` ([`mark_clipped`]); every node has `native.key`.
     pub root: A11yNode,
 }
 
@@ -628,6 +629,7 @@ fn window(raw: RawNode, pid: i32, bundle_id: Option<String>, springboard: bool, 
     let class = raw.class.as_deref().and_then(clean);
     let mut root = node(&raw, pid, scale, key, false);
     finish(&mut root, false);
+    mark_clipped(&mut root);
     Window { pid, bundle_id, kind, class, bounds: root.bounds, focused: false, root }
 }
 

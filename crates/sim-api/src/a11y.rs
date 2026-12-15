@@ -82,18 +82,27 @@ fn tree(target: &mut dyn Target, p: &Value) -> Result<Value, String> {
     if interactive {
         a11y::retain_interactive(&mut tree);
     }
-    let found = tree.count();
-    // The flat form drops the containers that were kept only to lead to a control.
-    let truncated = a11y::trim(&mut tree, budget);
-    let mut result = json!({"source": source, "read_ms": read_ms, "truncated": truncated, "total": found});
+    let mut result = json!({"source": source, "read_ms": read_ms});
     if let Some(scale) = scale {
         result["scale"] = json!(scale);
     }
-    if flat {
+    if flat && interactive {
+        // The flat form drops the containers that were kept only to lead to a control, so only the
+        // controls count toward the budget (#4190): the first `budget` in reading order.
         let mut list = a11y::flatten(&tree);
-        if interactive {
-            list.retain(|f| f.node.is_interactive());
-        }
+        list.retain(|f| f.node.is_interactive());
+        let found = list.len();
+        list.truncate(budget);
+        result["total"] = json!(found);
+        result["truncated"] = json!(found - list.len());
+        result["nodes"] = json!(list.len());
+        result["elements"] = serde_json::to_value(list).map_err(|e| e.to_string())?;
+        return Ok(result);
+    }
+    result["total"] = json!(tree.count());
+    result["truncated"] = json!(a11y::trim(&mut tree, budget));
+    if flat {
+        let list = a11y::flatten(&tree);
         result["nodes"] = json!(list.len());
         result["elements"] = serde_json::to_value(list).map_err(|e| e.to_string())?;
     } else {
@@ -218,6 +227,25 @@ mod tests {
         assert_eq!((r["nodes"].as_u64(), r["truncated"].as_u64(), r["total"].as_u64()), (Some(4), Some(5), Some(9)));
         assert!(run(&mut android(), "a11y_tree", &json!({"max_nodes": 0})).is_err());
         assert!(run(&mut android(), "a11y_tree", &json!({"max_nodes": 50001})).is_err());
+    }
+
+    #[test]
+    fn flat_interactive_only_counts_only_the_controls_toward_the_budget() {
+        // #4190: the containers kept to lead to a control used to fill the budget and then be
+        // dropped from the list, leaving too few controls or none.
+        for (mut device, controls) in [(ios(), ["button", "button", "text_field", "switch"].as_slice()), (android(), &[][..])] {
+            let all = run(&mut device, "a11y_tree", &json!({"flat": true, "interactive_only": true})).expect("all");
+            let found = all["nodes"].as_u64().expect("nodes");
+            assert!(found >= 3, "{all}");
+            assert_eq!((all["total"].as_u64(), all["truncated"].as_u64()), (Some(found), Some(0)));
+            let r = run(&mut device, "a11y_tree", &json!({"flat": true, "interactive_only": true, "max_nodes": 3})).expect("three");
+            let roles: Vec<_> = r["elements"].as_array().expect("elements").iter().map(|e| e["role"].clone()).collect();
+            assert_eq!(roles, all["elements"].as_array().expect("elements")[..3].iter().map(|e| e["role"].clone()).collect::<Vec<_>>());
+            assert_eq!((r["nodes"].as_u64(), r["total"].as_u64(), r["truncated"].as_u64()), (Some(3), Some(found), Some(found - 3)));
+            if !controls.is_empty() {
+                assert_eq!(roles, controls[..3]);
+            }
+        }
     }
 
     #[test]
