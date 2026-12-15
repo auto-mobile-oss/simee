@@ -6322,9 +6322,16 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let d = s.device(p)?;
             let info = d.info();
             // Whether simee's input arrives, or is dropped since the device switched to dtuhidd (#1177).
-            let input = (info.state == DeviceState::Booted).then(|| {
-                let active = d.notification_state(sim_core::dtuhidd::ACTIVE).ok().map(sim_core::dtuhidd::is_active);
-                sim_core::dtuhidd::status(active)
+            // The flag is the device's notifyd's: never asked of a parked device (its ledger says,
+            // with no call into it), and asked of any other within a deadline (#4188).
+            let parked = crate::park::Store::default_store().is_ok_and(|st| crate::park::parked_by_ledger(&st, &info.udid));
+            let input = sim_core::dtuhidd::info_status(info.state == DeviceState::Booted, parked, || {
+                let device = d.sendable();
+                sim_core::device_stuck::bounded(sim_core::dtuhidd::INFO_READ, move || {
+                    sim_coresim::autoreleasepool(|| device.into_device().notification_state(sim_core::dtuhidd::ACTIVE).ok())
+                })
+                .flatten()
+                .map(sim_core::dtuhidd::is_active)
             });
             Ok(json!({"device": info, "data_path": d.data_path(), "runtime_root": d.runtime_root().ok(), "input": input}))
         }

@@ -325,6 +325,14 @@ pub(crate) fn before_call<T: Tree>(t: &mut T, store: &Store, udid: &str, method:
     }
 }
 
+/// Whether a read the host answers (`info`) must leave `udid` alone because it is parked, from its
+/// ledger alone (#4188): one file read, never the device. A ledger that can't be read counts, as
+/// in [`before_call`] (it may name stopped processes); a stale one [`before_call`] has dropped by
+/// then.
+pub(crate) fn parked_by_ledger(store: &Store, udid: &str) -> bool {
+    !matches!(store.read(udid), Ok(None))
+}
+
 /// Removes `udid`'s ledger when, under its lock, its root still isn't the device's running
 /// `launchd_sim` (what a sweep does; a park that replaced it meanwhile is kept). Best effort: a
 /// ledger that can't be removed now is the next sweep's or unpark's.
@@ -876,6 +884,36 @@ mod tests {
         assert_eq!(before_call(&mut host, &store, UDID, "screenshot", true), Ok(Prior::Untouched));
         assert_eq!(store.read(UDID), Ok(None));
         assert!(host.sent.is_empty(), "nothing was signaled: {:?}", host.sent);
+    }
+
+    /// `info` on a parked device (#4188): left parked, and its input status answered from the
+    /// ledger without the in-device read (a stopped `notifyd` never answers it).
+    #[test]
+    fn info_on_a_parked_device_never_reads_inside_it() {
+        use sim_core::dtuhidd::{info_status, status};
+        let (_scratch, store) = Scratch::new("info");
+        let mut host = Fake::device();
+        // Unparked: the flag is read as before.
+        assert!(!parked_by_ledger(&store, UDID));
+        assert_eq!(before_call(&mut host, &store, UDID, "info", false), Ok(Prior::Untouched));
+        let mut reads = 0;
+        let unparked = info_status(true, parked_by_ledger(&store, UDID), || {
+            reads += 1;
+            Some(false)
+        });
+        assert_eq!((unparked, reads), (Some(status(Some(false))), 1));
+
+        park_device(&mut host, &store, UDID).expect("park");
+        host.sent.clear();
+        assert_eq!(before_call(&mut host, &store, UDID, "info", false), Ok(Prior::Parked));
+        assert!(parked_by_ledger(&store, UDID));
+        let parked = info_status(true, parked_by_ledger(&store, UDID), || panic!("info reached a parked device"));
+        assert_eq!(parked, Some(status(None)));
+        assert!(host.sent.is_empty(), "still parked: {:?}", host.sent);
+
+        // A ledger that can't be read still counts as parked.
+        std::fs::write(store.dir().join(format!("{UDID}.json")), "{not json").expect("damage");
+        assert!(parked_by_ledger(&store, UDID));
     }
 
     #[test]
