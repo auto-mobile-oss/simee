@@ -1106,8 +1106,9 @@ now runs after every merge (`post-merge-mediamtx.yml`).
 The desktop's tests run under nextest with the `ci` profile (`desktop/.config/nextest.toml`, its
 own workspace's file), so a flaky test retries once instead of failing the job.
 A push to main runs `lint-test` too when its change reaches the Mac (`plan`'s `push_mac`,
-`scripts/ci/push-mac-scope.sh`: the same four scopes a pull request reads, computed against the push's
-`before` commit; anything it can't read runs the job). It runs on a hosted `macos-26`, never the
+`scripts/ci/push-mac-scope.sh`: the same four scopes a pull request reads, computed against the last
+successful push run of CI, so a merge whose run a newer push replaced or cancelled is still diffed;
+anything it can't read runs the job). It runs on a hosted `macos-26`, never the
 owner's Macs, so a red macOS test lands in a run on main instead of waiting for the nightly. The
 nightly run (`schedule`, 09:23 UTC) is the full
 safety net: `lint-test` with every test, the desktop and WHEP steps and rustdoc, no selection,

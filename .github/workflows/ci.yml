@@ -75,6 +75,9 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # push-mac-scope.sh: the last successful push run of CI
     outputs:
       lint: ${{ steps.scope.outputs.lint }}
       mac: ${{ steps.scope.outputs.mac }}
@@ -125,6 +128,8 @@ jobs:
           cat scope.txt >> "$GITHUB_OUTPUT"
       # A push to main runs `lint-test` only when the push's change reaches the Mac (scripts/ci/push-mac-scope.sh).
       - id: push-mac
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/push-mac-scope.sh
 
   # What `fmt` and `docs-scripts` were, one runner for both: the format and ci-scope checks, then the
