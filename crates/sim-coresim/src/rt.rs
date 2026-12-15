@@ -17,7 +17,8 @@ pub(crate) type Obj = Retained<AnyObject>;
 
 /// An Objective-C object handed between threads. Retaining, releasing and messaging an object
 /// from any thread is allowed for the classes used here (a `SimDevice`, a service context, a
-/// boot's options dictionary, an accessibility response object).
+/// boot's options dictionary, an accessibility response object, a device set read on a
+/// bounded thread, #4171).
 pub(crate) struct SendObj(pub(crate) Obj);
 
 // SAFETY: see the type's note; the objects are only retained, released and passed to the

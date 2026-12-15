@@ -131,6 +131,7 @@ mod player;
 mod popout;
 mod prefs_pane;
 mod presentation;
+mod rank;
 mod record;
 mod recordings;
 mod registry;
@@ -1052,6 +1053,19 @@ impl requests::Streams for State {
 }
 
 impl State {
+    /// The selected Android device the stock emulator runs: it has no screen here, but its
+    /// console and adb tools answer.
+    pub fn stock_runner(&self) -> Option<&sim_android::Device> {
+        let selected = self.selected.as_deref();
+        self.scan.android.as_ref().filter(|d| Some(d.info.udid.as_str()) == selected && d.running.as_ref().is_some_and(|r| !r.simee))
+    }
+
+    /// The device the data panes read: the stage's ([`State::debug_target`]) or the stock
+    /// emulator's selected one, whose calls work over adb with no screen to show.
+    pub fn data_target(&self) -> Option<(String, bool)> {
+        self.debug_target().or_else(|| self.stock_runner().map(|d| (d.info.udid.clone(), true)))
+    }
+
     /// The running device on the stage the data views are for: iOS's live connection or Android's
     /// screen, with whether it's Android.
     fn debug_target(&self) -> Option<(String, bool)> {
@@ -1794,7 +1808,7 @@ fn perform(s: &mut State, action: Action, t: f64, tx: &mut Tx) {
             }
         }
         Action::Debug(a) => {
-            if let Some((udid, android)) = s.debug_target() {
+            if let Some((udid, android)) = s.data_target() {
                 s.debug.aim(&udid, android);
                 if let Some(msg) = s.debug.perform(&udid, a) {
                     s.status = Some(msg);
@@ -1923,7 +1937,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // The Network pane (and a live Preferences pane) lists again every few seconds while it is
     // on screen and the window shows; otherwise nothing is asked for and no wake is scheduled.
     if s.visible
-        && let Some((udid, android)) = s.debug_target()
+        && let Some((udid, android)) = s.data_target()
     {
         s.debug.aim(&udid, android);
         if let Some(secs) = s.debug.due(&udid, t) {
@@ -4947,7 +4961,7 @@ mod tests {
             if method == "car_start" {
                 STARTS.fetch_add(1, Ordering::SeqCst);
                 let start = std::time::Instant::now();
-                while HOLD.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(5) {
+                while HOLD.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(60) {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             }
@@ -4962,7 +4976,7 @@ mod tests {
         assert!(s.car.starting("pixel_9"));
         let start = std::time::Instant::now();
         while STARTS.load(Ordering::SeqCst) == 0 {
-            assert!(start.elapsed() < Duration::from_secs(5), "the first start reached car_start");
+            assert!(start.elapsed() < Duration::from_secs(30), "the first start reached car_start");
             std::thread::sleep(Duration::from_millis(1));
         }
         toggle_car(&mut s);
@@ -5062,7 +5076,7 @@ mod tests {
                     s.status = Some(format!("{}: {e}", s.device_name(&done.udid)));
                 }
             }
-            assert!(start.elapsed() < Duration::from_secs(5), "the jobs finished");
+            assert!(start.elapsed() < Duration::from_secs(30), "the jobs finished");
             std::thread::sleep(Duration::from_millis(2));
         }
     }

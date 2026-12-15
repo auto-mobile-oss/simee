@@ -198,6 +198,13 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
             out
         }
         "tooling_xcode" => {
+            if let Some(action) = xcode::action(p)? {
+                let state = state_dir()?;
+                sim_apple_tooling::xcode_host::invalidate();
+                let out = xcode::run(&xcode::Real { state_dir: &state }, &action);
+                sim_apple_tooling::xcode_host::invalidate();
+                return out;
+            }
             let (developer_dir, unpin) = xcode::options(p)?;
             sim_apple_tooling::xcode_host::invalidate();
             let out = xcode::xcode(&state_dir()?, developer_dir, unpin);
@@ -462,7 +469,7 @@ fn scan_for(env: &Env, sizes: Sizes) -> (Scan, Option<String>) {
     let kept = state.as_deref().map(registry::quarantined).unwrap_or_default();
     let scan = Scan {
         sdk_root: env.sdk_root.clone(),
-        homes: known_homes(&env.avd_home, reg),
+        homes: known_homes(&env.avd_home, &default_homes(), reg),
         running_dir: emu_avd::running_dir(),
         sizes,
         processes: host_processes(),
@@ -505,9 +512,15 @@ pub fn pin_sets(p: &Value) -> bool {
     str_param(p, "item").is_some()
 }
 
-/// Whether a `tooling_xcode` call changes anything: it names a `developer_dir` or unpins.
+/// Whether a `tooling_xcode` call changes anything: it names a `developer_dir` or unpins, or
+/// removes an Xcode (a dry run and a list only read).
 pub fn xcode_sets(p: &Value) -> bool {
-    xcode::options(p).map_or(true, |(dir, unpin)| dir.is_some() || unpin)
+    match xcode::action(p) {
+        Ok(Some(xcode::Action::Remove { dry_run, .. })) => !dry_run,
+        Ok(Some(xcode::Action::List { .. })) => false,
+        Ok(None) => xcode::options(p).map_or(true, |(dir, unpin)| dir.is_some() || unpin),
+        Err(_) => true,
+    }
 }
 
 /// `tooling_pin`'s `item` and `unpin`.
@@ -588,18 +601,72 @@ pub struct Home {
     pub sources: Vec<&'static str>,
 }
 
-/// The current home first, then the registry's others, each once.
-pub fn known_homes(current: &Path, reg: registry::Registry) -> Vec<Home> {
-    let current = std::path::absolute(current).unwrap_or_else(|_| current.to_path_buf());
+impl Home {
+    /// A home scanned only to protect what its AVDs use (a default home beside another
+    /// `ANDROID_AVD_HOME`): its AVDs, goldens and directories are never offered for deletion.
+    pub fn reference_only(&self) -> bool {
+        self.sources == ["default"]
+    }
+}
+
+/// The AVD homes the stock tools may use when `ANDROID_AVD_HOME` says nothing, in the order
+/// `Env::resolve` weighs them: `$ANDROID_EMULATOR_HOME/avd`, `$ANDROID_USER_HOME/avd`,
+/// `$ANDROID_SDK_HOME/.android/avd` and `~/.android/avd`. They are scanned whatever
+/// `ANDROID_AVD_HOME` says, so an image an AVD there uses is never offered for deletion (#4186).
+pub fn default_homes() -> Vec<PathBuf> {
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    default_homes_with(&var, emu_avd::home_dir(&var, sim_core::exe::Os::HOST).or_else(std::env::home_dir))
+}
+
+/// [`default_homes`] over the variables `var` reads and the user's home directory.
+pub fn default_homes_with(var: &dyn Fn(&str) -> Option<PathBuf>, user: Option<PathBuf>) -> Vec<PathBuf> {
+    [
+        var("ANDROID_EMULATOR_HOME").map(|h| h.join("avd")),
+        var("ANDROID_USER_HOME").map(|h| h.join("avd")),
+        var("ANDROID_SDK_HOME").map(|h| h.join(".android").join("avd")),
+        user.map(|h| h.join(".android").join("avd")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The current home first, then the default homes, then the registry's others, each once.
+pub fn known_homes(current: &Path, defaults: &[PathBuf], reg: registry::Registry) -> Vec<Home> {
+    let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let current = abs(current);
     let mut homes = vec![Home { path: current.clone(), sources: vec!["env"] }];
-    for e in reg.avd_homes {
-        if e.path == current {
-            homes[0].sources.push("registry");
-        } else {
-            homes.push(Home { path: e.path, sources: vec!["registry"] });
+    let mut add = |path: PathBuf, source: &'static str| match homes.iter_mut().find(|h| h.path == path) {
+        Some(h) => {
+            if !h.sources.contains(&source) {
+                h.sources.push(source);
+            }
         }
+        None => homes.push(Home { path, sources: vec![source] }),
+    };
+    for d in defaults {
+        add(abs(d), "default");
+    }
+    for e in reg.avd_homes {
+        add(e.path, "registry");
     }
     homes
+}
+
+/// What to tell about a scanned home that couldn't be read. A directory that doesn't exist holds no
+/// AVDs (a fresh host, a deleted scratch home the registry still lists): the home's `exists: false`
+/// says so and nothing is kept for it. Any other read error means an AVD there may go unseen, so
+/// its images look unused: say which home, and cleanup keeps everything until it can be read.
+fn home_warning(home: &Home) -> Option<String> {
+    match std::fs::read_dir(&home.path) {
+        Ok(_) => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => Some(format!(
+            "AVD home {} ({}) couldn't be read ({e}); an image only an AVD there uses may look unused: keep every image until it can",
+            home.path.display(),
+            home.sources.join(", ")
+        )),
+    }
 }
 
 /// What [`inventory`] reads.
@@ -755,6 +822,8 @@ struct AvdRow {
     item: Item,
     /// The image directory its config resolves to.
     sysdir: Option<PathBuf>,
+    /// Its home is scanned only for what it protects: the AVD is no deletion candidate.
+    reference_only: bool,
 }
 
 /// A running emulator whose AVD is in no scanned home (a stock emulator under a custom
@@ -804,13 +873,20 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
     let mut all_dirs: Vec<PathBuf> = Vec::new();
     let mut goldens: Vec<(Item, PathBuf)> = Vec::new();
     let mut homes_out = Vec::new();
+    let mut home_warnings: Vec<String> = Vec::new();
+    let mut reference_goldens: Vec<PathBuf> = Vec::new();
     for home in &scan.homes {
-        homes_out.push(json!({"path": home.path, "sources": home.sources, "exists": home.path.is_dir()}));
+        homes_out.push(
+            json!({"path": home.path, "sources": home.sources, "exists": home.path.is_dir(), "reference_only": home.reference_only()}),
+        );
+        home_warnings.extend(home_warning(home));
         let env = Env { sdk_root: scan.sdk_root.clone(), avd_home: home.path.clone() };
         for name in env.list_avds() {
             let Ok(dir) = env.content_dir(&name) else { continue };
             all_dirs.push(canonical(&dir));
-            avds.push(avd_row(&env, &name, &dir, scan.running_dir.as_deref(), &scan.args));
+            let mut row = avd_row(&env, &name, &dir, scan.running_dir.as_deref(), &scan.args);
+            row.reference_only = home.reference_only();
+            avds.push(row);
         }
         for g in env.goldens() {
             let mut item = Item {
@@ -832,12 +908,20 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
             item.extra.insert("home".into(), json!(home.path));
             item.extra.insert("image".into(), json!(package_id(Path::new(&g.key.package))));
             item.extra.insert("image_installed".into(), json!(is_image(&image)));
+            if home.reference_only() {
+                reference_goldens.push(g.dir.clone());
+            }
             goldens.push((item, image));
         }
     }
 
     let busy_check = |name: &str, dir: &Path| emu_avd::running_blocker_now_with(name, dir, scan.running_dir.as_deref(), &scan.args);
-    let orphans: Vec<Item> = scan.homes.iter().flat_map(|h| orphan_dirs(&h.path, &all_dirs, &busy_check, stock_emulators)).collect();
+    let orphans: Vec<Item> = scan
+        .homes
+        .iter()
+        .filter(|h| !h.reference_only())
+        .flat_map(|h| orphan_dirs(&h.path, &all_dirs, &busy_check, stock_emulators))
+        .collect();
     let running_avds = running_only_images(scan.sdk_root.as_deref(), &running, &all_dirs);
 
     let mut items: Vec<Item> = Vec::new();
@@ -850,9 +934,9 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         items.extend(downloads(sdk));
     }
     items.extend(ffmpeg(&scan.ffmpeg));
-    items.extend(avds.into_iter().map(|a| a.item));
+    items.extend(avds.into_iter().filter(|a| !a.reference_only).map(|a| a.item));
     items.extend(orphans);
-    items.extend(goldens.into_iter().map(|(g, _)| g));
+    items.extend(goldens.into_iter().map(|(g, _)| g).filter(|g| !reference_goldens.contains(&g.path)));
     items.retain(|i| kind.is_none_or(|k| i.kind == k));
     // Every item but ffmpeg (a program, not a directory) is its path's allocated bytes, measured
     // all at once by the sizer once the list is known.
@@ -883,6 +967,7 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         "renderer_override_error": scan.sdk_root.as_deref().and_then(|sdk| renderer_override_error(sdk, emu_sdk::renderer::override_source())),
         "renderer_source": scan.sdk_root.as_deref().map(renderer_source),
         "avd_homes": homes_out,
+        "avd_home_warnings": home_warnings,
         "running": running_out,
         "items": items,
         "totals": by_kind,
@@ -929,7 +1014,7 @@ fn avd_row(env: &Env, name: &str, dir: &Path, running_dir: Option<&Path>, args: 
             None
         }
     };
-    AvdRow { item, sysdir }
+    AvdRow { item, sysdir, reference_only: false }
 }
 
 /// Whether an AVD whose load failed with `e` certainly has no system image: its config names

@@ -201,8 +201,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "golden_list" => Read,
         "reclaim" => Destroy,
         "tooling_setup" => Danger,
-        // simee's own Xcode pin (#866): a read with no parameters; setting it changes only simee's and its children's `DEVELOPER_DIR`.
-        "tooling_xcode" => Set,
+        // simee's own Xcode pin (#866): a read with no parameters; setting it changes only simee's and its children's
+        // `DEVELOPER_DIR` (`call_effect`: Set). `action: remove` moves an Xcode to the Trash (#3662), so the method is Destroy.
+        "tooling_xcode" => Destroy,
         "perf_baseline" => Destroy,
         "help" | "identity" | "host" | "doctor" | "devtools" | "devices_usage" | "memory_sample" | "form_factors" | "devices"
         | "runtimes" | "device_types" | "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats"
@@ -442,8 +443,14 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "tooling_sdk" && !crate::tooling::sdk::sets(params) {
         return Some(Effect::Read);
     }
-    if method == "tooling_xcode" && !crate::tooling::xcode_sets(params) {
-        return Some(Effect::Read);
+    if method == "tooling_xcode" {
+        if !crate::tooling::xcode_sets(params) {
+            return Some(Effect::Read);
+        }
+        // Pinning and unpinning (no `action`) is simee's own state; a remove keeps the method's Destroy.
+        if params.get("action").is_none_or(serde_json::Value::is_null) {
+            return Some(Effect::Set);
+        }
     }
     // `recording` reads a manifest; with `keep` it pins or unpins the recording, with `label` it names it.
     if method == "recording" && ["keep", "label"].iter().any(|k| params.get(k).is_some_and(|v| !v.is_null())) {
@@ -863,6 +870,20 @@ mod tests {
         assert_eq!(call_effect("ui_updates", &json!({"app": "a", "relaunch": null})), Some(Effect::Read));
         assert_eq!(call_effect("ui_updates", &json!({"app": "a", "relaunch": true})), Some(Effect::Danger));
         assert_eq!(call_effect("ui_updates", &json!({"relaunch": true})), effect("launch"));
+    }
+
+    #[test]
+    fn tooling_xcode_reads_pins_and_destroys_by_call() {
+        use serde_json::json;
+        assert_eq!(effect("tooling_xcode"), Some(Effect::Destroy));
+        let e = |p| call_effect("tooling_xcode", &p);
+        assert_eq!(e(json!({})), Some(Effect::Read));
+        assert_eq!(e(json!({"action": "list"})), Some(Effect::Read));
+        assert_eq!(e(json!({"action": "remove", "version": "16.2", "dry_run": true})), Some(Effect::Read));
+        assert_eq!(e(json!({"developer_dir": "/x"})), Some(Effect::Set));
+        assert_eq!(e(json!({"unpin": true})), Some(Effect::Set));
+        assert_ne!(e(json!({"action": "remove", "version": "16.2"})), Some(Effect::Read));
+        assert_ne!(e(json!({"action": "remove", "version": "16.2"})), Some(Effect::Set));
     }
 
     #[test]

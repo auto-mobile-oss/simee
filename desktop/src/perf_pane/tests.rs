@@ -570,3 +570,89 @@ mod window {
         assert!(want(&s).is_none(), "another pane asks for nothing");
     }
 }
+
+mod sampling {
+    use super::*;
+    use std::sync::Mutex;
+
+    static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// Logs `start x` now and `stop x` when the handle drops.
+    struct Guard(String);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            LOG.lock().expect("log").push(format!("stop {}", self.0));
+        }
+    }
+
+    fn start(device: &str) -> Box<dyn std::any::Any + Send> {
+        LOG.lock().expect("log").push(format!("start {device}"));
+        Box::new(Guard(device.to_owned()))
+    }
+
+    fn mine(prefix: &str) -> Vec<String> {
+        LOG.lock().expect("log").iter().filter(|l| l.ends_with(prefix)).cloned().collect()
+    }
+
+    fn live() -> Perf {
+        let mut perf = Perf::with_call(fake).with_start(start);
+        perf.connect(Arc::new(|| {}));
+        perf
+    }
+
+    fn want(device: &str) -> Want<'_> {
+        Want { device, platform: Platform::Android, form_factor: None, budget: None }
+    }
+
+    #[test]
+    fn showing_the_pane_samples_one_device_once() {
+        let mut perf = live();
+        for t in [0.0, 1.0, 2.0] {
+            perf.tick(t, Some(want("sa-one")));
+        }
+        assert_eq!(mine("sa-one"), ["start sa-one"]);
+        assert_eq!((perf.sampling(), perf.sampled), (Some("sa-one"), 1));
+    }
+
+    #[test]
+    fn hiding_the_pane_stops_it_after_the_linger_and_a_quick_return_keeps_it() {
+        let mut perf = live();
+        perf.tick(0.0, Some(want("sa-two")));
+        let (_, wake) = perf.tick(1.0, None);
+        assert_eq!(wake, Some(LINGER), "a wake for when it stops");
+        perf.tick(1.0 + LINGER - 0.1, Some(want("sa-two")));
+        perf.tick(2.0 + LINGER, None);
+        assert_eq!(mine("sa-two"), ["start sa-two"], "back in time: not restarted, not stopped");
+        perf.tick(2.0 + LINGER * 2.0, None);
+        assert_eq!(mine("sa-two"), ["start sa-two", "stop sa-two"]);
+        assert_eq!(perf.sampling(), None);
+    }
+
+    #[test]
+    fn another_device_moves_the_sampler_and_stops_the_old_one_first() {
+        let mut perf = live();
+        perf.tick(0.0, Some(want("sa-three")));
+        perf.tick(1.0, Some(want("sa-four")));
+        assert_eq!(mine("sa-three"), ["start sa-three", "stop sa-three"]);
+        assert_eq!(mine("sa-four"), ["start sa-four"]);
+        assert_eq!(perf.sampling(), Some("sa-four"));
+    }
+
+    #[test]
+    fn a_headless_window_never_samples() {
+        let mut perf = Perf::with_call(fake).with_start(start);
+        perf.tick(0.0, Some(want("sa-five")));
+        assert!(mine("sa-five").is_empty() && perf.sampling().is_none());
+    }
+
+    #[test]
+    fn nothing_sampled_yet_says_collecting() {
+        let answers = Answers::new(
+            Ok(json!({"results": [{"rule": "frames.fps", "verdict": "not_evaluated", "reason": "no samples"}]})),
+            Ok(json!({"series": [], "to": 1_000_000})),
+        );
+        let snap = Snapshot::build("d", "b".into(), &rules(), Platform::Android, Range::DEFAULT, &answers, 1_000_000);
+        assert_eq!((snap.line.verdict, snap.line.text.as_str()), (Verdict::NotEvaluated, "Collecting…"));
+    }
+}
