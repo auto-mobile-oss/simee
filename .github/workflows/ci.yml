@@ -1116,7 +1116,7 @@ jobs:
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
           MAC_RESULT: ${{ needs.lint-test.result }}
-          MAC_WANTED: ${{ github.event_name == 'push' && needs.plan.outputs.push_mac == 'true' || github.event_name != 'push' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && (needs.plan.outputs.mac == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true' || needs.plan.outputs.ondevice == 'true') }}
+          MAC_WANTED: ${{ github.event_name != 'push' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && (needs.plan.outputs.mac == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true' || needs.plan.outputs.ondevice == 'true') || github.event_name == 'push' && needs.plan.outputs.push_mac == 'true' }}
         run: |
           echo "$RESULTS"
           if [ "$MAC_RESULT" = skipped ] && [ "$MAC_WANTED" = true ]; then
