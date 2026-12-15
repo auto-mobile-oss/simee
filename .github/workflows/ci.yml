@@ -325,7 +325,7 @@ jobs:
       # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
       - name: Workspace crates' mtimes
         env:
-          SAVE: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
+          SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
       # Broken intra-doc links and links to private items (#611). Linux's view: docs of macOS-only code aren't compiled here.
@@ -373,7 +373,7 @@ jobs:
       # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
       # longer use. Only where this run saves; a failed trim leaves the entry as it is.
       - name: Trim target before the cache saves it
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit'
+        if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit'
         continue-on-error: true
         run: |
           m="$RUNNER_TEMP/prune"
@@ -385,7 +385,7 @@ jobs:
           cargo test --no-run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --profile ci --message-format=json > "$m.4.json"
           "$bin" prune --profile-dir target/ci "$m".?.json
           du -sm target | sed 's/^/target after the trim, MB: /'
-      - if: (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
+      - if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
         uses: ./.github/actions/ci-setup-save
         with:
           toolchain: ${{ steps.setup.outputs.toolchain }}
@@ -496,7 +496,7 @@ jobs:
         id: rust-cache
         with:
           shared-key: linux-coverage
-          save-if: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
       # Workspace crates aren't cached here (#2629): the instrumented build would push the
       # repository's caches past GitHub's 10 GB cap and evict others. The `linux` job caches them.
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
@@ -565,7 +565,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Save the Gradle cache
-        if: steps.gradle-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
+        if: steps.gradle-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -597,7 +597,7 @@ jobs:
       # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
       # longer use. Only where this run saves; a failed trim leaves the entry as it is.
       - name: Trim target before the cache saves it
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit'
+        if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit'
         continue-on-error: true
         run: |
           m="$RUNNER_TEMP/prune"
@@ -607,7 +607,7 @@ jobs:
           "$bin" prune --profile-dir target/ci --profile-dir target/aarch64-unknown-linux-gnu/ci "$m.json"
           du -sm target | sed 's/^/target after the trim, MB: /'
       - run: scripts/kvm-smoke.sh
-      - if: (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
+      - if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
         uses: ./.github/actions/ci-setup-save
         with:
           deps: ${{ steps.setup.outputs.deps }}
@@ -671,7 +671,7 @@ jobs:
       # must clean).
       - name: Workspace crates' mtimes
         env:
-          SAVE: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
+          SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" --target aarch64-apple-darwin target desktop/target
       - if: needs.plan.outputs.lint == 'true'
         run: >-
@@ -700,7 +700,7 @@ jobs:
             # Needs all three commands: a command left out has its crates deleted, so a run that skipped
       # one (a pull request) doesn't trim.
       - name: Trim target before the cache saves it
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' && needs.plan.outputs.lint == 'true' && needs.plan.outputs.desktop == 'true'
+        if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' && needs.plan.outputs.lint == 'true' && needs.plan.outputs.desktop == 'true'
         continue-on-error: true
         run: |
           m="$RUNNER_TEMP/prune"
@@ -713,7 +713,7 @@ jobs:
           "$bin" prune --profile-dir target/ci --profile-dir target/aarch64-apple-darwin/ci "$m.1.json" "$m.2.json"
           "$bin" prune --profile-dir desktop/target/ci --profile-dir desktop/target/aarch64-apple-darwin/ci "$m.3.json"
           du -sm target desktop/target | sed 's/^/after the trim, MB: /'
-      - if: (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
+      - if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
         uses: ./.github/actions/ci-setup-save
         with:
           toolchain: ${{ steps.setup.outputs.toolchain }}
@@ -750,7 +750,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: macos
-          save-if: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
           cache-bin: false
       # Prebuilt nextest runs the test binaries in parallel (doctests are disabled in this repo).
       - if: needs.plan.outputs.lint == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true'
@@ -845,7 +845,7 @@ jobs:
         with:
           workspaces: desktop
           shared-key: desktop
-          save-if: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
       - if: ${{ !cancelled() && needs.plan.outputs.desktop_mac == 'true' }}
         run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
       - if: ${{ !cancelled() && needs.plan.outputs.desktop_mac == 'true' }}
