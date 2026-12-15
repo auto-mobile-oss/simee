@@ -934,13 +934,13 @@ fn read_log(reader: Box<dyn Read + Send>, tail: &SharedTail, clock: &(dyn Fn() -
 }
 
 /// The longest one `logs_watch` call waits.
-const WATCH_MAX_WAIT: Duration = Duration::from_secs(60);
+const WATCH_MAX_WAIT: Duration = crate::ios_logs::WATCH_MAX_WAIT;
 
 /// How often a waiting `logs_watch` reads logcat again.
 const WATCH_POLL: Duration = Duration::from_millis(500);
 
 /// The most lines one `logs_watch` answer holds; a full answer says `more`.
-const WATCH_LINES: usize = 2_000;
+const WATCH_LINES: usize = crate::ios_logs::WATCH_LINES;
 
 /// How many of the newest lines the first `logs_watch` call reads to find where the log stands.
 const WATCH_START: usize = 200;
