@@ -2540,6 +2540,12 @@ struct TimedStart {
     settled_ms: Option<f64>,
 }
 
+/// `launch`'s parameters in a timed start: no liveness watch, which would sleep inside the timed
+/// window (#4203).
+fn startup_launch_params(restart: bool) -> Value {
+    json!({"restart": restart, "wait_alive_ms": 0})
+}
+
 /// The device's runs of `startup_time`: each prepared as its kind asks ([`sim_core::startup::Kind`]),
 /// from a screen at rest.
 fn startup_runs(
@@ -2558,7 +2564,7 @@ fn startup_runs(
         }
         call(s, method, &sub)
     };
-    let launch = |s: &mut Session, restart: bool| with(s, "launch", json!({"restart": restart})).map(|r| r["pid"].as_i64());
+    let launch = |s: &mut Session, restart: bool| with(s, "launch", startup_launch_params(restart)).map(|r| r["pid"].as_i64());
     // The screen at rest: the app's own pixels have stopped changing, so the next change is the launch's.
     let rest = |s: &mut Session| with(s, "wait_idle", json!({"quiet_ms": 500, "timeout_ms": 15_000})).map(|_| ());
     let (numer, denom) = sim_hostclock::mach_timebase();
@@ -6705,6 +6711,17 @@ impl crate::device_reset::Target for IosResetTarget<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_timed_start_launches_without_the_liveness_watch() {
+        // The watch sleeps inside `launch`, before the first sample: it would be in every timed start.
+        for restart in [true, false] {
+            let p = super::startup_launch_params(restart);
+            assert_eq!(p["wait_alive_ms"], 0);
+            assert_eq!(p["restart"], restart);
+            assert_eq!(sim_core::launch::wait_alive_ms(&p), Ok(0));
+        }
+    }
+
     #[test]
     fn open_url_without_a_target_app_names_none_and_never_reads_or_waits() {
         // `route: auto` (or none) has no app to wait for: no app, no read, no pause (the front app

@@ -76,7 +76,7 @@ pub fn intent_params(component: &str, p: &Value) -> Value {
 
 /// How long an iOS `launch` watches the new process by default (#4203): an app that dies in its
 /// first moments (a missing scene configuration) is reported, not given a pid.
-pub const DEFAULT_WAIT_ALIVE_MS: u64 = 500;
+pub const DEFAULT_WAIT_ALIVE_MS: u64 = 100;
 
 /// The longest `wait_alive_ms`.
 pub const MAX_WAIT_ALIVE_MS: u64 = 30_000;
