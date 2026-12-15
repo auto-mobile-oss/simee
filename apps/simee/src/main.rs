@@ -5737,6 +5737,90 @@ mod tests {
         }
     }
 
+    /// The keys at the top level of the `json!({..})` literal that starts at `body` (just past `json!({`).
+    fn literal_keys(body: &str) -> Vec<String> {
+        let (mut depth, mut keys) = (0, Vec::new());
+        let mut chars = body.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '{' | '[' | '(' => depth += 1,
+                '}' | ']' | ')' if depth == 0 => break,
+                '}' | ']' | ')' => depth -= 1,
+                '"' => {
+                    let key: String = chars.by_ref().take_while(|c| *c != '"').collect();
+                    if depth == 0 && chars.clone().find(|c| !c.is_whitespace()) == Some(':') {
+                        keys.push(key);
+                    }
+                }
+                _ => {}
+            }
+        }
+        keys
+    }
+
+    /// Every `json!({"key": ..})` the CLI sends to a method, written in the call or in a `params`/`p`
+    /// binding the next call uses, names only keys the method's spec has (a front end that sends one
+    /// the method lacks fails every run, #4204). Checked by the dispatcher's own `check_known`, each
+    /// key given a value; keys added later (`params["k"] = ..`) are not seen.
+    #[test]
+    fn every_cli_call_sends_only_keys_its_method_takes() {
+        let sources = [
+            include_str!("main.rs"),
+            include_str!("a11y_cli.rs"),
+            include_str!("create_cli.rs"),
+            include_str!("desktop_cli.rs"),
+            include_str!("memory_cli.rs"),
+            include_str!("observe_cli.rs"),
+            include_str!("perf_cli.rs"),
+            include_str!("prefs_cli.rs"),
+            include_str!("record_cli.rs"),
+            include_str!("storage_cli.rs"),
+            include_str!("stream_cli.rs"),
+            include_str!("tooling_cli.rs"),
+        ];
+        let sources = sources.map(|s| s.split("#[cfg(test)]").next().unwrap_or(s));
+        let method_after = |text: &str, bound: bool| -> Option<String> {
+            let rest = text[text.find("call(")? + 5..].trim_start().strip_prefix('"')?;
+            let (name, args) = rest.split_once('"')?;
+            let var = args.trim_start().strip_prefix(',')?.trim_start().trim_start_matches('&');
+            (!bound || ["params", "p"].iter().any(|v| var.starts_with(v))).then(|| name.to_owned())
+        };
+        let (mut checked, mut bad) = (0, Vec::new());
+        for src in sources {
+            for (at, _) in src.match_indices("json!({") {
+                let before = src[..at].trim_end();
+                let after = &src[at + 7..];
+                // `call("m", json!({..` names its method just before; `let params = json!({..` just after.
+                let method = if before.ends_with(',') && before[..before.len() - 1].trim_end().ends_with('"') {
+                    before.rfind("call(").filter(|i| !before[*i + 5..].contains(['(', ';'])).and_then(|i| method_after(&before[i..], false))
+                } else if before.ends_with('=') && ["params", "p"].iter().any(|v| before[..before.len() - 1].trim_end().ends_with(v)) {
+                    // The binding's own call comes before the next literal, arm or function.
+                    let end = ["json!({", "Cmd::", "\nfn ", "\n    fn "].iter().filter_map(|m| after.find(m)).min().unwrap_or(after.len());
+                    method_after(&after[..end], true)
+                } else {
+                    None
+                };
+                let Some(method) = method else { continue };
+                let mut given = serde_json::Map::new();
+                for k in literal_keys(after) {
+                    given.insert(k, Value::Bool(true));
+                }
+                checked += 1;
+                if let Err(e) = sim_api::check_known(&method, &Value::Object(given)) {
+                    bad.push(e);
+                }
+            }
+        }
+        assert!(checked > 80, "the scan found only {checked} calls");
+        assert!(bad.is_empty(), "CLI calls send keys their method lacks:\n{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn simee_widgets_sends_params_the_method_takes() {
+        let p = serde_json::json!({"device": "d", "action": null, "package": null, "provider": null, "name": null, "id": null, "backend": null});
+        sim_api::check_known("widgets", &p).expect("widgets params");
+    }
+
     #[test]
     fn startup_times_print_to_a_tenth_of_a_millisecond() {
         assert_eq!(super::tenths(&serde_json::json!(602.0769580000001)), "602.1");

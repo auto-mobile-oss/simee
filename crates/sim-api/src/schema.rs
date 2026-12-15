@@ -807,8 +807,9 @@ pub fn check_known(method: &str, p: &Value) -> Result<(), String> {
     let Some(schema) = input_schema(method) else { return Ok(()) };
     let known = &schema["properties"];
     let unknown: Vec<&String> = given
-        .keys()
-        .filter(|k| known.get(k.as_str()).is_none() && !CROSS_CUTTING.contains(&k.as_str()) && !refused_by(method, k))
+        .iter()
+        .filter(|(k, v)| !v.is_null() && known.get(k.as_str()).is_none() && !CROSS_CUTTING.contains(&k.as_str()) && !refused_by(method, k))
+        .map(|(k, _)| k)
         .collect();
     if unknown.is_empty() {
         return Ok(());
@@ -994,6 +995,14 @@ fn property(method: &str, param: &Param) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_key_given_as_null_is_not_given() {
+        assert!(check_known("widgets", &json!({"device": "d", "nope": null})).is_ok());
+        assert!(check_known("widgets", &json!({"device": "d", "nope": "x"})).is_err());
+        // `package` is Android's alias of `bundle_id` on every method that takes one.
+        assert!(check_known("widgets", &json!({"device": "d", "package": "com.a"})).is_ok());
+    }
+
     use super::*;
     use sim_core::platform::Platform;
 

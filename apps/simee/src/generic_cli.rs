@@ -43,6 +43,10 @@ fn edit_distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
+/// The flags every command takes ahead of its name; after a method's name they would be
+/// parameters, which no method has.
+const GLOBAL_FLAGS: &[&str] = &["in-process", "verbose", "set", "owner"];
+
 /// `method`'s parameters from the words after its name. An unknown flag is an error that names the
 /// parameters the method takes, spelled as flags.
 pub fn params(method: &str, args: &[String]) -> Result<Value, String> {
@@ -64,6 +68,12 @@ pub fn params(method: &str, args: &[String]) -> Result<Value, String> {
         };
         let key = name.replace('-', "_");
         let Some(prop) = props.get(&key) else {
+            if GLOBAL_FLAGS.contains(&name) {
+                return Err(format!(
+                    "`--{name}` is a global flag: put it before the method name (`simee --{name} {} ...`)",
+                    cli_name(method)
+                ));
+            }
             let hint = near_key(&key, &props).map(|k| format!(" (did you mean `--{}`?)", k.replace('_', "-"))).unwrap_or_default();
             return Err(format!("`{}` has no `--{name}`{hint}; it takes {}", cli_name(method), flags(&props)));
         };
@@ -130,6 +140,14 @@ mod tests {
     fn every_api_method_is_reachable_by_its_hyphenated_name() {
         let unreachable: Vec<&str> = sim_api::METHODS.iter().map(|(m, ..)| *m).filter(|m| method_for(&cli_name(m)) != Some(*m)).collect();
         assert!(unreachable.is_empty(), "no CLI name reaches these methods: {unreachable:?}");
+    }
+
+    #[test]
+    fn a_global_flag_after_the_method_name_says_to_put_it_before() {
+        let e = params("status_bar", &args(&["booted", "--verbose"])).expect_err("refused");
+        assert!(e.contains("global flag") && e.contains("simee --verbose status-bar"), "{e}");
+        assert!(params("status_bar", &args(&["booted", "--owner=me"])).expect_err("refused").contains("global flag"));
+        assert!(params("status_bar", &args(&["booted", "--timee", "1"])).expect_err("refused").contains("has no `--timee`"));
     }
 
     #[test]

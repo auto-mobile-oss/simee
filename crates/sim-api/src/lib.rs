@@ -430,7 +430,7 @@ pub use inspect::reveals_secrets;
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
 pub use outputs::output_schema;
 pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks};
-pub use schema::input_schema;
+pub use schema::{check_known, input_schema};
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
 pub use storage::executes as reclaim_executes;

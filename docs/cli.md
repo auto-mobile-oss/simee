@@ -367,7 +367,7 @@ not given.
 
 A method with no subcommand of its own runs by its hyphenated name, its parameters as flags typed by the
 schema: `simee status-bar --device booted --time 9:41` is `status_bar`. A first bare word is the `device`,
-and `simee status-bar --help` lists the flags. A command that has nothing to print says what it did
+and `simee status-bar --help` lists the flags. Global flags (`--in-process`, `--verbose`, `--set`, `--owner`) go before the method name; after it they are refused, with that said. A command that has nothing to print says what it did
 (`booted <device>`, `erased <device>`, `wrote <path>`, `no devices`).
 
 A command forwards to a matching `simee serve` on that socket when one listens. With
