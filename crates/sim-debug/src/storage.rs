@@ -548,11 +548,13 @@ mod tests {
     }
 
     /// Plays an app racing the walk: when the walker reaches `at` (relative to the device root),
-    /// replaces whatever is there with a symlink to `to`.
+    /// replaces whatever is there with a symlink to `to`. The walker's paths are under the
+    /// canonical root (`/private/var/...` where `temp_dir()` says `/var/...`), so compare there.
     #[cfg(unix)]
     fn swap_at<'a>(t: &'a Escape, at: &'a str, to: &'a Path) -> impl Fn(&Path) + 'a {
+        let target = fs::canonicalize(&t.root).expect("canonical root").join(at);
         move |p: &Path| {
-            if p == t.root.join(at) {
+            if p == target {
                 let _ = fs::remove_dir_all(p).or_else(|_| fs::remove_file(p));
                 std::os::unix::fs::symlink(to, p).expect("swap");
             }
@@ -581,6 +583,18 @@ mod tests {
         let t = Escape::new("race-mid-ls");
         let hook = swap_at(&t, "Documents/inside", &t.host);
         Escape::refused(list_with(&t.root, "Documents/inside", &hook), "Documents/inside");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_race_is_caught_when_the_root_is_reached_through_a_symlink() {
+        let mut t = Escape::new("race-alias");
+        let alias = t.base.join("alias");
+        std::os::unix::fs::symlink(&t.root, &alias).expect("alias");
+        t.root = alias;
+        let hook = swap_at(&t, "Documents/inside", &t.host);
+        Escape::refused(write_with(&t.root, "Documents/inside/planted.txt", b"x", &hook), "Documents/inside/planted.txt");
+        assert_eq!(fs::read_dir(&t.host).expect("host").count(), 1, "nothing created outside");
     }
 
     #[cfg(unix)]
