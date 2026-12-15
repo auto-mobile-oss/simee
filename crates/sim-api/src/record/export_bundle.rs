@@ -9,7 +9,10 @@
 //!   rebuilds one);
 //! - the video as it is (`video.webm`, or `video/`'s segments and index), whatever the range:
 //!   pixels can't be redacted, so `video_unredacted` is always in the answer's `warnings`;
-//! - attachments only with `reveal`; otherwise the manifest's `redaction.omitted` names them.
+//! - attachments only with `reveal` (a heap dump or a trace can't be redacted); otherwise the
+//!   manifest's `redaction.omitted` and the answer's `omitted` name them, and a warning says so;
+//! - without `reveal`, no home directory: the host's, or any `/Users/<name>` or `/home/<name>`,
+//!   in any row or the manifest, is `~` (#4189).
 //!
 //! The manifest says `redaction: {state: "redacted", rules, tracks}` (or `raw` with `reveal`) and
 //! counts the rows the bundle holds. The file is written beside `path` and renamed over it when
@@ -51,6 +54,13 @@ fn line(row: &Value) -> Option<String> {
     splice(&head, &Value::Object(fields)).ok()
 }
 
+/// `row` with the host's home (and any other user's) out of its strings (#4189): every track, the
+/// ones with no rules of their own included.
+fn home_masked(mut row: Value) -> Value {
+    redact::mask_home_in(&mut row, redact::Home::host());
+    row
+}
+
 /// The rows of `file` in the job's range, through `redact` (or as recorded with `reveal`).
 fn track(job: &Job<'_>, file: &str, redact: Option<fn(&Value) -> Value>, warnings: &mut Vec<String>) -> Result<Option<Track>, String> {
     let path = inside(job.dir, file)?;
@@ -65,8 +75,9 @@ fn track(job: &Job<'_>, file: &str, redact: Option<fn(&Value) -> Value>, warning
     let mut count = 0;
     for row in &rows {
         let row = match redact {
-            Some(r) if !job.reveal => r(row),
-            _ => row.clone(),
+            _ if job.reveal => row.clone(),
+            Some(r) => home_masked(r(row)),
+            None => home_masked(row.clone()),
         };
         if let Some(l) = line(&row) {
             lines.extend_from_slice(l.as_bytes());
@@ -409,6 +420,9 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
         copy.redaction.rules = redact::RULES;
         copy.redaction.tracks = touched.iter().map(|t| (*t).to_owned()).collect();
         copy.redaction.omitted = omitted.clone();
+        if !omitted.is_empty() {
+            warnings.push(format!("attachments_omitted: {} attachment(s) can't be redacted; `reveal: true` includes them", omitted.len()));
+        }
     } else {
         copy.redaction.omitted = skipped.clone();
     }
@@ -423,7 +437,12 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
     if let (Some(network), Some(n)) = (copy.tracks.network.as_mut(), rows_of("network/flows.jsonl")) {
         network.count = n;
     }
-    let manifest = serde_json::to_vec_pretty(&copy).map_err(|e| format!("manifest: {e}"))?;
+    let mut manifest = serde_json::to_value(&copy).map_err(|e| format!("manifest: {e}"))?;
+    if !job.reveal {
+        // Warnings name files; a device's name or a label may be a path.
+        redact::mask_home_in(&mut manifest, redact::Home::host());
+    }
+    let manifest = serde_json::to_vec_pretty(&manifest).map_err(|e| format!("manifest: {e}"))?;
 
     let mtime = super::wall_ns() / 1_000_000_000;
     let mut attempt = 0;
