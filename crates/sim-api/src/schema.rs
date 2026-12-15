@@ -786,8 +786,9 @@ pub fn input_schema(method: &str) -> Option<Value> {
 }
 
 /// Keys any call may carry: the front end's `--set` and `--owner`, the lease and backend gates'
-/// own, and the device lookup's `platform` (`input_schema` adds it where `device` is taken).
-const CROSS_CUTTING: &[&str] = &["set", "owner", "backend", "platform", crate::PASSIVE];
+/// own, the device lookup's `platform` (`input_schema` adds it where `device` is taken), and
+/// `recording_hint`, which any call may carry (`failure`, #4119).
+const CROSS_CUTTING: &[&str] = &["set", "owner", "backend", "platform", crate::PASSIVE, crate::failure::RECORDING_HINT];
 
 /// Keys a method's dispatcher reads or refuses itself, which its grammar leaves out: internal
 /// ones (`info`'s `abis`, which lookups inside simee set to skip an adb call; `ime`'s `default`, a
