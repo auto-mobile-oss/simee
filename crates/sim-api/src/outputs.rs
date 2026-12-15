@@ -366,7 +366,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "tooling_xcode",
         r#"{pin: {dir: string, exists: boolean, simulator_kit: boolean, version: string|null}|null,
             in_use: {dir: string, source: string, reason: string}|{error: string}, state_file: string,
-            installed: [{dir: string, version: string|null, simulator_kit: boolean}], changed?: boolean, note?: string}"#,
+            installed: [{dir: string, version: string|null, simulator_kit: boolean}], changed?: boolean, note?: string}
+            | {installed: [{dir: string, app: string|null, version: string|null, in_use: boolean, removable: boolean,
+              blocked_by: [{why: string, reason: string}]}], source: string, limit: number, origin?: string,
+              available?: [{name: string, version: string, build: string, date: string|null, prerelease: boolean,
+              requires_macos: string|null, download: string|null, installed: boolean}], available_error?: string, unreadable_pins?: [string]}
+            | {removed: boolean, dry_run?: boolean, app: string, version: string|null, trashed_to?: string}"#,
     ),
     (
         "tooling_setup",
