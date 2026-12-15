@@ -334,7 +334,7 @@ pub fn run(cfg: Config, stop: Arc<AtomicBool>) -> anyhow::Result<Exit> {
         devices.push(("keyboard".into(), Box::new(kbd), Default::default()));
         devices.push(("rotary".into(), Box::new(rot), Default::default()));
         if let Some(cb) = &cfg.on_input {
-            cb(Inputs { screen: (w, h), touch, keyboard, rotary, mouse: None, touchpad: None });
+            cb(Inputs { screen: (w, h), touch, keyboard, rotary, mouse: None, touchpad: None, stylus: None });
         }
     }
     let mut acpi_table = None;
