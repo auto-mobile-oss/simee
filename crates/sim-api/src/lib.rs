@@ -438,7 +438,7 @@ pub use inspect::reveals_secrets;
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
 pub use outputs::output_schema;
 pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks};
-pub use schema::input_schema;
+pub use schema::{check_known, input_schema};
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
 pub use storage::executes as reclaim_executes;
@@ -1212,7 +1212,7 @@ mod tests {
     #[test]
     fn a_deeply_nested_params_payload_gets_an_error_reply() {
         let mut s = methods::Session::default();
-        let nested = |depth: usize| format!("{}1{}", r#"{"a":["#.repeat(depth), "]}".repeat(depth));
+        let nested = |depth: usize| format!("{}1{}", r#"{"_passive":["#.repeat(depth), "]}".repeat(depth));
         let line = format!(r#"{{"id":9,"method":"help","params":{}}}"#, nested(400));
         let reply: Value = serde_json::from_str(&handle_line(&mut s, &line)).expect("json");
         assert_eq!(reply["ok"], false, "{reply}");

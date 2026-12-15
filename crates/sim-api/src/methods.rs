@@ -4155,6 +4155,8 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     let p = p.as_ref();
     // A `backend` that isn't one, or one given to a method with one path, runs nothing (#2428).
     crate::backend::check_param(method, p)?;
+    // A parameter the method doesn't take is refused with the nearest one it does (#4204).
+    crate::schema::check_known(method, p)?;
     // A method a physical Android device can't do is refused with its reason (#3347).
     crate::physical::refuse(s, method, p)?;
     // A mutating call on a device another owner has leased is refused; the rest take their turn, one
@@ -6641,8 +6643,10 @@ pub(crate) mod tests {
             "peers": [{"platform": "android", "name": "phone", "role": "phone", "form_factor": "phone", "runtime": mobile}]});
 
         let bundle = root.join("visor.tar");
-        // A caller's own hints are never what is recorded.
-        let out = call(&mut s, "export", &json!({"device": "visor", "to": bundle, "link_hints": [{"kind": "forged"}]})).expect("export");
+        // A caller's own hints are refused, so they are never what is recorded.
+        let forged = call(&mut s, "export", &json!({"device": "visor", "to": bundle, "link_hints": [{"kind": "forged"}]}));
+        assert!(forged.expect_err("forged").contains("no parameter `link_hints`"));
+        let out = call(&mut s, "export", &json!({"device": "visor", "to": bundle})).expect("export");
         assert_eq!(out["links"], json!([hint]), "{out}");
         let imported = call(&mut s, "import", &json!({"from": bundle, "name": "visor2"})).expect("import");
         assert_eq!(imported["relink_hints"], json!([hint]), "{imported}");
@@ -7263,7 +7267,10 @@ pub(crate) mod tests {
         assert!(err(&mut s, "vehicle", json!({"device": "fold"})).contains("vehicle HAL"));
         assert!(err(&mut s, "touchpad", json!({"device": "fold", "x": 1, "y": 1})).contains("no touchpad"));
         assert_eq!(err(&mut s, "rotary", json!({"device": "fold"})), "missing number parameter `ticks`");
-        assert_eq!(err(&mut s, "key", json!({"device": "fold"})), "missing parameter `usage` (a HID usage) or `android_keycode`");
+        assert_eq!(
+            err(&mut s, "key", json!({"device": "fold"})),
+            "missing parameter `usage` (a HID usage) or `android_keycode` (`simee key <device> <key>` takes a name or `--keycode`)"
+        );
         assert!(err(&mut s, "fold", json!({"device": "fold"})).starts_with("give `folded`"));
         assert!(err(&mut s, "fold", json!({"device": "fold", "folded": null})).starts_with("give `folded`"), "null is absent");
         assert_eq!(err(&mut s, "fold", json!({"device": "fold", "folded": "yes"})), "`folded` must be true or false, not \"yes\"");
