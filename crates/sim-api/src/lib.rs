@@ -1861,5 +1861,3 @@ mod tests {
         std::fs::remove_file(new_path).ok();
     }
 }
-// measurement 1
-// measurement 5
