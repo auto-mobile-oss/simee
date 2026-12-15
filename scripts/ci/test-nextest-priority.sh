@@ -16,20 +16,22 @@ fi
 check() {
   local desc=$1 want=$2 pat=$3 out rc
   shift 3
-  out=$(python3 -I "$script" "$@" 2>&1 | tr '\n' ' ')
+  out=$(python3 -I "$script" "$@" 2>&1)
   rc=$?
+  out=${out//$'\n'/ }
   if [ "$rc" = "$want" ] && grep -Eq -- "$pat" <<<"$out"; then
     echo "ok   $desc"
   else
     echo "FAIL $desc: exit $rc (want $want), pattern '$pat'"
-    printf '     %s\n' "${out//$'\n'/$'\n'     }"
+    printf '     %s\n' "$out"
     fails=$((fails + 1))
   fi
 }
 runs=("$data/run1.log" "$data/run2.log" "$data/run3.log")
 check "a test over the top tier in every run gets its priority" 0 "binary_id\(=pkg\) & test\(=slow::tier_one\)\)\s+'''\s+priority = 100" "${runs[@]}"
 check "a test in the second tier gets the lower priority" 0 "binary_id\(=pkg::bin\) & test\(=slow::tier_two\)\)\s+'''\s+priority = 50" "${runs[@]}"
-if python3 -I "$script" "${runs[@]}" | grep -Eq 'once_slow|fast'; then
+listed=$(python3 -I "$script" "${runs[@]}") || listed="FAILED"
+if [ "$listed" = FAILED ] || grep -Eq 'once_slow|fast' <<<"$listed"; then
   echo "FAIL a test slow in one run only, or a fast one, was listed"
   fails=$((fails + 1))
 else
