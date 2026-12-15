@@ -158,5 +158,26 @@ with_change "the tear workspace's manifest does not purge" 0 'echo "# t" >>tear/
 with_change "the tear workspace's lockfile does not purge" 0 'echo "# t" >>tear/Cargo.lock'
 with_change "an added file does not purge" 0 'echo x >crates/b/src/new.rs'
 
+# A cached `desktop/target` belongs to the desktop workspace, and a cross target is named to cargo.
+purged_desktop() { grep -q -- "clean --manifest-path desktop/Cargo.toml --profile ci --target-dir desktop/target -p simee-a -p simee-b --target aarch64-apple-darwin" "$CARGO_LOG"; }
+mkdir -p "$repo/desktop/target/ci"
+rm -rf "$stamp"
+run --stamp "$stamp" --save-if true --target aarch64-apple-darwin target desktop/target
+if [ "$rc" = 0 ] && purged_desktop && grep -q -- "--target-dir target -p simee-a -p simee-b --target aarch64-apple-darwin" "$CARGO_LOG"; then
+  pass "a saving run purges each workspace's crates for the cross target"
+else
+  fail "a saving run purges each workspace's crates for the cross target"
+fi
+git -C "$repo" checkout -q -B t "$base"
+echo "# d" >>"$repo/desktop/Cargo.toml"
+commit "desktop manifest"
+stamp_at "$base"
+run --stamp "$stamp" target desktop/target
+if [ "$rc" = 0 ] && grep -q -- "--manifest-path desktop/Cargo.toml" "$CARGO_LOG" && [[ $out == *"desktop/Cargo.toml changed"* ]]; then
+  pass "the desktop's manifest purges when its target dir is cached"
+else
+  fail "the desktop's manifest purges when its target dir is cached"
+fi
+
 [ "$fails" = 0 ] || exit 1
 echo "all cache-mtimes.sh tests passed"

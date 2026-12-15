@@ -236,8 +236,7 @@ rust-cache for its dependencies: `ci-setup prune` needs each cargo command run a
 Linux jobs keep their steps (ci-setup runs on hosted Linux and Apple silicon, with no Windows).
 
 - **Pin.** `tinkworks/ci-setup@<commit> # v0.3.4`: the commit the tag names, whose `binary.json`
-  holds the SHA-256 of the binary the action runs (and of the one `scripts/ci/ci-setup-bin.sh`
-  downloads, if it is still used). A release is a change to the pin, checked by CI.
+  holds the SHA-256 of the binary the action runs. A release is a change to the pin, checked by CI.
 - **Saving.** ci-setup only restores. The `ci-setup-save` action is each job's last step, on main,
   and saves the toolchain (`linux` and `mac-cross-lint`, which own an entry) and the dependencies
   under the keys ci-setup reported, unless they were an exact hit. Main only, and only after the job
