@@ -867,6 +867,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("perf_record", "id", "One performance record's manifest"),
     ("perf_record_open", "id", "Open a performance record's artifact in its tool on the host"),
     ("perf_record_delete", "id", "Delete a performance record"),
+    (
+        "perf_record_query",
+        "id, query?(top|tree|hangs|window|frames), from_ms?, to_ms?, limit?, depth?, hang_ms?, refresh_hz?",
+        "Ask a stored trace record a question, without recording again: top (the functions with the most own time or samples), tree (the call tree), \
+         hangs (the longest main-thread stalls with the stack that ran in each), window (one stretch: its busiest functions, threads and hangs) \
+         or frames (Android: late frames with what took their time, FrameTimeline's reasons, the garbage collector's share; each part says \
+         `unavailable` and why where the trace has none). Reads a Perfetto trace or an Instruments recording (a Mac with xctrace) by `id`; \
+         from_ms/to_ms count from the trace's start; limit is 20 rows by default and at most 100, depth 6 (at most 24), hang_ms 100, refresh_hz 60; answers are bounded (20 children a node, 256 MiB of trace). \
+         One path (the stored file): no stock tool reads one, so `backend` does not apply",
+    ),
+    (
+        "perf_record_compare",
+        "id, other, from_ms?, to_ms?, limit?",
+        "Compare two stored trace records, `other` against `id`: each function's share of own time in both, the biggest moves first \
+         (`delta_pct` is positive where `other` spends more), and each side's hangs. Shares, so traces of different lengths compare. \
+         One path (the stored files): no stock tool compares them, so `backend` does not apply",
+    ),
     // Memory artifacts (#686, mem_artifacts.rs): the dumps and reports the memory tools keep, records of the same store.
     (
         "mem_artifacts",
