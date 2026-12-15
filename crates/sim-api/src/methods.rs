@@ -1448,10 +1448,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "launch",
         "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, nav_reader?, set?; Android: activity?, extras?, \
          flags?, user?, wait_foreground?, backend?(auto|native|stock)",
-        "Launch an app, or front it (restart false). malloc_stack_logging: mem_leaks stacks (Android: root). \
-         Android: activity, extras, flags, user as intent's; wait_foreground: 30 s max. \
-         iOS nav_reader (native only; the stock path is #4139): the app reports its screens, the \
-         result's nav_report is the file (nav_report_error says why it is null)",
+        "Launch an app; restart false fronts it. malloc_stack_logging: mem_leaks (Android: root). \
+         wait_foreground: 30 s. nav_reader: native only (#4139)",
     ),
     ("terminate", "device, bundle_id; Android: user?; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
     // An app's lifecycle (#2442): AutoMobile's AppStateWaiter, LaunchForegroundWait, AppLifecycle and CrashApp.

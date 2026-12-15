@@ -1352,7 +1352,7 @@
         "readOnlyHint": false,
         "title": "launch"
       },
-      "description": "Launch an app, or front it (restart false). malloc_stack_logging: mem_leaks stacks (Android: root). Android: activity, extras, flags, user as intent's; wait_foreground: 30 s max. Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, nav_reader?, set?; Android: activity?, extras?, flags?, user?, wait_foreground?, backend?(auto|native|stock). Toolsets: core, apps.",
+      "description": "Launch an app; restart false fronts it. malloc_stack_logging: mem_leaks (Android: root). wait_foreground: 30 s. nav_reader: native only (#4139). Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, nav_reader?, set?; Android: activity?, extras?, flags?, user?, wait_foreground?, backend?(auto|native|stock). Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "activity": {
