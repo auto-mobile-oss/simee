@@ -114,18 +114,18 @@ jobs:
         run: |
           choco install nasm -y --no-progress
           "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-      # The same BtbN build as scripts/ci/ffmpeg-fetch.sh's, its Windows archive, checked against the pinned SHA-256.
+      # gyan.dev's versioned 9.1 release (a GitHub release, not a daily autobuild, so it isn't deleted
+      # after 14 days), checked against its SHA-256. Decoding H.264 and ffprobe are all it's used for.
       - name: ffmpeg
         shell: pwsh
         run: |
-          $tag = 'autobuild-2026-12-08-12-40'
-          $asset = 'ffmpeg-n8.1.4-6-gb017be31ff-win64-gpl-8.1'
-          $sha = '7907f0936d686c234912765f8f539d921894dd43200c69a57fb57e82cbfa12a4'
-          $zip = Join-Path $env:RUNNER_TEMP "$asset.zip"
-          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/$tag/$asset.zip" -OutFile $zip
-          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $sha) { throw "$asset.zip does not match the pinned SHA-256" }
+          $ver = '9.1'
+          $sha = 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd'
+          $zip = Join-Path $env:RUNNER_TEMP "ffmpeg-$ver.zip"
+          Invoke-WebRequest -Uri "https://github.com/GyanD/codexffmpeg/releases/download/$ver/ffmpeg-$ver-essentials_build.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $sha) { throw "ffmpeg-$ver-essentials_build.zip does not match the pinned SHA-256" }
           Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
-          Join-Path $env:RUNNER_TEMP "$asset\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          Join-Path $env:RUNNER_TEMP "ffmpeg-$ver-essentials_build\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop

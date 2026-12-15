@@ -84,7 +84,7 @@ compared with `scripts/media/pins/demo-render-<host>.json` within a tolerance, s
 software rasterizers don't agree to the pixel. A pin holds for that host family only. To re-pin
 after a rendering change, run the job: a mismatch prints this run's values; or write one with
 `check-clip.py --write-pin FILE`. ffmpeg is the pinned BtbN build `scripts/ci/ffmpeg-fetch.sh`
-fetches, with its Windows archive checked against its SHA-256 in the workflow.
+fetches on Linux; Windows uses gyan.dev's versioned 9.1 release (a release tag that isn't deleted), both checked against a SHA-256. The pin's tolerance is a mean difference of 10 and a largest of 48 (of 255) over the 8x8 frame's 192 values.
 
 HEVC Main 10 has no encoder off macOS yet: the host refuses it and names the encoder it lacks
 (`crates/sim-encode/src/offline.rs`).
