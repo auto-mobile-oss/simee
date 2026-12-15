@@ -545,6 +545,16 @@ fn attach_opened(sockets: &mut [sim_debug::net::Socket], pids: &[i32]) {
     sim_debug::net::attach_opened(sockets, &starts, &clock);
 }
 
+/// `exec`'s answer: the output, and how the program ended: `exit_code` (null when a signal ended
+/// it, or the service never reported), `signal`, and the raw `status`.
+fn exec_result(out: &sim_coresim::ExecOutput) -> Value {
+    use sim_core::signal::{Ended, decode_wait_status};
+    let ended = out.status.map(decode_wait_status);
+    json!({"pid": out.pid, "stdout": out.stdout, "stderr": out.stderr, "status": out.status,
+        "exit_code": match ended { Some(Ended::Exited(c)) => json!(c), _ => Value::Null },
+        "signal": match ended { Some(Ended::Signaled(s)) => json!(s), _ => Value::Null }})
+}
+
 /// `kill`: sends `signal` to `pid` if it is one of `tree`'s processes.
 fn kill_in(tree: &[i32], pid: i64, signal: i64) -> Result<Value, String> {
     let Some(pid32) = i32::try_from(pid).ok().filter(|p| tree.contains(p)) else {
@@ -585,6 +595,14 @@ fn app_pid(tree: &[i32], p: &Value) -> Result<i32, String> {
 fn ui_tracer(device: &Device) -> Result<std::path::PathBuf, String> {
     sim_netshape::c_dylib(shaper_sdk(device)?, crate::ui_trace::HELPER_NAME, crate::ui_trace::HELPER_SOURCE, &[])
         .map_err(|e| format!("the SwiftUI tracer can't be built for this device: {e}"))
+}
+
+/// The library `launch {nav_reader: true}` inserts into an app so its screens are reported
+/// (`crate::nav_reader`, built on first use for the device's simulator SDK).
+fn nav_reader_lib(device: &Device) -> Result<std::path::PathBuf, String> {
+    use crate::nav_reader::{BUILD_FLAGS, BUILD_NAME, SOURCE};
+    sim_netshape::c_dylib(shaper_sdk(device)?, BUILD_NAME, SOURCE, BUILD_FLAGS)
+        .map_err(|e| format!("the navigation reader can't be built for this device: {e}"))
 }
 
 /// simee's in-app shim for the device's runtime (`crate::app_shim`), built on first use.
@@ -3849,6 +3867,9 @@ fn play_checked(
 /// `panel`), so it is made on the input worker. An iPhone takes the pointer service's scroll and
 /// scrolls nothing (iOS 26.5 and 27.2), so it always drags. `display: carplay` drags on the car
 /// screen in its own pixels ([`sim_core::scroll::carplay`], #2293).
+///
+/// On the screen in use, the plan stays above a shown software keyboard ([`crate::keyboard::KEYBOARD_TOP`], #4198),
+/// so no stroke comes down on its keys and is swipe-typed into the focused field.
 fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> {
     let (which, panel) = (display(p)?, opt_panel(p)?);
     let (at, dx, dy) = scroll_params(p)?;
@@ -3868,7 +3889,9 @@ fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
     let mut strokes = 0;
     input.run_on(udid, Some(which), panel, |hid, screen| {
         let screen = screen.ok_or("no screen size")?.facing(panel);
-        let plan = sim_core::scroll::plan(screen.size(), at, dx, dy)?;
+        let floor =
+            if which == duo::Display::Active && !panel { p.get(crate::keyboard::KEYBOARD_TOP).and_then(Value::as_f64) } else { None };
+        let plan = sim_core::scroll::plan_above(screen.size(), at, dx, dy, floor)?;
         strokes = plan.len();
         // A scroll view follows the finger only past UIKit's pan threshold: lead past it, in the
         // touched screen's pixels (#2293).
@@ -4526,6 +4549,15 @@ fn launch_restart(p: &Value) -> Result<bool, String> {
     Ok(opt_bool(p, "restart")?.unwrap_or(true))
 }
 
+/// The reader is a library inserted at process start: a running app that `restart: false` leaves
+/// alone never loads it, and there would be no report to name.
+fn refuse_nav_reader_without_restart(nav_reader: bool, restart: bool) -> Result<(), String> {
+    if nav_reader && !restart {
+        return Err("`nav_reader` needs `restart` (true, the default): the reader is inserted when the app starts, and `restart: false` leaves a running app as it is, so no report would be written".into());
+    }
+    Ok(())
+}
+
 /// How long a launch SpringBoard refused as being updated is answered from memory before one goes
 /// to the device again.
 const BEING_UPDATED_RECHECK: Duration = Duration::from_secs(60);
@@ -4913,7 +4945,7 @@ impl DeviceLaunchctl<'_> {
     /// `None` when the call is a spawned `launchctl`'s.
     fn helped(&self, args: &[&str]) -> Option<sim_coresim::ExecOutput> {
         let (stdout, stderr) = crate::launchctl_helper::helped(self.0, &owned(args), crate::launchd_env::TIMEOUT)?;
-        Some(sim_coresim::ExecOutput { pid: 0, stdout, stderr })
+        Some(sim_coresim::ExecOutput { pid: 0, stdout, stderr, ..Default::default() })
     }
 }
 
@@ -6061,6 +6093,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if opt_bool(p, "ui_trace")?.unwrap_or(false) {
                 insert_library(&mut env, &ui_tracer(&d)?)?;
             }
+            let nav_reader = opt_bool(p, "nav_reader")?.unwrap_or(false);
+            refuse_nav_reader_without_restart(nav_reader, launch_restart(p)?)?;
+            if nav_reader {
+                insert_library(&mut env, &nav_reader_lib(&d)?)?;
+            }
             add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), bundle), || app_shim(&d))?;
             let wait_alive = sim_core::launch::wait_alive_ms(p)?;
             let pid = launch_app(&d, bundle, &strings(p, "args"), &env, launch_restart(p)?)?;
@@ -6070,7 +6107,21 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if let Some(after) = sim_core::launch::watch_alive(wait_alive, alive, pause) {
                 return Err(sim_core::launch::exited_message(bundle, pid, after));
             }
-            Ok(json!({"pid": pid}))
+            if !nav_reader {
+                return Ok(json!({"pid": pid}));
+            }
+            // Where the reader writes: the app's own TMPDIR, read off the process.
+            let tmpdir = match sim_coresim::procs::procargs(pid) {
+                None => Err("the app's arguments couldn't be read (it may have exited)"),
+                Some(buf) => match sim_debug::process::ProcArgs::parse(&buf) {
+                    None => Err("the app's arguments couldn't be parsed"),
+                    Some(a) => a.var("TMPDIR").map(str::to_owned).ok_or("the app has no TMPDIR"),
+                },
+            };
+            Ok(match tmpdir {
+                Ok(t) => json!({"pid": pid, "nav_report": crate::nav_reader::report_path(&t, pid).display().to_string()}),
+                Err(why) => json!({"pid": pid, "nav_report": null, "nav_report_error": why}),
+            })
         }
         "terminate" => ok(s.device(p)?.terminate(need_str(p, "bundle_id")?)),
         "apps" => serde_json::to_value(s.device(p)?.installed_apps().map_err(err)?).map_err(err),
@@ -6274,7 +6325,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "exec" => {
             sim_core::root_access::refuse_on_ios(opt_bool(p, "root")?.unwrap_or(false))?;
             let out = s.device(p)?.exec(need_str(p, "program")?, &strings(p, "args"), &pairs(p, "env")).map_err(err)?;
-            Ok(json!({"pid": out.pid, "stdout": out.stdout, "stderr": out.stderr}))
+            Ok(exec_result(&out))
         }
         "logs" => logs(s, p),
         "processes" => serde_json::to_value(processes_in(&device_tree(&s.device(p)?.info().udid)?)).map_err(err),
@@ -6341,27 +6392,35 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if out.is_empty() { Err(stderr.trim().to_owned()) } else { Ok(Value::String(out)) }
         }
         "defaults_write" => {
-            let ty = match str_param(p, "type").unwrap_or("string") {
-                "string" => "-string",
-                "int" => "-int",
-                "float" => "-float",
-                "bool" => "-bool",
-                other => return Err(format!("unknown type `{other}`")),
-            };
-            let value =
-                p.get("value").map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).ok_or("missing parameter `value`")?;
+            let value = p.get("value").ok_or("missing parameter `value`")?;
+            let (ty, value) = sim_core::defaults_value::args(str_param(p, "type"), value)?;
             let args = ["write".to_owned(), need_str(p, "domain")?.to_owned(), need_str(p, "key")?.to_owned(), ty.to_owned(), value];
             let (_, stderr) = run_defaults(s.set()?.as_deref(), &s.device(p)?, &args, None)?;
             if stderr.trim().is_empty() || !stderr.contains("rror") { Ok(Value::Null) } else { Err(stderr.trim().to_owned()) }
         }
-        "crash_reports" => serde_json::to_value(sim_debug::storage::crash_reports(&s.device(p)?.info().udid)).map_err(err),
+        "crash_reports" => {
+            let udid = s.device(p)?.info().udid;
+            // Only the device's own processes: a host program run in its environment leaves a host report with the UDID in it (#4195).
+            let mine: Vec<String> = sim_debug::storage::crash_reports(&udid)
+                .into_iter()
+                .filter(|path| std::fs::read_to_string(path).is_ok_and(|t| sim_core::device_proc::report_is_device_process(&t, &udid)))
+                .collect();
+            serde_json::to_value(mine).map_err(err)
+        }
         "info" => {
             let d = s.device(p)?;
             let info = d.info();
             // Whether simee's input arrives, or is dropped since the device switched to dtuhidd (#1177).
-            let input = (info.state == DeviceState::Booted).then(|| {
-                let active = d.notification_state(sim_core::dtuhidd::ACTIVE).ok().map(sim_core::dtuhidd::is_active);
-                sim_core::dtuhidd::status(active)
+            // The flag is the device's notifyd's: never asked of a parked device (its ledger says,
+            // with no call into it), and asked of any other within a deadline (#4188).
+            let parked = crate::park::Store::default_store().is_ok_and(|st| crate::park::parked_by_ledger(&st, &info.udid));
+            let input = sim_core::dtuhidd::info_status(info.state == DeviceState::Booted, parked, || {
+                let device = d.sendable();
+                sim_core::device_stuck::bounded(sim_core::dtuhidd::INFO_READ, move || {
+                    sim_coresim::autoreleasepool(|| device.into_device().notification_state(sim_core::dtuhidd::ACTIVE).ok())
+                })
+                .flatten()
+                .map(sim_core::dtuhidd::is_active)
             });
             Ok(json!({"device": info, "data_path": d.data_path(), "runtime_root": d.runtime_root().ok(), "input": input}))
         }
@@ -8024,6 +8083,14 @@ mod tests {
         assert!(launch_restart(&json!({"restart": 0})).is_err());
     }
 
+    #[test]
+    fn nav_reader_is_refused_without_a_restart() {
+        assert!(refuse_nav_reader_without_restart(true, true).is_ok());
+        assert!(refuse_nav_reader_without_restart(false, false).is_ok());
+        let err = refuse_nav_reader_without_restart(true, false).expect_err("refused");
+        assert!(err.contains("restart") && err.contains("no report"), "{err}");
+    }
+
     fn being_updated_error() -> sim_coresim::Error {
         sim_coresim::Error::Service {
             op: "launch",
@@ -8623,7 +8690,9 @@ mod tests {
 
         fn run(&mut self, args: &[&str]) -> Result<sim_coresim::ExecOutput, String> {
             self.calls.push(args.join(" "));
-            let out = |stdout: String, stderr: &str| Ok(sim_coresim::ExecOutput { pid: 1, stdout, stderr: stderr.to_owned() });
+            let out = |stdout: String, stderr: &str| {
+                Ok(sim_coresim::ExecOutput { pid: 1, stdout, stderr: stderr.to_owned(), ..Default::default() })
+            };
             let label = args.get(1).and_then(|t| t.strip_prefix("system/")).unwrap_or_default().to_owned();
             match args[0] {
                 "list" => {

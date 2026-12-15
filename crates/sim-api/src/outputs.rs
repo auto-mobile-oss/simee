@@ -149,6 +149,12 @@ const DEFS: &[(&str, &str)] = &[
         r#"{at_ms: number, dir: "up"|"down", opcode: "text"|"binary"|"ping"|"pong"|"close"|"invalid", size: number, fragments: number,
             compressed?: boolean, close_code?: number, error?: string, payload_dropped?: boolean, body?: @body}"#,
     ),
+    ("flow", r#"{started: number, started_ms: number, seq: number, proxy_id: number, method: string, host: string, port: number, outcome: string,
+            bytes_up: number, bytes_down: number, millis: number, status?: number, scheme?: string, path?: string, url?: string,
+            protocol?: string, request_headers?: [[string]], response_headers?: [[string]], request_body_size?: number,
+            response_body_size?: number, content_type?: string, ttfb_ms?: number, request_body?: @body, response_body?: @body,
+            inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string, breakpoint?: string,
+            ws_frames?: [@ws_frame], ws_dropped?: number, ws_open?: boolean, ws_next?: number}"#),
     // A request or response body HTTPS inspection kept (#182): `data` is UTF-8 text or base64.
     ("body", r#"{content_type?: string, size: number, truncated: boolean, encoding: "utf8"|"base64", data: string, decoded?: string}"#),
     (
@@ -534,6 +540,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("perf_record", "@perf_record"),
     ("perf_record_open", "{id: string, artifact: string, open_with: string|null, commands: [[string]], note: string|null}"),
     ("perf_record_delete", "{deleted: string, bytes: number}"),
+    (
+        "perf_record_query",
+        "{id: string, query: \"top\"|\"tree\"|\"hangs\"|\"window\"|\"frames\", device: string, source?: \"perfetto\"|\"xctrace\", basis?: string, \
+         unit?: \"samples\"|\"nanos\", total_weight?: number, samples?: number, functions?: [{function: string, self_weight: number, self_pct: number, \
+         total_weight: number, total_pct: number, self_ms?: number}], roots?: [object], hangs?: any, top?: [object], omitted?: number, \
+         frames?: number, late?: number, late_reasons?: [{reason: string, frames: number}], worst?: [object], frame_timeline?: object, gc?: object, \
+         truncated?: {events: number, note?: string}, unavailable?: string}",
+    ),
+    ("perf_record_compare", "{id: string, other: string, query: \"compare\", device: string, a: object, b: object, changes: [{function: string, a_pct: number, b_pct: number, delta_pct: number, a_ms?: number, b_ms?: number}], omitted: number, truncated?: object}"),
     // #686: the memory tools' kept dumps and reports.
     ("mem_artifacts", "{artifacts: [@mem_artifact], total_bytes: number, budget_bytes: number}"),
     ("mem_artifact", "{...@mem_artifact_fields, size?: number, truncated?: boolean, text?: string, base64?: string, note?: string}"),
@@ -1035,7 +1050,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "hang_watch",
         "{watching: boolean, pid: number, bundle_id: string|null, threshold_ms?: number, events?: [{seq: number, kind: string, source?: string, stall_kind?: string, pid: number, bundle_id: string|null, threshold_ms: number, stalled_ms?: number, at_ms: number, stack: string|null, error: string|null}]}",
     ),
-    ("containers", "[{bundle_id: string, data: string|null, bundle: string|null, data_bytes: number, bundle_bytes: number}]"),
+    ("containers", "[{bundle_id: string, data: string|null, bundle: string|null, data_bytes: number|null, bundle_bytes: number|null}]"),
     ("ls", "[{name: string, dir: boolean, bytes: number}]"),
     ("read", "{bytes: number, base64: string, text: string|null}"),
     ("write", "null"),
@@ -1072,12 +1087,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "keyboard",
         r#"{shown: boolean, type: string|null, return_key: string|null, return_label: string|null, window: number|null,
-            hidden?: boolean, backend_used: "native"|"stock", fallback_reason?: string}"#,
+            hidden?: boolean, warning?: string, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "ime_action",
-        r#"{action: "go"|"search"|"send"|"done"|"next", return_key: string|null, via: string, backend_used: "native"|"stock",
-            fallback_reason?: string}"#,
+        r#"{action: "go"|"search"|"send"|"done"|"next", return_key: string|null, via: string, warning?: string,
+            software_keyboard?: "brought up", backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "system_alert",
@@ -1140,12 +1155,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "network_flows",
-        r#"[{started: number, started_ms: number, seq: number, proxy_id: number, method: string, host: string, port: number, outcome: string,
-            bytes_up: number, bytes_down: number, millis: number, status?: number, scheme?: string, path?: string, url?: string,
-            protocol?: string, request_headers?: [[string]], response_headers?: [[string]], request_body_size?: number,
-            response_body_size?: number, content_type?: string, ttfb_ms?: number, request_body?: @body, response_body?: @body,
-            inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string, breakpoint?: string,
-            ws_frames?: [@ws_frame], ws_dropped?: number, ws_open?: boolean, ws_next?: number}]"#,
+        r#"[@flow] | {flows: [@flow], first_seq: number, next_seq: number, dropped: number, seq_status?: "dropped"|"not_yet", note?: string}"#,
     ),
     (
         "network_har",

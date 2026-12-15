@@ -340,9 +340,10 @@ enum Cmd {
         /// Inject the network shaper into every process; shape later with `network_shape`.
         #[arg(long)]
         shaped: bool,
-        /// Seconds the boot may take until the first frame; on iOS the simulator service's own calls included.
-        #[arg(long, default_value_t = 120)]
-        timeout: u64,
+        /// Seconds the boot may take until the first frame; on iOS the simulator service's own calls
+        /// included (default 120; 900 for Android in software mode).
+        #[arg(long)]
+        timeout: Option<u64>,
         /// iOS: also wait until the device is quiet (its processes' foreground CPU under 10 % of a
         /// core for 10 s) and print the timings. A device booted but not settled in time prints
         /// "booted, not settled" and still exits 0.
@@ -422,9 +423,9 @@ enum Cmd {
         /// Boots in flight at once (default: a quarter of the host's CPUs, at least 2).
         #[arg(short = 'j', long)]
         concurrency: Option<u64>,
-        /// Seconds each device's boot may take.
-        #[arg(long, default_value_t = 300)]
-        timeout: u64,
+        /// Seconds each device's boot may take (default 300; 900 for Android in software mode).
+        #[arg(long)]
+        timeout: Option<u64>,
         /// iOS: wait until each device is quiet (the default; kept for older scripts).
         #[arg(long, hide = true, conflicts_with = "no_settle")]
         settle: bool,
@@ -964,6 +965,10 @@ enum Cmd {
         /// iOS: insert the SwiftUI tracer, so `ui_updates` can count the app's view body evaluations.
         #[arg(long)]
         ui_trace: bool,
+        /// iOS simulator: insert the navigation reader, which appends each screen the app shows to
+        /// a file, printed on the line after the pid (docs/research/ios-screen-identity.md).
+        #[arg(long)]
+        nav_reader: bool,
         /// Record allocation stacks, so the `mem_leaks` method reports each leak's stack
         /// (Android: a userdebug image, root).
         #[arg(long)]
@@ -2504,6 +2509,45 @@ fn help_for_exec<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Vec<std
     args
 }
 
+/// `exec`'s exit code for the CLI: the program's, 128 plus the signal that ended it, or `None` when it
+/// succeeded or the device didn't report how it ended.
+fn exec_exit_code(result: &Value) -> Option<i32> {
+    let code = match (result["exit_code"].as_i64(), result["signal"].as_i64()) {
+        (Some(c), _) => c,
+        (None, Some(s)) => 128 + s,
+        (None, None) => return None,
+    };
+    // An exit code is 0 to 255; a result outside it can't be the process's own.
+    (code != 0).then(|| i32::try_from(code).unwrap_or(1).clamp(1, 255))
+}
+
+#[cfg(test)]
+mod exec_exit_tests {
+    use super::exec_exit_code;
+    use serde_json::json;
+
+    #[test]
+    fn the_programs_failure_is_the_commands() {
+        assert_eq!(exec_exit_code(&json!({"exit_code": 1})), Some(1));
+        assert_eq!(exec_exit_code(&json!({"exit_code": 0})), None);
+        assert_eq!(exec_exit_code(&json!({"exit_code": null, "signal": 9})), Some(137));
+        assert_eq!(exec_exit_code(&json!({"exit_code": null})), None);
+        assert_eq!(exec_exit_code(&json!({"stdout": ""})), None);
+    }
+}
+
+/// `simee exec` ends with the program's own exit code, without an error message of its own.
+#[derive(Debug)]
+struct ProgramExit(i32);
+
+impl std::fmt::Display for ProgramExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the program exited with {}", self.0)
+    }
+}
+
+impl std::error::Error for ProgramExit {}
+
 fn main() -> Result<()> {
     let args = help_for_exec(std::env::args_os());
     // The hot commands in their plain form skip building clap's whole tree (#3017).
@@ -2592,6 +2636,10 @@ fn main() -> Result<()> {
     // A result that says its goal wasn't met (`failure`) ends the command nonzero, after its output (#4119).
     let ran = ran.and_then(|()| transport.failure.take().map_or(Ok(()), |why| Err(CallFailed(why).into())));
     // `simee perf check` ends with its own code (1 failed, 3 nothing evaluated) for CI gates.
+    let ran = ran.map_err(|e| match e.downcast::<ProgramExit>() {
+        Ok(exit) => std::process::exit(exit.0),
+        Err(e) => e,
+    });
     match ran.map_err(|e| e.downcast::<perf_cli::CheckExit>()) {
         Err(Ok(exit)) => {
             eprintln!("{exit}");
@@ -2995,9 +3043,16 @@ fn check_shot_reply(ask: &ShotAsk, reply: &Value) -> Result<()> {
 
 /// Runs one device command and prints its result to `out` (and an in-device program's stderr to
 /// `err`).
+/// `boot`'s `timeout_s`: the flag when given; else 120 s, except in software mode, where nothing is sent
+/// and the API's 900 s default applies.
+fn boot_timeout(flag: Option<u64>, software: bool) -> Option<u64> {
+    flag.or(if software { None } else { Some(120) })
+}
+
 fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     let mut call = |method: &str, params: Value| transport.call(method, params);
     let mut input = false;
+    let mut program_exit = None;
     match command {
         Cmd::List { json, booted, platform, form_factor } => {
             let devices = call("devices", json!({"booted": booted, "platform": platform, "form_factor": form_factor}))?;
@@ -3166,7 +3221,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         } => {
             let env: serde_json::Map<String, Value> =
                 env.iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_owned(), Value::from(v))).collect();
-            let mut params = json!({"device": device, "timeout_s": timeout, "env": env, "shaped": shaped});
+            let mut params = json!({"device": device, "env": env, "shaped": shaped});
+            if let Some(t) = boot_timeout(timeout, sim_android::software_mode()) {
+                params["timeout_s"] = json!(t);
+            }
             // Only when asked, so `boot` sends what it always has to an Android device (which
             // rejects these with the reason).
             if settle {
@@ -3250,7 +3308,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             admission_timeout,
             json,
         } => {
-            let mut params = json!({"concurrency": concurrency, "timeout_s": timeout});
+            let mut params = json!({"concurrency": concurrency});
+            if let Some(t) = timeout {
+                params["timeout_s"] = json!(t);
+            }
             match &clone_from {
                 Some(golden) => {
                     params["clone_from"] = json!(golden);
@@ -3735,8 +3796,20 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}", serde_json::to_string_pretty(&call("install", p)?)?)?
         }
         Cmd::Uninstall { device, bundle_id } => drop(call("uninstall", json!({"device": device, "bundle_id": bundle_id}))?),
-        Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, activity, wait_foreground, extras, flags, user, backend } => {
-            let mut params = launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging);
+        Cmd::Launch {
+            device,
+            bundle_id,
+            ui_trace,
+            nav_reader,
+            malloc_stack_logging,
+            activity,
+            wait_foreground,
+            extras,
+            flags,
+            user,
+            backend,
+        } => {
+            let mut params = launch_params(&device, &bundle_id, ui_trace, nav_reader, malloc_stack_logging);
             let android = LaunchAndroid {
                 activity: activity.as_deref(),
                 wait_foreground,
@@ -3749,7 +3822,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             for (k, v) in more {
                 params[k] = v;
             }
-            writeln!(out, "{}", call("launch", params)?["pid"])?
+            let launched = call("launch", params)?;
+            writeln!(out, "{}", launched["pid"])?;
+            // `--nav-reader`: where the reader writes, on a line of its own after the pid.
+            if let Some(report) = launched.get("nav_report").and_then(Value::as_str) {
+                writeln!(out, "{report}")?;
+            }
         }
         Cmd::Terminate { device, bundle_id } => drop(call("terminate", json!({"device": device, "bundle_id": bundle_id}))?),
         Cmd::StartupTime { device, bundle_id, kind, runs } => {
@@ -4390,12 +4468,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let result = call("exec", params)?;
             write!(out, "{}", text(&result["stdout"]))?;
             write!(err, "{}", text(&result["stderr"]))?;
+            // The program's own failure is the command's (#4195): its exit code, 128 + signal when a signal ended it.
+            program_exit = exec_exit_code(&result);
         }
     }
     if input {
         transport.flush();
     }
-    Ok(())
+    program_exit.map_or(Ok(()), |code| Err(ProgramExit(code).into()))
 }
 
 /// `simee demo list` and `render`: the clips, one line each (or as JSON), or a clip rendered; relative paths are the shell's.
@@ -5583,9 +5663,9 @@ fn prototype_launch_params(device: &str, bundle_id: &str, env: &[String], backen
 }
 
 /// `simee launch`'s parameters for the `launch` method: only the flags given.
-fn launch_params(device: &str, bundle_id: &str, ui_trace: bool, malloc_stack_logging: bool) -> Value {
+fn launch_params(device: &str, bundle_id: &str, ui_trace: bool, nav_reader: bool, malloc_stack_logging: bool) -> Value {
     let mut params = json!({"device": device, "bundle_id": bundle_id});
-    for (key, on) in [("ui_trace", ui_trace), ("malloc_stack_logging", malloc_stack_logging)] {
+    for (key, on) in [("ui_trace", ui_trace), ("nav_reader", nav_reader), ("malloc_stack_logging", malloc_stack_logging)] {
         if on {
             params[key] = json!(true);
         }
@@ -5700,6 +5780,14 @@ fn runtime_text(r: &Value) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    #[test]
+    fn boot_waits_120_s_unless_given_or_in_software_mode() {
+        assert_eq!(super::boot_timeout(None, false), Some(120));
+        assert_eq!(super::boot_timeout(None, true), None, "the API's 900 s applies");
+        assert_eq!(super::boot_timeout(Some(30), false), Some(30));
+        assert_eq!(super::boot_timeout(Some(30), true), Some(30));
+    }
+
     #[test]
     fn plan_run_exits_zero_for_passed_and_skipped_and_fails_otherwise() {
         use serde_json::json;
@@ -6286,21 +6374,32 @@ mod tests {
     #[test]
     fn launch_sends_malloc_stack_logging_only_when_given() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, .. }) =
+        let Ok(Cmd::Launch { device, bundle_id, ui_trace, nav_reader, malloc_stack_logging, .. }) =
             parse(&["launch", "Pixel", "com.example", "--malloc-stack-logging"])
         else {
             panic!("launch --malloc-stack-logging didn't parse");
         };
         assert_eq!(
-            launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging),
+            launch_params(&device, &bundle_id, ui_trace, nav_reader, malloc_stack_logging),
             json!({"device": "Pixel", "bundle_id": "com.example", "malloc_stack_logging": true})
         );
-        let Ok(Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, .. }) = parse(&["launch", "Pixel", "com.example"]) else {
+        let Ok(Cmd::Launch { device, bundle_id, ui_trace, nav_reader, malloc_stack_logging, .. }) =
+            parse(&["launch", "Pixel", "com.example"])
+        else {
             panic!("launch didn't parse");
         };
         assert_eq!(
-            launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging),
+            launch_params(&device, &bundle_id, ui_trace, nav_reader, malloc_stack_logging),
             json!({"device": "Pixel", "bundle_id": "com.example"})
+        );
+        let Ok(Cmd::Launch { device, bundle_id, ui_trace, nav_reader, malloc_stack_logging, .. }) =
+            parse(&["launch", "iPhone", "com.example", "--nav-reader"])
+        else {
+            panic!("launch --nav-reader didn't parse");
+        };
+        assert_eq!(
+            launch_params(&device, &bundle_id, ui_trace, nav_reader, malloc_stack_logging),
+            json!({"device": "iPhone", "bundle_id": "com.example", "nav_reader": true})
         );
     }
 

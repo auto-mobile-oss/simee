@@ -232,6 +232,23 @@ pub fn plan(screen: Size, at: Point, dx: f64, dy: f64) -> Result<Vec<Stroke>, St
     Err(format!("scroll: ({dx}, {dy}) found no strokes on this {}x{} screen", screen.width, screen.height))
 }
 
+/// [`plan`] on the part of the `screen` above `floor`, a pixel row such as a shown software
+/// keyboard's top (#4198): every stroke touches down, moves and lifts above it, so none lands on a
+/// key (iOS swipe-types a stroke that comes down on its keyboard). A point at or below the floor is
+/// moved up into that part, as the content behind the keyboard can't be dragged. No floor, or one
+/// outside the screen, plans on the whole screen; a point off the screen is refused as [`plan`]
+/// refuses it. When the part above the floor is too small for the delta, the whole screen plans it.
+pub fn plan_above(screen: Size, at: Point, dx: f64, dy: f64, floor: Option<f64>) -> Result<Vec<Stroke>, String> {
+    let on_screen = at.y.is_finite() && (0.0..=screen.height - 1.0).contains(&at.y);
+    let Some(floor) = floor.filter(|f| on_screen && f.is_finite() && *f >= 1.0 && *f < screen.height) else {
+        return plan(screen, at, dx, dy);
+    };
+    let clear = Size::new(screen.width, floor.floor());
+    // A delta the whole screen allows can exceed what the part above the keyboard does: plan on
+    // the whole screen then, which may touch the keyboard, rather than refuse the scroll.
+    plan(clear, Point::new(at.x, at.y.min(clear.height - 1.0)), dx, dy).or_else(|_| plan(screen, at, dx, dy))
+}
+
 /// The most `(dx, dy)` one scroll on a `screen` takes, per axis, wherever its point is: a delta
 /// within it always plans in [`MAX_STROKES`] or fewer strokes. Half of [`MAX_STROKES`] strokes
 /// along each axis, each as long as the narrowest span (a point at the safe box's edge has only
@@ -384,6 +401,50 @@ pub fn send_wheel<E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #4198: Settings' search on an iPhone 17 with the keyboard up (its predictions bar at 1638
+    /// px). A scroll down from mid-screen comes down again at its span's bottom, on the keys; above
+    /// the keyboard's top every sample stays clear of it.
+    #[test]
+    fn a_scroll_above_a_keyboard_never_touches_it() {
+        let screen = Size::new(1206.0, 2622.0);
+        let (at, floor) = (Point::new(600.0, 1300.0), 1638.0);
+        let touches_keys = |strokes: &[Stroke]| strokes.iter().any(|s| s.from.y >= floor || s.to.y >= floor);
+        assert!(touches_keys(&plan(screen, at, 0.0, 1500.0).expect("planned")), "the whole screen's plan lands on the keys");
+        let slop = ios_slop(Some(3.0), 3.0);
+        for (dx, dy) in [(0.0, 1500.0), (0.0, -1500.0), (300.0, 900.0), (0.0, 40.0)] {
+            let strokes = plan_above(screen, at, dx, dy, Some(floor)).expect("planned");
+            assert!(!strokes.is_empty() && !touches_keys(&strokes), "({dx}, {dy}): {strokes:?}");
+            // Played with iOS's slop, the finger still lifts above the keyboard.
+            assert!(samples(&strokes, slop).iter().all(|s| s.point.y < floor), "({dx}, {dy})");
+        }
+        // A point on the keyboard scrolls the content just above it.
+        let strokes = plan_above(screen, Point::new(600.0, 2000.0), 0.0, 600.0, Some(floor)).expect("planned");
+        assert!(strokes[0].from.y < floor && !touches_keys(&strokes), "{strokes:?}");
+    }
+
+    #[test]
+    fn a_scroll_with_no_keyboard_plans_on_the_whole_screen() {
+        let screen = Size::new(1206.0, 2622.0);
+        let at = Point::new(600.0, 1300.0);
+        for floor in [None, Some(0.0), Some(2622.0), Some(f64::NAN)] {
+            assert_eq!(plan_above(screen, at, 0.0, 1500.0, floor), plan(screen, at, 0.0, 1500.0), "{floor:?}");
+        }
+        let off = plan_above(screen, Point::new(600.0, 3000.0), 0.0, 100.0, Some(1638.0)).expect_err("off the screen");
+        assert!(off.contains("off the 1206x2622 screen"), "{off}");
+    }
+
+    /// A keyboard near the top leaves too little room for a delta the whole screen allows: the
+    /// scroll plans on the whole screen rather than being refused.
+    #[test]
+    fn a_scroll_with_too_little_room_above_the_keyboard_plans_on_the_whole_screen() {
+        let screen = Size::new(1206.0, 2622.0);
+        let dy = max_delta(screen).1 * 0.9;
+        let at = Point::new(600.0, 1300.0);
+        assert!(plan(Size::new(1206.0, 300.0), Point::new(600.0, 299.0), 0.0, dy).is_err(), "the premise: the room above refuses it");
+        assert_eq!(plan_above(screen, at, 0.0, dy, Some(300.0)), plan(screen, at, 0.0, dy));
+        assert!(plan_above(screen, at, 0.0, dy, Some(300.0)).is_ok());
+    }
 
     const PHONE: Size = Size { width: 1179.0, height: 2556.0 };
 

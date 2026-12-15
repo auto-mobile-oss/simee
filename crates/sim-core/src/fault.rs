@@ -548,6 +548,9 @@ pub fn refusal(output: &str) -> Option<String> {
             "{FOREGROUND_TRIM} (a foreground app takes only running_moderate, running_low and running_critical; send it to the background for the others)"
         ));
     }
+    if let Some(cause) = crate::shell_error::cause(output) {
+        return Some(cause);
+    }
     const STARTS: &[&str] = &[
         "Error",
         "Exception",
@@ -1064,7 +1067,7 @@ mod tests {
         assert_eq!(refusal("Unable to go deep idle; not enabled\n").as_deref(), Some("Unable to go deep idle; not enabled"));
         assert_eq!(refusal("Now forced in to deep idle mode\n"), None);
         assert_eq!(refusal("cmd: Can't find service: thermalservice\n").as_deref(), Some("cmd: Can't find service: thermalservice"));
-        assert_eq!(refusal("Exception occurred while executing 'set-standby-bucket':\njava.lang.IllegalArgumentException: Cannot set the standby bucket\n").as_deref(), Some("Exception occurred while executing 'set-standby-bucket':"));
+        assert_eq!(refusal("Exception occurred while executing 'set-standby-bucket':\njava.lang.IllegalArgumentException: Cannot set the standby bucket\n").as_deref(), Some("java.lang.IllegalArgumentException: Cannot set the standby bucket"));
         let trim = "Exception occurred while executing 'send-trim-memory':\njava.lang.IllegalArgumentException: Unable to set a background trim level on a foreground process\n";
         assert!(refusal(trim).expect("cause").starts_with("Unable to set a background trim level"));
         assert_eq!(refusal(""), None);

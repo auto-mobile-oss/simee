@@ -57,3 +57,19 @@ fn a_range_keeps_the_steps_inside_it_and_an_empty_one_is_refused() {
     let (bare, _) = rig.make();
     assert!(export(&rig, &bare, "b.yaml", json!({})).unwrap_err().contains("no taps, swipes"));
 }
+
+/// A launch on the app track is the plan's first step (#4189): a replay starts in the app.
+#[test]
+fn an_app_launch_is_a_step() {
+    let rig = Rig::new();
+    let (id, dir) = rig.make();
+    let mut launch = event(ms(10), "launch", json!({"device": "pixel", "bundle_id": "com.example"}));
+    launch["track"] = json!("app");
+    let mut install = event(ms(5), "install", json!({"path": "/x.apk"}));
+    install["track"] = json!("app");
+    write_track(&dir.join("events.jsonl"), &[install, launch, event(ms(100), "tap", json!({"x": 10, "y": 20}))]);
+    let (out, text) = export(&rig, &id, "launch.yaml", json!({})).unwrap();
+    assert_eq!(out["steps"], 2, "{out}");
+    let launch_at = text.find("tool: launchApp").unwrap();
+    assert!(launch_at < text.find("tool: tapAt").unwrap() && text.contains(r#"appId: "com.example""#), "{text}");
+}

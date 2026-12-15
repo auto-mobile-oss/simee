@@ -1062,21 +1062,32 @@ impl Recorders {
                 }
                 return Ok(status::live(&take, now));
             }
+            if let Some(take) = self.stock_take(id) {
+                return Ok(self.stock_status(&take));
+            }
             let manifest = self.read(id)?.1;
             return Ok(status::of_manifest(&manifest, manifest.state.is_live()));
         }
-        let takes: Vec<Value> = self.takes_on(p, lookup)?.iter().map(|t| status::live(t, now)).collect();
+        let mut takes: Vec<Value> = self.takes_on(p, lookup)?.iter().map(|t| status::live(t, now)).collect();
+        // A stock take is the device's too (#4189).
+        takes.extend(self.stock_on(&self.device_names(p, lookup)).iter().map(|t| self.stock_status(t)));
         let ring = lookup(p, false).ok().and_then(|t| self.ring_of(&t.udid)).map_or_else(|| json!("off"), |r| r.status());
         Ok(json!({"ring": ring, "takes": takes}))
     }
 
-    /// The takes of this process on the device `p` names, oldest first.
-    fn takes_on(&self, p: &Value, lookup: &mut Lookup<'_>) -> Result<Vec<Arc<Take>>, String> {
-        let raw = str_param(p, "device").ok_or("give `id` (a recording) or `device`")?;
-        let mut names = vec![raw.to_owned()];
+    /// What `p`'s `device` is called: as given, and the id it finds.
+    fn device_names(&self, p: &Value, lookup: &mut Lookup<'_>) -> Vec<String> {
+        let mut names: Vec<String> = str_param(p, "device").map(str::to_owned).into_iter().collect();
         if let Ok(target) = lookup(p, false) {
             names.push(target.udid);
         }
+        names
+    }
+
+    /// The takes of this process on the device `p` names, oldest first.
+    fn takes_on(&self, p: &Value, lookup: &mut Lookup<'_>) -> Result<Vec<Arc<Take>>, String> {
+        str_param(p, "device").ok_or("give `id` (a recording) or `device`")?;
+        let names = self.device_names(p, lookup);
         let mut takes: Vec<Arc<Take>> = self.takes().values().filter(|t| names.contains(&t.device)).cloned().collect();
         takes.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(takes)
@@ -1088,18 +1099,25 @@ impl Recorders {
             return Err(format!("`label` is 1 to {MAX_LABEL} bytes of text"));
         }
         if let Some(id) = opt_id(p)? {
+            if let Some(take) = self.stock_take(id) {
+                return Ok(json!({"t_ns": self.mark_stock(&take, label, "api")?}));
+            }
             let take =
                 self.take(id).ok_or_else(|| format!("recording `{id}` isn't running in this process: `recordings` lists what there is"))?;
             return Ok(json!({"t_ns": take.mark(label, "api")?}));
         }
         let takes = self.takes_on(p, lookup)?;
+        let stock = self.stock_on(&self.device_names(p, lookup));
         let ring = lookup(p, false).ok().and_then(|t| self.ring_of(&t.udid));
-        if takes.is_empty() && ring.is_none() {
+        if takes.is_empty() && stock.is_empty() && ring.is_none() {
             return Err("no recording is running and no ring is armed on that device: `record_start` or `record_ring` first".into());
         }
         let mut marked = Vec::new();
         for take in &takes {
             marked.push(json!({"id": take.id, "t_ns": take.mark(label, "api")?}));
+        }
+        for take in &stock {
+            marked.push(json!({"id": take.id, "t_ns": self.mark_stock(take, label, "api")?}));
         }
         let mut answer = json!({"t_ns": marked.last().map_or(Value::Null, |m| m["t_ns"].clone()), "marked": marked});
         // The ring keeps the marker too, so a clip saved later carries it (on the ring's clock here).
@@ -1359,11 +1377,16 @@ impl Recorders {
             }
             take.feed(track, mono_ns, body)?;
         }
+        // A stock take keeps the events track only.
+        let stock = self.stock_on(&[device.to_owned()]);
+        for take in &stock {
+            take.feed(track, mono_ns, body)?;
+        }
         let ring = self.ring_of(device);
         if let Some(ring) = &ring {
             ring.feed(track, mono_ns, body)?;
         }
-        Ok(takes.len() + usize::from(ring.is_some()))
+        Ok(takes.len() + stock.len() + usize::from(ring.is_some()))
     }
 
     /// `record_feed`, as an owner answers it.

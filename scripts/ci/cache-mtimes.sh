@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Makes cargo's mtime check correct for workspace crates restored from a CI cache (#2629).
 #
-#   scripts/ci/cache-mtimes.sh --stamp <dir> [--save-if true|false] <target dir>...
+#   scripts/ci/cache-mtimes.sh --stamp <dir> [--save-if true|false] [--target <triple>]... <target dir>...
 #
 # rust-cache (`cache-workspace-crates: true`) restores the workspace's own artifacts too, but cargo
 # decides whether a path dependency is fresh by comparing its sources' mtimes with the artifact's,
@@ -36,18 +36,24 @@
 #   `cargo llvm-cov report` would still count as an object. Deleting rather than only touching
 #   every file keeps such leftovers out of the coverage report.
 #
+# A target dir named `<dir>/target` (`desktop/target`) belongs to the workspace in `<dir>`, whose
+# own crates and path dependencies are purged and whose manifests count like the root's. `--target <triple>` (repeatable)
+# names the cross targets the job built for: `cargo clean` cleans only the host's directories
+# without it (`target/<triple>/ci` is left, then stale).
+#
 # CARGO is the cargo command (the tests set a fake one). Exits 0 whenever it could leave the
 # target dirs correct, 2 on a usage error.
 set -euo pipefail
 
 usage() {
-  echo "usage: scripts/ci/cache-mtimes.sh --stamp <dir> [--save-if true|false] <target dir>..." >&2
+  echo "usage: scripts/ci/cache-mtimes.sh --stamp <dir> [--save-if true|false] [--target <triple>]... <target dir>..." >&2
   exit 2
 }
 
 stamp=""
 save=0
 targets=()
+triples=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --stamp)
@@ -62,6 +68,11 @@ while [[ $# -gt 0 ]]; do
         false) save=0 ;;
         *) usage ;;
       esac
+      shift 2
+      ;;
+    --target)
+      [[ $# -ge 2 ]] || usage
+      triples+=(--target "$2")
       shift 2
       ;;
     -*) usage ;;
@@ -82,22 +93,40 @@ cd "$root"
 # `.fingerprint` and `build` entries) from each target dir that exists.
 purge() {
   echo "cache-mtimes: $1: removing the workspace crates' cached artifacts (a full workspace build)"
-  local packages=() name
-  while IFS= read -r name; do
-    [[ -n $name ]] && packages+=(-p "$name")
-  done < <("$cargo" metadata --no-deps --format-version 1 --offline | jq -r '.packages[].name')
-  if [[ ${#packages[@]} -eq 0 ]]; then
-    echo "cache-mtimes: cargo metadata named no packages" >&2
-    exit 1
-  fi
-  local dir
+  local dir ws manifest packages name names
   for dir in "${targets[@]}"; do
     [[ -d $dir ]] || continue
+    ws=$(dirname "$dir")
+    manifest=()
+    if [[ $ws != . && -f $ws/Cargo.toml ]]; then manifest=(--manifest-path "$ws/Cargo.toml"); fi
+    packages=()
+    # The root workspace's members; another workspace's own crates and the path dependencies it
+    # builds from here (`desktop/` builds the root's crates into `desktop/target`): the packages
+    # of its `Cargo.lock` that have no `source`. Read from the file, which needs no registry.
+    if [[ ${#manifest[@]} -gt 0 && -f $ws/Cargo.lock ]]; then
+      names=$(awk '
+        function flush() { if (name != "" && !src) print name; name = ""; src = 0 }
+        /^\[\[package\]\]/ { flush() }
+        /^name = / { gsub(/"/, "", $3); name = $3 }
+        /^source = / { src = 1 }
+        END { flush() }' "$ws/Cargo.lock")
+    else
+      names=$("$cargo" metadata --no-deps --format-version 1 --offline ${manifest[@]+"${manifest[@]}"} | jq -r '.packages[].name')
+    fi
+    while IFS= read -r name; do
+      [[ -n $name ]] && packages+=(-p "$name")
+    done <<<"$names"
+    if [[ ${#packages[@]} -eq 0 ]]; then
+      echo "cache-mtimes: cargo metadata named no packages" >&2
+      exit 1
+    fi
     # Not --offline: when Cargo.lock changed, `clean` resolves crates the restored registry may
     # not hold yet. If it still fails, the whole profile goes: a full build, never a stale one.
-    if ! "$cargo" clean --profile ci --target-dir "$dir" "${packages[@]}"; then
+    if ! "$cargo" clean ${manifest[@]+"${manifest[@]}"} --profile ci --target-dir "$dir" "${packages[@]}" ${triples[@]+"${triples[@]}"}; then
       echo "cache-mtimes: cargo clean failed; removing $dir/ci instead (a full build)"
       rm -rf "${dir:?}/ci"
+      local t
+      for t in ${triples[@]+"${triples[@]}"}; do [[ $t == --target ]] || rm -rf "${dir:?}/$t/ci"; done
     fi
   done
 }
@@ -139,10 +168,19 @@ if ! git diff --no-renames --name-status -z "$sha" HEAD >"$diff"; then
   exit 0
 fi
 # Why a changed path (status from `git diff --name-status`) rules out reusing the cache, if it does.
-# `desktop/`, `website/` and `tear/` are workspaces of their own, which no job caching here builds.
+# `desktop/`, `website/` and `tear/` are workspaces of their own, which no job caching here builds
+# unless a `desktop/target` is among the target dirs.
+desktop_cached=0
+for dir in "${targets[@]}"; do
+  [[ $dir == desktop/target ]] && desktop_cached=1
+done
 disqualifies() {
   case "$2" in
-    desktop/* | website/* | tear/*) return ;;
+    desktop/*) [[ $desktop_cached -eq 1 ]] || return 0 ;;
+    website/* | tear/*) return ;;
+    *) ;;
+  esac
+  case "$2" in
     Cargo.lock | */Cargo.lock | Cargo.toml | */Cargo.toml | .cargo/* | */.cargo/* | rust-toolchain | rust-toolchain.toml)
       echo "$2 changed since the cached commit"
       return

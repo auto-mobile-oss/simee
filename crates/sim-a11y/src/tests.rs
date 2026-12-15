@@ -292,3 +292,140 @@ fn bounds_intersect_only_when_they_share_area() {
     assert!(!b.intersects(&Bounds { x: 12, y: 12, width: 0, height: 5 }));
     assert!(!b.intersects(&Bounds { x: i32::MAX, y: 0, width: i32::MAX, height: 5 }));
 }
+
+/// A node of `role` with a label and a box.
+fn placed(role: Role, label: &str, (x, y, width, height): (i32, i32, i32, i32), children: Vec<A11yNode>) -> A11yNode {
+    let mut n = A11yNode::new(role);
+    n.label = (!label.is_empty()).then(|| label.to_string());
+    n.bounds = Some(Bounds { x, y, width, height });
+    n.children = children;
+    n
+}
+
+/// The smoke pass's screen (#4190), read on an iPhone 17 after the list was dragged up 1200 px: a
+/// field and a button above a scroll view (y 840 to 2340) whose first rows now sit over them.
+fn scrolled_list() -> A11yNode {
+    let rows = vec![
+        placed(Role::Text, "row 12", (60, 491, 900, 108), vec![]),
+        placed(Role::Text, "row 13", (60, 611, 900, 108), vec![]),
+        placed(Role::Text, "row 15", (60, 791, 900, 108), vec![]),
+        placed(Role::Text, "row 16", (60, 911, 900, 108), vec![]),
+        placed(Role::Group, "", (0, 2400, 1200, 108), vec![placed(Role::Text, "row 30", (60, 2400, 900, 108), vec![])]),
+        placed(Role::Group, "", (0, 0, 0, 0), vec![]),
+    ];
+    let mut boxless = A11yNode::new(Role::Text);
+    boxless.label = Some("no box".into());
+    let mut list = placed(Role::ScrollView, "", (0, 840, 1200, 1500), rows);
+    list.children.push(boxless);
+    let mut root = placed(
+        Role::Application,
+        "",
+        (0, 0, 1206, 2622),
+        vec![
+            placed(Role::TextField, "field", (60, 480, 1050, 132), vec![]),
+            placed(Role::Button, "Press", (60, 660, 360, 132), vec![]),
+            list,
+        ],
+    );
+    finish(&mut root, false);
+    root
+}
+
+fn visibility(root: &A11yNode) -> Vec<(String, bool)> {
+    flat_refs(root).into_iter().filter_map(|n| Some((n.label.clone()?, n.visible))).collect()
+}
+
+#[test]
+fn a_row_scrolled_out_of_its_list_is_not_visible() {
+    let mut root = scrolled_list();
+    assert!(flat_refs(&root).iter().all(|n| n.visible), "a tree is read visible");
+    mark_clipped(&mut root);
+    let shown = |label: &str| visibility(&root).into_iter().find(|(l, _)| l == label).expect("labeled").1;
+    assert!(!shown("row 12") && !shown("row 13"), "wholly above the list's top: hidden");
+    assert!(shown("row 15") && shown("row 16"), "partly or wholly inside: shown");
+    assert!(!shown("row 30"), "below the list's bottom, inside a group: hidden");
+    assert!(shown("field") && shown("Press") && shown("no box"), "outside any list, or no box to judge");
+    let empty = &find(&root, "0.2.5").expect("the empty group");
+    assert!(empty.visible, "an empty box is left as it is");
+}
+
+#[test]
+fn a_clip_inside_a_clip_is_both_and_another_process_starts_unclipped() {
+    let inner = placed(
+        Role::List,
+        "",
+        (0, 0, 600, 3000),
+        vec![
+            placed(Role::Text, "past the outer", (0, 2000, 600, 100), vec![]),
+            placed(Role::Text, "inside both", (0, 100, 600, 100), vec![]),
+        ],
+    );
+    let mut remote = placed(Role::Group, "", (0, 0, 600, 600), vec![placed(Role::Text, "own space", (0, 5000, 600, 100), vec![])]);
+    remote.native.insert("window_context".into(), serde_json::json!(9));
+    let mut root = placed(Role::ScrollView, "", (0, 0, 1200, 1000), vec![inner, remote]);
+    root.native.insert("window_context".into(), serde_json::json!(1));
+    finish(&mut root, false);
+    mark_clipped(&mut root);
+    assert_eq!(
+        visibility(&root),
+        [("past the outer".to_string(), false), ("inside both".to_string(), true), ("own space".to_string(), true)]
+    );
+}
+
+#[test]
+fn a_hidden_row_is_never_the_element_at_a_point() {
+    let label = |root: &A11yNode, x, y| hit(root, x, y).and_then(|p| p.last().and_then(|n| n.label.clone()));
+    let mut root = scrolled_list();
+    mark_clipped(&mut root);
+    assert_eq!(label(&root, 200, 540).as_deref(), Some("field"));
+    assert_eq!(label(&root, 200, 700).as_deref(), Some("Press"));
+    assert_eq!(label(&root, 200, 950).as_deref(), Some("row 16"), "a row on screen still answers");
+    // A hidden row hung beside the field (no scroll view between them to prune by) doesn't answer
+    // either, and doesn't hide what is under it.
+    let mut row = placed(Role::Text, "row 12", (60, 491, 900, 108), vec![placed(Role::Text, "inner", (60, 491, 900, 108), vec![])]);
+    row.visible = false;
+    root.children.push(row);
+    finish(&mut root, false);
+    assert_eq!(label(&root, 200, 540).as_deref(), Some("inner"), "a visible child still answers");
+    root.children.last_mut().expect("row").children[0].visible = false;
+    assert_eq!(label(&root, 200, 540).as_deref(), Some("field"));
+}
+
+#[test]
+fn visible_is_sent_only_when_false() {
+    let mut root = scrolled_list();
+    mark_clipped(&mut root);
+    let json = serde_json::to_value(&root).expect("json");
+    assert!(json.get("visible").is_none(), "{json}");
+    let row = &json["children"][2]["children"][0];
+    assert_eq!((row["label"].as_str(), row.get("visible")), (Some("row 12"), Some(&serde_json::json!(false))));
+    let back: A11yNode = serde_json::from_value(json).expect("reads back");
+    assert_eq!(back, root);
+}
+
+#[test]
+fn the_stock_ios_reader_marks_rows_scrolled_out_of_a_scroll_area_it_gives() {
+    let frame = |x: f64, y: f64, w: f64, h: f64| serde_json::json!({"x": x, "y": y, "width": w, "height": h});
+    let tree = serde_json::json!({
+        "role": "AXApplication", "frame": frame(0.0, 0.0, 402.0, 874.0),
+        "children": [
+            {"role": "AXTextField", "frame": frame(20.0, 160.0, 350.0, 44.0)},
+            {"role": "AXScrollArea", "frame": frame(0.0, 280.0, 400.0, 500.0), "children": [
+                {"role": "AXStaticText", "label": "row 12", "frame": frame(20.0, 163.7, 300.0, 36.0)},
+                {"role": "AXStaticText", "label": "row 16", "frame": frame(20.0, 303.7, 300.0, 36.0)}
+            ]}
+        ]
+    });
+    let root = ax::convert(&serde_json::from_value(tree).expect("ax"), 3.0);
+    assert_eq!(visibility(&root), [("row 12".to_string(), false), ("row 16".to_string(), true)]);
+}
+
+#[test]
+fn android_trees_keep_every_node_visible() {
+    // Android's dump gives a row scrolled out of a list an empty box: nothing is marked, and the
+    // field isn't sent.
+    for root in [android_form(), uiautomator::parse(SETTINGS_API34).expect("settings dump")] {
+        assert!(flat_refs(&root).iter().all(|n| n.visible));
+        assert!(!serde_json::to_string(&root).expect("json").contains("\"visible\""));
+    }
+}

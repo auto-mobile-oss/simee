@@ -81,6 +81,7 @@ const IOS_LAUNCH_PARAMS: &[(&str, &str)] = &[
     ("shaped", "the network shaper is injected into a simulator's processes"),
     ("ui_trace", "the tracer is a library inserted into a simulator's SwiftUI process"),
     ("wait_alive_ms", "an iOS launch watches the new process; Android's `launch` reports the pid it waits for"),
+    ("nav_reader", "the navigation reader is a library inserted into a simulator's UIKit process"),
 ];
 
 /// `startup_time` parameters only iOS devices take, and why.
@@ -682,21 +683,26 @@ fn first_port(p: &Value, ports: &std::ops::RangeInclusive<u16>) -> Result<u16, S
     }
 }
 
-/// How long a boot waits for `sys.boot_completed` (`timeout_s`, default 300 s), and whether the
-/// device plays on the host (`audio`, default false: a farm booting N devices would open N host
-/// streams).
-pub(crate) fn boot_options(p: &Value) -> Result<(Duration, bool), String> {
-    Ok((Duration::from_secs(opt_u64(p, "timeout_s").unwrap_or(300)), opt_bool(p, "audio")?.unwrap_or(false)))
+/// How long a boot waits for `sys.boot_completed` (`timeout_s`, default 300 s; 900 s in software
+/// mode, `software`), and whether the device plays on the host (`audio`, default false: a farm
+/// booting N devices would open N host streams).
+pub(crate) fn boot_options(p: &Value, software: bool) -> Result<(Duration, bool), String> {
+    Ok((boot_wait(p, software), opt_bool(p, "audio")?.unwrap_or(false)))
+}
+
+/// `timeout_s`, or [`sim_android::default_boot_timeout`].
+fn boot_wait(p: &Value, software: bool) -> Duration {
+    opt_u64(p, "timeout_s").map_or_else(|| sim_android::default_boot_timeout(software), Duration::from_secs)
 }
 
 /// `boot_many`'s boot timeout and first console port.
 pub(crate) fn boot_many_options(p: &Value) -> Result<(Duration, u16), String> {
-    boot_many_options_in(p, &sim_android::emu_ports()?)
+    boot_many_options_in(p, &sim_android::emu_ports()?, sim_android::software_mode())
 }
 
 /// [`boot_many_options`] over a given console-port range, not the process's configured one.
-pub(crate) fn boot_many_options_in(p: &Value, ports: &std::ops::RangeInclusive<u16>) -> Result<(Duration, u16), String> {
-    Ok((Duration::from_secs(opt_u64(p, "timeout_s").unwrap_or(300)), first_port(p, ports)?))
+pub(crate) fn boot_many_options_in(p: &Value, ports: &std::ops::RangeInclusive<u16>, software: bool) -> Result<(Duration, u16), String> {
+    Ok((boot_wait(p, software), first_port(p, ports)?))
 }
 
 /// `boot`'s and `boot_many`'s balloon (#2719): whether emu starts with one ([`sim_android::BALLOON_FLAG`]:
@@ -1230,7 +1236,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                             settled"
                     .into());
             }
-            let (timeout, audio) = boot_options(p)?;
+            let (timeout, audio) = boot_options(p, sim_android::software_mode())?;
             let balloon = balloon_options(p)?;
             let hw = boot_hw(p)?;
             // Flags only reach a launch: an emulator running already keeps the ones it has.
@@ -2049,6 +2055,20 @@ mod tests {
 
     use crate::methods::{Session, call};
 
+    /// The default boot wait: 900 s in software mode, 300 s elsewhere, and a `timeout_s` always wins.
+    #[test]
+    fn the_boot_wait_defaults_by_mode_and_an_explicit_timeout_wins() {
+        use super::{boot_many_options_in, boot_options};
+        let wait = |p: Value, software| boot_options(&p, software).expect("options").0;
+        assert_eq!(wait(json!({}), true), Duration::from_secs(900));
+        assert_eq!(wait(json!({}), false), Duration::from_secs(300));
+        assert_eq!(wait(json!({"timeout_s": 60}), true), Duration::from_secs(60));
+        assert_eq!(wait(json!({"timeout_s": 2000}), false), Duration::from_secs(2000));
+        let many = |p: Value, software| boot_many_options_in(&p, &emu_avd::STOCK_PORTS, software).expect("options").0;
+        assert_eq!((many(json!({}), true), many(json!({}), false)), (Duration::from_secs(900), Duration::from_secs(300)));
+        assert_eq!(many(json!({"timeout_s": 10}), true), Duration::from_secs(10));
+    }
+
     /// `balloon` and `balloon_mib` on `boot`/`boot_many` (#2719): off by default, a target
     /// implies the balloon, and contradictions or bad numbers are refused before anything starts.
     #[test]
@@ -2201,7 +2221,7 @@ mod tests {
 
     #[test]
     fn boot_many_starts_at_the_first_port_of_the_range_it_is_given() {
-        let first = |p: Value, r: std::ops::RangeInclusive<u16>| super::boot_many_options_in(&p, &r).map(|o| o.1);
+        let first = |p: Value, r: std::ops::RangeInclusive<u16>| super::boot_many_options_in(&p, &r, false).map(|o| o.1);
         assert_eq!(first(json!({}), emu_avd::STOCK_PORTS), Ok(5554));
         assert_eq!(first(json!({}), 5700..=5798), Ok(5700), "a configured range's first port is the default");
         assert_eq!(first(json!({"first_port": 5710}), 5700..=5798), Ok(5710));
@@ -2856,9 +2876,9 @@ mod tests {
         let _ = std::fs::remove_file(tools.join("notif.dnd-setting"));
         let listener = json!({"listener": "com.example.app/.Svc$Inner", "listener_access": true});
         let out = run(&mut s, "notification_policy", listener).expect("allow listener");
-        assert_eq!(out["listeners"], json!(["com.example.app/.Svc$Inner"]), "{out}");
+        assert_eq!(out["listeners"], json!(["com.example.app/com.example.app.Svc$Inner"]), "{out}");
         let log = std::fs::read_to_string(tools.join("notif.log")).expect("log");
-        assert!(log.contains("allow_listener 'com.example.app/.Svc$Inner'"), "{log}");
+        assert!(log.contains("allow_listener 'com.example.app/com.example.app.Svc$Inner'"), "{log}");
         let out =
             run(&mut s, "notification_policy", json!({"listener": "com.example.app/.Svc$Inner", "listener_access": false})).expect("off");
         assert_eq!(out["listeners"], json!([]), "{out}");
@@ -3003,7 +3023,10 @@ mod tests {
         assert!(log.contains("pm revoke 'com.example.app' 'android.permission.POST_NOTIFICATIONS'"), "{log}");
         run(&mut s, "notification_policy", app(json!({"enabled": true, "dnd_access": false, "backend": "native"}))).expect("put back");
         let listener = json!({"listener": "com.example.app/.Svc$Inner", "listener_access": true, "backend": "native"});
-        assert_eq!(run(&mut s, "notification_policy", listener).expect("listener")["listeners"], json!(["com.example.app/.Svc$Inner"]));
+        assert_eq!(
+            run(&mut s, "notification_policy", listener).expect("listener")["listeners"],
+            json!(["com.example.app/com.example.app.Svc$Inner"])
+        );
         let read = both(&mut s, "notification_policy", app(json!({})));
         assert_eq!((&read["dnd_access"], &read["notifications_enabled"]), (&json!([]), &json!(true)), "{read}");
         let gone = json!({"listener": "com.example.app/.Gone", "listener_access": true, "backend": "native"});
@@ -3880,7 +3903,7 @@ mod tests {
         // A start `am` refuses on a zero exit is a failed attempt, and the call says so.
         std::fs::write(tools.join("wm.refuse"), "").expect("refuse");
         let e = run(&mut s, "window_mode", json!({"task": 12, "mode": "fullscreen"})).expect_err("refused");
-        assert!(e.contains("didn't reach fullscreen") && e.contains("failed") && e.contains("Error type 3"), "{e}");
+        assert!(e.contains("didn't reach fullscreen") && e.contains("failed") && e.contains("Activity class"), "{e}");
         let e = run(&mut s, "window_mode", json!({"task": 99, "mode": "fullscreen"})).expect_err("no task");
         assert!(e.contains("no task 99"), "{e}");
         let e = run(&mut s, "window_mode", json!({"bundle_id": "com.missing.app", "mode": "fullscreen"})).expect_err("no app task");
@@ -4434,6 +4457,20 @@ mod tests {
             err.starts_with("give `pid` (a signal) or `bundle_id` (an app stop) (on Android, `bundle_id` is the package name"),
             "{err}"
         );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn kill_sends_the_signal_a_name_means_and_refuses_what_it_cannot_read() {
+        let (mut s, root, adb, _emulator) = session("kill-names");
+        for signal in ["SIGSTOP", "stop", "19"] {
+            assert_eq!(run(&mut s, "kill", json!({"pid": 4321, "signal": signal})), Ok(Value::Null), "{signal}");
+        }
+        assert_eq!(run(&mut s, "kill", json!({"pid": 4321, "signal": "KILL"})), Ok(Value::Null));
+        let err = run(&mut s, "kill", json!({"pid": 4321, "signal": "SIGNOPE"})).expect_err("unknown name");
+        assert!(err.starts_with("unknown signal `SIGNOPE`"), "{err}");
+        let signals: Vec<String> = adb.calls().into_iter().filter(|c| !c.starts_with("shell ps ")).collect();
+        assert_eq!(signals, ["shell kill -19 4321", "shell kill -19 4321", "shell kill -19 4321", "shell kill -9 4321"]);
         std::fs::remove_dir_all(root).ok();
     }
 

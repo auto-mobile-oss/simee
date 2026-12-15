@@ -332,3 +332,49 @@ fn record_stock_runs_the_adb_binary_on_the_serial() {
     assert_eq!(lines[1], "-s emulator-5554 shell pkill -SIGINT -f '/data/local/tmp/simee-rec-a-0.mp4'");
     assert_eq!(lines[2], "-s emulator-5554 pull /data/local/tmp/simee-rec-a-0.mp4 ".to_owned() + &out.display().to_string());
 }
+
+/// A stock take is the device's like a native one (#4189): marked, read and named by id and by
+/// device, and its events track keeps the calls on the device and the markers.
+#[test]
+fn record_stock_takes_answer_mark_status_and_stop_by_device() {
+    let rig = Rig::new();
+    let (started, _) = rig.start(json!({"backend": "stock", "device": "pixel"}));
+    let id = started["id"].as_str().unwrap().to_owned();
+    let by_id = rig.call("record_mark", json!({"id": id, "label": "first"})).unwrap();
+    assert!(by_id["t_ns"].is_u64(), "{by_id}");
+    let by_device = rig.call("record_mark", json!({"device": "pixel", "label": "second"})).unwrap();
+    assert_eq!(by_device["marked"][0]["id"], json!(id), "{by_device}");
+    let status = rig.call("record_status", json!({"device": "pixel"})).unwrap();
+    let takes = status["takes"].as_array().unwrap();
+    assert_eq!(takes.len(), 1, "{status}");
+    assert_eq!(
+        (takes[0]["id"].as_str(), takes[0]["backend"].as_str(), takes[0]["markers"].as_u64()),
+        (Some(id.as_str()), Some("stock"), Some(2))
+    );
+    let one = rig.call("record_status", json!({"id": id})).unwrap();
+    assert_eq!((one["state"].as_str(), one.get("elsewhere")), (Some("recording"), None), "a take of this process, not elsewhere: {one}");
+    // A tap on the device reaches the take's events track.
+    let fed = rig.rec.feed("emulator-5554", "events", sim_hostclock::mono_ns(), json!({"track": "input", "type": "tap", "args": {"x": 1}}));
+    assert!(matches!(fed, super::super::Fed::Local(1)), "{fed:?}");
+    let e = rig.call("record_stop", json!({"device": "pixel"})).unwrap_err();
+    assert!(e.contains(&id), "stop by device names the stock take: {e}");
+    let events = std::fs::read_to_string(rig.rec.store.dir("emulator-5554", &id).unwrap().join("events.jsonl")).unwrap();
+    let kinds: Vec<String> =
+        events.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["type"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(kinds, ["marker", "marker", "tap"], "{events}");
+}
+
+#[test]
+fn record_stock_stop_counts_its_events_and_markers() {
+    let Some(rig) = with_ffmpeg() else { return };
+    let (started, from) = rig.start(json!({"backend": "stock"}));
+    let id = started["id"].as_str().unwrap().to_owned();
+    rig.call("record_mark", json!({"id": id, "label": "x"})).unwrap();
+    rig.rec.feed("emulator-5554", "events", sim_hostclock::mono_ns(), json!({"track": "input", "type": "scroll", "args": {}}));
+    rig.at(10, from);
+    let m: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+    assert_eq!((m.markers, m.tracks.events.map(|e| e.count)), (1, Some(2)));
+    // Fed after the stop: dropped, not an error.
+    let fed = rig.rec.feed("emulator-5554", "events", sim_hostclock::mono_ns(), json!({"type": "tap"}));
+    assert!(matches!(fed, super::super::Fed::Local(0) | super::super::Fed::NoRecorder), "{fed:?}");
+}

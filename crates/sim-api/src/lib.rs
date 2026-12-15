@@ -145,6 +145,7 @@ mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
 mod methods;
+mod perf_query;
 #[cfg(test)]
 mod prefs_tests;
 // `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
@@ -218,6 +219,9 @@ mod synthesize;
 mod transcribe;
 pub(crate) use sim_api_core::transport;
 mod wear;
+// The iOS navigation reader (#4086): only the iOS backend launches with it; its report reads everywhere.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod nav_reader;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 mod ios_memory;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

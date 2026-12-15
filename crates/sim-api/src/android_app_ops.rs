@@ -273,7 +273,7 @@ pub(crate) fn policy_request(p: &Value) -> Result<PolicyRequest, String> {
         package: package(p)?,
         enabled: opt_bool(p, "enabled")?,
         dnd_access: opt_bool(p, "dnd_access")?,
-        listener: str_param(p, "listener").map(|c| np::component(c).map(str::to_owned)).transpose()?,
+        listener: str_param(p, "listener").map(|c| np::component(c).map(np::expand_component)).transpose()?,
         listener_access: opt_bool(p, "listener_access")?,
     };
     if (req.enabled.is_some() || req.dnd_access.is_some()) && req.package.is_none() {
@@ -518,7 +518,8 @@ mod tests {
         assert!(policy_request(&json!({"listener": "com.example.app/.S"})).is_err());
         assert!(policy_request(&json!({"listener_access": true})).is_err());
         assert!(policy_request(&json!({"listener": "com.example.app/.S;reboot", "listener_access": true})).is_err());
-        assert!(policy_request(&json!({"listener": "com.example.app/.S", "listener_access": true})).is_ok());
+        let short = policy_request(&json!({"listener": "com.example.app/.S", "listener_access": true})).expect("short name");
+        assert_eq!(short.listener.as_deref(), Some("com.example.app/com.example.app.S"), "a short class name is expanded");
     }
 }
 

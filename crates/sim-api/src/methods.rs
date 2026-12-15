@@ -167,7 +167,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_stage",
-        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?",
+        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?, source?(auto|catalog|xcodebuild|cache), cache?",
         "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
          beside the SDK; the installed package isn't touched. `items` names packages (ids as `tooling_inventory` and `tooling_check` \
          give them; default: every one with an update), `channel` as in `tooling_check`. Goes through the policy's `download` class \
@@ -180,9 +180,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `status`: `staged`, `needs_confirmation`, `needs_license`, `refused`, `skipped` (not an update, or the renderer, which `tooling_apply` \
          fetches itself), `failed`, `canceled`. The SDK's own `emulator` package isn't managed and can't be named. iOS (macOS, #867): `items` names \
          simulator runtime builds (`tvos:24K122`; default: every SDK pairing the inventory calls `missing` that needs a download), \
-         each downloaded with `xcodebuild -downloadPlatform <OS> -buildVersion <build> -exportPath` into `<state dir>/apple-staged/` \
-         (retried with `-architectureVariant arm64` on Apple silicon; xcodebuild's own error when both fail), through the same \
-         policy and a disk check; nothing is installed. Xcode itself isn't staged: it needs an Apple ID, which simee never handles",
+         each fetched into `<state dir>/apple-staged/` from `source` (default `auto`: the shared `cache`, then Apple's public catalog once \
+         the Xcode license is accepted, then `xcodebuild -downloadPlatform`, retried with `-architectureVariant arm64` on Apple silicon), \
+         through the same policy and a disk check; `items` also takes a release (`ios:18.6`) the catalog resolves. A download stops at \
+         its stated size and is checked for size and SHA-256 before it is staged; `cache` (or `SIMEE_RUNTIME_CACHE`) is a directory, \
+         filled by a stage, or a read-only https mirror; nothing is installed. Each result says its `source`. Xcode itself isn't \
+         staged: it needs an Apple ID, which simee never handles",
     ),
     (
         "tooling_apply",
@@ -864,6 +867,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("perf_record", "id", "One performance record's manifest"),
     ("perf_record_open", "id", "Open a performance record's artifact in its tool on the host"),
     ("perf_record_delete", "id", "Delete a performance record"),
+    (
+        "perf_record_query",
+        "id, query?(top|tree|hangs|window|frames), from_ms?, to_ms?, limit?, depth?, hang_ms?, refresh_hz?",
+        "Ask a stored trace record a question, without recording again: top (the functions with the most own time or samples), tree (the call tree), \
+         hangs (the longest main-thread stalls with the stack that ran in each), window (one stretch: its busiest functions, threads and hangs) \
+         or frames (Android: late frames with what took their time, FrameTimeline's reasons, the garbage collector's share; each part says \
+         `unavailable` and why where the trace has none). Reads a Perfetto trace or an Instruments recording (a Mac with xctrace) by `id`; \
+         from_ms/to_ms count from the trace's start; limit is 20 rows by default and at most 100, depth 6 (at most 24), hang_ms 100, refresh_hz 60; answers are bounded (20 children a node, 256 MiB of trace). \
+         One path (the stored file): no stock tool reads one, so `backend` does not apply",
+    ),
+    (
+        "perf_record_compare",
+        "id, other, from_ms?, to_ms?, limit?",
+        "Compare two stored trace records, `other` against `id`: each function's share of own time in both, the biggest moves first \
+         (`delta_pct` is positive where `other` spends more), and each side's hangs. Shares, so traces of different lengths compare. \
+         One path (the stored files): no stock tool compares them, so `backend` does not apply",
+    ),
     // Memory artifacts (#686, mem_artifacts.rs): the dumps and reports the memory tools keep, records of the same store.
     (
         "mem_artifacts",
@@ -1033,7 +1053,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (emu's display socket); stock runs `adb shell screenrecord --bit-rate <b> --size <WxH> --time-limit 180`, starts the next file when one ends, \
          and on record_stop pulls them and cuts them with the host's ffmpeg into the same 2 s segments (an error names ffmpeg when the host has none), so \
          every reader reads either. `auto` takes stock on an emulator with no simee display socket (the stock emulator). The stock path has no lease, \
-         shared encoder, logs, audio or events (lease_token and lease_s are null; `video.fps`, `lease_s`, `logs` and `audio` are ignored), takes `video.max_size` and \
+         shared encoder, logs or audio (lease_token and lease_s are null; `video.fps`, `lease_s`, `logs` and `audio` are ignored), takes `video.max_size` and \
          `video.bitrate`, and its frame times are the device's own; it answers backend_used and, after a fallback, fallback_reason",
     ),
     (
@@ -1123,13 +1143,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `perfetto` is the whole timeline as a Perfetto trace for ui.perfetto.dev: a track per lane (input, device, app and marker events as slices and instants; network \
          flows as slices of the method and URL; log lines per second as a counter with an instant per error; perf samples as counters with their unit; attachments and the \
          video's segments and keyframes as slices) on a clock snapshot that ties the recording clock to the host's; range keeps what overlaps it. \
-         `automobile_plan` is the input events (tap, swipe, type, key, button) as an AutoMobile test plan in YAML, one step each in time order (tapAt, swipeAt, sendKeys, pressButton; \
+         `automobile_plan` is the input events (tap, swipe, type, key, button) and app launches as an AutoMobile test plan in YAML, one step each in time order (tapAt, swipeAt, sendKeys, pressButton, launchApp; \
          iOS coordinates in points); a gap of 500 ms or more is a `# wait` comment, as AutoMobile has no sleep step; typed text and keys are placeholders (`${TYPED_TEXT_n}`, `${KEY_n}`) unless reveal, \
          so a plan with a `redacted_text` warning doesn't run as is; a recording with no such event is refused. `webm` is the video (and audio) the transcode kept, as a WebM: no range copies the file byte for byte, a range is a stream copy by the host's ffmpeg at low priority (never a re-encode) from the keyframe at or before range's start, so the answer's start_ns says where it begins on the recording clock, and duration_ns how long it runs; a recording whose video is still H.264 segments (or whose transcode failed) answers `unsupported: transcode pending` with its state; the video is never redacted: reveal and redact do nothing to it and warnings has video_unredacted. \
          `bundle` is a redacted copy of the whole recording as one tar archive under `<id>/`: its manifest (redaction {state: redacted, rules, tracks, omitted} and the rows it holds counted), \
          every track (events, logs, network flows, perf samples) bounded by range, redacted, the video as it is (video_unredacted is always in warnings) and the attachments only with reveal, \
          else named in redaction.omitted; written beside path and renamed over it when whole, so a failed or canceled export leaves nothing there. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, \
-         and a warning says when more were cut. Secrets (credential headers and secret query values, typed text, tokens in arguments and log messages) read [redacted] \
+         and a warning says when more were cut. Secrets (credential headers and secret query values, typed text, tokens in arguments and log messages) read [redacted] and home directories ~ \
          unless reveal is true (redact: false is refused: ask with reveal), which a read-only client can't ask for and everyone else confirms. Answers {id, format, \
          path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows; automobile_plan: steps, skipped; webm: start_ns, duration_ns, copied; bundle: files, rows per track, omitted)",
     ),
@@ -1374,7 +1394,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, x, y, dx?, dy?; iOS: set?, panel?, display?(main|outer|inner|carplay), repair?",
         "Scroll what is at pixel (x, y) by (dx, dy) pixels (each default 0, one of them non-zero; dy > 0 scrolls down, as a wheel does) \
          with touch drags that rest before each lift (no fling), starting again near (x, y) when one would run far from it; an iPad's main \
-         screen scrolls as a trackpad does instead, with the pointer moved to (x, y); display carplay (iOS) drags on the car screen in its pixels. Answers {strokes, via} (via: drag or wheel)",
+         screen scrolls as a trackpad does instead, with the pointer moved to (x, y); an iPhone's strokes stay above a shown \
+         software keyboard (a point on it moves up), so none is swipe-typed, when the device's UI reader is running (an \
+         observe, keyboard or ime_action started it); display carplay (iOS) drags on the car screen in its pixels. Answers {strokes, via} (via: drag or wheel)",
     ),
     (
         "pinch",
@@ -1446,10 +1468,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("uninstall", "device, bundle_id; Android: user?; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (
         "launch",
-        "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, wait_alive_ms?, set?; Android: activity?, extras?, \
+        "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, \
          flags?, user?, wait_foreground?, backend?(auto|native|stock)",
-        "Launch an app. restart false fronts it, else terminates first; malloc_stack_logging: mem_leaks (Android: root); \
-         wait_foreground: 30 s max.",
+        "Launch an app; restart false fronts it. malloc_stack_logging: mem_leaks (Android: root). \
+         wait_foreground: 30 s. nav_reader: native only (#4139)",
     ),
     ("terminate", "device, bundle_id; Android: user?; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
     // An app's lifecycle (#2442): AutoMobile's AppStateWaiter, LaunchForegroundWait, AppLifecycle and CrashApp.
@@ -2073,7 +2095,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "exec",
         "device, program, args?, env?; iOS: set?; Android: timeout_s?, max_bytes?, root?",
-        "Run a program inside the device; returns stdout/stderr. Android: over adb as the shell user, the argv passed through \
+        "Run a program inside the device; returns stdout/stderr and how it ended: exit_code (null when a signal ended it; \
+         `simee exec` exits with it), signal. iOS: a bare name resolves in the device runtime's /usr/bin, /bin, /usr/sbin, /sbin and \
+         /usr/libexec (it has no true or false); an absolute path resolves under the runtime root, and only a path in \
+         Xcode's simulator platforms or outside the host's system directories runs from the host. Android: over adb as the shell user, the argv passed through \
          unchanged (quoted, so nothing in it is expanded; a program can't start with `-`), with exit_code; past timeout_s (30, at \
          most 86400) it is stopped and the call fails, and a stream that reaches max_bytes (8 MiB) is cut there (truncated true) \
          and the program stopped if it still ran (exit_code null). Stopping it stops its process group, so what it started too. \
@@ -2098,7 +2123,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "kill",
         "device, pid | bundle_id, signal?; iOS: set?; Android: force?",
-        "Signal a device process (default 15, SIGTERM). iOS: bundle_id signals the app's. Android: bundle_id stops the app instead (`am \
+        "Signal a device process (default 15, SIGTERM); signal is a number 0 to 64 or a name (SIGSTOP, STOP), and anything \
+         else is refused. iOS: bundle_id signals the app's. Android: bundle_id stops the app instead (`am \
          force-stop`); a process the shell user may not signal is signaled as root (`su 0`, on google_apis images); init, zygote, \
          zygote64, system_server, surfaceflinger, servicemanager, hwservicemanager, vndservicemanager, vold, lmkd, logd, adbd, netd, \
          installd, ueventd, keystore2 and statsd are refused unless force",
@@ -2255,7 +2281,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "containers",
         "device, sizes?; iOS: backend?(auto|native|stock), set?; Android: root?",
-        "App data and bundle containers. Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the \
+        "App data and bundle containers; data_bytes and bundle_bytes are null unless sizes is true (and, on Android, where a release \
+         app's data can't be reached without root). Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the \
          file methods take paths in one app's container (`data/data/<package>`, `data/user/<n>/<package>`, \
          `sdcard/Android/data/<package>`, the APK dir read only) and reach it through run-as for a debuggable app, otherwise \
          as root when adbd is root or `su 0` works. None of them runs `adb root` unless given root: true, since it restarts \
@@ -2303,7 +2330,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          whether the app sees it now or after_relaunch, app what was done to the app for it (untouched, stopped, relaunched: \
          a running Android app writes its old values back over the file), with a note on why",
     ),
-    ("prefs_delete", "device, bundle_id, store, key; iOS: set?", "Remove one key; visible and app as prefs_write's"),
+    (
+        "prefs_delete",
+        "device, bundle_id, store, key; iOS: set?",
+        "Remove one key; visible and app as prefs_write's, and existed: whether the key was there (null when the store couldn't be read first)",
+    ),
     (
         "prefs_batch",
         "device, bundle_id, store, ops([{key, type, value} | {key, delete: true}]); iOS: set?",
@@ -2477,15 +2508,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // The software keyboard (#2436): AutoMobile reads and closes it around text entry.
     (
         "keyboard",
-        "device, hide?, backend?(auto|native|stock); iOS: set?",
+        "device, hide?, wait_ms?, backend?(auto|native|stock); iOS: set?",
         "The software keyboard: {shown, type (text|number|decimal|phone|email|url|datetime), return_key (return, go, \
          search, send, done, next...), return_label, window}, as observe frames give it (docs/observe.md \"Keyboard\"); with \
-         no keyboard shown every field but shown is null. hide: true hides a shown keyboard first and waits up to 2 s for it \
+         no keyboard shown every field but shown is null. wait_ms (0-10000, default 0) reads again until a keyboard comes \
+         up or that long passes, as right after a tap focuses a field (it animates in over a few hundred ms). hide: true hides a shown keyboard first and waits up to 2 s for it \
          to go (an error says it didn't), answering the state after with hidden: whether this call hid it. Native reads one \
          observe frame through the device's UI reader (iOS: the first call starts its helper, about 3 s); Android hides with \
-         the reader's global Back, iOS with a hardware key (F13), which puts the software keyboard down only while the \
-         hardware keyboard is connected (the default) and keeps it down until hardware_keyboard {on: false} (the result \
-         carries a `warning` saying so; a later field then reads shown: false). Android's Back as hide reads first, so a keyboard \
+         the reader's global Back, iOS by connecting the hardware keyboard and pressing a hardware key (F13), which puts the \
+         software keyboard down whichever mode the simulator was in and keeps it down until hardware_keyboard {on: false} \
+         (the result carries a `warning` and `hardware_keyboard` saying it connected the hardware keyboard, which it assumes was disconnected since the software keyboard was up; a later field then reads shown: false, and ime_action brings it up). Android's Back as hide reads first, so a keyboard \
          already gone is not Backed, but one that goes between the read and the Back lets Back reach the app. \
          Android's stock path is `adb shell dumpsys input_method` (mInputShown and the served field's inputType and \
          imeOptions; no window or return_label) and hides with `input keyevent KEYCODE_BACK`. iOS has no stock path \
@@ -2495,7 +2527,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "ime_action",
         "device, action(go|search|send|done|next), backend?(auto|native|stock); iOS: set?",
         "Performs the focused text field's editor action, as its return key does: {action, return_key, via}. Refused \
-         before anything is sent when no keyboard is shown, or when the keyboard's return key is another action (a field \
+         (nothing is sent) when no keyboard is shown, or when the keyboard's return key is another action (a field \
          whose key is search can't be asked for done; return, a multi-line field's Enter, matches none), so observe or \
          keyboard says which to ask for. Android native performs ACTION_IME_ENTER on the focused node through the UI \
          reader (act ime_enter, API 30+), which the field's OnEditorActionListener receives with the action's id; stock \
@@ -2505,8 +2537,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          names no action (input type none: a TYPE_NULL view, a WebView, no EditorInfo). A refusal from a screen native read \
          (no keyboard, another return key) doesn't fall back. iOS taps the keyboard's return key (refused while it is disabled, as \
          over an empty search field), or presses HID Return when the keyboard shows none (that result carries a `warning`: the simulator is left in \
-         hardware-keyboard mode, so the software keyboard stays down on later fields until hardware_keyboard {on: false}, and \
-         an ime_action refusal for a hidden keyboard says so); it has no stock path",
+         hardware-keyboard mode, so the software keyboard stays down on later fields until hardware_keyboard {on: false}). \
+         With the software keyboard down (after `type`'s hardware keys or a hide), iOS reads again for 0.6 s (a keyboard just tapped up is still coming); \
+         if it stays down and a text field has focus, the hardware keyboard is taken to be connected (simee can't read it): \
+         it is disconnected to bring the keyboard up (waiting up to 2 s), acted on as above, and connected again, \
+         answering software_keyboard: \"brought up\" and hardware_keyboard saying it was connected again; with no focused field \
+         nothing is touched and the call is refused. Every iOS answer says in `hardware_keyboard` whether the call changed the \
+         connection (left as found, or connected). It has \
+         no stock path",
     ),
     (
         "system_alert",
@@ -2540,8 +2578,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "db_query",
         "device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?, if_changed?; iOS: set?; Android: root?",
-        "Read with the platform's own `sqlite3 -json` (the host's on iOS, the guest's as the app on Android): read-only, at most \
-         limit rows (500 unless asked), {columns, rows, row_count, truncated, token}. params binds ?1 or :name ({\"1\": v}, \
+        "Read with the platform's own `sqlite3` (the host's on iOS, the guest's as the app on Android): read-only, at most \
+         limit rows (500 unless asked), {columns, rows, row_count, truncated, token}; a BLOB value is {base64} (the same on both platforms, as \
+         params take it), never a string. params binds ?1 or :name ({\"1\": v}, \
          {\"name\": v}; a blob as {base64}). Reads the live database through SQLite's own locking (WAL included); snapshot: true \
          reads a consistent copy of the database and its WAL instead. token is the database's and its WAL's size, inode and time \
          and the WAL index's header, read before the query; if_changed: <token> (sent with the same path and sql) answers {unchanged: true, token} from those alone while they are the same, so a \
@@ -2559,7 +2598,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "crash_reports",
         "device; iOS: set?; Android: bundle_id?",
-        "Crash reports for this device, newest first: iOS entries are host file paths, Android entries are report text. Android: \
+        "Crash reports for this device, newest first: iOS entries are host file paths of reports for programs in the device's \
+         runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), Android entries are report text. Android: \
          the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, \
          after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's",
     ),
@@ -2601,12 +2641,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "network_flows",
-        "device, since?, seq?, frames_after?, bodies?, reveal?; iOS: set?",
+        "device, since?, seq?, host?, process?, page?, frames_after?, bodies?, reveal?; iOS: set?",
         "Connections through the device's proxy: host, bytes, duration, outcome (iOS: and the `process`/`pid` that opened it, when a listing came while its connection was open); with network_inspect on, one per request with \
          status, url, headers, protocol and body sizes. Each carries `proxy_id`, the same for every flow of one proxy start and new on a \
          restart (`seq` begins again then). Credential headers (Authorization, Cookie, Set-Cookie, API keys, \
          tokens) read [redacted] and bodies are left out unless reveal: true (in MCP, not a read: confirmed, and refused to a \
-         read-only client). since: only flows after that seq. seq: that flow (its bodies with reveal). bodies: include them \
+         read-only client). since: only flows after that seq. seq: that flow (its bodies with reveal). host: only flows to that host or \
+         its subdomains; process: only flows of a process whose name contains it (both ignore case, and apply to the listing, not to what the \
+         log keeps). The log keeps the newest 500 flows, so a busy device's own traffic can push the app's out: page: true answers \
+         {flows, first_seq (the oldest seq still logged), next_seq, dropped (flows after since that left the log unseen)} instead of the bare \
+         list, and says seq_status \"dropped\" or \"not_yet\" for a seq the log doesn't hold. bodies: include them \
          (needs reveal; Android: only while inspecting). A WebSocket's flow is listed at its upgrade, `ws_open` while the socket is open, \
          and gains `ws_frames` as they end: read them again with seq and frames_after (the `ws_next` of the last read) for only the new ones",
     ),
@@ -2667,8 +2711,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "network_har",
         "device, path, bodies?, reveal?; iOS: set?",
-        "Write the device's proxy log to path as a HAR 1.2 file (mode 0600) a browser's network panel imports: one entry per \
-         request network_inspect decoded, tunnels left out and counted. Bodies only with bodies: true and credential headers \
+        "Write the device's proxy log to path (absolute) as a HAR 1.2 file (mode 0600) a browser's network panel imports: one entry per \
+         request network_inspect decoded, tunnels left out and counted. Bodies only with bodies: true (which needs reveal: true, as network_flows' do) and credential headers \
          and secret query values as sent only with reveal: true (in MCP either is confirmed, and refused to a read-only \
          client). Returns entries, bytes and what the log (500 flows, 64 MiB of bodies and headers) had already dropped \
          (flows_dropped, bodies_dropped, headers_dropped), which the file's log.comment says too",
@@ -3999,6 +4043,18 @@ pub(crate) fn ios_device_exists(s: &mut Session, platform: Platform, query: &str
     }
     let found = simulators(s)?.iter().any(|d| d.udid.eq_ignore_ascii_case(query));
     if found { Ok(()) } else { Err(format!("no device matches `{query}`")) }
+}
+
+/// The UDID a call that writes state under the device's id keys it by. [`resolve`] routes a
+/// name that is no AVD's to iOS unlooked-up (a host with no AVDs sends `booted` and `iPhone 16`
+/// there as they are), and an unknown name would leave state behind under it: a UDID is taken as
+/// it is, any other iOS id is selected among the host's simulators, and no match is the "no device
+/// matches" error. Android ids were looked up by [`resolve`].
+pub(crate) fn ios_state_id(s: &mut Session, platform: Platform, id: &str) -> Result<String, String> {
+    if platform != Platform::Ios || sim_core::device::is_udid(id) {
+        return Ok(id.to_owned());
+    }
+    pick_simulator(&simulators(s)?, id)
 }
 
 /// A listing from the iOS backend (empty where there is none).
@@ -6003,6 +6059,14 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                         let avds: Vec<String> = s.android.backend().devices().into_iter().map(|d| d.udid).collect();
                         sim_core::device::checked_name(need_str(&p, "name")?, "", [], avds.iter().map(String::as_str))?;
                     }
+                    if m == "scroll" {
+                        if let Some(o) = p.as_object_mut() {
+                            o.remove(crate::keyboard::KEYBOARD_TOP);
+                        }
+                        if let Some(top) = ios_keyboard_top(s, &p) {
+                            p[crate::keyboard::KEYBOARD_TOP] = json!(top);
+                        }
+                    }
                     let result = crate::ios::call(&mut s.ios, m, &p);
                     note_input(s, platform, need_str(&p, "device")?, m, result)
                 }
@@ -6014,6 +6078,25 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         }
         other => Err(format!("unknown method `{other}`; call `help`")),
     }
+}
+
+/// A shown software keyboard's top on the iOS device `p` names (resolved), for an iOS `scroll` on
+/// its own screen to stay above (#4198): read through the device's UI reader only when it is
+/// already running (an `observe`, `keyboard` or `ime_action` started it), so a scroll never pays
+/// for starting it. `None` with no keyboard shown, the reader not running, or a read that failed.
+fn ios_keyboard_top(s: &mut Session, p: &Value) -> Option<i64> {
+    let display = str_param(p, "display");
+    if !matches!(display, None | Some("main" | "active")) || p.get("panel").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let udid = str_param(p, "device")?.to_owned();
+    s.observe.ios.use_set(s.ios.set().ok()?);
+    let reader = s.observe.reader(Platform::Ios);
+    if reader.running(&udid) != Ok(true) {
+        return None;
+    }
+    let frame = reader.observe(&udid, crate::observe::Automation::Default).ok()?;
+    sim_a11y::keyboard::top(&frame)
 }
 
 /// Passes `result` through, first noting a successful input method (any in the catalog's input
@@ -6981,6 +7064,39 @@ pub(crate) mod tests {
         assert_eq!(resolve(&mut s, &json!({"device": "phone", "platform": "android"})), Ok((Platform::Android, "phone".into())));
         assert_eq!(resolve(&mut s, &json!({"device": "NOPE", "platform": "android"})), Err("no device matches `NOPE`".into()));
         assert_eq!(physical_serial(&mut s, "booted"), None);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #4199: a name that is no AVD or simulator resolves to iOS unlooked-up; a call that writes
+    /// state under the id refuses it, and keys a simulator's name or `booted` by its UDID.
+    #[test]
+    fn an_ios_name_is_keyed_by_its_simulators_udid_and_an_unknown_one_is_refused() {
+        // No AVDs at all: `resolve` hands every query to iOS as it is.
+        let (mut s, root) = android_session("ios-exists");
+        let udid = "0000AAAA-BBBB-CCCC-DDDD-EEEEFFFF4199";
+        s.fake_simulators = Some(vec![sim_core::device::DeviceInfo {
+            udid: udid.into(),
+            name: "iPhone 4199".into(),
+            state: sim_core::device::DeviceState::Booted,
+            runtime_id: String::new(),
+            device_type_id: String::new(),
+            available: true,
+            platform: Platform::Ios,
+            form_factor: None,
+            sub_platform: None,
+            runner: None,
+            physical: false,
+        }]);
+        for query in ["booted", "iPhone 4199", udid] {
+            let (platform, id) = resolve(&mut s, &json!({"device": query})).expect("routed");
+            assert_eq!((platform, id.as_str()), (Platform::Ios, query));
+            assert_eq!(ios_state_id(&mut s, platform, &id), Ok(udid.to_owned()), "{query}");
+        }
+        let (platform, id) = resolve(&mut s, &json!({"device": "no-such-device"})).expect("routed");
+        assert_eq!(ios_state_id(&mut s, platform, &id), Err("no device matches `no-such-device`".into()));
+        s.fake_simulators = Some(Vec::new());
+        assert_eq!(ios_state_id(&mut s, Platform::Ios, "booted"), Err("no device matches `booted`".into()));
+        assert_eq!(ios_state_id(&mut s, Platform::Android, "phone"), Ok("phone".into()), "an AVD was looked up by resolve");
         std::fs::remove_dir_all(root).ok();
     }
 

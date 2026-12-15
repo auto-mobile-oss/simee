@@ -102,6 +102,17 @@ unsafe impl ManualBlockEncoding for ObjBlock {
     const ENCODING_CSTR: &'static CStr = c"v16@?0@8";
 }
 
+/// `void (^)(int)`.
+pub(crate) struct IntBlock;
+
+// SAFETY: a block returning void and taking one `int`: a 12-byte frame, the block at 0 and the
+// int at 8 (what clang emits for `^(int status) {}`).
+unsafe impl ManualBlockEncoding for IntBlock {
+    type Arguments = (i32,);
+    type Return = ();
+    const ENCODING_CSTR: &'static CStr = c"v12@?0i8";
+}
+
 /// `void (^)(void)`.
 pub(crate) struct VoidBlock;
 
@@ -411,11 +422,25 @@ mod tests {
     use super::*;
 
     /// The signature clang writes for a block returning void: `v`, the frame size, the block
-    /// itself at 0, then each (pointer-sized) argument at its offset.
+    /// itself at 0, then each argument at its offset. The arguments follow the block packed, so
+    /// the frame ends where the last one does: an `int` takes 4 bytes, an object 8.
     fn void_block_signature<E: ManualBlockEncoding<Return = ()>>() -> String {
-        let args = <E::Arguments as EncodeArguments>::ENCODINGS;
-        let each: String = args.iter().enumerate().map(|(i, arg)| format!("{arg}{}", 8 * (i + 1))).collect();
-        format!("v{}@?0{each}", 8 * (args.len() + 1))
+        let mut offset = 8;
+        let mut each = String::new();
+        for arg in <E::Arguments as EncodeArguments>::ENCODINGS {
+            each += &format!("{arg}{offset}");
+            offset += argument_size(arg);
+        }
+        format!("v{offset}@?0{each}")
+    }
+
+    /// The bytes an argument takes after the block, by its encoding.
+    fn argument_size(arg: &Encoding) -> usize {
+        match arg {
+            Encoding::Int => 4,
+            Encoding::Object => 8,
+            other => panic!("the block tests have no size for `{other}`"),
+        }
     }
 
     #[test]
@@ -424,6 +449,8 @@ mod tests {
         assert_eq!(ErrorBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<ErrorBlock>().as_str()));
         assert_eq!(ObjErrorBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<ObjErrorBlock>().as_str()));
         assert_eq!(void_block_signature::<ObjErrorBlock>(), "v24@?0@8@16");
+        assert_eq!(void_block_signature::<IntBlock>(), "v12@?0i8");
+        assert_eq!(IntBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<IntBlock>().as_str()));
         assert_eq!(VoidBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<VoidBlock>().as_str()));
         assert_eq!(ObjObjBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<ObjObjBlock>().as_str()));
     }

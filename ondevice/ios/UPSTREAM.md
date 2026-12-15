@@ -65,7 +65,14 @@ contributors, so the imported tree stays Apache-2.0 under `ondevice/android/LICE
 ## Changes from upstream
 
 - `CtrlProxy.xcodeproj` is not imported: `xcodegen generate` writes it from `project.yml` (upstream
-  tracks the generated project). Everything else in the two directories is as imported.
+  tracks the generated project). Everything else in the two directories is as imported, except
+  the fixes below.
+- #4104 (AutoMobile #18957, #19065, #18941, #19218): a keyboard chord releases every key it pressed
+  when an event fails or its wait is cancelled, and Escape goes through the same simulator HID
+  route; StoreKit's SKServiceErrorDomain 2 names the runner's missing target app instead of the
+  rebuild advice meant for SKInternalErrorDomain 3; a foldable panel rotate reports the axis it
+  verified, not the exact direction asked for; the watch runner puts system alerts after the
+  app's views and marks the app nodes an alert covers occluded.
 - AutoMobile's other iOS projects (`XCTestRunner`, the in-app SDK, the playground and the fixture
   apps) are not part of this import; the runner does not depend on them.
 - The build is `scripts/ondevice-build.sh`, unsigned (`CODE_SIGNING_ALLOWED=NO`) like upstream's

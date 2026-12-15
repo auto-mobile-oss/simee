@@ -7,9 +7,12 @@
 pub mod apple_cleanup;
 pub mod apple_setup;
 pub mod apple_tooling;
+#[cfg(any(test, feature = "testing"))]
+pub mod fake_http;
 pub mod ios_golden;
 pub mod project_pins;
 pub mod runtime_catalog;
+pub mod runtime_fetch;
 pub mod tooling_apply;
 pub mod xcode;
 pub mod xcode_host;

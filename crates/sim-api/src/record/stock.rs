@@ -11,18 +11,22 @@
 //! the host's ffmpeg to fragmented MP4 (`-c copy`, no re-encode), whose samples are cut into
 //! segments by the same [`Segmenter`] the native path uses. What differs from the native path:
 //! frame times are the encoder's own (`screenrecord` stamps each frame as the device composed it),
-//! there is no lease, no shared encoder and no events, logs or audio tracks.
+//! and there is no lease, no shared encoder and no logs, network, perf or audio track. Like a
+//! native take it is the device's (#4189): `record_mark` and `record_status` find it by id or by
+//! device, and the events track keeps the calls on the device and the markers.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_encode::stream::AccessUnit;
 use sim_recording::fmp4_read;
-use sim_recording::recording::track::{DiskSink, TrackSink};
+use sim_recording::recording::events::Event;
+use sim_recording::recording::track::{DiskSink, TrackSink, append_row};
 use sim_recording::recording::{Clock as RecordingClock, Device, EventsTrack, Origin, OriginKind, State, Transcode, Video, VideoState};
 
 use super::segments::Segmenter;
@@ -268,7 +272,15 @@ impl Chain {
 pub(super) struct StockTake {
     pub id: String,
     pub device: String,
+    name: String,
     pub dir: PathBuf,
+    /// The recording clock's zero on the host's monotonic clock, and that clock.
+    origin_mono_ns: u64,
+    mono: fn() -> u64,
+    /// `events.jsonl`: the calls on the device and the markers (#4189).
+    events: Mutex<DiskSink>,
+    /// Set under the events lock when the take is finished: a line fed after it is dropped.
+    finished: AtomicBool,
     /// When the chain's clock is zero.
     epoch: Instant,
     chain: Mutex<Chain>,
@@ -284,6 +296,94 @@ impl StockTake {
     /// This take's chain, moved to what `now` says.
     fn tick(&self, now: Instant) {
         self.chain.lock().unwrap_or_else(|p| p.into_inner()).tick(now.saturating_duration_since(self.epoch));
+    }
+
+    fn events(&self) -> std::sync::MutexGuard<'_, DiskSink> {
+        self.events.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The recording clock now.
+    pub fn now_ns(&self) -> u64 {
+        (self.mono)().saturating_sub(self.origin_mono_ns)
+    }
+
+    /// Appends a marker at the recording clock's now: its time and the track's lines.
+    fn append_marker(&self, label: &str, src: &str) -> Result<(u64, u64), String> {
+        let t = self.now_ns();
+        let event = Event {
+            t: i64::try_from(t).unwrap_or(i64::MAX),
+            d_ns: None,
+            track: "marker".into(),
+            kind: "marker".into(),
+            src: src.into(),
+            args: json!({"label": label}),
+            ok: None,
+        };
+        let mut sink = self.events();
+        if self.finished.load(Ordering::SeqCst) {
+            return Err(format!("recording `{}` is stopping", self.id));
+        }
+        append_row(&mut *sink, &event).map_err(|e| e.to_string())?;
+        sink.mark(event.t);
+        sink.flush();
+        if let Some(e) = sink.error() {
+            return Err(format!("events.jsonl: {e}"));
+        }
+        Ok((t, sink.lines()))
+    }
+
+    /// Appends an events line (`record_feed`'s, a call's) at the recording's time for `mono_ns`;
+    /// the stock path keeps no other fed track.
+    pub fn feed(&self, track: &str, mono_ns: u64, body: &Value) -> Result<(), String> {
+        if track != "events" {
+            return Ok(());
+        }
+        let t = i64::try_from(mono_ns.saturating_sub(self.origin_mono_ns)).unwrap_or(i64::MAX);
+        let line = take::splice(&format!("{{\"t\":{t}"), body)?;
+        let mut sink = self.events();
+        if self.finished.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        sink.append(t, line.as_bytes());
+        // Written now: no worker flushes a stock take, and a call costs far more than the write.
+        sink.flush();
+        sink.error().map_or(Ok(()), |e| Err(format!("events.jsonl: {e}")))
+    }
+
+    /// Closes the events track: its lines.
+    fn close_events(&self) -> u64 {
+        let mut sink = self.events();
+        self.finished.store(true, Ordering::SeqCst);
+        sink.flush();
+        sink.lines()
+    }
+
+    /// What `record_status` says of it while it runs, in the shape of a native take's.
+    pub fn status(&self, markers: u64) -> Value {
+        let (size, failed) = {
+            let chain = self.chain.lock().unwrap_or_else(|p| p.into_inner());
+            (chain.size, chain.failed.clone())
+        };
+        let mut v = json!({
+            "id": self.id,
+            "device": self.device,
+            "name": self.name,
+            "dir": self.dir,
+            "state": "recording",
+            "backend": "stock",
+            "t_ns": self.now_ns(),
+            "keep": self.keep,
+            "shared_encoder": false,
+            "video": {"state": "stock", "width": size.map(|s| s.0), "height": size.map(|s| s.1), "fps_max": self.fps},
+            "span": {"t0_ns": 0, "t1_ns": self.now_ns()},
+            "markers": markers,
+            "lease_s": null,
+            "warnings": [],
+        });
+        if let Some(e) = failed {
+            v["error"] = json!(e);
+        }
+        v
     }
 }
 
@@ -347,12 +447,18 @@ impl Recorders {
             self.store.update(&target.udid, &id, |m| m.keep = keep).map_err(|e| discard(format!("manifest: {e}")))?;
         }
         let size = target.screen.map(|s| fit(s, options.max_size));
+        let events = DiskSink::open(&dir.join("events.jsonl")).map_err(|e| discard(format!("events.jsonl: {e}")))?;
         let epoch = self.clock.now();
         let chain = Chain::begin(screen, &id, options.bitrate, size, &dir.join("stock"), Duration::ZERO).map_err(discard)?;
         let take = Arc::new(StockTake {
             id: id.clone(),
             device: target.udid.clone(),
+            name: target.name.clone(),
             dir: dir.clone(),
+            origin_mono_ns: origin_mono,
+            mono: self.mono,
+            events: Mutex::new(events),
+            finished: AtomicBool::new(false),
             epoch,
             chain: Mutex::new(chain),
             live: Mutex::new(Some(live)),
@@ -396,6 +502,36 @@ impl Recorders {
         self.stock().contains_key(id)
     }
 
+    /// The stock take `id` of this process.
+    pub(super) fn stock_take(&self, id: &str) -> Option<Arc<StockTake>> {
+        self.stock().get(id).cloned()
+    }
+
+    /// The stock takes of this process on any of `devices`, oldest first.
+    pub(super) fn stock_on(&self, devices: &[String]) -> Vec<Arc<StockTake>> {
+        let mut takes: Vec<Arc<StockTake>> = self.stock().values().filter(|t| devices.contains(&t.device)).cloned().collect();
+        takes.sort_by(|a, b| a.id.cmp(&b.id));
+        takes
+    }
+
+    /// `record_mark` on a stock take: the marker, and the manifest's count.
+    pub(super) fn mark_stock(&self, take: &StockTake, label: &str, src: &str) -> Result<u64, String> {
+        let (t, lines) = take.append_marker(label, src)?;
+        self.store
+            .update(&take.device, &take.id, |m| {
+                m.markers += 1;
+                m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: lines });
+            })
+            .map_err(|e| format!("manifest: {e}"))?;
+        Ok(t)
+    }
+
+    /// `record_status` of a running stock take.
+    pub(super) fn stock_status(&self, take: &StockTake) -> Value {
+        let markers = self.read(&take.id).map_or(0, |(_, m)| m.markers);
+        take.status(markers)
+    }
+
     /// `record_stop`'s stock path: SIGINT, the pull, and the files made into the recording.
     pub(super) fn stop_stock(&self, id: &str) -> Result<Value, String> {
         let take = self.stock().remove(id).ok_or_else(|| format!("recording `{id}` isn't a stock take of this process"))?;
@@ -419,10 +555,12 @@ impl Recorders {
     /// recording is deleted and the failure is the answer.
     fn finish_stock(&self, take: &StockTake, files: &[PathBuf], failed: Option<String>) -> Result<(), String> {
         let (id, device) = (&take.id, &take.device);
+        let count = take.close_events();
         let warn = |why: &str| {
             let _ = self.store.update(device, id, |m| {
                 m.state = State::Partial;
                 m.warnings.push(format!("error: {why}"));
+                m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count });
             });
         };
         let written = self.find_stock_ffmpeg().and_then(|ffmpeg| write_video(&ffmpeg, files, &take.dir));
@@ -438,8 +576,6 @@ impl Recorders {
                 return Err(format!("recording `{id}`: {why}"));
             }
         };
-        let mut sink = DiskSink::open(&take.dir.join("events.jsonl")).map_err(|e| format!("events.jsonl: {e}"))?;
-        sink.flush();
         let (width, height) = (written.width, written.height);
         let _ = self.store.update(device, id, |m| {
             m.span.t0_ns = 0;
@@ -459,7 +595,7 @@ impl Recorders {
             };
             video.extra.insert(MARK.into(), json!("stock"));
             m.video = Some(video);
-            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: 0 });
+            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count });
             m.keep = take.keep;
             if let Some(why) = &failed {
                 m.warnings.push(format!("error: the chain ended early: {why}"));

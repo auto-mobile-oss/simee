@@ -296,6 +296,18 @@ pub fn status(active: Option<bool>) -> InputStatus {
     }
 }
 
+/// How long `info` waits for the flag's read ([`info_status`]): the service answers in about a
+/// millisecond, but it asks the device's `notifyd`, and a stopped or wedged one never answers
+/// (#4188). Past it the path is `unknown`.
+pub const INFO_READ: Duration = Duration::from_secs(2);
+
+/// `info`'s input status: `None` for a device that isn't `booted`; `unknown` without calling
+/// `read` for a `parked` one, whose `notifyd` is stopped so the read would never return (#4188);
+/// else the flag `read` returns (`None`: it couldn't say, or ran past [`INFO_READ`]).
+pub fn info_status(booted: bool, parked: bool, read: impl FnOnce() -> Option<bool>) -> Option<InputStatus> {
+    booted.then(|| status(if parked { None } else { read() }))
+}
+
 /// The steps of a repair, in order (serve-sim's `repair-input`, with a wait it doesn't have).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -463,6 +475,18 @@ mod tests {
     use super::*;
 
     const UDID: &str = "EEECE228-FC90-4A52-896B-94AEBAFE1314";
+
+    #[test]
+    fn info_reads_the_flag_only_on_a_booted_device_that_isnt_parked() {
+        let never = || -> Option<bool> { panic!("read the flag of a device it mustn't reach") };
+        assert_eq!(info_status(false, false, never), None, "shut down");
+        assert_eq!(info_status(false, true, never), None);
+        assert_eq!(info_status(true, true, never), Some(status(None)), "parked: unknown, unread");
+        // Unparked: as before #4188.
+        assert_eq!(info_status(true, false, || Some(false)), Some(InputStatus { dtuhidd_active: Some(false), path: "legacy" }));
+        assert_eq!(info_status(true, false, || Some(true)), Some(InputStatus { dtuhidd_active: Some(true), path: "dtuhidd" }));
+        assert_eq!(info_status(true, false, || None), Some(InputStatus { dtuhidd_active: None, path: "unknown" }), "no answer in time");
+    }
 
     #[test]
     fn a_repair_is_refused_before_a_button_the_legacy_path_refuses() {
