@@ -1937,6 +1937,7 @@ dependencies = [
 name = "simee-debug"
 version = "0.5.1"
 dependencies = [
+ "rustix",
  "serde",
 ]
 

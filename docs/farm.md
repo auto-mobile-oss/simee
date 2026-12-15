@@ -174,6 +174,26 @@ the step and the OS error. Defaults written with `defaults write` were never aff
 device's own `Library/Preferences`. What relocation adds to a clone's time is under "Not yet
 measured".
 
+How often relocation fails (2026-12-13, #3278): 50 clones, none failed. Each template was booted
+to settled with one Safari page, shut down and cloned 5 times; three were then used more (photos
+added, Safari pages, Settings and Photos opened) and cloned 5 more times. Afterwards no file or
+symlink in any clone held the template's UDID outside `var/db/diagnostics`, every SQLite database
+that can be opened outside the device passed `integrity_check`, none needed a reindex or failed a checkpoint, and the first clone of each
+booted and still held none afterwards.
+
+| runtime | device types | clones | failed |
+|---|---|---|---|
+| iOS 18.6 | iPhone 16, iPad (A16) | 15 | 0 |
+| iOS 26.5 | iPhone 17, iPad (A16) | 15 | 0 |
+| iOS 27.1 | iPhone Duo (its only device type) | 5 | 0 |
+| iOS 27.2 | iPhone 17, iPad (A16) | 15 | 0 |
+
+One cause stays possible: Apple's databases with their own full-text tokenizers (AddressBook's
+`ab_cf_tokenizer`, Photos' `_CoreDataTokenizer`, `LEONLTokenizer`, `PSITokenizer`,
+`unicode61wrapper`) can't be opened by `integrity_check` outside the device ("unknown
+tokenizer"), so a template whose contacts or photo library recorded its UDID would fail every
+clone. None of them held it in these templates.
+
 ### Goldens
 
 `golden_ensure {device_type, runtime}` (`simee golden ensure`) keeps that template for you: the

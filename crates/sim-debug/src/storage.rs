@@ -1,5 +1,5 @@
 //! The device's filesystem: app containers, sizes, files, preferences and crash reports. Every
-//! path is confined to the device's data directory.
+//! path is confined to the device's data directory, symlinks resolved.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -26,8 +26,9 @@ pub struct Entry {
     pub bytes: u64,
 }
 
-/// Joins `rel` under `root`, refusing absolute paths and `..`.
-pub fn confine(root: &Path, rel: &str) -> Result<PathBuf, String> {
+/// Joins `rel` under `root` lexically, refusing absolute paths and `..`. Symlinks are not looked
+/// at: `confine` resolves them.
+fn lexical(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let rel = rel.trim_start_matches('/');
     let mut out = root.to_path_buf();
     for part in Path::new(rel).components() {
@@ -40,6 +41,44 @@ pub fn confine(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+fn escapes(rel: &str) -> String {
+    format!("path escapes the device: {}", rel.trim_start_matches('/'))
+}
+
+/// `path` (lexically under `croot`, the canonical data directory) with its symlinks resolved, or an
+/// error when they lead out of `croot`. A path that doesn't exist yet resolves its deepest existing
+/// ancestor and keeps the missing names below it; a dangling symlink is refused, since writing
+/// through it would create its target wherever that is.
+fn within(croot: &Path, path: &Path, rel: &str) -> Result<PathBuf, String> {
+    let mut existing = path;
+    let mut missing = Vec::new();
+    while fs::symlink_metadata(existing).is_err() {
+        missing.push(existing.file_name().ok_or_else(|| escapes(rel))?);
+        existing = existing.parent().ok_or_else(|| escapes(rel))?;
+    }
+    let mut real = fs::canonicalize(existing).map_err(|_| escapes(rel))?;
+    if !real.starts_with(croot) {
+        return Err(escapes(rel));
+    }
+    real.extend(missing.into_iter().rev());
+    Ok(real)
+}
+
+/// The canonical data directory and `rel` resolved under it.
+fn resolve(root: &Path, rel: &str) -> Result<(PathBuf, PathBuf), String> {
+    let croot = fs::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let path = within(&croot, &lexical(&croot, rel)?, rel)?;
+    Ok((croot, path))
+}
+
+/// Joins `rel` under `root`, refusing absolute paths, `..`, and symlinks that lead out of `root`:
+/// the result is `root`'s canonical path joined with `rel`'s symlinks resolved, so every component
+/// that exists is inside the device. A symlink swapped in after the check is not caught here (no
+/// `openat` walk); `read` and `write` refuse one in the last component when they open it.
+pub fn confine(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    resolve(root, rel).map(|(_, path)| path)
+}
+
 /// Total size of a file or directory tree (symlinks not followed).
 pub fn size(path: &Path) -> u64 {
     let Ok(meta) = fs::symlink_metadata(path) else { return 0 };
@@ -49,14 +88,18 @@ pub fn size(path: &Path) -> u64 {
     fs::read_dir(path).map(|it| it.flatten().map(|e| size(&e.path())).sum()).unwrap_or(0)
 }
 
-/// Lists a directory under the device data directory.
+/// Lists a directory under the device data directory. A symlink entry is described by its target
+/// when that is inside the device, and as a plain zero-byte entry otherwise.
 pub fn list(root: &Path, rel: &str) -> Result<Vec<Entry>, String> {
-    let dir = confine(root, rel)?;
+    let (croot, dir) = resolve(root, rel)?;
     let mut out: Vec<Entry> = fs::read_dir(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
         .flatten()
         .map(|e| {
-            let meta = e.metadata().ok();
+            let mut meta = e.metadata().ok();
+            if meta.as_ref().is_some_and(fs::Metadata::is_symlink) {
+                meta = fs::canonicalize(e.path()).ok().filter(|t| t.starts_with(&croot)).and_then(|t| fs::metadata(t).ok());
+            }
             let is_dir = meta.as_ref().is_some_and(fs::Metadata::is_dir);
             Entry {
                 name: e.file_name().to_string_lossy().into_owned(),
@@ -69,28 +112,55 @@ pub fn list(root: &Path, rel: &str) -> Result<Vec<Entry>, String> {
     Ok(out)
 }
 
+/// Opens `path` without following a symlink in its last component (unix), so one swapped in
+/// after `confine` checked the path fails to open instead of leading out of the device.
+fn open_nofollow(path: &Path, write: bool) -> std::io::Result<fs::File> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Mode, OFlags};
+        let flags =
+            OFlags::NOFOLLOW | OFlags::CLOEXEC | if write { OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC } else { OFlags::RDONLY };
+        Ok(fs::File::from(rustix::fs::open(path, flags, Mode::from_bits_truncate(0o666))?))
+    }
+    #[cfg(not(unix))]
+    {
+        if write { fs::File::create(path) } else { fs::File::open(path) }
+    }
+}
+
 /// Reads a file under the device data directory.
 pub fn read(root: &Path, rel: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
     let path = confine(root, rel)?;
-    fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
+    let mut bytes = Vec::new();
+    open_nofollow(&path, false).and_then(|mut f| f.read_to_end(&mut bytes)).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(bytes)
 }
 
 /// Writes a file under the device data directory, creating parent directories.
 pub fn write(root: &Path, rel: &str, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
     let path = confine(root, rel)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+    open_nofollow(&path, true).and_then(|mut f| f.write_all(bytes)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Removes a file or directory tree under the device data directory.
+/// Removes a file or directory tree under the device data directory. A symlink is removed itself,
+/// never its target; its parent must resolve inside the device.
 pub fn remove(root: &Path, rel: &str) -> Result<(), String> {
-    let path = confine(root, rel)?;
-    if path == root {
+    let croot = fs::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let lex = lexical(&croot, rel)?;
+    let (Some(parent), Some(name)) = (lex.parent(), lex.file_name()) else {
+        return Err("refusing to remove the whole device".into());
+    };
+    if lex == croot {
         return Err("refusing to remove the whole device".into());
     }
+    let path = within(&croot, parent, rel)?.join(name);
     let meta = fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // `remove_dir_all` doesn't follow symlinks inside the tree.
     if meta.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) }.map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -166,12 +236,122 @@ mod tests {
     }
 
     #[test]
-    fn confine_rejects_escapes() {
+    fn lexical_rejects_escapes() {
         let root = Path::new("/dev-data");
-        assert_eq!(confine(root, "Library/Preferences").ok(), Some(PathBuf::from("/dev-data/Library/Preferences")));
-        assert_eq!(confine(root, "/Documents/./a").ok(), Some(PathBuf::from("/dev-data/Documents/a")));
-        assert!(confine(root, "../etc").is_err());
-        assert!(confine(root, "a/../../b").is_err());
+        assert_eq!(lexical(root, "Library/Preferences").ok(), Some(PathBuf::from("/dev-data/Library/Preferences")));
+        assert_eq!(lexical(root, "/Documents/./a").ok(), Some(PathBuf::from("/dev-data/Documents/a")));
+        assert!(lexical(root, "../etc").is_err());
+        assert!(lexical(root, "a/../../b").is_err());
+    }
+
+    /// A device root and a sibling "host" directory with a secret file, plus links from the
+    /// device's Documents to both.
+    #[cfg(unix)]
+    struct Escape {
+        base: PathBuf,
+        root: PathBuf,
+        host: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl Escape {
+        fn new(tag: &str) -> Self {
+            use std::os::unix::fs::symlink;
+            let base = std::env::temp_dir().join(format!("sim-debug-{tag}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&base);
+            let (root, host) = (base.join("device"), base.join("host"));
+            fs::create_dir_all(root.join("Documents/inside")).expect("root");
+            fs::create_dir_all(&host).expect("host");
+            fs::write(host.join("secret.txt"), b"host secret").expect("secret");
+            fs::write(root.join("Documents/inside/kept.txt"), b"kept").expect("kept");
+            symlink(host.join("secret.txt"), root.join("Documents/link.txt")).expect("file link");
+            symlink(&host, root.join("Documents/linkdir")).expect("dir link");
+            symlink(root.join("Documents/inside"), root.join("Documents/insidelink")).expect("inside link");
+            Escape { base, root, host }
+        }
+
+        fn refused(r: Result<impl std::fmt::Debug, String>, rel: &str) {
+            assert_eq!(r.expect_err("refused"), format!("path escapes the device: {rel}"));
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Escape {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.base);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_out_of_the_device_are_refused() {
+        let t = Escape::new("escape");
+        Escape::refused(read(&t.root, "Documents/link.txt"), "Documents/link.txt");
+        Escape::refused(write(&t.root, "Documents/link.txt", b"overwritten"), "Documents/link.txt");
+        assert_eq!(fs::read(t.host.join("secret.txt")).expect("secret"), b"host secret", "the outside file is unchanged");
+        Escape::refused(write(&t.root, "Documents/linkdir/planted.txt", b"x"), "Documents/linkdir/planted.txt");
+        Escape::refused(write(&t.root, "Documents/linkdir/new/planted.txt", b"x"), "Documents/linkdir/new/planted.txt");
+        assert_eq!(fs::read_dir(&t.host).expect("host").count(), 1, "nothing created outside");
+        Escape::refused(read(&t.root, "Documents/linkdir/secret.txt"), "Documents/linkdir/secret.txt");
+        Escape::refused(remove(&t.root, "Documents/linkdir/secret.txt"), "Documents/linkdir/secret.txt");
+        Escape::refused(list(&t.root, "Documents/linkdir"), "Documents/linkdir");
+        Escape::refused(confine(&t.root, "Documents/linkdir"), "Documents/linkdir");
+        assert!(t.host.join("secret.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_is_refused_for_writes() {
+        let t = Escape::new("dangling");
+        std::os::unix::fs::symlink(t.host.join("absent.txt"), t.root.join("Documents/dangling")).expect("link");
+        Escape::refused(write(&t.root, "Documents/dangling", b"x"), "Documents/dangling");
+        assert!(!t.host.join("absent.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removing_a_symlink_removes_only_the_link() {
+        let t = Escape::new("rm-link");
+        remove(&t.root, "Documents/link.txt").expect("rm file link");
+        remove(&t.root, "Documents/linkdir").expect("rm dir link");
+        remove(&t.root, "/Documents/insidelink").expect("rm inside link");
+        assert!(fs::symlink_metadata(t.root.join("Documents/link.txt")).is_err());
+        assert!(fs::symlink_metadata(t.root.join("Documents/linkdir")).is_err());
+        assert_eq!(fs::read(t.host.join("secret.txt")).expect("target survives"), b"host secret");
+        assert_eq!(fs::read(t.root.join("Documents/inside/kept.txt")).expect("inside target survives"), b"kept");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_and_size_stay_inside_the_device() {
+        let t = Escape::new("ls-du");
+        let docs = list(&t.root, "Documents").expect("ls");
+        let entry = |n: &str| docs.iter().find(|e| e.name == n).cloned().expect(n);
+        assert_eq!(entry("linkdir"), Entry { name: "linkdir".into(), dir: false, bytes: 0 }, "an outside dir is not described");
+        assert_eq!(entry("link.txt"), Entry { name: "link.txt".into(), dir: false, bytes: 0 }, "an outside file is not sized");
+        assert_eq!(entry("insidelink"), Entry { name: "insidelink".into(), dir: true, bytes: 0 }, "an inside link is followed");
+        let root = confine(&t.root, "").expect("root");
+        let links: u64 = ["link.txt", "linkdir", "insidelink"]
+            .iter()
+            .map(|n| fs::symlink_metadata(t.root.join("Documents").join(n)).expect("link").len())
+            .sum();
+        assert_eq!(size(&root), 4 + links, "du sums the links themselves, not the 11-byte host file");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_inside_the_device_and_plain_paths_still_work() {
+        let t = Escape::new("inside");
+        assert_eq!(read(&t.root, "Documents/insidelink/kept.txt").expect("read via inside link"), b"kept");
+        write(&t.root, "Documents/insidelink/new/b.txt", b"hello").expect("write via inside link");
+        assert_eq!(fs::read(t.root.join("Documents/inside/new/b.txt")).expect("written inside"), b"hello");
+        assert_eq!(list(&t.root, "Documents/insidelink").expect("ls").len(), 2);
+        assert_eq!(size(&confine(&t.root, "Documents/insidelink").expect("du")), 9);
+        write(&t.root, "Library/Preferences/p.plist", b"plist").expect("plain write");
+        assert_eq!(read(&t.root, "./Library/Preferences/p.plist").expect("plain read"), b"plist");
+        remove(&t.root, "Library").expect("plain rm");
+        assert!(!t.root.join("Library").exists());
+        assert!(remove(&t.root, "/").is_err() && remove(&t.root, ".").is_err(), "never the whole device");
     }
 
     #[test]
@@ -192,6 +372,7 @@ mod tests {
     fn apps_pairs_data_and_bundle_containers_by_the_callers_id() {
         let root = std::env::temp_dir().join(format!("sim-debug-apps-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("root");
         for (kind, dir, id) in
             [("Data", "D1", "com.b"), ("Data", "D2", "com.a"), ("Bundle", "B1", "com.a"), ("Bundle", "B2", "com.c"), ("Data", "D3", "")]
         {

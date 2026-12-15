@@ -6195,7 +6195,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "clear_container" => {
             let root = s.device(p)?.data_path();
             let rel = need_str(p, "path")?;
-            if !rel.trim_start_matches('/').starts_with("Containers/") {
+            // Checked on the resolved path: a symlink under Containers/ must not lead elsewhere in the device.
+            let containers = std::fs::canonicalize(Path::new(&root).join("Containers")).map_err(|e| format!("Containers/: {e}"))?;
+            let resolved = sim_debug::storage::confine(Path::new(&root), rel)?;
+            if !rel.trim_start_matches('/').starts_with("Containers/") || !resolved.starts_with(&containers) || resolved == containers {
                 return Err("only paths under Containers/ can be cleared".into());
             }
             for entry in sim_debug::storage::list(Path::new(&root), rel)? {
