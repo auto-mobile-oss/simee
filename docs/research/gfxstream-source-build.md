@@ -105,6 +105,21 @@ on `android.googlesource.com` (its `main` was at a different commit the same day
 fetch by hash). Git object names are content hashes, so the checkout is the pinned content either
 way.
 
+## Released targets
+
+The fork's release `simee-2026.12.14` (fork commit `93bd3103388cd6b896238a69387d6342759b4116`, on
+upstream `d5932aa77913e6cfddaf44ca27d6528536e6384a`, #4248) has six archives, each pinned in
+`crates/emu-sdk/renderer-pin.txt` by size and SHA-256:
+
+| Host | Archive library | Notes |
+|---|---|---|
+| linux-x86_64, linux-arm64 | `lib64/libgfxstream_backend.so` | |
+| macos-arm64, macos-x86_64 | `lib64/libgfxstream_backend.dylib` | |
+| windows-x86_64, windows-arm64 | `lib64/libgfxstream_backend.dll` | MinGW (MSYS2 g++ 16.2); Itanium-mangled exports, no leading underscore |
+
+Google ships no prebuilt for arm64 Linux or arm64 Windows, so there the fork is the default and
+the overlay holds the backend alone; elsewhere Google's prebuilt stays the default.
+
 ## Recipe
 
 Build host: Linux, x86_64 or arm64 (`ubuntu-24.04-arm` for CI), `git`, `curl`, `python3`, a C++17
