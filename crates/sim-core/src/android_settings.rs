@@ -88,7 +88,7 @@ pub fn parse_night(out: &str) -> Option<String> {
 
 /// The font scale each of iOS's Dynamic Type sizes (in [`CONTENT_SIZES`]' order) becomes. iOS's
 /// default, large, is Android's 1.0; Android's own steps follow (0.85 Small, 1.15 Large, 1.3
-/// Largest, and API 34's 1.5, 1.8 and 2.0), and the three largest accessibility sizes share 2.0,
+/// Largest, and API 34's 1.5, 1.8 and 2.0), and the four largest accessibility sizes share 2.0,
 /// the most Android's settings offer and the end of API 34's non-linear font scaling.
 pub const FONT_SCALES: [f64; 12] = [0.8, 0.85, 0.9, 1.0, 1.15, 1.3, 1.5, 1.8, 2.0, 2.0, 2.0, 2.0];
 

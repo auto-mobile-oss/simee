@@ -436,7 +436,7 @@ mod tests {
         let r = go(&g, "content_size", json!({"size": "extra-extra-large"})).expect("xxl");
         assert_eq!(r, json!({"size": "extra-extra-large", "font_scale": 1.3, "commands": ["settings put system font_scale 1.3"]}));
         assert_eq!(go(&g, "content_size", json!({"size": 4})).expect("index")["font_scale"], 1.15);
-        // The three largest accessibility sizes share 2.0: the size asked for is the answer, and the
+        // The four largest accessibility sizes share 2.0: the size asked for is the answer, and the
         // collision is reported.
         let big = go(&g, "content_size", json!({"size": 11})).expect("11");
         assert_eq!(big["size"], "accessibility-extra-extra-extra-large", "{big}");
