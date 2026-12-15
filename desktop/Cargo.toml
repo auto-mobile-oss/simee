@@ -190,8 +190,6 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-emu-hvf]
 opt-level = 0
-[profile.ci.package.simee-emu-kvm]
-opt-level = 0
 [profile.ci.package.simee-emu-proto]
 opt-level = 0
 [profile.ci.package.simee-emu-sdk]
