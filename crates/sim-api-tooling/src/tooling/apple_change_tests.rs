@@ -812,7 +812,9 @@ mod native_sources {
         let cache = shared.join("runtimes");
         let cache_arg = cache.display().to_string();
         let a = catalog_world("bad-a", &server);
-        assert_eq!(only(&stage(&a.view(), &opts(json!({"cache": cache_arg}))).expect("stage"))["status"], "staged");
+        let first = stage(&a.view(), &opts(json!({"cache": cache_arg}))).expect("stage");
+        let r = only(&first);
+        assert_eq!((r["status"].as_str(), r["source"].as_str()), (Some("staged"), Some("catalog")), "{first}");
         // Same size, one byte flipped: only the digest can tell.
         let entry = cache.join("tvos-24K122/AppleTVSimulatorRuntime_27.2.dmg");
         let mut bytes = fs::read(&entry).expect("entry");

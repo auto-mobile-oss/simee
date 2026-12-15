@@ -31,6 +31,10 @@ impl Server {
             while !s.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((conn, _)) => {
+                        // A BSD socket (macOS) inherits the listener's O_NONBLOCK, Linux's doesn't:
+                        // a nonblocking read before the request arrives looks like a hang-up, and
+                        // the client gets an empty reply.
+                        conn.set_nonblocking(false).expect("blocking");
                         let (files, log) = (served.clone(), l.clone());
                         std::thread::spawn(move || serve(conn, &files, &log));
                     }

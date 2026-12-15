@@ -778,6 +778,37 @@ mod tests {
         use super::*;
         use crate::testing::have_tools;
 
+        /// Packs `work/<top>` into `tar` (a `.tar.gz`) reproducibly: the same tree gives the same
+        /// bytes, so a rebuilt release keeps its pin. Every entry's mtime is pinned (a rewrite
+        /// refreshes it) and gzip runs with `-n`: bsdtar's own `-z` stamps the gzip header
+        /// with the current time.
+        fn pack(work: &Path, top: &Path, tar: &Path) {
+            fn pin_mtimes(path: &Path) {
+                let fixed = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+                if path.is_dir() {
+                    for entry in std::fs::read_dir(path).expect("read_dir") {
+                        pin_mtimes(&entry.expect("entry").path());
+                    }
+                }
+                std::fs::File::open(path).and_then(|f| f.set_modified(fixed)).expect("set mtime");
+            }
+            pin_mtimes(top);
+            let plain = tar.with_extension("");
+            let status = std::process::Command::new("tar")
+                .arg("-cf")
+                .arg(&plain)
+                .arg("-C")
+                .arg(work)
+                .arg(top.file_name().expect("name"))
+                .status()
+                .expect("tar");
+            assert!(status.success());
+            let out = std::fs::File::create(tar).expect("create");
+            let status = std::process::Command::new("gzip").arg("-n").arg("-c").arg(&plain).stdout(out).status().expect("gzip");
+            assert!(status.success());
+            std::fs::remove_file(plain).expect("rm");
+        }
+
         /// A fork archive for the host: `<name>/lib64/<backend>` with `contents`, a LICENSE.
         fn archive(work: &Path, release: &str, contents: &[u8]) -> (PathBuf, u64, String) {
             let top = work.join(format!("gfxstream-backend-{release}-test"));
@@ -785,15 +816,7 @@ mod tests {
             std::fs::write(top.join("lib64").join(BACKEND), contents).expect("backend");
             std::fs::write(top.join("LICENSE"), b"license").expect("license");
             let tar = work.join(format!("{release}.tar.gz"));
-            let status = std::process::Command::new("tar")
-                .arg("-czf")
-                .arg(&tar)
-                .arg("-C")
-                .arg(work)
-                .arg(top.file_name().expect("name"))
-                .status()
-                .expect("tar");
-            assert!(status.success());
+            pack(work, &top, &tar);
             let size = std::fs::metadata(&tar).expect("stat").len();
             let sha = crate::tracing::sha256_file(&tar).expect("sha");
             (tar, size, sha)
@@ -836,15 +859,7 @@ mod tests {
             std::fs::write(top.join("lib64").join(LVP_ICD), b"simee icd").expect("icd");
             std::fs::write(top.join("licenses/mesa.txt"), b"mesa license").expect("license");
             let tar = work.join(format!("lvp-{release}.tar.gz"));
-            let status = std::process::Command::new("tar")
-                .arg("-czf")
-                .arg(&tar)
-                .arg("-C")
-                .arg(work)
-                .arg(top.file_name().expect("name"))
-                .status()
-                .expect("tar");
-            assert!(status.success());
+            pack(work, &top, &tar);
             let size = std::fs::metadata(&tar).expect("stat").len();
             (tar.clone(), size, crate::tracing::sha256_file(&tar).expect("sha"))
         }
@@ -885,7 +900,7 @@ mod tests {
         /// its licenses, and never writes into the SDK's `emulator` directory.
         #[test]
         fn a_fresh_install_carries_the_pinned_lavapipe() {
-            if !have_tools("a_fresh_install_carries_the_pinned_lavapipe", &["tar", "curl"]) {
+            if !have_tools("a_fresh_install_carries_the_pinned_lavapipe", &["tar", "gzip", "curl"]) {
                 return;
             }
             let work = scratch("lvp-fresh");
@@ -924,7 +939,7 @@ mod tests {
         /// is emptied of the part that mustn't be downloaded again, so a refetch would fail.
         #[test]
         fn an_update_of_either_part_downloads_only_that_part() {
-            if !have_tools("an_update_of_either_part_downloads_only_that_part", &["tar", "curl"]) {
+            if !have_tools("an_update_of_either_part_downloads_only_that_part", &["tar", "gzip", "curl"]) {
                 return;
             }
             let work = scratch("lvp-update");
@@ -966,7 +981,7 @@ mod tests {
         /// the renderer), and a mirror serves the same archives under the same checks.
         #[test]
         fn a_wrong_lavapipe_checksum_installs_nothing() {
-            if !have_tools("a_wrong_lavapipe_checksum_installs_nothing", &["tar", "curl"]) {
+            if !have_tools("a_wrong_lavapipe_checksum_installs_nothing", &["tar", "gzip", "curl"]) {
                 return;
             }
             let work = scratch("lvp-tamper");
@@ -992,7 +1007,7 @@ mod tests {
         /// renderer alone and leaves Google's lavapipe as it is.
         #[test]
         fn a_host_without_a_lavapipe_archive_installs_the_renderer_alone() {
-            if !have_tools("a_host_without_a_lavapipe_archive_installs_the_renderer_alone", &["tar", "curl"]) {
+            if !have_tools("a_host_without_a_lavapipe_archive_installs_the_renderer_alone", &["tar", "gzip", "curl"]) {
                 return;
             }
             let work = scratch("lvp-none");
@@ -1017,7 +1032,7 @@ mod tests {
         /// software driver it had none of.
         #[test]
         fn lavapipe_is_the_software_driver_where_google_ships_none() {
-            if !have_tools("lavapipe_is_the_software_driver_where_google_ships_none", &["tar", "curl"]) {
+            if !have_tools("lavapipe_is_the_software_driver_where_google_ships_none", &["tar", "gzip", "curl"]) {
                 return;
             }
             let work = scratch("lvp-arm");
@@ -1035,7 +1050,7 @@ mod tests {
         /// with only the backend swapped, Google's own files untouched, newer tags beside older ones.
         #[test]
         fn installs_the_fork_as_an_overlay_of_googles_lib64() {
-            if !have_tools("installs_the_fork_as_an_overlay_of_googles_lib64", &["tar", "curl"]) {
+            if !have_tools("installs_the_fork_as_an_overlay_of_googles_lib64", &["tar", "gzip", "curl"]) {
                 return;
             }
             let work = scratch("overlay");
@@ -1100,7 +1115,7 @@ mod tests {
         /// Where Google ships nothing (arm64 Linux), the install is the backend alone and wins by default.
         #[test]
         fn installs_the_backend_alone_without_a_google_package() {
-            if !have_tools("installs_the_backend_alone_without_a_google_package", &["tar", "curl"]) {
+            if !have_tools("installs_the_backend_alone_without_a_google_package", &["tar", "gzip", "curl"]) {
                 return;
             }
             let work = scratch("alone");
@@ -1124,7 +1139,7 @@ mod tests {
         /// and installs nothing; an install of a host with no asset says so.
         #[test]
         fn an_archive_that_differs_from_the_pin_installs_nothing() {
-            if !have_tools("an_archive_that_differs_from_the_pin_installs_nothing", &["tar", "curl"]) {
+            if !have_tools("an_archive_that_differs_from_the_pin_installs_nothing", &["tar", "gzip", "curl"]) {
                 return;
             }
             let work = scratch("tamper");

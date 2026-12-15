@@ -69,6 +69,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "fingers" | "release_hold_ms" => Int,
         // perf_* (#664): times are Unix ms.
         "from" | "to" if method.starts_with("perf_") => Int,
+        // perf_record_query, perf_record_compare (#4120): a window in ms from the trace's start.
+        "from_ms" | "to_ms" if method.starts_with("perf_record_") => Num,
+        "depth" | "hang_ms" if method == "perf_record_query" => Int,
+        "query" | "other" if method.starts_with("perf_record_") => Str,
         "metrics" => Strings,
         "last_s" | "step_s" | "raw_h" | "mid_d" | "long_d" => Int,
         "records_gb" => Num,
@@ -112,7 +116,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "save" | "content" => Bool,
         "limit" => Int,
         // launch's SwiftUI tracer, for ui_updates
-        "ui_trace" | "settle_trace" => Bool,
+        "ui_trace" | "settle_trace" | "nav_reader" => Bool,
         // type (#1120): put the guest clipboard back after a paste; empty the field first.
         "restore_clipboard" | "clear" => Bool,
         // iOS input (#1177): repair a dtuhidd input switch before sending.

@@ -197,7 +197,9 @@ where a touch dismisses the sheet. The same element read twice covers nothing ei
 automation mode off, iOS 27.2's Settings lists each row both in its list's scroll view and again in
 the list, with the same role, label, identifier, box and traits, and the later copy is not a cover of
 the earlier one where it matches it element for element, down to the element at the point: a copy that holds
-something the original doesn't, or stops above it, still covers (#3447). Points are in the display's pixels as the interface is turned (a
+something the original doesn't, or stops above it, still covers (#3447). A node's visible part is its box
+clipped to the scroll views and lists that hold it: a row scrolled wholly out of its list (iOS still lists
+it where it would be drawn, over what is above the list) covers nothing and is never pressed (#4190). Points are in the display's pixels as the interface is turned (a
 landscape iPhone's 2622x1206), the space of the helper's boxes and of `tap`. A node drawn by another
 process inside the window (a remote view: the share sheet's items, whose boxes the helper reads in
 the sheet's own space) is never pressed. Overlap within a window is judged by sibling order, later

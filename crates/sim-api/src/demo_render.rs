@@ -53,19 +53,31 @@ fn missing(clip: &Clip) -> Vec<&'static str> {
 }
 
 /// A scene step's value for its action: `with.value`, or the action's own name for it (`degrees`
-/// for a turn, `target` for a focus), or what the action means with none.
+/// for a `yaw` or a `spin`, `target` for a focus), or what the action means with none. A clip's
+/// `spin` is in degrees but `scene_play`'s counts whole quarter turns, so it is converted here and
+/// a value that isn't a multiple of 90 is refused (a `yaw` takes any degrees).
 fn scene_value(action: &str, with: &mut Map<String, Value>) -> Result<Value, String> {
     let own = match action {
-        "spin" => Some("degrees"),
+        "spin" | "yaw" => Some("degrees"),
         "focus" => Some("target"),
         _ => None,
     };
     let given = with.remove("value").or_else(|| own.and_then(|k| with.remove(k)));
     match (given, action) {
+        (Some(v), "spin") => spin_quarters(&v),
         (Some(v), _) => Ok(v),
         (None, "focus") => Ok(json!("screen")),
         (None, "reset" | "flip") => Ok(json!(true)),
         (None, _) => Err(format!("`{action}` needs a `value`{}", own.map_or(String::new(), |k| format!(" (or `{k}`)")))),
+    }
+}
+
+/// A clip's `spin` degrees as the quarter turns `scene_play` counts.
+fn spin_quarters(degrees: &Value) -> Result<Value, String> {
+    let d = degrees.as_f64().filter(|d| d.is_finite() && d.fract() == 0.0 && d.abs() <= 1e9);
+    match d {
+        Some(d) if d % 90.0 == 0.0 => Ok(json!((d / 90.0) as i64)),
+        _ => Err(format!("`spin` turns in quarters: give degrees that are a multiple of 90, not {degrees} (use `yaw` for any angle)")),
     }
 }
 

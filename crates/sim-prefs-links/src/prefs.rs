@@ -533,6 +533,10 @@ pub fn call(backend: &mut dyn Backend, platform: Platform, device: &str, method:
             if let Some(id) = opt_string(p, "store")? {
                 let store = Store::parse(platform, app, id)?;
                 let entries = read(backend, &store)?;
+                // A store that isn't there reads as no keys; say it isn't there (#4202).
+                if entries.is_empty() && !backend.stores(device, app)?.contains(&store) {
+                    return Err(format!("`{id}` isn't one of {app}'s preferences stores (prefs_stores lists them)"));
+                }
                 return Ok(json!([{"store": store.to_json(), "values": entries_json(&entries)}]));
             }
             let stores = backend.stores(device, app)?;
@@ -555,8 +559,12 @@ pub fn call(backend: &mut dyn Backend, platform: Platform, device: &str, method:
         "prefs_delete" => {
             let (id, key) = (need_str(p, "store")?, need_str(p, "key")?);
             let store = Store::parse(platform, app, id)?;
+            // Whether the key was there, as the platform's service has it; unknown when it can't be read.
+            let existed = backend.read_fresh(device, &store).ok().map(|entries| entries.contains_key(key));
             let done = backend.delete(device, &store, key)?;
-            Ok(write_json(&store, Value::String(key.to_owned()), &done))
+            let mut out = write_json(&store, Value::String(key.to_owned()), &done);
+            out["existed"] = existed.into();
+            Ok(out)
         }
         "prefs_batch" => {
             let id = need_str(p, "store")?;
@@ -573,6 +581,11 @@ pub fn call(backend: &mut dyn Backend, platform: Platform, device: &str, method:
         "prefs_watch" => {
             let store = opt_string(p, "store")?.map(|id| Store::parse(platform, app, id)).transpose()?;
             let cursor = opt_string(p, "cursor")?;
+            if let Some(bad) = cursor.filter(|c| parse_cursor(c).is_none()) {
+                return Err(format!(
+                    "`cursor` `{bad}` isn't a prefs_watch cursor: pass the `cursor` an earlier call answered (`<feed>:<seq>`), or none to start"
+                ));
+            }
             let feed_id = cursor.and_then(parse_cursor).map(|(id, _)| id);
             let wait = match p.get("wait_ms") {
                 None | Some(Value::Null) => Duration::ZERO,
