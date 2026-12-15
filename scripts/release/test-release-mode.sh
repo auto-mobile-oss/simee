@@ -69,6 +69,14 @@ check "a manual run is a dry run" "$(is grep -qx 'mode=dry-run' <<<"$out")"
 run EVENT=pull_request HEAD_REF=release/1.2.3 FAKE_GH_FAIL=1
 check "a release PR is a dry run" "$(is grep -qx 'mode=dry-run' <<<"$out")"
 
+# The workflow's version step (#4136): it must take the decision from the script, as a statement of
+# its own so a failed lookup stops the step, and not ask the API itself.
+wf="$here/../../.github/workflows/release.yml"
+check "release.yml runs release-mode.sh as its own statement" \
+  "$(is grep -qE '^ +decision="\$\(scripts/release/release-mode\.sh\)"$' "$wf")"
+check "…and no longer asks GitHub for the tag itself" "$(is test -z "$(grep -E 'gh api .*git/ref/tags' "$wf")")"
+check "…and has no mode=release fallback after a failed command" "$(is test -z "$(grep -E '^ +else$' -A1 "$wf" | grep -E '^ +mode=release$')")"
+
 [ "$fails" = 0 ] || {
   echo "$fails failed"
   exit 1
