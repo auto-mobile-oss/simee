@@ -243,6 +243,7 @@ HID and the framebuffer, simee's on-device helpers). A method that has both take
   that path lacks), never after its work started, so it can't run twice.
 - `native` and `stock` run only that path; one that can't run is an error saying why.
 - Any other value, or `backend` on a method with one path, is refused before anything runs.
+- Android's guest agent answers `DeadObjectException` once the framework has restarted under it, as after a `locale` change. Every agent call then stops the agent, starts it and asks once more (#4183). If it still answers that, or won't start, the call ran nothing: `auto` runs stock and says why in `fallback_reason`. A native call that fails after part of its change ran (`notification_policy`'s steps, a `settings put` whose read-back failed) names what had already run and isn't retried; an agent error that says `(after the command ran)` is never retried or sent to stock.
 
 The result says which path ran: `backend_used` (`native` or `stock`), plus `fallback_reason` when
 `auto` didn't run native (`"native failed: ..."`, or why native was passed over). These fields are

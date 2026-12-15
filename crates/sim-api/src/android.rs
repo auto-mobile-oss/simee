@@ -432,7 +432,7 @@ fn launch_intent(android: &Android, d: &sim_android::Device, package: &str, rest
                 // An agent that never came up started nothing: the refusal lets `auto` run stock.
                 start(&adb, &|adb, i| {
                     crate::android_intent::send_native(adb, android, i)
-                        .map_err(|e| if e.contains(sim_android::settings_agent::START_FAILED) { sim_core::backend::refused(e) } else { e })
+                        .map_err(|e| if sim_android::settings_agent::nothing_ran(&e) { sim_core::backend::refused(e) } else { e })
                 })
             },
         ),
@@ -1377,7 +1377,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 },
                 |_: &mut (), (req, adb)| {
                     let agent = crate::android_settings_provider::Agent { adb: &adb, android: &android };
-                    crate::android_settings_provider::run(&agent, &req)
+                    crate::android_settings_provider::run_native(&agent, &req)
                 },
             ),
             (
