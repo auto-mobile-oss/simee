@@ -1848,7 +1848,7 @@ enum Cmd {
         json: bool,
     },
     /// Device cameras: the host's camera sources, and which one feeds each device camera (saved
-    /// with the device, so links come back on every boot). Android now; iOS with #322.
+    /// with the device, so links come back on every boot). Android through emu, iOS through the capture shim.
     Camera {
         #[command(subcommand)]
         command: CameraCmd,
@@ -7788,12 +7788,12 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         );
         assert_eq!(saved(), "back=qr:hello\nfront=webcam:OBS-1\n", "the failed link changed nothing");
         assert_eq!(outputs(&mut local, &["camera", "links"]).0, out, "every device's links");
-        // Running: relinked live through the console, then unlinked back to the AVD's own (none).
+        // Running: relinked live through the console, then unlinked back to the AVD's own (no keys: stock's emulated back camera).
         let emulator = sim_android::testing::fake_emulator(&android_backend(&root), "pixel");
         let (out, _, e) = outputs(&mut local, &["camera", "link", "pixel", "--both", "emulated"]);
         assert_eq!(e, None);
         assert_eq!(out, "pixel back: pattern:testcard (linked)\npixel front: pattern:testcard (linked)\n");
-        assert_eq!(outputs(&mut local, &["camera", "unlink", "pixel", "--back"]).0, "pixel back: none (unlinked)\n");
+        assert_eq!(outputs(&mut local, &["camera", "unlink", "pixel", "--back"]).0, "pixel back: emulated (unlinked)\n");
         // The boot links first (stopped after that by an iOS-only flag: no boot wait on the fake).
         let (_, _, e) = outputs(&mut local, &["boot", "pixel", "--camera-front", "solid:orange", "--settle"]);
         assert!(e.expect("settle is iOS's").contains("for iOS devices only"));
@@ -7804,7 +7804,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
             [
                 "camera link back pattern:testcard",
                 "camera link front pattern:testcard",
-                "camera link back none",
+                "camera link back pattern:testcard",
                 "camera link front solid:orange"
             ]
         );

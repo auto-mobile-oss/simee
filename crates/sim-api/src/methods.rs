@@ -2954,7 +2954,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The sources a device camera can link to, each with the `source` id camera_link takes: the host's cameras (built-in, \
          external, Continuity Camera, and virtual cameras such as OBS Virtual Camera, flagged `virtual`) and the synthetic kinds \
          (pattern:testcard, qr:, text:, image:, video: on macOS and Linux, solid:); and the host's camera permission (macOS: the TCC status of the app that \
-         started the server, with the fix when it blocks capture), read without ever prompting",
+         started the server, with the fix when it blocks capture), read without ever prompting; and `ready` per platform (iOS: whether the capture shim is built and insertable, else `error` says what is missing)",
     ),
     (
         "camera_link",
