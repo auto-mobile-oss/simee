@@ -6328,6 +6328,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(exec_result(&out))
         }
         "logs" => logs(s, p),
+        "logs_watch" => logs_watch(s, p),
         "processes" => serde_json::to_value(processes_in(&device_tree(&s.device(p)?.info().udid)?)).map_err(err),
         "kill" => {
             // `pid`, or the running app `bundle_id` names, as help says (scripts/e2e-harness.sh found it refused).
@@ -6674,6 +6675,17 @@ fn logs(s: &mut Session, p: &Value) -> Result<Value, String> {
         None => source.show(last, predicate)?,
     };
     Ok(crate::ios_logs::answer(sim_core::log_query::matching(lines, re.as_ref()), stopped))
+}
+
+/// `logs_watch` (#4020): the device's kept `log stream` as a feed by cursor, so a follower reads
+/// what is new, not a window it overlaps. One path: the stream is CoreSimulator's spawn, and
+/// `simctl spawn log stream` has no cursor to offer.
+fn logs_watch(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let device = s.device(p)?;
+    let ask = crate::ios_logs::WatchOptions::parse(p)?;
+    let key = BootKey::of(device.state() == DeviceState::Booted, None, device.last_booted_at());
+    let got = LOG_STREAMS.watch(&device.udid(), key, ask.cursor, ask.wait, crate::ios_logs::WATCH_LINES, &DeviceLog(&device))?;
+    Ok(crate::ios_logs::watch_answer(got))
 }
 
 /// How long `logs`' stock `simctl spawn log show` may take: a long window of a busy log.

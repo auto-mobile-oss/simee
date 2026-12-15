@@ -2614,12 +2614,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "logs_watch",
-        "device, cursor?, wait_ms?, bundle_id?, tag?, min_level?",
-        "Logcat as a feed, a long poll like `failures_watch` that keeps no state on the host: without a cursor it answers {cursor, lines: []} \
-         (where the log stands now; `logs` has the past); with the cursor, the lines logged after it, oldest first, as `logs` prints them, \
-         waiting up to wait_ms (at most 60000) for one, and the next cursor (at most 2000 lines an answer; more: true says call again). \
-         bundle_id, tag and min_level (default info) filter as in `logs`. The cursor is the newest timestamp seen and how many lines carry it, \
-         across New Year's Eve too. Android only, one path (`adb logcat -T`; no native path yet), and it reads the guest's log, never a kept `logs` stream",
+        "device, cursor?, wait_ms?; iOS: set?; Android: bundle_id?, tag?, min_level?",
+        "The log as a feed, a long poll: without a cursor it answers {cursor, lines: []} (where the log stands now; `logs` has the past); \
+         with the cursor, the lines logged after it, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor (at \
+         most 2000 lines an answer; more: true says call again). Android: logcat as `logs` prints it, filtered as `logs` is, over adb \
+         (`logcat -T`), keeping no state on the host; the cursor is the newest timestamp seen and how many lines carry it. iOS: the \
+         device's kept `log stream` (one path, CoreSimulator): lines are numbered as they arrive, so a cursor never skips a late one, and \
+         it is of one stream: after that stream ended or idled out (5 minutes unread) the answer starts again with missed: true, which \
+         also says lines were dropped unread. A read keeps the stream alive. A physical iPhone refuses it",
     ),
     ("info", "device; iOS: set?", "Paths and identity, with the device's links"),
     (
@@ -3591,6 +3593,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "app_links",
     // Over adb on Android (#414); crash reports from the device's DropBox (#158).
     "logs",
+    // The log as a feed by cursor: Android's logcat (#3574), iOS's kept stream (#4020).
+    "logs_watch",
     "crash_reports",
     // iOS: the app's main thread through libproc; Android: the system's ANR from logcat, the trace and DropBox (#184).
     "hang_watch",
@@ -3742,8 +3746,6 @@ const ANDROID_ONLY: &[&str] = &[
     "system_alert",
     // The crash feed over DropBox (#2469).
     "failures_watch",
-    // logcat as a feed (#3574).
-    "logs_watch",
     // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
     "journal",
     "journal_revert",
