@@ -42,10 +42,6 @@ sim-trace.workspace = true
 sim-host.workspace = true
 
 # `dhu::signal_group`: the head unit's process group is signaled and probed.
-# `software_mode`: emu's own test of whether `/dev/kvm` runs a guest.
-[target.'cfg(target_os = "linux")'.dependencies]
-emu-kvm.workspace = true
-
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 

@@ -296,16 +296,15 @@ pub const BOOT_TIMEOUT: Duration = Duration::from_secs(300);
 pub const SOFTWARE_BOOT_TIMEOUT: Duration = Duration::from_secs(900);
 
 /// Whether a guest on this host runs in software mode: an x86_64 Linux host where emu finds no
-/// usable `/dev/kvm` (the same test `emu` makes), so QEMU emulates the CPU.
+/// usable `/dev/kvm` (`emu`'s first test), so QEMU emulates the CPU.
 pub fn software_mode() -> bool {
     software_mode_on(std::env::consts::OS, std::env::consts::ARCH, kvm_usable)
 }
 
+/// Whether `/dev/kvm` opens for read and write. `emu` goes on to make a VM (it can still fall back to software
+/// mode when that fails); this client never links the VMM, so it only probes the device node.
 fn kvm_usable() -> bool {
-    #[cfg(target_os = "linux")]
-    return emu_kvm::usable().is_ok();
-    #[cfg(not(target_os = "linux"))]
-    false
+    std::fs::OpenOptions::new().read(true).write(true).open("/dev/kvm").is_ok()
 }
 
 /// [`software_mode`] for host `os`/`arch`, with `kvm` asked only where software mode exists.

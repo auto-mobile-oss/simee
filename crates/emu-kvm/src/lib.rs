@@ -73,12 +73,6 @@ pub fn open() -> Result<Kvm> {
     Ok(Kvm { kvm })
 }
 
-/// Whether a guest can run on this host's KVM: `/dev/kvm` opens and makes a VM, or why not. Software
-/// mode (`emu`) and its callers share this one test of when the guest's CPU is accelerated.
-pub fn usable() -> std::result::Result<(), String> {
-    open().and_then(|k| k.create_vm(0)).map(drop).map_err(|e| e.to_string())
-}
-
 impl Kvm {
     /// Most vCPUs one VM may have on this host.
     pub fn max_vcpus(&self) -> usize {

@@ -3263,7 +3263,6 @@ dependencies = [
  "simee-coresim",
  "simee-emu-avd",
  "simee-emu-hvf",
- "simee-emu-kvm",
  "simee-emu-proto",
  "simee-host",
  "simee-hostclock",
