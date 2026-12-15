@@ -338,13 +338,13 @@ measure() {
     fi
   done
   if [ "$BENCH_ROUND" -le "$jank" ]; then
-    jank_line=$(ANDROID_HOME=$BENCH_SDK BENCH_CALL_TIMEOUT=${BENCH_JANK_TIMEOUT:-300} with_timeout "$BENCH_REPO/scripts/android-jank.sh" "emulator-$port" "$BOOT_PID" 2>/dev/null | tail -1)
+    jank_line=$(BENCH_CALL_TIMEOUT=${BENCH_JANK_TIMEOUT:-300} bench_jank "$BENCH_WORK/jank.log" "emulator-$port" "$BOOT_PID") || bench_log "round $BENCH_ROUND $arm: android-jank.sh failed or timed out: $(tail -1 "$BENCH_WORK/jank.log" 2>/dev/null)"
     bench_log "round $BENCH_ROUND $arm jank: $jank_line"
-    bench_sample "$label" "janky frames, %" "$(field janky_pct "$jank_line")"
-    bench_sample "$label" "frame time p50, ms" "$(field p50 "$jank_line")"
-    bench_sample "$label" "frame time p90, ms" "$(field p90 "$jank_line")"
-    bench_sample "$label" "frame time p99, ms" "$(field p99 "$jank_line")"
-    bench_sample "$label" "frames rendered" "$(field frames "$jank_line")"
+    bench_sample "$label" "janky frames, %" "$(jank_field janky_pct "$jank_line")"
+    bench_sample "$label" "frame time p50, ms" "$(jank_field p50 "$jank_line")"
+    bench_sample "$label" "frame time p90, ms" "$(jank_field p90 "$jank_line")"
+    bench_sample "$label" "frame time p99, ms" "$(jank_field p99 "$jank_line")"
+    bench_sample "$label" "frames rendered" "$(jank_field frames "$jank_line")"
   fi
   android_stop "$BOOT_PID" "$port"
   avd_delete "$avd"
