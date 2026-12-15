@@ -194,7 +194,7 @@ fn start_sampler_every(every: std::time::Duration) {
             std::thread::sleep(every);
             let at = now_ms().max(0) as u64;
             crate::frames::record_series(&mut session, at, every.as_secs_f64());
-            apps.record(&mut session, at, &*sink);
+            apps.record(&mut session, at, None, &*sink);
         }
     });
 }

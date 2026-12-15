@@ -115,15 +115,21 @@ pub(crate) struct Sampler {
 }
 
 impl Sampler {
-    /// One pass at `unix_ms` into `sink`; the number of series rows written.
-    pub(crate) fn record(&mut self, s: &mut Session, unix_ms: u64, sink: &dyn SeriesSink) -> usize {
-        write_host(&sim_host::global().usage(), unix_ms, sink) + self.record_android(s, unix_ms, Instant::now(), sink)
+    /// One pass at `unix_ms` into `sink`; the number of series rows written. `only` limits it to
+    /// those devices, as `frames::record_devices` does: the others' guests are not read.
+    pub(crate) fn record(&mut self, s: &mut Session, unix_ms: u64, only: Option<&[String]>, sink: &dyn SeriesSink) -> usize {
+        write_host(&sim_host::global().usage(), unix_ms, only, sink) + self.record_android(s, unix_ms, Instant::now(), only, sink)
     }
 
-    fn record_android(&mut self, s: &mut Session, unix_ms: u64, now: Instant, sink: &dyn SeriesSink) -> usize {
+    fn record_android(&mut self, s: &mut Session, unix_ms: u64, now: Instant, only: Option<&[String]>, sink: &dyn SeriesSink) -> usize {
         let backend = s.android.backend().clone();
-        let booted: Vec<String> =
-            backend.devices().into_iter().filter(|d| d.state == DeviceState::Booted).map(|d| d.udid).filter(|u| valid_device(u)).collect();
+        let booted: Vec<String> = backend
+            .devices()
+            .into_iter()
+            .filter(|d| d.state == DeviceState::Booted)
+            .map(|d| d.udid)
+            .filter(|u| valid_device(u) && wanted(only, u))
+            .collect();
         self.android.retain(|udid, _| booted.contains(udid));
         let mut written = 0;
         for udid in booted {
@@ -155,6 +161,11 @@ impl Sampler {
         }
         written
     }
+}
+
+/// Whether `device` is among `only` (every device when there is no filter).
+fn wanted(only: Option<&[String]>, device: &str) -> bool {
+    only.is_none_or(|o| o.iter().any(|d| d == device))
 }
 
 /// The resident sampler's command for `adb`'s device: the adb binary's `shell`, which keeps the
@@ -189,9 +200,11 @@ fn app_row_samples(u: &Usage) -> Vec<(String, f64)> {
 
 /// A host report's rows: each running simulator and `emu`, and a simulator's apps. Returns the
 /// devices written.
-fn write_host(report: &Report, unix_ms: u64, sink: &dyn SeriesSink) -> usize {
+fn write_host(report: &Report, unix_ms: u64, only: Option<&[String]>, sink: &dyn SeriesSink) -> usize {
     let mut written = 0;
-    for d in report.devices.iter().filter(|d| matches!(d.kind, Some(Kind::Simulator | Kind::Emu)) && valid_device(&d.id)) {
+    for d in
+        report.devices.iter().filter(|d| matches!(d.kind, Some(Kind::Simulator | Kind::Emu)) && valid_device(&d.id) && wanted(only, &d.id))
+    {
         // The first pass has no interval to rate yet: its footprint is still a sample.
         sink.append(&d.id, unix_ms, &device_samples(d));
         let apps: Vec<(String, f64)> = d.apps.iter().flat_map(app_row_samples).collect();
@@ -271,7 +284,7 @@ mod tests {
     #[test]
     fn a_host_pass_writes_each_simulator_and_emu_and_the_apps_under_a_simulator() {
         let sink = Fake::default();
-        assert_eq!(write_host(&report(), 5_000, &sink), 2, "the stock emulator and an unnamed launchd_sim are not store devices");
+        assert_eq!(write_host(&report(), 5_000, None, &sink), 2, "the stock emulator and an unnamed launchd_sim are not store devices");
         let fixed = sink.fixed.lock().expect("lock");
         let sim = fixed.iter().find(|r| r.0 == UDID).expect("simulator");
         let get = |rows: &[(String, f64)], m: &str| rows.iter().find(|r| r.0 == m).map(|r| r.1);
@@ -386,7 +399,7 @@ mod tests {
         let mut written = 0;
         for _ in 0..3 {
             loop {
-                let n = sampler.record_android(&mut s, 1, Instant::now(), &sink);
+                let n = sampler.record_android(&mut s, 1, Instant::now(), None, &sink);
                 if n > 0 {
                     written += n;
                     break;
@@ -405,6 +418,45 @@ mod tests {
         let calls = adb.calls();
         assert_eq!(calls.iter().filter(|c| c.contains("while :; do ps -A")).count(), 1, "one resident shell: {calls:?}");
         assert!(!calls.iter().any(|c| c.contains("shell ps -A -o PID,PPID,NAME; echo @stat")), "no one-shot call: {calls:?}");
+    }
+
+    #[test]
+    fn a_host_pass_limited_to_a_device_writes_only_that_device() {
+        let sink = Fake::default();
+        assert_eq!(write_host(&report(), 5_000, Some(&["other".to_owned()]), &sink), 0);
+        assert_eq!(write_host(&report(), 5_000, Some(&[UDID.to_owned()]), &sink), 1);
+        assert!(sink.fixed.lock().expect("lock").iter().all(|r| r.0 == UDID));
+    }
+
+    #[test]
+    fn the_device_filter_matches_listed_devices_or_all_without_one() {
+        let only = ["emulator-5554".to_owned()];
+        assert!(wanted(None, "emulator-5556"));
+        assert!(wanted(Some(&only), "emulator-5554"));
+        assert!(!wanted(Some(&only), "emulator-5556"));
+        assert!(!wanted(Some(&[]), "emulator-5554"));
+    }
+
+    /// A booted AVD outside the filter is never read: no sampler state, no adb call.
+    #[cfg(unix)]
+    #[test]
+    fn a_booted_avd_outside_the_filter_is_not_read() {
+        let root = sim_core::scratch::Scratch::short("sa-app-series-only");
+        let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        android.running_dir = Some(root.join("running"));
+        android.create("phone", "system-images;android-36;google_apis;x86_64", None).expect("create");
+        let adb = sim_android::testing::fake_adb(&android);
+        let _emulator = sim_android::testing::fake_emulator(&android, "phone");
+        let mut s = Session::with_android(android);
+        let mut sampler = Sampler::default();
+        let only = ["emulator-9999".to_owned()];
+        assert_eq!(sampler.record_android(&mut s, 1, Instant::now(), Some(&only), &Fake::default()), 0);
+        assert!(sampler.android.is_empty(), "the phone is not tracked");
+        assert!(adb.calls().is_empty(), "{:?}", adb.calls());
     }
 
     #[test]

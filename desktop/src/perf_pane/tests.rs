@@ -655,4 +655,59 @@ mod sampling {
         let snap = Snapshot::build("d", "b".into(), &rules(), Platform::Android, Range::DEFAULT, &answers, 1_000_000);
         assert_eq!((snap.line.verdict, snap.line.text.as_str()), (Verdict::NotEvaluated, "Collecting…"));
     }
+
+    fn few(rule: &str, metric: &str, samples: u64) -> Value {
+        json!({"rule": rule, "metric": metric, "verdict": "not_evaluated", "samples": samples,
+            "reason": format!("too few samples: {samples} of `{metric}` in the window, under 10 (`min_samples`)")})
+    }
+
+    #[test]
+    fn too_few_samples_say_collecting_with_the_count_not_not_evaluated() {
+        let l = line(&Ok(
+            json!({"results": [few("frames.fps p50 >= 55 error", "frames.fps", 4), few("cpu.pct mean <= 80 warning", "cpu.pct", 3)]}),
+        ));
+        assert_eq!(l.verdict, Verdict::NotEvaluated);
+        assert_eq!(l.text, "Collecting… 4 of 10 samples before the budget is judged");
+        // A rule that can't be judged for another reason still leads with it.
+        let other = json!({"rule": "frames.fps p50 >= 55 error", "verdict": "not_evaluated", "reason": "an Android-only metric"});
+        assert!(line(&Ok(json!({"results": [few("a", "cpu.pct", 4), other]}))).text.starts_with("Not evaluated"));
+        // Enough samples judge it.
+        let judged = line(&Ok(json!({"results": [outcome("frames.fps p50 >= 55 error", "pass", 60.0, 55.0)]})));
+        assert_eq!(judged.verdict, Verdict::Pass);
+    }
+
+    fn series_with(metric: &str, n: i64) -> Value {
+        let pts: Vec<Value> =
+            (0..n).map(|i| json!({"t": NOW - i * 1000, "min": 1.0, "max": 1.0, "mean": 1.0, "p95": 1.0, "count": 1})).collect();
+        json!({"to": NOW, "records": [], "series": [{"metric": metric, "unit": "%", "points": pts}]})
+    }
+
+    fn build(check: Value, series: Value) -> Snapshot {
+        Snapshot::build("d", "b".into(), &rules(), Platform::Ios, Range::DEFAULT, &Answers::new(Ok(check), Ok(series)), NOW)
+    }
+
+    fn missing(metric: &str, reason: &str) -> Value {
+        json!({"rule": format!("{metric} mean <= 1"), "metric": metric, "verdict": "not_evaluated", "reason": reason})
+    }
+
+    #[test]
+    fn a_chart_with_no_readable_source_says_so_alone() {
+        let nothing = "no `frames.fps` samples in the window: nothing recorded it";
+        let check = json!({"results": [missing("frames.fps", nothing), outcome("cpu.pct mean <= 80 warning", "pass", 1.0, 80.0)]});
+        let snap = build(check.clone(), series_with("cpu.pct", 20));
+        let by = |m: &str| snap.charts.iter().find(|c| c.metric == m).expect("chart").unreadable.clone();
+        assert_eq!(by("frames.fps").as_deref(), Some("this device reports no samples of it"));
+        assert_eq!(by("cpu.pct"), None, "the chart with a series is drawn as ever");
+        // Nothing sampled anywhere is only not recorded yet: no chart claims it can't be read.
+        let yet = build(check, json!({"series": [], "to": NOW}));
+        assert!(yet.charts.iter().all(|c| c.unreadable.is_none()), "{:?}", yet.charts);
+    }
+
+    #[test]
+    fn a_platform_gap_is_named_before_any_sample() {
+        let why = "`frames.fps`: an Android-only metric: iOS devices don't record it";
+        let snap = build(json!({"results": [missing("frames.fps", why)]}), json!({"series": [], "to": NOW}));
+        let c = snap.charts.iter().find(|c| c.metric == "frames.fps").expect("chart");
+        assert_eq!(c.unreadable.as_deref(), Some("an Android-only metric: iOS devices don't record it"));
+    }
 }
