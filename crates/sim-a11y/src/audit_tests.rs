@@ -469,3 +469,27 @@ fn a_back_button_listed_after_a_full_screen_scroller_is_still_a_jump() {
     let r = audit(&group("0", vec![scroller, back]), Some(1.0));
     assert_eq!(of(&r, Rule::FocusOrder), [("0.1", "Reading order jumps up the screen from b to this element")]);
 }
+
+#[test]
+fn a_row_scrolled_out_of_its_list_is_not_audited() {
+    // Two small buttons in a list (y 840 to 2340): one on screen, one scrolled up over the content
+    // above the list (#4190). Only the one on screen is judged.
+    let mut list = A11yNode::new(Role::List);
+    list.id = "0.0".into();
+    list.bounds = Some(Bounds { x: 0, y: 840, width: 1200, height: 1500 });
+    list.children = vec![button("0.0.0", 60, 491, 60, 60), button("0.0.1", 60, 1000, 60, 60)];
+    let mut root = A11yNode::new(Role::Application);
+    root.id = "0".into();
+    root.bounds = Some(Bounds { x: 0, y: 0, width: 1206, height: 2622 });
+    root.children = vec![list];
+    let small = |root: &A11yNode| {
+        let r = audit(root, Some(3.0));
+        of(&r, Rule::TouchTargetTooSmall).into_iter().map(|(id, _)| id.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(small(&root), ["0.0.0", "0.0.1"], "read as it was before #4190");
+    crate::mark_clipped(&mut root);
+    assert_eq!(small(&root), ["0.0.1"]);
+    let mut nodes = Vec::new();
+    collect(&root, &mut nodes);
+    assert!(nodes.iter().all(|n| n.id != "0.0.0"), "contrast walks the same nodes");
+}

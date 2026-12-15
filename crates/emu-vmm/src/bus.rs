@@ -279,6 +279,7 @@ pub fn region_name(base: u64) -> String {
             ROTARY => "rotary",
             MOUSE => "mouse",
             TOUCHPAD => "touchpad",
+            STYLUS => "stylus",
             VSOCK => "vsock",
             RNG => "rng",
             NET => "net",

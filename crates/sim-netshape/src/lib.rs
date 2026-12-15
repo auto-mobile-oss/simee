@@ -119,6 +119,14 @@ pub struct Profile {
     pub rules: Vec<Rule>,
 }
 
+/// The largest `loss_pct`.
+pub const MAX_LOSS_PCT: u32 = 100;
+
+/// `loss_pct` is a percentage of connections: 0 to 100.
+pub fn check_loss(loss_pct: u32) -> Result<(), String> {
+    if loss_pct > MAX_LOSS_PCT { Err(format!("`loss_pct` {loss_pct} is out of range; it takes 0 to {MAX_LOSS_PCT}")) } else { Ok(()) }
+}
+
 /// A per-host override. `pattern` is a hostname suffix (`example.com` also matches
 /// `api.example.com`), an address or CIDR (`10.0.0.0/8`, `2001:db8::/32`), or `*`. Unset fields keep
 /// the base profile's values.
@@ -134,6 +142,14 @@ pub struct Rule {
 }
 
 impl Rule {
+    /// Refuses a rule that names no host or an out-of-range value (`loss_pct` is a percentage).
+    pub fn check(&self) -> Result<(), String> {
+        if self.pattern.trim().is_empty() {
+            return Err("a rule needs a `pattern` (a host suffix, an address or CIDR, or `*`)".into());
+        }
+        check_loss(self.loss_pct.unwrap_or(0))
+    }
+
     /// Whether this rule applies to `host` (a name or an address literal).
     pub fn matches(&self, host: &str) -> bool {
         let pat = self.pattern.trim();
@@ -229,6 +245,12 @@ impl Profile {
         s
     }
 
+    /// Refuses a profile with an out-of-range value, or a rule without a pattern.
+    pub fn check(&self) -> Result<(), String> {
+        check_loss(self.loss_pct)?;
+        self.rules.iter().enumerate().try_for_each(|(i, r)| r.check().map_err(|e| format!("rules[{i}]: {e}")))
+    }
+
     /// Parses the file format back (unknown keys ignored).
     pub fn from_conf(text: &str) -> Self {
         let mut p = Profile::default();
@@ -275,16 +297,35 @@ pub fn cache_dir() -> PathBuf {
     home.join("Library/Caches/simee/netshape")
 }
 
+/// Where per-device profiles live: `netshape/` under simee's state directory (`SIMEE_STATE_DIR`
+/// honored), else the cache directory when the host has no state directory.
+pub fn profiles_dir() -> PathBuf {
+    sim_core::state_dir::state_dir().map_or_else(cache_dir, |d| d.join("netshape"))
+}
+
 /// The profile file for a device.
 pub fn profile_path(udid: &str) -> PathBuf {
-    cache_dir().join(format!("{udid}.conf"))
+    profiles_dir().join(format!("{udid}.conf"))
+}
+
+/// Removes a device's profile (and the one an older simee wrote in the cache directory); a file
+/// that isn't there is fine.
+pub fn remove_profile(udid: &str) -> Result<(), String> {
+    for path in [profile_path(udid), cache_dir().join(format!("{udid}.conf"))] {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+    Ok(())
 }
 
 /// Writes a device's profile; running injected apps pick it up within a quarter second.
 pub fn write_profile(udid: &str, profile: &Profile) -> Result<PathBuf, String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path = profile_path(udid);
-    std::fs::create_dir_all(cache_dir()).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(profiles_dir()).map_err(|e| e.to_string())?;
     // A name of this write's own: two writers of one profile at once each rename a whole file.
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_extension(format!("tmp.{}.{n}", std::process::id()));
@@ -392,6 +433,32 @@ pub fn launch_env(udid: &str, dylib: &Path) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loss_over_100_and_a_rule_without_a_pattern_are_refused() {
+        assert!(Profile { loss_pct: 100, ..Profile::default() }.check().is_ok());
+        let err = Profile { loss_pct: 150, ..Profile::default() }.check().expect_err("150");
+        assert!(err.contains("`loss_pct`") && err.contains("0 to 100"), "{err}");
+        let rule = |pattern: &str, loss: Option<u32>| Rule { pattern: pattern.into(), loss_pct: loss, ..Rule::default() };
+        assert!(Profile { rules: vec![rule("example.com", Some(100))], ..Profile::default() }.check().is_ok());
+        let err = Profile { rules: vec![rule("a.com", None), rule("  ", None)], ..Profile::default() }.check().expect_err("blank");
+        assert!(err.starts_with("rules[1]:") && err.contains("`pattern`"), "{err}");
+        let err = Profile { rules: vec![rule("a.com", Some(101))], ..Profile::default() }.check().expect_err("rule loss");
+        assert!(err.contains("rules[0]") && err.contains("0 to 100"), "{err}");
+    }
+
+    #[test]
+    fn a_profile_lives_under_the_state_dir_and_is_removed_with_its_device() {
+        let dir = std::env::temp_dir().join(format!("simee-netshape-state-{}", std::process::id()));
+        sim_core::state_dir::use_state_dir(dir.clone()).expect("the only test that names a state dir");
+        let path = write_profile("UDID-1", &Profile { latency_ms: 5, ..Profile::default() }).expect("write");
+        assert_eq!(path, dir.join("netshape/UDID-1.conf"));
+        assert_eq!(read_profile("UDID-1").latency_ms, 5);
+        remove_profile("UDID-1").expect("remove");
+        assert!(!path.exists());
+        remove_profile("UDID-1").expect("removing twice is fine");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     // DYLD_INSERT_LIBRARIES holds the device's unix paths; a Windows cache dir's `\\` isn't one.
     #[cfg(unix)]

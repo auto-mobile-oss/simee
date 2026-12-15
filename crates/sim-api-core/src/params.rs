@@ -125,7 +125,8 @@ pub fn volume_level(p: &Value) -> Result<u8, String> {
     match p.get("level") {
         None | Some(Value::Null) => Err("missing number parameter `level`".into()),
         Some(v) => {
-            v.as_u64().map(|n| n.min(100) as u8).ok_or_else(|| format!("invalid `level`: {v} is not a whole number; it takes 0 to 100"))
+            let n = v.as_u64().ok_or_else(|| format!("invalid `level`: {v} is not a whole number; it takes 0 to 100"))?;
+            u8::try_from(n).ok().filter(|n| *n <= 100).ok_or_else(|| format!("invalid `level`: {n} is out of range; it takes 0 to 100"))
         }
     }
 }
@@ -252,31 +253,41 @@ pub fn shape_profile(p: &Value, base: sim_netshape::Profile) -> Result<sim_netsh
         Some(name) => sim_netshape::Profile::preset(name).ok_or_else(|| format!("unknown preset `{name}`"))?,
         None => base,
     };
-    let num = |key: &str| p.get(key).and_then(Value::as_u64);
+    // A number that isn't a whole, non-negative one is refused, not ignored.
+    let num = |key: &str| -> Result<Option<u64>, String> {
+        match p.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v.as_u64().map(Some).ok_or_else(|| format!("`{key}` must be a whole number of 0 or more, not {v}")),
+        }
+    };
+    let num32 = |key: &str| -> Result<Option<u32>, String> {
+        num(key)?.map(|v| u32::try_from(v).map_err(|_| format!("`{key}` {v} is out of range"))).transpose()
+    };
     if let Some(v) = p.get("offline").and_then(Value::as_bool) {
         profile.offline = v;
     }
-    if let Some(v) = num("latency_ms") {
-        profile.latency_ms = v as u32;
+    if let Some(v) = num32("latency_ms")? {
+        profile.latency_ms = v;
     }
-    if let Some(v) = num("down_kbps") {
-        profile.down_kbps = v as u32;
+    if let Some(v) = num32("down_kbps")? {
+        profile.down_kbps = v;
     }
-    if let Some(v) = num("up_kbps") {
-        profile.up_kbps = v as u32;
+    if let Some(v) = num32("up_kbps")? {
+        profile.up_kbps = v;
     }
-    if let Some(v) = num("loss_pct") {
-        profile.loss_pct = (v as u32).min(100);
+    if let Some(v) = num32("loss_pct")? {
+        profile.loss_pct = v;
     }
-    if let Some(v) = num("port_base") {
-        profile.port_base = u16::try_from(v).map_err(err)?;
+    if let Some(v) = num("port_base")? {
+        profile.port_base = u16::try_from(v).map_err(|_| format!("`port_base` {v} is out of range; it takes 0 to 65535"))?;
     }
-    if let Some(v) = num("port_count") {
-        profile.port_count = u16::try_from(v).map_err(err)?;
+    if let Some(v) = num("port_count")? {
+        profile.port_count = u16::try_from(v).map_err(|_| format!("`port_count` {v} is out of range; it takes 0 to 65535"))?;
     }
     if let Some(rules) = p.get("rules") {
         profile.rules = serde_json::from_value(rules.clone()).map_err(|e| format!("bad rules: {e}"))?;
     }
+    profile.check()?;
     Ok(profile)
 }
 
@@ -954,7 +965,7 @@ mod tests {
         assert_eq!(shape_profile(&json!({}), base.clone()), Ok(base.clone()), "nothing asked keeps the base");
         assert_eq!(shape_profile(&json!({"preset": "3g"}), base.clone()), Ok(Profile::preset("3g").expect("3g")));
         let p = shape_profile(
-            &json!({"preset": "lte", "latency_ms": 80, "up_kbps": 1, "loss_pct": 400, "offline": true, "port_base": 40000, "port_count": 10}),
+            &json!({"preset": "lte", "latency_ms": 80, "up_kbps": 1, "loss_pct": 100, "offline": true, "port_base": 40000, "port_count": 10}),
             base.clone(),
         )
         .expect("profile");
@@ -976,6 +987,37 @@ mod tests {
         assert_eq!(shape_profile(&json!({"preset": "warp"}), base.clone()), Err("unknown preset `warp`".into()));
         assert!(shape_profile(&json!({"port_base": 70000}), base.clone()).is_err());
         assert!(shape_profile(&json!({"rules": "x"}), base).expect_err("bad rules").starts_with("bad rules: "));
+    }
+
+    /// A value out of range, a negative or fractional one and a rule without a pattern are refused,
+    /// never clamped, ignored or dropped (#4192).
+    #[test]
+    fn the_shape_profile_refuses_what_it_would_have_clamped_or_dropped() {
+        use sim_netshape::Profile;
+        let refused = |p: Value| shape_profile(&p, Profile::default()).expect_err("refused");
+        let err = refused(json!({"loss_pct": 150}));
+        assert!(err.contains("`loss_pct`") && err.contains("0 to 100"), "{err}");
+        assert!(refused(json!({"latency_ms": -5})).contains("`latency_ms` must be a whole number"));
+        assert!(refused(json!({"down_kbps": 1.5})).contains("`down_kbps`"));
+        assert!(refused(json!({"up_kbps": "fast"})).contains("`up_kbps`"));
+        assert!(refused(json!({"loss_pct": 5_000_000_000u64})).contains("out of range"));
+        assert!(refused(json!({"port_base": 70000})).contains("0 to 65535"));
+        assert!(refused(json!({"rules": [{"offline": true}]})).contains("`pattern`"));
+        assert!(refused(json!({"rules": [{"pattern": "", "offline": true}]})).contains("rules[0]"));
+        assert!(refused(json!({"rules": [{"pattern": "a.com", "loss_pct": 101}]})).contains("0 to 100"));
+        // Neighbors that stay valid: the edges, and null as absent.
+        let ok = shape_profile(&json!({"loss_pct": 100, "latency_ms": 0, "down_kbps": null}), Profile::default()).expect("edges");
+        assert_eq!((ok.loss_pct, ok.latency_ms), (100, 0));
+    }
+
+    #[test]
+    fn the_volume_level_takes_0_to_100() {
+        assert_eq!(volume_level(&json!({"level": 0})), Ok(0));
+        assert_eq!(volume_level(&json!({"level": 100})), Ok(100));
+        assert!(volume_level(&json!({"level": 150})).expect_err("150").contains("0 to 100"));
+        assert!(volume_level(&json!({"level": 300})).expect_err("300").contains("out of range"));
+        assert!(volume_level(&json!({"level": -1})).expect_err("-1").contains("0 to 100"));
+        assert!(volume_level(&json!({})).is_err());
     }
 
     // Unix paths; device sets are iOS (macOS) only.

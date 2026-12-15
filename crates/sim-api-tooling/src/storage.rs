@@ -90,14 +90,6 @@ fn known_keys(p: &Value) -> Result<(), String> {
     let Some(fields) = p.as_object() else {
         return Err("`reclaim`'s parameters are an object: a rule (`items`, `unused_days`, `orphaned`, ...) and `dry_run`".into());
     };
-    // Every CLI call says its iOS device set (#409). A reclaim reads every set the inventory lists
-    // and can't be limited to one, so only the default set's empty `set` passes.
-    if let Some(set) = fields.get("set").filter(|v| !v.is_null() && v.as_str() != Some("")) {
-        return Err(format!(
-            "`reclaim` selects across every device set the inventory lists and can't be limited to the set {set}: run it without \
-             `--set` or SIMEE_IOS_DEVICE_SET, or name the devices in `items`; nothing was selected"
-        ));
-    }
     let known = |k: &str| Rule::KEYS.contains(&k) || RUN_KEYS.contains(&k) || k == "set";
     let unknown: Vec<&str> = fields.keys().map(String::as_str).filter(|k| !known(k)).collect();
     let Some(first) = unknown.first() else { return Ok(()) };
@@ -148,12 +140,42 @@ pub fn reclaim_options(p: &Value) -> Result<Options, String> {
             "nothing selected: name `items` or a rule (`unused_days`, `orphaned`, `broken`, `created_by`, `trim` or `dedupe`)".into()
         );
     }
+    refuse_set_for_ios_rule(p, &rule)?;
     Ok(Options {
         rule,
         dry_run: opt_bool(p, "dry_run")?.unwrap_or(true),
         plan_token: str_param(p, "plan_token").map(str::to_owned),
         confirm: opt_bool(p, "confirm")?.unwrap_or(false),
     })
+}
+
+/// Every CLI call says its iOS device set (#409). A reclaim reads every set the inventory lists
+/// and can't be limited to one, so a rule that could select iOS devices refuses a set other than
+/// the default's empty `set`. An Android-only rule, or named `items` alone, selects nothing the set
+/// could have narrowed (#4186). Runs after every other parameter is checked.
+fn refuse_set_for_ios_rule(p: &Value, rule: &Rule) -> Result<(), String> {
+    let Some(set) = p.get("set").filter(|v| !v.is_null() && v.as_str() != Some("")) else { return Ok(()) };
+    let named_only = !rule.items.is_empty()
+        && rule.unused_days.is_none()
+        && !rule.orphaned
+        && !rule.broken
+        && rule.created_by.is_none()
+        && !rule.trim
+        && !rule.dedupe;
+    if rule.platform == Some(Platform::Android) || named_only {
+        return Ok(());
+    }
+    Err(format!(
+        "`reclaim` selects across every device set the inventory lists and can't be limited to the set {set}: run it without \
+         `--set` or SIMEE_IOS_DEVICE_SET, set `platform` to android, or name the devices in `items`; nothing was selected"
+    ))
+}
+
+/// The AVD homes whose stubs `reclaim` may remove: those that exist and aren't scanned only to
+/// protect what their AVDs use (a default home beside another `ANDROID_AVD_HOME`, #4186).
+fn stub_homes(inv: &Value) -> Vec<&str> {
+    let homes = inv["avd_homes"].as_array().into_iter().flatten();
+    homes.filter(|h| h["exists"] == true && h["reference_only"] != true).filter_map(|h| h["path"].as_str()).collect()
 }
 
 /// `storage`: every item, totals by kind, and one-click suggestions; `sizes: false` lists them
@@ -351,8 +373,7 @@ fn gather_sized(s: &mut dyn crate::Ctx, platform: Option<Platform>, sizes: bool)
     if platform != Some(Platform::Ios) {
         // A `.ini` whose directory is gone: the inventory lists it as an AVD at a missing path;
         // here it is the stub it is (the `.ini`, which is all there is to remove).
-        let homes = inv["avd_homes"].as_array().into_iter().flatten().filter(|h| h["exists"] == true).filter_map(|h| h["path"].as_str());
-        let mut dangling: Vec<Item> = homes.flat_map(|h| dangling_inis(Path::new(h))).collect();
+        let mut dangling: Vec<Item> = stub_homes(&inv).into_iter().flat_map(|h| dangling_inis(Path::new(h))).collect();
         // Whether something runs it is the inventory's running check of the AVD the `.ini` names
         // (an advertisement or a held lock); one the inventory doesn't list stays unknown, kept.
         for d in &mut dangling {

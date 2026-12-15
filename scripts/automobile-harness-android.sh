@@ -8,7 +8,17 @@
 #
 # --gate runs it under the no-adb/no-simctl gate (scripts/automobile-gate.sh) and fails on any escaped call.
 # The checkout is the argument, else $AUTO_MOBILE_DIR, else ../auto-mobile, and runs from source (bun src/index.ts).
-# HARNESS_ONLY=<regex> limits the run to matching tool lines.
+# HARNESS_ONLY=<regex> limits the run to matching tool lines (the method steps' lines start with
+# `simee:<methods>`, so HARNESS_ONLY='^simee:' runs only them).
+#
+# Method steps (#3466, scripts/automobile-method-steps.sh): after the tool list, one step per simee
+# method AutoMobile should call instead of adb (key, ime, settings, launch extras, app ops, users,
+# content, screen_lock, observe on the stock path). Each passes only when simee's call trace
+# (SIMEE_CALL_TRACE, set here to <logs>/simee-calls.jsonl before AutoMobile's daemon starts so the
+# simee it runs inherits it) shows the method ran and the gate log gained nothing. A tool
+# AutoMobile doesn't have yet is `missing`. They count toward the exit status only under --gate;
+# without it they are reported as `(not gated)`. A daemon joined through AM_DAEMON_ENV, or a
+# `simee serve` already running, has its own environment: set SIMEE_CALL_TRACE there.
 #
 # Fixture apps (ondevice/android, docs/development.md "On-device projects"): an attached device
 # gets the APKs `scripts/ondevice-build.sh android` wrote to $SIMEE_FIXTURES_DIR (default
@@ -84,15 +94,28 @@ install_fixtures() {
 [[ "$target" == @* ]] || install_fixtures "$target"
 
 log=$(mktemp -d "${TMPDIR:-/tmp}/simee-am-run.XXXXXX")
+export SIMEE_CALL_TRACE=${SIMEE_CALL_TRACE:-$log/simee-calls.jsonl}
+# The trace is written by the process that runs a call: a running `simee serve` would take the calls
+# (SIMEE_CALL_TRACE is not part of the forward handshake), so every call runs in its own process.
+export SIMEE_IN_PROCESS=1
 # shellcheck source=automobile-daemon.sh
 . "$repo/scripts/automobile-daemon.sh"
 session=
+simee_bin=${SIMEE:-$repo/target/release/simee}
+[ -x "$simee_bin" ] || simee_bin=$(command -v simee || echo "$simee_bin")
+# The device the method steps run on, and whether the screen_lock step's PIN may still be set.
+step_device=$target
+lock_open=
 cleanup() {
+  # shellcheck disable=SC2015
+  [ -z "$lock_open" ] || method_step_clear_lock "$simee_bin" "$step_device" || true
   am_release "$session"
   am_daemon_down
   echo "logs: $log (coverage: $log/coverage.tsv)"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 am_daemon_up "$am_dir"
 
 echo "== ${acquire[*]}"
@@ -102,6 +125,10 @@ out=$(am "${acquire[@]}" 2>&1) || {
   exit 1
 }
 echo "$out" | tail -15
+if [[ "$target" == @* ]]; then
+  step_device=$(echo "$out" | grep -oE 'emulator-[0-9]+' | head -1 || true)
+  step_device=${step_device:-${target#@}}
+fi
 session=$(echo "$out" | grep -oE 'sessionUuid[^0-9a-f]*[0-9a-f-]{36}' | head -1 | grep -oE '[0-9a-f-]{36}' || true)
 [ -n "$session" ] || {
   echo "no session minted" >&2
@@ -188,5 +215,74 @@ for line in "${tools[@]}"; do
   printf '%-40s %s %6d ms\n' "$line" "$result" "$ms"
   printf '%s\t%s\t%s\n' "$line" "$result" "$ms" >>"$log/coverage.tsv"
 done
-echo "== $pass passed, $fail failed"
+
+# The method steps (scripts/automobile-method-steps.sh, #3466).
+# shellcheck source=automobile-method-steps.sh
+. "$repo/scripts/automobile-method-steps.sh"
+gated=${SIMEE_GATE_LOG:-}
+missing=0
+ungated=0
+for row in "${method_steps[@]}"; do
+  methods=${row%%|*}
+  calls=${row#*|}
+  line="simee:$methods $calls"
+  if [ -n "${HARNESS_ONLY:-}" ] && ! [[ "$line" =~ $HARNESS_ONLY ]]; then continue; fi
+  step_out="$log/method-$(printf '%s' "$methods" | tr -c 'A-Za-z0-9' _).out"
+  : >"$step_out"
+  [ "$methods" != screen_lock ] || lock_open=1
+  trace_before=$(method_step_lines "$SIMEE_CALL_TRACE")
+  gate_before=$(method_step_lines "$gated")
+  t0=$(now_ms)
+  rc=0
+  user=
+  skipped=
+  while [ -n "$calls" ]; do
+    call=${calls%% ;; *}
+    if [ "$call" = "$calls" ]; then calls=; else calls=${calls#* ;; }; fi
+    if [[ "$call" == *'{user}'* ]] && [ -z "$user" ]; then
+      # No user id came back from `users create`: a call with no id has no meaning (a remove with
+      # none must never run), so skip it and fail the step.
+      printf '$ %s\nskipped: users create returned no userId\n' "$call" >>"$step_out"
+      [ "$rc" -ne 0 ] || rc=1
+      skipped="a call needing {user} was skipped: users create returned no userId"
+      continue
+    fi
+    call=${call//\{user\}/$user}
+    read -r -a argv <<<"$call"
+    # Every call runs even after one fails, so a step's cleanup (remove the user, clear the PIN)
+    # still happens; the first failure is the step's.
+    one_rc=0
+    one=$(am --session-uuid "$session" "${argv[@]}" 2>&1) || one_rc=$?
+    printf '$ %s\n%s\n' "$call" "$one" >>"$step_out"
+    [ "$rc" -ne 0 ] || rc=$one_rc
+    [ -n "$user" ] || user=$(method_step_user "$step_out" || true)
+  done
+  verdict=$(method_step_verdict "$methods" "$rc" "$step_out" "$SIMEE_CALL_TRACE" "$trace_before" "$gated" "$gate_before" "$([[ "$step_device" == emulator-* ]] && echo "$step_device")")
+  [ -z "$skipped" ] || [[ "$verdict" == missing* ]] || verdict="fail: $skipped"
+  if [ "$methods" = screen_lock ]; then
+    # AutoMobile's own second call should have cleared the PIN; if the step isn't clean, clear it ourselves.
+    [ "$verdict" = pass ] || method_step_clear_lock "$simee_bin" "$step_device"
+    lock_open=
+  fi
+  ms=$(($(now_ms) - t0))
+  case $verdict in
+    pass)
+      result=pass
+      pass=$((pass + 1))
+      ;;
+    missing*)
+      result=missing
+      missing=$((missing + 1))
+      ;;
+    *) result=fail ;;
+  esac
+  if [ "$result" != pass ]; then
+    if [ -n "$gated" ]; then fail=$((fail + 1)); else ungated=$((ungated + 1)); fi
+  fi
+  printf '%-40s %s %6d ms  %s%s\n' "simee:$methods" "$result" "$ms" "${verdict#pass}" "$([ -n "$gated" ] || [ "$result" = pass ] || echo ' (not gated)')"
+  printf '%s\t%s\t%s\n' "simee:$methods" "$result" "$ms" >>"$log/coverage.tsv"
+done
+note="$missing method steps missing an AutoMobile tool"
+[ "$ungated" -eq 0 ] || note="$note, $ungated not gated (--gate counts them)"
+echo "== $pass passed, $fail failed ($note)"
 [ "$fail" -eq 0 ]

@@ -65,7 +65,7 @@ naming them. On Linux and Windows the MP4 needs a build with the `openh264` feat
 
 A `scene` step's `action` is a change a `scene_play` step makes (`yaw`, `spin`, `focus`, `flip`,
 `zoom`, `view`, ...); its `with` gives `duration_ms` and `ease`, and the change's value as `value`
-(`degrees` for `spin`, `target` for `focus`, default `screen`; `flip` and `reset` default to true).
+(`degrees` for `yaw` and `spin`; a `spin` is in-plane and turns in quarters, so its degrees must be a multiple of 90; `target` for `focus`, default `screen`; `flip` and `reset` default to true).
 Window steps and the camera rig are not drawn yet.
 
 ## Action checks
