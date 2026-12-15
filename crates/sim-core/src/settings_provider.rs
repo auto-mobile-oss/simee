@@ -314,7 +314,7 @@ impl std::fmt::Display for AgentError {
 
 impl AgentError {
     /// Whether the agent's cached binders are dead (#4183): the system server restarted under it (a
-    /// `locale` change does that), so a call answers `DeadObjectException` before any service ran
+    /// `locale` change does that), so a call answers `DeadObjectException` (or the `DeadSystemException` a framework call makes of it) before any service ran
     /// it, and a fresh agent can send the request again. A failure the agent says came after the
     /// command ran (`(after the command ran)`) is never stale: the change was made, and sending it
     /// again, or running stock, would make it twice.
@@ -325,7 +325,7 @@ impl AgentError {
 
 /// [`AgentError::is_stale`] for an error's text.
 pub fn is_stale_text(text: &str) -> bool {
-    text.contains("DeadObjectException") && !text.contains(RAN)
+    (text.contains("DeadObjectException") || text.contains("DeadSystemException")) && !text.contains(RAN)
 }
 
 /// What the agent's error says when the command had already run.
@@ -536,7 +536,12 @@ mod tests {
         assert_eq!(refused.to_string(), "the settings agent: SecurityException: no");
         assert!(matches!(agent_reply(""), Err(AgentError::Malformed(_))));
         assert!(matches!(agent_reply("{}"), Err(AgentError::Malformed(_))));
-        for dead in ["DeadObjectException", "put: android.os.DeadObjectException: null"] {
+        for dead in [
+            "DeadObjectException",
+            "put: android.os.DeadObjectException: null",
+            "current: android.os.DeadSystemException: The system died; earlier logs will point to the root cause",
+            "ime: android.os.DeadObjectException",
+        ] {
             assert!(AgentError::Refused(dead.into()).is_stale(), "{dead}");
         }
         // A call that raised isn't a dead binder, and a change that ran is never sent again.
