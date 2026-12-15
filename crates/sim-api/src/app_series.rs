@@ -314,7 +314,7 @@ mod tests {
     fn test_adb() -> sim_android::apps::Adb {
         sim_android::apps::Adb {
             adb: PathBuf::new(),
-            serial: "emulator-5554".into(),
+            serial: "pixel_8".into(),
             bundletool: None,
             pid_wait: Duration::from_secs(1),
             deadlines: sim_android::apps::Deadlines::default(),
@@ -371,7 +371,7 @@ mod tests {
         let cmd = stream_command(&adb).expect("command");
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(cmd.get_program(), "/sdk/platform-tools/adb");
-        assert_eq!(args[..3], ["-s", "emulator-5554", "shell"]);
+        assert_eq!(args[..3], ["-s", "pixel_8", "shell"]);
         assert!(args[3].contains("read -r -t 5 _"), "{}", args[3]);
         let native_only = sim_android::apps::Adb { adb: PathBuf::new(), ..test_adb() };
         assert!(stream_command(&native_only).is_err(), "simee's own client alone has no resident shell");
@@ -430,11 +430,11 @@ mod tests {
 
     #[test]
     fn the_device_filter_matches_listed_devices_or_all_without_one() {
-        let only = ["emulator-5554".to_owned()];
-        assert!(wanted(None, "emulator-5556"));
-        assert!(wanted(Some(&only), "emulator-5554"));
-        assert!(!wanted(Some(&only), "emulator-5556"));
-        assert!(!wanted(Some(&[]), "emulator-5554"));
+        let only = ["pixel_8".to_owned()];
+        assert!(wanted(None, "pixel_9"));
+        assert!(wanted(Some(&only), "pixel_8"));
+        assert!(!wanted(Some(&only), "pixel_9"));
+        assert!(!wanted(Some(&[]), "pixel_8"));
     }
 
     /// A booted AVD outside the filter is never read: no sampler state, no adb call.
@@ -453,7 +453,7 @@ mod tests {
         let _emulator = sim_android::testing::fake_emulator(&android, "phone");
         let mut s = Session::with_android(android);
         let mut sampler = Sampler::default();
-        let only = ["emulator-9999".to_owned()];
+        let only = ["pixel_9".to_owned()];
         assert_eq!(sampler.record_android(&mut s, 1, Instant::now(), Some(&only), &Fake::default()), 0);
         assert!(sampler.android.is_empty(), "the phone is not tracked");
         assert!(adb.calls().is_empty(), "{:?}", adb.calls());

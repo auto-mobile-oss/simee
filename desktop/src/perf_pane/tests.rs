@@ -692,15 +692,29 @@ mod sampling {
 
     #[test]
     fn a_chart_with_no_readable_source_says_so_alone() {
+        // Frames are sampled (long has points), but fps never shows up.
         let nothing = "no `frames.fps` samples in the window: nothing recorded it";
-        let check = json!({"results": [missing("frames.fps", nothing), outcome("cpu.pct mean <= 80 warning", "pass", 1.0, 80.0)]});
-        let snap = build(check.clone(), series_with("cpu.pct", 20));
+        let check = json!({"results": [missing("frames.fps", nothing), outcome("frames.long per_min <= 3 warning", "pass", 1.0, 3.0)]});
+        let snap = build(check.clone(), series_with("frames.long", 20));
         let by = |m: &str| snap.charts.iter().find(|c| c.metric == m).expect("chart").unreadable.clone();
         assert_eq!(by("frames.fps").as_deref(), Some("this device reports no samples of it"));
-        assert_eq!(by("cpu.pct"), None, "the chart with a series is drawn as ever");
+        assert_eq!(by("frames.long"), None, "the chart with a series is drawn as ever");
         // Nothing sampled anywhere is only not recorded yet: no chart claims it can't be read.
         let yet = build(check, json!({"series": [], "to": NOW}));
         assert!(yet.charts.iter().all(|c| c.unreadable.is_none()), "{:?}", yet.charts);
+    }
+
+    /// The pane's sampler records frames only: once they arrive, CPU is unrecorded, not unreadable,
+    /// and the line counts the frame samples instead of leading with CPU's reason.
+    #[test]
+    fn a_metric_the_pane_does_not_sample_is_not_unreadable_and_the_line_counts() {
+        let cpu = "no `cpu.pct` samples in the window: nothing recorded it";
+        let check = json!({"results": [few("frames.fps p50 >= 55 error", "frames.fps", 4), missing("cpu.pct", cpu)]});
+        let mut series = series_with("frames.fps", 4);
+        series["series"].as_array_mut().expect("series").push(json!({"metric": "cpu.pct", "points": []}));
+        let snap = build(check, series);
+        assert!(snap.charts.iter().all(|c| c.unreadable.is_none()), "{:?}", snap.charts);
+        assert_eq!(snap.line.text, "Collecting… 4 of 10 samples before the budget is judged");
     }
 
     #[test]

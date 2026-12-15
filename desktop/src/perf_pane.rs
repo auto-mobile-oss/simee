@@ -264,9 +264,16 @@ fn too_few(o: &Value) -> bool {
     o["verdict"] == "not_evaluated" && o["reason"].as_str().is_some_and(|r| r.starts_with("too few samples"))
 }
 
+/// Whether a rule is unjudged because nothing recorded its metric (the pane's sampler records
+/// frames only, so CPU has no samples here).
+fn unsampled(o: &Value) -> bool {
+    o["verdict"] == "not_evaluated" && o["reason"].as_str().is_some_and(|r| r.contains("nothing recorded it"))
+}
+
 /// Why `metric` has nothing to draw, when the check says it can't be read here: the platform
-/// doesn't record it, or the device is sampled (`sampled`: another chart has points) and this
-/// metric never shows up. Before any sample at all it is only not recorded yet.
+/// doesn't record it, or the frame sampler is running (`sampled`: a `frames.` chart has points)
+/// and this `frames.` metric never shows up. A metric the pane doesn't sample (CPU) is not
+/// unreadable, only unrecorded; before any sample at all everything is only not recorded yet.
 fn unreadable(check: &Result<Value, String>, metric: &str, sampled: bool) -> Option<String> {
     let v = check.as_ref().ok()?;
     let o = v["results"].as_array()?.iter().find(|o| o["metric"] == metric && o["verdict"] == "not_evaluated" && !too_few(o))?;
@@ -274,7 +281,7 @@ fn unreadable(check: &Result<Value, String>, metric: &str, sampled: bool) -> Opt
     if why.contains("-only metric") {
         return Some(why.trim_start_matches(&format!("`{metric}`: ")).to_owned());
     }
-    sampled.then(|| "this device reports no samples of it".to_owned())
+    (sampled && metric.starts_with("frames.")).then(|| "this device reports no samples of it".to_owned())
 }
 
 /// The line from a `perf_check` answer asked with `fail_on: "never"`, judged as `fail_on: error`.
@@ -299,7 +306,7 @@ pub fn line(check: &Result<Value, String>) -> Line {
         let bad: Vec<String> = with("fail").map(judged).collect();
         (Verdict::Fail, format!("Fail · {}{unjudged_note}", bad.join(", ")))
     } else if unjudged == results.len() {
-        if !results.is_empty() && results.iter().all(too_few) {
+        if results.iter().any(too_few) && results.iter().all(|o| too_few(o) || unsampled(o)) {
             // A sampler that just started: say how far it is, not that nothing was judged.
             let n = results.iter().filter_map(|o| o["samples"].as_u64()).max().unwrap_or(0);
             (Verdict::NotEvaluated, format!("Collecting… {n} of {MIN_SAMPLES} samples before the budget is judged"))
@@ -484,7 +491,7 @@ impl Snapshot {
                 metric,
             });
         }
-        let sampled = charts.iter().any(|c| !c.points.is_empty());
+        let sampled = charts.iter().any(|c| c.metric.starts_with("frames.") && !c.points.is_empty());
         for c in charts.iter_mut().filter(|c| c.last.is_none()) {
             c.unreadable = unreadable(&answers.check, &c.metric, sampled);
         }
