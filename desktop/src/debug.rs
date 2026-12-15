@@ -27,8 +27,9 @@ use crate::{Action, State};
 /// The lines of an Android device's guest log a window asks for: what it keeps on screen.
 const TAIL_LINES: usize = 200;
 
-/// How far back each follow read of an iOS device's log reaches: the lines since the last read
-/// (an interval ago), with margin for a slow read; [`crate::data::follow_log`] drops the shared ones.
+/// How far back each follow read of an iOS device's log reaches when it has no cursor (a server
+/// without `logs_watch` for iOS): the lines since the last read (an interval ago), with margin for a
+/// slow read; [`crate::data::follow_log`] drops the shared ones.
 const IOS_LOG_FOLLOW: &str = "15s";
 
 /// Seconds between an iOS device's process list reads while its pane shows.
@@ -215,6 +216,15 @@ pub struct Debug {
     /// next reads the process list (the window's clock); `None` until the pane's first check.
     ios_log_next: Option<f64>,
     proc_next: Option<f64>,
+    /// Where the iOS log's follow stands: `logs_watch`'s cursor, taken before the pane's first read
+    /// so that no line falls between the two. `None` follows by a window instead.
+    ios_cursor: Option<String>,
+    /// The window's clock at the latest [`Debug::due`], and when the process list was last read
+    /// (in it), for the "read N s ago" the list shows when it can't be live.
+    clock: f64,
+    proc_read: Option<f64>,
+    /// The clock when the process read out now was asked for.
+    proc_sent: f64,
     /// Process reads submitted and not yet back: no more are asked for meanwhile.
     proc_pending: usize,
     /// The last timed process read failed: the list shown is older than it looks.
@@ -599,8 +609,10 @@ impl Debug {
             self.log_view.logs.clear();
             self.log_view.log_on = false;
             self.ios_log_next = None;
+            self.ios_cursor = None;
             self.proc_next = None;
             self.proc_stale = false;
+            self.proc_read = None;
             self.flows.clear();
             self.requests.clear();
             self.prefs.clear();
@@ -638,6 +650,10 @@ impl Debug {
             PaneId::Logs => {
                 // The read that starts the kept stream; the pane follows it ([`Debug::due`]).
                 self.ios_log_next = None;
+                // The cursor first (the feed starts the stream), then the last 30 s: the lines
+                // both hold are dropped when the follow joins them.
+                self.ios_cursor = None;
+                self.submit(udid, Tag::Tail, "logs_watch", json!({}));
                 self.submit(udid, Tag::Logs, "logs", json!({"last": "30s", "stream": true}));
             }
             PaneId::Network => {
@@ -1123,6 +1139,7 @@ impl Debug {
 
     /// The pane on screen's own periodic reads ([`Debug::due`]).
     fn due_pane(&mut self, udid: &str, now: f64) -> Option<f64> {
+        self.clock = now;
         let log = self.android && matches!(self.pane, Some(PaneId::Logs | PaneId::Tools));
         if !log {
             self.log_view.log_on = false;
@@ -1132,6 +1149,7 @@ impl Debug {
         let procs = !self.android && matches!(self.pane, Some(PaneId::Processes | PaneId::Memory));
         if !ios_log {
             self.ios_log_next = None;
+            self.ios_cursor = None;
         }
         if !procs {
             self.proc_next = None;
@@ -1145,7 +1163,10 @@ impl Debug {
                     return Some(at - now);
                 }
                 if self.log_view.tail_pending == 0 {
-                    self.submit(udid, Tag::Tail, "logs", json!({"last": IOS_LOG_FOLLOW, "stream": true}));
+                    match self.ios_cursor.clone() {
+                        Some(cursor) => self.submit(udid, Tag::Tail, "logs_watch", json!({"cursor": cursor})),
+                        None => self.submit(udid, Tag::Tail, "logs", json!({"last": IOS_LOG_FOLLOW, "stream": true})),
+                    }
                 }
                 self.ios_log_next = Some(now + crate::requests::INTERVAL);
                 Some(crate::requests::INTERVAL)
@@ -1157,6 +1178,7 @@ impl Debug {
                     return Some(at - now);
                 }
                 if self.proc_pending == 0 {
+                    self.proc_sent = now;
                     self.submit(udid, Tag::ProcPoll, "processes", json!({}));
                 }
                 self.proc_next = Some(now + PROC_POLL);
@@ -1748,6 +1770,7 @@ impl Debug {
                     let fresh: Vec<Process> = parse(value);
                     self.processes = if quiet_procs { crate::data::follow_processes(&self.processes, fresh) } else { fresh };
                     self.proc_stale = false;
+                    self.proc_read = Some(if quiet_procs { self.proc_sent } else { self.clock });
                 }
                 Tag::Connections => {
                     let lookups = crate::requests::dns_rows(&value);
@@ -1759,6 +1782,17 @@ impl Debug {
                 Tag::Traffic => self.traffic = crate::requests::lenient_rows(value),
                 Tag::Containers => self.containers = parse(value),
                 Tag::Logs | Tag::Tail => {
+                    // `logs_watch`'s answer: the cursor to follow from, and the lines after the last. A
+                    // `missed` answer lost lines: the pane reads its last 30 s again to cover them.
+                    let value = if value.is_object() && value["cursor"].is_string() {
+                        self.ios_cursor = value["cursor"].as_str().map(str::to_owned);
+                        if value["missed"].as_bool() == Some(true) && tag == Tag::Tail {
+                            self.submit(&device, Tag::Tail, "logs", json!({"last": "30s", "stream": true}));
+                        }
+                        value["lines"].clone()
+                    } else {
+                        value
+                    };
                     let lines: Vec<String> = parse(value);
                     // A follow read of an iOS device's log adds to the lines shown.
                     let lines = if tag == Tag::Tail && !self.android {
@@ -2337,10 +2371,19 @@ pub fn storage_view<S: Queue>(d: &Debug, t: Theme) -> El {
     c
 }
 
+/// The Processes section's title: the count, and when a list that couldn't be read again was read.
+fn processes_title(d: &Debug) -> String {
+    let stale = match (d.proc_stale, d.proc_read) {
+        (true, Some(at)) => format!(", last read failed, read {} s ago", (d.clock - at).max(0.0).round()),
+        (true, None) => ", last read failed".to_owned(),
+        _ => String::new(),
+    };
+    format!("PROCESSES ({}{stale})", d.processes.len())
+}
+
 /// The Processes view: each with its pid, CPU and memory, and a terminate button.
 pub fn processes_view<S: Queue>(d: &Debug, t: Theme) -> El {
-    let stale = if d.proc_stale { ", last read failed" } else { "" };
-    let mut c = col().key("panel-processes").w_full().gap(2.0).child(section(&format!("PROCESSES ({}{stale})", d.processes.len()), t));
+    let mut c = col().key("panel-processes").w_full().gap(2.0).child(section(&processes_title(d), t));
     for (i, p) in d.processes.iter().take(200).enumerate() {
         let kill = icon_button(
             format!("kill-{i}"),
@@ -3278,7 +3321,7 @@ mod tests {
         }
         // Each pane loads its own data, and nothing else.
         for (pane, want) in [
-            (PaneId::Logs, &["logs"][..]),
+            (PaneId::Logs, &["logs", "logs_watch"][..]),
             (PaneId::Tools, &["ca_debug_state"]),
             (PaneId::Storage, &["containers"]),
             (PaneId::Processes, &["processes"]),
@@ -3707,8 +3750,21 @@ mod tests {
         calls.push((device.clone(), method.to_owned(), params.clone()));
         let proc = |pid: i32, cpu: f64| json!({"pid": pid, "ppid": 1, "cpu": cpu, "rss_kb": 10, "elapsed": "00:01", "name": format!("p{pid}"), "path": ""});
         match method {
-            // The first read is the 30 s window; each follow window overlaps what came before.
-            "logs" => Ok(json!((nth.saturating_sub(2)..=nth).map(|i| format!("line {i}")).collect::<Vec<_>>())),
+            // The cursor is taken first (`c0`); each follow from `c<n>` answers the one new line and `c<n+1>`.
+            // A `missed-` device's feed says lines were lost on its second follow.
+            "logs_watch" => match params["cursor"].as_str() {
+                None => Ok(json!({"cursor": "c0", "lines": []})),
+                Some(c) => {
+                    let n = c[1..].parse::<usize>().unwrap_or(0) + 1;
+                    let lost = device.starts_with("ios-live-missed") && n == 2;
+                    Ok(json!({"cursor": format!("c{n}"), "lines": [format!("line {n}")], "missed": lost}))
+                }
+            },
+            // The pane's own read, and the window a missed answer reads again: the newest three lines.
+            "logs" => {
+                let n = calls.iter().filter(|(d, m, p)| *d == device && m == "logs_watch" && p["cursor"].is_string()).count();
+                Ok(json!((n.saturating_sub(2)..=n).map(|i| format!("line {i}")).collect::<Vec<_>>()))
+            }
             "processes" if nth == 0 => Ok(json!([proc(1, 1.0), proc(2, 2.0), proc(3, 3.0)])),
             "processes" => Ok(json!([proc(9, 0.5), proc(3, 4.0), proc(1, 1.5)])),
             _ => Ok(json!([])),
@@ -3735,7 +3791,10 @@ mod tests {
         let dev = "ios-live-log";
         let mut d = live_window(dev, PaneId::Logs);
         assert_eq!(d.log_view.logs, ["line 0"]);
-        assert_eq!(LIVE_CALLS.lock().expect("calls").iter().find(|(x, ..)| x == dev).map(|c| c.2["stream"].clone()), Some(json!(true)));
+        let first = |method: &str| LIVE_CALLS.lock().expect("calls").iter().find(|(x, m, _)| x == dev && m == method).map(|c| c.2.clone());
+        assert_eq!(first("logs").map(|p| p["stream"].clone()), Some(json!(true)), "the first read asked for the kept stream");
+        assert_eq!(first("logs_watch").map(|p| p["cursor"].clone()), Some(Value::Null), "after taking the cursor");
+        assert_eq!(live_calls(dev, "logs_watch"), 1);
         // The first check only sets the clock: the first read is the pane's own.
         assert_eq!(d.due(dev, 10.0), Some(crate::requests::INTERVAL));
         assert_eq!(live_calls(dev, "logs"), 1);
@@ -3748,9 +3807,53 @@ mod tests {
         d.due(dev, 14.0);
         drain_until(&mut d, "another", |d| d.log_view.logs.len() == 3);
         assert_eq!(d.log_view.logs, ["line 0", "line 1", "line 2"], "the shared lines aren't repeated");
+        let watches: Vec<Value> = LIVE_CALLS
+            .lock()
+            .expect("calls")
+            .iter()
+            .filter(|(x, m, _)| x == dev && m == "logs_watch")
+            .map(|c| c.2["cursor"].clone())
+            .collect();
+        assert_eq!(watches, [Value::Null, json!("c0"), json!("c1")], "each follow reads from the cursor the last answered");
+        assert_eq!(live_calls(dev, "logs"), 1, "no window read follows: the cursor does");
         // "Last 2m" is more history, then the follow goes on from there.
         d.perform(dev, DebugAction::Logs("2m"));
-        drain_until(&mut d, "the longer window", |d| d.busy == 0 && d.log_view.logs.len() == 3 && d.log_view.logs[2] == "line 3");
+        drain_until(&mut d, "the longer window", |d| live_calls(dev, "logs") == 2 && d.busy == 0);
+        assert_eq!(d.log_view.logs, ["line 0", "line 1", "line 2"]);
+    }
+
+    /// A feed that lost lines (`missed`) reads the last 30 s again once, and follows on by cursor.
+    #[test]
+    fn a_missed_answer_reads_the_window_again_and_the_follow_goes_on() {
+        let dev = "ios-live-missed";
+        let mut d = live_window(dev, PaneId::Logs);
+        d.due(dev, 10.0);
+        d.due(dev, 12.0);
+        drain_until(&mut d, "the first follow", |d| d.log_view.logs.len() == 2);
+        d.due(dev, 14.0);
+        drain_until(&mut d, "the window read the missed answer asked for", |_| live_calls(dev, "logs") == 2);
+        drain_until(&mut d, "its lines", |d| d.log_view.tail_pending == 0 && d.log_view.logs.len() == 3);
+        d.due(dev, 16.0);
+        drain_until(&mut d, "the follow after it", |_| live_calls(dev, "logs_watch") == 4);
+        let last = LIVE_CALLS.lock().expect("calls").iter().rfind(|(x, m, _)| x == dev && m == "logs_watch").map(|c| c.2["cursor"].clone());
+        assert_eq!(last, Some(json!("c2")), "from the cursor the missed answer gave");
+        assert_eq!(d.busy, 0);
+    }
+
+    /// A list that can't be read says how old it is.
+    #[test]
+    fn a_stale_process_list_says_when_it_was_read() {
+        let dev = "ios-live-age";
+        let mut d = live_window(dev, PaneId::Processes);
+        d.due(dev, 10.0);
+        d.due(dev, 12.5);
+        drain_until(&mut d, "the timed read", |d| d.proc_read == Some(12.5));
+        // Reads that fail from then on leave the list as it was, marked.
+        d.proc_stale = true;
+        d.clock = 27.5;
+        assert_eq!(processes_title(&d), "PROCESSES (3, last read failed, read 15 s ago)");
+        d.proc_stale = false;
+        assert_eq!(processes_title(&d), "PROCESSES (3)");
     }
 
     /// The process list is read again while its pane shows: an ended process leaves, the rest keep

@@ -430,6 +430,7 @@ pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("mem_history", NEEDS_SIM_PROCESS),
     ("memory_sample", NEEDS_SIM_PROCESS),
     ("hang_watch", NEEDS_SIM_PROCESS),
+    ("logs_watch", NEEDS_SIM_PROCESS),
     ("ui_updates", NEEDS_SIM_PROCESS),
     ("audio_state", NEEDS_SIM_PROCESS),
     ("audio_volume", NEEDS_SIM_PROCESS),

@@ -12287,11 +12287,11 @@
     },
     {
       "deprecated": null,
-      "description": "Logcat as a feed, a long poll like `failures_watch` that keeps no state on the host: without a cursor it answers {cursor, lines: []} (where the log stands now; `logs` has the past); with the cursor, the lines logged after it, oldest first, as `logs` prints them, waiting up to wait_ms (at most 60000) for one, and the next cursor (at most 2000 lines an answer; more: true says call again). bundle_id, tag and min_level (default info) filter as in `logs`. The cursor is the newest timestamp seen and how many lines carry it, across New Year's Eve too. Android only, one path (`adb logcat -T`; no native path yet), and it reads the guest's log, never a kept `logs` stream",
+      "description": "The log as a feed, a long poll: without a cursor it answers {cursor, lines: []} (where the log stands now; `logs` has the past); with the cursor, the lines logged after it, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor (at most 2000 lines an answer; more: true says call again). Android: logcat as `logs` prints it, filtered as `logs` is, over adb (`logcat -T`), keeping no state on the host; the cursor is the newest timestamp seen and how many lines carry it. iOS: the device's kept `log stream` (one path, CoreSimulator): lines are numbered as they arrive, so a cursor never skips a late one, and it is of one stream: after that stream ended or idled out (5 minutes unread) the answer starts again with missed: true, which also says lines were dropped unread. A read keeps the stream alive. A physical iPhone refuses it",
       "input_schema": {
         "properties": {
           "bundle_id": {
-            "description": "Android: or `package`",
+            "description": "Android only; Android: or `package`",
             "type": "string"
           },
           "cursor": {
@@ -12302,6 +12302,7 @@
             "type": "string"
           },
           "min_level": {
+            "description": "Android only",
             "type": "string"
           },
           "package": {
@@ -12314,7 +12315,12 @@
             ],
             "type": "string"
           },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          },
           "tag": {
+            "description": "Android only",
             "type": "string"
           },
           "wait_ms": {
@@ -12328,9 +12334,10 @@
         "type": "object"
       },
       "name": "logs_watch",
-      "parameters": "device, cursor?, wait_ms?, bundle_id?, tag?, min_level?",
+      "parameters": "device, cursor?, wait_ms?; iOS: set?; Android: bundle_id?, tag?, min_level?",
       "platforms": [
-        "Android"
+        "Android",
+        "iOS"
       ]
     },
     {
