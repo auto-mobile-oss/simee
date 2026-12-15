@@ -141,8 +141,10 @@ server's HID client outlives the command). The output is byte for byte the same.
   `SIMEE_REQUIRE_SERVER`, `SIMEE_AUTOSTART`, `SIMEE_VERBOSE`, `SIMEE_E2E_*`), nor `SIMEE_CALL_TRACE`.
 - **Call trace** (#2738, opt-in). With `SIMEE_CALL_TRACE=<file>` set where calls run (`simee serve`,
   or the CLI in process), each call appends one JSON line: `method`, `device`, `ms` (the call's time),
-  `ok`, and for `wait_idle` its `waited_ms` and `frames`. No parameter, result or error text is
-  written. It measures a harness that drives simee, such as how much of each step is the idle wait.
+  `ok`, for `wait_idle` its `waited_ms` and `frames`, and for a two-backend method the path that ran
+  (`backend_used`: `native` or `stock`). No parameter, result or error text is written. It measures a
+  harness that drives simee, such as how much of each step is the idle wait, and shows which method
+  a tool called for a step (`scripts/automobile-harness-android.sh`'s method steps, #3466).
 - **Fallback.** No server, a stale socket file, another build or environment, a server from before
   the handshake (it answers "unknown method"), or one that doesn't answer in time (suspended,
   wedged): the command runs in the CLI's own process. A forwarded command has no timeout after the
