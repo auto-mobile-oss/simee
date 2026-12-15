@@ -143,7 +143,7 @@ fn the_script_guards_the_path_and_keeps_the_exit_status() {
     assert!(s.contains("realpath") && s.contains("command -v sqlite3"), "{s}");
     assert!(s.contains("{ sqlite3 '-safe' '-bail' '-quote' '-header' '-readonly'"), "{s}");
     assert!(
-        s.contains("\"$f\" 'PRAGMA query_only=1' 'SELECT 1' 'SELECT 1 AS simee_set_end'; echo \"simee-exit:$?\" >&2; } | head -n 11\n"),
+        s.contains("\"$f\" 'PRAGMA query_only=1' 'SELECT 1' 'SELECT 1 AS simee_set_end'; echo \"simee-exit:$?\" >&2; } | head -c 11\n"),
         "{s}"
     );
     assert!(!s.contains("cp \"$f\""), "no snapshot unless asked");
@@ -377,12 +377,12 @@ fn every_parameter_is_checked_before_anything_runs() {
 fn the_methods_answer_through_a_target() {
     let p =
         json!({"bundle_id": "com.a", "path": "data/user/0/com.a/databases/n.db", "sql": "SELECT a FROM t", "limit": 1, "snapshot": true});
-    let mut f = Fake::new(Platform::Android, vec![ran("'a'\n1\n2\n", "simee-exit:141\n", 0)]);
+    let mut f = Fake::new(Platform::Android, vec![ran("'a'\n1\n2\n", "simee-exit:0\n", 0)]);
     assert_eq!(
         answer(&mut f, "db_query", &p),
         Ok(json!({"columns": ["a"], "rows": [[1]], "row_count": 1, "truncated": true, "token": null}))
     );
-    assert!(f.scripts[0].contains("| head -n 3\n") && f.scripts[0].contains("t='cache/.simee-db-test'"), "{}", f.scripts[0]);
+    assert!(f.scripts[0].contains("| head -c 8388608\n") && f.scripts[0].contains("t='cache/.simee-db-test'"), "{}", f.scripts[0]);
 
     assert_eq!(
         answer(&mut f, "db_list", &json!({"bundle_id": "com.a"})),
@@ -771,7 +771,7 @@ fn the_android_scripts_run_under_a_posix_shell() {
             sql: vec!["SELECT a FROM t ORDER BY a".into()],
             params: Vec::new(),
             write: false,
-            head: Some(11),
+            head: Some(1 << 20),
             snapshot: snapshot.clone(),
         };
         let ran = run_host(&data, &script(&plan, &at.rel), std::time::Duration::from_secs(30), 1 << 20).expect("run");
@@ -868,4 +868,71 @@ fn a_blob_column_comes_back_as_base64_from_the_real_sqlite3() {
     // The answer is what a parameter takes: the same row found by its blob.
     let found = ask(&mut host, json!({"sql": "SELECT id FROM b WHERE data = ?1", "params": {"1": got["rows"][0][1].clone()}}));
     assert_eq!(found["rows"], json!([[1]]), "{found}");
+}
+
+/// `-quote` prints a text's newlines as they are, so a row can span lines: rows are counted by the
+/// parser, never by `head`'s lines.
+#[test]
+fn multi_line_texts_are_whole_rows_and_a_cut_stream_says_truncated() {
+    let out = "'a'\n'a\nb'\n'c\nd'\n'e'\n'simee_set_end'\n1\n";
+    let sets = parse_sets(out).expect("sets");
+    assert_eq!(sets[0].rows, vec![vec![json!("a\nb")], vec![json!("c\nd")], vec![json!("e")]]);
+    assert_eq!(query_result(sets, 2)["truncated"], json!(true));
+    assert_eq!(query_result(sets_of(out), 3)["truncated"], json!(false));
+
+    // Through the method: the stream reached the byte bound, so rows may be missing.
+    let p = json!({"bundle_id": "com.a", "path": "data/user/0/com.a/databases/n.db", "sql": "SELECT a FROM t", "limit": 10});
+    let full = "'a'\n".to_owned() + &"'x'\n".repeat(READ_BYTES / 4);
+    let mut f = Fake::new(Platform::Android, vec![ran(&full[..READ_BYTES], "simee-exit:141\n", 0)]);
+    assert_eq!(answer(&mut f, "db_query", &p).expect("answer")["truncated"], json!(true));
+    let mut f = Fake::new(Platform::Android, vec![ran("'a'\n'x'\n", "simee-exit:0\n", 0)]);
+    assert_eq!(answer(&mut f, "db_query", &p).expect("answer")["truncated"], json!(false));
+    assert!(f.scripts[0].contains(&format!("| head -c {READ_BYTES}\n")), "{}", f.scripts[0]);
+}
+
+fn sets_of(out: &str) -> Vec<Set> {
+    parse_sets(out).expect("sets")
+}
+
+/// A one-column row holding the marker's name is data unless the marker's own row follows.
+#[test]
+fn a_row_named_like_the_set_end_marker_is_data() {
+    let sets = sets_of("'a'\n'simee_set_end'\n'x'\n'simee_set_end'\n1\n'b'\n2\n'simee_set_end'\n1\n");
+    assert_eq!(sets.len(), 2, "{sets:?}");
+    assert_eq!(sets[0].rows, vec![vec![json!("simee_set_end")], vec![json!("x")]]);
+    assert_eq!(sets[1].rows, vec![vec![json!(2)]]);
+}
+
+/// SQLite 3.50+ prints a text with a control character other than tab and newline as `unistr`.
+#[test]
+fn a_unistr_text_is_decoded() {
+    let sets = sets_of("'a','b'\nunistr('a\\u0001b'),unistr('it''s\\\\ \\U0001F600 \\000d\n\\+00000A')\n3,unistr('x')\n");
+    assert_eq!(sets[0].rows[0], vec![json!("a\u{1}b"), json!("it's\\ \u{1F600} \r\n\n")]);
+    assert_eq!(sets[0].rows[1], vec![json!(3), json!("x")]);
+    assert!(parse_sets("'a'\nunistr('\\uZZ')\n").expect_err("bad").contains("isn't a character"));
+    // A row cut inside `unistr(` ends the reading with the whole rows before it.
+    assert_eq!(sets_of("'a'\n1\nunistr('a\\u00")[0].rows, vec![vec![json!(1)]]);
+    assert_eq!(sets_of("'a'\n1\nunistr('a')")[0].rows, vec![vec![json!(1)]]);
+}
+
+/// What the host's `sqlite3` prints for control characters, whichever form it uses.
+#[cfg(unix)]
+#[test]
+fn control_characters_in_real_sqlite_output_are_read() {
+    if !sqlite3() {
+        return;
+    }
+    let out = Command::new("sqlite3")
+        .args([
+            "-safe",
+            "-quote",
+            "-header",
+            ":memory:",
+            "SELECT 'a' || char(1) || 'b' AS t, 'c' || char(13) || 'd' || char(10) || 'e' AS u",
+        ])
+        .output()
+        .expect("sqlite3");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let sets = sets_of(&String::from_utf8_lossy(&out.stdout));
+    assert_eq!(sets[0].rows, vec![vec![json!("a\u{1}b"), json!("c\rd\ne")]]);
 }

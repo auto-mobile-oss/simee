@@ -68,6 +68,9 @@ pub const DEFAULT_LIMIT: usize = 500;
 pub const MAX_LIMIT: usize = 10_000;
 /// The most bytes of output one `sqlite3` run may print before it is stopped.
 const OUTPUT_CAP: usize = 16 << 20;
+/// How many bytes of a read's output are kept (`head -c`): `-quote` prints a text's newlines as
+/// they are, so lines aren't rows, and the rows are counted by the parser. Under [`OUTPUT_CAP`].
+const READ_BYTES: usize = 8 << 20;
 /// How long one `sqlite3` run may take.
 const RUN_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a statement waits for another connection's lock (`.timeout`, ms).
@@ -209,7 +212,7 @@ pub(crate) fn answer(target: &mut dyn Target, method: &str, p: &Value) -> Result
             let at = target.locate(app, need_str(p, "path")?)?;
             let snapshot = snapshot_param(target, p)?;
             let plan = Plan { sql: vec![TABLES_SQL.into()], params: Vec::new(), write: false, head: None, snapshot };
-            let (sets, _) = run_plan(target, app, &at, &plan)?;
+            let (sets, _, _) = run_plan(target, app, &at, &plan)?;
             Ok(Value::Array(tables(sets.into_iter().next().unwrap_or_default())))
         }
         "db_query" => {
@@ -225,9 +228,11 @@ pub(crate) fn answer(target: &mut dyn Target, method: &str, p: &Value) -> Result
             {
                 return Ok(json!({"unchanged": true, "token": stamp.token()}));
             }
-            let plan = Plan { sql: vec![sql.into()], params, write: false, head: Some(limit + 2), snapshot };
-            let (sets, stamp) = run_plan(target, app, &at, &plan)?;
+            let plan = Plan { sql: vec![sql.into()], params, write: false, head: Some(READ_BYTES), snapshot };
+            let (sets, stamp, cut) = run_plan(target, app, &at, &plan)?;
             let mut out = query_result(sets, limit);
+            // The stream was cut at the byte bound: rows past it were never read.
+            out["truncated"] = json!(out["truncated"] == json!(true) || cut);
             out["token"] = stamp.map(|s| s.token()).into();
             Ok(out)
         }
@@ -246,7 +251,7 @@ pub(crate) fn answer(target: &mut dyn Target, method: &str, p: &Value) -> Result
             let state = target.before_write(app, stop)?;
             let plan =
                 Plan { sql: vec![BEFORE_SQL.into(), sql.into(), CHANGES_SQL.into()], params, write: true, head: None, snapshot: None };
-            let (sets, _) = run_plan(target, app, &at, &plan)?;
+            let (sets, _, _) = run_plan(target, app, &at, &plan)?;
             Ok(exec_result(target.platform(), sets, limit, state))
         }
         other => Err(format!("unknown method `{other}`")),
@@ -384,7 +389,7 @@ pub struct Plan {
     pub params: Vec<(String, String)>,
     /// Open the database for writing; otherwise `-readonly` (live) and `PRAGMA query_only`.
     pub write: bool,
-    /// Keep this many lines of output (`head -n`: a read's header line and one row past its limit), stopping `sqlite3` past them.
+    /// Keep this many bytes of output (`head -c`), stopping `sqlite3` past them; the rows are counted by the parser.
     pub head: Option<usize>,
     /// Read a consistent copy made in this directory ([`SNAPSHOT`]) instead of the live files.
     pub snapshot: Option<String>,
@@ -483,7 +488,7 @@ pub fn script(plan: &Plan, rel: &str) -> String {
     let args: Vec<String> = sqlite_args(plan, "\u{0}").into_iter().map(|a| if a == "\u{0}" { "\"$f\"".into() } else { q(&a) }).collect();
     let run = format!("{{ sqlite3 {}; echo \"{EXIT_MARK}$?\" >&2; }}", args.join(" "));
     match plan.head {
-        Some(n) => s.push_str(&format!("{run} | head -n {n}\n")),
+        Some(n) => s.push_str(&format!("{run} | head -c {n}\n")),
         None => s.push_str(&format!("{run}\n")),
     }
     s
@@ -498,10 +503,10 @@ fn take_stamp(mut ran: Ran) -> (Ran, Option<DbStamp>) {
 }
 
 /// Runs `plan` and reads its result sets, and for a read the database's stamp before it.
-fn run_plan(target: &mut dyn Target, app: &str, at: &Located, plan: &Plan) -> Result<(Vec<Set>, Option<DbStamp>), String> {
+fn run_plan(target: &mut dyn Target, app: &str, at: &Located, plan: &Plan) -> Result<(Vec<Set>, Option<DbStamp>, bool), String> {
     let (ran, stamp) = take_stamp(target.run(app, at, &script(plan, &at.rel))?);
     outcome(&ran, plan.head)?;
-    Ok((parse_sets(&ran.stdout)?, stamp))
+    Ok((parse_sets(&ran.stdout)?, stamp, cut_by_head(&ran, plan.head)))
 }
 
 /// The database's stamp alone ([`stamp_script`]); `None` when it can't be read whole.
@@ -511,7 +516,12 @@ fn read_stamp(target: &mut dyn Target, app: &str, at: &Located) -> Result<Option
     Ok(stamp)
 }
 
-/// Fails with what went wrong when the run did; `head` is how many lines it kept.
+/// Whether `head` (a byte bound) kept all it was allowed: the output may go on past it.
+fn cut_by_head(ran: &Ran, head: Option<usize>) -> bool {
+    head.is_some_and(|n| ran.stdout.len() >= n)
+}
+
+/// Fails with what went wrong when the run did; `head` is how many bytes it kept.
 pub fn outcome(ran: &Ran, head: Option<usize>) -> Result<(), String> {
     let (status, stderr) = take_exit(&ran.stderr);
     if let Some(line) = stderr.lines().find_map(|l| l.trim().strip_prefix(SIMEE)) {
@@ -520,8 +530,7 @@ pub fn outcome(ran: &Ran, head: Option<usize>) -> Result<(), String> {
     if ran.truncated {
         return Err(format!("sqlite3 printed more than {} MiB; ask for fewer rows or columns", OUTPUT_CAP >> 20));
     }
-    let lines = ran.stdout.lines().count();
-    let cut_by_head = head.is_some_and(|n| lines >= n);
+    let cut_by_head = cut_by_head(ran, head);
     match status {
         Some(0) => Ok(()),
         // SIGPIPE: `head` had what it keeps and closed the pipe.
@@ -599,7 +608,7 @@ pub fn parse_sets(stdout: &str) -> Result<Vec<Set>, String> {
         if std::mem::take(&mut skip) {
             continue;
         }
-        if values == [json!(SET_END_COLUMN)] {
+        if values == [json!(SET_END_COLUMN)] && is_marker_row(rest) {
             // The marker's own row follows its header.
             skip = true;
             sets.extend(current.take());
@@ -618,6 +627,12 @@ pub fn parse_sets(stdout: &str) -> Result<Vec<Set>, String> {
     Ok(sets)
 }
 
+/// Whether `rest` (what follows a row) starts with the marker's own row (`1`), or the stream ends: a data row that only reads like the
+/// marker's header, `'simee_set_end'`, isn't followed by it unless the table holds that pair too.
+fn is_marker_row(rest: &str) -> bool {
+    rest.is_empty() || rest.starts_with("1\n")
+}
+
 /// The first line of `-quote` output as values, and the text after it; `None` when `text` has no
 /// whole line left (the end, or a row the output cap cut).
 fn read_row(text: &str) -> Result<Option<(Vec<Value>, &str)>, String> {
@@ -626,9 +641,17 @@ fn read_row(text: &str) -> Result<Option<(Vec<Value>, &str)>, String> {
     let mut at = 0;
     loop {
         let Some(&first) = bytes.get(at) else { return Ok(None) };
-        let (value, end) = if first == b'\'' || (first == b'X' && bytes.get(at + 1) == Some(&b'\'')) {
+        let unistr = text[at..].starts_with(UNISTR);
+        let (value, end) = if first == b'\'' || unistr || (first == b'X' && bytes.get(at + 1) == Some(&b'\'')) {
             let blob = first == b'X';
-            let start = at + if blob { 2 } else { 1 };
+            let start = at
+                + if blob {
+                    2
+                } else if unistr {
+                    UNISTR.len()
+                } else {
+                    1
+                };
             let mut end = start;
             let mut quoted = String::new();
             loop {
@@ -642,7 +665,15 @@ fn read_row(text: &str) -> Result<Option<(Vec<Value>, &str)>, String> {
                     break;
                 }
             }
-            if blob {
+            if unistr {
+                // `unistr('…')` closes with its parenthesis.
+                match bytes.get(end) {
+                    Some(b')') => end += 1,
+                    None => return Ok(None),
+                    Some(_) => return Err(format!("expected `)` after `{}`", short(&quoted))),
+                }
+                (Value::String(unescape_unistr(&quoted)?), end)
+            } else if blob {
                 let raw = sim_core::blob::from_hex(&quoted).ok_or_else(|| format!("`X'{}'` isn't hex", short(&quoted)))?;
                 (sim_core::blob::to_json(&raw), end)
             } else {
@@ -664,6 +695,46 @@ fn read_row(text: &str) -> Result<Option<(Vec<Value>, &str)>, String> {
             None => return Ok(None),
         }
     }
+}
+
+/// What SQLite 3.50+'s `-quote` prints a text holding a control character as: `unistr('a\u0001b')`.
+const UNISTR: &str = "unistr('";
+
+/// `unistr`'s argument as text: `\\`, `\XXXX`, `\uXXXX`, `\+XXXXXX` and `\UXXXXXXXX` (hex) stand for a
+/// backslash or a code point; any other character is itself.
+fn unescape_unistr(text: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let digits = match chars.clone().next() {
+            Some('\\') => {
+                chars.next();
+                out.push('\\');
+                continue;
+            }
+            Some('u') => {
+                chars.next();
+                4
+            }
+            Some('U') => {
+                chars.next();
+                8
+            }
+            Some('+') => {
+                chars.next();
+                6
+            }
+            _ => 4,
+        };
+        let hex: String = chars.by_ref().take(digits).collect();
+        let code = u32::from_str_radix(&hex, 16).ok().filter(|_| hex.len() == digits).and_then(char::from_u32);
+        out.push(code.ok_or_else(|| format!("`\\{hex}` in `unistr('{}')` isn't a character", short(text)))?);
+    }
+    Ok(out)
 }
 
 /// An unquoted value: `NULL`, a number, or SQLite's infinities (which JSON can't hold: strings).

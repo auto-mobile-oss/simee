@@ -132,6 +132,11 @@ impl Adb {
         };
         let script = format!("{}; {}; {tar}", guard(loc, &loc.path), enter(&shell_quote(&loc.root)));
         let raw = self.exec_out(&access.wrap(&script), MAX_PART_BYTES as usize + ERR_CAP)?;
+        // `only` names a directory the app may not have: the script then prints nothing, which is an
+        // empty part, not a failed `tar`.
+        if only.is_some() && raw.is_empty() {
+            return Ok(raw);
+        }
         tar_shaped(raw)
     }
 
@@ -550,6 +555,15 @@ mod tests {
         assert_eq!(ex.manifest.app.expect("app").access, "run-as");
         let missing = f.adb.app_export(source(), "com.example.nope", incl(&["data"]), NONE, &f.root.join("x.tar"), &Options::default());
         assert!(missing.expect_err("missing").contains("isn't installed"));
+    }
+
+    #[test]
+    fn prefs_of_an_app_without_shared_prefs_export_as_an_empty_part() {
+        let f = fixture("noprefs", Root::Su);
+        seed(&f);
+        fs::remove_dir_all(f.fake.on_device("data/user/0/com.example.release/shared_prefs")).expect("wipe");
+        let to = f.root.join("noprefs.tar");
+        f.adb.app_export(source(), RELEASE, incl(&["prefs"]), NONE, &to, &Options::default()).expect("no shared_prefs is an empty part");
     }
 
     #[test]

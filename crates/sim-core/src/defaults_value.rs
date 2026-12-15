@@ -23,7 +23,12 @@ pub fn args(ty: Option<&str>, value: &Value) -> Result<(&'static str, String), S
         },
         "bool" => match value {
             Value::Bool(b) => Ok(("-bool", b.to_string())),
-            Value::String(s) if matches!(s.as_str(), "true" | "false") => Ok(("-bool", s.clone())),
+            // The spellings `defaults write -bool` takes.
+            Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "true" | "yes" | "1" => Ok(("-bool", "true".to_owned())),
+                "false" | "no" | "0" => Ok(("-bool", "false".to_owned())),
+                _ => Err(bad("true or false")),
+            },
             _ => Err(bad("true or false")),
         },
         other => Err(format!("unknown type `{other}` (string, int, float or bool)")),
@@ -46,6 +51,12 @@ mod tests {
         assert_eq!(args(Some("float"), &json!(2)), Ok(("-float", "2".into())));
         assert_eq!(args(Some("bool"), &json!(true)), Ok(("-bool", "true".into())));
         assert_eq!(args(Some("bool"), &json!("false")), Ok(("-bool", "false".into())));
+        for yes in ["YES", "yes", "1", "True"] {
+            assert_eq!(args(Some("bool"), &json!(yes)), Ok(("-bool", "true".into())), "{yes}");
+        }
+        for no in ["NO", "no", "0", "FALSE"] {
+            assert_eq!(args(Some("bool"), &json!(no)), Ok(("-bool", "false".into())), "{no}");
+        }
     }
 
     #[test]
@@ -55,7 +66,7 @@ mod tests {
             ("int", json!(1.5)),
             ("int", json!(true)),
             ("float", json!("x")),
-            ("bool", json!("yes")),
+            ("bool", json!("maybe")),
             ("bool", json!(1)),
         ] {
             let err = args(Some(ty), &bad).expect_err(&bad.to_string());
