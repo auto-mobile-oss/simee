@@ -1128,7 +1128,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "network_shape",
-        r#"{profile: @shape, proxy_port: number|null, injected: boolean, inject_mode: "none"|"launchd"|"boot", profile_path?: string,
+        r#"{profile: @shape, proxy_port: number|null, injected: boolean, inject_mode: "none"|"launchd"|"boot", boot_injected?: boolean,
+            reboot_required?: boolean, profile_path?: string,
             commands?: [string]}"#,
     ),
     (
@@ -1173,7 +1174,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             certificate: string}, trust?: string, trust_note?: string, body_limit?: number, was_inspecting?: boolean,
             ca_removed?: boolean, proxy_cleared?: boolean, recovered?: boolean, note?: string}"#,
     ),
-    ("network_clear", "null"),
+    ("network_clear", "null|{injected: boolean, boot_injected: boolean, reboot_required: boolean}"),
     (
         "port_reverse",
         r#"{running: boolean, reverses: [{device_port: number, host_port: number, recorded: boolean, active: boolean|null}], note?: string}"#,
