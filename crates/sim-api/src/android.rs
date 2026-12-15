@@ -467,7 +467,7 @@ fn debug(android: &Android, d: &sim_android::Device, method: &str, p: &Value) ->
                 (Some(_), Some(_)) => Err("give `pid` or `bundle_id`, not both".into()),
                 (None, Some(package)) => d.adb(android)?.terminate(package).map(|()| Value::Null),
                 (Some(pid), None) => {
-                    let signal = sim_core::signal::parse_or_term(p.get("signal"), sim_core::signal::Kernel::Linux)?;
+                    let signal = sim_core::input_check::signal(p.get("signal"), sim_core::input_check::Os::Linux)?;
                     d.adb(android)?.kill(pid, signal, force).map(|()| Value::Null)
                 }
                 (None, None) => Err("give `pid` (a signal) or `bundle_id` (an app stop)".into()),
@@ -4430,7 +4430,7 @@ mod tests {
         }
         assert_eq!(run(&mut s, "kill", json!({"pid": 4321, "signal": "KILL"})), Ok(Value::Null));
         let err = run(&mut s, "kill", json!({"pid": 4321, "signal": "SIGNOPE"})).expect_err("unknown name");
-        assert!(err.starts_with("bad signal "), "{err}");
+        assert!(err.starts_with("unknown signal `SIGNOPE`"), "{err}");
         let signals: Vec<String> = adb.calls().into_iter().filter(|c| !c.starts_with("shell ps ")).collect();
         assert_eq!(signals, ["shell kill -19 4321", "shell kill -19 4321", "shell kill -19 4321", "shell kill -9 4321"]);
         std::fs::remove_dir_all(root).ok();

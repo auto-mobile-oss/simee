@@ -1248,16 +1248,16 @@ type ReadColorBuffer = unsafe extern "C" fn(*mut c_void, u32, i32, i32, i32, i32
 const GFXSTREAM_RGBA8: u32 = 1;
 
 /// Members whose signature has a `uint64_t`, which Itanium mangles as the type it is on the
-/// platform: `unsigned long long` (`y`) on macOS, `unsigned long` (`m`) on LP64 Linux.
-#[cfg(target_os = "macos")]
+/// platform: `unsigned long long` (`y`) on macOS and on Windows (LLP64), `unsigned long` (`m`) on
+/// LP64 Linux. The fork's Windows DLL is built with MinGW and clang, which mangle as Itanium
+/// does and add no leading underscore, so these are its export names.
+#[cfg(any(target_os = "macos", windows))]
 mod mangled {
     pub const READ_COLOR_BUFFER: &str = "_ZN9gfxstream4host11FrameBuffer15readColorBufferEjiiiiNS0_15GfxstreamFormatEPvy";
     pub const SET_DMA_GET_HOST_ADDR: &str = "_ZN9gfxstream4host31set_gfxstream_dma_get_host_addrEPFPvyE";
     pub const SET_DMA_UNLOCK: &str = "_ZN9gfxstream4host24set_gfxstream_dma_unlockEPFvyE";
 }
-// Windows exports the C++ members under MSVC's mangling, which this table doesn't have: the
-// lookups find nothing and `FrameBuffer` access reports it unavailable.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 mod mangled {
     pub const READ_COLOR_BUFFER: &str = "_ZN9gfxstream4host11FrameBuffer15readColorBufferEjiiiiNS0_15GfxstreamFormatEPvm";
     pub const SET_DMA_GET_HOST_ADDR: &str = "_ZN9gfxstream4host31set_gfxstream_dma_get_host_addrEPFPvmE";
@@ -1915,6 +1915,15 @@ pub fn page_range(host: HostRange, len: usize) -> HostRange {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_mangled_names_spell_uint64_as_the_host_does() {
+        // `unsigned long long` (`y`) where `long` is 32 bits or the platform says so, `unsigned long` (`m`) on LP64 Linux.
+        let want = if cfg!(any(target_os = "macos", windows)) { 'y' } else { 'm' };
+        assert_eq!(mangled::READ_COLOR_BUFFER.chars().last(), Some(want));
+        assert!(mangled::SET_DMA_GET_HOST_ADDR.ends_with(&format!("PFPv{want}E")));
+        assert!(mangled::SET_DMA_UNLOCK.ends_with(&format!("PFv{want}E")));
+    }
+
     #[test]
     fn window_ops_match_the_renderers_table() {
         // 37.3.10's set_gfxstream_window_operations copies 40 bytes: five function pointers, the
