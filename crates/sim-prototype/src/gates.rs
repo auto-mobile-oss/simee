@@ -383,7 +383,7 @@ fn contract_strings(name: &str) -> Vec<&'static str> {
 }
 
 /// `textFields` (`prototypeStrings.ts`): each node's display strings, opaque members skipped.
-fn text_fields(spec: &Value) -> Vec<(String, &str)> {
+pub(crate) fn text_fields(spec: &Value) -> Vec<(String, &str)> {
     fn scan<'a>(value: &'a Value, path: &str, parent: &str, display: &[&str], opaque: &[&str], out: &mut Vec<(String, &'a str)>) {
         match value {
             Value::Array(items) => {

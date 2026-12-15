@@ -803,6 +803,29 @@ in a config while another branch owns it carries a TODO naming that branch: drop
 when it merges.
 
 
+## Advisory audit
+
+`deny.toml` configures [cargo-deny](https://github.com/EmbarkStudios/cargo-deny)'s advisories check
+(RustSec only: no license or duplicate-version checks, #3944). `scripts/ci/audit.sh` runs it over
+every tracked `Cargo.lock` (the root's, `desktop/`, `website/` and `tear/`; found with `git ls-files`):
+
+```bash
+cargo install cargo-deny --locked      # once
+scripts/ci/audit.sh                    # or name lockfiles: scripts/ci/audit.sh desktop/Cargo.lock
+```
+
+Each lockfile is `clean`, `advisories` (it names each ID and crate) or `not checked`: cargo-deny
+failed without naming an advisory (a bad `deny.toml`, no network for the advisory database). A
+broken run never reads as an advisory. The exit status is the worst result: 0 clean, 1 advisories,
+2 not checked. It fetches the advisory database, so it needs the network and isn't in
+`scripts/check.sh`. The daily workflow and the pull-request run (only when a lockfile or `deny.toml`
+changes; not in `ci-ok`) are the workflows owner's.
+
+When it reports an advisory: update the crate (`cargo update -p <crate>` in that lockfile's
+workspace, then `scripts/ci/audit.sh`). With no fix, add the ID to `deny.toml`'s `ignore` with a
+reason and what pulls the crate in; an ignore without both doesn't merge. When it reports `not
+checked`, run `cargo deny` by hand on that lockfile (see the script header for the flags) and fix the config or the network.
+
 ## Seeding a new worktree's target
 
 Each worktree builds into its own `target/`, so its first build repeats every dependency
@@ -1139,7 +1162,12 @@ desktop or MediaMTX job used to cover on the pull request is now covered on main
 
 The Tear models (`tear/`) run nightly only, in `tear-nightly.yml` (owner decision 2026-12-11):
 every model at a fixed seed, then every model's planted bug, which must fail. Run them on the pull
-request that changes modeled code; [tear.md](tear.md) has the commands.
+request that changes modeled code; [tear.md](tear.md) has the commands. Checking that they format,
+lint and build is cheap and runs no model: `scripts/check.sh` and `cargo xtask check` run `fmt (tear)`
+(`rustfmt --edition 2024 --check tear/src/main.rs`, which follows every model's `mod`) and `tear lockfile`
+on every push, and `tear clippy` (`cargo clippy --locked --manifest-path tear/Cargo.toml --all-targets`,
+which also fails on a stale `tear/Cargo.lock`) when `tear/`, a crate or the root manifests changed
+(#3778; `scripts/test-check-tear.sh` pins the first two).
 
 None of these is in `ci-ok` or required, and none blocks a merge. Each workflow has its own
 `workflow_dispatch`, so one of them runs alone on any branch, from a local or a cloud worklane,
@@ -1169,6 +1197,17 @@ open, a later red run comments only when its first failing test differs from the
 there. Nothing closes the issue when main turns green: whoever fixes main closes it. The script and
 its stub-`gh` test (`scripts/ci/test-main-red-issue.sh`, in `scripts/check.sh` and `cargo xtask
 check`) are in; the `workflow_run` workflow that calls it is the remaining step of #3866.
+
+### A red pull request when main was red the same way
+
+When a pull request's CI goes red, `stale-base.yml` compares its failed jobs with main's CI at the
+PR's merge base and at main's head (the same job; and a test both name, where both name some). On a
+match the PR gets one comment, updated in place, naming main's run and the open `Main is red: CI`
+issue, and the `red-from-main` label (created if missing). When main's CI goes green,
+`ci-refresh.yml` comments "main is green again; update this branch" on each labeled PR, oldest first,
+at most ten per run, and removes the label. It doesn't update the branch itself: a push made with the
+workflow's token starts no CI, and the repository has no App token. Both run
+`scripts/ci/stale_base.py` (`python3 -I`), tested by `scripts/ci/test-stale-base.sh` (#4217).
 
 ## CI cache
 

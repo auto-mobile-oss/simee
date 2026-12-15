@@ -158,6 +158,7 @@ pub(crate) use sim_api_core::params;
 mod android_users;
 mod android_widgets;
 mod app_series;
+mod device_sampler;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod park;
 mod perf;
@@ -243,6 +244,7 @@ use transport::{Listener, Stream};
 
 pub use android_logs::end_all as end_android_log_streams;
 pub use camera::{source_device, stop_feeds};
+pub use device_sampler::{DeviceSampler, sample_device};
 pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity, set_app};
 pub use ios::{flush_input, track_input};
 #[cfg(target_os = "macos")]
@@ -433,6 +435,7 @@ pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
 pub use storage::executes as reclaim_executes;
 pub use tooling::cleanup::{device_names as cleanup_devices, executes as cleanup_executes};
+pub use tooling::images::changes as images_change;
 pub use tooling::{download_decision, pin_loosens, policy_loosens, update_hint};
 
 /// What a `tooling_setup` call with `args` does, for the person confirming it: for Apple's, the Xcode, runtimes

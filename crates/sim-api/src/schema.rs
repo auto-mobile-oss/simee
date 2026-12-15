@@ -515,14 +515,18 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // tooling_policy and tooling_pin (#863)
         "download" | "apply" | "lock" | "item" => Str,
         "snapshot_lock" | "unpin" => Bool,
-        // tooling_xcode (#866)
+        // tooling_xcode (#866); `action`, `limit`, `refresh` and `dry_run` are typed below (#3662)
         "developer_dir" => Str,
+        "version" if method == "tooling_xcode" => Str,
+        "prerelease" => Bool,
         // tooling_check (#860)
         "refresh" => Bool,
         "channel" => Str,
         // tooling_stage, tooling_apply and tooling_rollback (#862)
         "items" => Strings,
         "when" => Str,
+        // tooling_images (#3673): short image names (`36`, `36/play`)
+        "images" => Strings,
         // tooling_install (#2374): the system image's API level and ABI (`tag` is the logs' one)
         "api" | "abi" => Str,
         "wait_secs" => Int,

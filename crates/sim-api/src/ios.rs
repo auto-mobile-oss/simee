@@ -6195,12 +6195,13 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "clear_container" => {
             let root = s.device(p)?.data_path();
             let rel = need_str(p, "path")?;
-            if !rel.trim_start_matches('/').starts_with("Containers/") {
+            // Checked on the resolved path: a symlink under Containers/ must not lead elsewhere in the device.
+            let containers = std::fs::canonicalize(Path::new(&root).join("Containers")).map_err(|e| format!("Containers/: {e}"))?;
+            let resolved = sim_debug::storage::confine(Path::new(&root), rel)?;
+            if !rel.trim_start_matches('/').starts_with("Containers/") || !resolved.starts_with(&containers) || resolved == containers {
                 return Err("only paths under Containers/ can be cleared".into());
             }
-            for entry in sim_debug::storage::list(Path::new(&root), rel)? {
-                sim_debug::storage::remove(Path::new(&root), &format!("{}/{}", rel.trim_end_matches('/'), entry.name))?;
-            }
+            sim_debug::storage::clear_container(Path::new(&root), rel)?;
             Ok(Value::Null)
         }
         "du" => {
@@ -7309,6 +7310,7 @@ mod tests {
     /// `Context::new()`'s set, `~/Library/Developer/CoreSimulator/Devices`, and a set's path is
     /// the one asked for. Opening a set starts nothing (it reads or makes the set's plist).
     #[test]
+    #[ignore = "asks the host simulator service (an e2e; unit tests never reach it, #4171)"]
     fn the_default_set_is_unchanged_and_a_custom_set_is_the_path_asked_for() {
         let Ok(default) = Context::new() else {
             eprintln!("skipped: no simulator service on this host");

@@ -148,6 +148,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          runtimes are `tooling_stage` and `tooling_apply` with `platform: ios`",
     ),
     (
+        "tooling_images",
+        "action?(list|install|remove), images?, channel?(stable|beta|dev|canary), dry_run?, plan_token?, confirm?, accept_android_sdk_license?",
+        "Android system images by short name (#3673, part of the project-file work): `36`, `36/play`, `37.0/google_apis_ps16k`; the tag \
+         defaults to google_apis, `play` is google_apis_playstore, `aosp` is default, and the ABI is always this host's (a full package id \
+         passes through). `action: list` (the default) shows the images the SDK has: short name, package, size, `in_use` and `used_by` (the \
+         AVDs and goldens that reference it), and, when the working directory's `simee.toml` (or `.simee/android.toml`) asks for \
+         `[android] images`, whether each is installed. `install` takes `images` (default: the project file's) through \
+         `tooling_install`'s path one after another: the policy's `download` class, the free-space check, the license gate \
+         (`accept_android_sdk_license`), `dry_run`, per image `status` as `tooling_install` gives it. `remove` is `tooling_cleanup`'s plan \
+         limited to the named images: the default is a dry run that deletes nothing and returns a `plan_token` and per image \
+         `would_remove`, `not_installed` or `refused` with why (an image an AVD or a golden references, a running device uses, a pin or \
+         the lock file names is refused, naming it); `dry_run: false` with the token removes what `would_remove`, through the policy's \
+         `delete` class (`ask` needs `confirm: true`); a token whose plan changed runs nothing and returns a new plan (`status: \
+         replanned`). Native path only (simee's own downloads and the SDK's directories): the stock path (the Android CLI or `sdkmanager`) isn't wired \
+         yet, so `backend` isn't taken (#3673's later slices); the SDK's published images are what can be installed. A long call for \
+         `install` (an archive is about 2 GB)",
+    ),
+    (
         "tooling_stage",
         "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?",
         "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
@@ -283,8 +301,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_xcode",
-        "developer_dir?, unpin?",
-        "Which Xcode simee uses, and a pin for it (#866, part of #834; macOS only): with no parameters it reads `pin` (the saved developer directory and whether it still exists and has SimulatorKit, or null), `in_use` (the directory simee and its children use, `source` and `reason`) and `installed` (every `Xcode*.app` in `/Applications` and `~/Applications`). `developer_dir` (an Xcode app or its `Contents/Developer`, absolute, with SimulatorKit) saves it as simee's own pin in `<state dir>/xcode-pin`; `unpin` removes it. The order is `DEVELOPER_DIR` (an explicit environment always wins), the pin, the `xcode-select` selection, then the newest installed Xcode; a pin whose Xcode was removed is passed over and `reason` says so. simee exports the choice as `DEVELOPER_DIR` to every child (`xcrun`, `simctl`, compilers), so nothing system-wide changes: no `sudo`, no `xcode-select -s`. A pin applies to the next call of every process, a running device keeps the Xcode it booted with. Returns `changed` for a set or unpin",
+        "developer_dir?, unpin?, action?(list|remove), version?, refresh?, prerelease?, limit?, dry_run?",
+        "Which Xcode simee uses, and a pin for it (#866, part of #834; macOS only). `action: list` (#3662) answers the installed Xcodes (`removable`, and `blocked_by` naming each reason) and the releases Apple has published, read from xcodereleases.com's `data.json` (`source`; cached for a day under the state dir, `refresh` fetches again, `origin` says cache, network or stale cache; final releases unless `prerelease`, newest `limit` (20)); a failed fetch leaves `available_error`. `action: remove` moves the installed Xcode named by `version` or `developer_dir` to the Trash (`dry_run` only checks) and refuses, naming each source at once, the Xcode in use, simee's pin, one a project's `.xcode-version` or `.simee/tooling.toml` pins, and one a booted device runs from. Without `action`: with no parameters it reads `pin` (the saved developer directory and whether it still exists and has SimulatorKit, or null), `in_use` (the directory simee and its children use, `source` and `reason`) and `installed` (every `Xcode*.app` in `/Applications` and `~/Applications`). `developer_dir` (an Xcode app or its `Contents/Developer`, absolute, with SimulatorKit) saves it as simee's own pin in `<state dir>/xcode-pin`; `unpin` removes it. The order is `DEVELOPER_DIR` (an explicit environment always wins), the pin, the `xcode-select` selection, then the newest installed Xcode; a pin whose Xcode was removed is passed over and `reason` says so. simee exports the choice as `DEVELOPER_DIR` to every child (`xcrun`, `simctl`, compilers), so nothing system-wide changes: no `sudo`, no `xcode-select -s`. A pin applies to the next call of every process, a running device keeps the Xcode it booted with. Returns `changed` for a set or unpin",
     ),
     (
         "tooling_setup",
@@ -2510,7 +2528,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "db_list",
         "device, bundle_id; iOS: set?",
-        "An app's SQLite databases (Room, Core Data, GRDB, raw SQLite): {path, name, container, bytes, wal_bytes}, path as the file \
+        "An app's SQLite databases (Room, Core Data, GRDB, raw SQLite): {path, name, container, bytes, wal_bytes, readable, empty}, path as the file \
          methods take it. iOS: the app's data container and its app groups', on the host; Android: its data directory, through \
          run-as (a debuggable build)",
     ),
@@ -3311,9 +3329,10 @@ pub struct Session {
     /// iOS devices (by UDID or name) to treat as physical iPhones: no backend lists one yet (#3484).
     #[cfg(test)]
     pub(crate) fake_physical_ios: Vec<String>,
-    /// Simulators `resolve` sees on the no-AVD path instead of the host's (#2116).
+    /// Simulators `resolve` and `ios_device_exists` see instead of the host's (#2116, #4141). The
+    /// no-AVD path of `resolve` never asks the host under test (`None` is no simulators there).
     #[cfg(test)]
-    pub(crate) fake_simulators: Vec<sim_core::device::DeviceInfo>,
+    pub(crate) fake_simulators: Option<Vec<sim_core::device::DeviceInfo>>,
 }
 
 /// Under test every session is private: the process's own state directory (park ledgers, farm,
@@ -3339,7 +3358,7 @@ impl Default for Session {
             fake_processes: None,
             fake_physical: Vec::new(),
             fake_physical_ios: Vec::new(),
-            fake_simulators: Vec::new(),
+            fake_simulators: None,
         }
     }
 }
@@ -3753,6 +3772,8 @@ const ANDROID_ONLY: &[&str] = &[
     "tooling_rollback",
     // Install what the SDK lacks: a system image, platform-tools, the renderer (#2374).
     "tooling_install",
+    // System images by short name: list, install, remove (#3673).
+    "tooling_images",
     // The Android SDK location every front end shares (#3863).
     "tooling_sdk",
 ];
@@ -3822,10 +3843,10 @@ pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), 
         // the common calls (`booted`, `iPhone 16`, a UDID) never list or spawn anything extra.
         if only.is_none() && could_be_serial(query) {
             #[cfg(test)]
-            let sims = s.fake_simulators.clone();
+            let sims = s.fake_simulators.clone().unwrap_or_default();
             #[cfg(not(test))]
             // No simulator service (no Xcode): nothing to win over adb.
-            let sims = crate::ios::selection_infos(&mut s.ios).unwrap_or_default();
+            let sims = simulators(s).unwrap_or_default();
             if matches!(select(&sims, query), Selection::None)
                 && let Some(serial) = physical_serial(s, query)
             {
@@ -3836,7 +3857,7 @@ pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), 
     }
     // Only what `select` reads of each simulator (UDID, name, state); the iOS backend reads the
     // chosen one's full info itself.
-    let mut all = if only == Some(Platform::Android) { Vec::new() } else { crate::ios::selection_infos(&mut s.ios)? };
+    let mut all = if only == Some(Platform::Android) { Vec::new() } else { simulators(s)? };
     all.extend(android);
     match select(&all, query) {
         Selection::One(i) => Ok((all[i].platform, all[i].udid.clone())),
@@ -3847,6 +3868,17 @@ pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), 
         Selection::None => Err(format!("no device matches `{query}`")),
         Selection::Ambiguous => Err(format!("`{query}` matches several devices; use a UDID or `platform`")),
     }
+}
+
+/// The simulators [`resolve`] and [`ios_device_exists`] select from: the host's, or under test the
+/// session's `fake_simulators` when a test sets them. Listing the host's asks the simulator
+/// service, which on a busy CI Mac can take past a test's timeout (#4141).
+fn simulators(s: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
+    #[cfg(test)]
+    if let Some(sims) = &s.fake_simulators {
+        return Ok(sims.clone());
+    }
+    crate::ios::selection_infos(&mut s.ios)
 }
 
 /// Whether `query` could be an adb serial: not `booted`, no space (most simulator names have one).
@@ -3966,7 +3998,7 @@ pub(crate) fn ios_device_exists(s: &mut Session, platform: Platform, query: &str
     if platform != Platform::Ios || !sim_core::device::is_udid(query) {
         return Ok(());
     }
-    let found = crate::ios::selection_infos(&mut s.ios)?.iter().any(|d| d.udid.eq_ignore_ascii_case(query));
+    let found = simulators(s)?.iter().any(|d| d.udid.eq_ignore_ascii_case(query));
     if found { Ok(()) } else { Err(format!("no device matches `{query}`")) }
 }
 
@@ -6415,21 +6447,32 @@ pub(crate) mod tests {
         s.fake_state_dir = Some(state.clone());
         let sets = |s: &Session| crate::tooling::registry::read(s.fake_state_dir.as_ref().expect("state")).expect("registry").device_sets;
         s.fake_env_set = Some(None);
-        call(&mut s, "devices", &json!({})).expect("devices on the default set");
+        // Never the host's simulator service (#4171): a fake one that refuses every connection,
+        // and Android-only calls, which record the set they name all the same (only an Android
+        // device made records nothing). With the host's simulators listed, `storage` would ask
+        // `links` of the default set by its path, and that call recorded it.
+        #[cfg(target_os = "macos")]
+        {
+            s.ios = crate::ios::Session::with_opener(std::sync::Arc::new(|_: Option<&str>| {
+                Err("the fake simulator service refuses every connection".to_owned())
+            }));
+        }
+        call(&mut s, "devices", &json!({"platform": "android"})).expect("devices on the default set");
         assert!(sets(&s).is_empty(), "the default set is known without the registry");
 
         let custom = root.join("lane-set");
         std::fs::create_dir_all(&custom).expect("set");
-        call(&mut s, "devices", &json!({"set": custom.display().to_string()})).expect("devices in a custom set");
+        call(&mut s, "devices", &json!({"platform": "android", "set": custom.display().to_string()})).expect("devices in a custom set");
         let paths: Vec<_> = sets(&s).into_iter().map(|e| e.path).collect();
         assert_eq!(paths, [custom.canonicalize().expect("real path")], "a call other than create, clone and import records it");
 
         // A read of the registry's own records nothing, and a set that isn't there is no set.
         let other = root.join("read-only-set");
         std::fs::create_dir_all(&other).expect("set");
-        call(&mut s, "storage", &json!({"set": other.display().to_string()})).ok();
-        call(&mut s, "devices", &json!({"set": root.join("typo").display().to_string()})).ok();
-        assert_eq!(sets(&s).len(), 1);
+        call(&mut s, "storage", &json!({"platform": "android", "set": other.display().to_string()})).ok();
+        call(&mut s, "devices", &json!({"platform": "android", "set": root.join("typo").display().to_string()})).ok();
+        let paths: Vec<_> = sets(&s).into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, [custom.canonicalize().expect("real path")]);
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -6917,9 +6960,9 @@ pub(crate) mod tests {
             runner: None,
             physical: false,
         };
-        s.fake_simulators.push(sim);
+        s.fake_simulators = Some(vec![sim]);
         assert_eq!(resolve(&mut s, &json!({"device": "R58M123ABC"})), Ok((Platform::Ios, "R58M123ABC".into())));
-        s.fake_simulators.clear();
+        s.fake_simulators = None;
         // With AVDs: after no AVD matched.
         let mobile = "system-images;android-36;google_apis;arm64-v8a";
         call(&mut s, "create", &json!({"platform": "android", "name": "phone", "system_image": mobile})).expect("phone");
@@ -6962,6 +7005,8 @@ pub(crate) mod tests {
     #[test]
     fn a_simulator_udid_is_routed_without_listing_either_platform() {
         let (mut s, root) = android_session("udid");
+        // No simulators, whatever the host has (#4141): the mistyped-UDID checks below list them.
+        s.fake_simulators = Some(Vec::new());
         let mobile = "system-images;android-36;google_apis;arm64-v8a";
         call(&mut s, "create", &json!({"platform": "android", "name": "phone", "system_image": mobile})).expect("phone");
         // With an AVD around, a name is resolved across both platforms; a UDID goes straight to
@@ -8712,14 +8757,26 @@ pub(crate) mod tests {
         let (mut s, root) = android_session("boot-many-mixed");
         let mobile = "system-images;android-36;google_apis;arm64-v8a";
         call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": mobile})).expect("pixel");
-        let ios = crate::ios::selection_infos(&mut s.ios).unwrap_or_default();
-        if let Some(sim) = ios.first() {
-            let err = call(&mut s, "boot_many", &json!({"devices": ["pixel", sim.udid]})).expect_err("mixed");
-            assert_eq!(
-                err,
-                format!("`boot_many` boots one platform's devices per call: `pixel` is an Android device and `{}` an iOS one", sim.udid)
-            );
-        }
+        // The listing is the session's, never the host's (#4141): a simulator that exists.
+        let udid = "0000AAAA-BBBB-CCCC-DDDD-EEEEFFFF4141";
+        s.fake_simulators = Some(vec![sim_core::device::DeviceInfo {
+            udid: udid.into(),
+            name: "iPhone 4141".into(),
+            state: sim_core::device::DeviceState::Shutdown,
+            runtime_id: String::new(),
+            device_type_id: String::new(),
+            available: true,
+            platform: Platform::Ios,
+            form_factor: None,
+            sub_platform: None,
+            runner: None,
+            physical: false,
+        }]);
+        let err = call(&mut s, "boot_many", &json!({"devices": ["pixel", udid]})).expect_err("mixed");
+        assert_eq!(err, format!("`boot_many` boots one platform's devices per call: `pixel` is an Android device and `{udid}` an iOS one"));
+        // Either order, and by name as well as by UDID.
+        let err = call(&mut s, "boot_many", &json!({"devices": ["iPhone 4141", "pixel"]})).expect_err("mixed");
+        assert_eq!(err, "`boot_many` boots one platform's devices per call: `iPhone 4141` is an iOS device and `pixel` an Android one");
         std::fs::remove_dir_all(root).ok();
     }
 

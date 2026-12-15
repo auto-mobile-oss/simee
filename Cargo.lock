@@ -3461,6 +3461,7 @@ dependencies = [
  "font8x8",
  "getrandom 0.4.3",
  "jpeg-encoder",
+ "libm",
  "png",
  "proptest",
  "regex",
@@ -3497,6 +3498,7 @@ dependencies = [
 name = "simee-debug"
 version = "0.5.1"
 dependencies = [
+ "rustix",
  "serde",
  "serde_json",
 ]

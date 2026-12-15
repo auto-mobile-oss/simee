@@ -175,6 +175,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "tooling_sdk" => Set,
         // Downloads into the SDK's download area and unpacks beside the install: nothing in use changes (#862).
         "tooling_stage" | "tooling_install" => Act,
+        // `list` reads, `install` downloads, a `remove` run deletes (`call_effect`).
+        "tooling_images" => Destroy,
         // They replace installed packages (the old copy is kept for a week, then deleted).
         "tooling_apply" | "tooling_rollback" => Danger,
         // The plan reads; a run deletes (`call_effect`). Its candidates are idle, unreferenced and unpinned.
@@ -192,8 +194,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "golden_list" => Read,
         "reclaim" => Destroy,
         "tooling_setup" => Danger,
-        // simee's own Xcode pin (#866): a read with no parameters; setting it changes only simee's and its children's `DEVELOPER_DIR`.
-        "tooling_xcode" => Set,
+        // simee's own Xcode pin (#866): a read with no parameters; setting it changes only simee's and its children's
+        // `DEVELOPER_DIR` (`call_effect`: Set). `action: remove` moves an Xcode to the Trash (#3662), so the method is Destroy.
+        "tooling_xcode" => Destroy,
         "perf_baseline" => Destroy,
         "help" | "identity" | "host" | "doctor" | "devtools" | "devices_usage" | "memory_sample" | "form_factors" | "devices"
         | "runtimes" | "device_types" | "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats"
@@ -433,8 +436,14 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "tooling_sdk" && !crate::tooling::sdk::sets(params) {
         return Some(Effect::Read);
     }
-    if method == "tooling_xcode" && !crate::tooling::xcode_sets(params) {
-        return Some(Effect::Read);
+    if method == "tooling_xcode" {
+        if !crate::tooling::xcode_sets(params) {
+            return Some(Effect::Read);
+        }
+        // Pinning and unpinning (no `action`) is simee's own state; a remove keeps the method's Destroy.
+        if params.get("action").is_none_or(serde_json::Value::is_null) {
+            return Some(Effect::Set);
+        }
     }
     // `recording` reads a manifest; with `keep` it pins or unpins the recording, with `label` it names it.
     if method == "recording" && ["keep", "label"].iter().any(|k| params.get(k).is_some_and(|v| !v.is_null())) {
@@ -523,6 +532,15 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "tooling_cleanup" && !crate::tooling::cleanup::executes(params) {
         return Some(Effect::Read);
     }
+    if method == "tooling_images" {
+        let action = params.get("action").and_then(serde_json::Value::as_str);
+        if !crate::tooling::images::changes(params) {
+            return Some(Effect::Read);
+        }
+        if action == Some("install") {
+            return Some(Effect::Act);
+        }
+    }
     if method == "reclaim" && !crate::storage::executes(params) {
         return Some(Effect::Read);
     }
@@ -543,7 +561,14 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
 pub fn open_world(method: &str) -> bool {
     matches!(
         method,
-        "open_url" | "stream_start" | "tooling_check" | "tooling_stage" | "tooling_install" | "tooling_apply" | "tooling_setup"
+        "open_url"
+            | "stream_start"
+            | "tooling_check"
+            | "tooling_stage"
+            | "tooling_install"
+            | "tooling_images"
+            | "tooling_apply"
+            | "tooling_setup"
     )
 }
 
@@ -635,7 +660,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "scene_get" | "scene_set" | "scene_describe" | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "scene_record"
         | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_install"
         | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "tooling_xcode"
-        | "tooling_sdk" | "storage" | "reclaim" | "storage_mark" => Host,
+        | "tooling_sdk" | "tooling_images" | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "reset" | "info" | "park" | "unpark"
         | "device_lease" | "journal" | "journal_revert" => Lifecycle,
@@ -838,6 +863,20 @@ mod tests {
         assert_eq!(call_effect("ui_updates", &json!({"app": "a", "relaunch": null})), Some(Effect::Read));
         assert_eq!(call_effect("ui_updates", &json!({"app": "a", "relaunch": true})), Some(Effect::Danger));
         assert_eq!(call_effect("ui_updates", &json!({"relaunch": true})), effect("launch"));
+    }
+
+    #[test]
+    fn tooling_xcode_reads_pins_and_destroys_by_call() {
+        use serde_json::json;
+        assert_eq!(effect("tooling_xcode"), Some(Effect::Destroy));
+        let e = |p| call_effect("tooling_xcode", &p);
+        assert_eq!(e(json!({})), Some(Effect::Read));
+        assert_eq!(e(json!({"action": "list"})), Some(Effect::Read));
+        assert_eq!(e(json!({"action": "remove", "version": "16.2", "dry_run": true})), Some(Effect::Read));
+        assert_eq!(e(json!({"developer_dir": "/x"})), Some(Effect::Set));
+        assert_eq!(e(json!({"unpin": true})), Some(Effect::Set));
+        assert_ne!(e(json!({"action": "remove", "version": "16.2"})), Some(Effect::Read));
+        assert_ne!(e(json!({"action": "remove", "version": "16.2"})), Some(Effect::Set));
     }
 
     #[test]

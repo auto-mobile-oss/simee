@@ -168,8 +168,13 @@ fn renderer_and_sdk_emulator_say_which_emu_loads() {
     // A fork install of the pinned tag is listed; Google's still loads unless the setting says fork.
     let fork = emu_sdk::fork::dir(&f.sdk, &pin);
     write(&fork.join("lib64").join(emu_sdk::renderer::BACKEND), "fork backend");
-    let marker =
-        emu_sdk::fork::Marker { release: pin.clone(), asset: "a.tar.gz".into(), sha256: "ab".repeat(32), base: "sdk-package r38".into() };
+    let marker = emu_sdk::fork::Marker {
+        release: pin.clone(),
+        asset: "a.tar.gz".into(),
+        sha256: "ab".repeat(32),
+        base: "sdk-package r38".into(),
+        lavapipe: None,
+    };
     write(&fork.join(emu_sdk::fork::MARKER), &marker.to_string());
     let v = inventory(&f.scan(false), None).expect("inventory");
     let src = &v["renderer_source"];
@@ -368,8 +373,93 @@ fn known_homes_puts_the_current_one_first_once() {
     let other = std::env::temp_dir().join("other");
     reg.note(registry::Kind::AvdHome, &other, 1);
     reg.note(registry::Kind::AvdHome, &cur, 1);
-    let homes = known_homes(&cur, reg);
+    let homes = known_homes(&cur, &[], reg);
     assert_eq!(homes, vec![Home { path: cur, sources: vec!["env", "registry"] }, Home { path: other, sources: vec!["registry"] }]);
+}
+
+#[test]
+fn known_homes_adds_the_default_homes_after_the_current_one_each_once() {
+    let mut reg = registry::Registry::default();
+    let (cur, default, other) =
+        (std::env::temp_dir().join("cur"), std::env::temp_dir().join("default"), std::env::temp_dir().join("other"));
+    reg.note(registry::Kind::AvdHome, &default, 1);
+    reg.note(registry::Kind::AvdHome, &other, 1);
+    let homes = known_homes(&cur, &[default.clone(), cur.clone()], reg);
+    assert_eq!(
+        homes,
+        vec![
+            Home { path: cur, sources: vec!["env", "default"] },
+            Home { path: default, sources: vec!["default", "registry"] },
+            Home { path: other, sources: vec!["registry"] },
+        ]
+    );
+}
+
+#[test]
+fn a_default_avd_home_keeps_the_image_its_avd_uses_when_the_env_names_another() {
+    let f = Fixture::new("default-home");
+    let elsewhere = f.root.join("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("empty home");
+    let mut scan = f.scan(false);
+    scan.homes = known_homes(&elsewhere, std::slice::from_ref(&f.home), Default::default());
+    let v = inventory(&scan, Some("system_image")).expect("inventory");
+    let i36 = item(&v, "system_image", "system-images;android-36;google_apis;arm64-v8a");
+    assert_eq!(i36["referenced_by"][0]["id"], "pixel", "the default home's AVD is seen");
+    let paths: Vec<&str> = v["avd_homes"].as_array().expect("homes").iter().filter_map(|h| h["path"].as_str()).collect();
+    assert_eq!(paths, [elsewhere.to_str().expect("utf8"), f.home.to_str().expect("utf8")], "every scanned home is named");
+    assert_eq!(v["avd_home_warnings"], serde_json::json!([]));
+}
+
+#[test]
+fn the_default_homes_follow_every_variable_the_stock_tools_read() {
+    let vars = |k: &str| match k {
+        "ANDROID_EMULATOR_HOME" => Some(PathBuf::from("/emu")),
+        "ANDROID_USER_HOME" => Some(PathBuf::from("/user")),
+        "ANDROID_SDK_HOME" => Some(PathBuf::from("/sdkhome")),
+        _ => None,
+    };
+    let homes = default_homes_with(&vars, Some(PathBuf::from("/h")));
+    let want: Vec<PathBuf> = ["/emu/avd", "/user/avd", "/sdkhome/.android/avd", "/h/.android/avd"].iter().map(PathBuf::from).collect();
+    assert_eq!(homes, want);
+    assert_eq!(default_homes_with(&|_| None, None), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn an_image_an_android_user_home_avd_uses_is_kept_while_the_avd_home_names_another() {
+    let f = Fixture::new("user-home");
+    let user = f.root.join("user");
+    // The AVD that uses the 35 image lives in $ANDROID_USER_HOME/avd.
+    let avd_home = user.join("avd");
+    write(&avd_home.join("tv.ini"), &format!("path={}\n", avd_home.join("tv.avd").display()));
+    write(&avd_home.join("tv.avd/config.ini"), &format!("image.sysdir.1={IMAGE_35}/\n"));
+    let elsewhere = f.root.join("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("env home");
+    let u = user.clone();
+    let defaults = default_homes_with(&move |k| (k == "ANDROID_USER_HOME").then(|| u.clone()), None);
+    let mut scan = f.scan(false);
+    scan.homes = known_homes(&elsewhere, &defaults, Default::default());
+    let v = inventory(&scan, Some("system_image")).expect("inventory");
+    let i35 = item(&v, "system_image", "system-images;android-35;default;arm64-v8a");
+    assert_eq!(i35["referenced_by"][0]["id"], "tv");
+}
+
+#[test]
+fn a_missing_home_is_no_warning_but_one_that_cant_be_read_is() {
+    let f = Fixture::new("home-warnings");
+    let (named, default) = (f.root.join("no-such-env-home"), f.root.join("no-such-default"));
+    let mut scan = f.scan(false);
+    scan.homes = known_homes(&named, std::slice::from_ref(&default), Default::default());
+    let v = inventory(&scan, Some("system_image")).expect("inventory");
+    assert_eq!(v["avd_home_warnings"], serde_json::json!([]), "a directory that isn't there holds no AVDs");
+    assert_eq!(v["avd_homes"][0]["exists"], false);
+    // A home that is a file can't be listed (as an unmounted or permission-denied one can't).
+    let file = f.root.join("not-a-dir");
+    write(&file, "x");
+    scan.homes = known_homes(&file, &[], Default::default());
+    let v = inventory(&scan, Some("system_image")).expect("inventory");
+    let warnings = v["avd_home_warnings"].as_array().expect("warnings");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].as_str().expect("text").contains("not-a-dir"), "{warnings:?}");
 }
 
 /// `storage` calls an AVD orphaned only when its image is known to be missing (#1495): one that

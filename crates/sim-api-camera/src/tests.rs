@@ -1437,6 +1437,19 @@ fn the_feed_socket_a_boot_hands_emu_is_the_one_the_server_serves() {
     assert_eq!(sim_android::camera_feed_socket(long, "back"), served);
 }
 
+/// Under a deep AVD home the display socket moves to `/tmp/simee-<uid>` (#4187), which must not
+/// change where the camera feed's state directory is taken to be.
+#[cfg(unix)]
+#[test]
+fn a_deep_avd_home_serves_the_feed_emu_is_handed() {
+    let root = PathBuf::from(format!("/tmp/{}-{}", "deep-avd-home".repeat(8), std::process::id()));
+    let avd = root.join("Pixel_9.avd");
+    assert!(sim_android::display::socket(&avd).parent() != Some(sim_android::state_dir(&avd).as_path()), "the display socket moved");
+    let served = crate::feed_socket_for(&avd, "back").expect("a deep AVD's feed socket");
+    assert_eq!(served, sim_android::camera_feed_socket(&avd, "back"));
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// A server that starts while B runs, its emu reading the feed of a saved `device:` link (the
 /// last server stopped, or B was booted by `boot_many` elsewhere): its first camera call serves
 /// that feed again, once, and only for the camera emu reads it on.

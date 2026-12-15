@@ -117,6 +117,7 @@ pub mod emu_flags;
 pub mod emu_help;
 pub mod failure_feed;
 pub mod failure_group;
+pub mod living_world;
 pub mod stock_store;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
 #[cfg(not(target_family = "wasm"))]
@@ -280,6 +281,7 @@ pub mod tooling_cleanup;
 pub mod tooling_policy;
 pub mod touch_latency;
 pub mod ui_events;
+#[cfg(not(target_family = "wasm"))]
 pub mod uikit_updates;
 pub mod vad;
 pub mod vendor_fix;
