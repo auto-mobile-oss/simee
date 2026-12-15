@@ -770,6 +770,9 @@ attributes to a whole file, and docs/api.md and docs/mcp.md are mostly prose, so
 drop a prose edit and `-diff` would hide it in review. A bot that rebases runs `cargo xtask docs`
 after the rebase and commits the result.
 
+`cargo xtask docs` also regenerates the clients' files (`clients/methods.json`, the Python wrappers;
+[Client libraries](clients.md)), which `generated_clients_are_current` checks the same way.
+
 ## Linters
 
 Scripts, docs and workflows have their own linters, each configured by a file at the root.

@@ -25,6 +25,8 @@
 pub mod app;
 pub mod audit;
 pub mod backend;
+#[cfg(test)]
+mod client_gen;
 pub mod daemon;
 #[cfg(test)]
 mod docs_gen;
