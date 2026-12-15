@@ -42,6 +42,7 @@ echo 'pub fn util() {}' >"$repo/crates/a/src/util.rs"
 echo '#[test] fn t() {}' >"$repo/crates/a/tests/t.rs"
 echo 'pub fn b() {}' >"$repo/crates/b/src/lib.rs"
 echo '[package]' >"$repo/desktop/Cargo.toml"
+printf '[[package]]\nname = "desktop-app"\nversion = "0.1.0"\n\n[[package]]\nname = "simee-a"\nversion = "0.1.0"\n\n[[package]]\nname = "serde"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n' >"$repo/desktop/Cargo.lock"
 echo '[package]' >"$repo/tear/Cargo.toml"
 echo '# lock' >"$repo/tear/Cargo.lock"
 echo /target >"$repo/.gitignore"
@@ -159,7 +160,7 @@ with_change "the tear workspace's lockfile does not purge" 0 'echo "# t" >>tear/
 with_change "an added file does not purge" 0 'echo x >crates/b/src/new.rs'
 
 # A cached `desktop/target` belongs to the desktop workspace, and a cross target is named to cargo.
-purged_desktop() { grep -q -- "clean --manifest-path desktop/Cargo.toml --profile ci --target-dir desktop/target -p simee-a -p simee-b --target aarch64-apple-darwin" "$CARGO_LOG"; }
+purged_desktop() { grep -q -- "clean --manifest-path desktop/Cargo.toml --profile ci --target-dir desktop/target -p desktop-app -p simee-a --target aarch64-apple-darwin" "$CARGO_LOG"; }
 mkdir -p "$repo/desktop/target/ci"
 rm -rf "$stamp"
 run --stamp "$stamp" --save-if true --target aarch64-apple-darwin target desktop/target

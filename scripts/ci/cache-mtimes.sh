@@ -37,7 +37,7 @@
 #   every file keeps such leftovers out of the coverage report.
 #
 # A target dir named `<dir>/target` (`desktop/target`) belongs to the workspace in `<dir>`, whose
-# own crates are purged and whose manifests count like the root's. `--target <triple>` (repeatable)
+# own crates and path dependencies are purged and whose manifests count like the root's. `--target <triple>` (repeatable)
 # names the cross targets the job built for: `cargo clean` cleans only the host's directories
 # without it (`target/<triple>/ci` is left, then stale).
 #
@@ -93,16 +93,29 @@ cd "$root"
 # `.fingerprint` and `build` entries) from each target dir that exists.
 purge() {
   echo "cache-mtimes: $1: removing the workspace crates' cached artifacts (a full workspace build)"
-  local dir ws manifest packages name
+  local dir ws manifest packages name names
   for dir in "${targets[@]}"; do
     [[ -d $dir ]] || continue
     ws=$(dirname "$dir")
     manifest=()
     if [[ $ws != . && -f $ws/Cargo.toml ]]; then manifest=(--manifest-path "$ws/Cargo.toml"); fi
     packages=()
+    # The root workspace's members; another workspace's own crates and the path dependencies it
+    # builds from here (`desktop/` builds the root's crates into `desktop/target`): the packages
+    # of its `Cargo.lock` that have no `source`. Read from the file, which needs no registry.
+    if [[ ${#manifest[@]} -gt 0 && -f $ws/Cargo.lock ]]; then
+      names=$(awk '
+        function flush() { if (name != "" && !src) print name; name = ""; src = 0 }
+        /^\[\[package\]\]/ { flush() }
+        /^name = / { gsub(/"/, "", $3); name = $3 }
+        /^source = / { src = 1 }
+        END { flush() }' "$ws/Cargo.lock")
+    else
+      names=$("$cargo" metadata --no-deps --format-version 1 --offline ${manifest[@]+"${manifest[@]}"} | jq -r '.packages[].name')
+    fi
     while IFS= read -r name; do
       [[ -n $name ]] && packages+=(-p "$name")
-    done < <("$cargo" metadata --no-deps --format-version 1 --offline ${manifest[@]+"${manifest[@]}"} | jq -r '.packages[].name')
+    done <<<"$names"
     if [[ ${#packages[@]} -eq 0 ]]; then
       echo "cache-mtimes: cargo metadata named no packages" >&2
       exit 1
