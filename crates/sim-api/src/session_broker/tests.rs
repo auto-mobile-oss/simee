@@ -243,3 +243,214 @@ fn session_sessions_lists_open_sessions_only_by_default() {
     assert_eq!(list(&mut t, &dir, &json!({}), 4).expect("open")["sessions"].as_array().expect("s").len(), 1);
     assert_eq!(list(&mut t, &dir, &json!({"all": true}), 4).expect("all")["sessions"].as_array().expect("s").len(), 2);
 }
+
+// Device providers (#4122): a fake provider over a shared world, so a "restart" is a new set of
+// providers and a new table over the same hosted devices.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use sim_core::broker::provider::{Health, Provider, Providers, Reservation};
+
+#[derive(Default)]
+struct World {
+    reserved: Vec<String>,
+    connected: bool,
+    up: bool,
+    connect_fails: bool,
+    released: Vec<String>,
+    /// Every call, in order, to check the sequence.
+    log: Vec<String>,
+}
+
+#[derive(Clone)]
+struct FakeProvider(Rc<RefCell<World>>);
+
+impl Provider for FakeProvider {
+    fn reserve(&mut self, session: &str) -> Result<Reservation, String> {
+        let mut w = self.0.borrow_mut();
+        w.log.push("reserve".into());
+        w.reserved.push(session.to_owned());
+        w.up = true;
+        Ok(Reservation { id: "vm-1".into(), address: "hosted.example:5555".into() })
+    }
+    fn connect(&mut self, _: &Reservation) -> Result<(), String> {
+        let mut w = self.0.borrow_mut();
+        w.log.push("connect".into());
+        if w.connect_fails {
+            return Err("refused".into());
+        }
+        w.connected = true;
+        Ok(())
+    }
+    fn health(&mut self, _: &Reservation) -> Health {
+        if self.0.borrow().up { Health::Up } else { Health::Lost("offline".into()) }
+    }
+    fn release(&mut self, r: &Reservation) -> Result<(), String> {
+        let mut w = self.0.borrow_mut();
+        w.log.push("release".into());
+        w.released.push(r.id.clone());
+        w.connected = false;
+        w.up = false;
+        Ok(())
+    }
+}
+
+struct FakeProviders(Option<FakeProvider>);
+
+impl Providers for FakeProviders {
+    fn get(&mut self, name: &str) -> Option<&mut dyn Provider> {
+        self.0.as_mut().filter(|_| name == "lab").map(|p| p as &mut dyn Provider)
+    }
+}
+
+fn hosted() -> Value {
+    json!({"requirements": {"platform": "android"}, "provider": "lab"})
+}
+
+fn world() -> (Rc<RefCell<World>>, FakeProviders) {
+    let w = Rc::new(RefCell::new(World::default()));
+    (w.clone(), FakeProviders(Some(FakeProvider(w))))
+}
+
+#[test]
+fn a_provider_session_reserves_connects_leases_and_releases_at_close() {
+    let dir = state_dir("remote-open");
+    let (w, mut providers) = world();
+    // The local table lists no device: the hosted one comes from the provider alone.
+    let mut t = Fake::new(&[]);
+    let out = open_with(&mut t, &dir, &mut providers, &hosted(), 1_000).expect("opens");
+    assert_eq!(out["device"], "hosted.example:5555");
+    assert_eq!(out["remote"]["provider"], "lab");
+    assert_eq!(out["remote"]["reservation"], "vm-1");
+    assert_eq!(out["receipt"]["acquisition"]["outcome"], "ready");
+    assert_eq!(w.borrow().log, ["reserve", "connect"]);
+    assert_eq!(t.leases["hosted.example:5555"], out["owner"].as_str().expect("owner"));
+    assert!(t.called("devices").is_empty() && t.called("boot").is_empty());
+    let rows = remote_device_rows(&dir);
+    assert_eq!((rows[0]["udid"].as_str(), rows[0]["remote"].as_bool()), (Some("hosted.example:5555"), Some(true)));
+
+    let id = out["session"].as_str().expect("session");
+    let closed = close_with(&mut t, &dir, &mut providers, &json!({"session": id}), 2_000).expect("closes");
+    assert_eq!(closed["released"], true);
+    assert_eq!(closed["receipt"]["release"]["outcome"], "clean");
+    assert_eq!(closed["receipt"]["release"]["disposition"], "provider_release");
+    assert!(t.called("reset").is_empty(), "a hosted device is released, not reset");
+    assert!(t.leases.is_empty());
+    assert_eq!(w.borrow().released, ["vm-1"]);
+    assert!(remote_device_rows(&dir).is_empty());
+}
+
+#[test]
+fn a_provider_that_cannot_connect_is_released_and_leaves_no_session() {
+    let dir = state_dir("remote-connect");
+    let (w, mut providers) = world();
+    w.borrow_mut().connect_fails = true;
+    let mut t = Fake::new(&[]);
+    let err = open_with(&mut t, &dir, &mut providers, &hosted(), 1_000).expect_err("refused");
+    assert!(err.starts_with("missing_runtime:") && err.contains("refused"), "{err}");
+    assert_eq!(w.borrow().released, ["vm-1"]);
+    assert!(t.leases.is_empty());
+    assert!(
+        list_with(&mut t, &dir, &mut providers, &json!({"all": true}), 2_000).expect("lists")["sessions"].as_array().expect("s").is_empty()
+    );
+}
+
+#[test]
+fn a_provider_nobody_configured_or_the_wrong_platform_is_refused() {
+    let dir = state_dir("remote-unconfigured");
+    let mut t = Fake::new(&[]);
+    let mut none = FakeProviders(None);
+    let err = open_with(&mut t, &dir, &mut none, &hosted(), 1).expect_err("unconfigured");
+    assert!(err.starts_with("invalid_requirement:") && err.contains("providers.json"), "{err}");
+    let (_, mut providers) = world();
+    let err =
+        open_with(&mut t, &dir, &mut providers, &json!({"requirements": {"platform": "ios"}, "provider": "lab"}), 1).expect_err("ios");
+    assert!(err.starts_with("invalid_requirement:"), "{err}");
+    let err = open_with(&mut t, &dir, &mut providers, &json!({"requirements": {"platform": "android"}, "provider": "other"}), 1)
+        .expect_err("name");
+    assert!(err.starts_with("invalid_requirement:"), "{err}");
+}
+
+#[test]
+fn a_second_session_on_one_hosted_address_is_refused_without_releasing_the_first() {
+    let dir = state_dir("remote-dup");
+    let (w, mut providers) = world();
+    let mut t = Fake::new(&[]);
+    open_with(&mut t, &dir, &mut providers, &hosted(), 1_000).expect("first");
+    let err = open_with(&mut t, &dir, &mut providers, &hosted(), 1_001).expect_err("second");
+    assert!(err.starts_with("device_cap:") && err.contains("retry_after_ms"), "{err}");
+    assert!(w.borrow().released.is_empty());
+}
+
+#[test]
+fn losing_the_hosted_device_mid_session_fails_the_session_and_releases_it() {
+    let dir = state_dir("remote-loss");
+    let (w, mut providers) = world();
+    let mut t = Fake::new(&[]);
+    let id = open_with(&mut t, &dir, &mut providers, &hosted(), 1_000).expect("opens")["session"].as_str().expect("s").to_owned();
+    w.borrow_mut().up = false;
+    let out = list_with(&mut t, &dir, &mut providers, &json!({}), 2_000).expect("lists");
+    assert!(out["sessions"].as_array().expect("s").is_empty(), "{out}");
+    let all = list_with(&mut t, &dir, &mut providers, &json!({"all": true}), 2_001).expect("all");
+    assert_eq!(all["sessions"][0]["session"], id.as_str());
+    assert_eq!(all["sessions"][0]["state"], "failed");
+    assert_eq!(all["sessions"][0]["receipt"]["release"]["fallback_reason"], "device_lost");
+    assert_eq!(w.borrow().released, ["vm-1"], "the reservation is given back");
+    assert!(t.leases.is_empty());
+    assert!(t.called("reset").is_empty());
+}
+
+#[test]
+fn after_a_restart_a_hosted_session_is_reattached_and_still_released_at_close() {
+    let dir = state_dir("remote-restart");
+    let (w, mut providers) = world();
+    let mut t = Fake::new(&[]);
+    let id = open_with(&mut t, &dir, &mut providers, &hosted(), 1_000).expect("opens")["session"].as_str().expect("s").to_owned();
+    // A new process: new providers over the same hosted device, and a table that lost the leases.
+    let mut providers = FakeProviders(Some(FakeProvider(w.clone())));
+    let mut after = Fake::new(&[]);
+    let out = list_with(&mut after, &dir, &mut providers, &json!({}), 5_000).expect("lists");
+    assert_eq!(out["sessions"][0]["session"], id.as_str());
+    assert_eq!(after.leases.get("hosted.example:5555").map(String::as_str), Some(owner_of(&id).as_str()), "reattached");
+    close_with(&mut after, &dir, &mut providers, &json!({"session": id}), 6_000).expect("closes");
+    assert_eq!(w.borrow().released, ["vm-1"]);
+    // The device was lost while simee was down: the restart fails the session and releases it.
+    let dir = state_dir("remote-restart-lost");
+    let (w, mut providers) = world();
+    let mut t = Fake::new(&[]);
+    open_with(&mut t, &dir, &mut providers, &hosted(), 1_000).expect("opens");
+    w.borrow_mut().up = false;
+    let mut providers = FakeProviders(Some(FakeProvider(w.clone())));
+    let all = list_with(&mut Fake::new(&[]), &dir, &mut providers, &json!({"all": true}), 5_000).expect("lists");
+    assert_eq!(all["sessions"][0]["state"], "failed");
+    assert_eq!(w.borrow().released, ["vm-1"]);
+}
+
+#[test]
+fn a_lapsed_hosted_session_is_released_to_its_provider() {
+    let dir = state_dir("remote-lapsed");
+    let (w, mut providers) = world();
+    let mut t = Fake::new(&[]);
+    let mut p = hosted();
+    p["ttl_s"] = json!(10);
+    open_with(&mut t, &dir, &mut providers, &p, 1_000).expect("opens");
+    let all = list_with(&mut t, &dir, &mut providers, &json!({"all": true}), 20_000).expect("lists");
+    assert_eq!(all["sessions"][0]["state"], "closed");
+    assert_eq!(w.borrow().released, ["vm-1"]);
+}
+
+#[test]
+fn without_a_provider_a_session_never_touches_one() {
+    let dir = state_dir("remote-pin");
+    let (w, mut providers) = world();
+    let mut t = Fake::new(&[("a", "Booted")]);
+    let out = open_with(&mut t, &dir, &mut providers, &want(), 1_000).expect("opens");
+    assert_eq!((out["device"].as_str(), out.get("remote")), (Some("a"), None));
+    close_with(&mut t, &dir, &mut providers, &json!({"session": out["session"]}), 2_000).expect("closes");
+    assert!(w.borrow().log.is_empty());
+    assert_eq!(t.called("reset").len(), 1);
+    // A record written before providers existed has no `remote` and still reads.
+    let old = r#"{"session":"s","owner":"o","device":"d","platform":"android","requirement":{"platform":"android"},"state":"open","expires_at_ms":1,"receipt":{"session":"s","profile":"p","acquisition":null,"release":null}}"#;
+    assert!(serde_json::from_str::<Record>(old).expect("old record").remote.is_none());
+}

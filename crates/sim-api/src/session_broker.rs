@@ -17,6 +17,13 @@
 //!   (its lease taken again if the table lost it); a missing one fails its session; a lapsed
 //!   lease closes it.
 //!
+//! - With `provider: "<name>"`, `session_open` leases a hosted device through a provider named in
+//!   `<state dir>/broker/providers.json` (#4122, `sim_core::broker::provider`) instead of matching
+//!   a local one: reserve, `adb connect`, then the lease on the adb address. The reservation is in
+//!   the session's record, so a restart can still check its health and release it. A device the
+//!   provider reports lost fails the session; `session_close` and a lapsed lease release it. No
+//!   `provider` and no file: nothing here runs.
+//!
 //! Not yet: `apps` and `state` of a requirement are recorded and not installed or restored;
 //! a requirement no device matches is refused (`unsupported_hardware`) rather than a device
 //! created; `admission: wait` queues nothing (a refusal says when to retry); there is no
@@ -32,6 +39,7 @@ use serde_json::{Value, json};
 use sim_api_core::Methods;
 use sim_core::broker::admission::Code;
 use sim_core::broker::pool::{Platform as PoolPlatform, Verdict};
+use sim_core::broker::provider::{Health, Providers, Reservation};
 use sim_core::broker::receipt::{
     Acquisition, AcquisitionOutcome, AcquisitionPhases, Admission, DEFAULT_RETENTION_DAYS, Release, RevertCounts, SessionReceipt,
 };
@@ -75,6 +83,16 @@ struct Record {
     /// When the lease lapses, milliseconds since the Unix epoch.
     expires_at_ms: u64,
     receipt: SessionReceipt,
+    /// Set when a provider hosts the device (#4122); absent in every record written before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote: Option<Remote>,
+}
+
+/// The provider and reservation behind a hosted device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Remote {
+    provider: String,
+    reservation: Reservation,
 }
 
 /// The sessions file, under a lock for each change.
@@ -233,8 +251,12 @@ fn pool_platform(p: Platform) -> PoolPlatform {
 
 /// `session_open`.
 pub(crate) fn open(t: &mut dyn Methods, state: &Path, p: &Value, now_ms: u64) -> Result<Value, String> {
+    open_with(t, state, &mut host::Configured::load(state), p, now_ms)
+}
+
+fn open_with(t: &mut dyn Methods, state: &Path, providers: &mut dyn Providers, p: &Value, now_ms: u64) -> Result<Value, String> {
     let store = Store::new(state);
-    recover(t, &store, now_ms)?;
+    recover(t, &store, providers, now_ms)?;
     let wire = p.get("requirements").ok_or("missing `requirements`: session_open needs {platform, form_factor?, hardware?, os?}")?;
     // AutoMobile's `SessionDeviceRequirement` names its `schemaVersion`; simee's own form doesn't.
     let req = if wire.get("schemaVersion").is_some() { from_automobile_v1(wire) } else { Requirement::from_json(wire) }
@@ -243,6 +265,9 @@ pub(crate) fn open(t: &mut dyn Methods, state: &Path, p: &Value, now_ms: u64) ->
         None | Some(Value::Null) => DEFAULT_TTL_S,
         Some(v) => v.as_u64().filter(|t| (1..=3600).contains(t)).ok_or_else(|| refuse(Code::InvalidRequirement, "ttl_s must be 1-3600"))?,
     };
+    if let Some(name) = str_param(p, "provider") {
+        return open_remote(t, &store, providers, name, &req, ttl_s, now_ms);
+    }
     let devices = list_devices(t, req.platform)?;
     let open_devices: Vec<String> = store.read()?.into_iter().filter(|r| r.state == State::Open).map(|r| r.device).collect();
     let mut candidates: Vec<&Listed> = devices.iter().filter(|d| satisfies(&req, d) && !open_devices.contains(&d.id)).collect();
@@ -305,6 +330,7 @@ pub(crate) fn open(t: &mut dyn Methods, state: &Path, p: &Value, now_ms: u64) ->
             state: State::Open,
             expires_at_ms: now_ms + ttl_s * 1000,
             receipt,
+            remote: None,
         };
         store.update(|rs| rs.push(record.clone()))?;
         return Ok(record_json(&record));
@@ -316,33 +342,133 @@ pub(crate) fn open(t: &mut dyn Methods, state: &Path, p: &Value, now_ms: u64) ->
     Err(refuse(Code::DeviceCap, format!("every matching device is held{}", join_reasons(&reasons))))
 }
 
+/// `session_open` with a provider: reserve a hosted device, connect adb to it and lease its address.
+fn open_remote(
+    t: &mut dyn Methods,
+    store: &Store,
+    providers: &mut dyn Providers,
+    name: &str,
+    req: &Requirement,
+    ttl_s: u64,
+    now_ms: u64,
+) -> Result<Value, String> {
+    if req.platform != Platform::Android {
+        return Err(refuse(Code::InvalidRequirement, "a provider hosts Android devices only"));
+    }
+    let provider = providers.get(name).ok_or_else(|| {
+        refuse(Code::InvalidRequirement, format!("provider `{name}` isn't configured: name it in <state dir>/broker/providers.json"))
+    })?;
+    let session = new_session_id(now_ms);
+    let owner = owner_of(&session);
+    let started = std::time::Instant::now();
+    let reservation = provider.reserve(&session).map_err(|e| refuse(Code::MissingRuntime, format!("provider `{name}` reserve: {e}")))?;
+    // One fixed address is one device: a second session on it would share the first's.
+    if store.read()?.iter().any(|r| r.state == State::Open && r.device == reservation.address) {
+        return Err(refuse(Code::DeviceCap, format!("{} is already leased to an open session", reservation.address)));
+    }
+    if let Err(e) = provider.connect(&reservation) {
+        let _ = provider.release(&reservation);
+        return Err(refuse(Code::MissingRuntime, format!("provider `{name}` connect: {e}")));
+    }
+    if let Err(e) = lease(t, &reservation.address, "acquire", &owner, ttl_s) {
+        let _ = provider.release(&reservation);
+        return Err(refuse(Code::DeviceCap, format!("{}: {e}", reservation.address)));
+    }
+    let phases = AcquisitionPhases {
+        boot_ms: Some(started.elapsed().as_millis() as u64),
+        total_ms: Some(started.elapsed().as_millis() as u64),
+        ..Default::default()
+    };
+    let done = now_ms + phases.total_ms.unwrap_or(0);
+    let record = Record {
+        session: session.clone(),
+        owner,
+        device: reservation.address.clone(),
+        platform: req.platform,
+        requirement: req.clone(),
+        state: State::Open,
+        expires_at_ms: now_ms + ttl_s * 1000,
+        receipt: SessionReceipt {
+            session,
+            profile: profile_key(req),
+            acquisition: Some(Acquisition {
+                admission: Admission::Create,
+                verdict: Some("admit".into()),
+                reasons: Vec::new(),
+                outcome: AcquisitionOutcome::Ready,
+                started_at_ms: now_ms,
+                completed_at_ms: Some(done),
+                phases,
+            }),
+            release: None,
+        },
+        remote: Some(Remote { provider: name.to_owned(), reservation }),
+    };
+    store.update(|rs| rs.push(record.clone()))?;
+    Ok(record_json(&record))
+}
+
 fn join_reasons(reasons: &[String]) -> String {
     if reasons.is_empty() { String::new() } else { format!(" ({})", reasons.join("; ")) }
 }
 
 fn record_json(r: &Record) -> Value {
-    json!({
+    let mut out = json!({
         "session": r.session, "state": r.state, "device": r.device, "platform": r.platform, "owner": r.owner,
         "requirement": r.requirement, "lease": {"owner": r.owner, "expires_at_ms": r.expires_at_ms},
         "admission": r.receipt.acquisition.as_ref().map(|a| a.admission), "receipt": r.receipt,
-    })
+    });
+    if let Some(remote) = &r.remote {
+        out["remote"] = json!({"provider": remote.provider, "address": remote.reservation.address, "reservation": remote.reservation.id});
+    }
+    out
+}
+
+/// The hosted devices open sessions hold, as `devices` rows: marked `remote`, so a client can tell
+/// them from local ones (#4122). Empty without a broker store or a hosted session.
+pub(crate) fn remote_device_rows(state: &Path) -> Vec<Value> {
+    let Ok(records) = Store::new(state).read() else { return Vec::new() };
+    records
+        .iter()
+        .filter(|r| r.state == State::Open)
+        .filter_map(|r| {
+            let remote = r.remote.as_ref()?;
+            Some(json!({"udid": r.device, "name": r.device, "platform": r.platform, "state": "Booted", "remote": true,
+                "provider": remote.provider, "session": r.session}))
+        })
+        .collect()
 }
 
 /// Resets the device under the session's lease, releases the lease and marks the record closed.
-fn finish(t: &mut dyn Methods, store: &Store, session: &str, now_ms: u64, outcome: &str) -> Result<Value, String> {
+fn finish(
+    t: &mut dyn Methods,
+    store: &Store,
+    providers: &mut dyn Providers,
+    session: &str,
+    now_ms: u64,
+    outcome: &str,
+) -> Result<Value, String> {
     let record =
         store.read()?.into_iter().find(|r| r.session == session).ok_or_else(|| format!("no session `{session}`: `sessions` lists them"))?;
     if record.state != State::Open {
         return Err(format!("session `{session}` is already {}", serde_json::to_value(record.state).unwrap_or_default()));
     }
-    let reset = t.call("reset", &json!({"device": record.device, "action": "apply", "owner": record.owner}));
+    // A hosted device isn't reset: giving it back to its provider is the disposition.
+    let reset = match &record.remote {
+        Some(_) => Ok(Value::Null),
+        None => t.call("reset", &json!({"device": record.device, "action": "apply", "owner": record.owner})),
+    };
     let released = lease(t, &record.device, "release", &record.owner, 1).is_ok();
-    let (release_outcome, fallback_reason) = match &reset {
-        Ok(_) => ("clean".to_owned(), None),
-        Err(e) => ("pending".to_owned(), Some(format!("reset: {e}"))),
+    let (release_outcome, fallback_reason) = match (&record.remote, &reset) {
+        (Some(remote), _) => match release_remote(providers, remote) {
+            Ok(()) => ("clean".to_owned(), None),
+            Err(e) => ("pending".to_owned(), Some(e)),
+        },
+        (None, Ok(_)) => ("clean".to_owned(), None),
+        (None, Err(e)) => ("pending".to_owned(), Some(format!("reset: {e}"))),
     };
     let receipt = Release {
-        disposition: "baseline".into(),
+        disposition: if record.remote.is_some() { "provider_release" } else { "baseline" }.into(),
         outcome: release_outcome,
         revert: RevertCounts::default(),
         phases: Default::default(),
@@ -361,7 +487,7 @@ fn finish(t: &mut dyn Methods, store: &Store, session: &str, now_ms: u64, outcom
     let closed = closed.ok_or_else(|| format!("session `{session}` vanished from the store"))?;
     let mut out = record_json(&closed);
     out["released"] = json!(released);
-    out["reset"] = json!(reset.is_ok());
+    out["reset"] = json!(record.remote.is_none() && reset.is_ok());
     out["close_reason"] = json!(outcome);
     if let Err(e) = reset {
         out["reset_error"] = json!(e);
@@ -369,18 +495,34 @@ fn finish(t: &mut dyn Methods, store: &Store, session: &str, now_ms: u64, outcom
     Ok(out)
 }
 
+/// Gives a hosted device back to its provider; a provider no longer configured can't, and says so.
+fn release_remote(providers: &mut dyn Providers, remote: &Remote) -> Result<(), String> {
+    let p = providers.get(&remote.provider).ok_or_else(|| {
+        format!("provider `{}` isn't configured: its reservation {} is still held", remote.provider, remote.reservation.id)
+    })?;
+    p.release(&remote.reservation).map_err(|e| format!("provider `{}` release: {e}", remote.provider))
+}
+
 /// `session_close`.
 pub(crate) fn close(t: &mut dyn Methods, state: &Path, p: &Value, now_ms: u64) -> Result<Value, String> {
+    close_with(t, state, &mut host::Configured::load(state), p, now_ms)
+}
+
+fn close_with(t: &mut dyn Methods, state: &Path, providers: &mut dyn Providers, p: &Value, now_ms: u64) -> Result<Value, String> {
     let session = str_param(p, "session").ok_or("missing `session`: session_close needs the session to close")?;
     let store = Store::new(state);
-    recover(t, &store, now_ms)?;
-    finish(t, &store, session, now_ms, "session_close")
+    recover(t, &store, providers, now_ms)?;
+    finish(t, &store, providers, session, now_ms, "session_close")
 }
 
 /// `sessions`.
 pub(crate) fn list(t: &mut dyn Methods, state: &Path, p: &Value, now_ms: u64) -> Result<Value, String> {
+    list_with(t, state, &mut host::Configured::load(state), p, now_ms)
+}
+
+fn list_with(t: &mut dyn Methods, state: &Path, providers: &mut dyn Providers, p: &Value, now_ms: u64) -> Result<Value, String> {
     let store = Store::new(state);
-    recover(t, &store, now_ms)?;
+    recover(t, &store, providers, now_ms)?;
     let all = p.get("all").and_then(Value::as_bool).unwrap_or(false);
     let sessions: Vec<Value> = store.read()?.iter().filter(|r| all || r.state == State::Open).map(record_json).collect();
     Ok(json!({"sessions": sessions}))
@@ -389,7 +531,7 @@ pub(crate) fn list(t: &mut dyn Methods, state: &Path, p: &Value, now_ms: u64) ->
 /// Runs the recovery decisions over the store's open sessions and the devices the table lists:
 /// reattaches a live device, fails a session whose device is gone, closes one whose lease lapsed.
 /// Closed sessions past the retention are dropped.
-fn recover(t: &mut dyn Methods, store: &Store, now_ms: u64) -> Result<(), String> {
+fn recover(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, now_ms: u64) -> Result<(), String> {
     let keep_ms = u64::from(DEFAULT_RETENTION_DAYS) * DAY_MS;
     let expired = |r: &Record| r.state != State::Open && r.receipt.ended_at_ms().is_some_and(|e| now_ms.saturating_sub(e) >= keep_ms);
     let mut records = store.read()?;
@@ -405,10 +547,20 @@ fn recover(t: &mut dyn Methods, store: &Store, now_ms: u64) -> Result<(), String
     }
     let mut listed = Vec::new();
     for platform in [Platform::Android, Platform::Ios] {
-        if open.iter().any(|r| r.platform == platform) {
+        if open.iter().any(|r| r.platform == platform && r.remote.is_none()) {
             listed.extend(list_devices(t, platform)?);
         }
     }
+    // A hosted device is asked of its provider, not listed: a provider that is no longer
+    // configured can't say, and its device counts as there (nothing here can release it either).
+    let lost: Vec<&str> = open
+        .iter()
+        .filter_map(|r| {
+            let remote = r.remote.as_ref()?;
+            let p = providers.get(&remote.provider)?;
+            matches!(p.health(&remote.reservation), Health::Lost(_)).then_some(r.session.as_str())
+        })
+        .collect();
     let snapshot = recovery::Snapshot {
         leases: open
             .iter()
@@ -429,10 +581,14 @@ fn recover(t: &mut dyn Methods, store: &Store, now_ms: u64) -> Result<(), String
             .iter()
             .map(|r| {
                 let found = listed.iter().find(|d| d.id == r.device);
+                let (exists, booted) = match &r.remote {
+                    Some(_) => (!lost.contains(&r.session.as_str()), !lost.contains(&r.session.as_str())),
+                    None => (found.is_some(), found.is_some_and(|d| d.booted)),
+                };
                 DeviceRow {
                     id: r.device.clone(),
-                    exists: found.is_some(),
-                    booted: found.is_some_and(|d| d.booted),
+                    exists,
+                    booted,
                     exited_unclean: false,
                     broker_created: false,
                     pool: None,
@@ -448,7 +604,7 @@ fn recover(t: &mut dyn Methods, store: &Store, now_ms: u64) -> Result<(), String
     let mut failed = Vec::new();
     for action in &actions {
         if let Action::FailSession { session, .. } = action {
-            fail(t, store, session, now_ms)?;
+            fail(t, store, providers, session, now_ms)?;
             failed.push(session.as_str());
         }
     }
@@ -457,7 +613,7 @@ fn recover(t: &mut dyn Methods, store: &Store, now_ms: u64) -> Result<(), String
             && !failed.contains(&lease.as_str())
         {
             // A lapsed lease: the session ends as a close would end it.
-            finish(t, store, lease, now_ms, "owner_lapsed")?;
+            finish(t, store, providers, lease, now_ms, "owner_lapsed")?;
         }
     }
     let ended = |s: &str| {
@@ -477,7 +633,7 @@ fn recover(t: &mut dyn Methods, store: &Store, now_ms: u64) -> Result<(), String
 }
 
 /// The session's device is gone: its receipt ends as destroyed and the lease, if any, is let go.
-fn fail(t: &mut dyn Methods, store: &Store, session: &str, now_ms: u64) -> Result<(), String> {
+fn fail(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, session: &str, now_ms: u64) -> Result<(), String> {
     let record = store.update(|rs| {
         let r = rs.iter_mut().find(|r| r.session == session && r.state == State::Open)?;
         r.state = State::Failed;
@@ -496,6 +652,10 @@ fn fail(t: &mut dyn Methods, store: &Store, session: &str, now_ms: u64) -> Resul
     })?;
     if let Some(r) = record {
         let _ = lease(t, &r.device, "release", &r.owner, 1);
+        if let Some(remote) = &r.remote {
+            // The hosted device is gone, but its reservation may still cost: give it back.
+            let _ = release_remote(providers, remote);
+        }
     }
     Ok(())
 }
@@ -514,5 +674,6 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     }
 }
 
+mod host;
 #[cfg(test)]
 mod tests;
