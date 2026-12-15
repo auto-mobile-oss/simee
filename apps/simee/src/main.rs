@@ -3050,6 +3050,7 @@ fn boot_timeout(flag: Option<u64>, software: bool) -> Option<u64> {
 }
 
 fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
+    let set = transport.set.clone();
     let mut call = |method: &str, params: Value| transport.call(method, params);
     let mut input = false;
     let mut program_exit = None;
@@ -4397,7 +4398,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let status = watched.then(|| std::rc::Rc::new(std::cell::RefCell::new(std::io::stderr())) as storage_cli::Status);
             storage_cli::storage(a, &mut call, out, status)?
         }
-        Cmd::Reclaim(a) => storage_cli::reclaim(a, &mut call, out, &mut std::io::stderr(), &mut ask_a_person)?,
+        Cmd::Reclaim(mut a) => {
+            a.default_set_over_env =
+                storage_cli::overrides_env_set(set.as_deref(), std::env::var(sim_core::device::DEVICE_SET_ENV).ok().as_deref());
+            storage_cli::reclaim(a, &mut call, out, &mut std::io::stderr(), &mut ask_a_person)?
+        }
         Cmd::StorageMark(a) => storage_cli::mark(a, &mut call, out)?,
         Cmd::Prefs(a) => prefs_cli::run(a, &mut call, out, err)?,
         Cmd::Observe(a) => observe_cli::observe(a, &mut call, out)?,

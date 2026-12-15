@@ -78,21 +78,29 @@ pub fn samples_of(o: &Observation, udids: &[String]) -> Vec<ProcSample> {
 /// Runs `method`, one of [`METHODS`].
 pub fn call(method: &str, p: &Value) -> Result<Value, String> {
     match method {
-        "memory_sample" => Ok(sample(&HostSampler, p, std::env::consts::OS)),
+        "memory_sample" => sample(&HostSampler, p, std::env::consts::OS),
         _ => Err(format!("unknown method {method}")),
     }
 }
 
 /// `memory_sample`: one read of the simulators' footprints, per device and summed. `devices`
 /// names UDIDs (any case); left out or empty, every running simulator. A named device that isn't
-/// running isn't in `devices`.
-fn sample(sampler: &dyn Sampler, p: &Value, os: &str) -> Value {
+/// running isn't in `devices`; a `note` names those. A `devices` that isn't a list of strings is an error.
+fn sample(sampler: &dyn Sampler, p: &Value, os: &str) -> Result<Value, String> {
+    let named: Vec<String> = match p.get("devices") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|v| v.as_str().map(str::to_uppercase).ok_or_else(|| "`devices` is a list of simulator UDIDs".to_owned()))
+            .collect::<Result<_, _>>()?,
+        Some(other) => return Err(format!("`devices` is a list of simulator UDIDs, not {other}")),
+    };
     if !counts_ios_shared(os) {
-        return json!({"available": false, "reason": "the iOS simulator runs only on macOS", "devices": [], "host_bytes": 0});
+        return Ok(json!({"available": false, "reason": "the iOS simulator runs only on macOS", "devices": [], "host_bytes": 0}));
     }
-    let udids: Vec<String> = crate::params::strings(p, "devices").iter().map(|u| u.to_uppercase()).collect();
+    let udids = named;
     let Some(samples) = sampler.samples(&udids) else {
-        return json!({"available": false, "reason": "the host's process table couldn't be read", "devices": [], "host_bytes": 0});
+        return Ok(json!({"available": false, "reason": "the host's process table couldn't be read", "devices": [], "host_bytes": 0}));
     };
     let a = account(&samples);
     let mut processes: BTreeMap<&str, u64> = BTreeMap::new();
@@ -104,7 +112,13 @@ fn sample(sampler: &dyn Sampler, p: &Value, os: &str) -> Value {
         .iter()
         .map(|(udid, d)| json!({"udid": udid, "footprint_bytes": d.footprint_bytes, "processes": processes.get(udid.as_str()).copied().unwrap_or(0)}))
         .collect();
-    json!({"available": true, "devices": devices, "host_bytes": a.host_bytes})
+    let mut out = json!({"available": true, "devices": devices, "host_bytes": a.host_bytes});
+    let missing: Vec<&String> = udids.iter().filter(|u| !a.devices.contains_key(u.as_str())).collect();
+    if !missing.is_empty() {
+        let list = missing.iter().map(|u| u.as_str()).collect::<Vec<_>>().join(", ");
+        out["note"] = json!(format!("not running, or no such simulator: {list}"));
+    }
+    Ok(out)
 }
 
 /// The running simulators' memory in `report`, shared regions counted once: empty off macOS or
@@ -209,7 +223,7 @@ mod tests {
     #[test]
     fn memory_sample_sums_each_device_and_the_host() {
         let fake = Fake(Some(vec![proc("AA", 100), proc("AA", 50), proc("BB", 200)]));
-        let v = sample(&fake, &json!({"devices": ["aa", "bb"]}), "macos");
+        let v = sample(&fake, &json!({"devices": ["aa", "bb"]}), "macos").expect("sample");
         assert_eq!(
             v,
             json!({"available": true, "host_bytes": 350, "devices": [
@@ -217,7 +231,17 @@ mod tests {
                 {"udid": "BB", "footprint_bytes": 200, "processes": 1},
             ]})
         );
-        assert_eq!(sample(&fake, &json!({}), "linux")["available"], false);
-        assert_eq!(sample(&Fake(None), &json!({}), "macos")["available"], false);
+        assert_eq!(sample(&fake, &json!({}), "linux").expect("sample")["available"], false);
+        assert_eq!(sample(&Fake(None), &json!({}), "macos").expect("sample")["available"], false);
+    }
+
+    #[test]
+    fn memory_sample_refuses_a_wrong_type_and_names_an_unknown_udid() {
+        let fake = Fake(Some(vec![proc("AA", 100)]));
+        assert!(sample(&fake, &json!({"devices": "abc"}), "macos").expect_err("refused").contains("list of simulator UDIDs"));
+        assert!(sample(&fake, &json!({"devices": [1]}), "macos").is_err());
+        let v = sample(&fake, &json!({"devices": ["aa", "bogus"]}), "macos").expect("sample");
+        assert_eq!(v["note"], "not running, or no such simulator: BOGUS");
+        assert!(sample(&fake, &json!({"devices": ["aa"]}), "macos").expect("sample").get("note").is_none());
     }
 }

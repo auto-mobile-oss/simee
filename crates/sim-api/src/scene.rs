@@ -142,7 +142,16 @@ fn whole(p: &Value, key: &str) -> Result<Option<i64>, String> {
     }
 }
 
+/// A number parameter within `lo..=hi`: refused past it, as the studio's are, never clamped silently.
+fn num_in(p: &Value, key: &str, (lo, hi): (f32, f32)) -> Result<Option<f32>, String> {
+    match num(p, key)? {
+        Some(n) if !(lo..=hi).contains(&n) => Err(format!("`{key}` is a number from {lo} to {hi}, not {n}")),
+        n => Ok(n),
+    }
+}
+
 pub(crate) fn edit(p: &Value) -> Result<Edit, String> {
+    use sim_body::scene::camera::{LENS_MAX_MM, LENS_MIN_MM, ZOOM_LIMIT};
     let view = match str_param(p, "view") {
         None => None,
         Some(v) => Some(View::parse(v).ok_or_else(|| {
@@ -159,11 +168,11 @@ pub(crate) fn edit(p: &Value) -> Result<Edit, String> {
         view,
         yaw: num(p, "yaw")?,
         pitch: num(p, "pitch")?,
-        zoom: num(p, "zoom")?,
+        zoom: num_in(p, "zoom", (-ZOOM_LIMIT, ZOOM_LIMIT))?,
         pan_x: num(p, "pan_x")?,
         pan_y: num(p, "pan_y")?,
         one_to_one: num(p, "one_to_one")?,
-        lens_mm: num(p, "lens_mm")?,
+        lens_mm: num_in(p, "lens_mm", (LENS_MIN_MM, LENS_MAX_MM))?,
         focus: sim_body::scene::parse_focus(str_param(p, "focus"), num(p, "focus_mm")?.map(f64::from))?,
         f_number: num(p, "f_number")?,
         device: None,
@@ -229,6 +238,17 @@ mod tests {
         assert_eq!(set["camera"]["yaw"], 105.0);
         assert_eq!(set["camera"]["zoom"], 1.0);
         assert_eq!(set["devices"]["A"], json!({"flip": true, "spin": 3}));
+    }
+
+    #[test]
+    fn a_camera_value_past_its_limit_is_refused_not_clamped() {
+        let _g = fresh();
+        for (p, key) in [(json!({"zoom": 5}), "zoom"), (json!({"lens_mm": 5000}), "lens_mm")] {
+            let e = run("scene_set", &p).expect_err("past the limit");
+            assert!(e.contains(key) && e.contains("from"), "{e}");
+        }
+        let ok = run("scene_set", &json!({"zoom": 2, "lens_mm": 400})).expect("the limits themselves are fine");
+        assert_eq!(ok["camera"]["zoom"], 2.0);
     }
 
     #[test]

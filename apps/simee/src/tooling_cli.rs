@@ -853,7 +853,19 @@ fn change(
     } else {
         print_change(&r, out)?;
     }
-    Ok(())
+    any_failed(&r)
+}
+
+/// An error naming the items that `failed`, so the process exits non-zero after printing them.
+fn any_failed(r: &Value) -> Result<()> {
+    let failed: Vec<String> = r["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| i["status"] == "failed")
+        .map(|i| text(if i["id"].is_null() { &i["image"] } else { &i["id"] }))
+        .collect();
+    if failed.is_empty() { Ok(()) } else { Err(anyhow::anyhow!("failed: {}", failed.join(", "))) }
 }
 
 /// The results of `r` with `status`, as the `image` names the call took.
@@ -927,7 +939,7 @@ fn images(a: ImagesArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out
     } else {
         print_images(&r, out)?;
     }
-    Ok(())
+    any_failed(&r)
 }
 
 fn print_images(r: &Value, out: &mut dyn Write) -> Result<()> {
@@ -936,11 +948,18 @@ fn print_images(r: &Value, out: &mut dyn Write) -> Result<()> {
         if images.is_empty() {
             writeln!(out, "no system images installed")?;
         }
+        // A name longer than the usual column widens it, so the sizes still line up.
+        let width = images.iter().map(|i| i["name"].as_str().unwrap_or("?").chars().count()).max().unwrap_or(0).max(24);
         for i in images {
             let name = i["name"].as_str().unwrap_or("?");
             let by: Vec<String> = i["used_by"].as_array().into_iter().flatten().map(text).collect();
             let used = if by.is_empty() { "unused".to_owned() } else { format!("used by {}", by.join(", ")) };
-            writeln!(out, "{name:<24} {:>9}  {used}  ({})", i["bytes"].as_u64().map_or_else(|| "?".to_owned(), size), text(&i["package"]))?;
+            writeln!(
+                out,
+                "{name:<width$} {:>9}  {used}  ({})",
+                i["bytes"].as_u64().map_or_else(|| "?".to_owned(), size),
+                text(&i["package"])
+            )?;
         }
         if let Some(wanted) = r["project"]["images"].as_array() {
             writeln!(out, "project {}:", text(&r["project"]["file"]))?;
@@ -1076,6 +1095,9 @@ fn print_check(r: &Value, out: &mut dyn Write) -> Result<()> {
                 let bytes = i["newest"]["archive_bytes"].as_u64().map_or(String::new(), |b| format!(", {}", size(b)));
                 format!("{id}  {have} -> {n} ({}{bytes})  update available", text(&i["newest"]["channel"]))
             }
+            (Some("up_to_date"), _) if r["stale"] == true => {
+                format!("{id}  {have}  up to date as of the old manifests ({})", text(&i["channel"]))
+            }
             (Some("up_to_date"), _) => format!("{id}  {have}  up to date ({})", text(&i["channel"])),
             (Some("ahead"), Some(n)) => format!("{id}  {have}  newer than {n} in {}: not downgraded", text(&i["channel"])),
             _ => format!("{id}  {have}  unknown: {}", i["reason"].as_str().unwrap_or("no reason given")),
@@ -1083,7 +1105,7 @@ fn print_check(r: &Value, out: &mut dyn Write) -> Result<()> {
         let pinned = if i["pinned"] == true { "  pinned" } else { "" };
         let from = match i["channel_from"].as_str() {
             Some("install") => "installed from",
-            Some(_) => "set by --channel",
+            Some(_) => "channel setting: --channel, else stable",
             None => "",
         };
         let channel = if from.is_empty() { String::new() } else { format!("  channel: {} ({from})", text(&i["channel"])) };
@@ -1303,7 +1325,9 @@ fn print_pins(pins: &Value, out: &mut dyn Write) -> Result<()> {
 
 fn print_inventory(r: &Value, missing: bool, out: &mut dyn Write) -> Result<()> {
     let empty = Vec::new();
-    if r["stock_emulators_running"] == true {
+    // `use unknown` follows the unidentified emulators, not `stock_emulators_running`, which also
+    // counts an advertised one (whose AVD and images are known).
+    if r["unidentified_emulators_running"] == true {
         writeln!(out, "a stock emulator is running: images nothing here claims show `use unknown`")?;
     }
     for i in r["items"].as_array().unwrap_or(&empty) {
@@ -1618,11 +1642,67 @@ mod tests {
             text.contains("platform-tools  37.0.1 -> 37.0.3 (stable, 17.0 MB)  update available  channel: stable (installed from)"),
             "{text}"
         );
-        assert!(text.contains("channel: stable (set by --channel)"), "{text}");
-        assert!(text.contains("8  newer than 7 in stable: not downgraded  channel: stable (set by --channel)  pinned"), "{text}");
+        assert!(text.contains("channel: stable (channel setting: --channel, else stable)"), "{text}");
+        assert!(
+            text.contains("8  newer than 7 in stable: not downgraded  channel: stable (channel setting: --channel, else stable)  pinned"),
+            "{text}"
+        );
         assert!(text.contains("2  unknown: no repository manifest lists it"), "{text}");
         assert!(text.contains("1 update available") && text.contains("stale: the manifests are 50 h old"), "{text}");
         assert!(text.contains("error: x isn't cached"), "{text}");
+    }
+
+    #[test]
+    fn images_list_keeps_its_columns_aligned_for_a_long_name() {
+        let reply = json!({"action": "list", "images": [
+            {"name": "36", "bytes": 1_000_000_000u64, "used_by": [], "package": "p1"},
+            {"name": "37.0/google_apis_playstore_ps16k", "bytes": 2_000_000_000u64, "used_by": [], "package": "p2"}]});
+        let (text, _) = printed(
+            ToolingCmd::Images(ImagesArgs {
+                action: "list".into(),
+                images: vec![],
+                channel: None,
+                dry_run: false,
+                run: false,
+                yes: false,
+                accept_android_sdk_license: false,
+                json: false,
+            }),
+            reply,
+        );
+        let cols: Vec<usize> = text.lines().map(|l| l.find("unused").expect("column")).collect();
+        assert_eq!(cols[0], cols[1], "{text}");
+    }
+
+    #[test]
+    fn a_failed_item_is_an_error_after_the_output() {
+        let r =
+            json!({"results": [{"id": "a", "status": "installed"}, {"id": "b", "status": "failed"}, {"image": "i", "status": "failed"}]});
+        assert_eq!(any_failed(&r).expect_err("failed").to_string(), "failed: b, i");
+        assert!(any_failed(&json!({"results": [{"id": "a", "status": "installed"}]})).is_ok());
+        let mut out = Vec::new();
+        let r = change(
+            "tooling_install",
+            json!({}),
+            true,
+            true,
+            &mut |_, _| Ok(json!({"results": [{"id": "b", "status": "failed"}]})),
+            &mut out,
+            &mut |_| panic!(),
+        );
+        assert!(r.is_err() && !out.is_empty(), "printed, then failed");
+    }
+
+    #[test]
+    fn check_does_not_call_a_stale_row_up_to_date() {
+        let item =
+            json!({"id": "platform-tools", "installed": "37", "status": "up_to_date", "channel": "stable", "channel_from": "setting"});
+        let args = || CheckArgs { channel: None, refresh: false, offline: true, platform: None, json: false };
+        let (fresh, _) = printed(ToolingCmd::Check(args()), json!({"updates": 0, "stale": false, "items": [item.clone()]}));
+        let (old, _) = printed(ToolingCmd::Check(args()), json!({"updates": 0, "stale": true, "items": [item]}));
+        assert!(fresh.contains("37  up to date (stable)"), "{fresh}");
+        assert!(old.contains("up to date as of the old manifests"), "{old}");
+        assert!(!old.contains("set by --channel"), "{old}");
     }
 
     fn policy_args() -> PolicyArgs {
@@ -1931,7 +2011,8 @@ mod tests {
         let reply = json!({
             "avd_homes": [{"path": "/a", "exists": false}, {"path": "/b", "exists": false}],
             "items": [{"kind": "platform_tools", "id": "platform-tools", "in_use": null, "referenced_by": []}],
-            "stock_emulators_running": true
+            "stock_emulators_running": true,
+            "unidentified_emulators_running": true
         });
         let (out, _) =
             printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: false }), reply.clone());
@@ -1942,6 +2023,19 @@ mod tests {
             printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: true }), reply);
         assert!(out.contains("AVD home /a (missing)\nAVD home /b (missing)\n"), "{out}");
         assert!(!out.contains("recorded earlier"), "{out}");
+    }
+
+    #[test]
+    fn an_advertised_stock_emulator_prints_no_use_unknown_warning() {
+        let reply = json!({
+            "avd_homes": [],
+            "items": [{"kind": "platform_tools", "id": "platform-tools", "in_use": false, "referenced_by": []}],
+            "stock_emulators_running": true,
+            "unidentified_emulators_running": false
+        });
+        let (out, _) =
+            printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: false }), reply);
+        assert!(!out.contains("a stock emulator is running"), "{out}");
     }
 
     #[test]
@@ -1992,7 +2086,7 @@ mod tests {
 
     #[test]
     fn list_prints_the_registry_note_and_the_stock_emulator_warning() {
-        let reply = json!({"items": [], "avd_homes": [], "registry_note": "r.json doesn't parse", "stock_emulators_running": true});
+        let reply = json!({"items": [], "avd_homes": [], "registry_note": "r.json doesn't parse", "stock_emulators_running": true, "unidentified_emulators_running": true});
         let (out, _) =
             printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: false }), reply);
         assert!(out.contains("registry: r.json doesn't parse\n"), "{out}");

@@ -302,8 +302,8 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 }
             }
             let owner = str_param(p, "owner").map(str::to_owned);
-            let device_id =
-                crate::methods::resolve(s, p).map(|(_, id)| id).unwrap_or_else(|_| str_param(p, "device").unwrap_or("booted").to_owned());
+            // A device that doesn't resolve is refused here, before a run record exists.
+            let device_id = crate::methods::resolve(s, p).map(|(_, id)| id)?;
             let mut live = Live { session: s, device: Value::Object(device.clone()) };
             // The perf store is the host's; a host with none records no series.
             let perf = crate::perf::host_store().ok();

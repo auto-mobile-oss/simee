@@ -64,7 +64,7 @@ pub fn options(p: &Value) -> Result<InstallOptions, String> {
     if let Some(a) = &api
         && !a.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
     {
-        return Err(format!("`api` is an API level such as 36 (or 36.1, 36-ext17), not '{a}'"));
+        return Err(format!("`api` is an API level such as 36 (or 36.1, 36-ext17) or a preview codename such as Baklava, not '{a}'"));
     }
     let tag = word(p, "tag", DEFAULT_TAG)?;
     let abi = word(p, "abi", host_abi())?;
@@ -188,12 +188,14 @@ pub fn run(h: &InstallView, o: &InstallOptions) -> Result<Value, String> {
         results.push(install_one(h, o, &rules, item, (n as u64, total)));
     }
     let count = |s: &str| results.iter().filter(|r| r["status"] == s).count();
+    // A dry run's `would_install` says on the item what a real run would need.
+    let flagged = |k: &str| results.iter().any(|r| r["status"] == "would_install" && r[k] == true);
     let mut out = json!({
         "platform": "android",
         "method": "tooling_install",
         "done": count("installed"),
-        "needs_confirmation": count("needs_confirmation") > 0,
-        "needs_license": count("needs_license") > 0,
+        "needs_confirmation": count("needs_confirmation") > 0 || flagged("needs_confirmation"),
+        "needs_license": count("needs_license") > 0 || flagged("needs_license"),
         "results": results,
     });
     if count("needs_confirmation") > 0 {
@@ -232,10 +234,12 @@ fn install_one(h: &InstallView, o: &InstallOptions, rules: &Rules, item: &str, s
     let rev = d.revision.to_string();
     let info = json!({"package": d.path, "revision": rev, "channel": d.channel, "archive_bytes": d.size});
     let action = Action { class: Class::Download, id, revision: Some(&rev), in_use: None, unreferenced: false };
+    // A dry run installs nothing, so it has nobody to ask; it says what a real run would ask.
+    let mut would_ask = None;
     match tooling_apply::gate(rules.decide(h.minute, &action), o.confirm) {
         Gate::Refused(why) => return result(item, "refused", json!({"reason": why, "package": d.path, "revision": rev})),
         // A dry run installs nothing, so it has nobody to ask: it reports what would run.
-        Gate::NeedsPerson(_) if o.dry_run => {}
+        Gate::NeedsPerson(why) if o.dry_run => would_ask = Some(why),
         Gate::NeedsPerson(why) => {
             let mut fields = ask_fields(why, info);
             fields["would"] = json!(format!("download {} and install {} into the SDK", tooling_apply::size(d.size), d.path));
@@ -251,8 +255,13 @@ fn install_one(h: &InstallView, o: &InstallOptions, rules: &Rules, item: &str, s
     }
     if o.dry_run {
         let mut fields = json!({"package": d.path, "revision": rev, "archive_bytes": d.size, "url": d.url});
+        if let Some(why) = would_ask {
+            fields["needs_confirmation"] = json!(true);
+            fields["reason"] = json!(why.unwrap_or_else(|| "the policy asks a person first".into()));
+        }
         if let Some(t) = &terms {
             fields["license"] = json!(t.line());
+            fields["needs_license"] = json!(!(o.accept_license || h.env_accepts || license::is_remembered(h.sdk.root(), t)));
         }
         return result(item, "would_install", fields);
     }
