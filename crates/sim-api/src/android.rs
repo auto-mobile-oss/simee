@@ -2855,9 +2855,9 @@ mod tests {
         let _ = std::fs::remove_file(tools.join("notif.dnd-setting"));
         let listener = json!({"listener": "com.example.app/.Svc$Inner", "listener_access": true});
         let out = run(&mut s, "notification_policy", listener).expect("allow listener");
-        assert_eq!(out["listeners"], json!(["com.example.app/.Svc$Inner"]), "{out}");
+        assert_eq!(out["listeners"], json!(["com.example.app/com.example.app.Svc$Inner"]), "{out}");
         let log = std::fs::read_to_string(tools.join("notif.log")).expect("log");
-        assert!(log.contains("allow_listener 'com.example.app/.Svc$Inner'"), "{log}");
+        assert!(log.contains("allow_listener 'com.example.app/com.example.app.Svc$Inner'"), "{log}");
         let out =
             run(&mut s, "notification_policy", json!({"listener": "com.example.app/.Svc$Inner", "listener_access": false})).expect("off");
         assert_eq!(out["listeners"], json!([]), "{out}");
@@ -3002,7 +3002,10 @@ mod tests {
         assert!(log.contains("pm revoke 'com.example.app' 'android.permission.POST_NOTIFICATIONS'"), "{log}");
         run(&mut s, "notification_policy", app(json!({"enabled": true, "dnd_access": false, "backend": "native"}))).expect("put back");
         let listener = json!({"listener": "com.example.app/.Svc$Inner", "listener_access": true, "backend": "native"});
-        assert_eq!(run(&mut s, "notification_policy", listener).expect("listener")["listeners"], json!(["com.example.app/.Svc$Inner"]));
+        assert_eq!(
+            run(&mut s, "notification_policy", listener).expect("listener")["listeners"],
+            json!(["com.example.app/com.example.app.Svc$Inner"])
+        );
         let read = both(&mut s, "notification_policy", app(json!({})));
         assert_eq!((&read["dnd_access"], &read["notifications_enabled"]), (&json!([]), &json!(true)), "{read}");
         let gone = json!({"listener": "com.example.app/.Gone", "listener_access": true, "backend": "native"});
@@ -3865,7 +3868,7 @@ mod tests {
         // A start `am` refuses on a zero exit is a failed attempt, and the call says so.
         std::fs::write(tools.join("wm.refuse"), "").expect("refuse");
         let e = run(&mut s, "window_mode", json!({"task": 12, "mode": "fullscreen"})).expect_err("refused");
-        assert!(e.contains("didn't reach fullscreen") && e.contains("failed") && e.contains("Error type 3"), "{e}");
+        assert!(e.contains("didn't reach fullscreen") && e.contains("failed") && e.contains("Activity class"), "{e}");
         let e = run(&mut s, "window_mode", json!({"task": 99, "mode": "fullscreen"})).expect_err("no task");
         assert!(e.contains("no task 99"), "{e}");
         let e = run(&mut s, "window_mode", json!({"bundle_id": "com.missing.app", "mode": "fullscreen"})).expect_err("no app task");

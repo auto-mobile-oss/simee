@@ -603,7 +603,7 @@ mod tests {
         let reset = go(&g, 34, json!({"setting": "time_zone", "reset": true})).expect("reset");
         assert_eq!(reset["value"], "America/Los_Angeles");
         let e = go(&g, 34, json!({"setting": "time_zone", "value": "Mars"}));
-        assert!(e.expect_err("unknown").contains("failed: Exception occurred"));
+        assert!(e.expect_err("unknown").contains("failed: java.lang.IllegalArgumentException: Mars"));
         assert!(go(&g, 28, json!({"setting": "time_zone", "value": "UTC"})).expect_err("28").contains("needs API 29"));
         // Reading needs no level.
         assert_eq!(go(&g, 21, json!({"setting": "time_zone"})).expect("read")["value"], "America/Los_Angeles");
