@@ -102,14 +102,14 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     fi
     sleep "$settle"
     for _ in $(seq 1 "$runs"); do
-      line=$(ANDROID_HOME=$BENCH_SDK "$BENCH_REPO/scripts/android-jank.sh" "emulator-$port" "$BOOT_PID" 2>/dev/null | tail -1)
+      line=$(BENCH_CALL_TIMEOUT=${BENCH_JANK_TIMEOUT:-300} bench_jank "$BENCH_WORK/jank.log" "emulator-$port" "$BOOT_PID") || bench_log "$arm: android-jank.sh failed: $(tail -1 "$BENCH_WORK/jank.log" 2>/dev/null)"
       bench_log "$arm: $line"
-      bench_sample "$a" "janky frames, %" "$(field janky_pct "$line")"
-      bench_sample "$a" "frame time p50, ms" "$(field p50 "$line")"
-      bench_sample "$a" "frame time p90, ms" "$(field p90 "$line")"
-      bench_sample "$a" "frame time p99, ms" "$(field p99 "$line")"
-      bench_sample "$a" "frames rendered" "$(field frames "$line")"
-      bench_sample "$a" "host CPU during the swipes, % of a core" "$(field host_cpu_pct "$line")"
+      bench_sample "$a" "janky frames, %" "$(jank_field janky_pct "$line")"
+      bench_sample "$a" "frame time p50, ms" "$(jank_field p50 "$line")"
+      bench_sample "$a" "frame time p90, ms" "$(jank_field p90 "$line")"
+      bench_sample "$a" "frame time p99, ms" "$(jank_field p99 "$line")"
+      bench_sample "$a" "frames rendered" "$(jank_field frames "$line")"
+      bench_sample "$a" "host CPU during the swipes, % of a core" "$(jank_field host_cpu_pct "$line")"
     done
     android_stop "$BOOT_PID" "$port"
   done
