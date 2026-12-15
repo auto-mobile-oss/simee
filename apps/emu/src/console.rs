@@ -804,7 +804,7 @@ pub fn remove_audio_tee_ring(avd_dir: &std::path::Path) {
     let _ = std::fs::remove_file(avd_dir.join("simee").join(sim_core::audio_tee::file_name(std::process::id())));
 }
 
-const NO_STYLUS: &str = "KO: this device has no stylus device, which the pen's eraser and barrel button need (set hw.stylus=yes in the AVD's config.ini and reboot)";
+const NO_STYLUS: &str = "KO: this device has no stylus device, which the pen's eraser and barrel button need (set hw.stylus=yes in the AVD's config.ini and reboot; the x86_64 Linux soft board has no stylus device)";
 const NO_TOUCH: &str = "KO: this device has no touch screen (hw.screen=no-touch)";
 
 /// Commands this console implements (stock names first, then simee extensions).
