@@ -236,15 +236,16 @@ and whether each can still be cloned. Delete a golden's device to drop it; the n
 ### The `slim` profile
 
 `boot --profile slim` (or `simee profile <device> slim` on a booted one) disables (in the
-device's own launchd database) and stops 86 daemons no AutoMobile tool and no simee method needs: PosterBoard and the
+device's own launchd database) and stops 87 daemons no AutoMobile tool and no simee method needs: PosterBoard and the
 16-17 poster extensions it keeps alive (233-345 MB together, below), widgets (chronod), Siri and
 suggestions, photo and media analysis, Health, Home, fitness, the Store, iCloud sync, Mail, News,
 Weather, Wallet, Game Center, Screen Time, watch and Find My companions, experiments and ML hosts,
 App Intents (linkd), account sync, Focus status, Memoji, Apple Intelligence's model catalog, Spotlight's
 indexers, accessibility asset downloads (with the speech units they start), Apple Media Services accounts,
-Now Playing and media remote control (mediaremoted), alarms and timers (mobiletimerd) and Biome's
-activity streams (biomed). Those last three were checked by booting, settling and the AutoMobile harness
-on iOS 27.2, 26.5 and 18.6, launching Settings and Maps on 27.2, and playing a video with sound in
+Now Playing and media remote control (mediaremoted), alarms and timers (mobiletimerd), Biome's
+activity streams (biomed) and Apple Intelligence's maintenance tasks (intelligencetasksd,
+[below](#what-a-slim-clone-still-spent-its-boot-on)). Biome, Now Playing and alarms were checked by
+booting, settling and the AutoMobile harness on iOS 27.2, 26.5 and 18.6, launching Settings and Maps on 27.2, and playing a video with sound in
 Photos on 26.5 and 18.6 ([below](#what-a-slim-clone-still-holds-in-memory-2735)). The Now Playing controls
 (Control Center, the lock screen) and alarms and timers were not exercised: the simulator has no Clock
 or Music app. An app under test that needs one of these should boot without `slim`.
@@ -421,6 +422,18 @@ remotemanagementd (MDM; its subscribers used about 3.5 CPU-s in the first 3 minu
 foreground-CPU threshold) doesn't move, the background CPU and memory per device do. The tables below
 and the 62-against-74 benchmark are the 74-job profile's; a before/after row for 80 waits for a device run
 of `scripts/bench/ios-slim.sh`.
+
+intelligencetasksd is off because it crash-loops on iOS 27.2 (#3195): every background task the
+scheduler (dasd, kept) hands it traps at launch in `XPCPeerRequirement.hasEntitlement` (an XPC API
+misuse inside Apple's framework), and launchd respawns it 10 s apart while the task stays due: 3-6
+crashes a minute for the first 2-3 minutes of a boot, then one every few minutes to every 20, each
+with a host crash report. It is not something `slim` causes: a default clone crashed the same way when the task
+ran (2026-12-15, iPhone 17, iOS 27.2, the task's notification posted with `notifyutil` on a fresh
+clone of a booted-once template: 3 crashes on the default clone, 2 on a slim one, in the first 10 s),
+and a long-used default iPhone Air crashed 39 times over two boots. Fresh clones only start the loop
+once the daily tasks fall due, which a long-used golden's clones inherit. With it in `slim` the
+notification starts nothing and no crash report is written; a test device loses nothing it can use,
+since the tasks never finished. AutoMobile's `catalog-cpu` profile cuts it too.
 
 Kept though heavy, because app flows reach them: donotdisturbd and liveactivitiesd (notification
 delivery, Live Activities), AuthenticationServicesAgent, callservicesd, calaccessd (EventKit),
