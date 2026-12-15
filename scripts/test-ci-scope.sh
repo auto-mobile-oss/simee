@@ -73,7 +73,7 @@ cases = [
     ("ondevice/MAP.md", {"ondevice"}),
     ("crates/sim-coresim/src/axwatch.rs", {"lint", "mac", "desktop", "desktop_mac", "streaming", "streaming_mac"}),  # macOS-only: no linux
     ("crates/sim-coresim/src/lib.rs", {"lint", "mac", "desktop", "desktop_mac", "streaming", "linux"}),  # its own #![cfg]
-    ("crates/emu-kvm/src/lib.rs", {"kvm", "arm64", "linux"}),
+    ("crates/emu-kvm/src/lib.rs", {"kvm", "arm64", "linux", "desktop", "streaming"}),  # sim-android's Linux dependency: the desktop and the WHEP tests build it
     # `mac` is `lint` narrowed to what can differ on the Mac: a file with no cfg that differs, in a
     # crate no kept-whole crate depends on, is linted by the cross-clippy and tested on Linux.
     ("xtask/src/lib.rs", {"lint", "linux"}),
