@@ -182,11 +182,8 @@ pub(crate) fn flows(key: &str, p: &Value, missing: &str) -> Result<Value, String
     }
     with_proxies(|m| {
         let px = m.get(key).ok_or_else(|| missing.to_owned())?;
-        let window = px.window();
-        let flows: Vec<sim_netshape::proxy::Flow> = match seq {
-            Some(n) => px.flow_view(n, reveal).into_iter().filter(|f| filter.keeps(f)).collect(),
-            None => px.flows_since(since, bodies).into_iter().filter(|f| filter.keeps(f)).collect(),
-        };
+        let (window, flows) = px.read_flows(seq, since, if seq.is_some() { reveal } else { bodies });
+        let flows: Vec<sim_netshape::proxy::Flow> = flows.into_iter().filter(|f| filter.keeps(f)).collect();
         let mut flows: Vec<_> = if reveal { flows } else { flows.iter().map(sim_netshape::proxy::Flow::redacted).collect() };
         for f in &mut flows {
             f.ws_cursor(after);
@@ -1104,6 +1101,21 @@ pub(crate) mod tests {
         assert_eq!((page["first_seq"].as_u64(), page["next_seq"].as_u64(), page["dropped"].as_u64()), (Some(21), Some(521), Some(15)));
         assert_eq!(page["flows"].as_array().map(Vec::len), Some(MAX_FLOWS));
         assert_eq!(list(json!({"page": true, "since": 100}))["dropped"], 0);
+        // MCP clients check `structuredContent` against the declared schema: both answers must fit.
+        let declared = crate::outputs::output_schema("network_flows").expect("schema");
+        let alts = declared["anyOf"].as_array().expect("a list or a page");
+        let fits = |v: &serde_json::Value| match v {
+            serde_json::Value::Array(_) => alts.iter().any(|a| a["type"] == "array"),
+            serde_json::Value::Object(o) => alts.iter().any(|a| {
+                let props = a["properties"].as_object();
+                let required = a["required"].as_array().into_iter().flatten().filter_map(|k| k.as_str());
+                props.is_some_and(|p| o.keys().all(|k| p.contains_key(k))) && required.into_iter().all(|k| o.contains_key(k))
+            }),
+            _ => false,
+        };
+        for answer in [list(json!({})), page.clone(), list(json!({"page": true, "seq": 3}))] {
+            assert!(fits(&answer), "{answer} does not fit {declared}");
+        }
         let dropped = list(json!({"page": true, "seq": 3}));
         assert_eq!((dropped["seq_status"].as_str(), dropped["flows"].as_array().map(Vec::len)), (Some("dropped"), Some(0)));
         assert!(dropped["note"].as_str().is_some_and(|n| n.contains("dropped")), "{dropped}");
