@@ -6718,6 +6718,10 @@
               "integer"
             ]
           },
+          "wait_alive_ms": {
+            "description": "iOS only; milliseconds",
+            "type": "integer"
+          },
           "wait_foreground": {
             "description": "Android only",
             "type": "boolean"
@@ -6730,7 +6734,7 @@
         "type": "object"
       },
       "name": "launch",
-      "parameters": "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, nav_reader?, set?; Android: activity?, extras?, flags?, user?, wait_foreground?, backend?(auto|native|stock)",
+      "parameters": "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, flags?, user?, wait_foreground?, backend?(auto|native|stock)",
       "platforms": [
         "Android",
         "iOS"
