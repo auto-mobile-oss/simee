@@ -121,6 +121,9 @@ pub struct KeyboardArgs {
     /// Hide a shown keyboard first (Back on Android, a hardware key on iOS) and wait for it to go.
     #[arg(long)]
     pub hide: bool,
+    /// Read again until a keyboard comes up or this many ms pass (0-10000), as right after a tap on a field.
+    #[arg(long)]
+    pub wait_ms: Option<u64>,
     /// auto (default), native (the UI reader) or stock (Android's dumpsys input_method).
     #[arg(long)]
     pub backend: Option<String>,
@@ -283,6 +286,9 @@ pub fn keyboard(a: KeyboardArgs, call: Call<'_>, out: &mut dyn Write) -> Result<
     let mut params = json!({"device": a.device});
     if a.hide {
         params["hide"] = true.into();
+    }
+    if let Some(w) = a.wait_ms {
+        params["wait_ms"] = w.into();
     }
     if let Some(b) = a.backend {
         params["backend"] = b.into();
@@ -453,6 +459,15 @@ mod tests {
         let (out, _) = s.run(&["watch", "pixel"]).expect("watch");
         assert_eq!(out.lines().count(), 1, "frames only without --events: {out}");
         assert!(Script::new(vec![]).run(&["watch", "--kind", "toast"]).is_err(), "--kind needs --events");
+    }
+
+    #[test]
+    fn keyboard_passes_wait_ms_only_when_given() {
+        let mut s = Script::new(vec![Ok(json!({"shown": true})), Ok(json!({"shown": false}))]);
+        s.run(&["keyboard", "UDID", "--wait-ms", "800"]).expect("keyboard");
+        s.run(&["keyboard", "UDID", "--hide"]).expect("keyboard");
+        assert_eq!(s.calls[0].1, json!({"device": "UDID", "wait_ms": 800}));
+        assert_eq!(s.calls[1].1, json!({"device": "UDID", "hide": true}));
     }
 
     #[test]

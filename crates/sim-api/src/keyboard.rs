@@ -355,8 +355,24 @@ fn center(bounds: Option<&Value>) -> Option<(f64, f64)> {
 }
 
 /// The native path's act on what [`native_look`] found: Back or iOS's key and the wait, or `act
-/// ime_enter` / iOS's Return.
+/// ime_enter` / iOS's Return. Every iOS answer carries `hardware_keyboard`: what the call left,
+/// [`LEFT_AS_FOUND`] when it never touched the connection.
 fn native_act(
+    reader: &mut dyn Reader,
+    keys: Option<&mut dyn Keys>,
+    platform: Platform,
+    device: &str,
+    req: Request,
+    look: Look,
+) -> Result<Value, String> {
+    let mut out = native_act_inner(reader, keys, platform, device, req, look)?;
+    if platform == Platform::Ios && out.get("hardware_keyboard").is_none() {
+        out["hardware_keyboard"] = json!(LEFT_AS_FOUND);
+    }
+    Ok(out)
+}
+
+fn native_act_inner(
     reader: &mut dyn Reader,
     keys: Option<&mut dyn Keys>,
     platform: Platform,

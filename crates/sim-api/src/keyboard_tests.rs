@@ -225,6 +225,7 @@ fn ios_presses_return_for_the_action_and_a_key_to_hide() {
     let mut keys = FakeKeys::default();
     let out = native(&mut r, Some(&mut keys), Platform::Ios, "udid", Request::Action(ImeAction::Go)).expect("pressed");
     assert_eq!(out["via"], "HID return key");
+    assert_eq!(out["hardware_keyboard"], "left as found", "{out}");
     assert_eq!(keys.0, [soft::HID_RETURN]);
     assert!(out["warning"].as_str().is_some_and(|w| w.contains("hardware_keyboard {on: false}")), "{out}");
     // iOS has no other path: a return key it can't tell is let through, and answered as null.
@@ -334,7 +335,7 @@ fn ios_taps_the_keyboards_return_key_and_refuses_a_disabled_one() {
     let mut r = FakeReader::new(vec![ios_frame("search", true)]);
     let mut keys = FakeKeys::default();
     let out = native(&mut r, Some(&mut keys), Platform::Ios, "udid", Request::Action(ImeAction::Search)).expect("tapped");
-    assert_eq!(out, json!({"action": "search", "return_key": "search", "via": "tap return key"}));
+    assert_eq!(out, json!({"action": "search", "return_key": "search", "via": "tap return key", "hardware_keyboard": "left as found"}));
     assert_eq!((keys.0.as_slice(), keys.1.as_slice()), ([].as_slice(), [(1050.0, 2360.0)].as_slice()), "its center, no HID key");
     assert!(keys.2.is_empty(), "a keyboard already up leaves the hardware keyboard as it is");
     let mut r = FakeReader::new(vec![ios_frame("search", false)]);
@@ -458,4 +459,37 @@ fn keyboard_waits_for_a_keyboard_coming_up() {
     r.after = Some(vec![frame(false, None)]);
     let out = native(&mut r, None, Platform::Android, "phone", Request::State { hide: true, wait_ms: 2000 }).expect("hidden");
     assert_eq!((&out["hidden"], r.sent.as_slice()), (&json!(true), ["global back".to_owned()].as_slice()), "{out}");
+}
+
+/// Every iOS answer carries `hardware_keyboard`, the already-up path and the reads included; Android's carry none.
+#[test]
+fn every_ios_answer_says_what_it_left_of_the_hardware_keyboard() {
+    let mut keys = FakeKeys::default();
+    let out = native(
+        &mut FakeReader::new(vec![ios_frame("search", true)]),
+        Some(&mut keys),
+        Platform::Ios,
+        "udid",
+        Request::Action(ImeAction::Search),
+    )
+    .expect("tapped");
+    assert_eq!((out["via"].as_str(), out["hardware_keyboard"].as_str()), (Some("tap return key"), Some("left as found")), "{out}");
+    let out = native(
+        &mut FakeReader::new(vec![ios_frame("search", true)]),
+        Some(&mut keys),
+        Platform::Ios,
+        "udid",
+        Request::State { hide: false, wait_ms: 0 },
+    )
+    .expect("read");
+    assert_eq!(out["hardware_keyboard"], "left as found", "{out}");
+    let out =
+        native(&mut FakeReader::new(vec![ios_down()]), Some(&mut keys), Platform::Ios, "udid", Request::State { hide: true, wait_ms: 0 })
+            .expect("nothing to hide");
+    assert_eq!((&out["hidden"], &out["hardware_keyboard"]), (&json!(false), &json!("left as found")), "{out}");
+    let mut android = frame(true, Some("go"));
+    android["platform"] = json!("android");
+    let out = native(&mut FakeReader::new(vec![android]), None, Platform::Android, "pixel", Request::State { hide: false, wait_ms: 0 })
+        .expect("read");
+    assert!(out.get("hardware_keyboard").is_none(), "{out}");
 }
