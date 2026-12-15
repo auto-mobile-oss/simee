@@ -98,7 +98,9 @@ cargo check -p simee-core --target wasm32-unknown-unknown
 ```
 
 Without the target they print a `skipped:` line saying to add it. On a failure they print a `fix:`
-line naming the gate. CI's website `build` job builds the whole site.
+line naming the gate. A pull request that can reach `simee-core` or `simee-body` runs the same check
+in CI's `wasm` job (#3918), so a break fails before the merge; the website's `build` job builds the
+whole site.
 
 ## Stale `desktop/` and `website/` lock files
 
@@ -1103,7 +1105,11 @@ Chrome scripts and the lockfile; the Linux `mediamtx` job, which followed the wi
 now runs after every merge (`post-merge-mediamtx.yml`).
 The desktop's tests run under nextest with the `ci` profile (`desktop/.config/nextest.toml`, its
 own workspace's file), so a flaky test retries once instead of failing the job.
-Nothing runs on macOS for a push to main. The nightly run (`schedule`, 09:23 UTC) is the full
+A push to main runs `lint-test` too when its change reaches the Mac (`plan`'s `push_mac`,
+`scripts/ci/push-mac-scope.sh`: the same four scopes a pull request reads, computed against the push's
+`before` commit; anything it can't read runs the job). It runs on a hosted `macos-26`, never the
+owner's Macs, so a red macOS test lands in a run on main instead of waiting for the nightly. The
+nightly run (`schedule`, 09:23 UTC) is the full
 safety net: `lint-test` with every test, the desktop and WHEP steps and rustdoc, no selection,
 routed to the self-hosted `simee-mac` pool (idle then; hosted `macos-26` only when no runner is
 online). So a macOS-only regression can sit on main for up to a day. When the nightly `lint-test`
@@ -1134,9 +1140,9 @@ macOS-only crates, a dispatch point such as `simee-api`, a crate listed only thr
 other path that reaches `lint` reaches `mac`: a non-Rust file of a crate, a `Cargo.toml`, the lockfile,
 `.cargo/`, the toolchain, an `include_str!`, a script a job runs, `ci.yml` itself, and a file no module
 tree knows. A change made only of the other Rust files skips `lint-test`: the Linux `mac-cross-lint` job
-compiles and lints it for macOS, and the `linux` job tests it. Pushes to main run no macOS job and the
+compiles and lints it for macOS, and the `linux` job tests it. A push to main runs the macOS job only when `push_mac` says its change reaches the Mac, and the
 nightly run scopes everything, so it still runs the full macOS suite. `ci-ok` fails a skipped `lint-test`
-when `plan` wanted it (`MAC_WANTED`, the same four scopes and `event != push`), so a skip passes only when
+when `plan` wanted it (`MAC_WANTED`: the same four scopes, or `push_mac` on a push), so a skip passes only when
 `ci-scope.py` said skip; `scripts/test-ci-scope.sh` pins both wirings.
 
 The rule was replayed over the 100 pull requests merged on 2026-12-09 (00:37 to 16:31 UTC; each squash
@@ -1255,9 +1261,11 @@ failing test (a libtest `test NAME ... FAILED` or nextest `FAIL [ ... ] NAME` li
 failed job's log, else the first failing step) and lists the commits and pull requests since the
 last green run of that workflow, because a coalesced run covers several merges. While the issue is
 open, a later red run comments only when its first failing test differs from the last one recorded
-there. Nothing closes the issue when main turns green: whoever fixes main closes it. The script and
-its stub-`gh` test (`scripts/ci/test-main-red-issue.sh`, in `scripts/check.sh` and `cargo xtask
-check`) are in; the `workflow_run` workflow that calls it is the remaining step of #3866.
+there. Nothing closes the issue when main turns green: whoever fixes main closes it. The `Main red` workflow
+([`main-red.yml`](../.github/workflows/main-red.yml), `workflow_run` on CI, Windows, Website and the
+post-merge workflows, main only) calls the script for a failed run, with `issues: write` on that job
+alone; its "Run workflow" button takes a run ID and is a dry run unless told otherwise. The script's stub-`gh` test
+(`scripts/ci/test-main-red-issue.sh`) runs in `scripts/check.sh`, `cargo xtask check` and the `checks` job.
 
 ### A red pull request when main was red the same way
 
@@ -1386,7 +1394,7 @@ dependencies (#1768). The rules:
 
 ## Self-hosted macOS runners
 
-A pull request runs one macOS job, `lint-test` (a push to main runs none; the nightly run adds
+A pull request runs one macOS job, `lint-test` (a push to main that reaches the Mac runs it hosted; the nightly run adds
 `lint-intel` and `emu-release`, always hosted). It can run on the owner's Mac instead of GitHub's
 hosted `macos-26`, to share the work between the account's hosted macOS slots and that machine.
 The Mac's runners are `simee-mac-1` and `simee-mac-2` (labels `self-hosted, macOS, ARM64,

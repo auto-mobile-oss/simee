@@ -21,7 +21,7 @@ on:
         required: false
         type: string
   # Nightly, on main: the macOS jobs a pull request doesn't run (`lint-intel`, `emu-release`) and
-  # the full-scope `lint-test` (the full macOS safety net: a push to main runs no macOS job), on
+  # the full-scope `lint-test` (the full macOS safety net, beside the pushes that reach the Mac), on
   # the owner's Mac, hosted when none is online; a red one opens an issue (`nightly-red`).
   schedule:
     - cron: "23 9 * * *"
@@ -69,8 +69,9 @@ jobs:
   # `tests` names the crates whose tests the change can reach, or `all`: `lint-test` runs those
   # of its list (the `linux` job still tests the whole workspace).
   # A merge queue group is scoped like a pull request, by the group's base and head.
-  # Pushes to main, the nightly run and manual runs run everything, but a push to main runs no
-  # macOS job: macOS runners are the scarce ones, and the nightly run covers main there.
+  # Pushes to main, the nightly run and manual runs run everything, but a push to main runs the
+  # macOS job only when its change reaches the Mac (`push_mac`, scripts/ci/push-mac-scope.sh: the
+  # same four scopes a pull request reads): macOS runners are the scarce ones.
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -86,6 +87,7 @@ jobs:
       arm64: ${{ steps.scope.outputs.arm64 }}
       ondevice: ${{ steps.scope.outputs.ondevice }}
       linux: ${{ steps.scope.outputs.linux }}
+      push_mac: ${{ steps.push-mac.outputs.push_mac }}
       tests: ${{ steps.scope.outputs.tests }}
       # The commit a dispatched run's `ref` (a branch, tag or commit) names: ci-setup takes only a full id.
       sha: ${{ steps.head.outputs.sha }}
@@ -121,6 +123,9 @@ jobs:
             printf '%s\n' lint=true mac=true desktop=true desktop_mac=true emu=true streaming=true streaming_mac=true kvm=true arm64=true ondevice=true linux=true macos=true tests=all > scope.txt
           fi
           cat scope.txt >> "$GITHUB_OUTPUT"
+      # A push to main runs `lint-test` only when the push's change reaches the Mac (scripts/ci/push-mac-scope.sh).
+      - id: push-mac
+        run: bash scripts/ci/push-mac-scope.sh
 
   # What `fmt` and `docs-scripts` were, one runner for both: the format and ci-scope checks, then the
   # script and docs linters (scripts/lint.sh, configs at the root: shellcheck and shfmt over the shell
@@ -199,6 +204,8 @@ jobs:
       - run: bash scripts/test-hive-repair.sh
       - run: bash scripts/ci/test-mac-pool.sh
       - run: bash scripts/ci/test-nightly-red-issue.sh
+      - run: bash scripts/ci/test-main-red-issue.sh
+      - run: bash scripts/ci/test-push-mac-scope.sh
       - run: bash scripts/ci/test-golden-complete.sh
       - run: bash scripts/ci/test-apt-install.sh
       - run: bash scripts/ci/test-cache-usage.sh
@@ -628,8 +635,9 @@ jobs:
   # the listed crates it can reach (`tests`: the crates it changes and those that build from
   # them); the lints are always the whole workspace's. It also builds, lints and tests the desktop
   # workspace on macOS for a change that can reach it. It is a pull request's only macOS job, so
-  # a pull request takes one of the account's macOS slots; a push to main runs no macOS job, and
-  # the nightly run covers main with everything. It runs on the owner's Mac when the `mac-route`
+  # a pull request takes one of the account's macOS slots; a push to main that reaches the Mac runs
+  # it too, on a hosted runner (only the nightly run and the owner's pull requests use the owner's
+  # Mac), and the nightly run covers main with everything. It runs on the owner's Mac when the `mac-route`
   # job routed it there; the steps marked self-hosted ready that runner and clean up after the job
   # (the `self-hosted-mac` action), and those that assume a fresh VM (rust-cache, the simulator
   # service's cold start) are skipped.
@@ -725,9 +733,30 @@ jobs:
           deps-key: ${{ steps.setup.outputs.deps-key }}
           deps-path: ${{ steps.setup.outputs.deps-path }}
 
+  # sim-core and sim-body for the website's target (#3918): a module that needs threads, files or OS
+  # entropy and isn't gated off wasm broke only the post-merge Website build (#3901). `tests` names
+  # the crates a change reaches (the changed ones and everything that builds from them), so this
+  # runs for a change to sim-core, sim-body or what they build on, and for a toolchain or lockfile
+  # change; main, the nightly run and manual runs always run it. No cache: it is a check build.
+  wasm:
+    needs: plan
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',wasm,')) && (needs.plan.outputs.tests == 'all' || contains(format(' {0} ', needs.plan.outputs.tests), ' simee-core ') || contains(format(' {0} ', needs.plan.outputs.tests), ' simee-body '))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo check --locked -p simee-core -p simee-body --target wasm32-unknown-unknown
+      - if: always()
+        run: echo "wasm check finished (see the step's duration above)" >> "$GITHUB_STEP_SUMMARY"
+
   lint-test:
     needs: [plan, mac-route]
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && (github.event_name != 'push' && (needs.plan.outputs.mac == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true' || needs.plan.outputs.ondevice == 'true'))
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && ((github.event_name != 'push' && (needs.plan.outputs.mac == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true' || needs.plan.outputs.ondevice == 'true')) || (github.event_name == 'push' && needs.plan.outputs.push_mac == 'true'))
     runs-on: ${{ needs.mac-route.outputs.mac_lint_test == 'self-hosted' && fromJSON('["self-hosted","simee-mac"]') || 'macos-26' }}
     timeout-minutes: 45
     permissions:
@@ -1032,7 +1061,7 @@ jobs:
   # never hold one.
   ci-ok:
     if: always()
-    needs: [plan, mac-route, checks, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, ondevice-android, mac-cross-lint, lint-test, lint-intel, emu-release]
+    needs: [plan, mac-route, checks, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, ondevice-android, mac-cross-lint, wasm, lint-test, lint-intel, emu-release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1082,12 +1111,12 @@ jobs:
           DISPATCH_JOBS: ${{ inputs.jobs || github.event.client_payload.jobs }}
         run: bash scripts/ci/dispatch-verdict.sh
       # A skipped `lint-test` passes only when `plan` said no macOS job was needed: a push to
-      # main runs none, a dispatch runs the jobs it names, and any other event runs it when one of
+      # main needs one only when `push_mac` says so, a dispatch runs the jobs it names, and any other event runs it when one of
       # these four scopes is set.
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
           MAC_RESULT: ${{ needs.lint-test.result }}
-          MAC_WANTED: ${{ github.event_name != 'push' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && (needs.plan.outputs.mac == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true' || needs.plan.outputs.ondevice == 'true') }}
+          MAC_WANTED: ${{ github.event_name == 'push' && needs.plan.outputs.push_mac == 'true' || github.event_name != 'push' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && (needs.plan.outputs.mac == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true' || needs.plan.outputs.ondevice == 'true') }}
         run: |
           echo "$RESULTS"
           if [ "$MAC_RESULT" = skipped ] && [ "$MAC_WANTED" = true ]; then

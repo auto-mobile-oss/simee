@@ -56,7 +56,8 @@ with macOS code). Every other way to reach `lint` (a non-Rust file of a crate, a
 lockfile, the toolchain, `.cargo/`, an include, a script, ci.yml, a file no module tree knows)
 reaches `mac` too. The cross-clippy for macOS (`mac-cross-lint`) and the `linux` job cover the rest
 of what `lint` stands for, so `lint-test` runs when `mac`, `desktop_mac`, `streaming_mac` or
-`ondevice` is set; pushes to main run no macOS job, and the nightly run scopes everything.
+`ondevice` is set; a push to main runs it when the change since the push's `before` commit sets one of
+those (scripts/ci/push-mac-scope.sh), and the nightly run scopes everything.
 A change to ci.yml itself scopes by job block against the --base tree: edits confined to the Linux
 jobs (`linux`, `linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`, `checks` and the push-only ones) set only their own scopes, not the macOS ones. The
 preamble before `jobs:` (env, triggers), `plan`, `mac-route`, `lint-test`,
