@@ -1,6 +1,7 @@
 //! The device's filesystem: app containers, sizes, files, preferences and crash reports. Every
 //! path is confined to the device's data directory, symlinks resolved.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -74,8 +75,8 @@ fn resolve(root: &Path, rel: &str) -> Result<(PathBuf, PathBuf), String> {
 
 /// Joins `rel` under `root`, refusing absolute paths, `..`, and symlinks that lead out of `root`:
 /// the result is `root`'s canonical path joined with `rel`'s symlinks resolved, so every component
-/// that exists is inside the device. A symlink swapped in after the check is not caught here (no
-/// `openat` walk); `read` and `write` refuse one in the last component when they open it.
+/// that exists is inside the device. The file methods don't open this path: they walk it
+/// with `openat` and `O_NOFOLLOW`, so a symlink swapped in after the check is refused.
 pub fn confine(root: &Path, rel: &str) -> Result<PathBuf, String> {
     resolve(root, rel).map(|(_, path)| path)
 }
@@ -89,68 +90,252 @@ pub fn size(path: &Path) -> u64 {
     fs::read_dir(path).map(|it| it.flatten().map(|e| size(&e.path())).sum()).unwrap_or(0)
 }
 
+/// Called before each path component is opened, with the host path of that component. Production
+/// passes `no_hook`; a test swaps a directory for a symlink here to play an app racing the walk.
+type Hook<'a> = &'a dyn Fn(&Path);
+
+fn no_hook(_: &Path) {}
+
+#[cfg(unix)]
+/// The names of `path` below `croot`, which is lexically under it.
+fn parts(croot: &Path, path: &Path) -> Vec<OsString> {
+    path.strip_prefix(croot)
+        .map(|rel| rel.components().filter_map(|c| if let Component::Normal(n) = c { Some(n.to_os_string()) } else { None }).collect())
+        .unwrap_or_default()
+}
+
+/// What `list` needs of an entry: its name, and when it could be stat'd, whether it is a directory,
+/// whether it is a symlink, and its length. The entry itself, never a symlink's target.
+type Raw = (OsString, Option<(bool, bool, u64)>);
+
+/// The component-by-component `openat` walk (unix). Every step opens one name relative to the
+/// directory descriptor the step before it returned, with `O_NOFOLLOW`, so a symlink swapped in at
+/// any depth after `resolve` checked the path fails the open instead of leading out of the device.
+#[cfg(unix)]
+mod walk {
+    use std::ffi::OsString;
+    use std::os::fd::OwnedFd;
+    use std::path::Path;
+
+    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, mkdirat, openat, statat, unlinkat};
+    use rustix::io::Errno;
+
+    use super::{Hook, Raw};
+
+    /// Why a walk stopped.
+    pub enum Failure {
+        /// A component is a symlink: the path leads somewhere `resolve` didn't see.
+        Escapes,
+        Io(Errno),
+    }
+
+    impl From<Errno> for Failure {
+        fn from(e: Errno) -> Self {
+            Failure::Io(e)
+        }
+    }
+
+    const DIR: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
+
+    /// Opens `name` in `dir` as a directory without following a symlink. Linux answers a symlink
+    /// with `ENOTDIR` and macOS with `ELOOP`; a stat tells that from a plain file.
+    fn open_child(dir: &OwnedFd, name: &std::ffi::OsStr) -> Result<OwnedFd, Failure> {
+        match openat(dir, name, DIR, Mode::empty()) {
+            Ok(fd) => Ok(fd),
+            Err(e @ (Errno::LOOP | Errno::NOTDIR)) => match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::Symlink => Err(Failure::Escapes),
+                _ => Err(Failure::Io(e)),
+            },
+            Err(e) => Err(Failure::Io(e)),
+        }
+    }
+
+    /// The directory `names` below `croot`, with missing ones made when `create` is set.
+    pub fn open_dir(croot: &Path, names: &[OsString], create: bool, hook: Hook) -> Result<OwnedFd, Failure> {
+        let mut dir = rustix::fs::open(croot, DIR, Mode::empty())?;
+        let mut at = croot.to_path_buf();
+        for name in names {
+            at.push(name);
+            hook(&at);
+            dir = match open_child(&dir, name) {
+                Err(Failure::Io(Errno::NOENT)) if create => {
+                    match mkdirat(&dir, name, Mode::from_bits_truncate(0o777)) {
+                        Ok(()) | Err(Errno::EXIST) => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                    open_child(&dir, name)?
+                }
+                other => other?,
+            };
+        }
+        Ok(dir)
+    }
+
+    /// Opens the file `names` below `croot` without following a symlink in any component; for
+    /// writing, creates missing parents and the file and truncates it.
+    pub fn open_file(croot: &Path, names: &[OsString], write: bool, hook: Hook) -> Result<std::fs::File, Failure> {
+        let Some((last, parents)) = names.split_last() else { return Err(Errno::ISDIR.into()) };
+        let dir = open_dir(croot, parents, write, hook)?;
+        hook(&croot.join(names.iter().collect::<std::path::PathBuf>()));
+        let flags =
+            OFlags::NOFOLLOW | OFlags::CLOEXEC | if write { OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC } else { OFlags::RDONLY };
+        match openat(&dir, last, flags, Mode::from_bits_truncate(0o666)) {
+            Ok(fd) => Ok(std::fs::File::from(fd)),
+            Err(Errno::LOOP) => Err(Failure::Escapes),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The entries of the directory `names` below `croot`.
+    pub fn read_dir(croot: &Path, names: &[OsString], hook: Hook) -> Result<Vec<Raw>, Failure> {
+        use std::os::unix::ffi::OsStringExt;
+        let dir = open_dir(croot, names, false, hook)?;
+        let mut out = Vec::new();
+        for entry in Dir::read_from(&dir)? {
+            let name = entry?.file_name().to_bytes().to_vec();
+            if name == b"." || name == b".." {
+                continue;
+            }
+            let name = OsString::from_vec(name);
+            let stat = statat(&dir, &name, AtFlags::SYMLINK_NOFOLLOW).ok().map(|st| {
+                let kind = FileType::from_raw_mode(st.st_mode);
+                (kind == FileType::Directory, kind == FileType::Symlink, u64::try_from(st.st_size).unwrap_or(0))
+            });
+            out.push((name, stat));
+        }
+        Ok(out)
+    }
+
+    /// Removes `name` in `dir` with everything below it, symlinks as links.
+    fn remove_in(dir: &OwnedFd, name: &std::ffi::OsStr) -> Result<(), Failure> {
+        let st = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if FileType::from_raw_mode(st.st_mode) != FileType::Directory {
+            return Ok(unlinkat(dir, name, AtFlags::empty())?);
+        }
+        let child = open_child(dir, name)?;
+        let mut names = Vec::new();
+        for entry in Dir::read_from(&child)? {
+            let bytes = entry?.file_name().to_bytes().to_vec();
+            if bytes != b"." && bytes != b".." {
+                names.push(bytes);
+            }
+        }
+        for bytes in names {
+            use std::os::unix::ffi::OsStringExt;
+            remove_in(&child, &OsString::from_vec(bytes))?;
+        }
+        Ok(unlinkat(dir, name, AtFlags::REMOVEDIR)?)
+    }
+
+    /// Removes the file or tree `names` below `croot`; its parents are walked without following.
+    pub fn remove(croot: &Path, names: &[OsString], hook: Hook) -> Result<(), Failure> {
+        let Some((last, parents)) = names.split_last() else { return Err(Errno::PERM.into()) };
+        let dir = open_dir(croot, parents, false, hook)?;
+        hook(&croot.join(names.iter().collect::<std::path::PathBuf>()));
+        remove_in(&dir, last)
+    }
+}
+
+/// A walk failure as the caller's message: the escape message, or the I/O error at `path`.
+#[cfg(unix)]
+fn failed(f: walk::Failure, path: &Path, rel: &str) -> String {
+    match f {
+        walk::Failure::Escapes => escapes(rel),
+        walk::Failure::Io(e) => format!("{}: {}", path.display(), std::io::Error::from(e)),
+    }
+}
+
 /// Lists a directory under the device data directory. A symlink entry is described by its target
 /// when that is inside the device, and as a plain zero-byte entry otherwise.
 pub fn list(root: &Path, rel: &str) -> Result<Vec<Entry>, String> {
+    list_with(root, rel, &no_hook)
+}
+
+fn list_with(root: &Path, rel: &str, hook: Hook) -> Result<Vec<Entry>, String> {
     let (croot, dir) = resolve(root, rel)?;
-    let mut out: Vec<Entry> = fs::read_dir(&dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))?
-        .flatten()
-        .map(|e| {
-            let mut meta = e.metadata().ok();
-            if meta.as_ref().is_some_and(fs::Metadata::is_symlink) {
-                meta = fs::canonicalize(e.path()).ok().filter(|t| t.starts_with(&croot)).and_then(|t| fs::metadata(t).ok());
+    #[cfg(unix)]
+    let raw = walk::read_dir(&croot, &parts(&croot, &dir), hook).map_err(|f| failed(f, &dir, rel))?;
+    #[cfg(not(unix))]
+    let raw: Vec<Raw> = {
+        let _ = hook;
+        fs::read_dir(&dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .flatten()
+            .map(|e| {
+                let stat = e.path().symlink_metadata().ok().map(|m| (m.is_dir(), m.is_symlink(), m.len()));
+                (e.file_name(), stat)
+            })
+            .collect()
+    };
+    let mut out: Vec<Entry> = raw
+        .into_iter()
+        .map(|(name, stat)| {
+            let (mut is_dir, mut bytes) = stat.map_or((false, 0), |(d, _, len)| (d, len));
+            if stat.is_some_and(|(_, link, _)| link) {
+                // Only a link's target is looked at, and only when it is inside the device.
+                let meta = fs::canonicalize(dir.join(&name)).ok().filter(|t| t.starts_with(&croot)).and_then(|t| fs::metadata(t).ok());
+                is_dir = meta.as_ref().is_some_and(fs::Metadata::is_dir);
+                bytes = meta.map_or(0, |m| m.len());
             }
-            let is_dir = meta.as_ref().is_some_and(fs::Metadata::is_dir);
-            Entry {
-                name: e.file_name().to_string_lossy().into_owned(),
-                dir: is_dir,
-                bytes: if is_dir { 0 } else { meta.map_or(0, |m| m.len()) },
-            }
+            Entry { name: name.to_string_lossy().into_owned(), dir: is_dir, bytes: if is_dir { 0 } else { bytes } }
         })
         .collect();
     out.sort_by(|a, b| b.dir.cmp(&a.dir).then(a.name.cmp(&b.name)));
     Ok(out)
 }
 
-/// Opens `path` without following a symlink in its last component (unix), so one swapped in
-/// after `confine` checked the path fails to open instead of leading out of the device.
-fn open_nofollow(path: &Path, write: bool) -> std::io::Result<fs::File> {
+/// Opens the file at `path` (resolved under `croot`), one `openat` per component.
+fn open_walk(croot: &Path, path: &Path, rel: &str, write: bool, hook: Hook) -> Result<fs::File, String> {
     #[cfg(unix)]
     {
-        use rustix::fs::{Mode, OFlags};
-        let flags =
-            OFlags::NOFOLLOW | OFlags::CLOEXEC | if write { OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC } else { OFlags::RDONLY };
-        Ok(fs::File::from(rustix::fs::open(path, flags, Mode::from_bits_truncate(0o666))?))
+        walk::open_file(croot, &parts(croot, path), write, hook).map_err(|f| failed(f, path, rel))
     }
     #[cfg(not(unix))]
     {
-        if write { fs::File::create(path) } else { fs::File::open(path) }
+        let _ = (croot, rel, hook);
+        if write {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
+            fs::File::create(path)
+        } else {
+            fs::File::open(path)
+        }
+        .map_err(|e| format!("{}: {e}", path.display()))
     }
 }
 
 /// Reads a file under the device data directory.
 pub fn read(root: &Path, rel: &str) -> Result<Vec<u8>, String> {
+    read_with(root, rel, &no_hook)
+}
+
+fn read_with(root: &Path, rel: &str, hook: Hook) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let path = confine(root, rel)?;
+    let (croot, path) = resolve(root, rel)?;
     let mut bytes = Vec::new();
-    open_nofollow(&path, false).and_then(|mut f| f.read_to_end(&mut bytes)).map_err(|e| format!("{}: {e}", path.display()))?;
+    open_walk(&croot, &path, rel, false, hook)?.read_to_end(&mut bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(bytes)
 }
 
 /// Writes a file under the device data directory, creating parent directories.
 pub fn write(root: &Path, rel: &str, bytes: &[u8]) -> Result<(), String> {
+    write_with(root, rel, bytes, &no_hook)
+}
+
+fn write_with(root: &Path, rel: &str, bytes: &[u8], hook: Hook) -> Result<(), String> {
     use std::io::Write;
-    let path = confine(root, rel)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    open_nofollow(&path, true).and_then(|mut f| f.write_all(bytes)).map_err(|e| format!("{}: {e}", path.display()))
+    let (croot, path) = resolve(root, rel)?;
+    open_walk(&croot, &path, rel, true, hook)?.write_all(bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Removes a file or directory tree under the device data directory. A symlink is removed itself,
 /// never its target; its parent must resolve inside the device.
 pub fn remove(root: &Path, rel: &str) -> Result<(), String> {
+    remove_with(root, rel, &no_hook)
+}
+
+fn remove_with(root: &Path, rel: &str, hook: Hook) -> Result<(), String> {
     let croot = fs::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
     let lex = lexical(&croot, rel)?;
     let (Some(parent), Some(name)) = (lex.parent(), lex.file_name()) else {
@@ -160,9 +345,17 @@ pub fn remove(root: &Path, rel: &str) -> Result<(), String> {
         return Err("refusing to remove the whole device".into());
     }
     let path = within(&croot, parent, rel)?.join(name);
-    let meta = fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    // `remove_dir_all` doesn't follow symlinks inside the tree.
-    if meta.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) }.map_err(|e| format!("{}: {e}", path.display()))
+    #[cfg(unix)]
+    {
+        walk::remove(&croot, &parts(&croot, &path), hook).map_err(|f| failed(f, &path, rel))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = hook;
+        let meta = fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        // `remove_dir_all` doesn't follow symlinks inside the tree.
+        if meta.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) }.map_err(|e| format!("{}: {e}", path.display()))
+    }
 }
 
 /// What clearing an iOS data container does with one entry, by its path inside the container.
@@ -461,6 +654,96 @@ mod tests {
         remove(&t.root, "Library").expect("plain rm");
         assert!(!t.root.join("Library").exists());
         assert!(remove(&t.root, "/").is_err() && remove(&t.root, ".").is_err(), "never the whole device");
+    }
+
+    /// Plays an app racing the walk: when the walker reaches `at` (relative to the device root),
+    /// replaces whatever is there with a symlink to `to`. The walker's paths are under the
+    /// canonical root (`/private/var/...` where `temp_dir()` says `/var/...`), so compare there.
+    #[cfg(unix)]
+    fn swap_at<'a>(t: &'a Escape, at: &'a str, to: &'a Path) -> impl Fn(&Path) + 'a {
+        let target = fs::canonicalize(&t.root).expect("canonical root").join(at);
+        move |p: &Path| {
+            if p == target {
+                let _ = fs::remove_dir_all(p).or_else(|_| fs::remove_file(p));
+                std::os::unix::fs::symlink(to, p).expect("swap");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_middle_directory_swapped_for_a_symlink_is_not_followed() {
+        let t = Escape::new("race-mid");
+        let hook = swap_at(&t, "Documents/inside", &t.host);
+        Escape::refused(write_with(&t.root, "Documents/inside/planted.txt", b"x", &hook), "Documents/inside/planted.txt");
+        assert_eq!(fs::read_dir(&t.host).expect("host").count(), 1, "nothing created outside");
+
+        let t = Escape::new("race-mid-read");
+        fs::write(t.host.join("kept.txt"), b"host kept").expect("host file");
+        let hook = swap_at(&t, "Documents/inside", &t.host);
+        Escape::refused(read_with(&t.root, "Documents/inside/kept.txt", &hook), "Documents/inside/kept.txt");
+
+        let t = Escape::new("race-mid-rm");
+        fs::write(t.host.join("kept.txt"), b"host kept").expect("host file");
+        let hook = swap_at(&t, "Documents/inside", &t.host);
+        Escape::refused(remove_with(&t.root, "Documents/inside/kept.txt", &hook), "Documents/inside/kept.txt");
+        assert_eq!(fs::read(t.host.join("kept.txt")).expect("host file survives"), b"host kept");
+
+        let t = Escape::new("race-mid-ls");
+        let hook = swap_at(&t, "Documents/inside", &t.host);
+        Escape::refused(list_with(&t.root, "Documents/inside", &hook), "Documents/inside");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_race_is_caught_when_the_root_is_reached_through_a_symlink() {
+        let mut t = Escape::new("race-alias");
+        let alias = t.base.join("alias");
+        std::os::unix::fs::symlink(&t.root, &alias).expect("alias");
+        t.root = alias;
+        let hook = swap_at(&t, "Documents/inside", &t.host);
+        Escape::refused(write_with(&t.root, "Documents/inside/planted.txt", b"x", &hook), "Documents/inside/planted.txt");
+        assert_eq!(fs::read_dir(&t.host).expect("host").count(), 1, "nothing created outside");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_parent_swapped_in_before_it_is_created_is_not_followed() {
+        let t = Escape::new("race-create");
+        let hook = swap_at(&t, "Documents/fresh", &t.host);
+        Escape::refused(write_with(&t.root, "Documents/fresh/deep/planted.txt", b"x", &hook), "Documents/fresh/deep/planted.txt");
+        assert_eq!(fs::read_dir(&t.host).expect("host").count(), 1, "mkdir did not follow the link");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_last_component_swapped_for_a_symlink_is_not_followed() {
+        let t = Escape::new("race-last");
+        fs::write(t.root.join("Documents/plain.txt"), b"plain").expect("plain");
+        let secret = t.host.join("secret.txt");
+        let hook = swap_at(&t, "Documents/plain.txt", &secret);
+        Escape::refused(read_with(&t.root, "Documents/plain.txt", &hook), "Documents/plain.txt");
+        fs::remove_file(t.root.join("Documents/plain.txt")).expect("unlink");
+        fs::write(t.root.join("Documents/plain.txt"), b"plain").expect("plain again");
+        Escape::refused(write_with(&t.root, "Documents/plain.txt", b"x", &hook), "Documents/plain.txt");
+        assert_eq!(fs::read(t.host.join("secret.txt")).expect("secret"), b"host secret");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_where_a_directory_is_expected_is_not_an_escape() {
+        let t = Escape::new("notdir");
+        let err = write(&t.root, "Documents/inside/kept.txt/x", b"x").expect_err("not a dir");
+        assert!(!err.starts_with("path escapes"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removing_a_tree_keeps_links_in_it_as_links() {
+        let t = Escape::new("rm-tree");
+        remove(&t.root, "Documents").expect("rm tree");
+        assert!(!t.root.join("Documents").exists());
+        assert_eq!(fs::read(t.host.join("secret.txt")).expect("target survives"), b"host secret");
     }
 
     #[test]
