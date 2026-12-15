@@ -342,6 +342,17 @@ esac
     }
 
     #[test]
+    fn a_query_refuses_an_export_over_the_cap_instead_of_reading_it_as_empty() {
+        let r = rig("capquery");
+        let id = bundle(&r, 1_000);
+        let tool = fake(&r, true);
+        let e = call_capped(&r.store, "perf_record_query", &json!({"id": id}), &tool, 10).expect_err("over the cap");
+        assert!(Xctrace::is_over_cap(&e) && e.contains("time-profile"), "{e}");
+        // A cap the export fits answers as before.
+        call_capped(&r.store, "perf_record_query", &json!({"id": id}), &tool, MAX_TRACE_BYTES).expect("under the cap");
+    }
+
+    #[test]
     fn two_instruments_recordings_compare_by_function() {
         let r = rig("xcompare");
         let (a, b) = (bundle(&r, 1_000), bundle(&r, 2_000));

@@ -60,11 +60,11 @@ fn trace_path(store: &Store, m: &Manifest) -> Result<PathBuf, String> {
 }
 
 /// Reads record `m`'s trace: a Perfetto file, or an Instruments bundle through `tool`.
-fn load(store: &Store, m: &Manifest, tool: &Xctrace) -> Result<Loaded, String> {
+fn load(store: &Store, m: &Manifest, tool: &Xctrace, cap: u64) -> Result<Loaded, String> {
     let artifact = trace_path(store, m)?;
     let meta = std::fs::metadata(&artifact).map_err(|e| format!("record {}'s trace {} can't be read: {e}", m.id, artifact.display()))?;
     if meta.is_dir() {
-        return instruments(&artifact, tool, m).map(|p| Loaded::Instruments(Box::new(p)));
+        return instruments(&artifact, tool, m, cap).map(|p| Loaded::Instruments(Box::new(p)));
     }
     if artifact.extension().is_some_and(|e| e == "ag-trace") || m.format == "ag-trace" {
         return Err(format!(
@@ -75,12 +75,12 @@ fn load(store: &Store, m: &Manifest, tool: &Xctrace) -> Result<Loaded, String> {
     if m.kind == "hprof" || m.kind == "memgraph" || m.kind == "mem_report" {
         return Err(format!("record {} is a {} record, not a trace (mem_artifact reads it)", m.id, m.kind));
     }
-    if meta.len() > MAX_TRACE_BYTES {
+    if meta.len() > cap {
         return Err(format!(
             "record {}'s trace is {} MiB, over the {} MiB a query reads (it is read whole): open it with `perf_record_open`",
             m.id,
             meta.len() >> 20,
-            MAX_TRACE_BYTES >> 20
+            cap >> 20
         ));
     }
     let bytes = std::fs::read(&artifact).map_err(|e| format!("{}: {e}", artifact.display()))?;
@@ -89,13 +89,20 @@ fn load(store: &Store, m: &Manifest, tool: &Xctrace) -> Result<Loaded, String> {
 }
 
 /// An Instruments bundle: `time-profile` and `potential-hangs`, else `swiftui-updates`.
-fn instruments(bundle: &Path, tool: &Xctrace, m: &Manifest) -> Result<Profile, String> {
+fn instruments(bundle: &Path, tool: &Xctrace, m: &Manifest, cap: u64) -> Result<Profile, String> {
     let export = |schema: &str| {
-        tool.export(bundle, schema)
+        tool.export_bounded(bundle, schema, cap)
             .map_err(|e| format!("{e} (an Instruments recording is read with `xctrace export`, which needs Xcode on a Mac)"))
     };
-    let samples = export(xp::TIME_PROFILE).and_then(|xml| xp::time_profile(&xml)).unwrap_or_default();
-    let hangs = export(xp::POTENTIAL_HANGS).and_then(|xml| xp::potential_hangs(&xml)).unwrap_or_default();
+    // A table `xctrace` can't export is absent; one over the cap is refused, not read as absent.
+    fn table<T>(read: Result<String, String>, parse: fn(&str) -> Result<Vec<T>, String>) -> Result<Vec<T>, String> {
+        match read.and_then(|xml| parse(&xml)) {
+            Err(e) if Xctrace::is_over_cap(&e) => Err(e),
+            r => Ok(r.unwrap_or_default()),
+        }
+    }
+    let samples = table(export(xp::TIME_PROFILE), xp::time_profile)?;
+    let hangs = table(export(xp::POTENTIAL_HANGS), xp::potential_hangs)?;
     let updates = if samples.is_empty() {
         let xml = export("swiftui-updates")?;
         xp::swiftui_updates(&sim_trace::xctrace::table(&xml, "swiftui-updates")?)
@@ -147,14 +154,19 @@ fn answer(m: &Manifest, query: &str, profile: Option<&Profile>, body: impl Seria
 }
 
 pub(crate) fn call_in(store: &Store, method: &str, p: &Value, tool: &Xctrace) -> Result<Value, String> {
+    call_capped(store, method, p, tool, MAX_TRACE_BYTES)
+}
+
+/// [`call_in`] with the trace cap named, so a test can set one a small fixture exceeds.
+fn call_capped(store: &Store, method: &str, p: &Value, tool: &Xctrace, cap: u64) -> Result<Value, String> {
     match method {
-        "perf_record_query" => query_one(store, p, tool),
-        "perf_record_compare" => compare(store, p, tool),
+        "perf_record_query" => query_one(store, p, tool, cap),
+        "perf_record_compare" => compare(store, p, tool, cap),
         _ => Err(format!("`{method}` isn't a record query")),
     }
 }
 
-fn query_one(store: &Store, p: &Value, tool: &Xctrace) -> Result<Value, String> {
+fn query_one(store: &Store, p: &Value, tool: &Xctrace, cap: u64) -> Result<Value, String> {
     let m = record(store, need_str(p, "id")?)?;
     let which = str_param(p, "query").unwrap_or("top");
     let (w, n) = (window(p)?, limit(p)?);
@@ -163,7 +175,7 @@ fn query_one(store: &Store, p: &Value, tool: &Xctrace) -> Result<Value, String> 
         Some(h) => h as u64,
         None => query::DEFAULT_HANG_MS,
     };
-    let loaded = load(store, &m, tool)?;
+    let loaded = load(store, &m, tool, cap)?;
     if which == "frames" {
         let Loaded::Perfetto(trace) = &loaded else {
             return Err("`frames` reads an Android Perfetto trace; this record is an Instruments recording".into());
@@ -190,15 +202,15 @@ fn query_one(store: &Store, p: &Value, tool: &Xctrace) -> Result<Value, String> 
     }
 }
 
-fn compare(store: &Store, p: &Value, tool: &Xctrace) -> Result<Value, String> {
+fn compare(store: &Store, p: &Value, tool: &Xctrace, cap: u64) -> Result<Value, String> {
     let (id, other) = (need_str(p, "id")?, need_str(p, "other")?);
     let (a, b) = (record(store, id)?, record(store, other)?);
     if a.id == b.id {
         return Err("`id` and `other` are the same record: name two".into());
     }
     let (w, n) = (window(p)?, limit(p)?);
-    let pa = profile(&load(store, &a, tool)?, query::DEFAULT_HANG_MS);
-    let pb = profile(&load(store, &b, tool)?, query::DEFAULT_HANG_MS);
+    let pa = profile(&load(store, &a, tool, cap)?, query::DEFAULT_HANG_MS);
+    let pb = profile(&load(store, &b, tool, cap)?, query::DEFAULT_HANG_MS);
     let mut v = answer(&a, "compare", None, query::compare(&pa, &pb, w, n))?;
     v["other"] = json!(b.id);
     if pa.truncated + pb.truncated > 0 {

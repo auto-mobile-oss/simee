@@ -80,6 +80,11 @@ impl Xctrace {
         Ok(())
     }
 
+    /// Whether `error` is [`Xctrace::export_bounded`]'s refusal of an export over its cap.
+    pub fn is_over_cap(error: &str) -> bool {
+        error.contains(OVER_CAP)
+    }
+
     /// Exports the table `schema` of `trace` and returns the XML.
     pub fn export(&self, trace: &Path, schema: &str) -> Result<String, String> {
         self.export_bounded(trace, schema, u64::MAX)
@@ -97,7 +102,7 @@ impl Xctrace {
         let text = match (&size, max_bytes) {
             (Ok(len), max) if *len > max => {
                 let _ = std::fs::remove_file(&xml);
-                return Err(format!("xctrace's export of `{schema}` is {} MiB, over the {} MiB a query reads", len >> 20, max >> 20));
+                return Err(format!("xctrace's export of `{schema}` is {} MiB, over the {} MiB {OVER_CAP}", len >> 20, max >> 20));
             }
             _ => std::fs::read_to_string(&xml),
         };
@@ -109,6 +114,9 @@ impl Xctrace {
         }
     }
 }
+
+/// The end of the message that refuses an export over the cap.
+const OVER_CAP: &str = "a query reads";
 
 fn code(out: &memtools::Output) -> String {
     out.code.map_or_else(|| "a signal".to_owned(), |c| format!("exit {c}"))
