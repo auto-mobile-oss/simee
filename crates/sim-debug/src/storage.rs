@@ -452,39 +452,49 @@ fn is_report_name(name: &str) -> bool {
 /// What a report file was when it was last read: a changed size or time makes it stale.
 type Stamp = (u64, std::time::SystemTime);
 
-/// Whether each report file holds a device's UDID, kept per (UDID, path) with the file's stamp so
-/// a repeat listing reads only new or changed files (#4018: the Failures page lists every few
-/// seconds, and each call used to read every report on the Mac in full).
+/// Whether each report file holds a device's UDID, kept per device and path with the file's stamp
+/// so a repeat listing reads only new or changed files (#4018: the Failures page lists every few
+/// seconds, and each call used to read every report on the Mac in full). A listing drops the
+/// device's entries for files no longer in the directory, so the cache holds at most the reports
+/// on the host per device and a steady state never re-reads an unchanged file.
 #[derive(Default)]
 struct ReportCache {
-    seen: std::collections::HashMap<(String, PathBuf), (Stamp, bool)>,
+    seen: std::collections::HashMap<String, std::collections::HashMap<PathBuf, (Stamp, bool)>>,
 }
 
-/// The most files the cache remembers; past it the oldest answers are dropped wholesale, so a host
-/// with years of reports can't grow it without bound.
-const REPORT_CACHE_MAX: usize = 4096;
+/// The most devices the cache keeps answers for; past it the others' answers are dropped, so
+/// devices created and deleted over time can't grow it without bound.
+const REPORT_CACHE_DEVICES: usize = 64;
 
 impl ReportCache {
     /// Whether the file at `path` (stamped `stamp`) mentions `udid`: the remembered answer while
     /// the stamp is unchanged, else `read`'s.
     fn holds(&mut self, udid: &str, path: &Path, stamp: Stamp, read: &dyn Fn(&Path) -> bool) -> bool {
-        let key = (udid.to_owned(), path.to_path_buf());
-        if let Some((at, found)) = self.seen.get(&key)
+        if !self.seen.contains_key(udid) && self.seen.len() >= REPORT_CACHE_DEVICES {
+            self.seen.clear();
+        }
+        let files = self.seen.entry(udid.to_owned()).or_default();
+        if let Some((at, found)) = files.get(path)
             && *at == stamp
         {
             return *found;
         }
         let found = read(path);
-        if self.seen.len() >= REPORT_CACHE_MAX {
-            self.seen.clear();
-        }
-        self.seen.insert(key, (stamp, found));
+        files.insert(path.to_path_buf(), (stamp, found));
         found
+    }
+
+    /// Forgets `udid`'s answers for files not in `listed`.
+    fn keep_only(&mut self, udid: &str, listed: &std::collections::HashSet<PathBuf>) {
+        if let Some(files) = self.seen.get_mut(udid) {
+            files.retain(|p, _| listed.contains(p));
+        }
     }
 }
 
 /// The reports in `dir` that mention `udid`, newest first; `read` says whether one file does.
 fn reports_in(dir: &Path, udid: &str, cache: &mut ReportCache, read: &dyn Fn(&Path) -> bool) -> Vec<String> {
+    let mut listed = std::collections::HashSet::new();
     let mut found: Vec<(std::time::SystemTime, String)> = fs::read_dir(dir)
         .map(|it| {
             it.flatten()
@@ -493,11 +503,15 @@ fn reports_in(dir: &Path, udid: &str, cache: &mut ReportCache, read: &dyn Fn(&Pa
                     let meta = e.metadata().ok()?;
                     let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
                     let path = e.path();
-                    cache.holds(udid, &path, (meta.len(), modified), read).then(|| (modified, path.to_string_lossy().into_owned()))
+                    let holds = cache.holds(udid, &path, (meta.len(), modified), read);
+                    let out = holds.then(|| (modified, path.to_string_lossy().into_owned()));
+                    listed.insert(path);
+                    out
                 })
                 .collect()
         })
         .unwrap_or_default();
+    cache.keep_only(udid, &listed);
     found.sort_by_key(|f| std::cmp::Reverse(f.0));
     found.into_iter().map(|(_, p)| p).collect()
 }
@@ -607,13 +621,43 @@ mod tests {
     }
 
     #[test]
-    fn the_report_cache_is_bounded() {
+    fn many_devices_and_reports_never_re_read_in_a_steady_state() {
+        let dir = std::env::temp_dir().join(format!("sim-debug-many-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let (files, devices) = (100, 50);
+        for i in 0..files {
+            fs::write(dir.join(format!("R{i}.ips")), format!("device <D{}>", i % devices)).expect("report");
+        }
+        let reads = std::cell::Cell::new(0);
+        let mut cache = ReportCache::default();
+        // 5000 (device, report) pairs: past any fixed cap on entries.
+        for round in 0..3 {
+            for d in 0..devices {
+                let udid = format!("<D{d}>");
+                let read = |p: &Path| {
+                    reads.set(reads.get() + 1);
+                    fs::read_to_string(p).is_ok_and(|t| t.contains(&udid))
+                };
+                assert_eq!(reports_in(&dir, &udid, &mut cache, &read).len(), files / devices, "round {round}");
+            }
+            assert_eq!(reads.get(), files * devices, "only the first round reads");
+        }
+        fs::remove_file(dir.join("R0.ips")).expect("rm");
+        let read = |_: &Path| true;
+        reports_in(&dir, "<D0>", &mut cache, &read);
+        assert!(!cache.seen["<D0>"].contains_key(&dir.join("R0.ips")), "a file that is gone is forgotten");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_report_cache_keeps_a_bounded_number_of_devices() {
         let mut cache = ReportCache::default();
         let stamp = (1, std::time::UNIX_EPOCH);
-        for i in 0..REPORT_CACHE_MAX + 10 {
-            cache.holds("U", Path::new(&format!("/r/{i}.ips")), stamp, &|_| true);
+        for i in 0..REPORT_CACHE_DEVICES + 10 {
+            cache.holds(&format!("D{i}"), Path::new("/r/a.ips"), stamp, &|_| true);
         }
-        assert!(cache.seen.len() <= REPORT_CACHE_MAX);
+        assert!(cache.seen.len() <= REPORT_CACHE_DEVICES);
     }
 
     #[test]

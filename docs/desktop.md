@@ -1816,8 +1816,9 @@ listing selects the newest group.
   page lists. The feed runs only while the page shows, so the count fills once the page has been
   opened; it isn't polled with the page closed.
 - **iOS cost.** `crash_reports` remembers per report file (UDID, path, size, modified time)
-  whether it names the device, so a repeat listing reads only new or changed files; the cache holds
-  4096 files (`sim-debug`'s `storage.rs`).
+  whether it names the device, so a repeat listing reads only new or changed files; a listing drops
+  the device's answers for files that are gone, and the cache keeps 64 devices (`sim-debug`'s
+  `storage.rs`).
 - **Not yet.** The forced-crash check on both platforms and the cost of the Android poll (seven
   `dumpsys` calls each) haven't been measured (they need a Mac and an emulator).
 
