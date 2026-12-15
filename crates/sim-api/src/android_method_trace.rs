@@ -83,11 +83,15 @@ fn node(profile: &Profile, m: &MethodStat) -> Value {
 
 /// What the app draws with, from the classes the trace saw called: a composable (a function with a
 /// `Composer` parameter outside the Compose runtime) says `compose`, a call into the view system
-/// without one says `view`, and a trace with neither says `unknown`. The trace's mere presence
+/// (the frame loop aside) without one says `view`, and a trace with neither says `unknown`. The trace's mere presence
 /// of Compose runtime symbols says nothing: a View app loads them too.
 fn framework(profile: &Profile, composables: bool) -> &'static str {
-    let views =
-        profile.methods.iter().any(|m| m.method.class.starts_with("android.view.") || m.method.class.starts_with("android.widget."));
+    // The frame loop (Choreographer, ViewRootImpl) runs in every app, an idle Compose one included.
+    let plumbing = ["android.view.Choreographer", "android.view.ViewRootImpl", "android.view.DisplayEventReceiver"];
+    let views = profile.methods.iter().any(|m| {
+        let c = m.method.class.as_str();
+        (c.starts_with("android.view.") && !plumbing.iter().any(|p| c.starts_with(p))) || c.starts_with("android.widget.")
+    });
     match (composables, views) {
         (true, _) => "compose",
         (false, true) => "view",
@@ -220,6 +224,23 @@ mod tests {
         assert_eq!((r["framework"].clone(), r["duration_ms"].clone()), (json!("view"), json!(2050)));
         let draw = r["methods"].as_array().expect("methods").iter().find(|m| m["name"] == "android.view.View.draw").expect("draw");
         assert_eq!((draw["total_ms"].clone(), draw["cpu_ms"].clone()), (json!(2040.0), json!(37.0)));
+    }
+
+    /// An idle Compose app: a microsecond trace of an 8 s window that ends at 200 ms, with only
+    /// the frame loop called. It keeps its 200 ms and names no framework.
+    #[test]
+    fn an_idle_apps_microsecond_trace_keeps_its_span_and_reads_unknown() {
+        use sim_trace::art_trace::testing::Writer;
+        let rig = Rig::new("idle");
+        let mut w = Writer::new(14);
+        w.thread(1, "main");
+        w.method(0x600, "android.view.Choreographer", "doFrame", "(JI)V", "Choreographer.java");
+        w.record(1, 0x600, 0, 0, 100);
+        w.record(1, 0x600, 1, 90_000, 200_000);
+        w.summary();
+        std::fs::write(rig.root.join("sdk/platform-tools/trace"), &w.bytes).expect("trace");
+        let r = rig.run(json!({"app": "com.example.app", "duration_s": 8})).expect("method_trace");
+        assert_eq!((r["framework"].clone(), r["duration_ms"].clone()), (json!("unknown"), json!(200)));
     }
 
     #[test]

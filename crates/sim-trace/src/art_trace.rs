@@ -381,16 +381,28 @@ pub fn wall_unit_us(span: u64, expected_us: Option<u64>, max_thread_cpu_us: u64)
     if span == 0 {
         return 1;
     }
+    // CPU time is always microseconds: more of it than wall time can only mean wall is in ms.
+    if max_thread_cpu_us > span {
+        return 1000;
+    }
     match expected_us.filter(|e| *e > 0) {
         Some(expected) => {
-            // The closer of the two readings to the traced window, on a log scale.
+            // Milliseconds only if the scaled span fits the window plus the time tracing took to
+            // stop: an idle app's microsecond trace ends long before its window does.
+            let ms_wall = span as f64 * 1000.0;
+            if ms_wall > (expected + STOP_SLACK_US) as f64 {
+                return 1;
+            }
+            // Both fit: the closer reading to the traced window, on a log scale.
             let off = |wall: f64| (wall / expected as f64).ln().abs();
-            if off(span as f64 * 1000.0) < off(span as f64) { 1000 } else { 1 }
+            if off(ms_wall) < off(span as f64) { 1000 } else { 1 }
         }
-        None if max_thread_cpu_us > span => 1000,
         None => 1,
     }
 }
+
+/// How far past the traced window a trace's last record may fall (tracing stops after the window).
+const STOP_SLACK_US: u64 = 2_000_000;
 
 impl Profile {
     /// Converts the wall times (not the CPU times) from the trace's own unit to microseconds, by
@@ -562,6 +574,18 @@ mod tests {
         assert_eq!(wall_unit_us(2_052, None, 40_000), 1000);
         assert_eq!(wall_unit_us(2_052_000, None, 40_000), 1);
         assert_eq!(wall_unit_us(0, Some(1), 5), 1);
+    }
+
+    #[test]
+    fn an_idle_microsecond_trace_is_not_scaled_to_the_window() {
+        // 8 s window, the last record at 200 ms, CPU below wall: microseconds.
+        assert_eq!(wall_unit_us(200_000, Some(8_000_000), 150_000), 1);
+        assert_eq!(wall_unit_us(200_000, Some(8_000_000), 0), 1);
+        // The ms trace of a 2 s window still scales, with or without CPU to say so.
+        assert_eq!(wall_unit_us(2_052, Some(2_000_000), 0), 1000);
+        assert_eq!(wall_unit_us(2_052, Some(2_000_000), 40_000), 1000);
+        // CPU above wall wins even when the scaled span overshoots the window.
+        assert_eq!(wall_unit_us(500, Some(100_000), 40_000), 1000);
     }
 
     fn stat<'a>(p: &'a Profile, name: &str) -> &'a MethodStat {
