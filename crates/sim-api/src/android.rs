@@ -432,7 +432,7 @@ fn launch_intent(android: &Android, d: &sim_android::Device, package: &str, rest
                 // An agent that never came up started nothing: the refusal lets `auto` run stock.
                 start(&adb, &|adb, i| {
                     crate::android_intent::send_native(adb, android, i)
-                        .map_err(|e| if e.contains(sim_android::settings_agent::START_FAILED) { sim_core::backend::refused(e) } else { e })
+                        .map_err(|e| if sim_android::settings_agent::nothing_ran(&e) { sim_core::backend::refused(e) } else { e })
                 })
             },
         ),
@@ -1377,7 +1377,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 },
                 |_: &mut (), (req, adb)| {
                     let agent = crate::android_settings_provider::Agent { adb: &adb, android: &android };
-                    crate::android_settings_provider::run(&agent, &req)
+                    crate::android_settings_provider::run_native(&agent, &req)
                 },
             ),
             (
@@ -2855,9 +2855,9 @@ mod tests {
         let _ = std::fs::remove_file(tools.join("notif.dnd-setting"));
         let listener = json!({"listener": "com.example.app/.Svc$Inner", "listener_access": true});
         let out = run(&mut s, "notification_policy", listener).expect("allow listener");
-        assert_eq!(out["listeners"], json!(["com.example.app/.Svc$Inner"]), "{out}");
+        assert_eq!(out["listeners"], json!(["com.example.app/com.example.app.Svc$Inner"]), "{out}");
         let log = std::fs::read_to_string(tools.join("notif.log")).expect("log");
-        assert!(log.contains("allow_listener 'com.example.app/.Svc$Inner'"), "{log}");
+        assert!(log.contains("allow_listener 'com.example.app/com.example.app.Svc$Inner'"), "{log}");
         let out =
             run(&mut s, "notification_policy", json!({"listener": "com.example.app/.Svc$Inner", "listener_access": false})).expect("off");
         assert_eq!(out["listeners"], json!([]), "{out}");
@@ -3002,7 +3002,10 @@ mod tests {
         assert!(log.contains("pm revoke 'com.example.app' 'android.permission.POST_NOTIFICATIONS'"), "{log}");
         run(&mut s, "notification_policy", app(json!({"enabled": true, "dnd_access": false, "backend": "native"}))).expect("put back");
         let listener = json!({"listener": "com.example.app/.Svc$Inner", "listener_access": true, "backend": "native"});
-        assert_eq!(run(&mut s, "notification_policy", listener).expect("listener")["listeners"], json!(["com.example.app/.Svc$Inner"]));
+        assert_eq!(
+            run(&mut s, "notification_policy", listener).expect("listener")["listeners"],
+            json!(["com.example.app/com.example.app.Svc$Inner"])
+        );
         let read = both(&mut s, "notification_policy", app(json!({})));
         assert_eq!((&read["dnd_access"], &read["notifications_enabled"]), (&json!([]), &json!(true)), "{read}");
         let gone = json!({"listener": "com.example.app/.Gone", "listener_access": true, "backend": "native"});
@@ -3865,7 +3868,7 @@ mod tests {
         // A start `am` refuses on a zero exit is a failed attempt, and the call says so.
         std::fs::write(tools.join("wm.refuse"), "").expect("refuse");
         let e = run(&mut s, "window_mode", json!({"task": 12, "mode": "fullscreen"})).expect_err("refused");
-        assert!(e.contains("didn't reach fullscreen") && e.contains("failed") && e.contains("Error type 3"), "{e}");
+        assert!(e.contains("didn't reach fullscreen") && e.contains("failed") && e.contains("Activity class"), "{e}");
         let e = run(&mut s, "window_mode", json!({"task": 99, "mode": "fullscreen"})).expect_err("no task");
         assert!(e.contains("no task 99"), "{e}");
         let e = run(&mut s, "window_mode", json!({"bundle_id": "com.missing.app", "mode": "fullscreen"})).expect_err("no app task");
@@ -5031,9 +5034,12 @@ mod tests {
             ]
         );
         assert_eq!(run(&mut s, "audio_state", json!({})).expect("state")["settings"]["volume"], json!(60));
-        // As on iOS, a level over 100 is 100: the stream's top index.
-        assert_eq!(run(&mut s, "audio_volume", json!({"level": 150})), Ok(Value::Null));
+        // 100 is the stream's top index; a level over it is refused (#4192).
+        assert_eq!(run(&mut s, "audio_volume", json!({"level": 100})), Ok(Value::Null));
         assert!(adb.calls().iter().any(|c| c.ends_with("--set 25 --get")), "{:?}", adb.calls());
+        let before = adb.calls().len();
+        assert!(run(&mut s, "audio_volume", json!({"level": 150})).expect_err("150").contains("0 to 100"));
+        assert_eq!(adb.calls().len(), before, "refused before adb");
         assert_eq!(run(&mut s, "audio_volume", json!({"level": 0})), Ok(Value::Null));
         assert_eq!(run(&mut s, "audio_state", json!({})).expect("state")["settings"]["streams"][2]["volume"], json!(0));
         let before = adb.calls().len();

@@ -150,7 +150,8 @@ fn input_lines_reach_the_devices() {
     let (touch, th) = emu_vmm::virtio::input::Input::new(Kind::Touch { width: 720, height: 1280, screen: true }, "touch");
     let (_keyboard, kh) = emu_vmm::virtio::input::Input::new(Kind::Keyboard, "keyboard");
     let (rotary, rh) = emu_vmm::virtio::input::Input::new(Kind::Rotary, "rotary");
-    let inputs = emu_vmm::Inputs { screen: (720, 1280), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None };
+    let inputs =
+        emu_vmm::Inputs { screen: (720, 1280), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None, stylus: None };
     let rig = Rig::with("input", Some(inputs));
     let mut d = Display::connect(&rig.dir).expect("connect");
     for input in [

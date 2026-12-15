@@ -370,7 +370,56 @@ pub enum Rank {
     Time,
 }
 
+/// How ART's wall-clock field relates to microseconds.
+///
+/// The format says microseconds, but an API 36 guest (and the stock emulator on the same image)
+/// writes milliseconds in some traces: a 2 s window spans about 2,000 wall units, not 2,000,000,
+/// while the CPU time next to it stays in microseconds (`docs/research/compose-method-trace.md`).
+/// The header names no unit, so the unit is the one that makes the span fit the window that was
+/// traced, and where it is unknown, the one that keeps wall time at or above CPU time.
+pub fn wall_unit_us(span: u64, expected_us: Option<u64>, max_thread_cpu_us: u64) -> u64 {
+    if span == 0 {
+        return 1;
+    }
+    // CPU time is always microseconds: more of it than wall time can only mean wall is in ms.
+    if max_thread_cpu_us > span {
+        return 1000;
+    }
+    match expected_us.filter(|e| *e > 0) {
+        Some(expected) => {
+            // Milliseconds only if the scaled span fits the window plus the time tracing took to
+            // stop: an idle app's microsecond trace ends long before its window does.
+            let ms_wall = span as f64 * 1000.0;
+            if ms_wall > (expected + STOP_SLACK_US) as f64 {
+                return 1;
+            }
+            // Both fit: the closer reading to the traced window, on a log scale.
+            let off = |wall: f64| (wall / expected as f64).ln().abs();
+            if off(ms_wall) < off(span as f64) { 1000 } else { 1 }
+        }
+        None => 1,
+    }
+}
+
+/// How far past the traced window a trace's last record may fall (tracing stops after the window).
+const STOP_SLACK_US: u64 = 2_000_000;
+
 impl Profile {
+    /// Converts the wall times (not the CPU times) from the trace's own unit to microseconds, by
+    /// [`wall_unit_us`] against the traced window. Returns the factor applied (1 or 1000).
+    pub fn normalize_wall(&mut self, expected_window_us: Option<u64>) -> u64 {
+        let cpu = self.methods.iter().map(|m| m.cpu_us).max().unwrap_or(0);
+        let unit = wall_unit_us(self.window_us, expected_window_us, cpu);
+        if unit != 1 {
+            self.window_us *= unit;
+            for m in &mut self.methods {
+                m.total_us *= unit;
+                m.self_us *= unit;
+            }
+        }
+        unit
+    }
+
     /// The `top` methods by `rank`, ties by the other measure, then name. `composables` keeps the
     /// composable functions only.
     pub fn top(&self, rank: Rank, composables: bool, top: usize) -> Vec<&MethodStat> {
@@ -484,6 +533,59 @@ mod tests {
         assert_eq!(kept, made);
         let p = read(std::fs::File::open(&path).expect("open"), u64::MAX).expect("read");
         assert_eq!((p.entries, p.threads.len()), (5, 2));
+    }
+
+    /// A 2 s window as the API 36 guest wrote it: the wall clock in milliseconds (about 2,000 of
+    /// them), the CPU clock in microseconds. Modeled on the sizes in #744 and #4201, not a capture.
+    fn ms_clock_trace() -> Vec<u8> {
+        let mut w = Writer::new(14);
+        w.thread(1, "main");
+        w.method(0x100, "android.view.View", "draw", "(Landroid/graphics/Canvas;)V", "View.java");
+        w.record(1, 0x100, 0, 0, 5);
+        w.record(1, 0x100, 1, 37_000, 1_000);
+        w.record(1, 0x100, 0, 37_000, 1_900);
+        w.record(1, 0x100, 1, 40_000, 2_052);
+        w.summary();
+        w.bytes
+    }
+
+    #[test]
+    fn a_millisecond_wall_clock_is_scaled_to_the_traced_window() {
+        let mut p = read(ms_clock_trace().as_slice(), u64::MAX).expect("read");
+        assert_eq!(p.window_us, 2_052);
+        assert_eq!(p.normalize_wall(Some(2_000_000)), 1000);
+        assert_eq!(p.window_us, 2_052_000);
+        let draw = stat(&p, "draw");
+        assert_eq!(draw.total_us, 1_147_000);
+        assert!(draw.total_us >= draw.cpu_us, "wall is at least CPU");
+    }
+
+    #[test]
+    fn a_microsecond_wall_clock_is_left_alone() {
+        let mut p = read(sample().bytes.as_slice(), u64::MAX).expect("read");
+        assert_eq!(p.normalize_wall(Some(10_000)), 1);
+        assert_eq!(p.window_us, 1250);
+        let mut p = read(sample().bytes.as_slice(), u64::MAX).expect("read");
+        assert_eq!(p.normalize_wall(None), 1);
+    }
+
+    #[test]
+    fn without_a_window_cpu_above_wall_says_milliseconds() {
+        assert_eq!(wall_unit_us(2_052, None, 40_000), 1000);
+        assert_eq!(wall_unit_us(2_052_000, None, 40_000), 1);
+        assert_eq!(wall_unit_us(0, Some(1), 5), 1);
+    }
+
+    #[test]
+    fn an_idle_microsecond_trace_is_not_scaled_to_the_window() {
+        // 8 s window, the last record at 200 ms, CPU below wall: microseconds.
+        assert_eq!(wall_unit_us(200_000, Some(8_000_000), 150_000), 1);
+        assert_eq!(wall_unit_us(200_000, Some(8_000_000), 0), 1);
+        // The ms trace of a 2 s window still scales, with or without CPU to say so.
+        assert_eq!(wall_unit_us(2_052, Some(2_000_000), 0), 1000);
+        assert_eq!(wall_unit_us(2_052, Some(2_000_000), 40_000), 1000);
+        // CPU above wall wins even when the scaled span overshoots the window.
+        assert_eq!(wall_unit_us(500, Some(100_000), 40_000), 1000);
     }
 
     fn stat<'a>(p: &'a Profile, name: &str) -> &'a MethodStat {

@@ -167,7 +167,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_stage",
-        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?",
+        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?, source?(auto|catalog|xcodebuild|cache), cache?",
         "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
          beside the SDK; the installed package isn't touched. `items` names packages (ids as `tooling_inventory` and `tooling_check` \
          give them; default: every one with an update), `channel` as in `tooling_check`. Goes through the policy's `download` class \
@@ -180,9 +180,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `status`: `staged`, `needs_confirmation`, `needs_license`, `refused`, `skipped` (not an update, or the renderer, which `tooling_apply` \
          fetches itself), `failed`, `canceled`. The SDK's own `emulator` package isn't managed and can't be named. iOS (macOS, #867): `items` names \
          simulator runtime builds (`tvos:24K122`; default: every SDK pairing the inventory calls `missing` that needs a download), \
-         each downloaded with `xcodebuild -downloadPlatform <OS> -buildVersion <build> -exportPath` into `<state dir>/apple-staged/` \
-         (retried with `-architectureVariant arm64` on Apple silicon; xcodebuild's own error when both fail), through the same \
-         policy and a disk check; nothing is installed. Xcode itself isn't staged: it needs an Apple ID, which simee never handles",
+         each fetched into `<state dir>/apple-staged/` from `source` (default `auto`: the shared `cache`, then Apple's public catalog once \
+         the Xcode license is accepted, then `xcodebuild -downloadPlatform`, retried with `-architectureVariant arm64` on Apple silicon), \
+         through the same policy and a disk check; `items` also takes a release (`ios:18.6`) the catalog resolves. A download stops at \
+         its stated size and is checked for size and SHA-256 before it is staged; `cache` (or `SIMEE_RUNTIME_CACHE`) is a directory, \
+         filled by a stage, or a read-only https mirror; nothing is installed. Each result says its `source`. Xcode itself isn't \
+         staged: it needs an Apple ID, which simee never handles",
     ),
     (
         "tooling_apply",
@@ -2591,7 +2594,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "network_shape",
         "device, preset?(offline|3g|edge|lte|lossy|very-bad|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?; iOS: port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false|true|\"launchd\"|\"boot\"), set?",
-        "Shape the device's network without root. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. \
+        "Shape the device's network without root. Values are refused, never clamped: loss_pct takes 0 to 100, the others whole numbers of 0 or more, and every rule needs a pattern. iOS answers injected, boot_injected and reboot_required as the device has them after the call (inject: false leaves a launchd or boot injection in place; reboot_required: a boot injection stays until the device reboots), and keeps the profile under the state directory as netshape/<udid>.conf, removed by `delete`. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. \
          Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; \
          loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android",
     ),
@@ -2710,7 +2713,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device; iOS: set?",
         "Remove shaping and inspection: clear the device proxy, stop the proxy, remove injection and the simee CA, also what a \
          simee process that exited left (Android: `network speed full`, `network delay none`, `network loss none` under simee's \
-         emu, and airplane mode off)",
+         emu, and airplane mode off). iOS answers injected, boot_injected and reboot_required: an `inject: \"boot\"` injection stays until the device reboots",
     ),
     (
         "port_reverse",
@@ -3225,7 +3228,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "stylus",
         "device, x, y, phase?(tap|hover|down|move|up|leave), pressure?(1-255), button?, eraser? | x, y, to_x, to_y, duration_ms? (a stroke); iOS: set?",
         "A stylus on the touch screen at the screenshot's pixels. Android: what the stock emulator's gRPC pen events send: hover over it, \
-         touch, move, lift or leave, with the barrel button or the eraser end; or draw a stroke. iPad: the Apple Pencil \
+         touch, move, lift or leave; the barrel button and the eraser end need `hw.stylus=yes` in the AVD (a stylus device of its own); or draw a stroke. iPad: the Apple Pencil \
          (UITouch type .pencil): tap, down, move, up or a stroke; hover, pressure, button and eraser are refused (the \
          simulator's touch screen has none)",
     ),
@@ -4005,6 +4008,18 @@ pub(crate) fn ios_device_exists(s: &mut Session, platform: Platform, query: &str
     }
     let found = simulators(s)?.iter().any(|d| d.udid.eq_ignore_ascii_case(query));
     if found { Ok(()) } else { Err(format!("no device matches `{query}`")) }
+}
+
+/// The UDID a call that writes state under the device's id keys it by. [`resolve`] routes a
+/// name that is no AVD's to iOS unlooked-up (a host with no AVDs sends `booted` and `iPhone 16`
+/// there as they are), and an unknown name would leave state behind under it: a UDID is taken as
+/// it is, any other iOS id is selected among the host's simulators, and no match is the "no device
+/// matches" error. Android ids were looked up by [`resolve`].
+pub(crate) fn ios_state_id(s: &mut Session, platform: Platform, id: &str) -> Result<String, String> {
+    if platform != Platform::Ios || sim_core::device::is_udid(id) {
+        return Ok(id.to_owned());
+    }
+    pick_simulator(&simulators(s)?, id)
 }
 
 /// A listing from the iOS backend (empty where there is none).
@@ -6987,6 +7002,39 @@ pub(crate) mod tests {
         assert_eq!(resolve(&mut s, &json!({"device": "phone", "platform": "android"})), Ok((Platform::Android, "phone".into())));
         assert_eq!(resolve(&mut s, &json!({"device": "NOPE", "platform": "android"})), Err("no device matches `NOPE`".into()));
         assert_eq!(physical_serial(&mut s, "booted"), None);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #4199: a name that is no AVD or simulator resolves to iOS unlooked-up; a call that writes
+    /// state under the id refuses it, and keys a simulator's name or `booted` by its UDID.
+    #[test]
+    fn an_ios_name_is_keyed_by_its_simulators_udid_and_an_unknown_one_is_refused() {
+        // No AVDs at all: `resolve` hands every query to iOS as it is.
+        let (mut s, root) = android_session("ios-exists");
+        let udid = "0000AAAA-BBBB-CCCC-DDDD-EEEEFFFF4199";
+        s.fake_simulators = Some(vec![sim_core::device::DeviceInfo {
+            udid: udid.into(),
+            name: "iPhone 4199".into(),
+            state: sim_core::device::DeviceState::Booted,
+            runtime_id: String::new(),
+            device_type_id: String::new(),
+            available: true,
+            platform: Platform::Ios,
+            form_factor: None,
+            sub_platform: None,
+            runner: None,
+            physical: false,
+        }]);
+        for query in ["booted", "iPhone 4199", udid] {
+            let (platform, id) = resolve(&mut s, &json!({"device": query})).expect("routed");
+            assert_eq!((platform, id.as_str()), (Platform::Ios, query));
+            assert_eq!(ios_state_id(&mut s, platform, &id), Ok(udid.to_owned()), "{query}");
+        }
+        let (platform, id) = resolve(&mut s, &json!({"device": "no-such-device"})).expect("routed");
+        assert_eq!(ios_state_id(&mut s, platform, &id), Err("no device matches `no-such-device`".into()));
+        s.fake_simulators = Some(Vec::new());
+        assert_eq!(ios_state_id(&mut s, Platform::Ios, "booted"), Err("no device matches `booted`".into()));
+        assert_eq!(ios_state_id(&mut s, Platform::Android, "phone"), Ok("phone".into()), "an AVD was looked up by resolve");
         std::fs::remove_dir_all(root).ok();
     }
 

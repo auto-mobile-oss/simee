@@ -255,6 +255,7 @@ pub mod settings_provider;
 pub mod settle;
 pub mod share_sheet;
 pub mod shell;
+pub mod shell_error;
 pub mod shot;
 pub mod signal;
 pub mod signpost;

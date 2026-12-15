@@ -858,6 +858,9 @@ fn install_result(ok: bool, text: &str) -> Result<(), String> {
 /// An error from a command's output, its last line if it printed any.
 pub(crate) fn failure(what: &str, text: &str) -> String {
     let text = text.trim();
+    if let Some(cause) = sim_core::shell_error::cause(text) {
+        return format!("{what} failed: {cause}");
+    }
     let line = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no output");
     format!("{what} failed: {}", line.trim())
 }

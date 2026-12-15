@@ -1232,11 +1232,12 @@ mod tests {
         let out = run(&mut s, "network_shape", json!({"preset": "very-bad"})).expect("very-bad");
         assert_eq!(out["profile"], profile("very-bad"));
         assert_eq!(out["commands"], json!(["network speed 1000:1000", "network delay 500"]), "the loss is already 10%");
-        // loss_pct alone changes only the loss; over 100 is capped as on iOS.
+        // loss_pct alone changes only the loss; over 100 is refused (#4192).
         let out = run(&mut s, "network_shape", json!({"loss_pct": 30})).expect("loss_pct");
         assert_eq!(out["commands"], json!(["network loss 30"]));
         assert_eq!(run(&mut s, "network_state", json!({})).expect("state")["profile"]["loss_pct"], 30);
-        assert_eq!(run(&mut s, "network_shape", json!({"loss_pct": 400})).expect("capped")["commands"], json!(["network loss 100"]));
+        assert_eq!(run(&mut s, "network_shape", json!({"loss_pct": 100})).expect("all")["commands"], json!(["network loss 100"]));
+        assert!(run(&mut s, "network_shape", json!({"loss_pct": 400})).expect_err("over").contains("0 to 100"));
         // A preset without loss clears it; so does network_clear.
         assert_eq!(run(&mut s, "network_shape", json!({"preset": "3g"})).expect("3g")["commands"][2], "network loss none");
         run(&mut s, "network_shape", json!({"loss_pct": 5})).expect("loss again");

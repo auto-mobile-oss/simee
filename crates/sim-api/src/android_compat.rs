@@ -121,7 +121,11 @@ pub(crate) fn apply(run: Runner<'_>, tool: Tool, plan: &Plan) -> Result<Value, S
                     }
                     picked.iter().map(|c| (c.id.to_string(), c.name.clone())).collect()
                 }
-                Some(Selector::One(text)) => vec![(text.clone(), None)],
+                // A name given is the change's name; an id's name is not known without the dump.
+                Some(Selector::One(text)) => {
+                    let name = (!text.bytes().all(|b| b.is_ascii_digit() || b == b'-')).then(|| text.clone());
+                    vec![(text.clone(), name)]
+                }
             };
             let mut done = Vec::new();
             let commands: Vec<(Argv, Option<Target>)> = if targets.is_empty() {
