@@ -361,13 +361,16 @@ impl Reader {
             presented: None,
             read_us,
         };
-        if let Some((node, over)) = walk.presented {
+        let mut next = walk.presented;
+        // A presentation can present another (a sheet showing an alert): the last is the screen.
+        while let Some((node, over)) = next {
             let over = over.unwrap_or_else(|| reading.screen.clone());
             let mut top = Walk::default();
             self.walk(node, Some(over.clone()), &mut top);
             reading.screen = top.screen.unwrap_or_else(|| unknown(node));
             reading.stack = top.stack;
             reading.presented = Some(Presented { style: node.style.clone(), over });
+            next = top.presented;
         }
         reading
     }

@@ -222,6 +222,18 @@ fn a_repeated_state_and_a_title_change_are_not_new_screens() {
 }
 
 #[test]
+fn an_alert_over_a_sheet_is_the_screen_and_a_new_one() {
+    let mut reader = Reader::new();
+    let sheet = r#"{"kind":"state","seq":1,"t":1.0,"root":{"role":"root","class":"App.Home","presented":{"role":"presented","class":"App.Sheet","style":"page_sheet"}}}"#;
+    let alert = r#"{"kind":"state","seq":2,"t":2.0,"root":{"role":"root","class":"App.Home","presented":{"role":"presented","class":"App.Sheet","style":"page_sheet","presented":{"role":"presented","class":"UIAlertController","style":"alert"}}}}"#;
+    assert_eq!(reader.feed(sheet).unwrap().unwrap().screen.key, "App.Sheet");
+    let r = reader.feed(alert).unwrap().expect("the alert is not the same screen as the sheet");
+    assert_eq!(r.screen.key, "App.Sheet>alert");
+    let p = r.presented.unwrap();
+    assert_eq!((p.style.as_deref(), p.over.key.as_str()), (Some("alert"), "App.Sheet"));
+}
+
+#[test]
 fn another_version_or_a_foreign_line_is_an_error() {
     let mut reader = Reader::new();
     let err = reader.feed(r#"{"kind":"hello","v":9,"modules":[]}"#).unwrap_err();

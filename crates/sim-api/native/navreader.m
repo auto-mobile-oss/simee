@@ -333,9 +333,13 @@ static void report_body(const char *type, size_t n) {
 // `ModifiedContent` around it keeps its content first). NULL for anything else. The name is the
 // runtime's own (`swift_EnumCaseName`), a static string.
 static const char *value_case(uintptr_t storage, const char *content) {
-    static const char lazy[] = "SwiftUI.ParameterizedLazyView<";
-    const char *at = content ? strstr(content, lazy) : NULL;
+    static const char lazy[] = "SwiftUI.ParameterizedLazyView<", modified[] = "SwiftUI.ModifiedContent<";
+    // The storage's own argument: the lazy view must lead it, behind any `ModifiedContent<`.
+    const char *at = content ? strchr(content, '<') : NULL;
     if (!storage || !at || !g_swift.case_name) return NULL;
+    at++;
+    while (strncmp(at, modified, sizeof modified - 1) == 0) at += sizeof modified - 1;
+    if (strncmp(at, lazy, sizeof lazy - 1) != 0) return NULL;
     at += sizeof lazy - 1;
     size_t n = strcspn(at, "<>, ()");
     if (at[n] != ',') return NULL;

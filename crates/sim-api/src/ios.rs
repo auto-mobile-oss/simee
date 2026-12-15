@@ -5989,10 +5989,17 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 return Ok(json!({"pid": pid}));
             }
             // Where the reader writes: the app's own TMPDIR, read off the process.
-            let report = sim_coresim::procs::procargs(pid)
-                .and_then(|buf| sim_debug::process::ProcArgs::parse(&buf))
-                .and_then(|a| a.var("TMPDIR").map(|t| crate::nav_reader::report_path(t, pid).display().to_string()));
-            Ok(json!({"pid": pid, "nav_report": report}))
+            let tmpdir = match sim_coresim::procs::procargs(pid) {
+                None => Err("the app's arguments couldn't be read (it may have exited)"),
+                Some(buf) => match sim_debug::process::ProcArgs::parse(&buf) {
+                    None => Err("the app's arguments couldn't be parsed"),
+                    Some(a) => a.var("TMPDIR").map(str::to_owned).ok_or("the app has no TMPDIR"),
+                },
+            };
+            Ok(match tmpdir {
+                Ok(t) => json!({"pid": pid, "nav_report": crate::nav_reader::report_path(&t, pid).display().to_string()}),
+                Err(why) => json!({"pid": pid, "nav_report": null, "nav_report_error": why}),
+            })
         }
         "terminate" => ok(s.device(p)?.terminate(need_str(p, "bundle_id")?)),
         "apps" => serde_json::to_value(s.device(p)?.installed_apps().map_err(err)?).map_err(err),
