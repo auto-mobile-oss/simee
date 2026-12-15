@@ -697,7 +697,7 @@ jobs:
       # the crates of the lockfile and features before. `ci-setup prune` deletes what the job's own
       # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
       # longer use. Only where this run saves; a failed trim leaves the entry as it is.
-            # Needs all three commands: a command left out has its crates deleted, so a run that skipped
+      # Needs all three commands: a command left out has its crates deleted, so a run that skipped
       # one (a pull request) doesn't trim.
       - name: Trim target before the cache saves it
         if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' && needs.plan.outputs.lint == 'true' && needs.plan.outputs.desktop == 'true'
