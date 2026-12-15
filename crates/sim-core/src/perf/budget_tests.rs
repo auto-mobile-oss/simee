@@ -81,6 +81,17 @@ fn limits_convert_to_the_metric_unit() {
 }
 
 #[test]
+fn a_signpost_interval_is_a_time_in_ms_and_lower_is_better() {
+    let m = "signpost.com_apple_uikit.updatecycle.updatesequence.ms";
+    assert_eq!(metric_unit(m), Some("ms"));
+    assert_eq!(lower_is_better(m), Some(true));
+    assert_eq!(parse_rule(&format!("{m} p95 <= 0.5 s")).map(|r| r.limit), Ok(Limit::Value(500.0)));
+    assert_eq!(parse_rule(&format!("{m} p95 <= 40ms")).map(|r| r.limit), Ok(Limit::Value(40.0)));
+    // A neighbor that merely contains "ms" stays unknown.
+    assert_eq!(metric_unit("native.ios.alarms"), None);
+}
+
+#[test]
 fn a_bad_rule_says_what_is_wrong() {
     for (line, want) in [
         ("", "empty"),
@@ -232,6 +243,15 @@ fn a_metric_the_platform_cannot_record_is_not_evaluated_with_why() {
     assert!(r.results[1].reason.as_deref().is_some_and(|w| w.contains("no `native.ios.hitch_ms_per_s` samples")));
     let r = check(&rules, &Series::new(), android(), FailOn::Error);
     assert!(r.results[1].reason.as_deref().is_some_and(|w| w.contains("iOS-only")));
+}
+
+#[test]
+fn an_empty_sampler_metric_names_the_variable_that_starts_the_sampler() {
+    let rules = [parse_rule("frames.fps p50 >= 55").expect("rule"), parse_rule("signpost.app.net.load.ms p95 <= 40").expect("rule")];
+    let r = check(&rules, &Series::new(), android(), FailOn::Error);
+    assert!(r.results[0].reason.as_deref().is_some_and(|w| w.contains("SIMEE_PERF_SAMPLE=on")), "{:?}", r.results[0]);
+    // A signpost's intervals come from `signposts`, not the sampler.
+    assert!(r.results[1].reason.as_deref().is_some_and(|w| !w.contains("SIMEE_PERF_SAMPLE")), "{:?}", r.results[1]);
 }
 
 /// A baseline recorded from the smooth fixture, plus `extra` spread on the fps p50.

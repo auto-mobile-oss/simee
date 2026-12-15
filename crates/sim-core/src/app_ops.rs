@@ -12,12 +12,13 @@ use crate::intent::quote;
 /// The modes `appops set` takes.
 pub const MODES: &[&str] = &["allow", "ignore", "deny", "default", "foreground"];
 
-/// An op name as the caller wrote it: `SCHEDULE_EXACT_ALARM`, or `android:schedule_exact_alarm`.
-/// Letters, digits, `_` and one optional `android:` prefix; nothing a shell reads specially.
+/// An op name as `appops` takes it: `SCHEDULE_EXACT_ALARM` or `android:schedule_exact_alarm` (the
+/// prefix is dropped: `appops` says "Unknown operation string" for it). Letters, digits and `_`;
+/// nothing a shell reads specially.
 pub fn op_name(op: &str) -> Result<&str, String> {
     let bare = op.strip_prefix("android:").unwrap_or(op);
     if !bare.is_empty() && bare.len() <= 64 && bare.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        Ok(op)
+        Ok(bare)
     } else {
         Err(format!("`{op}` isn't an app op name (like SCHEDULE_EXACT_ALARM)"))
     }
@@ -576,7 +577,8 @@ mod tests {
     #[test]
     fn names_and_modes_are_checked_before_a_shell_sees_them() {
         assert!(op_name("SCHEDULE_EXACT_ALARM").is_ok());
-        assert!(op_name("android:schedule_exact_alarm").is_ok());
+        assert_eq!(op_name("android:SYSTEM_ALERT_WINDOW"), Ok("SYSTEM_ALERT_WINDOW"));
+        assert_eq!(op_name("SYSTEM_ALERT_WINDOW"), Ok("SYSTEM_ALERT_WINDOW"));
         for bad in ["", "A B", "A;reboot", "$(reboot)", "A'B", "A\nB"] {
             assert!(op_name(bad).is_err(), "{bad:?}");
         }

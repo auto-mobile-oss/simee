@@ -136,7 +136,16 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, plan: &Plan) -> Result<Va
             if (in_force - size.scale()).abs() > 1e-6 {
                 return Err(format!("font_scale reads {in_force} after setting {}", size.scale()));
             }
-            Ok(json!({"size": settings::size_of_scale(in_force), "font_scale": scale, "commands": ran}))
+            // The sizes that share a scale read back as one: the size asked for is the answer, and the
+            // others are named so the collision is visible.
+            let same = settings::sizes_of_scale(in_force);
+            let shared: Vec<&str> = if same.len() > 1 { same } else { Vec::new() };
+            let size = size.name().or_else(|| settings::size_of_scale(in_force));
+            let mut out = json!({"size": size, "font_scale": scale, "commands": ran});
+            if !shared.is_empty() {
+                out["shared_scale_with"] = json!(shared);
+            }
+            Ok(out)
         }
         Plan::Display(want) => {
             for cmd in want.commands() {
@@ -427,6 +436,11 @@ mod tests {
         let r = go(&g, "content_size", json!({"size": "extra-extra-large"})).expect("xxl");
         assert_eq!(r, json!({"size": "extra-extra-large", "font_scale": 1.3, "commands": ["settings put system font_scale 1.3"]}));
         assert_eq!(go(&g, "content_size", json!({"size": 4})).expect("index")["font_scale"], 1.15);
+        // The four largest accessibility sizes share 2.0: the size asked for is the answer, and the
+        // collision is reported.
+        let big = go(&g, "content_size", json!({"size": 11})).expect("11");
+        assert_eq!(big["size"], "accessibility-extra-extra-extra-large", "{big}");
+        assert_eq!(big["shared_scale_with"].as_array().map(Vec::len), Some(4), "{big}");
         let reset = go(&g, "content_size", json!({"size": "reset"})).expect("reset");
         assert_eq!(reset, json!({"size": "large", "font_scale": null, "commands": ["settings delete system font_scale"]}));
         assert!(parse("content_size", &json!({"size": 12})).expect_err("12").starts_with("unknown size `12`"));
@@ -569,7 +583,7 @@ mod tests {
     fn a_refused_command_or_a_reading_that_did_not_change_is_an_error() {
         let g = Guest { refuse: Some("pm grant"), ..guest() };
         let e = go(&g, "privacy", json!({"action": "grant", "service": "camera", "bundle_id": "com.example.app"})).expect_err("refused");
-        assert_eq!(e, "`pm grant com.example.app android.permission.CAMERA` failed: Exception occurred while executing 'grant':");
+        assert_eq!(e, "`pm grant com.example.app android.permission.CAMERA` failed: java.lang.SecurityException: nope");
         let inert = Guest { inert: true, ..guest() };
         let e = go(&inert, "privacy", json!({"action": "grant", "service": "camera", "bundle_id": "com.example.app"})).expect_err("inert");
         assert_eq!(e, "android.permission.CAMERA reads granted=false after `pm grant`");
