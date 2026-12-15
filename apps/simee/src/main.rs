@@ -964,6 +964,10 @@ enum Cmd {
         /// iOS: insert the SwiftUI tracer, so `ui_updates` can count the app's view body evaluations.
         #[arg(long)]
         ui_trace: bool,
+        /// iOS simulator: insert the navigation reader, which appends each screen the app shows to
+        /// a file, printed on the line after the pid (docs/research/ios-screen-identity.md).
+        #[arg(long)]
+        nav_reader: bool,
         /// Record allocation stacks, so the `mem_leaks` method reports each leak's stack
         /// (Android: a userdebug image, root).
         #[arg(long)]
@@ -3736,8 +3740,20 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}", serde_json::to_string_pretty(&call("install", p)?)?)?
         }
         Cmd::Uninstall { device, bundle_id } => drop(call("uninstall", json!({"device": device, "bundle_id": bundle_id}))?),
-        Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, activity, wait_foreground, extras, flags, user, backend } => {
-            let mut params = launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging);
+        Cmd::Launch {
+            device,
+            bundle_id,
+            ui_trace,
+            nav_reader,
+            malloc_stack_logging,
+            activity,
+            wait_foreground,
+            extras,
+            flags,
+            user,
+            backend,
+        } => {
+            let mut params = launch_params(&device, &bundle_id, ui_trace, nav_reader, malloc_stack_logging);
             let android = LaunchAndroid {
                 activity: activity.as_deref(),
                 wait_foreground,
@@ -3750,7 +3766,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             for (k, v) in more {
                 params[k] = v;
             }
-            writeln!(out, "{}", call("launch", params)?["pid"])?
+            let launched = call("launch", params)?;
+            writeln!(out, "{}", launched["pid"])?;
+            // `--nav-reader`: where the reader writes, on a line of its own after the pid.
+            if let Some(report) = launched.get("nav_report").and_then(Value::as_str) {
+                writeln!(out, "{report}")?;
+            }
         }
         Cmd::Terminate { device, bundle_id } => drop(call("terminate", json!({"device": device, "bundle_id": bundle_id}))?),
         Cmd::StartupTime { device, bundle_id, kind, runs } => {
@@ -5588,9 +5609,9 @@ fn prototype_launch_params(device: &str, bundle_id: &str, env: &[String], backen
 }
 
 /// `simee launch`'s parameters for the `launch` method: only the flags given.
-fn launch_params(device: &str, bundle_id: &str, ui_trace: bool, malloc_stack_logging: bool) -> Value {
+fn launch_params(device: &str, bundle_id: &str, ui_trace: bool, nav_reader: bool, malloc_stack_logging: bool) -> Value {
     let mut params = json!({"device": device, "bundle_id": bundle_id});
-    for (key, on) in [("ui_trace", ui_trace), ("malloc_stack_logging", malloc_stack_logging)] {
+    for (key, on) in [("ui_trace", ui_trace), ("nav_reader", nav_reader), ("malloc_stack_logging", malloc_stack_logging)] {
         if on {
             params[key] = json!(true);
         }
@@ -6291,21 +6312,32 @@ mod tests {
     #[test]
     fn launch_sends_malloc_stack_logging_only_when_given() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, .. }) =
+        let Ok(Cmd::Launch { device, bundle_id, ui_trace, nav_reader, malloc_stack_logging, .. }) =
             parse(&["launch", "Pixel", "com.example", "--malloc-stack-logging"])
         else {
             panic!("launch --malloc-stack-logging didn't parse");
         };
         assert_eq!(
-            launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging),
+            launch_params(&device, &bundle_id, ui_trace, nav_reader, malloc_stack_logging),
             json!({"device": "Pixel", "bundle_id": "com.example", "malloc_stack_logging": true})
         );
-        let Ok(Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, .. }) = parse(&["launch", "Pixel", "com.example"]) else {
+        let Ok(Cmd::Launch { device, bundle_id, ui_trace, nav_reader, malloc_stack_logging, .. }) =
+            parse(&["launch", "Pixel", "com.example"])
+        else {
             panic!("launch didn't parse");
         };
         assert_eq!(
-            launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging),
+            launch_params(&device, &bundle_id, ui_trace, nav_reader, malloc_stack_logging),
             json!({"device": "Pixel", "bundle_id": "com.example"})
+        );
+        let Ok(Cmd::Launch { device, bundle_id, ui_trace, nav_reader, malloc_stack_logging, .. }) =
+            parse(&["launch", "iPhone", "com.example", "--nav-reader"])
+        else {
+            panic!("launch --nav-reader didn't parse");
+        };
+        assert_eq!(
+            launch_params(&device, &bundle_id, ui_trace, nav_reader, malloc_stack_logging),
+            json!({"device": "iPhone", "bundle_id": "com.example", "nav_reader": true})
         );
     }
 
