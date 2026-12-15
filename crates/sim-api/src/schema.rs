@@ -1119,8 +1119,8 @@ mod tests {
             Some(r.map(|v| format!("{v:?}")))
         }
         match (platform, method) {
-            (Platform::Android, "boot") => text(crate::android::boot_options(p)),
-            (Platform::Android, "boot_many") => text(crate::android::boot_many_options_in(p, &emu_avd::STOCK_PORTS)),
+            (Platform::Android, "boot") => text(crate::android::boot_options(p, false)),
+            (Platform::Android, "boot_many") => text(crate::android::boot_many_options_in(p, &emu_avd::STOCK_PORTS, false)),
             (Platform::Android, "import") => text(crate::android::import_allows_mismatch(p)),
             (Platform::Android, "logs") => text(crate::android_logs::options(p)),
             (Platform::Android, "car_start") => text(crate::android_car::start_options(p)),
