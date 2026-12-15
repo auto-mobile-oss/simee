@@ -939,8 +939,10 @@ end, and the selected tab always stays on the bar. The selected pane fills the s
 | Preferences | ⌘⌥6 | an app's stores and keys, edited in place (strings, numbers, switches), live | user defaults and app-group suites | empty: the API's Android backend is #179 |
 | Database | ⌘⌥7 | empty: the SQLite browser is #185 | — | — |
 | Certificates | ⌘⌥8 | the device's trusted CAs (`certs`): whether it trusts this host's simee inspection CA (**CA in Settings** opens the Settings window's Network page, where the CA itself is), the CAs added to it with Remove (asks first), then the system's; Install takes a PEM or DER file's path | the trust store's added roots and the runtime's own | the store apps read and, with root, the user store; Install's System or User |
-| Memory | ⌘⌥9 | the memory tools on a process (leaks, heap, regions) | `mem_leaks`, `mem_heap`, `mem_vmmap` on an API lane of their own, so a run of up to 2 minutes never holds up the other panes' listings; keeping their dumps is #686 | empty: #415 |
+| Memory | ⌘⌥9 | the memory tools on a process (leaks, heap, regions) | `mem_leaks`, `mem_heap`, `mem_vmmap` on an API lane of their own, so a run of up to 2 minutes never holds up the other panes' listings; `mem_artifacts` lists the dumps and reports kept for the device | the same on both platforms |
 | Camera | — (its tab, the … menu or an Android camera tool chip) | each camera's linked source, with [previews](#camera) | back and front independently | back and front independently |
+
+A device the stock emulator runs has no screen here, but its Logs, Processes, Network, Accessibility and other adb-backed panes load as for any running device. Camera, Performance and Storyboard need simee's own emulator: they say so and offer Restart with simee, as the stage does.
 
 A pane whose data a platform can't supply yet still shows, with an empty state that says what's
 coming and why, its issue in the tooltip. A pane with no running device on the stage says what
@@ -1027,7 +1029,11 @@ everything it does is the API's `camera_sources`, `camera_links`, `camera_link` 
 
 The Logs pane shows the device's log in whichever window has the device: the main window's sidebar,
 or the device's own pop-out. On iOS it is the unified log, loaded by its Last 30s and Last 2m
-buttons. On Android it is the guest's console (its critical lines) and logcat (info and up), kept
+buttons, then followed while the pane shows (#4020): every 2 seconds a `logs` read of the device's kept
+stream (`stream` on, the last 15 s) adds the lines the pane doesn't have, and Last 2m is more history,
+not a reload. The Processes pane and iOS's Memory pane read the process list again every 2.5 seconds
+while they show, keeping the rows in place (an ended process leaves, a new one goes last); neither
+counts as busy, and a failed read marks the list as stale. A pane that isn't on screen reads nothing. On Android it is the guest's console (its critical lines) and logcat (info and up), kept
 current (`desktop/src/debug.rs`, #656): the window asks the API's `logs` method with `stream` on its
 own API lane, for its own device, and again every 2 seconds while the pane shows, so a pop-out reads
 the log of the device it shows while the main window reads another's, and two Android devices in
@@ -1792,15 +1798,23 @@ Failures is the fifth page of the left pane's bottom group, so the group now fol
 under the "Host pages" disclosure. It lists the crashes, ANRs and native crashes of every watched
 device, grouped by cause across devices (`failure_group`): a row a group with its count, kind,
 title, devices and first and last seen. Pressing a row selects the group (again to unselect) and
-shows its timeline (equal slices of its first-to-last span), its occurrences, newest first, and
-Open report, which calls `crash_reports` for the group's app on the device on the stage.
+shows its timeline (equal slices of its first-to-last span), its occurrences, newest first, and the
+newest failure's report text (both platforms' groups hold it, so there is no second call). The first
+listing selects the newest group.
 
-- **Feed.** `failures_watch` runs on the debug panel's worker for the device on the stage when the
-  page opens and on reload, from the cursor the last answer left for that device. A failure the
-  pane already has is kept once. No wait is used, so a crash that happens while the page is open
-  appears on the next reload; there is no live follow yet.
-- **Not yet.** Open report asks for the reports and says "Open report: done"; showing the entry
-  isn't built. iOS devices have no `failures_watch`, so the page lists Android failures only.
+- **Open.** On Android the page takes the `failures_watch` cursor first (no cursor: the call starts a
+  feed), then lists `crash_reports` (`Entry::from_report` reads each report's first line back), on
+  the slow lane in that order, so a crash filed between the two is counted once. An iOS device
+  lists `crash_reports` only: its answer is file paths, which the worker reads
+  (`failures_pane::read_reports`, newest 20, 2 MiB each) and `IosCrash::parse` reads.
+- **Follow.** While the page shows, `Debug::due_host` polls one read at a time, quiet (never in
+  `busy`): `failures_watch {cursor, wait_ms: 0}` every 5 s on Android, `crash_reports` every 10 s on
+  iOS (until `failures_watch` has an iOS path). A failure backs the wait off (doubling, 4 times) and
+  the page says why in place of "No failures yet"; hiding the page or switching device lets go of
+  the feed (`failures_pane::Follow`) and drops answers still out.
+- **Not yet.** iOS `crash_reports` still reads every report on the host to find the device's UDID,
+  so the 10 s poll is costly on a host with many reports (#4018 gap 3); the Host pages row has no
+  count; the forced-crash check on both platforms hasn't been run (it needs a Mac).
 
 Scenes: `pane-failures` (and its light, Android and Android-light variants) lists two groups,
 `pane-failures-selected` has the first group picked and `pane-failures-empty` shows the empty text.

@@ -3328,9 +3328,10 @@ pub struct Session {
     /// iOS devices (by UDID or name) to treat as physical iPhones: no backend lists one yet (#3484).
     #[cfg(test)]
     pub(crate) fake_physical_ios: Vec<String>,
-    /// Simulators `resolve` sees on the no-AVD path instead of the host's (#2116).
+    /// Simulators `resolve` and `ios_device_exists` see instead of the host's (#2116, #4141). The
+    /// no-AVD path of `resolve` never asks the host under test (`None` is no simulators there).
     #[cfg(test)]
-    pub(crate) fake_simulators: Vec<sim_core::device::DeviceInfo>,
+    pub(crate) fake_simulators: Option<Vec<sim_core::device::DeviceInfo>>,
 }
 
 /// Under test every session is private: the process's own state directory (park ledgers, farm,
@@ -3356,7 +3357,7 @@ impl Default for Session {
             fake_processes: None,
             fake_physical: Vec::new(),
             fake_physical_ios: Vec::new(),
-            fake_simulators: Vec::new(),
+            fake_simulators: None,
         }
     }
 }
@@ -3841,10 +3842,10 @@ pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), 
         // the common calls (`booted`, `iPhone 16`, a UDID) never list or spawn anything extra.
         if only.is_none() && could_be_serial(query) {
             #[cfg(test)]
-            let sims = s.fake_simulators.clone();
+            let sims = s.fake_simulators.clone().unwrap_or_default();
             #[cfg(not(test))]
             // No simulator service (no Xcode): nothing to win over adb.
-            let sims = crate::ios::selection_infos(&mut s.ios).unwrap_or_default();
+            let sims = simulators(s).unwrap_or_default();
             if matches!(select(&sims, query), Selection::None)
                 && let Some(serial) = physical_serial(s, query)
             {
@@ -3855,7 +3856,7 @@ pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), 
     }
     // Only what `select` reads of each simulator (UDID, name, state); the iOS backend reads the
     // chosen one's full info itself.
-    let mut all = if only == Some(Platform::Android) { Vec::new() } else { crate::ios::selection_infos(&mut s.ios)? };
+    let mut all = if only == Some(Platform::Android) { Vec::new() } else { simulators(s)? };
     all.extend(android);
     match select(&all, query) {
         Selection::One(i) => Ok((all[i].platform, all[i].udid.clone())),
@@ -3866,6 +3867,17 @@ pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), 
         Selection::None => Err(format!("no device matches `{query}`")),
         Selection::Ambiguous => Err(format!("`{query}` matches several devices; use a UDID or `platform`")),
     }
+}
+
+/// The simulators [`resolve`] and [`ios_device_exists`] select from: the host's, or under test the
+/// session's `fake_simulators` when a test sets them. Listing the host's asks the simulator
+/// service, which on a busy CI Mac can take past a test's timeout (#4141).
+fn simulators(s: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
+    #[cfg(test)]
+    if let Some(sims) = &s.fake_simulators {
+        return Ok(sims.clone());
+    }
+    crate::ios::selection_infos(&mut s.ios)
 }
 
 /// Whether `query` could be an adb serial: not `booted`, no space (most simulator names have one).
@@ -3985,7 +3997,7 @@ pub(crate) fn ios_device_exists(s: &mut Session, platform: Platform, query: &str
     if platform != Platform::Ios || !sim_core::device::is_udid(query) {
         return Ok(());
     }
-    let found = crate::ios::selection_infos(&mut s.ios)?.iter().any(|d| d.udid.eq_ignore_ascii_case(query));
+    let found = simulators(s)?.iter().any(|d| d.udid.eq_ignore_ascii_case(query));
     if found { Ok(()) } else { Err(format!("no device matches `{query}`")) }
 }
 
@@ -6434,21 +6446,32 @@ pub(crate) mod tests {
         s.fake_state_dir = Some(state.clone());
         let sets = |s: &Session| crate::tooling::registry::read(s.fake_state_dir.as_ref().expect("state")).expect("registry").device_sets;
         s.fake_env_set = Some(None);
-        call(&mut s, "devices", &json!({})).expect("devices on the default set");
+        // Never the host's simulator service (#4171): a fake one that refuses every connection,
+        // and Android-only calls, which record the set they name all the same (only an Android
+        // device made records nothing). With the host's simulators listed, `storage` would ask
+        // `links` of the default set by its path, and that call recorded it.
+        #[cfg(target_os = "macos")]
+        {
+            s.ios = crate::ios::Session::with_opener(std::sync::Arc::new(|_: Option<&str>| {
+                Err("the fake simulator service refuses every connection".to_owned())
+            }));
+        }
+        call(&mut s, "devices", &json!({"platform": "android"})).expect("devices on the default set");
         assert!(sets(&s).is_empty(), "the default set is known without the registry");
 
         let custom = root.join("lane-set");
         std::fs::create_dir_all(&custom).expect("set");
-        call(&mut s, "devices", &json!({"set": custom.display().to_string()})).expect("devices in a custom set");
+        call(&mut s, "devices", &json!({"platform": "android", "set": custom.display().to_string()})).expect("devices in a custom set");
         let paths: Vec<_> = sets(&s).into_iter().map(|e| e.path).collect();
         assert_eq!(paths, [custom.canonicalize().expect("real path")], "a call other than create, clone and import records it");
 
         // A read of the registry's own records nothing, and a set that isn't there is no set.
         let other = root.join("read-only-set");
         std::fs::create_dir_all(&other).expect("set");
-        call(&mut s, "storage", &json!({"set": other.display().to_string()})).ok();
-        call(&mut s, "devices", &json!({"set": root.join("typo").display().to_string()})).ok();
-        assert_eq!(sets(&s).len(), 1);
+        call(&mut s, "storage", &json!({"platform": "android", "set": other.display().to_string()})).ok();
+        call(&mut s, "devices", &json!({"platform": "android", "set": root.join("typo").display().to_string()})).ok();
+        let paths: Vec<_> = sets(&s).into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, [custom.canonicalize().expect("real path")]);
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -6936,9 +6959,9 @@ pub(crate) mod tests {
             runner: None,
             physical: false,
         };
-        s.fake_simulators.push(sim);
+        s.fake_simulators = Some(vec![sim]);
         assert_eq!(resolve(&mut s, &json!({"device": "R58M123ABC"})), Ok((Platform::Ios, "R58M123ABC".into())));
-        s.fake_simulators.clear();
+        s.fake_simulators = None;
         // With AVDs: after no AVD matched.
         let mobile = "system-images;android-36;google_apis;arm64-v8a";
         call(&mut s, "create", &json!({"platform": "android", "name": "phone", "system_image": mobile})).expect("phone");
@@ -6981,6 +7004,8 @@ pub(crate) mod tests {
     #[test]
     fn a_simulator_udid_is_routed_without_listing_either_platform() {
         let (mut s, root) = android_session("udid");
+        // No simulators, whatever the host has (#4141): the mistyped-UDID checks below list them.
+        s.fake_simulators = Some(Vec::new());
         let mobile = "system-images;android-36;google_apis;arm64-v8a";
         call(&mut s, "create", &json!({"platform": "android", "name": "phone", "system_image": mobile})).expect("phone");
         // With an AVD around, a name is resolved across both platforms; a UDID goes straight to
@@ -8731,14 +8756,26 @@ pub(crate) mod tests {
         let (mut s, root) = android_session("boot-many-mixed");
         let mobile = "system-images;android-36;google_apis;arm64-v8a";
         call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": mobile})).expect("pixel");
-        let ios = crate::ios::selection_infos(&mut s.ios).unwrap_or_default();
-        if let Some(sim) = ios.first() {
-            let err = call(&mut s, "boot_many", &json!({"devices": ["pixel", sim.udid]})).expect_err("mixed");
-            assert_eq!(
-                err,
-                format!("`boot_many` boots one platform's devices per call: `pixel` is an Android device and `{}` an iOS one", sim.udid)
-            );
-        }
+        // The listing is the session's, never the host's (#4141): a simulator that exists.
+        let udid = "0000AAAA-BBBB-CCCC-DDDD-EEEEFFFF4141";
+        s.fake_simulators = Some(vec![sim_core::device::DeviceInfo {
+            udid: udid.into(),
+            name: "iPhone 4141".into(),
+            state: sim_core::device::DeviceState::Shutdown,
+            runtime_id: String::new(),
+            device_type_id: String::new(),
+            available: true,
+            platform: Platform::Ios,
+            form_factor: None,
+            sub_platform: None,
+            runner: None,
+            physical: false,
+        }]);
+        let err = call(&mut s, "boot_many", &json!({"devices": ["pixel", udid]})).expect_err("mixed");
+        assert_eq!(err, format!("`boot_many` boots one platform's devices per call: `pixel` is an Android device and `{udid}` an iOS one"));
+        // Either order, and by name as well as by UDID.
+        let err = call(&mut s, "boot_many", &json!({"devices": ["iPhone 4141", "pixel"]})).expect_err("mixed");
+        assert_eq!(err, "`boot_many` boots one platform's devices per call: `iPhone 4141` is an iOS device and `pixel` an Android one");
         std::fs::remove_dir_all(root).ok();
     }
 
