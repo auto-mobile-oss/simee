@@ -1005,6 +1005,64 @@ are the workflow side's follow-up).
 request that added or changed it, or file an issue naming the test; don't merge past it. A retry
 that passes is luck, not a pass.
 
+## Test order (#4251)
+
+nextest starts tests in list order unless an override gives one a `priority` (-100 to 100, higher
+first), so a 12 s test that happens to sit late in a binary starts last and the job waits on it.
+`.config/nextest.toml` gives the tests that are slow in every one of several green runs of main's
+`linux` job a priority: 100 for a median over 5 s, 50 over 2 s. They are `simee-api` tests, plus a
+few in `simee-encode`, `simee` and its CLI. The overrides are in the default profile, so every
+profile has them.
+
+Regenerate the list when the slow set has moved (a test that got slow, or one that was fixed):
+
+```bash
+d=$(mktemp -d)
+for run in $(gh run list --branch main --workflow CI --status success --limit 3 --json databaseId -q '.[].databaseId'); do
+  job=$(gh run view "$run" --json jobs -q '.jobs[] | select(.name=="linux") | .databaseId')
+  gh api "repos/auto-mobile-oss/simee/actions/jobs/$job/logs" --allow-escape-sequences >"$d/$run.log"
+done
+python3 -I scripts/ci/nextest-priority.py "$d"/*.log   # the TOML block to replace in .config/nextest.toml
+```
+
+The script reads job logs or nextest JUnit reports (`target/nextest/ci/junit.xml`), keeps the tests
+that every input has, takes each one's median and prints one override per tier (`--tiers 5:100,2:50`
+is the default). `scripts/ci/test-nextest-priority.sh` tests it on fixtures.
+
+## one-unit for agent lanes (#4251)
+
+[tinkworks/one-unit](https://github.com/tinkworks/one-unit) runs one test, or checks what a change
+touched, without the rest of the workspace. Use it in a lane for the loop after a CI failure; it is
+not a replacement for `cargo t`. It ignores `.config/nextest.toml`: no test groups, no slow-timeout
+overrides, no retries, no priorities. The device tests (`e2e`, `e2e_android`, `parity_backend`,
+the `device` group) and `simee-emu-whpx` (the `whpx` group) rely on those groups to run one at a
+time, so they stay on `cargo nextest run`.
+
+Install a pinned release (0.3.0 here; this is Linux x86_64, other hosts have their own archive) and
+check its digest:
+
+```bash
+v=0.3.0; t=x86_64-unknown-linux-musl; d=$(mktemp -d); cd "$d"
+gh release download "v$v" --repo tinkworks/one-unit -p "one-unit-$t-v$v.tar.gz*"
+sha256sum -c "one-unit-$t-v$v.tar.gz.sha256" && tar xzf "one-unit-$t-v$v.tar.gz"
+install one-unit ~/.cargo/bin/        # or: cargo install --locked one-unit --version "$v"
+```
+
+- **One failing test.** Name it as nextest prints it in the CI log: `one-unit test <binary id>
+  <test>`, for a library test `one-unit test simee-hostclock tests::mono_ns_advances_with_real_time`
+  (a test target is `crate::target`, a binary `crate::bin/name`). It runs that test only and exits
+  0 if it passed, 1 if it failed, 125 if it can't tell (no test has that name).
+- **The first bad commit.** Add `--range <good>..<bad>`, for example `--range HEAD~3..HEAD`: it runs
+  the test at each first-parent commit, oldest first, in a worktree of its own in the temporary
+  directory (your checkout isn't touched, hooks don't run), and stops at the first failure. It
+  builds into `one-unit-range` in the target directory, so the first run is cold; `cargo clean`
+  removes that.
+- **Before a push.** `one-unit affected origin/main` runs clippy (`-D warnings`) and the tests of the
+  crates the change touched and the crates that use them, and nothing else. A changed file that
+  belongs to no crate (a script, a doc) is never a pass: the answer is 125 and names the file;
+  `--ignore scripts --ignore docs` says those can't affect a crate. It is a quick check, not
+  `scripts/check.sh`: that still runs before pushing.
+
 ## What a pull request runs
 
 `ci.yml`'s `plan` job reads the pull request's changed paths with `scripts/ci-scope.py changes`
