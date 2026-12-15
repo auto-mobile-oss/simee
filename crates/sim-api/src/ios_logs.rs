@@ -419,6 +419,15 @@ pub(crate) struct WatchOptions {
 
 impl WatchOptions {
     pub(crate) fn parse(p: &serde_json::Value) -> Result<Self, String> {
+        // Android's filters: the stream carries every process's lines, so say so rather than
+        // answer as if one had been applied.
+        for name in ["bundle_id", "tag", "min_level"] {
+            if p.get(name).is_some_and(|v| !v.is_null()) {
+                return Err(format!(
+                    "`{name}` filters Android's logcat; an iOS device's `logs_watch` follows every process's lines and has no such filter"
+                ));
+            }
+        }
         let cursor = match p.get("cursor") {
             None | Some(serde_json::Value::Null) => None,
             Some(v) => Some(Cursor::parse(v.as_str().ok_or_else(|| format!("`cursor` must be a string, not {v}"))?)?),
@@ -1099,6 +1108,11 @@ mod tests {
         assert!(WatchOptions::parse(&json!({"cursor": 5})).is_err());
         assert!(WatchOptions::parse(&json!({"cursor": "l1|x"})).expect_err("android's").contains("iOS"));
         assert!(WatchOptions::parse(&json!({"wait_ms": -1})).is_err());
+        for name in ["bundle_id", "tag", "min_level"] {
+            let err = WatchOptions::parse(&json!({name: "x"})).expect_err(name);
+            assert!(err.contains(&format!("`{name}`")), "{err}");
+        }
+        assert!(WatchOptions::parse(&json!({"bundle_id": null, "tag": null})).is_ok(), "null is not given");
         let got = Watched { cursor: c, lines: vec!["a".into()], more: true, missed: true };
         assert_eq!(watch_answer(got), json!({"cursor": c.encode(), "lines": ["a"], "more": true, "missed": true}));
         let got = Watched { cursor: c, lines: vec![], more: false, missed: false };
