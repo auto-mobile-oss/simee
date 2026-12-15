@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 
 use crate::State;
 use crate::debug::{Debug, DebugAction, act};
+use crate::rank::{FADED, Rank, sort_by_rank};
 use crate::tools::Tool;
 
 /// A table's rows per page.
@@ -113,10 +114,37 @@ pub struct DbFile {
     pub container: String,
     pub bytes: u64,
     pub wal_bytes: Option<u64>,
+    /// `db_list`'s `readable`; none: not said (an older server, or no `sqlite3` to ask with).
+    pub readable: Option<bool>,
+    /// `db_list`'s `empty`: no table has a row.
+    pub empty: Option<bool>,
+    /// Why it can't be read, when opening it failed (`db_tables`' error).
+    pub reason: Option<String>,
 }
 
-/// A `db_list` answer.
+impl DbFile {
+    /// Where it lists (#4178): with rows (or not known) first, then a readable one with none, then
+    /// one that can't be read. A database `readable` doesn't say anything about is usable until
+    /// opening it fails.
+    pub fn rank(&self) -> Rank {
+        if self.readable == Some(false) || self.reason.is_some() {
+            Rank::Unreadable
+        } else if self.readable == Some(true) && self.empty == Some(true) {
+            Rank::Empty
+        } else {
+            Rank::Usable
+        }
+    }
+}
+
+/// A `db_list` answer, the usable databases first (the order within a rank is the answer's).
 pub fn files(v: &Value) -> Vec<DbFile> {
+    let mut out = listed(v);
+    sort_by_rank(&mut out, DbFile::rank);
+    out
+}
+
+fn listed(v: &Value) -> Vec<DbFile> {
     v.as_array()
         .into_iter()
         .flatten()
@@ -127,6 +155,9 @@ pub fn files(v: &Value) -> Vec<DbFile> {
                 container: f["container"].as_str().unwrap_or_default().to_owned(),
                 bytes: f["bytes"].as_u64().unwrap_or(0),
                 wal_bytes: f["wal_bytes"].as_u64(),
+                readable: f["readable"].as_bool(),
+                empty: f["empty"].as_bool(),
+                reason: None,
                 path,
             })
         })
@@ -569,7 +600,13 @@ impl Db {
         }
         match kind {
             Kind::List => {
-                let found = files(v);
+                let mut found = files(v);
+                // A database that failed to open stays where it was put until it opens (or the
+                // server says it reads), whatever a server that doesn't say `readable` lists.
+                for f in &mut found {
+                    f.reason = self.files.iter().find(|o| o.path == f.path && f.readable.is_none()).and_then(|o| o.reason.clone());
+                }
+                sort_by_rank(&mut found, DbFile::rank);
                 // The same listing again (a relist after a commit that moved no size): no redraw.
                 if self.listed && self.error.is_none() && found == self.files {
                     return false;
@@ -587,7 +624,7 @@ impl Db {
                 // The only database is the one shown; of several, the one in use (a WAL means a
                 // connection has it open), then the largest. `db_list` has no write time to ask.
                 if self.path.is_none()
-                    && let Some(best) = self.files.iter().max_by_key(|f| (f.wal_bytes.is_some(), f.bytes))
+                    && let Some(best) = self.files.iter().max_by_key(|f| (std::cmp::Reverse(f.rank()), f.wal_bytes.is_some(), f.bytes))
                 {
                     let path = best.path.clone();
                     self.pick_database(path);
@@ -598,6 +635,7 @@ impl Db {
                 let first = !self.tables_read;
                 self.tables = tables(v);
                 self.tables_read = true;
+                self.opened(true, None);
                 if let Some(View::Table { name, .. }) = &self.view
                     && self.table(name).is_none()
                 {
@@ -662,6 +700,19 @@ impl Db {
         }
     }
 
+    /// What opening the database shown said (#4178): one that fails moves to the unreadable ones,
+    /// with the reason; one that opens clears an earlier failure.
+    fn opened(&mut self, ok: bool, why: Option<String>) {
+        let Some(path) = &self.path else { return };
+        let Some(file) = self.files.iter_mut().find(|f| f.path == *path) else { return };
+        let reason = if ok { None } else { why };
+        if file.reason == reason {
+            return;
+        }
+        file.reason = reason;
+        sort_by_rank(&mut self.files, DbFile::rank);
+    }
+
     /// A failed call of `kind`: the query box's error under it, the rest above the rows.
     pub fn failed(&mut self, kind: Kind, seq: u64, app: Option<&str>, e: String) -> bool {
         if kind == Kind::Rows && self.newest(kind, seq) {
@@ -673,6 +724,9 @@ impl Db {
         // The rows shown are no longer known to match the token: the next check reads them whole.
         if kind == Kind::Rows {
             self.token = None;
+        }
+        if kind == Kind::Tables {
+            self.opened(false, Some(e.clone()));
         }
         if kind == Kind::Rows && matches!(self.view, Some(View::Query { .. })) {
             self.query_error = Some(e);
@@ -842,6 +896,11 @@ fn note(key: &str, line: &str, t: Theme) -> El {
 }
 
 fn chip(key: String, label: &str, on: bool, t: Theme, press: impl Fn(&mut State) + 'static) -> El {
+    faded_chip(key, label, on, false, t, press)
+}
+
+/// A chip whose text is drawn at [`FADED`] when `faded`.
+fn faded_chip(key: String, label: &str, on: bool, faded: bool, t: Theme, press: impl Fn(&mut State) + 'static) -> El {
     row()
         .key(key)
         .role("button")
@@ -854,7 +913,7 @@ fn chip(key: String, label: &str, on: bool, t: Theme, press: impl Fn(&mut State)
         .fill(if on { tok::accent(0, true) } else { t.control_off })
         .hover(t.hover)
         .on_press(press)
-        .child(text(label.to_owned()).font(type_::MONO_CAPTION).color(t.text))
+        .child(text(label.to_owned()).font(type_::MONO_CAPTION).color(if faded { t.text.alpha(FADED) } else { t.text }))
 }
 
 fn button(key: &str, label: &str, help: &str, t: Theme, press: impl Fn(&mut State) + 'static) -> El {
@@ -1011,11 +1070,16 @@ pub fn database(d: &Debug, t: Theme) -> El {
         let on = db.path.as_deref() == Some(f.path.as_str());
         let wal = f.wal_bytes.map(|w| format!(" + {} WAL", size(w))).unwrap_or_default();
         let label = format!("{} · {}{wal}", f.name, size(f.bytes));
-        picker = picker.child(chip(format!("db-file-{i}"), &label, on, t, op(Op::Database(f.path.clone()))).help(format!(
-            "{} ({})",
-            f.path,
-            if f.container.is_empty() { "data" } else { &f.container }
-        )));
+        let place = format!("{} ({})", f.path, if f.container.is_empty() { "data" } else { &f.container });
+        // Why a database can't be read shows on hover, and in the error line once it is chosen,
+        // never in the list (#4178).
+        let help = match &f.reason {
+            Some(why) => format!("{place}\n{why}"),
+            None if f.readable == Some(false) => format!("{place}\nCan't be read: not a SQLite database, locked or not allowed"),
+            None => place,
+        };
+        picker =
+            picker.child(faded_chip(format!("db-file-{i}"), &label, on, f.rank().faded(), t, op(Op::Database(f.path.clone()))).help(help));
     }
     c = c.child(picker);
     if db.path.is_none() {

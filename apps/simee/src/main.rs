@@ -1848,7 +1848,7 @@ enum Cmd {
         json: bool,
     },
     /// Device cameras: the host's camera sources, and which one feeds each device camera (saved
-    /// with the device, so links come back on every boot). Android now; iOS with #322.
+    /// with the device, so links come back on every boot). Android through emu, iOS through the capture shim.
     Camera {
         #[command(subcommand)]
         command: CameraCmd,
@@ -2574,7 +2574,8 @@ fn main() -> Result<()> {
             warn_deprecated(method);
             let result = result.map_err(anyhow::Error::msg)?;
             println!("{}", serde_json::to_string_pretty(&result)?);
-            return Ok(());
+            // The call worked but its goal wasn't met (#4119): the result is printed, the exit is nonzero.
+            return result["failure"].as_str().map_or(Ok(()), |why| Err(CallFailed(why.to_owned()).into()));
         }
         _ => {}
     }
@@ -2588,6 +2589,8 @@ fn main() -> Result<()> {
     transport.set = set;
     transport.owner = cli.owner.clone();
     let ran = with_std_streams(|out, err| run(cli.command, &mut transport, out, err));
+    // A result that says its goal wasn't met (`failure`) ends the command nonzero, after its output (#4119).
+    let ran = ran.and_then(|()| transport.failure.take().map_or(Ok(()), |why| Err(CallFailed(why).into())));
     // `simee perf check` ends with its own code (1 failed, 3 nothing evaluated) for CI gates.
     match ran.map_err(|e| e.downcast::<perf_cli::CheckExit>()) {
         Err(Ok(exit)) => {
@@ -2598,6 +2601,18 @@ fn main() -> Result<()> {
         Ok(()) => Ok(()),
     }
 }
+
+/// A call that worked but whose goal wasn't met: the result's `failure`. The command has printed the result already.
+#[derive(Debug)]
+struct CallFailed(String);
+
+impl std::fmt::Display for CallFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for CallFailed {}
 
 /// Runs `f` with the process's stdout and stderr, locked per write. A command must never hold
 /// `stdout().lock()` or `stderr().lock()` for its whole run: in-process methods run on worker
@@ -2719,6 +2734,9 @@ struct Transport {
     start_failed: bool,
     /// How long the handshake waits for an answer (a test sets a short one).
     handshake: Duration,
+    /// The first result's `failure` (#4119): the call worked but its goal wasn't met. The command
+    /// ends nonzero with it once it has printed its result.
+    failure: Option<String>,
 }
 
 impl Transport {
@@ -2735,6 +2753,7 @@ impl Transport {
             autostart: None,
             start_failed: false,
             handshake: sim_api::HANDSHAKE_TIMEOUT,
+            failure: None,
         }
     }
 
@@ -2787,7 +2806,17 @@ impl Transport {
         let session = self.local.get_or_insert_with(Box::default);
         let result = sim_api::call_method(session, method, &params);
         warn_deprecated(method);
-        result.map_err(anyhow::Error::msg)
+        self.noting_failure(result.map_err(anyhow::Error::msg))
+    }
+
+    /// `result`, its `failure` (the call worked, its goal wasn't met) kept for [`Transport::failure`].
+    fn noting_failure(&mut self, result: Result<Value>) -> Result<Value> {
+        if let Ok(v) = &result
+            && let Some(why) = v["failure"].as_str()
+        {
+            self.failure.get_or_insert_with(|| why.to_owned());
+        }
+        result
     }
 
     /// [`Transport::call`] that always goes to the server (after `connected` said one answers).
@@ -2796,7 +2825,7 @@ impl Transport {
         let Some(client) = self.server.as_mut() else { anyhow::bail!("no server answered") };
         let result = client.call(method, &params);
         warn_deprecated(method);
-        result.map_err(anyhow::Error::msg)
+        self.noting_failure(result.map_err(anyhow::Error::msg))
     }
 
     fn call_binary(&mut self, method: &str, params: Value) -> Result<(Value, Option<Vec<u8>>)> {
@@ -2834,7 +2863,11 @@ impl Transport {
             }
         };
         warn_deprecated(method);
-        result.map_err(anyhow::Error::msg)
+        let result = result.map_err(anyhow::Error::msg);
+        if let Ok((v, _)) = &result {
+            self.noting_failure(Ok(v.clone()))?;
+        }
+        result
     }
 
     /// HID messages are delivered asynchronously: a command that ran in this process waits (up to
@@ -7519,6 +7552,18 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    #[test]
+    fn a_result_with_failure_is_kept_for_the_exit_and_one_without_is_not() {
+        let mut transport = Transport::local();
+        assert!(transport.noting_failure(Ok(json!({"matched": true}))).is_ok());
+        assert_eq!(transport.failure, None);
+        assert!(transport.noting_failure(Err(anyhow::anyhow!("no"))).is_err());
+        assert_eq!(transport.failure, None, "an error is its own exit");
+        transport.noting_failure(Ok(json!({"matched": false, "failure": "first"}))).expect("ok");
+        transport.noting_failure(Ok(json!({"failure": "second"}))).expect("ok");
+        assert_eq!(transport.failure.as_deref(), Some("first"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_server_that_never_answers_runs_the_command_here() {
@@ -7743,12 +7788,12 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         );
         assert_eq!(saved(), "back=qr:hello\nfront=webcam:OBS-1\n", "the failed link changed nothing");
         assert_eq!(outputs(&mut local, &["camera", "links"]).0, out, "every device's links");
-        // Running: relinked live through the console, then unlinked back to the AVD's own (none).
+        // Running: relinked live through the console, then unlinked back to the AVD's own (no keys: stock's emulated back camera).
         let emulator = sim_android::testing::fake_emulator(&android_backend(&root), "pixel");
         let (out, _, e) = outputs(&mut local, &["camera", "link", "pixel", "--both", "emulated"]);
         assert_eq!(e, None);
         assert_eq!(out, "pixel back: pattern:testcard (linked)\npixel front: pattern:testcard (linked)\n");
-        assert_eq!(outputs(&mut local, &["camera", "unlink", "pixel", "--back"]).0, "pixel back: none (unlinked)\n");
+        assert_eq!(outputs(&mut local, &["camera", "unlink", "pixel", "--back"]).0, "pixel back: emulated (unlinked)\n");
         // The boot links first (stopped after that by an iOS-only flag: no boot wait on the fake).
         let (_, _, e) = outputs(&mut local, &["boot", "pixel", "--camera-front", "solid:orange", "--settle"]);
         assert!(e.expect("settle is iOS's").contains("for iOS devices only"));
@@ -7759,7 +7804,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
             [
                 "camera link back pattern:testcard",
                 "camera link front pattern:testcard",
-                "camera link back none",
+                "camera link back pattern:testcard",
                 "camera link front solid:orange"
             ]
         );

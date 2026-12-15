@@ -24,6 +24,8 @@ struct World {
     /// A second AVD home, empty until a test fills it.
     lane: PathBuf,
     state: PathBuf,
+    /// Scan as a host whose `ANDROID_AVD_HOME` names `lane` and whose default home is `home` (#4186).
+    env_elsewhere: std::cell::Cell<bool>,
 }
 
 fn write(path: &Path, body: &[u8]) {
@@ -48,16 +50,17 @@ impl World {
         sdk.quiet = true;
         let lane = root.join("lane-avd");
         fs::create_dir_all(&lane).expect("lane");
-        World { root, sdk, home, lane, state }
+        World { root, sdk, home, lane, state, env_elsewhere: false.into() }
     }
 
     fn scan(&self, sizes: bool) -> Scan {
         Scan {
             sdk_root: Some(self.sdk.root().to_path_buf()),
-            homes: vec![
-                Home { path: self.home.clone(), sources: vec!["env"] },
-                Home { path: self.lane.clone(), sources: vec!["registry"] },
-            ],
+            homes: if self.env_elsewhere.get() {
+                crate::tooling::known_homes(&self.lane, std::slice::from_ref(&self.home), Default::default())
+            } else {
+                vec![Home { path: self.home.clone(), sources: vec!["env"] }, Home { path: self.lane.clone(), sources: vec!["registry"] }]
+            },
             running_dir: Some(self.root.join("running")),
             sizes: sizes.into(),
             processes: Some(vec![(1, "launchd".into())]),
@@ -128,6 +131,78 @@ fn a_dry_run_plans_the_unreferenced_image_and_deletes_nothing() {
     assert!(w.spare().is_dir(), "nothing was deleted");
     assert!(out["reclaimable_bytes"].as_u64().expect("bytes") > 0);
     assert_eq!(out["candidates"][0]["step"], "delete");
+}
+
+/// `ANDROID_AVD_HOME` names an empty home while the AVD that uses the image lives in the default
+/// one: the image is kept, and the plan names both homes (#4186).
+#[test]
+fn an_image_a_default_home_avd_uses_is_never_planned_while_the_env_names_another_home() {
+    let w = World::new("default-home");
+    w.env_elsewhere.set(true);
+    let out = cleanup(&w.view(), &opts(json!({}))).expect("plan");
+    assert_eq!(ids(&out, "candidates"), [SPARE], "only the image nothing uses");
+    let kept = out["kept"].as_array().expect("kept");
+    let referenced = kept.iter().find(|k| k["id"] == REFERENCED).expect("the default home's AVD keeps its image");
+    assert!(referenced["why"].as_str().expect("why").contains("referenced by avd pixel"), "{referenced}");
+    let homes: Vec<(&str, Vec<&str>)> = out["avd_homes"]
+        .as_array()
+        .expect("homes")
+        .iter()
+        .map(|h| (h["path"].as_str().expect("path"), h["sources"].as_array().expect("sources").iter().filter_map(Value::as_str).collect()))
+        .collect();
+    assert_eq!(homes, [(w.lane.to_str().expect("utf8"), vec!["env"]), (w.home.to_str().expect("utf8"), vec!["default"])]);
+}
+
+/// A named home that can't be read hides AVDs: every image, golden and AVD-less directory is kept,
+/// in the plan and again when a reviewed plan is run (#4186).
+#[test]
+fn an_unreadable_named_home_keeps_every_image_and_nothing_runs() {
+    let w = World::new("blind");
+    // The lane home is known (the registry's) but can't be listed: a file stands where it was.
+    fs::remove_dir_all(&w.lane).expect("remove");
+    fs::write(&w.lane, b"x").expect("a file where the home was");
+    let out = cleanup(&w.view(), &opts(json!({}))).expect("plan");
+    assert_eq!(ids(&out, "candidates"), Vec::<&str>::new(), "{out:#}");
+    let spare = out["kept"].as_array().expect("kept").iter().find(|k| k["id"] == SPARE).expect("the spare image is listed as kept");
+    assert!(spare["why"].as_str().expect("why").contains("couldn't be scanned"), "{spare}");
+    assert!(out["avd_home_warnings"].as_array().is_some_and(|w| w.len() == 1), "{out:#}");
+    let run = cleanup(&w.view(), &opts(json!({"dry_run": false, "plan_token": token(&out), "confirm": true}))).expect("run");
+    assert_eq!(run["done"], 0, "{run:#}");
+    assert!(w.spare().is_dir(), "nothing was deleted");
+}
+
+/// A directory that isn't there holds no AVDs: a fresh host with no AVD directory yet, and a scratch
+/// home deleted since the registry noted it, don't stop an image from being cleaned.
+#[test]
+fn a_missing_home_never_blocks_cleanup() {
+    let w = World::new("missing-home");
+    fs::remove_dir_all(&w.lane).expect("a deleted scratch home");
+    let out = cleanup(&w.view(), &opts(json!({}))).expect("plan");
+    assert_eq!(ids(&out, "candidates"), [SPARE], "{out:#}");
+    // A fresh host: the env home and the default home are both absent.
+    let fresh = World::new("fresh-host");
+    fs::remove_dir_all(&fresh.home).expect("no AVD directory yet");
+    fresh.env_elsewhere.set(true);
+    fs::remove_dir_all(&fresh.lane).expect("none either");
+    let out = cleanup(&fresh.view(), &opts(json!({}))).expect("plan");
+    let mut got = ids(&out, "candidates");
+    got.sort_unstable();
+    assert_eq!(got, [SPARE, REFERENCED], "no AVD uses either image: {out:#}");
+    assert_eq!(out["avd_home_warnings"], json!([]));
+}
+
+/// A default home beside another `ANDROID_AVD_HOME` only protects: its AVDs and directories are
+/// no candidates, even when devices are offered.
+#[test]
+fn a_default_home_scanned_only_for_protection_offers_nothing_of_its_own() {
+    let w = World::new("reference-only");
+    fs::create_dir_all(w.home.join("stray.avd")).expect("directory no .ini points at");
+    w.env_elsewhere.set(true);
+    let out = cleanup(&w.view(), &opts(json!({"include_devices": true}))).expect("plan");
+    assert_eq!(ids(&out, "candidates"), [SPARE], "{out:#}");
+    let home = out["avd_homes"].as_array().expect("homes").iter().find(|h| h["path"] == json!(w.home)).expect("default home named");
+    assert_eq!(home["reference_only"], true);
+    assert!(w.home.join("stray.avd").is_dir() && w.home.join("pixel.avd").is_dir());
 }
 
 #[test]

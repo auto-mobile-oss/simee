@@ -163,6 +163,7 @@ pub mod image_features;
 pub mod indigo;
 pub mod initramfs;
 pub mod input;
+pub mod input_check;
 pub mod input_nodes;
 pub mod inspector;
 pub mod install_identity;

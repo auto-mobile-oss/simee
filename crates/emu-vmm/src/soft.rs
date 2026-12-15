@@ -178,6 +178,8 @@ pub fn config_size(dev: &dyn virtio::VirtioDevice) -> usize {
 pub struct Gpu {
     pub lib64: PathBuf,
     pub icd: emu_gfxstream::Icd,
+    /// `-gpu-driver`: a Vulkan driver manifest that replaces `icd`'s.
+    pub driver: Option<PathBuf>,
     pub width: u32,
     pub height: u32,
     pub display: Arc<crate::display::FrameStore>,
@@ -634,7 +636,11 @@ fn gpu(spec: &Gpu, area: vfio_user::AreaHandle, ram: vfio_user::AreaHandle) -> a
 
     use crate::display::DisplaySink;
     let dir = spec.lib64.parent().ok_or_else(|| anyhow::anyhow!("{} has no parent", spec.lib64.display()))?;
-    for n in emu_gfxstream::configure_environment(dir, spec.icd) {
+    let notices = match &spec.driver {
+        Some(manifest) => emu_gfxstream::configure_named_driver(dir, manifest),
+        None => emu_gfxstream::configure_environment(dir, spec.icd),
+    };
+    for n in notices {
         eprintln!("{n}");
     }
     let r = Arc::new(Renderer::load(&spec.lib64)?);

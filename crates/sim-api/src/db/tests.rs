@@ -387,7 +387,8 @@ fn the_methods_answer_through_a_target() {
     assert_eq!(
         answer(&mut f, "db_list", &json!({"bundle_id": "com.a"})),
         Ok(json!([
-            {"path": "data/user/0/com.a/databases/n.db", "name": "n.db", "container": "data", "bytes": 1, "wal_bytes": null}
+            {"path": "data/user/0/com.a/databases/n.db", "name": "n.db", "container": "data", "bytes": 1, "wal_bytes": null,
+             "readable": null, "empty": null}
         ]))
     );
 
@@ -935,4 +936,51 @@ fn control_characters_in_real_sqlite_output_are_read() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let sets = sets_of(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(sets[0].rows, vec![vec![json!("a\u{1}b"), json!("c\rd\ne")]]);
+}
+
+#[test]
+fn a_probe_reads_what_the_script_printed() {
+    let ok = |out: &str| Ran { stdout: out.into(), code: Some(0), ..Ran::default() };
+    assert_eq!(parse_probe(&ok("simee-probe:rows\n")), Probe { readable: Some(true), empty: Some(false) });
+    assert_eq!(parse_probe(&ok("simee-probe:empty\n")), Probe { readable: Some(true), empty: Some(true) });
+    assert_eq!(parse_probe(&ok("simee-probe:unreadable\n")), Probe { readable: Some(false), empty: None });
+    // No sqlite3 (exit 127), no marker or a run that failed: not known.
+    assert_eq!(parse_probe(&Ran { code: Some(127), ..Ran::default() }), Probe::default());
+    assert_eq!(parse_probe(&ok("")), Probe::default());
+    let script = probe_script("databases/n.db");
+    assert!(script.contains("-readonly") && script.contains("LIMIT 1") && !script.contains("PRAGMA"), "{script}");
+}
+
+#[test]
+fn db_list_says_which_databases_are_readable_and_empty() {
+    let mut f = Fake::new(Platform::Android, vec![ran("simee-probe:rows\n", "", 0)]);
+    let out = answer(&mut f, "db_list", &json!({"bundle_id": "com.a"})).expect("list");
+    assert_eq!((&out[0]["readable"], &out[0]["empty"]), (&json!(true), &json!(false)));
+    assert!(f.scripts[0].contains("sqlite_master"), "{}", f.scripts[0]);
+}
+
+#[cfg(unix)]
+#[test]
+fn db_list_probes_real_databases_with_the_hosts_sqlite3() {
+    if !sqlite3() {
+        return;
+    }
+    let dir = Dir::new("ios-probe");
+    ios_tree(&dir.0);
+    let support = dir.0.join("Containers/Data/Application/AAAA/Library/Application Support");
+    sql(
+        &support.join("Full.sqlite"),
+        "CREATE TABLE a(x); CREATE TABLE \"we\"\"ird\"(x); INSERT INTO \"we\"\"ird\" VALUES (1); CREATE VIEW v AS SELECT x FROM a;",
+    );
+    sql(&support.join("Blank.sqlite"), "CREATE TABLE a(x); CREATE VIEW v AS SELECT 1 AS x;");
+    let mut host = IosHost::new(dir.0.to_path_buf());
+    let out = answer(&mut host, "db_list", &json!({"bundle_id": "com.example.app"})).expect("list");
+    let state = |name: &str| {
+        let row = out.as_array().expect("array").iter().find(|r| r["name"] == name).unwrap_or_else(|| panic!("{name}: {out}"));
+        (row["readable"].clone(), row["empty"].clone())
+    };
+    assert_eq!(state("Full.sqlite"), (json!(true), json!(false)));
+    assert_eq!(state("Blank.sqlite"), (json!(true), json!(true)));
+    // The tree's Model.sqlite is SQLite's magic and zeros: listed, but not a database sqlite3 can read.
+    assert_eq!(state("Model.sqlite"), (json!(false), Value::Null));
 }
