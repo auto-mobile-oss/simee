@@ -123,6 +123,7 @@ Bad parameters are the API's usual refusal and carry no code.
   `AccessibilityNodeInfo.performAction` returned (the framework took the action), `offered` whether
   the node listed it. A standard action the node doesn't list is still tried and usually answers
   `accepted: false`; a custom action the node doesn't have answers `accepted: false, offered: false`.
+  `simee act` prints the answer, then exits 1 when it says `accepted: false` (the API's answer is unchanged), so `simee act ... && next` stops on a refusal (#4190).
 - Stale keys: the reader finds the node by walking the window's tree in the order an observe read
   does and giving keys the same way. When the window is gone, or the window has no node with that
   key, `act` fails with `stale: ...` and performs nothing. A key names a View, not what it shows:

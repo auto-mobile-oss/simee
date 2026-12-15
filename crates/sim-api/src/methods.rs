@@ -2305,7 +2305,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "defaults_write",
         "device, domain, key, value, type?, set?",
-        "Deprecated, removed next release: use `prefs_write`. Write a preference (type: string|int|float|bool)",
+        "Deprecated, removed next release: use `prefs_write` (`store` is this `domain`, plus `bundle_id` and a required `type`). Write a preference (type: string|int|float|bool)",
     ),
     (
         "prefs_stores",
@@ -3826,7 +3826,9 @@ const ANDROID_ONLY: &[&str] = &[
 pub fn deprecation(method: &str) -> Option<&'static str> {
     match method {
         "defaults_read" => Some("`defaults_read` is deprecated and will be removed in the next release: use `prefs_read`"),
-        "defaults_write" => Some("`defaults_write` is deprecated and will be removed in the next release: use `prefs_write`"),
+        "defaults_write" => Some(
+            "`defaults_write` is deprecated and will be removed in the next release: use `prefs_write` with `store` set to this `domain` (`bundle_id` names the app, `type` is required)",
+        ),
         _ => None,
     }
 }
