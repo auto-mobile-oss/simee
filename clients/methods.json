@@ -11001,8 +11001,8 @@
       ]
     },
     {
-      "deprecated": "`defaults_write` is deprecated and will be removed in the next release: use `prefs_write`",
-      "description": "Deprecated, removed next release: use `prefs_write`. Write a preference (type: string|int|float|bool)",
+      "deprecated": "`defaults_write` is deprecated and will be removed in the next release: use `prefs_write` with `store` set to this `domain` (`bundle_id` names the app, `type` is required)",
+      "description": "Deprecated, removed next release: use `prefs_write` (`store` is this `domain`, plus `bundle_id` and a required `type`). Write a preference (type: string|int|float|bool)",
       "input_schema": {
         "properties": {
           "device": {

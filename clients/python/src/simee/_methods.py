@@ -1371,7 +1371,7 @@ class Methods:
         return self.call("defaults_read", {k: v for k, v in params.items() if v is not None})
 
     def defaults_write(self, *, device: str, domain: str, key: str, value: Any, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, type: Optional[str] = None, **extra: Any) -> Any:
-        """Deprecated, removed next release: use `prefs_write`. Write a preference (type: string|int|float|bool) Platforms: iOS. Deprecated: `defaults_write` is deprecated and will be removed in the next release: use `prefs_write`."""
+        """Deprecated, removed next release: use `prefs_write` (`store` is this `domain`, plus `bundle_id` and a required `type`). Write a preference (type: string|int|float|bool) Platforms: iOS. Deprecated: `defaults_write` is deprecated and will be removed in the next release: use `prefs_write` with `store` set to this `domain` (`bundle_id` names the app, `type` is required)."""
         params: Dict[str, Any] = {"device": device, "domain": domain, "key": key, "value": value, "platform": platform, "set": set, "type": type}
         params.update(extra)
         return self.call("defaults_write", {k: v for k, v in params.items() if v is not None})
